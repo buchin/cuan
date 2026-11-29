@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -98,6 +99,15 @@ func (s *Server) handleDisconnectApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if app.IsCustom && s.remoteMCPRepo != nil {
+		if existing, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(r.Context(), id); getErr == nil && existing != nil {
+			existing.Enabled = false
+			if upErr := s.remoteMCPRepo.UpsertRemoteMCPConnector(r.Context(), existing); upErr != nil {
+				log.Printf("[Apps] Failed to persist disabled state for remote MCP %s: %v", id, upErr)
+			}
+		}
+	}
+
 	respondJSON(w, http.StatusOK, map[string]any{
 		"status": "success",
 		"app":    app,
@@ -127,13 +137,24 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	apiKey := strings.TrimSpace(req.APIKey)
+	if reqID := strings.TrimSpace(req.ID); reqID != "" && apiKey == "" && s.remoteMCPRepo != nil {
+		if existing, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(r.Context(), reqID); getErr == nil && existing != nil && existing.APIKeyEncrypted != "" {
+			if secret, secErr := s.remoteMCPSecret(); secErr == nil {
+				if decrypted, decErr := crypto.DecryptStringAES256GCM(existing.APIKeyEncrypted, secret); decErr == nil {
+					apiKey = decrypted
+				}
+			}
+		}
+	}
+
 	cfg := mcp.ServerConfig{
 		ID:          strings.TrimSpace(req.ID),
 		Name:        strings.TrimSpace(req.Name),
 		Description: strings.TrimSpace(req.Description),
 		BaseURL:     strings.TrimSpace(req.BaseURL),
 		Transport:   mcp.TransportType(strings.TrimSpace(req.Transport)),
-		APIKey:      strings.TrimSpace(req.APIKey),
+		APIKey:      apiKey,
 		Enabled:     true,
 	}
 
@@ -143,6 +164,7 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := s.persistRemoteMCP(r.Context(), cfg, app); err != nil {
+		_ = reg.UnregisterRemoteMCP(r.Context(), app.ID)
 		respondJSONError(w, http.StatusInternalServerError, "failed to persist remote MCP connector: "+err.Error())
 		return
 	}
@@ -180,11 +202,11 @@ func (s *Server) handleUnregisterRemoteApp(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-func (s *Server) remoteMCPSecret() string {
-	if s.cfg != nil && strings.TrimSpace(s.cfg.AuthSecret) != "" {
-		return s.cfg.AuthSecret
+func (s *Server) remoteMCPSecret() (string, error) {
+	if s != nil && s.cfg != nil && strings.TrimSpace(s.cfg.AuthSecret) != "" {
+		return strings.TrimSpace(s.cfg.AuthSecret), nil
 	}
-	return "cuan-default-remote-mcp-secret-32b"
+	return "", errors.New("server AuthSecret must be configured to encrypt/decrypt remote MCP credentials")
 }
 
 func (s *Server) persistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, app *mcp.App) error {
@@ -193,8 +215,11 @@ func (s *Server) persistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, app
 	}
 	var encKey string
 	if strings.TrimSpace(cfg.APIKey) != "" {
-		var err error
-		encKey, err = crypto.EncryptStringAES256GCM(strings.TrimSpace(cfg.APIKey), s.remoteMCPSecret())
+		secret, err := s.remoteMCPSecret()
+		if err != nil {
+			return err
+		}
+		encKey, err = crypto.EncryptStringAES256GCM(strings.TrimSpace(cfg.APIKey), secret)
 		if err != nil {
 			return err
 		}
@@ -233,7 +258,7 @@ func (s *Server) RestoreRemoteMCPConnectors(ctx context.Context) {
 	}
 
 	reg := s.MCPRegistry()
-	secret := s.remoteMCPSecret()
+	secret, secretErr := s.remoteMCPSecret()
 
 	var wg sync.WaitGroup
 	for _, c := range connectors {
@@ -243,8 +268,9 @@ func (s *Server) RestoreRemoteMCPConnectors(ctx context.Context) {
 			defer wg.Done()
 			var apiKey string
 			if c.APIKeyEncrypted != "" {
-				decrypted, decErr := crypto.DecryptStringAES256GCM(c.APIKeyEncrypted, secret)
-				if decErr != nil {
+				if secretErr != nil {
+					log.Printf("[Startup] Cannot decrypt API key for remote MCP %s: %v", c.ID, secretErr)
+				} else if decrypted, decErr := crypto.DecryptStringAES256GCM(c.APIKeyEncrypted, secret); decErr != nil {
 					log.Printf("[Startup] Failed to decrypt API key for remote MCP %s: %v", c.ID, decErr)
 				} else {
 					apiKey = decrypted
@@ -270,6 +296,54 @@ func (s *Server) RestoreRemoteMCPConnectors(ctx context.Context) {
 		}()
 	}
 	wg.Wait()
+}
+
+// handleListRemoteMCPTools returns active tools exposed by connected custom Remote MCP servers.
+// Route: GET /api/v1/mcp/remote-tools
+// Alias: GET /api/mcp/remote-tools
+func (s *Server) handleListRemoteMCPTools(w http.ResponseWriter, r *http.Request) {
+	reg := s.MCPRegistry()
+	tools := reg.ListRemoteMCPTools()
+	if tools == nil {
+		tools = []mcp.ToolDefinition{}
+	}
+	respondJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"tools":  tools,
+		"total":  len(tools),
+	})
+}
+
+// handleExecuteRemoteMCPTool executes a tool on a connected custom Remote MCP server.
+// Route: POST /api/v1/mcp/remote-tools/call
+// Alias: POST /api/mcp/remote-tools/call
+func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	toolName := strings.TrimSpace(req.Name)
+	if toolName == "" {
+		respondJSONError(w, http.StatusBadRequest, "tool name is required")
+		return
+	}
+
+	reg := s.MCPRegistry()
+	if !reg.IsRemoteMCPTool(toolName) {
+		respondJSONError(w, http.StatusNotFound, "remote MCP tool not found or connector disconnected: "+toolName)
+		return
+	}
+
+	resp, err := reg.ExecuteTool(r.Context(), toolName, req.Arguments)
+	if err != nil {
+		respondJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, resp)
 }
 
 // ============================================================================

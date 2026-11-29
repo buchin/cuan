@@ -260,6 +260,7 @@ func (s *Server) processInboxSecretTarget(ctx context.Context, roomID, messageID
 			return "", http.StatusBadRequest, fmt.Errorf("Gagal menghubungkan MCP server: %v", err)
 		}
 		if err := s.persistRemoteMCP(ctx, cfg, app); err != nil {
+			_ = s.mcpRegistry.UnregisterRemoteMCP(ctx, app.ID)
 			return "", http.StatusInternalServerError, fmt.Errorf("MCP terhubung, tetapi gagal menyimpan konfigurasi terenkripsi: %v", err)
 		}
 		return fmt.Sprintf("✓ **Konektor MCP Terhubung:** **%s** (`%s`) dengan %d tools aktif siap digunakan.", app.Name, app.ID, len(tools)), http.StatusOK, nil
@@ -323,7 +324,11 @@ func (s *Server) processInboxSecretTarget(ctx context.Context, roomID, messageID
 		return fmt.Sprintf("✓ Environment variable `%s` untuk project **%s** berhasil disimpan dengan aman.", envKey, curr.Name), http.StatusOK, nil
 
 	default:
-		encrypted, err := crypto.EncryptStringAES256GCM(secretValue, s.remoteMCPSecret())
+		secret, err := s.remoteMCPSecret()
+		if err != nil {
+			return "", http.StatusInternalServerError, fmt.Errorf("Gagal mengenkripsi kredensial: %v", err)
+		}
+		encrypted, err := crypto.EncryptStringAES256GCM(secretValue, secret)
 		if err != nil {
 			return "", http.StatusInternalServerError, fmt.Errorf("Gagal mengenkripsi kredensial: %v", err)
 		}

@@ -100,6 +100,7 @@ func TestHandleSubmitInboxSecret_MCPConnectAndNoPlaintextInChat(t *testing.T) {
 
 	srv, token := setupTestChatServer(t)
 	srv.mcpRegistry = mcp.NewRegistry()
+	srv.mcpRegistry.SetAllowPrivateRemoteMCP(true)
 	repo := srv.projectStudioRepo
 
 	roomID := db.GenerateUUID()
@@ -218,7 +219,11 @@ func TestHandleSubmitInboxSecret_BrainAndVault(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected encrypted secret stored in secretVault")
 	}
-	decrypted, err := crypto.DecryptStringAES256GCM(rawEnc.(string), srv.remoteMCPSecret())
+	secret, secErr := srv.remoteMCPSecret()
+	if secErr != nil {
+		t.Fatalf("remoteMCPSecret failed: %v", secErr)
+	}
+	decrypted, err := crypto.DecryptStringAES256GCM(rawEnc.(string), secret)
 	if err != nil || decrypted != vpsPass {
 		t.Fatalf("expected decrypted secret %q, got %q (err=%v)", vpsPass, decrypted, err)
 	}

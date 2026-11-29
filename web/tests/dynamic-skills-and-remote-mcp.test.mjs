@@ -37,6 +37,10 @@ test('Dynamic Skills & Remote MCP: Settings UI Modals & Actions', () => {
   assert.ok(viewSrc.includes('data-testid="add-remote-mcp-btn"'), 'Must have Add Remote MCP button')
   assert.ok(viewSrc.includes('data-testid="install-skill-btn"'), 'Must have Install Skill button')
   assert.ok(viewSrc.includes('data-testid="submit-remote-mcp-btn"'), 'Must have Submit Remote MCP button')
+  assert.ok(viewSrc.includes('data-testid="remote-mcp-modal-error"'), 'Must render inline error inside Remote MCP modal')
+  assert.ok(viewSrc.includes('data-testid={`edit-mcp-btn-${app.id}`}'), 'Must have Edit button for connected custom MCP')
+  assert.ok(viewSrc.includes('data-testid={`reconnect-mcp-btn-${app.id}`}'), 'Must have Reconnect button for disconnected/error custom MCP')
+  assert.ok(viewSrc.includes('data-testid={`app-error-${app.id}`}'), 'Must display app.error on error cards')
   assert.ok(viewSrc.includes('data-testid="confirm-remove-mcp-btn"'), 'Must have Confirm Remove MCP button')
   assert.ok(viewSrc.includes('data-testid="submit-install-skill-btn"'), 'Must have Submit Install Skill button')
   assert.ok(viewSrc.includes('data-testid="confirm-uninstall-skill-btn"'), 'Must have Confirm Uninstall Skill button')
@@ -74,6 +78,10 @@ test('Dynamic Skills & Remote MCP: Indonesian Localization Completeness', () => 
     'Uninstall Skill?',
     'Custom MCP',
     'Custom Skill',
+    'Edit & Reconnect MCP Server',
+    'Save & Reconnect',
+    'Reconnect',
+    'Leave blank to keep existing key',
   ]
 
   for (const key of requiredKeys) {

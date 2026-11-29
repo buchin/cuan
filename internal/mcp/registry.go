@@ -14,14 +14,22 @@ import (
 
 // Registry manages the lifecycle of Apps, Skills, Agent bindings, and MCP tools.
 type Registry struct {
-	mu            sync.RWMutex
-	apps          map[string]*App
-	skills        map[string]*Skill
-	agentSkills   map[string]map[string]bool // agentID -> skillID -> enabled
-	tools         map[string]ToolDefinition
-	handlers      map[string]ToolHandler
-	skillsDir     string
-	remoteClients map[string]*Client
+	mu                    sync.RWMutex
+	apps                  map[string]*App
+	skills                map[string]*Skill
+	agentSkills           map[string]map[string]bool // agentID -> skillID -> enabled
+	tools                 map[string]ToolDefinition
+	handlers              map[string]ToolHandler
+	skillsDir             string
+	remoteClients         map[string]*Client
+	allowPrivateRemoteMCP bool
+}
+
+// SetAllowPrivateRemoteMCP configures whether Remote MCP URLs may target private/loopback networks (for tests/local dev).
+func (r *Registry) SetAllowPrivateRemoteMCP(allow bool) {
+	r.mu.Lock()
+	r.allowPrivateRemoteMCP = allow
+	r.mu.Unlock()
 }
 
 var (
@@ -318,6 +326,16 @@ func (r *Registry) DisconnectApp(id string) (*App, error) {
 	app.Account = ""
 	app.ConnectedAt = nil
 	app.Error = ""
+
+	if app.IsCustom {
+		if client, ok := r.remoteClients[id]; ok && client != nil {
+			client.closeSSE()
+			delete(r.remoteClients, id)
+		}
+		if sk, ok := r.skills["skill_"+id]; ok && sk != nil {
+			sk.Enabled = false
+		}
+	}
 
 	copyApp := *app
 	return &copyApp, nil

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/mcp"
 )
 
 // CuanAPIConfig holds connection parameters for the Cuan HTTP API.
@@ -1093,6 +1094,53 @@ func (c *CuanClient) CreateProject(ctx context.Context, name, description, repoU
 func (c *CuanClient) ListApps(ctx context.Context) (map[string]any, error) {
 	return c.getJSONMap(ctx, "/api/v1/apps", "list apps")
 }
+
+// ListRemoteMCPTools lists active tools from connected custom Remote MCP servers.
+func (c *CuanClient) ListRemoteMCPTools(ctx context.Context) ([]mcp.ToolDefinition, error) {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/mcp/remote-tools", nil)
+	if err != nil {
+		return nil, fmt.Errorf("list remote mcp tools: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("list remote mcp tools failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var payload struct {
+		Tools []mcp.ToolDefinition `json:"tools"`
+	}
+	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
+		return nil, fmt.Errorf("unmarshal remote mcp tools: %w", err)
+	}
+	return payload.Tools, nil
+}
+
+// ExecuteRemoteMCPTool invokes a tool on a connected custom Remote MCP server.
+func (c *CuanClient) ExecuteRemoteMCPTool(ctx context.Context, name string, args map[string]any) (*mcp.ToolCallResponse, error) {
+	payload := map[string]any{
+		"name":      name,
+		"arguments": args,
+	}
+	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/mcp/remote-tools/call", payload)
+	if err != nil {
+		return nil, fmt.Errorf("execute remote mcp tool: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errRemoteMCPToolNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("execute remote mcp tool failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var callResp mcp.ToolCallResponse
+	if err := json.Unmarshal(bodyBytes, &callResp); err != nil {
+		return nil, fmt.Errorf("unmarshal remote mcp tool response: %w", err)
+	}
+	return &callResp, nil
+}
+
+var errRemoteMCPToolNotFound = fmt.Errorf("remote mcp tool not found")
 
 // ListSkills lists skills from the running Cuan server.
 func (c *CuanClient) ListSkills(ctx context.Context) (map[string]any, error) {

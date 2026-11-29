@@ -150,6 +150,7 @@ func TestRegisterRemoteMCP(t *testing.T) {
 	defer server.Close()
 
 	reg := NewRegistry()
+	reg.SetAllowPrivateRemoteMCP(true)
 	cfg := ServerConfig{
 		ID:        "mock_tebar",
 		Name:      "Mock Tebar Service",
@@ -209,6 +210,7 @@ func TestRestoreRemoteMCP(t *testing.T) {
 	defer server.Close()
 
 	reg := NewRegistry()
+	reg.SetAllowPrivateRemoteMCP(true)
 
 	// 1. Reachable enabled connector restores as connected
 	app, tools, err := reg.RestoreRemoteMCP(ctx, ServerConfig{
@@ -263,5 +265,46 @@ func TestRestoreRemoteMCP(t *testing.T) {
 	}
 	if disApp.Status != "disconnected" {
 		t.Fatalf("expected status=disconnected, got %+v", disApp)
+	}
+}
+
+func TestRegisterRemoteMCP_UniqueIDAndActiveTools(t *testing.T) {
+	ctx := context.Background()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp/tools" && r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tools": []ToolDefinition{{Name: "tebar_ping", Description: "Ping"}},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	reg := NewRegistry()
+	reg.SetAllowPrivateRemoteMCP(true)
+
+	app1, _, err := reg.RegisterRemoteMCP(ctx, ServerConfig{Name: "Tebar", BaseURL: server.URL})
+	if err != nil {
+		t.Fatalf("first RegisterRemoteMCP failed: %v", err)
+	}
+	app2, _, err := reg.RegisterRemoteMCP(ctx, ServerConfig{Name: "Tebar", BaseURL: server.URL})
+	if err != nil {
+		t.Fatalf("second RegisterRemoteMCP failed: %v", err)
+	}
+	if app1.ID == app2.ID {
+		t.Fatalf("expected unique IDs for distinct connectors, both got %q", app1.ID)
+	}
+	if tools := reg.ListRemoteMCPTools(); len(tools) != 1 || tools[0].Name != "tebar_ping" {
+		t.Fatalf("expected active remote tools, got %+v", tools)
+	}
+	if _, err := reg.DisconnectApp(app1.ID); err != nil {
+		t.Fatalf("DisconnectApp app1 failed: %v", err)
+	}
+	if _, err := reg.DisconnectApp(app2.ID); err != nil {
+		t.Fatalf("DisconnectApp app2 failed: %v", err)
+	}
+	if tools := reg.ListRemoteMCPTools(); len(tools) != 0 {
+		t.Fatalf("expected 0 active remote tools after disconnect, got %+v", tools)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 )
@@ -419,22 +420,33 @@ func normalizeRemoteMCPConfig(cfg ServerConfig) (ServerConfig, error) {
 	if cfg.BaseURL == "" {
 		return cfg, errors.New("base_url is required for remote MCP server")
 	}
+	if err := ValidateRemoteMCPURL(cfg.BaseURL, cfg.AllowPrivateNetwork); err != nil {
+		return cfg, err
+	}
 	cfg.Name = strings.TrimSpace(cfg.Name)
 	if cfg.Name == "" {
 		cfg.Name = "Custom MCP Server"
 	}
 	cfg.ID = strings.TrimSpace(cfg.ID)
-	if cfg.ID == "" {
-		cfg.ID = "mcp_" + toSlug(cfg.Name)
-	}
 	cfg.Description = strings.TrimSpace(cfg.Description)
 	if cfg.Transport == "" {
 		cfg.Transport = TransportHTTP
+	}
+	if cfg.Transport != TransportHTTP && cfg.Transport != TransportSSE {
+		return cfg, fmt.Errorf("unsupported remote MCP transport %q (expected http or sse)", cfg.Transport)
 	}
 	return cfg, nil
 }
 
 func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, tools []ToolDefinition, status, errMsg string) *App {
+	// Remove stale tools from previous registration of the same connector.
+	if existing, ok := r.apps[cfg.ID]; ok && existing != nil {
+		for _, oldCap := range existing.Capabilities {
+			delete(r.tools, oldCap)
+			delete(r.handlers, oldCap)
+		}
+	}
+
 	toolNames := make([]string, 0, len(tools))
 	for _, tool := range tools {
 		tName := tool.Name
@@ -503,8 +515,28 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 	return app
 }
 
+func (r *Registry) uniqueRemoteMCPIDLocked(name string) string {
+	base := "mcp_" + toSlug(name)
+	if _, exists := r.apps[base]; !exists {
+		return base
+	}
+	for i := 2; i < 1000; i++ {
+		candidate := fmt.Sprintf("%s_%d", base, i)
+		if _, exists := r.apps[candidate]; !exists {
+			return candidate
+		}
+	}
+	return fmt.Sprintf("%s_%d", base, time.Now().UnixNano())
+}
+
 // RegisterRemoteMCP connects to an external MCP server, discovers its tools, and wires them into the registry.
 func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*App, []ToolDefinition, error) {
+	r.mu.RLock()
+	if !cfg.AllowPrivateNetwork && r.allowPrivateRemoteMCP {
+		cfg.AllowPrivateNetwork = true
+	}
+	r.mu.RUnlock()
+
 	cfg, err := normalizeRemoteMCPConfig(cfg)
 	if err != nil {
 		return nil, nil, err
@@ -513,10 +545,17 @@ func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*Ap
 	client := NewClient(cfg)
 	tools, err := client.DiscoverTools(ctx)
 	if err != nil {
+		client.closeSSE()
 		return nil, nil, fmt.Errorf("failed to discover tools from MCP server %s: %w", cfg.BaseURL, err)
 	}
 
 	r.mu.Lock()
+	if cfg.ID == "" {
+		cfg.ID = r.uniqueRemoteMCPIDLocked(cfg.Name)
+	}
+	if prevClient, ok := r.remoteClients[cfg.ID]; ok && prevClient != nil && prevClient != client {
+		prevClient.closeSSE()
+	}
 	app := r.storeRemoteMCPAppLocked(cfg, client, tools, "connected", "")
 	r.mu.Unlock()
 
@@ -526,9 +565,18 @@ func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*Ap
 // RestoreRemoteMCP reloads a persisted remote MCP connector at startup.
 // If the remote endpoint is unreachable, it records the connector with status "error" instead of omitting it.
 func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App, []ToolDefinition, error) {
+	r.mu.RLock()
+	if !cfg.AllowPrivateNetwork && r.allowPrivateRemoteMCP {
+		cfg.AllowPrivateNetwork = true
+	}
+	r.mu.RUnlock()
+
 	cfg, err := normalizeRemoteMCPConfig(cfg)
 	if err != nil {
 		return nil, nil, err
+	}
+	if cfg.ID == "" {
+		cfg.ID = "mcp_" + toSlug(cfg.Name)
 	}
 
 	if !cfg.Enabled {
@@ -541,6 +589,7 @@ func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App
 	client := NewClient(cfg)
 	tools, err := client.DiscoverTools(ctx)
 	if err != nil {
+		client.closeSSE()
 		r.mu.Lock()
 		app := r.storeRemoteMCPAppLocked(cfg, nil, nil, "error", err.Error())
 		r.mu.Unlock()
@@ -552,6 +601,51 @@ func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App
 	r.mu.Unlock()
 
 	return app, tools, nil
+}
+
+// ListRemoteMCPTools returns all tool definitions belonging to currently connected custom Remote MCP apps.
+func (r *Registry) ListRemoteMCPTools() []ToolDefinition {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	seen := make(map[string]bool)
+	var tools []ToolDefinition
+	for _, app := range r.apps {
+		if app == nil || !app.IsCustom || app.Status != "connected" {
+			continue
+		}
+		for _, capName := range app.Capabilities {
+			if seen[capName] {
+				continue
+			}
+			if def, ok := r.tools[capName]; ok {
+				seen[capName] = true
+				tools = append(tools, def)
+			}
+		}
+	}
+	sort.Slice(tools, func(i, j int) bool {
+		return tools[i].Name < tools[j].Name
+	})
+	return tools
+}
+
+// IsRemoteMCPTool reports whether toolName belongs to a currently connected custom Remote MCP app.
+func (r *Registry) IsRemoteMCPTool(toolName string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	for _, app := range r.apps {
+		if app == nil || !app.IsCustom || app.Status != "connected" {
+			continue
+		}
+		for _, capName := range app.Capabilities {
+			if capName == toolName {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // UnregisterRemoteMCP disconnects a remote MCP connector and unregisters its tools.
@@ -569,6 +663,9 @@ func (r *Registry) UnregisterRemoteMCP(ctx context.Context, appID string) error 
 		delete(r.handlers, cap)
 	}
 	delete(r.apps, appID)
+	if client, ok := r.remoteClients[appID]; ok && client != nil {
+		client.closeSSE()
+	}
 	delete(r.remoteClients, appID)
 
 	companionSkillID := "skill_" + appID
