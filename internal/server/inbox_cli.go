@@ -220,6 +220,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	}
 	crmSnapshot := ""
 	chatSession := ""
+	chatSessionAttached := false
+	chatSessionReason := "mode_not_applicable"
+	if normHarness != "" && normHarness != "agy" && normHarness != "antigravity" {
+		chatSessionReason = "unsupported_harness"
+	}
 	if (normHarness == "" || normHarness == "agy" || normHarness == "antigravity") && coordinator && !regenerate && !proposalDecision && !reconcileRetry && !analysisRecovery && !directCoordinator && !formatRepair {
 		snapshotPath, cleanup, setupErr := s.prepareInboxCRMSnapshot(ctx)
 		if setupErr != nil {
@@ -229,9 +234,28 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		crmSnapshot = snapshotPath
 
 		chatSessionPath, chatCleanup, chatErr := s.prepareInboxChatSession(ctx, workspace, crmSnapshot)
-		if chatErr == nil && chatSessionPath != "" {
+		if chatErr != nil {
+			chatSessionReason = "session_prepare_failed"
+			trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
+			log.Printf("inbox chat session prepare failed room=%s request=%s err=%v", trace.RoomID, trace.RequestID, chatErr)
+			if step != nil {
+				step("chat_session", fmt.Sprintf("Authenticated chat MCP session could not be prepared (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
+			}
+		} else if chatSessionPath == "" {
+			chatSessionReason = diagnoseInboxChatSessionPrereqs(ctx, s.authSvc != nil)
+			if chatSessionReason == "" {
+				chatSessionReason = "unknown"
+			}
+			trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
+			log.Printf("inbox chat session skipped room=%s request=%s reason=%s", trace.RoomID, trace.RequestID, chatSessionReason)
+			if step != nil {
+				step("chat_session", fmt.Sprintf("Authenticated chat MCP session skipped (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
+			}
+		} else {
 			defer chatCleanup()
 			chatSession = chatSessionPath
+			chatSessionAttached = true
+			chatSessionReason = "attached"
 		}
 	}
 	if crmSnapshot != "" && chatSession == "" {
@@ -294,12 +318,21 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if toolFreeReview {
 		system += "\nThis is a tool-free evaluation of the supplied snapshot. All necessary saved guidance and evidence are already included as data. Do not read AGENTS.md, files, repositories, account sessions, MCP tools or search sources to initialize this stage. Return only the evaluation JSON; the native finish/format-response operation is the only allowed provider tool. Missing facts must be reported as gaps for the coordinator, not investigated in this review turn.\n"
 	}
-	input := inboxResponseInput{PromptBytes: len(system), ContextBytes: len(prompt)}
+	selectedModel, _ := ctx.Value(inboxModelKey{}).(string)
+	rejectionReason := ""
+	input := inboxResponseInput{
+		PromptBytes:         len(system),
+		ContextBytes:        len(prompt),
+		ChatSessionAttached: chatSessionAttached,
+		ChatSessionReason:   chatSessionReason,
+		RejectionReason:     &rejectionReason,
+	}
 	if formatRepair {
 		input.ContextBytes = 0
 		input.CandidateBytes = len(formatCandidate)
 	}
 	traceInboxResponseInput(step, phase, input)
+	traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, "")
 	finishTrace := traceInboxResponseStage(parentStageContext, ctx, phase, normHarness, release, input)
 	defer func() { finishTrace(failureResult != "") }()
 	validateReply := func(reply string) (string, string) {
@@ -630,6 +663,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			_ = agent.PrepareAntigravitySettings(home, executionWorkspace)
 		}
 		if err := agent.PrepareAntigravityReadOnlyPermissions(home); err != nil {
+			rejectionReason = "permissions_prepare_failed"
+			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			return "", "The agent's chat permissions could not be prepared. Your message is saved; no provider process was started."
 		}
 	}
@@ -663,6 +698,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			}
 		}
 		if err != nil {
+			rejectionReason = "sandbox_unavailable"
+			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			return "", "The chat sandbox is unavailable. Your message is saved. Check the server sandbox setup; unrestricted execution was not attempted."
 		}
 	}
@@ -790,6 +827,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 		alreadyRepaired, _ := ctx.Value(inboxSchemaRetryKey{}).(bool)
 		if coordinator && reason == "tool_permission_denied" && !analysisRecovery && !alreadyRepaired && ctx.Err() == nil && runErr == nil && !runtime.invalid && !runtime.overflow {
+			rejectionReason = reason
+			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			finishTrace(true)
 			if step != nil {
 				step("analysis_recovery", "A tool was denied. Recovering a response to the original request; rejected actions are not replayed.")
@@ -801,6 +840,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			return s.executeInboxCLIWithSafety(repairCtx, name, harness, prompt, home, workspace, step, nil, attachmentPaths...)
 		}
 		if (coordinator || snapshotReview) && reason == "coordinator_invalid" && !alreadyRepaired && ctx.Err() == nil && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow && len(rejectedReply) <= 40000 {
+			rejectionReason = reason
+			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			finishTrace(true)
 			if step != nil {
 				step("response_recovery", "Repairing the completed reply's format without repeating investigation or applying the rejected response.")
@@ -814,6 +855,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			return output, err
 		}
 		if coordinator && (reason == "tool_budget_exceeded" || reason == "empty_response" || (runtime.toolFailures > 0 && failure != "")) && !alreadyRepaired && ctx.Err() == nil && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow {
+			rejectionReason = reason
+			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			finishTrace(true)
 			if step != nil {
 				if reason == "tool_budget_exceeded" {
@@ -864,6 +907,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			}
 		}
 		log.Printf("inbox runtime result rejected reason=%s bytes=%d events=%d tool_failures=%d", reason, runtime.bytes, runtime.events, runtime.toolFailures)
+		if reason != "" {
+			rejectionReason = reason
+			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
+		}
 		// A provider that ended its own turn on a deadline is a slow-capacity
 		// signal, not a Cuan cancellation and not a user error. Let another
 		// permitted account or model answer the same turn instead of failing it,

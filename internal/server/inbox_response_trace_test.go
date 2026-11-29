@@ -128,3 +128,45 @@ func TestInboxRuntimeSummaryContainsOnlyCorrelatedCounters(t *testing.T) {
 		t.Fatal("missing counters or private content in summary", line)
 	}
 }
+
+func TestInboxExecutionMetadataRecordsHarnessModelChatSessionAndRejection(t *testing.T) {
+	var kind, value string
+	traceInboxExecutionMetadata(func(k, v string) { kind, value = k, v }, "analysis", "agy", "gemini-3.8-flash-medium", true, "attached", "tool_permission_denied")
+	if kind != "execution_metadata" {
+		t.Fatalf("expected execution_metadata step kind, got %q", kind)
+	}
+	for _, want := range []string{"harness=agy", "model=gemini-3.8-flash-medium", "chat_session_attached=true", "chat_session_reason=attached", "rejection_reason=tool_permission_denied"} {
+		if !strings.Contains(value, want) {
+			t.Fatalf("expected %q in execution_metadata %q", want, value)
+		}
+	}
+
+	var output bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+
+	ctx := context.WithValue(context.Background(), inboxRequestTraceKey{}, inboxRequestTrace{RequestID: "req-meta", RoomID: "room-meta", AgentID: "agent-meta"})
+	stage := context.WithValue(ctx, inboxModelKey{}, "gemini-3.8-flash-medium")
+	rejection := "tool_permission_denied"
+	finish := traceInboxResponseStage(ctx, stage, "analysis", "agy", "rel-1", inboxResponseInput{
+		PromptBytes:         100,
+		ContextBytes:        50,
+		ChatSessionAttached: false,
+		ChatSessionReason:   "session_prepare_failed",
+		RejectionReason:     &rejection,
+	})
+	finish(true)
+
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 stage trace lines, got %d: %s", len(lines), output.String())
+	}
+	var finished inboxResponseStageRecord
+	if err := json.Unmarshal([]byte(lines[1][strings.IndexByte(lines[1], '{'):]), &finished); err != nil {
+		t.Fatal(err)
+	}
+	if finished.Provider != "agy" || finished.RequestedModel != "gemini-3.8-flash-medium" || finished.ChatSessionAttached || finished.ChatSessionReason != "session_prepare_failed" || finished.RejectionReason != "tool_permission_denied" {
+		t.Fatalf("unexpected finished stage record: %+v", finished)
+	}
+}

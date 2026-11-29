@@ -131,3 +131,47 @@ func TestInboxRuntimeStream_AllowsAllNativeMCPTools(t *testing.T) {
 		}
 	}
 }
+
+func TestInboxChatSession_PrereqDiagnosisAndTraceOnMissingOwner(t *testing.T) {
+	if got := diagnoseInboxChatSessionPrereqs(context.Background(), true); got != "missing_trace" {
+		t.Fatalf("expected missing_trace, got %q", got)
+	}
+	ctx := context.WithValue(context.Background(), inboxRequestTraceKey{}, inboxRequestTrace{RequestID: "req-1"})
+	if got := diagnoseInboxChatSessionPrereqs(ctx, true); got != "missing_room_id" {
+		t.Fatalf("expected missing_room_id, got %q", got)
+	}
+	ctx = context.WithValue(context.Background(), inboxRequestTraceKey{}, inboxRequestTrace{RoomID: "room-1"})
+	if got := diagnoseInboxChatSessionPrereqs(ctx, true); got != "missing_request_id" {
+		t.Fatalf("expected missing_request_id, got %q", got)
+	}
+	ctx = context.WithValue(context.Background(), inboxRequestTraceKey{}, inboxRequestTrace{RoomID: "room-1", RequestID: "req-1"})
+	if got := diagnoseInboxChatSessionPrereqs(ctx, true); got != "missing_owner" {
+		t.Fatalf("expected missing_owner, got %q", got)
+	}
+	ctx = context.WithValue(ctx, tasteMemberKey{}, "owner-1")
+	if got := diagnoseInboxChatSessionPrereqs(ctx, false); got != "auth_service_unavailable" {
+		t.Fatalf("expected auth_service_unavailable, got %q", got)
+	}
+	if got := diagnoseInboxChatSessionPrereqs(ctx, true); got != "" {
+		t.Fatalf("expected empty reason when all prereqs satisfied, got %q", got)
+	}
+
+	s, _ := setupTestChatServer(t)
+	s.cfg.Environment = "staging"
+	home := t.TempDir()
+	workspace := t.TempDir()
+	var steps []string
+	// Missing tasteMemberKey should trigger explicit chat_session skip trace + execution_metadata, not silent fallback.
+	noOwnerCtx := context.WithValue(context.Background(), inboxRequestTraceKey{}, inboxRequestTrace{RoomID: "room-trace", RequestID: "req-trace", AgentID: "agent_cuan"})
+	_, _ = s.executeInboxCLIWithSafety(noOwnerCtx, "Coordinator", "agy", "Cek inbox", home, workspace, func(k, v string) {
+		steps = append(steps, k+":"+v)
+	}, nil)
+
+	joined := strings.Join(steps, "\n")
+	if !strings.Contains(joined, "chat_session:") || !strings.Contains(joined, "missing_owner") {
+		t.Fatalf("expected chat_session skip diagnostic with missing_owner in steps, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "execution_metadata:") || !strings.Contains(joined, "harness=agy") || !strings.Contains(joined, "chat_session_attached=false") {
+		t.Fatalf("expected execution_metadata step with harness and chat_session_attached=false, got:\n%s", joined)
+	}
+}

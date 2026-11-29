@@ -272,12 +272,53 @@ func applyChatProfileReadDeny(settings map[string]json.RawMessage, home string) 
 		}
 	}
 	seen := map[string]bool{}
-	for _, rule := range denied {
-		seen[rule] = true
-	}
+	legacyGeminiRule := "read_file(" + filepath.Join(home, ".gemini") + ")"
+	var filtered []string
 	changed := false
-	for _, dir := range []string{".gemini", ".cuan", ".ssh", ".claude", ".codex"} {
-		rule := "read_file(" + filepath.Join(home, dir) + ")"
+	for _, rule := range denied {
+		if rule == legacyGeminiRule {
+			changed = true
+			continue
+		}
+		if !seen[rule] {
+			seen[rule] = true
+			filtered = append(filtered, rule)
+		}
+	}
+	denied = filtered
+	// Narrow .gemini deny rules to sensitive credential and session-state paths so
+	// MCP tool schemas under .gemini/antigravity-cli/mcp/ remain readable via read_file.
+	sensitivePaths := []string{
+		".cuan",
+		".ssh",
+		".claude",
+		".codex",
+		filepath.Join(".gemini", "oauth_creds.json"),
+		filepath.Join(".gemini", "google_accounts.json"),
+		filepath.Join(".gemini", "config"),
+		filepath.Join(".gemini", "antigravity-cli", "antigravity-oauth-token"),
+		filepath.Join(".gemini", "antigravity-cli", "google_credentials"),
+		filepath.Join(".gemini", "antigravity-cli", "auth.json"),
+		filepath.Join(".gemini", "antigravity-cli", "settings.json"),
+		filepath.Join(".gemini", "antigravity-cli", "mcp_config.json"),
+		filepath.Join(".gemini", "antigravity-cli", "brain"),
+		filepath.Join(".gemini", "antigravity-cli", "conversations"),
+		filepath.Join(".gemini", "antigravity-cli", "conversation_summaries.db"),
+		filepath.Join(".gemini", "antigravity-cli", "conversation_summaries.db-shm"),
+		filepath.Join(".gemini", "antigravity-cli", "conversation_summaries.db-wal"),
+		filepath.Join(".gemini", "antigravity-cli", "history.jsonl"),
+		filepath.Join(".gemini", "antigravity-cli", "implicit"),
+		filepath.Join(".gemini", "antigravity-cli", "jetbox_summaries_proto.pb"),
+		filepath.Join(".gemini", "antigravity-cli", "jetski_state.pbtxt"),
+		filepath.Join(".gemini", "antigravity-cli", "log"),
+		filepath.Join(".gemini", "antigravity-cli", "cache"),
+		filepath.Join(".gemini", "antigravity-cli", "presence"),
+		filepath.Join(".gemini", "antigravity-cli", "annotations"),
+		filepath.Join(".gemini", "antigravity-cli", "crashes"),
+		filepath.Join(".gemini", "antigravity-cli", "installation_id"),
+	}
+	for _, rel := range sensitivePaths {
+		rule := "read_file(" + filepath.Join(home, rel) + ")"
 		if !seen[rule] {
 			denied = append(denied, rule)
 			seen[rule] = true
