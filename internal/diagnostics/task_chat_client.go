@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,20 +24,20 @@ func loadTaskSessionCapability() (taskcli.Capability, error) {
 		path := strings.TrimSpace(os.Getenv("CUAN_TASK_CAPABILITY_FILE"))
 		info, err := os.Stat(path)
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-			return taskcli.Capability{}, errors.New("task capability is unavailable or not private")
+			return taskcli.Capability{}, fmt.Errorf("task capability is unavailable or not private: %w", taskSessionOwnerWriteError())
 		}
 		raw, err = os.ReadFile(path)
 		if err != nil {
-			return taskcli.Capability{}, errors.New("cannot read task capability")
+			return taskcli.Capability{}, fmt.Errorf("cannot read task capability: %w", taskSessionOwnerWriteError())
 		}
 	}
 	var capData taskcli.Capability
 	if err := json.Unmarshal(raw, &capData); err != nil || capData.Token == "" || capData.TaskID == "" {
-		return taskcli.Capability{}, errors.New("invalid task capability")
+		return taskcli.Capability{}, fmt.Errorf("invalid task capability: %w", taskSessionOwnerWriteError())
 	}
 	u, err := url.Parse(capData.API)
 	if err != nil || u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
-		return taskcli.Capability{}, errors.New("task capability requires a loopback API")
+		return taskcli.Capability{}, fmt.Errorf("task capability requires a loopback API: %w", taskSessionOwnerWriteError())
 	}
 	return capData, nil
 }
