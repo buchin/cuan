@@ -19,6 +19,7 @@ const extraContacts=[
   {id:'c-azizoke',conversation_id:'c-azizoke',name:'azizoke 2022-05-30 09:30:43',type:'customer',email:'azizoke@example.test',unread_count:0,status:'offline',last_message:'Email lama kenapa sob',updated_at:now,task_count:0,active_tasks:0},
   {id:'c-anon',conversation_id:'c-anon',name:'Visitor #3f8a91',type:'customer',email:'',unread_count:0,status:'offline',last_message:'Tanya produk kak',updated_at:now,task_count:0,active_tasks:0},
   {id:'c-agent',conversation_id:'c-agent',name:'Penyederhanaan Timeline Task Chat',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Termasuk posisi judul task lain sejajar itu...',updated_at:now,task_count:1,active_tasks:1,active_substage:'Checking result'},
+  {id:'c-qa-isolated',conversation_id:'c-qa-isolated',name:'QA Isolated Test Room',type:'agent',agent_id:'agent_cuan',avatar:'🤖',actor_type:'task_session',actor_handle:'@qa',created_by_task_id:'work',unread_count:0,status:'online',last_message:'Halo @cuan, uji percakapan terisolasi.',updated_at:now,task_count:0,active_tasks:0},
   {id:'c-review',conversation_id:'c-review',name:'Peringatan Kapasitas Server',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Hasil optimasi selesai diperiksa.',updated_at:now,task_count:1,active_tasks:0,review_tasks:1},
   {id:'c-queued',conversation_id:'c-queued',name:'Pindahkan Tombol New Work',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'The work is queued waiting for the active project task to complete.',updated_at:now,task_count:1,queued_tasks:1,active_tasks:0},
   {id:'c-queued-review',conversation_id:'c-queued-review',name:'Perbaiki Validasi Respons Review',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Pekerjaan masuk dalam antrean',updated_at:now,task_count:2,queued_tasks:1,review_tasks:1,active_tasks:0,active_substage:'Queued'},
@@ -186,7 +187,7 @@ function Scene(){
   if(location.pathname.startsWith('/studio')){
     return React.createElement('div',{className:'h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background'},React.createElement(StudioView,{agentSetup:'ready',hasProject:true,firstGoal:false,onAccepted:noop}))
   }
-  const active=location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):contact
+  const active=location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):contact
   return React.createElement(InboxView,{contacts:contactsList,agents,activeContact:active,initialMode:'chat'})
 }
 function AppFixture(){
@@ -233,6 +234,7 @@ try{
      return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
    }
    else if(pathname.endsWith('/auth/me'))data={user:{id:'owner',email:'owner@example.test',name:'Owner',role:'owner'}}
+   else if(pathname.endsWith('/chat/contacts')||pathname.endsWith('/chat/conversations'))data={contacts:contactsList}
    else if(pathname.endsWith('/messages')&&route.request().method()==='POST'){
      let body={}
      try{body=route.request().postDataJSON()||{}}catch{}
@@ -275,7 +277,14 @@ try{
      const reqId=match?match[1]:null
      const matchedContact=reqId?(contactsList.find(c=>c.id===reqId||c.conversation_id===reqId)||contact):contact
      const activeRequests=reqId==='c-agent'?[{request_id:'req-typing-dots',message_id:'source',agent_id:'agent_cuan',state:'running',created_at:now,started_at:now,steps:[]}]:[]
-     data={messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,contact:matchedContact,requests:activeRequests}
+     if(reqId==='c-qa-isolated'){
+       data={messages:[
+         message('qa-msg-1','Halo @cuan, uji percakapan terisolasi.',{room_id:'c-qa-isolated',sender_type:'visitor',author_type:'user',author_id:'task_qa:work',author_name:'@qa',actor_type:'task_session',actor_handle:'@qa',source_task_id:'work',is_internal:false}),
+         message('qa-reply-1','Halo @qa, room uji terisolasi aktif dan siap diuji.',{room_id:'c-qa-isolated',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
+       ],tasks:[],contact:matchedContact,requests:[]}
+     }else{
+       data={messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,contact:matchedContact,requests:activeRequests}
+     }
    }
    else if(pathname==='/api/v1/tasks/work'){
     if(page.url().includes('/sessions/')&&sessionLoading){sessionLoading=false;await new Promise(resolve=>{releaseSession=resolve})}
@@ -425,6 +434,7 @@ try{
       if (await sysNoticeItem.count() > 0) {
         assert.equal(await sysNoticeItem.locator('[data-testid="unread-micro-dot"]').count(), 0, 'System notice contact must not have unread micro dot')
       }
+      assert.ok(await page.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Mobile contacts must display @qa actor badge on isolated task-session room')
       await page.screenshot({path:path.join(output,'inbox-mobile-contacts-390-light.png')})
       await page.evaluate(()=>document.documentElement.classList.add('dark'))
       await page.screenshot({path:path.join(output,'inbox-mobile-contacts-390-dark.png')})
@@ -479,6 +489,7 @@ try{
     assert.equal(await desktopQueuedItem.locator('circle[stroke-dasharray="2.5 1.5"]').count(), 0, 'Desktop queued item must not show dashed amber ring')
     assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Desktop list must fall back to last_message for idle contact')
     assert.equal(await desktopNav.locator('[data-testid="inbox-unread-badge-rail"]').count(), 0, 'Desktop navigation rail must have no unread badge for system notices')
+    assert.ok(await page.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Desktop sidebar must display @qa actor badge on isolated task-session room')
     await page.screenshot({path:path.join(output,`inbox-desktop-monogram-${width}.png`)})
   }
   // Tasks live in the composer disclosure, not as duplicate chat cards.
@@ -1260,7 +1271,13 @@ try{
   await page.getByText('/followup').waitFor({ state: 'visible', timeout: 5000 })
   await page.keyboard.press('Escape')
 
-  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true})
+  // Verify isolated @qa task-session room header and message actor badge
+  await page.goto(new URL('/inbox/c-qa-isolated', origin).href, { waitUntil: 'domcontentloaded' })
+  await page.locator('[data-testid="header-task-actor-badge"]:has-text("@qa")').waitFor({ state: 'visible', timeout: 10000 })
+  await page.locator('[data-testid="message-task-actor-label"]:has-text("@qa")').waitFor({ state: 'visible', timeout: 10000 })
+  await page.screenshot({ path: path.join(output, `task-session-actor-${width}.png`) })
+
+  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true})
   await context.close()
   await browser.close()
   browser=null

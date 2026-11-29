@@ -832,6 +832,10 @@ func (s *Server) routes() {
 	s.router.Post("/api/v1/task-agent/{id}", s.handleTaskAgent)
 	s.router.Post("/api/v1/task-agent/{id}/push", s.handleTaskAgent)
 	s.router.Post("/api/v1/task-agent/{id}/publish", s.handleTaskAgent)
+	s.router.Get("/api/v1/task-agent/{id}/chat/conversations", s.handleTaskAgentChatList)
+	s.router.Post("/api/v1/task-agent/{id}/chat/conversations", s.handleTaskAgentChatCreate)
+	s.router.Get("/api/v1/task-agent/{id}/chat/conversations/{roomID}/messages", s.handleTaskAgentChatMessages)
+	s.router.Post("/api/v1/task-agent/{id}/chat/conversations/{roomID}/messages", s.handleTaskAgentChatSendMessage)
 	s.router.Get("/api/v1/projects/{id}/terminal/git-credentials", s.handleProjectTerminalGitCredentials)
 	s.router.With(auth.Middleware(s.authSvc)).Post("/api/v1/projects/{id}/terminal/rotate-git-token", s.handleProjectTerminalRotateGitToken)
 

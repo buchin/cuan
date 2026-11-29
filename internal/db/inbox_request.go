@@ -101,7 +101,7 @@ func (r *SQLProjectStudioRepository) AcceptInboxRequest(ctx context.Context, q I
 		}
 		return old, false, tx.Commit()
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO project_messages(id,room_id,author_type,author_id,author_name,content,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$7)`, m.ID, m.RoomID, m.AuthorType, m.AuthorID, m.AuthorName, m.Content, m.CreatedAt)
+	_, err = tx.ExecContext(ctx, `INSERT INTO project_messages(id,room_id,author_type,author_id,author_name,actor_type,actor_handle,source_task_id,content,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)`, m.ID, m.RoomID, m.AuthorType, m.AuthorID, m.AuthorName, m.ActorType, m.ActorHandle, m.SourceTaskID, m.Content, m.CreatedAt)
 	if err != nil {
 		return q, false, err
 	}

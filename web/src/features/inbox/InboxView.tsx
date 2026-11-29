@@ -862,6 +862,18 @@ export function InboxView({
             activeContact.avatar = data.contact.avatar
             updatedMeta = true
           }
+          if (activeContact.actor_type !== data.contact.actor_type) {
+            activeContact.actor_type = data.contact.actor_type
+            updatedMeta = true
+          }
+          if (activeContact.actor_handle !== data.contact.actor_handle) {
+            activeContact.actor_handle = data.contact.actor_handle
+            updatedMeta = true
+          }
+          if (activeContact.created_by_task_id !== data.contact.created_by_task_id) {
+            activeContact.created_by_task_id = data.contact.created_by_task_id
+            updatedMeta = true
+          }
           if (updatedMeta) {
             onContactUpdated?.()
           }
@@ -2034,6 +2046,14 @@ export function InboxView({
                       {isInternalNote && !imageBubble && (msgContent.trim() || !(msg.attachments?.length || msg.attachment_url)) && (
                         <div className="-ml-3 -mt-2 -mb-1 w-fit"><InternalVisibility /></div>
                       )}
+                      {msg.actor_type === 'task_session' && (
+                        <div
+                          data-testid="message-task-actor-label"
+                          className="mb-1 text-[11px] font-medium leading-none text-muted-foreground"
+                        >
+                          {msg.actor_handle || '@qa'}
+                        </div>
+                      )}
                       {msg.approval_title && !msg.approval_plan && (
                         <p className="mb-2 text-xs font-medium">
                           {t(msg.approval_accepted ? 'Approved' : msg.plan_deferred ? 'Saved for later' : 'Needs approval')}
@@ -2528,6 +2548,14 @@ export function InboxView({
                     <h2 className="truncate text-base font-semibold leading-tight text-foreground">
                       {contactDisplayName || activeContact.name}
                     </h2>
+                    {activeContact.actor_type === 'task_session' && (
+                      <span
+                        data-testid="header-task-actor-badge"
+                        className="w-fit shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                      >
+                        {activeContact.actor_handle || '@qa'}
+                      </span>
+                    )}
                     {activeContact.type === 'customer' && activeContact.email && (
                       <div className="flex items-center gap-1 min-w-0" data-testid="customer-email-header">
                         <span className="text-muted-foreground text-xs hidden sm:inline" aria-hidden="true">·</span>

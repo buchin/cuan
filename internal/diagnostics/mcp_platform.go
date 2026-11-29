@@ -864,6 +864,9 @@ type InboxConversation struct {
 
 // ListInboxConversations lists customer chat sessions and project rooms.
 func ListInboxConversations(ctx context.Context, projectID string, limit int) (any, error) {
+	if boundTaskSession() {
+		return listTaskSessionConversations(ctx, projectID, limit)
+	}
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -949,6 +952,9 @@ func GetInboxMessages(ctx context.Context, roomID string, limit int) (any, error
 	roomID = strings.TrimSpace(roomID)
 	if roomID == "" {
 		return nil, fmt.Errorf("room_id is required")
+	}
+	if boundTaskSession() {
+		return getTaskSessionMessages(ctx, roomID, limit)
 	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
 		return client.GetConversationSnapshot(ctx, roomID, limit)
@@ -1469,8 +1475,8 @@ func ToggleAgentSkill(ctx context.Context, agentID, skillID string, enabled bool
 
 // CreateInboxConversation creates a new discussion room or agent topic conversation.
 func CreateInboxConversation(ctx context.Context, agentID, projectID, title string) (any, error) {
-	if err := taskSessionOwnerWriteError(); err != nil {
-		return nil, err
+	if boundTaskSession() {
+		return createTaskSessionConversation(ctx, agentID, projectID, title)
 	}
 
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
@@ -1587,10 +1593,6 @@ func CreateInboxConversationWithTask(ctx context.Context, projectID, title, inst
 
 // SendInboxMessage sends a user message to an inbox conversation and optionally waits for the agent's reply.
 func SendInboxMessage(ctx context.Context, roomID, message string, waitForReply bool, waitSeconds int) (any, error) {
-	if err := taskSessionOwnerWriteError(); err != nil {
-		return nil, err
-	}
-
 	roomID = strings.TrimSpace(roomID)
 	if roomID == "" {
 		return nil, fmt.Errorf("room_id is required")
@@ -1598,6 +1600,9 @@ func SendInboxMessage(ctx context.Context, roomID, message string, waitForReply 
 	message = strings.TrimSpace(message)
 	if message == "" {
 		return nil, fmt.Errorf("message is required")
+	}
+	if boundTaskSession() {
+		return sendTaskSessionMessage(ctx, roomID, message, waitForReply, waitSeconds)
 	}
 
 	client := GetCuanClient()

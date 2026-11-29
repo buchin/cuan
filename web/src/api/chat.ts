@@ -23,6 +23,9 @@ export interface ChatContact {
   product?: string
   guest_uuid?: string
   conversation_id: string
+  actor_type?: string
+  actor_handle?: string
+  created_by_task_id?: string
   unread_count: number
   last_message?: string
   last_message_at?: string
@@ -113,6 +116,9 @@ export interface ChatMessage {
   author_type: 'user' | 'agent' | 'system'
   author_id?: string
   author_name: string
+  actor_type?: string
+  actor_handle?: string
+  source_task_id?: string
   message: string
   content?: string
   product?: string
