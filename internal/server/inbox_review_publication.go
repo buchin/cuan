@@ -377,6 +377,68 @@ func publicationGapFinding(observed *reviewPublication) string {
 	return "Bukti rilis hasil pekerjaan belum lengkap."
 }
 
+var publicationJargonTerms = []string{
+	"branch tugas",
+	"belum masuk ke branch",
+	"rilis aktif",
+	"auto-apply",
+	"merge conflict",
+}
+
+func isPublicationGapText(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	for _, term := range []string{
+		"belum berjalan di produksi",
+		"belum tayang",
+		"belum aktif di produksi",
+		"proses rilisnya belum tuntas",
+		"rilis hasil yang diperiksa belum tuntas",
+		"bukti rilis hasil pekerjaan belum lengkap",
+		"penayangannya masih tertahan",
+		"branch tugas",
+		"rilis aktif",
+	} {
+		if strings.Contains(lower, term) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizePublicationJargon removes internal git/release jargon (such as "branch tugas"
+// or "rilis aktif") from user-facing publication status messages in Inbox.
+func sanitizePublicationJargon(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	hasJargon := false
+	for _, term := range publicationJargonTerms {
+		if strings.Contains(lower, term) {
+			hasJargon = true
+			break
+		}
+	}
+	if !hasJargon {
+		return trimmed
+	}
+	for _, sep := range []string{", tetapi ", ", namun ", ". Tetapi ", ". Namun "} {
+		if idx := strings.Index(lower, sep); idx > 0 {
+			tail := lower[idx:]
+			for _, term := range publicationJargonTerms {
+				if strings.Contains(tail, term) {
+					return strings.TrimSpace(trimmed[:idx]) + ", tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi."
+				}
+			}
+		}
+	}
+	return "Perubahan sudah lolos pemeriksaan, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi."
+}
+
 func missingManagedSourceCorrection(decision inboxReviewEvaluation, observed *reviewPublication) bool {
 	return decision.Decision == "revise" && decision.RequestedOutcome != "needs_input" &&
 		decision.ManagerAction != "wait" && decision.ManagerAction != "needs_owner" && decision.Revision != "" &&

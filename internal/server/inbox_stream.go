@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -183,7 +184,81 @@ func (s *Server) inboxLinkedTasks(ctx context.Context, room string, requestSets 
 	if err := s.projectInboxTaskReviews(ctx, items, requests, time.Now().UTC()); err != nil {
 		return nil, err
 	}
+	s.projectTaskPublicationStatus(ctx, items)
 	return items, nil
+}
+
+func (s *Server) projectTaskPublicationStatus(ctx context.Context, items []*task.TaskItemResponse) {
+	if s.projectSvc == nil || len(items) == 0 {
+		return
+	}
+	autoDeployByProject := map[string]bool{}
+	deployStateByProject := map[string]string{}
+	for _, item := range items {
+		if item == nil || item.ProjectID == "" || item.Status == "cancelled" || item.Status == "canceled" {
+			continue
+		}
+		if item.ExecutionCategory != "" && item.ExecutionCategory != task.ExecutionCategoryCode {
+			continue
+		}
+		autoDeploy, cached := autoDeployByProject[item.ProjectID]
+		if !cached {
+			if p, err := s.projectSvc.Get(ctx, item.ProjectID); err == nil && p != nil {
+				autoDeploy = project.SettingsFromMetadata(p.Metadata).IsAutoDeployEnabled()
+			}
+			autoDeployByProject[item.ProjectID] = autoDeploy
+		}
+		if !autoDeploy {
+			continue
+		}
+		if item.Launch != nil && item.Launch.Kind == "native_release" &&
+			(item.Launch.State == "queued" || item.Launch.State == "claimed" || item.Launch.State == "started") {
+			if item.Launch.State == "started" || (item.LatestAttempt != nil && item.LatestAttempt.Status == task.AttemptStatusRunning) {
+				item.PublicationStatus = "deploying"
+			} else {
+				item.PublicationStatus = "pending"
+			}
+			continue
+		}
+		if item.Status != task.TaskStatusDone || strings.Contains(item.CompleteNote, "Verifikasi deployment production belum dikonfirmasi") {
+			depState, depCached := deployStateByProject[item.ProjectID]
+			if !depCached {
+				if s.projectDeploymentRepo != nil {
+					if deps, err := s.projectDeploymentRepo.ListByProjectID(ctx, item.ProjectID, 5); err == nil {
+						for _, dep := range deps {
+							if dep == nil {
+								continue
+							}
+							if dep.Status == db.DeploymentStatusBuilding {
+								depState = "deploying"
+								break
+							}
+							if dep.Status == db.DeploymentStatusQueued && depState == "" {
+								depState = "pending"
+							}
+						}
+					}
+				}
+				deployStateByProject[item.ProjectID] = depState
+			}
+			if depState != "" {
+				item.PublicationStatus = depState
+				continue
+			}
+		}
+		if strings.Contains(item.CompleteNote, "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis") ||
+			(item.Status != task.TaskStatusDone && isPublicationGapText(item.ReviewFinding)) {
+			item.PublicationStatus = "held"
+			continue
+		}
+		if strings.Contains(item.CompleteNote, "Verifikasi deployment production belum dikonfirmasi") {
+			item.PublicationStatus = "pending"
+			continue
+		}
+		if item.Status == task.TaskStatusDone {
+			item.PublicationStatus = "live"
+		}
+	}
 }
 
 // Read-only projection: a live review is not human approval or task completion.

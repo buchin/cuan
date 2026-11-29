@@ -1953,6 +1953,7 @@
   "Never lose a customer lead. Automatically receive responsive email digests via Resend when live chat inquiries are unread or idle (>5-10m).": "Jangan lewatkan prospek pelanggan. Terima rangkuman email otomatis via Resend saat chat belum terbaca atau idle (>5-10m).",
   "Waiting to deploy": "Menunggu rilis",
   "Deploying": "Merilis",
+  "Release pending": "Rilis tertahan",
   "Chatbot web cuma memberi saran teks, eksekusi tetap manual": "Chatbot web cuma memberi saran teks, eksekusi tetap manual",
   "Chatbot percakapan dirancang untuk tanya-jawab dan drafting ide. Mereka tidak terhubung langsung ke server atau database bisnis Anda, sehingga Anda tetap harus manual copy-paste kode, menyatukan webhook, dan tebak-tebak errornya sendiri.": "Chatbot percakapan dirancang untuk tanya-jawab dan drafting ide. Mereka tidak terhubung langsung ke server atau database bisnis Anda, sehingga Anda tetap harus manual copy-paste kode, menyatukan webhook, dan tebak-tebak errornya sendiri.",
   "Tool koding CLI dibuat untuk programmer di terminal lokal": "Tool koding CLI dibuat untuk programmer di terminal lokal",

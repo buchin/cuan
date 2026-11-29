@@ -172,6 +172,7 @@ type TaskItemResponse struct {
 	ReviewFinding        string      `json:"review_finding,omitempty"`
 	ReviewAction         string      `json:"review_action,omitempty"`
 	ReviewState          string      `json:"review_state,omitempty"`
+	PublicationStatus    string      `json:"publication_status,omitempty"`
 	Launch               *LaunchInfo `json:"launch,omitempty"`
 	ResultKind           string      `json:"result_kind,omitempty"`
 	Task
@@ -188,6 +189,7 @@ type TaskDetailResponse struct {
 	ReviewFinding        string      `json:"review_finding,omitempty"`
 	ReviewAction         string      `json:"review_action,omitempty"`
 	ReviewState          string      `json:"review_state,omitempty"`
+	PublicationStatus    string      `json:"publication_status,omitempty"`
 	ResultKind           string      `json:"result_kind,omitempty"`
 	Launch               *LaunchInfo `json:"launch,omitempty"`
 	Task

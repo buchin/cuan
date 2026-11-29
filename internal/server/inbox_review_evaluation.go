@@ -64,7 +64,7 @@ For non-code tasks (such as audits, git inspection, diagnostics, comparisons, in
 If a criterion requests reporting findings to Inbox, chat, or customer, the completed report itself (reported_summary and reported_verification) constitutes the delivery for Inbox review; do not demand out-of-band message sending from inside the execution sandbox. On pass, finding is the final user-visible chat reply. For a requested audit, comparison or technical investigation, include the actual requested answers and decisive evidence, including versions or file locations when needed to answer that request. For an implementation or repair, describe the observable result and relevant limits in everyday language; keep hook names, source line numbers, commit hashes and test inventories in task evidence unless explicitly requested. For example: 'Halaman Inbox dan terminal sudah bisa dibuka tanpa crash. Pemeriksaan tampilan mobile dan desktop lulus.' Do not replace requested substantive answers with a generic “completed and verified” statement or send the user to an attachment to learn the result. Keep it easy to scan; use short paragraphs or a compact list when the requested answers have several parts. Omit internal review procedures and redundant status narration. Never invent missing facts.
 Mere generic claims without factual data or evidence must be treated as unverified. Missing, unverified, contradictory or inadequate evidence requires decision "revise" and a concrete revision describing the gap, target area, checks and finish criteria. A failed execution is not completion. runner_verification contains the runner check output: use its concrete failure to request an in-scope correction rather than asking the owner to diagnose tooling. Preserve prior files and never waive failed required checks. Use blocked only for an external prerequisite the execution agent cannot resolve. Never add scope. For results requested as downloadable files, require delivered_files entries: server paths and file:// links alone are not user delivery. If missing, request a task revision to attach the intended files with task report --artifact before reporting completion.
 
-In explanation, use readable chat paragraphs suited to the actual outcome and concrete remaining issue. Preserve important context without a fixed sentence quota. No greetings, taglines, checklist headings, generic follow-up options, administrative status labels or requests for the owner to diagnose agent-fixable problems. Keep technical commands, package names, revision steps and the full acceptance breakdown in revision and the task evidence, rather than the chat explanation. Mention a human action only for a specific external prerequisite that truly requires it. Do not claim the visitor has received an internal draft or that deployment succeeded without matching evidence.
+In explanation, use readable chat paragraphs suited to the actual outcome and concrete remaining issue. Preserve important context without a fixed sentence quota. No greetings, taglines, checklist headings, generic follow-up options, administrative status labels or requests for the owner to diagnose agent-fixable problems. Keep technical commands, package names, revision steps and the full acceptance breakdown in revision and the task evidence, rather than the chat explanation. When publication is pending, held, or unverified, describe it in plain everyday language for non-technical users (e.g., 'Perubahan sudah lolos pemeriksaan, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi'); NEVER use internal git or release jargon such as 'branch tugas', 'branch', 'commit', 'merge', 'PR', or 'rilis aktif' in finding or explanation. Mention a human action only for a specific external prerequisite that truly requires it. Do not claim the visitor has received an internal draft or that deployment succeeded without matching evidence.
 
 Use the user's language from the original request (default to English if the original request is English, or Indonesian if Indonesian; never use Spanish or another language absent from the request). Do not include task identifiers, authorization metadata or JSON in explanation.`
 const inboxReviewEvaluationSchema = `{"type":"object","properties":{"requested_outcome":{"enum":["completed","needs_input","unfinished"]},"customer_reply_draft":{"type":"string"},"visual_inspection":{"type":"string"},"decision":{"enum":["pass","revise","blocked"]},"source_review":{"enum":["not_checked","pass","revise"]},"finding":{"type":"string"},"remaining_work":{"enum":["none","verification","implementation","publication","external"]},"explanation":{"type":"string"},"revision":{"type":"string"},"manager_action":{"enum":["continue","replan","wait","needs_owner"]},"manager_reason":{"type":"string"}},"required":["visual_inspection","decision","source_review","finding","remaining_work","explanation","revision"],"additionalProperties":false}`
@@ -618,6 +618,10 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	}
 	decision = requireNativePrerequisiteReview(d, decision)
 	decision = s.enforcePassEvidenceAndScope(ctx, d, decision)
+	if decision.Decision != "pass" && (decision.RemainingWork == "publication" || isPublicationGapText(decision.Explanation) || isPublicationGapText(decision.Finding)) {
+		decision.Finding = sanitizePublicationJargon(decision.Finding)
+		decision.Explanation = sanitizePublicationJargon(decision.Explanation)
+	}
 	if d.Status != task.TaskStatusDone {
 		decision, err = s.saveReviewAssessment(ctx, d, q, decision)
 		if err != nil {
@@ -702,6 +706,14 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 							if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
 								return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](/tasks/" + d.ID + ")"
 							}
+							reviewStatus := task.TaskStatusReview
+							if d.Status != task.TaskStatusReview {
+								_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus})
+							}
+							if d.SourceRoomID != "" {
+								s.publishInbox(d.SourceRoomID)
+							}
+							return "Perubahan sudah selesai dan lolos pengujian, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi.\n\n[View work](/tasks/" + d.ID + ")"
 						}
 					}
 				}
@@ -946,10 +958,20 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 		(title != "" && strings.Contains(explanation, title))
 
 	if !hasCompletionIntro {
+		liveInProd := d != nil && (d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) &&
+			(strings.Contains(completeNote, "telah diverifikasi aktif pada rilis live") || strings.Contains(completeNote, "Perubahan telah berhasil diterapkan"))
 		if title != "" {
-			sb.WriteString(fmt.Sprintf("Pekerjaan **%s** telah selesai dan diverifikasi.\n\n", title))
+			if liveInProd {
+				sb.WriteString(fmt.Sprintf("Pekerjaan **%s** telah selesai, diverifikasi, dan kini sudah aktif berjalan di produksi.\n\n", title))
+			} else {
+				sb.WriteString(fmt.Sprintf("Pekerjaan **%s** telah selesai dan diverifikasi.\n\n", title))
+			}
 		} else {
-			sb.WriteString("Pekerjaan telah selesai dan seluruh hasil telah diverifikasi.\n\n")
+			if liveInProd {
+				sb.WriteString("Pekerjaan telah selesai, diverifikasi, dan kini sudah aktif berjalan di produksi.\n\n")
+			} else {
+				sb.WriteString("Pekerjaan telah selesai dan seluruh hasil telah diverifikasi.\n\n")
+			}
 		}
 	}
 

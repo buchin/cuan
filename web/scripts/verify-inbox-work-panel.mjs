@@ -20,6 +20,7 @@ const extraContacts=[
   {id:'c-anon',conversation_id:'c-anon',name:'Visitor #3f8a91',type:'customer',email:'',unread_count:0,status:'offline',last_message:'Tanya produk kak',updated_at:now,task_count:0,active_tasks:0},
   {id:'c-agent',conversation_id:'c-agent',name:'Penyederhanaan Timeline Task Chat',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Termasuk posisi judul task lain sejajar itu...',updated_at:now,task_count:1,active_tasks:1,active_substage:'Checking result'},
   {id:'c-qa-isolated',conversation_id:'c-qa-isolated',name:'QA Isolated Test Room',type:'agent',agent_id:'agent_cuan',avatar:'🤖',actor_type:'task_session',actor_handle:'@qa',created_by_task_id:'work',unread_count:0,status:'online',last_message:'Halo @cuan, uji percakapan terisolasi.',updated_at:now,task_count:0,active_tasks:0},
+  {id:'c-pub-held',conversation_id:'c-pub-held',name:'@cuan',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Perubahan sudah lolos pemeriksaan, tetapi proses penayangannya masih tertahan.',updated_at:now,task_count:1,active_tasks:0,review_tasks:1},
   {id:'c-review',conversation_id:'c-review',name:'Peringatan Kapasitas Server',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Hasil optimasi selesai diperiksa.',updated_at:now,task_count:1,active_tasks:0,review_tasks:1},
   {id:'c-queued',conversation_id:'c-queued',name:'Pindahkan Tombol New Work',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'The work is queued waiting for the active project task to complete.',updated_at:now,task_count:1,queued_tasks:1,active_tasks:0},
   {id:'c-queued-review',conversation_id:'c-queued-review',name:'Perbaiki Validasi Respons Review',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Pekerjaan masuk dalam antrean',updated_at:now,task_count:2,queued_tasks:1,review_tasks:1,active_tasks:0,active_substage:'Queued'},
@@ -187,7 +188,7 @@ function Scene(){
   if(location.pathname.startsWith('/studio')){
     return React.createElement('div',{className:'h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background'},React.createElement(StudioView,{agentSetup:'ready',hasProject:true,firstGoal:false,onAccepted:noop}))
   }
-  const active=location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):contact
+  const active=location.pathname.startsWith('/inbox/c-pub-held')?(contactsList.find(c=>c.id==='c-pub-held')||contact):location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):contact
   return React.createElement(InboxView,{contacts:contactsList,agents,activeContact:active,initialMode:'chat'})
 }
 function AppFixture(){
@@ -199,7 +200,7 @@ createRoot(document.getElementById('root')).render(React.createElement(BrowserRo
 const webRoot=path.resolve('web')
 process.chdir(webRoot)
 const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:path.join(path.resolve(output),'vite-cache'),server:{host:'127.0.0.1',port:0},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
- if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/tasks/work/sessions/')||req.url.startsWith('/studio')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
+ if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/tasks/work/sessions/')||req.url.startsWith('/studio')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
 await server.listen()
@@ -282,6 +283,24 @@ try{
          message('qa-msg-1','Halo @cuan, uji percakapan terisolasi.',{room_id:'c-qa-isolated',sender_type:'visitor',author_type:'user',author_id:'task_qa:work',author_name:'@qa',actor_type:'task_session',actor_handle:'@qa',source_task_id:'work',is_internal:false}),
          message('qa-reply-1','Halo @qa, room uji terisolasi aktif dan siap diuji.',{room_id:'c-qa-isolated',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
        ],tasks:[],contact:matchedContact,requests:[]}
+     }else if(reqId==='c-pub-held'){
+       data={messages:[
+         message('pub-held-approved','Approved: Perbaiki Akses Skema MCP cuan-inspect & Diagnostik Sesi Inbox Chat',{room_id:'c-pub-held',sender_type:'operator',author_type:'user',author_id:'operator_user',author_name:'You',is_internal:false}),
+         message('pub-held-reply','Perbaikan akses skema MCP cuan-inspect pada mode sandbox serta pencatatan diagnostik sesi inbox chat sudah lolos pemeriksaan kode dan pengujian, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi.',{room_id:'c-pub-held',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
+       ],tasks:[{
+         id:'task-pub-held',
+         title:'Perbaiki Akses Skema MCP cuan-inspect & Diagnostik Sesi Inbox Chat',
+         status:'review',
+         publication_status:'held',
+         priority:'normal',
+         project_id:'project',
+         project_name:'cuan',
+         source_room_id:'c-pub-held',
+         source_message_id:'pub-held-approved',
+         created_at:now,
+         updated_at:now,
+         summary:'Perbaikan lolos uji, menunggu penayangan ke produksi.'
+       }],contact:matchedContact,requests:[]}
      }else{
        data={messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,contact:matchedContact,requests:activeRequests}
      }
@@ -1277,7 +1296,19 @@ try{
   await page.locator('[data-testid="message-task-actor-label"]:has-text("@qa")').waitFor({ state: 'visible', timeout: 10000 })
   await page.screenshot({ path: path.join(output, `task-session-actor-${width}.png`) })
 
-  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true})
+  // Verify held publication status does NOT show green "Selesai" in header or approval bubble
+  await page.goto(new URL('/inbox/c-pub-held', origin).href, { waitUntil: 'domcontentloaded' })
+  const pubBadge = page.locator('[data-testid="composer-tasks-badge"]')
+  await pubBadge.waitFor({ state: 'visible', timeout: 10000 })
+  assert.equal(await pubBadge.getAttribute('data-status'), 'attention', 'Held publication header badge must not show done/green')
+  const pubBtn = page.locator('[data-testid="assigned-task-btn"]')
+  await pubBtn.waitFor({ state: 'visible', timeout: 10000 })
+  assert.equal(await pubBtn.getAttribute('data-task-status'), 'Release pending', 'Held publication approval button must show Release pending')
+  const pubBtnText = (await pubBtn.textContent() || '').trim()
+  assert.equal(pubBtnText, 'Rilis tertahan', `Expected "Rilis tertahan", got ${JSON.stringify(pubBtnText)}`)
+  await page.screenshot({ path: path.join(output, `publication-held-${width}.png`) })
+
+  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true})
   await context.close()
   await browser.close()
   browser=null

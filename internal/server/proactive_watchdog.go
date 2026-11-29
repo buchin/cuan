@@ -923,7 +923,8 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 					}
 				} else if proj, err := s.projectSvc.Get(ctx, detail.ProjectID); err == nil && proj != nil {
 					applied := extractAppliedCommitSHA(detail.CompleteNote)
-					if applied != "" && releaseObjectID.MatchString(applied) {
+					awaitingDeploy := strings.Contains(detail.CompleteNote, "Verifikasi deployment production belum dikonfirmasi")
+					if applied != "" && releaseObjectID.MatchString(applied) && !awaitingDeploy {
 						isVerified = true
 						verifiedCommit = applied
 					}

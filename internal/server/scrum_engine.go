@@ -324,16 +324,7 @@ func (s *Server) ensureTaskCompletionDelivered(ctx context.Context, detail *task
 		log.Printf("[scrum_engine] list messages failed for room=%s task=%s: %v", targetRoom, detail.ID, err)
 	} else {
 		for _, m := range msgs {
-			if strings.Contains(m.Content, "/tasks/"+detail.ID) &&
-				(strings.Contains(m.Content, "Hasil pekerjaan memenuhi kriteria") ||
-					strings.Contains(m.Content, "Pekerjaan ditandai selesai") ||
-					strings.Contains(m.Content, "Pekerjaan telah diselesaikan") ||
-					strings.Contains(m.Content, "Pekerjaan telah selesai") ||
-					strings.Contains(m.Content, "sudah selesai dan diverifikasi") ||
-					strings.Contains(m.Content, "telah selesai dan diverifikasi") ||
-					strings.Contains(m.Content, "cuan-approval") ||
-					strings.Contains(m.Content, "Draf balasan untuk pengunjung") ||
-					strings.Contains(m.Content, "Customer reply draft")) {
+			if isTaskCompletionChatMessage(m.Content, detail.ID) {
 				return
 			}
 		}
