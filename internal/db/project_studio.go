@@ -118,79 +118,104 @@ func NormalizeTaskExecutionStatus(status string) (string, error) {
 	}
 }
 
+const (
+	// ActorTypeTaskSession marks isolated chat rooms and messages created by a bound task session.
+	ActorTypeTaskSession = "task_session"
+	// TaskSessionActorHandle is the explicit actor handle for isolated task-session test chat.
+	TaskSessionActorHandle = "@qa"
+)
+
 // ProjectRoom represents a collaboration and discussion room bound to a project.
 type ProjectRoom struct {
-	ID         string     `json:"id"`
-	ProjectID  string     `json:"project_id"`
-	Title      string     `json:"title"`
-	Topic      string     `json:"topic"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
+	ID              string     `json:"id"`
+	ProjectID       string     `json:"project_id"`
+	Title           string     `json:"title"`
+	Topic           string     `json:"topic"`
+	ActorType       string     `json:"actor_type,omitempty"`
+	ActorHandle     string     `json:"actor_handle,omitempty"`
+	CreatedByTaskID string     `json:"created_by_task_id,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	ResolvedAt      *time.Time `json:"resolved_at,omitempty"`
 }
 
 // ProjectRoomDTO is the public Data Transfer Object for ProjectRoom.
 type ProjectRoomDTO struct {
-	ID         string     `json:"id"`
-	ProjectID  string     `json:"project_id"`
-	Title      string     `json:"title"`
-	Topic      string     `json:"topic"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
+	ID              string     `json:"id"`
+	ProjectID       string     `json:"project_id"`
+	Title           string     `json:"title"`
+	Topic           string     `json:"topic"`
+	ActorType       string     `json:"actor_type,omitempty"`
+	ActorHandle     string     `json:"actor_handle,omitempty"`
+	CreatedByTaskID string     `json:"created_by_task_id,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	ResolvedAt      *time.Time `json:"resolved_at,omitempty"`
 }
 
 // ToDTO converts a ProjectRoom to its public DTO.
 func (r *ProjectRoom) ToDTO() ProjectRoomDTO {
 	return ProjectRoomDTO{
-		ID:         r.ID,
-		ProjectID:  r.ProjectID,
-		Title:      r.Title,
-		Topic:      r.Topic,
-		CreatedAt:  r.CreatedAt,
-		UpdatedAt:  r.UpdatedAt,
-		ResolvedAt: r.ResolvedAt,
+		ID:              r.ID,
+		ProjectID:       r.ProjectID,
+		Title:           r.Title,
+		Topic:           r.Topic,
+		ActorType:       r.ActorType,
+		ActorHandle:     r.ActorHandle,
+		CreatedByTaskID: r.CreatedByTaskID,
+		CreatedAt:       r.CreatedAt,
+		UpdatedAt:       r.UpdatedAt,
+		ResolvedAt:      r.ResolvedAt,
 	}
 }
 
 // ProjectMessage represents an individual chat or agent interaction message within a room.
 type ProjectMessage struct {
-	ID         string    `json:"id"`
-	RoomID     string    `json:"room_id"`
-	AuthorType string    `json:"author_type"` // 'user', 'agent', 'system'
-	AuthorID   string    `json:"author_id"`
-	AuthorName string    `json:"author_name"`
-	Content    string    `json:"content"`
-	ReplyToID  *string   `json:"reply_to_id,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID           string    `json:"id"`
+	RoomID       string    `json:"room_id"`
+	AuthorType   string    `json:"author_type"` // 'user', 'agent', 'system'
+	AuthorID     string    `json:"author_id"`
+	AuthorName   string    `json:"author_name"`
+	ActorType    string    `json:"actor_type,omitempty"`
+	ActorHandle  string    `json:"actor_handle,omitempty"`
+	SourceTaskID string    `json:"source_task_id,omitempty"`
+	Content      string    `json:"content"`
+	ReplyToID    *string   `json:"reply_to_id,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // ProjectMessageDTO is the public Data Transfer Object for ProjectMessage.
 type ProjectMessageDTO struct {
-	ID         string    `json:"id"`
-	RoomID     string    `json:"room_id"`
-	AuthorType string    `json:"author_type"`
-	AuthorID   string    `json:"author_id"`
-	AuthorName string    `json:"author_name"`
-	Content    string    `json:"content"`
-	ReplyToID  *string   `json:"reply_to_id,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
+	ID           string    `json:"id"`
+	RoomID       string    `json:"room_id"`
+	AuthorType   string    `json:"author_type"`
+	AuthorID     string    `json:"author_id"`
+	AuthorName   string    `json:"author_name"`
+	ActorType    string    `json:"actor_type,omitempty"`
+	ActorHandle  string    `json:"actor_handle,omitempty"`
+	SourceTaskID string    `json:"source_task_id,omitempty"`
+	Content      string    `json:"content"`
+	ReplyToID    *string   `json:"reply_to_id,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // ToDTO converts a ProjectMessage to its public DTO.
 func (m *ProjectMessage) ToDTO() ProjectMessageDTO {
 	return ProjectMessageDTO{
-		ID:         m.ID,
-		RoomID:     m.RoomID,
-		AuthorType: m.AuthorType,
-		AuthorID:   m.AuthorID,
-		AuthorName: m.AuthorName,
-		Content:    m.Content,
-		ReplyToID:  m.ReplyToID,
-		CreatedAt:  m.CreatedAt,
-		UpdatedAt:  m.UpdatedAt,
+		ID:           m.ID,
+		RoomID:       m.RoomID,
+		AuthorType:   m.AuthorType,
+		AuthorID:     m.AuthorID,
+		AuthorName:   m.AuthorName,
+		ActorType:    m.ActorType,
+		ActorHandle:  m.ActorHandle,
+		SourceTaskID: m.SourceTaskID,
+		Content:      m.Content,
+		ReplyToID:    m.ReplyToID,
+		CreatedAt:    m.CreatedAt,
+		UpdatedAt:    m.UpdatedAt,
 	}
 }
 
@@ -384,14 +409,17 @@ func (r *SQLProjectStudioRepository) CreateRoom(ctx context.Context, room *Proje
 	room.UpdatedAt = now
 
 	query := `
-		INSERT INTO project_rooms (id, project_id, title, topic, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO project_rooms (id, project_id, title, topic, actor_type, actor_handle, created_by_task_id, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 	`
 	_, err := r.db.ExecContext(ctx, query,
 		room.ID,
 		room.ProjectID,
 		room.Title,
 		room.Topic,
+		room.ActorType,
+		room.ActorHandle,
+		room.CreatedByTaskID,
 		room.CreatedAt,
 		room.UpdatedAt,
 	)
@@ -413,7 +441,7 @@ func (r *SQLProjectStudioRepository) GetRoomByID(ctx context.Context, id string)
 	}
 
 	query := `
-		SELECT id, project_id, title, topic, created_at, updated_at, resolved_at
+		SELECT id, project_id, title, topic, actor_type, actor_handle, created_by_task_id, created_at, updated_at, resolved_at
 		FROM project_rooms
 		WHERE id = $1
 	`
@@ -424,6 +452,9 @@ func (r *SQLProjectStudioRepository) GetRoomByID(ctx context.Context, id string)
 		&room.ProjectID,
 		&room.Title,
 		&room.Topic,
+		&room.ActorType,
+		&room.ActorHandle,
+		&room.CreatedByTaskID,
 		&room.CreatedAt,
 		&room.UpdatedAt,
 		&room.ResolvedAt,
@@ -444,7 +475,7 @@ func (r *SQLProjectStudioRepository) ListRoomsByProjectID(ctx context.Context, p
 	}
 
 	query := `
-		SELECT id, project_id, title, topic, created_at, updated_at, resolved_at
+		SELECT id, project_id, title, topic, actor_type, actor_handle, created_by_task_id, created_at, updated_at, resolved_at
 		FROM project_rooms
 		WHERE project_id = $1
 		ORDER BY created_at ASC
@@ -463,6 +494,9 @@ func (r *SQLProjectStudioRepository) ListRoomsByProjectID(ctx context.Context, p
 			&room.ProjectID,
 			&room.Title,
 			&room.Topic,
+			&room.ActorType,
+			&room.ActorHandle,
+			&room.CreatedByTaskID,
 			&room.CreatedAt,
 			&room.UpdatedAt,
 			&room.ResolvedAt,
@@ -480,7 +514,7 @@ func (r *SQLProjectStudioRepository) ListRoomsByProjectID(ctx context.Context, p
 // ListAllRooms lists all project rooms across all projects, ordered by updated_at desc.
 func (r *SQLProjectStudioRepository) ListAllRooms(ctx context.Context) ([]ProjectRoom, error) {
 	query := `
-		SELECT id, project_id, title, topic, created_at, updated_at, resolved_at
+		SELECT id, project_id, title, topic, actor_type, actor_handle, created_by_task_id, created_at, updated_at, resolved_at
 		FROM project_rooms
 		ORDER BY updated_at DESC, created_at DESC
 	`
@@ -498,6 +532,9 @@ func (r *SQLProjectStudioRepository) ListAllRooms(ctx context.Context) ([]Projec
 			&room.ProjectID,
 			&room.Title,
 			&room.Topic,
+			&room.ActorType,
+			&room.ActorHandle,
+			&room.CreatedByTaskID,
 			&room.CreatedAt,
 			&room.UpdatedAt,
 			&room.ResolvedAt,
@@ -611,8 +648,8 @@ func (r *SQLProjectStudioRepository) CreateMessage(ctx context.Context, msg *Pro
 
 	query := `
 		INSERT INTO project_messages (
-			id, room_id, author_type, author_id, author_name, content, reply_to_id, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
 	`
 	_, err = r.db.ExecContext(ctx, query,
 		msg.ID,
@@ -620,6 +657,9 @@ func (r *SQLProjectStudioRepository) CreateMessage(ctx context.Context, msg *Pro
 		msg.AuthorType,
 		msg.AuthorID,
 		msg.AuthorName,
+		msg.ActorType,
+		msg.ActorHandle,
+		msg.SourceTaskID,
 		msg.Content,
 		msg.ReplyToID,
 		msg.CreatedAt,
@@ -644,7 +684,7 @@ func (r *SQLProjectStudioRepository) GetMessageByID(ctx context.Context, id stri
 	}
 
 	query := `
-		SELECT id, room_id, author_type, author_id, author_name, content, reply_to_id, created_at, updated_at
+		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
 		FROM project_messages
 		WHERE id = $1
 	`
@@ -656,6 +696,9 @@ func (r *SQLProjectStudioRepository) GetMessageByID(ctx context.Context, id stri
 		&msg.AuthorType,
 		&msg.AuthorID,
 		&msg.AuthorName,
+		&msg.ActorType,
+		&msg.ActorHandle,
+		&msg.SourceTaskID,
 		&msg.Content,
 		&msg.ReplyToID,
 		&msg.CreatedAt,
@@ -677,7 +720,7 @@ func (r *SQLProjectStudioRepository) ListMessagesByRoomID(ctx context.Context, r
 	}
 
 	query := `
-		SELECT id, room_id, author_type, author_id, author_name, content, reply_to_id, created_at, updated_at
+		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
 		FROM project_messages
 		WHERE room_id = $1
 		ORDER BY created_at ASC
@@ -697,6 +740,9 @@ func (r *SQLProjectStudioRepository) ListMessagesByRoomID(ctx context.Context, r
 			&msg.AuthorType,
 			&msg.AuthorID,
 			&msg.AuthorName,
+			&msg.ActorType,
+			&msg.ActorHandle,
+			&msg.SourceTaskID,
 			&msg.Content,
 			&msg.ReplyToID,
 			&msg.CreatedAt,
@@ -715,7 +761,7 @@ func (r *SQLProjectStudioRepository) ListMessagesByRoomID(ctx context.Context, r
 // ListAllMessages lists all messages grouped by room_id chronologically in a single query.
 func (r *SQLProjectStudioRepository) ListAllMessages(ctx context.Context) (map[string][]ProjectMessage, error) {
 	query := `
-		SELECT id, room_id, author_type, author_id, author_name, content, reply_to_id, created_at, updated_at
+		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
 		FROM project_messages
 		ORDER BY created_at ASC
 	`
@@ -734,6 +780,9 @@ func (r *SQLProjectStudioRepository) ListAllMessages(ctx context.Context) (map[s
 			&msg.AuthorType,
 			&msg.AuthorID,
 			&msg.AuthorName,
+			&msg.ActorType,
+			&msg.ActorHandle,
+			&msg.SourceTaskID,
 			&msg.Content,
 			&msg.ReplyToID,
 			&msg.CreatedAt,
@@ -756,10 +805,10 @@ func (r *SQLProjectStudioRepository) ListRecentMessages(ctx context.Context, lim
 		return r.ListAllMessages(ctx)
 	}
 	query := `
-		SELECT m.id, m.room_id, m.author_type, m.author_id, m.author_name, m.content, m.reply_to_id, m.created_at, m.updated_at
+		SELECT m.id, m.room_id, m.author_type, m.author_id, m.author_name, m.actor_type, m.actor_handle, m.source_task_id, m.content, m.reply_to_id, m.created_at, m.updated_at
 		FROM project_rooms r
 		CROSS JOIN LATERAL (
-			SELECT id, room_id, author_type, author_id, author_name, content, reply_to_id, created_at, updated_at
+			SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
 			FROM project_messages
 			WHERE room_id = r.id
 			ORDER BY created_at DESC
@@ -782,6 +831,9 @@ func (r *SQLProjectStudioRepository) ListRecentMessages(ctx context.Context, lim
 			&msg.AuthorType,
 			&msg.AuthorID,
 			&msg.AuthorName,
+			&msg.ActorType,
+			&msg.ActorHandle,
+			&msg.SourceTaskID,
 			&msg.Content,
 			&msg.ReplyToID,
 			&msg.CreatedAt,

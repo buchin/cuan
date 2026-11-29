@@ -53,6 +53,9 @@ type ChatMessageDTO struct {
 	AuthorType         string                   `json:"author_type"` // "user", "agent", "system"
 	AuthorID           string                   `json:"author_id,omitempty"`
 	AuthorName         string                   `json:"author_name"`
+	ActorType          string                   `json:"actor_type,omitempty"`
+	ActorHandle        string                   `json:"actor_handle,omitempty"`
+	SourceTaskID       string                   `json:"source_task_id,omitempty"`
 	Message            string                   `json:"message"`
 	Content            string                   `json:"content"`
 	Product            string                   `json:"product,omitempty"`
@@ -186,6 +189,13 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 		if strings.HasPrefix(resolved.RoomTopic, "agent-topic:") {
 			contact.ID = "topic_" + resolved.RoomID
 			contact.Name = resolved.RoomTitle
+			if s.projectStudioRepo != nil {
+				if rm, err := s.projectStudioRepo.GetRoomByID(r.Context(), resolved.RoomID); err == nil && rm != nil {
+					contact.ActorType = rm.ActorType
+					contact.ActorHandle = rm.ActorHandle
+					contact.CreatedByTaskID = rm.CreatedByTaskID
+				}
+			}
 		}
 	} else {
 		// Customer contact

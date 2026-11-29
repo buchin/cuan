@@ -1,0 +1,283 @@
+package diagnostics
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/taskcli"
+)
+
+func loadTaskSessionCapability() (taskcli.Capability, error) {
+	var raw []byte
+	if inline := strings.TrimSpace(os.Getenv("CUAN_TASK_CAPABILITY_JSON")); inline != "" {
+		raw = []byte(inline)
+	} else {
+		path := strings.TrimSpace(os.Getenv("CUAN_TASK_CAPABILITY_FILE"))
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			return taskcli.Capability{}, errors.New("task capability is unavailable or not private")
+		}
+		raw, err = os.ReadFile(path)
+		if err != nil {
+			return taskcli.Capability{}, errors.New("cannot read task capability")
+		}
+	}
+	var capData taskcli.Capability
+	if err := json.Unmarshal(raw, &capData); err != nil || capData.Token == "" || capData.TaskID == "" {
+		return taskcli.Capability{}, errors.New("invalid task capability")
+	}
+	u, err := url.Parse(capData.API)
+	if err != nil || u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
+		return taskcli.Capability{}, errors.New("task capability requires a loopback API")
+	}
+	return capData, nil
+}
+
+func doTaskSessionChatRequest(ctx context.Context, capData taskcli.Capability, method, subPath string, body any) (int, []byte, error) {
+	var bodyReader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, fmt.Errorf("marshal request: %w", err)
+		}
+		bodyReader = bytes.NewReader(data)
+	}
+	endpoint := strings.TrimRight(capData.API, "/") + "/chat" + subPath
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
+	if err != nil {
+		return 0, nil, fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+capData.Token)
+
+	client := &http.Client{Timeout: 65 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	return resp.StatusCode, raw, nil
+}
+
+func createTaskSessionConversation(ctx context.Context, agentID, projectID, title string) (any, error) {
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		return nil, err
+	}
+	agentID = NormalizeAgentAlias(agentID)
+	if projectID == "" {
+		projectID = "default"
+	}
+	requestID := db.GenerateUUID()
+	payload := map[string]string{
+		"agent_id":   agentID,
+		"request_id": requestID,
+		"project_id": projectID,
+	}
+	if title != "" && title != "New conversation" {
+		payload["title"] = title
+	}
+	status, raw, err := doTaskSessionChatRequest(ctx, capData, http.MethodPost, "/conversations", payload)
+	if err != nil {
+		return nil, fmt.Errorf("create isolated test conversation: %w", err)
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("create isolated test conversation failed (status %d): %s", status, strings.TrimSpace(string(raw)))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal create conversation response: %w", err)
+	}
+	if roomID, _ := res["conversation_id"].(string); roomID != "" {
+		res["room_id"] = roomID
+	} else {
+		res["room_id"] = requestID
+	}
+	return res, nil
+}
+
+func listTaskSessionConversations(ctx context.Context, projectID string, limit int) (any, error) {
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		return nil, err
+	}
+	status, raw, err := doTaskSessionChatRequest(ctx, capData, http.MethodGet, "/conversations", nil)
+	if err != nil {
+		return nil, fmt.Errorf("list isolated test conversations: %w", err)
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("list isolated test conversations failed (status %d): %s", status, strings.TrimSpace(string(raw)))
+	}
+	var data struct {
+		Contacts []map[string]any `json:"contacts"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, fmt.Errorf("unmarshal contacts: %w", err)
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	var convs []map[string]any
+	for _, contact := range data.Contacts {
+		convID, _ := contact["conversation_id"].(string)
+		convs = append(convs, map[string]any{
+			"id":                 convID,
+			"conversation_id":    convID,
+			"title":              contact["name"],
+			"agent_id":           contact["agent_id"],
+			"actor_type":         contact["actor_type"],
+			"actor_handle":       contact["actor_handle"],
+			"created_by_task_id": contact["created_by_task_id"],
+			"last_message":       contact["last_message"],
+			"updated_at":         contact["updated_at"],
+		})
+		if len(convs) >= limit {
+			break
+		}
+	}
+	if convs == nil {
+		convs = []map[string]any{}
+	}
+	return map[string]any{"conversations": convs, "total": len(convs)}, nil
+}
+
+func getTaskSessionMessages(ctx context.Context, roomID string, limit int) (any, error) {
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		return nil, err
+	}
+	var subPath string
+	if limit < 0 {
+		subPath = fmt.Sprintf("/conversations/%s/messages?limit=all", url.PathEscape(roomID))
+	} else {
+		if limit == 0 {
+			limit = 50
+		} else if limit > 500 {
+			limit = 500
+		}
+		subPath = fmt.Sprintf("/conversations/%s/messages?limit=%d", url.PathEscape(roomID), limit)
+	}
+	status, raw, err := doTaskSessionChatRequest(ctx, capData, http.MethodGet, subPath, nil)
+	if err != nil {
+		return nil, fmt.Errorf("get isolated test messages: %w", err)
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("get conversation messages failed (status %d): %s", status, strings.TrimSpace(string(raw)))
+	}
+	var data struct {
+		Messages []map[string]any `json:"messages"`
+		Requests []map[string]any `json:"requests"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, fmt.Errorf("unmarshal messages: %w", err)
+	}
+	if data.Messages == nil {
+		data.Messages = []map[string]any{}
+	}
+	return map[string]any{"room_id": roomID, "messages": data.Messages, "total": len(data.Messages), "requests": data.Requests}, nil
+}
+
+func sendTaskSessionMessage(ctx context.Context, roomID, message string, waitForReply bool, waitSeconds int) (any, error) {
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		return nil, err
+	}
+	sentTime := time.Now().UTC()
+	payload := map[string]string{
+		"message":    message,
+		"request_id": db.GenerateUUID(),
+	}
+	subPath := fmt.Sprintf("/conversations/%s/messages", url.PathEscape(roomID))
+	status, raw, err := doTaskSessionChatRequest(ctx, capData, http.MethodPost, subPath, payload)
+	if err != nil {
+		return nil, fmt.Errorf("send isolated test message: %w", err)
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("send message failed (status %d): %s", status, strings.TrimSpace(string(raw)))
+	}
+	var sendRes map[string]any
+	_ = json.Unmarshal(raw, &sendRes)
+	if sendRes == nil {
+		sendRes = map[string]any{"status": "sent", "room_id": roomID}
+	}
+	if !waitForReply {
+		return sendRes, nil
+	}
+	if waitSeconds <= 0 {
+		waitSeconds = 30
+	}
+	if waitSeconds > 120 {
+		waitSeconds = 120
+	}
+	deadline := time.Now().Add(time.Duration(waitSeconds) * time.Second)
+	ticker := time.NewTicker(1500 * time.Millisecond)
+	defer ticker.Stop()
+
+	pollPath := fmt.Sprintf("/conversations/%s/messages?limit=10", url.PathEscape(roomID))
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+			if time.Now().After(deadline) {
+				return map[string]any{
+					"send_result": sendRes,
+					"warning":     fmt.Sprintf("Sent message, but waiting for agent reply timed out after %ds", waitSeconds),
+					"status":      "sent_waiting_timed_out",
+				}, nil
+			}
+			pStatus, pRaw, pErr := doTaskSessionChatRequest(ctx, capData, http.MethodGet, pollPath, nil)
+			if pErr != nil || pStatus < 200 || pStatus >= 300 {
+				continue
+			}
+			var data struct {
+				Messages []map[string]any `json:"messages"`
+			}
+			if json.Unmarshal(pRaw, &data) != nil {
+				continue
+			}
+			for i := len(data.Messages) - 1; i >= 0; i-- {
+				msg := data.Messages[i]
+				authorType, _ := msg["author_type"].(string)
+				if authorType != "agent" {
+					continue
+				}
+				createdAtStr, _ := msg["created_at"].(string)
+				createdAt, err := time.Parse(time.RFC3339Nano, createdAtStr)
+				if err != nil {
+					createdAt, err = time.Parse(time.RFC3339, createdAtStr)
+				}
+				if err == nil && createdAt.After(sentTime.Add(-2*time.Second)) {
+					replyContent, _ := msg["content"].(string)
+					if replyContent == "" {
+						replyContent, _ = msg["message"].(string)
+					}
+					return map[string]any{
+						"status":     "replied",
+						"room_id":    roomID,
+						"reply":      replyContent,
+						"agent_name": msg["author_name"],
+						"agent_id":   msg["author_id"],
+						"message_id": msg["uuid"],
+						"created_at": msg["created_at"],
+					}, nil
+				}
+			}
+		}
+	}
+}

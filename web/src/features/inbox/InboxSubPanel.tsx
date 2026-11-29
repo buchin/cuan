@@ -453,6 +453,14 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
               <span className={cn("text-sm truncate", unread > 0 ? "font-bold text-foreground" : "font-medium text-foreground/90")}>
                 {contact.name}
               </span>
+              {contact.actor_type === 'task_session' && (
+                <span
+                  data-testid="task-session-actor-badge"
+                  className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground"
+                >
+                  {contact.actor_handle || '@qa'}
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <span className="text-xs tabular-nums text-muted-foreground">
