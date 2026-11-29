@@ -175,6 +175,7 @@ export const appsSkillsApi = {
    * Connect a remote MCP server / app.
    */
   async connectRemoteApp(req: {
+    id?: string
     name: string
     base_url: string
     transport?: string

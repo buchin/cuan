@@ -1053,17 +1053,43 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		resp.Result = map[string]any{}
 
 	case "tools/list":
-		tools := nativeMCPTools
+		tools := make([]mcpToolDefinition, len(nativeMCPTools))
+		copy(tools, nativeMCPTools)
 		if boundTaskSession() {
-			tools = make([]mcpToolDefinition, 0, len(nativeMCPTools))
+			filtered := make([]mcpToolDefinition, 0, len(nativeMCPTools))
 			for _, tool := range nativeMCPTools {
 				switch tool.Name {
 				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task":
 					continue
 				}
-				tools = append(tools, tool)
+				filtered = append(filtered, tool)
 			}
-			tools = append(tools, taskSessionMCPTools...)
+			tools = append(filtered, taskSessionMCPTools...)
+		} else if client := GetCuanClient(); client != nil && client.IsConfigured() {
+			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			remoteTools, err := client.ListRemoteMCPTools(listCtx)
+			listCancel()
+			if err == nil && len(remoteTools) > 0 {
+				existing := make(map[string]bool, len(tools))
+				for _, t := range tools {
+					existing[t.Name] = true
+				}
+				for _, rt := range remoteTools {
+					if rt.Name == "" || existing[rt.Name] {
+						continue
+					}
+					existing[rt.Name] = true
+					schema := rt.InputSchema
+					if schema == nil {
+						schema = map[string]any{"type": "object", "properties": map[string]any{}}
+					}
+					tools = append(tools, mcpToolDefinition{
+						Name:        rt.Name,
+						Description: rt.Description,
+						InputSchema: schema,
+					})
+				}
+			}
 		}
 		resp.Result = map[string]any{"tools": tools}
 
@@ -1432,6 +1458,32 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			toolResult, toolErr = GetCuanClient().RotateProjectTerminalGitToken(ctx, projectID)
 		default:
+			if !boundTaskSession() {
+				if client := GetCuanClient(); client != nil && client.IsConfigured() {
+					callResp, callErr := client.ExecuteRemoteMCPTool(ctx, callParams.Name, callParams.Arguments)
+					if callErr == nil && callResp != nil {
+						resp.Result = map[string]any{
+							"content": callResp.Content,
+							"isError": callResp.IsError,
+						}
+						sendResponse(out, resp)
+						return
+					}
+					if callErr != nil && callErr != errRemoteMCPToolNotFound {
+						resp.Result = map[string]any{
+							"content": []map[string]any{
+								{
+									"type": "text",
+									"text": fmt.Sprintf("Error executing remote MCP tool %s: %v", callParams.Name, callErr),
+								},
+							},
+							"isError": true,
+						}
+						sendResponse(out, resp)
+						return
+					}
+				}
+			}
 			resp.Error = &jsonRPCError{Code: -32601, Message: fmt.Sprintf("Tool not found: %s", callParams.Name)}
 			sendResponse(out, resp)
 			return

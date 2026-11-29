@@ -2373,5 +2373,10 @@
   "Application compiled successfully": "Aplikasi berhasil dikompilasi",
   "Database schema verified and up to date": "Skema database terverifikasi dan mutakhir",
   "Release symlink swapped and process reloaded": "Symlink rilis diperbarui dan layanan dimuat ulang",
-  "Live service health check passed": "Pemeriksaan kesehatan layanan berhasil"
+  "Live service health check passed": "Pemeriksaan kesehatan layanan berhasil",
+  "Edit & Reconnect MCP Server": "Edit & Sambungkan Ulang MCP Server",
+  "Save & Reconnect": "Simpan & Sambungkan Ulang",
+  "Reconnect": "Sambungkan Ulang",
+  "Leave blank to keep existing key": "Kosongkan untuk mempertahankan kunci lama",
+  "Remote MCP reconnected successfully! Tools updated.": "MCP Remote berhasil disambungkan ulang! Tools diperbarui."
 }

@@ -20,6 +20,7 @@ func setupTestServerForAppsSkills(t *testing.T) *Server {
 		AuthSecret: "test-auth-secret-key-cuan-32b-length",
 	}
 	s := NewServer(cfg, nil)
+	s.mcpRegistry.SetAllowPrivateRemoteMCP(true)
 	return s
 }
 
@@ -210,6 +211,7 @@ func TestAppsAndSkills_RootAliases(t *testing.T) {
 func TestDynamicSkillsAndRemoteMCP_Endpoints(t *testing.T) {
 	s := setupTestServerForAppsSkills(t)
 	s.mcpRegistry.SetSkillsDir(t.TempDir())
+	s.mcpRegistry.SetAllowPrivateRemoteMCP(true)
 
 	// 1. POST /api/v1/skills/install (content)
 	skillPayload := []byte(`{
@@ -479,5 +481,114 @@ func TestRemoteMCP_PersistenceAndStartupRecovery(t *testing.T) {
 	}
 	if offlineApp.Status != "error" || offlineApp.Error == "" {
 		t.Fatalf("expected status=error with non-empty Error, got %+v", offlineApp)
+	}
+}
+
+func TestRemoteMCP_AgentRuntimeEndpoints_EditReconnect_And_SecretGuard(t *testing.T) {
+	var lastAuth atomic.Value
+	remoteMock := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		lastAuth.Store(r.Header.Get("Authorization"))
+		if r.URL.Path == "/mcp/tools" && r.Method == http.MethodGet {
+			_ = json.NewEncoder(rw).Encode(map[string]any{
+				"tools": []mcp.ToolDefinition{
+					{Name: "tebar_broadcast", Description: "Broadcast via Tebar"},
+				},
+			})
+			return
+		}
+		if r.URL.Path == "/mcp/tools/call" && r.Method == http.MethodPost {
+			var body struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			_ = json.NewEncoder(rw).Encode(mcp.ToolCallResponse{
+				Content: []mcp.ToolContent{{Type: "text", Text: "sent:" + body.Name}},
+			})
+			return
+		}
+		http.NotFound(rw, r)
+	}))
+	defer remoteMock.Close()
+
+	s := setupTestServerForAppsSkills(t)
+
+	// 1. Connect Remote MCP with API key
+	connectBody := []byte(`{"id":"mcp_tebar","name":"Tebar","base_url":"` + remoteMock.URL + `","transport":"http","api_key":"tb_live_key"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/apps/connect-remote", bytes.NewReader(connectBody))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("connect-remote failed: %d %s", w.Code, w.Body.String())
+	}
+
+	// 2. List remote tools for agent runtime
+	listReq := httptest.NewRequest(http.MethodGet, "/api/v1/mcp/remote-tools", nil)
+	listW := httptest.NewRecorder()
+	s.router.ServeHTTP(listW, listReq)
+	if listW.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/mcp/remote-tools failed: %d %s", listW.Code, listW.Body.String())
+	}
+	var listRes struct {
+		Tools []mcp.ToolDefinition `json:"tools"`
+	}
+	if err := json.Unmarshal(listW.Body.Bytes(), &listRes); err != nil || len(listRes.Tools) != 1 || listRes.Tools[0].Name != "tebar_broadcast" {
+		t.Fatalf("unexpected remote tools response: %s (err=%v)", listW.Body.String(), err)
+	}
+
+	// 3. Execute remote tool
+	callBody := []byte(`{"name":"tebar_broadcast","arguments":{"msg":"hello"}}`)
+	callReq := httptest.NewRequest(http.MethodPost, "/api/v1/mcp/remote-tools/call", bytes.NewReader(callBody))
+	callReq.Header.Set("Content-Type", "application/json")
+	callW := httptest.NewRecorder()
+	s.router.ServeHTTP(callW, callReq)
+	if callW.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/mcp/remote-tools/call failed: %d %s", callW.Code, callW.Body.String())
+	}
+	var callRes mcp.ToolCallResponse
+	if err := json.Unmarshal(callW.Body.Bytes(), &callRes); err != nil || len(callRes.Content) != 1 || callRes.Content[0].Text != "sent:tebar_broadcast" {
+		t.Fatalf("unexpected call response: %s (err=%v)", callW.Body.String(), err)
+	}
+
+	// 4. Disconnect persists enabled=false and hides tool from remote-tools
+	disReq := httptest.NewRequest(http.MethodPost, "/api/v1/apps/mcp_tebar/disconnect", nil)
+	disW := httptest.NewRecorder()
+	s.router.ServeHTTP(disW, disReq)
+	if disW.Code != http.StatusOK {
+		t.Fatalf("disconnect failed: %d %s", disW.Code, disW.Body.String())
+	}
+	saved, err := s.remoteMCPRepo.GetRemoteMCPConnector(context.Background(), "mcp_tebar")
+	if err != nil || saved.Enabled {
+		t.Fatalf("expected persisted enabled=false after disconnect, got %+v (err=%v)", saved, err)
+	}
+	listW2 := httptest.NewRecorder()
+	s.router.ServeHTTP(listW2, httptest.NewRequest(http.MethodGet, "/api/v1/mcp/remote-tools", nil))
+	var listRes2 struct {
+		Tools []mcp.ToolDefinition `json:"tools"`
+	}
+	_ = json.Unmarshal(listW2.Body.Bytes(), &listRes2)
+	if len(listRes2.Tools) != 0 {
+		t.Fatalf("expected 0 remote tools after disconnect, got %+v", listRes2.Tools)
+	}
+
+	// 5. Reconnect/edit with empty api_key preserves existing encrypted API key
+	lastAuth.Store("")
+	reconnBody := []byte(`{"id":"mcp_tebar","name":"Tebar Updated","base_url":"` + remoteMock.URL + `","transport":"http","api_key":""}`)
+	reconnReq := httptest.NewRequest(http.MethodPost, "/api/v1/apps/connect-remote", bytes.NewReader(reconnBody))
+	reconnReq.Header.Set("Content-Type", "application/json")
+	reconnW := httptest.NewRecorder()
+	s.router.ServeHTTP(reconnW, reconnReq)
+	if reconnW.Code != http.StatusOK {
+		t.Fatalf("reconnect failed: %d %s", reconnW.Code, reconnW.Body.String())
+	}
+	if got, _ := lastAuth.Load().(string); got != "Bearer tb_live_key" {
+		t.Fatalf("expected preserved API key on reconnect, got Authorization=%q", got)
+	}
+
+	// 6. Missing AuthSecret must fail rather than using a hardcoded fallback
+	sNoSecret := NewServer(&config.Config{}, nil)
+	if _, err := sNoSecret.remoteMCPSecret(); err == nil {
+		t.Fatal("expected error from remoteMCPSecret when AuthSecret is empty")
 	}
 }

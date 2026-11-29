@@ -58,6 +58,7 @@ func TestApplyInboxSkill(t *testing.T) {
 	s, _ := setupTestChatServer(t)
 	s.mcpRegistry = mcp.NewRegistry()
 	s.mcpRegistry.SetSkillsDir(t.TempDir())
+	s.mcpRegistry.SetAllowPrivateRemoteMCP(true)
 
 	q := db.InboxRequest{
 		RoomID:    "room-test",

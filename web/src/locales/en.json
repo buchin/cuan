@@ -968,5 +968,10 @@
   "Sedang berjalan": "In progress",
   "Dalam antrean": "Queued",
   "Dibatalkan": "Canceled",
-  "Deployment manual": "Manual deployment"
+  "Deployment manual": "Manual deployment",
+  "Edit & Reconnect MCP Server": "Edit & Reconnect MCP Server",
+  "Save & Reconnect": "Save & Reconnect",
+  "Reconnect": "Reconnect",
+  "Leave blank to keep existing key": "Leave blank to keep existing key",
+  "Remote MCP reconnected successfully! Tools updated.": "Remote MCP reconnected successfully! Tools updated."
 }

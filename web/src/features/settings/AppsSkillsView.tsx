@@ -18,6 +18,7 @@ import {
   Plus,
   Trash2,
   Globe,
+  Pencil,
 } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import {
@@ -58,10 +59,12 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
 
   // Remote MCP Modal & Action State
   const [isRemoteMCPModalOpen, setIsRemoteMCPModalOpen] = useState(false)
+  const [editingRemoteMCPId, setEditingRemoteMCPId] = useState<string | null>(null)
   const [remoteMCPName, setRemoteMCPName] = useState('')
   const [remoteMCPBaseURL, setRemoteMCPBaseURL] = useState('')
   const [remoteMCPTransport, setRemoteMCPTransport] = useState<'http' | 'sse'>('http')
   const [remoteMCPAPIKey, setRemoteMCPAPIKey] = useState('')
+  const [remoteMCPError, setRemoteMCPError] = useState<string | null>(null)
   const [connectingRemoteMCP, setConnectingRemoteMCP] = useState(false)
   const [unregisteringAppId, setUnregisteringAppId] = useState<string | null>(null)
   const [unregistering, setUnregistering] = useState(false)
@@ -156,21 +159,33 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
     }
   }
 
-  const handleOpenRemoteMCPModal = () => {
-    setRemoteMCPName('')
-    setRemoteMCPBaseURL('')
-    setRemoteMCPTransport('http')
-    setRemoteMCPAPIKey('')
+  const handleOpenRemoteMCPModal = (existingApp?: App) => {
+    setRemoteMCPError(null)
+    if (existingApp) {
+      setEditingRemoteMCPId(existingApp.id)
+      setRemoteMCPName(existingApp.name || '')
+      setRemoteMCPBaseURL(existingApp.base_url || '')
+      setRemoteMCPTransport(existingApp.transport === 'sse' ? 'sse' : 'http')
+      setRemoteMCPAPIKey('')
+    } else {
+      setEditingRemoteMCPId(null)
+      setRemoteMCPName('')
+      setRemoteMCPBaseURL('')
+      setRemoteMCPTransport('http')
+      setRemoteMCPAPIKey('')
+    }
     setIsRemoteMCPModalOpen(true)
   }
 
   const handleConnectRemoteMCP = async () => {
     if (!remoteMCPName.trim() || !remoteMCPBaseURL.trim()) return
     setConnectingRemoteMCP(true)
+    setRemoteMCPError(null)
     setActionFeedback(null)
 
     try {
       const res = await appsSkillsApi.connectRemoteApp({
+        id: editingRemoteMCPId || undefined,
         name: remoteMCPName.trim(),
         base_url: remoteMCPBaseURL.trim(),
         transport: remoteMCPTransport,
@@ -179,13 +194,16 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
       setApps((prev) => [res.app, ...prev.filter((a) => a.id !== res.app.id)])
       setActionFeedback({
         type: 'success',
-        message: t('Remote MCP connected successfully! Tools registered.'),
+        message: editingRemoteMCPId
+          ? t('Remote MCP reconnected successfully! Tools updated.')
+          : t('Remote MCP connected successfully! Tools registered.'),
       })
       setIsRemoteMCPModalOpen(false)
+      setEditingRemoteMCPId(null)
       loadData(true)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : t('Failed to connect remote MCP server')
-      setActionFeedback({ type: 'error', message: msg })
+      setRemoteMCPError(msg)
     } finally {
       setConnectingRemoteMCP(false)
     }
@@ -366,7 +384,7 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
             </p>
             <button
               type="button"
-              onClick={handleOpenRemoteMCPModal}
+              onClick={() => handleOpenRemoteMCPModal()}
               className="min-h-11 sm:min-h-8 inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors shadow-2xs cursor-pointer shrink-0 self-start sm:self-auto"
               data-testid="add-remote-mcp-btn"
             >
@@ -452,7 +470,22 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                           <div className="text-xs text-muted-foreground flex items-center gap-1.5 pt-0.5 font-mono text-[11px]">
                             <Globe className="h-3 w-3 text-muted-foreground/70 shrink-0" />
                             <span className="truncate max-w-sm">{app.base_url}</span>
+                            {app.transport && (
+                              <span className="uppercase text-[10px] text-muted-foreground/70">
+                                ({app.transport})
+                              </span>
+                            )}
                           </div>
+                        )}
+
+                        {/* Error detail for custom remote MCP */}
+                        {isError && app.error && (
+                          <p
+                            className="text-xs text-destructive leading-relaxed pt-0.5"
+                            data-testid={`app-error-${app.id}`}
+                          >
+                            {app.error}
+                          </p>
                         )}
 
                         {/* Connected Account Info - flat inline, 0 nested cards */}
@@ -489,16 +522,30 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                     {/* Right: Action button */}
                     <div className="flex shrink-0 items-center gap-2 sm:self-center pl-12 sm:pl-0">
                       {app.is_custom && (
-                        <button
-                          type="button"
-                          onClick={() => setUnregisteringAppId(app.id)}
-                          className="min-h-11 sm:min-h-8 inline-flex items-center justify-center gap-1 rounded-lg border border-border/60 bg-background px-2.5 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
-                          data-testid={`remove-mcp-btn-${app.id}`}
-                          title={t('Remove Connector')}
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          <span className="hidden sm:inline">{t('Remove Connector')}</span>
-                        </button>
+                        <>
+                          {isConnected && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenRemoteMCPModal(app)}
+                              className="min-h-11 sm:min-h-8 inline-flex items-center justify-center gap-1 rounded-lg border border-border/60 bg-background px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors cursor-pointer"
+                              data-testid={`edit-mcp-btn-${app.id}`}
+                              title={t('Edit')}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span className="hidden sm:inline">{t('Edit')}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setUnregisteringAppId(app.id)}
+                            className="min-h-11 sm:min-h-8 inline-flex items-center justify-center gap-1 rounded-lg border border-border/60 bg-background px-2.5 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+                            data-testid={`remove-mcp-btn-${app.id}`}
+                            title={t('Remove Connector')}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span className="hidden sm:inline">{t('Remove Connector')}</span>
+                          </button>
+                        </>
                       )}
                       {isConnected ? (
                         <button
@@ -509,6 +556,16 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                         >
                           <Unplug className="h-3.5 w-3.5" />
                           <span>{t('Disconnect App')}</span>
+                        </button>
+                      ) : app.is_custom ? (
+                        <button
+                          type="button"
+                          onClick={() => handleOpenRemoteMCPModal(app)}
+                          className="min-h-11 sm:min-h-8 inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary/90 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.99] shadow-2xs cursor-pointer"
+                          data-testid={`reconnect-mcp-btn-${app.id}`}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>{t('Reconnect')}</span>
                         </button>
                       ) : (
                         <button
@@ -886,7 +943,9 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
               <div className="flex items-center gap-2">
                 <Plug className="h-4 w-4 text-primary" />
                 <h3 className="text-sm font-bold text-foreground">
-                  {t('Connect Remote MCP Server')}
+                  {editingRemoteMCPId
+                    ? t('Edit & Reconnect MCP Server')
+                    : t('Connect Remote MCP Server')}
                 </h3>
               </div>
               <button
@@ -901,6 +960,17 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
             </div>
 
             <div className="space-y-3">
+              {remoteMCPError && (
+                <div
+                  role="alert"
+                  data-testid="remote-mcp-modal-error"
+                  className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive flex items-start gap-2"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed break-words">{remoteMCPError}</span>
+                </div>
+              )}
+
               <p className="text-xs text-muted-foreground leading-relaxed">
                 {t(
                   'Connect remote MCP servers via HTTP or SSE. Tools will be discovered and registered automatically.'
@@ -974,7 +1044,11 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                   type="password"
                   value={remoteMCPAPIKey}
                   onChange={(e) => setRemoteMCPAPIKey(e.target.value)}
-                  placeholder="Bearer token or secret..."
+                  placeholder={
+                    editingRemoteMCPId
+                      ? t('Leave blank to keep existing key')
+                      : 'Bearer token or secret...'
+                  }
                   disabled={connectingRemoteMCP}
                   className="w-full min-h-11 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary disabled:opacity-50"
                 />
@@ -1005,7 +1079,11 @@ export function AppsSkillsView({ initialTab = 'apps', showHeading = true }: Apps
                 ) : (
                   <>
                     <Check className="h-3.5 w-3.5" />
-                    <span>{t('Connect MCP Server')}</span>
+                    <span>
+                      {editingRemoteMCPId
+                        ? t('Save & Reconnect')
+                        : t('Connect MCP Server')}
+                    </span>
                   </>
                 )}
               </button>

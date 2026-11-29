@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestMCPClient_DiscoverTools(t *testing.T) {
@@ -463,4 +464,174 @@ func TestMCPClient_StreamableHTTP_ErrorsAndSessionRecovery(t *testing.T) {
 			t.Fatalf("unexpected recovered response: %+v", resp)
 		}
 	})
+}
+
+func TestMCPClient_SSETransport(t *testing.T) {
+	msgCh := make(chan string, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/sse":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			flusher, _ := w.(http.Flusher)
+			fmt.Fprintf(w, "event: endpoint\ndata: /messages?session=sse1\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			for {
+				select {
+				case <-r.Context().Done():
+					return
+				case payload := <-msgCh:
+					fmt.Fprintf(w, "event: message\ndata: %s\n\n", payload)
+					if flusher != nil {
+						flusher.Flush()
+					}
+				}
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/messages":
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+				Params map[string]any  `json:"params"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch req.Method {
+			case "initialize":
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result":  map[string]any{"protocolVersion": mcpProtocolVersion},
+				})
+				msgCh <- string(resp)
+				w.WriteHeader(http.StatusAccepted)
+			case "notifications/initialized":
+				w.WriteHeader(http.StatusAccepted)
+			case "tools/list":
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"tools": []map[string]any{
+							{"name": "sse_echo", "description": "Echo via SSE"},
+						},
+					},
+				})
+				msgCh <- string(resp)
+				w.WriteHeader(http.StatusAccepted)
+			case "tools/call":
+				resp, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      req.ID,
+					"result": map[string]any{
+						"content": []map[string]any{{"type": "text", "text": "sse_ok:" + fmt.Sprint(req.Params["name"])}},
+					},
+				})
+				msgCh <- string(resp)
+				w.WriteHeader(http.StatusAccepted)
+			default:
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient(ServerConfig{
+		BaseURL:             server.URL,
+		Transport:           TransportSSE,
+		AllowPrivateNetwork: true,
+	}, server.Client())
+	defer client.closeSSE()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tools, err := client.DiscoverTools(ctx)
+	if err != nil {
+		t.Fatalf("SSE DiscoverTools failed: %v", err)
+	}
+	if len(tools) != 1 || tools[0].Name != "sse_echo" {
+		t.Fatalf("unexpected SSE tools: %+v", tools)
+	}
+
+	callResp, err := client.ExecuteTool(ctx, "sse_echo", map[string]any{"msg": "hi"})
+	if err != nil {
+		t.Fatalf("SSE ExecuteTool failed: %v", err)
+	}
+	if len(callResp.Content) != 1 || callResp.Content[0].Text != "sse_ok:sse_echo" {
+		t.Fatalf("unexpected SSE call response: %+v", callResp)
+	}
+}
+
+func TestMCPClient_NormalizeMCPPath(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/mcp" {
+			http.NotFound(w, r)
+			return
+		}
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{}})
+		case "notifications/initialized":
+			w.WriteHeader(http.StatusAccepted)
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{{"name": "tebar_send", "description": "Send via Tebar"}},
+				},
+			})
+		}
+	}))
+	defer server.Close()
+
+	// Pass BaseURL without /mcp suffix; client should probe /mcp before legacy REST.
+	client := NewClient(ServerConfig{
+		BaseURL:             server.URL,
+		Transport:           TransportHTTP,
+		AllowPrivateNetwork: true,
+	}, server.Client())
+
+	tools, err := client.DiscoverTools(context.Background())
+	if err != nil {
+		t.Fatalf("expected /mcp probe to succeed, got %v", err)
+	}
+	if len(tools) != 1 || tools[0].Name != "tebar_send" {
+		t.Fatalf("unexpected tools: %+v", tools)
+	}
+}
+
+func TestValidateRemoteMCPURL(t *testing.T) {
+	invalid := []string{
+		"",
+		"ftp://example.com/mcp",
+		"file:///etc/passwd",
+		"https://user:pass@api.tebar.app/mcp",
+		"http://localhost:8080/mcp",
+		"http://127.0.0.1:8080/mcp",
+		"http://[::1]:8080/mcp",
+		"http://169.254.169.254/latest/meta-data",
+		"http://10.0.0.5/mcp",
+		"http://192.168.1.10/mcp",
+	}
+	for _, raw := range invalid {
+		if err := ValidateRemoteMCPURL(raw, false); err == nil {
+			t.Errorf("expected ValidateRemoteMCPURL(%q, false) to fail", raw)
+		}
+	}
+	if err := ValidateRemoteMCPURL("https://api.tebar.app/mcp", false); err != nil {
+		t.Errorf("expected public https URL to pass, got %v", err)
+	}
+	if err := ValidateRemoteMCPURL("http://127.0.0.1:8080/mcp", true); err != nil {
+		t.Errorf("expected loopback URL to pass when allowPrivate=true, got %v", err)
+	}
 }
