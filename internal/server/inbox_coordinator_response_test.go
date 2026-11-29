@@ -698,10 +698,60 @@ func TestCoordinatorInstructionProactiveGetThingsDonePosture(t *testing.T) {
 		"never stop at a passive status summary",
 		"do not just summarize that it is blocked",
 		"drive the next concrete action rather than stopping at a passive recap",
+		"servant leader proactivity on every chat turn (zero passive recap)",
+		"proactive transition post-investigation / post-analysis",
+		"for pure greetings / casual chit-chat",
+		"when the user's goal has already been completely verified and achieved",
+		"do not propose duplicate cards",
 	} {
 		if !strings.Contains(lower, required) {
 			t.Fatalf("inboxCoordinatorInstruction missing proactive get-things-done directive: %q", required)
 		}
 	}
+}
+
+func TestDecodeInboxCoordinatorResponse_GeneralChatGuardsAndProactiveActions(t *testing.T) {
+	t.Run("pure_greeting_or_completed_goal_stays_action_null", func(t *testing.T) {
+		for _, reply := range []string{
+			"Halo! Ada yang bisa saya bantu hari ini?",
+			"Seluruh pekerjaan dan verifikasi sudah tuntas sesuai kesepakatan.",
+		} {
+			raw, _ := json.Marshal(map[string]any{
+				"reply":       reply,
+				"topic_title": "",
+				"action":      nil,
+			})
+			out, err := decodeInboxCoordinatorResponse(string(raw))
+			if err != nil {
+				t.Fatalf("unexpected decode error for %q: %v", reply, err)
+			}
+			if strings.Contains(out, "cuan-approval") || strings.Contains(out, "cuan-prompt") || strings.Contains(out, "cuan-delegate") {
+				t.Fatalf("expected no action fence for %q, got: %s", reply, out)
+			}
+		}
+	})
+
+	t.Run("proactive_approval_on_followup_gaps", func(t *testing.T) {
+		raw, _ := json.Marshal(map[string]any{
+			"reply":       "Ditemukan 7 celah pada alur MCP. Saya ajukan rencana perbaikannya agar bisa langsung dieksekusi.",
+			"topic_title": "Perbaikan Alur MCP",
+			"action": map[string]any{
+				"kind": "approval",
+				"payload": map[string]any{
+					"title":              "Perbaikan 7 Celah Remote MCP",
+					"description":        "Tutup 7 celah transport SSE, modal UX, dan validasi SSRF.",
+					"project_id":         "cuan",
+					"execution_category": "code",
+				},
+			},
+		})
+		out, err := decodeInboxCoordinatorResponse(string(raw))
+		if err != nil {
+			t.Fatalf("unexpected decode error: %v", err)
+		}
+		if !strings.Contains(out, "```cuan-approval") {
+			t.Fatalf("expected cuan-approval fence in output, got: %s", out)
+		}
+	})
 }
 

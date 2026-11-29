@@ -290,7 +290,208 @@ func (s *Server) attachReviewedTaskImages(ctx context.Context, q db.InboxRequest
 	return output
 }
 
+func isInvestigationTask(d *task.TaskDetailResponse) bool {
+	if d == nil {
+		return false
+	}
+	if d.ExecutionCategory == task.ExecutionCategoryReadOnly || task.ScopePublicationPolicy(&d.Task).ReadOnlyRepository {
+		return true
+	}
+	lowerTitle := strings.ToLower(d.Title)
+	return strings.Contains(lowerTitle, "analisis mandiri") ||
+		strings.Contains(lowerTitle, "sesi analisis") ||
+		strings.Contains(lowerTitle, "investigasi") ||
+		strings.Contains(lowerTitle, "audit") ||
+		strings.Contains(lowerTitle, "pemeriksaan") ||
+		strings.Contains(lowerTitle, "diagnostic")
+}
+
+func hasActionableFindingsOrGaps(d *task.TaskDetailResponse) bool {
+	if d == nil {
+		return false
+	}
+	combined := strings.ToLower(d.Summary + "\n" + d.CompleteNote)
+	if combined == "" {
+		return false
+	}
+	// Check negative indicators first: if it explicitly states no issues/no gaps found, or all clear
+	negativeIndicators := []string{
+		"tidak ditemukan celah", "tidak ada celah",
+		"tidak ditemukan kendala", "tidak ada kendala",
+		"tidak ditemukan masalah", "tidak ada masalah",
+		"tidak ada perbaikan yang diperlukan", "tidak perlu perbaikan",
+		"semua berfungsi normal", "seluruh fungsi normal",
+		"berjalan dengan baik tanpa kendala", "berjalan normal tanpa kendala",
+		"no issues found", "no gaps found", "no defects found",
+	}
+	for _, neg := range negativeIndicators {
+		if strings.Contains(combined, neg) {
+			return false
+		}
+	}
+
+	// Check positive indicators:
+	positiveIndicators := []string{
+		"celah", "temuan", "rekomendasi perbaikan", "daftar perbaikan",
+		"perbaikan konkret", "langkah perbaikan", "langkah lanjutan",
+		"tindak lanjut", "belum terpasang", "belum memiliki", "kendala",
+		"masalah", "gap", "gaps", "issues found", "defects found",
+		"recommended fix", "action item", "next step", "rencana perbaikan",
+		"usulan perbaikan", "perlu diperbaiki", "harus diperbaiki",
+	}
+	for _, pos := range positiveIndicators {
+		if strings.Contains(combined, pos) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPostInvestigationTaskWithGaps(d *task.TaskDetailResponse) bool {
+	if d == nil {
+		return false
+	}
+	return isInvestigationTask(d) && hasActionableFindingsOrGaps(d) && parseInboxApprovalPlan(d.Summary) == nil
+}
+
+func hasExistingFollowupProposalInMessages(msgs []db.ProjectMessage, d *task.TaskDetailResponse) bool {
+	if d == nil || len(msgs) == 0 {
+		return false
+	}
+	closingID := delegationMessageID("task-completed-closing:" + d.ID)
+	derivedTitle := derivePostInvestigationPlanTitle(d.Title)
+	for _, m := range msgs {
+		if m.AuthorType != "agent" || m.ID == closingID {
+			continue
+		}
+		if !d.CreatedAt.IsZero() && !m.CreatedAt.IsZero() && m.CreatedAt.Before(d.CreatedAt) {
+			continue
+		}
+		plan := parseInboxApprovalPlan(m.Content)
+		if plan == nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(plan.Title), derivedTitle) || (d.ID != "" && strings.Contains(m.Content, "/tasks/"+d.ID)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) hasExistingFollowupProposal(ctx context.Context, roomID string, d *task.TaskDetailResponse) bool {
+	if s == nil || s.projectStudioRepo == nil || roomID == "" || d == nil {
+		return false
+	}
+	msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		return false
+	}
+	return hasExistingFollowupProposalInMessages(msgs, d)
+}
+
+func derivePostInvestigationPlanTitle(rawTitle string) string {
+	title := strings.TrimSpace(rawTitle)
+	if title == "" {
+		return "Eksekusi Perbaikan Pasca Analisis Mandiri"
+	}
+	lower := strings.ToLower(title)
+	prefixes := []string{
+		"sesi analisis mandiri:",
+		"sesi analisis mandiri -",
+		"sesi analisis mandiri",
+		"investigasi:",
+		"investigasi -",
+		"audit:",
+		"audit -",
+		"pemeriksaan:",
+		"pemeriksaan -",
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(lower, p) {
+			remaining := strings.TrimSpace(title[len(p):])
+			if remaining != "" {
+				return "Eksekusi Perbaikan: " + remaining
+			}
+			return "Eksekusi Perbaikan Pasca Analisis Mandiri"
+		}
+	}
+	return "Eksekusi Perbaikan: " + title
+}
+
+func generatePostInvestigationApprovalPlan(d *task.TaskDetailResponse) inboxApprovalPlan {
+	planTitle := derivePostInvestigationPlanTitle(d.Title)
+	if len([]rune(planTitle)) > 200 {
+		planTitle = string([]rune(planTitle)[:197]) + "..."
+	}
+
+	summary := strings.TrimSpace(d.Summary)
+	desc := fmt.Sprintf("Implementasi langkah perbaikan konkret berdasarkan temuan hasil analisis (%s):\n\n%s\n\nDefinition of Done:\n- Mengatasi seluruh celah dan kendala yang teridentifikasi pada hasil audit/analisis.\n- Menjalankan targeted test dan verifikasi fungsional hingga lulus.\n- Memastikan hasil terverifikasi dan siap digunakan.", d.Title, summary)
+	if len([]rune(desc)) > 6000 {
+		desc = string([]rune(desc)[:5997]) + "..."
+	}
+
+	projectID := strings.TrimSpace(d.ProjectID)
+	projectName := strings.TrimSpace(d.ProjectName)
+	if projectID == "" && projectName == "" {
+		projectID = "default"
+	}
+
+	return inboxApprovalPlan{
+		Title:             planTitle,
+		Description:       desc,
+		ProjectID:         projectID,
+		ProjectName:       projectName,
+		ExecutionCategory: task.ExecutionCategoryCode,
+		RequiredStages:    []string{"implement", "verify"},
+	}
+}
+
+func formatPostInvestigationProposalForInbox(d *task.TaskDetailResponse) string {
+	if d == nil {
+		return ""
+	}
+	summary := strings.TrimSpace(d.Summary)
+	completeNote := strings.TrimSpace(d.CompleteNote)
+	title := strings.TrimSpace(d.Title)
+
+	var sb strings.Builder
+	if title != "" {
+		sb.WriteString(fmt.Sprintf("Pekerjaan **%s** telah selesai dan diverifikasi.\n\n", title))
+	} else {
+		sb.WriteString("Pekerjaan analisis/investigasi telah selesai dan seluruh hasil telah diverifikasi.\n\n")
+	}
+
+	if summary != "" {
+		sb.WriteString("### Ringkasan Hasil\n")
+		sb.WriteString(summary)
+		sb.WriteString("\n\n")
+	}
+
+	if completeNote != "" && completeNote != summary {
+		sb.WriteString("### Bukti Verifikasi\n")
+		sb.WriteString(completeNote)
+		sb.WriteString("\n\n")
+	}
+
+	sb.WriteString("Berdasarkan temuan di atas, terdapat celah/langkah perbaikan yang perlu ditindaklanjuti untuk mencapai gol yang diharapkan. Berikut usulan rencana eksekusi perbaikannya:\n\n")
+
+	plan := generatePostInvestigationApprovalPlan(d)
+	rawPlan, _ := json.Marshal(plan)
+	sb.WriteString("```cuan-approval\n")
+	sb.Write(rawPlan)
+	sb.WriteString("\n```")
+
+	if d.ID != "" {
+		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian pekerjaan](/tasks/%s)", d.ID))
+	}
+	return strings.TrimSpace(sb.String())
+}
+
 func formatTaskCompletionForInbox(d *task.TaskDetailResponse, hasImages bool) string {
+	return formatTaskCompletionForInboxWithOptions(d, hasImages, true)
+}
+
+func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImages bool, allowPostInvestigationProposal bool) string {
 	if d == nil {
 		return ""
 	}
@@ -304,6 +505,9 @@ func formatTaskCompletionForInbox(d *task.TaskDetailResponse, hasImages bool) st
 			out += fmt.Sprintf("\n\n[Lihat rincian](/tasks/%s)", d.ID)
 		}
 		return strings.TrimSpace(out)
+	}
+	if allowPostInvestigationProposal && isPostInvestigationTaskWithGaps(d) {
+		return formatPostInvestigationProposalForInbox(d)
 	}
 
 	var sb strings.Builder
@@ -353,7 +557,9 @@ func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) er
 	summary := strings.TrimSpace(t.Summary)
 
 	// Single-bubble idempotency: avoid inserting duplicate message if already present in room
+	var roomMsgs []db.ProjectMessage
 	if msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, t.SourceRoomID); err == nil && len(msgs) > 0 {
+		roomMsgs = msgs
 		for i := len(msgs) - 1; i >= 0 && i >= len(msgs)-10; i-- {
 			content := msgs[i].Content
 			if msgs[i].ID == msgID || (strings.Contains(content, "/tasks/"+t.ID) &&
@@ -374,7 +580,8 @@ func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) er
 		detail = &task.TaskDetailResponse{Task: *t}
 	}
 	imageIDs := s.taskDeliveredImageAttachmentIDs(ctx, t, detail)
-	content := encodeAttachmentMessage(formatTaskCompletionForInbox(detail, len(imageIDs) > 0), imageIDs)
+	allowProposal := !hasExistingFollowupProposalInMessages(roomMsgs, detail)
+	content := encodeAttachmentMessage(formatTaskCompletionForInboxWithOptions(detail, len(imageIDs) > 0, allowProposal), imageIDs)
 
 	authorID := "agent_cuan"
 	authorName := "@cuan"

@@ -527,3 +527,212 @@ func TestReadTaskArtifacts_RejectsInvalidImageBytes(t *testing.T) {
 		t.Fatalf("expected readTaskArtifacts to reject corrupt png bytes")
 	}
 }
+
+func TestPostInvestigationCompletion_EmitsApprovalProposalWhenGapsFound(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	studioRepo := db.NewMemoryProjectStudioRepository()
+	tSvc := task.NewService(taskStore, nil)
+
+	s := &Server{
+		taskSvc:           tSvc,
+		projectStudioRepo: studioRepo,
+	}
+	s.wireTaskService(tSvc)
+
+	roomID := db.GenerateUUID()
+	userMsgID := db.GenerateUUID()
+	now := time.Now().UTC()
+	if err := studioRepo.CreateRoom(ctx, &db.ProjectRoom{
+		ID:        roomID,
+		ProjectID: "cuan",
+		Title:     "Audit MCP Tebar",
+	}); err != nil {
+		t.Fatalf("failed to create room: %v", err)
+	}
+	if err := studioRepo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         userMsgID,
+		RoomID:     roomID,
+		AuthorType: "user",
+		AuthorID:   "operator_user",
+		AuthorName: "Owner",
+		Content:    "Cek status dan saran perbaikan agar bisa memasang MCP tanpa kendala",
+		CreatedAt:  now.Add(-time.Minute),
+	}); err != nil {
+		t.Fatalf("failed to create user message: %v", err)
+	}
+
+	created, err := tSvc.CreateTask(ctx, "operator_user", task.CreateTaskRequest{
+		Title:             "Sesi Analisis Mandiri: Cek Status & Alur Pasang MCP Tebar di Cuan",
+		Instructions:      "Investigasi read-only untuk mengecek status MCP tebar",
+		Status:            task.TaskStatusBacklog,
+		ProjectID:         "cuan",
+		SourceRoomID:      roomID,
+		SourceMessageID:   userMsgID,
+		AssignedAgent:     "agent_cuan",
+		ExecutionCategory: task.ExecutionCategoryReadOnly,
+	})
+	if err != nil {
+		t.Fatalf("failed to create task: %v", err)
+	}
+
+	reviewStatus := task.TaskStatusReview
+	summary := "Audit read-only selesai: ditemukan 7 celah nyata (transport SSE belum diimplementasikan, error modal tertutup backdrop, dll) beserta daftar perbaikan konkret."
+	completeNote := "Investigasi read-only selesai tanpa mengubah repository."
+	if _, err := tSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{
+		Status:       &reviewStatus,
+		Summary:      &summary,
+		CompleteNote: &completeNote,
+	}); err != nil {
+		t.Fatalf("failed to update task to review: %v", err)
+	}
+	doneStatus := task.TaskStatusDone
+	if _, err := tSvc.UpdateTask(ctx, created.ID, "coordinator", task.UpdateTaskRequest{
+		Status: &doneStatus,
+	}); err != nil {
+		t.Fatalf("failed to update task to done: %v", err)
+	}
+
+	msgs, err := studioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatalf("failed to list messages: %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 messages in room, got %d", len(msgs))
+	}
+	closing := msgs[1]
+	plan := parseInboxApprovalPlan(closing.Content)
+	if plan == nil {
+		t.Fatalf("expected cuan-approval proposal in closing message, got: %s", closing.Content)
+	}
+	if plan.Title != "Eksekusi Perbaikan: Cek Status & Alur Pasang MCP Tebar di Cuan" {
+		t.Fatalf("unexpected plan title: %q", plan.Title)
+	}
+	if plan.ExecutionCategory != task.ExecutionCategoryCode {
+		t.Fatalf("expected ExecutionCategory=code for follow-up plan, got %q", plan.ExecutionCategory)
+	}
+	if plan.ProjectID != "cuan" {
+		t.Fatalf("expected ProjectID=cuan, got %q", plan.ProjectID)
+	}
+}
+
+func TestPostInvestigationCompletion_NoProposalWhenNoGapsOrAlreadyProposed(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	studioRepo := db.NewMemoryProjectStudioRepository()
+	tSvc := task.NewService(taskStore, nil)
+
+	s := &Server{
+		taskSvc:           tSvc,
+		projectStudioRepo: studioRepo,
+	}
+	s.wireTaskService(tSvc)
+
+	t.Run("no_gaps_found", func(t *testing.T) {
+		roomID := db.GenerateUUID()
+		_ = studioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "cuan", Title: "Clean Audit"})
+		created, err := tSvc.CreateTask(ctx, "operator_user", task.CreateTaskRequest{
+			Title:             "Sesi Analisis Mandiri: Cek Koneksi MCP",
+			Instructions:      "Audit read-only",
+			Status:            task.TaskStatusBacklog,
+			ProjectID:         "cuan",
+			SourceRoomID:      roomID,
+			AssignedAgent:     "agent_cuan",
+			ExecutionCategory: task.ExecutionCategoryReadOnly,
+		})
+		if err != nil {
+			t.Fatalf("create task: %v", err)
+		}
+		reviewStatus := task.TaskStatusReview
+		summary := "Audit selesai: tidak ditemukan celah, semua berfungsi normal tanpa kendala."
+		completeNote := "Investigasi read-only selesai, seluruh endpoint berjalan normal."
+		if _, err := tSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{
+			Status:       &reviewStatus,
+			Summary:      &summary,
+			CompleteNote: &completeNote,
+		}); err != nil {
+			t.Fatalf("update task review: %v", err)
+		}
+		doneStatus := task.TaskStatusDone
+		if _, err := tSvc.UpdateTask(ctx, created.ID, "coordinator", task.UpdateTaskRequest{
+			Status: &doneStatus,
+		}); err != nil {
+			t.Fatalf("update task done: %v", err)
+		}
+		msgs, _ := studioRepo.ListMessagesByRoomID(ctx, roomID)
+		if len(msgs) != 1 {
+			t.Fatalf("expected 1 message, got %d", len(msgs))
+		}
+		if parseInboxApprovalPlan(msgs[0].Content) != nil {
+			t.Fatalf("did not expect approval card when no gaps were found, got: %s", msgs[0].Content)
+		}
+	})
+
+	t.Run("existing_followup_proposal_prevents_duplicate", func(t *testing.T) {
+		roomID := db.GenerateUUID()
+		_ = studioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "cuan", Title: "Duplicate Guard"})
+		created, err := tSvc.CreateTask(ctx, "operator_user", task.CreateTaskRequest{
+			Title:             "Sesi Analisis Mandiri: Audit MCP",
+			Instructions:      "Audit read-only",
+			Status:            task.TaskStatusBacklog,
+			ProjectID:         "cuan",
+			SourceRoomID:      roomID,
+			AssignedAgent:     "agent_cuan",
+			ExecutionCategory: task.ExecutionCategoryReadOnly,
+		})
+		if err != nil {
+			t.Fatalf("create task: %v", err)
+		}
+		existingPlan, _ := json.Marshal(inboxApprovalPlan{
+			Title:       "Eksekusi Perbaikan: Audit MCP",
+			Description: "Perbaikan lanjutan sudah diajukan.",
+			ProjectID:   "cuan",
+		})
+		_ = studioRepo.CreateMessage(ctx, &db.ProjectMessage{
+			ID:         db.GenerateUUID(),
+			RoomID:     roomID,
+			AuthorType: "agent",
+			AuthorID:   "agent_cuan",
+			AuthorName: "@cuan",
+			Content:    "Berikut rencana perbaikannya:\n```cuan-approval\n" + string(existingPlan) + "\n```",
+			CreatedAt:  time.Now().UTC(),
+		})
+
+		reviewStatus := task.TaskStatusReview
+		summary := "Audit selesai: ditemukan 3 celah nyata dan rekomendasi perbaikan."
+		completeNote := "Investigasi read-only selesai."
+		if _, err := tSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{
+			Status:       &reviewStatus,
+			Summary:      &summary,
+			CompleteNote: &completeNote,
+		}); err != nil {
+			t.Fatalf("update task review: %v", err)
+		}
+		doneStatus := task.TaskStatusDone
+		if _, err := tSvc.UpdateTask(ctx, created.ID, "coordinator", task.UpdateTaskRequest{
+			Status: &doneStatus,
+		}); err != nil {
+			t.Fatalf("update task done: %v", err)
+		}
+		msgs, _ := studioRepo.ListMessagesByRoomID(ctx, roomID)
+		if len(msgs) != 2 {
+			t.Fatalf("expected 2 messages, got %d", len(msgs))
+		}
+		approvalCount := 0
+		var closingContent string
+		for _, m := range msgs {
+			if parseInboxApprovalPlan(m.Content) != nil {
+				approvalCount++
+			}
+			if strings.Contains(m.Content, "/tasks/"+created.ID) {
+				closingContent = m.Content
+			}
+		}
+		if approvalCount != 1 {
+			t.Fatalf("expected exactly 1 cuan-approval in room, got %d", approvalCount)
+		}
+		if closingContent == "" || parseInboxApprovalPlan(closingContent) != nil {
+			t.Fatalf("expected closing message without duplicate cuan-approval, got: %s", closingContent)
+		}
+	})
+}

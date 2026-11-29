@@ -49,6 +49,10 @@ func TestCoordinatorDelegationSchemaMatchesNativePayload(t *testing.T) {
 				switch field.Type.Kind() {
 				case reflect.Bool:
 					want = "boolean"
+				case reflect.Pointer:
+					if field.Type.Elem().Kind() == reflect.Bool {
+						want = "boolean"
+					}
 				case reflect.Slice:
 					want = "array"
 				}
