@@ -757,12 +757,18 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				return acceptedCustomerTaskResult(d, decision.Explanation)
 			}
 
+			if d != nil && isPostInvestigationTaskWithGaps(d) && s.hasExistingFollowupProposal(ctx, q.RoomID, d) {
+				return formatTaskCompletionForInboxWithOptions(d, false, false)
+			}
 			return formatUnifiedTaskCompletionMessage(d, decision)
 		}
 	}
 	if d.Status == task.TaskStatusDone {
 		if s.isCustomerRoom(ctx, q.RoomID) {
 			return acceptedCustomerTaskResult(d, d.Summary)
+		}
+		if isDevNullShipLogTask(d.Title, d.Summary) || parseInboxApprovalPlan(d.Summary) != nil || (isPostInvestigationTaskWithGaps(d) && !s.hasExistingFollowupProposal(ctx, q.RoomID, d)) {
+			return formatTaskCompletionForInbox(d, false)
 		}
 		summary := strings.TrimSpace(d.Summary)
 		if summary != "" {
@@ -918,7 +924,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 }
 
 func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inboxReviewEvaluation) string {
-	if d != nil && (isDevNullShipLogTask(d.Title, d.Summary) || parseInboxApprovalPlan(d.Summary) != nil) {
+	if d != nil && (isDevNullShipLogTask(d.Title, d.Summary) || isPostInvestigationTaskWithGaps(d) || parseInboxApprovalPlan(d.Summary) != nil) {
 		return formatTaskCompletionForInbox(d, false)
 	}
 	var sb strings.Builder

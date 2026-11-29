@@ -651,3 +651,34 @@ func TestEnsureTaskCompletionDeliveredSkipsUnifiedCompletionMessage(t *testing.T
 		t.Fatalf("expected no duplicate Scrum Master message, got %d messages", len(msgs))
 	}
 }
+
+func TestEnsureTaskCompletionDelivered_PostInvestigationEmitsProposalOnce(t *testing.T) {
+	srv, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	roomID := cuanDB.GenerateUUID()
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:                 "t_inv_1",
+			Title:              "Sesi Analisis Mandiri: Audit MCP",
+			Status:             task.TaskStatusDone,
+			ProjectID:          "cuan",
+			SourceRoomID:       roomID,
+			Summary:           "Ditemukan 7 celah nyata dan daftar perbaikan konkret.",
+			ExecutionCategory: task.ExecutionCategoryReadOnly,
+			CreatedAt:         time.Now().UTC().Add(-time.Minute),
+		},
+	}
+	srv.ensureTaskCompletionDelivered(ctx, detail, roomID)
+	srv.ensureTaskCompletionDelivered(ctx, detail, roomID)
+
+	msgs, err := srv.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(msgs))
+	}
+	if plan := parseInboxApprovalPlan(msgs[0].Content); plan == nil {
+		t.Fatalf("expected cuan-approval card in delivered completion message, got: %s", msgs[0].Content)
+	}
+}

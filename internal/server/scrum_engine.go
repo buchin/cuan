@@ -358,7 +358,7 @@ func (s *Server) ensureTaskCompletionDelivered(ctx context.Context, detail *task
 			}
 		}
 		content = fmt.Sprintf("Investigasi dan penanganan tugas selesai diverifikasi.\n\n**Draf balasan untuk pengunjung:**\n> %s\n\n[View work](/tasks/%s)", strings.ReplaceAll(draft, "\n", "\n> "), detail.ID)
-	} else if isDevNullShipLogTask(detail.Title, summary) || parseInboxApprovalPlan(summary) != nil {
+	} else if isDevNullShipLogTask(detail.Title, summary) || (isPostInvestigationTaskWithGaps(detail) && !hasExistingFollowupProposalInMessages(msgs, detail)) || parseInboxApprovalPlan(summary) != nil {
 		content = formatTaskCompletionForInbox(detail, len(imageIDs) > 0)
 	} else {
 		title := humanizeTaskTitle(detail.Title)
