@@ -56,9 +56,20 @@ export const TASK_STATUS_THEMES: Record<TaskStateKey, TaskStatusTheme> = {
   },
 }
 
+export function isTaskPublicationPending(task: Task): boolean {
+  return (
+    task.publication_status === 'pending' ||
+    task.publication_status === 'held' ||
+    task.publication_status === 'deploying'
+  )
+}
+
 export function getTaskStateKey(statusOrTask: string | Task): TaskStateKey {
   if (typeof statusOrTask === 'object' && statusOrTask !== null) {
     const task = statusOrTask
+    if (task.publication_status === 'deploying') return 'working'
+    if (task.publication_status === 'pending') return 'queued'
+    if (task.publication_status === 'held') return 'attention'
     if (task.status === 'done') return 'done'
     if (task.review_state || task.status === 'review') return 'review'
     const ws = workStatus(task)
@@ -74,7 +85,7 @@ export function getTaskStateKey(statusOrTask: string | Task): TaskStateKey {
   if (['working', 'doing', 'running', 'in progress', 'deploying'].includes(s)) return 'working'
   if (['done', 'completed', 'answered', 'success'].includes(s)) return 'done'
   if (['queued', 'waiting to deploy', 'waiting to start', 'pending'].includes(s)) return 'queued'
-  if (['needs attention', 'attention', 'blocked', 'failed', 'warning'].includes(s)) return 'attention'
+  if (['needs attention', 'attention', 'blocked', 'failed', 'warning', 'release pending', 'rilis tertahan'].includes(s)) return 'attention'
   return 'neutral'
 }
 
@@ -157,8 +168,11 @@ export function attemptLabel(attempt: TaskAttempt) {
 // One user-facing status across project lists and session headers. A finished
 // process is not proof that a task was accepted or completed.
 export function workStatus(task: Task) {
-  if (task.status === 'done') return 'Completed'
   if (['cancelled', 'canceled'].includes(task.status as string)) return 'Cancelled'
+  if (task.publication_status === 'deploying') return 'Working'
+  if (task.publication_status === 'pending') return 'Queued'
+  if (task.publication_status === 'held') return 'Needs attention'
+  if (task.status === 'done') return 'Completed'
   if (task.launch?.state === 'queued' || task.launch?.state === 'claimed') return 'Queued'
   const attempt = task.latest_attempt?.status || task.execution_status
   if (attempt === 'running') return 'Working'
@@ -176,6 +190,9 @@ export function workStatus(task: Task) {
 // Display the actual automated checking phase without changing execution,
 // queue, terminal availability or completion semantics.
 export function workDisplayStatus(task: Task) {
+  if (task.publication_status === 'deploying') return 'Deploying'
+  if (task.publication_status === 'pending') return 'Waiting to deploy'
+  if (task.publication_status === 'held') return 'Release pending'
   const status = workStatus(task)
   if (status === 'Completed' || status === 'Cancelled') return status
   if (status === 'Queued') {

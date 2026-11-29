@@ -202,7 +202,7 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
             ) : (
               <ClipboardCheck className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
             )}
-            <span>{taskExecutionActive(currentTask) ? t(workDisplayStatus(currentTask)) : isQueued ? t(workDisplayStatus(currentTask)) : stopped ? t(stateLabel) : isDone ? t('Tugas Selesai') : t('Siap Direviu')}</span>
+            <span>{taskExecutionActive(currentTask) ? t(workDisplayStatus(currentTask)) : isQueued ? t(workDisplayStatus(currentTask)) : stopped ? t(workDisplayStatus(currentTask)) : isDone ? t('Tugas Selesai') : t('Siap Direviu')}</span>
           </span>
 
           <span className="sr-only text-xs font-mono font-medium text-muted-foreground">

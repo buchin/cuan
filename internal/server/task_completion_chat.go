@@ -512,10 +512,20 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 
 	var sb strings.Builder
 	title := strings.TrimSpace(d.Title)
+	liveInProd := (d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) &&
+		(strings.Contains(d.CompleteNote, "telah diverifikasi aktif pada rilis live") || strings.Contains(d.CompleteNote, "Perubahan telah berhasil diterapkan"))
 	if title != "" {
-		sb.WriteString(fmt.Sprintf("Pekerjaan **%s** telah selesai dan diverifikasi.\n\n", title))
+		if liveInProd {
+			sb.WriteString(fmt.Sprintf("Pekerjaan **%s** telah selesai, diverifikasi, dan kini sudah aktif berjalan di produksi.\n\n", title))
+		} else {
+			sb.WriteString(fmt.Sprintf("Pekerjaan **%s** telah selesai dan diverifikasi.\n\n", title))
+		}
 	} else {
-		sb.WriteString("Pekerjaan telah selesai dan seluruh hasil telah diverifikasi.\n\n")
+		if liveInProd {
+			sb.WriteString("Pekerjaan telah selesai, diverifikasi, dan kini sudah aktif berjalan di produksi.\n\n")
+		} else {
+			sb.WriteString("Pekerjaan telah selesai dan seluruh hasil telah diverifikasi.\n\n")
+		}
 	}
 	if summary != "" {
 		sb.WriteString("### Ringkasan Hasil\n")
@@ -554,19 +564,12 @@ func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) er
 		return nil
 	}
 
-	summary := strings.TrimSpace(t.Summary)
-
 	// Single-bubble idempotency: avoid inserting duplicate message if already present in room
 	var roomMsgs []db.ProjectMessage
 	if msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, t.SourceRoomID); err == nil && len(msgs) > 0 {
 		roomMsgs = msgs
 		for i := len(msgs) - 1; i >= 0 && i >= len(msgs)-10; i-- {
-			content := msgs[i].Content
-			if msgs[i].ID == msgID || (strings.Contains(content, "/tasks/"+t.ID) &&
-				(strings.Contains(content, "telah selesai") ||
-					strings.Contains(content, "sudah diterima") ||
-					strings.Contains(content, "cuan-approval") ||
-					(summary != "" && strings.Contains(content, summary)))) {
+			if msgs[i].ID == msgID || isTaskCompletionChatMessage(msgs[i].Content, t.ID) {
 				return nil
 			}
 		}
@@ -621,4 +624,50 @@ func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) er
 		return nil
 	}
 	return err
+}
+
+func isHeldPublicationChatMessage(content string) bool {
+	lower := strings.ToLower(content)
+	for _, marker := range []string{
+		"belum berjalan di produksi",
+		"belum tayang",
+		"belum aktif di produksi",
+		"masih tertahan",
+		"sedang menerapkannya",
+		"menunggu rilis",
+		"belum live",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTaskCompletionChatMessage(content, taskID string) bool {
+	if taskID == "" || !strings.Contains(content, "/tasks/"+taskID) {
+		return false
+	}
+	if isHeldPublicationChatMessage(content) {
+		return false
+	}
+	for _, marker := range []string{
+		"Hasil pekerjaan memenuhi kriteria",
+		"Pekerjaan ditandai selesai",
+		"Pekerjaan telah diselesaikan",
+		"Pekerjaan telah selesai",
+		"sudah selesai dan diverifikasi",
+		"telah selesai dan diverifikasi",
+		"telah selesai, diverifikasi",
+		"sudah aktif berjalan di produksi",
+		"sudah diterima",
+		"cuan-approval",
+		"Draf balasan untuk pengunjung",
+		"Customer reply draft",
+	} {
+		if strings.Contains(content, marker) {
+			return true
+		}
+	}
+	return false
 }

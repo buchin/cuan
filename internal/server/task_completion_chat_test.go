@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -735,4 +736,112 @@ func TestPostInvestigationCompletion_NoProposalWhenNoGapsOrAlreadyProposed(t *te
 			t.Fatalf("expected closing message without duplicate cuan-approval, got: %s", closingContent)
 		}
 	})
+}
+
+func TestPostTaskCompletionMessage_PostsAfterHeldPublicationNotice(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	studioRepo := db.NewMemoryProjectStudioRepository()
+	tSvc := task.NewService(taskStore, nil)
+
+	s := &Server{
+		taskSvc:           tSvc,
+		projectStudioRepo: studioRepo,
+	}
+	s.wireTaskService(tSvc)
+
+	roomID := db.GenerateUUID()
+	taskID := "task-held-then-live"
+	summary := "Perbaikan akses skema MCP cuan-inspect"
+
+	// Simulate an earlier held-publication message containing both the task link,
+	// summary, and "telah selesai" + "belum berjalan di produksi".
+	heldMsg := &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     roomID,
+		AuthorType: "agent",
+		AuthorID:   "agent_cuan",
+		AuthorName: "@cuan",
+		Content:    summary + " telah selesai diuji, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi.\n\n[View work](/tasks/" + taskID + ")",
+		CreatedAt:  time.Now().UTC().Add(-2 * time.Minute),
+		UpdatedAt:  time.Now().UTC().Add(-2 * time.Minute),
+	}
+	if err := studioRepo.CreateMessage(ctx, heldMsg); err != nil {
+		t.Fatalf("create held message: %v", err)
+	}
+
+	taskItem := &task.Task{
+		ID:           taskID,
+		Title:        "Perbaiki Akses Skema MCP cuan-inspect",
+		Status:       task.TaskStatusDone,
+		SourceRoomID: roomID,
+		Summary:      summary,
+		CompleteNote: "🚀 Perubahan telah diverifikasi aktif pada rilis live (dd039961).",
+	}
+	if err := s.PostTaskCompletionMessage(ctx, taskItem); err != nil {
+		t.Fatalf("PostTaskCompletionMessage: %v", err)
+	}
+
+	msgs, err := studioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 messages (held notice + live completion update), got %d", len(msgs))
+	}
+	last := msgs[len(msgs)-1]
+	if !strings.Contains(last.Content, "sudah aktif berjalan di produksi") {
+		t.Fatalf("expected final message to confirm live production status, got: %s", last.Content)
+	}
+}
+
+func TestSanitizePublicationJargon(t *testing.T) {
+	input := "Perbaikan akses skema MCP cuan-inspect pada mode sandbox serta pencatatan diagnostik sesi inbox chat sudah lolos pemeriksaan kode dan pengujian, tetapi perubahannya belum masuk ke branch tugas dan rilis aktif sehingga belum berjalan di produksi."
+	got := sanitizePublicationJargon(input)
+	if strings.Contains(strings.ToLower(got), "branch tugas") || strings.Contains(strings.ToLower(got), "rilis aktif") {
+		t.Fatalf("expected jargon to be removed, got: %s", got)
+	}
+	if !strings.Contains(got, "Perbaikan akses skema MCP cuan-inspect") || !strings.Contains(got, "belum berjalan di produksi") {
+		t.Fatalf("expected preserved summary and plain production status, got: %s", got)
+	}
+}
+
+func TestProjectTaskPublicationStatus_AutoDeployHeldAndPending(t *testing.T) {
+	ctx := context.Background()
+	projects := project.NewMemoryStore()
+	createdProj := &project.Project{
+		ID:            "proj_autodeploy",
+		Name:          "AutoDeploy App",
+		RepoName:      "autodeploy-app",
+		DefaultBranch: "main",
+		Metadata:      []byte(`{"cuan_settings":{"auto_deploy":true}}`),
+	}
+	if err := projects.CreateProject(ctx, createdProj); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	projSvc := project.NewService(projects, nil, "", t.TempDir())
+
+	s := &Server{projectSvc: projSvc}
+	items := []*task.TaskItemResponse{
+		{
+			Task:          task.Task{ID: "t-held", ProjectID: createdProj.ID, Status: task.TaskStatusReview},
+			ReviewFinding: "Rilis hasil yang diperiksa belum tuntas.",
+		},
+		{
+			Task: task.Task{ID: "t-pending", ProjectID: createdProj.ID, Status: task.TaskStatusReview, CompleteNote: "🚀 Perubahan telah berhasil diterapkan (Commit abc12345). Verifikasi deployment production belum dikonfirmasi."},
+		},
+		{
+			Task: task.Task{ID: "t-live", ProjectID: createdProj.ID, Status: task.TaskStatusDone, CompleteNote: "🚀 Perubahan telah diverifikasi aktif pada rilis live (dd039961)."},
+		},
+	}
+	s.projectTaskPublicationStatus(ctx, items)
+	if items[0].PublicationStatus != "held" {
+		t.Fatalf("expected held, got %q", items[0].PublicationStatus)
+	}
+	if items[1].PublicationStatus != "pending" {
+		t.Fatalf("expected pending, got %q", items[1].PublicationStatus)
+	}
+	if items[2].PublicationStatus != "live" {
+		t.Fatalf("expected live, got %q", items[2].PublicationStatus)
+	}
 }
