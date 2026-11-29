@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Eye, EyeOff } from 'lucide-react'
 import { GitHubRepositoryPicker } from './GitHubRepositoryPicker'
 import { Link, useLocation } from 'react-router-dom'
@@ -37,6 +37,8 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
     environment: String(p.metadata?.cuan_settings?.environment || ''),
   })
   const [baseline, setBaseline] = useState(() => values(project))
+  const baselineRef = useRef(baseline)
+  baselineRef.current = baseline
   const [form, setForm] = useState(baseline)
   const [version, setVersion] = useState(project.updated_at)
   const [conflict, setConflict] = useState(false)
@@ -48,9 +50,10 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
     projectsApi.get(project.id).then(latest => {
       if (!active || !latest) return
       const next = values(latest)
+      const prevBaseline = baselineRef.current
       setBaseline(next)
       setForm(current => {
-        if (JSON.stringify(current) === JSON.stringify(baseline)) {
+        if (JSON.stringify(current) === JSON.stringify(prevBaseline)) {
           return next
         }
         return current
@@ -62,9 +65,10 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
   useEffect(() => {
     if (project.metadata?.cuan_settings) {
       const next = values(project)
+      const prevBaseline = baselineRef.current
       setBaseline(next)
       setForm(current => {
-        if (JSON.stringify(current) === JSON.stringify(baseline)) {
+        if (JSON.stringify(current) === JSON.stringify(prevBaseline)) {
           return next
         }
         return current
@@ -90,9 +94,13 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
   }, [legacySection, project.id])
   return <section className={`mx-auto w-full max-w-2xl space-y-6 ${embedded ? 'px-4 py-5 sm:px-5' : 'page-content'}`}>
     {!embedded && <Link to={'/projects/' + encodeURIComponent(project.id) + '/tasks'} className="inline-flex min-h-11 items-center text-sm text-muted-foreground hover:text-foreground">{t('← Back to project')}</Link>}
-    <form aria-label={t('Project settings')} className="space-y-6" onSubmit={async event => {
+    <form noValidate aria-label={t('Project settings')} className="space-y-6" onSubmit={async event => {
       event.preventDefault()
       if (busy || !dirty) return
+      if (!form.name.trim()) {
+        setError('Project name is required.')
+        return
+      }
       const connectionChanged = form.repo_url !== baseline.repo_url || form.default_branch !== baseline.default_branch
       if (connectionChanged && !confirm(t('Change the repository connection for new tasks? Existing tasks keep their original workspace.'))) return
       setBusy(true); setError(''); setNotice(''); setConflict(false)
@@ -285,7 +293,7 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
         }}>{t('Reload saved settings')}</button>}
       </div>}
       <div className="flex flex-wrap items-center gap-3">
-        <button type="submit" className="action-primary" disabled={busy || !dirty || !form.name.trim()}>{t(busy ? 'Saving…' : 'Save changes')}</button>
+        <button type="submit" className="action-primary" disabled={busy || !dirty}>{t(busy ? 'Saving…' : 'Save changes')}</button>
         {dirty && <button type="button" className="action-secondary" disabled={busy} onClick={() => { setForm(baseline); setError(''); setNotice('') }}>{t('Discard changes')}</button>}
         <span role="status" className="text-xs text-muted-foreground">{t(notice || (dirty ? 'Unsaved changes' : ''))}</span>
       </div>

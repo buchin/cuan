@@ -49,6 +49,7 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
   const [deployScript, setDeployScript] = useState('')
   const [savingConfig, setSavingConfig] = useState(false)
   const [savedSuccess, setSavedSuccess] = useState(false)
+  const [saveConfigError, setSaveConfigError] = useState('')
   const [copiedSha, setCopiedSha] = useState(false)
   const [copiedUrl, setCopiedUrl] = useState(false)
   const [copiedSecret, setCopiedSecret] = useState(false)
@@ -168,6 +169,8 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
   const handleSaveConfig = async () => {
     if (savingConfig) return
     setSavingConfig(true)
+    setSavedSuccess(false)
+    setSaveConfigError('')
     try {
       await projectsApi.updateDeploymentConfig(project.id, {
         auto_deploy: autoDeploy,
@@ -178,7 +181,7 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
       setTimeout(() => setSavedSuccess(false), 2500)
       await loadDeployments(true)
     } catch (e: any) {
-      alert(e?.message || t('Gagal menyimpan konfigurasi deployment.'))
+      setSaveConfigError(e?.message || t('Gagal menyimpan konfigurasi deployment.'))
     } finally {
       setSavingConfig(false)
     }
@@ -802,9 +805,14 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
             </div>
 
             {/* Save Button */}
+            {saveConfigError && (
+              <p role="alert" className="text-xs text-destructive pt-1">
+                {saveConfigError}
+              </p>
+            )}
             <div className="flex items-center justify-end gap-2.5 pt-1">
               {savedSuccess && (
-                <span className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-medium">
+                <span role="status" className="text-xs text-emerald-600 dark:text-emerald-400 flex items-center gap-1 font-medium">
                   <Check className="h-3.5 w-3.5" />
                   {t('Pengaturan tersimpan!')}
                 </span>
@@ -821,7 +829,7 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
                 ) : (
                   <Check className="h-3.5 w-3.5" />
                 )}
-                <span>{t('Simpan Pengaturan')}</span>
+                <span>{savingConfig ? t('Menyimpan…') : t('Simpan Pengaturan')}</span>
               </button>
             </div>
           </div>
