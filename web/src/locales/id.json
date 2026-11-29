@@ -2378,5 +2378,12 @@
   "Save & Reconnect": "Simpan & Sambungkan Ulang",
   "Reconnect": "Sambungkan Ulang",
   "Leave blank to keep existing key": "Kosongkan untuk mempertahankan kunci lama",
-  "Remote MCP reconnected successfully! Tools updated.": "MCP Remote berhasil disambungkan ulang! Tools diperbarui."
+  "Remote MCP reconnected successfully! Tools updated.": "MCP Remote berhasil disambungkan ulang! Tools diperbarui.",
+  "Display name is required.": "Nama tampilan wajib diisi.",
+  "Use 3–32 letters, numbers, dots, underscores or hyphens.": "Gunakan 3–32 huruf, angka, titik, garis bawah, atau tanda hubung.",
+  "Current password is required to change your username.": "Kata sandi saat ini wajib diisi untuk mengubah username.",
+  "Enter a valid email address.": "Masukkan alamat email yang valid.",
+  "Current password is required to change your email address.": "Kata sandi saat ini wajib diisi untuk mengubah alamat email.",
+  "Timezone is required when quiet hours are enabled.": "Zona waktu wajib diisi saat jam tenang diaktifkan.",
+  "Project name is required.": "Nama proyek wajib diisi."
 }

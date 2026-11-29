@@ -26,6 +26,8 @@ export function NotificationSettings() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [formError, setFormError] = useState('')
+  const [formNotice, setFormNotice] = useState('')
   const [connected, setConnected] = useState(false)
   const [savedPrefs, setSavedPrefs] = useState('')
   const [permission, setPermission] = useState<NotificationPermission>(() => {
@@ -37,7 +39,11 @@ export function NotificationSettings() {
 
   const dirty = !!prefs && JSON.stringify(prefs) !== savedPrefs
   useEffect(() => {
-    if (dirty) setNotice('')
+    setFormError('')
+    if (dirty) {
+      setNotice('')
+      setFormNotice('')
+    }
   }, [dirty, prefs])
 
   const supported =
@@ -266,22 +272,31 @@ export function NotificationSettings() {
       {/* Notification Preferences & Quiet Hours Form */}
       {prefs ? (
         <form
+          noValidate
           className="space-y-5"
           onSubmit={async (e) => {
             e.preventDefault()
             if (!dirty || busy) return
+            setFormError('')
+            setFormNotice('')
+            if (prefs.quiet && !prefs.timezone.trim()) {
+              setFormError('Timezone is required when quiet hours are enabled.')
+              return
+            }
             setBusy(true)
             setError('')
             setNotice('')
             try {
+              const payload = { ...prefs, timezone: prefs.timezone.trim() || 'UTC' }
               await apiFetch('/api/v1/notifications/preferences', {
                 method: 'PATCH',
-                body: JSON.stringify(prefs),
+                body: JSON.stringify(payload),
               })
-              setSavedPrefs(JSON.stringify(prefs))
-              setNotice('Notification preferences saved.')
+              setPrefs(payload)
+              setSavedPrefs(JSON.stringify(payload))
+              setFormNotice('Notification preferences saved.')
             } catch (e) {
-              setError(
+              setFormError(
                 e instanceof Error
                   ? e.message
                   : 'Could not save notification preferences.',
@@ -390,9 +405,32 @@ export function NotificationSettings() {
           </div>
 
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-t border-border/50 pt-4">
-            <p role="status" className="text-xs text-muted-foreground">
-              {t(busy ? 'Saving…' : dirty ? 'Unsaved changes' : 'All changes saved')}
-            </p>
+            <div className="space-y-1">
+              {formError ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {t(formError)}
+                </p>
+              ) : (
+                <p
+                  role="status"
+                  className={`text-xs ${
+                    formNotice
+                      ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                      : 'text-muted-foreground'
+                  }`}
+                >
+                  {t(
+                    busy
+                      ? 'Saving…'
+                      : formNotice
+                        ? formNotice
+                        : dirty
+                          ? 'Unsaved changes'
+                          : 'All changes saved',
+                  )}
+                </p>
+              )}
+            </div>
             <button
               type="submit"
               className="action-primary min-h-11 inline-flex items-center justify-center px-4"
