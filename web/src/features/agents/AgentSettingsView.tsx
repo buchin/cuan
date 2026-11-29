@@ -20,22 +20,32 @@ import { GroupedSection } from '../../components/layout/GroupedSection'
 import { FormField, Input } from '../../components/ui/forms'
 import { BrandLogo } from '../../components/ui/BrandLogo'
 
+function isNativeBrainAccount(provider: string, id: string) {
+  return (
+    provider === 'agy' ||
+    provider === 'antigravity' ||
+    (provider === 'google' && !id.startsWith('byok_'))
+  )
+}
+
 function BrainQuotaTag({ account }: { account: ProviderAccount }) {
   const { t } = useLanguage()
   const [pct, setPct] = useState<number | null>(null)
+  const isNative = isNativeBrainAccount(account.provider, account.id)
   useEffect(() => {
-    if (!account.credentials_present || account.provider !== 'agy' || account.state !== 'verified') return
+    if (!account.credentials_present || !isNative || account.state !== 'verified') return
     let live = true
-    void Promise.all([accountsApi.usage(account.id), accountsApi.models(account.id)])
-      .then(([usage, models]) => {
+    // Show average quota across all models from the usage API (Gemini + Claude included).
+    void accountsApi.usage(account.id)
+      .then((usage) => {
         if (!live) return
-        const rows = usage.models.filter(r => models.some(m => m.id === r.model) && Number.isFinite(r.remaining_percent) && r.remaining_percent >= 0)
+        const rows = usage.models.filter(r => Number.isFinite(r.remaining_percent) && r.remaining_percent >= 0)
         if (rows.length === 0) return
         const avg = rows.reduce((s, r) => s + r.remaining_percent, 0) / rows.length
         setPct(Math.round(Math.min(100, Math.max(0, avg))))
       }).catch(() => {/* silent */})
     return () => { live = false }
-  }, [account.id, account.credentials_present, account.provider, account.state])
+  }, [account.id, account.credentials_present, isNative, account.state])
   if (pct === null) return null
   return <span className="mt-1 block text-xs tabular-nums text-muted-foreground">{pct}% {t('remaining')}</span>
 }
