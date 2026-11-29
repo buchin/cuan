@@ -93,10 +93,30 @@ func TestChatProfileReadDenyPreservesOwnerRulesAndNativeState(t *testing.T) {
 	for _, rule := range settings.Permissions.Deny {
 		rules[rule] = true
 	}
-	for _, dir := range []string{".gemini", ".cuan", ".ssh", ".claude", ".codex"} {
-		if !rules["read_file("+filepath.Join(home, dir)+")"] {
-			t.Fatal("profile tools remain readable", dir)
+	for _, rel := range []string{
+		".cuan", ".ssh", ".claude", ".codex",
+		filepath.Join(".gemini", "oauth_creds.json"),
+		filepath.Join(".gemini", "google_accounts.json"),
+		filepath.Join(".gemini", "config"),
+		filepath.Join(".gemini", "antigravity-cli", "antigravity-oauth-token"),
+		filepath.Join(".gemini", "antigravity-cli", "google_credentials"),
+		filepath.Join(".gemini", "antigravity-cli", "auth.json"),
+		filepath.Join(".gemini", "antigravity-cli", "settings.json"),
+		filepath.Join(".gemini", "antigravity-cli", "mcp_config.json"),
+		filepath.Join(".gemini", "antigravity-cli", "brain"),
+		filepath.Join(".gemini", "antigravity-cli", "conversations"),
+		filepath.Join(".gemini", "antigravity-cli", "history.jsonl"),
+		filepath.Join(".gemini", "antigravity-cli", "cache"),
+	} {
+		if !rules["read_file("+filepath.Join(home, rel)+")"] {
+			t.Fatal("sensitive profile path remains readable", rel)
 		}
+	}
+	if rules["read_file("+filepath.Join(home, ".gemini")+")"] {
+		t.Fatal("broad .gemini deny rule blocks MCP schema directory")
+	}
+	if rules["read_file("+filepath.Join(home, ".gemini", "antigravity-cli", "mcp")+")"] {
+		t.Fatal("MCP schema directory must not be denied")
 	}
 	if !rules["write_file(private/)"] {
 		t.Fatal("owner deny rule lost")
@@ -409,5 +429,57 @@ func TestCLISettingsTaskExecutionClearsToolDenials(t *testing.T) {
 	}
 	if !hasPathDeny {
 		t.Fatalf("expected profile sensitive path denials to be preserved, got: %v", denied)
+	}
+}
+
+func TestChatProfileReadDenyAllowsMCPSchemasAndMigratesLegacyGeminiRule(t *testing.T) {
+	home := t.TempDir()
+	dir := AntigravityConfigDirPath(home)
+	if err := os.MkdirAll(filepath.Join(dir, "mcp", "cuan-inspect"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	schemaPath := filepath.Join(dir, "mcp", "cuan-inspect", "list_inbox_conversations.json")
+	if err := os.WriteFile(schemaPath, []byte(`{"name":"list_inbox_conversations"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	settingsPath := filepath.Join(dir, "settings.json")
+	legacy := fmt.Sprintf(`{"permissions":{"allow":["read_file(*)"],"deny":["read_file(%s)","write_file(private/)"]}}`, filepath.Join(home, ".gemini"))
+	if err := os.WriteFile(settingsPath, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := PrepareAntigravityReadOnlyPermissions(home); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Permissions struct {
+			Deny []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	denySet := make(map[string]bool, len(parsed.Permissions.Deny))
+	for _, rule := range parsed.Permissions.Deny {
+		denySet[rule] = true
+	}
+
+	legacyGeminiRule := "read_file(" + filepath.Join(home, ".gemini") + ")"
+	if denySet[legacyGeminiRule] {
+		t.Fatalf("expected legacy broad .gemini rule %q to be removed", legacyGeminiRule)
+	}
+	if denySet["read_file("+filepath.Join(home, ".gemini", "antigravity-cli", "mcp")+")"] || denySet["read_file("+schemaPath+")"] {
+		t.Fatalf("MCP schema path must remain readable, deny=%v", parsed.Permissions.Deny)
+	}
+	if !denySet["read_file("+filepath.Join(dir, "antigravity-oauth-token")+")"] {
+		t.Fatalf("expected oauth token to be denied, deny=%v", parsed.Permissions.Deny)
+	}
+	if !denySet["write_file(private/)"] {
+		t.Fatalf("expected existing custom deny rule to be preserved, deny=%v", parsed.Permissions.Deny)
 	}
 }

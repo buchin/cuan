@@ -12,16 +12,39 @@ import (
 	"github.com/buchin/cuan/internal/diagnostics"
 )
 
+// diagnoseInboxChatSessionPrereqs returns a safe, non-secret reason code when
+// prepareInboxChatSession cannot be initialized for the current request context.
+func diagnoseInboxChatSessionPrereqs(ctx context.Context, hasAuthSvc bool) string {
+	trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
+	if !ok {
+		return "missing_trace"
+	}
+	if trace.RoomID == "" {
+		return "missing_room_id"
+	}
+	if trace.RequestID == "" {
+		return "missing_request_id"
+	}
+	owner, _ := ctx.Value(tasteMemberKey{}).(string)
+	if owner == "" {
+		return "missing_owner"
+	}
+	if !hasAuthSvc {
+		return "auth_service_unavailable"
+	}
+	return ""
+}
+
 // prepareInboxChatSession creates an isolated, per-turn authenticated MCP session
 // file bound to the requesting owner and workspace, with a short-lived token
 // that is revoked when the chat turn completes.
 func (s *Server) prepareInboxChatSession(ctx context.Context, workspace, crmSnapshot string) (string, func(), error) {
 	noop := func() {}
-	trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
-	owner, _ := ctx.Value(tasteMemberKey{}).(string)
-	if !ok || owner == "" || trace.RoomID == "" || trace.RequestID == "" || s.authSvc == nil {
+	if diagnoseInboxChatSessionPrereqs(ctx, s.authSvc != nil) != "" {
 		return "", noop, nil
 	}
+	trace := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
+	owner, _ := ctx.Value(tasteMemberKey{}).(string)
 
 	token, err := s.authSvc.IssueEphemeralSession(ctx, owner, 20*time.Minute)
 	if err != nil {
