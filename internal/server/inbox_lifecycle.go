@@ -513,10 +513,10 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							directCtx, directCancel := context.WithTimeout(ctx, directRecoveryTimeout)
 							directCtx = context.WithValue(directCtx, inboxCoordinatorDirectKey{}, true)
 							directCtx = context.WithValue(directCtx, inboxSchemaRetryKey{}, true)
-							directPrompt, contextErr := s.inboxContext(directCtx, q)
+							turnCtx, contextErr := s.prepareInboxTurnContext(directCtx, q)
 							if contextErr == nil {
 								attachments := s.inboxAttachmentPaths(ctx, q)
-								recOutput, recFailure := s.executeInboxWithFailover(directCtx, q.OwnerID, registered, directPrompt, home, "", false, step, attachments...)
+								recOutput, recFailure := s.executeInboxWithFailover(directCtx, q.OwnerID, registered, turnCtx.Prompt, home, turnCtx.Workspace, false, step, attachments...)
 								if recOutput != "" {
 									output = recOutput
 									failure = ""

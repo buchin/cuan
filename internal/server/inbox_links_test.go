@@ -335,3 +335,124 @@ func TestDeduplicateWorkLinks_MultiTask(t *testing.T) {
 		t.Fatalf("expected task-2 exactly once, got: %s", gotMixed)
 	}
 }
+
+func TestResolveInternalCuanLinksIncludesReferencedRoomTasks(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+
+	refRoomID := db.GenerateUUID()
+	err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+		ID:        refRoomID,
+		ProjectID: "default",
+		Title:     "Audit Sikap SM",
+		Topic:     "discussion",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.taskSvc = task.NewService(task.NewMemoryStore(), nil)
+	refTask := &task.Task{
+		ID:                "ref-room-task-1",
+		ProjectID:         "default",
+		SourceRoomID:      refRoomID,
+		Title:             "Perbaiki sikap proaktif SM",
+		Instructions:      "Audit dan perbaiki",
+		Status:            task.TaskStatusDoing,
+		ExecutionCategory: task.ExecutionCategoryCode,
+		DoDChecklist: []task.DoDItem{
+			{Text: "Tambahkan unit test", Completed: false},
+		},
+	}
+	if err := s.taskSvc.Store().CreateTask(ctx, refTask); err != nil {
+		t.Fatal(err)
+	}
+
+	resolved := s.resolveInternalCuanLinks(ctx, "Evaluasi room /inbox/"+refRoomID, "current-room-id")
+	if !strings.Contains(resolved, "Associated Tasks in Referenced Room:") {
+		t.Fatalf("expected associated tasks section in resolved room link, got: %s", resolved)
+	}
+	if !strings.Contains(resolved, refTask.ID) || !strings.Contains(resolved, "Perbaiki sikap proaktif SM") {
+		t.Fatalf("expected referenced room task details, got: %s", resolved)
+	}
+	if !strings.Contains(resolved, "Tambahkan unit test") {
+		t.Fatalf("expected unfulfilled DoD item for referenced room task, got: %s", resolved)
+	}
+}
+
+func TestFormatProjectRunnerLiveStateListsAllDoingTasksAndSurvives24KBTruncation(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+	root := t.TempDir()
+
+	store := project.NewMemoryStore()
+	s.projectSvc = project.NewService(store, nil, "", root)
+	_ = store.CreateProject(ctx, &project.Project{ID: "default", Name: "Default", LocalPath: root})
+	s.taskSvc = task.NewService(task.NewMemoryStore(), nil)
+
+	roomA := db.GenerateUUID()
+	roomB := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomA, ProjectID: "default", Title: "Room A", Topic: "discussion"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomB, ProjectID: "default", Title: "Room B", Topic: "discussion"}); err != nil {
+		t.Fatal(err)
+	}
+
+	doing1 := &task.Task{
+		ID:                "doing-task-alpha",
+		ProjectID:         "default",
+		SourceRoomID:      roomA,
+		Title:             "Doing Task Alpha",
+		Instructions:      "Work A",
+		Status:            task.TaskStatusDoing,
+		ExecutionCategory: task.ExecutionCategoryCode,
+	}
+	if err := s.taskSvc.Store().CreateTask(ctx, doing1); err != nil {
+		t.Fatal(err)
+	}
+	doing2 := &task.Task{
+		ID:                "doing-task-beta",
+		ProjectID:         "default",
+		SourceRoomID:      roomB,
+		Title:             "Doing Task Beta",
+		Instructions:      "Work B",
+		Status:            task.TaskStatusDoing,
+		ExecutionCategory: task.ExecutionCategoryCode,
+	}
+	if err := s.taskSvc.Store().CreateTask(ctx, doing2); err != nil {
+		t.Fatal(err)
+	}
+
+	liveState := s.formatProjectRunnerLiveState(ctx, "default")
+	if !strings.Contains(liveState, doing1.ID) || !strings.Contains(liveState, doing2.ID) {
+		t.Fatalf("expected both doing tasks in runner live state, got: %s", liveState)
+	}
+
+	// Create large summaries (>26KB) on related tasks to verify Project Runner State
+	// still appears before the 24000-byte truncation boundary.
+	hugeSummary := strings.Repeat("A", 26000)
+	for i := 0; i < 10; i++ {
+		blk := &task.Task{
+			ID:                db.GenerateUUID(),
+			ProjectID:         "default",
+			SourceRoomID:      roomA,
+			Title:             "Large Backlog Task " + hugeSummary[:300],
+			Instructions:      "Work C",
+			Summary:           hugeSummary,
+			Status:            task.TaskStatusBlocked,
+			ExecutionCategory: task.ExecutionCategoryCode,
+		}
+		if err := s.taskSvc.Store().CreateTask(ctx, blk); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	_, projCtx := s.inboxProjectContext(ctx, db.InboxRequest{RoomID: roomA, MessageID: "m1"})
+	truncated := truncateProjectText(projCtx, 24000)
+	if !strings.Contains(truncated, "Project Runner State & Concurrency Lock:") || !strings.Contains(truncated, doing2.ID) {
+		t.Fatalf("expected Project Runner State & Concurrency Lock and all doing tasks to survive 24KB truncation")
+	}
+	if !strings.Contains(truncated, "Recent commits") {
+		t.Fatalf("expected Recent commits to survive 24KB truncation")
+	}
+}

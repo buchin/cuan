@@ -478,4 +478,53 @@ func TestInboxActiveProjectAndTaskContext(t *testing.T) {
 	if !strings.Contains(out, "CLI artisan fallback php artisan pay") {
 		t.Fatalf("expected unfulfilled DoD in context, got: %s", out)
 	}
+
+	// Cross-room active doing task created earlier must not be hidden when current room
+	// already has >= 3 historical done tasks.
+	otherRoom := &db.ProjectRoom{
+		ID:        db.GenerateUUID(),
+		ProjectID: projID,
+		Title:     "Task Sebelah",
+		Topic:     "discussion",
+	}
+	if err := s.projectStudioRepo.CreateRoom(ctx, otherRoom); err != nil {
+		t.Fatalf("failed to create other room: %v", err)
+	}
+	doingTask := &task.Task{
+		ID:                "cross-room-doing-1",
+		ProjectID:         projID,
+		SourceRoomID:      otherRoom.ID,
+		Title:             "Active Cross-Room Doing Task",
+		Instructions:      "Ongoing work in another room",
+		Status:            task.TaskStatusDoing,
+		ExecutionCategory: task.ExecutionCategoryCode,
+	}
+	if err := s.taskSvc.Store().CreateTask(ctx, doingTask); err != nil {
+		t.Fatalf("failed to create doing task: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		doneTask := &task.Task{
+			ID:                db.GenerateUUID(),
+			ProjectID:         projID,
+			SourceRoomID:      room.ID,
+			Title:             "Historical Done Task",
+			Instructions:      "Completed earlier",
+			Status:            task.TaskStatusDone,
+			ExecutionCategory: task.ExecutionCategoryCode,
+		}
+		if err := s.taskSvc.Store().CreateTask(ctx, doneTask); err != nil {
+			t.Fatalf("failed to create done task %d: %v", i, err)
+		}
+	}
+
+	outWithCrossRoom := s.inboxActiveProjectAndTaskContext(ctx, q)
+	if !strings.Contains(outWithCrossRoom, "Active & Pending Tasks in Project") {
+		t.Fatalf("expected Active & Pending Tasks section, got: %s", outWithCrossRoom)
+	}
+	if !strings.Contains(outWithCrossRoom, doingTask.ID) || !strings.Contains(outWithCrossRoom, "Active Cross-Room Doing Task") {
+		t.Fatalf("expected cross-room doing task to be included despite historical room tasks, got: %s", outWithCrossRoom)
+	}
+	if !strings.Contains(outWithCrossRoom, otherRoom.ID) {
+		t.Fatalf("expected source room hint for cross-room doing task, got: %s", outWithCrossRoom)
+	}
 }
