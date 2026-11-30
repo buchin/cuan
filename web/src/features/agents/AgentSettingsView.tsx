@@ -123,6 +123,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const [drawerNotice, setDrawerNotice] = useState('')
   const [checking, setChecking] = useState(false)
   const [disconnectOpen, setDisconnectOpen] = useState(false)
+  const [disconnectBusy, setDisconnectBusy] = useState(false)
   const [terminalLaunching, setTerminalLaunching] = useState<string | null>(null)
   const [projectPickerBrain, setProjectPickerBrain] = useState<Brain | null>(null)
   const [availableProjects, setAvailableProjects] = useState<Project[]>([])
@@ -499,13 +500,14 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     }
   }
 
-  const disconnect = async () => {
+  const disconnect = async (force = false) => {
     if (!selected || !isOwner || busy) return
     setBusy(true)
     setDrawerError('')
+    setDisconnectBusy(false)
     try {
       if (selected.account) {
-        await accountsApi.delete(selected.account.id)
+        await accountsApi.delete(selected.account.id, force)
         setAccounts((old) => old.filter((account) => account.id !== selected.account?.id))
       } else if (selected.cliAgent) {
         await agentsApi.delete(selected.cliAgent.id)
@@ -523,13 +525,15 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       setSelected(null)
       setNotice(t('Connection removed. Your saved work is preserved.'))
     } catch (cause) {
-      setDrawerError(
-        t(
-          cause instanceof Error
-            ? cause.message
-            : 'Could not disconnect this brain. Try again.'
-        )
-      )
+      const msg =
+        cause instanceof Error
+          ? cause.message
+          : 'Could not disconnect this brain. Try again.'
+      setDrawerError(t(msg))
+      // Reveal "force disconnect" option only on busy-conflict (409)
+      if (msg === 'This AI account is in use. Wait for its active work to finish, then disconnect.') {
+        setDisconnectBusy(true)
+      }
     } finally {
       setBusy(false)
     }
@@ -835,7 +839,11 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       <ActionDialog
         open={disconnectOpen}
         onClose={() => {
-          if (!busy) setDisconnectOpen(false)
+          if (!busy) {
+            setDisconnectOpen(false)
+            setDisconnectBusy(false)
+            setDrawerError('')
+          }
         }}
         title={t('Disconnect brain')}
         busy={busy}
@@ -854,23 +862,45 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
               {drawerError}
             </p>
           )}
+          {disconnectBusy && (
+            <p className="text-sm text-muted-foreground">
+              {t(
+                'Active sessions will finish their current step before stopping. Data will not be lost.'
+              )}
+            </p>
+          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
               className="action-secondary"
               disabled={busy}
-              onClick={() => setDisconnectOpen(false)}
+              onClick={() => {
+                setDisconnectOpen(false)
+                setDisconnectBusy(false)
+                setDrawerError('')
+              }}
             >
               {t('Cancel')}
             </button>
-            <button
-              type="button"
-              className="action-primary"
-              disabled={busy}
-              onClick={() => void disconnect()}
-            >
-              {t(busy ? 'Saving…' : 'Disconnect brain')}
-            </button>
+            {disconnectBusy ? (
+              <button
+                type="button"
+                className="action-destructive"
+                disabled={busy}
+                onClick={() => void disconnect(true)}
+              >
+                {t(busy ? 'Saving…' : 'Disconnect anyway')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="action-primary"
+                disabled={busy}
+                onClick={() => void disconnect()}
+              >
+                {t(busy ? 'Saving…' : 'Disconnect brain')}
+              </button>
+            )}
           </div>
         </div>
       </ActionDialog>

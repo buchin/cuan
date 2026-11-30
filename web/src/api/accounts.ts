@@ -88,8 +88,9 @@ export const accountsApi = {
         { method: 'POST' },
       )
     ).account,
-  delete: async (id: string) =>
-    apiFetch<{ status: string; id: string }>(`${base}/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
+  delete: async (id: string, force?: boolean) =>
+    apiFetch<{ status: string; id: string }>(
+      `${base}/${encodeURIComponent(id)}${force ? '?force=true' : ''}`,
+      { method: 'DELETE' },
+    ),
 }

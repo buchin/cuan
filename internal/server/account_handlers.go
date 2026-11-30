@@ -269,7 +269,8 @@ func (s *Server) handleDeleteProviderAccount(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	id := chi.URLParam(r, "accountID")
-	if err := agent.DeleteProviderAccount(owner, id); err != nil {
+	force := r.URL.Query().Get("force") == "true"
+	if err := agent.DeleteProviderAccount(owner, id, force); err != nil {
 		if errors.Is(err, agent.ErrAccountBusy) {
 			respondJSONError(w, http.StatusConflict, "This AI account is in use. Wait for its active work to finish, then disconnect.")
 		} else if errors.Is(err, agent.ErrAccountNotFound) {

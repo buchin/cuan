@@ -1785,6 +1785,8 @@
   "Configured": "Tersimpan",
   "Connection verified.": "Koneksi terverifikasi.",
   "Disconnect brain": "Putuskan koneksi",
+  "Disconnect anyway": "Putuskan sekarang",
+  "Active sessions will finish their current step before stopping. Data will not be lost.": "Sesi aktif akan menyelesaikan langkah saat ini sebelum berhenti. Data tidak akan hilang.",
   "Next capacity check": "Pemeriksaan kapasitas berikutnya",
   "Your message is saved and will continue automatically.": "Pesan tersimpan dan akan dilanjutkan otomatis.",
   "AI capacity was unavailable. Your message is saved.": "Kapasitas AI belum tersedia. Pesan Anda tersimpan.",

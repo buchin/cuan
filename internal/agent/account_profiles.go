@@ -329,7 +329,10 @@ func ProviderAccountHome(owner, id string) (string, error) {
 }
 
 // DeleteProviderAccount removes a provider account and its stored credentials.
-func DeleteProviderAccount(owner, id string) error {
+// When force is true, the busy-lease check is skipped: the account is removed
+// even if an active session holds it. Active sessions will fail gracefully once
+// their current tool call or exchange finishes.
+func DeleteProviderAccount(owner, id string, force bool) error {
 	if id == "" || id == "legacy" {
 		return errors.New("cannot delete legacy server account")
 	}
@@ -345,11 +348,13 @@ func DeleteProviderAccount(owner, id string) error {
 		cfg.Enabled = false
 		_ = DefaultAIProviderStore().SaveConfig(cfg)
 	}
-	release, err := TryLeaseProviderAccountRefresh(owner, id)
-	if err != nil {
-		return fmt.Errorf("account cannot be disconnected while in use: %w", ErrAccountBusy)
+	if !force {
+		release, err := TryLeaseProviderAccountRefresh(owner, id)
+		if err != nil {
+			return fmt.Errorf("account cannot be disconnected while in use: %w", ErrAccountBusy)
+		}
+		defer release()
 	}
-	defer release()
 	authSessionsMu.Lock()
 	var sessions []string
 	for key, session := range authSessions {
