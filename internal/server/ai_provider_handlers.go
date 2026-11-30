@@ -442,6 +442,20 @@ func (s *Server) handleInstallHarnessBinary(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	if !bmInstallerAvailable(binaryName) {
+		// There is no Cuan-owned installer for this harness, and Cuan must not
+		// write a stand-in that only echoes a prompt. Say so plainly instead of
+		// failing with a generic server error.
+		respondJSON(w, http.StatusOK, map[string]any{
+			"status":    "manual_install_required",
+			"binary":    binaryName,
+			"installed": false,
+			"source":    "missing",
+			"message":   fmt.Sprintf("Cuan has no verified installer for %s yet. Install it with the vendor's official CLI installer; Cuan detects it automatically in %s or PATH.", binaryName, s.BinaryManager().BinDir()),
+		})
+		return
+	}
+
 	bm := s.BinaryManager()
 	stat, err := bm.InstallBinary(r.Context(), binaryName)
 	if err != nil {
@@ -458,6 +472,12 @@ func (s *Server) handleInstallHarnessBinary(w http.ResponseWriter, r *http.Reque
 		"source":    stat.Source,
 		"message":   fmt.Sprintf("Binary %s installed successfully to %s", stat.Name, stat.Path),
 	})
+}
+
+// bmInstallerAvailable reports whether Cuan can install this harness from a
+// verified source instead of writing a stand-in script.
+func bmInstallerAvailable(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), agent.HarnessOpenCode)
 }
 
 // handleGetAgentProvider returns the AI provider and model binding for a specific agent.
