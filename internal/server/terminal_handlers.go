@@ -514,26 +514,45 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 
 	sessionKey := terminal.ProjectSessionKey(proj.ID)
 
+	// A project terminal is persistent and bound to the brain that started it.
+	// Opening it for a different brain must replace the session instead of
+	// silently attaching to the previous harness (which is why testing an
+	// OpenCode brain showed agy).
+	requestedAccountID := strings.TrimSpace(r.URL.Query().Get("account_id"))
+	if requestedAccountID == "" {
+		requestedAccountID = strings.TrimSpace(r.URL.Query().Get("brain_id"))
+	}
+	projectSessionNeedsReplace := s.projectTerminalBelongsToAnotherBrain(proj.ID, requestedAccountID)
+
 	// 1. If in-memory session already exists, re-attach directly without leasing a new brain or advancing brainCursor!
 	//    Check this FIRST so test harnesses and in-process sessions always win over any stale socket.
 	if existing, ok := s.terminalManager.GetSession(sessionKey); ok && existing != nil && !existing.IsClosed() {
-		// Silently refresh the on-disk git askpass config so a long-running session
-		// always has a valid token without requiring a PTY restart.
-		if ownerID != "" {
-			s.projectTerminalGitEnv(r, proj.ID, ownerID)
-		}
-		q := r.URL.Query()
-		q.Set("task_id", sessionKey)
-		q.Set("session_id", existing.ID())
-		q.Set("attach", "1")
-		r.URL.RawQuery = q.Encode()
+		if !projectSessionNeedsReplace {
+			// Silently refresh the on-disk git askpass config so a long-running session
+			// always has a valid token without requiring a PTY restart.
+			if ownerID != "" {
+				s.projectTerminalGitEnv(r, proj.ID, ownerID)
+			}
+			q := r.URL.Query()
+			q.Set("task_id", sessionKey)
+			q.Set("session_id", existing.ID())
+			q.Set("attach", "1")
+			r.URL.RawQuery = q.Encode()
 
-		s.terminalHandler.ServeHTTP(w, r)
-		return
+			s.terminalHandler.ServeHTTP(w, r)
+			return
+		}
+		s.terminalManager.CloseSession(sessionKey)
 	}
 
-	// 2. If detached Unix socket bridge already exists (surviving a deploy), proxy directly!
-	if terminal.ProjectSocketExists(proj.ID) {
+	// 2. A detached bridge started by another brain must also be replaced.
+	keepDetachedBridge := !projectSessionNeedsReplace
+	if terminal.ProjectSocketExists(proj.ID) && !keepDetachedBridge {
+		// A bridge left by a previous brain would keep answering for the old
+		// harness, so stop it before the requested brain takes over.
+		_ = terminal.TerminateProjectWorker(proj.ID)
+	}
+	if terminal.ProjectSocketExists(proj.ID) && keepDetachedBridge {
 		// Also refresh the git askpass config file for socket-bridged sessions.
 		if ownerID != "" {
 			s.projectTerminalGitEnv(r, proj.ID, ownerID)
@@ -547,10 +566,6 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	requestedAccountID := strings.TrimSpace(r.URL.Query().Get("account_id"))
-	if requestedAccountID == "" {
-		requestedAccountID = strings.TrimSpace(r.URL.Query().Get("brain_id"))
-	}
 	var selectedBrain *agent.ProviderAccount
 	selectedModel := ""
 	if ownerID != "" {
@@ -939,6 +954,36 @@ func (s *Server) ensureProjectTerminalStateLocked(projID string) *projectTermina
 	return st
 }
 
+// projectTerminalBrainInfo returns the brain a project terminal currently serves.
+func (s *Server) projectTerminalBrainInfo(projID string) *projectTerminalBrainInfo {
+	if projID == "" {
+		return nil
+	}
+	s.projectTerminalMu.Lock()
+	defer s.projectTerminalMu.Unlock()
+	if st, ok := s.projectTerminalState[projID]; ok && st.active != nil {
+		copyInfo := *st.active
+		return &copyInfo
+	}
+	return nil
+}
+
+// projectTerminalBelongsToAnotherBrain reports whether the live project
+// terminal belongs to a brain other than the requested one. A terminal with no
+// recorded brain (e.g. after a restart) cannot be proven to belong to the
+// requested brain, so it is replaced too. An empty request keeps the default
+// attach behaviour.
+func (s *Server) projectTerminalBelongsToAnotherBrain(projID, requestedAccountID string) bool {
+	if requestedAccountID == "" {
+		return false
+	}
+	active := s.projectTerminalBrainInfo(projID)
+	if active == nil || active.AccountID == "" {
+		return true
+	}
+	return active.AccountID != requestedAccountID
+}
+
 func (s *Server) recordProjectTerminalBrain(projID string, brain *agent.ProviderAccount, model string) {
 	if projID == "" {
 		return
@@ -1287,6 +1332,8 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		expectedBinary = "grok"
 	case "commandcode":
 		expectedBinary = "commandcode"
+	case agent.HarnessOpenCode:
+		expectedBinary = agent.HarnessOpenCode
 	case "", "agy", "antigravity":
 	default:
 		respondJSONError(w, 409, "This agent type cannot run tasks")
@@ -1451,7 +1498,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 	}
 	var commandCodeKey string
 	var harnessCustomKey string
-	if expectedBinary == "claude" || expectedBinary == "codex" || expectedBinary == "grok" || expectedBinary == "commandcode" {
+	if expectedBinary == "claude" || expectedBinary == "codex" || expectedBinary == "grok" || expectedBinary == "commandcode" || expectedBinary == agent.HarnessOpenCode {
 		var conn *db.AgentConnection
 		if registeredAgent.ConnectionID != "" {
 			conn, _ = s.agentRepo.GetConnectionByID(r.Context(), registeredAgent.ConnectionID)
@@ -1838,7 +1885,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			_ = agent.PrepareHarnessCustomConfig(expectedBinary, profileHome, harnessCustomKey, baseURL, harnessModel, 128000)
 		}
 		isDedicatedBrainTerminal := detail != nil && (strings.HasPrefix(detail.Title, "Terminal · ") || strings.HasPrefix(detail.Title, "Terminal - ") || strings.HasPrefix(detail.Title, "Terminal:"))
-		if (expectedBinary == "commandcode" || expectedBinary == "grok" || expectedBinary == "claude" || expectedBinary == "codex") && isDedicatedBrainTerminal && strings.TrimSpace(payload.Prompt) == "" {
+		if (expectedBinary == "commandcode" || expectedBinary == "grok" || expectedBinary == "claude" || expectedBinary == "codex" || expectedBinary == agent.HarnessOpenCode) && isDedicatedBrainTerminal && strings.TrimSpace(payload.Prompt) == "" {
 			taskPrompt = ""
 		} else {
 			taskPrompt += extra
