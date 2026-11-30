@@ -42,6 +42,20 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 	}
 
 	normHarness := db.NormalizeHarness(registered.Harness, registered.Provider)
+	// brainStep records the brain that actually produced the reply. It is emitted
+	// on success only, so it cannot name a route that failed before answering.
+	brainStep := func(provider, model string) {
+		if step == nil {
+			return
+		}
+		name := agent.ModelDisplayName(provider, model)
+		if name == "" {
+			name = agent.HarnessDisplayName(provider)
+		}
+		if name != "" {
+			step("brain_answered", name)
+		}
+	}
 	if normHarness != "agy" && normHarness != "antigravity" {
 		execCtx := ctx
 		if normHarness == "commandcode" {
@@ -80,6 +94,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		}
 		out, fail := s.executeInboxCLI(execCtx, registered.Name, normHarness, prompt, home, workspace, step, attachments...)
 		if out != "" {
+			brainStep(normHarness, modelID)
 			return out, ""
 		}
 		fallbackID := strings.TrimSpace(registered.FallbackModelID)
@@ -93,6 +108,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			fbCtx := context.WithValue(execCtx, inboxModelKey{}, fallbackID)
 			fbOut, fbFail := s.executeInboxCLI(fbCtx, registered.Name, normHarness, prompt, home, workspace, step, attachments...)
 			if fbOut != "" {
+				brainStep(normHarness, fallbackID)
 				return fbOut, ""
 			}
 			fail = fbFail
@@ -173,6 +189,10 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		}
 		attemptCtx := context.WithValue(ctx, inboxModelKey{}, route.model)
 		attemptCtx = context.WithValue(attemptCtx, inboxProviderAccountTraceKey{}, route.accountID)
+		targetHarness := normHarness
+		if route.provider != "" {
+			targetHarness = route.provider
+		}
 		safe := false
 		output, failure := func() (string, string) {
 			defer release()
@@ -181,10 +201,6 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 					_ = agent.PrepareAntigravitySettings(route.home, workspace)
 				}
 				_ = agent.PrepareAntigravityReadOnlyPermissions(route.home)
-			}
-			targetHarness := normHarness
-			if route.provider != "" {
-				targetHarness = route.provider
 			}
 			executionHome := route.home
 			executionWorkspace := workspace
@@ -202,6 +218,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			if step != nil && (!route.primary || attempts > 1) {
 				step("account_failover_complete", "The reply is ready.")
 			}
+			brainStep(targetHarness, route.model)
 			return output, ""
 		}
 		if failure == inboxProviderCapacityWait {

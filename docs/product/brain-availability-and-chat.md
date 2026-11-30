@@ -160,6 +160,19 @@ harness, but only claude and agy accept that flag.
 - `--add-dir` is only passed to harnesses that declare it (claude, agy).
 - No vendor is privileged; a new harness adds a contract, not a parallel path.
 
+### Honest attribution: who answered is platform evidence
+
+- The owner never has to learn what a harness is. A finished reply carries one
+  quiet line naming the brain that produced it, in product language
+  ("Dijawab oleh Gemini 3.8 Flash (Medium)").
+- The line is written from the route that actually returned output
+  (`brain_answered`), never from the model's own description of itself, so a
+  brain that guesses wrong cannot make the platform lie. It is recorded only on
+  success, so a route that failed never takes credit for the reply.
+- The label comes from the provider's catalog display name, then a humanized
+  model id, then the runtime brand for Auto routes. Raw account ids, harness
+  names and routing ids stay in the detail drawer, not in the attribution.
+
 ## Implementation plan
 
 1. Materialise a brain account for every BYOK provider that has a usable key and

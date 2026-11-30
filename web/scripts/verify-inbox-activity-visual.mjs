@@ -132,6 +132,34 @@ try {
     )
     assert.ok(!overlaps, `Detail and Batalkan antrean buttons must not overlap at ${width}px`)
 
+    // A finished reply must name the brain that answered, in the owner's words:
+    // a product name, never a routing id or a harness.
+    const answeredWrapper = page.locator('[data-testid="inbox-answered-by-wrapper"]')
+    const answeredEl = answeredWrapper.locator('[data-testid="inbox-answered-by"]')
+    await answeredEl.waitFor({ state: 'visible', timeout: 5000 })
+    const answeredText = (await answeredEl.innerText()).trim()
+    console.log(`[${width}px] Answered attribution: "${answeredText}"`)
+    assert.ok(
+      answeredText.includes('Gemini 3.8 Flash (Medium)'),
+      `Attribution must name the model that answered, got "${answeredText}"`,
+    )
+    assert.match(
+      answeredText,
+      /^(Dijawab oleh|Answered by) /,
+      `Attribution must be localized and read as a sentence, got "${answeredText}"`,
+    )
+    assert.ok(
+      !/agy|harness|gemini-3\.8-flash-medium|acct_|byok_/i.test(answeredText),
+      `Attribution must not expose routing internals, got "${answeredText}"`,
+    )
+    const answeredBox = await answeredEl.boundingBox()
+    assert.ok(
+      answeredBox && answeredBox.height <= 48,
+      `Attribution must stay one quiet line at ${width}px, got height=${answeredBox?.height}`,
+    )
+    await page.screenshot({ path: path.join(output, `inbox-answered-by-${width}.png`) })
+    console.log(`Saved: inbox-answered-by-${width}.png`)
+
     // 2. Light Mode screenshot for contrast and low visual noise
     await page.evaluate(() => document.documentElement.classList.remove('dark'))
     await page.waitForTimeout(100)

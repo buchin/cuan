@@ -419,8 +419,30 @@ export function InboxActivity({
     return () => clearInterval(timer)
   }, [active])
   const compact = q.state === 'completed' && !bubble
+  const brainAnswered = q.steps
+    ?.slice()
+    .reverse()
+    .find((step) => step.kind === 'brain_answered')
+    ?.text.trim() || ''
   if (compact && !q.steps?.some(step => step.kind.startsWith('runtime_tool_') && step.text.includes('\n\n'))) {
-    return null
+    // A finished reply keeps one quiet line naming the brain that produced it.
+    // It is the platform's record from the route that ran, not the model's own
+    // claim about itself, so an owner can always check who answered.
+    if (!brainAnswered) return null
+    if (!expanded) {
+      return (
+        <div className="mt-1 max-w-full min-w-0">
+          <button
+            type="button"
+            data-testid="inbox-answered-by"
+            onClick={() => setExpanded(true)}
+            className="inline-flex min-h-11 max-w-full cursor-pointer list-none items-center gap-1 px-1 text-[11px] text-muted-foreground/80 hover:text-muted-foreground hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <span className="truncate">{t('Answered by')} {brainAnswered}</span>
+          </button>
+        </div>
+      )
+    }
   }
   const start = Date.parse(q.started_at || q.created_at)
   const finished = q.steps
