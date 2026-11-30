@@ -388,6 +388,11 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       )[state] || 'Not checked'
     )
 
+  const isBYOKBrain =
+    !!selected &&
+    (!!selected.byok ||
+      (!!selected.account && selected.account.id.startsWith('byok_')))
+
   const openBrain = (brain: Brain) => {
     setSelected(brain)
     setModel(
@@ -687,7 +692,10 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                         <>
                           <span className="block whitespace-normal break-all">
                             {brain.account
-                              ? brain.account.email || t('Email identity unavailable')
+                              ? brain.account.email ||
+                                (brain.account.id.startsWith('byok_')
+                                  ? t('API key connection')
+                                  : t('Email identity unavailable'))
                               : brain.provider}
                           </span>
                           <span className="mt-1 block whitespace-normal">
@@ -735,14 +743,29 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
               <p className="text-sm text-muted-foreground">{statusText(selected.state)}</p>
               {selected.account && (
                 <div className="space-y-1 text-sm">
-                  <p className="break-all">
-                    {selected.account.email || t('Email identity unavailable')}
-                  </p>
-                  <p className="text-xs leading-5 text-muted-foreground">
-                    {t(
-                      'Subscription account. Check the connection to refresh its email identity.'
-                    )}
-                  </p>
+                  {selected.account.email ? (
+                    <>
+                      <p className="break-all">{selected.account.email}</p>
+                      <p className="text-xs leading-5 text-muted-foreground">
+                        {t(
+                          'Subscription account. Check the connection to refresh its email identity.'
+                        )}
+                      </p>
+                    </>
+                  ) : isBYOKBrain ? (
+                    // A BYOK brain talks to an API endpoint with a key; it has no
+                    // sign-in identity, so asking for an email is meaningless.
+                    <p className="break-words text-xs leading-5 text-muted-foreground">
+                      {t('Connected with your own API key')}
+                      {selected.account.model_id
+                        ? ` · ${selected.account.model_id}`
+                        : ''}
+                    </p>
+                  ) : (
+                    <p className="break-all text-xs leading-5 text-muted-foreground">
+                      {t('Email identity unavailable')}
+                    </p>
+                  )}
                 </div>
               )}
               {selected.cliAgent && (
