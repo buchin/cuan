@@ -1453,6 +1453,7 @@ type MemoryProjectStudioRepository struct {
 	requests    map[string]InboxRequest
 	stepJournal map[string][]InboxStep
 	receipts    map[string]MessageReceipt
+	brains      map[string]InboxRoomBrain
 }
 
 // NewMemoryProjectStudioRepository creates a new thread-safe in-memory ProjectStudioRepository.
@@ -1462,6 +1463,7 @@ func NewMemoryProjectStudioRepository() *MemoryProjectStudioRepository {
 		messages: make(map[string]*ProjectMessage),
 		tasks:    make(map[string]*ProjectTask),
 		requests: make(map[string]InboxRequest),
+		brains:   make(map[string]InboxRoomBrain),
 	}
 }
 

@@ -25,6 +25,9 @@ type inboxAccountRoute struct {
 	remaining                        float64
 	primary                          bool
 	fallback                         bool
+	// sticky marks the route that answered this room's previous turn. It wins
+	// ties inside its own cost class, not across one.
+	sticky bool
 }
 
 // Only read-only Inbox turns can fail over. Execution tasks are never replayed.
@@ -219,6 +222,11 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				step("account_failover_complete", "The reply is ready.")
 			}
 			brainStep(targetHarness, route.model)
+			if isPublicCuanIdentity(registered) {
+				// The room remembers this brain, so the next turn continues on it
+				// instead of on whichever brain happens to probe higher.
+				s.rememberInboxRoomBrain(ctx, owner, route)
+			}
 			return output, ""
 		}
 		if failure == inboxProviderCapacityWait {
@@ -454,7 +462,7 @@ func brainIncludedInSubscription(p *agent.ProviderAccount) bool {
 // order on disk. It probes the pool and prefers the brain with the most
 // remaining quota, treating an unmeasured brain as evidence of nothing. Ties
 // keep account order, so a healthy pool keeps serving the same brain.
-func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *db.Agent, profiles []*agent.ProviderAccount) (*agent.ProviderAccount, string) {
+func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *db.Agent, profiles []*agent.ProviderAccount, stickyAccountID string) (*agent.ProviderAccount, string) {
 	runnable := make([]*agent.ProviderAccount, 0, len(profiles))
 	for _, p := range profiles {
 		// Rank only brains that can actually run a @cuan turn: a text-only brain
@@ -501,6 +509,10 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 	bestIncluded := false
 	bestTier := -1
 	bestRemaining := 0.0
+	// Per-brain evidence is kept so continuity can only choose a brain that is
+	// runnable on its own measurements.
+	tiers := make([]int, len(runnable))
+	includedFlags := make([]bool, len(runnable))
 	for i, p := range runnable {
 		usage := usages[i]
 		measured := false
@@ -598,6 +610,8 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 		// already bought. A metered brain answers only when no included brain can
 		// serve this turn.
 		included := brainIncludedInSubscription(p)
+		tiers[i] = tier
+		includedFlags[i] = included
 		if best < 0 || (included && !bestIncluded) ||
 			(included == bestIncluded && (tier > bestTier || (tier == bestTier && score > bestRemaining))) {
 			best, bestIncluded, bestTier, bestRemaining = i, included, tier, score
@@ -605,6 +619,21 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 	}
 	if best < 0 {
 		return nil, ""
+	}
+	// The room keeps the brain that answered it when that brain can still serve
+	// this turn. Two included subscriptions usually carry near-identical
+	// evidence, so ranking purely on the probe made a follow-up ("lanjutkan")
+	// land on a brain that never saw the earlier answer. Continuity settles that
+	// tie; it never rescues a refused brain and never lifts a metered key above a
+	// paid-for subscription.
+	if stickyAccountID != "" {
+		for i := range runnable {
+			if runnable[i].ID != stickyAccountID || tiers[i] == 0 || includedFlags[i] != bestIncluded {
+				continue
+			}
+			best = i
+			break
+		}
 	}
 	chosen := runnable[best]
 	chosenHome, err := agent.ProviderAccountHome(owner, chosen.ID)
@@ -635,6 +664,15 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	})
 
 	isCuanFacade := isPublicCuanIdentity(registered)
+	// The room's previous brain is a preference, not a lock: it only wins when it
+	// can still serve this turn in the same cost class. A read error or a missing
+	// record just means the turn ranks the pool normally.
+	stickyAccountID, stickyModel := "", ""
+	if isCuanFacade {
+		if brain, ok := s.inboxRoomBrain(ctx, owner); ok {
+			stickyAccountID, stickyModel = brain.AccountID, brain.Model
+		}
+	}
 	// ownedBrain marks a route that names no account: it runs on the agent's own
 	// configured runtime instead of a connected brain.
 	ownedBrain := false
@@ -643,7 +681,7 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		// whichever pool member is healthiest, so it must not be tied to the
 		// account record of a previous turn. Resolve a fresh primary instead of
 		// reusing a stored connection binding.
-		if picked, pickedHome := s.cuanPoolPrimary(ctx, owner, registered, profiles); picked != nil {
+		if picked, pickedHome := s.cuanPoolPrimary(ctx, owner, registered, profiles, stickyAccountID); picked != nil {
 			primary, home = picked, pickedHome
 		} else if own, _ := agent.ProviderAccountForConnection(owner, registered.ID, registered.ConnectionID); own != nil {
 			// No pooled brain has room right now. The account this identity is
@@ -802,7 +840,16 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 				accountID = profile.ID
 				provider = profile.Provider
 			}
-			routes = append(routes, inboxAccountRoute{accountID, profileHome, normID, provider, remaining, isPrimary, len(fallback) > 0 && fallback[0]})
+			routes = append(routes, inboxAccountRoute{
+				accountID: accountID,
+				home:      profileHome,
+				model:     normID,
+				provider:  provider,
+				remaining: remaining,
+				primary:   isPrimary,
+				fallback:  len(fallback) > 0 && fallback[0],
+				sticky:    isCuanFacade && accountID != "" && accountID == stickyAccountID && normID == agent.NormalizeModelAlias(stickyModel),
+			})
 			return true
 		}
 		if profile != nil && profile.FallbackModelID != "" {
@@ -970,10 +1017,18 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	// the key bills every request. Within one cost class a preferred model beats
 	// its fallback, then remaining quota orders the rest, and the primary account
 	// breaks ties.
+	//
+	// Room continuity sits inside the cost class too: the route that answered the
+	// previous turn leaps two brains trading places every minute, which made a
+	// follow-up land on a brain that never saw the earlier answer. Continuity
+	// must never outbid cost, so it is checked after the class, not before it.
 	sort.SliceStable(routes, func(i, j int) bool {
 		left, right := routeIncludedInSubscription(routes[i]), routeIncludedInSubscription(routes[j])
 		if left != right {
 			return left
+		}
+		if routes[i].sticky != routes[j].sticky {
+			return routes[i].sticky
 		}
 		if routes[i].fallback != routes[j].fallback {
 			return !routes[i].fallback

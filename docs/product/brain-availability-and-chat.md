@@ -173,6 +173,28 @@ harness, but only claude and agy accept that flag.
   model id, then the runtime brand for Auto routes. Raw account ids, harness
   names and routing ids stay in the detail drawer, not in the attribution.
 
+### Room continuity: the brain that answered keeps the room
+
+- Two included subscriptions usually carry near-identical probe evidence, so
+  ranking purely on remaining quota made the pool serve a room from a different
+  brain every minute. A follow-up ("lanjutkan", "yang tadi") then landed on a
+  brain that never saw the earlier turn, and the owner had no way to tell.
+- After a successful `@cuan` turn the platform records the room's brain, account,
+  model and owner (`inbox_room_brains`). The next turn prefers that brain: the
+  pool picks it as the primary and the route builder marks its route sticky.
+- Continuity is a preference inside the cost class, never above it. A metered
+  `byok_` key that answered the previous turn must still yield to an included
+  subscription that can serve the room; cost outranks continuity for the same
+  reason it outranks a preferred model.
+- Continuity never rescues a refused brain: a quota-limited account, a cooled
+  model, or a failed probe keeps it out, the next permitted brain answers, and
+  that success replaces the record. The stored model is preferred too, so a
+  room that answered on a catalog fallback does not walk back into a cooled
+  primary model on the next turn.
+- A missing record, a repository without the capability, a read error, or a
+  record written under another owner simply means the turn ranks the pool
+  normally. Bookkeeping never fails a reply.
+
 ## Implementation plan
 
 1. Materialise a brain account for every BYOK provider that has a usable key and

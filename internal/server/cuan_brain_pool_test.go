@@ -98,7 +98,7 @@ func TestCuanPoolRoutesToAvailableBrainAcrossHarnesses(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode))
+	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain at all")
 	}
@@ -150,7 +150,7 @@ func TestCuanPrefersIncludedBrainOverMeteredKey(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode))
+	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although both brains had room")
 	}
@@ -390,7 +390,7 @@ func TestCuanUsesSubscriptionBrainWithUnmeasuredModel(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, agyBackup, opencode))
+	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, agyBackup, opencode), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although the subscription brains were runnable")
 	}
@@ -455,7 +455,7 @@ func TestCuanKeepsSubscriptionBrainWhenPreferredModelIsCooled(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, agyBackup, opencode))
+	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, agyBackup, opencode), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although the subscriptions had other runnable models")
 	}
@@ -557,7 +557,7 @@ func TestCuanKeepsCooledBrainWhenProbeHasNoEvidence(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode))
+	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although the subscription brain was runnable")
 	}
@@ -589,7 +589,7 @@ func TestCuanSkipsTextOnlyBrainForWorkspaceTurn(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, deepseek))
+	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, deepseek), "")
 	if primary != nil && primary.ID == "byok_deepseek" {
 		t.Fatalf("@cuan chose a text-only brain as its primary: %+v", primary)
 	}
@@ -654,7 +654,7 @@ func TestCuanSkipsRecordedQuotaLimitedBrain(t *testing.T) {
 		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 50}}}
 	}
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode))
+	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although agy has room")
 	}
@@ -678,7 +678,7 @@ func TestCuanReportsNoBrainWhenPoolIsEmpty(t *testing.T) {
 		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 0}}}
 	}
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	if primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, accounts); primary != nil {
+	if primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, accounts, ""); primary != nil {
 		t.Fatalf("@cuan reported %s although nothing had room", primary.ID)
 	}
 	// This facade is bound to no account, so its own configured brain is the one
