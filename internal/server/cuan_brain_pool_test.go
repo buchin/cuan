@@ -92,7 +92,9 @@ func TestCuanPoolRoutesToAvailableBrainAcrossHarnesses(t *testing.T) {
 		if id == opencode.ID {
 			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "deepseek-flash", Remaining: 80}}}
 		}
-		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 1}}}
+		// The subscription brain has no room left, so the only capacity in the
+		// pool is the metered key.
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 0}}}
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
@@ -101,7 +103,7 @@ func TestCuanPoolRoutesToAvailableBrainAcrossHarnesses(t *testing.T) {
 		t.Fatal("@cuan resolved no brain at all")
 	}
 	if primary.ID != opencode.ID {
-		t.Fatalf("@cuan picked %s (%s) although it had the least room; agy home=%s opencode home=%s", primary.ID, primary.Provider, agyHome, opencodeHome)
+		t.Fatalf("@cuan picked %s (%s) although the only brain with room was %s; agy home=%s opencode home=%s", primary.ID, primary.Provider, opencode.ID, agyHome, opencodeHome)
 	}
 	if home != opencodeHome {
 		t.Fatalf("@cuan paired brain %s with home %s instead of its own %s", primary.ID, home, opencodeHome)
@@ -121,6 +123,52 @@ func TestCuanPoolRoutesToAvailableBrainAcrossHarnesses(t *testing.T) {
 	}
 	if strings.HasPrefix(top.model, "gemini") {
 		t.Fatalf("@cuan leaked its own Gemini model into an OpenCode route: %+v", top)
+	}
+}
+
+// Both brains can serve, but one is a subscription the owner already pays for
+// and the other bills an API key on every request. The probe reports more room
+// on the key (a metered endpoint always answers, so it reads as ~100%), so
+// ranking on quota alone would spend the owner's money while the subscription
+// sat idle. @cuan must spend the included brain first.
+func TestCuanPrefersIncludedBrainOverMeteredKey(t *testing.T) {
+	s, _, _, agyParent, _, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+	configureOpenCodeBrainForTest(t, s)
+	opencode, err := agent.EnsureBYOKProviderAccount(owner, agent.HarnessOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id == opencode.ID {
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "deepseek-flash", Remaining: 100}}}
+		}
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 12}}}
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode))
+	if primary == nil {
+		t.Fatal("@cuan resolved no brain although both brains had room")
+	}
+	if !brainIncludedInSubscription(primary) {
+		t.Fatalf("@cuan spent the metered key %s although an included brain had room", primary.ID)
+	}
+	// The chosen account's own home must travel with it, never another brain's.
+	ownHome, err := agent.ProviderAccountHome(owner, primary.ID)
+	if err != nil || home != ownHome {
+		t.Fatalf("@cuan paired %s with home %s instead of its own %s (%v)", primary.ID, home, ownHome, err)
+	}
+
+	routes := s.providerRoutes(context.Background(), owner, facade, "", false)
+	if len(routes) == 0 {
+		t.Fatal("@cuan resolved no routes")
+	}
+	if !routeIncludedInSubscription(routes[0]) {
+		t.Fatalf("@cuan ranked the metered key %s first although an included brain had room: %+v", routes[0].accountID, routes)
 	}
 }
 

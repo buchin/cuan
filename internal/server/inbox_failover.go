@@ -393,6 +393,19 @@ func poolRunnable(p *agent.ProviderAccount) bool {
 	return true
 }
 
+// brainIncludedInSubscription reports whether a brain costs the owner nothing
+// extra per turn. A "byok_" account was materialised from an API key the owner
+// pays for, so every request bills that key; an "acct_" account signs in through
+// the provider's own login and is already paid for. @cuan must spend the
+// included brain first, or it quietly bills the key while the subscription sits
+// idle.
+func brainIncludedInSubscription(p *agent.ProviderAccount) bool {
+	if p == nil {
+		return false
+	}
+	return !strings.HasPrefix(p.ID, "byok_")
+}
+
 // cuanPoolPrimary chooses the brain for a @cuan turn. @cuan is a role, not a
 // harness, so the choice must reflect real capacity rather than the account
 // order on disk. It probes the pool and prefers the brain with the most
@@ -442,6 +455,7 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 	// A recorded refusal (quota-limited state or a live model cooldown) removes
 	// the brain entirely: it was refused minutes ago, so it is not a candidate.
 	best := -1
+	bestIncluded := false
 	bestTier := -1
 	bestRemaining := 0.0
 	for i, p := range runnable {
@@ -489,8 +503,15 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 		if tier == 1 {
 			score = 0
 		}
-		if best < 0 || tier > bestTier || (tier == bestTier && score > bestRemaining) {
-			best, bestTier, bestRemaining = i, tier, score
+		// Cost outranks remaining quota. A metered API-key brain reports ~100%
+		// room on every probe, so ranking by quota alone made it beat a paid-for
+		// subscription each turn and billed the owner's key for capacity they had
+		// already bought. A metered brain answers only when no included brain can
+		// serve this turn.
+		included := brainIncludedInSubscription(p)
+		if best < 0 || (included && !bestIncluded) ||
+			(included == bestIncluded && (tier > bestTier || (tier == bestTier && score > bestRemaining))) {
+			best, bestIncluded, bestTier, bestRemaining = i, included, tier, score
 		}
 	}
 	if best < 0 {
@@ -513,7 +534,16 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	if err != nil {
 		profiles = nil
 	}
-	sort.Slice(profiles, func(i, j int) bool { return profiles[i].ID < profiles[j].ID })
+	sort.Slice(profiles, func(i, j int) bool {
+		// Fallback order follows the same cost rule as the primary: an included
+		// brain before a metered one, so a failover does not jump to paid capacity
+		// while a paid-for subscription is still usable.
+		left, right := brainIncludedInSubscription(profiles[i]), brainIncludedInSubscription(profiles[j])
+		if left != right {
+			return left
+		}
+		return profiles[i].ID < profiles[j].ID
+	})
 
 	isCuanFacade := isPublicCuanIdentity(registered)
 	// ownedBrain marks a route that names no account: it runs on the agent's own
@@ -733,7 +763,23 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			if !blocked {
 				score := 101.0
 				if isCuanFacade && profile != nil {
+					// The pool already probed this brain, so its Auto route must
+					// carry that evidence. A probe that proved there is no room
+					// must not degrade to the unmeasured sentinel and be offered
+					// as usable capacity.
 					score = -1
+					if usage.Available {
+						positive := 0.0
+						for _, item := range usage.Models {
+							if item.Remaining > positive {
+								positive = item.Remaining
+							}
+						}
+						if positive <= 0 {
+							return
+						}
+						score = positive
+					}
 				}
 				addModel("", score)
 			}
@@ -828,11 +874,18 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		}
 		routes = runnable
 	}
-	// Rank actual model quota evidence ahead of unknown availability. Ties retain
-	// the primary account, then stable model/account order. Unknown is never 100%.
+	// A preferred model beats a fallback model. Within that rank an included
+	// brain is spent before a metered key: a key route always reports ~100% room,
+	// so ranking on quota alone let it overtake the subscription the owner had
+	// already paid for. Remaining quota then orders the rest, and the primary
+	// account breaks ties.
 	sort.SliceStable(routes, func(i, j int) bool {
 		if routes[i].fallback != routes[j].fallback {
 			return !routes[i].fallback
+		}
+		left, right := routeIncludedInSubscription(routes[i]), routeIncludedInSubscription(routes[j])
+		if left != right {
+			return left
 		}
 		if routes[i].remaining != routes[j].remaining {
 			return routes[i].remaining > routes[j].remaining
@@ -841,6 +894,12 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	})
 
 	return routes
+}
+
+// routeIncludedInSubscription mirrors brainIncludedInSubscription for a route:
+// a "byok_" account bills the owner's key, so it yields to an included brain.
+func routeIncludedInSubscription(r inboxAccountRoute) bool {
+	return r.accountID != "" && !strings.HasPrefix(r.accountID, "byok_")
 }
 
 func (s *Server) leaseProviderRoute(ctx context.Context, owner string, registered *db.Agent, route inboxAccountRoute) (func(), error) {

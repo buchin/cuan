@@ -74,9 +74,18 @@ harness, but only claude and agy accept that flag.
 - The primary is chosen on evidence, not account order: available before
   unreachable, then the largest remaining quota, with the one-token BYOK probe as
   the quota signal for API-key brains.
+- Cost comes before quota. An `acct_` brain signs in through the provider's own
+  login and is already paid for; a `byok_` brain bills the owner's API key on
+  every request. A metered endpoint answers every probe, so it reads as ~100%
+  room and won on quota alone, quietly billing the key while a paid-for
+  subscription sat idle. `@cuan` therefore spends an included brain first and
+  answers on a metered key only when no included brain can serve the turn. The
+  same rule orders failover routes, so a retry does not jump to paid capacity.
 - An "Auto" route (no explicit `--model`) scores `101` only inside one harness.
   Across the pool a real measured quota must win; otherwise an unmeasured brain
-  silently outranks the one the probe just proved has room.
+  silently outranks the one the probe just proved has room. For a pooled brain
+  the Auto route carries the probe's result, and a probe that proved there is no
+  room drops the route entirely instead of falling back to the `-1` sentinel.
 - A route's model always comes from the brain that will run it. The facade's own
   record (`gemini-…`) must never be sent to an OpenCode account, and its fallback
   model likewise stays inside the pooled brain.
