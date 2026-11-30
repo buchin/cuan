@@ -18,7 +18,36 @@ import urllib.parse
 BASE = Path('/opt/cuan')
 SERVICE = 'cuan'
 PORT = 8080
-SCHEMA_COUNT = 50
+# Applied schema count the running database must report. It is resolved from the
+# release payloads (see expected_schema_count) instead of being maintained by
+# hand: a stale constant is invisible until it blocks a release that ships a new
+# migration while every earlier gate stays green.
+SCHEMA_COUNT = None
+
+
+def release_schema_count(release):
+    """Number of migrations a release ships, which the database must contain.
+
+    Migrations are forward-only, so the applied count is the largest set any
+    activated release has embedded, never a number a human keeps in sync with the
+    repository.
+    """
+    directory = Path(release) / 'migrations'
+    if not directory.is_dir():
+        return 0
+    return len(list(directory.glob('*.up.sql')))
+
+
+def expected_schema_count(old, target, override=None):
+    """Applied schema count required to activate target.
+
+    A rollback runs older code against a database that already has the newer
+    migrations, so the expected count is the larger of the active and target
+    releases rather than the target's alone.
+    """
+    if override is not None:
+        return override
+    return max(release_schema_count(old), release_schema_count(target))
 
 
 def switch(link, target):
@@ -631,13 +660,13 @@ def main():
     parser.add_argument('--base', type=Path, default=BASE, help='Native installation directory (isolated drill uses its own base)')
     parser.add_argument('--service', default=SERVICE, help='Existing systemd service')
     parser.add_argument('--port', type=int, default=PORT, help='Loopback health port')
-    parser.add_argument('--schema-count', type=int, choices=tuple(range(19, SCHEMA_COUNT + 1)), default=SCHEMA_COUNT, help='Exact applied DB count, including on application rollback')
+    parser.add_argument('--schema-count', type=int, default=None, help='Exact applied DB count, including on application rollback; defaults to every migration the active and target releases embed')
     parser.add_argument('--allow-divergent', action='store_true', help='Allow activating a release that does not contain active release commits')
     parser.add_argument('--no-restart', action='store_true', help='Skip service restart for zero-downtime static asset releases')
     args = parser.parse_args()
     if args.allow_divergent and (os.environ.get('CUAN_TASK_CAPABILITY_FILE') or os.environ.get('CUAN_TASK_CAPABILITY_JSON')):
         parser.error('Task executions cannot override release ancestry; retain saved work for publication reconciliation')
-    BASE, SERVICE, PORT, SCHEMA_COUNT = args.base.resolve(), args.service, args.port, args.schema_count
+    BASE, SERVICE, PORT = args.base.resolve(), args.service, args.port
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', SERVICE) or not 1 <= PORT <= 65535:
         parser.error('Invalid service or port')
     if os.geteuid() != 0:
@@ -667,6 +696,12 @@ def main():
             if not re.fullmatch(r'[0-9a-f]{40}', args.release):
                 parser.error('Release must be a complete Git SHA')
             target = BASE / 'releases' / args.release
+        # The readyz gate compares the database's applied count with what these
+        # two releases require, so a new migration can never be blocked by a
+        # number that someone forgot to bump.
+        SCHEMA_COUNT = expected_schema_count(old, target, args.schema_count)
+        if SCHEMA_COUNT < 19:
+            parser.error('Schema count is implausibly low for this installation')
         manifest = json.loads((target / 'release.json').read_text())
         if manifest.get('sha') != target.name:
             parser.error('Release manifest mismatch')
