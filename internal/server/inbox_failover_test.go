@@ -740,10 +740,10 @@ printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"{\"rep
 func TestFacadeRunsNewBrainWithoutCreatingPersona(t *testing.T) {
 	s, _, _, p, b, _, _ := setupFailoverFixture(t)
 	owner := p.OwnerID
-	if err := agent.DeleteProviderAccount(owner, p.ID); err != nil {
+	if err := agent.DeleteProviderAccount(owner, p.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := agent.DeleteProviderAccount(owner, b.ID); err != nil {
+	if err := agent.DeleteProviderAccount(owner, b.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	create := func(label string) (*agent.ProviderAccount, string) {
