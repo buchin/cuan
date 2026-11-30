@@ -410,6 +410,67 @@ func TestCuanUsesSubscriptionBrainWithUnmeasuredModel(t *testing.T) {
 	}
 }
 
+// A recorded cooldown on the model an account prefers to use must not remove
+// the whole account while another permitted model can still run. Production hit
+// this: all three subscriptions carried a cooldown on their preferred and
+// fallback Gemini models, so @cuan dropped them and billed the metered key even
+// though the accounts had other runnable models.
+func TestCuanKeepsSubscriptionBrainWhenPreferredModelIsCooled(t *testing.T) {
+	s, _, _, agyParent, agyBackup, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+	configureOpenCodeBrainForTest(t, s)
+	opencode, err := agent.EnsureBYOKProviderAccount(owner, agent.HarnessOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, acct := range []*agent.ProviderAccount{agyParent, agyBackup} {
+		if _, err := agent.UpdateProviderAccountSettings(owner, acct.ID, acct.Label, "gemini-3.8-flash-medium"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agent.SetProviderAccountFallbackModel(owner, acct.ID, "gemini-3.8-flash-high"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agent.SetProviderAccountModelFallback(owner, acct.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		for _, model := range []string{"gemini-3.8-flash-medium", "gemini-3.8-flash-high"} {
+			if err := agent.RecordProviderModelQuotaWithDuration(owner, acct.ID, model, 6*time.Hour); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	catalog := []string{"claude-sonnet-4-6", "gemini-3.8-flash-high", "gemini-3.8-flash-low", "gemini-3.8-flash-medium"}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id == opencode.ID {
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "deepseek-flash", Remaining: 100}}}
+		}
+		models := make([]agent.ModelUsage, 0, len(catalog))
+		for _, m := range catalog {
+			models = append(models, agent.ModelUsage{Model: m, Remaining: -1})
+		}
+		return agent.AccountModelUsage{Available: true, Models: models}
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, agyBackup, opencode))
+	if primary == nil {
+		t.Fatal("@cuan resolved no brain although the subscriptions had other runnable models")
+	}
+	if !brainIncludedInSubscription(primary) {
+		t.Fatalf("@cuan billed the metered key %s because two preferred models were cooling down", primary.ID)
+	}
+	routes := s.providerRoutes(context.Background(), owner, facade, "", false)
+	if len(routes) == 0 {
+		t.Fatal("@cuan resolved no routes")
+	}
+	if !routeIncludedInSubscription(routes[0]) {
+		t.Fatalf("@cuan ranked the metered key %s first although a subscription could serve: %+v", routes[0].accountID, routes)
+	}
+}
+
 // A text-only brain has no runtime that can open a checkout. Handing it a
 // workspace would let it be told to inspect files it cannot read, and a reply
 // claiming file evidence would be false. Cuan must resolve no such brain for a

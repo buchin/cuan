@@ -494,7 +494,31 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 			}
 		}
 		if coolingDown {
-			continue
+			// The model the account is configured to use was refused recently.
+			// The brain is still usable when another permitted model can run, so
+			// drop it only when nothing else is left. Production lost all three
+			// subscriptions this way and fell through to the metered key.
+			alternative := false
+			if p.AllowModelFallback {
+				for _, m := range usage.Models {
+					if m.Model == p.ModelID || agent.NormalizeModelAlias(m.Model) == agent.NormalizeModelAlias(p.ModelID) {
+						continue
+					}
+					if time.Now().Before(p.ModelCooldowns[m.Model]) || time.Now().Before(p.ModelCooldowns[agent.NormalizeModelAlias(m.Model)]) {
+						continue
+					}
+					if m.Remaining > 0 || m.Remaining == -1 {
+						alternative = true
+						break
+					}
+				}
+			}
+			if !alternative {
+				continue
+			}
+			// Rank on the alternative model's unknown capacity; the preferred
+			// model's stale figure is no evidence for it.
+			measured, hasRoom, unmeasured = false, false, false
 		}
 		tier := 1
 		switch {
@@ -889,18 +913,20 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		}
 		routes = runnable
 	}
-	// A preferred model beats a fallback model. Within that rank an included
-	// brain is spent before a metered key: a key route always reports ~100% room,
-	// so ranking on quota alone let it overtake the subscription the owner had
-	// already paid for. Remaining quota then orders the rest, and the primary
-	// account breaks ties.
+	// Cost outranks model preference: a metered key route always reports ~100%
+	// room, so ranking on quota alone let it overtake the subscription the owner
+	// had already paid for. Cost even outranks a preferred model, because a
+	// subscription serving a permitted fallback model still costs nothing while
+	// the key bills every request. Within one cost class a preferred model beats
+	// its fallback, then remaining quota orders the rest, and the primary account
+	// breaks ties.
 	sort.SliceStable(routes, func(i, j int) bool {
-		if routes[i].fallback != routes[j].fallback {
-			return !routes[i].fallback
-		}
 		left, right := routeIncludedInSubscription(routes[i]), routeIncludedInSubscription(routes[j])
 		if left != right {
 			return left
+		}
+		if routes[i].fallback != routes[j].fallback {
+			return !routes[i].fallback
 		}
 		if routes[i].remaining != routes[j].remaining {
 			return routes[i].remaining > routes[j].remaining

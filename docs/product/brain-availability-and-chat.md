@@ -81,6 +81,14 @@ harness, but only claude and agy accept that flag.
   subscription sat idle. `@cuan` therefore spends an included brain first and
   answers on a metered key only when no included brain can serve the turn. The
   same rule orders failover routes, so a retry does not jump to paid capacity.
+- Cost outranks model preference too: a subscription answering on a permitted
+  fallback model still costs nothing, while the metered key bills every request.
+  Preferred model first applies only within one cost class.
+- A recorded cooldown removes the model, not the whole brain. When the preferred
+  model was refused but model fallback is allowed and another permitted model can
+  run, the account stays in the pool. Production lost all three subscriptions
+  this way — their preferred and fallback Gemini models were cooling down — and
+  `@cuan` billed the metered key instead of using the remaining models.
 - An "Auto" route (no explicit `--model`) scores `101` only inside one harness.
   Across the pool a real measured quota must win; otherwise an unmeasured brain
   silently outranks the one the probe just proved has room. For a pooled brain
