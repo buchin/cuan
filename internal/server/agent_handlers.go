@@ -1111,6 +1111,19 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 				Enabled:         true,
 			})
 		}
+		// Materialize the API-key brain as an account so it survives restarts with
+		// its label, model and agent binding instead of a reconstructed default.
+		// Only providers that declare an account harness (e.g. OpenCode) own one;
+		// CommandCode keeps its per-connection credential flow untouched.
+		if agent.ProviderHasAccountHarness(provider) {
+			modelHint := ""
+			if req.ModelID != "" && req.ModelID != "default" {
+				modelHint = req.ModelID
+			}
+			if byokAccount, accErr := agent.EnsureBYOKProviderAccount(ownerID, provider, name, modelHint); accErr == nil && byokAccount != nil {
+				profile = byokAccount
+			}
+		}
 	} else if isCLIHarness && (req.AuthType == "subscription" || req.SessionToken == "") {
 		// Subscription connect: no token to encrypt; CLI handles auth.
 	} else if req.SessionToken != "" && provider != "agy" && provider != "antigravity" {

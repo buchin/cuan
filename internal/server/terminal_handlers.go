@@ -1493,6 +1493,13 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		if idx := strings.Index(selectedModel, "#"); idx != -1 {
 			selectedModel = selectedModel[idx+1:]
 		}
+		// A BYOK brain runs on the user's endpoint and chosen model. Prefer the
+		// connection's own stored model so reconnects apply immediately.
+		if harnessCustomKey != "" {
+			if connCfg := s.AIProviderStore().GetConfig(expectedBinary); connCfg.DefaultModel != "" && (selectedModel == "" || selectedModel == "default") {
+				selectedModel = connCfg.DefaultModel
+			}
+		}
 	}
 	if expectedBinary != "agy" && needsVision {
 		if !agent.IsModelVisionCapable(expectedBinary, selectedModel) {
@@ -1822,9 +1829,13 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 					baseURL = s.AIProviderStore().GetConfig("xai").BaseURL
 				}
 			}
-			customEnv := agent.HarnessCustomEnv(expectedBinary, harnessCustomKey, baseURL, selectedModel, 128000)
+			harnessModel := selectedModel
+			if harnessModel == "" || harnessModel == "default" {
+				harnessModel = cfg.DefaultModel
+			}
+			customEnv := agent.HarnessCustomEnv(expectedBinary, harnessCustomKey, baseURL, harnessModel, 128000)
 			reportEnv = append(reportEnv, customEnv...)
-			_ = agent.PrepareHarnessCustomConfig(expectedBinary, profileHome, harnessCustomKey, baseURL, selectedModel, 128000)
+			_ = agent.PrepareHarnessCustomConfig(expectedBinary, profileHome, harnessCustomKey, baseURL, harnessModel, 128000)
 		}
 		isDedicatedBrainTerminal := detail != nil && (strings.HasPrefix(detail.Title, "Terminal · ") || strings.HasPrefix(detail.Title, "Terminal - ") || strings.HasPrefix(detail.Title, "Terminal:"))
 		if (expectedBinary == "commandcode" || expectedBinary == "grok" || expectedBinary == "claude" || expectedBinary == "codex") && isDedicatedBrainTerminal && strings.TrimSpace(payload.Prompt) == "" {

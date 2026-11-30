@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -157,6 +158,148 @@ func defaultProviderBaseURL(pType string) string {
 	default:
 		return "https://api.openai.com/v1"
 	}
+}
+
+// ProviderHasAccountHarness reports whether a provider is rendered by the
+// catalog as a subscription CLI harness that also owns an account brain.
+// CommandCode is intentionally excluded: it keeps a per-connection credential
+// and never materializes byok_<provider> accounts.
+func ProviderHasAccountHarness(providerType string) bool {
+	switch strings.ToLower(strings.TrimSpace(providerType)) {
+	case ProviderAnthropic, "claude", ProviderOpenAI, "codex", ProviderGrok, ProviderXAI, ProviderOpenCode:
+		return true
+	default:
+		return false
+	}
+}
+
+// FetchEndpointModels lists models from an API-key provider's own /models
+// endpoint. This is the single discovery path shared by the provider catalog
+// and by API-key (BYOK) brain account settings, so a user sees the exact model
+// IDs their endpoint accepts. Empty apiKey only allows keyless local endpoints
+// (e.g. Ollama); a remote endpoint without a key is reported as a failure.
+func FetchEndpointModels(ctx context.Context, providerID, baseURL, apiKey string) ([]ModelInfo, error) {
+	pType := strings.ToLower(strings.TrimSpace(providerID))
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		baseURL = strings.TrimRight(defaultProviderBaseURL(pType), "/")
+	}
+	apiKey = strings.TrimSpace(apiKey)
+	if apiKey == "" && pType != ProviderOllama {
+		return nil, errors.New("an API key is required to list this endpoint's models")
+	}
+
+	isAnthropic := pType == ProviderAnthropic || pType == "claude" || strings.Contains(strings.ToLower(baseURL), "anthropic")
+	urls := []string{baseURL + "/models"}
+	if !strings.HasSuffix(baseURL, "/v1") {
+		urls = append(urls, baseURL+"/v1/models")
+	}
+	if isAnthropic {
+		urls = []string{baseURL + "/v1/models", baseURL + "/models"}
+	}
+
+	client := &http.Client{Timeout: 8 * time.Second}
+	var lastErr error
+	for _, targetURL := range urls {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Accept", "application/json")
+		if apiKey != "" {
+			if isAnthropic {
+				req.Header.Set("x-api-key", apiKey)
+				req.Header.Set("anthropic-version", "2023-06-01")
+			} else {
+				req.Header.Set("Authorization", "Bearer "+apiKey)
+			}
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			if models := parseEndpointModelList(body, pType); len(models) > 0 {
+				return models, nil
+			}
+		}
+		lastErr = fmt.Errorf("%s returned HTTP %d", targetURL, resp.StatusCode)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no model list endpoint responded")
+	}
+	return nil, lastErr
+}
+
+type endpointModelList struct {
+	Data   []endpointModel `json:"data"`
+	Models []endpointModel `json:"models"`
+}
+
+type endpointModel struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	DisplayName   string `json:"display_name"`
+	ContextWindow int    `json:"context_window"`
+	ContextLength int    `json:"context_length"`
+	MaxContext    int    `json:"max_context"`
+}
+
+// parseEndpointModelList accepts the OpenAI {data:[{id}]} shape, the Anthropic
+// {data:[{id,display_name}]} shape, a bare array, and {models:[...]}.
+func parseEndpointModelList(body []byte, providerID string) []ModelInfo {
+	var items []endpointModel
+	var wrapper endpointModelList
+	if err := json.Unmarshal(body, &wrapper); err == nil {
+		items = wrapper.Data
+		if len(items) == 0 {
+			items = wrapper.Models
+		}
+	}
+	if len(items) == 0 {
+		var arr []endpointModel
+		if err := json.Unmarshal(body, &arr); err == nil {
+			items = arr
+		}
+	}
+	models := make([]ModelInfo, 0, len(items))
+	seen := map[string]bool{}
+	for _, it := range items {
+		id := strings.TrimSpace(it.ID)
+		if id == "" {
+			id = strings.TrimSpace(it.Name)
+		}
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		limit := it.ContextWindow
+		if limit == 0 {
+			limit = it.ContextLength
+		}
+		if limit == 0 {
+			limit = it.MaxContext
+		}
+		display := strings.TrimSpace(it.DisplayName)
+		if display == "" {
+			display = id
+		}
+		vision := IsModelVisionCapable(providerID, id)
+		models = append(models, ModelInfo{
+			ID:              id,
+			Name:            id,
+			DisplayName:     display,
+			Provider:        providerID,
+			InputTokenLimit: limit,
+			SupportsVision:  vision,
+			Capabilities:    ModelCapabilities{Vision: vision, SupportsVision: vision},
+		})
+	}
+	return models
 }
 
 func (p *UniversalBYOKProvider) Name() string { return p.name }
@@ -1124,7 +1267,7 @@ func DefaultBYOKModels(providerType string) []ModelInfo {
 				Capabilities: ModelCapabilities{Vision: false, SupportsVision: false},
 			},
 		}
-	case ProviderOpenRouter, ProviderOpenCode:
+	case ProviderOpenRouter:
 		return []ModelInfo{
 			{
 				ID: "deepseek/deepseek-r1", Name: "deepseek/deepseek-r1", DisplayName: "OpenRouter DeepSeek R1",
@@ -1167,6 +1310,32 @@ func DefaultBYOKModels(providerType string) []ModelInfo {
 				Provider: ProviderOpenRouter, InputTokenLimit: 128000, OutputTokenLimit: 4096,
 				IsDefault: false, SupportsVision: true,
 				Capabilities: ModelCapabilities{Vision: true, SupportsVision: true},
+			},
+		}
+	case ProviderOpenCode:
+		// OpenCode uses the user's own endpoint (custom base URL). These entries
+		// only keep the settings picker usable when that endpoint cannot answer.
+		return []ModelInfo{
+			{
+				ID: "deepseek-flash", Name: "deepseek-flash", DisplayName: "OpenCode · deepseek-flash",
+				Description: "Fast DeepSeek workhorse model served by the configured OpenCode endpoint",
+				Provider: ProviderOpenCode, InputTokenLimit: 128000, OutputTokenLimit: 8192,
+				IsDefault: true, SupportsVision: false,
+				Capabilities: ModelCapabilities{Vision: false, SupportsVision: false},
+			},
+			{
+				ID: "deepseek-v4-flash", Name: "deepseek-v4-flash", DisplayName: "OpenCode · deepseek-v4-flash",
+				Description: "DeepSeek V4 flash model served by the configured OpenCode endpoint",
+				Provider: ProviderOpenCode, InputTokenLimit: 128000, OutputTokenLimit: 8192,
+				IsDefault: false, SupportsVision: false,
+				Capabilities: ModelCapabilities{Vision: false, SupportsVision: false},
+			},
+			{
+				ID: "deepseek-v4-pro", Name: "deepseek-v4-pro", DisplayName: "OpenCode · deepseek-v4-pro",
+				Description: "DeepSeek V4 reasoning model served by the configured OpenCode endpoint",
+				Provider: ProviderOpenCode, InputTokenLimit: 256000, OutputTokenLimit: 16384,
+				IsDefault: false, SupportsVision: false,
+				Capabilities: ModelCapabilities{Vision: false, SupportsVision: false},
 			},
 		}
 	case ProviderGroq:
@@ -1233,6 +1402,7 @@ func RegisterBYOKProviders(reg *ProviderRegistry) {
 	reg.Register(ProviderGrok, NewUniversalBYOKProvider(ProviderGrok))
 	reg.Register(ProviderXAI, NewUniversalBYOKProvider(ProviderGrok))
 	reg.Register(ProviderOpenRouter, NewUniversalBYOKProvider(ProviderOpenRouter))
+	reg.Register(ProviderOpenCode, NewUniversalBYOKProvider(ProviderOpenCode))
 	reg.Register(ProviderGroq, NewUniversalBYOKProvider(ProviderGroq))
 	reg.Register(ProviderOllama, NewUniversalBYOKProvider(ProviderOllama))
 }

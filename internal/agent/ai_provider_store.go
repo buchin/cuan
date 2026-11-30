@@ -216,6 +216,7 @@ func (s *AIProviderStore) ExportCatalogDTO(bm *BinaryManager, reg *ProviderRegis
 		{id: "grok", name: "xAI (Grok)", harness: HarnessGrok, supportedModes: []string{"subscription", "byok"}, defaultModel: "grok-4.7"},
 		{id: "google", name: "Google (Antigravity)", harness: HarnessAGY, supportedModes: []string{"subscription", "byok"}, defaultModel: "gemini-4-neon"},
 		{id: "commandcode", name: "CommandCode", harness: "commandcode", supportedModes: []string{"subscription", "byok"}, defaultModel: "commandcode-default"},
+		{id: "opencode", name: "OpenCode", harness: "opencode", supportedModes: []string{"subscription", "byok"}, defaultModel: "deepseek-flash"},
 		{id: "deepseek", name: "DeepSeek", harness: "", supportedModes: []string{"byok"}, defaultModel: "deepseek-chat"},
 		{id: "openrouter", name: "OpenRouter", harness: "", supportedModes: []string{"byok"}, defaultModel: "deepseek/deepseek-r1"},
 		{id: "groq", name: "Groq", harness: "", supportedModes: []string{"byok"}, defaultModel: "llama-3.3-70b-versatile"},

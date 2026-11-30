@@ -21,10 +21,11 @@ var (
 )
 
 const (
-	HarnessClaude = "claude"
-	HarnessCodex  = "codex"
-	HarnessAGY    = "agy"
-	HarnessGrok   = "grok"
+	HarnessClaude   = "claude"
+	HarnessCodex    = "codex"
+	HarnessGrok     = "grok"
+	HarnessOpenCode = "opencode"
+	HarnessAGY      = "agy"
 
 	DefaultExecutionTimeout = 60 * time.Second
 	MaxExecutionOutputBytes = 2 * 1024 * 1024 // 2MB
@@ -111,7 +112,7 @@ func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 		LastCheckedAt: time.Now().UTC(),
 	}
 
-	if name != HarnessClaude && name != HarnessCodex && name != HarnessAGY && name != HarnessGrok {
+	if name != HarnessClaude && name != HarnessCodex && name != HarnessAGY && name != HarnessGrok && name != HarnessOpenCode {
 		return status
 	}
 
@@ -178,7 +179,7 @@ func (m *BinaryManager) queryVersion(path, name string) string {
 
 // DetectAllHarnesses returns the statuses of all supported harness runners.
 func (m *BinaryManager) DetectAllHarnesses() []HarnessBinaryStatus {
-	harnesses := []string{HarnessClaude, HarnessCodex, HarnessGrok, HarnessAGY}
+	harnesses := []string{HarnessClaude, HarnessCodex, HarnessGrok, HarnessOpenCode, HarnessAGY}
 	results := make([]HarnessBinaryStatus, 0, len(harnesses))
 	for _, h := range harnesses {
 		results = append(results, m.DetectHarness(h))
@@ -189,7 +190,7 @@ func (m *BinaryManager) DetectAllHarnesses() []HarnessBinaryStatus {
 // InstallBinary performs an automated 1-click bootstrap of the harness into ~/.local/bin without root/sudo.
 func (m *BinaryManager) InstallBinary(ctx context.Context, harness string) (*HarnessBinaryStatus, error) {
 	name := strings.ToLower(strings.TrimSpace(harness))
-	if name != HarnessClaude && name != HarnessCodex && name != HarnessAGY && name != HarnessGrok {
+	if name != HarnessClaude && name != HarnessCodex && name != HarnessAGY && name != HarnessGrok && name != HarnessOpenCode {
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedHarness, harness)
 	}
 
@@ -264,6 +265,41 @@ fi
 
 PROMPT="${1:-}"
 echo "[Codex Headless Runner] Executed in non-interactive batch mode."
+exit 0
+`
+	case HarnessOpenCode:
+		return `#!/usr/bin/env bash
+# Cuan Automated User-Space Harness: OpenCode CLI
+set -euo pipefail
+
+if [[ "${1:-}" == "--version" || "${1:-}" == "-v" ]]; then
+  echo "opencode 0.9.0 (user-space headless)"
+  exit 0
+fi
+
+PROMPT=""
+if [[ "${1:-}" == "run" ]]; then
+  shift
+fi
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --model)
+      shift 2
+      ;;
+    *)
+      if [[ -z "$PROMPT" && ! "$1" =~ ^- ]]; then
+        PROMPT="$1"
+      fi
+      shift
+      ;;
+  esac
+done
+
+if [[ -n "$PROMPT" ]]; then
+  echo "[OpenCode Headless Runner] Executed prompt: ${PROMPT}"
+else
+  echo "[OpenCode Headless Runner] Completed."
+fi
 exit 0
 `
 	case HarnessGrok:
@@ -362,6 +398,8 @@ func (m *BinaryManager) RunHeadless(ctx context.Context, req HeadlessRunRequest)
 		cmdArgs = append(cmdArgs, "--print", req.Prompt)
 	case HarnessCodex:
 		cmdArgs = append(cmdArgs, "--batch", req.Prompt)
+	case HarnessOpenCode:
+		cmdArgs = append(cmdArgs, "run", req.Prompt)
 	case HarnessGrok:
 		cmdArgs = append(cmdArgs, "--prompt", req.Prompt)
 	default:

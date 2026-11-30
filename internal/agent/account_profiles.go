@@ -128,6 +128,59 @@ func saveProviderAccount(a *ProviderAccount) error {
 	return os.Rename(tmp, filepath.Join(dir, "account.json"))
 }
 
+// EnsureBYOKProviderAccount materializes the account record for an API-key
+// brain (e.g. byok_opencode). The provider store already holds the credential;
+// this record is what lets the brain keep its label, model and agent binding
+// across restarts instead of being reconstructed with a default label.
+func EnsureBYOKProviderAccount(owner, providerType, label, model string) (*ProviderAccount, error) {
+	pType := strings.ToLower(strings.TrimSpace(providerType))
+	if owner == "" || pType == "" {
+		return nil, errors.New("an owner and provider are required")
+	}
+	id := "byok_" + pType
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	if existing, err := GetProviderAccount(owner, id); err == nil && existing != nil && !existing.Legacy {
+		if label != "" {
+			existing.Label = label
+		}
+		if model != "" {
+			existing.ModelID = model
+		}
+		if err := saveProviderAccount(existing); err != nil {
+			return nil, err
+		}
+		return existing, nil
+	}
+	a := &ProviderAccount{
+		ID:                 id,
+		OwnerID:            owner,
+		Label:              defaultProviderName(pType),
+		Provider:           pType,
+		ModelID:            model,
+		CredentialsPresent: true,
+		State:              "verified",
+		CreatedAt:          time.Now().UTC(),
+	}
+	if label != "" {
+		a.Label = label
+	}
+	now := time.Now().UTC()
+	a.VerifiedAt = &now
+	a.LastCheckedAt = &now
+	dir, err := accountDirectory(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "home"), 0700); err != nil {
+		return nil, err
+	}
+	if err := saveProviderAccount(a); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
 func extractAccountEmail(home string) string {
 	for _, file := range []string{AntigravityCredentialsFilePath(home), AntigravityLegacyCredentialsFilePath(home)} {
 		raw, err := os.ReadFile(file)

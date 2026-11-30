@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -40,6 +41,12 @@ func ProviderAccountModels(ctx context.Context, owner, id string) ([]ModelInfo, 
 		return nil, errors.New("Connect this account before choosing a model")
 	}
 	if account.Provider != "agy" {
+		// API-key (BYOK) brains have no quota RPC, but their model catalog is
+		// the endpoint's own /models list. Without this, a connected OpenCode /
+		// OpenRouter / DeepSeek brain could never choose a model.
+		if strings.HasPrefix(account.ID, "byok_") || IsBYOKProvider(account.Provider) {
+			return byokAccountModels(ctx, account)
+		}
 		return nil, errors.New("Model discovery is not available for this provider yet")
 	}
 	catalog, ok := nativeAccountModelCatalog(ctx, owner, id)
@@ -64,6 +71,44 @@ func ProviderAccountModels(ctx context.Context, owner, id string) ([]ModelInfo, 
 				SupportsVision: supportsVision,
 			},
 		})
+	}
+	return models, nil
+}
+
+// IsBYOKProvider reports whether a provider is backed by a user API key stored
+// in the AI provider store instead of a CLI/Google sign-in profile.
+func IsBYOKProvider(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case ProviderOpenAI, ProviderDeepSeek, ProviderAnthropic, "claude", ProviderGrok, ProviderXAI,
+		ProviderOpenRouter, ProviderOpenCode, ProviderGroq, ProviderOllama:
+		return true
+	default:
+		return false
+	}
+}
+
+// byokAccountModels lists an API-key brain's models from the configured
+// endpoint, falling back to the built-in catalog. Discovery failure is not a
+// credential failure: the saved selection and defaults stay usable.
+func byokAccountModels(ctx context.Context, account *ProviderAccount) ([]ModelInfo, error) {
+	pType := strings.ToLower(strings.TrimSpace(account.Provider))
+	store := DefaultAIProviderStore()
+	cfg := store.GetConfig(pType)
+	apiKey, _ := store.GetDecryptedAPIKey(pType)
+
+	models, err := FetchEndpointModels(ctx, pType, cfg.BaseURL, apiKey)
+	if err != nil || len(models) == 0 {
+		models = DefaultBYOKModels(pType)
+		if len(models) == 0 {
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %s has no model catalog", ErrProviderNotFound, pType)
+		}
+	}
+	for i := range models {
+		NormalizeModelInfo(&models[i], pType)
+		models[i].Provider = account.Provider
 	}
 	return models, nil
 }

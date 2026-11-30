@@ -214,16 +214,77 @@ func PrepareHarnessCustomConfig(harness, homeDir, apiKey, baseURL, modelID strin
 		return EnsureCodexCustomConfig(homeDir, apiKey, baseURL, modelID, contextWindow)
 	case HarnessGrok:
 		return EnsureGrokCustomConfig(homeDir, apiKey, baseURL, modelID, contextWindow)
+	case HarnessOpenCode:
+		return EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, modelID, contextWindow)
 	default:
 		return nil
 	}
+}
+
+// EnsureOpenCodeCustomConfig writes OpenCode's JSON config so the CLI talks to
+// the user's own OpenAI-compatible endpoint instead of a hardcoded provider.
+// XDG_CONFIG_HOME is redirected by AntigravityProfileEnvironment, so the file
+// must live under homeDir, never under the service's own config directory.
+func EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, model string, contextWindow int) error {
+	homeDir = strings.TrimSpace(homeDir)
+	if homeDir == "" {
+		return nil
+	}
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return nil
+	}
+	if model == "" || model == "default" {
+		model = "deepseek-flash"
+	}
+	if contextWindow <= 0 {
+		contextWindow = 128000
+	}
+
+	cfgPath := filepath.Join(homeDir, ".config", "opencode", "opencode.json")
+	obj := map[string]any{}
+	if raw, err := os.ReadFile(cfgPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		_ = json.Unmarshal(raw, &obj)
+	}
+	providers, _ := obj["provider"].(map[string]any)
+	if providers == nil {
+		providers = map[string]any{}
+	}
+	providers["cuan"] = map[string]any{
+		"npm":  "@ai-sdk/openai-compatible",
+		"name": "Cuan Endpoint",
+		"options": map[string]any{
+			"baseURL": baseURL,
+			"apiKey":  apiKey,
+		},
+		"models": map[string]any{
+			model: map[string]any{
+				"name": model,
+				"limit": map[string]any{
+					"context": contextWindow,
+					"output":  8192,
+				},
+			},
+		},
+	}
+	obj["provider"] = providers
+	obj["model"] = "cuan/" + model
+
+	data, err := json.MarshalIndent(obj, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(cfgPath, data, 0600)
 }
 
 // HarnessCustomEnv returns environment variables for running a harness in custom API mode.
 func HarnessCustomEnv(harness, apiKey, baseURL, modelID string, contextWindow int) []string {
 	norm := strings.ToLower(strings.TrimSpace(harness))
 	apiKey = strings.TrimSpace(apiKey)
-	baseURL = strings.TrimSpace(baseURL)
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	modelID = strings.TrimSpace(modelID)
 
 	switch norm {
@@ -262,6 +323,19 @@ func HarnessCustomEnv(harness, apiKey, baseURL, modelID string, contextWindow in
 			"CUSTOM_API_KEY=" + apiKey,
 			"XAI_API_KEY=" + apiKey,
 		}
+
+	case HarnessOpenCode:
+		env := []string{
+			"OPENCODE_API_KEY=" + apiKey,
+			"OPENAI_API_KEY=" + apiKey,
+		}
+		if modelID != "" && modelID != "default" {
+			env = append(env, "OPENCODE_MODEL=cuan/"+modelID)
+		}
+		if baseURL != "" {
+			env = append(env, "OPENCODE_BASE_URL="+baseURL, "OPENAI_BASE_URL="+baseURL)
+		}
+		return env
 
 	case HarnessAGY, "google", "antigravity":
 		env := []string{"GEMINI_API_KEY=" + apiKey}
