@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/buchin/cuan/internal/agent"
 )
 
 func createTestBaseRepo(t *testing.T, dir string) {
@@ -590,5 +592,84 @@ func TestPrepareTaskWorkspace_RecoversDeletedProcessCwd(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(ws.Path, ".git")); err != nil {
 		t.Fatalf("expected cloned workspace .git to exist: %v", err)
+	}
+}
+
+// Cuan writes harness MCP config into every task workspace. A task commit must
+// carry only the agent's work, never Cuan's own sandbox plumbing.
+func TestCommitChangesExcludesHarnessWorkspaceConfig(t *testing.T) {
+	tempDir := t.TempDir()
+	baseRepoDir := filepath.Join(tempDir, "base_repo")
+	workspacesDir := filepath.Join(tempDir, "workspaces")
+
+	createTestBaseRepo(t, baseRepoDir)
+
+	client := NewClient()
+	ctx := context.Background()
+	ws, err := client.PrepareTaskWorkspace(ctx, WorkspaceConfig{
+		TaskID:            "task_harness_config",
+		BaseRepoDir:       baseRepoDir,
+		WorkspacesBaseDir: workspacesDir,
+		AuthorName:        "Buchin",
+		AuthorEmail:       "buchin@dropsugar.com",
+	})
+	if err != nil {
+		t.Fatalf("prepare workspace: %v", err)
+	}
+
+	generated := map[string]string{
+		".agents/mcp_config.json":        string(agent.GeneratedWorkspaceMCPConfig()),
+		".gemini/config/mcp_config.json": string(agent.GeneratedWorkspaceMCPConfig()),
+	}
+	for rel, body := range generated {
+		path := filepath.Join(ws.Path, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws.Path, "SPEC.md"), []byte("# Deliverable\n"), 0o644); err != nil {
+		t.Fatalf("write deliverable: %v", err)
+	}
+
+	if _, err := client.CommitChanges(ctx, ws.Path, "feat: deliverable", "Buchin", "buchin@dropsugar.com"); err != nil {
+		t.Fatalf("commit changes: %v", err)
+	}
+
+	tree, err := exec.Command("git", "-C", ws.Path, "ls-tree", "-r", "--name-only", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("git ls-tree: %v", err)
+	}
+	files := string(tree)
+	if !strings.Contains(files, "SPEC.md") {
+		t.Fatalf("deliverable missing from commit:\n%s", files)
+	}
+	for rel := range generated {
+		if strings.Contains(files, rel) {
+			t.Fatalf("harness config %s leaked into the task commit:\n%s", rel, files)
+		}
+	}
+
+	// Only harness plumbing changed again: there is nothing new to commit.
+	second, err := client.CommitChanges(ctx, ws.Path, "chore: noop", "Buchin", "buchin@dropsugar.com")
+	if err != nil {
+		t.Fatalf("second commit: %v", err)
+	}
+	head, err := client.GetLatestCommitSHA(ctx, ws.Path)
+	if err != nil {
+		t.Fatalf("latest sha: %v", err)
+	}
+	if second != head {
+		t.Fatalf("harness-only change produced a commit %s (head %s)", second, head)
+	}
+
+	status, err := exec.Command("git", "-C", ws.Path, "status", "--porcelain").Output()
+	if err != nil {
+		t.Fatalf("git status: %v", err)
+	}
+	if strings.TrimSpace(string(status)) != "" {
+		t.Fatalf("harness config must not leave the tree dirty, got:\n%s", status)
 	}
 }

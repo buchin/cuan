@@ -472,6 +472,13 @@ func (c *Client) linkWorkspaceDependencies(workspacePath, baseRepoDir string) {
 // CommitChanges stages all changes in workspace and commits with configured author identity.
 // Returns the commit SHA, or empty string if there are no changes.
 func (c *Client) CommitChanges(ctx context.Context, workspacePath, message, authorName, authorEmail string) (string, error) {
+	// Cuan writes harness config into every workspace it runs. Keep that
+	// plumbing out of the user's commit instead of staging it with everything
+	// else; a task must never publish platform internals to a client repo.
+	if err := c.excludeHarnessWorkspaceFiles(ctx, workspacePath); err != nil {
+		return "", err
+	}
+
 	// Stage all changes with index lock retry resilience
 	if out, err := executeGitWithRetry(ctx, func() *exec.Cmd {
 		cmd := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "add", "-A")
