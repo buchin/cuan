@@ -262,12 +262,32 @@ func (s *Service) Sync(ctx context.Context, id string) (*ProjectResponse, error)
 
 	s.ensureValidLocalPath(ctx, p)
 
+	now := time.Now().UTC()
+	if isLocalRepositoryURL(p.RepoURL) {
+		// Archive projects live on disk and have no hosted remote to fetch from.
+		// They are in sync as long as the extracted repository is intact.
+		if err := verifyLocalRepository(p.LocalPath); err != nil {
+			p.CloneStatus = "failed"
+			p.LastError = err.Error()
+			p.UpdatedAt = now
+			_ = s.store.UpdateProject(ctx, p)
+			return p.ToResponse(), err
+		}
+		p.CloneStatus = "synced"
+		p.LastFetchedAt = &now
+		p.LastError = ""
+		p.UpdatedAt = now
+		if err := s.store.UpdateProject(ctx, p); err != nil {
+			return nil, err
+		}
+		return p.ToResponse(), nil
+	}
+
 	token, err := s.repositoryToken(ctx, p.EncryptedToken)
 	if err != nil {
 		return nil, err
 	}
 
-	now := time.Now().UTC()
 	if err := s.gitClient.CloneOrFetch(ctx, p.RepoOwner, p.RepoName, token, p.LocalPath); err != nil {
 		p.CloneStatus = "failed"
 		p.LastError = err.Error()
