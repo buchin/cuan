@@ -102,6 +102,24 @@ func (m *BinaryManager) BinDir() string {
 	return m.binDir
 }
 
+// opencodeBootstrapMarker identifies the stand-in script that older Cuan builds
+// wrote for opencode. It is not a real agent and must never be reported as one.
+const opencodeBootstrapMarker = "(user-space headless)"
+
+// IsRealAgentCLI reports whether an executable is a genuine agent CLI rather
+// than the Cuan bootstrap stand-in that only echoes a prompt. A brain must run
+// the real harness, so installs and detection refuse the stand-in.
+func IsRealAgentCLI(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return true // not readable as text (e.g. a compiled binary): treat as real
+	}
+	return !strings.Contains(string(raw), opencodeBootstrapMarker)
+}
+
 // DetectHarness inspects ~/.local/bin and system PATH for a harness binary.
 func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 	name := strings.ToLower(strings.TrimSpace(harness))
@@ -120,7 +138,7 @@ func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 	isDefaultDir := (m.BinDir() == defaultDir)
 
 	userBin := filepath.Join(m.BinDir(), name)
-	if fi, err := os.Stat(userBin); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) {
+	if fi, err := os.Stat(userBin); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && IsRealAgentCLI(userBin) {
 		status.Installed = true
 		status.Path = userBin
 		status.Source = "user_local_bin"
@@ -130,7 +148,7 @@ func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 
 	if isDefaultDir {
 		// Fallback to system PATH lookup
-		if path, err := exec.LookPath(name); err == nil {
+		if path, err := exec.LookPath(name); err == nil && IsRealAgentCLI(path) {
 			status.Installed = true
 			status.Path = path
 			status.Source = "system_path"
@@ -140,13 +158,16 @@ func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 
 		// Check standard user directories if not found in PATH
 		candidates := []string{
+			filepath.Join(m.BinDir(), name),
+			filepath.Join(ConfigHome(), ".opencode", "bin", name),
 			"/home/dev/.local/bin/" + name,
 			"/home/ubuntu/.local/bin/" + name,
+			"/home/ubuntu/.opencode/bin/" + name,
 			"/usr/local/bin/" + name,
 			"/usr/bin/" + name,
 		}
 		for _, c := range candidates {
-			if fi, err := os.Stat(c); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) {
+			if fi, err := os.Stat(c); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && IsRealAgentCLI(c) {
 				status.Installed = true
 				status.Path = c
 				status.Source = "system_path"
@@ -192,6 +213,16 @@ func (m *BinaryManager) InstallBinary(ctx context.Context, harness string) (*Har
 	name := strings.ToLower(strings.TrimSpace(harness))
 	if name != HarnessClaude && name != HarnessCodex && name != HarnessAGY && name != HarnessGrok && name != HarnessOpenCode {
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedHarness, harness)
+	}
+
+	if name == HarnessOpenCode {
+		// Writing a stand-in script here would make a brain look connected while
+		// it can never do real work, so install the official CLI instead.
+		status, err := InstallOpenCodeBinary(ctx, 5*time.Minute)
+		if err != nil {
+			return nil, err
+		}
+		return &status, nil
 	}
 
 	binDir := m.BinDir()
@@ -399,6 +430,7 @@ func (m *BinaryManager) RunHeadless(ctx context.Context, req HeadlessRunRequest)
 	case HarnessCodex:
 		cmdArgs = append(cmdArgs, "--batch", req.Prompt)
 	case HarnessOpenCode:
+		// OpenCode v2 runs a message with `opencode run <message>`.
 		cmdArgs = append(cmdArgs, "run", req.Prompt)
 	case HarnessGrok:
 		cmdArgs = append(cmdArgs, "--prompt", req.Prompt)

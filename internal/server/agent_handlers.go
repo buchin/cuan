@@ -1468,7 +1468,7 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 		status["runtime_prerequisites"] = onboardingRuntimePrerequisites()
 		respondJSON(w, http.StatusOK, status)
 		return
-	case "claude", "codex", "grok", "xai":
+	case "claude", "codex", "grok", "xai", agent.HarnessOpenCode:
 		norm := harness
 		if norm == "xai" {
 			norm = "grok"
@@ -1495,6 +1495,8 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 			displayName = "Grok"
 		case "claude":
 			displayName = "Claude"
+		case agent.HarnessOpenCode:
+			displayName = "OpenCode"
 		}
 
 		msg := fmt.Sprintf("%s CLI is ready", displayName)
@@ -1502,6 +1504,11 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 			msg = fmt.Sprintf("%s is configured with API key", displayName)
 		} else if !cliAvailable {
 			msg = fmt.Sprintf("%s CLI is not installed on this server", displayName)
+		}
+		if norm == agent.HarnessOpenCode && !cliAvailable {
+			// A saved endpoint is not enough: the terminal launches the CLI, so
+			// say so instead of reporting the brain as ready.
+			msg = "OpenCode CLI is not installed on this server. Install it before running an OpenCode brain."
 		}
 
 		status := map[string]interface{}{

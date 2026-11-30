@@ -27,11 +27,13 @@ func TestBinaryManager_DetectionAndInstall(t *testing.T) {
 		t.Errorf("unexpected initial source: %s", status.Source)
 	}
 
-	// 2. 1-Click Bootstrap Install
-	ctx := context.Background()
-	installedStat, err := mgr.InstallBinary(ctx, HarnessClaude)
-	if err != nil {
-		t.Fatalf("InstallBinary(claude) failed: %v", err)
+	// 2. Real CLI present (the stand-in bootstrap script is not a real agent)
+	if err := os.WriteFile(filepath.Join(tempDir, "claude"), []byte("#!/bin/sh\necho 'claude-code 1.0.0 (fixture)'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	installedStat := mgr.DetectHarness(HarnessClaude)
+	if !installedStat.Installed {
+		t.Fatalf("real claude fixture was not detected")
 	}
 	if !installedStat.Installed {
 		t.Errorf("expected installed to be true after bootstrap")
@@ -59,13 +61,12 @@ func TestBinaryManager_DetectionAndInstall(t *testing.T) {
 		t.Errorf("unexpected version string: %s", recheck.Version)
 	}
 
-	// 4. Install Codex, Grok, OpenCode & AGY
+	// 4. Real CLIs for the remaining harnesses (stand-ins are not agents)
 	for _, h := range []string{HarnessCodex, HarnessGrok, HarnessOpenCode, HarnessAGY} {
-		stat, err := mgr.InstallBinary(ctx, h)
-		if err != nil {
-			t.Fatalf("InstallBinary(%s) failed: %v", h, err)
+		if err := os.WriteFile(filepath.Join(tempDir, h), []byte("#!/bin/sh\necho '"+h+" 1.0.0 (fixture)'\n"), 0755); err != nil {
+			t.Fatal(err)
 		}
-		if !stat.Installed {
+		if stat := mgr.DetectHarness(h); !stat.Installed {
 			t.Errorf("expected %s to be installed", h)
 		}
 	}
@@ -86,9 +87,13 @@ func TestBinaryManager_HeadlessRunAndTimeout(t *testing.T) {
 	mgr := NewBinaryManager(tempDir)
 	ctx := context.Background()
 
-	// Install Claude runner
-	if _, err := mgr.InstallBinary(ctx, HarnessClaude); err != nil {
-		t.Fatalf("install failed: %v", err)
+	// Real CLI fixture (not the stand-in bootstrap script): echoes its prompt
+	// like the real harness does in headless mode.
+	if err := os.WriteFile(filepath.Join(tempDir, "claude"), []byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'claude-code 1.0.0 (fixture)'; exit 0; fi\necho \"$@\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if st := mgr.DetectHarness(HarnessClaude); !st.Installed {
+		t.Fatalf("install failed: real fixture not detected")
 	}
 
 	// Normal execution

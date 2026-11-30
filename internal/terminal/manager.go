@@ -47,20 +47,20 @@ type TaskRunHistory struct {
 
 // TaskAgentRunConfig specifies parameters for launching an agent process in a task workspace.
 type TaskAgentRunConfig struct {
-	Model             string
-	AttachmentPaths   []string
-	AttemptID         string
-	TaskID            string
-	ProjectID         string
-	AgentID           string
-	AgentName         string
-	Command           string // "agy", "claude", "shell", or auto
-	Args              []string
-	Prompt            string
-	ExecutionCategory string
-	WorkDir           string
-	Env               []string
-	DelegatedEnv      map[string]string
+	Model               string
+	AttachmentPaths     []string
+	AttemptID           string
+	TaskID              string
+	ProjectID           string
+	AgentID             string
+	AgentName           string
+	Command             string // "agy", "claude", "shell", or auto
+	Args                []string
+	Prompt              string
+	ExecutionCategory   string
+	WorkDir             string
+	Env                 []string
+	DelegatedEnv        map[string]string
 	Cols                uint16
 	Rows                uint16
 	Mode                Mode
@@ -308,20 +308,22 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 	}
 
 	findBinary := func(name string, extraPaths ...string) string {
-		if p, err := exec.LookPath(name); err == nil && p != "" {
+		if p, err := exec.LookPath(name); err == nil && p != "" && agent.IsRealAgentCLI(p) {
 			return p
 		}
 		candidates := append(extraPaths,
 			"/usr/local/bin/"+name,
 			"/usr/bin/"+name,
 			"/home/ubuntu/.local/bin/"+name,
+			"/home/ubuntu/.opencode/bin/"+name,
 			"/home/dev/.local/bin/"+name,
 		)
 		if h, err := os.UserHomeDir(); err == nil && h != "" {
-			candidates = append([]string{filepath.Join(h, ".local", "bin", name)}, candidates...)
+			// The official OpenCode installer places the CLI in ~/.opencode/bin.
+			candidates = append([]string{filepath.Join(h, ".opencode", "bin", name), filepath.Join(h, ".local", "bin", name)}, candidates...)
 		}
 		for _, cand := range candidates {
-			if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) {
+			if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && agent.IsRealAgentCLI(cand) {
 				return cand
 			}
 		}
