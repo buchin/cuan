@@ -870,6 +870,20 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	case "codex":
 		executable, err = exec.LookPath("codex")
 		ptyArgs = []string{"--full-auto", cfg.Prompt}
+	case "opencode":
+		// OpenCode v2 runs one message with `opencode run <message>` from the
+		// workspace, and rejects --add-dir/--model. A chat turn is a message, not
+		// a new interactive TUI, so it must use the run subcommand.
+		if p, lookErr := exec.LookPath("opencode"); lookErr == nil && agent.IsRealAgentCLI(p) {
+			executable, err = p, nil
+		} else {
+			executable, err = "", fmt.Errorf("task harness opencode is not installed")
+		}
+		if cfg.Prompt != "" {
+			ptyArgs = []string{"run", cfg.Prompt}
+		} else {
+			ptyArgs = []string{}
+		}
 	case "commandcode":
 		executable, err = exec.LookPath("commandcode")
 		if err != nil || executable == "" {
