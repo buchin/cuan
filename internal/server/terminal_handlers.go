@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -608,6 +609,13 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 					env = append(env, "CUAN_AGENT_PROVIDER="+brain.Provider)
 					env = append(env, "CUAN_AGENT_HARNESS="+brain.Provider)
 				}
+				// A BYOK CLI (e.g. OpenCode) needs its own endpoint, key and model
+				// written into the profile it runs as. Without this the CLI starts
+				// with no provider and asks the user to connect one, so a brain
+				// would be "connected" in Cuan but unusable in its own terminal.
+				if customEnv, ok := s.prepareBrainHarnessConfig(brain, home, selectedModel); ok {
+					env = append(env, customEnv...)
+				}
 			}
 			if release != nil {
 				release()
@@ -952,6 +960,64 @@ func (s *Server) ensureProjectTerminalStateLocked(projID string) *projectTermina
 		s.projectTerminalState[projID] = st
 	}
 	return st
+}
+
+// prepareBrainHarnessConfig writes the BYOK harness config for a leased brain
+// into its profile home and returns the environment the CLI needs. It reports
+// false for subscription brains (agy, Google login), which manage their own
+// credentials.
+func (s *Server) prepareBrainHarnessConfig(brain *agent.ProviderAccount, home, model string) ([]string, bool) {
+	if brain == nil || s.AIProviderStore() == nil {
+		return nil, false
+	}
+	provider := strings.ToLower(strings.TrimSpace(brain.Provider))
+	if provider == "" || provider == "agy" || provider == "antigravity" || provider == "google" {
+		return nil, false
+	}
+	key, err := s.AIProviderStore().GetDecryptedAPIKey(provider)
+	if err != nil || key == "" {
+		return nil, false
+	}
+	cfg := s.AIProviderStore().GetConfig(provider)
+	baseURL := cfg.BaseURL
+	if baseURL == "" {
+		// Only providers that ship an official endpoint may default to one.
+		baseURL = s.defaultEndpointForProvider(provider)
+	}
+	harnessModel := model
+	if harnessModel == "" || harnessModel == "default" {
+		harnessModel = cfg.DefaultModel
+	}
+	if harnessModel == "" || harnessModel == "default" {
+		return nil, false
+	}
+	if err := agent.PrepareHarnessCustomConfig(provider, home, key, baseURL, harnessModel, 128000); err != nil {
+		return nil, false
+	}
+	// AntigravityProfileEnvironment redirects XDG_CONFIG_HOME into the profile,
+	// so OpenCode is told explicitly where its config lives rather than relying
+	// on the default ~/.config path.
+	customEnv := agent.HarnessCustomEnv(provider, key, baseURL, harnessModel, 128000)
+	if provider == agent.HarnessOpenCode {
+		customEnv = append(customEnv, "OPENCODE_CONFIG="+filepath.Join(home, ".config", "opencode", "opencode.json"))
+	}
+	return customEnv, true
+}
+
+// defaultEndpointForProvider returns the official API endpoint for providers
+// Cuan can address without user configuration. OpenCode deliberately has none:
+// it runs on the endpoint the user supplied.
+func (s *Server) defaultEndpointForProvider(provider string) string {
+	switch provider {
+	case "claude", "anthropic":
+		return "https://api.anthropic.com"
+	case "codex", "openai":
+		return "https://api.openai.com/v1"
+	case "grok", "xai":
+		return "https://api.x.ai/v1"
+	default:
+		return ""
+	}
 }
 
 // projectTerminalBrainInfo returns the brain a project terminal currently serves.
@@ -1964,17 +2030,17 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 
 		// 3. Spawn PTY process via Manager
 		runCfg := terminal.TaskAgentRunConfig{
-			Model:             selectedModel,
-			AttachmentPaths:   attachmentPaths,
-			AttemptID:         attemptID,
-			TaskID:            taskID,
-			ProjectID:         projID,
-			ExecutionCategory: taskCategory,
-			AgentID:           agentID,
-			AgentName:         agentName,
-			Command:           payload.Binary,
-			Prompt:            taskPrompt,
-			WorkDir:           workDir,
+			Model:               selectedModel,
+			AttachmentPaths:     attachmentPaths,
+			AttemptID:           attemptID,
+			TaskID:              taskID,
+			ProjectID:           projID,
+			ExecutionCategory:   taskCategory,
+			AgentID:             agentID,
+			AgentName:           agentName,
+			Command:             payload.Binary,
+			Prompt:              taskPrompt,
+			WorkDir:             workDir,
 			Cols:                payload.Cols,
 			Rows:                payload.Rows,
 			Mode:                terminal.ModeInteractive,

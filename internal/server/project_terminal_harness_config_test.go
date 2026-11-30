@@ -1,0 +1,107 @@
+package server
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/config"
+)
+
+// A connected BYOK brain must be usable inside its own terminal. Production
+// showed OpenCode starting with "Connect provider": the endpoint and key were
+// only written on the task-agent path, never for the project terminal.
+func TestPrepareBrainHarnessConfigWritesOpenCodeEndpoint(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv := NewServer(&config.Config{Environment: "testing", AppMode: "studio"}, nil)
+
+	enc, err := agent.EncryptCredential("fixture-router-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.AIProviderStore().SaveConfig(agent.AIProviderConfig{
+		ID:              agent.ProviderOpenCode,
+		Mode:            "byok",
+		EncryptedAPIKey: enc,
+		BaseURL:         "https://router.example.com/v1",
+		DefaultModel:    "deepseek-flash",
+		Enabled:         true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	home := t.TempDir()
+	brain := &agent.ProviderAccount{ID: "byok_opencode", Provider: agent.ProviderOpenCode, ModelID: "deepseek-flash"}
+	env, ok := srv.prepareBrainHarnessConfig(brain, home, "deepseek-flash")
+	if !ok {
+		t.Fatal("OpenCode brain config was not prepared")
+	}
+
+	raw, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
+	if err != nil {
+		t.Fatalf("opencode config not written into the brain profile: %v", err)
+	}
+	var cfg struct {
+		Model    string `json:"model"`
+		Provider map[string]struct {
+			Options struct {
+				BaseURL string `json:"baseURL"`
+				APIKey  string `json:"apiKey"`
+			} `json:"options"`
+		} `json:"provider"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cuan, ok := cfg.Provider["cuan"]
+	if !ok {
+		t.Fatalf("cuan provider missing, CLI would ask to connect: %s", raw)
+	}
+	if cuan.Options.BaseURL != "https://router.example.com/v1" || cuan.Options.APIKey != "fixture-router-key" {
+		t.Fatalf("endpoint not applied: %+v", cuan.Options)
+	}
+	if cfg.Model != "cuan/deepseek-flash" {
+		t.Fatalf("model not applied: %q", cfg.Model)
+	}
+
+	joined := strings.Join(env, "\n")
+	for _, want := range []string{
+		"OPENCODE_API_KEY=fixture-router-key",
+		"OPENAI_BASE_URL=https://router.example.com/v1",
+		// XDG_CONFIG_HOME is redirected into the profile, so point at the config.
+		"OPENCODE_CONFIG=" + filepath.Join(home, ".config", "opencode", "opencode.json"),
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("environment missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+// Subscription brains (Google login) must keep managing their own credentials.
+func TestPrepareBrainHarnessConfigSkipsSubscriptionBrains(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv := NewServer(&config.Config{Environment: "testing", AppMode: "studio"}, nil)
+	brain := &agent.ProviderAccount{ID: "acct_agy", Provider: "agy"}
+	if env, ok := srv.prepareBrainHarnessConfig(brain, t.TempDir(), "gemini"); ok || len(env) != 0 {
+		t.Fatalf("subscription brain must not get a BYOK config: %v", env)
+	}
+}
+
+// A brain without a stored key must not silently start with half a config.
+func TestPrepareBrainHarnessConfigRequiresKey(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv := NewServer(&config.Config{Environment: "testing", AppMode: "studio"}, nil)
+	if err := srv.AIProviderStore().SaveConfig(agent.AIProviderConfig{
+		ID: agent.ProviderOpenCode, Mode: "byok", BaseURL: "https://router.example.com/v1",
+		DefaultModel: "deepseek-flash", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	brain := &agent.ProviderAccount{ID: "byok_opencode", Provider: agent.ProviderOpenCode}
+	if _, ok := srv.prepareBrainHarnessConfig(brain, t.TempDir(), "deepseek-flash"); ok {
+		t.Fatal("configured without a key")
+	}
+}
