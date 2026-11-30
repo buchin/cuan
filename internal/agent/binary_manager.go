@@ -69,16 +69,23 @@ type BinaryManager struct {
 }
 
 var (
-	defaultBinaryManager     *BinaryManager
-	defaultBinaryManagerOnce sync.Once
+	binaryManagerMu      sync.Mutex
+	defaultBinaryManager *BinaryManager
+	binaryManagerHome    string
 )
 
-// DefaultBinaryManager returns the singleton binary manager instance pointed at ~/.local/bin.
+// DefaultBinaryManager returns the manager for the current user-space bin dir.
+// Like the provider store it is resolved by path: a test that isolates HOME gets
+// its own bin directory instead of the first root the process happened to see.
 func DefaultBinaryManager() *BinaryManager {
-	defaultBinaryManagerOnce.Do(func() {
-		home := ConfigHome()
-		defaultBinaryManager = NewBinaryManager(filepath.Join(home, ".local", "bin"))
-	})
+	home := ConfigHome()
+	binaryManagerMu.Lock()
+	defer binaryManagerMu.Unlock()
+	if defaultBinaryManager != nil && binaryManagerHome == home {
+		return defaultBinaryManager
+	}
+	defaultBinaryManager = NewBinaryManager(filepath.Join(home, ".local", "bin"))
+	binaryManagerHome = home
 	return defaultBinaryManager
 }
 

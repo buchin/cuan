@@ -45,17 +45,28 @@ type AIProviderStore struct {
 }
 
 var (
-	defaultAIProviderStore     *AIProviderStore
-	defaultAIProviderStoreOnce sync.Once
+	providerStoreMu        sync.Mutex
+	defaultAIProviderStore *AIProviderStore
+	providerStoreHome      string
 )
 
-// DefaultAIProviderStore returns the singleton provider store.
+// DefaultAIProviderStore returns the store for the current configuration root.
+//
+// The store represents one file under ConfigHome, so it is resolved by path and
+// reopened when that root changes. Caching the first root for the process made
+// every later reader share one test's file (and, before tests isolated HOME, the
+// developer's real one): a provider configured by one test was visible in the
+// next, which is why fixtures had to save and restore configs by hand.
 func DefaultAIProviderStore() *AIProviderStore {
-	defaultAIProviderStoreOnce.Do(func() {
-		dir := filepath.Join(ConfigHome(), ".local", "share", "cuan")
-		_ = os.MkdirAll(dir, 0755)
-		defaultAIProviderStore = NewAIProviderStore(filepath.Join(dir, "ai-providers.json"))
-	})
+	dir := filepath.Join(ConfigHome(), ".local", "share", "cuan")
+	providerStoreMu.Lock()
+	defer providerStoreMu.Unlock()
+	if defaultAIProviderStore != nil && providerStoreHome == dir {
+		return defaultAIProviderStore
+	}
+	_ = os.MkdirAll(dir, 0755)
+	defaultAIProviderStore = NewAIProviderStore(filepath.Join(dir, "ai-providers.json"))
+	providerStoreHome = dir
 	return defaultAIProviderStore
 }
 

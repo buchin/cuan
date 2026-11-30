@@ -13,17 +13,11 @@ import (
 	"github.com/buchin/cuan/internal/db"
 )
 
-// configureBrainForTest registers a BYOK key for any provider and restores the
-// previous config afterwards, because the provider store is process-wide.
+// configureBrainForTest registers a BYOK key for any provider. Each test owns its
+// config root (setupTestChatServer isolates HOME), so no other test can observe
+// this provider and no restore is needed.
 func configureBrainForTest(t *testing.T, s *Server, provider, key, model string) {
 	t.Helper()
-	previous := s.AIProviderStore().GetConfig(provider)
-	t.Cleanup(func() {
-		if previous.ID == "" {
-			previous = agent.AIProviderConfig{ID: provider, Mode: "none", Enabled: false}
-		}
-		_ = s.AIProviderStore().SaveConfig(previous)
-	})
 	encrypted, err := agent.EncryptCredential(key)
 	if err != nil {
 		t.Fatal(err)
@@ -40,19 +34,10 @@ func configureBrainForTest(t *testing.T, s *Server, provider, key, model string)
 	}
 }
 
-// configureOpenCodeBrainForTest registers a BYOK OpenCode key without leaking it
-// into the process-wide provider store. The singleton resolves its file once per
-// process, so a plain SaveConfig would make later tests see a brain they never
-// configured. The previous config is restored when the test ends.
+// configureOpenCodeBrainForTest registers a BYOK OpenCode key in this test's own
+// config root.
 func configureOpenCodeBrainForTest(t *testing.T, s *Server) {
 	t.Helper()
-	previous := s.AIProviderStore().GetConfig(agent.HarnessOpenCode)
-	t.Cleanup(func() {
-		if previous.ID == "" {
-			previous = agent.AIProviderConfig{ID: agent.HarnessOpenCode, Mode: "none", Enabled: false}
-		}
-		_ = s.AIProviderStore().SaveConfig(previous)
-	})
 	encrypted, err := agent.EncryptCredential("fixture-opencode-key")
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +83,7 @@ func TestCuanPoolRoutesToAvailableBrainAcrossHarnesses(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode), "")
+	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain at all")
 	}
@@ -150,7 +135,7 @@ func TestCuanPrefersIncludedBrainOverMeteredKey(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode), "")
+	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although both brains had room")
 	}
@@ -205,31 +190,16 @@ func TestDedicatedAgentDoesNotCrossHarnesses(t *testing.T) {
 	}
 }
 
-// mustFixtureAccounts lists only the given brains. The account store path is
-// resolved once per process, so every test in this package shares one
-// directory and a brain created by an earlier test is still visible here.
-func mustFixtureAccounts(t *testing.T, owner string, want ...*agent.ProviderAccount) []*agent.ProviderAccount {
+// fixtureAccounts lists every brain of this test's owner. setupTestChatServer
+// gives each test its own config root, so that list is exactly the brains the
+// test created: no earlier test's brain can appear here.
+func fixtureAccounts(t *testing.T, owner string) []*agent.ProviderAccount {
 	t.Helper()
-	allowed := map[string]bool{}
-	for _, p := range want {
-		if p != nil {
-			allowed[p.ID] = true
-		}
-	}
 	accounts, err := agent.ListProviderAccounts(owner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	kept := make([]*agent.ProviderAccount, 0, len(want))
-	for _, a := range accounts {
-		if allowed[a.ID] {
-			kept = append(kept, a)
-		}
-	}
-	if len(kept) != len(allowed) {
-		t.Fatalf("fixture brains missing from the account store: got %d of %d", len(kept), len(allowed))
-	}
-	return kept
+	return accounts
 }
 
 // A BYOK brain that was never bound to an agent is still the owner's brain. The
@@ -390,7 +360,7 @@ func TestCuanUsesSubscriptionBrainWithUnmeasuredModel(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, agyBackup, opencode), "")
+	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although the subscription brains were runnable")
 	}
@@ -455,7 +425,7 @@ func TestCuanKeepsSubscriptionBrainWhenPreferredModelIsCooled(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, agyBackup, opencode), "")
+	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although the subscriptions had other runnable models")
 	}
@@ -557,7 +527,7 @@ func TestCuanKeepsCooledBrainWhenProbeHasNoEvidence(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode), "")
+	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although the subscription brain was runnable")
 	}
@@ -589,8 +559,8 @@ func TestCuanSkipsTextOnlyBrainForWorkspaceTurn(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, deepseek), "")
-	if primary != nil && primary.ID == "byok_deepseek" {
+	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
+	if primary != nil && (primary.ID == "byok_deepseek" || primary.ID == deepseek.ID) {
 		t.Fatalf("@cuan chose a text-only brain as its primary: %+v", primary)
 	}
 	if !brainHandlesTurnItself("opencode") || !brainHandlesTurnItself("agy") {
@@ -654,7 +624,7 @@ func TestCuanSkipsRecordedQuotaLimitedBrain(t *testing.T) {
 		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 50}}}
 	}
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode), "")
+	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, fixtureAccounts(t, owner), "")
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although agy has room")
 	}
@@ -668,10 +638,7 @@ func TestCuanSkipsRecordedQuotaLimitedBrain(t *testing.T) {
 func TestCuanReportsNoBrainWhenPoolIsEmpty(t *testing.T) {
 	s, _, _, agyParent, agyBackup, _, _ := setupFailoverFixture(t)
 	owner := agyParent.OwnerID
-	// Only the fixture's own brains take part. The account store is shared with
-	// other tests in this package, so listing every account would let a leaked
-	// brain from another test answer for this one.
-	accounts := []*agent.ProviderAccount{agyParent, agyBackup}
+	accounts := fixtureAccounts(t, owner)
 	oldFetch := fetchInboxModelUsage
 	defer func() { fetchInboxModelUsage = oldFetch }()
 	fetchInboxModelUsage = func(_ context.Context, _ string, _ string) agent.AccountModelUsage {

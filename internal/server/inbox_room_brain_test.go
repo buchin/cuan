@@ -64,7 +64,7 @@ func TestCuanContinuesOnTheBrainThatAnsweredTheRoom(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	accounts := mustFixtureAccounts(t, owner, agyParent, agyBackup)
+	accounts := fixtureAccounts(t, owner)
 	roomID := "room-continuity"
 	ctx := traceCtx(roomID)
 	rememberFixtureBrain(t, s, ctx, db.InboxRoomBrain{
@@ -116,7 +116,7 @@ func TestCuanRoomContinuityDoesNotOutbidCost(t *testing.T) {
 	}
 
 	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
-	accounts := mustFixtureAccounts(t, owner, agyParent, opencode)
+	accounts := fixtureAccounts(t, owner)
 	roomID := "room-cost"
 	ctx := traceCtx(roomID)
 	rememberFixtureBrain(t, s, ctx, db.InboxRoomBrain{
