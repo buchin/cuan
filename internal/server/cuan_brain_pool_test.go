@@ -524,6 +524,48 @@ func TestCuanLeasesCatalogFallbackRoute(t *testing.T) {
 	release()
 }
 
+// A probe that timed out or could not list the catalog says nothing about the
+// account's other models. Dropping the brain in that case made the pool decide
+// "nothing else works" while the route builder still offered those models, so the
+// pool and the executor disagreed about which brain was primary.
+func TestCuanKeepsCooledBrainWhenProbeHasNoEvidence(t *testing.T) {
+	s, _, _, agyParent, _, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+	configureOpenCodeBrainForTest(t, s)
+	opencode, err := agent.EnsureBYOKProviderAccount(owner, agent.HarnessOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.UpdateProviderAccountSettings(owner, agyParent.ID, agyParent.Label, "gemini-3.8-flash-medium"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.SetProviderAccountModelFallback(owner, agyParent.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.RecordProviderModelQuotaWithDuration(owner, agyParent.ID, "gemini-3.8-flash-medium", 6*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id == opencode.ID {
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "deepseek-flash", Remaining: 100}}}
+		}
+		// The probe could not produce evidence for this account.
+		return agent.AccountModelUsage{}
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode))
+	if primary == nil {
+		t.Fatal("@cuan resolved no brain although the subscription brain was runnable")
+	}
+	if !brainIncludedInSubscription(primary) {
+		t.Fatalf("@cuan billed the metered key %s because a probe failed to list the catalog", primary.ID)
+	}
+}
+
 // A text-only brain has no runtime that can open a checkout. Handing it a
 // workspace would let it be told to inspect files it cannot read, and a reply
 // claiming file evidence would be false. Cuan must resolve no such brain for a

@@ -152,7 +152,10 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		attempts++
 		triedAccounts[route.accountID] = true
 		if step != nil {
-			if !route.primary {
+			// A lower-ranked route can legitimately be first: the pool spends an
+			// included brain before a metered key, and that brain may not be the
+			// nominal primary. Only a change after a failed attempt is a failover.
+			if !route.primary && attempts > 1 {
 				step("account_failover", "Continuing the reply with available AI capacity.")
 			}
 			if route.model == "" {
@@ -498,8 +501,15 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 			// The brain is still usable when another permitted model can run, so
 			// drop it only when nothing else is left. Production lost all three
 			// subscriptions this way and fell through to the metered key.
-			alternative := false
-			if p.AllowModelFallback {
+			if !p.AllowModelFallback {
+				continue
+			}
+			// Only drop the brain on evidence. A probe that timed out or could
+			// not list the catalog says nothing about the other models; treating
+			// it as "nothing else works" made the pool disagree with the route
+			// builder, which still offered those models.
+			if usage.Available && len(usage.Models) > 0 {
+				alternative := false
 				for _, m := range usage.Models {
 					if m.Model == p.ModelID || agent.NormalizeModelAlias(m.Model) == agent.NormalizeModelAlias(p.ModelID) {
 						continue
@@ -512,9 +522,9 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 						break
 					}
 				}
-			}
-			if !alternative {
-				continue
+				if !alternative {
+					continue
+				}
 			}
 			// Rank on the alternative model's unknown capacity; the preferred
 			// model's stale figure is no evidence for it.

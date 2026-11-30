@@ -93,6 +93,11 @@ harness, but only claude and agy accept that flag.
   catalog fallback is a real choice for a pooled brain; refusing it at lease time
   dropped the subscription silently and handed the turn to the metered key with
   no `account_failover` step to explain it.
+- A model cooldown is only evidence about that account when the probe actually
+  listed its catalog. A timed-out or empty probe says nothing about the other
+  models, so the brain stays a candidate. A lower-ranked route may also be first
+  on purpose (included brain before metered key); `account_failover` is only
+  reported after a failed attempt, not for a planned cheaper first choice.
 - An "Auto" route (no explicit `--model`) scores `101` only inside one harness.
   Across the pool a real measured quota must win; otherwise an unmeasured brain
   silently outranks the one the probe just proved has room. For a pooled brain
