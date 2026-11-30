@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -517,5 +518,21 @@ DB_PASSWORD=
 	}
 	if _, err := os.Stat(filepath.Join(projectPath, "database.sql")); err != nil {
 		t.Errorf("expected database.sql to exist in project directory: %v", err)
+	}
+
+	// A zip project must be a real Git repository with an initial commit so the
+	// platform can prepare task worktrees from it.
+	if _, err := os.Stat(filepath.Join(projectPath, ".git")); err != nil {
+		t.Errorf("expected the extracted archive to be a git repository: %v", err)
+	}
+	commitOut, err := exec.Command("git", "-C", projectPath, "rev-list", "--count", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("expected an initial commit in the extracted archive: %v", err)
+	}
+	if strings.TrimSpace(string(commitOut)) == "0" {
+		t.Error("expected the extracted archive to have at least one commit")
+	}
+	if resp.Project.CloneStatus != "synced" {
+		t.Errorf("expected clone_status synced for an initialised archive, got %q", resp.Project.CloneStatus)
 	}
 }

@@ -135,7 +135,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			baseRepoDir = filepath.Join("data", "projects", t.ProjectID)
 		}
 
-		if baseRepoDir != "" {
+		if baseRepoDir != "" && !git.IsLocalRepositoryURL(claim.RepoURL) {
 			syncBranch := claim.DefaultBranch
 			if syncBranch == "" {
 				syncBranch = "dev"

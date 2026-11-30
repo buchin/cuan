@@ -279,6 +279,14 @@ func (e *Engine) CreateProjectFromZip(ctx context.Context, req CreateFromZipRequ
 		inspection.RootPrefix = unpackRes.RootPrefix
 	}
 
+	// Turn the extracted files into a local Git repository before any project
+	// record exists. Task execution resolves the source through Git, so a zip
+	// project without a commit can never prepare a workspace.
+	if err := initializeProjectRepository(ctx, targetDir, req.ArchiveName); err != nil {
+		rollback(nil, "")
+		return nil, fmt.Errorf("prepare project repository: %w", err)
+	}
+
 	// 3. Resolve project name
 	projectName := strings.TrimSpace(req.ProjectName)
 	if projectName == "" {
@@ -317,7 +325,7 @@ func (e *Engine) CreateProjectFromZip(ctx context.Context, req CreateFromZipRequ
 		RepoName:       repoName,
 		DefaultBranch:  "main",
 		LocalPath:      targetDir,
-		CloneStatus:    "connected",
+		CloneStatus:    "synced",
 		ProjectType:    inspection.TechStack.PrimaryStack,
 		Metadata:       metaBytes,
 		EnabledModules: modulesJSON,
