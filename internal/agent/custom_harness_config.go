@@ -221,6 +221,13 @@ func PrepareHarnessCustomConfig(harness, homeDir, apiKey, baseURL, modelID strin
 	}
 }
 
+// OpenCodeConfigPath is the single definition of where an OpenCode brain's
+// config lives. Both the writer and the launcher must use it, or the CLI falls
+// back to its own default provider and model.
+func OpenCodeConfigPath(homeDir string) string {
+	return filepath.Join(strings.TrimSpace(homeDir), ".config", "opencode", "opencode.json")
+}
+
 // EnsureOpenCodeCustomConfig writes OpenCode's JSON config so the CLI talks to
 // the user's own OpenAI-compatible endpoint instead of a hardcoded provider.
 // XDG_CONFIG_HOME is redirected by AntigravityProfileEnvironment, so the file
@@ -241,7 +248,7 @@ func EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, model string, contextW
 		contextWindow = 128000
 	}
 
-	cfgPath := filepath.Join(homeDir, ".config", "opencode", "opencode.json")
+	cfgPath := OpenCodeConfigPath(homeDir)
 	obj := map[string]any{}
 	if raw, err := os.ReadFile(cfgPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
 		_ = json.Unmarshal(raw, &obj)
@@ -281,7 +288,7 @@ func EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, model string, contextW
 }
 
 // HarnessCustomEnv returns environment variables for running a harness in custom API mode.
-func HarnessCustomEnv(harness, apiKey, baseURL, modelID string, contextWindow int) []string {
+func HarnessCustomEnv(harness, apiKey, baseURL, modelID, homeDir string, contextWindow int) []string {
 	norm := strings.ToLower(strings.TrimSpace(harness))
 	apiKey = strings.TrimSpace(apiKey)
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
@@ -325,15 +332,17 @@ func HarnessCustomEnv(harness, apiKey, baseURL, modelID string, contextWindow in
 		}
 
 	case HarnessOpenCode:
-		env := []string{
-			"OPENCODE_API_KEY=" + apiKey,
-			"OPENAI_API_KEY=" + apiKey,
-		}
-		if modelID != "" && modelID != "default" {
-			env = append(env, "OPENCODE_MODEL=cuan/"+modelID)
+		// OpenCode has no OPENCODE_* variables. It reads the provider, model and
+		// endpoint from its JSON config, so the one variable that matters is the
+		// explicit config path; OPENAI_* stay for the openai-compatible SDK it
+		// loads. A provider-qualified model (cuan/<id>) is the only value that
+		// selects the user's own endpoint instead of OpenCode's free default.
+		env := []string{"OPENCODE_CONFIG=" + OpenCodeConfigPath(homeDir)}
+		if apiKey != "" {
+			env = append(env, "OPENAI_API_KEY="+apiKey)
 		}
 		if baseURL != "" {
-			env = append(env, "OPENCODE_BASE_URL="+baseURL, "OPENAI_BASE_URL="+baseURL)
+			env = append(env, "OPENAI_BASE_URL="+baseURL)
 		}
 		return env
 

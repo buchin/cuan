@@ -223,9 +223,12 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	chatSessionAttached := false
 	chatSessionReason := "mode_not_applicable"
 	if normHarness != "" && normHarness != "agy" && normHarness != "antigravity" {
+		// The live MCP chat session is attached through AGY's MCP config only.
+		// A different harness still gets the read-only snapshot below, so this
+		// states a real limitation instead of silently dropping all context.
 		chatSessionReason = "unsupported_harness"
 	}
-	if (normHarness == "" || normHarness == "agy" || normHarness == "antigravity") && coordinator && !regenerate && !proposalDecision && !reconcileRetry && !analysisRecovery && !directCoordinator && !formatRepair {
+	if coordinator && !regenerate && !proposalDecision && !reconcileRetry && !analysisRecovery && !directCoordinator && !formatRepair {
 		snapshotPath, cleanup, setupErr := s.prepareInboxCRMSnapshot(ctx)
 		if setupErr != nil {
 			return "", "Could not read the saved contact context. Your message is saved; no provider process was started."
@@ -233,29 +236,35 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		defer cleanup()
 		crmSnapshot = snapshotPath
 
-		chatSessionPath, chatCleanup, chatErr := s.prepareInboxChatSession(ctx, workspace, crmSnapshot)
-		if chatErr != nil {
-			chatSessionReason = "session_prepare_failed"
-			trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
-			log.Printf("inbox chat session prepare failed room=%s request=%s err=%v", trace.RoomID, trace.RequestID, chatErr)
-			if step != nil {
-				step("chat_session", fmt.Sprintf("Authenticated chat MCP session could not be prepared (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
-			}
-		} else if chatSessionPath == "" {
-			chatSessionReason = diagnoseInboxChatSessionPrereqs(ctx, s.authSvc != nil)
-			if chatSessionReason == "" {
-				chatSessionReason = "unknown"
-			}
-			trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
-			log.Printf("inbox chat session skipped room=%s request=%s reason=%s", trace.RoomID, trace.RequestID, chatSessionReason)
-			if step != nil {
-				step("chat_session", fmt.Sprintf("Authenticated chat MCP session skipped (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
-			}
+		// The MCP chat session is bound to AGY's MCP configuration; only that
+		// harness can consume it. Other brains use the snapshot above.
+		if normHarness != "" && normHarness != "agy" && normHarness != "antigravity" {
+			chatSessionReason = "unsupported_harness"
 		} else {
-			defer chatCleanup()
-			chatSession = chatSessionPath
-			chatSessionAttached = true
-			chatSessionReason = "attached"
+			chatSessionPath, chatCleanup, chatErr := s.prepareInboxChatSession(ctx, workspace, crmSnapshot)
+			if chatErr != nil {
+				chatSessionReason = "session_prepare_failed"
+				trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
+				log.Printf("inbox chat session prepare failed room=%s request=%s err=%v", trace.RoomID, trace.RequestID, chatErr)
+				if step != nil {
+					step("chat_session", fmt.Sprintf("Authenticated chat MCP session could not be prepared (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
+				}
+			} else if chatSessionPath == "" {
+				chatSessionReason = diagnoseInboxChatSessionPrereqs(ctx, s.authSvc != nil)
+				if chatSessionReason == "" {
+					chatSessionReason = "unknown"
+				}
+				trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
+				log.Printf("inbox chat session skipped room=%s request=%s reason=%s", trace.RoomID, trace.RequestID, chatSessionReason)
+				if step != nil {
+					step("chat_session", fmt.Sprintf("Authenticated chat MCP session skipped (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
+				}
+			} else {
+				defer chatCleanup()
+				chatSession = chatSessionPath
+				chatSessionAttached = true
+				chatSessionReason = "attached"
+			}
 		}
 	}
 	if crmSnapshot != "" && chatSession == "" {
@@ -675,6 +684,32 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if binary == "commandcode" {
 		if key, _ := ctx.Value(commandCodeAPIKeyContext{}).(string); key != "" {
 			profileEnv = append(profileEnv, "COMMAND_CODE_API_KEY="+key)
+		}
+	}
+	// A BYOK brain must run with its own provider, endpoint and model. Without
+	// this the CLI starts on its built-in defaults (OpenCode answered as a
+	// different model entirely), which is a silent misconfiguration.
+	if binary != "agy" && binary != "antigravity" {
+		store := s.AIProviderStore()
+		provider := binary
+		switch provider {
+		case "claude":
+			provider = agent.ProviderAnthropic
+		case "codex":
+			provider = agent.ProviderOpenAI
+		case "grok":
+			provider = agent.ProviderGrok
+		}
+		cfg := store.GetConfig(provider)
+		key, _ := store.GetDecryptedAPIKey(provider)
+		model, _ := ctx.Value(inboxModelKey{}).(string)
+		if model == "" || model == "default" {
+			model = cfg.DefaultModel
+		}
+		if key != "" && cfg.BaseURL != "" {
+			if err := agent.PrepareHarnessCustomConfig(binary, home, key, cfg.BaseURL, model, 128000); err == nil {
+				profileEnv = append(profileEnv, agent.HarnessCustomEnv(binary, key, cfg.BaseURL, model, home, 128000)...)
+			}
 		}
 	}
 

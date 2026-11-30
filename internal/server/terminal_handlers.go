@@ -12,7 +12,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -997,10 +996,7 @@ func (s *Server) prepareBrainHarnessConfig(brain *agent.ProviderAccount, home, m
 	// AntigravityProfileEnvironment redirects XDG_CONFIG_HOME into the profile,
 	// so OpenCode is told explicitly where its config lives rather than relying
 	// on the default ~/.config path.
-	customEnv := agent.HarnessCustomEnv(provider, key, baseURL, harnessModel, 128000)
-	if provider == agent.HarnessOpenCode {
-		customEnv = append(customEnv, "OPENCODE_CONFIG="+filepath.Join(home, ".config", "opencode", "opencode.json"))
-	}
+	customEnv := agent.HarnessCustomEnv(provider, key, baseURL, harnessModel, home, 128000)
 	return customEnv, true
 }
 
@@ -1946,7 +1942,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			if harnessModel == "" || harnessModel == "default" {
 				harnessModel = cfg.DefaultModel
 			}
-			customEnv := agent.HarnessCustomEnv(expectedBinary, harnessCustomKey, baseURL, harnessModel, 128000)
+			customEnv := agent.HarnessCustomEnv(expectedBinary, harnessCustomKey, baseURL, harnessModel, profileHome, 128000)
 			reportEnv = append(reportEnv, customEnv...)
 			_ = agent.PrepareHarnessCustomConfig(expectedBinary, profileHome, harnessCustomKey, baseURL, harnessModel, 128000)
 		}
