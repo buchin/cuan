@@ -294,7 +294,7 @@ func ListProviderAccounts(owner string) ([]*ProviderAccount, error) {
 
 	// Also discover configured BYOK providers in AIProviderStore
 	if owner != "" {
-		for _, pType := range []string{ProviderOpenAI, ProviderAnthropic, "google", ProviderDeepSeek, ProviderGroq, ProviderOpenRouter, ProviderOllama, ProviderGrok} {
+		for _, pType := range []string{ProviderOpenAI, ProviderAnthropic, "google", ProviderDeepSeek, ProviderGroq, ProviderOpenRouter, ProviderOllama, ProviderGrok, ProviderOpenCode} {
 			byokID := "byok_" + pType
 			if seenIDs[byokID] {
 				continue
