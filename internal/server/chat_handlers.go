@@ -319,9 +319,15 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 	copy(prunedRequests, requests)
 	for i := range prunedRequests {
 		q := &prunedRequests[i]
-		if q.State == "completed" {
-			q.Steps = nil
-		} else if q.State == "cancelled" {
+		switch q.State {
+		case "completed":
+			// A reply the owner can still see keeps its steps: the detail drawer
+			// and the attribution line are the platform's record of what ran and
+			// which brain answered. Only history outside this page is pruned.
+			if !visibleIDs[q.MessageID] && !visibleIDs[q.ReplyID] {
+				q.Steps = nil
+			}
+		case "cancelled":
 			if !visibleIDs[q.MessageID] && !visibleIDs[q.ReplyID] {
 				q.Steps = nil
 			}
@@ -791,4 +797,3 @@ func (s *Server) handleDeleteInboxMessage(w http.ResponseWriter, r *http.Request
 		"id":     msg.ID,
 	})
 }
-
