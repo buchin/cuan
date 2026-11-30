@@ -1113,9 +1113,11 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		// Materialize the API-key brain as an account so it survives restarts with
 		// its label, model and agent binding instead of a reconstructed default.
-		// Only providers that declare an account harness (e.g. OpenCode) own one;
-		// CommandCode keeps its per-connection credential flow untouched.
-		if agent.ProviderHasAccountHarness(provider) {
+		// Every BYOK provider is a brain candidate (DeepSeek, OpenRouter, Groq,
+		// Ollama included); limiting this to providers with a harness left those
+		// keys stored but absent from the brain pool. CommandCode keeps its
+		// per-connection credential flow untouched.
+		if provider != "commandcode" {
 			modelHint := ""
 			if req.ModelID != "" && req.ModelID != "default" {
 				modelHint = req.ModelID

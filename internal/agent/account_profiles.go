@@ -353,7 +353,14 @@ func ListProviderAccounts(owner string) ([]*ProviderAccount, error) {
 				continue
 			}
 			if isBYOKProviderConfigured(pType) {
-				if a, err := GetProviderAccount(owner, byokID); err == nil {
+				a, err := GetProviderAccount(owner, byokID)
+				if err != nil {
+					// A configured key without an account record is still a usable
+					// brain. Materialize it so the pool never reports capacity full
+					// while the user's own key is stored (seen in production).
+					a, err = EnsureBYOKProviderAccount(owner, pType, "", "")
+				}
+				if err == nil && a != nil {
 					result = append(result, a)
 					seenIDs[byokID] = true
 				}
