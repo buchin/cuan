@@ -344,8 +344,15 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         cliAgent: agent,
       }
     }),
+    // A BYOK provider that already has a brain account (e.g. byok_opencode) is
+    // listed from the account above. Listing the provider again showed the same
+    // brain twice, and the second row had no usable account id.
     ...providers
-      .filter((provider) => provider.has_api_key)
+      .filter(
+        (provider) =>
+          provider.has_api_key &&
+          !accounts.some((account) => account.id === 'byok_' + provider.id)
+      )
       .map((byok) => {
         const providerLabel =
           byok.id === 'claude' || byok.id === 'anthropic'
