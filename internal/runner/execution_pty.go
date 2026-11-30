@@ -574,6 +574,13 @@ func prepareOpenCodeBrainEnv(brain *agent.ProviderAccount, env map[string]string
 	}
 }
 
+// detectOpenCodeHarness resolves the installed OpenCode CLI used to run an
+// OpenCode brain. It is a variable so routing tests can prove the fail-closed
+// path without depending on what this host has installed.
+var detectOpenCodeHarness = func() agent.HarnessBinaryStatus {
+	return agent.DefaultBinaryManager().DetectHarness(agent.HarnessOpenCode)
+}
+
 func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAccount, claim ClaimTaskResponse, t *task.Task, att *task.TaskAttempt, prompt, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
 	pType := strings.ToLower(strings.TrimSpace(brain.Provider))
 	switch pType {
@@ -594,10 +601,15 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 		// completion below cannot inspect or write files, so an OpenCode brain
 		// would emit tool markup as plain text and end without a task report.
 		// Run the installed harness against the brain's own endpoint instead.
-		if status := agent.DefaultBinaryManager().DetectHarness(agent.HarnessOpenCode); status.Installed && status.Path != "" {
-			prepareOpenCodeBrainEnv(brain, env)
-			return r.executeCLIHarness(ctx, status.Path, []string{"run", prompt}, workingDir, env, timeout, count)
+		status := detectOpenCodeHarness()
+		if !status.Installed || strings.TrimSpace(status.Path) == "" {
+			// Never fall through to the bare completion for this provider: a
+			// silent no-op attempt that writes nothing looks like a mysteriously
+			// fast failure instead of a missing capability. Report it.
+			return nil, fmt.Errorf("opencode brain %q requires the OpenCode CLI harness, but no install was detected: install the OpenCode CLI or remove this brain from task routing", strings.TrimSpace(brain.ID))
 		}
+		prepareOpenCodeBrainEnv(brain, env)
+		return r.executeCLIHarness(ctx, status.Path, []string{"run", prompt}, workingDir, env, timeout, count)
 	}
 
 	// Universal BYOK Provider execution

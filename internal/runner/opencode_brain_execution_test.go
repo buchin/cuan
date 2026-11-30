@@ -176,3 +176,40 @@ func TestExecuteBrainTaskFallsBackToBYOKHTTP(t *testing.T) {
 		t.Fatalf("runner did not use the chosen model: %q", gotModel)
 	}
 }
+
+// An OpenCode brain must not silently degrade to a non-agentic completion when
+// its CLI is missing. That path writes no files and ends without a task report,
+// which is precisely how the cloke attempts failed in seconds.
+func TestExecuteBrainTaskFailsClosedWhenOpenCodeHarnessMissing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	previous := detectOpenCodeHarness
+	detectOpenCodeHarness = func() agent.HarnessBinaryStatus {
+		return agent.HarnessBinaryStatus{Name: agent.HarnessOpenCode, Installed: false, Source: "missing"}
+	}
+	t.Cleanup(func() { detectOpenCodeHarness = previous })
+
+	brain := &agent.ProviderAccount{
+		ID:       "byok_opencode",
+		Label:    "OpenCode",
+		Provider: agent.ProviderOpenCode,
+		ModelID:  "deepseek-flash",
+	}
+	r := NewRunner(&config.Config{RunnerID: "fixture-runner", RunnerServerURL: "http://127.0.0.1:1"}, nil)
+	tk := &task.Task{ID: "task_openDocument", Title: "OpenCode without CLI", Instructions: "say hi"}
+	att := &task.TaskAttempt{ID: "attempt_openDocument"}
+
+	var count int64
+	res, err := r.executeBrainTask(context.Background(), brain,
+		ClaimTaskResponse{OwnerID: "owner"}, tk, att,
+		"Do the work", t.TempDir(), map[string]string{}, time.Minute, &count)
+	if err == nil {
+		t.Fatalf("expected a clear failure, got result %+v", res)
+	}
+	if !strings.Contains(err.Error(), "OpenCode CLI harness") {
+		t.Fatalf("failure must name the missing harness, got %q", err)
+	}
+	if res != nil {
+		t.Fatalf("a missing harness must not produce a fake completion result: %+v", res)
+	}
+}
