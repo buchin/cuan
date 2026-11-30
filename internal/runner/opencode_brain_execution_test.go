@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,25 +16,23 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
-// An OpenCode BYOK brain must run work: the runner calls the user's endpoint
-// with the chosen model and returns the answer as the task result.
-func TestExecuteBrainTaskRunsOpenCodeBYOKBrain(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+// An OpenCode brain is a real harness with workspace tools. The runner must run
+// that CLI against the brain's own endpoint; a raw BYOK completion cannot write
+// files, so it emitted tool markup as text and finished without a task report.
+func TestExecuteBrainTaskRunsOpenCodeHarness(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
 
-	var gotAuth, gotModel, gotPath string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		gotAuth = r.Header.Get("Authorization")
-		var req struct {
-			Model string `json:"model"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		gotModel = req.Model
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"done via opencode\"}}]}\n\n"))
-		_, _ = w.Write([]byte("data: [DONE]\n\n"))
-	}))
-	defer srv.Close()
+	recordedArgs := filepath.Join(home, "opencode-args.txt")
+	binDir := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	fakeCLI := filepath.Join(binDir, "opencode")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"" + recordedArgs + "\"\nprintf 'OPENCODE_CONFIG=%s\\n' \"$OPENCODE_CONFIG\" >> \"" + recordedArgs + "\"\necho \"done via opencode harness\"\n"
+	if err := os.WriteFile(fakeCLI, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
 
 	store := agent.DefaultAIProviderStore()
 	enc, err := agent.EncryptCredential("fixture-router-key")
@@ -42,7 +43,7 @@ func TestExecuteBrainTaskRunsOpenCodeBYOKBrain(t *testing.T) {
 		ID:              agent.ProviderOpenCode,
 		Mode:            "byok",
 		EncryptedAPIKey: enc,
-		BaseURL:         srv.URL + "/v1",
+		BaseURL:         "https://router.example.test/v1",
 		DefaultModel:    "deepseek-flash",
 		Enabled:         true,
 	}); err != nil {
@@ -56,8 +57,100 @@ func TestExecuteBrainTaskRunsOpenCodeBYOKBrain(t *testing.T) {
 
 	r := NewRunner(&config.Config{RunnerID: "fixture-runner", RunnerServerURL: "http://127.0.0.1:1"}, nil)
 
+	workDir := t.TempDir()
 	tk := &task.Task{ID: "task_opencode", Title: "OpenCode smoke", Instructions: "say hi"}
 	att := &task.TaskAttempt{ID: "attempt_opencode"}
+
+	var count int64
+	res, err := r.executeBrainTask(context.Background(),
+		brain,
+		ClaimTaskResponse{OwnerID: "owner"},
+		tk, att,
+		"Do the work", workDir,
+		map[string]string{"HOME": home},
+		2*time.Minute, &count)
+	if err != nil {
+		t.Fatalf("executeBrainTask failed: %v", err)
+	}
+	if res == nil || res.Status != "SUCCESS" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if !strings.Contains(res.Stdout, "done via opencode harness") {
+		t.Fatalf("runner did not return the harness output: %q", res.Stdout)
+	}
+
+	recorded, err := os.ReadFile(recordedArgs)
+	if err != nil {
+		t.Fatalf("the runner did not execute the opencode harness: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(recorded)), "\n")
+	if len(lines) < 2 || lines[0] != "run" || lines[1] != "Do the work" {
+		t.Fatalf("runner must invoke `opencode run <prompt>`, got %v", lines)
+	}
+	configPath := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if !strings.Contains(string(recorded), "OPENCODE_CONFIG="+configPath) {
+		t.Fatalf("runner did not point the harness at the brain config: %v", lines)
+	}
+	rawConfig, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("runner did not prepare the brain config: %v", err)
+	}
+	var cfg struct {
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(rawConfig, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Model != "cuan/deepseek-flash" {
+		t.Fatalf("brain config must select the chosen model, got %q", cfg.Model)
+	}
+}
+
+// A BYOK brain with no installed harness still runs through the universal
+// provider and returns the answer as the task result.
+func TestExecuteBrainTaskFallsBackToBYOKHTTP(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	var gotAuth, gotModel, gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		var req struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		gotModel = req.Model
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"done via byok\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	store := agent.DefaultAIProviderStore()
+	enc, err := agent.EncryptCredential("fixture-router-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveConfig(agent.AIProviderConfig{
+		ID:              agent.ProviderDeepSeek,
+		Mode:            "byok",
+		EncryptedAPIKey: enc,
+		BaseURL:         srv.URL + "/v1",
+		DefaultModel:    "deepseek-chat",
+		Enabled:         true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	brain, err := agent.EnsureBYOKProviderAccount("owner", agent.ProviderDeepSeek, "DeepSeek", "deepseek-chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewRunner(&config.Config{RunnerID: "fixture-runner", RunnerServerURL: "http://127.0.0.1:1"}, nil)
+
+	tk := &task.Task{ID: "task_byok", Title: "BYOK smoke", Instructions: "say hi"}
+	att := &task.TaskAttempt{ID: "attempt_byok"}
 
 	var count int64
 	res, err := r.executeBrainTask(context.Background(),
@@ -79,7 +172,7 @@ func TestExecuteBrainTaskRunsOpenCodeBYOKBrain(t *testing.T) {
 	if gotAuth != "Bearer fixture-router-key" {
 		t.Fatalf("runner did not authenticate with the brain key: %q", gotAuth)
 	}
-	if gotModel != "deepseek-flash" {
+	if gotModel != "deepseek-chat" {
 		t.Fatalf("runner did not use the chosen model: %q", gotModel)
 	}
 }

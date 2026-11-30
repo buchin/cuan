@@ -539,6 +539,41 @@ func reportedStopExit(code int) bool {
 	return code == -1 || code == 128+int(syscall.SIGTERM) || code == 128+int(syscall.SIGKILL)
 }
 
+// prepareOpenCodeBrainEnv points the OpenCode CLI at the brain's own provider,
+// endpoint and model. Without OPENCODE_CONFIG the CLI falls back to its built-in
+// defaults instead of the user's endpoint, which is a silent misconfiguration.
+func prepareOpenCodeBrainEnv(brain *agent.ProviderAccount, env map[string]string) {
+	if brain == nil || env == nil {
+		return
+	}
+	home := strings.TrimSpace(env["HOME"])
+	if home == "" {
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(brain.Provider))
+	if provider == "" {
+		provider = agent.ProviderOpenCode
+	}
+	store := agent.DefaultAIProviderStore()
+	cfg := store.GetConfig(provider)
+	apiKey, _ := store.GetDecryptedAPIKey(provider)
+	model := brain.ExecutionModelID()
+	if model == "" {
+		model = cfg.DefaultModel
+	}
+	if apiKey == "" || cfg.BaseURL == "" {
+		return
+	}
+	if err := agent.PrepareHarnessCustomConfig(agent.HarnessOpenCode, home, apiKey, cfg.BaseURL, model, 128000); err != nil {
+		return
+	}
+	for _, item := range agent.HarnessCustomEnv(agent.HarnessOpenCode, apiKey, cfg.BaseURL, model, home, 128000) {
+		if key, value, ok := strings.Cut(item, "="); ok {
+			env[key] = value
+		}
+	}
+}
+
 func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAccount, claim ClaimTaskResponse, t *task.Task, att *task.TaskAttempt, prompt, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
 	pType := strings.ToLower(strings.TrimSpace(brain.Provider))
 	switch pType {
@@ -553,6 +588,15 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 	case "codex", "openai":
 		if bin, err := exec.LookPath("codex"); err == nil && bin != "" {
 			return r.executeCLIHarness(ctx, bin, []string{"--full-auto", prompt}, workingDir, env, timeout, count)
+		}
+	case agent.ProviderOpenCode:
+		// The OpenCode CLI is a real agent with workspace tools. The raw BYOK
+		// completion below cannot inspect or write files, so an OpenCode brain
+		// would emit tool markup as plain text and end without a task report.
+		// Run the installed harness against the brain's own endpoint instead.
+		if status := agent.DefaultBinaryManager().DetectHarness(agent.HarnessOpenCode); status.Installed && status.Path != "" {
+			prepareOpenCodeBrainEnv(brain, env)
+			return r.executeCLIHarness(ctx, status.Path, []string{"run", prompt}, workingDir, env, timeout, count)
 		}
 	}
 
