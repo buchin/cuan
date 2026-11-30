@@ -348,6 +348,68 @@ func TestCuanReadOnlyTurnRunsOnBrainWithRoom(t *testing.T) {
 	release()
 }
 
+// A subscription brain whose model is in the catalog but publishes no quota
+// percentage reports Remaining -1. That is evidence of nothing, not evidence of
+// zero. Treating it as empty dropped every such brain and silently pushed @cuan
+// onto the owner's metered API key, which is exactly the spend the cost rule is
+// meant to prevent.
+func TestCuanUsesSubscriptionBrainWithUnmeasuredModel(t *testing.T) {
+	s, _, _, agyParent, agyBackup, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+	configureOpenCodeBrainForTest(t, s)
+	opencode, err := agent.EnsureBYOKProviderAccount(owner, agent.HarnessOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, acct := range []*agent.ProviderAccount{agyParent, agyBackup} {
+		if _, err := agent.UpdateProviderAccountSettings(owner, acct.ID, acct.Label, "gemini-3.8-flash-medium"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agent.SetProviderAccountFallbackModel(owner, acct.ID, "gemini-3.8-flash-high"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agent.SetProviderAccountModelFallback(owner, acct.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The production shape: the catalog lists the account's model, but the quota
+	// RPC publishes no percentage for it, so it is -1 rather than a number.
+	catalog := []string{"gemini-3.8-flash-high", "gemini-3.8-flash-low", "gemini-3.8-flash-medium"}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id == opencode.ID {
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "deepseek-flash", Remaining: 100}}}
+		}
+		models := make([]agent.ModelUsage, 0, len(catalog))
+		for _, m := range catalog {
+			models = append(models, agent.ModelUsage{Model: m, Remaining: -1})
+		}
+		return agent.AccountModelUsage{Available: true, Models: models}
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, agyBackup, opencode))
+	if primary == nil {
+		t.Fatal("@cuan resolved no brain although the subscription brains were runnable")
+	}
+	if !brainIncludedInSubscription(primary) {
+		t.Fatalf("@cuan spent the metered key %s because the subscription model had no percentage", primary.ID)
+	}
+	ownHome, err := agent.ProviderAccountHome(owner, primary.ID)
+	if err != nil || home != ownHome {
+		t.Fatalf("@cuan paired %s with home %s instead of its own %s (%v)", primary.ID, home, ownHome, err)
+	}
+	routes := s.providerRoutes(context.Background(), owner, facade, "", false)
+	if len(routes) == 0 {
+		t.Fatal("@cuan resolved no routes")
+	}
+	if !routeIncludedInSubscription(routes[0]) {
+		t.Fatalf("@cuan ranked the metered key %s first although an included brain was runnable: %+v", routes[0].accountID, routes)
+	}
+}
+
 // A text-only brain has no runtime that can open a checkout. Handing it a
 // workspace would let it be told to inspect files it cannot read, and a reply
 // claiming file evidence would be false. Cuan must resolve no such brain for a

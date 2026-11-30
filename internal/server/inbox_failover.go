@@ -461,6 +461,8 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 	for i, p := range runnable {
 		usage := usages[i]
 		measured := false
+		hasRoom := false
+		unmeasured := false
 		remaining := 0.0
 		for _, m := range usage.Models {
 			// An account without a recorded model lets its runtime choose, so its
@@ -469,8 +471,16 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 				continue
 			}
 			measured = true
-			if m.Remaining > remaining || m.Remaining == -1 {
-				remaining = m.Remaining
+			switch {
+			case m.Remaining > 0:
+				hasRoom = true
+				if m.Remaining > remaining {
+					remaining = m.Remaining
+				}
+			case m.Remaining == -1:
+				// Catalog membership with no quota metadata. It is evidence of
+				// nothing, not evidence of zero, so it must not be dropped.
+				unmeasured = true
 			}
 		}
 		if p.State == "quota_limited" && remaining <= 0 {
@@ -490,8 +500,13 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 		switch {
 		case !measured:
 			tier = 1
-		case remaining > 0:
+		case hasRoom:
 			tier = 2
+		case unmeasured:
+			// The model is runnable but publishes no quota. Treating it as empty
+			// dropped every subscription brain whose model has no percentage,
+			// which silently pushed @cuan onto a metered API key.
+			tier = 1
 		default:
 			// Measured, and the probe proved there is no room on this brain.
 			tier = 0

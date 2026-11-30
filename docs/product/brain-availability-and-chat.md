@@ -116,7 +116,9 @@ harness, but only claude and agy accept that flag.
   a persona that merely calls itself `@cuan` is not privileged.
 - `-1` means "supported but unmeasured". It is honest evidence of nothing, so it
   ranks below any positive measurement instead of silently outranking a brain
-  the probe just proved has room.
+  the probe just proved has room. It is also not zero: a subscription brain whose
+  model publishes no quota percentage stays usable, because dropping it pushed
+  `@cuan` onto the metered API key instead.
 
 ### A reply that breaks the contract is a brain signal, not a dead pool
 
