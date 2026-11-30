@@ -89,6 +89,10 @@ harness, but only claude and agy accept that flag.
   run, the account stays in the pool. Production lost all three subscriptions
   this way — their preferred and fallback Gemini models were cooling down — and
   `@cuan` billed the metered key instead of using the remaining models.
+- The lease path accepts the same models the route builder offers. A permitted
+  catalog fallback is a real choice for a pooled brain; refusing it at lease time
+  dropped the subscription silently and handed the turn to the metered key with
+  no `account_failover` step to explain it.
 - An "Auto" route (no explicit `--model`) scores `101` only inside one harness.
   Across the pool a real measured quota must win; otherwise an unmeasured brain
   silently outranks the one the probe just proved has room. For a pooled brain

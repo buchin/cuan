@@ -471,6 +471,59 @@ func TestCuanKeepsSubscriptionBrainWhenPreferredModelIsCooled(t *testing.T) {
 	}
 }
 
+// The route builder offers a permitted catalog model when both the preferred
+// and the configured fallback model are cooling down. The lease path must accept
+// that same route; rejecting it dropped the subscription at the last step and
+// sent the turn to the metered key without any visible failover.
+func TestCuanLeasesCatalogFallbackRoute(t *testing.T) {
+	s, _, _, agyParent, agyBackup, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+	for _, acct := range []*agent.ProviderAccount{agyParent, agyBackup} {
+		if _, err := agent.UpdateProviderAccountSettings(owner, acct.ID, acct.Label, "gemini-3.8-flash-medium"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agent.SetProviderAccountFallbackModel(owner, acct.ID, "gemini-3.8-flash-high"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agent.SetProviderAccountModelFallback(owner, acct.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		for _, model := range []string{"gemini-3.8-flash-medium", "gemini-3.8-flash-high"} {
+			if err := agent.RecordProviderModelQuotaWithDuration(owner, acct.ID, model, 6*time.Hour); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	catalog := []string{"claude-sonnet-4-6", "gemini-3.8-flash-high", "gemini-3.8-flash-low", "gemini-3.8-flash-medium"}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		models := make([]agent.ModelUsage, 0, len(catalog))
+		for _, m := range catalog {
+			models = append(models, agent.ModelUsage{Model: m, Remaining: -1})
+		}
+		return agent.AccountModelUsage{Available: true, Models: models}
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	var target *inboxAccountRoute
+	for _, route := range s.providerRoutes(context.Background(), owner, facade, "", false) {
+		if route.model == "claude-sonnet-4-6" {
+			copied := route
+			target = &copied
+			break
+		}
+	}
+	if target == nil {
+		t.Fatal("@cuan never offered the permitted catalog model")
+	}
+	release, err := s.leaseProviderRoute(context.Background(), owner, facade, *target)
+	if err != nil {
+		t.Fatalf("@cuan offered %s but refused to run it: %v", target.model, err)
+	}
+	release()
+}
+
 // A text-only brain has no runtime that can open a checkout. Handing it a
 // workspace would let it be told to inspect files it cannot read, and a reply
 // claiming file evidence would be false. Cuan must resolve no such brain for a

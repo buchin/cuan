@@ -963,7 +963,13 @@ func (s *Server) leaseProviderRoute(ctx context.Context, owner string, registere
 	normFallbackModel := agent.NormalizeModelAlias(profile.FallbackModelID)
 
 	if allowed && isCuanFacade && route.model != profile.ModelID && normRouteModel != normProfileModel {
-		allowed = profile.AllowModelFallback && (profile.FallbackModelID == "" || route.model == profile.FallbackModelID || normRouteModel == normFallbackModel)
+		// The route builder only emits models from the account's own catalog, so
+		// a permitted catalog fallback is a real choice for a pooled brain.
+		// Rejecting it here contradicted the builder: the subscription route was
+		// dropped at lease time and the turn silently went to the metered key.
+		allowed = profile.AllowModelFallback &&
+			(profile.FallbackModelID == "" || route.model == profile.FallbackModelID ||
+				normRouteModel == normFallbackModel || (route.fallback && agent.IsTextModel(route.model)))
 	}
 	if allowed && route.fallback && (!profile.AllowModelFallback || (profile.FallbackModelID != "" && route.model != profile.FallbackModelID && normRouteModel != normFallbackModel)) {
 		// If explicit fallback model is set and matches, allow. If it doesn't match fallback ID, but model fallback is allowed and it's a valid text model, allow.
