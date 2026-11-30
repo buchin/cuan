@@ -470,11 +470,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			args = append(args, "-m", model)
 		}
 	case "opencode":
+		// OpenCode v2 takes the message as an argument to `run` and rejects
+		// --model/--add-dir (verified on v1.19.6 and v2.4.3). The brain's model
+		// and endpoint come from its profile via OPENCODE_CONFIG, not argv.
 		binary = "opencode"
 		args = []string{"run", system}
-		if model, _ := ctx.Value(inboxModelKey{}).(string); model != "" && model != "default" {
-			args = append(args, "--model", model)
-		}
 	default:
 		binary = normHarness
 	}
@@ -490,9 +490,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" {
 				args = append(args, "--image", file)
 			}
-		} else if !formatRepair {
-			// Expose only each attachment's directory (never the project workspace)
-			// so sandboxed CLIs can inspect user attachments via read_file.
+		} else if !formatRepair && (binary == "claude" || binary == "agy") {
+			// Only these CLIs accept --add-dir. Expose each attachment's
+			// directory (never the project workspace) so a sandboxed CLI can
+			// inspect user attachments; a CLI without the flag exits on it.
 			dir := filepath.Dir(file)
 			if !addedAttachmentDirs[dir] {
 				addedAttachmentDirs[dir] = true
@@ -528,6 +529,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			}
 		} else if binary == "opencode" {
 			for _, candidate := range []string{
+				"/home/dev/.opencode/bin/opencode",
+				"/home/ubuntu/.opencode/bin/opencode",
 				"/home/dev/.local/bin/opencode",
 				"/home/ubuntu/.local/bin/opencode",
 				"/usr/local/bin/opencode",

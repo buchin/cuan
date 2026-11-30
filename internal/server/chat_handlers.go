@@ -144,6 +144,12 @@ func isLegacyInternalAgent(id string) bool {
 	}
 }
 
+// isLegacyInternalAgentOrEmpty also treats a missing recipient as legacy, so a
+// conversation without an explicit agent resolves to the public identity.
+func isLegacyInternalAgentOrEmpty(id string) bool {
+	return strings.TrimSpace(id) == "" || isLegacyInternalAgent(id)
+}
+
 // ============================================================================
 // INTERNAL DIRECT MESSENGER API
 // ============================================================================

@@ -39,12 +39,19 @@ only understands the Antigravity/Google quota RPC. An OpenAI-compatible endpoint
 does not publish remaining quota, so `/usage` cannot answer for BYOK brains.
 Model discovery (`/models`) does work and is fast (55 models, ~50 ms in prod).
 
-### 5. Chat did not reach non-agy brains
+### 5. Chat never reached the brain the user selected
 
-`runTaskAgent`/`providerRoutes` route chat through agy with `--model`. The
-`agent_opencode` agent existed and was active, but its chat room held zero
-messages: no chat path exists for the OpenCode harness. This is a routing gap,
-not a provider failure.
+`HTTP 200` on `POST /api/v1/chat/conversations` with `agent_id=agent_opencode`
+returned `agent_id: agent_cuan`, and `GET /api/v1/chat/contacts` listed
+`contact_agent_opencode` as `agent_cuan`. `handleCreateAgentTopic`
+(`internal/server/inbox_topics.go`) rewrote every new recipient to the public
+identity with the comment "Canonicalize new conversation recipients", so no chat
+turn could ever be addressed to a dedicated harness. Production evidence: the
+reply to a conversation created for the OpenCode brain came back as
+`harness=agy model=gemini-3.8-flash-medium` in the request steps.
+
+The Inbox CLI path also appended `--add-dir` to every attachment for every
+harness, but only claude and agy accept that flag.
 
 ## Decisions
 
@@ -61,10 +68,12 @@ not a provider failure.
 
 ### Chat through any brain: one pool, per-CLI argument contract
 
-- Chat leases from the same brain pool as tasks and project terminals.
+- A new conversation keeps an explicitly chosen agent; only an empty or legacy
+  recipient resolves to the public identity.
 - A non-agy harness is started with the contract its CLI accepts. OpenCode takes
-  `run <message>` / a positional directory and rejects `--add-dir`/`--model`
-  (verified on v1.19.6 and v2.4.3).
+  `run <message>` and rejects `--model`/`--add-dir` (verified on v1.19.6 and
+  v2.4.3); its model and endpoint come from the profile via `OPENCODE_CONFIG`.
+- `--add-dir` is only passed to harnesses that declare it (claude, agy).
 - No vendor is privileged; a new harness adds a contract, not a parallel path.
 
 ## Implementation plan
