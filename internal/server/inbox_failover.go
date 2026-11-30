@@ -399,6 +399,29 @@ func brainHandlesTurnItself(provider string) bool {
 	return agent.ProviderHasAccountHarness(provider)
 }
 
+// routeLaunchHarness maps a pooled brain's provider to the CLI that must run it.
+// The @cuan identity spans harnesses, so a route's provider — not the identity's
+// own record — decides which binary executes the turn. An empty result for a
+// named provider means this launcher has no harness for that brain, and the
+// route must never be handed to another CLI that does not own its credentials.
+func routeLaunchHarness(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "agy", "antigravity", "google", "gemini", "cuan":
+		return "agy"
+	case "anthropic", "claude":
+		return "claude"
+	case "openai", "codex":
+		return "codex"
+	case "grok", "xai":
+		return "grok"
+	case "opencode":
+		return agent.HarnessOpenCode
+	case "commandcode", "command_code":
+		return "commandcode"
+	}
+	return ""
+}
+
 // poolRunnable reports whether a brain can serve a turn at all. A quota-limited
 // account with a known future retry is excluded now; it is not "unavailable
 // forever", so the probe below still judges it on fresh evidence when it can.

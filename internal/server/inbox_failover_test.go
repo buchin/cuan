@@ -1015,3 +1015,44 @@ func TestInboxCuanFacadePoolAndModelAliases(t *testing.T) {
 		t.Fatalf("expected remaining quota 85.5, got %f", primaryRoute.remaining)
 	}
 }
+
+// A pooled brain is only usable when the launcher can start the CLI that owns
+// its credentials. @cuan spans harnesses, so every provider the pool may hand to
+// a turn must map to its own binary; a brain whose provider maps to nothing must
+// never borrow another CLI's binary, or the attempt burns on "not signed in".
+func TestRouteLaunchHarness_MatchesThePoolThatHandlesTurns(t *testing.T) {
+	// Every provider the pool can hand to a turn must map to a harness that owns
+	// its credentials.
+	for _, provider := range []string{"agy", "antigravity", "google", "gemini", "cuan", "anthropic", "claude", "openai", "codex", "grok", "xai", "opencode", "commandcode", "deepseek", "groq", "openrouter", "ollama"} {
+		if !brainHandlesTurnItself(provider) {
+			continue
+		}
+		if routeLaunchHarness(provider) == "" {
+			t.Fatalf("provider %q is offered by the pool but has no harness that owns its credentials", provider)
+		}
+	}
+
+	// A BYOK endpoint that no harness owns keeps its route out of the pool
+	// instead of being launched under a binary that cannot read its key.
+	for _, provider := range []string{"deepseek", "groq", "openrouter", "ollama"} {
+		if routeLaunchHarness(provider) != "" {
+			t.Fatalf("provider %q must not be launched by a harness that does not own its credentials", provider)
+		}
+	}
+
+	cases := map[string]string{
+		"agy":         "agy",
+		"google":      "agy",
+		"cuan":        "agy",
+		"anthropic":   "claude",
+		"openai":      "codex",
+		"grok":        "grok",
+		"opencode":    agent.HarnessOpenCode,
+		"commandcode": "commandcode",
+	}
+	for provider, want := range cases {
+		if got := routeLaunchHarness(provider); got != want {
+			t.Fatalf("routeLaunchHarness(%q) = %q, want %q", provider, got, want)
+		}
+	}
+}

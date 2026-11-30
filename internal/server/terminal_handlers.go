@@ -1488,10 +1488,26 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			primary, _ := agent.ProviderAccountForConnection(ownerID, registeredAgent.ID, registeredAgent.ConnectionID)
 			limited := primary != nil && primary.State == "quota_limited"
 			routes := s.providerRoutes(r.Context(), ownerID, registeredAgent, profileHome, limited)
+			// A route can only run on a CLI this launcher can start. A brain from
+			// another provider without one must never be handed to the identity's
+			// own binary with credentials it does not own.
+			launchableRoutes := make([]inboxAccountRoute, 0, len(routes))
+			for _, r := range routes {
+				if strings.TrimSpace(r.provider) == "" || routeLaunchHarness(r.provider) != "" {
+					launchableRoutes = append(launchableRoutes, r)
+				}
+			}
+			routes = launchableRoutes
 			if needsVision {
 				visionRoutes := make([]inboxAccountRoute, 0, len(routes))
 				for _, r := range routes {
-					if r.model == "" || agent.IsModelVisionCapable("agy", r.model) {
+					// A pooled route may name a brain from another harness, so the
+					// vision check must use the CLI that will actually run it.
+					routeHarness := routeLaunchHarness(r.provider)
+					if routeHarness == "" {
+						routeHarness = expectedBinary
+					}
+					if r.model == "" || agent.IsModelVisionCapable(routeHarness, r.model) {
 						visionRoutes = append(visionRoutes, r)
 					}
 				}
@@ -1558,6 +1574,22 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		}
 		routeNote = fmt.Sprintf("Provider preflight selected %s; model: %s. Agent identity and task scope are unchanged.", source, model)
 	}
+	// The public @cuan identity spans harnesses, so a pooled brain may belong to
+	// another CLI than the identity's own. The harness that owns the selected
+	// credentials must run the turn: launching agy with another brain's home and
+	// model reports "not signed in" and burns the attempt without doing the work.
+	if selected != nil {
+		if routed := routeLaunchHarness(selected.provider); routed != "" && routed != expectedBinary {
+			expectedBinary = routed
+			payload.Binary = routed
+		}
+		if strings.TrimSpace(selected.model) != "" {
+			selectedModel = selected.model
+		}
+		if strings.TrimSpace(selected.home) != "" {
+			profileHome = selected.home
+		}
+	}
 	var commandCodeKey string
 	var harnessCustomKey string
 	if expectedBinary == "claude" || expectedBinary == "codex" || expectedBinary == "grok" || expectedBinary == "commandcode" || expectedBinary == agent.HarnessOpenCode {
@@ -1601,6 +1633,11 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		selectedModel = registeredAgent.ModelID
 		if idx := strings.Index(selectedModel, "#"); idx != -1 {
 			selectedModel = selectedModel[idx+1:]
+		}
+		if selected != nil && strings.TrimSpace(selected.model) != "" {
+			// A pooled route already carries the model its own account can serve;
+			// the identity's model belongs to a different brain.
+			selectedModel = selected.model
 		}
 		// A BYOK brain runs on the user's endpoint and chosen model. Prefer the
 		// connection's own stored model so reconnects apply immediately.

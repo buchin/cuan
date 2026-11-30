@@ -251,6 +251,16 @@ func ProjectSessionKey(projectID string) string {
 	return "project-term-" + p
 }
 
+// ProjectIDFromSessionKey returns the project ID a project terminal session key
+// was derived from, or "" when the key does not name a project terminal.
+func ProjectIDFromSessionKey(sessionKey string) string {
+	key := strings.TrimSpace(sessionKey)
+	if !strings.HasPrefix(key, "project-term-") {
+		return ""
+	}
+	return strings.TrimPrefix(key, "project-term-")
+}
+
 // ResolveProjectTerminalExecutable determines the executable path, arguments, and environment
 // for launching an interactive agent CLI (agy, commandcode, claude) or shell in the project terminal.
 func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []string) (string, []string, []string) {
@@ -523,6 +533,21 @@ func (m *Manager) RegisterTaskAlias(taskID, sessionKey string) {
 	m.taskAliases[taskID] = sessionKey
 }
 
+// TaskAlias returns the session key this task is attached to, if any. Aliases
+// are only recorded by a real attach, so the result is evidence that this task
+// is driving that session; it must never be inferred from a project session.
+func (m *Manager) TaskAlias(taskID string) (string, bool) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return "", false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	key, ok := m.taskAliases[taskID]
+	key = strings.TrimSpace(key)
+	return key, ok && key != ""
+}
+
 // AliasedTasks returns all task IDs that are linked to the given session key.
 func (m *Manager) AliasedTasks(sessionKey string) []string {
 	sessionKey = strings.TrimSpace(sessionKey)
@@ -681,9 +706,17 @@ func (m *Manager) ReconcileZombieSessions(maxDuration time.Duration, deadlines .
 	}
 	if m.taskAliases != nil {
 		for tID, key := range m.taskAliases {
-			if s, ok := m.sessions[key]; !ok || s.IsClosed() {
-				delete(m.taskAliases, tID)
+			if s, ok := m.sessions[key]; ok && !s.IsClosed() {
+				continue
 			}
+			// A decoupled project worker serves its terminal over a Unix socket
+			// and has no in-memory session, so its alias must live while that
+			// socket does. Pruning it would erase the only evidence that this
+			// task drives that terminal and the attempt would look dead.
+			if projectID := ProjectIDFromSessionKey(key); projectID != "" && ProjectSocketExists(projectID) {
+				continue
+			}
+			delete(m.taskAliases, tID)
 		}
 	}
 
