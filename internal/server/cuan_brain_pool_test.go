@@ -1,0 +1,516 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/db"
+)
+
+// configureBrainForTest registers a BYOK key for any provider and restores the
+// previous config afterwards, because the provider store is process-wide.
+func configureBrainForTest(t *testing.T, s *Server, provider, key, model string) {
+	t.Helper()
+	previous := s.AIProviderStore().GetConfig(provider)
+	t.Cleanup(func() {
+		if previous.ID == "" {
+			previous = agent.AIProviderConfig{ID: provider, Mode: "none", Enabled: false}
+		}
+		_ = s.AIProviderStore().SaveConfig(previous)
+	})
+	encrypted, err := agent.EncryptCredential(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AIProviderStore().SaveConfig(agent.AIProviderConfig{
+		ID:              provider,
+		Mode:            "byok",
+		EncryptedAPIKey: encrypted,
+		BaseURL:         "https://router.example.com/v1",
+		DefaultModel:    model,
+		Enabled:         true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// configureOpenCodeBrainForTest registers a BYOK OpenCode key without leaking it
+// into the process-wide provider store. The singleton resolves its file once per
+// process, so a plain SaveConfig would make later tests see a brain they never
+// configured. The previous config is restored when the test ends.
+func configureOpenCodeBrainForTest(t *testing.T, s *Server) {
+	t.Helper()
+	previous := s.AIProviderStore().GetConfig(agent.HarnessOpenCode)
+	t.Cleanup(func() {
+		if previous.ID == "" {
+			previous = agent.AIProviderConfig{ID: agent.HarnessOpenCode, Mode: "none", Enabled: false}
+		}
+		_ = s.AIProviderStore().SaveConfig(previous)
+	})
+	encrypted, err := agent.EncryptCredential("fixture-opencode-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AIProviderStore().SaveConfig(agent.AIProviderConfig{
+		ID:              agent.HarnessOpenCode,
+		Mode:            "byok",
+		EncryptedAPIKey: encrypted,
+		BaseURL:         "https://router.example.com/v1",
+		DefaultModel:    "deepseek-flash",
+		Enabled:         true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// @cuan is the owner's project manager, not a specific harness. When the agy
+// brain is exhausted and a BYOK OpenCode brain still has room, a @cuan turn must
+// be answered by the brain with capacity instead of failing on the agy account.
+func TestCuanPoolRoutesToAvailableBrainAcrossHarnesses(t *testing.T) {
+	s, _, _, agyParent, _, agyHome, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+
+	configureOpenCodeBrainForTest(t, s)
+	opencode, err := agent.EnsureBYOKProviderAccount(owner, agent.HarnessOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opencodeHome, err := agent.ProviderAccountHome(owner, opencode.ID)
+	if err != nil || opencodeHome == "" {
+		t.Fatalf("opencode brain has no home: %v", err)
+	}
+
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id == opencode.ID {
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "deepseek-flash", Remaining: 80}}}
+		}
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 1}}}
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	primary, home := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode))
+	if primary == nil {
+		t.Fatal("@cuan resolved no brain at all")
+	}
+	if primary.ID != opencode.ID {
+		t.Fatalf("@cuan picked %s (%s) although it had the least room; agy home=%s opencode home=%s", primary.ID, primary.Provider, agyHome, opencodeHome)
+	}
+	if home != opencodeHome {
+		t.Fatalf("@cuan paired brain %s with home %s instead of its own %s", primary.ID, home, opencodeHome)
+	}
+
+	routes := s.providerRoutes(context.Background(), owner, facade, "", false)
+	if len(routes) == 0 {
+		t.Fatal("@cuan has no usable route")
+	}
+	// The best route must be the OpenCode brain, carrying that brain's own model.
+	top := routes[0]
+	if top.provider != agent.HarnessOpenCode {
+		t.Fatalf("@cuan ranked %s first instead of the OpenCode brain: %+v", top.provider, routes)
+	}
+	if top.model != "deepseek-flash" {
+		t.Fatalf("@cuan sent model %q to the OpenCode brain; its configured model is deepseek-flash", top.model)
+	}
+	if strings.HasPrefix(top.model, "gemini") {
+		t.Fatalf("@cuan leaked its own Gemini model into an OpenCode route: %+v", top)
+	}
+}
+
+// A dedicated agent is bound to the brain the owner picked. Routing it to a
+// different harness would answer as a different brain, which is the silent
+// substitution this pool is not allowed to perform.
+func TestDedicatedAgentDoesNotCrossHarnesses(t *testing.T) {
+	s, _, dedicated, agyParent, _, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+
+	configureOpenCodeBrainForTest(t, s)
+	opencode, err := agent.EnsureBYOKProviderAccount(owner, agent.HarnessOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id == opencode.ID {
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "deepseek-flash", Remaining: 99}}}
+		}
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 2}}}
+	}
+
+	dedicated.Harness = "agy"
+	dedicated.Provider = "agy"
+	dedicated.ModelID = "gemini-3.8-flash-medium"
+	routes := s.providerRoutes(context.Background(), owner, dedicated, "", false)
+	for _, route := range routes {
+		if route.provider == agent.HarnessOpenCode || route.accountID == opencode.ID {
+			t.Fatalf("a dedicated agy agent was routed to an OpenCode brain: %+v", routes)
+		}
+	}
+}
+
+// mustFixtureAccounts lists only the given brains. The account store path is
+// resolved once per process, so every test in this package shares one
+// directory and a brain created by an earlier test is still visible here.
+func mustFixtureAccounts(t *testing.T, owner string, want ...*agent.ProviderAccount) []*agent.ProviderAccount {
+	t.Helper()
+	allowed := map[string]bool{}
+	for _, p := range want {
+		if p != nil {
+			allowed[p.ID] = true
+		}
+	}
+	accounts, err := agent.ListProviderAccounts(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := make([]*agent.ProviderAccount, 0, len(want))
+	for _, a := range accounts {
+		if allowed[a.ID] {
+			kept = append(kept, a)
+		}
+	}
+	if len(kept) != len(allowed) {
+		t.Fatalf("fixture brains missing from the account store: got %d of %d", len(kept), len(allowed))
+	}
+	return kept
+}
+
+// A BYOK brain that was never bound to an agent is still the owner's brain. The
+// production record showed byok_opencode with no agent_id while @cuan reported
+// "capacity full", so @cuan must lease it without a connection binding.
+func TestCuanLeasesUnboundBYOKBrain(t *testing.T) {
+	s, _, _, agyParent, _, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+	configureOpenCodeBrainForTest(t, s)
+	opencode, err := agent.EnsureBYOKProviderAccount(owner, agent.HarnessOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := agent.GetProviderAccount(owner, opencode.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AgentID != "" || stored.ConnectionID != "" {
+		t.Fatalf("fixture brain unexpectedly bound: agent=%q conn=%q", stored.AgentID, stored.ConnectionID)
+	}
+
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id == opencode.ID {
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "deepseek-flash", Remaining: 90}}}
+		}
+		return agent.AccountModelUsage{Available: false}
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	var target *inboxAccountRoute
+	for _, route := range s.providerRoutes(context.Background(), owner, facade, "", false) {
+		if route.accountID == opencode.ID {
+			copied := route
+			target = &copied
+			break
+		}
+	}
+	if target == nil {
+		t.Fatal("@cuan never considered the unbound BYOK brain")
+	}
+	release, err := s.leaseProviderRoute(context.Background(), owner, facade, *target)
+	if err != nil {
+		t.Fatalf("@cuan could not lease its own unbound BYOK brain: %v", err)
+	}
+	release()
+}
+
+// A read-only @cuan turn must run on the pooled brain that has room, even when
+// that brain is not the native harness: the turn goes through that harness's own
+// CLI and its reply must be the one returned.
+func TestCuanReadOnlyTurnRunsOnBrainWithRoom(t *testing.T) {
+	s, _, _, agyParent, _, home, backupHome := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+	configureOpenCodeBrainForTest(t, s)
+	if _, err := agent.EnsureBYOKProviderAccount(owner, agent.HarnessOpenCode, "OpenCode", "deepseek-flash"); err != nil {
+		t.Fatal(err)
+	}
+	// Hands-on-demand review is tool-free and attachment-free by contract, which
+	// is exactly the kind of turn another brain may safely answer.
+	configureBrainForTest(t, s, agent.ProviderAnthropic, "fixture-review-key", "claude-sonnet-test")
+	if _, err := agent.EnsureBYOKProviderAccount(owner, agent.ProviderAnthropic, "Claude", "claude-sonnet-test"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dir := range []string{home, backupHome} {
+		if err := os.WriteFile(filepath.Join(dir, "limited"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		switch id {
+		case "byok_opencode":
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "deepseek-flash", Remaining: 0}}}
+		case "byok_anthropic":
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "claude-sonnet-test", Remaining: 70}}}
+		}
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 0}}}
+	}
+
+	// The brain with room answers the read-only turn in the reply contract.
+	envelope := `{"reply":"Claude answered this turn","topic_title":"","action":null}`
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\ncat <<'JSON'\n"+envelope+"\nJSON\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	var trace []string
+	out, failure := s.executeInboxWithFailover(context.Background(), owner, facade, "Analyze this project", home, t.TempDir(), false, func(k, v string) {
+		trace = append(trace, k+":"+v)
+	})
+	if failure != "" {
+		t.Fatalf("@cuan failed although the Claude brain had room: %q trace=%v", failure, trace)
+	}
+	if !strings.Contains(out, "Claude answered this turn") {
+		t.Fatalf("@cuan did not use the brain with room, got %q", out)
+	}
+
+	routes := s.providerRoutes(context.Background(), owner, facade, "", false)
+	if len(routes) == 0 {
+		t.Fatal("@cuan resolved no routes")
+	}
+	if routes[0].provider != agent.ProviderAnthropic {
+		t.Fatalf("@cuan ranked %s first although it is the only brain with room: %+v", routes[0].provider, routes)
+	}
+	release, err := s.leaseProviderRoute(context.Background(), owner, facade, routes[0])
+	if err != nil {
+		t.Fatalf("@cuan could not lease its healthiest brain: %v", err)
+	}
+	release()
+}
+
+// A text-only brain has no runtime that can open a checkout. Handing it a
+// workspace would let it be told to inspect files it cannot read, and a reply
+// claiming file evidence would be false. Cuan must resolve no such brain for a
+// project turn instead of pretending it can work there.
+func TestCuanSkipsTextOnlyBrainForWorkspaceTurn(t *testing.T) {
+	s, _, _, agyParent, _, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+	configureBrainForTest(t, s, agent.ProviderDeepSeek, "fixture-deepseek-key", "deepseek-chat")
+	deepseek, err := agent.EnsureBYOKProviderAccount(owner, agent.ProviderDeepSeek, "DeepSeek", "deepseek-chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id == "byok_deepseek" {
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "deepseek-chat", Remaining: 99}}}
+		}
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 0}}}
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, deepseek))
+	if primary != nil && primary.ID == "byok_deepseek" {
+		t.Fatalf("@cuan chose a text-only brain as its primary: %+v", primary)
+	}
+	if !brainHandlesTurnItself("opencode") || !brainHandlesTurnItself("agy") {
+		t.Fatal("runtime harnesses must be treated as able to run a turn themselves")
+	}
+	if brainHandlesTurnItself("deepseek") || brainHandlesTurnItself("groq") {
+		t.Fatal("API-only brains must not be treated as runtime harnesses")
+	}
+}
+
+// A non-agy brain prints plain text; only the native CLI emits JSON runtime
+// events. The decoder must accept both without inventing an event protocol.
+func TestNonNativeBrainDirectReplyContract(t *testing.T) {
+	// A non-native harness prints the requested reply contract on stdout and the
+	// process output goes straight through the coordinator decoder. That is the
+	// path a BYOK brain such as OpenCode takes, so it must accept the direct
+	// object without an envelope.
+	direct := `{"reply":"OpenCode answered this turn","topic_title":"","action":null}`
+	out, err := decodeInboxCoordinatorResponseForMode(direct, false, false)
+	if err != nil || out != "OpenCode answered this turn" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestDecodeAgyBrainEnvelopeReply(t *testing.T) {
+	inner := `{"reply":"agy answered this turn","topic_title":"","action":null}`
+	raw, err := json.Marshal(map[string]any{"status": "SUCCESS", "response": inner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, failure, reason := decodeInboxAgyResult(string(raw), "")
+	if failure != "" {
+		t.Fatalf("agy envelope was rejected: %s (%s)", failure, reason)
+	}
+	out, err := decodeInboxCoordinatorResponseForMode(got, false, false)
+	if err != nil || out != "agy answered this turn" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+// A brain that is quota-limited right now must never be presented as the
+// primary for @cuan while another brain is healthy.
+func TestCuanSkipsRecordedQuotaLimitedBrain(t *testing.T) {
+	s, _, _, agyParent, _, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+	configureOpenCodeBrainForTest(t, s)
+	opencode, err := agent.EnsureBYOKProviderAccount(owner, agent.HarnessOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Record a real limit on the OpenCode brain.
+	if err := agent.RecordProviderModelQuotaWithDuration(owner, opencode.ID, "deepseek-flash", 6*3600*1e9); err != nil {
+		t.Fatal(err)
+	}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id == opencode.ID {
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "deepseek-flash", Remaining: 99}}}
+		}
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 50}}}
+	}
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, mustFixtureAccounts(t, owner, agyParent, opencode))
+	if primary == nil {
+		t.Fatal("@cuan resolved no brain although agy has room")
+	}
+	if primary.ID == opencode.ID {
+		t.Fatalf("@cuan picked a brain with a recorded limit over a healthy one")
+	}
+}
+
+// When every brain is exhausted, @cuan must report no brain rather than fall
+// back to its own provider defaults.
+func TestCuanReportsNoBrainWhenPoolIsEmpty(t *testing.T) {
+	s, _, _, agyParent, agyBackup, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+	// Only the fixture's own brains take part. The account store is shared with
+	// other tests in this package, so listing every account would let a leaked
+	// brain from another test answer for this one.
+	accounts := []*agent.ProviderAccount{agyParent, agyBackup}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, _ string) agent.AccountModelUsage {
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 0}}}
+	}
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	if primary, _ := s.cuanPoolPrimary(context.Background(), owner, facade, accounts); primary != nil {
+		t.Fatalf("@cuan reported %s although nothing had room", primary.ID)
+	}
+	// This facade is bound to no account, so its own configured brain is the one
+	// honest route left. When every connected account was just proven to have no
+	// room, @cuan must report no capacity for those accounts instead of claiming
+	// the pool is healthy.
+	// A route with -1 is an honest "not measured for this model" claim, which the
+	// runtime may still serve; it must never be presented as measured room.
+	inFixture := map[string]bool{agyParent.ID: true, agyBackup.ID: true}
+	for _, route := range s.providerRoutes(context.Background(), owner, facade, "", false) {
+		if !inFixture[route.accountID] || route.provider == "" {
+			continue
+		}
+		if route.remaining > 0 {
+			t.Fatalf("@cuan claimed measured room in a pool that has none: %+v", route)
+		}
+	}
+}
+
+// A text-only brain must never be given a checkout: workspace-dependent setup
+// would run against a model that cannot read it.
+func TestTextOnlyBrainGetsNoWorkspace(t *testing.T) {
+	if brainHandlesTurnItself(agent.ProviderDeepSeek) || brainHandlesTurnItself(agent.ProviderGroq) || brainHandlesTurnItself(agent.ProviderOpenRouter) {
+		t.Fatal("an API-only provider was classified as a runtime harness")
+	}
+	for _, runtime := range []string{"agy", "opencode", "antigravity", agent.ProviderAnthropic, agent.ProviderOpenAI, agent.ProviderOpenCode, ""} {
+		if !brainHandlesTurnItself(runtime) {
+			t.Fatalf("%q must be treated as a runtime harness", runtime)
+		}
+	}
+}
+
+// A reply that breaks the contract on a non-native brain must be reported as a
+// reply-contract failure, not as an unreadable provider result.
+func TestNonNativeReplyFailureIsRetryable(t *testing.T) {
+	for _, failure := range []string{
+		"The agent's response could not be validated. Your message and approved work are saved; no new task was started.",
+		"Could not read the agent's result. Your message is saved.",
+	} {
+		if !isRetryableReplyFailure(failure) {
+			t.Fatalf("%q must be retryable on another brain", failure)
+		}
+	}
+	for _, failure := range []string{
+		inboxProviderCapacityWait,
+		"Provider quota is limited. Your message is saved.",
+		"Check the provider's sign-in status. Your message is saved.",
+	} {
+		if isRetryableReplyFailure(failure) {
+			t.Fatalf("%q must NOT be replayed as a reply retry", failure)
+		}
+	}
+}
+
+// An exhausted pool must never silently run the brain configured on the @cuan
+// identity itself: that would answer from Cuan's own defaults while the owner
+// believes a connected brain is serving.
+func TestCuanExhaustedPoolDoesNotUseItsOwnDefault(t *testing.T) {
+	s, _, _, primary, backup, _, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	for _, p := range []*agent.ProviderAccount{primary, backup} {
+		if err := agent.RecordProviderAccountQuotaWithDuration(owner, p.ID, time.Hour, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, failure := s.executeInboxWithFailover(context.Background(), owner, &db.Agent{
+		ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", Enabled: true,
+	}, "Hello", "", "", false, nil)
+	if out != "" {
+		t.Fatalf("@cuan answered %q from its own default while every connected brain was limited", out)
+	}
+	if failure != inboxQuotaNoBackup {
+		t.Fatalf("@cuan reported %q instead of waiting for an exhausted pool", failure)
+	}
+}
+
+// A persona that merely calls itself "@cuan" is not the public identity, so it
+// must not reach another brain's credentials or span harnesses.
+func TestPersonaNamedCuanIsNotPrivileged(t *testing.T) {
+	s, _, _, primary, _, primaryHome, _ := setupFailoverFixture(t)
+	// @main is a real dedicated agent in this fixture and owns the primary
+	// account. Renaming it to "@cuan" must not upgrade that agent into the
+	// public identity.
+	persona := &db.Agent{ID: "agent_main", Name: "@cuan", Provider: "agy", Harness: "agy",
+		ConnectionID: primary.ConnectionID}
+	home, err := s.inboxAccountProfileHome(context.Background(), primary.OwnerID, persona, primary)
+	if home != primaryHome {
+		t.Fatalf("a persona named @cuan was routed by display name: home=%q want its own %q err=%v", home, primaryHome, err)
+	}
+	// The same account through the real facade is legitimate.
+	real := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy"}
+	if home, err := s.inboxAccountProfileHome(context.Background(), primary.OwnerID, real, primary); err != nil || home != primaryHome {
+		t.Fatalf("the real @cuan could not use its pool: home=%q want %q err=%v", home, primaryHome, err)
+	}
+	foreign := *primary
+	foreign.Provider = "commandcode"
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy"}
+	if _, err := s.inboxAccountProfileHome(context.Background(), primary.OwnerID, facade, &foreign); err == nil {
+		t.Fatal("a stale binding named an account provider the brain does not run")
+	}
+}

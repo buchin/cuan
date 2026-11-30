@@ -184,7 +184,10 @@ func (s *Server) ownedAgentProfileHome(ctx context.Context, owner string, a *db.
 	if a == nil {
 		return "", errors.New("agent is nil")
 	}
-	if a.ID == db.AgentIDCuan || a.Name == db.DefaultAgentHandle || a.Name == "@cuan" {
+	// Facade privileges belong to the real public identity, not to whatever an
+	// owner happened to name an agent. A persona called "@cuan" runs its own
+	// brain and never borrows the pool.
+	if a.ID == db.AgentIDCuan {
 		agent.RecheckUnavailableBrain(ctx, owner)
 		if !strings.HasPrefix(a.ConnectionID, "conn_profile_") {
 			if home, _, err := agent.ResolveHealthyAccountProfile(owner); err == nil && home != "" {

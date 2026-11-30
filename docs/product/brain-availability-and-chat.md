@@ -66,6 +66,62 @@ harness, but only claude and agy accept that flag.
 - `usage` for BYOK reports probe evidence and says plainly that the provider does
   not publish a percentage; it never invents one.
 
+### `@cuan` is one role over one pool; a dedicated agent is not rerouted
+
+- The owner talks to `@cuan` (project manager / scrum master) and never needs to
+  pick a harness. `@cuan` resolves a brain per turn from the whole pool: any
+  connected brain that is runnable is a candidate, regardless of its harness.
+- The primary is chosen on evidence, not account order: available before
+  unreachable, then the largest remaining quota, with the one-token BYOK probe as
+  the quota signal for API-key brains.
+- An "Auto" route (no explicit `--model`) scores `101` only inside one harness.
+  Across the pool a real measured quota must win; otherwise an unmeasured brain
+  silently outranks the one the probe just proved has room.
+- A route's model always comes from the brain that will run it. The facade's own
+  record (`gemini-…`) must never be sent to an OpenCode account, and its fallback
+  model likewise stays inside the pooled brain.
+- A dedicated agent (`@opencode`, `@dev`, …) is bound to the harness the owner
+  picked and is never rerouted to a different harness, because that would answer
+  as a different brain than the one chosen. Only `@cuan` spans harnesses.
+- An account's native `HOME` is resolved from that account, never from the agent
+  that requested it. Resolving it through the requesting agent made every
+  fallback route reuse the first account's home, so a backup account answered on
+  the primary account's credentials while the UI reported a failover.
+
+### Only a brain with its own runtime can answer a project turn
+
+- A harness with its own CLI runtime (agy, opencode, claude, codex, grok,
+  commandcode) runs the turn itself: native session, tools, workspace. Provider
+  ids map through `ProviderHasAccountHarness` (anthropic → claude CLI,
+  openai → codex), so a provider is never mistaken for a text-only brain.
+- A plain API-key brain (deepseek, groq, openrouter, ollama) only writes text.
+  It cannot open a checkout, so it is never offered a project turn: handing it a
+  workspace invites invented file evidence. `@cuan` ranks only runtime-capable
+  brains and never presents its own Gemini defaults as an available brain when
+  the pool is empty. The brain configured on the `@cuan` identity itself is only
+  offered when the owner has connected no brain at all; once a pool exists, an
+  exhausted pool reports no capacity instead of quietly running that default.
+- A dedicated agent bound to no account (a runner or shell agent) keeps running
+  its own harness, but never borrows another persona's account, and never gains
+  `@cuan`'s pool privileges. Facade access stays with the real public identity:
+  a persona that merely calls itself `@cuan` is not privileged.
+- `-1` means "supported but unmeasured". It is honest evidence of nothing, so it
+  ranks below any positive measurement instead of silently outranking a brain
+  the probe just proved has room.
+
+### A reply that breaks the contract is a brain signal, not a dead pool
+
+- Only the native CLI wraps its answer in a JSON event envelope, and only that
+  path may parse an envelope. Every other brain prints the requested reply
+  contract directly on stdout, and the coordinator decoder validates it; prose
+  that ignores the contract goes through the existing format-repair path instead
+  of being reported as an unreadable result.
+- A read-only attempt (tool-free coordinator turn, review, format repair) that
+  finished cleanly but failed the reply contract may be repeated on another
+  permitted brain, bounded to two extra attempts. A main chat turn of a
+  non-native harness stays pinned, because that process cannot report whether it
+  touched the workspace.
+
 ### Chat through any brain: one pool, per-CLI argument contract
 
 - A new conversation keeps an explicitly chosen agent; only an empty or legacy

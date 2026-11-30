@@ -116,6 +116,10 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 	hadQuotaFailure := limited
 	var lastNonQuotaFailure string
 	var restriction string
+	// A reply that violates the coordinator contract is a brain-quality signal,
+	// not a broken pool, so only a bounded number of other brains are tried.
+	const maxReplyRetries = 2
+	replyRetries := 0
 	for len(routes) > 0 {
 		if attempts >= 8 || ctx.Err() != nil {
 			break
@@ -179,7 +183,17 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			if route.provider != "" {
 				targetHarness = route.provider
 			}
-			return s.executeInboxCLIWithSafety(attemptCtx, registered.Name, targetHarness, prompt, route.home, workspace, step, &safe, attachments...)
+			executionHome := route.home
+			executionWorkspace := workspace
+			if !brainHandlesTurnItself(route.provider) {
+				// A brain with its own CLI runtime runs in the account home so it
+				// reads that account's credentials. A brain without one cannot read
+				// a workspace: the only honest task for it is describing the turn
+				// from the context Cuan already resolved, so it gets no checkout.
+				executionHome = ""
+				executionWorkspace = ""
+			}
+			return s.executeInboxCLIWithSafety(attemptCtx, registered.Name, targetHarness, prompt, executionHome, executionWorkspace, step, &safe, attachments...)
 		}()
 		if output != "" {
 			if step != nil && (!route.primary || attempts > 1) {
@@ -226,6 +240,19 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		if !isInboxQuotaFailure(failure) {
 			lastNonQuotaFailure = failure
 			if !hadQuotaFailure {
+				// A brain that started, finished cleanly and produced a reply that
+				// still failed the reply contract is not evidence that the turn is
+				// unanswerable: another brain in the same pool may answer correctly.
+				// Only read-only attempts qualify, and the bounded budget stops the
+				// pool from being walked on every malformed reply.
+				if safe && isRetryableReplyFailure(failure) && replyRetries < maxReplyRetries && len(routes) > 1 {
+					replyRetries++
+					if step != nil {
+						step("response_recovery", "This brain's reply did not match the chat contract. Trying another available brain for a read-only reply.")
+					}
+					routes = filterOutAccountRoutes(routes, route.accountID)
+					continue
+				}
 				return "", failure
 			}
 			if !safe {
@@ -296,6 +323,21 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 	}
 	return "", inboxQuotaNoBackup
 }
+
+// isRetryableReplyFailure reports failures where the brain ran and finished but
+// its reply did not satisfy the chat contract. Those are safe to re-ask of
+// another brain; transport, quota and timeout failures have their own handling.
+func isRetryableReplyFailure(failure string) bool {
+	switch {
+	case strings.HasPrefix(failure, "The agent's response could not be validated"),
+		strings.HasPrefix(failure, "The coordinator response could not be validated"),
+		strings.HasPrefix(failure, "Could not read the agent's result"),
+		strings.HasPrefix(failure, "Invalid runtime final result"):
+		return true
+	}
+	return false
+}
+
 func isInboxQuotaFailure(failure string) bool {
 	return strings.HasPrefix(failure, "Provider quota is limited")
 }
@@ -313,6 +355,155 @@ func filterOutAccountRoutes(routes []inboxAccountRoute, accountID string) []inbo
 	return filtered
 }
 
+// isPublicCuanIdentity reports whether an agent is the owner-facing @cuan role.
+// It is one definition so the pool decision and the profile-home check cannot
+// disagree about who is allowed to span harnesses.
+func isPublicCuanIdentity(a *db.Agent) bool {
+	if a == nil {
+		return false
+	}
+	return a.ID == db.AgentIDCuan || a.Name == db.DefaultAgentHandle || a.Name == "@cuan"
+}
+
+// brainHandlesTurnItself reports whether a harness runs the turn through its own
+// CLI runtime (native session, tools, workspace). Every other brain only writes
+// text, so it must not be handed an execution environment it cannot use.
+func brainHandlesTurnItself(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "", "agy", "antigravity", "commandcode":
+		return true
+	}
+	// Provider ids and harness names differ (anthropic runs the claude CLI,
+	// openai runs codex); the canonical mapping keeps this in one place so a
+	// provider is not mistaken for a text-only brain.
+	return agent.ProviderHasAccountHarness(provider)
+}
+
+// poolRunnable reports whether a brain can serve a turn at all. A quota-limited
+// account with a known future retry is excluded now; it is not "unavailable
+// forever", so the probe below still judges it on fresh evidence when it can.
+func poolRunnable(p *agent.ProviderAccount) bool {
+	if p == nil || p.Legacy || !p.CredentialsPresent {
+		return false
+	}
+	switch p.State {
+	case "login_required", "unavailable", "setup_incomplete":
+		return false
+	}
+	return true
+}
+
+// cuanPoolPrimary chooses the brain for a @cuan turn. @cuan is a role, not a
+// harness, so the choice must reflect real capacity rather than the account
+// order on disk. It probes the pool and prefers the brain with the most
+// remaining quota, treating an unmeasured brain as evidence of nothing. Ties
+// keep account order, so a healthy pool keeps serving the same brain.
+func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *db.Agent, profiles []*agent.ProviderAccount) (*agent.ProviderAccount, string) {
+	runnable := make([]*agent.ProviderAccount, 0, len(profiles))
+	for _, p := range profiles {
+		// Rank only brains that can actually run a @cuan turn: a text-only brain
+		// has no runtime to open a checkout, so including it would let it win the
+		// ranking and then be rejected, hiding the usable brain behind it.
+		if poolRunnable(p) && brainHandlesTurnItself(p.Provider) {
+			runnable = append(runnable, p)
+		}
+	}
+	if len(runnable) == 0 {
+		return nil, ""
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	usages := make([]agent.AccountModelUsage, len(runnable))
+	var wg sync.WaitGroup
+	jobs := make(chan int, len(runnable))
+	for i := range runnable {
+		jobs <- i
+	}
+	close(jobs)
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if probeCtx.Err() != nil {
+					return
+				}
+				usages[i] = fetchInboxModelUsage(probeCtx, owner, runnable[i].ID)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Rank on the evidence each brain actually gives us, in this order:
+	//   2  proven room (a positive remaining figure)
+	//   1  unverified (no usage signal) — the account may well work, but nothing
+	//      proves it, so it must not outrank a brain that was measured
+	//   0  no capacity (proven zero)
+	// A recorded refusal (quota-limited state or a live model cooldown) removes
+	// the brain entirely: it was refused minutes ago, so it is not a candidate.
+	best := -1
+	bestTier := -1
+	bestRemaining := 0.0
+	for i, p := range runnable {
+		usage := usages[i]
+		measured := false
+		remaining := 0.0
+		for _, m := range usage.Models {
+			// An account without a recorded model lets its runtime choose, so its
+			// measured model is the brain's model; only a pinned model must match.
+			if p.ModelID != "" && m.Model != p.ModelID && agent.NormalizeModelAlias(m.Model) != agent.NormalizeModelAlias(p.ModelID) {
+				continue
+			}
+			measured = true
+			if m.Remaining > remaining || m.Remaining == -1 {
+				remaining = m.Remaining
+			}
+		}
+		if p.State == "quota_limited" && remaining <= 0 {
+			continue
+		}
+		coolingDown := false
+		for model, until := range p.ModelCooldowns {
+			if time.Now().Before(until) && (model == p.ModelID || agent.NormalizeModelAlias(model) == agent.NormalizeModelAlias(p.ModelID)) {
+				coolingDown = true
+				break
+			}
+		}
+		if coolingDown {
+			continue
+		}
+		tier := 1
+		switch {
+		case !measured:
+			tier = 1
+		case remaining > 0:
+			tier = 2
+		default:
+			// Measured, and the probe proved there is no room on this brain.
+			tier = 0
+		}
+		if tier == 0 {
+			continue
+		}
+		score := remaining
+		if tier == 1 {
+			score = 0
+		}
+		if best < 0 || tier > bestTier || (tier == bestTier && score > bestRemaining) {
+			best, bestTier, bestRemaining = i, tier, score
+		}
+	}
+	if best < 0 {
+		return nil, ""
+	}
+	chosen := runnable[best]
+	chosenHome, err := agent.ProviderAccountHome(owner, chosen.ID)
+	if err != nil || chosenHome == "" {
+		return nil, ""
+	}
+	return chosen, chosenHome
+}
+
 // Shared preflight for new Inbox turns and task launches; no process is started here.
 func (s *Server) providerRoutes(ctx context.Context, owner string, registered *db.Agent, home string, limited bool) []inboxAccountRoute {
 	probeCtx, cancelProbes := context.WithTimeout(ctx, 8*time.Second)
@@ -324,8 +515,34 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	}
 	sort.Slice(profiles, func(i, j int) bool { return profiles[i].ID < profiles[j].ID })
 
-	isCuanFacade := registered.ID == db.AgentIDCuan || registered.Name == db.DefaultAgentHandle || registered.Name == "@cuan"
-	if primary == nil && isCuanFacade {
+	isCuanFacade := isPublicCuanIdentity(registered)
+	// ownedBrain marks a route that names no account: it runs on the agent's own
+	// configured runtime instead of a connected brain.
+	ownedBrain := false
+	if isCuanFacade {
+		// @cuan is the owner-facing identity, not a specific harness. Its brain is
+		// whichever pool member is healthiest, so it must not be tied to the
+		// account record of a previous turn. Resolve a fresh primary instead of
+		// reusing a stored connection binding.
+		if picked, pickedHome := s.cuanPoolPrimary(ctx, owner, registered, profiles); picked != nil {
+			primary, home = picked, pickedHome
+		} else if own, _ := agent.ProviderAccountForConnection(owner, registered.ID, registered.ConnectionID); own != nil {
+			// No pooled brain has room right now. The account this identity is
+			// itself bound to is still a real brain, so it stays the last resort.
+			primary, home = own, ""
+			home, _ = agent.ProviderAccountHome(owner, own.ID)
+		} else {
+			// Not bound to any account either: the only brain left is the one the
+			// owner configured on the identity itself.
+			primary, home, ownedBrain = nil, "", true
+		}
+	} else if primary == nil {
+		// A dedicated agent that names no account runs on its own runtime: a
+		// runner task or a shell agent owns exactly the harness the owner picked,
+		// so it must not borrow another persona's account.
+		ownedBrain = true
+	}
+	if !isCuanFacade && primary == nil && !ownedBrain {
 		if _, healthyAcct, err := agent.ResolveHealthyAccountProfile(owner); err == nil && healthyAcct != nil {
 			primary = healthyAcct
 			// Account metadata and native HOME must be selected together. A previous
@@ -335,7 +552,10 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			for _, p := range profiles {
 				if !p.Legacy && p.CredentialsPresent && p.State != "login_required" && p.State != "unavailable" && p.State != "setup_incomplete" {
 					primary = p
-					home, _ = agent.ProviderAccountHome(owner, primary.ID)
+					// Account metadata and native HOME must be selected together.
+					// Reusing the caller's home handed every route the same brain,
+					// so a fallback account ran with another account's credentials.
+					home, _ = agent.ProviderAccountHome(owner, p.ID)
 					break
 				}
 			}
@@ -347,7 +567,34 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		home    string
 		primary bool
 	}
-	candidates := []candidateRoute{{primary, home, true}}
+	candidates := []candidateRoute{}
+	// pooledRoutes counts the brains the owner actually connected, whether or
+	// not they can serve this turn. It decides whether an account-less route is
+	// honest: with a pool, an exhausted pool must report no capacity rather than
+	// quietly run the identity's own default.
+	pooledRoutes := 0
+	headHarness := ""
+	if primary != nil {
+		headHarness = primary.Provider
+	}
+	if headHarness == "" {
+		headHarness = registered.Provider
+	}
+	ownedOnly := false
+	if primary != nil && brainHandlesTurnItself(headHarness) {
+		candidates = append(candidates, candidateRoute{primary, home, true})
+		pooledRoutes++
+	} else if !isCuanFacade {
+		// A dedicated agent runs the harness the owner picked on its own runtime.
+		// That brain needs no pool account record, and dropping it here would
+		// report capacity full for an agent that works.
+		candidates = append(candidates, candidateRoute{primary, home, true})
+	} else {
+		// The identity is not bound to any account: run the brain configured on
+		// itself, which is only honest when the owner connected nothing.
+		ownedOnly = ownedBrain
+		candidates = append(candidates, candidateRoute{primary, home, true})
+	}
 	for _, candidate := range profiles {
 		if len(candidates) >= 8 {
 			break
@@ -356,14 +603,30 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		if candidate.Legacy || !isEligible || !candidate.CredentialsPresent || candidate.State == "login_required" || candidate.State == "unavailable" || candidate.State == "setup_incomplete" || (!isCuanFacade && (candidate.AgentID == "" || candidate.ConnectionID == "")) || (primary != nil && primary.ID == candidate.ID) || s.agentRepo == nil {
 			continue
 		}
+		if !isCuanFacade && candidate.Provider != registered.Provider {
+			// A dedicated agent is bound to the brain the user picked. Switching
+			// it to another harness would answer as a different brain than the
+			// one chosen, so only the public @cuan identity spans harnesses.
+			continue
+		}
+		if !brainHandlesTurnItself(candidate.Provider) {
+			// A brain without its own runtime cannot open a checkout, so it can
+			// never be a fallback for a turn that needs one. Offering it would
+			// hand the model a workspace it cannot read and invite invented
+			// file evidence.
+			continue
+		}
+		pooledRoutes++
 		if candidate.State == "quota_limited" && !candidate.AllowModelFallback && (candidate.QuotaRetryAt == nil || time.Now().Before(*candidate.QuotaRetryAt)) {
 			continue
 		}
 		candidateHome, err := s.inboxAccountProfileHome(ctx, owner, registered, candidate)
 		if err == nil && candidateHome != "" {
-			_ = agent.PrepareAntigravitySettings(candidateHome)
-			_ = agent.PrepareAntigravityReadOnlyPermissions(candidateHome)
-			_ = agent.EnsureAntigravityOnboarding(candidateHome)
+			if candidate.Provider == registered.Provider || candidate.Provider == "" || candidate.Provider == "agy" || candidate.Provider == "antigravity" {
+				_ = agent.PrepareAntigravitySettings(candidateHome)
+				_ = agent.PrepareAntigravityReadOnlyPermissions(candidateHome)
+				_ = agent.EnsureAntigravityOnboarding(candidateHome)
+			}
 			candidates = append(candidates, candidateRoute{candidate, candidateHome, false})
 		}
 	}
@@ -372,6 +635,11 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	usages := make([]agent.AccountModelUsage, len(candidates))
 	jobs := make(chan int, len(candidates))
 	for i, candidate := range candidates {
+		if i < 0 || i >= len(usages) {
+			// An empty head slot (text-only primary) must never be used as a
+			// probe index; a negative index would panic before any route exists.
+			continue
+		}
 		if candidate.profile != nil {
 			jobs <- i
 		}
@@ -398,6 +666,9 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			model = ""
 		}
 		if isCuanFacade && profile != nil && profile.ModelID != "" {
+			// @cuan spans harnesses, so a route's model must come from the brain
+			// that will actually run it. The facade's own record names a Gemini
+			// model that means nothing to an OpenCode account.
 			model = profile.ModelID
 		}
 		blocked := (isPrimary && limited) || (profile != nil && profile.State == "quota_limited" && !profile.AllowModelFallback && (profile.QuotaRetryAt == nil || time.Now().Before(*profile.QuotaRetryAt)))
@@ -454,10 +725,17 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			return
 		}
 		// Auto delegates initial model choice to the CLI/provider: omit --model.
-		// Explicit fallback remains a separate account permission.
+		// Explicit fallback remains a separate account permission. The 101 sentinel
+		// exists so an unknown-availability Auto route still ranks above a measured
+		// one within its own harness; across the @cuan pool it must not beat a
+		// brain that was actually observed with room to spare.
 		if model == "" {
 			if !blocked {
-				addModel("", 101)
+				score := 101.0
+				if isCuanFacade && profile != nil {
+					score = -1
+				}
+				addModel("", score)
 			}
 			if profile == nil || !profile.AllowModelFallback {
 				return
@@ -505,6 +783,11 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			addModel(model, score)
 		}
 		fallbackModel := registered.FallbackModelID
+		if isCuanFacade && profile != nil {
+			// The facade's fallback names a model only its own harness understands.
+			// A pooled brain must fall back within its own model list.
+			fallbackModel = profile.FallbackModelID
+		}
 		if fallbackModel != "" && agent.IsTextModel(fallbackModel) && fallbackModel != model {
 			fbFound := false
 			fbScore := -2.5
@@ -527,6 +810,23 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	}
 	for i, candidate := range candidates {
 		add(candidate.profile, candidate.home, candidate.primary, usages[i])
+	}
+	// A connected brain that is unused only because it is refusing turns right
+	// now still counts as the pool (pooledRoutes), so @cuan reports capacity
+	// instead of quietly running on its own configured default.
+	if isCuanFacade && !(ownedOnly && pooledRoutes == 0) {
+		// A pooled brain is always better evidence than the identity's own
+		// default. Only when the owner connected no brain at all may @cuan run the
+		// brain configured on itself; otherwise every route must name a real
+		// account, so an exhausted pool reports no capacity instead of offering
+		// Cuan's defaults as if they were a healthy brain.
+		runnable := routes[:0]
+		for _, route := range routes {
+			if route.accountID != "" && route.provider != "" {
+				runnable = append(runnable, route)
+			}
+		}
+		routes = runnable
 	}
 	// Rank actual model quota evidence ahead of unknown availability. Ties retain
 	// the primary account, then stable model/account order. Unknown is never 100%.
@@ -556,7 +856,7 @@ func (s *Server) leaseProviderRoute(ctx context.Context, owner string, registere
 		return release, nil
 	}
 	profile, err := agent.GetProviderAccount(owner, route.accountID)
-	isCuanFacade := registered.ID == db.AgentIDCuan || registered.Name == db.DefaultAgentHandle || registered.Name == "@cuan"
+	isCuanFacade := isPublicCuanIdentity(registered)
 	allowed := err == nil && profile.CredentialsPresent && ((route.primary && ((profile.AgentID == registered.ID && profile.ConnectionID == registered.ConnectionID) || isCuanFacade)) || (!route.primary && (profile.AllowFailover || isCuanFacade)))
 	normRouteModel := agent.NormalizeModelAlias(route.model)
 	normProfileModel := agent.NormalizeModelAlias(profile.ModelID)
@@ -599,10 +899,19 @@ func (s *Server) inboxAccountProfileHome(ctx context.Context, owner string, regi
 	}
 	regHarness := db.NormalizeHarness(registered.Harness, registered.Provider)
 	profHarness := db.NormalizeHarness(profile.Provider, profile.Provider)
-	if regHarness != "" && profHarness != "" && regHarness != profHarness {
-		return "", errors.New("Account provider does not match agent harness")
-	}
+	// Only the real public identity is privileged. Display names are user input,
+	// so a persona that merely calls itself "@cuan" must never reach another
+	// brain's credentials and must stay bound to its own harness.
 	isFacade := registered.ID == db.AgentIDCuan
+	// @cuan spans the pool, so a pooled brain may legitimately run a different
+	// harness than the identity record. Any other agent stays bound to its own,
+	// and commandcode never owns a provider account (it authenticates through a
+	// user connection), so a record naming it is a stale binding either way.
+	if regHarness != "" && profHarness != "" && regHarness != profHarness {
+		if !isFacade || profHarness == "commandcode" {
+			return "", errors.New("Account provider does not match agent harness")
+		}
+	}
 	if isFacade && (profile.AgentID == "" || strings.HasPrefix(profile.ID, "byok_")) {
 		return agent.ProviderAccountHome(owner, profile.ID)
 	}
@@ -624,8 +933,9 @@ func (s *Server) inboxAccountProfileHome(ctx context.Context, owner string, regi
 	if boundHarness != "" && profHarness != "" && boundHarness != profHarness {
 		return "", errors.New("Account provider does not match its binding")
 	}
-	if isFacade {
-		return agent.ProviderAccountHome(owner, profile.ID)
-	}
-	return s.ownedAgentProfileHome(ctx, owner, bound)
+	// A resolved account is that account's own brain, whichever agent requested
+	// it: the route must run with its own credentials. Resolving through the
+	// requesting agent's generic profile home handed later routes the first
+	// agent's home, so two accounts answered as one brain.
+	return agent.ProviderAccountHome(owner, profile.ID)
 }

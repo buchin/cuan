@@ -54,6 +54,11 @@ func GetAgentsGuidance(dirs ...string) string {
 	return strings.TrimSpace(EmbeddedAgentsGuidance)
 }
 
+// NoWorkspaceGuidance is stated whenever a turn runs without a project checkout,
+// so a text-only brain answers from Cuan's resolved context and never implies it
+// inspected repository files it could not have opened.
+const NoWorkspaceGuidance = "NO PROJECT CHECKOUT IS ATTACHED TO THIS TURN. Answer only from the supplied context, saved records and evidence. Never state or imply that you read repository files, ran commands or inspected a workspace; share data comes from the context Cuan already resolved. Put any work that needs the repository into a task delegation so the development team performs it."
+
 // GetScrumRules returns the Agentic Scrum Rules (§1–§13) contract.
 func GetScrumRules() string {
 	return strings.TrimSpace(EmbeddedScrumRules)

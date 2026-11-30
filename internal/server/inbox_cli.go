@@ -175,6 +175,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	analysisRecovery, _ := ctx.Value(inboxAnalysisRecoveryKey{}).(bool)
 	alreadyRepaired, _ := ctx.Value(inboxSchemaRetryKey{}).(bool)
 	formatCandidate, formatRepair := ctx.Value(inboxFormatRepairKey{}).(string)
+	// Format repair hands the model a rejected candidate, so the attempt is
+	// read-only even though it arrives under its own context key. The non-native
+	// harness branch needs that fact to know the attempt can be replayed safely.
+	readOnlyAttempt := directCoordinator || formatRepair || toolFreeReview
 	if !snapshotReview {
 		model, _ := ctx.Value(inboxModelKey{}).(string)
 		if model == "" || model == "gemini-1.5-pro" || model == "gemini-1.5-flash" || model == "gemini-3.8-flash-high" {
@@ -287,7 +291,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			prompt = brandTaste + "\n\n" + prompt
 		}
 		const streamingInstruction = "\n\nCRITICAL OUTPUT STREAMING CONTRACT:\nGenerate the \"reply\" field as the FIRST key in the JSON object (e.g. {\"reply\": \"...\", \"topic_title\": \"...\", \"action\": ...}) so that your words stream progressively to the user without delay. Output ONLY the raw JSON object without markdown code fences."
-		system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + cuanPrompt.GetCoordinatorPromptAdditions(workspace) + "\n\nYour display name: " + name + "\n\nContext data:\n" + prompt
+		guidance := cuanPrompt.GetCoordinatorPromptAdditions(workspace)
+		if workspace == "" {
+			guidance += "\n\n" + cuanPrompt.NoWorkspaceGuidance
+		}
+		system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + guidance + "\n\nYour display name: " + name + "\n\nContext data:\n" + prompt
 		if directCoordinator {
 			directGuidance := "DO NOT CALL ANY TOOLS (zero file/search tools)."
 			if len(attachmentPaths) > 0 {
@@ -807,6 +815,16 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		cmd.Stdout = runtime
 	} else {
 		cmd.Stdout = stdout
+		// A non-native harness prints its final answer on stdout and emits no
+		// structured tool events, so Cuan cannot observe whether it touched the
+		// workspace or called tools. Only an attempt that is tool-free by contract
+		// (reviews, format repair) can be replayed on another brain; a main chat
+		// turn may perform work this process cannot see, so it stays pinned.
+		if retrySafe != nil && readOnlyAttempt {
+			defer func() {
+				*retrySafe = ctx.Err() == nil && !stdout.overflow && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0
+			}()
+		}
 	}
 	cmd.Stderr = stderr
 	started := time.Now()
