@@ -551,6 +551,47 @@ func reportedStopExit(code int) bool {
 	return code == -1 || code == 128+int(syscall.SIGTERM) || code == 128+int(syscall.SIGKILL)
 }
 
+// prepareCustomHarnessBrainEnv points a coding-agent CLI at the brain's own
+// endpoint, key and model. A background task has no interactive launch earlier
+// in the request to do this, so without it the harness starts with no
+// ANTHROPIC_* / OPENAI_* credentials and silently runs as whatever account the
+// HOME happens to hold — or fails outright. The terminal and inbox paths already
+// applied this; task execution did not, which is the exact trap that makes BYOK
+// work in chat and quietly use the wrong account in tasks.
+func prepareCustomHarnessBrainEnv(harness string, brain *agent.ProviderAccount, env map[string]string) {
+	if brain == nil || env == nil {
+		return
+	}
+	home := strings.TrimSpace(env["HOME"])
+	if home == "" {
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(brain.Provider))
+	if provider == "" {
+		return
+	}
+	store := agent.DefaultAIProviderStore()
+	cfg := store.GetConfig(provider)
+	apiKey, _ := store.GetDecryptedAPIKey(provider)
+	// A subscription brain keeps its credential in its own HOME and must not be
+	// handed a store key that belongs to a different account.
+	if apiKey == "" {
+		return
+	}
+	model := brain.ExecutionModelID()
+	if model == "" {
+		model = cfg.DefaultModel
+	}
+	if err := agent.PrepareHarnessCustomConfig(harness, home, apiKey, cfg.BaseURL, model, 128000); err != nil {
+		return
+	}
+	for _, item := range agent.HarnessCustomEnv(harness, apiKey, cfg.BaseURL, model, home, 128000) {
+		if key, value, ok := strings.Cut(item, "="); ok {
+			env[key] = value
+		}
+	}
+}
+
 // prepareOpenCodeBrainEnv points the OpenCode CLI at the brain's own provider,
 // endpoint and model. Without OPENCODE_CONFIG the CLI falls back to its built-in
 // defaults instead of the user's endpoint, which is a silent misconfiguration.
@@ -566,20 +607,21 @@ func prepareOpenCodeBrainEnv(brain *agent.ProviderAccount, env map[string]string
 	if provider == "" {
 		provider = agent.ProviderOpenCode
 	}
-	store := agent.DefaultAIProviderStore()
-	cfg := store.GetConfig(provider)
-	apiKey, _ := store.GetDecryptedAPIKey(provider)
-	model := brain.ExecutionModelID()
+	// Read the key and endpoint from the brain itself, not from the per-provider
+	// store: a provider may own several brains (a free gateway and a paid one), and
+	// the store only holds one. The account's own credential wins; a legacy record
+	// without one still resolves through the store.
+	apiKey, baseURL, model, _ := brain.BYOKCredential()
 	if model == "" {
-		model = cfg.DefaultModel
+		model = brain.ExecutionModelID()
 	}
-	if apiKey == "" || cfg.BaseURL == "" {
+	if apiKey == "" || baseURL == "" {
 		return
 	}
-	if err := agent.PrepareHarnessCustomConfig(agent.HarnessOpenCode, home, apiKey, cfg.BaseURL, model, 128000); err != nil {
+	if err := agent.PrepareHarnessCustomConfig(agent.HarnessOpenCode, home, apiKey, baseURL, model, 128000); err != nil {
 		return
 	}
-	for _, item := range agent.HarnessCustomEnv(agent.HarnessOpenCode, apiKey, cfg.BaseURL, model, home, 128000) {
+	for _, item := range agent.HarnessCustomEnv(agent.HarnessOpenCode, apiKey, baseURL, model, home, 128000) {
 		if key, value, ok := strings.Cut(item, "="); ok {
 			env[key] = value
 		}
@@ -637,10 +679,12 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 		return r.executeCLIHarness(ctx, bin, args, workingDir, env, timeout, count)
 	case "claude", "anthropic":
 		if bin, err := exec.LookPath("claude"); err == nil && bin != "" {
+			prepareCustomHarnessBrainEnv("claude", brain, env)
 			return r.executeCLIHarness(ctx, bin, []string{"--dangerously-skip-permissions", prompt}, workingDir, env, timeout, count)
 		}
 	case "codex", "openai":
 		if bin, err := exec.LookPath("codex"); err == nil && bin != "" {
+			prepareCustomHarnessBrainEnv("codex", brain, env)
 			return r.executeCLIHarness(ctx, bin, []string{"--full-auto", prompt}, workingDir, env, timeout, count)
 		}
 	case agent.ProviderOpenCode:
