@@ -69,7 +69,6 @@ func TestPrepareBrainHarnessConfigWritesOpenCodeEndpoint(t *testing.T) {
 
 	joined := strings.Join(env, "\n")
 	for _, want := range []string{
-		"OPENCODE_API_KEY=fixture-router-key",
 		"OPENAI_BASE_URL=https://router.example.com/v1",
 		// XDG_CONFIG_HOME is redirected into the profile, so point at the config.
 		"OPENCODE_CONFIG=" + filepath.Join(home, ".config", "opencode", "opencode.json"),
@@ -77,6 +76,13 @@ func TestPrepareBrainHarnessConfigWritesOpenCodeEndpoint(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("environment missing %q:\n%s", want, joined)
 		}
+	}
+	// The custom provider's key lives in the config's options.apiKey (asserted
+	// above), not in OPENCODE_API_KEY — that variable belongs to OpenCode's own
+	// hosted provider. Verified against the installed CLI: a config-only key
+	// reaches the endpoint with no OPENCODE_API_KEY set.
+	if strings.Contains(joined, "OPENCODE_API_KEY=") {
+		t.Errorf("a custom provider must not be given OPENCODE_API_KEY; its key belongs in the config:\n%s", joined)
 	}
 }
 
