@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import time
 import tempfile
 import urllib.request
@@ -259,6 +260,48 @@ def drain_inbox_admission(no_restart=False, timeout=660, wait_active=True):
             yield
         finally:
             fcntl.flock(admission, fcntl.LOCK_UN)
+
+
+DEFAULT_RELEASE_LOCK_TIMEOUT = 300
+MAX_RELEASE_LOCK_TIMEOUT = 1800
+
+
+def release_lock_timeout():
+    """Seconds to wait for a release that is already being activated.
+
+    The activation lock is host-wide, so two projects (or a release and a
+    native installer) can legitimately overlap. Failing immediately turns a
+    scheduling collision into a failed deployment, which is why the wait is
+    bounded but not zero.
+    """
+    raw = os.environ.get('CUAN_RELEASE_LOCK_TIMEOUT', '').strip()
+    if not raw:
+        return DEFAULT_RELEASE_LOCK_TIMEOUT
+    try:
+        seconds = int(raw)
+    except ValueError:
+        raise SystemExit('CUAN_RELEASE_LOCK_TIMEOUT must be an integer number of seconds')
+    if not 1 <= seconds <= MAX_RELEASE_LOCK_TIMEOUT:
+        raise SystemExit(f'CUAN_RELEASE_LOCK_TIMEOUT must be between 1 and {MAX_RELEASE_LOCK_TIMEOUT} seconds')
+    return seconds
+
+
+def acquire_release_lock(lock, timeout):
+    """Serialize release activations instead of failing the losing deployment."""
+    deadline = time.monotonic() + timeout
+    announced = False
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if not announced:
+                print(f'==> Another release holds the activation lock; waiting up to {timeout}s for it to finish.', flush=True)
+                announced = True
+            if time.monotonic() >= deadline:
+                print(f'ERROR: the activation lock is still held after {timeout}s; no release was switched.', file=sys.stderr, flush=True)
+                raise SystemExit(75)
+            time.sleep(1)
 
 
 def assert_project_workspace_support(manifest, retained_environment=None):
@@ -671,8 +714,9 @@ def main():
         parser.error('Invalid service or port')
     if os.geteuid() != 0:
         parser.error('Run with sudo on the deployment host')
+    lock_timeout = release_lock_timeout()
     with (BASE / '.release.lock').open('w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquire_release_lock(lock, lock_timeout)
         if args.release:
             if not re.fullmatch(r'[0-9a-f]{40}',args.release): parser.error('Invalid release SHA')
 

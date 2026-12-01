@@ -333,4 +333,47 @@ class Gates(unittest.TestCase):
                     self.assertFalse(drain_file.exists())
                     mock_run.assert_not_called()
 
+class ReleaseLock(unittest.TestCase):
+    """A release colliding with another activation must wait, not fail."""
+
+    def test_lock_waits_for_the_concurrent_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'release.lock'
+            holder = path.open('w')
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            sleeps = []
+
+            def release_then_sleep(seconds):
+                sleeps.append(seconds)
+                holder.close()  # the other release finished and released the lock
+
+            with patch.object(a.time, 'sleep', side_effect=release_then_sleep):
+                with path.open('w') as lock:
+                    a.acquire_release_lock(lock, timeout=30)
+            self.assertEqual(sleeps, [1])
+
+    def test_lock_timeout_reports_a_busy_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'release.lock'
+            holder = path.open('w')
+            self.addCleanup(holder.close)
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(a.time, 'monotonic', side_effect=[0, 5]), patch.object(a.time, 'sleep') as sleep:
+                with path.open('w') as lock:
+                    with self.assertRaises(SystemExit) as raised:
+                        a.acquire_release_lock(lock, timeout=5)
+            self.assertEqual(raised.exception.code, 75)
+            sleep.assert_not_called()
+
+    def test_lock_timeout_is_configurable_and_bounded(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(a.release_lock_timeout(), a.DEFAULT_RELEASE_LOCK_TIMEOUT)
+        with patch.dict(os.environ, {'CUAN_RELEASE_LOCK_TIMEOUT': '45'}, clear=True):
+            self.assertEqual(a.release_lock_timeout(), 45)
+        for invalid in ('soon', '0', str(a.MAX_RELEASE_LOCK_TIMEOUT + 1)):
+            with patch.dict(os.environ, {'CUAN_RELEASE_LOCK_TIMEOUT': invalid}, clear=True):
+                with self.assertRaises(SystemExit):
+                    a.release_lock_timeout()
+
+
 if __name__ == '__main__': unittest.main()
