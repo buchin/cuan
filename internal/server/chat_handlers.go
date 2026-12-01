@@ -641,9 +641,22 @@ func safeInboxProviderFailure(ctxErr error, raw string) string {
 	if strings.Contains(lower, "user location is not supported for the api use") {
 		return "The provider rejected AI execution from this environment because of a location restriction. Google sign-in may still be saved. Your message is saved; signing in again will not resolve this restriction. No automatic retry was started."
 	}
-	if strings.Contains(lower, "quota") || strings.Contains(lower, "429") || strings.Contains(lower, "resource_exhausted") {
+	// A credit/billing refusal is a quota failure even when the endpoint never
+	// says "quota" and never returns 429. OpenRouter-compatible routers answer
+	// an unaffordable request with 402 "insufficient credits", and a harness
+	// that prints that line on stderr used to fall through to the generic
+	// "provider could not reply": the pool then kept the broke brain as the
+	// healthy route instead of cooling it down and failing over.
+	creditFailure := isInboxCreditFailure(lower)
+	if strings.Contains(lower, "quota") || strings.Contains(lower, "429") || strings.Contains(lower, "resource_exhausted") || creditFailure {
 		if dur, resetStr, ok := agent.ParseProviderQuotaResetDuration(raw); ok && dur > 0 {
 			return fmt.Sprintf("Provider quota is limited (Resets in %s). Your message is saved. Wait for the quota to reset; accounts will not be switched automatically.", resetStr)
+		}
+		if creditFailure {
+			// An empty balance does not reset itself: the honest instruction is a
+			// top-up, not waiting for a window to roll over. The "Provider quota is
+			// limited" prefix is kept so route failover still classifies it.
+			return "Provider quota is limited. The provider's credit balance is empty, so this account cannot answer until it is topped up. Your message is saved."
 		}
 		return "Provider quota is limited. Your message is saved. Wait for the quota to reset; accounts will not be switched automatically."
 	}

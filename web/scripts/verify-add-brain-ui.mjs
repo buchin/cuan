@@ -86,6 +86,22 @@ const server = await createServer({
             )
             return
           }
+          if (req.url.startsWith('/api/v1/agents/auth-init')) {
+            res.setHeader('Content-Type', 'application/json')
+            res.end(
+              JSON.stringify({
+                status: 'success',
+                harness: 'commandcode',
+                session_id: 'ccauth_fixture_session',
+                authenticated: false,
+                verified: false,
+                message: 'Open the CommandCode sign-in link to continue.',
+                auth_url:
+                  'https://cuan.example.com/api/v1/agents/commandcode/start?callback=https%3A%2F%2Fcuan.example.com%2Fapi%2Fv1%2Fagents%2Fcommandcode%2Fcallback%3Fsession_id%3Dccauth_fixture_session',
+              })
+            )
+            return
+          }
           if (req.url === '/' || req.url.startsWith('/?')) {
             res.setHeader('Content-Type', 'text/html')
             res.end(
@@ -152,6 +168,34 @@ try {
   })
   console.log('Saved desktop-opencode-byok.png')
 
+  // CommandCode subscription: the browser-login step must offer a link the user
+  // can reopen even if the popup was blocked (the reported "nothing happens").
+  const ccCard = pageDesktop.locator('button:has-text("CommandCode")')
+  await ccCard.click()
+  await pageDesktop.waitForTimeout(300)
+  const ccSubscriptionTab = pageDesktop.locator('button:has-text("Langganan Resmi")')
+  await ccSubscriptionTab.click()
+  await pageDesktop.waitForTimeout(200)
+  const startButton = pageDesktop.locator('button:has-text("Masuk via Browser")')
+  await startButton.click()
+  await pageDesktop.waitForTimeout(500)
+  await pageDesktop.screenshot({
+    path: path.join(outputDir, 'desktop-commandcode-browser-step.png'),
+    fullPage: false,
+  })
+  console.log('Saved desktop-commandcode-browser-step.png')
+  const reopenLink = pageDesktop.locator('a:has-text("Buka lagi halaman login")')
+  const reopenCount = await reopenLink.count()
+  if (reopenCount === 0) {
+    throw new Error('CommandCode browser step has no reopenable sign-in link')
+  }
+  console.log(`PASS CommandCode browser step offers a reopenable sign-in link (${reopenCount})`)
+  const stepText = await pageDesktop.locator('body').innerText()
+  if (!stepText.includes('Selesaikan login')) {
+    throw new Error('CommandCode browser step did not advance to the confirm step')
+  }
+  console.log('PASS CommandCode browser step advanced to the confirm step')
+
   await contextDesktop.close()
 
   // 2. Mobile 390px
@@ -173,6 +217,23 @@ try {
     fullPage: false,
   })
   console.log('Saved mobile-claude-subscription.png')
+
+  // CommandCode browser step at 390px: the sign-in link must remain reachable.
+  await pageMobile.locator('button:has-text("CommandCode")').click()
+  await pageMobile.waitForTimeout(300)
+  await pageMobile.locator('button:has-text("Langganan Resmi")').click()
+  await pageMobile.waitForTimeout(200)
+  await pageMobile.locator('button:has-text("Masuk via Browser")').click()
+  await pageMobile.waitForTimeout(500)
+  await pageMobile.screenshot({
+    path: path.join(outputDir, 'mobile-commandcode-browser-step.png'),
+    fullPage: false,
+  })
+  console.log('Saved mobile-commandcode-browser-step.png')
+  if ((await pageMobile.locator('a:has-text("Buka lagi halaman login")').count()) === 0) {
+    throw new Error('mobile CommandCode browser step has no reopenable sign-in link')
+  }
+  console.log('PASS mobile CommandCode browser step offers the reopenable sign-in link')
 
   await contextMobile.close()
 
@@ -202,6 +263,7 @@ try {
   await contextDark.close()
 
   console.log('All verification screenshots captured successfully.')
+  console.log('ALL ADD-BRAIN UI CHECKS PASSED')
 } finally {
   if (browser) await browser.close()
   await server.close()

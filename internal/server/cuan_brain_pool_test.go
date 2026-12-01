@@ -747,3 +747,65 @@ func TestPersonaNamedCuanIsNotPrivileged(t *testing.T) {
 		t.Fatal("a stale binding named an account provider the brain does not run")
 	}
 }
+
+// The production room could not be replied to: every turn was pinned to an
+// OpenCode brain whose router balance was empty, so each attempt exited with
+// "insufficient credits" and the room reported "The provider could not reply"
+// forever, while included Gemini subscriptions had room. A non-native harness
+// normally stays pinned because Cuan cannot see whether it touched the
+// workspace, but a credit/quota refusal that prints nothing on stdout proves
+// the model never ran. That attempt must remain replayable on another brain.
+func TestCuanFailsOverFromNonNativeBrainOnCreditRefusal(t *testing.T) {
+	s, _, _, agyParent, _, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+	configureOpenCodeBrainForTest(t, s)
+	opencode, err := agent.EnsureBYOKProviderAccount(owner, agent.HarnessOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configureBrainForTest(t, s, agent.ProviderAnthropic, "fixture-review-key", "claude-sonnet-test")
+	if _, err := agent.EnsureBYOKProviderAccount(owner, agent.ProviderAnthropic, "Claude", "claude-sonnet-test"); err != nil {
+		t.Fatal(err)
+	}
+
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		switch id {
+		case opencode.ID:
+			// The probe sees the tiny one-token request succeed; the real turn
+			// does not, which is exactly what happened in production.
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "deepseek-flash", Remaining: 100}}}
+		case "byok_anthropic":
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "claude-sonnet-test", Remaining: 70}}}
+		}
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 0}}}
+	}
+
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "opencode"),
+		[]byte("#!/bin/sh\necho 'insufficient credits for this request, please top up' >&2\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	envelope := `{"reply":"Claude answered this turn","topic_title":"","action":null}`
+	if err := os.WriteFile(filepath.Join(bin, "claude"),
+		[]byte("#!/bin/sh\ncat <<'JSON'\n"+envelope+"\nJSON\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", ModelID: "gemini-3.8-flash-medium", Enabled: true}
+	var trace []string
+	out, failure := s.executeInboxWithFailover(context.Background(), owner, facade, "Analyze this project", "", t.TempDir(), false, func(k, v string) {
+		trace = append(trace, k+":"+v)
+	})
+	if failure != "" {
+		t.Fatalf("a broke credit balance pinned the room instead of failing over: %q trace=%v", failure, trace)
+	}
+	if !strings.Contains(out, "Claude answered this turn") {
+		t.Fatalf("the brain with a balance did not answer, got %q trace=%v", out, trace)
+	}
+	if strings.Contains(strings.Join(trace, "\n"), "insufficient credits") {
+		t.Fatalf("provider credit diagnostic leaked into the turn: %v", trace)
+	}
+}

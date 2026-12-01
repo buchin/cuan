@@ -1115,19 +1115,29 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		// its label, model and agent binding instead of a reconstructed default.
 		// Every BYOK provider is a brain candidate (DeepSeek, OpenRouter, Groq,
 		// Ollama included); limiting this to providers with a harness left those
-		// keys stored but absent from the brain pool. CommandCode keeps its
-		// per-connection credential flow untouched.
-		if provider != "commandcode" {
+		// keys stored but absent from the brain pool. CommandCode is included too:
+		// it has its own runtime, so a key must give it a brain the same way.
+		modelHint := ""
+		if req.ModelID != "" && req.ModelID != "default" {
+			modelHint = req.ModelID
+		}
+		if byokAccount, accErr := agent.EnsureBYOKProviderAccount(ownerID, provider, name, modelHint); accErr == nil && byokAccount != nil {
+			profile = byokAccount
+		}
+	} else if isCLIHarness && (req.AuthType == "subscription" || req.SessionToken == "") {
+		// Subscription connect: no token to encrypt; CLI handles auth. CommandCode
+		// signs in through its own CLI into a private HOME, so bind that sign-in to
+		// a real brain account: without one the agent existed but never joined the
+		// pool, so nothing could be run on it from chat, tasks or terminals.
+		if isCommandCode {
 			modelHint := ""
 			if req.ModelID != "" && req.ModelID != "default" {
 				modelHint = req.ModelID
 			}
-			if byokAccount, accErr := agent.EnsureBYOKProviderAccount(ownerID, provider, name, modelHint); accErr == nil && byokAccount != nil {
-				profile = byokAccount
+			if ccAccount, accErr := agent.EnsureCommandCodeAccount(ownerID, name, modelHint); accErr == nil && ccAccount != nil {
+				profile = ccAccount
 			}
 		}
-	} else if isCLIHarness && (req.AuthType == "subscription" || req.SessionToken == "") {
-		// Subscription connect: no token to encrypt; CLI handles auth.
 	} else if req.SessionToken != "" && provider != "agy" && provider != "antigravity" {
 		var err error
 		encryptedToken, err = agent.EncryptCredential(strings.TrimSpace(req.SessionToken))
@@ -1441,13 +1451,21 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 			}
 			return false
 		}()
+		// The sign-in that matters lives in the owner's CommandCode brain HOME, not
+		// in the service process: report whether that brain is actually signed in.
+		signedIn := false
+		if owner, ownerErr := s.authSvc.ValidateToken(r.Context(), auth.ExtractToken(r)); ownerErr == nil {
+			if b, err := agent.CommandCodeBrainStatus(owner.ID); err == nil {
+				signedIn = b.CredentialsPresent
+			}
+		}
 		status := map[string]interface{}{
 			"status":              "success",
 			"harness":             "commandcode",
-			"authenticated":       cliAvailable,
-			"message":             "CommandCode CLI is ready",
-			"credentials_present": cliAvailable,
-			"verified":            cliAvailable,
+			"authenticated":       cliAvailable && signedIn,
+			"message":             "CommandCode brain is connected",
+			"credentials_present": cliAvailable && signedIn,
+			"verified":            cliAvailable && signedIn,
 			"cli_available":       cliAvailable,
 		}
 		if !cliAvailable {
@@ -1455,17 +1473,14 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 			status["credentials_present"] = false
 			status["verified"] = false
 			status["message"] = "CommandCode CLI is not installed on this server"
+		} else if !signedIn {
+			status["authenticated"] = false
+			status["credentials_present"] = false
+			status["verified"] = false
+			status["message"] = "CommandCode sign-in has not been completed yet"
 		} else if r.URL.Query().Get("verify") == "true" {
-			reg := s.ProviderRegistry()
-			if reg == nil {
-				reg = agent.DefaultRegistry()
-			}
-			if prov, err := reg.Get("commandcode"); err == nil {
-				if probe, err := prov.VerifyConnection(r.Context(), "subscription"); err == nil && probe != nil && probe.Valid {
-					status["verified"] = true
-					status["message"] = "CommandCode provider connection verified"
-				}
-			}
+			status["verified"] = true
+			status["message"] = "CommandCode brain connection verified"
 		}
 		status["runtime_prerequisites"] = onboardingRuntimePrerequisites()
 		respondJSON(w, http.StatusOK, status)

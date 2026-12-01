@@ -305,6 +305,33 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 			a.State = "unknown"
 			a.Message = "Availability has not been checked."
 		}
+	} else if strings.EqualFold(a.Provider, ProviderCommandCode) {
+		// A CommandCode subscription signs in through the CLI into its own HOME
+		// ($HOME/.commandcode/auth.json). A "byok_"-materialised CommandCode brain
+		// instead holds its key in the provider store. Check both so neither is
+		// wrongly reported login_required and kept out of the pool.
+		if strings.HasPrefix(a.ID, "byok_") {
+			key, _ := DefaultAIProviderStore().GetDecryptedAPIKey(a.Provider)
+			a.CredentialsPresent = isBYOKProviderConfigured(a.Provider) || key != ""
+		} else {
+			accountHome := filepath.Join(dir, "home")
+			a.CredentialsPresent = IsCommandCodeLoggedInInDir(accountHome)
+		}
+		if !a.CredentialsPresent {
+			a.State = "login_required"
+			a.Message = "Complete CommandCode sign-in for this brain"
+			a.VerifiedAt = nil
+		} else if a.State == "login_required" || a.State == "" || a.State == "unknown" {
+			a.State = "verified"
+			now := time.Now().UTC()
+			a.VerifiedAt = &now
+			a.Message = "CommandCode subscription is connected"
+		} else if a.State == "quota_limited" && a.QuotaRetryAt != nil && !time.Now().Before(*a.QuotaRetryAt) {
+			a.State = "verified"
+			now := time.Now().UTC()
+			a.VerifiedAt = &now
+			a.Message = "Usage cooldown ended. Ready."
+		}
 	} else {
 		// Non-Google / BYOK providers (OpenAI, Claude, DeepSeek, Groq, Ollama, etc.)
 		key, _ := DefaultAIProviderStore().GetDecryptedAPIKey(a.Provider)
@@ -347,7 +374,7 @@ func ListProviderAccounts(owner string) ([]*ProviderAccount, error) {
 
 	// Also discover configured BYOK providers in AIProviderStore
 	if owner != "" {
-		for _, pType := range []string{ProviderOpenAI, ProviderAnthropic, "google", ProviderDeepSeek, ProviderGroq, ProviderOpenRouter, ProviderOllama, ProviderGrok, ProviderOpenCode} {
+		for _, pType := range []string{ProviderOpenAI, ProviderAnthropic, "google", ProviderDeepSeek, ProviderGroq, ProviderOpenRouter, ProviderOllama, ProviderGrok, ProviderOpenCode, ProviderCommandCode} {
 			byokID := "byok_" + pType
 			if seenIDs[byokID] {
 				continue
@@ -490,6 +517,9 @@ func AntigravityProfileEnvironment(home string) []string {
 		home = ConfigHome()
 	}
 	env = append(env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_DATA_HOME="+filepath.Join(home, ".local", "share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"), "GEMINI_CLI_HOME="+home, "ANTIGRAVITY_CONFIG_DIR="+AntigravityConfigDirPath(home), "ANTIGRAVITY_TOKEN_PATH="+AntigravityCredentialsFilePath(home), "SSH_CONNECTION=127.0.0.1 22 127.0.0.1 22", "SSH_CLIENT=127.0.0.1 22 22", "SSH_TTY=/dev/pts/0", "TERM=xterm-256color", "CI=", "DBUS_SESSION_BUS_ADDRESS=", "GNOME_KEYRING_CONTROL=")
+	// CommandCode keeps its sign-in in <home>/.commandcode/auth.json and resolves
+	// that directory from HOME only (verified: COMMAND_CODE_HOME is ignored), so
+	// the HOME above is what isolates one account's store from the service login.
 	if legacy {
 		// Retain explicitly configured paths only for the pre-existing service account.
 		for _, key := range []string{"ANTIGRAVITY_TOKEN_PATH", "ANTIGRAVITY_CONFIG_DIR", "GEMINI_CLI_HOME"} {
@@ -539,6 +569,12 @@ func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAcco
 	home, err := ProviderAccountHome(owner, id)
 	if err != nil {
 		return nil, err
+	}
+	if strings.EqualFold(a.Provider, ProviderCommandCode) {
+		// A CommandCode brain verifies against its own HOME: the CLI sign-in and
+		// the model catalog both come from there, so the Google profile probe
+		// above would always fail and mark a working brain unavailable.
+		return verifyCommandCodeAccount(a, owner, home)
 	}
 	probeStarted := time.Now().UTC()
 	model := ""
@@ -656,7 +692,14 @@ func BindProviderAccount(owner, id, agentID, connectionID string) error {
 	if err != nil {
 		return err
 	}
-	if a.Legacy || !a.CredentialsPresent {
+	if a.Legacy {
+		return errors.New("Complete agent sign-in first")
+	}
+	// A CommandCode brain is created before its CLI sign-in finishes: the connect
+	// call binds the brain, then the browser login writes the credential into its
+	// HOME. Requiring the credential here refused the binding and the signed-in
+	// brain never reached the pool. Every other brain still proves its sign-in.
+	if !a.CredentialsPresent && !strings.EqualFold(a.Provider, ProviderCommandCode) {
 		return errors.New("Complete agent sign-in first")
 	}
 	if agentID == "" || !strings.HasPrefix(connectionID, "conn_profile_") {

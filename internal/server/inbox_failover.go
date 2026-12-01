@@ -370,6 +370,46 @@ func isInboxQuotaFailure(failure string) bool {
 	return strings.HasPrefix(failure, "Provider quota is limited")
 }
 
+// isInboxCreditFailure recognizes an endpoint refusal caused by an empty
+// credit/billing balance rather than a rate limit. OpenAI-compatible routers
+// (OpenRouter and its clones) answer with HTTP 402 and a body like
+// "insufficient credits for this request, please top up", and some harnesses
+// print exactly that line on stderr instead of surfacing a status code. It
+// belongs in the quota class so the route is cooled down and the next permitted
+// brain answers, instead of being reported as an unreadable provider failure.
+func isInboxCreditFailure(lower string) bool {
+	for _, needle := range []string{
+		"insufficient credit",
+		"insufficient funds",
+		"insufficient balance",
+		"insufficient_credit",
+		"insufficient_quota",
+		"payment required",
+		"please top up",
+		"top up your",
+		"out of credit",
+		"credit balance is",
+		"exceeded your current quota",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// isInboxQuotaDiagnostic reports whether raw provider output is a quota/credit
+// refusal rather than a turn that may have done work. It is used to decide that
+// an attempt is safe to repeat on another brain: the provider declined before
+// inference, so no workspace action can have happened.
+func isInboxQuotaDiagnostic(raw string) bool {
+	lower := strings.ToLower(raw)
+	return strings.Contains(lower, "quota") ||
+		strings.Contains(lower, "429") ||
+		strings.Contains(lower, "resource_exhausted") ||
+		isInboxCreditFailure(lower)
+}
+
 func filterOutAccountRoutes(routes []inboxAccountRoute, accountID string) []inboxAccountRoute {
 	if accountID == "" {
 		return routes
@@ -454,6 +494,9 @@ func brainIncludedInSubscription(p *agent.ProviderAccount) bool {
 	if p == nil {
 		return false
 	}
+	// A CommandCode subscription signs in through the provider's own login (an
+	// "acct_" style record) and is already paid for, so it lands in the included
+	// class by the same rule as every other subscription brain.
 	return !strings.HasPrefix(p.ID, "byok_")
 }
 
@@ -1115,12 +1158,22 @@ func (s *Server) inboxAccountProfileHome(ctx context.Context, owner string, regi
 	// brain's credentials and must stay bound to its own harness.
 	isFacade := registered.ID == db.AgentIDCuan
 	// @cuan spans the pool, so a pooled brain may legitimately run a different
-	// harness than the identity record. Any other agent stays bound to its own,
-	// and commandcode never owns a provider account (it authenticates through a
-	// user connection), so a record naming it is a stale binding either way.
+	// harness than the identity record. Any other agent stays bound to its own.
+	// CommandCode is a real brain with its own runtime, so it participates in the
+	// pool exactly like every other harness instead of being special-cased out.
 	if regHarness != "" && profHarness != "" && regHarness != profHarness {
-		if !isFacade || profHarness == "commandcode" {
+		if !isFacade {
 			return "", errors.New("Account provider does not match agent harness")
+		}
+	}
+	// A pooled brain may only answer as the provider it can actually run. A
+	// CommandCode brain proves that with a CLI sign-in in its own HOME; an agy
+	// account relabeled as CommandCode has one but not the other, and must be
+	// rejected rather than launched as a brain that cannot authenticate.
+	if profHarness == "commandcode" && !strings.HasPrefix(profile.ID, "byok_") {
+		profileHome, homeErr := agent.ProviderAccountHome(owner, profile.ID)
+		if homeErr != nil || !agent.IsCommandCodeLoggedInInDir(profileHome) {
+			return "", errors.New("CommandCode brain has no CLI sign-in in its profile")
 		}
 	}
 	if isFacade && (profile.AgentID == "" || strings.HasPrefix(profile.ID, "byok_")) {

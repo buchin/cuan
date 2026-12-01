@@ -820,9 +820,21 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		// workspace or called tools. Only an attempt that is tool-free by contract
 		// (reviews, format repair) can be replayed on another brain; a main chat
 		// turn may perform work this process cannot see, so it stays pinned.
-		if retrySafe != nil && readOnlyAttempt {
+		if retrySafe != nil {
 			defer func() {
-				*retrySafe = ctx.Err() == nil && !stdout.overflow && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0
+				if readOnlyAttempt {
+					*retrySafe = ctx.Err() == nil && !stdout.overflow && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0
+					return
+				}
+				// A quota/credit refusal is the one failure that proves no work
+				// ran: the provider declined the request before starting the model
+				// and printed nothing on stdout, so it cannot have touched the
+				// workspace. Pinning such a turn to the broke brain is what left a
+				// room permanently unable to answer while another brain had room.
+				*retrySafe = ctx.Err() == nil && !stdout.overflow &&
+					strings.TrimSpace(stdout.String()) == "" &&
+					!strings.Contains(strings.ToLower(stderr.String()), "timeout") &&
+					isInboxQuotaDiagnostic(stderr.String())
 			}()
 		}
 	}

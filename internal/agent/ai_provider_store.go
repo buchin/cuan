@@ -226,7 +226,7 @@ func (s *AIProviderStore) ExportCatalogDTO(bm *BinaryManager, reg *ProviderRegis
 		{id: "openai", name: "OpenAI", harness: HarnessCodex, supportedModes: []string{"subscription", "byok"}, defaultModel: "gpt-6.1-sol"},
 		{id: "grok", name: "xAI (Grok)", harness: HarnessGrok, supportedModes: []string{"subscription", "byok"}, defaultModel: "grok-4.7"},
 		{id: "google", name: "Google (Antigravity)", harness: HarnessAGY, supportedModes: []string{"subscription", "byok"}, defaultModel: "gemini-4-neon"},
-		{id: "commandcode", name: "CommandCode", harness: "commandcode", supportedModes: []string{"subscription", "byok"}, defaultModel: "commandcode-default"},
+		{id: "commandcode", name: "CommandCode", harness: HarnessCommandCode, supportedModes: []string{"subscription", "byok"}, defaultModel: "commandcode-default"},
 		{id: "opencode", name: "OpenCode", harness: "opencode", supportedModes: []string{"subscription", "byok"}, defaultModel: "deepseek-flash"},
 		{id: "deepseek", name: "DeepSeek", harness: "", supportedModes: []string{"byok"}, defaultModel: "deepseek-chat"},
 		{id: "openrouter", name: "OpenRouter", harness: "", supportedModes: []string{"byok"}, defaultModel: "deepseek/deepseek-r1"},
@@ -254,6 +254,11 @@ func (s *AIProviderStore) ExportCatalogDTO(bm *BinaryManager, reg *ProviderRegis
 		models := DefaultBYOKModels(def.id)
 		if def.id == "google" {
 			models = DefaultGeminiModels()
+		}
+		if def.id == ProviderCommandCode {
+			// CommandCode's catalog is its own model list, not an OpenAI-compatible
+			// endpoint. Show the real brain models so the picker matches the CLI.
+			models = DefaultCommandCodeModels()
 		}
 
 		defaultM := def.defaultModel

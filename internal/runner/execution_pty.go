@@ -581,13 +581,48 @@ var detectOpenCodeHarness = func() agent.HarnessBinaryStatus {
 	return agent.DefaultBinaryManager().DetectHarness(agent.HarnessOpenCode)
 }
 
+// resolveHarnessBinary returns the installed path of a harness CLI, or "" when
+// it is missing. Detection is shared so a brain never launches a binary that
+// Cuan reports as unavailable.
+func resolveHarnessBinary(harness string) string {
+	status := agent.DefaultBinaryManager().DetectHarness(harness)
+	if !status.Installed {
+		return ""
+	}
+	return strings.TrimSpace(status.Path)
+}
+
 func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAccount, claim ClaimTaskResponse, t *task.Task, att *task.TaskAttempt, prompt, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
 	pType := strings.ToLower(strings.TrimSpace(brain.Provider))
 	switch pType {
 	case "commandcode":
-		if bin, err := exec.LookPath("commandcode"); err == nil && bin != "" {
-			return r.executeCLIHarness(ctx, bin, []string{"--yolo", "--add-dir", workingDir, prompt}, workingDir, env, timeout, count)
+		bin := resolveHarnessBinary("commandcode")
+		if bin == "" {
+			return nil, fmt.Errorf("commandcode brain %q requires the CommandCode CLI, but no install was detected: install it or remove this brain from task routing", strings.TrimSpace(brain.ID))
 		}
+		// A BYOK-materialised CommandCode brain keeps its key in the provider
+		// store, not in the brain HOME. A subscription brain already holds its
+		// sign-in in $HOME/.commandcode/auth.json, so never inject a store key
+		// there: that could run a subscription brain on a different account's key.
+		if strings.HasPrefix(brain.ID, "byok_") {
+			if env == nil {
+				env = map[string]string{}
+			}
+			if _, ok := env["COMMAND_CODE_API_KEY"]; !ok {
+				if key, _ := agent.DefaultAIProviderStore().GetDecryptedAPIKey(agent.ProviderCommandCode); key != "" {
+					env["COMMAND_CODE_API_KEY"] = key
+				}
+			}
+		}
+		// A detached runner has no TTY, so CommandCode must run in print mode.
+		// Without -p it refuses outright ("Interactive mode requires a TTY
+		// terminal") and the attempt is burned before doing any work. Yolo must
+		// be passed explicitly: --permission-mode yolo still blocks writes.
+		args := []string{"-p", prompt, "--output-format", "text", "--no-session", "--trust", "--yolo", "--add-dir", workingDir}
+		if model := brain.ExecutionModelID(); model != "" && model != "commandcode-default" && model != "default" {
+			args = append(args, "-m", model)
+		}
+		return r.executeCLIHarness(ctx, bin, args, workingDir, env, timeout, count)
 	case "claude", "anthropic":
 		if bin, err := exec.LookPath("claude"); err == nil && bin != "" {
 			return r.executeCLIHarness(ctx, bin, []string{"--dangerously-skip-permissions", prompt}, workingDir, env, timeout, count)

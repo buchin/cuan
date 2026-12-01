@@ -25,6 +25,11 @@ const (
 	ProviderOpenCode   = "opencode"
 	ProviderGroq       = "groq"
 	ProviderOllama     = "ollama"
+	// ProviderCommandCode is the CommandCode CLI brain. It has its own runtime,
+	// so it is a first-class brain: the pool may lease it for @cuan turns, task
+	// routing and terminals. Its credential may be a subscription sign-in or a
+	// BYOK key; either way it is usable through COMMAND_CODE_API_KEY.
+	ProviderCommandCode = "commandcode"
 )
 
 // ChatMessage represents a single message in an LLM conversation.
@@ -130,6 +135,8 @@ func defaultProviderName(pType string) string {
 		return "OpenRouter"
 	case ProviderOpenCode:
 		return "OpenCode"
+	case ProviderCommandCode:
+		return "CommandCode"
 	case ProviderGroq:
 		return "Groq"
 	case ProviderOllama:
@@ -162,11 +169,11 @@ func defaultProviderBaseURL(pType string) string {
 
 // ProviderHasAccountHarness reports whether a provider is rendered by the
 // catalog as a subscription CLI harness that also owns an account brain.
-// CommandCode is intentionally excluded: it keeps a per-connection credential
-// and never materializes byok_<provider> accounts.
+// CommandCode is included: it has its own runtime, so it is a real brain that
+// must be able to own an account in the shared pool like every other harness.
 func ProviderHasAccountHarness(providerType string) bool {
 	switch strings.ToLower(strings.TrimSpace(providerType)) {
-	case ProviderAnthropic, "claude", ProviderOpenAI, "codex", ProviderGrok, ProviderXAI, ProviderOpenCode:
+	case ProviderAnthropic, "claude", ProviderOpenAI, "codex", ProviderGrok, ProviderXAI, ProviderOpenCode, ProviderCommandCode:
 		return true
 	default:
 		return false

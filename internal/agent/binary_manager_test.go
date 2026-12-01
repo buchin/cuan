@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -62,7 +63,7 @@ func TestBinaryManager_DetectionAndInstall(t *testing.T) {
 	}
 
 	// 4. Real CLIs for the remaining harnesses (stand-ins are not agents)
-	for _, h := range []string{HarnessCodex, HarnessGrok, HarnessOpenCode, HarnessAGY} {
+	for _, h := range []string{HarnessCodex, HarnessGrok, HarnessOpenCode, HarnessAGY, HarnessCommandCode} {
 		if err := os.WriteFile(filepath.Join(tempDir, h), []byte("#!/bin/sh\necho '"+h+" 1.0.0 (fixture)'\n"), 0755); err != nil {
 			t.Fatal(err)
 		}
@@ -72,8 +73,8 @@ func TestBinaryManager_DetectionAndInstall(t *testing.T) {
 	}
 
 	all := mgr.DetectAllHarnesses()
-	if len(all) != 5 {
-		t.Errorf("expected 5 harnesses detected, got %d", len(all))
+	if len(all) != 6 {
+		t.Errorf("expected 6 harnesses detected, got %d", len(all))
 	}
 }
 
@@ -166,5 +167,95 @@ func TestBinaryManager_ExecuteWithFallback(t *testing.T) {
 	}
 	if !strings.Contains(res.Output, "Mock Response") {
 		t.Errorf("expected BYOK fallback response, got %q", res.Output)
+	}
+}
+
+// A compiled harness binary must be recognised from its header alone. Reading
+// the whole file made every catalog render cost ~160 ms per binary and stalled
+// the settings page.
+func TestIsRealAgentCLI_DoesNotReadWholeBinary(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "agy")
+	// Mach-O style header (NUL bytes) followed by a large body.
+	body := make([]byte, 8*1024*1024)
+	copy(body, []byte{0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0})
+	if err := os.WriteFile(binary, body, 0755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	for i := 0; i < 20; i++ {
+		if !IsRealAgentCLI(binary) {
+			t.Fatalf("compiled binary was rejected as a stand-in")
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+		t.Fatalf("20 header checks on an 8MB binary took %s; the file is being read whole", elapsed)
+	}
+
+	// The Cuan stand-in script must still be refused.
+	standIn := filepath.Join(dir, "opencode")
+	if err := os.WriteFile(standIn, []byte("#!/bin/sh\n# OpenCode (user-space headless)\necho hi\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if IsRealAgentCLI(standIn) {
+		t.Fatal("stand-in bootstrap script was accepted as a real agent CLI")
+	}
+}
+
+func TestBinaryManager_CommandCodeIsSupported(t *testing.T) {
+	dir := t.TempDir()
+	mgr := NewBinaryManager(dir)
+	if err := os.WriteFile(filepath.Join(dir, HarnessCommandCode), []byte("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '1.93.6'; exit 0; fi\necho \"$@\"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	status := mgr.DetectHarness(HarnessCommandCode)
+	if !status.Installed || status.Source != "user_local_bin" {
+		t.Fatalf("commandcode was not detected as an installed harness: %+v", status)
+	}
+	if status.Version != "1.93.6" {
+		t.Fatalf("expected probed version 1.93.6, got %q", status.Version)
+	}
+
+	all := mgr.DetectAllHarnesses()
+	found := false
+	for _, s := range all {
+		if s.Name == HarnessCommandCode {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("DetectAllHarnesses did not report commandcode")
+	}
+}
+
+// The catalog renders per request, so repeated detection must not fork a probe
+// each time and concurrent detection must not stampede the same binary.
+func TestBinaryManager_VersionProbeIsCachedAndSingleFlight(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "probe-count")
+	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo x >> " + marker + "\n  echo '9.9.9'\n  exit 0\nfi\n"
+	if err := os.WriteFile(filepath.Join(dir, HarnessClaude), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	mgr := NewBinaryManager(dir)
+
+	for i := 0; i < 5; i++ {
+		if st := mgr.DetectHarness(HarnessClaude); st.Version != "9.9.9" {
+			t.Fatalf("unexpected version %q", st.Version)
+		}
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); mgr.DetectHarness(HarnessClaude) }()
+	}
+	wg.Wait()
+
+	raw, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatalf("probe never ran: %v", err)
+	}
+	if runs := strings.Count(string(raw), "x"); runs != 1 {
+		t.Fatalf("expected exactly one --version probe, ran %d times", runs)
 	}
 }

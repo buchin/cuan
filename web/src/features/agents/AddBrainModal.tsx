@@ -125,7 +125,7 @@ export function AddBrainModal({
   const [cliShowToken, setCliShowToken] = useState(false)
   const [cliStep, setCliStep] = useState<'init' | 'browser'>('init')
   const [cliSessionId, setCliSessionId] = useState('')
-  const [_cliAuthUrl, setCliAuthUrl] = useState('')
+  const [cliAuthUrl, setCliAuthUrl] = useState('')
 
   // Google OAuth states
   const [googleLabel, setGoogleLabel] = useState('Google Akun')
@@ -217,6 +217,7 @@ export function AddBrainModal({
     setCliHandle(activeProvider.defaultHandle)
     setCustomAgentName(activeProvider.name)
     setCustomHandle(activeProvider.defaultHandle)
+    setCliAuthUrl('')
 
     // Default to BYOK for OpenCode
     if (activeProvider.harness === 'opencode') {
@@ -667,6 +668,17 @@ export function AddBrainModal({
                     <p className="text-xs text-muted-foreground">
                       {t('Selesaikan login di tab browser yang terbuka, lalu konfirmasi di bawah:')}
                     </p>
+                    {cliAuthUrl && (
+                      <a
+                        href={cliAuthUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="action-secondary flex w-full items-center justify-center gap-2 h-11 rounded-lg font-medium"
+                      >
+                        <ExternalLink className="h-4 w-4" />
+                        <span>{t('Buka lagi halaman login')}</span>
+                      </a>
+                    )}
                     <div className="flex gap-2">
                       <button
                         type="button"

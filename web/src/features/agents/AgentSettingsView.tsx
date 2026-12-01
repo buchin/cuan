@@ -300,10 +300,19 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     void load()
   }, [load])
 
-  // Registered CLI agents (Claude Code, Codex, Grok, CommandCode)
+  // Registered CLI agents (Claude Code, Codex, Grok, CommandCode). A harness
+  // that is already bound to a brain account is shown from that account (which
+  // owns the model picker and quota), so hide it here to avoid listing the same
+  // brain twice.
+  const boundConnectionIDs = new Set(
+    accounts
+      .filter((account) => !account.legacy && account.connection_id)
+      .map((account) => account.connection_id as string)
+  )
   const cliAgents = agents.filter(
     (a) =>
       a.id !== 'agent_cuan' &&
+      !(a.connection_id && boundConnectionIDs.has(a.connection_id)) &&
       (a.harness === 'claude' ||
         a.harness === 'codex' ||
         a.harness === 'grok' ||
@@ -317,13 +326,21 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const brains: Brain[] = [
     ...accounts
       .filter((account) => !account.legacy)
-      .map((account) => ({
-        id: account.id,
-        label: account.label,
-        provider: account.provider === 'agy' ? 'Google · Antigravity' : account.provider,
-        state: account.state,
-        account,
-      })),
+      .map((account) => {
+        const providerLabel =
+          account.provider === 'agy'
+            ? 'Google · Antigravity'
+            : account.provider === 'commandcode'
+            ? 'CommandCode'
+            : account.provider
+        return {
+          id: account.id,
+          label: account.label,
+          provider: providerLabel,
+          state: account.state,
+          account,
+        }
+      }),
     ...cliAgents.map((agent) => {
       const p = agent.harness || agent.provider || 'cli'
       const providerLabel =
