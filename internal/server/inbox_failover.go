@@ -881,7 +881,9 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	routes := []inboxAccountRoute{}
 	add := func(profile *agent.ProviderAccount, profileHome string, isPrimary bool, usage agent.AccountModelUsage) {
 		model := registered.ModelID
-		if !agent.IsTextModel(model) || isCuanFacade || model == "gemini-1.5-pro" || model == "gemini-1.5-flash" {
+		// A retired id is not a preference this build can honour, so the route
+		// launches Auto instead of failing on the CLI's "invalid model selection".
+		if !agent.IsTextModel(model) || isCuanFacade || agent.IsRetiredModelID(model) {
 			model = ""
 		}
 		if isCuanFacade && profile != nil && profile.ModelID != "" {

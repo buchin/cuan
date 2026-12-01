@@ -624,3 +624,19 @@ func TestAgent_CuanFacadeAndBackwardCompatibility(t *testing.T) {
 func strPtr(s string) *string {
 	return &s
 }
+
+// A new agent must be born answerable. It used to default to gemini-1.5-pro, an
+// id the installed CLI no longer serves, so every blueprint agent failed on its
+// first turn with "invalid model selection". Empty means Auto.
+func TestCreateAgentDefaultsToAutoModel(t *testing.T) {
+	entity, err := (&CreateAgentInput{Name: "Fresh Agent"}).ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entity.ModelID != "" {
+		t.Fatalf("a new agent must default to Auto, got %q", entity.ModelID)
+	}
+	if entity.ModelID == "gemini-1.5-pro" {
+		t.Fatal("new agents must not be born on a retired model id")
+	}
+}

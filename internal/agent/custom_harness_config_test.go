@@ -75,13 +75,22 @@ func TestCodexCustomConfig(t *testing.T) {
 
 	env := HarnessCustomEnv(HarnessCodex, apiKey, "https://my-proxy.com/v1", "o3-mini", t.TempDir(), 200000)
 	foundKey := false
+	foundBase := false
 	for _, e := range env {
 		if e == "CUSTOM_API_KEY="+apiKey {
 			foundKey = true
 		}
+		// Dropping the endpoint silently sent a BYOK brain's traffic to OpenAI's
+		// own API with someone else's key.
+		if e == "OPENAI_BASE_URL=https://my-proxy.com/v1" {
+			foundBase = true
+		}
 	}
 	if !foundKey {
 		t.Errorf("expected CUSTOM_API_KEY in env: %+v", env)
+	}
+	if !foundBase {
+		t.Errorf("expected the custom endpoint to be passed through: %+v", env)
 	}
 }
 

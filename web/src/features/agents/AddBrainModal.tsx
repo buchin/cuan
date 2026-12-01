@@ -174,6 +174,15 @@ export function AddBrainModal({
   const activeProvider =
     PROVIDER_OPTIONS.find((p) => p.id === selectedId) || PROVIDER_OPTIONS[0]
 
+  // BYOK means "run this agent's own harness against my endpoint, key and model".
+  // CommandCode cannot do that: it refuses to run at all without a CommandCode
+  // account sign-in (verified — even --local-only returns "Not authenticated"),
+  // and its providers.json only lets a signed-in account route models elsewhere.
+  // Offering a key there produced a brain that looked connected and failed on
+  // real work, so the choice is removed instead of being misleading. Google keeps
+  // its tab: GEMINI_API_KEY is a real, working API key for that harness.
+  const supportsByok = activeProvider.harness !== 'commandcode'
+
   // Live feedback for the CommandCode key field so a wrong paste is explained
   // before the user submits, instead of failing after a round trip.
   const ccKeyState: 'empty' | 'invalid' | 'valid' =
@@ -250,6 +259,10 @@ export function AddBrainModal({
     // Default to BYOK for OpenCode
     if (activeProvider.harness === 'opencode') {
       setAuthMethod('byok')
+    } else if (!supportsByok) {
+      // A leftover BYOK selection must not survive into a provider that has no
+      // key route, or the user lands on a form they can never submit.
+      setAuthMethod('subscription')
     }
 
     // CommandCode's browser sign-in only accepts a localhost callback, so it can
@@ -598,12 +611,17 @@ export function AddBrainModal({
           </div>
         </section>
 
-        {/* 2. Metode Koneksi */}
+        {/* 2. Metode Koneksi — only a real choice when a second method exists */}
+        {supportsByok && (
         <section className="space-y-2">
           <label className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
             {t('2. Metode Koneksi')}
           </label>
-          <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/30 p-1 border border-border/40 text-xs">
+          <div
+            className={`grid gap-1 rounded-lg bg-muted/30 p-1 border border-border/40 text-xs ${
+              supportsByok ? 'grid-cols-2' : 'grid-cols-1'
+            }`}
+          >
             <button
               type="button"
               className={`flex items-center justify-center gap-1.5 min-h-10 rounded-lg transition-all ${
@@ -623,6 +641,7 @@ export function AddBrainModal({
                 {t('Hemat')}
               </Badge>
             </button>
+            {supportsByok && (
             <button
               type="button"
               className={`flex items-center justify-center gap-1.5 min-h-10 rounded-lg transition-all ${
@@ -639,8 +658,10 @@ export function AddBrainModal({
                   : t('Kunci API (BYOK)')}
               </span>
             </button>
+            )}
           </div>
         </section>
+        )}
 
         {/* 3. Autentikasi & Model Selection */}
         {authMethod === 'subscription' ? (

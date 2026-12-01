@@ -23,12 +23,16 @@ var (
 )
 
 const (
-	AgentStatusActive    = "active"
-	AgentStatusInactive  = "inactive"
-	AgentStatusArchived  = "archived"
-	AgentIDCuan          = "agent_cuan"
-	DefaultAgentHandle   = "@cuan"
-	DefaultAgentModelID  = "gemini-1.5-pro"
+	AgentStatusActive   = "active"
+	AgentStatusInactive = "inactive"
+	AgentStatusArchived = "archived"
+	AgentIDCuan         = "agent_cuan"
+	DefaultAgentHandle  = "@cuan"
+	// Auto. An agent used to default to "gemini-1.5-pro", an id the installed
+	// CLI no longer serves, so every agent created from a blueprint was born
+	// unable to answer. An empty model means Auto everywhere (route building,
+	// launch, attribution), and Auto is the one choice that survives a release.
+	DefaultAgentModelID  = ""
 	DefaultAgentProvider = "google"
 	DefaultAgentStatus   = "active"
 

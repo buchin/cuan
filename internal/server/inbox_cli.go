@@ -181,7 +181,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	readOnlyAttempt := directCoordinator || formatRepair || toolFreeReview
 	// Never pin a retired model id here. An empty model means Auto, and Auto is
 	// what survives a CLI release that drops the id this build knows about.
-	if model, _ := ctx.Value(inboxModelKey{}).(string); model == "gemini-1.5-pro" || model == "gemini-1.5-flash" || model == "gemini-3.8-flash-high" || model == "gemini-3.8-flash-medium" || model == "gemini-3.8-flash-low" {
+	if model, _ := ctx.Value(inboxModelKey{}).(string); agent.IsRetiredModelID(model) {
 		ctx = context.WithValue(ctx, inboxModelKey{}, "")
 	}
 	parentStageContext := ctx

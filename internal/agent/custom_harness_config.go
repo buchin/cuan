@@ -320,10 +320,17 @@ func HarnessCustomEnv(harness, apiKey, baseURL, modelID, homeDir string, context
 		return env
 
 	case HarnessCodex:
-		return []string{
+		// A custom endpoint must be passed through: the Codex CLI honours
+		// OPENAI_BASE_URL, and dropping it silently sent a BYOK brain's requests to
+		// OpenAI's own endpoint with a key that does not belong there.
+		env := []string{
 			"CUSTOM_API_KEY=" + apiKey,
 			"OPENAI_API_KEY=" + apiKey,
 		}
+		if baseURL != "" {
+			env = append(env, "OPENAI_BASE_URL="+baseURL)
+		}
+		return env
 
 	case HarnessGrok:
 		return []string{

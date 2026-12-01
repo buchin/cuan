@@ -1001,3 +1001,31 @@ func TestAutoBrainIgnoresStaleFallbackEvenWhenCatalogHasIt(t *testing.T) {
 		}
 	}
 }
+
+// An agent still pinned to an id the CLI dropped must route as Auto instead of
+// launching a turn the CLI rejects. This is the per-agent half of the same
+// failure that made the cloke room unanswerable.
+func TestRetiredAgentModelRoutesAsAuto(t *testing.T) {
+	s, _, registered, primary, _, home, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	registered.ModelID = "gemini-2.5-pro"
+
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-4-hydrogen-medium", Remaining: 90}}}
+	}
+
+	routes := s.providerRoutes(context.Background(), owner, registered, home, false)
+	if len(routes) == 0 {
+		t.Fatal("a retired agent model resolved no route at all")
+	}
+	for _, r := range routes {
+		if r.model == "gemini-1.5-pro" {
+			t.Fatalf("a retired model id reached a route: %+v", routes)
+		}
+	}
+	if routes[0].model != "" {
+		t.Fatalf("retired agent model should route as Auto, got %q", routes[0].model)
+	}
+}

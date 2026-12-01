@@ -173,8 +173,8 @@ try {
   const ccCard = pageDesktop.locator('button:has-text("CommandCode")')
   await ccCard.click()
   await pageDesktop.waitForTimeout(300)
-  const ccSubscriptionTab = pageDesktop.locator('button:has-text("Langganan Resmi")')
-  await ccSubscriptionTab.click()
+  // With BYOK removed for CommandCode there is no method switch to click; the
+  // connect form renders directly.
   await pageDesktop.waitForTimeout(200)
   await pageDesktop.screenshot({
     path: path.join(outputDir, 'desktop-commandcode-default.png'),
@@ -186,6 +186,12 @@ try {
     throw new Error('CommandCode subscription must default to the API key method')
   }
   console.log('PASS CommandCode subscription defaults to the API key method')
+  // CommandCode has no account-free BYOK: it refuses to run without a CommandCode
+  // sign-in even in local-only mode, so the tab must not be offered at all.
+  if ((await pageDesktop.locator('button:has-text("Kunci API (BYOK)")').count()) !== 0) {
+    throw new Error('CommandCode must not offer a BYOK tab it cannot honour')
+  }
+  console.log('PASS CommandCode offers no BYOK tab')
   // A user must be able to reach the key page and must not be shown developer jargon.
   if ((await pageDesktop.locator('a:has-text("Buka halaman API key CommandCode")').count()) === 0) {
     throw new Error('CommandCode API key step has no link to create a key')
@@ -294,7 +300,6 @@ try {
   // CommandCode at 390px: default API key field must render without overflow.
   await pageMobile.locator('button:has-text("CommandCode")').click()
   await pageMobile.waitForTimeout(300)
-  await pageMobile.locator('button:has-text("Langganan Resmi")').click()
   await pageMobile.waitForTimeout(200)
   await pageMobile.screenshot({
     path: path.join(outputDir, 'mobile-commandcode-default.png'),

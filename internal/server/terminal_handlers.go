@@ -1459,8 +1459,12 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			if targetAcct, aErr := agent.GetProviderAccount(ownerID, payload.AccountID); aErr == nil && targetAcct != nil && targetAcct.CredentialsPresent {
 				if targetHome, hErr := agent.ProviderAccountHome(ownerID, targetAcct.ID); hErr == nil {
 					targetModel := targetAcct.ModelID
-					if targetModel == "" {
-						targetModel = "gemini-3.8-flash-high"
+					// A brain set to Auto (or pinned to an id its CLI no longer
+					// serves) must launch Auto. Naming a retired id here sent it
+					// to the CLI, which rejected the turn before inference started —
+					// the same failure the Inbox path already had closed.
+					if targetModel == "" || agent.IsRetiredModelID(targetModel) {
+						targetModel = ""
 					}
 					if release, lErr := s.leaseProviderRoute(r.Context(), ownerID, registeredAgent, inboxAccountRoute{
 						accountID: targetAcct.ID,

@@ -60,3 +60,25 @@ gemini-4-hydrogen-low	Gemini 4 Hydrogen (Low)
 		t.Fatalf("default should be the balanced tier, got %v", defaults)
 	}
 }
+
+// A retired id must be recognised wherever a model could be pinned, so callers
+// choose Auto instead of handing the CLI an id its release dropped.
+func TestIsRetiredModelID(t *testing.T) {
+	for _, id := range []string{
+		"gemini-1.5-pro",
+		"gemini-1.5-flash",
+		"gemini-2.5-pro",
+		"gemini-3.8-flash-high",
+		"gemini-3.8-flash-medium",
+		"  GEMINI-1.5-PRO  ",
+	} {
+		if !IsRetiredModelID(id) {
+			t.Fatalf("%q should be retired", id)
+		}
+	}
+	for _, id := range []string{"", "gemini-4-hydrogen-medium", "deepseek-flash", "claude-sonnet-5-5", "conn_profile_abc"} {
+		if IsRetiredModelID(id) {
+			t.Fatalf("%q must not be treated as retired", id)
+		}
+	}
+}

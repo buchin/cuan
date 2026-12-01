@@ -71,6 +71,28 @@ func SortModelsForUse(ids []string) {
 	})
 }
 
+// retiredModelAliases are ids earlier builds shipped as defaults and the
+// installed CLIs no longer serve. They must never be written as a model again:
+// the CLI rejects them with "invalid model selection" before any inference runs,
+// which is how a whole Inbox room became unanswerable. They are matched as
+// aliases too, so NormalizeModelAlias folds them into the same bucket.
+var retiredModelAliases = map[string]bool{
+	"gemini-3.8-flash-high":   true,
+	"gemini-3.8-flash-medium": true,
+	"gemini-3.8-flash-low":    true,
+	"gemini-1.5-pro":          true,
+	"gemini-1.5-flash":        true,
+	"gemini-2.5-pro":          true,
+	"gemini-2.5-flash":        true,
+}
+
+// IsRetiredModelID reports whether a model id is one of the ids above. Callers
+// that would otherwise pin a default model use it to choose Auto instead, so a
+// release that drops an id can never be re-introduced by Cuan itself.
+func IsRetiredModelID(id string) bool {
+	return retiredModelAliases[strings.ToLower(strings.TrimSpace(id))]
+}
+
 // CatalogModelIDs returns the model ids the provider's published catalog holds,
 // or nil when the catalog has not been probed. It exists so callers never embed
 // a model id they only know from this build: the catalog is the release the user
