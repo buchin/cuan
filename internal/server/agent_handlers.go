@@ -1767,6 +1767,10 @@ func (s *Server) handleSubmitHarnessAuthCode(w http.ResponseWriter, r *http.Requ
 	var req struct {
 		SessionID string `json:"session_id"`
 		Code      string `json:"code"`
+		// Mode selects how a CommandCode login is completed. "api_key" means the
+		// Code field carries the user's API key (the only route that works when
+		// Cuan is hosted away from the user's browser).
+		Mode string `json:"mode"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1794,6 +1798,18 @@ func (s *Server) handleSubmitHarnessAuthCode(w http.ResponseWriter, r *http.Requ
 		}
 		if strings.TrimSpace(req.Code) == "" {
 			respondJSONError(w, http.StatusBadRequest, "CommandCode sign-in confirmation is required")
+			return
+		}
+		if req.Mode == "api_key" {
+			// The provider rejects any non-localhost callback, so a hosted Cuan can
+			// only sign a brain in by feeding the user's API key to the CLI login
+			// it is already running. That writes a real sign-in into the brain HOME.
+			cc, err := agent.CompleteCommandCodeAuthWithKey(req.SessionID, owner.ID, req.Code)
+			if err != nil {
+				respondJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			respondJSON(w, http.StatusOK, map[string]any{"status": "success", "authenticated": cc.Authenticated, "verified": cc.Verified, "session_id": cc.ID, "expires_at": cc.ExpiresAt, "message": cc.Message})
 			return
 		}
 		cc, err := agent.CompleteCommandCodeAuth(req.SessionID, owner.ID, true, true, "CommandCode subscription is connected")

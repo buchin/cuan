@@ -158,14 +158,31 @@ func sCopy(s *CommandCodeAuthSession) *CommandCodeAuthSession {
 var commandCodeAuthURL = regexp.MustCompile(`https://commandcode\.ai/studio/auth/cli\?[!-~]*?mode=redirect`)
 var commandCodeCallback = regexp.MustCompile(`callback=http%3A%2F%2F(?:127\.0\.0\.1|localhost)%3A([0-9]+)%2Fcallback`)
 
+// isDone reports whether the login has reached a terminal state, so the PTY
+// reader can stop draining once the sign-in is finished.
+func (s *CommandCodeAuthSession) isDone() bool {
+	commandCodeAuthMu.Lock()
+	defer commandCodeAuthMu.Unlock()
+	switch s.Status {
+	case "authenticated", "cancelled", "expired":
+		return true
+	}
+	return false
+}
+
 func readCommandCodeLogin(s *CommandCodeAuthSession) {
 	if s.terminal == nil {
 		return
 	}
 	buf := make([]byte, 4096)
 	var output strings.Builder
-	deadline := time.NewTimer(45 * time.Second)
+	// Keep draining the PTY for the whole login, not just until the link is seen:
+	// the CLI's TUI repaints continuously, and if nothing reads its output the PTY
+	// buffer fills and the process blocks on write — it then never consumes the
+	// API key a hosted Cuan pastes in, so the sign-in silently stalls.
+	deadline := time.NewTimer(5 * time.Minute)
 	defer deadline.Stop()
+	gotURL := false
 	for {
 		select {
 		case <-deadline.C:
@@ -174,23 +191,34 @@ func readCommandCodeLogin(s *CommandCodeAuthSession) {
 		}
 		n, err := s.terminal.Read(buf)
 		if n > 0 {
+			// Keep only a tail so the builder cannot grow unbounded over a long login.
 			output.Write(buf[:n])
-		}
-		if m := commandCodeAuthURL.FindString(output.String()); m != "" {
-			commandCodeAuthMu.Lock()
-			s.AuthURL = m
-			if p := commandCodeCallback.FindStringSubmatch(m); len(p) == 2 {
-				if port, convErr := strconv.Atoi(p[1]); convErr == nil {
-					s.callbackPort = port
-				}
+			if output.Len() > 64*1024 {
+				trimmed := output.String()
+				output.Reset()
+				output.WriteString(trimmed[len(trimmed)-16*1024:])
 			}
-			s.Message = "Open the CommandCode sign-in link to continue."
-			s.UpdatedAt = time.Now().UTC()
-			persistCommandCodeAuthLocked()
-			commandCodeAuthMu.Unlock()
-			return
+		}
+		if !gotURL {
+			if m := commandCodeAuthURL.FindString(output.String()); m != "" {
+				gotURL = true
+				commandCodeAuthMu.Lock()
+				s.AuthURL = m
+				if p := commandCodeCallback.FindStringSubmatch(m); len(p) == 2 {
+					if port, convErr := strconv.Atoi(p[1]); convErr == nil {
+						s.callbackPort = port
+					}
+				}
+				s.Message = "Open the CommandCode sign-in link to continue."
+				s.UpdatedAt = time.Now().UTC()
+				persistCommandCodeAuthLocked()
+				commandCodeAuthMu.Unlock()
+			}
 		}
 		if err != nil || n <= 0 {
+			return
+		}
+		if gotURL && s.isDone() {
 			return
 		}
 	}
@@ -319,14 +347,89 @@ func CancelCommandCodeAuth(id, owner string) error {
 	if s == nil || s.OwnerID != owner {
 		return errors.New("Sign-in session is unavailable")
 	}
-	if s.Status == "cancelled" {
-		return nil
-	}
-	if s.Status == "authenticated" {
+	if s.Status == "cancelled" || s.Status == "authenticated" {
 		return nil
 	}
 	s.Status = "cancelled"
 	s.UpdatedAt = time.Now().UTC()
 	persistCommandCodeAuthLocked()
 	return nil
+}
+
+// CompleteCommandCodeAuthWithKey signs a hosted CommandCode brain in from a
+// pasted API key — the only route that works when Cuan is not on the user's own
+// machine, because the provider accepts no callback except a localhost one.
+// The CLI's login screen watches stdin for "Paste your API key here", so the key
+// is written into the in-flight login PTY; the CLI then verifies it and writes a
+// real sign-in into the brain's HOME. Nothing is recorded as verified until the
+// HOME actually holds the sign-in.
+func CompleteCommandCodeAuthWithKey(id, owner, apiKey string) (*CommandCodeAuthSession, error) {
+	apiKey = strings.TrimSpace(apiKey)
+	if len(apiKey) < 8 {
+		return nil, errors.New("CommandCode API key is required (at least 8 characters)")
+	}
+	commandCodeAuthMu.Lock()
+	loadCommandCodeAuthLocked()
+	s := commandCodeAuth[id]
+	if s == nil || s.OwnerID != owner {
+		commandCodeAuthMu.Unlock()
+		return nil, errors.New("Sign-in session is unavailable")
+	}
+	if s.Status == "cancelled" || s.Status == "expired" {
+		commandCodeAuthMu.Unlock()
+		return nil, errors.New("Sign-in session is no longer active")
+	}
+	term := s.terminal
+	home := s.home
+	accountID := s.AccountID
+	commandCodeAuthMu.Unlock()
+
+	if term == nil {
+		return nil, errors.New("The CommandCode login is not running; start the sign-in again")
+	}
+	// Feed the key into the login prompt, then submit it. The TUI consumes the
+	// pasted key on its own, so the terminating Enter must follow separately —
+	// one combined "key\r" lands in the field but never submits.
+	if _, err := term.WriteString(apiKey); err != nil {
+		return nil, fmt.Errorf("could not submit the API key to CommandCode login: %w", err)
+	}
+	time.Sleep(700 * time.Millisecond)
+	if _, err := term.WriteString("\r"); err != nil {
+		return nil, fmt.Errorf("could not confirm the API key to CommandCode login: %w", err)
+	}
+
+	// The CLI validates the key against the provider before writing auth.json, so
+	// poll the brain HOME for the real sign-in instead of trusting the write.
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if home != "" && IsCommandCodeLoggedInInDir(home) {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+
+	verified := home != "" && IsCommandCodeLoggedInInDir(home)
+	commandCodeAuthMu.Lock()
+	s.Authenticated = verified
+	if verified {
+		s.Status = "authenticated"
+	}
+	s.Verified = verified
+	s.UpdatedAt = time.Now().UTC()
+	if verified {
+		s.Message = "CommandCode subscription is connected"
+	} else if s.Message == "" {
+		s.Message = "CommandCode did not accept the API key. Check the key is valid and from commandcode.ai/settings/keys, then try again."
+	}
+	persistCommandCodeAuthLocked()
+	c := *s
+	commandCodeAuthMu.Unlock()
+
+	if verified && accountID != "" {
+		markCommandCodeAccountSignedIn(owner, accountID)
+	}
+	if !verified {
+		return &c, errors.New(s.Message)
+	}
+	return &c, nil
 }

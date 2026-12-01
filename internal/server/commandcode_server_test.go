@@ -138,6 +138,31 @@ func TestCommandCode_AuthInit(t *testing.T) {
 	}
 }
 
+// A hosted Cuan cannot finish the browser callback, so the api_key mode must
+// drive the CLI login with the pasted key. With no live login process the
+// handler must say so plainly rather than claim a connection.
+func TestCommandCode_AuthCodeAPIKeyModeRequiresLiveLogin(t *testing.T) {
+	srv, _, token := setupCommandCodeTestServer(t)
+
+	body, _ := json.Marshal(map[string]string{
+		"session_id": "ccauth_does_not_exist",
+		"code":       "user_abcdefgh1234",
+		"mode":       "api_key",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/auth-code", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+
+	if w.Code == http.StatusOK {
+		t.Fatalf("api_key mode must not report success without a live login: %s", w.Body.String())
+	}
+	if !strings.Contains(strings.ToLower(w.Body.String()), "sign-in session") {
+		t.Fatalf("api_key mode must explain the missing login, got: %s", w.Body.String())
+	}
+}
+
 func TestCommandCode_ListModels(t *testing.T) {
 	srv, _, _ := setupCommandCodeTestServer(t)
 

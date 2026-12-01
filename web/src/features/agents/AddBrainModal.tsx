@@ -322,6 +322,26 @@ export function AddBrainModal({
     const handle = cliHandle.trim() || activeProvider.defaultHandle
 
     try {
+      // CommandCode on a host: its sign-in page permits only a localhost callback,
+      // so the browser route cannot finish here. The CLI's login screen accepts a
+      // pasted API key, so start that login and feed it the key — that writes a
+      // real sign-in into the brain HOME (a genuine subscription brain).
+      if (activeProvider.harness === 'commandcode' && (cliAuthMethod === 'token' || cliToken.trim())) {
+        if (!cliToken.trim()) throw new Error(t('Masukkan API key CommandCode terlebih dahulu.'))
+        const session = await agentsApi.authInit(harness)
+        if (!session.session_id) throw new Error(t(`Sesi login ${name} tidak tersedia.`))
+        const done = await agentsApi.authCode(session.session_id, cliToken.trim(), 'api_key')
+        if (!done.authenticated && !done.verified) {
+          throw new Error(done.message || t('CommandCode belum menerima API key tersebut.'))
+        }
+        setSuccess(t(`${name} berhasil terhubung ke Brain Cluster!`))
+        setTimeout(() => {
+          onBrainAdded()
+          onClose()
+        }, 1000)
+        return
+      }
+
       if (cliAuthMethod === 'token' || cliToken.trim()) {
         await agentsApi.connectCLI({
           name,
