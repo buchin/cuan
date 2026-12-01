@@ -187,11 +187,13 @@ try {
   }
   console.log('PASS CommandCode subscription defaults to the API key method')
   // A user must be able to reach the key page and must not be shown developer jargon.
-  if ((await pageDesktop.locator('a:has-text("Buat API key")').count()) === 0) {
+  if ((await pageDesktop.locator('a:has-text("Buka halaman API key CommandCode")').count()) === 0) {
     throw new Error('CommandCode API key step has no link to create a key')
   }
   console.log('PASS CommandCode API key step links to the key page')
-  if (/localhost|auth\.json|callback/i.test(ccDefaultText)) {
+  // "auth.json" now appears on purpose (users may paste that whole file), but the
+  // user must never be asked to reason about callbacks or localhost.
+  if (/localhost|callback|127\.0\.0\.1/i.test(ccDefaultText)) {
     throw new Error('CommandCode API key helper leaks developer jargon to the user')
   }
   console.log('PASS CommandCode API key helper stays user-facing')
@@ -238,6 +240,34 @@ try {
     throw new Error('CommandCode submit stays disabled with a key entered')
   }
   console.log('PASS CommandCode submit is enabled with a key entered')
+
+  // Smart paste: a whole auth.json must reduce to just the key.
+  await pageDesktop.fill('#cli-token', '')
+  await pageDesktop.evaluate(() => {
+    const el = document.querySelector('#cli-token')
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    setter.call(el, JSON.stringify({ apiKey: 'user_pastedfromfile123', userName: 'someone' }))
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await pageDesktop.waitForTimeout(250)
+  const normalized = await pageDesktop.inputValue('#cli-token')
+  if (normalized !== 'user_pastedfromfile123') {
+    throw new Error(`auth.json paste was not reduced to the key: ${normalized}`)
+  }
+  console.log('PASS pasting a whole auth.json yields just the API key')
+
+  // A wrong paste must be explained inline instead of failing after submit.
+  await pageDesktop.fill('#cli-token', 'sk-not-a-commandcode-key')
+  await pageDesktop.waitForTimeout(250)
+  if ((await pageDesktop.locator('text=Sepertinya bukan API key CommandCode').count()) === 0) {
+    throw new Error('invalid key paste gave no inline explanation')
+  }
+  console.log('PASS invalid key paste is explained inline')
+  await pageDesktop.screenshot({
+    path: path.join(outputDir, 'desktop-commandcode-invalid.png'),
+    fullPage: false,
+  })
+  console.log('Saved desktop-commandcode-invalid.png')
 
   await contextDesktop.close()
 

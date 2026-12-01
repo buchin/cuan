@@ -127,6 +127,23 @@ export function AddBrainModal({
   const [cliSessionId, setCliSessionId] = useState('')
   const [cliAuthUrl, setCliAuthUrl] = useState('')
 
+  // Accepts a bare key, an `"apiKey": "user_..."` snippet, or a whole pasted
+  // auth.json, so a user who cannot find the exact string still succeeds.
+  const normalizeCommandCodeKey = (raw: string): string => {
+    const trimmed = raw.trim()
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as { apiKey?: unknown }
+        if (typeof parsed.apiKey === 'string') return parsed.apiKey.trim()
+      } catch {
+        // Fall through to the regex extraction below for a partial paste.
+      }
+    }
+    const match = trimmed.match(/user_[A-Za-z0-9_-]+/)
+    if (match) return match[0]
+    return raw
+  }
+
   // Google OAuth states
   const [googleLabel, setGoogleLabel] = useState('Google Akun')
   const [googleAccountId, setGoogleAccountId] = useState('')
@@ -156,6 +173,17 @@ export function AddBrainModal({
 
   const activeProvider =
     PROVIDER_OPTIONS.find((p) => p.id === selectedId) || PROVIDER_OPTIONS[0]
+
+  // Live feedback for the CommandCode key field so a wrong paste is explained
+  // before the user submits, instead of failing after a round trip.
+  const ccKeyState: 'empty' | 'invalid' | 'valid' =
+    activeProvider.harness !== 'commandcode'
+      ? 'empty'
+      : cliToken.trim() === ''
+        ? 'empty'
+        : /^user_[A-Za-z0-9_-]{6,}$/.test(cliToken.trim())
+          ? 'valid'
+          : 'invalid'
 
   // Poll models from provider endpoint
   const handleFetchLiveModels = async (silent = false) => {
@@ -748,33 +776,65 @@ export function AddBrainModal({
                 )
               ) : (
                 <div className="space-y-3 rounded-lg border border-border/50 bg-muted/15 p-4">
+                  {activeProvider.harness === 'commandcode' ? (
+                    <>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {t('Butuh API key akun CommandCode. Buka halaman kunci, buat kunci baru, lalu tempel di bawah.')}
+                      </p>
+                      <a
+                        href="https://commandcode.ai/settings/keys"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="action-secondary flex w-full items-center justify-center gap-2 h-11 rounded-lg font-medium"
+                      >
+                        <ExternalLink className="h-4 w-4" />
+                        <span>{t('Buka halaman API key CommandCode')}</span>
+                      </a>
+                      <FormField
+                        label={t('Tempel API key')}
+                        htmlFor="cli-token"
+                        helperText={
+                          ccKeyState === 'valid'
+                            ? t('Kunci terbaca. Tekan "Hubungkan Akun" untuk menyelesaikan.')
+                            : t('Salin kunci yang diawali "user_". Boleh juga tempel seluruh isi berkas auth.json.')
+                        }
+                        error={
+                          ccKeyState === 'invalid'
+                            ? t('Sepertinya bukan API key CommandCode. Kunci selalu diawali "user_".')
+                            : undefined
+                        }
+                      >
+                        <div className="relative">
+                          <Input
+                            id="cli-token"
+                            type={cliShowToken ? 'text' : 'password'}
+                            placeholder="user_..."
+                            value={cliToken}
+                            disabled={busy}
+                            onChange={(e) => setCliToken(normalizeCommandCodeKey(e.target.value))}
+                            className="h-11 rounded-lg font-mono text-xs pr-10"
+                          />
+                          <button
+                            type="button"
+                            className="absolute inset-y-0 right-0 flex items-center pr-3 text-muted-foreground hover:text-foreground"
+                            onClick={() => setCliShowToken(!cliShowToken)}
+                          >
+                            {cliShowToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        </div>
+                      </FormField>
+                    </>
+                  ) : (
                   <FormField
-                    label={activeProvider.harness === 'commandcode' ? t('API Key CommandCode') : t('Token Sesi CLI')}
+                    label={t('Token Sesi CLI')}
                     htmlFor="cli-token"
-                    accessory={
-                      activeProvider.harness === 'commandcode' ? (
-                        <a
-                          href="https://commandcode.ai/settings/keys"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-medium hover:text-foreground underline underline-offset-2"
-                        >
-                          {t('Buat API key')}
-                          <ExternalLink className="h-3 w-3" />
-                        </a>
-                      ) : undefined
-                    }
-                    helperText={
-                      activeProvider.harness === 'commandcode'
-                        ? t('Tempel API key akun CommandCode Anda. Kunci diawali "user_".')
-                        : t('Tempel token sesi kredensial resmi dari terminal Anda.')
-                    }
+                    helperText={t('Tempel token sesi kredensial resmi dari terminal Anda.')}
                   >
                     <div className="relative">
                       <Input
                         id="cli-token"
                         type={cliShowToken ? 'text' : 'password'}
-                        placeholder={activeProvider.harness === 'commandcode' ? 'user_...' : 'eyJhbGciOi...'}
+                        placeholder="eyJhbGciOi..."
                         value={cliToken}
                         disabled={busy}
                         onChange={(e) => setCliToken(e.target.value)}
@@ -789,6 +849,7 @@ export function AddBrainModal({
                       </button>
                     </div>
                   </FormField>
+                  )}
                   <div className="flex gap-2">
                     <button
                       type="button"
