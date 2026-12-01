@@ -46,9 +46,9 @@ func TestProjectWorkflowKeepsTurnAcrossNativeStagesPostgres(t *testing.T) {
 		if !blocked {
 			t.Fatal("project released its turn between dev and review")
 		}
-		_, err = rs.Heartbeat(ctx, runner.HeartbeatRequest{RunnerID: "next", SupportedAgents: []string{"agy"}}, time.Minute)
+		_, err = rs.Heartbeat(ctx, runner.HeartbeatRequest{RunnerID: "next"}, time.Minute)
 		must(err)
-		first, err := rs.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "next", SupportedAgents: []string{"agy"}}, time.Minute)
+		first, err := rs.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "next"}, time.Minute)
 		must(err)
 		if first.Claimed {
 			t.Fatal("another task cut into workflow handoff", first.Task.ID)
@@ -67,7 +67,7 @@ func TestProjectWorkflowKeepsTurnAcrossNativeStagesPostgres(t *testing.T) {
 		must(database.QueryRowContext(ctx, `SELECT attempt_id FROM task_launches WHERE id=$1`, job.ID).Scan(&nextID))
 		next := &task.TaskAttempt{ID: nextID, TaskID: owner.ID, RunnerID: "next", AgentName: "agy", Status: task.AttemptStatusQueued, CreatedAt: time.Now().UTC()}
 		must(store.CreateAttempt(ctx, next))
-		phase, err := rs.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "next", SupportedAgents: []string{"agy"}}, time.Minute)
+		phase, err := rs.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "next"}, time.Minute)
 		must(err)
 		if !phase.Claimed || phase.Attempt.ID != next.ID {
 			t.Fatal("workflow continuation lost to older queued outsider", phase)
@@ -80,7 +80,7 @@ func TestProjectWorkflowKeepsTurnAcrossNativeStagesPostgres(t *testing.T) {
 		if blocked {
 			t.Fatal("owner decision retained project turn")
 		}
-		outsiderClaim, err := rs.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "next", SupportedAgents: []string{"agy"}}, time.Minute)
+		outsiderClaim, err := rs.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "next"}, time.Minute)
 		must(err)
 		if !outsiderClaim.Claimed || outsiderClaim.Attempt.ID != outsider.ID {
 			t.Fatal("next work could not proceed after owner decision", outsiderClaim)

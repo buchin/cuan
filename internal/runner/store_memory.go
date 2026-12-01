@@ -46,9 +46,6 @@ func (m *MemoryStore) RegisterOrUpdateHeartbeat(ctx context.Context, info *Runne
 
 	existing.RuntimeEvidence = info.RuntimeEvidence
 	existing.Hostname = info.Hostname
-	if len(info.SupportedAgents) > 0 {
-		existing.SupportedAgents = info.SupportedAgents
-	}
 	existing.Status = info.Status
 	if info.LastHeartbeatAt.IsZero() {
 		existing.LastHeartbeatAt = now
@@ -100,7 +97,7 @@ func (m *MemoryStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 	return list, nil
 }
 
-func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, supportedAgents []string, leaseDuration time.Duration, availableLanes ...[]string) (*task.TaskAttempt, *task.Task, error) {
+func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, leaseDuration time.Duration, availableLanes ...[]string) (*task.TaskAttempt, *task.Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -292,7 +289,6 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 		}
 		for _, a := range attempts {
 			if a.Status == task.AttemptStatusQueued {
-				isNativeRelease := false
 				if reader, ok := m.taskStore.(task.AttemptLaunchStore); ok {
 					launch, err := reader.LaunchForAttempt(ctx, a.ID)
 					if err != nil {
@@ -302,11 +298,10 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 						if ctx.Value(nativeReleaseClaimKey{}) != true {
 							continue
 						}
-						proof, err := task.NativeReleaseIntentForLaunch(t, launch)
+						_, err := task.NativeReleaseIntentForLaunch(t, launch)
 						if err != nil {
 							return nil, nil, err
 						}
-						isNativeRelease = proof != nil
 					}
 				}
 				if ctx.Value(verificationFinalizationClaimKey{}) != true || ctx.Value(dependencyPreparationClaimKey{}) != true {
@@ -324,27 +319,6 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 						return nil, nil, err
 					}
 					if proof != nil && (ctx.Value(liveInspectionClaimKey{}) != true || (proof.PreviousAttemptID != "" && ctx.Value(liveInspectionRecoveryClaimKey{}) != true) || (proof.Purpose == task.CurrentOutcomeInspection && ctx.Value(currentOutcomeClaimKey{}) != true) || (proof.RevalidationKind == task.EvidenceRevalidation && ctx.Value(evidenceRevalidationClaimKey{}) != true)) {
-						continue
-					}
-				}
-
-				// Check agent compatibility if specified
-				targetAgent := a.AgentName
-				if targetAgent == "" {
-					targetAgent = t.AssignedAgent
-					if targetAgent == "" {
-						targetAgent = "agy"
-					}
-				}
-				if len(supportedAgents) > 0 && !isNativeRelease {
-					supported := false
-					for _, sa := range supportedAgents {
-						if strings.EqualFold(sa, targetAgent) {
-							supported = true
-							break
-						}
-					}
-					if !supported {
 						continue
 					}
 				}

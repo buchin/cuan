@@ -34,7 +34,6 @@ func (s *DBStore) RegisterOrUpdateHeartbeat(ctx context.Context, info *RunnerInf
 		info.Status = StatusIdle
 	}
 
-	agentsStr := strings.Join(info.SupportedAgents, ",")
 	runtimeJSON, err := json.Marshal(info.RuntimeEvidence)
 	if err != nil {
 		return err
@@ -42,15 +41,14 @@ func (s *DBStore) RegisterOrUpdateHeartbeat(ctx context.Context, info *RunnerInf
 
 	query := `
 		INSERT INTO runners (
-			id, name, hostname, supported_agents, status, last_heartbeat_at,
+			id, name, hostname, status, last_heartbeat_at,
 			current_task_id, current_attempt_id, cpu_percent, memory_used_bytes,
 			memory_total_bytes, disk_used_bytes, disk_total_bytes, created_at, updated_at, runtime_evidence
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
 		)
 		ON CONFLICT (id) DO UPDATE SET
 			hostname = EXCLUDED.hostname,
-			supported_agents = EXCLUDED.supported_agents,
 			status = EXCLUDED.status,
 			last_heartbeat_at = EXCLUDED.last_heartbeat_at,
 			current_task_id = EXCLUDED.current_task_id,
@@ -75,7 +73,6 @@ func (s *DBStore) RegisterOrUpdateHeartbeat(ctx context.Context, info *RunnerInf
 		info.ID,
 		info.Name,
 		info.Hostname,
-		agentsStr,
 		info.Status,
 		info.LastHeartbeatAt,
 		taskID,
@@ -98,7 +95,7 @@ func (s *DBStore) RegisterOrUpdateHeartbeat(ctx context.Context, info *RunnerInf
 func (s *DBStore) GetRunner(ctx context.Context, id string) (*RunnerInfo, error) {
 	query := `
 		SELECT 
-			id, name, hostname, supported_agents, status, last_heartbeat_at,
+			id, name, hostname, status, last_heartbeat_at,
 			COALESCE(current_task_id, ''), COALESCE(current_attempt_id, ''),
 			cpu_percent, memory_used_bytes, memory_total_bytes, disk_used_bytes, disk_total_bytes,
 			created_at, updated_at, runtime_evidence
@@ -106,13 +103,11 @@ func (s *DBStore) GetRunner(ctx context.Context, id string) (*RunnerInfo, error)
 		WHERE id = $1
 	`
 	var r RunnerInfo
-	var agentsStr string
 	var runtimeJSON []byte
 	err := s.db.QueryRowContext(ctx, query, id).Scan(
 		&r.ID,
 		&r.Name,
 		&r.Hostname,
-		&agentsStr,
 		&r.Status,
 		&r.LastHeartbeatAt,
 		&r.CurrentTaskID,
@@ -135,16 +130,13 @@ func (s *DBStore) GetRunner(ctx context.Context, id string) (*RunnerInfo, error)
 	if err := json.Unmarshal(runtimeJSON, &r.RuntimeEvidence); err != nil {
 		return nil, fmt.Errorf("invalid runner runtime evidence: %w", err)
 	}
-	if agentsStr != "" {
-		r.SupportedAgents = strings.Split(agentsStr, ",")
-	}
 	return &r, nil
 }
 
 func (s *DBStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 	query := `
 		SELECT 
-			id, name, hostname, supported_agents, status, last_heartbeat_at,
+			id, name, hostname, status, last_heartbeat_at,
 			COALESCE(current_task_id, ''), COALESCE(current_attempt_id, ''),
 			cpu_percent, memory_used_bytes, memory_total_bytes, disk_used_bytes, disk_total_bytes,
 			created_at, updated_at, runtime_evidence
@@ -161,13 +153,11 @@ func (s *DBStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 	now := time.Now().UTC()
 	for rows.Next() {
 		var r RunnerInfo
-		var agentsStr string
 		var runtimeJSON []byte
 		if err := rows.Scan(
 			&r.ID,
 			&r.Name,
 			&r.Hostname,
-			&agentsStr,
 			&r.Status,
 			&r.LastHeartbeatAt,
 			&r.CurrentTaskID,
@@ -186,9 +176,6 @@ func (s *DBStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 		if err := json.Unmarshal(runtimeJSON, &r.RuntimeEvidence); err != nil {
 			return nil, fmt.Errorf("invalid runner runtime evidence: %w", err)
 		}
-		if agentsStr != "" {
-			r.SupportedAgents = strings.Split(agentsStr, ",")
-		}
 		if now.Sub(r.LastHeartbeatAt) > 30*time.Second {
 			r.Status = StatusOffline
 		}
@@ -197,7 +184,7 @@ func (s *DBStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 	return list, nil
 }
 
-func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, supportedAgents []string, leaseDuration time.Duration, availableLanes ...[]string) (*task.TaskAttempt, *task.Task, error) {
+func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, leaseDuration time.Duration, availableLanes ...[]string) (*task.TaskAttempt, *task.Task, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, nil, fmt.Errorf("begin claim tx: %w", err)

@@ -40,17 +40,17 @@ type activeAttempt struct {
 }
 
 type Runner struct {
-	completionMu     sync.Mutex
-	browserMu        sync.Mutex
+	completionMu         sync.Mutex
+	browserMu            sync.Mutex
 	browserEvidence      *task.VerificationRuntime
 	browserNextProbe     time.Time
 	browserLastFullProbe time.Time
 	browserProbing       bool
-	cfg              *config.Config
-	adapter          agent.Adapter
-	gitClient        *git.Client
-	httpClient       *http.Client
-	baseURL          string
+	cfg                  *config.Config
+	adapter              agent.Adapter
+	gitClient            *git.Client
+	httpClient           *http.Client
+	baseURL              string
 
 	// Multi-Lane Concurrency Mutexes (Pemisahan Mutex Runner)
 	gitDeployMu sync.Mutex   // Code lane: git operations, builds, deploys
@@ -378,15 +378,14 @@ func (r *Runner) sendHeartbeat(ctx context.Context, hostname string) {
 		DependencyPreparation:    r.phpPreparationEvidence(),
 		RunnerID:                 r.cfg.RunnerID,
 		Hostname:                 hostname,
-		SupportedAgents:          []string{r.adapter.Name()},
 		CurrentAttemptID:         primaryAttemptID,
 		ActiveAttemptIDs:         attemptIDs,
 		ActiveProgressAttemptIDs: activeProgressIDs,
 		CPUPercent:               metrics.CPUPercent,
-		MemoryUsedBytes:       metrics.MemoryUsedBytes,
-		MemoryTotalBytes:      metrics.MemoryTotalBytes,
-		DiskUsedBytes:         metrics.DiskUsedBytes,
-		DiskTotalBytes:        metrics.DiskTotalBytes,
+		MemoryUsedBytes:          metrics.MemoryUsedBytes,
+		MemoryTotalBytes:         metrics.MemoryTotalBytes,
+		DiskUsedBytes:            metrics.DiskUsedBytes,
+		DiskTotalBytes:           metrics.DiskTotalBytes,
 	}
 
 	resp, err := r.doRequest(ctx, http.MethodPost, "/api/v1/runner/heartbeat", reqPayload)
@@ -542,7 +541,6 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 		SupportsLiveInspection:           true,
 		SupportsVerificationFinalization: true,
 		RunnerID:                         r.cfg.RunnerID,
-		SupportedAgents:                  []string{r.adapter.Name()},
 		AvailableLanes:                   availableLanes,
 	}
 
@@ -748,4 +746,3 @@ func (r *Runner) doRequest(ctx context.Context, method, path string, body interf
 
 	return r.httpClient.Do(req)
 }
-
