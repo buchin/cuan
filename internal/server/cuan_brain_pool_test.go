@@ -829,3 +829,65 @@ func TestCuanFailsOverFromNonNativeBrainOnCreditRefusal(t *testing.T) {
 		t.Fatalf("retry still reported an unrepeatable turn: %q", retryFailure)
 	}
 }
+
+// When a brain's configured model is no longer in the installed CLI catalog, the
+// route builder falls back across the catalog. That fallback used to be
+// alphabetical, so "-high" won and every such turn silently ran the most
+// expensive tier. A tiered family must offer its balanced tier first.
+func TestInboxRouteFallsBackToBalancedTierNotAlphabetical(t *testing.T) {
+	s, _, registered, primary, _, home, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	// Production brains allow model fallback; without it the route builder never
+	// walks the catalog at all, which is a different path than the one under test.
+	if _, err := agent.SetProviderAccountModelFallback(owner, primary.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	// Mirror production: a pinned model plus an explicit fallback, both retired
+	// ids the installed CLI no longer serves, so only the catalog remains.
+	if _, err := agent.SetProviderAccountFallbackModel(owner, primary.ID, "gemini-3.8-flash-high"); err != nil {
+		t.Fatal(err)
+	}
+	primary, _ = agent.GetProviderAccount(owner, primary.ID)
+
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	// The configured model is retired: it never appears in the usage/catalog pair.
+	// Feed the ids in the CLI's own printed (alphabetical) order, then let the
+	// production ordering run — feeding them pre-sorted for the answer would make
+	// this test pass no matter which order the code chooses.
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id != primary.ID {
+			return agent.AccountModelUsage{Available: false}
+		}
+		usage := agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{
+			{Model: "gemini-4-hydrogen-high", Remaining: -1},
+			{Model: "gemini-4-hydrogen-low", Remaining: -1},
+			{Model: "gemini-4-hydrogen-medium", Remaining: -1},
+			{Model: "gemini-4-hydrogen-xhigh", Remaining: -1},
+		}}
+		// Order exactly as production does: FetchRunnableAccountModelUsage sorts
+		// the catalog ids before the route builder walks them.
+		ids := make([]string, 0, len(usage.Models))
+		for _, m := range usage.Models {
+			ids = append(ids, m.Model)
+		}
+		agent.SortModelsForUse(ids)
+		byID := map[string]float64{}
+		for _, m := range usage.Models {
+			byID[m.Model] = m.Remaining
+		}
+		usage.Models = usage.Models[:0]
+		for _, id := range ids {
+			usage.Models = append(usage.Models, agent.ModelUsage{Model: id, Remaining: byID[id]})
+		}
+		return usage
+	}
+
+	routes := s.providerRoutes(context.Background(), owner, registered, home, false)
+	if len(routes) == 0 {
+		t.Fatal("no route offered for a brain whose pinned model was retired")
+	}
+	if routes[0].model != "gemini-4-hydrogen-medium" {
+		t.Fatalf("catalog fallback picked %q, want the balanced tier gemini-4-hydrogen-medium", routes[0].model)
+	}
+}

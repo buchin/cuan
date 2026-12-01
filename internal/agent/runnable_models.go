@@ -154,7 +154,10 @@ func FetchRunnableAccountModelUsage(ctx context.Context, owner, id string) Accou
 	for id := range models {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	// Preference order, not dictionary order: a tiered family must offer its
+	// balanced tier before the extremes, or every catalog-wide fallback silently
+	// picks the most expensive tier.
+	SortModelsForUse(ids)
 	filtered := make([]ModelUsage, 0, len(ids))
 	for _, id := range ids {
 		if known, ok := byID[id]; ok {
