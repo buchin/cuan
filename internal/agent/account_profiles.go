@@ -258,6 +258,28 @@ func IsSoleBYOKBrain(owner, providerType string) bool {
 	return true
 }
 
+// SeedLegacyBYOKAccountForTest writes a byok_<provider> account the way an older
+// build did, before endpoint-only providers were refused. Tests need it to prove
+// that records already on disk are still skipped by the router rather than
+// leased for work they cannot do.
+func SeedLegacyBYOKAccountForTest(owner, providerType, label, model string) *ProviderAccount {
+	pType := strings.ToLower(strings.TrimSpace(providerType))
+	a := &ProviderAccount{
+		ID:                 byokAccountIDFor(pType, label),
+		OwnerID:            owner,
+		Label:              label,
+		Provider:           pType,
+		ModelID:            model,
+		CredentialsPresent: true,
+		State:              "verified",
+		CreatedAt:          time.Now().UTC(),
+	}
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	_ = saveProviderAccount(a)
+	return a
+}
+
 // EnsureBYOKProviderAccount materializes the account record for an API-key
 // brain. A provider may own several brains (two OpenCode gateways, say), so the
 // account id is derived from the label and only falls back to the historical

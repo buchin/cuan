@@ -727,6 +727,12 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 	}
 
 	// Universal BYOK Provider execution
+	// Past this point there is no agent CLI: only a plain text completion. A
+	// brain that needs tools must never reach it, or it "runs" a task while
+	// being unable to read, edit or report. Fail loudly instead.
+	if !agent.ProviderCanRunTasks(pType) {
+		return nil, fmt.Errorf("brain %q is backed by %s, which is an API endpoint without an agent runtime: it can answer in chat but cannot run tasks. Move this key to a coding-agent brain (Claude, Codex, Grok, OpenCode, CommandCode) pointed at the same endpoint", strings.TrimSpace(brain.ID), pType)
+	}
 	store := agent.DefaultAIProviderStore()
 	apiKey, _ := store.GetDecryptedAPIKey(pType)
 	cfg := store.GetConfig(pType)

@@ -142,10 +142,14 @@ func TestExecuteBrainTaskFallsBackToBYOKHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	brain, err := agent.EnsureBYOKProviderAccount("owner", agent.ProviderDeepSeek, "DeepSeek", "deepseek-chat")
-	if err != nil {
-		t.Fatal(err)
+	// DeepSeek has no agent runtime, so it can no longer become a brain at all.
+	// A record seeded by an older build still reaches executeBrainTask, and the
+	// runner must refuse it loudly instead of falling back to a text-only
+	// completion that reports success while being unable to do the work.
+	if _, err := agent.EnsureBYOKProviderAccount("owner", agent.ProviderDeepSeek, "DeepSeek", "deepseek-chat"); err == nil {
+		t.Fatal("an endpoint-only provider must not become a new brain")
 	}
+	brain := agent.SeedLegacyBYOKAccountForTest("owner", agent.ProviderDeepSeek, "DeepSeek", "deepseek-chat")
 
 	r := NewRunner(&config.Config{RunnerID: "fixture-runner", RunnerServerURL: "http://127.0.0.1:1"}, nil)
 
@@ -160,21 +164,16 @@ func TestExecuteBrainTaskFallsBackToBYOKHTTP(t *testing.T) {
 		"Do the work", t.TempDir(),
 		map[string]string{},
 		2*time.Minute, &count)
-	if err != nil {
-		t.Fatalf("executeBrainTask failed: %v", err)
+	if err == nil {
+		t.Fatalf("runner must refuse a brain with no agent runtime, got %+v", res)
 	}
-	if res == nil || res.Status != "SUCCESS" {
-		t.Fatalf("unexpected result: %+v", res)
+	if !strings.Contains(strings.ToLower(err.Error()), "cannot run tasks") {
+		t.Fatalf("refusal must explain that it cannot run tasks: %v", err)
 	}
-	if gotPath != "/v1/chat/completions" {
-		t.Fatalf("runner did not call the user's endpoint: %q", gotPath)
+	if gotPath != "" {
+		t.Fatalf("runner must not call the endpoint for task work, it called %q", gotPath)
 	}
-	if gotAuth != "Bearer fixture-router-key" {
-		t.Fatalf("runner did not authenticate with the brain key: %q", gotAuth)
-	}
-	if gotModel != "deepseek-chat" {
-		t.Fatalf("runner did not use the chosen model: %q", gotModel)
-	}
+	_, _ = gotModel, gotAuth
 }
 
 // An OpenCode brain must not silently degrade to a non-agentic completion when

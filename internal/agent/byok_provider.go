@@ -185,6 +185,23 @@ func ProviderHasAccountHarness(providerType string) bool {
 	}
 }
 
+// ProviderCanRunTasks reports whether a provider can execute work as an agent.
+// A brain is an agent harness, never a bare endpoint: only a provider with an
+// installed CLI can edit files, run commands and report completion. An
+// endpoint-only provider (DeepSeek, OpenRouter, Groq, Ollama) can generate text
+// — chat, summaries, vision checks — but cannot do task work, so it must not be
+// offered as a brain that can be assigned one.
+func ProviderCanRunTasks(providerType string) bool {
+	switch strings.ToLower(strings.TrimSpace(providerType)) {
+	case ProviderAnthropic, "claude", ProviderOpenAI, "codex", ProviderGrok, ProviderXAI, ProviderOpenCode, ProviderCommandCode,
+		// agy/antigravity/google all run the same vendor CLI harness.
+		"agy", "antigravity", "google", "gemini":
+		return true
+	default:
+		return false
+	}
+}
+
 // FetchEndpointModels lists models from an API-key provider's own /models
 // endpoint. This is the single discovery path shared by the provider catalog
 // and by API-key (BYOK) brain account settings, so a user sees the exact model

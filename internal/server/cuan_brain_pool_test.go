@@ -544,10 +544,16 @@ func TestCuanSkipsTextOnlyBrainForWorkspaceTurn(t *testing.T) {
 	s, _, _, agyParent, _, _, _ := setupFailoverFixture(t)
 	owner := agyParent.OwnerID
 	configureBrainForTest(t, s, agent.ProviderDeepSeek, "fixture-deepseek-key", "deepseek-chat")
-	deepseek, err := agent.EnsureBYOKProviderAccount(owner, agent.ProviderDeepSeek, "DeepSeek", "deepseek-chat")
-	if err != nil {
-		t.Fatal(err)
+	// DeepSeek has no agent runtime, so it can no longer be materialised as a new
+	// brain at all. Records created before that rule still exist on disk, though,
+	// and the router must keep skipping them rather than leasing a text-only
+	// brain for a workspace turn — that is what this test protects.
+	if _, err := agent.EnsureBYOKProviderAccount(owner, agent.ProviderDeepSeek, "DeepSeek", "deepseek-chat"); err == nil {
+		t.Fatal("an endpoint-only provider must not become a new brain")
+	} else if !strings.Contains(strings.ToLower(err.Error()), "cannot run tasks") {
+		t.Fatalf("rejection must explain why it cannot run tasks: %v", err)
 	}
+	deepseek := agent.SeedLegacyBYOKAccountForTest(owner, agent.ProviderDeepSeek, "DeepSeek", "deepseek-chat")
 
 	oldFetch := fetchInboxModelUsage
 	defer func() { fetchInboxModelUsage = oldFetch }()
