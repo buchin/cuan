@@ -696,6 +696,20 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 			prepareCustomHarnessBrainEnv("codex", brain, env)
 			return r.executeCLIHarness(ctx, bin, []string{"--full-auto", prompt}, workingDir, env, timeout, count)
 		}
+	case "grok", "xai":
+		// Grok is a real coding agent with workspace tools, so a task must run its
+		// CLI. Without this case it fell through to the tool-less HTTP completion,
+		// which can only emit text — it cannot edit files or report completion.
+		// Mirrors the chat invocation; --always-approve is required because a
+		// detached task has nobody to answer a permission prompt.
+		if bin, err := exec.LookPath("grok"); err == nil && bin != "" {
+			prepareCustomHarnessBrainEnv("grok", brain, env)
+			args := []string{"--prompt", prompt, "--always-approve"}
+			if model := brain.ExecutionModelID(); model != "" && model != "default" {
+				args = append(args, "-m", model)
+			}
+			return r.executeCLIHarness(ctx, bin, args, workingDir, env, timeout, count)
+		}
 	case agent.ProviderOpenCode:
 		// The OpenCode CLI is a real agent with workspace tools. The raw BYOK
 		// completion below cannot inspect or write files, so an OpenCode brain

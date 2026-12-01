@@ -333,10 +333,17 @@ func HarnessCustomEnv(harness, apiKey, baseURL, modelID, homeDir string, context
 		return env
 
 	case HarnessGrok:
-		return []string{
+		// GROK_HOME is explicit for the same reason fural sets it: the CLI reads its
+		// config from there, and a task must not fall back to the service's own
+		// ~/.grok. CUSTOM_API_KEY is the env_key the config.toml names.
+		env := []string{
 			"CUSTOM_API_KEY=" + apiKey,
 			"XAI_API_KEY=" + apiKey,
 		}
+		if homeDir != "" {
+			env = append(env, "GROK_HOME="+filepath.Join(homeDir, ".grok"))
+		}
+		return env
 
 	case HarnessOpenCode:
 		// OpenCode has no OPENCODE_* variables. It reads the provider, model and
