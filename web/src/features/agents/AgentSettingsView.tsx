@@ -119,6 +119,10 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const [addOpen, setAddOpen] = useState(false)
   const [selected, setSelected] = useState<Brain | null>(null)
   const [model, setModel] = useState('')
+  // Draft fields for a BYOK brain's own connection details. Empty key means
+  // "leave the saved key alone": the stored key is never sent to the browser.
+  const [apiKeyDraft, setApiKeyDraft] = useState('')
+  const [baseURLDraft, setBaseURLDraft] = useState('')
   const [drawerError, setDrawerError] = useState('')
   const [drawerNotice, setDrawerNotice] = useState('')
   const [checking, setChecking] = useState(false)
@@ -420,6 +424,10 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     )
     setDrawerError('')
     setDrawerNotice('')
+    // Never prefill the key: the server does not send it back. The endpoint is
+    // shown so the owner can correct it and see where the brain points.
+    setApiKeyDraft('')
+    setBaseURLDraft(brain.account?.base_url || '')
   }
 
   const saveName = async (event: React.FormEvent) => {
@@ -454,12 +462,20 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         const saved = await accountsApi.update(selected.account.id, {
           label: selected.label,
           model_id: model,
+          // Only send what the owner actually changed. An empty key means the
+          // saved one stays as it is.
+          ...(apiKeyDraft.trim() ? { api_key: apiKeyDraft.trim() } : {}),
+          ...(baseURLDraft.trim() !== (selected.account.base_url || '')
+            ? { base_url: baseURLDraft.trim() }
+            : {}),
         })
         setAccounts((old) =>
           old.map((account) => (account.id === saved.id ? saved : account))
         )
         setSelected({ ...selected, label: saved.label, account: saved })
         setModel(saved.model_id || '')
+        setApiKeyDraft('')
+        setBaseURLDraft(saved.base_url || '')
       } else if (selected.cliAgent) {
         const saved = await agentsApi.patch(selected.cliAgent.id, { model_id: model })
         setAgents((old) => (old.map((a) => (a.id === saved.id ? saved : a))))
@@ -570,10 +586,12 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
 
   const dirty = selected
     ? model !==
-      (selected.account?.model_id ||
-        selected.cliAgent?.model_id ||
-        selected.byok?.default_model ||
-        '')
+        (selected.account?.model_id ||
+          selected.cliAgent?.model_id ||
+          selected.byok?.default_model ||
+          '') ||
+      apiKeyDraft.trim() !== '' ||
+      baseURLDraft.trim() !== (selected.account?.base_url || '')
     : false
 
   const closeDrawer = () => {
@@ -757,6 +775,9 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
           <div className="space-y-6">
             <div className="space-y-3 border-t border-border/40 pt-5">
               <h3 className="text-sm font-medium">{t('Connection')}</h3>
+              {/* One status line only. It already reads "Connected" for a verified
+                  brain, so repeating the message right below it said the same
+                  thing twice. */}
               <p className="text-sm text-muted-foreground">{statusText(selected.state)}</p>
               {selected.account && (
                 <div className="space-y-1 text-sm">
@@ -771,12 +792,10 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                     </>
                   ) : isBYOKBrain ? (
                     // A BYOK brain talks to an API endpoint with a key; it has no
-                    // sign-in identity, so asking for an email is meaningless.
+                    // sign-in identity, so asking for an email is meaningless. The
+                    // model is not repeated here: the picker below already shows it.
                     <p className="break-words text-xs leading-5 text-muted-foreground">
                       {t('Connected with your own API key')}
-                      {selected.account.model_id
-                        ? ` · ${selected.account.model_id}`
-                        : ''}
                     </p>
                   ) : (
                     <p className="break-all text-xs leading-5 text-muted-foreground">
@@ -795,11 +814,16 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   </p>
                 </div>
               )}
-              {selected.account?.message && (
-                <p className="break-words text-xs leading-6 text-muted-foreground">
-                  {selected.account.message}
-                </p>
-              )}
+              {/* The account message often restates the status ("Provider
+                  connection verified using …"). Show it only when it carries
+                  something the status line does not: a capacity retry, a rejected
+                  key, an unreachable endpoint. */}
+              {selected.account?.message &&
+                !/^Provider connection verified/i.test(selected.account.message) && (
+                  <p className="break-words text-xs leading-6 text-muted-foreground">
+                    {selected.account.message}
+                  </p>
+                )}
               {selected.account?.quota_retry_at && (
                 <p className="text-xs text-muted-foreground">
                   {t('Next capacity check')}:{' '}
@@ -835,6 +859,40 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
 
             <form onSubmit={saveBrain} className="space-y-5">
               {!selected.account && <p className="text-sm font-medium">{selected.label}</p>}
+              {isBYOKBrain && selected.account && (
+                <div className="space-y-4">
+                  <FormField label={t('API key')} htmlFor="brain-api-key">
+                    <Input
+                      id="brain-api-key"
+                      type="password"
+                      autoComplete="off"
+                      placeholder={
+                        selected.account.api_key_masked
+                          ? `${selected.account.api_key_masked} · ${t('leave empty to keep')}`
+                          : t('Paste the key for this endpoint')
+                      }
+                      value={apiKeyDraft}
+                      onChange={(event) => setApiKeyDraft(event.target.value)}
+                      disabled={busy || !isOwner || selected.account.legacy}
+                    />
+                  </FormField>
+                  <FormField label={t('Endpoint')} htmlFor="brain-base-url">
+                    <Input
+                      id="brain-base-url"
+                      inputMode="url"
+                      placeholder="https://gateway.example.com/v1"
+                      value={baseURLDraft}
+                      onChange={(event) => setBaseURLDraft(event.target.value)}
+                      disabled={busy || !isOwner || selected.account.legacy}
+                    />
+                  </FormField>
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {t(
+                      'Changing the key or endpoint marks this brain unchecked until you verify it.'
+                    )}
+                  </p>
+                </div>
+              )}
               <AccountModelPicker
                 account={selected.account}
                 provider={

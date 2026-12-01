@@ -63,6 +63,15 @@ const accounts = [
     credentials_present: true, state: 'verified', model_id: 'deepseek/deepseek-v4.1-flash',
     agent_id: 'agent_livecc', connection_id: 'conn_livecc',
   },
+  {
+    // An API-key brain: exactly the case that used to show "Google login
+    // required" and could not have its key or endpoint edited.
+    id: 'byok_opencode', label: 'OpenCode', provider: 'opencode', legacy: false,
+    credentials_present: true, state: 'verified',
+    model_id: 'apimurah/deepseek-v4.1-flash-1017',
+    base_url: 'https://apimurah.com/v1', api_key_masked: 'sk-...9ayw',
+    message: 'Provider connection verified using apimurah/deepseek-v4.1-flash-1017',
+  },
 ]
 const agents = [
   { id: 'agent_cuan', name: '@cuan', provider: 'agy', harness: 'agy', status: 'active' },
@@ -180,6 +189,31 @@ try {
     `dialogs=${dialogOpen} errors=${JSON.stringify(consoleErrors.slice(0, 3))}`)
   await page.screenshot({ path: path.join(outputDir, 'agent-settings-drawer-1440.png'), fullPage: false })
   console.log('Saved agent-settings-drawer-1440.png')
+
+  // An API-key brain must be editable in place and must never be described in
+  // Google terms. Its connection details are the whole point of the drawer.
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  await page.getByText('OpenCode', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const byokText = await page.locator('body').innerText()
+  check('A BYOK brain never mentions Google sign-in', !/google login|login google|google sign-in/i.test(byokText))
+  check('A BYOK brain exposes an API key field', (await page.locator('#brain-api-key').count()) === 1)
+  check('A BYOK brain exposes an editable endpoint', (await page.inputValue('#brain-base-url')) === 'https://apimurah.com/v1')
+  check('The saved key is offered as a mask, not a value', (await page.inputValue('#brain-api-key')) === '', 'key field starts empty')
+  const verifiedLine = /Provider connection verified using/i.test(byokText)
+  check('The redundant "verified using …" line is suppressed', !verifiedLine)
+  // Scope to the drawer: the identity form above has its own Save button.
+  const drawerSave = page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/ }).first()
+  check('Save is inert until something actually changes', await drawerSave.isDisabled(), 'no unsaved edit')
+  await page.fill('#brain-base-url', 'https://apimurah.com/v2')
+  await page.waitForTimeout(250)
+  check('Editing the endpoint enables Save', !(await page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/ }).first().isDisabled()))
+  await page.fill('#brain-base-url', 'https://apimurah.com/v1')
+  await page.waitForTimeout(250)
+  check('Reverting the endpoint disables Save again', await page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/ }).first().isDisabled())
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-byok-drawer-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-byok-drawer-1440.png')
   await dctx.close()
 
   // Mobile 390

@@ -36,6 +36,30 @@ func (s *Server) accountOwner(w http.ResponseWriter, r *http.Request) string {
 	return owner.ID
 }
 
+// sanitizeAccounts returns account copies safe to send to a client: the encrypted
+// key never leaves the server, only its masked hint does. Doing it in one place
+// keeps every account response consistent instead of relying on each handler.
+func sanitizeAccounts(accounts []*agent.ProviderAccount) []*agent.ProviderAccount {
+	out := make([]*agent.ProviderAccount, 0, len(accounts))
+	for _, a := range accounts {
+		if a == nil {
+			continue
+		}
+		copied := *a
+		copied.EncryptedAPIKey = ""
+		copied.OwnerID = ""
+		out = append(out, &copied)
+	}
+	return out
+}
+
+func sanitizeAccount(a *agent.ProviderAccount) *agent.ProviderAccount {
+	if a == nil {
+		return nil
+	}
+	return sanitizeAccounts([]*agent.ProviderAccount{a})[0]
+}
+
 func (s *Server) handleListProviderAccounts(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)
 	if owner == "" {
@@ -46,7 +70,7 @@ func (s *Server) handleListProviderAccounts(w http.ResponseWriter, r *http.Reque
 		respondJSONError(w, 500, "Could not load accounts")
 		return
 	}
-	respondJSON(w, 200, map[string]any{"accounts": accounts})
+	respondJSON(w, 200, map[string]any{"accounts": sanitizeAccounts(accounts)})
 }
 func (s *Server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)
@@ -65,7 +89,7 @@ func (s *Server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Requ
 		respondJSONError(w, 400, "Could not create the account. Enter a name of up to 100 characters.")
 		return
 	}
-	respondJSON(w, 201, map[string]any{"account": a})
+	respondJSON(w, 201, map[string]any{"account": sanitizeAccount(a)})
 }
 func (s *Server) handleProviderAccountAuthInit(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)
@@ -121,7 +145,7 @@ func (s *Server) handleProviderAccountAuthCode(w http.ResponseWriter, r *http.Re
 		return
 	}
 	// Successful exchange and provider availability are distinct; quota never discards login.
-	respondJSON(w, 200, map[string]any{"account": a, "credentials_saved": a.CredentialsPresent})
+	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(a), "credentials_saved": a.CredentialsPresent})
 }
 func (s *Server) handleVerifyProviderAccount(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)
@@ -150,7 +174,7 @@ func (s *Server) handleVerifyProviderAccount(w http.ResponseWriter, r *http.Requ
 		respondJSONError(w, 404, "Account is unavailable for verification")
 		return
 	}
-	respondJSON(w, 200, map[string]any{"account": a})
+	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(a)})
 }
 
 func (s *Server) handleProviderAccountFailover(w http.ResponseWriter, r *http.Request) {
@@ -198,7 +222,7 @@ func (s *Server) handleProviderAccountFailover(w http.ResponseWriter, r *http.Re
 			respondJSONError(w, 409, err.Error())
 			return
 		}
-		respondJSON(w, 200, map[string]any{"account": updated})
+		respondJSON(w, 200, map[string]any{"account": sanitizeAccount(updated)})
 		return
 	}
 	if !*req.Enabled {
@@ -207,7 +231,7 @@ func (s *Server) handleProviderAccountFailover(w http.ResponseWriter, r *http.Re
 			respondJSONError(w, 409, "Could not update backup account settings")
 			return
 		}
-		respondJSON(w, 200, map[string]any{"account": profile})
+		respondJSON(w, 200, map[string]any{"account": sanitizeAccount(profile)})
 		return
 	}
 	if s.agentRepo == nil {
@@ -229,7 +253,7 @@ func (s *Server) handleProviderAccountFailover(w http.ResponseWriter, r *http.Re
 		respondJSONError(w, 409, "Could not update backup account settings")
 		return
 	}
-	respondJSON(w, 200, map[string]any{"account": profile})
+	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(profile)})
 }
 
 func (s *Server) handleProviderAccountUsage(w http.ResponseWriter, r *http.Request) {
@@ -330,5 +354,5 @@ func (s *Server) handleUpdateProviderAccountSettings(w http.ResponseWriter, r *h
 			return
 		}
 	}
-	respondJSON(w, 200, map[string]any{"account": updated})
+	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(updated)})
 }

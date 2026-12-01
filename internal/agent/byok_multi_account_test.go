@@ -152,3 +152,75 @@ func TestVerifyBYOKBrainRejectedKeyAsksForKeyNotGoogle(t *testing.T) {
 		t.Fatalf("a rejected key must not be reported as a Google sign-in: %q", verified.Message)
 	}
 }
+
+// Editing one brain's key or endpoint must not touch its sibling, and the old
+// verdict must not survive the change: a rejected key stays "login_required"
+// forever if the edit does not reset the state.
+func TestUpdateBYOKCredentialEditsOneBrainOnly(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	free, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "Aria Free", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := EncryptCredential("sk-free")
+	free.EncryptedAPIKey = k
+	free.BaseURL = "https://free.example.com/v1"
+	if err := SaveProviderAccountCredential(free); err != nil {
+		t.Fatal(err)
+	}
+	paid, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "Paid", "apimurah/flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, _ := EncryptCredential("sk-paid")
+	paid.EncryptedAPIKey = k2
+	paid.BaseURL = "https://paid.example.com/v1"
+	if err := SaveProviderAccountCredential(paid); err != nil {
+		t.Fatal(err)
+	}
+	// Mark the paid brain as rejected, then fix only its key.
+	paid.State = "login_required"
+	if err := saveProviderAccount(paid); err != nil {
+		t.Fatal(err)
+	}
+	newKey := "sk-paid-rotated"
+	newURL := "https://paid2.example.com/v1"
+	updated, err := UpdateBYOKCredential("owner", paid.ID, &newKey, &newURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.State == "login_required" {
+		t.Fatal("a fixed key must not keep the old rejection")
+	}
+	key, base, _, _ := updated.BYOKCredential()
+	if key != newKey || base != newURL {
+		t.Fatalf("edit not applied: key=%q base=%q", key, base)
+	}
+	sibling, _ := GetProviderAccount("owner", free.ID)
+	skey, sbase, _, _ := sibling.BYOKCredential()
+	if skey != "sk-free" || sbase != "https://free.example.com/v1" {
+		t.Fatalf("editing one brain changed its sibling: key=%q base=%q", skey, sbase)
+	}
+}
+
+// Saving a model must not require resending the key, and must not erase it.
+func TestUpdateBYOKCredentialNilLeavesKeyUntouched(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	brain, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "Keep", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k, _ := EncryptCredential("sk-keep")
+	brain.EncryptedAPIKey = k
+	brain.BaseURL = "https://keep.example.com/v1"
+	if err := SaveProviderAccountCredential(brain); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UpdateBYOKCredential("owner", brain.ID, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	key, base, _, _ := brain.BYOKCredential()
+	if key != "sk-keep" || base != "https://keep.example.com/v1" {
+		t.Fatalf("a model-only save erased the credential: key=%q base=%q", key, base)
+	}
+}
