@@ -874,6 +874,28 @@ func TestHasActionableFindingsOrGaps_PartialNegativeAndExpandedInvestigation(t *
 		t.Fatalf("expected clean report without findings to return false")
 	}
 
+	cleanTemuan := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:        "Evaluasi alur checkout",
+			Summary:      "Tidak ada temuan dan proses berjalan tanpa kendala.",
+			CompleteNote: "Tidak perlu perbaikan.",
+		},
+	}
+	if hasActionableFindingsOrGaps(cleanTemuan) {
+		t.Fatalf("expected clean report saying 'Tidak ada temuan' and 'tanpa kendala' to return false")
+	}
+
+	partialTemuan := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:        "Evaluasi alur checkout",
+			Summary:      "Di modul A tidak ada temuan, namun di modul B ditemukan temuan bug validasi.",
+			CompleteNote: "Perlu diperbaiki.",
+		},
+	}
+	if !hasActionableFindingsOrGaps(partialTemuan) {
+		t.Fatalf("expected partial negative with real temuan in module B to return true")
+	}
+
 	// Non-investigation code task with "review" substring in object name must not be misclassified.
 	nonInv := &task.TaskDetailResponse{
 		Task: task.Task{

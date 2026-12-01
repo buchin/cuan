@@ -343,15 +343,26 @@ func TestInboxLifecycleNegativeCasesAndRetainedTaskOutput(t *testing.T) {
 }
 
 func TestInboxLifecycleToolPermissionDeniedRecoversDirectly(t *testing.T) {
-	s, _, call, _ := inboxFixture(t)
+	s, _, call, home := inboxFixture(t)
+	ctx := context.Background()
+	store := project.NewMemoryStore()
+	s.projectSvc = project.NewService(store, nil, "", t.TempDir())
+	if err := store.CreateProject(ctx, &project.Project{
+		ID:            "proj_direct_ctx",
+		Name:          "Direct Context Project",
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	bin := strings.Split(os.Getenv("PATH"), ":")[0]
 	// First invocation simulates denied tool execution. Analysis recovery also simulates repeated denial.
 	// When direct response recovery runs (detected via "Direct coordinator response mode" in prompt),
-	// it answers directly without calling tools.
+	// it captures the prompt and answers directly without calling tools.
 	script := `#!/bin/sh
 printf x >> "$HOME/calls"
 case "$2" in
 *"Direct coordinator response mode"*)
+	printf '%s' "$2" > "$HOME/direct_recovery_prompt"
 	printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"{\"reply\":\"Direct recovered reply after permission denied.\",\"topic_title\":\"\",\"action\":null}"}}'
 	;;
 *)
@@ -373,6 +384,14 @@ esac
 		t.Fatal(err)
 	}
 	waitInboxState(t, s, accepted.Request.RoomID, id, "completed")
+	directPromptBytes, err := os.ReadFile(filepath.Join(home, "direct_recovery_prompt"))
+	if err != nil {
+		t.Fatalf("expected direct recovery prompt to be captured: %v", err)
+	}
+	directPrompt := string(directPromptBytes)
+	if !strings.Contains(directPrompt, "Registered project context") || !strings.Contains(directPrompt, "Direct Context Project") {
+		t.Fatalf("expected direct recovery prompt to include inboxProjectContext, got: %s", directPrompt)
+	}
 	messages, err := s.projectStudioRepo.ListMessagesByRoomID(context.Background(), accepted.Request.RoomID)
 	if err != nil || len(messages) < 2 {
 		t.Fatalf("expected reply message, got err=%v messages=%+v", err, messages)

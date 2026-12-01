@@ -328,8 +328,9 @@ func hasActionableFindingsOrGaps(d *task.TaskDetailResponse) bool {
 	// does not trigger a false positive on the substring "celah".
 	negativeIndicators := []string{
 		"tidak ditemukan celah", "tidak ada celah",
-		"tidak ditemukan kendala", "tidak ada kendala",
-		"tidak ditemukan masalah", "tidak ada masalah",
+		"tidak ditemukan temuan", "tidak ada temuan",
+		"tidak ditemukan kendala", "tidak ada kendala", "tanpa kendala",
+		"tidak ditemukan masalah", "tidak ada masalah", "tanpa masalah",
 		"tidak ada perbaikan yang diperlukan", "tidak perlu perbaikan",
 		"semua berfungsi normal", "seluruh fungsi normal",
 		"berjalan dengan baik tanpa kendala", "berjalan normal tanpa kendala",
