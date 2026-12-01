@@ -168,13 +168,28 @@ try {
   })
   console.log('Saved desktop-opencode-byok.png')
 
-  // CommandCode subscription: the browser-login step must offer a link the user
-  // can reopen even if the popup was blocked (the reported "nothing happens").
+  // CommandCode subscription: the provider only accepts a localhost callback,
+  // so a hosted Cuan defaults this flow to the API key it can use headlessly.
   const ccCard = pageDesktop.locator('button:has-text("CommandCode")')
   await ccCard.click()
   await pageDesktop.waitForTimeout(300)
   const ccSubscriptionTab = pageDesktop.locator('button:has-text("Langganan Resmi")')
   await ccSubscriptionTab.click()
+  await pageDesktop.waitForTimeout(200)
+  await pageDesktop.screenshot({
+    path: path.join(outputDir, 'desktop-commandcode-default.png'),
+    fullPage: false,
+  })
+  console.log('Saved desktop-commandcode-default.png')
+  const ccDefaultText = await pageDesktop.locator('body').innerText()
+  if (!/api key commandcode/i.test(ccDefaultText)) {
+    throw new Error('CommandCode subscription must default to the API key method')
+  }
+  console.log('PASS CommandCode subscription defaults to the API key method')
+
+  // The browser-login step is still reachable and must offer a link the user can
+  // reopen even if the popup was blocked (the reported "nothing happens").
+  await pageDesktop.locator('button:has-text("Batal")').click()
   await pageDesktop.waitForTimeout(200)
   const startButton = pageDesktop.locator('button:has-text("Masuk via Browser")')
   await startButton.click()
@@ -218,10 +233,23 @@ try {
   })
   console.log('Saved mobile-claude-subscription.png')
 
-  // CommandCode browser step at 390px: the sign-in link must remain reachable.
+  // CommandCode at 390px: default API key field must render without overflow.
   await pageMobile.locator('button:has-text("CommandCode")').click()
   await pageMobile.waitForTimeout(300)
   await pageMobile.locator('button:has-text("Langganan Resmi")').click()
+  await pageMobile.waitForTimeout(200)
+  await pageMobile.screenshot({
+    path: path.join(outputDir, 'mobile-commandcode-default.png'),
+    fullPage: false,
+  })
+  console.log('Saved mobile-commandcode-default.png')
+  if (!/api key commandcode/i.test(await pageMobile.locator('body').innerText())) {
+    throw new Error('mobile CommandCode subscription must default to the API key method')
+  }
+  console.log('PASS mobile CommandCode subscription defaults to the API key method')
+
+  // Browser-login step at 390px: the sign-in link must remain reachable.
+  await pageMobile.locator('button:has-text("Batal")').click()
   await pageMobile.waitForTimeout(200)
   await pageMobile.locator('button:has-text("Masuk via Browser")').click()
   await pageMobile.waitForTimeout(500)

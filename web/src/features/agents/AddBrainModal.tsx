@@ -224,6 +224,11 @@ export function AddBrainModal({
       setAuthMethod('byok')
     }
 
+    // CommandCode's browser sign-in only accepts a localhost callback, so it can
+    // never complete when Cuan is hosted away from your browser. Default that
+    // flow to the session token, which Cuan can use headlessly.
+    setCliAuthMethod(activeProvider.harness === 'commandcode' ? 'token' : 'browser')
+
     // Auto-probe provider models in background to pre-populate dropdown
     void aiProvidersApi
       .fetchModels({
@@ -713,15 +718,25 @@ export function AddBrainModal({
               ) : (
                 <div className="space-y-3 rounded-lg border border-border/50 bg-muted/15 p-4">
                   <FormField
-                    label={t('Token Sesi CLI')}
+                    label={
+                      activeProvider.harness === 'commandcode'
+                        ? t('API Key CommandCode')
+                        : t('Token Sesi CLI')
+                    }
                     htmlFor="cli-token"
-                    helperText={t('Tempel token sesi kredensial resmi dari terminal Anda.')}
+                    helperText={
+                      activeProvider.harness === 'commandcode'
+                        ? t(
+                            'Login browser CommandCode hanya menerima callback localhost, jadi tidak bisa selesai dari server. Tempel API key akun Anda (diawali "user_") — ambil dari commandcode.ai atau isi "apiKey" di ~/.commandcode/auth.json di komputer Anda.'
+                          )
+                        : t('Tempel token sesi kredensial resmi dari terminal Anda.')
+                    }
                   >
                     <div className="relative">
                       <Input
                         id="cli-token"
                         type={cliShowToken ? 'text' : 'password'}
-                        placeholder="eyJhbGciOi..."
+                        placeholder={activeProvider.harness === 'commandcode' ? 'user_...' : 'eyJhbGciOi...'}
                         value={cliToken}
                         disabled={busy}
                         onChange={(e) => setCliToken(e.target.value)}
