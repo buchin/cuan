@@ -334,6 +334,14 @@ export function AddBrainModal({
         if (!done.authenticated && !done.verified) {
           throw new Error(done.message || t('CommandCode belum menerima API key tersebut.'))
         }
+        // Registering the brain is what actually makes it usable: without the
+        // agent + connection it is only a signed-in account in the pool list.
+        await agentsApi.connectCLI({
+          name,
+          handle,
+          provider: harness,
+          auth_type: 'subscription',
+        })
         setSuccess(t(`${name} berhasil terhubung ke Brain Cluster!`))
         setTimeout(() => {
           onBrainAdded()
