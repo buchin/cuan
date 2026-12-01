@@ -914,7 +914,12 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			})
 			return true
 		}
-		if profile != nil && profile.FallbackModelID != "" {
+		// An explicit fallback is a fallback from a primary model. With Auto as the
+		// primary there is nothing for it to fall back from, and running this
+		// branch anyway both invented an empty-model route and returned before the
+		// Auto branch below, so a brain configured for Auto silently kept launching
+		// a stale fallback id — the retired one that started this whole failure.
+		if profile != nil && profile.ModelID != "" && profile.FallbackModelID != "" {
 			if blocked {
 				return
 			}
@@ -986,7 +991,18 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			}
 		}
 		if !blocked && profile != nil && profile.AllowModelFallback && usage.Available {
+			// An Auto brain has no primary to fall back from, so a leftover
+			// FallbackModelID is a preference from an older configuration, not a
+			// route this turn may take. Offering it here put a retired id back in
+			// front of the owner every time the catalog was walked.
+			staleFallback := ""
+			if profile.ModelID == "" {
+				staleFallback = profile.FallbackModelID
+			}
 			for _, item := range usage.Models {
+				if agent.NormalizeModelAlias(item.Model) == agent.NormalizeModelAlias(staleFallback) {
+					continue
+				}
 				if (item.Remaining > 0 || item.Remaining == -1) && agent.IsTextModel(item.Model) {
 					addModel(item.Model, item.Remaining)
 				}

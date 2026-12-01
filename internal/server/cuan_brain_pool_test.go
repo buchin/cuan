@@ -843,7 +843,11 @@ func TestInboxRouteFallsBackToBalancedTierNotAlphabetical(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Mirror production: a pinned model plus an explicit fallback, both retired
-	// ids the installed CLI no longer serves, so only the catalog remains.
+	// ids the installed CLI no longer serves, so only the catalog remains. The
+	// primary must be set: a fallback only exists as a fallback *from* a model.
+	if _, err := agent.UpdateProviderAccountSettings(owner, primary.ID, primary.Label, "gemini-3.8-flash-medium"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := agent.SetProviderAccountFallbackModel(owner, primary.ID, "gemini-3.8-flash-high"); err != nil {
 		t.Fatal(err)
 	}
@@ -915,5 +919,85 @@ func TestAutoRouteAttributionNamesBalancedTier(t *testing.T) {
 	agent.DefaultCatalogCache().Set("agy", []agent.ModelInfo{{ID: "solo-model", DisplayName: "Solo"}})
 	if got := autoDefaultModel("agy"); got != "" {
 		t.Fatalf("untiered catalog should not invent a model, got %q", got)
+	}
+}
+
+// A brain configured for Auto must actually launch Auto. A leftover fallback id
+// used to make the route builder take the fallback branch and return before the
+// Auto branch, so the brain silently kept launching a stale fallback model — the
+// retired id that made every turn fail with "invalid model selection".
+func TestAutoBrainDoesNotLaunchRetiredFallback(t *testing.T) {
+	s, _, _, primary, _, home, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	// Primary cleared to Auto, but the fallback of an older configuration remains.
+	if _, err := agent.UpdateProviderAccountSettings(owner, primary.ID, primary.Label, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.SetProviderAccountFallbackModel(owner, primary.ID, "gemini-3.8-flash-high"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.SetProviderAccountModelFallback(owner, primary.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	primary, _ = agent.GetProviderAccount(owner, primary.ID)
+	if primary.ModelID != "" {
+		t.Fatalf("fixture primary should be Auto, got %q", primary.ModelID)
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", Enabled: true}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(context.Context, string, string) agent.AccountModelUsage {
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{
+			{Model: "gemini-4-hydrogen-medium", Remaining: 90},
+		}}
+	}
+
+	routes := s.providerRoutes(context.Background(), owner, facade, home, false)
+	if len(routes) == 0 {
+		t.Fatal("an Auto brain resolved no route at all")
+	}
+	if routes[0].model == "gemini-3.8-flash-high" {
+		t.Fatalf("an Auto brain launched its retired fallback id: %+v", routes[0])
+	}
+	if routes[0].model != "" {
+		t.Fatalf("an Auto brain should launch Auto (no model), got %q", routes[0].model)
+	}
+}
+
+// The gate has to hold even when the stale fallback *is* still in the catalog:
+// the point is that Auto means Auto, not "the fallback of an older setting".
+func TestAutoBrainIgnoresStaleFallbackEvenWhenCatalogHasIt(t *testing.T) {
+	s, _, _, primary, _, home, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	if _, err := agent.SetProviderAccountFallbackModel(owner, primary.ID, "gemini-3.8-flash-high"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.UpdateProviderAccountSettings(owner, primary.ID, primary.Label, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.SetProviderAccountModelFallback(owner, primary.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	primary, _ = agent.GetProviderAccount(owner, primary.ID)
+	if primary.ModelID != "" || primary.FallbackModelID == "" {
+		t.Fatalf("fixture should be Auto with a leftover fallback, got primary=%q fallback=%q", primary.ModelID, primary.FallbackModelID)
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", Enabled: true}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	// The stale fallback id is present in the catalog, so addExact would accept it.
+	fetchInboxModelUsage = func(context.Context, string, string) agent.AccountModelUsage {
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{
+			{Model: "gemini-3.8-flash-high", Remaining: 90},
+			{Model: "gemini-4-hydrogen-medium", Remaining: 90},
+		}}
+	}
+	routes := s.providerRoutes(context.Background(), owner, facade, home, false)
+	for _, r := range routes {
+		if r.model == "gemini-3.8-flash-high" {
+			t.Fatalf("Auto brain fell back to a stale configured id: %+v", routes)
+		}
 	}
 }
