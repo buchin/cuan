@@ -245,6 +245,15 @@ func UpdateBYOKCredential(owner, id string, apiKey, baseURL *string) (*ProviderA
 	if !changed {
 		return a, nil
 	}
+	// Adopt the credential this brain was already using, so the edit leaves the
+	// account self-contained instead of depending on the shared store.
+	if a.EncryptedAPIKey == "" {
+		if key, _, _, _ := a.BYOKCredential(); key != "" {
+			if enc, encErr := EncryptCredential(key); encErr == nil {
+				a.EncryptedAPIKey = enc
+			}
+		}
+	}
 	// The new credential has not been proven yet. Saying so is honest and keeps the
 	// brain out of the pool until a probe or a real turn succeeds.
 	a.State = "unknown"
@@ -514,10 +523,13 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 	}
 	// A brain saved before credentials lived on the account still resolves through
 	// the shared store. Show that credential here too, or the drawer would look
-	// empty and an owner could not correct an endpoint they can see is in use.
-	if a.BaseURL == "" && (strings.HasPrefix(a.ID, "byok_") || IsBYOKProvider(a.Provider)) {
+	// empty and an owner could not see what the brain is actually using. The two
+	// hints are filled independently: an edit may set one and leave the other.
+	if strings.HasPrefix(a.ID, "byok_") || IsBYOKProvider(a.Provider) {
 		if key, base, _, _ := a.BYOKCredential(); key != "" {
-			a.BaseURL = base
+			if a.BaseURL == "" {
+				a.BaseURL = base
+			}
 			if a.APIKeyMasked == "" {
 				a.APIKeyMasked = MaskAPIKey(key)
 			}

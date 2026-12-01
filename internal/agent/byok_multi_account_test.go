@@ -224,3 +224,61 @@ func TestUpdateBYOKCredentialNilLeavesKeyUntouched(t *testing.T) {
 		t.Fatalf("a model-only save erased the credential: key=%q base=%q", key, base)
 	}
 }
+
+// An edit that changes only the endpoint must still show the brain's key in the
+// drawer. Filling the mask only when the endpoint was empty left a brain that had
+// just been edited looking as though it had no credential at all.
+func TestEditedBYOKBrainStillShowsItsKeyMask(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	// The historical layout: the key lives in the shared provider store.
+	enc, err := EncryptCredential("sk-shared-9ayw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := DefaultAIProviderStore().SaveConfig(AIProviderConfig{
+		ID: ProviderOpenCode, Mode: "byok", EncryptedAPIKey: enc,
+		BaseURL: "https://apimurah.com/v1", DefaultModel: "deepseek-flash", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	brain, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Before the edit, the hint is filled from the store.
+	before, err := GetProviderAccount("owner", brain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.APIKeyMasked == "" {
+		t.Fatal("a legacy brain should show the key it is actually using")
+	}
+	url := "https://apimurah.com/v1/"
+	if _, err := UpdateBYOKCredential("owner", brain.ID, nil, &url); err != nil {
+		t.Fatal(err)
+	}
+	after, err := GetProviderAccount("owner", brain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.EncryptedAPIKey == "" {
+		t.Fatal("editing the endpoint should adopt the credential onto the account")
+	}
+	// The hint must also survive when only the shared store holds the key: clear
+	// the account's own copy and read again, which is the legacy layout.
+	after.EncryptedAPIKey = ""
+	if err := saveProviderAccount(after); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := GetProviderAccount("owner", brain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.APIKeyMasked == "" {
+		t.Fatal("an edited brain with a fallback credential must still show its key hint")
+	}
+	key, base, _, _ := after.BYOKCredential()
+	if key != "sk-shared-9ayw" || base != "https://apimurah.com/v1" {
+		t.Fatalf("edit lost the credential: key=%q base=%q", key, base)
+	}
+}
