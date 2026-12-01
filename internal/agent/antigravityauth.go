@@ -462,19 +462,42 @@ func VerifyAntigravityProfile(ctx context.Context, home string, models ...string
 
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "agy", "--print", "Reply with exactly CUAN_AUTH_OK. Do not use tools.", "--print-timeout", "30s")
+	run := func(model string) (string, string, error) {
+		args := []string{"--print", "Reply with exactly CUAN_AUTH_OK. Do not use tools.", "--print-timeout", "30s"}
+		cmd := exec.CommandContext(ctx, "agy", args...)
+		if model != "" {
+			cmd.Args = append(cmd.Args, "--model", model)
+		}
+		cmd.Env = AntigravityProfileEnvironment(home)
+		if home != "" {
+			cmd.Dir = home
+		}
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		return string(out), stderr.String(), err
+	}
+	// The selected model is a preference, not proof of readiness. The CLI's
+	// catalog changes over releases: when the saved model no longer exists in
+	// the installed CLI, the probe fails with "not recognized as a known model"
+	// while the account, its credentials and the provider are all fine. That is
+	// a stale model selection, and reporting it as an outage removed a working
+	// brain from the pool (every agy brain was pinned to a model the CLI had
+	// dropped). Probe the saved model first, then fall back to the provider
+	// default and let a real answer decide readiness.
+	probeModel := ""
 	if len(models) > 0 && IsTextModel(models[0]) {
-		cmd.Args = append(cmd.Args, "--model", models[0])
+		probeModel = models[0]
 	}
-	cmd.Env = AntigravityProfileEnvironment(home)
-	if home != "" {
-		cmd.Dir = home
+	out, stderr, err := run(probeModel)
+	if (err != nil || !strings.Contains(out, "CUAN_AUTH_OK")) && probeModel != "" && modelNotRecognized(stderr+"\n"+out) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		out, stderr, err = run("")
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil || !strings.Contains(string(out), "CUAN_AUTH_OK") {
-		combined := strings.TrimSpace(stderr.String() + "\n" + string(out))
+	if err != nil || !strings.Contains(out, "CUAN_AUTH_OK") {
+		combined := strings.TrimSpace(stderr + "\n" + out)
 		classified := antigravityProbeError(combined)
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) && !strings.Contains(strings.ToLower(classified.Error()), "quota") {
 			return fmt.Errorf("Provider readiness check timed out; saved sign-in is retained: %w", context.DeadlineExceeded)
@@ -482,6 +505,15 @@ func VerifyAntigravityProfile(ctx context.Context, home string, models ...string
 		return classified
 	}
 	return nil
+}
+
+// modelNotRecognized reports whether the CLI rejected the model id itself
+// rather than the account. The installed agent prints this before any inference
+// runs, so it is never evidence about the provider's availability.
+func modelNotRecognized(output string) bool {
+	lower := strings.ToLower(output)
+	return strings.Contains(lower, "invalid model selection") ||
+		strings.Contains(lower, "not recognized as a known model")
 }
 
 // Never return raw CLI output: it can contain account or authorization material.
