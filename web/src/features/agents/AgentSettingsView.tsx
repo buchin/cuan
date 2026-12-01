@@ -126,6 +126,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const [drawerError, setDrawerError] = useState('')
   const [drawerNotice, setDrawerNotice] = useState('')
   const [checking, setChecking] = useState(false)
+  const [policyBusy, setPolicyBusy] = useState(false)
   const [disconnectOpen, setDisconnectOpen] = useState(false)
   const [disconnectBusy, setDisconnectBusy] = useState(false)
   const [terminalLaunching, setTerminalLaunching] = useState<string | null>(null)
@@ -448,6 +449,37 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       setError(t('Could not save the assistant name. Your draft is preserved.'))
     } finally {
       setBusy(false)
+    }
+  }
+
+  const togglePolicy = async (kind: 'failover' | 'model-fallback', enabled: boolean) => {
+    if (!selected?.account || policyBusy) return
+    const accountID = selected.account.id
+    setPolicyBusy(true)
+    setDrawerError('')
+    setDrawerNotice('')
+    try {
+      const saved =
+        kind === 'failover'
+          ? await accountsApi.failover(accountID, enabled)
+          : await accountsApi.modelFallback(accountID, enabled)
+      // Merge onto the account actually selected: the response may arrive after
+      // the drawer switched brains.
+      setAccounts((old) => old.map((item) => (item.id === saved.id ? saved : item)))
+      setSelected((current) =>
+        current?.account?.id === saved.id ? { ...current, account: saved } : current
+      )
+      // These save on change, unlike the form below, so say so: the checkbox is
+      // already the result and the "Save changes" button stays inert.
+      setDrawerNotice(t('Changes saved.'))
+    } catch (err) {
+      setDrawerError(
+        err instanceof Error && err.message
+          ? err.message
+          : t('Could not save this setting. Try again.')
+      )
+    } finally {
+      setPolicyBusy(false)
     }
   }
 
@@ -904,6 +936,44 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                 onChange={setModel}
                 disabled={busy || !isOwner || selected.account?.legacy}
               />
+              {selected.account && !selected.account.legacy && (
+                // Both policies were tucked away under Team -> Agent details, so
+                // finding them here is what an owner expects. They are on by
+                // default; these controls exist to opt out.
+                <div className="space-y-3 border-t border-border/40 pt-5">
+                  <h3 className="text-sm font-medium">{t('Cadangan & pengalihan')}</h3>
+                  <label className="flex cursor-pointer items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-4 w-4 rounded border-border text-primary"
+                      checked={!!selected.account.allow_failover}
+                      disabled={busy || !isOwner || policyBusy}
+                      onChange={(event) => void togglePolicy('failover', event.target.checked)}
+                    />
+                    <span className="min-w-0 text-xs leading-5">
+                      <span className="block font-medium text-foreground">{t('Gunakan sebagai cadangan')}</span>
+                      <span className="block text-muted-foreground">
+                        {t('Otak ini menjawab percakapan saat otak utama kehabisan kuota.')}
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-4 w-4 rounded border-border text-primary"
+                      checked={!!selected.account.allow_model_fallback}
+                      disabled={busy || !isOwner || policyBusy}
+                      onChange={(event) => void togglePolicy('model-fallback', event.target.checked)}
+                    />
+                    <span className="min-w-0 text-xs leading-5">
+                      <span className="block font-medium text-foreground">{t('Ganti model otomatis')}</span>
+                      <span className="block text-muted-foreground">
+                        {t('Pakai model lain di otak ini saat model pilihan kena batas.')}
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              )}
               {drawerError && (
                 <p role="alert" className="text-sm text-destructive">
                   {drawerError}

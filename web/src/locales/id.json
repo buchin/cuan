@@ -2399,5 +2399,11 @@
   "Connected with your own API key": "Terhubung dengan kunci API Anda sendiri",
   "Coding harness agent for interactive terminal and tasks.": "Agen harness coding untuk terminal interaktif dan tugas.",
   "Could not start terminal session for this brain. Try again.": "Tidak bisa memulai sesi terminal untuk otak ini. Coba lagi.",
-  "Starting…": "Memulai…"
+  "Starting…": "Memulai…",
+  "Cadangan & pengalihan": "Cadangan & pengalihan",
+  "Gunakan sebagai cadangan": "Gunakan sebagai cadangan",
+  "Otak ini menjawab percakapan saat otak utama kehabisan kuota.": "Otak ini menjawab percakapan saat otak utama kehabisan kuota.",
+  "Ganti model otomatis": "Ganti model otomatis",
+  "Pakai model lain di otak ini saat model pilihan kena batas.": "Pakai model lain di otak ini saat model pilihan kena batas.",
+  "Could not save this setting. Try again.": "Tidak bisa menyimpan pengaturan ini. Coba lagi."
 }

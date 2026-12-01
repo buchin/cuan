@@ -391,6 +391,12 @@ func EnsureBYOKProviderAccount(owner, providerType, label, model string) (*Provi
 		CredentialsPresent: true,
 		State:              "verified",
 		CreatedAt:          time.Now().UTC(),
+		// A working brain should be usable without the owner hunting for a checkbox.
+		// Both policies are opt-out, not opt-in: a brain that cannot back up and
+		// cannot switch model stops answering the moment one model's quota runs
+		// out, which is exactly what a non-developer reads as "it is broken".
+		AllowFailover:      true,
+		AllowModelFallback: true,
 	}
 	if label != "" {
 		a.Label = label
@@ -504,6 +510,7 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 					State:              "verified",
 					VerifiedAt:         &now,
 					AllowFailover:      true,
+					AllowModelFallback: true,
 					CreatedAt:          cfg.UpdatedAt,
 				}, nil
 			}
@@ -583,8 +590,12 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 		}
 	} else {
 		// Non-Google / BYOK providers (OpenAI, Claude, DeepSeek, Groq, Ollama, etc.)
+		// A brain's own credential counts first: the per-provider store can only
+		// remember one key, so checking it alone reported every second brain of a
+		// provider as having no credentials — and marked it login_required even
+		// though its own key was sitting right there.
 		key, _ := DefaultAIProviderStore().GetDecryptedAPIKey(a.Provider)
-		a.CredentialsPresent = isBYOKProviderConfigured(a.Provider) || key != ""
+		a.CredentialsPresent = a.EncryptedAPIKey != "" || isBYOKProviderConfigured(a.Provider) || key != ""
 		if !a.CredentialsPresent {
 			a.State = "login_required"
 			a.Message = fmt.Sprintf("API key required for %s", a.Label)
@@ -1076,7 +1087,7 @@ func ProviderAccountForConnection(owner, agentID, connectionID string) (*Provide
 	return nil, ErrAccountNotFound
 }
 
-// Backup participation is an explicit owner choice. Primary account binding never changes.
+// Backup participation is a policy flag. Primary account binding never changes.
 func SetProviderAccountFailover(owner, id string, enabled bool) (*ProviderAccount, error) {
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
@@ -1084,8 +1095,16 @@ func SetProviderAccountFailover(owner, id string, enabled bool) (*ProviderAccoun
 	if err != nil {
 		return nil, err
 	}
-	if a.Legacy || (enabled && (!a.CredentialsPresent || a.AgentID == "" || a.ConnectionID == "")) {
+	if a.Legacy {
 		return nil, errors.New("Only connected private accounts can be used as backups")
+	}
+	// Whether a brain may actually serve a given agent is decided when routes are
+	// built, where the agent binding is checked against that agent. Requiring the
+	// binding here made this flag a one-way door: a brain with no persona (every
+	// API-key brain) could be switched off but never on, so an owner who turned it
+	// off could not undo it.
+	if enabled && !a.CredentialsPresent {
+		return nil, errors.New("Complete this brain's sign-in before using it as a backup")
 	}
 	a.AllowFailover = enabled
 	if err := saveProviderAccount(a); err != nil {

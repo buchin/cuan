@@ -71,8 +71,13 @@ const accounts = [
     model_id: 'apimurah/deepseek-v4.1-flash-1017',
     base_url: 'https://apimurah.com/v1', api_key_masked: 'sk-...9ayw',
     message: 'Provider connection verified using apimurah/deepseek-v4.1-flash-1017',
+    allow_failover: true, allow_model_fallback: true,
   },
 ]
+// Policy toggles are asserted to actually reach the API and change the record.
+const policyState = new Map(accounts.map((a) => [a.id, { failover: !!a.allow_failover, modelFallback: !!a.allow_model_fallback }]))
+const policyCalls = []
+
 const agents = [
   { id: 'agent_cuan', name: '@cuan', provider: 'agy', harness: 'agy', status: 'active' },
   { id: 'agent_livecc', name: 'CommandCode Agent', provider: 'commandcode', harness: 'commandcode', connection_id: 'conn_livecc', status: 'active', model_id: 'deepseek/deepseek-v4.1-flash' },
@@ -115,7 +120,30 @@ const server = await createServer({
             const found = accounts.find((a) => a.id === id) || accounts[0]
             return json({ account: found })
           }
-          if (url.startsWith('/api/v1/provider-accounts')) return json({ accounts })
+          if (url.match(/\/provider-accounts\/[^/]+\/(failover|model-fallback)$/)) {
+            const parts = url.split('?')[0].split('/')
+            const id = parts[4]
+            const kind = parts[5]
+            const body = await new Promise((resolve) => {
+              let raw = ''
+              req.on('data', (chunk) => { raw += chunk })
+              req.on('end', () => resolve(raw ? JSON.parse(raw) : {}))
+            })
+            const state = policyState.get(id) || { failover: false, modelFallback: false }
+            if (kind === 'failover') state.failover = !!body.enabled
+            else state.modelFallback = !!body.enabled
+            policyState.set(id, state)
+            policyCalls.push({ id, kind, enabled: !!body.enabled })
+            const found = accounts.find((a) => a.id === id) || accounts[0]
+            return json({
+              account: {
+                ...found,
+                allow_failover: state.failover,
+                allow_model_fallback: state.modelFallback,
+              },
+            })
+          }
+          if (url.startsWith('/api/v1/provider-accounts')) return json({ accounts: accounts.map((a) => ({ ...a, ...(policyState.get(a.id) ? { allow_failover: policyState.get(a.id).failover, allow_model_fallback: policyState.get(a.id).modelFallback } : {}) })) })
           if (url.startsWith('/api/v1/ai/providers')) return json({ status: 'success', providers: [] })
           if (url.startsWith('/api/v1/agents')) return json({ status: 'success', agents, count: agents.length })
           if (url === '/' || url.startsWith('/?')) {
@@ -212,6 +240,45 @@ try {
   await page.fill('#brain-base-url', 'https://apimurah.com/v1')
   await page.waitForTimeout(250)
   check('Reverting the endpoint disables Save again', await page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/ }).first().isDisabled())
+  // The two policies used to live only under Team -> Agent details. They belong in
+  // the brain drawer, they default on, and turning one off must actually persist.
+  const failoverBox = page.getByRole('checkbox', { name: /Gunakan sebagai cadangan|Use as backup/ })
+  const fallbackBox = page.getByRole('checkbox', { name: /Ganti model otomatis|Allow model fallback/ })
+  check('Backup policy is shown in the brain drawer', (await failoverBox.count()) === 1)
+  check('Model fallback policy is shown in the brain drawer', (await fallbackBox.count()) === 1)
+  check('Both policies default to on for a BYOK brain',
+    (await failoverBox.isChecked()) && (await fallbackBox.isChecked()))
+
+  // A controlled checkbox only flips after the API answers, so click and wait
+  // for the saved state instead of asserting the DOM immediately.
+  await failoverBox.click()
+  await page.waitForFunction(
+    () => {
+      const box = document.querySelector('input[type=checkbox]')
+      return box && !box.checked
+    },
+    null,
+    { timeout: 5000 },
+  ).catch(() => {})
+  check('Turning backup off reaches the API',
+    policyCalls.some((c) => c.kind === 'failover' && c.enabled === false),
+    JSON.stringify(policyCalls))
+  check('The checkbox reflects the saved state', !(await failoverBox.isChecked()))
+
+  await failoverBox.click()
+  await page.waitForFunction(
+    () => {
+      const box = document.querySelector('input[type=checkbox]')
+      return box && box.checked
+    },
+    null,
+    { timeout: 5000 },
+  ).catch(() => {})
+  check('Turning backup back on is allowed',
+    policyCalls.some((c) => c.kind === 'failover' && c.enabled === true),
+    'this used to fail with 409 for every API-key brain')
+  check('Backup is on again', await failoverBox.isChecked())
+
   await page.screenshot({ path: path.join(outputDir, 'agent-settings-byok-drawer-1440.png'), fullPage: false })
   console.log('Saved agent-settings-byok-drawer-1440.png')
   await dctx.close()

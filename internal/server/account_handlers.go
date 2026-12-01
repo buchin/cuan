@@ -238,15 +238,22 @@ func (s *Server) handleProviderAccountFailover(w http.ResponseWriter, r *http.Re
 		respondJSONError(w, 503, "Agent list is unavailable")
 		return
 	}
-	registered, err := s.agentRepo.GetAgentByID(r.Context(), profile.AgentID)
-	isCuanFacade := err == nil && registered != nil && (registered.ID == db.AgentIDCuan || registered.Name == db.DefaultAgentHandle || registered.Name == "@cuan")
-	if err != nil || registered == nil || (!isCuanFacade && registered.ConnectionID != profile.ConnectionID) {
-		respondJSONError(w, 409, "Account connection does not match its agent")
-		return
-	}
-	if _, err := s.ownedAgentProfileHome(r.Context(), owner, registered); err != nil {
-		respondJSONError(w, 409, "Account connection is unavailable")
-		return
+	// A brain with its own persona must still prove that persona is intact. A brain
+	// without one — every API-key brain — has no connection to compare, and its
+	// route eligibility is decided per agent when routes are built. Requiring a
+	// binding here refused every enable attempt with 409 while the disable path
+	// succeeded, so the checkbox could only ever be turned off.
+	if profile.AgentID != "" || profile.ConnectionID != "" {
+		registered, err := s.agentRepo.GetAgentByID(r.Context(), profile.AgentID)
+		isCuanFacade := err == nil && registered != nil && (registered.ID == db.AgentIDCuan || registered.Name == db.DefaultAgentHandle || registered.Name == "@cuan")
+		if err != nil || registered == nil || (!isCuanFacade && registered.ConnectionID != profile.ConnectionID) {
+			respondJSONError(w, 409, "Account connection does not match its agent")
+			return
+		}
+		if _, err := s.ownedAgentProfileHome(r.Context(), owner, registered); err != nil {
+			respondJSONError(w, 409, "Account connection is unavailable")
+			return
+		}
 	}
 	profile, err = setPolicy(owner, id, *req.Enabled)
 	if err != nil {
