@@ -644,11 +644,17 @@ var detectOpenCodeHarness = func() agent.HarnessBinaryStatus {
 	return agent.DefaultBinaryManager().DetectHarness(agent.HarnessOpenCode)
 }
 
+// detectHarnessBinary resolves an installed harness CLI. It is a variable so
+// routing tests can prove fail-closed paths without depending on host installs.
+var detectHarnessBinary = func(harness string) agent.HarnessBinaryStatus {
+	return agent.DefaultBinaryManager().DetectHarness(harness)
+}
+
 // resolveHarnessBinary returns the installed path of a harness CLI, or "" when
 // it is missing. Detection is shared so a brain never launches a binary that
 // Cuan reports as unavailable.
 func resolveHarnessBinary(harness string) string {
-	status := agent.DefaultBinaryManager().DetectHarness(harness)
+	status := detectHarnessBinary(harness)
 	if !status.Installed {
 		return ""
 	}
