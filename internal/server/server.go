@@ -51,6 +51,8 @@ type Server struct {
 	releaseObservations         sync.Map
 	broadcastUnsubscribes       sync.Map
 	deployCancels               sync.Map
+	deployEnqueueLocks          sync.Map
+	deployWatchLastErr          sync.Map
 	scopeAuditNext              atomic.Int64
 	inboxDeliveryDiagnosticNext atomic.Int64
 	extensions                  *extensionSDK.Registry

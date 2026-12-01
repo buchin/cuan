@@ -342,6 +342,7 @@ func main() {
 	srv.StartGitHubRecovery(inboxCtx)
 	srv.StartRunnerSupervisor(inboxCtx)
 	srv.ReconcileActiveProjectDeployments(inboxCtx)
+	srv.StartDeployBranchWatch(inboxCtx)
 	srv.StartProactiveWatchdog(inboxCtx)
 	go server.EnsureRuntimePrerequisites(inboxCtx)
 
