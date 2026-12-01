@@ -34,13 +34,21 @@ type ProviderAccount struct {
 	Label              string               `json:"label"`
 	Email              string               `json:"email,omitempty"`
 	Provider           string               `json:"provider"`
-	Legacy             bool                 `json:"legacy"`
-	CredentialsPresent bool                 `json:"credentials_present"`
-	State              string               `json:"state"`
-	Message            string               `json:"message,omitempty"`
-	LastCheckedAt      *time.Time           `json:"last_checked_at,omitempty"`
-	VerifiedAt         *time.Time           `json:"verified_at,omitempty"`
-	CreatedAt          time.Time            `json:"created_at"`
+	// BaseURL is the API-key brain's own endpoint. It lives on the account, not
+	// on the per-provider config, so two brains of the same provider can point at
+	// two different gateways instead of overwriting each other.
+	BaseURL string `json:"base_url,omitempty"`
+	// EncryptedAPIKey is this brain's own credential. Storing it here is what
+	// lets a provider own more than one account; the per-provider store remains
+	// the single-account fallback for older records.
+	EncryptedAPIKey    string     `json:"encrypted_api_key,omitempty"`
+	Legacy             bool       `json:"legacy"`
+	CredentialsPresent bool       `json:"credentials_present"`
+	State              string     `json:"state"`
+	Message            string     `json:"message,omitempty"`
+	LastCheckedAt      *time.Time `json:"last_checked_at,omitempty"`
+	VerifiedAt         *time.Time `json:"verified_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
 }
 
 type storedProviderAccount struct {
@@ -94,13 +102,17 @@ func saveProviderAccount(a *ProviderAccount) error {
 		return err
 	}
 	_ = os.MkdirAll(filepath.Join(dir, "home"), 0700)
-	if strings.HasPrefix(a.ID, "byok_") {
-		pType := strings.TrimPrefix(a.ID, "byok_")
-		cfg := DefaultAIProviderStore().GetConfig(pType)
-		if a.ModelID != "" {
+	if strings.HasPrefix(a.ID, "byok_") && a.Provider != "" && a.ModelID != "" {
+		// Mirror the chosen model into the per-provider store only when this is the
+		// provider's single brain. With several brains that shared write made the
+		// last one saved win, so both brains ran whatever model had been picked most
+		// recently. The provider comes from the field, never parsed off the id: a
+		// second brain's id carries a label suffix, not a provider name.
+		if IsSoleBYOKBrain(a.OwnerID, a.Provider) {
+			cfg := DefaultAIProviderStore().GetConfig(a.Provider)
 			cfg.DefaultModel = a.ModelID
+			_ = DefaultAIProviderStore().SaveConfig(cfg)
 		}
-		_ = DefaultAIProviderStore().SaveConfig(cfg)
 	}
 	data, err := json.Marshal(storedProviderAccount{ProviderAccount: *a, Owner: a.OwnerID})
 	if err != nil {
@@ -128,16 +140,135 @@ func saveProviderAccount(a *ProviderAccount) error {
 	return os.Rename(tmp, filepath.Join(dir, "account.json"))
 }
 
+// byokAccountIDFor builds the account id for an API-key brain. Two brains of one
+// provider must be able to coexist, so a label becomes part of the id; the bare
+// byok_<provider> id is kept only for the label-less historical path and for
+// legacy records already on disk.
+func byokAccountIDFor(providerType, label string) string {
+	pType := strings.ToLower(strings.TrimSpace(providerType))
+	slug := slugifyLabel(label)
+	// A label that is just the provider's own name keeps the historical id, so
+	// every record already on disk stays addressable and the first brain of a
+	// provider is still "byok_opencode" rather than "byok_opencode_opencode".
+	if slug == "" || slug == pType {
+		return "byok_" + pType
+	}
+	return "byok_" + pType + "_" + slug
+}
+
+// slugifyLabel turns a display name into the lowercase token allowed in an
+// account id (accountIDPattern accepts [a-zA-Z0-9_-]).
+func slugifyLabel(label string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(label)) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			lastDash = false
+		case r == '-' || r == '_' || r == ' ' || r == '.' || r == '@':
+			if !lastDash && b.Len() > 0 {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+// BYOKCredential returns an API-key brain's own key and endpoint. A brain that
+// stores its credential on the account wins; otherwise this is the historical
+// single-account layout where the key lives in the per-provider store. Callers
+// must use this instead of reading the provider store directly, or two brains of
+// one provider would run with whichever key was saved last.
+func (a *ProviderAccount) BYOKCredential() (apiKey, baseURL, model, providerType string) {
+	if a == nil {
+		return "", "", "", ""
+	}
+	providerType = strings.ToLower(strings.TrimSpace(a.Provider))
+	model = a.ModelID
+	if key, err := DecryptCredential(a.EncryptedAPIKey); err == nil && key != "" {
+		return key, strings.TrimRight(strings.TrimSpace(a.BaseURL), "/"), model, providerType
+	}
+	// Legacy record: fall back to the per-provider store.
+	cfg := DefaultAIProviderStore().GetConfig(providerType)
+	key, _ := DefaultAIProviderStore().GetDecryptedAPIKey(providerType)
+	if model == "" {
+		model = cfg.DefaultModel
+	}
+	return key, strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"), model, providerType
+}
+
+// SaveProviderAccountCredential persists an account's own key and endpoint. It
+// is the write side of BYOKCredential and the reason two brains of one provider
+// can disagree about their gateway without erasing each other.
+func SaveProviderAccountCredential(a *ProviderAccount) error {
+	if a == nil || a.ID == "" {
+		return errors.New("an account is required")
+	}
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	stored, err := GetProviderAccount(a.OwnerID, a.ID)
+	if err != nil {
+		return err
+	}
+	stored.EncryptedAPIKey = a.EncryptedAPIKey
+	stored.BaseURL = strings.TrimSpace(a.BaseURL)
+	if a.ModelID != "" {
+		stored.ModelID = a.ModelID
+	}
+	stored.CredentialsPresent = stored.EncryptedAPIKey != "" || stored.CredentialsPresent
+	if stored.State == "" || stored.State == "login_required" {
+		now := time.Now().UTC()
+		stored.State = "verified"
+		stored.VerifiedAt = &now
+		stored.Message = "Provider connection verified"
+	}
+	return saveProviderAccount(stored)
+}
+
+// IsSoleBYOKBrain reports whether this provider has exactly one API-key brain for
+// the owner. Only then may the shared per-provider store be overwritten: with
+// several brains that write would erase whichever credential was saved last.
+// It reads the account directory directly, so it is cheap enough to call on every
+// save and never takes the profile mutex its callers already hold.
+func IsSoleBYOKBrain(owner, providerType string) bool {
+	pType := strings.ToLower(strings.TrimSpace(providerType))
+	if pType == "" {
+		return false
+	}
+	entries, err := os.ReadDir(accountRoot())
+	if err != nil {
+		return true
+	}
+	count := 0
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "byok_") {
+			continue
+		}
+		a, err := GetProviderAccount(owner, entry.Name())
+		if err != nil || a.Legacy || strings.ToLower(a.Provider) != pType {
+			continue
+		}
+		count++
+		if count > 1 {
+			return false
+		}
+	}
+	return true
+}
+
 // EnsureBYOKProviderAccount materializes the account record for an API-key
-// brain (e.g. byok_opencode). The provider store already holds the credential;
-// this record is what lets the brain keep its label, model and agent binding
-// across restarts instead of being reconstructed with a default label.
+// brain. A provider may own several brains (two OpenCode gateways, say), so the
+// account id is derived from the label and only falls back to the historical
+// byok_<provider> when no label is given. Using the bare provider id for every
+// call is what made a second brain silently overwrite the first.
 func EnsureBYOKProviderAccount(owner, providerType, label, model string) (*ProviderAccount, error) {
 	pType := strings.ToLower(strings.TrimSpace(providerType))
 	if owner == "" || pType == "" {
 		return nil, errors.New("an owner and provider are required")
 	}
-	id := "byok_" + pType
+	id := byokAccountIDFor(pType, label)
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
 	if existing, err := GetProviderAccount(owner, id); err == nil && existing != nil && !existing.Legacy {

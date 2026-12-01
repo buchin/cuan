@@ -570,22 +570,31 @@ func prepareCustomHarnessBrainEnv(harness string, brain *agent.ProviderAccount, 
 	if provider == "" {
 		return
 	}
-	store := agent.DefaultAIProviderStore()
-	cfg := store.GetConfig(provider)
-	apiKey, _ := store.GetDecryptedAPIKey(provider)
+	// Read the key and endpoint from the brain itself, not from the per-provider
+	// store: a provider may own several brains (a free gateway and a paid one), and
+	// the store only remembers one. The account's own credential wins; a legacy
+	// record without one still resolves through the store.
+	apiKey, baseURL, brainModel, _ := brain.BYOKCredential()
+	cfg := agent.DefaultAIProviderStore().GetConfig(provider)
 	// A subscription brain keeps its credential in its own HOME and must not be
 	// handed a store key that belongs to a different account.
 	if apiKey == "" {
 		return
 	}
+	if baseURL == "" {
+		baseURL = cfg.BaseURL
+	}
 	model := brain.ExecutionModelID()
+	if model == "" {
+		model = brainModel
+	}
 	if model == "" {
 		model = cfg.DefaultModel
 	}
-	if err := agent.PrepareHarnessCustomConfig(harness, home, apiKey, cfg.BaseURL, model, 128000); err != nil {
+	if err := agent.PrepareHarnessCustomConfig(harness, home, apiKey, baseURL, model, 128000); err != nil {
 		return
 	}
-	for _, item := range agent.HarnessCustomEnv(harness, apiKey, cfg.BaseURL, model, home, 128000) {
+	for _, item := range agent.HarnessCustomEnv(harness, apiKey, baseURL, model, home, 128000) {
 		if key, value, ok := strings.Cut(item, "="); ok {
 			env[key] = value
 		}

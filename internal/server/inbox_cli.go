@@ -702,15 +702,27 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		case "grok":
 			provider = agent.ProviderGrok
 		}
+		// Resolve the key and endpoint from the brain that owns this route, not from
+		// the per-provider store: a provider may hold several brains (a free
+		// gateway and a paid one), and the store only remembers one of them.
+		accountID, _ := ctx.Value(inboxProviderAccountTraceKey{}).(string)
+		owner, _ := ctx.Value(tasteMemberKey{}).(string)
+		var brain *agent.ProviderAccount
+		if accountID != "" && owner != "" {
+			brain, _ = agent.GetProviderAccount(owner, accountID)
+		}
+		key, baseURL, brainModel, _ := brain.BYOKCredential()
 		cfg := store.GetConfig(provider)
-		key, _ := store.GetDecryptedAPIKey(provider)
 		model, _ := ctx.Value(inboxModelKey{}).(string)
+		if model == "" || model == "default" {
+			model = brainModel
+		}
 		if model == "" || model == "default" {
 			model = cfg.DefaultModel
 		}
-		if key != "" && cfg.BaseURL != "" {
-			if err := agent.PrepareHarnessCustomConfig(binary, home, key, cfg.BaseURL, model, 128000); err == nil {
-				profileEnv = append(profileEnv, agent.HarnessCustomEnv(binary, key, cfg.BaseURL, model, home, 128000)...)
+		if key != "" && baseURL != "" {
+			if err := agent.PrepareHarnessCustomConfig(binary, home, key, baseURL, model, 128000); err == nil {
+				profileEnv = append(profileEnv, agent.HarnessCustomEnv(binary, key, baseURL, model, home, 128000)...)
 			}
 		}
 	}

@@ -1101,28 +1101,35 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 			respondJSONError(w, http.StatusInternalServerError, "Failed to protect credential")
 			return
 		}
-		if s.AIProviderStore() != nil {
-			_ = s.AIProviderStore().SaveConfig(agent.AIProviderConfig{
-				ID:              provider,
-				Mode:            "byok",
-				EncryptedAPIKey: encryptedToken,
-				BaseURL:         strings.TrimSpace(req.BaseURL),
-				DefaultModel:    modelID,
-				Enabled:         true,
-			})
-		}
-		// Materialize the API-key brain as an account so it survives restarts with
-		// its label, model and agent binding instead of a reconstructed default.
-		// Every BYOK provider is a brain candidate (DeepSeek, OpenRouter, Groq,
-		// Ollama included); limiting this to providers with a harness left those
-		// keys stored but absent from the brain pool. CommandCode is included too:
-		// it has its own runtime, so a key must give it a brain the same way.
+		// The credential and endpoint are stored on this brain's own account. A
+		// provider may own several brains — a free gateway and a paid one, for
+		// example — and the per-provider store can only remember one of them, so
+		// saving there made the second brain silently replace the first. The store
+		// is still updated when this is the provider's only brain, so older readers
+		// and the single-account layout keep working.
 		modelHint := ""
 		if req.ModelID != "" && req.ModelID != "default" {
 			modelHint = req.ModelID
 		}
 		if byokAccount, accErr := agent.EnsureBYOKProviderAccount(ownerID, provider, name, modelHint); accErr == nil && byokAccount != nil {
-			profile = byokAccount
+			byokAccount.EncryptedAPIKey = encryptedToken
+			byokAccount.BaseURL = strings.TrimSpace(req.BaseURL)
+			if modelHint != "" {
+				byokAccount.ModelID = modelHint
+			}
+			if err := agent.SaveProviderAccountCredential(byokAccount); err == nil {
+				profile = byokAccount
+			}
+			if s.AIProviderStore() != nil && agent.IsSoleBYOKBrain(ownerID, provider) {
+				_ = s.AIProviderStore().SaveConfig(agent.AIProviderConfig{
+					ID:              provider,
+					Mode:            "byok",
+					EncryptedAPIKey: encryptedToken,
+					BaseURL:         strings.TrimSpace(req.BaseURL),
+					DefaultModel:    modelID,
+					Enabled:         true,
+				})
+			}
 		}
 	} else if isCLIHarness && (req.AuthType == "subscription" || req.SessionToken == "") {
 		// Subscription connect: no token to encrypt; CLI handles auth. CommandCode
