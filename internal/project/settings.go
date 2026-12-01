@@ -38,6 +38,41 @@ func (s Settings) IsAutoDeployEnabled() bool {
 	return *s.AutoDeploy
 }
 
+// HasPublicationChannel reports whether the project can actually publish a
+// revision: it needs somewhere to push (a repository) or something that deploys
+// (a deploy script).
+func HasPublicationChannel(metadata json.RawMessage, repoURL, localPath string) bool {
+	if strings.TrimSpace(repoURL) != "" {
+		return true
+	}
+	return strings.TrimSpace(EffectiveDeployScript(metadata, localPath)) != ""
+}
+
+// AutoDeployApplies reports whether auto-deploy is a real, satisfiable obligation
+// for this project.
+//
+// An explicit decision is always honoured: if the owner set auto_deploy or
+// declared a publish stage, they asked for deployment and a project with no
+// channel will correctly block for want of a receipt.
+//
+// The *default* is different. auto_deploy defaults to on when unset, and that
+// default silently imposed deployment evidence on projects that cannot publish at
+// all — the seeded Default project has no repository and no deploy script, so its
+// work could never complete regardless of quality. An obligation nobody asked for
+// is dropped when there is no channel to satisfy it.
+//
+// The claim and the completion gate must both use this, or a task is claimed
+// expecting a deployment and then blocked for lacking one.
+func AutoDeployApplies(metadata json.RawMessage, explicit, deployDenied, autoDeploy bool, repoURL, localPath string) bool {
+	if deployDenied || !autoDeploy {
+		return false
+	}
+	if explicit {
+		return true
+	}
+	return HasPublicationChannel(metadata, repoURL, localPath)
+}
+
 type UpdateSettingsRequest struct {
 	Name              string    `json:"name"`
 	Goal              string    `json:"goal"`

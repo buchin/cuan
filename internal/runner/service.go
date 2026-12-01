@@ -457,20 +457,13 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 		// a declaration the saved project setting still governs the claim, so a
 		// frozen approval snapshot is never replaced by current defaults.
 		autoDeploy := settings.IsAutoDeployEnabled() && !limits.DenyDeploy
-		if task.StagesDeclared(t.RequiredStages) {
+		declared := task.StagesDeclared(t.RequiredStages)
+		if declared {
 			autoDeploy = task.RequiresPublish(t.RequiredStages) && !limits.DenyDeploy
 		}
-		// Auto-deploy is a promise to publish and then prove the live revision.
-		// A project with no repository and no deploy script has no publication
-		// channel at all, so the obligation is unsatisfiable: every code task would
-		// end blocked waiting on deployment evidence ("Report text is not deployment
-		// evidence"). The seeded Default project is exactly this case — it defaults
-		// to auto-deploy on, so work there could never complete. A project that has
-		// either a repository or a deploy script keeps its configured behaviour.
-		deployScript := project.EffectiveDeployScript(p.Metadata, p.LocalPath)
-		if autoDeploy && strings.TrimSpace(p.RepoURL) == "" && strings.TrimSpace(deployScript) == "" {
-			autoDeploy = false
-		}
+		// An explicit decision is honoured; the silent default is not imposed on a
+		// project with no publication channel. See project.AutoDeployApplies.
+		autoDeploy = project.AutoDeployApplies(p.Metadata, declared || settings.AutoDeploy != nil, limits.DenyDeploy, autoDeploy, p.RepoURL, p.LocalPath)
 		resp.AutoDeploy = autoDeploy
 		resp.Environment = settings.Environment
 		resp.DeployScript = project.EffectiveDeployScript(p.Metadata, p.LocalPath)
