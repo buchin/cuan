@@ -71,6 +71,24 @@ func SortModelsForUse(ids []string) {
 	})
 }
 
+// CatalogModelIDs returns the model ids the provider's published catalog holds,
+// or nil when the catalog has not been probed. It exists so callers never embed
+// a model id they only know from this build: the catalog is the release the user
+// actually runs.
+func CatalogModelIDs(provider string) []string {
+	models, ok := DefaultCatalogCache().Get(provider)
+	if !ok {
+		return nil
+	}
+	ids := make([]string, 0, len(models))
+	for _, m := range models {
+		if m.ID != "" {
+			ids = append(ids, m.ID)
+		}
+	}
+	return ids
+}
+
 // BalancedModelID reports the preferred model among ids, or "" when the ids do
 // not describe a tiered family and the caller should keep its own choice.
 func BalancedModelID(ids []string) string {

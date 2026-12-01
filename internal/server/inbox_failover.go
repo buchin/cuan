@@ -47,11 +47,22 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 	normHarness := db.NormalizeHarness(registered.Harness, registered.Provider)
 	// brainStep records the brain that actually produced the reply. It is emitted
 	// on success only, so it cannot name a route that failed before answering.
+	//
+	// An Auto route names no model, and the CLI does not report which model it
+	// picked (agy's init event omits it). Falling back to the bare brand
+	// ("Antigravity") told the owner nothing at the exact moment they needed to
+	// know which brain answered, and dropped the model tier that the picker and
+	// the cooldown ledger both work with. Name the provider's balanced tier
+	// instead: it is the documented default of an Auto route, so the label stays
+	// truthful and specific.
 	brainStep := func(provider, model string) {
 		if step == nil {
 			return
 		}
 		name := agent.ModelDisplayName(provider, model)
+		if name == "" && autoDefaultModel(provider) != "" {
+			name = agent.ModelDisplayName(provider, autoDefaultModel(provider))
+		}
 		if name == "" {
 			name = agent.HarnessDisplayName(provider)
 		}
@@ -350,6 +361,14 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		step("capacity_wait", "Waiting for available AI capacity.")
 	}
 	return "", inboxQuotaNoBackup
+}
+
+// autoDefaultModel is the model an Auto route is expected to select. It is read
+// from the provider's published catalog, never from a hardcoded id: the id this
+// used to name was later dropped by the installed CLI. An empty result means the
+// provider has no tiered catalog to describe, so the caller keeps its own label.
+func autoDefaultModel(provider string) string {
+	return agent.BalancedModelID(agent.CatalogModelIDs(provider))
 }
 
 // isRetryableReplyFailure reports failures where the brain ran and finished but

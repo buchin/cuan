@@ -891,3 +891,29 @@ func TestInboxRouteFallsBackToBalancedTierNotAlphabetical(t *testing.T) {
 		t.Fatalf("catalog fallback picked %q, want the balanced tier gemini-4-hydrogen-medium", routes[0].model)
 	}
 }
+
+// An Auto route names no model, and agy does not report which model it picked
+// (its init event omits the model). Attribution must still name the model, not
+// the bare brand: "Dijawab oleh Antigravity" hides exactly the fact an owner
+// needs when a brain starts misbehaving. The provider's balanced tier is the
+// documented Auto default, so it is a truthful, specific label.
+func TestAutoRouteAttributionNamesBalancedTier(t *testing.T) {
+	if got := autoDefaultModel("agy"); got != "" && !strings.Contains(got, "-") {
+		t.Fatalf("unexpected auto default %q", got)
+	}
+	// Simulate the agy catalog this build actually sees.
+	agent.DefaultCatalogCache().Set("agy", []agent.ModelInfo{
+		{ID: "gemini-4-hydrogen-high", DisplayName: "Gemini 4 Hydrogen (High)"},
+		{ID: "gemini-4-hydrogen-low", DisplayName: "Gemini 4 Hydrogen (Low)"},
+		{ID: "gemini-4-hydrogen-medium", DisplayName: "Gemini 4 Hydrogen (Medium)"},
+		{ID: "gemini-4-hydrogen-xhigh", DisplayName: "Gemini 4 Hydrogen (XHigh)"},
+	})
+	if got := autoDefaultModel("agy"); got != "gemini-4-hydrogen-medium" {
+		t.Fatalf("auto default = %q, want the balanced tier", got)
+	}
+	// An untiered catalog keeps the brand: there is no model to name.
+	agent.DefaultCatalogCache().Set("agy", []agent.ModelInfo{{ID: "solo-model", DisplayName: "Solo"}})
+	if got := autoDefaultModel("agy"); got != "" {
+		t.Fatalf("untiered catalog should not invent a model, got %q", got)
+	}
+}

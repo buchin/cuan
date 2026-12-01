@@ -460,17 +460,12 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		} else if coordinator && formatRepair {
 			args = append(args, "--json-schema", inboxCoordinatorSchema)
 		}
-		// A route that names no model means "let the CLI choose" (Auto). Naming a
-		// model here was actively harmful: the hardcoded id was later dropped from
-		// the installed CLI's catalog, so every such turn died with "invalid model
-		// selection" before inference ran. The provider's own default is the one
-		// value guaranteed to exist in the release that is actually installed.
-		model, _ := ctx.Value(inboxModelKey{}).(string)
-		if model == "gemini-1.5-pro" || model == "gemini-1.5-flash" || model == "gemini-3.8-flash-high" || model == "gemini-3.8-flash-medium" || model == "gemini-3.8-flash-low" {
-			// Legacy aliases: fall back to Auto instead of pinning a retired id.
-			model = ""
-		}
-		if agent.IsTextModel(model) {
+		// Never pin a model here. A pinned id is a promise about a catalog this
+		// build cannot see: the id that used to be hardcoded was later dropped by
+		// the installed CLI, so every such turn died with "invalid model selection"
+		// before inference ran. An empty --model (Auto) is the only choice that
+		// survives a release, and the provider's own default is what runs.
+		if model, _ := ctx.Value(inboxModelKey{}).(string); agent.IsTextModel(model) {
 			args = append(args, "--model", model)
 		}
 	case "commandcode":
