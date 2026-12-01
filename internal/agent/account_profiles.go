@@ -38,10 +38,13 @@ type ProviderAccount struct {
 	// on the per-provider config, so two brains of the same provider can point at
 	// two different gateways instead of overwriting each other.
 	BaseURL string `json:"base_url,omitempty"`
-	// EncryptedAPIKey is this brain's own credential. Storing it here is what
-	// lets a provider own more than one account; the per-provider store remains
-	// the single-account fallback for older records.
-	EncryptedAPIKey    string     `json:"encrypted_api_key,omitempty"`
+	// EncryptedAPIKey is this brain's own credential. It must persist to disk (an
+	// account keeps it there), but it must never reach an API response: the account
+	// handlers serialize a sanitized copy that drops it and shows APIKeyMasked.
+	EncryptedAPIKey string `json:"encrypted_api_key,omitempty"`
+	// APIKeyMasked is a display-only hint ("sk-…9ayw"), computed on read so the
+	// owner can tell two brains apart without exposing either key.
+	APIKeyMasked       string     `json:"api_key_masked,omitempty"`
 	Legacy             bool       `json:"legacy"`
 	CredentialsPresent bool       `json:"credentials_present"`
 	State              string     `json:"state"`
@@ -114,7 +117,11 @@ func saveProviderAccount(a *ProviderAccount) error {
 			_ = DefaultAIProviderStore().SaveConfig(cfg)
 		}
 	}
-	data, err := json.Marshal(storedProviderAccount{ProviderAccount: *a, Owner: a.OwnerID})
+	// APIKeyMasked is derived on read; persisting it would freeze a stale hint after
+	// the key changes.
+	stored := *a
+	stored.APIKeyMasked = ""
+	data, err := json.Marshal(storedProviderAccount{ProviderAccount: stored, Owner: a.OwnerID})
 	if err != nil {
 		return err
 	}
@@ -197,6 +204,59 @@ func (a *ProviderAccount) BYOKCredential() (apiKey, baseURL, model, providerType
 		model = cfg.DefaultModel
 	}
 	return key, strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"), model, providerType
+}
+
+// UpdateBYOKCredential edits an API-key brain's key and/or endpoint. A nil field
+// means "leave it alone", so saving a model never rewrites the credential.
+// Changing either one invalidates the old verdict: a previous key rejection must
+// not keep the brain out of the pool after the owner fixed the key.
+func UpdateBYOKCredential(owner, id string, apiKey, baseURL *string) (*ProviderAccount, error) {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return nil, err
+	}
+	if a.Legacy {
+		return nil, errors.New("Legacy connection settings are managed by the server")
+	}
+	if !strings.HasPrefix(a.ID, "byok_") && !IsBYOKProvider(a.Provider) {
+		return nil, errors.New("This brain does not use an API key")
+	}
+	changed := false
+	if apiKey != nil {
+		if key := strings.TrimSpace(*apiKey); key != "" {
+			enc, encErr := EncryptCredential(key)
+			if encErr != nil {
+				return nil, errors.New("The key could not be protected")
+			}
+			a.EncryptedAPIKey = enc
+			changed = true
+		}
+	}
+	if baseURL != nil {
+		url := strings.TrimRight(strings.TrimSpace(*baseURL), "/")
+		if url != "" && !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+			return nil, errors.New("Enter an endpoint starting with http:// or https://")
+		}
+		a.BaseURL = url
+		changed = true
+	}
+	if !changed {
+		return a, nil
+	}
+	// The new credential has not been proven yet. Saying so is honest and keeps the
+	// brain out of the pool until a probe or a real turn succeeds.
+	a.State = "unknown"
+	a.Message = "New connection details saved. Check the connection to verify them."
+	a.VerifiedAt = nil
+	a.QuotaRetryAt = nil
+	a.CredentialsPresent = a.EncryptedAPIKey != ""
+	a.ModelCooldowns = map[string]time.Time{}
+	if err := saveProviderAccount(a); err != nil {
+		return nil, err
+	}
+	return a, nil
 }
 
 // SaveProviderAccountCredential persists an account's own key and endpoint. It
@@ -447,6 +507,11 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 	}
 	a := stored.ProviderAccount
 	a.OwnerID = stored.Owner
+	// A display hint only, derived from this brain's own key. Two API-key brains of
+	// one provider are otherwise indistinguishable in the UI.
+	if key, err := DecryptCredential(a.EncryptedAPIKey); err == nil && key != "" {
+		a.APIKeyMasked = MaskAPIKey(key)
+	}
 	if a.Provider == "agy" || a.Provider == "antigravity" || (a.Provider == "google" && !strings.HasPrefix(a.ID, "byok_")) {
 		if a.Email == "" {
 			a.Email = extractAccountEmail(filepath.Join(dir, "home"))
@@ -525,6 +590,11 @@ func ListProviderAccounts(owner string) ([]*ProviderAccount, error) {
 				continue
 			}
 			if a, err := GetProviderAccount(owner, entry.Name()); err == nil {
+				// A record left on disk by an older build may name an API-only
+				// provider. It is not a brain and must not be listed as one.
+				if !ProviderCanRunTasks(a.Provider) {
+					continue
+				}
 				result = append(result, a)
 				seenIDs[a.ID] = true
 			}
@@ -533,9 +603,13 @@ func ListProviderAccounts(owner string) ([]*ProviderAccount, error) {
 		return nil, err
 	}
 
-	// Also discover configured BYOK providers in AIProviderStore
+	// Also discover configured BYOK providers in AIProviderStore.
+	// Only agent harnesses are listed. DeepSeek, OpenRouter, Groq and Ollama are
+	// API-key providers, not brains: they have no runtime, so they must never be
+	// offered as one. Their key stays in the provider store and is used as the
+	// endpoint behind a harness brain.
 	if owner != "" {
-		for _, pType := range []string{ProviderOpenAI, ProviderAnthropic, "google", ProviderDeepSeek, ProviderGroq, ProviderOpenRouter, ProviderOllama, ProviderGrok, ProviderOpenCode, ProviderCommandCode} {
+		for _, pType := range []string{ProviderOpenAI, ProviderAnthropic, "google", ProviderGrok, ProviderOpenCode, ProviderCommandCode} {
 			byokID := "byok_" + pType
 			if seenIDs[byokID] {
 				continue

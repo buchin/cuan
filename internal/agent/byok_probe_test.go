@@ -7,12 +7,15 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-// A stored BYOK key must always be a usable brain. Production showed a saved
-// OpenCode key with no account record, so the pool answered "capacity full".
-func TestListProviderAccountsMaterializesBYOKBrain(t *testing.T) {
+// A stored API key for a plain endpoint provider must NOT be materialised as a
+// brain. DeepSeek, OpenRouter, Groq and Ollama have no agent runtime, so listing
+// them as brains offered work they could never do. The key stays in the provider
+// store and is used as the endpoint behind a harness brain instead.
+func TestListProviderAccountsDoesNotMaterializeEndpointProviderAsBrain(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	enc, err := EncryptCredential("fixture-key")
 	if err != nil {
@@ -33,17 +36,31 @@ func TestListProviderAccountsMaterializesBYOKBrain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var found *ProviderAccount
 	for _, a := range accounts {
-		if a.ID == "byok_deepseek" {
-			found = a
+		if strings.HasPrefix(a.ID, "byok_"+ProviderDeepSeek) {
+			t.Fatalf("an endpoint-only provider was listed as a brain: %+v", a)
 		}
 	}
-	if found == nil {
-		t.Fatalf("stored key was not materialized as a brain: %+v", accounts)
+	// The key is untouched and still usable as an endpoint.
+	if _, keyErr := DefaultAIProviderStore().GetDecryptedAPIKey(ProviderDeepSeek); keyErr != nil {
+		t.Fatalf("the stored key must survive: %v", keyErr)
 	}
-	if !found.CredentialsPresent || found.State == "login_required" {
-		t.Fatalf("materialized brain is not usable: %+v", found)
+}
+
+// A record left on disk by an older build must also stay hidden, not just
+// newly-created ones.
+func TestListProviderAccountsHidesLegacyEndpointBrain(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	SeedLegacyBYOKAccountForTest("owner", ProviderDeepSeek, "DeepSeek", "deepseek-chat")
+
+	accounts, err := ListProviderAccounts("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range accounts {
+		if strings.HasPrefix(a.ID, "byok_"+ProviderDeepSeek) {
+			t.Fatalf("a legacy endpoint-only brain is still listed: %+v", a)
+		}
 	}
 }
 

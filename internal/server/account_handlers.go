@@ -299,6 +299,11 @@ func (s *Server) handleUpdateProviderAccountSettings(w http.ResponseWriter, r *h
 	var input struct {
 		Label string `json:"label"`
 		Model string `json:"model_id"`
+		// An API-key brain can point somewhere else: a new key or a different
+		// gateway is a normal edit, not a reconnect. Both are optional so the model
+		// picker keeps working without touching the credential.
+		APIKey  *string `json:"api_key,omitempty"`
+		BaseURL *string `json:"base_url,omitempty"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input) != nil {
 		respondJSONError(w, 400, "Enter valid brain settings")
@@ -308,6 +313,14 @@ func (s *Server) handleUpdateProviderAccountSettings(w http.ResponseWriter, r *h
 	if err != nil {
 		respondJSONError(w, 400, err.Error())
 		return
+	}
+	if input.APIKey != nil || input.BaseURL != nil {
+		changed, credErr := agent.UpdateBYOKCredential(owner, id, input.APIKey, input.BaseURL)
+		if credErr != nil {
+			respondJSONError(w, 400, credErr.Error())
+			return
+		}
+		updated = changed
 	}
 	if updated.State == "quota_limited" && updated.ModelID != "" {
 		usage := fetchSettingsModelUsage(r.Context(), owner, id)
