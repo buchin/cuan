@@ -641,11 +641,16 @@ func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAcco
 		a.AllowModelFallback = current.AllowModelFallback
 		a.ModelCooldowns = current.ModelCooldowns
 		if probeErr == nil && a.ModelCooldowns != nil {
-			delete(a.ModelCooldowns, model)
-			delete(a.ModelCooldowns, NormalizeModelAlias(model))
-			if model == "" {
-				delete(a.ModelCooldowns, "")
-			}
+			// A readiness probe runs real inference in this brain's own HOME, so a
+			// success is fresh proof the account can answer right now. An Antigravity
+			// quota is account-wide (every model reports the same remaining
+			// percentage), so a model cooldown is only a time-based backoff after an
+			// account-level refusal — never evidence that this specific model is
+			// dead. Clearing only the configured model's key left every working
+			// catalog model cooled from one old exhaustion event: verify kept
+			// passing while the pool still had no usable route, and retrying the
+			// message changed nothing. A passing probe clears the whole backoff.
+			a.ModelCooldowns = map[string]time.Time{}
 		}
 		a.AgentID = current.AgentID
 		a.ConnectionID = current.ConnectionID

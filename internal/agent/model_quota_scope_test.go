@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -67,5 +69,67 @@ func TestModelQuotaResetKeepsOtherModelUsableInNativePool(t *testing.T) {
 			release()
 		}
 		t.Fatal("cooled Auto route admitted", err)
+	}
+}
+
+// A readiness probe runs real inference in the brain's own HOME, so a pass is
+// fresh proof the account can answer now. Antigravity quota is account-wide, so
+// a model cooldown is only a backoff after an account-level refusal. Clearing
+// just the configured model's key left every working catalog model of that same
+// brain cooled from one old exhaustion event: verify kept passing while the pool
+// still had no usable route, and retrying the message changed nothing.
+func TestVerifyClearsAccountWideCooldownsAfterPassingProbe(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	p, err := CreateProviderAccount("owner", "Cooled brain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := ProviderAccountHome("owner", p.ID)
+	if err := os.MkdirAll(AntigravityConfigDirPath(home), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(AntigravityCredentialsFilePath(home), []byte(`{"token":{"access_token":"fixture-verification-token"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.State = "unknown"
+	if err := saveProviderAccount(p); err != nil {
+		t.Fatal(err)
+	}
+	// The configured model is a retired id the CLI no longer accepts; the working
+	// models are separate catalog ids, all left in a long backoff.
+	if _, err = UpdateProviderAccountSettings("owner", p.ID, p.Label, "gemini-3.8-flash-medium"); err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{"gemini-3.8-flash-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium"} {
+		if err = RecordProviderModelQuotaWithDuration("owner", p.ID, model, 20*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	bin := t.TempDir()
+	// Reject the retired id exactly like the real CLI; answer every other model.
+	script := `#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "gemini-3.8-flash-medium" ]; then
+    echo 'error: invalid model selection: model gemini-3.8-flash-medium is not recognized as a known model or custom model in settings' >&2
+    exit 1
+  fi
+done
+echo CUAN_AUTH_OK
+`
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	verified, err := VerifyProviderAccount(context.Background(), "owner", p.ID)
+	if err != nil || verified.State != "verified" {
+		t.Fatalf("a stale model id was reported as an outage: %+v %v", verified, err)
+	}
+	now := time.Now()
+	for model, until := range verified.ModelCooldowns {
+		if until.After(now) {
+			t.Fatalf("passing probe left %q cooled until %s; the pool still has no route", model, until)
+		}
 	}
 }

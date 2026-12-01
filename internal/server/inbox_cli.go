@@ -179,11 +179,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	// read-only even though it arrives under its own context key. The non-native
 	// harness branch needs that fact to know the attempt can be replayed safely.
 	readOnlyAttempt := directCoordinator || formatRepair || toolFreeReview
-	if !snapshotReview {
-		model, _ := ctx.Value(inboxModelKey{}).(string)
-		if model == "" || model == "gemini-1.5-pro" || model == "gemini-1.5-flash" || model == "gemini-3.8-flash-high" {
-			ctx = context.WithValue(ctx, inboxModelKey{}, "gemini-3.8-flash-medium")
-		}
+	// Never pin a retired model id here. An empty model means Auto, and Auto is
+	// what survives a CLI release that drops the id this build knows about.
+	if model, _ := ctx.Value(inboxModelKey{}).(string); model == "gemini-1.5-pro" || model == "gemini-1.5-flash" || model == "gemini-3.8-flash-high" || model == "gemini-3.8-flash-medium" || model == "gemini-3.8-flash-low" {
+		ctx = context.WithValue(ctx, inboxModelKey{}, "")
 	}
 	parentStageContext := ctx
 	if formatRepair {
@@ -461,15 +460,15 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		} else if coordinator && formatRepair {
 			args = append(args, "--json-schema", inboxCoordinatorSchema)
 		}
+		// A route that names no model means "let the CLI choose" (Auto). Naming a
+		// model here was actively harmful: the hardcoded id was later dropped from
+		// the installed CLI's catalog, so every such turn died with "invalid model
+		// selection" before inference ran. The provider's own default is the one
+		// value guaranteed to exist in the release that is actually installed.
 		model, _ := ctx.Value(inboxModelKey{}).(string)
-		if !snapshotReview {
-			if model == "" || model == "gemini-1.5-pro" || model == "gemini-1.5-flash" || model == "gemini-3.8-flash-high" {
-				model = "gemini-3.8-flash-medium"
-			}
-		} else {
-			if model == "" || model == "gemini-1.5-pro" || model == "gemini-1.5-flash" {
-				model = "gemini-3.8-flash-high"
-			}
+		if model == "gemini-1.5-pro" || model == "gemini-1.5-flash" || model == "gemini-3.8-flash-high" || model == "gemini-3.8-flash-medium" || model == "gemini-3.8-flash-low" {
+			// Legacy aliases: fall back to Auto instead of pinning a retired id.
+			model = ""
 		}
 		if agent.IsTextModel(model) {
 			args = append(args, "--model", model)
