@@ -640,3 +640,20 @@ func TestCreateAgentDefaultsToAutoModel(t *testing.T) {
 		t.Fatal("new agents must not be born on a retired model id")
 	}
 }
+
+// Clearing a model through the API must actually clear it. Ignoring an explicit
+// empty model_id left a retired id in place, so an owner who set an agent to Auto
+// kept launching a model its CLI no longer serves.
+func TestUpdateAgentCanClearModelToAuto(t *testing.T) {
+	agent, err := (&CreateAgentInput{Name: "Pinned Agent", ModelID: "gemini-1.5-pro"}).ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := ""
+	if err := (&UpdateAgentInput{ModelID: &empty}).ApplyTo(agent); err != nil {
+		t.Fatal(err)
+	}
+	if agent.ModelID != "" {
+		t.Fatalf("explicit empty model_id was ignored; still %q", agent.ModelID)
+	}
+}

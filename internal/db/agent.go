@@ -445,7 +445,10 @@ func (in *UpdateAgentInput) ApplyTo(agent *Agent) error {
 	if in.SystemPrompt != nil {
 		agent.SystemPrompt = strings.TrimSpace(*in.SystemPrompt)
 	}
-	if in.ModelID != nil && strings.TrimSpace(*in.ModelID) != "" {
+	// An explicit empty model_id means Auto. Ignoring it made Auto unreachable
+	// through the API: clearing a retired id appeared to save while the old value
+	// stayed, so the agent kept launching a model its CLI no longer serves.
+	if in.ModelID != nil {
 		agent.ModelID = strings.TrimSpace(*in.ModelID)
 	}
 	if in.FallbackModelID != nil {
