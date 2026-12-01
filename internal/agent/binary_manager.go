@@ -86,6 +86,7 @@ var (
 	binaryManagerMu      sync.Mutex
 	defaultBinaryManager *BinaryManager
 	binaryManagerHome    string
+	processStartPath     = os.Getenv("PATH")
 )
 
 // DefaultBinaryManager returns the manager for the current user-space bin dir.
@@ -192,15 +193,21 @@ func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 			return status
 		}
 
-		// Check standard user directories if not found in PATH
+		// Check user-local directories under the active ConfigHome first; only fall
+		// back to hardcoded host-wide paths when PATH has not been isolated/overridden
+		// (e.g. by tests using t.Setenv("PATH", t.TempDir())).
 		candidates := []string{
 			filepath.Join(m.BinDir(), name),
 			filepath.Join(ConfigHome(), ".opencode", "bin", name),
-			"/home/dev/.local/bin/" + name,
-			"/home/ubuntu/.local/bin/" + name,
-			"/home/ubuntu/.opencode/bin/" + name,
-			"/usr/local/bin/" + name,
-			"/usr/bin/" + name,
+		}
+		if os.Getenv("PATH") == processStartPath {
+			candidates = append(candidates,
+				"/home/dev/.local/bin/"+name,
+				"/home/ubuntu/.local/bin/"+name,
+				"/home/ubuntu/.opencode/bin/"+name,
+				"/usr/local/bin/"+name,
+				"/usr/bin/"+name,
+			)
 		}
 		for _, c := range candidates {
 			if fi, err := os.Stat(c); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && IsRealAgentCLI(c) {

@@ -278,3 +278,18 @@ func TestBinaryManager_VersionProbeIsCachedAndSingleFlight(t *testing.T) {
 		t.Fatalf("expected exactly one --version probe, ran %d times", runs)
 	}
 }
+
+// When a caller or test isolates HOME and PATH, DetectHarness must not leak
+// host-installed binaries from hardcoded directories like /home/ubuntu/.local/bin.
+func TestDetectHarness_RespectsIsolatedPATH(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+
+	mgr := DefaultBinaryManager()
+	for _, h := range []string{HarnessClaude, HarnessCodex, HarnessGrok, HarnessOpenCode, HarnessAGY, HarnessCommandCode} {
+		st := mgr.DetectHarness(h)
+		if st.Installed {
+			t.Fatalf("isolated DetectHarness(%q) leaked host binary %q", h, st.Path)
+		}
+	}
+}
