@@ -336,12 +336,23 @@ export function AddBrainModal({
       // Browser login flow
       const session = await agentsApi.authInit(harness)
       if (!session.session_id) throw new Error(t(`Sesi login ${name} tidak tersedia.`))
-      setCliSessionId(session.session_id)
-      setCliAuthUrl(session.auth_url || '')
-      setCliStep('browser')
-      if (session.auth_url) {
-        window.open(session.auth_url, '_blank', 'noopener,noreferrer')
+      // No sign-in link means the server could not start the CLI login (for
+      // example the CommandCode CLI is not installed on the server). Say why
+      // instead of advancing to a dead "finish login" screen that does nothing.
+      if (!session.auth_url) {
+        setCliStep('init')
+        setError(
+          session.message ||
+            t(
+              `Server belum bisa memulai login ${activeProvider.name}. Pastikan CLI ${activeProvider.name} terpasang di server, lalu coba lagi.`
+            )
+        )
+        return
       }
+      setCliSessionId(session.session_id)
+      setCliAuthUrl(session.auth_url)
+      setCliStep('browser')
+      window.open(session.auth_url, '_blank', 'noopener,noreferrer')
     } catch (err) {
       setError(err instanceof Error ? err.message : t(`Gagal memulai login ${activeProvider.name}.`))
     } finally {

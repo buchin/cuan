@@ -477,7 +477,12 @@ func (s *Server) handleInstallHarnessBinary(w http.ResponseWriter, r *http.Reque
 // bmInstallerAvailable reports whether Cuan can install this harness from a
 // verified source instead of writing a stand-in script.
 func bmInstallerAvailable(name string) bool {
-	return strings.EqualFold(strings.TrimSpace(name), agent.HarnessOpenCode)
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case agent.HarnessOpenCode, agent.HarnessCommandCode:
+		return true
+	default:
+		return false
+	}
 }
 
 // handleGetAgentProvider returns the AI provider and model binding for a specific agent.

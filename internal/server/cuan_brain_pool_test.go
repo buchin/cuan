@@ -808,4 +808,24 @@ func TestCuanFailsOverFromNonNativeBrainOnCreditRefusal(t *testing.T) {
 	if strings.Contains(strings.Join(trace, "\n"), "insufficient credits") {
 		t.Fatalf("provider credit diagnostic leaked into the turn: %v", trace)
 	}
+
+	// The room's "coba lagi" button sends the message back through the
+	// reconciliation stage, which is a tool-free attempt. That path used to
+	// treat any nonzero exit as "may have done work" and refused to fail over,
+	// so retrying a credit-refused message failed the same way every time even
+	// though another brain had room.
+	var retryTrace []string
+	retryOut, retryFailure := s.executeInboxWithFailover(context.WithValue(context.Background(), inboxRetryReconcileKey{}, true),
+		owner, facade, "Re-evaluate the saved message", "", "", false, func(k, v string) {
+			retryTrace = append(retryTrace, k+":"+v)
+		})
+	if retryFailure != "" {
+		t.Fatalf("retry (reconciliation) refused to fail over: %q trace=%v", retryFailure, retryTrace)
+	}
+	if !strings.Contains(retryOut, "Claude answered this turn") {
+		t.Fatalf("retry did not reach the healthy brain, got %q trace=%v", retryOut, retryTrace)
+	}
+	if strings.Contains(retryFailure, "cannot be safely repeated") {
+		t.Fatalf("retry still reported an unrepeatable turn: %q", retryFailure)
+	}
 }

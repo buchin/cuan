@@ -317,6 +317,17 @@ func (m *BinaryManager) InstallBinary(ctx context.Context, harness string) (*Har
 		return &status, nil
 	}
 
+	if name == HarnessCommandCode {
+		// CommandCode is the official npm CLI; install it into the user-space bin
+		// so a server can provision the brain without an operator running the
+		// vendor installer by hand.
+		status, err := InstallCommandCodeBinary(ctx, 5*time.Minute)
+		if err != nil {
+			return nil, err
+		}
+		return &status, nil
+	}
+
 	// A stand-in script would make a brain look installed while it can never do
 	// real work, so these harnesses are only installed from an official source.
 	// Until then the installer must say so instead of faking a binary.

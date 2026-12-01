@@ -228,6 +228,25 @@ func TestBinaryManager_CommandCodeIsSupported(t *testing.T) {
 	}
 }
 
+// CommandCode ships as an npm package; when the host has no npm the installer
+// must say so plainly instead of reporting "unsupported harness" or faking a
+// binary. A server without mp/npm cannot run the CommandCode brain.
+func TestInstallCommandCodeWithoutNpmFailsClearly(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // no npm, no commandcode
+	mgr := NewBinaryManager()
+	_, err := mgr.InstallBinary(context.Background(), HarnessCommandCode)
+	if err == nil {
+		t.Fatal("expected a clear failure when npm is unavailable")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "npm") {
+		t.Fatalf("failure must name the missing npm runtime, got %q", err)
+	}
+	if strings.Contains(strings.ToLower(err.Error()), "unsupported") {
+		t.Fatalf("commandcode must not be reported as an unsupported harness: %q", err)
+	}
+}
+
 // The catalog renders per request, so repeated detection must not fork a probe
 // each time and concurrent detection must not stampede the same binary.
 func TestBinaryManager_VersionProbeIsCachedAndSingleFlight(t *testing.T) {
