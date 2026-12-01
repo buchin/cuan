@@ -1,12 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -135,9 +137,21 @@ func gitRemoteBranchHead(ctx context.Context, repoDir, branch string) (string, e
 	cmd := exec.CommandContext(ctx, "git", "ls-remote", "origin", ref)
 	cmd.Dir = repoDir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", err
+		// The reason matters to the operator: an unreadable remote is a broken
+		// deployment path, not a transient git hiccup. Never leak a credential
+		// from the remote URL into the log while saying so.
+		detail := redactGitCredentials(strings.TrimSpace(stderr.String()))
+		if len(detail) > 200 {
+			detail = detail[:200]
+		}
+		if detail == "" {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: %s", err, detail)
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
@@ -146,6 +160,18 @@ func gitRemoteBranchHead(ctx context.Context, repoDir, branch string) (string, e
 		}
 	}
 	return "", fmt.Errorf("origin has no branch %s", branch)
+}
+
+var (
+	gitURLCredentialPattern = regexp.MustCompile(`://[^/@\s]*@`)
+	gitTokenPattern         = regexp.MustCompile(`(ghp_|github_pat_|gho_|glpat-)[A-Za-z0-9_]+`)
+)
+
+// redactGitCredentials removes user:password pairs and bearer tokens from git
+// output before it reaches a log line.
+func redactGitCredentials(text string) string {
+	text = gitURLCredentialPattern.ReplaceAllString(text, "://***@")
+	return gitTokenPattern.ReplaceAllString(text, "***")
 }
 
 // deployBranchNeedsDeployment decides whether a branch head still needs a

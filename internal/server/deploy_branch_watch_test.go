@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -397,6 +398,39 @@ func TestReconcileDeployBranchesRequiresExplicitConsent(t *testing.T) {
 		s.reconcileDeployBranches(context.Background())
 		if deps := deploymentsFor(t, s, projectID); len(deps) != 0 {
 			t.Fatalf("metadata %s: watcher deployed %d time(s) without explicit auto deploy", metadata, len(deps))
+		}
+	}
+}
+
+// An unreadable remote is a broken deployment path and the log must say why,
+// without copying a credential out of the remote URL.
+func TestGitRemoteBranchHeadExplainsUnreadableRemote(t *testing.T) {
+	dir := t.TempDir()
+	gitRun(t, "", "init", "-b", "main", dir)
+	gitRun(t, dir, "remote", "add", "origin", "https://x-access-token:ghp_secretvalue123@127.0.0.1:1/owner/repo.git")
+
+	_, err := gitRemoteBranchHead(context.Background(), dir, "main")
+	if err == nil {
+		t.Fatal("expected an error for an unreachable remote")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "127.0.0.1") {
+		t.Fatalf("error does not explain the failure: %q", msg)
+	}
+	if strings.Contains(msg, "ghp_secretvalue123") || strings.Contains(msg, "x-access-token") {
+		t.Fatalf("error leaked the credential: %q", msg)
+	}
+}
+
+func TestRedactGitCredentials(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"fatal: https://user:pass@github.com/o/r.git not found", "fatal: https://***@github.com/o/r.git not found"},
+		{"https://x-access-token:ghp_abcdef123456@github.com/o/r.git", "https://***@github.com/o/r.git"},
+		{"token ghp_abcdef123456 rejected", "token *** rejected"},
+		{"https://github.com/o/r.git", "https://github.com/o/r.git"},
+	} {
+		if got := redactGitCredentials(tc.in); got != tc.want {
+			t.Errorf("redact(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
