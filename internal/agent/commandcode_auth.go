@@ -238,11 +238,26 @@ func ForwardCommandCodeCallback(id string, values url.Values) error {
 		return errors.New("CommandCode login session is not ready")
 	}
 	values.Del("session_id")
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Get("http://127.0.0.1:" + strconv.Itoa(port) + "/callback?" + values.Encode())
+	// The CLI's localhost callback listens for a POST form submission only;
+	// a GET is answered with 405 Method Not Allowed, which used to surface to
+	// the browser as a 502 and dead-ended the whole sign-in. Forward the
+	// provider's query parameters as a POST form instead.
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).PostForm(
+		"http://127.0.0.1:"+strconv.Itoa(port)+"/callback",
+		values,
+	)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	// 405 means the listener did not accept the request at all — the exact
+	// dead-end this bridge used to hit by GETting. A 4xx for bad/stale provider
+	// parameters is the listener answering normally, and the real sign-in is
+	// verified from the brain HOME afterwards, so it is not a bridge failure.
+	// A 5xx means the listener itself is broken.
+	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode >= 500 {
+		return fmt.Errorf("CommandCode login callback failed to answer the sign-in (HTTP %d)", resp.StatusCode)
+	}
 	return nil
 }
 func CompleteCommandCodeAuth(id, owner string, authenticated, verified bool, message string) (*CommandCodeAuthSession, error) {
