@@ -109,6 +109,15 @@ func (sb *SocketBridge) SocketPath() string {
 	return sb.socketPath
 }
 
+// ClientCount reports how many clients are attached to the session right now.
+// A project terminal is persistent by design, so this is the only evidence that
+// somebody still owns the worker serving it.
+func (sb *SocketBridge) ClientCount() int {
+	sb.mu.Lock()
+	defer sb.mu.Unlock()
+	return len(sb.conns)
+}
+
 // Close closes the Unix socket listener and unlinks the socket file.
 func (sb *SocketBridge) Close() error {
 	sb.mu.Lock()
@@ -181,6 +190,14 @@ func (sb *SocketBridge) handleConnection(conn net.Conn) {
 		}
 	}
 
+	// The two directions must never wait on each other. A quiet PTY leaves the
+	// writer parked on an empty output channel, so when the client goes away the
+	// reader has to stop the writer directly; waiting only on `done` while the
+	// subscriber is still attached deadlocked both loops. Every disconnect of a
+	// silent terminal then leaked its connection and two goroutines for the
+	// lifetime of the worker, which is how one project worker accumulated
+	// thousands of established connections to its own socket.
+	clientGone := make(chan struct{})
 	done := make(chan struct{})
 
 	// Goroutine 1: PTY -> Client
@@ -190,6 +207,8 @@ func (sb *SocketBridge) handleConnection(conn net.Conn) {
 		for {
 			select {
 			case <-sb.closeChan:
+				return
+			case <-clientGone:
 				return
 			case <-sub.CloseChan:
 				return
@@ -327,6 +346,8 @@ func (sb *SocketBridge) handleConnection(conn net.Conn) {
 		}
 	}
 
+	// Stop the writer before waiting for it: this direction is finished.
+	close(clientGone)
 	<-done
 }
 

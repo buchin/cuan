@@ -121,3 +121,27 @@ separate. Completed archives retain the original bytes for diagnostics and are
 excluded from heartbeat scans. Read an archived native result as execution
 evidence, not as task acceptance. Files are private and can contain task content;
 never echo raw payloads into user-facing chat or diagnostic tool output.
+
+## Detached project terminals
+
+An interactive project terminal is served by its own detached worker process
+(`worker-project`) over a Unix socket, so it survives a web deployment and a
+closed browser tab. That socket is the only ownership the worker has, and it has
+to be honoured in both directions:
+
+- A client that disconnects from a silent terminal releases its connection
+  immediately. The bridge previously left its writer parked on an empty output
+  channel while the reader waited for it to finish, so every disconnect of a quiet
+  terminal leaked a connection and two goroutines. Workers then accumulated
+  thousands of established sockets to themselves and never looked idle again.
+- A worker with no attached client and no terminal activity for longer than
+  `CUAN_PROJECT_TERMINAL_IDLE_TIMEOUT` (default 12h; `0`, `off` or `none` disables)
+  releases itself through the same cleanup as an explicit termination: the PTY
+  group, socket, pid file and metadata all go with it. Reattaching starts a fresh
+  worker; only the scrollback is lost.
+
+Idle release exists because nothing else owned these processes. Before it, a
+worker whose tab was closed kept its agent, and whatever build that agent had
+started, running for days on the host that also serves production. Attached
+clients always win: a worker with a client is never released, however quiet the
+agent is, and any output or input restarts the idle clock.
