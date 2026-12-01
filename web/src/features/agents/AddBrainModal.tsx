@@ -326,7 +326,9 @@ export function AddBrainModal({
       // so the browser route cannot finish here. The CLI's login screen accepts a
       // pasted API key, so start that login and feed it the key — that writes a
       // real sign-in into the brain HOME (a genuine subscription brain).
-      if (activeProvider.harness === 'commandcode' && (cliAuthMethod === 'token' || cliToken.trim())) {
+      // Gate on the chosen method only: a key left in the field must not hijack
+      // the browser flow when the user switches back to it.
+      if (activeProvider.harness === 'commandcode' && cliAuthMethod === 'token') {
         if (!cliToken.trim()) throw new Error(t('Masukkan API key CommandCode terlebih dahulu.'))
         const session = await agentsApi.authInit(harness)
         if (!session.session_id) throw new Error(t(`Sesi login ${name} tidak tersedia.`))
@@ -350,7 +352,8 @@ export function AddBrainModal({
         return
       }
 
-      if (cliAuthMethod === 'token' || cliToken.trim()) {
+      // Same rule for every harness: only the chosen method decides the path.
+      if (cliAuthMethod === 'token') {
         await agentsApi.connectCLI({
           name,
           handle,
@@ -746,17 +749,24 @@ export function AddBrainModal({
               ) : (
                 <div className="space-y-3 rounded-lg border border-border/50 bg-muted/15 p-4">
                   <FormField
-                    label={
-                      activeProvider.harness === 'commandcode'
-                        ? t('API Key CommandCode')
-                        : t('Token Sesi CLI')
-                    }
+                    label={activeProvider.harness === 'commandcode' ? t('API Key CommandCode') : t('Token Sesi CLI')}
                     htmlFor="cli-token"
+                    accessory={
+                      activeProvider.harness === 'commandcode' ? (
+                        <a
+                          href="https://commandcode.ai/settings/keys"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-medium hover:text-foreground underline underline-offset-2"
+                        >
+                          {t('Buat API key')}
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : undefined
+                    }
                     helperText={
                       activeProvider.harness === 'commandcode'
-                        ? t(
-                            'Login browser CommandCode hanya menerima callback localhost, jadi tidak bisa selesai dari server. Tempel API key akun Anda (diawali "user_") — ambil dari commandcode.ai atau isi "apiKey" di ~/.commandcode/auth.json di komputer Anda.'
-                          )
+                        ? t('Tempel API key akun CommandCode Anda. Kunci diawali "user_".')
                         : t('Tempel token sesi kredensial resmi dari terminal Anda.')
                     }
                   >
@@ -795,7 +805,13 @@ export function AddBrainModal({
                       className="action-primary flex-1 flex items-center justify-center gap-2 h-11 rounded-lg font-medium"
                     >
                       <Terminal className="h-4 w-4" />
-                      <span>{busy ? t('Menghubungkan…') : t('Hubungkan dengan Token')}</span>
+                      <span>
+                        {busy
+                          ? t('Menghubungkan…')
+                          : activeProvider.harness === 'commandcode'
+                            ? t('Hubungkan Akun')
+                            : t('Hubungkan dengan Token')}
+                      </span>
                     </button>
                   </div>
                 </div>

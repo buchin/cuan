@@ -186,6 +186,15 @@ try {
     throw new Error('CommandCode subscription must default to the API key method')
   }
   console.log('PASS CommandCode subscription defaults to the API key method')
+  // A user must be able to reach the key page and must not be shown developer jargon.
+  if ((await pageDesktop.locator('a:has-text("Buat API key")').count()) === 0) {
+    throw new Error('CommandCode API key step has no link to create a key')
+  }
+  console.log('PASS CommandCode API key step links to the key page')
+  if (/localhost|auth\.json|callback/i.test(ccDefaultText)) {
+    throw new Error('CommandCode API key helper leaks developer jargon to the user')
+  }
+  console.log('PASS CommandCode API key helper stays user-facing')
 
   // The browser-login step is still reachable and must offer a link the user can
   // reopen even if the popup was blocked (the reported "nothing happens").
@@ -210,6 +219,25 @@ try {
     throw new Error('CommandCode browser step did not advance to the confirm step')
   }
   console.log('PASS CommandCode browser step advanced to the confirm step')
+
+  // Filled key state: the primary action must read as enabled (not a disabled
+  // grey), since that is the state the user actually submits from.
+  await pageDesktop.locator('button:has-text("Batal")').click()
+  await pageDesktop.waitForTimeout(200)
+  await pageDesktop.locator('button:has-text("Atau gunakan token sesi manual")').click()
+  await pageDesktop.waitForTimeout(200)
+  await pageDesktop.fill('#cli-token', 'user_abc123456789')
+  await pageDesktop.waitForTimeout(250)
+  await pageDesktop.screenshot({
+    path: path.join(outputDir, 'desktop-commandcode-filled.png'),
+    fullPage: false,
+  })
+  console.log('Saved desktop-commandcode-filled.png')
+  const submitBtn = pageDesktop.locator('button:has-text("Hubungkan Akun")')
+  if (!(await submitBtn.isEnabled())) {
+    throw new Error('CommandCode submit stays disabled with a key entered')
+  }
+  console.log('PASS CommandCode submit is enabled with a key entered')
 
   await contextDesktop.close()
 
