@@ -460,6 +460,17 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 		if task.StagesDeclared(t.RequiredStages) {
 			autoDeploy = task.RequiresPublish(t.RequiredStages) && !limits.DenyDeploy
 		}
+		// Auto-deploy is a promise to publish and then prove the live revision.
+		// A project with no repository and no deploy script has no publication
+		// channel at all, so the obligation is unsatisfiable: every code task would
+		// end blocked waiting on deployment evidence ("Report text is not deployment
+		// evidence"). The seeded Default project is exactly this case — it defaults
+		// to auto-deploy on, so work there could never complete. A project that has
+		// either a repository or a deploy script keeps its configured behaviour.
+		deployScript := project.EffectiveDeployScript(p.Metadata, p.LocalPath)
+		if autoDeploy && strings.TrimSpace(p.RepoURL) == "" && strings.TrimSpace(deployScript) == "" {
+			autoDeploy = false
+		}
 		resp.AutoDeploy = autoDeploy
 		resp.Environment = settings.Environment
 		resp.DeployScript = project.EffectiveDeployScript(p.Metadata, p.LocalPath)

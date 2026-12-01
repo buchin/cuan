@@ -15,13 +15,13 @@ import (
 )
 
 type mockStreamingSteeringAdapter struct {
-	mu           sync.Mutex
-	steeredText  string
-	steerFunc    func(string) error
-	executedReq  agent.ExecutionRequest
+	mu          sync.Mutex
+	steeredText string
+	steerFunc   func(string) error
+	executedReq agent.ExecutionRequest
 }
 
-func (m *mockStreamingSteeringAdapter) Name() string { return "mock-stream-steer" }
+func (m *mockStreamingSteeringAdapter) Name() string             { return "mock-stream-steer" }
 func (m *mockStreamingSteeringAdapter) Version() (string, error) { return "1.0.0", nil }
 func (m *mockStreamingSteeringAdapter) Execute(ctx context.Context, req agent.ExecutionRequest) (*agent.ExecutionResult, error) {
 	m.mu.Lock()
