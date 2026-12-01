@@ -268,6 +268,14 @@ func EnsureBYOKProviderAccount(owner, providerType, label, model string) (*Provi
 	if owner == "" || pType == "" {
 		return nil, errors.New("an owner and provider are required")
 	}
+	// An endpoint-only provider cannot be a brain: it has no agent runtime, so it
+	// cannot edit files, run commands or report completion. Materialising one put
+	// a text-only entry in the pool that could be leased for task work and then
+	// silently under-deliver. The key stays usable for chat and summaries through
+	// the provider store; it just must not become an assignable brain.
+	if !ProviderCanRunTasks(pType) {
+		return nil, fmt.Errorf("%s is an API endpoint, not an agent harness: it can answer in chat but cannot run tasks. Add a coding-agent brain and point it at this endpoint instead", defaultProviderName(pType))
+	}
 	id := byokAccountIDFor(pType, label)
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
@@ -692,6 +700,76 @@ func CancelProviderAccountAuth(owner, id, sessionID string) error {
 	return nil
 }
 
+// verifyBYOKAccount checks an API-key brain by asking its own endpoint, which is
+// the only evidence that exists for one. A key rejection and an exhausted balance
+// are different answers and must not be collapsed into a Google sign-in prompt.
+func verifyBYOKAccount(ctx context.Context, a *ProviderAccount, owner string) (*ProviderAccount, error) {
+	now := time.Now().UTC()
+	a.LastCheckedAt = &now
+	// Any reachable endpoint proves the key is configured; the probe says whether
+	// it is usable right now.
+	a.CredentialsPresent = true
+
+	probe := ProbeBYOKBrain(ctx, a, true)
+	a.Email = ""
+	a.VerifiedAt = &now
+	a.QuotaRetryAt = nil
+	switch probe.State {
+	case BYOKAvailable:
+		a.State = "verified"
+		a.Message = "Provider connection verified"
+		if probe.Model != "" {
+			a.Message = "Provider connection verified using " + probe.Model
+		}
+	case BYOKQuotaEmpty:
+		a.State = "quota_limited"
+		a.VerifiedAt = nil
+		retry := now.Add(5 * time.Minute)
+		a.QuotaRetryAt = &retry
+		a.Message = "Provider quota is limited. Credentials are saved; wait for the quota to reset."
+	case BYOKKeyRejected:
+		a.State = "login_required"
+		a.VerifiedAt = nil
+		a.Message = "The provider rejected this API key. Enter a valid key for this brain."
+	default:
+		// Unreachable or unknown: not proof of a bad key, so keep it out of the pool
+		// without asking the owner to re-enter anything.
+		a.State = "unknown"
+		a.VerifiedAt = nil
+		a.Message = probe.Message
+		if a.Message == "" {
+			a.Message = "The endpoint could not be checked. Try again."
+		}
+	}
+
+	accountProfileMu.Lock()
+	current, readErr := GetProviderAccount(owner, a.ID)
+	if readErr != nil {
+		accountProfileMu.Unlock()
+		return nil, readErr
+	}
+	// A probe must not overwrite a concurrent preference edit or a newer cooldown.
+	if current.LastCheckedAt != nil && current.LastCheckedAt.After(now) {
+		accountProfileMu.Unlock()
+		return current, nil
+	}
+	current.State = a.State
+	current.Message = a.Message
+	current.VerifiedAt = a.VerifiedAt
+	current.LastCheckedAt = a.LastCheckedAt
+	current.QuotaRetryAt = a.QuotaRetryAt
+	current.CredentialsPresent = a.CredentialsPresent
+	if a.State == "verified" {
+		current.ModelCooldowns = map[string]time.Time{}
+	}
+	err := saveProviderAccount(current)
+	accountProfileMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return current, nil
+}
+
 func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAccount, error) {
 	a, err := GetProviderAccount(owner, id)
 	if err != nil {
@@ -706,6 +784,13 @@ func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAcco
 		// the model catalog both come from there, so the Google profile probe
 		// above would always fail and mark a working brain unavailable.
 		return verifyCommandCodeAccount(a, owner, home)
+	}
+	// An API-key brain has no Google profile at all. Running the Antigravity probe
+	// on one reported "Google login required" and printed that on an OpenCode
+	// brain's card, which asked the owner to sign in to a provider the brain does
+	// not use. Its only honest evidence is a real request to its own endpoint.
+	if strings.HasPrefix(a.ID, "byok_") || IsBYOKProvider(a.Provider) {
+		return verifyBYOKAccount(ctx, a, owner)
 	}
 	probeStarted := time.Now().UTC()
 	model := ""

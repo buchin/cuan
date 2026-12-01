@@ -59,14 +59,12 @@ func ProbeBYOKBrain(ctx context.Context, account *ProviderAccount, refresh bool)
 	if account == nil {
 		return BYOKProbeResult{State: BYOKUnknown, Message: "No brain to probe", CheckedAt: checkedAt}
 	}
-	store := DefaultAIProviderStore()
-	provider := strings.ToLower(strings.TrimSpace(account.Provider))
-	cfg := store.GetConfig(provider)
-	model := strings.TrimSpace(account.ModelID)
+	// The brain's own credential and endpoint, so probing one of a provider's
+	// brains never checks another brain's key.
+	key, baseURL, model, _ := account.BYOKCredential()
 	if model == "" {
-		model = strings.TrimSpace(cfg.DefaultModel)
+		model = strings.TrimSpace(DefaultAIProviderStore().GetConfig(strings.ToLower(strings.TrimSpace(account.Provider))).DefaultModel)
 	}
-	key, _ := store.GetDecryptedAPIKey(provider)
 
 	cacheKey := account.OwnerID + ":" + account.ID + ":" + model
 	if !refresh {
@@ -78,7 +76,7 @@ func ProbeBYOKBrain(ctx context.Context, account *ProviderAccount, refresh bool)
 		}
 	}
 
-	result := runBYOKProbe(ctx, cfg.BaseURL, key, model)
+	result := runBYOKProbe(ctx, baseURL, key, model)
 	result.CheckedAt = time.Now().UTC()
 	byokProbeCache.Lock()
 	byokProbeCache.entries[cacheKey] = struct {

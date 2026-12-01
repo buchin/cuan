@@ -1,7 +1,12 @@
 package agent
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 // Two API-key brains of one provider must coexist. The old code keyed the account
@@ -69,5 +74,81 @@ func TestBYOKBrainsKeepTheirOwnCredential(t *testing.T) {
 	key, base, _, _ = rePaid.BYOKCredential()
 	if key != "sk-paid" || base != "https://paid.example.com/v1" {
 		t.Fatalf("paid brain lost its own credential: key=%q base=%q", key, base)
+	}
+}
+
+// Verifying an API-key brain must ask its own endpoint. It used to run the
+// Antigravity probe, so an OpenCode brain stored the message "Google login
+// required" and its card asked the owner to sign in to a provider it does not
+// use. A successful probe must also clear the cooldown, or the pool keeps
+// refusing a brain it just proved works.
+func TestVerifyBYOKBrainUsesItsOwnEndpointNotGoogle(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer sk-own" {
+			t.Errorf("probe used the wrong credential: %q", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+	}))
+	defer server.Close()
+
+	brain, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "Aria", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := EncryptCredential("sk-own")
+	brain.EncryptedAPIKey = key
+	brain.BaseURL = server.URL + "/v1"
+	if err := SaveProviderAccountCredential(brain); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordProviderModelQuotaWithDuration("owner", brain.ID, "deepseek-flash", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+
+	verified, err := VerifyProviderAccount(context.Background(), "owner", brain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified.State != "verified" {
+		t.Fatalf("a reachable endpoint should verify the brain, got %q (%s)", verified.State, verified.Message)
+	}
+	if strings.Contains(strings.ToLower(verified.Message), "google") {
+		t.Fatalf("an API-key brain must never mention Google sign-in: %q", verified.Message)
+	}
+	if until, ok := verified.ModelCooldowns["deepseek-flash"]; ok && until.After(time.Now()) {
+		t.Fatalf("a passing probe left the brain cooled until %s", until)
+	}
+}
+
+// A rejected key is a different answer from a Google login and must say so.
+func TestVerifyBYOKBrainRejectedKeyAsksForKeyNotGoogle(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid api key"}}`))
+	}))
+	defer server.Close()
+
+	brain, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "Rejected", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := EncryptCredential("sk-bad")
+	brain.EncryptedAPIKey = key
+	brain.BaseURL = server.URL + "/v1"
+	if err := SaveProviderAccountCredential(brain); err != nil {
+		t.Fatal(err)
+	}
+	verified, err := VerifyProviderAccount(context.Background(), "owner", brain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified.State != "login_required" {
+		t.Fatalf("a rejected key should ask for a key, got %q", verified.State)
+	}
+	if strings.Contains(strings.ToLower(verified.Message), "google") {
+		t.Fatalf("a rejected key must not be reported as a Google sign-in: %q", verified.Message)
 	}
 }
