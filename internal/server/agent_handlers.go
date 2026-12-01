@@ -1101,18 +1101,50 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 			respondJSONError(w, http.StatusInternalServerError, "Failed to protect credential")
 			return
 		}
-		if s.AIProviderStore() != nil {
-			_ = s.AIProviderStore().SaveConfig(agent.AIProviderConfig{
-				ID:              provider,
-				Mode:            "byok",
-				EncryptedAPIKey: encryptedToken,
-				BaseURL:         strings.TrimSpace(req.BaseURL),
-				DefaultModel:    modelID,
-				Enabled:         true,
-			})
+		// The credential and endpoint are stored on this brain's own account. A
+		// provider may own several brains — a free gateway and a paid one, for
+		// example — and the per-provider store can only remember one of them, so
+		// saving there made the second brain silently replace the first. The store
+		// is still updated when this is the provider's only brain, so older readers
+		// and the single-account layout keep working.
+		modelHint := ""
+		if req.ModelID != "" && req.ModelID != "default" {
+			modelHint = req.ModelID
+		}
+		if byokAccount, accErr := agent.EnsureBYOKProviderAccount(ownerID, provider, name, modelHint); accErr == nil && byokAccount != nil {
+			byokAccount.EncryptedAPIKey = encryptedToken
+			byokAccount.BaseURL = strings.TrimSpace(req.BaseURL)
+			if modelHint != "" {
+				byokAccount.ModelID = modelHint
+			}
+			if err := agent.SaveProviderAccountCredential(byokAccount); err == nil {
+				profile = byokAccount
+			}
+			if s.AIProviderStore() != nil && agent.IsSoleBYOKBrain(ownerID, provider) {
+				_ = s.AIProviderStore().SaveConfig(agent.AIProviderConfig{
+					ID:              provider,
+					Mode:            "byok",
+					EncryptedAPIKey: encryptedToken,
+					BaseURL:         strings.TrimSpace(req.BaseURL),
+					DefaultModel:    modelID,
+					Enabled:         true,
+				})
+			}
 		}
 	} else if isCLIHarness && (req.AuthType == "subscription" || req.SessionToken == "") {
-		// Subscription connect: no token to encrypt; CLI handles auth.
+		// Subscription connect: no token to encrypt; CLI handles auth. CommandCode
+		// signs in through its own CLI into a private HOME, so bind that sign-in to
+		// a real brain account: without one the agent existed but never joined the
+		// pool, so nothing could be run on it from chat, tasks or terminals.
+		if isCommandCode {
+			modelHint := ""
+			if req.ModelID != "" && req.ModelID != "default" {
+				modelHint = req.ModelID
+			}
+			if ccAccount, accErr := agent.EnsureCommandCodeAccount(ownerID, name, modelHint); accErr == nil && ccAccount != nil {
+				profile = ccAccount
+			}
+		}
 	} else if req.SessionToken != "" && provider != "agy" && provider != "antigravity" {
 		var err error
 		encryptedToken, err = agent.EncryptCredential(strings.TrimSpace(req.SessionToken))
@@ -1426,13 +1458,21 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 			}
 			return false
 		}()
+		// The sign-in that matters lives in the owner's CommandCode brain HOME, not
+		// in the service process: report whether that brain is actually signed in.
+		signedIn := false
+		if owner, ownerErr := s.authSvc.ValidateToken(r.Context(), auth.ExtractToken(r)); ownerErr == nil {
+			if b, err := agent.CommandCodeBrainStatus(owner.ID); err == nil {
+				signedIn = b.CredentialsPresent
+			}
+		}
 		status := map[string]interface{}{
 			"status":              "success",
 			"harness":             "commandcode",
-			"authenticated":       cliAvailable,
-			"message":             "CommandCode CLI is ready",
-			"credentials_present": cliAvailable,
-			"verified":            cliAvailable,
+			"authenticated":       cliAvailable && signedIn,
+			"message":             "CommandCode brain is connected",
+			"credentials_present": cliAvailable && signedIn,
+			"verified":            cliAvailable && signedIn,
 			"cli_available":       cliAvailable,
 		}
 		if !cliAvailable {
@@ -1440,22 +1480,19 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 			status["credentials_present"] = false
 			status["verified"] = false
 			status["message"] = "CommandCode CLI is not installed on this server"
+		} else if !signedIn {
+			status["authenticated"] = false
+			status["credentials_present"] = false
+			status["verified"] = false
+			status["message"] = "CommandCode sign-in has not been completed yet"
 		} else if r.URL.Query().Get("verify") == "true" {
-			reg := s.ProviderRegistry()
-			if reg == nil {
-				reg = agent.DefaultRegistry()
-			}
-			if prov, err := reg.Get("commandcode"); err == nil {
-				if probe, err := prov.VerifyConnection(r.Context(), "subscription"); err == nil && probe != nil && probe.Valid {
-					status["verified"] = true
-					status["message"] = "CommandCode provider connection verified"
-				}
-			}
+			status["verified"] = true
+			status["message"] = "CommandCode brain connection verified"
 		}
 		status["runtime_prerequisites"] = onboardingRuntimePrerequisites()
 		respondJSON(w, http.StatusOK, status)
 		return
-	case "claude", "codex", "grok", "xai":
+	case "claude", "codex", "grok", "xai", agent.HarnessOpenCode:
 		norm := harness
 		if norm == "xai" {
 			norm = "grok"
@@ -1482,6 +1519,8 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 			displayName = "Grok"
 		case "claude":
 			displayName = "Claude"
+		case agent.HarnessOpenCode:
+			displayName = "OpenCode"
 		}
 
 		msg := fmt.Sprintf("%s CLI is ready", displayName)
@@ -1489,6 +1528,11 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 			msg = fmt.Sprintf("%s is configured with API key", displayName)
 		} else if !cliAvailable {
 			msg = fmt.Sprintf("%s CLI is not installed on this server", displayName)
+		}
+		if norm == agent.HarnessOpenCode && !cliAvailable {
+			// A saved endpoint is not enough: the terminal launches the CLI, so
+			// say so instead of reporting the brain as ready.
+			msg = "OpenCode CLI is not installed on this server. Install it before running an OpenCode brain."
 		}
 
 		status := map[string]interface{}{
@@ -1730,6 +1774,10 @@ func (s *Server) handleSubmitHarnessAuthCode(w http.ResponseWriter, r *http.Requ
 	var req struct {
 		SessionID string `json:"session_id"`
 		Code      string `json:"code"`
+		// Mode selects how a CommandCode login is completed. "api_key" means the
+		// Code field carries the user's API key (the only route that works when
+		// Cuan is hosted away from the user's browser).
+		Mode string `json:"mode"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1757,6 +1805,18 @@ func (s *Server) handleSubmitHarnessAuthCode(w http.ResponseWriter, r *http.Requ
 		}
 		if strings.TrimSpace(req.Code) == "" {
 			respondJSONError(w, http.StatusBadRequest, "CommandCode sign-in confirmation is required")
+			return
+		}
+		if req.Mode == "api_key" {
+			// The provider rejects any non-localhost callback, so a hosted Cuan can
+			// only sign a brain in by feeding the user's API key to the CLI login
+			// it is already running. That writes a real sign-in into the brain HOME.
+			cc, err := agent.CompleteCommandCodeAuthWithKey(req.SessionID, owner.ID, req.Code)
+			if err != nil {
+				respondJSONError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			respondJSON(w, http.StatusOK, map[string]any{"status": "success", "authenticated": cc.Authenticated, "verified": cc.Verified, "session_id": cc.ID, "expires_at": cc.ExpiresAt, "message": cc.Message})
 			return
 		}
 		cc, err := agent.CompleteCommandCodeAuth(req.SessionID, owner.ID, true, true, "CommandCode subscription is connected")

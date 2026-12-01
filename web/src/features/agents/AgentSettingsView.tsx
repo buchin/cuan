@@ -20,22 +20,32 @@ import { GroupedSection } from '../../components/layout/GroupedSection'
 import { FormField, Input } from '../../components/ui/forms'
 import { BrandLogo } from '../../components/ui/BrandLogo'
 
+function isNativeBrainAccount(provider: string, id: string) {
+  return (
+    provider === 'agy' ||
+    provider === 'antigravity' ||
+    (provider === 'google' && !id.startsWith('byok_'))
+  )
+}
+
 function BrainQuotaTag({ account }: { account: ProviderAccount }) {
   const { t } = useLanguage()
   const [pct, setPct] = useState<number | null>(null)
+  const isNative = isNativeBrainAccount(account.provider, account.id)
   useEffect(() => {
-    if (!account.credentials_present || account.provider !== 'agy' || account.state !== 'verified') return
+    if (!account.credentials_present || !isNative || account.state !== 'verified') return
     let live = true
-    void Promise.all([accountsApi.usage(account.id), accountsApi.models(account.id)])
-      .then(([usage, models]) => {
+    // Show average quota across all models from the usage API (Gemini + Claude included).
+    void accountsApi.usage(account.id)
+      .then((usage) => {
         if (!live) return
-        const rows = usage.models.filter(r => models.some(m => m.id === r.model) && Number.isFinite(r.remaining_percent) && r.remaining_percent >= 0)
+        const rows = usage.models.filter(r => Number.isFinite(r.remaining_percent) && r.remaining_percent >= 0)
         if (rows.length === 0) return
         const avg = rows.reduce((s, r) => s + r.remaining_percent, 0) / rows.length
         setPct(Math.round(Math.min(100, Math.max(0, avg))))
       }).catch(() => {/* silent */})
     return () => { live = false }
-  }, [account.id, account.credentials_present, account.provider, account.state])
+  }, [account.id, account.credentials_present, isNative, account.state])
   if (pct === null) return null
   return <span className="mt-1 block text-xs tabular-nums text-muted-foreground">{pct}% {t('remaining')}</span>
 }
@@ -109,10 +119,15 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const [addOpen, setAddOpen] = useState(false)
   const [selected, setSelected] = useState<Brain | null>(null)
   const [model, setModel] = useState('')
+  // Draft fields for a BYOK brain's own connection details. Empty key means
+  // "leave the saved key alone": the stored key is never sent to the browser.
+  const [apiKeyDraft, setApiKeyDraft] = useState('')
+  const [baseURLDraft, setBaseURLDraft] = useState('')
   const [drawerError, setDrawerError] = useState('')
   const [drawerNotice, setDrawerNotice] = useState('')
   const [checking, setChecking] = useState(false)
   const [disconnectOpen, setDisconnectOpen] = useState(false)
+  const [disconnectBusy, setDisconnectBusy] = useState(false)
   const [terminalLaunching, setTerminalLaunching] = useState<string | null>(null)
   const [projectPickerBrain, setProjectPickerBrain] = useState<Brain | null>(null)
   const [availableProjects, setAvailableProjects] = useState<Project[]>([])
@@ -289,10 +304,19 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     void load()
   }, [load])
 
-  // Registered CLI agents (Claude Code, Codex, Grok, CommandCode)
+  // Registered CLI agents (Claude Code, Codex, Grok, CommandCode). A harness
+  // that is already bound to a brain account is shown from that account (which
+  // owns the model picker and quota), so hide it here to avoid listing the same
+  // brain twice.
+  const boundConnectionIDs = new Set(
+    accounts
+      .filter((account) => !account.legacy && account.connection_id)
+      .map((account) => account.connection_id as string)
+  )
   const cliAgents = agents.filter(
     (a) =>
       a.id !== 'agent_cuan' &&
+      !(a.connection_id && boundConnectionIDs.has(a.connection_id)) &&
       (a.harness === 'claude' ||
         a.harness === 'codex' ||
         a.harness === 'grok' ||
@@ -306,13 +330,21 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const brains: Brain[] = [
     ...accounts
       .filter((account) => !account.legacy)
-      .map((account) => ({
-        id: account.id,
-        label: account.label,
-        provider: account.provider === 'agy' ? 'Google · Antigravity' : account.provider,
-        state: account.state,
-        account,
-      })),
+      .map((account) => {
+        const providerLabel =
+          account.provider === 'agy'
+            ? 'Google · Antigravity'
+            : account.provider === 'commandcode'
+            ? 'CommandCode'
+            : account.provider
+        return {
+          id: account.id,
+          label: account.label,
+          provider: providerLabel,
+          state: account.state,
+          account,
+        }
+      }),
     ...cliAgents.map((agent) => {
       const p = agent.harness || agent.provider || 'cli'
       const providerLabel =
@@ -333,8 +365,15 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         cliAgent: agent,
       }
     }),
+    // A BYOK provider that already has a brain account (e.g. byok_opencode) is
+    // listed from the account above. Listing the provider again showed the same
+    // brain twice, and the second row had no usable account id.
     ...providers
-      .filter((provider) => provider.has_api_key)
+      .filter(
+        (provider) =>
+          provider.has_api_key &&
+          !accounts.some((account) => account.id === 'byok_' + provider.id)
+      )
       .map((byok) => {
         const providerLabel =
           byok.id === 'claude' || byok.id === 'anthropic'
@@ -370,6 +409,11 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       )[state] || 'Not checked'
     )
 
+  const isBYOKBrain =
+    !!selected &&
+    (!!selected.byok ||
+      (!!selected.account && selected.account.id.startsWith('byok_')))
+
   const openBrain = (brain: Brain) => {
     setSelected(brain)
     setModel(
@@ -380,6 +424,10 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     )
     setDrawerError('')
     setDrawerNotice('')
+    // Never prefill the key: the server does not send it back. The endpoint is
+    // shown so the owner can correct it and see where the brain points.
+    setApiKeyDraft('')
+    setBaseURLDraft(brain.account?.base_url || '')
   }
 
   const saveName = async (event: React.FormEvent) => {
@@ -414,12 +462,20 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         const saved = await accountsApi.update(selected.account.id, {
           label: selected.label,
           model_id: model,
+          // Only send what the owner actually changed. An empty key means the
+          // saved one stays as it is.
+          ...(apiKeyDraft.trim() ? { api_key: apiKeyDraft.trim() } : {}),
+          ...(baseURLDraft.trim() !== (selected.account.base_url || '')
+            ? { base_url: baseURLDraft.trim() }
+            : {}),
         })
         setAccounts((old) =>
           old.map((account) => (account.id === saved.id ? saved : account))
         )
         setSelected({ ...selected, label: saved.label, account: saved })
         setModel(saved.model_id || '')
+        setApiKeyDraft('')
+        setBaseURLDraft(saved.base_url || '')
       } else if (selected.cliAgent) {
         const saved = await agentsApi.patch(selected.cliAgent.id, { model_id: model })
         setAgents((old) => (old.map((a) => (a.id === saved.id ? saved : a))))
@@ -489,13 +545,14 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     }
   }
 
-  const disconnect = async () => {
+  const disconnect = async (force = false) => {
     if (!selected || !isOwner || busy) return
     setBusy(true)
     setDrawerError('')
+    setDisconnectBusy(false)
     try {
       if (selected.account) {
-        await accountsApi.delete(selected.account.id)
+        await accountsApi.delete(selected.account.id, force)
         setAccounts((old) => old.filter((account) => account.id !== selected.account?.id))
       } else if (selected.cliAgent) {
         await agentsApi.delete(selected.cliAgent.id)
@@ -513,13 +570,15 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       setSelected(null)
       setNotice(t('Connection removed. Your saved work is preserved.'))
     } catch (cause) {
-      setDrawerError(
-        t(
-          cause instanceof Error
-            ? cause.message
-            : 'Could not disconnect this brain. Try again.'
-        )
-      )
+      const msg =
+        cause instanceof Error
+          ? cause.message
+          : 'Could not disconnect this brain. Try again.'
+      setDrawerError(t(msg))
+      // Reveal "force disconnect" option only on busy-conflict (409)
+      if (msg === 'This AI account is in use. Wait for its active work to finish, then disconnect.') {
+        setDisconnectBusy(true)
+      }
     } finally {
       setBusy(false)
     }
@@ -527,10 +586,12 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
 
   const dirty = selected
     ? model !==
-      (selected.account?.model_id ||
-        selected.cliAgent?.model_id ||
-        selected.byok?.default_model ||
-        '')
+        (selected.account?.model_id ||
+          selected.cliAgent?.model_id ||
+          selected.byok?.default_model ||
+          '') ||
+      apiKeyDraft.trim() !== '' ||
+      baseURLDraft.trim() !== (selected.account?.base_url || '')
     : false
 
   const closeDrawer = () => {
@@ -666,7 +727,10 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                         <>
                           <span className="block whitespace-normal break-all">
                             {brain.account
-                              ? brain.account.email || t('Email identity unavailable')
+                              ? brain.account.email ||
+                                (brain.account.id.startsWith('byok_')
+                                  ? t('API key connection')
+                                  : t('Email identity unavailable'))
                               : brain.provider}
                           </span>
                           <span className="mt-1 block whitespace-normal">
@@ -711,17 +775,33 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
           <div className="space-y-6">
             <div className="space-y-3 border-t border-border/40 pt-5">
               <h3 className="text-sm font-medium">{t('Connection')}</h3>
+              {/* One status line only. It already reads "Connected" for a verified
+                  brain, so repeating the message right below it said the same
+                  thing twice. */}
               <p className="text-sm text-muted-foreground">{statusText(selected.state)}</p>
               {selected.account && (
                 <div className="space-y-1 text-sm">
-                  <p className="break-all">
-                    {selected.account.email || t('Email identity unavailable')}
-                  </p>
-                  <p className="text-xs leading-5 text-muted-foreground">
-                    {t(
-                      'Subscription account. Check the connection to refresh its email identity.'
-                    )}
-                  </p>
+                  {selected.account.email ? (
+                    <>
+                      <p className="break-all">{selected.account.email}</p>
+                      <p className="text-xs leading-5 text-muted-foreground">
+                        {t(
+                          'Subscription account. Check the connection to refresh its email identity.'
+                        )}
+                      </p>
+                    </>
+                  ) : isBYOKBrain ? (
+                    // A BYOK brain talks to an API endpoint with a key; it has no
+                    // sign-in identity, so asking for an email is meaningless. The
+                    // model is not repeated here: the picker below already shows it.
+                    <p className="break-words text-xs leading-5 text-muted-foreground">
+                      {t('Connected with your own API key')}
+                    </p>
+                  ) : (
+                    <p className="break-all text-xs leading-5 text-muted-foreground">
+                      {t('Email identity unavailable')}
+                    </p>
+                  )}
                 </div>
               )}
               {selected.cliAgent && (
@@ -734,11 +814,16 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   </p>
                 </div>
               )}
-              {selected.account?.message && (
-                <p className="break-words text-xs leading-6 text-muted-foreground">
-                  {selected.account.message}
-                </p>
-              )}
+              {/* The account message often restates the status ("Provider
+                  connection verified using …"). Show it only when it carries
+                  something the status line does not: a capacity retry, a rejected
+                  key, an unreachable endpoint. */}
+              {selected.account?.message &&
+                !/^Provider connection verified/i.test(selected.account.message) && (
+                  <p className="break-words text-xs leading-6 text-muted-foreground">
+                    {selected.account.message}
+                  </p>
+                )}
               {selected.account?.quota_retry_at && (
                 <p className="text-xs text-muted-foreground">
                   {t('Next capacity check')}:{' '}
@@ -774,6 +859,40 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
 
             <form onSubmit={saveBrain} className="space-y-5">
               {!selected.account && <p className="text-sm font-medium">{selected.label}</p>}
+              {isBYOKBrain && selected.account && (
+                <div className="space-y-4">
+                  <FormField label={t('API key')} htmlFor="brain-api-key">
+                    <Input
+                      id="brain-api-key"
+                      type="password"
+                      autoComplete="off"
+                      placeholder={
+                        selected.account.api_key_masked
+                          ? `${selected.account.api_key_masked} · ${t('leave empty to keep')}`
+                          : t('Paste the key for this endpoint')
+                      }
+                      value={apiKeyDraft}
+                      onChange={(event) => setApiKeyDraft(event.target.value)}
+                      disabled={busy || !isOwner || selected.account.legacy}
+                    />
+                  </FormField>
+                  <FormField label={t('Endpoint')} htmlFor="brain-base-url">
+                    <Input
+                      id="brain-base-url"
+                      inputMode="url"
+                      placeholder="https://gateway.example.com/v1"
+                      value={baseURLDraft}
+                      onChange={(event) => setBaseURLDraft(event.target.value)}
+                      disabled={busy || !isOwner || selected.account.legacy}
+                    />
+                  </FormField>
+                  <p className="text-xs leading-5 text-muted-foreground">
+                    {t(
+                      'Changing the key or endpoint marks this brain unchecked until you verify it.'
+                    )}
+                  </p>
+                </div>
+              )}
               <AccountModelPicker
                 account={selected.account}
                 provider={
@@ -825,7 +944,11 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       <ActionDialog
         open={disconnectOpen}
         onClose={() => {
-          if (!busy) setDisconnectOpen(false)
+          if (!busy) {
+            setDisconnectOpen(false)
+            setDisconnectBusy(false)
+            setDrawerError('')
+          }
         }}
         title={t('Disconnect brain')}
         busy={busy}
@@ -844,23 +967,45 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
               {drawerError}
             </p>
           )}
+          {disconnectBusy && (
+            <p className="text-sm text-muted-foreground">
+              {t(
+                'Active sessions will finish their current step before stopping. Data will not be lost.'
+              )}
+            </p>
+          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
               className="action-secondary"
               disabled={busy}
-              onClick={() => setDisconnectOpen(false)}
+              onClick={() => {
+                setDisconnectOpen(false)
+                setDisconnectBusy(false)
+                setDrawerError('')
+              }}
             >
               {t('Cancel')}
             </button>
-            <button
-              type="button"
-              className="action-primary"
-              disabled={busy}
-              onClick={() => void disconnect()}
-            >
-              {t(busy ? 'Saving…' : 'Disconnect brain')}
-            </button>
+            {disconnectBusy ? (
+              <button
+                type="button"
+                className="action-destructive"
+                disabled={busy}
+                onClick={() => void disconnect(true)}
+              >
+                {t(busy ? 'Saving…' : 'Disconnect anyway')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="action-primary"
+                disabled={busy}
+                onClick={() => void disconnect()}
+              >
+                {t(busy ? 'Saving…' : 'Disconnect brain')}
+              </button>
+            )}
           </div>
         </div>
       </ActionDialog>

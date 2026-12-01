@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -424,4 +427,149 @@ func TestAutoApplyDoesNotDuplicateAppliedNote(t *testing.T) {
 	if !foundClean {
 		t.Fatalf("expected digests to include cleaned note digest %q, got: %v", cleanDigest, digests)
 	}
+}
+
+// A no-deploy scope forbids the release, not the verified merge. When the
+// project has no deployable target, applying the branch starts nothing and must
+// not be refused, otherwise verified work is stranded for no reason.
+func TestApplyTaskMergesNoDeployScopeWhenProjectCannotDeploy(t *testing.T) {
+	srv, svc, taskID, merges := newNoDeployApplyFixture(t, false)
+	rec := httptest.NewRecorder()
+	srv.handleApplyTask(rec, applyRequestFor(taskID))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected merge to be allowed: %d %s", rec.Code, rec.Body.String())
+	}
+	if merges.Load() != 1 {
+		t.Fatalf("expected exactly one merge, got %d", merges.Load())
+	}
+	var res map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if res["applied"] != true || res["deployment_pending"] == true || res["auto_deploy"] == true {
+		t.Fatalf("a merge that deploys nothing must not claim a pending release: %s", rec.Body.String())
+	}
+	detail, err := svc.GetTaskDetail(context.Background(), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Status != task.TaskStatusDone {
+		t.Fatalf("expected done, got %q", detail.Status)
+	}
+	if strings.Contains(detail.CompleteNote, "belum dikonfirmasi") {
+		t.Fatalf("note claims an unconfirmed deployment that never started: %s", detail.CompleteNote)
+	}
+}
+
+// The same no-deploy scope must still block a merge that would immediately
+// start a deployment on the project's deploy branch.
+func TestApplyTaskBlocksNoDeployScopeWhenMergeWouldDeploy(t *testing.T) {
+	srv, svc, taskID, merges := newNoDeployApplyFixture(t, true)
+	rec := httptest.NewRecorder()
+	srv.handleApplyTask(rec, applyRequestFor(taskID))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected deployment-scoped denial: %d %s", rec.Code, rec.Body.String())
+	}
+	if merges.Load() != 0 {
+		t.Fatalf("merge reached the provider despite the no-deploy scope")
+	}
+	if _, err := srv.applyTaskInternal(context.Background(), taskID, "proj_no_deploy", "t", "", "task/no-deploy", 7); err == nil {
+		t.Fatal("internal merge bypassed the deployment boundary")
+	}
+	if merges.Load() != 0 {
+		t.Fatalf("internal merge reached the provider despite the no-deploy scope")
+	}
+	detail, err := svc.GetTaskDetail(context.Background(), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Status != "review" {
+		t.Fatalf("refused merge changed task status to %q", detail.Status)
+	}
+}
+
+// newNoDeployApplyFixture creates an auto-deploy project whose default branch is
+// the deploy branch. withDeployScript decides whether a merge would really
+// deploy: without a deployable target, nothing is released.
+func newNoDeployApplyFixture(t *testing.T, withDeployScript bool) (*Server, *task.Service, string, *atomic.Int32) {
+	t.Helper()
+	var merges atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/buchin/cuan/pulls/7/merge", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		merges.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"sha":     "sha_no_deploy_123456",
+			"merged":  true,
+			"message": "Pull Request successfully merged",
+		})
+	})
+	mockGH := httptest.NewServer(mux)
+	t.Cleanup(mockGH.Close)
+
+	cfg := &config.Config{AuthSecret: "server-test-secret-32-bytes-long"}
+	gitClient := git.NewClient()
+	gitClient.SetAPIBaseURL(mockGH.URL)
+	memProject := project.NewMemoryStore()
+	projectSvc := project.NewService(memProject, gitClient, cfg.AuthSecret, t.TempDir())
+	projectSvc.SetSharedRepositoryAccess(func(context.Context) (string, error) { return "saved-owner", nil })
+
+	localPath := t.TempDir()
+	if withDeployScript {
+		if err := os.WriteFile(filepath.Join(localPath, "deploy.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx := context.Background()
+	proj := &project.Project{
+		ID:            "proj_no_deploy",
+		Name:          "Cloke",
+		RepoOwner:     "buchin",
+		RepoName:      "cuan",
+		DefaultBranch: "main",
+		RepoURL:       "https://github.com/buchin/cuan",
+		LocalPath:     localPath,
+		CreatedAt:     time.Now().UTC(),
+		UpdatedAt:     time.Now().UTC(),
+	}
+	proj.Metadata = json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`)
+	if err := memProject.CreateProject(ctx, proj); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+
+	taskSvc := task.NewService(task.NewMemoryStore(), nil)
+	created, err := taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID: proj.ID,
+		Title:     "Ship cloke runtime",
+		Instructions: "Publication policy contract: allow_push=true allow_deploy=false read_only_repository=false\n" +
+			"No deployment. Keep local work.",
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	prNum, prURL, branch, status, sha := 7, "https://github.com/buchin/cuan/pull/7", "task/no-deploy", "review", strings.Repeat("b", 40)
+	if _, err := taskSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{
+		PRNumber:   &prNum,
+		PRURL:      &prURL,
+		BranchName: &branch,
+		Status:     &status,
+		CommitSHA:  &sha,
+	}); err != nil {
+		t.Fatalf("set task PR fields: %v", err)
+	}
+
+	srv := &Server{cfg: cfg, projectSvc: projectSvc, taskSvc: taskSvc}
+	return srv, taskSvc, created.ID, &merges
+}
+
+func applyRequestFor(taskID string) *http.Request {
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/"+taskID+"/apply", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", taskID)
+	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 }

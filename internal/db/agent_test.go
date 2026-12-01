@@ -624,3 +624,36 @@ func TestAgent_CuanFacadeAndBackwardCompatibility(t *testing.T) {
 func strPtr(s string) *string {
 	return &s
 }
+
+// A new agent must be born answerable. It used to default to gemini-1.5-pro, an
+// id the installed CLI no longer serves, so every blueprint agent failed on its
+// first turn with "invalid model selection". Empty means Auto.
+func TestCreateAgentDefaultsToAutoModel(t *testing.T) {
+	entity, err := (&CreateAgentInput{Name: "Fresh Agent"}).ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entity.ModelID != "" {
+		t.Fatalf("a new agent must default to Auto, got %q", entity.ModelID)
+	}
+	if entity.ModelID == "gemini-1.5-pro" {
+		t.Fatal("new agents must not be born on a retired model id")
+	}
+}
+
+// Clearing a model through the API must actually clear it. Ignoring an explicit
+// empty model_id left a retired id in place, so an owner who set an agent to Auto
+// kept launching a model its CLI no longer serves.
+func TestUpdateAgentCanClearModelToAuto(t *testing.T) {
+	agent, err := (&CreateAgentInput{Name: "Pinned Agent", ModelID: "gemini-1.5-pro"}).ToEntity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := ""
+	if err := (&UpdateAgentInput{ModelID: &empty}).ApplyTo(agent); err != nil {
+		t.Fatal(err)
+	}
+	if agent.ModelID != "" {
+		t.Fatalf("explicit empty model_id was ignored; still %q", agent.ModelID)
+	}
+}

@@ -31,6 +31,61 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// AskpassFallbackBinaries lists launchers the generated wrapper may exec when
+// the binary recorded at creation time is gone. Releases live in versioned
+// directories that get pruned on upgrade, so a wrapper written before an
+// upgrade would otherwise fail every credential prompt of a long-lived shell
+// with "could not read Username": the only recorded path no longer exists.
+// Entries are tried in order and skipped when they are not executable.
+var AskpassFallbackBinaries = []string{"/usr/local/bin/cuan", "cuan"}
+
+// askpassCandidates returns the binaries the wrapper may use, primary first and
+// stable launchers after it, without duplicates or blanks.
+func askpassCandidates(binaryPath string) []string {
+	out := make([]string, 0, len(AskpassFallbackBinaries)+1)
+	seen := map[string]bool{}
+	for _, candidate := range append([]string{binaryPath}, AskpassFallbackBinaries...) {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" || seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		out = append(out, candidate)
+	}
+	return out
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
+// askpassScript builds the wrapper. The primary binary is preferred because it
+// matches the running server, but a stable launcher keeps credentials working
+// after the recorded release directory has been removed.
+func askpassScript(binaryPath, cfgPath string) string {
+	quoted := make([]string, 0, len(AskpassFallbackBinaries)+1)
+	for _, candidate := range askpassCandidates(binaryPath) {
+		quoted = append(quoted, shellQuote(candidate))
+	}
+	args := "git-askpass"
+	if cfgPath != "" {
+		args += " --config " + shellQuote(cfgPath)
+	}
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\n")
+	b.WriteString("for bin in " + strings.Join(quoted, " ") + "; do\n")
+	b.WriteString("  if [ -x \"$bin\" ]; then\n")
+	b.WriteString("    exec \"$bin\" " + args + " \"$@\"\n")
+	b.WriteString("  fi\n")
+	b.WriteString("  if command -v \"$bin\" >/dev/null 2>&1; then\n")
+	b.WriteString("    exec \"$bin\" " + args + " \"$@\"\n")
+	b.WriteString("  fi\n")
+	b.WriteString("done\n")
+	b.WriteString("echo \"cuan git-askpass: no usable server binary\" >&2\n")
+	b.WriteString("exit 1\n")
+	return b.String()
+}
+
 // EnsureGitAskpassScript writes a lightweight executable wrapper and optional 0600 config file
 // in the temp directory that delegates Git credential prompts to `<binaryPath> git-askpass`.
 // Passing credentials via a 0600 config file ensures AI CLIs (agy/codex/claude) that scrub *_TOKEN
@@ -60,11 +115,10 @@ func EnsureGitAskpassScript(binaryPath string, opts ...string) (string, error) {
 	}
 
 	scriptPath := filepath.Join(os.TempDir(), "cuan-git-askpass-"+suffix+".sh")
-	quotedBin := "'" + strings.ReplaceAll(binaryPath, "'", "'\"'\"'") + "'"
 
-	var desired string
+	cfgPath := ""
 	if apiURL != "" && scopedToken != "" {
-		cfgPath := filepath.Join(os.TempDir(), "cuan-git-askpass-"+suffix+".json")
+		cfgPath = filepath.Join(os.TempDir(), "cuan-git-askpass-"+suffix+".json")
 		cfgBytes, err := json.Marshal(gitAskpassConfig{URL: apiURL, Token: scopedToken})
 		if err != nil {
 			return "", err
@@ -72,12 +126,9 @@ func EnsureGitAskpassScript(binaryPath string, opts ...string) (string, error) {
 		if err := writeFileAtomic(cfgPath, cfgBytes, 0o600); err != nil {
 			return "", err
 		}
-		quotedCfg := "'" + strings.ReplaceAll(cfgPath, "'", "'\"'\"'") + "'"
-		desired = "#!/bin/sh\nexec " + quotedBin + " git-askpass --config " + quotedCfg + " \"$@\"\n"
-	} else {
-		desired = "#!/bin/sh\nexec " + quotedBin + " git-askpass \"$@\"\n"
 	}
 
+	desired := askpassScript(binaryPath, cfgPath)
 	if err := writeFileAtomic(scriptPath, []byte(desired), 0o700); err != nil {
 		return "", err
 	}

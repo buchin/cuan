@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   AlertCircle,
+  Info,
   RefreshCw,
   Download,
   Key,
@@ -50,7 +51,7 @@ export function AIProvidersView() {
   const [savingId, setSavingId] = useState<string | null>(null)
   const [installingBinary, setInstallingBinary] = useState<string | null>(null)
   const [testResults, setTestResults] = useState<Record<string, TestAIProviderResponse | null>>({})
-  const [messages, setMessages] = useState<Record<string, { type: 'success' | 'error'; text: string } | null>>({})
+  const [messages, setMessages] = useState<Record<string, { type: 'success' | 'error' | 'info'; text: string } | null>>({})
 
   const fetchProviders = async (silent = false) => {
     if (!silent) setLoading(true)
@@ -205,10 +206,13 @@ export function AIProvidersView() {
     setMessages((prev) => ({ ...prev, [provider.id]: null }))
     try {
       const res = await aiProvidersApi.installBinary(binaryName)
+      // A harness without a Cuan-owned installer is reported, never faked:
+      // the message tells the user to run the vendor's own installer.
+      const needsManualInstall = res.status === 'manual_install_required' || !res.installed
       setMessages((prev) => ({
         ...prev,
         [provider.id]: {
-          type: 'success',
+          type: needsManualInstall ? 'info' : 'success',
           text: res.message || t('Binary CLI {name} berhasil dipasang ke user-space (~/.local/bin).').replace('{name}', binaryName),
         },
       }))
@@ -641,11 +645,15 @@ export function AIProvidersView() {
                     className={`text-xs p-2.5 rounded-lg flex items-center gap-2 ${
                       msg.type === 'success'
                         ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                        : 'bg-destructive/10 text-destructive'
+                        : msg.type === 'info'
+                          ? 'bg-muted/60 text-muted-foreground'
+                          : 'bg-destructive/10 text-destructive'
                     }`}
                   >
                     {msg.type === 'success' ? (
                       <Check className="h-4 w-4 shrink-0" />
+                    ) : msg.type === 'info' ? (
+                      <Info className="h-4 w-4 shrink-0" />
                     ) : (
                       <AlertCircle className="h-4 w-4 shrink-0" />
                     )}

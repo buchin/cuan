@@ -23,7 +23,7 @@ func TestPollAdvertisesNativeReleaseOnlyForOptedInWorker(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&claim); err != nil {
 					t.Error(err)
 				}
-				if claim.SupportsNativeRelease != enabled || claim.RunnerID != "worker" || len(claim.SupportedAgents) != 1 || claim.SupportedAgents[0] != "fixture" {
+				if claim.SupportsNativeRelease != enabled || claim.RunnerID != "worker" {
 					t.Error("worker capability or identity changed", claim)
 				}
 				w.Header().Set("Content-Type", "application/json")

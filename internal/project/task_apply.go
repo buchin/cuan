@@ -82,6 +82,15 @@ func (s *Service) ApplyTaskBranch(ctx context.Context, projectID, branchName, ti
 	}
 
 	mergeMsg := fmt.Sprintf("%s\n\n%s", title, message)
+	if isLocalRepositoryURL(p.RepoURL) {
+		// Archive projects merge the task branch into the default branch in the
+		// local repository. There is no owner/repo identity to resolve and no
+		// remote to push to.
+		if p.LocalPath == "" {
+			return nil, errors.New("project local repository path is not available")
+		}
+		return s.gitClient.MergeLocalBranch(ctx, p.LocalPath, defaultBranch, branchName, sourceCommit, mergeMsg)
+	}
 	if p.RepoURL != "" || p.RepoOwner != "" || p.RepoName != "" {
 		owner, repo := p.RepoOwner, p.RepoName
 		if p.RepoURL != "" {

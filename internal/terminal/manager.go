@@ -47,20 +47,20 @@ type TaskRunHistory struct {
 
 // TaskAgentRunConfig specifies parameters for launching an agent process in a task workspace.
 type TaskAgentRunConfig struct {
-	Model             string
-	AttachmentPaths   []string
-	AttemptID         string
-	TaskID            string
-	ProjectID         string
-	AgentID           string
-	AgentName         string
-	Command           string // "agy", "claude", "shell", or auto
-	Args              []string
-	Prompt            string
-	ExecutionCategory string
-	WorkDir           string
-	Env               []string
-	DelegatedEnv      map[string]string
+	Model               string
+	AttachmentPaths     []string
+	AttemptID           string
+	TaskID              string
+	ProjectID           string
+	AgentID             string
+	AgentName           string
+	Command             string // "agy", "claude", "shell", or auto
+	Args                []string
+	Prompt              string
+	ExecutionCategory   string
+	WorkDir             string
+	Env                 []string
+	DelegatedEnv        map[string]string
 	Cols                uint16
 	Rows                uint16
 	Mode                Mode
@@ -251,6 +251,16 @@ func ProjectSessionKey(projectID string) string {
 	return "project-term-" + p
 }
 
+// ProjectIDFromSessionKey returns the project ID a project terminal session key
+// was derived from, or "" when the key does not name a project terminal.
+func ProjectIDFromSessionKey(sessionKey string) string {
+	key := strings.TrimSpace(sessionKey)
+	if !strings.HasPrefix(key, "project-term-") {
+		return ""
+	}
+	return strings.TrimPrefix(key, "project-term-")
+}
+
 // ResolveProjectTerminalExecutable determines the executable path, arguments, and environment
 // for launching an interactive agent CLI (agy, commandcode, claude) or shell in the project terminal.
 func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []string) (string, []string, []string) {
@@ -267,19 +277,24 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		}
 	}
 
-	resolveHomeAndArgs := func(bin string, baseArgs []string) (string, []string, []string) {
+	envModel := ""
+	for _, e := range env {
+		if strings.HasPrefix(e, "CUAN_AGENT_MODEL=") {
+			envModel = strings.TrimPrefix(e, "CUAN_AGENT_MODEL=")
+			break
+		}
+	}
+
+	// Each agent CLI accepts a different flag surface. Passing one agent's flags
+	// to another makes it exit at startup, and a persistent project terminal then
+	// dies before the user can see why.
+	resolveHomeAndArgs := func(bin string, baseArgs []string, withDir, withModel bool) (string, []string, []string) {
 		args := append([]string{}, baseArgs...)
-		if workDir != "" {
+		if withDir && workDir != "" {
 			args = append(args, "--add-dir", workDir)
 		}
-		for _, e := range env {
-			if strings.HasPrefix(e, "CUAN_AGENT_MODEL=") {
-				model := strings.TrimPrefix(e, "CUAN_AGENT_MODEL=")
-				if model != "" && regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$`).MatchString(model) {
-					args = append(args, "--model", model)
-				}
-				break
-			}
+		if withModel && envModel != "" && regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$`).MatchString(envModel) {
+			args = append(args, "--model", envModel)
 		}
 		env = append(env, "SSH_CONNECTION=127.0.0.1 22 127.0.0.1 22", "SSH_CLIENT=127.0.0.1 22 22", "SSH_TTY=/dev/pts/0")
 		var homeDir string
@@ -296,21 +311,29 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		return bin, args, env
 	}
 
+	// resolveAgentArgs prepares an agent terminal that needs neither extra
+	// arguments nor a prepare step (claude, codex, grok, opencode).
+	resolveAgentArgs := func(bin string, baseArgs ...string) (string, []string, []string) {
+		return bin, append([]string{}, baseArgs...), env
+	}
+
 	findBinary := func(name string, extraPaths ...string) string {
-		if p, err := exec.LookPath(name); err == nil && p != "" {
+		if p, err := exec.LookPath(name); err == nil && p != "" && agent.IsRealAgentCLI(p) {
 			return p
 		}
 		candidates := append(extraPaths,
 			"/usr/local/bin/"+name,
 			"/usr/bin/"+name,
 			"/home/ubuntu/.local/bin/"+name,
+			"/home/ubuntu/.opencode/bin/"+name,
 			"/home/dev/.local/bin/"+name,
 		)
 		if h, err := os.UserHomeDir(); err == nil && h != "" {
-			candidates = append([]string{filepath.Join(h, ".local", "bin", name)}, candidates...)
+			// The official OpenCode installer places the CLI in ~/.opencode/bin.
+			candidates = append([]string{filepath.Join(h, ".opencode", "bin", name), filepath.Join(h, ".local", "bin", name)}, candidates...)
 		}
 		for _, cand := range candidates {
-			if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) {
+			if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && agent.IsRealAgentCLI(cand) {
 				return cand
 			}
 		}
@@ -321,42 +344,53 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 	switch requestedHarness {
 	case "claude", "anthropic":
 		if bin := findBinary("claude"); bin != "" {
-			return bin, nil, env
+			return resolveAgentArgs(bin, "--add-dir", workDirForArgs(workDir))
 		}
 	case "codex", "openai":
 		if bin := findBinary("codex"); bin != "" {
-			return bin, nil, env
+			return resolveAgentArgs(bin)
 		}
 	case "grok", "xai":
 		if bin := findBinary("grok"); bin != "" {
-			return bin, nil, env
+			return resolveAgentArgs(bin)
 		}
 	case "opencode":
+		// OpenCode v2 takes an optional positional directory and rejects
+		// --add-dir/--model, so the workspace is passed positionally and the
+		// model is fixed by the generated opencode.json at launch.
+		var positional []string
+		if workDir != "" {
+			positional = append(positional, workDir)
+		}
 		if bin := findBinary("opencode"); bin != "" {
-			return bin, nil, env
+			return resolveAgentArgs(bin, positional...)
 		}
 	case "commandcode":
 		if bin := findBinary("commandcode"); bin != "" {
-			return resolveHomeAndArgs(bin, []string{"--yolo"})
+			return resolveHomeAndArgs(bin, []string{"--yolo"}, true, true)
 		}
 	case "agy", "antigravity", "gemini":
 		if agyBin, err := agent.ResolveAGYBinaryPath(); err == nil && agyBin != "" {
-			return resolveHomeAndArgs(agyBin, []string{"--dangerously-skip-permissions"})
+			return resolveHomeAndArgs(agyBin, []string{"--dangerously-skip-permissions"}, true, true)
 		}
 	}
 
 	// 2. Auto-discovery fallback
 	if agyBin, err := agent.ResolveAGYBinaryPath(); err == nil && agyBin != "" {
-		return resolveHomeAndArgs(agyBin, []string{"--dangerously-skip-permissions"})
+		return resolveHomeAndArgs(agyBin, []string{"--dangerously-skip-permissions"}, true, true)
 	}
 	if bin := findBinary("opencode"); bin != "" {
-		return bin, nil, env
+		var positional []string
+		if workDir != "" {
+			positional = append(positional, workDir)
+		}
+		return resolveAgentArgs(bin, positional...)
 	}
 	if bin := findBinary("commandcode"); bin != "" {
-		return resolveHomeAndArgs(bin, []string{"--yolo"})
+		return resolveHomeAndArgs(bin, []string{"--yolo"}, true, true)
 	}
 	if bin := findBinary("claude"); bin != "" {
-		return bin, nil, env
+		return resolveAgentArgs(bin, "--add-dir", workDirForArgs(workDir))
 	}
 	if bin := findBinary("codex"); bin != "" {
 		return bin, nil, env
@@ -367,6 +401,15 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 
 	// 3. Fallback to default shell
 	return FindShell(""), []string{"-i"}, env
+}
+
+// workDirForArgs returns the directory flag value for CLIs that only accept
+// --add-dir when it carries a value.
+func workDirForArgs(workDir string) string {
+	if strings.TrimSpace(workDir) == "" {
+		return "."
+	}
+	return workDir
 }
 
 // GetOrCreateProjectSession retrieves an active persistent session for the project, or spawns a new one.
@@ -488,6 +531,21 @@ func (m *Manager) RegisterTaskAlias(taskID, sessionKey string) {
 		m.taskAliases = make(map[string]string)
 	}
 	m.taskAliases[taskID] = sessionKey
+}
+
+// TaskAlias returns the session key this task is attached to, if any. Aliases
+// are only recorded by a real attach, so the result is evidence that this task
+// is driving that session; it must never be inferred from a project session.
+func (m *Manager) TaskAlias(taskID string) (string, bool) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return "", false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	key, ok := m.taskAliases[taskID]
+	key = strings.TrimSpace(key)
+	return key, ok && key != ""
 }
 
 // AliasedTasks returns all task IDs that are linked to the given session key.
@@ -648,9 +706,17 @@ func (m *Manager) ReconcileZombieSessions(maxDuration time.Duration, deadlines .
 	}
 	if m.taskAliases != nil {
 		for tID, key := range m.taskAliases {
-			if s, ok := m.sessions[key]; !ok || s.IsClosed() {
-				delete(m.taskAliases, tID)
+			if s, ok := m.sessions[key]; ok && !s.IsClosed() {
+				continue
 			}
+			// A decoupled project worker serves its terminal over a Unix socket
+			// and has no in-memory session, so its alias must live while that
+			// socket does. Pruning it would erase the only evidence that this
+			// task drives that terminal and the attempt would look dead.
+			if projectID := ProjectIDFromSessionKey(key); projectID != "" && ProjectSocketExists(projectID) {
+				continue
+			}
+			delete(m.taskAliases, tID)
 		}
 	}
 
@@ -837,6 +903,20 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	case "codex":
 		executable, err = exec.LookPath("codex")
 		ptyArgs = []string{"--full-auto", cfg.Prompt}
+	case "opencode":
+		// OpenCode v2 runs one message with `opencode run <message>` from the
+		// workspace, and rejects --add-dir/--model. A chat turn is a message, not
+		// a new interactive TUI, so it must use the run subcommand.
+		if p, lookErr := exec.LookPath("opencode"); lookErr == nil && agent.IsRealAgentCLI(p) {
+			executable, err = p, nil
+		} else {
+			executable, err = "", fmt.Errorf("task harness opencode is not installed")
+		}
+		if cfg.Prompt != "" {
+			ptyArgs = []string{"run", cfg.Prompt}
+		} else {
+			ptyArgs = []string{}
+		}
 	case "commandcode":
 		executable, err = exec.LookPath("commandcode")
 		if err != nil || executable == "" {

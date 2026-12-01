@@ -190,3 +190,42 @@ func TestS264TimeoutAfterAcceptanceSafeRetry(t *testing.T) {
 	}
 	t.Log("FIXTURE: quota remains queued; login, unknown provider error and deadline retain safe diagnostics; duplicate acceptance never replays provider work")
 }
+
+// An unaffordable request is a quota failure, not an unreadable provider
+// failure. OpenRouter-compatible routers answer with 402 "insufficient credits"
+// and a harness prints that line on stderr without a status code, so the class
+// must be recognized from the text the runtime actually captured.
+func TestInboxCreditRefusalClassifiedAsQuota(t *testing.T) {
+	for _, raw := range []string{
+		"insufficient credits for this request, please top up",
+		"402 {\"error\":{\"message\":\"Insufficient credits\",\"type\":\"insufficient_credits\"}}",
+		"you exceeded your current quota, please check your plan and billing details",
+		"payment required: the credit balance is empty",
+	} {
+		text := safeInboxProviderFailure(nil, raw)
+		if !isInboxQuotaFailure(text) {
+			t.Fatalf("credit refusal not classified as quota: %q -> %q", raw, text)
+		}
+	}
+	// An unrelated provider crash must keep its own diagnosis.
+	if text := safeInboxProviderFailure(nil, "unexpected internal provider crash"); isInboxQuotaFailure(text) {
+		t.Fatalf("generic failure misclassified as quota: %q", text)
+	}
+}
+
+// With no other brain available, a credit refusal must still be reported as
+// capacity (auto-retry, message saved) rather than as an unreadable provider
+// failure that is never rerun. That difference decides whether the owner's
+// message is eventually answered or silently abandoned.
+func TestInboxCreditRefusalWithoutBackupReportsCapacity(t *testing.T) {
+	text := safeInboxProviderFailure(nil, "insufficient credits for this request, please top up")
+	if !isInboxQuotaFailure(text) {
+		t.Fatalf("credit refusal would be abandoned instead of retried: %q", text)
+	}
+	if strings.Contains(text, "insufficient credits") {
+		t.Fatalf("raw provider credit diagnostic leaked to the owner: %q", text)
+	}
+	if !strings.Contains(text, "topped up") {
+		t.Fatalf("credit exhaustion must name the real remedy: %q", text)
+	}
+}

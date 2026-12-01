@@ -79,6 +79,22 @@ func FetchAccountModelUsage(ctx context.Context, owner, id string) AccountModelU
 	if err != nil || a.Legacy || !a.CredentialsPresent {
 		return result
 	}
+	// An API-key brain has no quota RPC. Its only honest evidence is a real
+	// request, so report the one-token probe instead of a token-refresh error.
+	if strings.HasPrefix(a.ID, "byok_") || IsBYOKProvider(a.Provider) {
+		probe := ProbeBYOKBrain(ctx, a, false)
+		result.CheckedAt = probe.CheckedAt
+		result.Available = probe.Available
+		result.Message = probe.Message
+		if probe.Model != "" {
+			remaining := 0.0
+			if probe.Available {
+				remaining = 100
+			}
+			result.Models = []ModelUsage{{Model: probe.Model, Remaining: remaining}}
+		}
+		return result
+	}
 	usageCtx, cancelUsage := context.WithTimeout(ctx, 8*time.Second)
 	defer cancelUsage()
 	token, err := accountUsageAccessToken(usageCtx, owner, id, false)

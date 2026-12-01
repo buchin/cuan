@@ -42,8 +42,12 @@ func (s *Server) handleCreateAgentTopic(w http.ResponseWriter, r *http.Request) 
 		respondJSONError(w, 503, "Conversations are unavailable")
 		return
 	}
-	// Canonicalize new conversation recipients while preserving existing rooms.
-	if existing, _ := s.projectStudioRepo.GetRoomByID(r.Context(), req.RequestID); existing == nil {
+	// Only placeholders and unfinished projects carry a legacy identity; a new
+	// conversation with a real, enabled agent keeps that agent. Rewriting every
+	// recipient to the public identity hid a dedicated brain (e.g. an OpenCode
+	// agent) from chat, because no chat turn could ever reach its harness.
+	explicitAgent := strings.TrimSpace(req.AgentID)
+	if existing, _ := s.projectStudioRepo.GetRoomByID(r.Context(), req.RequestID); existing == nil && isLegacyInternalAgentOrEmpty(explicitAgent) {
 		if cuan, e := s.agentRepo.GetAgentByID(r.Context(), db.AgentIDCuan); e == nil && cuan != nil {
 			req.AgentID = cuan.ID
 		}

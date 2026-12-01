@@ -125,7 +125,24 @@ export function AddBrainModal({
   const [cliShowToken, setCliShowToken] = useState(false)
   const [cliStep, setCliStep] = useState<'init' | 'browser'>('init')
   const [cliSessionId, setCliSessionId] = useState('')
-  const [_cliAuthUrl, setCliAuthUrl] = useState('')
+  const [cliAuthUrl, setCliAuthUrl] = useState('')
+
+  // Accepts a bare key, an `"apiKey": "user_..."` snippet, or a whole pasted
+  // auth.json, so a user who cannot find the exact string still succeeds.
+  const normalizeCommandCodeKey = (raw: string): string => {
+    const trimmed = raw.trim()
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed) as { apiKey?: unknown }
+        if (typeof parsed.apiKey === 'string') return parsed.apiKey.trim()
+      } catch {
+        // Fall through to the regex extraction below for a partial paste.
+      }
+    }
+    const match = trimmed.match(/user_[A-Za-z0-9_-]+/)
+    if (match) return match[0]
+    return raw
+  }
 
   // Google OAuth states
   const [googleLabel, setGoogleLabel] = useState('Google Akun')
@@ -156,6 +173,26 @@ export function AddBrainModal({
 
   const activeProvider =
     PROVIDER_OPTIONS.find((p) => p.id === selectedId) || PROVIDER_OPTIONS[0]
+
+  // BYOK means "run this agent's own harness against my endpoint, key and model".
+  // CommandCode cannot do that: it refuses to run at all without a CommandCode
+  // account sign-in (verified — even --local-only returns "Not authenticated"),
+  // and its providers.json only lets a signed-in account route models elsewhere.
+  // Offering a key there produced a brain that looked connected and failed on
+  // real work, so the choice is removed instead of being misleading. Google keeps
+  // its tab: GEMINI_API_KEY is a real, working API key for that harness.
+  const supportsByok = activeProvider.harness !== 'commandcode'
+
+  // Live feedback for the CommandCode key field so a wrong paste is explained
+  // before the user submits, instead of failing after a round trip.
+  const ccKeyState: 'empty' | 'invalid' | 'valid' =
+    activeProvider.harness !== 'commandcode'
+      ? 'empty'
+      : cliToken.trim() === ''
+        ? 'empty'
+        : /^user_[A-Za-z0-9_-]{6,}$/.test(cliToken.trim())
+          ? 'valid'
+          : 'invalid'
 
   // Poll models from provider endpoint
   const handleFetchLiveModels = async (silent = false) => {
@@ -217,11 +254,21 @@ export function AddBrainModal({
     setCliHandle(activeProvider.defaultHandle)
     setCustomAgentName(activeProvider.name)
     setCustomHandle(activeProvider.defaultHandle)
+    setCliAuthUrl('')
 
     // Default to BYOK for OpenCode
     if (activeProvider.harness === 'opencode') {
       setAuthMethod('byok')
+    } else if (!supportsByok) {
+      // A leftover BYOK selection must not survive into a provider that has no
+      // key route, or the user lands on a form they can never submit.
+      setAuthMethod('subscription')
     }
+
+    // CommandCode's browser sign-in only accepts a localhost callback, so it can
+    // never complete when Cuan is hosted away from your browser. Default that
+    // flow to the session token, which Cuan can use headlessly.
+    setCliAuthMethod(activeProvider.harness === 'commandcode' ? 'token' : 'browser')
 
     // Auto-probe provider models in background to pre-populate dropdown
     void aiProvidersApi
@@ -316,7 +363,38 @@ export function AddBrainModal({
     const handle = cliHandle.trim() || activeProvider.defaultHandle
 
     try {
-      if (cliAuthMethod === 'token' || cliToken.trim()) {
+      // CommandCode on a host: its sign-in page permits only a localhost callback,
+      // so the browser route cannot finish here. The CLI's login screen accepts a
+      // pasted API key, so start that login and feed it the key — that writes a
+      // real sign-in into the brain HOME (a genuine subscription brain).
+      // Gate on the chosen method only: a key left in the field must not hijack
+      // the browser flow when the user switches back to it.
+      if (activeProvider.harness === 'commandcode' && cliAuthMethod === 'token') {
+        if (!cliToken.trim()) throw new Error(t('Masukkan API key CommandCode terlebih dahulu.'))
+        const session = await agentsApi.authInit(harness)
+        if (!session.session_id) throw new Error(t(`Sesi login ${name} tidak tersedia.`))
+        const done = await agentsApi.authCode(session.session_id, cliToken.trim(), 'api_key')
+        if (!done.authenticated && !done.verified) {
+          throw new Error(done.message || t('CommandCode belum menerima API key tersebut.'))
+        }
+        // Registering the brain is what actually makes it usable: without the
+        // agent + connection it is only a signed-in account in the pool list.
+        await agentsApi.connectCLI({
+          name,
+          handle,
+          provider: harness,
+          auth_type: 'subscription',
+        })
+        setSuccess(t(`${name} berhasil terhubung ke Brain Cluster!`))
+        setTimeout(() => {
+          onBrainAdded()
+          onClose()
+        }, 1000)
+        return
+      }
+
+      // Same rule for every harness: only the chosen method decides the path.
+      if (cliAuthMethod === 'token') {
         await agentsApi.connectCLI({
           name,
           handle,
@@ -335,12 +413,23 @@ export function AddBrainModal({
       // Browser login flow
       const session = await agentsApi.authInit(harness)
       if (!session.session_id) throw new Error(t(`Sesi login ${name} tidak tersedia.`))
-      setCliSessionId(session.session_id)
-      setCliAuthUrl(session.auth_url || '')
-      setCliStep('browser')
-      if (session.auth_url) {
-        window.open(session.auth_url, '_blank', 'noopener,noreferrer')
+      // No sign-in link means the server could not start the CLI login (for
+      // example the CommandCode CLI is not installed on the server). Say why
+      // instead of advancing to a dead "finish login" screen that does nothing.
+      if (!session.auth_url) {
+        setCliStep('init')
+        setError(
+          session.message ||
+            t(
+              `Server belum bisa memulai login ${activeProvider.name}. Pastikan CLI ${activeProvider.name} terpasang di server, lalu coba lagi.`
+            )
+        )
+        return
       }
+      setCliSessionId(session.session_id)
+      setCliAuthUrl(session.auth_url)
+      setCliStep('browser')
+      window.open(session.auth_url, '_blank', 'noopener,noreferrer')
     } catch (err) {
       setError(err instanceof Error ? err.message : t(`Gagal memulai login ${activeProvider.name}.`))
     } finally {
@@ -522,12 +611,17 @@ export function AddBrainModal({
           </div>
         </section>
 
-        {/* 2. Metode Koneksi */}
+        {/* 2. Metode Koneksi — only a real choice when a second method exists */}
+        {supportsByok && (
         <section className="space-y-2">
           <label className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
             {t('2. Metode Koneksi')}
           </label>
-          <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/30 p-1 border border-border/40 text-xs">
+          <div
+            className={`grid gap-1 rounded-lg bg-muted/30 p-1 border border-border/40 text-xs ${
+              supportsByok ? 'grid-cols-2' : 'grid-cols-1'
+            }`}
+          >
             <button
               type="button"
               className={`flex items-center justify-center gap-1.5 min-h-10 rounded-lg transition-all ${
@@ -547,6 +641,7 @@ export function AddBrainModal({
                 {t('Hemat')}
               </Badge>
             </button>
+            {supportsByok && (
             <button
               type="button"
               className={`flex items-center justify-center gap-1.5 min-h-10 rounded-lg transition-all ${
@@ -563,8 +658,10 @@ export function AddBrainModal({
                   : t('Kunci API (BYOK)')}
               </span>
             </button>
+            )}
           </div>
         </section>
+        )}
 
         {/* 3. Autentikasi & Model Selection */}
         {authMethod === 'subscription' ? (
@@ -667,6 +764,17 @@ export function AddBrainModal({
                     <p className="text-xs text-muted-foreground">
                       {t('Selesaikan login di tab browser yang terbuka, lalu konfirmasi di bawah:')}
                     </p>
+                    {cliAuthUrl && (
+                      <a
+                        href={cliAuthUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="action-secondary flex w-full items-center justify-center gap-2 h-11 rounded-lg font-medium"
+                      >
+                        <ExternalLink className="h-4 w-4" />
+                        <span>{t('Buka lagi halaman login')}</span>
+                      </a>
+                    )}
                     <div className="flex gap-2">
                       <button
                         type="button"
@@ -689,6 +797,55 @@ export function AddBrainModal({
                 )
               ) : (
                 <div className="space-y-3 rounded-lg border border-border/50 bg-muted/15 p-4">
+                  {activeProvider.harness === 'commandcode' ? (
+                    <>
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {t('Butuh API key akun CommandCode. Buka halaman kunci, buat kunci baru, lalu tempel di bawah.')}
+                      </p>
+                      <a
+                        href="https://commandcode.ai/settings/keys"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="action-secondary flex w-full items-center justify-center gap-2 h-11 rounded-lg font-medium"
+                      >
+                        <ExternalLink className="h-4 w-4" />
+                        <span>{t('Buka halaman API key CommandCode')}</span>
+                      </a>
+                      <FormField
+                        label={t('Tempel API key')}
+                        htmlFor="cli-token"
+                        helperText={
+                          ccKeyState === 'valid'
+                            ? t('Kunci terbaca. Tekan "Hubungkan Akun" untuk menyelesaikan.')
+                            : t('Salin kunci yang diawali "user_". Boleh juga tempel seluruh isi berkas auth.json.')
+                        }
+                        error={
+                          ccKeyState === 'invalid'
+                            ? t('Sepertinya bukan API key CommandCode. Kunci selalu diawali "user_".')
+                            : undefined
+                        }
+                      >
+                        <div className="relative">
+                          <Input
+                            id="cli-token"
+                            type={cliShowToken ? 'text' : 'password'}
+                            placeholder="user_..."
+                            value={cliToken}
+                            disabled={busy}
+                            onChange={(e) => setCliToken(normalizeCommandCodeKey(e.target.value))}
+                            className="h-11 rounded-lg font-mono text-xs pr-10"
+                          />
+                          <button
+                            type="button"
+                            className="absolute inset-y-0 right-0 flex items-center pr-3 text-muted-foreground hover:text-foreground"
+                            onClick={() => setCliShowToken(!cliShowToken)}
+                          >
+                            {cliShowToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                          </button>
+                        </div>
+                      </FormField>
+                    </>
+                  ) : (
                   <FormField
                     label={t('Token Sesi CLI')}
                     htmlFor="cli-token"
@@ -713,6 +870,7 @@ export function AddBrainModal({
                       </button>
                     </div>
                   </FormField>
+                  )}
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -729,7 +887,13 @@ export function AddBrainModal({
                       className="action-primary flex-1 flex items-center justify-center gap-2 h-11 rounded-lg font-medium"
                     >
                       <Terminal className="h-4 w-4" />
-                      <span>{busy ? t('Menghubungkan…') : t('Hubungkan dengan Token')}</span>
+                      <span>
+                        {busy
+                          ? t('Menghubungkan…')
+                          : activeProvider.harness === 'commandcode'
+                            ? t('Hubungkan Akun')
+                            : t('Hubungkan dengan Token')}
+                      </span>
                     </button>
                   </div>
                 </div>

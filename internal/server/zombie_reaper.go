@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"strings"
 	"syscall"
 	"time"
 
@@ -12,56 +11,51 @@ import (
 	"github.com/buchin/cuan/internal/terminal"
 )
 
-// isTaskActiveOnHost checks whether a task has an active, live process on the host.
+// isTaskActiveOnHost checks whether this task's own execution is alive on the
+// host. A project terminal is shared infrastructure, so its liveness proves
+// nothing about a task that was started as its own process. Only evidence owned
+// by the task counts: its session, the terminal it is explicitly attached to,
+// its per-task socket, or its execution lock.
 func (s *Server) isTaskActiveOnHost(taskID string) bool {
 	if s.terminalManager == nil {
 		return false
 	}
-	sess, exists := s.terminalManager.GetSession(taskID)
-	if !exists || sess == nil || sess.IsClosed() {
-		// Fallback check only for dedicated terminal tasks belonging to a project with an active persistent terminal session
-		if s.taskSvc != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			t, err := s.taskSvc.Store().GetTask(ctx, taskID)
-			cancel()
-			if err == nil && t != nil && task.IsDedicatedTerminalTitle(t.Title) {
-				targetProjID := t.ProjectID
-				if targetProjID == "" && len(t.ProjectIDs) > 0 {
-					targetProjID = t.ProjectIDs[0]
-				}
-				if targetProjID != "" {
-					projKey := terminal.ProjectSessionKey(targetProjID)
-					if pSess, ok := s.terminalManager.GetSession(projKey); ok && pSess != nil && !pSess.IsClosed() {
-						sess = pSess
-						exists = true
-						s.terminalManager.RegisterTaskAlias(taskID, projKey)
-					}
-					// Also check if decoupled project worker has an active Unix domain socket!
-					if !exists && terminal.ProjectSocketExists(targetProjID) {
-						s.terminalManager.RegisterTaskAlias(taskID, projKey)
-						return true
-					}
-				}
-			}
-		}
-		if !exists || sess == nil || sess.IsClosed() {
-			if terminal.SocketExists(taskID) {
-				return true
-			}
-			active, err := s.terminalManager.TaskExecutionActive(taskID)
-			if err != nil || !active {
-				return false
-			}
+	// GetSession already follows an explicit attach, so a task driving a live
+	// terminal (in-process or project) is answered here.
+	if sess, exists := s.terminalManager.GetSession(taskID); exists && sess != nil && !sess.IsClosed() {
+		return sessionProcessAlive(sess)
+	}
+	// A task attached to a decoupled project worker has no in-memory session;
+	// the alias is what proves the attach. Never infer the alias from the
+	// project session itself: the project terminal outlives each of its tasks,
+	// so that inference kept every dead "Terminal ·" attempt alive forever.
+	if key, ok := s.terminalManager.TaskAlias(taskID); ok {
+		if projectID := terminal.ProjectIDFromSessionKey(key); projectID != "" && terminal.ProjectSocketExists(projectID) {
+			return true
 		}
 	}
-	if sess != nil && sess.PTY() != nil {
-		pid := sess.PTY().PID()
-		if pid <= 0 {
-			return false
-		}
-		if err := syscall.Kill(pid, 0); err != nil && errors.Is(err, syscall.ESRCH) {
-			return false
-		}
+	if terminal.SocketExists(taskID) {
+		return true
+	}
+	active, err := s.terminalManager.TaskExecutionActive(taskID)
+	if err != nil {
+		return false
+	}
+	return active
+}
+
+// sessionProcessAlive reports whether a session's PTY process still exists.
+func sessionProcessAlive(sess *terminal.Session) bool {
+	pty := sess.PTY()
+	if pty == nil {
+		return true
+	}
+	pid := pty.PID()
+	if pid <= 0 {
+		return false
+	}
+	if err := syscall.Kill(pid, 0); err != nil && errors.Is(err, syscall.ESRCH) {
+		return false
 	}
 	return true
 }
@@ -123,30 +117,22 @@ func (s *Server) ReconcileZombies(ctx context.Context) error {
 			}
 		}
 
-		// Renew local attempt leases for project tasks whose persistent worker runs via session or Unix socket bridge.
-		// Uses recoveryTasks already queried above to avoid polling projects and tasks tables every 5 seconds.
+		// Renew local attempt leases only while the attempt's own execution is
+		// alive. A project terminal being open is not a heartbeat for a task that
+		// ran its own process: renewing on that proxy kept dead "Terminal ·"
+		// attempts "running" forever even after their deadline had passed.
 		for _, t := range recoveryTasks {
-			if !strings.HasPrefix(t.Title, "Terminal ·") {
+			if !task.IsDedicatedTerminalTitle(t.Title) {
 				continue
 			}
-			projID := t.ProjectID
-			if projID == "" && len(t.ProjectIDs) > 0 {
-				projID = t.ProjectIDs[0]
-			}
-			if projID == "" {
+			a := latestMap[t.ID]
+			if a == nil || a.RunnerID != "local_terminal" || a.Status != task.AttemptStatusRunning {
 				continue
 			}
-			sessionKey := terminal.ProjectSessionKey(projID)
-			sess, hasSess := s.terminalManager.GetSession(sessionKey)
-			if (hasSess && sess != nil && !sess.IsClosed()) || terminal.ProjectSocketExists(projID) {
-				if a := latestMap[t.ID]; a != nil && a.RunnerID == "local_terminal" && a.Status == task.AttemptStatusRunning {
-					_ = s.taskSvc.RenewLocalAttemptLease(ctx, a.ID)
-				} else if a == nil {
-					if a, err := s.taskSvc.Store().GetLatestAttempt(ctx, t.ID); err == nil && a != nil && a.RunnerID == "local_terminal" && a.Status == task.AttemptStatusRunning {
-						_ = s.taskSvc.RenewLocalAttemptLease(ctx, a.ID)
-					}
-				}
+			if !s.isTaskActiveOnHost(t.ID) {
+				continue
 			}
+			_ = s.taskSvc.RenewLocalAttemptLease(ctx, a.ID)
 		}
 	}
 

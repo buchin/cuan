@@ -514,26 +514,45 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 
 	sessionKey := terminal.ProjectSessionKey(proj.ID)
 
+	// A project terminal is persistent and bound to the brain that started it.
+	// Opening it for a different brain must replace the session instead of
+	// silently attaching to the previous harness (which is why testing an
+	// OpenCode brain showed agy).
+	requestedAccountID := strings.TrimSpace(r.URL.Query().Get("account_id"))
+	if requestedAccountID == "" {
+		requestedAccountID = strings.TrimSpace(r.URL.Query().Get("brain_id"))
+	}
+	projectSessionNeedsReplace := s.projectTerminalBelongsToAnotherBrain(proj.ID, requestedAccountID)
+
 	// 1. If in-memory session already exists, re-attach directly without leasing a new brain or advancing brainCursor!
 	//    Check this FIRST so test harnesses and in-process sessions always win over any stale socket.
 	if existing, ok := s.terminalManager.GetSession(sessionKey); ok && existing != nil && !existing.IsClosed() {
-		// Silently refresh the on-disk git askpass config so a long-running session
-		// always has a valid token without requiring a PTY restart.
-		if ownerID != "" {
-			s.projectTerminalGitEnv(r, proj.ID, ownerID)
-		}
-		q := r.URL.Query()
-		q.Set("task_id", sessionKey)
-		q.Set("session_id", existing.ID())
-		q.Set("attach", "1")
-		r.URL.RawQuery = q.Encode()
+		if !projectSessionNeedsReplace {
+			// Silently refresh the on-disk git askpass config so a long-running session
+			// always has a valid token without requiring a PTY restart.
+			if ownerID != "" {
+				s.projectTerminalGitEnv(r, proj.ID, ownerID)
+			}
+			q := r.URL.Query()
+			q.Set("task_id", sessionKey)
+			q.Set("session_id", existing.ID())
+			q.Set("attach", "1")
+			r.URL.RawQuery = q.Encode()
 
-		s.terminalHandler.ServeHTTP(w, r)
-		return
+			s.terminalHandler.ServeHTTP(w, r)
+			return
+		}
+		s.terminalManager.CloseSession(sessionKey)
 	}
 
-	// 2. If detached Unix socket bridge already exists (surviving a deploy), proxy directly!
-	if terminal.ProjectSocketExists(proj.ID) {
+	// 2. A detached bridge started by another brain must also be replaced.
+	keepDetachedBridge := !projectSessionNeedsReplace
+	if terminal.ProjectSocketExists(proj.ID) && !keepDetachedBridge {
+		// A bridge left by a previous brain would keep answering for the old
+		// harness, so stop it before the requested brain takes over.
+		_ = terminal.TerminateProjectWorker(proj.ID)
+	}
+	if terminal.ProjectSocketExists(proj.ID) && keepDetachedBridge {
 		// Also refresh the git askpass config file for socket-bridged sessions.
 		if ownerID != "" {
 			s.projectTerminalGitEnv(r, proj.ID, ownerID)
@@ -547,10 +566,6 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	requestedAccountID := strings.TrimSpace(r.URL.Query().Get("account_id"))
-	if requestedAccountID == "" {
-		requestedAccountID = strings.TrimSpace(r.URL.Query().Get("brain_id"))
-	}
 	var selectedBrain *agent.ProviderAccount
 	selectedModel := ""
 	if ownerID != "" {
@@ -592,6 +607,13 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 				if brain.Provider != "" {
 					env = append(env, "CUAN_AGENT_PROVIDER="+brain.Provider)
 					env = append(env, "CUAN_AGENT_HARNESS="+brain.Provider)
+				}
+				// A BYOK CLI (e.g. OpenCode) needs its own endpoint, key and model
+				// written into the profile it runs as. Without this the CLI starts
+				// with no provider and asks the user to connect one, so a brain
+				// would be "connected" in Cuan but unusable in its own terminal.
+				if customEnv, ok := s.prepareBrainHarnessConfig(brain, home, selectedModel); ok {
+					env = append(env, customEnv...)
 				}
 			}
 			if release != nil {
@@ -937,6 +959,91 @@ func (s *Server) ensureProjectTerminalStateLocked(projID string) *projectTermina
 		s.projectTerminalState[projID] = st
 	}
 	return st
+}
+
+// prepareBrainHarnessConfig writes the BYOK harness config for a leased brain
+// into its profile home and returns the environment the CLI needs. It reports
+// false for subscription brains (agy, Google login), which manage their own
+// credentials.
+func (s *Server) prepareBrainHarnessConfig(brain *agent.ProviderAccount, home, model string) ([]string, bool) {
+	if brain == nil || s.AIProviderStore() == nil {
+		return nil, false
+	}
+	provider := strings.ToLower(strings.TrimSpace(brain.Provider))
+	if provider == "" || provider == "agy" || provider == "antigravity" || provider == "google" {
+		return nil, false
+	}
+	key, err := s.AIProviderStore().GetDecryptedAPIKey(provider)
+	if err != nil || key == "" {
+		return nil, false
+	}
+	cfg := s.AIProviderStore().GetConfig(provider)
+	baseURL := cfg.BaseURL
+	if baseURL == "" {
+		// Only providers that ship an official endpoint may default to one.
+		baseURL = s.defaultEndpointForProvider(provider)
+	}
+	harnessModel := model
+	if harnessModel == "" || harnessModel == "default" {
+		harnessModel = cfg.DefaultModel
+	}
+	if harnessModel == "" || harnessModel == "default" {
+		return nil, false
+	}
+	if err := agent.PrepareHarnessCustomConfig(provider, home, key, baseURL, harnessModel, 128000); err != nil {
+		return nil, false
+	}
+	// AntigravityProfileEnvironment redirects XDG_CONFIG_HOME into the profile,
+	// so OpenCode is told explicitly where its config lives rather than relying
+	// on the default ~/.config path.
+	customEnv := agent.HarnessCustomEnv(provider, key, baseURL, harnessModel, home, 128000)
+	return customEnv, true
+}
+
+// defaultEndpointForProvider returns the official API endpoint for providers
+// Cuan can address without user configuration. OpenCode deliberately has none:
+// it runs on the endpoint the user supplied.
+func (s *Server) defaultEndpointForProvider(provider string) string {
+	switch provider {
+	case "claude", "anthropic":
+		return "https://api.anthropic.com"
+	case "codex", "openai":
+		return "https://api.openai.com/v1"
+	case "grok", "xai":
+		return "https://api.x.ai/v1"
+	default:
+		return ""
+	}
+}
+
+// projectTerminalBrainInfo returns the brain a project terminal currently serves.
+func (s *Server) projectTerminalBrainInfo(projID string) *projectTerminalBrainInfo {
+	if projID == "" {
+		return nil
+	}
+	s.projectTerminalMu.Lock()
+	defer s.projectTerminalMu.Unlock()
+	if st, ok := s.projectTerminalState[projID]; ok && st.active != nil {
+		copyInfo := *st.active
+		return &copyInfo
+	}
+	return nil
+}
+
+// projectTerminalBelongsToAnotherBrain reports whether the live project
+// terminal belongs to a brain other than the requested one. A terminal with no
+// recorded brain (e.g. after a restart) cannot be proven to belong to the
+// requested brain, so it is replaced too. An empty request keeps the default
+// attach behaviour.
+func (s *Server) projectTerminalBelongsToAnotherBrain(projID, requestedAccountID string) bool {
+	if requestedAccountID == "" {
+		return false
+	}
+	active := s.projectTerminalBrainInfo(projID)
+	if active == nil || active.AccountID == "" {
+		return true
+	}
+	return active.AccountID != requestedAccountID
 }
 
 func (s *Server) recordProjectTerminalBrain(projID string, brain *agent.ProviderAccount, model string) {
@@ -1287,6 +1394,8 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		expectedBinary = "grok"
 	case "commandcode":
 		expectedBinary = "commandcode"
+	case agent.HarnessOpenCode:
+		expectedBinary = agent.HarnessOpenCode
 	case "", "agy", "antigravity":
 	default:
 		respondJSONError(w, 409, "This agent type cannot run tasks")
@@ -1350,8 +1459,12 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			if targetAcct, aErr := agent.GetProviderAccount(ownerID, payload.AccountID); aErr == nil && targetAcct != nil && targetAcct.CredentialsPresent {
 				if targetHome, hErr := agent.ProviderAccountHome(ownerID, targetAcct.ID); hErr == nil {
 					targetModel := targetAcct.ModelID
-					if targetModel == "" {
-						targetModel = "gemini-3.8-flash-high"
+					// A brain set to Auto (or pinned to an id its CLI no longer
+					// serves) must launch Auto. Naming a retired id here sent it
+					// to the CLI, which rejected the turn before inference started —
+					// the same failure the Inbox path already had closed.
+					if targetModel == "" || agent.IsRetiredModelID(targetModel) {
+						targetModel = ""
 					}
 					if release, lErr := s.leaseProviderRoute(r.Context(), ownerID, registeredAgent, inboxAccountRoute{
 						accountID: targetAcct.ID,
@@ -1379,10 +1492,26 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			primary, _ := agent.ProviderAccountForConnection(ownerID, registeredAgent.ID, registeredAgent.ConnectionID)
 			limited := primary != nil && primary.State == "quota_limited"
 			routes := s.providerRoutes(r.Context(), ownerID, registeredAgent, profileHome, limited)
+			// A route can only run on a CLI this launcher can start. A brain from
+			// another provider without one must never be handed to the identity's
+			// own binary with credentials it does not own.
+			launchableRoutes := make([]inboxAccountRoute, 0, len(routes))
+			for _, r := range routes {
+				if strings.TrimSpace(r.provider) == "" || routeLaunchHarness(r.provider) != "" {
+					launchableRoutes = append(launchableRoutes, r)
+				}
+			}
+			routes = launchableRoutes
 			if needsVision {
 				visionRoutes := make([]inboxAccountRoute, 0, len(routes))
 				for _, r := range routes {
-					if r.model == "" || agent.IsModelVisionCapable("agy", r.model) {
+					// A pooled route may name a brain from another harness, so the
+					// vision check must use the CLI that will actually run it.
+					routeHarness := routeLaunchHarness(r.provider)
+					if routeHarness == "" {
+						routeHarness = expectedBinary
+					}
+					if r.model == "" || agent.IsModelVisionCapable(routeHarness, r.model) {
 						visionRoutes = append(visionRoutes, r)
 					}
 				}
@@ -1449,9 +1578,25 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		}
 		routeNote = fmt.Sprintf("Provider preflight selected %s; model: %s. Agent identity and task scope are unchanged.", source, model)
 	}
+	// The public @cuan identity spans harnesses, so a pooled brain may belong to
+	// another CLI than the identity's own. The harness that owns the selected
+	// credentials must run the turn: launching agy with another brain's home and
+	// model reports "not signed in" and burns the attempt without doing the work.
+	if selected != nil {
+		if routed := routeLaunchHarness(selected.provider); routed != "" && routed != expectedBinary {
+			expectedBinary = routed
+			payload.Binary = routed
+		}
+		if strings.TrimSpace(selected.model) != "" {
+			selectedModel = selected.model
+		}
+		if strings.TrimSpace(selected.home) != "" {
+			profileHome = selected.home
+		}
+	}
 	var commandCodeKey string
 	var harnessCustomKey string
-	if expectedBinary == "claude" || expectedBinary == "codex" || expectedBinary == "grok" || expectedBinary == "commandcode" {
+	if expectedBinary == "claude" || expectedBinary == "codex" || expectedBinary == "grok" || expectedBinary == "commandcode" || expectedBinary == agent.HarnessOpenCode {
 		var conn *db.AgentConnection
 		if registeredAgent.ConnectionID != "" {
 			conn, _ = s.agentRepo.GetConnectionByID(r.Context(), registeredAgent.ConnectionID)
@@ -1492,6 +1637,18 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		selectedModel = registeredAgent.ModelID
 		if idx := strings.Index(selectedModel, "#"); idx != -1 {
 			selectedModel = selectedModel[idx+1:]
+		}
+		if selected != nil && strings.TrimSpace(selected.model) != "" {
+			// A pooled route already carries the model its own account can serve;
+			// the identity's model belongs to a different brain.
+			selectedModel = selected.model
+		}
+		// A BYOK brain runs on the user's endpoint and chosen model. Prefer the
+		// connection's own stored model so reconnects apply immediately.
+		if harnessCustomKey != "" {
+			if connCfg := s.AIProviderStore().GetConfig(expectedBinary); connCfg.DefaultModel != "" && (selectedModel == "" || selectedModel == "default") {
+				selectedModel = connCfg.DefaultModel
+			}
 		}
 	}
 	if expectedBinary != "agy" && needsVision {
@@ -1822,12 +1979,16 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 					baseURL = s.AIProviderStore().GetConfig("xai").BaseURL
 				}
 			}
-			customEnv := agent.HarnessCustomEnv(expectedBinary, harnessCustomKey, baseURL, selectedModel, 128000)
+			harnessModel := selectedModel
+			if harnessModel == "" || harnessModel == "default" {
+				harnessModel = cfg.DefaultModel
+			}
+			customEnv := agent.HarnessCustomEnv(expectedBinary, harnessCustomKey, baseURL, harnessModel, profileHome, 128000)
 			reportEnv = append(reportEnv, customEnv...)
-			_ = agent.PrepareHarnessCustomConfig(expectedBinary, profileHome, harnessCustomKey, baseURL, selectedModel, 128000)
+			_ = agent.PrepareHarnessCustomConfig(expectedBinary, profileHome, harnessCustomKey, baseURL, harnessModel, 128000)
 		}
 		isDedicatedBrainTerminal := detail != nil && (strings.HasPrefix(detail.Title, "Terminal · ") || strings.HasPrefix(detail.Title, "Terminal - ") || strings.HasPrefix(detail.Title, "Terminal:"))
-		if (expectedBinary == "commandcode" || expectedBinary == "grok" || expectedBinary == "claude" || expectedBinary == "codex") && isDedicatedBrainTerminal && strings.TrimSpace(payload.Prompt) == "" {
+		if (expectedBinary == "commandcode" || expectedBinary == "grok" || expectedBinary == "claude" || expectedBinary == "codex" || expectedBinary == agent.HarnessOpenCode) && isDedicatedBrainTerminal && strings.TrimSpace(payload.Prompt) == "" {
 			taskPrompt = ""
 		} else {
 			taskPrompt += extra
@@ -1906,17 +2067,17 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 
 		// 3. Spawn PTY process via Manager
 		runCfg := terminal.TaskAgentRunConfig{
-			Model:             selectedModel,
-			AttachmentPaths:   attachmentPaths,
-			AttemptID:         attemptID,
-			TaskID:            taskID,
-			ProjectID:         projID,
-			ExecutionCategory: taskCategory,
-			AgentID:           agentID,
-			AgentName:         agentName,
-			Command:           payload.Binary,
-			Prompt:            taskPrompt,
-			WorkDir:           workDir,
+			Model:               selectedModel,
+			AttachmentPaths:     attachmentPaths,
+			AttemptID:           attemptID,
+			TaskID:              taskID,
+			ProjectID:           projID,
+			ExecutionCategory:   taskCategory,
+			AgentID:             agentID,
+			AgentName:           agentName,
+			Command:             payload.Binary,
+			Prompt:              taskPrompt,
+			WorkDir:             workDir,
 			Cols:                payload.Cols,
 			Rows:                payload.Rows,
 			Mode:                terminal.ModeInteractive,

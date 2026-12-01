@@ -442,7 +442,11 @@ func ParseAGYModelsOutput(output string) []ModelInfo {
 		}
 
 		supportsVision := IsModelVisionCapable("agy", id)
-		isDefault := id == "gemini-3.8-flash-high" || id == "gemini-1.5-pro"
+		// The CLI does not mark a default. Claiming one is right; claiming a
+		// retired id as default (this used to name gemini-3.8-flash-high) leaves
+		// the owner picking a model the release no longer serves. Promote the
+		// balanced tier of whatever family the CLI actually published.
+		isDefault := false
 
 		models = append(models, ModelInfo{
 			ID:             id,
@@ -457,6 +461,17 @@ func ParseAGYModelsOutput(output string) []ModelInfo {
 				SupportsVision: supportsVision,
 			},
 		})
+	}
+	// Mark exactly one balanced-tier entry as the default, using the catalog the
+	// CLI just published rather than a hardcoded id from an older release.
+	ids := make([]string, 0, len(models))
+	for _, m := range models {
+		ids = append(ids, m.ID)
+	}
+	if balanced := BalancedModelID(ids); balanced != "" {
+		for i := range models {
+			models[i].IsDefault = models[i].ID == balanced
+		}
 	}
 	return models
 }
@@ -676,4 +691,3 @@ func DefaultAGYModels() []ModelInfo {
 }
 
 var _ Provider = (*AGYProvider)(nil)
-

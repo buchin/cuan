@@ -175,11 +175,14 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	analysisRecovery, _ := ctx.Value(inboxAnalysisRecoveryKey{}).(bool)
 	alreadyRepaired, _ := ctx.Value(inboxSchemaRetryKey{}).(bool)
 	formatCandidate, formatRepair := ctx.Value(inboxFormatRepairKey{}).(string)
-	if !snapshotReview {
-		model, _ := ctx.Value(inboxModelKey{}).(string)
-		if model == "" || model == "gemini-1.5-pro" || model == "gemini-1.5-flash" || model == "gemini-3.8-flash-high" {
-			ctx = context.WithValue(ctx, inboxModelKey{}, "gemini-3.8-flash-medium")
-		}
+	// Format repair hands the model a rejected candidate, so the attempt is
+	// read-only even though it arrives under its own context key. The non-native
+	// harness branch needs that fact to know the attempt can be replayed safely.
+	readOnlyAttempt := directCoordinator || formatRepair || toolFreeReview
+	// Never pin a retired model id here. An empty model means Auto, and Auto is
+	// what survives a CLI release that drops the id this build knows about.
+	if model, _ := ctx.Value(inboxModelKey{}).(string); agent.IsRetiredModelID(model) {
+		ctx = context.WithValue(ctx, inboxModelKey{}, "")
 	}
 	parentStageContext := ctx
 	if formatRepair {
@@ -223,9 +226,12 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	chatSessionAttached := false
 	chatSessionReason := "mode_not_applicable"
 	if normHarness != "" && normHarness != "agy" && normHarness != "antigravity" {
+		// The live MCP chat session is attached through AGY's MCP config only.
+		// A different harness still gets the read-only snapshot below, so this
+		// states a real limitation instead of silently dropping all context.
 		chatSessionReason = "unsupported_harness"
 	}
-	if (normHarness == "" || normHarness == "agy" || normHarness == "antigravity") && coordinator && !regenerate && !proposalDecision && !reconcileRetry && !analysisRecovery && !directCoordinator && !formatRepair {
+	if coordinator && !regenerate && !proposalDecision && !reconcileRetry && !analysisRecovery && !directCoordinator && !formatRepair {
 		snapshotPath, cleanup, setupErr := s.prepareInboxCRMSnapshot(ctx)
 		if setupErr != nil {
 			return "", "Could not read the saved contact context. Your message is saved; no provider process was started."
@@ -233,29 +239,35 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		defer cleanup()
 		crmSnapshot = snapshotPath
 
-		chatSessionPath, chatCleanup, chatErr := s.prepareInboxChatSession(ctx, workspace, crmSnapshot)
-		if chatErr != nil {
-			chatSessionReason = "session_prepare_failed"
-			trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
-			log.Printf("inbox chat session prepare failed room=%s request=%s err=%v", trace.RoomID, trace.RequestID, chatErr)
-			if step != nil {
-				step("chat_session", fmt.Sprintf("Authenticated chat MCP session could not be prepared (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
-			}
-		} else if chatSessionPath == "" {
-			chatSessionReason = diagnoseInboxChatSessionPrereqs(ctx, s.authSvc != nil)
-			if chatSessionReason == "" {
-				chatSessionReason = "unknown"
-			}
-			trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
-			log.Printf("inbox chat session skipped room=%s request=%s reason=%s", trace.RoomID, trace.RequestID, chatSessionReason)
-			if step != nil {
-				step("chat_session", fmt.Sprintf("Authenticated chat MCP session skipped (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
-			}
+		// The MCP chat session is bound to AGY's MCP configuration; only that
+		// harness can consume it. Other brains use the snapshot above.
+		if normHarness != "" && normHarness != "agy" && normHarness != "antigravity" {
+			chatSessionReason = "unsupported_harness"
 		} else {
-			defer chatCleanup()
-			chatSession = chatSessionPath
-			chatSessionAttached = true
-			chatSessionReason = "attached"
+			chatSessionPath, chatCleanup, chatErr := s.prepareInboxChatSession(ctx, workspace, crmSnapshot)
+			if chatErr != nil {
+				chatSessionReason = "session_prepare_failed"
+				trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
+				log.Printf("inbox chat session prepare failed room=%s request=%s err=%v", trace.RoomID, trace.RequestID, chatErr)
+				if step != nil {
+					step("chat_session", fmt.Sprintf("Authenticated chat MCP session could not be prepared (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
+				}
+			} else if chatSessionPath == "" {
+				chatSessionReason = diagnoseInboxChatSessionPrereqs(ctx, s.authSvc != nil)
+				if chatSessionReason == "" {
+					chatSessionReason = "unknown"
+				}
+				trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
+				log.Printf("inbox chat session skipped room=%s request=%s reason=%s", trace.RoomID, trace.RequestID, chatSessionReason)
+				if step != nil {
+					step("chat_session", fmt.Sprintf("Authenticated chat MCP session skipped (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
+				}
+			} else {
+				defer chatCleanup()
+				chatSession = chatSessionPath
+				chatSessionAttached = true
+				chatSessionReason = "attached"
+			}
 		}
 	}
 	if crmSnapshot != "" && chatSession == "" {
@@ -278,7 +290,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			prompt = brandTaste + "\n\n" + prompt
 		}
 		const streamingInstruction = "\n\nCRITICAL OUTPUT STREAMING CONTRACT:\nGenerate the \"reply\" field as the FIRST key in the JSON object (e.g. {\"reply\": \"...\", \"topic_title\": \"...\", \"action\": ...}) so that your words stream progressively to the user without delay. Output ONLY the raw JSON object without markdown code fences."
-		system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + cuanPrompt.GetCoordinatorPromptAdditions(workspace) + "\n\nYour display name: " + name + "\n\nContext data:\n" + prompt
+		guidance := cuanPrompt.GetCoordinatorPromptAdditions(workspace)
+		if workspace == "" {
+			guidance += "\n\n" + cuanPrompt.NoWorkspaceGuidance
+		}
+		system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + guidance + "\n\nYour display name: " + name + "\n\nContext data:\n" + prompt
 		if directCoordinator {
 			directGuidance := "DO NOT CALL ANY TOOLS (zero file/search tools)."
 			if len(attachmentPaths) > 0 {
@@ -444,17 +460,12 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		} else if coordinator && formatRepair {
 			args = append(args, "--json-schema", inboxCoordinatorSchema)
 		}
-		model, _ := ctx.Value(inboxModelKey{}).(string)
-		if !snapshotReview {
-			if model == "" || model == "gemini-1.5-pro" || model == "gemini-1.5-flash" || model == "gemini-3.8-flash-high" {
-				model = "gemini-3.8-flash-medium"
-			}
-		} else {
-			if model == "" || model == "gemini-1.5-pro" || model == "gemini-1.5-flash" {
-				model = "gemini-3.8-flash-high"
-			}
-		}
-		if agent.IsTextModel(model) {
+		// Never pin a model here. A pinned id is a promise about a catalog this
+		// build cannot see: the id that used to be hardcoded was later dropped by
+		// the installed CLI, so every such turn died with "invalid model selection"
+		// before inference ran. An empty --model (Auto) is the only choice that
+		// survives a release, and the provider's own default is what runs.
+		if model, _ := ctx.Value(inboxModelKey{}).(string); agent.IsTextModel(model) {
 			args = append(args, "--model", model)
 		}
 	case "commandcode":
@@ -470,11 +481,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			args = append(args, "-m", model)
 		}
 	case "opencode":
+		// OpenCode v2 takes the message as an argument to `run` and rejects
+		// --model/--add-dir (verified on v1.19.6 and v2.4.3). The brain's model
+		// and endpoint come from its profile via OPENCODE_CONFIG, not argv.
 		binary = "opencode"
 		args = []string{"run", system}
-		if model, _ := ctx.Value(inboxModelKey{}).(string); model != "" && model != "default" {
-			args = append(args, "--model", model)
-		}
 	default:
 		binary = normHarness
 	}
@@ -490,9 +501,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" {
 				args = append(args, "--image", file)
 			}
-		} else if !formatRepair {
-			// Expose only each attachment's directory (never the project workspace)
-			// so sandboxed CLIs can inspect user attachments via read_file.
+		} else if !formatRepair && (binary == "claude" || binary == "agy") {
+			// Only these CLIs accept --add-dir. Expose each attachment's
+			// directory (never the project workspace) so a sandboxed CLI can
+			// inspect user attachments; a CLI without the flag exits on it.
 			dir := filepath.Dir(file)
 			if !addedAttachmentDirs[dir] {
 				addedAttachmentDirs[dir] = true
@@ -528,6 +540,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			}
 		} else if binary == "opencode" {
 			for _, candidate := range []string{
+				"/home/dev/.opencode/bin/opencode",
+				"/home/ubuntu/.opencode/bin/opencode",
 				"/home/dev/.local/bin/opencode",
 				"/home/ubuntu/.local/bin/opencode",
 				"/usr/local/bin/opencode",
@@ -674,6 +688,44 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			profileEnv = append(profileEnv, "COMMAND_CODE_API_KEY="+key)
 		}
 	}
+	// A BYOK brain must run with its own provider, endpoint and model. Without
+	// this the CLI starts on its built-in defaults (OpenCode answered as a
+	// different model entirely), which is a silent misconfiguration.
+	if binary != "agy" && binary != "antigravity" {
+		store := s.AIProviderStore()
+		provider := binary
+		switch provider {
+		case "claude":
+			provider = agent.ProviderAnthropic
+		case "codex":
+			provider = agent.ProviderOpenAI
+		case "grok":
+			provider = agent.ProviderGrok
+		}
+		// Resolve the key and endpoint from the brain that owns this route, not from
+		// the per-provider store: a provider may hold several brains (a free
+		// gateway and a paid one), and the store only remembers one of them.
+		accountID, _ := ctx.Value(inboxProviderAccountTraceKey{}).(string)
+		owner, _ := ctx.Value(tasteMemberKey{}).(string)
+		var brain *agent.ProviderAccount
+		if accountID != "" && owner != "" {
+			brain, _ = agent.GetProviderAccount(owner, accountID)
+		}
+		key, baseURL, brainModel, _ := brain.BYOKCredential()
+		cfg := store.GetConfig(provider)
+		model, _ := ctx.Value(inboxModelKey{}).(string)
+		if model == "" || model == "default" {
+			model = brainModel
+		}
+		if model == "" || model == "default" {
+			model = cfg.DefaultModel
+		}
+		if key != "" && baseURL != "" {
+			if err := agent.PrepareHarnessCustomConfig(binary, home, key, baseURL, model, 128000); err == nil {
+				profileEnv = append(profileEnv, agent.HarnessCustomEnv(binary, key, baseURL, model, home, 128000)...)
+			}
+		}
+	}
 
 	if binary == "agy" {
 		path, args, err = sandboxInboxCommandWithChat(path, args, profileEnv, home, executionWorkspace, attachmentPaths, crmSnapshot, chatSession)
@@ -769,6 +821,24 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		cmd.Stdout = runtime
 	} else {
 		cmd.Stdout = stdout
+		// A non-native harness prints its final answer on stdout and emits no
+		// structured tool events, so Cuan cannot observe whether it touched the
+		// workspace or called tools. A tool-free turn (a review, a format repair,
+		// a retry reconciliation) performs no work by contract, and a quota/credit
+		// refusal proves the model never ran at all. Both are replayable on
+		// another brain; any other nonzero failure stays pinned because it may
+		// have done work Cuan cannot see.
+		if retrySafe != nil {
+			defer func() {
+				refused := ctx.Err() == nil && !stdout.overflow &&
+					strings.TrimSpace(stdout.String()) == "" &&
+					!strings.Contains(strings.ToLower(stderr.String()), "timeout") &&
+					isInboxQuotaDiagnostic(stderr.String())
+				completed := ctx.Err() == nil && !stdout.overflow &&
+					cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0
+				*retrySafe = refused || (readOnlyAttempt && completed)
+			}()
+		}
 	}
 	cmd.Stderr = stderr
 	started := time.Now()

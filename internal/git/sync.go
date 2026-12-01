@@ -31,20 +31,9 @@ func (c *Client) PreflightSync(ctx context.Context, repoDir, branch, token strin
 		branch = "dev"
 	}
 
-	gitDir := filepath.Join(repoDir, ".git")
-	fi, err := os.Stat(gitDir)
-	if err != nil || (!fi.IsDir() && !fi.Mode().IsRegular()) {
-		return fmt.Errorf("not a git repository: %s", repoDir)
-	}
-
 	// 1. Safe working tree check: working tree must be clean
-	statusCmd := exec.CommandContext(ctx, c.gitBinary, "-C", repoDir, "status", "--porcelain=v1", "--untracked-files=all")
-	statusOut, err := statusCmd.Output()
-	if err != nil {
-		return fmt.Errorf("git status failed: %w", err)
-	}
-	if len(bytes.TrimSpace(statusOut)) > 0 {
-		return ErrWorkingTreeDirty
+	if err := c.verifyCleanRepository(ctx, repoDir); err != nil {
+		return err
 	}
 
 	// 2. Check if origin remote is configured
@@ -67,8 +56,49 @@ func (c *Client) PreflightSync(ctx context.Context, repoDir, branch, token strin
 		return fmt.Errorf("git fetch origin %s failed: %s (%w)", branch, strings.TrimSpace(masked), err)
 	}
 
-	// 4. Verify remote-tracking commit
+	// 4. Fast-forward the local branch to the fetched remote-tracking commit.
 	remoteRef := fmt.Sprintf("refs/remotes/origin/%s", branch)
+	return c.fastForwardToRef(ctx, repoDir, branch, remoteRef)
+}
+
+// FastForwardToRemoteTracking advances the project's base clone to the commit
+// the claim already fetched into refs/remotes/origin/<branch> using the
+// project's saved credentials. It performs no network access: the task runner
+// holds no repository credential, so it must never fetch a private repository
+// on its own and fail the pre-flight with a credential prompt.
+func (c *Client) FastForwardToRemoteTracking(ctx context.Context, repoDir, branch string) error {
+	if repoDir == "" {
+		return errors.New("repository directory is required")
+	}
+	if branch == "" {
+		branch = "dev"
+	}
+	if err := c.verifyCleanRepository(ctx, repoDir); err != nil {
+		return err
+	}
+	return c.fastForwardToRef(ctx, repoDir, branch, fmt.Sprintf("refs/remotes/origin/%s", branch))
+}
+
+func (c *Client) verifyCleanRepository(ctx context.Context, repoDir string) error {
+	gitDir := filepath.Join(repoDir, ".git")
+	fi, err := os.Stat(gitDir)
+	if err != nil || (!fi.IsDir() && !fi.Mode().IsRegular()) {
+		return fmt.Errorf("not a git repository: %s", repoDir)
+	}
+	statusCmd := exec.CommandContext(ctx, c.gitBinary, "-C", repoDir, "status", "--porcelain=v1", "--untracked-files=all")
+	statusOut, err := statusCmd.Output()
+	if err != nil {
+		return fmt.Errorf("git status failed: %w", err)
+	}
+	if len(bytes.TrimSpace(statusOut)) > 0 {
+		return ErrWorkingTreeDirty
+	}
+	return nil
+}
+
+// fastForwardToRef advances the local branch to remoteRef, leaving a diverged
+// or ahead local branch untouched.
+func (c *Client) fastForwardToRef(ctx context.Context, repoDir, branch, remoteRef string) error {
 	remoteShaBytes, err := exec.CommandContext(ctx, c.gitBinary, "-C", repoDir, "rev-parse", "--verify", remoteRef+"^{commit}").Output()
 	if err != nil {
 		return fmt.Errorf("remote branch %s is not available", remoteRef)

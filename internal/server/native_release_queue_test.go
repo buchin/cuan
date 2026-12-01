@@ -350,7 +350,7 @@ func nativeReleaseQueueContract(t *testing.T, database *sql.DB, scenario string)
 	}
 	_, err = s.runnerSvc.Heartbeat(ctx, runner.HeartbeatRequest{RunnerID: "native-runner"}, time.Minute)
 	must(err)
-	old, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "native-runner", SupportedAgents: []string{"other-provider"}}, time.Minute)
+	old, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "native-runner"}, time.Minute)
 	must(err)
 	if old.Claimed {
 		t.Fatal("older runner acquired native stage")
@@ -361,7 +361,7 @@ func nativeReleaseQueueContract(t *testing.T, database *sql.DB, scenario string)
 	}
 	var claim *runner.ClaimTaskResponse
 	if scenario == "http" {
-		payload, _ := json.Marshal(runner.ClaimTaskRequest{RunnerID: "native-runner", SupportedAgents: []string{"other-provider"}, SupportsNativeRelease: true})
+		payload, _ := json.Marshal(runner.ClaimTaskRequest{RunnerID: "native-runner", SupportsNativeRelease: true})
 		request := httptest.NewRequest(http.MethodPost, "/api/v1/runner/claim", bytes.NewReader(payload))
 		response := httptest.NewRecorder()
 		s.handleRunnerClaim(response, request)
@@ -374,7 +374,7 @@ func nativeReleaseQueueContract(t *testing.T, database *sql.DB, scenario string)
 			t.Fatal("native stage received generic model preparation")
 		}
 	} else {
-		claim, err = s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "native-runner", SupportedAgents: []string{"other-provider"}, SupportsNativeRelease: true}, time.Minute)
+		claim, err = s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "native-runner", SupportsNativeRelease: true}, time.Minute)
 	}
 	if scenario == "revoked" {
 		if err == nil || claim != nil {

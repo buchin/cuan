@@ -38,7 +38,7 @@ func TestClaudeCustomConfig(t *testing.T) {
 	}
 
 	// Verify env vars
-	env := HarnessCustomEnv(HarnessClaude, apiKey, "https://api.anthropic.com", "claude-3-7-sonnet", 200000)
+	env := HarnessCustomEnv(HarnessClaude, apiKey, "https://api.anthropic.com", "claude-3-7-sonnet", t.TempDir(), 200000)
 	foundKey := false
 	foundModel := false
 	for _, e := range env {
@@ -73,15 +73,24 @@ func TestCodexCustomConfig(t *testing.T) {
 		t.Errorf("unexpected config.toml content: %s", content)
 	}
 
-	env := HarnessCustomEnv(HarnessCodex, apiKey, "https://my-proxy.com/v1", "o3-mini", 200000)
+	env := HarnessCustomEnv(HarnessCodex, apiKey, "https://my-proxy.com/v1", "o3-mini", t.TempDir(), 200000)
 	foundKey := false
+	foundBase := false
 	for _, e := range env {
 		if e == "CUSTOM_API_KEY="+apiKey {
 			foundKey = true
 		}
+		// Dropping the endpoint silently sent a BYOK brain's traffic to OpenAI's
+		// own API with someone else's key.
+		if e == "OPENAI_BASE_URL=https://my-proxy.com/v1" {
+			foundBase = true
+		}
 	}
 	if !foundKey {
 		t.Errorf("expected CUSTOM_API_KEY in env: %+v", env)
+	}
+	if !foundBase {
+		t.Errorf("expected the custom endpoint to be passed through: %+v", env)
 	}
 }
 
@@ -104,7 +113,7 @@ func TestGrokCustomConfig(t *testing.T) {
 		t.Errorf("unexpected grok config.toml: %s", content)
 	}
 
-	env := HarnessCustomEnv(HarnessGrok, apiKey, "https://api.x.ai/v1", "grok-2-latest", 131072)
+	env := HarnessCustomEnv(HarnessGrok, apiKey, "https://api.x.ai/v1", "grok-2-latest", t.TempDir(), 131072)
 	foundKey := false
 	for _, e := range env {
 		if e == "CUSTOM_API_KEY="+apiKey {

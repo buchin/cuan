@@ -159,7 +159,11 @@ export const agentsApi = {
   replaceCredentials: (id: string, api_key: string) => apiFetch<{ status?: string }>(`/api/v1/agents/${encodeURIComponent(id)}/connection/credentials`, { method: 'POST', body: JSON.stringify({ api_key }) }),
   authStatus: (harness: string, verify = false) => apiFetch<HarnessAuth>(`/api/v1/agents/auth-status?harness=${encodeURIComponent(harness)}&verify=${verify}`),
   authInit: (harness = 'agy') => apiFetch<HarnessAuth>('/api/v1/agents/auth-init', { method: 'POST', body: JSON.stringify({ harness }) }),
-  authCode: (session_id: string, code: string) => apiFetch<HarnessAuth>('/api/v1/agents/auth-code', { method: 'POST', body: JSON.stringify({ session_id, code }) }),
+  authCode: (session_id: string, code: string, mode?: 'api_key') =>
+    apiFetch<HarnessAuth>('/api/v1/agents/auth-code', {
+      method: 'POST',
+      body: JSON.stringify(mode ? { session_id, code, mode } : { session_id, code }),
+    }),
   authCancel: (session_id: string) => apiFetch('/api/v1/agents/auth-code?cancel=true', { method: 'POST', body: JSON.stringify({ session_id, code: '' }) }),
   list: async (): Promise<Agent[]> => {
     const res = await apiFetch<{ status: string; agents: Agent[]; count: number }>('/api/v1/agents')

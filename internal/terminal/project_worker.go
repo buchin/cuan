@@ -225,6 +225,17 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 		go RunTerminalMemoryGuardrail(guardrailCtx, proc.cmd.Process.Pid, proc.ptyFile, GetTerminalMaxRSSMB(), 5*time.Second)
 	}
 
+	// Nothing else owns a detached worker once its client goes away. Release it,
+	// and with it the agent, instead of running for days against the host that
+	// serves production.
+	idleReleased := make(chan time.Duration, 1)
+	go runProjectWorkerIdleReaper(guardrailCtx, sess, bridge, ProjectTerminalIdleTimeout(), 0, func(idle time.Duration) {
+		select {
+		case idleReleased <- idle:
+		default:
+		}
+	})
+
 	// Write worker metadata/PID
 	statusDir := filepath.Join(socketDir(), "cuan-workers")
 	_ = os.MkdirAll(statusDir, 0755)
@@ -260,6 +271,8 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 		log.Printf("[ProjectWorker] Received signal %v, terminating project %s", sig, projectID)
 	case <-ctx.Done():
 		log.Printf("[ProjectWorker] Context cancelled for project %s", projectID)
+	case idle := <-idleReleased:
+		releaseIdleProjectWorker(projectID, idle)
 	}
 
 	_ = os.Remove(sockPath)

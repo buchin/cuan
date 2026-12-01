@@ -19,7 +19,27 @@ import (
 	cuanDB "github.com/buchin/cuan/internal/db"
 )
 
+// testProcessHome is the config root the test binary started with. A fixture
+// that still sees it has not isolated the test yet.
+var testProcessHome = os.Getenv("HOME")
+
+// isolateTestHome gives a test its own config root, exactly once. Provider
+// configs and brains live in files under HOME, so a shared root leaked one
+// test's brain into another and wrote test accounts into the developer's real
+// ~/.local/share/cuan. Repeated setups in one test keep the same root, because
+// those tests build a second server over the same durable state.
+func isolateTestHome(t *testing.T) string {
+	t.Helper()
+	home := os.Getenv("HOME")
+	if testProcessHome == "" || home == testProcessHome {
+		home = t.TempDir()
+		t.Setenv("HOME", home)
+	}
+	return home
+}
+
 func setupTestChatServer(t *testing.T) (*Server, string) {
+	isolateTestHome(t)
 	cfg := &config.Config{
 		Environment: "testing",
 		ServerPort:  "8080",

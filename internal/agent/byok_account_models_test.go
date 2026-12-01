@@ -1,0 +1,222 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// An API-key brain (e.g. OpenCode pointed at a custom router) must be able to
+// list the models its endpoint accepts. Before the fix every non-agy account
+// returned "Model discovery is not available for this provider yet", which is
+// the exact failure the Brain settings drawer showed.
+func TestProviderAccountModelsDiscoversBYOKEndpointModels(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		gotAuth = r.Header.Get("Authorization")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{"id": "deepseek-flash"},
+				{"id": "deepseek-v4-pro"},
+				{"id": "deepseek-v4-flash"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	store := DefaultAIProviderStore()
+	enc, err := EncryptCredential("fixture-router-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveConfig(AIProviderConfig{
+		ID:              ProviderOpenCode,
+		Mode:            "byok",
+		EncryptedAPIKey: enc,
+		BaseURL:         srv.URL + "/v1",
+		DefaultModel:    "deepseek-flash",
+		Enabled:         true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	account, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if account.ID != "byok_opencode" || account.Label != "OpenCode" || !account.CredentialsPresent {
+		t.Fatalf("byok account not materialized correctly: %+v", account)
+	}
+
+	models, err := ProviderAccountModels(context.Background(), "owner", account.ID)
+	if err != nil {
+		t.Fatalf("model discovery failed for a connected API-key brain: %v", err)
+	}
+	ids := map[string]bool{}
+	for _, m := range models {
+		ids[m.ID] = true
+		if m.Provider != ProviderOpenCode {
+			t.Fatalf("model provider mismatch: %+v", m)
+		}
+	}
+	for _, want := range []string{"deepseek-flash", "deepseek-v4-pro", "deepseek-v4-flash"} {
+		if !ids[want] {
+			t.Fatalf("endpoint model %q missing from %v", want, ids)
+		}
+	}
+	if gotAuth != "Bearer fixture-router-key" {
+		t.Fatalf("model discovery did not authenticate with the stored key: %q", gotAuth)
+	}
+
+	// Cross-owner access must still be rejected.
+	if _, err := ProviderAccountModels(context.Background(), "other", account.ID); err == nil {
+		t.Fatal("cross-owner API-key catalog exposed")
+	}
+}
+
+// An unreachable endpoint must not block the picker: the built-in OpenCode
+// catalog keeps the saved selection editable.
+func TestProviderAccountModelsFallsBackToCatalogWhenEndpointFails(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	store := DefaultAIProviderStore()
+	enc, err := EncryptCredential("fixture-router-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveConfig(AIProviderConfig{
+		ID:              ProviderOpenCode,
+		Mode:            "byok",
+		EncryptedAPIKey: enc,
+		BaseURL:         "http://127.0.0.1:1/v1",
+		DefaultModel:    "deepseek-flash",
+		Enabled:         true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	account, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	models, err := ProviderAccountModels(context.Background(), "owner", account.ID)
+	if err != nil {
+		t.Fatalf("catalog fallback unavailable: %v", err)
+	}
+	if len(models) == 0 || models[0].ID == "" {
+		t.Fatalf("expected built-in OpenCode catalog, got %+v", models)
+	}
+}
+
+// The saved model must win over the provider default and survive a restart,
+// because saveProviderAccount mirrors it into the provider config and the
+// synthetic account previously read that mirrored value back.
+func TestBYOKAccountKeepsSavedModelAfterRestart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	store := DefaultAIProviderStore()
+	enc, err := EncryptCredential("fixture-router-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveConfig(AIProviderConfig{
+		ID: ProviderOpenCode, Mode: "byok", EncryptedAPIKey: enc,
+		DefaultModel: "deepseek-flash", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "OpenCode", "deepseek-flash"); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := UpdateProviderAccountSettings("owner", "byok_opencode", "OpenCode Prod", "deepseek-v4-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ModelID != "deepseek-v4-pro" {
+		t.Fatalf("saved model not applied: %+v", updated)
+	}
+
+	// Simulate a restart: drop in-memory state and the persisted account record,
+	// keeping only the provider store that the restart would keep.
+	if err := os.Remove(filepath.Join(accountRoot(), "byok_opencode", "account.json")); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := GetProviderAccount("owner", "byok_opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.ModelID != "deepseek-v4-pro" {
+		t.Fatalf("model override lost across restart: %+v", reloaded)
+	}
+}
+
+func TestParseEndpointModelListShapes(t *testing.T) {
+	openai := []byte(`{"data":[{"id":"deepseek-flash","context_length":128000}]}`)
+	anthropic := []byte(`{"data":[{"id":"claude-x","display_name":"Claude X"}]}`)
+	bare := []byte(`[{"id":"a"},{"id":"a"},{"id":"b"}]`)
+
+	for _, tc := range []struct {
+		name string
+		body []byte
+		want []string
+	}{
+		{"openai", openai, []string{"deepseek-flash"}},
+		{"anthropic", anthropic, []string{"claude-x"}},
+		{"bare-deduped", bare, []string{"a", "b"}},
+	} {
+		got := parseEndpointModelList(tc.body, ProviderOpenCode)
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s: %+v", tc.name, got)
+		}
+		for i, id := range tc.want {
+			if got[i].ID != id {
+				t.Fatalf("%s: want %q got %q", tc.name, id, got[i].ID)
+			}
+		}
+	}
+}
+
+func TestOpenCodeCustomConfigPointsAtEndpoint(t *testing.T) {
+	home := t.TempDir()
+	if err := EnsureOpenCodeCustomConfig(home, "secret-key", "https://router.example.com/v1/", "deepseek-flash", 128000); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Model    string `json:"model"`
+		Provider map[string]struct {
+			NPM     string `json:"npm"`
+			Options struct {
+				BaseURL string `json:"baseURL"`
+				APIKey  string `json:"apiKey"`
+			} `json:"options"`
+		} `json:"provider"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cuan, ok := cfg.Provider["cuan"]
+	if !ok {
+		t.Fatalf("cuan provider missing: %s", raw)
+	}
+	if cuan.Options.BaseURL != "https://router.example.com/v1" || cuan.Options.APIKey != "secret-key" {
+		t.Fatalf("endpoint not applied: %+v", cuan.Options)
+	}
+	if cfg.Model != "cuan/deepseek-flash" {
+		t.Fatalf("default model not applied: %q", cfg.Model)
+	}
+	if strings.Contains(cuan.NPM, "@opencode/") {
+		t.Fatalf("unexpected npm package: %q", cuan.NPM)
+	}
+}

@@ -35,6 +35,26 @@ export function Fixture() {
     steps: [],
   }
 
+  // A finished reply keeps one quiet line naming the brain that produced it. The
+  // step is written by the platform from the route that actually ran, so it is
+  // the source of truth even when the model describes itself differently.
+  const answeredRequest = {
+    request_id: 'req-answered-1',
+    message_id: 'msg-user-3',
+    reply_id: 'msg-agent-3',
+    agent_id: 'agent_cuan',
+    state: 'completed' as const,
+    created_at: new Date(Date.now() - 12000).toISOString(),
+    started_at: new Date(Date.now() - 12000).toISOString(),
+    steps: [
+      { seq: 1, kind: 'accepted', text: 'Message received.', at: now },
+      { seq: 2, kind: 'model_selected', text: 'Using model gemini-3.8-flash-medium based on the allowed model policy and available usage evidence.', at: now },
+      { seq: 3, kind: 'execution_metadata', text: 'Stage analysis: harness=agy model=gemini-3.8-flash-medium chat_session_attached=true chat_session_reason=attached.', at: now },
+      { seq: 4, kind: 'brain_answered', text: 'Gemini 3.8 Flash (Medium)', at: now },
+      { seq: 5, kind: 'finished', text: 'Reply ready.', at: now },
+    ],
+  }
+
   return (
     <LanguageProvider>
       <div className="min-h-screen bg-background text-foreground p-4 sm:p-6 flex flex-col justify-start items-center">
@@ -65,6 +85,16 @@ export function Fixture() {
               bubble={true}
               onCancel={async () => {}}
             />
+          </div>
+
+          {/* Completed reply attribution: the platform's record of who answered */}
+          <div data-testid="inbox-answered-by-wrapper" className="w-full">
+            <div className="flex justify-end">
+              <div className="wa-message-bubble wa-outgoing max-w-[85%] rounded-2xl rounded-tr-sm bg-primary text-primary-foreground px-4 py-2.5 text-sm shadow-xs">
+                <p>Model apa yang menjawab tadi?</p>
+              </div>
+            </div>
+            <InboxActivity request={answeredRequest} bubble={false} />
           </div>
 
           {/* Queued Reply Status above Composer (non-bubble) */}

@@ -1,0 +1,364 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	cuanDB "github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
+)
+
+const (
+	// defaultDeployBranchWatchInterval is how often the branch head of each
+	// deploy-enabled project is compared with what has actually been deployed.
+	defaultDeployBranchWatchInterval = 3 * time.Minute
+
+	// deployBranchWatchTimeout bounds one remote query. A slow or unreachable
+	// remote must not hold the whole cycle.
+	deployBranchWatchTimeout = 25 * time.Second
+
+	// deployWatchErrorLogInterval throttles per-project failures so a private
+	// repository with an expired credential cannot fill the log every cycle.
+	deployWatchErrorLogInterval = 30 * time.Minute
+)
+
+// DeployBranchWatchInterval reads CUAN_DEPLOY_BRANCH_WATCH_INTERVAL. "0", "off"
+// or "none" disables the watcher, which is only appropriate where pushes always
+// deliver a webhook and losing one is acceptable.
+func DeployBranchWatchInterval() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("CUAN_DEPLOY_BRANCH_WATCH_INTERVAL"))
+	if raw == "" {
+		return defaultDeployBranchWatchInterval
+	}
+	switch strings.ToLower(raw) {
+	case "0", "0s", "off", "none", "never":
+		return 0
+	}
+	if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+		return d
+	}
+	return defaultDeployBranchWatchInterval
+}
+
+// isAutomaticDeployTrigger reports whether a trigger describes a push rather
+// than a person asking for one deployment. Only automatic triggers are deduped
+// by commit: an explicit retry of the same commit is a deliberate order.
+func isAutomaticDeployTrigger(triggerSource string) bool {
+	switch triggerSource {
+	case cuanDB.TriggerSourceWebhook, cuanDB.TriggerSourceGitPush:
+		return true
+	}
+	return false
+}
+
+// lockDeployEnqueue serializes the "does this commit already have a deployment"
+// decision per project. Without it a webhook delivery and the branch watcher can
+// both lstat the same empty lane and each create a deployment for one push.
+func (s *Server) lockDeployEnqueue(projectID string) func() {
+	value, _ := s.deployEnqueueLocks.LoadOrStore(projectID, make(chan struct{}, 1))
+	mu := value.(chan struct{})
+	mu <- struct{}{}
+	return func() { <-mu }
+}
+
+// findDeploymentForCommit returns the deployment that already covers a commit,
+// ignoring canceled ones: a canceled deployment was superseded, so that commit
+// is free to deploy again (a rollback, for example).
+func (s *Server) findDeploymentForCommit(ctx context.Context, projectID, commitSHA string) (*cuanDB.ProjectDeployment, error) {
+	if s.projectDeploymentRepo == nil || strings.TrimSpace(commitSHA) == "" {
+		return nil, nil
+	}
+	deployments, err := s.projectDeploymentRepo.ListByProjectID(ctx, projectID, 100)
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range deployments {
+		if d == nil || d.Status == cuanDB.DeploymentStatusCanceled {
+			// Superseded work is free to run again.
+			continue
+		}
+		if deploymentFailureIsEnvironmental(d) {
+			// An interrupted attempt says nothing about the commit.
+			continue
+		}
+		if strings.EqualFold(d.CommitSHA, commitSHA) {
+			return d, nil
+		}
+	}
+	return nil, nil
+}
+
+// deploymentFailureIsEnvironmental reports whether a failed deployment is
+// evidence about the host rather than about the commit: it was interrupted by a
+// restart, timed out, lost the release lock, or its build stalled because the
+// machine was busy. Those commits deserve another attempt; a genuine compile
+// error does not, and retrying it would rebuild the same broken tree forever.
+func deploymentFailureIsEnvironmental(d *cuanDB.ProjectDeployment) bool {
+	if d == nil || d.Status != cuanDB.DeploymentStatusFailed {
+		return false
+	}
+	evidence := []string{"interrupted", "timed out", "timeout", "stalled", "server restart", "release lock", "no output for"}
+	if containsAnyFold(d.ErrorMessage, evidence) {
+		return true
+	}
+	for _, step := range d.Steps {
+		if containsAnyFold(step.Log, evidence) || containsAnyFold(step.Summary, evidence) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAnyFold(text string, needles []string) bool {
+	for _, needle := range needles {
+		if strings.Contains(strings.ToLower(text), needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// gitRemoteBranchHead asks origin where a branch points right now. It reads the
+// remote, not the local checkout: a checkout can be behind by an arbitrary
+// number of pushes.
+func gitRemoteBranchHead(ctx context.Context, repoDir, branch string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, deployBranchWatchTimeout)
+	defer cancel()
+
+	ref := "refs/heads/" + branch
+	cmd := exec.CommandContext(ctx, "git", "ls-remote", "origin", ref)
+	cmd.Dir = repoDir
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		// The reason matters to the operator: an unreadable remote is a broken
+		// deployment path, not a transient git hiccup. Never leak a credential
+		// from the remote URL into the log while saying so.
+		detail := redactGitCredentials(strings.TrimSpace(stderr.String()))
+		if len(detail) > 200 {
+			detail = detail[:200]
+		}
+		if detail == "" {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: %s", err, detail)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[1] == ref {
+			return strings.ToLower(fields[0]), nil
+		}
+	}
+	return "", fmt.Errorf("origin has no branch %s", branch)
+}
+
+var (
+	gitURLCredentialPattern = regexp.MustCompile(`://[^/@\s]*@`)
+	gitTokenPattern         = regexp.MustCompile(`(ghp_|github_pat_|gho_|glpat-)[A-Za-z0-9_]+`)
+)
+
+// redactGitCredentials removes user:password pairs and bearer tokens from git
+// output before it reaches a log line.
+func redactGitCredentials(text string) string {
+	text = gitURLCredentialPattern.ReplaceAllString(text, "://***@")
+	return gitTokenPattern.ReplaceAllString(text, "***")
+}
+
+// deployBranchNeedsDeployment decides whether a branch head still needs a
+// deployment. It is deliberately conservative:
+//
+//   - the live release, the last successful deployment and any in-flight
+//     deployment mean the head is already covered;
+//   - a commit whose build genuinely failed is not retried automatically,
+//     because a broken build would otherwise be rebuilt every cycle forever,
+//     while an attempt interrupted by restart, timeout or a stalled host is;
+//   - a rollback to an older commit that was deployed successfully before is
+//     deployed again, since the live release no longer matches the branch.
+func deployBranchNeedsDeployment(head string, deployments []*cuanDB.ProjectDeployment, liveSHA, lastSuccessSHA string) (bool, string) {
+	head = strings.ToLower(strings.TrimSpace(head))
+	if head == "" {
+		return false, ""
+	}
+	if liveSHA != "" && head == strings.ToLower(strings.TrimSpace(liveSHA)) {
+		return false, "branch head is already the live release"
+	}
+	if lastSuccessSHA != "" && head == strings.ToLower(strings.TrimSpace(lastSuccessSHA)) {
+		return false, "branch head is already the last successful deployment"
+	}
+
+	sawSuccess := false
+	for _, d := range deployments {
+		if d == nil || !strings.EqualFold(d.CommitSHA, head) {
+			continue
+		}
+		switch d.Status {
+		case cuanDB.DeploymentStatusBuilding, cuanDB.DeploymentStatusQueued:
+			return false, "a deployment for this commit is in flight"
+		case cuanDB.DeploymentStatusFailed:
+			if deploymentFailureIsEnvironmental(d) {
+				// An interrupted or stalled attempt is not a verdict on the commit.
+				continue
+			}
+			return false, "this commit failed to build and is not retried automatically"
+		case cuanDB.DeploymentStatusSuccess:
+			sawSuccess = true
+		}
+	}
+	if sawSuccess {
+		return true, "branch head rolls back to a previously deployed commit"
+	}
+	return true, "branch head has no deployment"
+}
+
+// deployWatchCommitDetails describes the commit for the deployment record. When
+// the object is not in the local checkout yet it falls back to a factual
+// description instead of borrowing the message of whatever HEAD happens to be.
+func deployWatchCommitDetails(ctx context.Context, repoDir, branch, sha string) (string, string) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "git", "log", "-n", "1", "--format=%s%x1f%an", sha)
+	cmd.Dir = repoDir
+	if out, err := cmd.Output(); err == nil {
+		parts := strings.Split(strings.TrimSpace(string(out)), "\x1f")
+		if len(parts) >= 2 && parts[0] != "" && parts[1] != "" {
+			return parts[0], parts[1]
+		}
+	}
+	return fmt.Sprintf("Deployed origin/%s by the deploy watcher", branch), "Deploy Watch"
+}
+
+// noteDeployWatchError logs a per-project failure at most once per interval.
+func (s *Server) noteDeployWatchError(projectID string, err error, now time.Time) {
+	if last, ok := s.deployWatchLastErr.Load(projectID); ok {
+		if at, ok := last.(time.Time); ok && now.Sub(at) < deployWatchErrorLogInterval {
+			return
+		}
+	}
+	s.deployWatchLastErr.Store(projectID, now)
+	log.Printf("[DeployWatch] Project %s: cannot read deploy branch head: %v", projectID, err)
+}
+
+// StartDeployBranchWatch keeps deployment independent of webhook delivery.
+//
+// A push is only a request to deploy, and GitHub delivers that request in a
+// single best-effort HTTP call to this host. Two deliveries in one afternoon
+// never reached the application at all: nginx logged one as 408 because the
+// request body stalled, another as 499 because the client went away, and GitHub
+// recorded "giving up after 1 attempt". Both pushes were real commits on the
+// deploy branch; neither produced a deployment, and nothing said so.
+//
+// The branch head is therefore the source of truth. Each cycle compares it with
+// what is actually deployed and enqueues the missing deployment through the same
+// lane a webhook uses. A webhook remains the fast path; this is the guarantee.
+func (s *Server) StartDeployBranchWatch(ctx context.Context) {
+	interval := DeployBranchWatchInterval()
+	if interval <= 0 || s.projectSvc == nil || s.projectDeploymentRepo == nil {
+		return
+	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(interval):
+				s.reconcileDeployBranches(ctx)
+			}
+		}
+	}()
+}
+
+// reconcileDeployBranches runs one pass of the watcher.
+func (s *Server) reconcileDeployBranches(ctx context.Context) {
+	if s.projectSvc == nil || s.projectDeploymentRepo == nil {
+		return
+	}
+	projects, err := s.projectSvc.List(ctx)
+	if err != nil {
+		return
+	}
+	for _, proj := range projects {
+		if proj == nil || proj.IsArchived {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		settings := project.SettingsFromMetadata(proj.Metadata)
+		if !settings.IsAutoDeployEnabled() {
+			continue
+		}
+		// A webhook only exists because somebody wired it up, so the permissive
+		// default of auto deploy is defensible there. The watcher acts without
+		// having observed any push, so it requires consent that is explicit:
+		// a project that never opted in is never deployed from here.
+		if settings.AutoDeploy == nil || !*settings.AutoDeploy {
+			continue
+		}
+		repoDir := strings.TrimSpace(proj.LocalPath)
+		if repoDir == "" || !pathExists(filepath.Join(repoDir, ".git")) {
+			continue
+		}
+		branch := strings.TrimSpace(settings.DeployBranch)
+		if branch == "" {
+			branch = strings.TrimSpace(proj.DefaultBranch)
+		}
+		if branch == "" {
+			branch = "dev"
+		}
+
+		// The lane owns the checkout. Reading the remote while a deployment is
+		// building is harmless, but enqueueing another job is not useful work.
+		if active, err := s.projectDeploymentRepo.GetActiveBuilding(ctx, proj.ID); err == nil && active != nil {
+			continue
+		}
+		if queued, err := s.projectDeploymentRepo.GetNextQueued(ctx, proj.ID); err == nil && queued != nil {
+			continue
+		}
+
+		head, err := gitRemoteBranchHead(ctx, repoDir, branch)
+		if err != nil {
+			s.noteDeployWatchError(proj.ID, err, time.Now().UTC())
+			continue
+		}
+		s.deployWatchLastErr.Delete(proj.ID)
+
+		deployments, err := s.projectDeploymentRepo.ListByProjectID(ctx, proj.ID, 50)
+		if err != nil {
+			continue
+		}
+		liveSHA := ""
+		if isCuanProject(proj) {
+			liveSHA = s.resolveCuanActiveReleaseSHA()
+		}
+		lastSuccessSHA := ""
+		if latest, err := s.projectDeploymentRepo.GetLatestSuccess(ctx, proj.ID); err == nil && latest != nil {
+			lastSuccessSHA = latest.CommitSHA
+		}
+
+		needed, reason := deployBranchNeedsDeployment(head, deployments, liveSHA, lastSuccessSHA)
+		if !needed {
+			continue
+		}
+
+		commitMsg, author := deployWatchCommitDetails(ctx, repoDir, branch, head)
+		dep, created, err := s.enqueueProjectDeployment(ctx, proj, repoDir, branch, head, commitMsg, author, cuanDB.TriggerSourceGitPush)
+		if err != nil {
+			s.noteDeployWatchError(proj.ID, fmt.Errorf("enqueue %s: %w", head, err), time.Now().UTC())
+			continue
+		}
+		if created {
+			log.Printf("[DeployWatch] Project %s: %s; enqueued deployment %s for %s", proj.ID, reason, dep.ID, dep.ShortSHA)
+		}
+	}
+}

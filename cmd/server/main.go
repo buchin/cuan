@@ -168,17 +168,21 @@ func main() {
 	}
 
 	if *detectAgents {
-		bins := agent.DetectAgentBinaries()
-		fmt.Printf("Detected host agent executables (%d candidates):\n", len(bins))
-		for _, b := range bins {
+		// Report what the runtime actually uses. Scanning PATH alone said
+		// "NOT FOUND" for harnesses installed in the user-space directories
+		// Cuan launches from, which made operations report broken brains.
+		bm := agent.DefaultBinaryManager()
+		statuses := bm.DetectAllHarnesses()
+		fmt.Printf("Detected harness binaries (%d harnesses):\n", len(statuses))
+		for _, st := range statuses {
 			status := "NOT FOUND"
-			if b.Available {
-				status = fmt.Sprintf("AVAILABLE (%s)", b.Path)
-				if b.Version != "" {
-					status += fmt.Sprintf(" - %s", b.Version)
+			if st.Installed {
+				status = fmt.Sprintf("AVAILABLE (%s) [%s]", st.Path, st.Source)
+				if st.Version != "" {
+					status += fmt.Sprintf(" - %s", st.Version)
 				}
 			}
-			fmt.Printf("  • %-10s : %s\n", b.Name, status)
+			fmt.Printf("  • %-10s : %s\n", st.Name, status)
 		}
 		os.Exit(0)
 	}
@@ -338,6 +342,7 @@ func main() {
 	srv.StartGitHubRecovery(inboxCtx)
 	srv.StartRunnerSupervisor(inboxCtx)
 	srv.ReconcileActiveProjectDeployments(inboxCtx)
+	srv.StartDeployBranchWatch(inboxCtx)
 	srv.StartProactiveWatchdog(inboxCtx)
 	go server.EnsureRuntimePrerequisites(inboxCtx)
 

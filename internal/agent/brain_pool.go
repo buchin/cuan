@@ -111,7 +111,14 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 						continue
 					}
 					found := ""
+					candidates := make([]string, 0, len(catalog))
 					for candidate := range catalog {
+						candidates = append(candidates, candidate)
+					}
+					// Iterating the map directly made the chosen fallback random per
+					// call, so two turns on the same brain could run different tiers.
+					SortModelsForUse(candidates)
+					for _, candidate := range candidates {
 						normCand := NormalizeModelAlias(candidate)
 						if candidate == p.ModelID || normCand == NormalizeModelAlias(p.ModelID) {
 							continue
@@ -182,7 +189,7 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 				release()
 				continue
 			}
-			if (p.Provider == "agy" || p.Provider == "antigravity" || (p.Provider == "google" && !strings.HasPrefix(p.ID, "byok_"))) {
+			if p.Provider == "agy" || p.Provider == "antigravity" || (p.Provider == "google" && !strings.HasPrefix(p.ID, "byok_")) {
 				if !IsAntigravityLoggedInInDir(home) {
 					release()
 					continue

@@ -14,6 +14,12 @@ func (s *Service) RefreshExecutionBase(ctx context.Context, p *ProjectResponse) 
 	if p == nil || p.RepoURL == "" {
 		return nil
 	}
+	if isLocalRepositoryURL(p.RepoURL) {
+		// Archive projects have no remote tracking ref to refresh. Verify the
+		// extracted repository is still present so the caller can surface an
+		// actionable re-upload message instead of a GitHub 404.
+		return verifyLocalRepository(p.LocalPath)
+	}
 	if s.gitClient == nil || p.LocalPath == "" {
 		return errors.New("Project repository access is unavailable")
 	}
@@ -52,6 +58,10 @@ func (s *Service) PreflightSyncProject(ctx context.Context, p *ProjectResponse) 
 // avoiding extra round-trip database queries and response mapping.
 func (s *Service) PreflightSyncStoredProject(ctx context.Context, p *Project) error {
 	if p == nil || p.RepoURL == "" || p.LocalPath == "" || p.IsArchived {
+		return nil
+	}
+	if isLocalRepositoryURL(p.RepoURL) {
+		// Nothing to fetch or fast-forward for an archive project.
 		return nil
 	}
 	if s.gitClient == nil {

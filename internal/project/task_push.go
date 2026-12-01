@@ -26,6 +26,16 @@ func (s *Service) PushNativeTaskBranch(ctx context.Context, taskID, projectID, i
 	if err != nil {
 		return "", nil, err
 	}
+	if isLocalRepositoryURL(p.RepoURL) {
+		// Archive tasks commit into the project's local object store, so the
+		// latest workspace commit is already the durable task result. There is
+		// no GitHub remote to push to and no pull request to open.
+		commit, err := s.gitClient.GetLatestCommitSHA(ctx, workspace)
+		if err != nil {
+			return "", nil, err
+		}
+		return commit, nil, nil
+	}
 	current, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
 		return "", nil, err
@@ -79,6 +89,9 @@ func (s *Service) PushTaskBranch(ctx context.Context, taskID, projectID, instruc
 	workspace, err := s.TaskExecutionWorkspace(ctx, taskID, instructions, p)
 	if err != nil {
 		return "", err
+	}
+	if isLocalRepositoryURL(p.RepoURL) {
+		return s.gitClient.GetLatestCommitSHA(ctx, workspace)
 	}
 	source, err := filepath.EvalSymlinks(p.LocalPath)
 	if err != nil {

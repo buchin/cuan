@@ -86,6 +86,22 @@ const server = await createServer({
             )
             return
           }
+          if (req.url.startsWith('/api/v1/agents/auth-init')) {
+            res.setHeader('Content-Type', 'application/json')
+            res.end(
+              JSON.stringify({
+                status: 'success',
+                harness: 'commandcode',
+                session_id: 'ccauth_fixture_session',
+                authenticated: false,
+                verified: false,
+                message: 'Open the CommandCode sign-in link to continue.',
+                auth_url:
+                  'https://cuan.example.com/api/v1/agents/commandcode/start?callback=https%3A%2F%2Fcuan.example.com%2Fapi%2Fv1%2Fagents%2Fcommandcode%2Fcallback%3Fsession_id%3Dccauth_fixture_session',
+              })
+            )
+            return
+          }
           if (req.url === '/' || req.url.startsWith('/?')) {
             res.setHeader('Content-Type', 'text/html')
             res.end(
@@ -152,6 +168,113 @@ try {
   })
   console.log('Saved desktop-opencode-byok.png')
 
+  // CommandCode subscription: the provider only accepts a localhost callback,
+  // so a hosted Cuan defaults this flow to the API key it can use headlessly.
+  const ccCard = pageDesktop.locator('button:has-text("CommandCode")')
+  await ccCard.click()
+  await pageDesktop.waitForTimeout(300)
+  // With BYOK removed for CommandCode there is no method switch to click; the
+  // connect form renders directly.
+  await pageDesktop.waitForTimeout(200)
+  await pageDesktop.screenshot({
+    path: path.join(outputDir, 'desktop-commandcode-default.png'),
+    fullPage: false,
+  })
+  console.log('Saved desktop-commandcode-default.png')
+  const ccDefaultText = await pageDesktop.locator('body').innerText()
+  if (!/api key commandcode/i.test(ccDefaultText)) {
+    throw new Error('CommandCode subscription must default to the API key method')
+  }
+  console.log('PASS CommandCode subscription defaults to the API key method')
+  // CommandCode has no account-free BYOK: it refuses to run without a CommandCode
+  // sign-in even in local-only mode, so the tab must not be offered at all.
+  if ((await pageDesktop.locator('button:has-text("Kunci API (BYOK)")').count()) !== 0) {
+    throw new Error('CommandCode must not offer a BYOK tab it cannot honour')
+  }
+  console.log('PASS CommandCode offers no BYOK tab')
+  // A user must be able to reach the key page and must not be shown developer jargon.
+  if ((await pageDesktop.locator('a:has-text("Buka halaman API key CommandCode")').count()) === 0) {
+    throw new Error('CommandCode API key step has no link to create a key')
+  }
+  console.log('PASS CommandCode API key step links to the key page')
+  // "auth.json" now appears on purpose (users may paste that whole file), but the
+  // user must never be asked to reason about callbacks or localhost.
+  if (/localhost|callback|127\.0\.0\.1/i.test(ccDefaultText)) {
+    throw new Error('CommandCode API key helper leaks developer jargon to the user')
+  }
+  console.log('PASS CommandCode API key helper stays user-facing')
+
+  // The browser-login step is still reachable and must offer a link the user can
+  // reopen even if the popup was blocked (the reported "nothing happens").
+  await pageDesktop.locator('button:has-text("Batal")').click()
+  await pageDesktop.waitForTimeout(200)
+  const startButton = pageDesktop.locator('button:has-text("Masuk via Browser")')
+  await startButton.click()
+  await pageDesktop.waitForTimeout(500)
+  await pageDesktop.screenshot({
+    path: path.join(outputDir, 'desktop-commandcode-browser-step.png'),
+    fullPage: false,
+  })
+  console.log('Saved desktop-commandcode-browser-step.png')
+  const reopenLink = pageDesktop.locator('a:has-text("Buka lagi halaman login")')
+  const reopenCount = await reopenLink.count()
+  if (reopenCount === 0) {
+    throw new Error('CommandCode browser step has no reopenable sign-in link')
+  }
+  console.log(`PASS CommandCode browser step offers a reopenable sign-in link (${reopenCount})`)
+  const stepText = await pageDesktop.locator('body').innerText()
+  if (!stepText.includes('Selesaikan login')) {
+    throw new Error('CommandCode browser step did not advance to the confirm step')
+  }
+  console.log('PASS CommandCode browser step advanced to the confirm step')
+
+  // Filled key state: the primary action must read as enabled (not a disabled
+  // grey), since that is the state the user actually submits from.
+  await pageDesktop.locator('button:has-text("Batal")').click()
+  await pageDesktop.waitForTimeout(200)
+  await pageDesktop.locator('button:has-text("Atau gunakan token sesi manual")').click()
+  await pageDesktop.waitForTimeout(200)
+  await pageDesktop.fill('#cli-token', 'user_abc123456789')
+  await pageDesktop.waitForTimeout(250)
+  await pageDesktop.screenshot({
+    path: path.join(outputDir, 'desktop-commandcode-filled.png'),
+    fullPage: false,
+  })
+  console.log('Saved desktop-commandcode-filled.png')
+  const submitBtn = pageDesktop.locator('button:has-text("Hubungkan Akun")')
+  if (!(await submitBtn.isEnabled())) {
+    throw new Error('CommandCode submit stays disabled with a key entered')
+  }
+  console.log('PASS CommandCode submit is enabled with a key entered')
+
+  // Smart paste: a whole auth.json must reduce to just the key.
+  await pageDesktop.fill('#cli-token', '')
+  await pageDesktop.evaluate(() => {
+    const el = document.querySelector('#cli-token')
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    setter.call(el, JSON.stringify({ apiKey: 'user_pastedfromfile123', userName: 'someone' }))
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await pageDesktop.waitForTimeout(250)
+  const normalized = await pageDesktop.inputValue('#cli-token')
+  if (normalized !== 'user_pastedfromfile123') {
+    throw new Error(`auth.json paste was not reduced to the key: ${normalized}`)
+  }
+  console.log('PASS pasting a whole auth.json yields just the API key')
+
+  // A wrong paste must be explained inline instead of failing after submit.
+  await pageDesktop.fill('#cli-token', 'sk-not-a-commandcode-key')
+  await pageDesktop.waitForTimeout(250)
+  if ((await pageDesktop.locator('text=Sepertinya bukan API key CommandCode').count()) === 0) {
+    throw new Error('invalid key paste gave no inline explanation')
+  }
+  console.log('PASS invalid key paste is explained inline')
+  await pageDesktop.screenshot({
+    path: path.join(outputDir, 'desktop-commandcode-invalid.png'),
+    fullPage: false,
+  })
+  console.log('Saved desktop-commandcode-invalid.png')
+
   await contextDesktop.close()
 
   // 2. Mobile 390px
@@ -173,6 +296,35 @@ try {
     fullPage: false,
   })
   console.log('Saved mobile-claude-subscription.png')
+
+  // CommandCode at 390px: default API key field must render without overflow.
+  await pageMobile.locator('button:has-text("CommandCode")').click()
+  await pageMobile.waitForTimeout(300)
+  await pageMobile.waitForTimeout(200)
+  await pageMobile.screenshot({
+    path: path.join(outputDir, 'mobile-commandcode-default.png'),
+    fullPage: false,
+  })
+  console.log('Saved mobile-commandcode-default.png')
+  if (!/api key commandcode/i.test(await pageMobile.locator('body').innerText())) {
+    throw new Error('mobile CommandCode subscription must default to the API key method')
+  }
+  console.log('PASS mobile CommandCode subscription defaults to the API key method')
+
+  // Browser-login step at 390px: the sign-in link must remain reachable.
+  await pageMobile.locator('button:has-text("Batal")').click()
+  await pageMobile.waitForTimeout(200)
+  await pageMobile.locator('button:has-text("Masuk via Browser")').click()
+  await pageMobile.waitForTimeout(500)
+  await pageMobile.screenshot({
+    path: path.join(outputDir, 'mobile-commandcode-browser-step.png'),
+    fullPage: false,
+  })
+  console.log('Saved mobile-commandcode-browser-step.png')
+  if ((await pageMobile.locator('a:has-text("Buka lagi halaman login")').count()) === 0) {
+    throw new Error('mobile CommandCode browser step has no reopenable sign-in link')
+  }
+  console.log('PASS mobile CommandCode browser step offers the reopenable sign-in link')
 
   await contextMobile.close()
 
@@ -202,6 +354,7 @@ try {
   await contextDark.close()
 
   console.log('All verification screenshots captured successfully.')
+  console.log('ALL ADD-BRAIN UI CHECKS PASSED')
 } finally {
   if (browser) await browser.close()
   await server.close()

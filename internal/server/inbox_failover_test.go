@@ -64,6 +64,10 @@ if [ -f "$HOME/generic-error" ]; then
  printf '%s\n' '{"event":"result","result":{"status":"ERROR","message":"unexpected internal provider crash"}}'
  exit 3
 fi
+if [ -f "$HOME/credit" ]; then
+ printf '%s\n' '{"event":"result","result":{"status":"ERROR","message":"402 insufficient credits for this request, please top up"}}'
+ exit 3
+fi
 if [ -f "$HOME/limited" ]; then
  if [ -f "$HOME/unsafe" ]; then printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command"}}'; fi
  if [ -f "$HOME/read" ]; then printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"view_file"}}'; fi
@@ -99,7 +103,7 @@ func TestInboxQuotaFailover(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping slow failover test in short mode")
 	}
-	for _, scenario := range []string{"success", "read-only", "native-read-only", "unsafe", "unknown-tool", "not-opted-in", "backup-quota", "backup-timeout", "backup-auth", "backup-generic", "auth", "primary-known-quota", "disabled-backup", "cancelled"} {
+	for _, scenario := range []string{"success", "read-only", "native-read-only", "unsafe", "unknown-tool", "not-opted-in", "primary-credit", "backup-quota", "backup-timeout", "backup-auth", "backup-generic", "auth", "primary-known-quota", "disabled-backup", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, _, registered, p, b, home, backupHome := setupFailoverFixture(t)
 			owner := p.OwnerID
@@ -134,6 +138,9 @@ func TestInboxQuotaFailover(t *testing.T) {
 			if scenario == "auth" {
 				os.WriteFile(filepath.Join(home, "auth"), nil, 0600)
 			}
+			if scenario == "primary-credit" {
+				os.WriteFile(filepath.Join(home, "credit"), nil, 0600)
+			}
 			if scenario == "backup-quota" {
 				os.WriteFile(filepath.Join(backupHome, "limited"), nil, 0600)
 			}
@@ -162,7 +169,7 @@ func TestInboxQuotaFailover(t *testing.T) {
 			}
 			var trace []string
 			out, failure := s.executeInboxWithFailover(ctx, owner, registered, "Analyze this project", home, t.TempDir(), scenario == "primary-known-quota", func(k, v string) { trace = append(trace, k+":"+v) })
-			success := scenario == "success" || scenario == "read-only" || scenario == "native-read-only" || scenario == "primary-known-quota"
+			success := scenario == "success" || scenario == "read-only" || scenario == "native-read-only" || scenario == "primary-known-quota" || scenario == "primary-credit"
 			if success && (out != "Same agent backup answer" || failure != "") {
 				t.Fatal(out, failure)
 			}
@@ -196,6 +203,22 @@ func TestInboxQuotaFailover(t *testing.T) {
 				}
 				if failure == inboxQuotaNoBackup || strings.Contains(failure, "Provider quota is limited") {
 					t.Fatalf("error masked as quota: %q", failure)
+				}
+			}
+			if scenario == "primary-credit" {
+				// An empty credit balance is a quota failure at the route level:
+				// the broke brain must cool down and the backup must answer, not
+				// surface as an unreadable provider failure.
+				if !strings.Contains(strings.Join(trace, "\n"), "provider_cooldown") {
+					t.Fatalf("credit refusal did not cool the route down: %v", trace)
+				}
+				cooled, _ := agent.GetProviderAccount(owner, p.ID)
+				cooledUntil, ok := cooled.ModelCooldowns[p.ModelID]
+				if !ok || !cooledUntil.After(time.Now()) {
+					t.Fatalf("credit refusal did not record a cooldown: %v", cooled.ModelCooldowns)
+				}
+				if strings.Contains(failure, "insufficient credits") {
+					t.Fatalf("credit diagnostic leaked: %q", failure)
 				}
 			}
 			current, _ := agent.GetProviderAccount(owner, p.ID)
@@ -740,10 +763,10 @@ printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"{\"rep
 func TestFacadeRunsNewBrainWithoutCreatingPersona(t *testing.T) {
 	s, _, _, p, b, _, _ := setupFailoverFixture(t)
 	owner := p.OwnerID
-	if err := agent.DeleteProviderAccount(owner, p.ID); err != nil {
+	if err := agent.DeleteProviderAccount(owner, p.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := agent.DeleteProviderAccount(owner, b.ID); err != nil {
+	if err := agent.DeleteProviderAccount(owner, b.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	create := func(label string) (*agent.ProviderAccount, string) {
@@ -1013,5 +1036,46 @@ func TestInboxCuanFacadePoolAndModelAliases(t *testing.T) {
 	}
 	if primaryRoute.remaining != 85.5 {
 		t.Fatalf("expected remaining quota 85.5, got %f", primaryRoute.remaining)
+	}
+}
+
+// A pooled brain is only usable when the launcher can start the CLI that owns
+// its credentials. @cuan spans harnesses, so every provider the pool may hand to
+// a turn must map to its own binary; a brain whose provider maps to nothing must
+// never borrow another CLI's binary, or the attempt burns on "not signed in".
+func TestRouteLaunchHarness_MatchesThePoolThatHandlesTurns(t *testing.T) {
+	// Every provider the pool can hand to a turn must map to a harness that owns
+	// its credentials.
+	for _, provider := range []string{"agy", "antigravity", "google", "gemini", "cuan", "anthropic", "claude", "openai", "codex", "grok", "xai", "opencode", "commandcode", "deepseek", "groq", "openrouter", "ollama"} {
+		if !brainHandlesTurnItself(provider) {
+			continue
+		}
+		if routeLaunchHarness(provider) == "" {
+			t.Fatalf("provider %q is offered by the pool but has no harness that owns its credentials", provider)
+		}
+	}
+
+	// A BYOK endpoint that no harness owns keeps its route out of the pool
+	// instead of being launched under a binary that cannot read its key.
+	for _, provider := range []string{"deepseek", "groq", "openrouter", "ollama"} {
+		if routeLaunchHarness(provider) != "" {
+			t.Fatalf("provider %q must not be launched by a harness that does not own its credentials", provider)
+		}
+	}
+
+	cases := map[string]string{
+		"agy":         "agy",
+		"google":      "agy",
+		"cuan":        "agy",
+		"anthropic":   "claude",
+		"openai":      "codex",
+		"grok":        "grok",
+		"opencode":    agent.HarnessOpenCode,
+		"commandcode": "commandcode",
+	}
+	for provider, want := range cases {
+		if got := routeLaunchHarness(provider); got != want {
+			t.Fatalf("routeLaunchHarness(%q) = %q, want %q", provider, got, want)
+		}
 	}
 }

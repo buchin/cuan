@@ -188,8 +188,23 @@ gpt-oss-120b-medium	GPT-OSS 120B (Medium)
 	if !m0.SupportsVision || !m0.Capabilities.Vision {
 		t.Errorf("expected vision support for gemini-3.8-flash-high")
 	}
-	if !m0.IsDefault {
-		t.Errorf("expected gemini-3.8-flash-high to be default")
+	// Parse order is the CLI's own order, so m0 stays the first printed line. The
+	// default marker, however, must follow the catalog: the balanced tier of the
+	// published family, never a hardcoded id from an older release.
+	if m0.IsDefault {
+		t.Errorf("the extreme tier must not be the default: %s", m0.ID)
+	}
+	mediumDefault := ""
+	for _, m := range parsed {
+		if m.IsDefault {
+			if mediumDefault != "" {
+				t.Errorf("more than one default: %s and %s", mediumDefault, m.ID)
+			}
+			mediumDefault = m.ID
+		}
+	}
+	if mediumDefault != "gemini-3.8-flash-medium" {
+		t.Errorf("expected the balanced tier gemini-3.8-flash-medium to be default, got %q", mediumDefault)
 	}
 
 	// Check text-only model

@@ -275,20 +275,16 @@ func TestAIProviderHandlers_InstallBinaryEndpoint(t *testing.T) {
 		t.Fatalf("failed to parse install response: %v", err)
 	}
 
-	if resp.Status != "success" || !resp.Installed {
-		t.Errorf("expected status success and installed true, got %+v", resp)
+	// Cuan has no verified installer for Claude yet. It must say so and must
+	// never place a stand-in script that cannot run a real brain.
+	if resp.Status != "manual_install_required" || resp.Installed {
+		t.Fatalf("expected an honest manual-install answer, got %+v", resp)
 	}
-	if !strings.HasPrefix(resp.Path, tempBinDir) {
-		t.Errorf("expected installed path to reside in %s, got %s", tempBinDir, resp.Path)
+	if _, err := os.Stat(filepath.Join(tempBinDir, "claude")); err == nil {
+		t.Fatal("a stand-in script was written to the install path")
 	}
-
-	// Verify file is executable
-	fi, err := os.Stat(resp.Path)
-	if err != nil {
-		t.Fatalf("stat failed on installed file: %v", err)
-	}
-	if fi.Mode()&0111 == 0 {
-		t.Errorf("expected executable permissions on installed binary %s", resp.Path)
+	if !strings.Contains(w.Body.String(), "official CLI installer") {
+		t.Errorf("message does not tell the user how to install: %s", w.Body.String())
 	}
 }
 

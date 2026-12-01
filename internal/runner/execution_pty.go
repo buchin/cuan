@@ -40,7 +40,19 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	r.mu.Unlock()
 	tried := map[string]bool{}
 	for len(tried) < 16 && routed.Err() == nil {
-		home, brain, release, err := agent.LeaseHealthyBrainForTask(claim.OwnerID, tried, claim.RequiresVision)
+		// Honour the task's assigned brain. Leasing "any healthy brain" made a
+		// task assigned to a CommandCode agent run on an unrelated provider's
+		// brain, which cannot satisfy that agent's own runtime contract.
+		var home string
+		var brain *agent.ProviderAccount
+		var release func()
+		var err error
+		if claim.AssignedAccountID != "" {
+			home, brain, release, err = agent.LeaseSpecificBrain(claim.OwnerID, claim.AssignedAccountID)
+		}
+		if brain == nil {
+			home, brain, release, err = agent.LeaseHealthyBrainForTask(claim.OwnerID, tried, claim.RequiresVision)
+		}
 		if err != nil {
 			return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
 		}
@@ -539,24 +551,188 @@ func reportedStopExit(code int) bool {
 	return code == -1 || code == 128+int(syscall.SIGTERM) || code == 128+int(syscall.SIGKILL)
 }
 
+// prepareCustomHarnessBrainEnv points a coding-agent CLI at the brain's own
+// endpoint, key and model. A background task has no interactive launch earlier
+// in the request to do this, so without it the harness starts with no
+// ANTHROPIC_* / OPENAI_* credentials and silently runs as whatever account the
+// HOME happens to hold — or fails outright. The terminal and inbox paths already
+// applied this; task execution did not, which is the exact trap that makes BYOK
+// work in chat and quietly use the wrong account in tasks.
+func prepareCustomHarnessBrainEnv(harness string, brain *agent.ProviderAccount, env map[string]string) {
+	if brain == nil || env == nil {
+		return
+	}
+	home := strings.TrimSpace(env["HOME"])
+	if home == "" {
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(brain.Provider))
+	if provider == "" {
+		return
+	}
+	// Read the key and endpoint from the brain itself, not from the per-provider
+	// store: a provider may own several brains (a free gateway and a paid one), and
+	// the store only remembers one. The account's own credential wins; a legacy
+	// record without one still resolves through the store.
+	apiKey, baseURL, brainModel, _ := brain.BYOKCredential()
+	cfg := agent.DefaultAIProviderStore().GetConfig(provider)
+	// A subscription brain keeps its credential in its own HOME and must not be
+	// handed a store key that belongs to a different account.
+	if apiKey == "" {
+		return
+	}
+	if baseURL == "" {
+		baseURL = cfg.BaseURL
+	}
+	model := brain.ExecutionModelID()
+	if model == "" {
+		model = brainModel
+	}
+	if model == "" {
+		model = cfg.DefaultModel
+	}
+	if err := agent.PrepareHarnessCustomConfig(harness, home, apiKey, baseURL, model, 128000); err != nil {
+		return
+	}
+	for _, item := range agent.HarnessCustomEnv(harness, apiKey, baseURL, model, home, 128000) {
+		if key, value, ok := strings.Cut(item, "="); ok {
+			env[key] = value
+		}
+	}
+}
+
+// prepareOpenCodeBrainEnv points the OpenCode CLI at the brain's own provider,
+// endpoint and model. Without OPENCODE_CONFIG the CLI falls back to its built-in
+// defaults instead of the user's endpoint, which is a silent misconfiguration.
+func prepareOpenCodeBrainEnv(brain *agent.ProviderAccount, env map[string]string) {
+	if brain == nil || env == nil {
+		return
+	}
+	home := strings.TrimSpace(env["HOME"])
+	if home == "" {
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(brain.Provider))
+	if provider == "" {
+		provider = agent.ProviderOpenCode
+	}
+	// Read the key and endpoint from the brain itself, not from the per-provider
+	// store: a provider may own several brains (a free gateway and a paid one), and
+	// the store only holds one. The account's own credential wins; a legacy record
+	// without one still resolves through the store.
+	apiKey, baseURL, model, _ := brain.BYOKCredential()
+	if model == "" {
+		model = brain.ExecutionModelID()
+	}
+	if apiKey == "" || baseURL == "" {
+		return
+	}
+	if err := agent.PrepareHarnessCustomConfig(agent.HarnessOpenCode, home, apiKey, baseURL, model, 128000); err != nil {
+		return
+	}
+	for _, item := range agent.HarnessCustomEnv(agent.HarnessOpenCode, apiKey, baseURL, model, home, 128000) {
+		if key, value, ok := strings.Cut(item, "="); ok {
+			env[key] = value
+		}
+	}
+}
+
+// detectOpenCodeHarness resolves the installed OpenCode CLI used to run an
+// OpenCode brain. It is a variable so routing tests can prove the fail-closed
+// path without depending on what this host has installed.
+var detectOpenCodeHarness = func() agent.HarnessBinaryStatus {
+	return agent.DefaultBinaryManager().DetectHarness(agent.HarnessOpenCode)
+}
+
+// resolveHarnessBinary returns the installed path of a harness CLI, or "" when
+// it is missing. Detection is shared so a brain never launches a binary that
+// Cuan reports as unavailable.
+func resolveHarnessBinary(harness string) string {
+	status := agent.DefaultBinaryManager().DetectHarness(harness)
+	if !status.Installed {
+		return ""
+	}
+	return strings.TrimSpace(status.Path)
+}
+
 func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAccount, claim ClaimTaskResponse, t *task.Task, att *task.TaskAttempt, prompt, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
 	pType := strings.ToLower(strings.TrimSpace(brain.Provider))
 	switch pType {
 	case "commandcode":
-		if bin, err := exec.LookPath("commandcode"); err == nil && bin != "" {
-			return r.executeCLIHarness(ctx, bin, []string{"--yolo", "--add-dir", workingDir, prompt}, workingDir, env, timeout, count)
+		bin := resolveHarnessBinary("commandcode")
+		if bin == "" {
+			return nil, fmt.Errorf("commandcode brain %q requires the CommandCode CLI, but no install was detected: install it or remove this brain from task routing", strings.TrimSpace(brain.ID))
 		}
+		// A BYOK-materialised CommandCode brain keeps its key in the provider
+		// store, not in the brain HOME. A subscription brain already holds its
+		// sign-in in $HOME/.commandcode/auth.json, so never inject a store key
+		// there: that could run a subscription brain on a different account's key.
+		if strings.HasPrefix(brain.ID, "byok_") {
+			if env == nil {
+				env = map[string]string{}
+			}
+			if _, ok := env["COMMAND_CODE_API_KEY"]; !ok {
+				if key, _ := agent.DefaultAIProviderStore().GetDecryptedAPIKey(agent.ProviderCommandCode); key != "" {
+					env["COMMAND_CODE_API_KEY"] = key
+				}
+			}
+		}
+		// A detached runner has no TTY, so CommandCode must run in print mode.
+		// Without -p it refuses outright ("Interactive mode requires a TTY
+		// terminal") and the attempt is burned before doing any work. Yolo must
+		// be passed explicitly: --permission-mode yolo still blocks writes.
+		args := []string{"-p", prompt, "--output-format", "text", "--no-session", "--trust", "--yolo", "--add-dir", workingDir}
+		if model := brain.ExecutionModelID(); model != "" && model != "commandcode-default" && model != "default" {
+			args = append(args, "-m", model)
+		}
+		return r.executeCLIHarness(ctx, bin, args, workingDir, env, timeout, count)
 	case "claude", "anthropic":
 		if bin, err := exec.LookPath("claude"); err == nil && bin != "" {
+			prepareCustomHarnessBrainEnv("claude", brain, env)
 			return r.executeCLIHarness(ctx, bin, []string{"--dangerously-skip-permissions", prompt}, workingDir, env, timeout, count)
 		}
 	case "codex", "openai":
 		if bin, err := exec.LookPath("codex"); err == nil && bin != "" {
+			prepareCustomHarnessBrainEnv("codex", brain, env)
 			return r.executeCLIHarness(ctx, bin, []string{"--full-auto", prompt}, workingDir, env, timeout, count)
 		}
+	case "grok", "xai":
+		// Grok is a real coding agent with workspace tools, so a task must run its
+		// CLI. Without this case it fell through to the tool-less HTTP completion,
+		// which can only emit text — it cannot edit files or report completion.
+		// Mirrors the chat invocation; --always-approve is required because a
+		// detached task has nobody to answer a permission prompt.
+		if bin, err := exec.LookPath("grok"); err == nil && bin != "" {
+			prepareCustomHarnessBrainEnv("grok", brain, env)
+			args := []string{"--prompt", prompt, "--always-approve"}
+			if model := brain.ExecutionModelID(); model != "" && model != "default" {
+				args = append(args, "-m", model)
+			}
+			return r.executeCLIHarness(ctx, bin, args, workingDir, env, timeout, count)
+		}
+	case agent.ProviderOpenCode:
+		// The OpenCode CLI is a real agent with workspace tools. The raw BYOK
+		// completion below cannot inspect or write files, so an OpenCode brain
+		// would emit tool markup as plain text and end without a task report.
+		// Run the installed harness against the brain's own endpoint instead.
+		status := detectOpenCodeHarness()
+		if !status.Installed || strings.TrimSpace(status.Path) == "" {
+			// Never fall through to the bare completion for this provider: a
+			// silent no-op attempt that writes nothing looks like a mysteriously
+			// fast failure instead of a missing capability. Report it.
+			return nil, fmt.Errorf("opencode brain %q requires the OpenCode CLI harness, but no install was detected: install the OpenCode CLI or remove this brain from task routing", strings.TrimSpace(brain.ID))
+		}
+		prepareOpenCodeBrainEnv(brain, env)
+		return r.executeCLIHarness(ctx, status.Path, []string{"run", prompt}, workingDir, env, timeout, count)
 	}
 
 	// Universal BYOK Provider execution
+	// Past this point there is no agent CLI: only a plain text completion. A
+	// brain that needs tools must never reach it, or it "runs" a task while
+	// being unable to read, edit or report. Fail loudly instead.
+	if !agent.ProviderCanRunTasks(pType) {
+		return nil, fmt.Errorf("brain %q is backed by %s, which is an API endpoint without an agent runtime: it can answer in chat but cannot run tasks. Move this key to a coding-agent brain (Claude, Codex, Grok, OpenCode, CommandCode) pointed at the same endpoint", strings.TrimSpace(brain.ID), pType)
+	}
 	store := agent.DefaultAIProviderStore()
 	apiKey, _ := store.GetDecryptedAPIKey(pType)
 	cfg := store.GetConfig(pType)

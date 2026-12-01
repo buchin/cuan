@@ -1,0 +1,236 @@
+// Real AgentSettingsView (the "Assistant & AI brains" page) with isolated API
+// fixtures. Renders the actual component, asserts the UI behaviours this change
+// fixed, and captures screenshots. Exits non-zero if any assertion fails, so the
+// output is machine-checkable rather than a bare build.
+import fs from 'node:fs/promises'
+import fsSync from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import { createRequire } from 'node:module'
+import { createServer } from 'vite'
+
+const require = createRequire(import.meta.url)
+const playwrightPath =
+  process.env.CUAN_BROWSER_MODULE ||
+  ['/home/ubuntu/.local/node_modules/playwright', path.join(os.homedir(), '.local/node_modules/playwright')].find((p) => fsSync.existsSync(p)) ||
+  'playwright'
+const { chromium } = require(playwrightPath)
+
+const outputDir = path.resolve(process.argv[2] || '/tmp/agent-settings-ui')
+await fs.mkdir(outputDir, { recursive: true })
+
+const entry = `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { BrowserRouter } from 'react-router-dom';
+import { LanguageProvider } from '/src/context/LanguageContext.tsx';
+import { AuthProvider } from '/src/context/AuthContext.tsx';
+import { AgentSettingsView } from '/src/features/agents/AgentSettingsView.tsx';
+import '/src/index.css';
+
+function Fixture() {
+  return React.createElement(
+    BrowserRouter,
+    null,
+    React.createElement(AuthProvider, null,
+      React.createElement(LanguageProvider, null,
+        React.createElement(AgentSettingsView, { showHeading: true })
+      )
+    )
+  );
+}
+
+createRoot(document.getElementById('root')).render(React.createElement(Fixture));
+`
+
+const webRoot = fsSync.existsSync(path.resolve('web')) ? path.resolve('web') : path.resolve('.')
+const distAssets = path.join(webRoot, 'dist/assets')
+const cssFiles = (await fs.readdir(distAssets)).filter((f) => f.endsWith('.css'))
+const mainCss = cssFiles.find((f) => f.startsWith('style-')) || cssFiles[0]
+const compiledCss = await fs.readFile(path.join(distAssets, mainCss), 'utf8')
+
+// The fixture mirrors what connect-cli + the agy account list produce: an agy
+// subscription brain, and a CommandCode brain account bound to a commandcode
+// agent. The agent row must NOT be listed again (dedup), and the provider must
+// read as "CommandCode", not the raw provider id.
+const accounts = [
+  {
+    id: 'acct_agy', label: 'Primary Google', provider: 'agy', legacy: false,
+    credentials_present: true, state: 'verified', model_id: 'gemini-3.8-flash-medium',
+  },
+  {
+    id: 'acct_cc', label: 'CC Brain', provider: 'commandcode', legacy: false,
+    credentials_present: true, state: 'verified', model_id: 'deepseek/deepseek-v4.1-flash',
+    agent_id: 'agent_livecc', connection_id: 'conn_livecc',
+  },
+  {
+    // An API-key brain: exactly the case that used to show "Google login
+    // required" and could not have its key or endpoint edited.
+    id: 'byok_opencode', label: 'OpenCode', provider: 'opencode', legacy: false,
+    credentials_present: true, state: 'verified',
+    model_id: 'apimurah/deepseek-v4.1-flash-1017',
+    base_url: 'https://apimurah.com/v1', api_key_masked: 'sk-...9ayw',
+    message: 'Provider connection verified using apimurah/deepseek-v4.1-flash-1017',
+  },
+]
+const agents = [
+  { id: 'agent_cuan', name: '@cuan', provider: 'agy', harness: 'agy', status: 'active' },
+  { id: 'agent_livecc', name: 'CommandCode Agent', provider: 'commandcode', harness: 'commandcode', connection_id: 'conn_livecc', status: 'active', model_id: 'deepseek/deepseek-v4.1-flash' },
+]
+
+const server = await createServer({
+  root: webRoot,
+  server: { host: '127.0.0.1', port: 0 },
+  plugins: [
+    {
+      name: 'agent-settings-fixture',
+      enforce: 'pre',
+      resolveId(id) {
+        if (id === '/__agent_settings_entry.jsx') return '\0agent-settings-fixture-entry.jsx'
+      },
+      load(id) {
+        if (id === '\0agent-settings-fixture-entry.jsx') return entry
+      },
+      configureServer(server) {
+        server.middlewares.use(async (req, res, next) => {
+          const json = (body, code = 200) => {
+            res.statusCode = code
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify(body))
+          }
+          const url = req.url || ''
+          if (url === '/api/v1/auth/status') return json({ setup_required: false })
+          if (url === '/api/v1/auth/me') return json({ user: { id: 'owner_admin', email: 'owner@example.com', role: 'owner' } })
+          if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/models')) {
+            return json({ models: [
+              { id: 'deepseek/deepseek-v4.1-flash', name: 'deepseek/deepseek-v4.1-flash', display_name: 'DeepSeek V4.1 Flash' },
+              { id: 'google/gemini-4-neon', name: 'google/gemini-4-neon', display_name: 'Gemini 4 Neon' },
+            ] })
+          }
+          if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/usage')) {
+            return json({ available: true, checked_at: new Date().toISOString(), models: [{ model: 'gemini-3.8-flash-medium', remaining_percent: 82 }] })
+          }
+          if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/verify')) {
+            const id = url.split('/')[4]
+            const found = accounts.find((a) => a.id === id) || accounts[0]
+            return json({ account: found })
+          }
+          if (url.startsWith('/api/v1/provider-accounts')) return json({ accounts })
+          if (url.startsWith('/api/v1/ai/providers')) return json({ status: 'success', providers: [] })
+          if (url.startsWith('/api/v1/agents')) return json({ status: 'success', agents, count: agents.length })
+          if (url === '/' || url.startsWith('/?')) {
+            res.setHeader('Content-Type', 'text/html')
+            res.end(
+              await server.transformIndexHtml(
+                url,
+                `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${compiledCss}</style></head><body class="bg-background text-foreground"><div id="root"></div><script type="module" src="/__agent_settings_entry.jsx"></script></body></html>`
+              )
+            )
+            return
+          }
+          next()
+        })
+      },
+    },
+  ],
+})
+
+const results = []
+function check(name, ok, detail = '') {
+  results.push({ name, ok, detail })
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`)
+}
+
+await server.listen()
+const origin = server.resolvedUrls.local[0]
+let browser
+try {
+  browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] })
+
+  async function render(width, height, mobile) {
+    const context = await browser.newContext({ viewport: { width, height }, isMobile: !!mobile })
+    await context.addInitScript(() => {
+      localStorage.setItem('cuan-language', 'id')
+      localStorage.setItem('cuan-theme', 'light')
+      localStorage.setItem('cuan_token', 'fixture-owner-token')
+    })
+    const page = await context.newPage()
+    await page.goto(origin)
+    await page.getByText('CC Brain', { exact: true }).first().waitFor({ timeout: 10000 })
+    await page.waitForTimeout(400)
+    return { context, page }
+  }
+
+  // Desktop 1440
+  const { context: dctx, page } = await render(1440, 900, false)
+  const consoleErrors = []
+  page.on('pageerror', (err) => consoleErrors.push(String(err)))
+  page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()) })
+  const bodyText = await page.locator('body').innerText()
+
+  check('CommandCode brain is listed on the AI brains page', bodyText.includes('CC Brain'))
+  check('CommandCode provider label is humanised', bodyText.includes('CommandCode'))
+  check('Bound CLI agent is not listed a second time (dedup)', !bodyText.includes('CommandCode Agent'), 'agent row hidden')
+  const ccRows = await page.getByText('CC Brain', { exact: true }).count()
+  const agyRows = await page.getByText('Primary Google', { exact: true }).count()
+  check('Exactly one CommandCode brain row renders', ccRows === 1, `cc=${ccRows}`)
+  check('Exactly one agy brain row renders', agyRows === 1, `agy=${agyRows}`)
+
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-1440.png')
+
+  // Open the CommandCode brain drawer by clicking the row title.
+  await page.getByText('CC Brain', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const drawerText = await page.locator('body').innerText()
+  const dialogOpen = await page.locator('dialog[open]').count()
+  check('Brain settings drawer opens for the CommandCode brain',
+    dialogOpen > 0 && /Pengaturan otak AI|Brain settings|Model pilihan|Preferred model/.test(drawerText),
+    `dialogs=${dialogOpen} errors=${JSON.stringify(consoleErrors.slice(0, 3))}`)
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-drawer-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-drawer-1440.png')
+
+  // An API-key brain must be editable in place and must never be described in
+  // Google terms. Its connection details are the whole point of the drawer.
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  await page.getByText('OpenCode', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const byokText = await page.locator('body').innerText()
+  check('A BYOK brain never mentions Google sign-in', !/google login|login google|google sign-in/i.test(byokText))
+  check('A BYOK brain exposes an API key field', (await page.locator('#brain-api-key').count()) === 1)
+  check('A BYOK brain exposes an editable endpoint', (await page.inputValue('#brain-base-url')) === 'https://apimurah.com/v1')
+  check('The saved key is offered as a mask, not a value', (await page.inputValue('#brain-api-key')) === '', 'key field starts empty')
+  const verifiedLine = /Provider connection verified using/i.test(byokText)
+  check('The redundant "verified using …" line is suppressed', !verifiedLine)
+  // Scope to the drawer: the identity form above has its own Save button.
+  const drawerSave = page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/ }).first()
+  check('Save is inert until something actually changes', await drawerSave.isDisabled(), 'no unsaved edit')
+  await page.fill('#brain-base-url', 'https://apimurah.com/v2')
+  await page.waitForTimeout(250)
+  check('Editing the endpoint enables Save', !(await page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/ }).first().isDisabled()))
+  await page.fill('#brain-base-url', 'https://apimurah.com/v1')
+  await page.waitForTimeout(250)
+  check('Reverting the endpoint disables Save again', await page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/ }).first().isDisabled())
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-byok-drawer-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-byok-drawer-1440.png')
+  await dctx.close()
+
+  // Mobile 390
+  const { context: mctx, page: mpage } = await render(390, 844, true)
+  await mpage.screenshot({ path: path.join(outputDir, 'agent-settings-390.png'), fullPage: false })
+  console.log('Saved agent-settings-390.png')
+  await mctx.close()
+
+  const failed = results.filter((r) => !r.ok)
+  console.log(`\n${results.length - failed.length}/${results.length} checks passed`)
+  if (failed.length) {
+    console.log('FAILED CHECKS: ' + failed.map((r) => r.name).join('; '))
+    process.exitCode = 1
+  } else {
+    console.log('ALL AGENT-SETTINGS UI CHECKS PASSED')
+  }
+} finally {
+  if (browser) await browser.close()
+  await server.close()
+}

@@ -60,6 +60,31 @@ func (s *Server) handleVerifyAgentProfile(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if harness == "commandcode" {
+		// When the connect flow bound a brain account, that account's HOME holds
+		// the real CLI sign-in. Verifying anything else (bare CLI presence) would
+		// report a signed-out brain as connected.
+		if owner != "" {
+			if acc, accErr := agent.ProviderAccountForConnection(owner, a.ID, a.ConnectionID); accErr == nil && acc != nil {
+				checked, verifyErr := agent.VerifyProviderAccount(r.Context(), owner, acc.ID)
+				if verifyErr != nil {
+					respondJSONError(w, 404, "CommandCode brain is unavailable for verification")
+					return
+				}
+				state := "verified"
+				if checked.State != "verified" {
+					state = checked.State
+				}
+				respondJSON(w, http.StatusOK, map[string]any{
+					"agent_id":         a.ID,
+					"connection_state": state,
+					"auth_type":        "subscription",
+					"message":          checked.Message,
+					"last_checked_at":  checked.LastCheckedAt,
+					"verified_at":      checked.VerifiedAt,
+				})
+				return
+			}
+		}
 		conn, err := s.agentRepo.GetConnectionByID(r.Context(), a.ConnectionID)
 		if (err != nil || conn == nil || conn.CredentialsEncrypted == "") && owner != "" {
 			if userConn, err := s.agentRepo.GetConnectionByUserAndProvider(r.Context(), owner, "commandcode"); err == nil && userConn != nil && userConn.CredentialsEncrypted != "" {
@@ -184,7 +209,10 @@ func (s *Server) ownedAgentProfileHome(ctx context.Context, owner string, a *db.
 	if a == nil {
 		return "", errors.New("agent is nil")
 	}
-	if a.ID == db.AgentIDCuan || a.Name == db.DefaultAgentHandle || a.Name == "@cuan" {
+	// Facade privileges belong to the real public identity, not to whatever an
+	// owner happened to name an agent. A persona called "@cuan" runs its own
+	// brain and never borrows the pool.
+	if a.ID == db.AgentIDCuan {
 		agent.RecheckUnavailableBrain(ctx, owner)
 		if !strings.HasPrefix(a.ConnectionID, "conn_profile_") {
 			if home, _, err := agent.ResolveHealthyAccountProfile(owner); err == nil && home != "" {

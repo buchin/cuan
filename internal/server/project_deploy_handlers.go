@@ -1067,9 +1067,20 @@ func (s *Server) handleProjectDeployWebhook(w http.ResponseWriter, r *http.Reque
 		author = payload.Pusher.Name
 	}
 
-	dep, err := s.enqueueProjectDeployment(r.Context(), proj, repoDir, branch, commitSHA, commitMsg, author, cuanDB.TriggerSourceWebhook)
+	dep, created, err := s.enqueueProjectDeployment(r.Context(), proj, repoDir, branch, commitSHA, commitMsg, author, cuanDB.TriggerSourceWebhook)
 	if err != nil {
 		respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to enqueue deployment: %v", err))
+		return
+	}
+
+	// GitHub retries a delivery and the branch watcher may already have covered
+	// this commit. Acknowledging the duplicate is honest: the push is deployed.
+	if !created {
+		respondJSON(w, http.StatusOK, map[string]interface{}{
+			"status":     "already_deployed",
+			"deployment": toDeploymentItem(dep),
+			"message":    fmt.Sprintf("Commit %s already has a deployment; not building it twice", dep.ShortSHA),
+		})
 		return
 	}
 
@@ -1205,7 +1216,7 @@ func (s *Server) handleTriggerProjectDeployment(w http.ResponseWriter, r *http.R
 		triggerSource = cuanDB.TriggerSourceManual
 	}
 
-	dep, err := s.enqueueProjectDeployment(r.Context(), proj, repoDir, branch, commitSHA, "", "Workspace User", triggerSource)
+	dep, _, err := s.enqueueProjectDeployment(r.Context(), proj, repoDir, branch, commitSHA, "", "Workspace User", triggerSource)
 	if err != nil {
 		respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to enqueue deployment: %v", err))
 		return
@@ -1223,7 +1234,10 @@ func (s *Server) handleTriggerProjectDeployment(w http.ResponseWriter, r *http.R
 }
 
 // enqueueProjectDeployment places a deployment job into the project's dedicated lane.
-func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.ProjectResponse, repoDir, branch, commitSHA, commitMsg, author, triggerSource string) (*cuanDB.ProjectDeployment, error) {
+// The second return value is false when an automatic trigger described a commit
+// that already has a deployment; the existing deployment is returned instead of
+// building the same commit twice.
+func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.ProjectResponse, repoDir, branch, commitSHA, commitMsg, author, triggerSource string) (*cuanDB.ProjectDeployment, bool, error) {
 	if branch == "" {
 		branch = proj.DefaultBranch
 	}
@@ -1258,6 +1272,19 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 	}
 	if author == "" {
 		author = "Deployer"
+	}
+
+	// An automatic trigger is a request, not an order. The webhook delivery and
+	// the branch watcher can describe the same push at the same moment, and one
+	// push must never become two builds. The decision is serialized per project
+	// and holds through the lane check and the insert, so whichever arrives
+	// second reuses the deployment the first one recorded.
+	if isAutomaticDeployTrigger(triggerSource) && s.projectDeploymentRepo != nil {
+		unlock := s.lockDeployEnqueue(proj.ID)
+		defer unlock()
+		if existing, err := s.findDeploymentForCommit(ctx, proj.ID, commitSHA); err == nil && existing != nil {
+			return existing, false, nil
+		}
 	}
 
 	now := time.Now().UTC()
@@ -1360,7 +1387,7 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 
 	if s.projectDeploymentRepo != nil {
 		if err := s.projectDeploymentRepo.Create(ctx, dep); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 
@@ -1368,7 +1395,7 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 		go s.runProjectDeploymentPipeline(depID, proj.ID, repoDir, proj, branch, commitSHA)
 	}
 
-	return dep, nil
+	return dep, true, nil
 }
 
 // processNextQueuedDeployment claims and begins the next queued deployment job in the project's lane.

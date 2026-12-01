@@ -21,7 +21,17 @@ class Response:
     def __exit__(self, *args): pass
     def read(self): return self.body
 
+REPOSITORY_SCHEMA = a.release_schema_count(Path(__file__).resolve().parent.parent)
+
+
 class Gates(unittest.TestCase):
+    def setUp(self):
+        # main() resolves this from the release payloads; tests that drive the
+        # readiness gate state it the same way instead of relying on a constant.
+        previous = a.SCHEMA_COUNT
+        a.SCHEMA_COUNT = REPOSITORY_SCHEMA
+        self.addCleanup(setattr, a, 'SCHEMA_COUNT', previous)
+
     def test_external_worker_does_not_wait_for_active_chat_during_api_switch(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'admission.lock'
@@ -118,10 +128,32 @@ class Gates(unittest.TestCase):
         with patch.object(a.urllib.request, 'urlopen', return_value=Response(b'{"status":"healthy"}')):
             self.assertFalse(a.healthy(target_sha='a'*40))
 
-    def test_release_schema_count_matches_repository_migrations(self):
-        migrations = Path(__file__).resolve().parent.parent / 'migrations'
-        versions = [int(path.name.split('_', 1)[0]) for path in migrations.glob('*.up.sql')]
-        self.assertEqual(a.SCHEMA_COUNT, max(versions), 'Update release readiness when adding a migration')
+    def test_schema_gate_derives_from_release_payloads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def release(name, count):
+                path = root / name
+                (path / 'migrations').mkdir(parents=True)
+                for version in range(1, count + 1):
+                    (path / 'migrations' / f'{version:06d}_step.up.sql').write_text('')
+                return path
+            older, newer = release('older', 49), release('newer', 50)
+            self.assertEqual(a.release_schema_count(newer), 50)
+            self.assertEqual(a.release_schema_count(root / 'missing'), 0)
+            # Forward activation applies the target's migrations.
+            self.assertEqual(a.expected_schema_count(older, newer), 50)
+            # A rollback runs older code against a database that keeps the newer
+            # rows, so the expected count stays at the largest activated set.
+            self.assertEqual(a.expected_schema_count(newer, older), 50)
+            # An isolated drill may still state the exact count explicitly.
+            self.assertEqual(a.expected_schema_count(newer, older, 47), 47)
+
+    def test_schema_gate_is_not_a_hand_maintained_constant(self):
+        # 000050 shipped while the module still said 49, so every deployment
+        # after it failed the readyz gate and never activated. The expected count
+        # comes from the release payloads, never from a number to keep in sync.
+        source = Path(a.__file__).read_text()
+        self.assertNotRegex(source, r'(?m)^SCHEMA_COUNT\s*=\s*\d+')
 
     def test_current_schema_and_exact_html_required_for_old_and_new_code(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -300,5 +332,48 @@ class Gates(unittest.TestCase):
                     a.restart_worker_service()
                     self.assertFalse(drain_file.exists())
                     mock_run.assert_not_called()
+
+class ReleaseLock(unittest.TestCase):
+    """A release colliding with another activation must wait, not fail."""
+
+    def test_lock_waits_for_the_concurrent_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'release.lock'
+            holder = path.open('w')
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            sleeps = []
+
+            def release_then_sleep(seconds):
+                sleeps.append(seconds)
+                holder.close()  # the other release finished and released the lock
+
+            with patch.object(a.time, 'sleep', side_effect=release_then_sleep):
+                with path.open('w') as lock:
+                    a.acquire_release_lock(lock, timeout=30)
+            self.assertEqual(sleeps, [1])
+
+    def test_lock_timeout_reports_a_busy_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'release.lock'
+            holder = path.open('w')
+            self.addCleanup(holder.close)
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(a.time, 'monotonic', side_effect=[0, 5]), patch.object(a.time, 'sleep') as sleep:
+                with path.open('w') as lock:
+                    with self.assertRaises(SystemExit) as raised:
+                        a.acquire_release_lock(lock, timeout=5)
+            self.assertEqual(raised.exception.code, 75)
+            sleep.assert_not_called()
+
+    def test_lock_timeout_is_configurable_and_bounded(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(a.release_lock_timeout(), a.DEFAULT_RELEASE_LOCK_TIMEOUT)
+        with patch.dict(os.environ, {'CUAN_RELEASE_LOCK_TIMEOUT': '45'}, clear=True):
+            self.assertEqual(a.release_lock_timeout(), 45)
+        for invalid in ('soon', '0', str(a.MAX_RELEASE_LOCK_TIMEOUT + 1)):
+            with patch.dict(os.environ, {'CUAN_RELEASE_LOCK_TIMEOUT': invalid}, clear=True):
+                with self.assertRaises(SystemExit):
+                    a.release_lock_timeout()
+
 
 if __name__ == '__main__': unittest.main()

@@ -63,6 +63,7 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
 
   const stateLabel = workStatus(currentTask)
   const isDone = stateLabel === 'Completed'
+  const isWorking = stateLabel === 'Working' || taskExecutionActive(currentTask)
   const isReview = stateLabel === 'Ready for review' || stateLabel === 'Answered' || currentTask.status === 'review'
   const isQueued = stateLabel === 'Queued'
   const isNeedsAttention = stateLabel === 'Needs attention'
@@ -189,7 +190,7 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
                 : 'text-muted-foreground'
             )}
           >
-            {taskExecutionActive(currentTask) ? (
+            {isWorking ? (
               <StatusDot status="working" size="xs" aria-hidden />
             ) : isDone ? (
               <CheckCircle2 className="h-3.5 w-3.5 text-[color:var(--status-success)] shrink-0" />
@@ -202,7 +203,7 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
             ) : (
               <ClipboardCheck className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
             )}
-            <span>{taskExecutionActive(currentTask) ? t(workDisplayStatus(currentTask)) : isQueued ? t(workDisplayStatus(currentTask)) : stopped ? t(workDisplayStatus(currentTask)) : isDone ? t('Tugas Selesai') : t('Siap Direviu')}</span>
+            <span>{isWorking || isQueued || stopped ? t(workDisplayStatus(currentTask)) : isDone ? t('Tugas Selesai') : t('Siap Direviu')}</span>
           </span>
 
           <span className="sr-only text-xs font-mono font-medium text-muted-foreground">

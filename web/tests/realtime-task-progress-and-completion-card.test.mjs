@@ -82,9 +82,12 @@ test('3. Actionable Completion Card: business-friendly summary, DoD, and quick a
   assert.ok(cardSource.includes('data-testid="completion-card-chat-btn"'), 'Must have continue chat button testid')
   assert.ok(cardSource.includes('data-testid="completion-card-action-btn"'), 'Must have task action button testid')
 
-  // Verify support for both done (emerald) and review (purple)
+  // Verify support for both done (emerald) and review (purple), plus stopped/queued/working states via workDisplayStatus
   assert.ok(cardSource.includes('border-border/40'), 'Status must use calm shared borders')
-  assert.ok(cardSource.includes('stopped ? t(stateLabel)'), 'Stopped work must not claim review-ready success')
+  assert.ok(
+    cardSource.includes('isWorking || isQueued || stopped ? t(workDisplayStatus(currentTask))'),
+    'Stopped, queued, and deploying work must render workDisplayStatus and not claim review-ready success'
+  )
 
   // Verify DoD checklist support
   assert.ok(cardSource.includes('dod_checklist'), 'Must inspect dod_checklist')
