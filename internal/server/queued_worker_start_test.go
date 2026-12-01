@@ -130,7 +130,7 @@ func queuedStartEndpointContract(t *testing.T, database *sql.DB, outcome string)
 		if err != nil || queued.Status != task.TaskStatusQueued || queued.AssignedAgent != "agent_lifecycle" {
 			t.Fatalf("queue exposed before metadata commit: %+v %v", queued, err)
 		}
-		claimed, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "fast-worker", SupportedAgents: []string{"agy", "agent_lifecycle"}}, time.Minute)
+		claimed, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "fast-worker"}, time.Minute)
 		if err != nil {
 			return err
 		}

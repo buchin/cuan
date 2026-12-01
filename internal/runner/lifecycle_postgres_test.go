@@ -48,10 +48,10 @@ func TestExecutionLifecyclePostgres(t *testing.T) {
 	if err = ts.CreateAttempt(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	if err = rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "sql-runner", Status: StatusIdle, SupportedAgents: []string{"agy"}}); err != nil {
+	if err = rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "sql-runner", Status: StatusIdle}); err != nil {
 		t.Fatal(err)
 	}
-	claim, err := svc.Claim(ctx, ClaimTaskRequest{RunnerID: "sql-runner", SupportedAgents: []string{"agy"}}, time.Minute)
+	claim, err := svc.Claim(ctx, ClaimTaskRequest{RunnerID: "sql-runner"}, time.Minute)
 	if err != nil || claim.Attempt == nil {
 		t.Fatalf("claim: %+v %v", claim, err)
 	}

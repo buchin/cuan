@@ -102,7 +102,6 @@ func (s *RunnerService) Heartbeat(ctx context.Context, req HeartbeatRequest, lea
 		ID:               req.RunnerID,
 		Name:             req.RunnerID,
 		Hostname:         req.Hostname,
-		SupportedAgents:  req.SupportedAgents,
 		CurrentAttemptID: req.CurrentAttemptID,
 		CPUPercent:       req.CPUPercent,
 		MemoryUsedBytes:  req.MemoryUsedBytes,
@@ -335,7 +334,7 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 	if req.PreferredTaskID != "" {
 		claimCtx = context.WithValue(claimCtx, preferredTaskClaimKey{}, req.PreferredTaskID)
 	}
-	att, t, err := s.store.ClaimNextQueuedAttempt(claimCtx, req.RunnerID, req.SupportedAgents, leaseDuration, req.AvailableLanes)
+	att, t, err := s.store.ClaimNextQueuedAttempt(claimCtx, req.RunnerID, leaseDuration, req.AvailableLanes)
 	if err != nil {
 		return nil, fmt.Errorf("claim attempt: %w", err)
 	}
@@ -503,4 +502,3 @@ func (s *RunnerService) ListRunners(ctx context.Context) ([]*RunnerInfo, error) 
 func (s *RunnerService) GetRunner(ctx context.Context, id string) (*RunnerInfo, error) {
 	return s.store.GetRunner(ctx, id)
 }
-

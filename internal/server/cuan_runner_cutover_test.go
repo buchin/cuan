@@ -94,8 +94,7 @@ func TestCuanRunnerDispatcherCutover_AttemptQueuedAndClaimed(t *testing.T) {
 
 	// 2. cuan-runner daemon claims the queued attempt from the database queue
 	claimResp, err := srv.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{
-		RunnerID:        "cuan-runner",
-		SupportedAgents: []string{"agy", "worker-runner"},
+		RunnerID: "cuan-runner",
 	}, 30*time.Second)
 	if err != nil {
 		t.Fatalf("runnerSvc.Claim failed: %v", err)

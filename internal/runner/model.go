@@ -26,7 +26,6 @@ type RunnerInfo struct {
 	ID               string                `json:"id"`
 	Name             string                `json:"name"`
 	Hostname         string                `json:"hostname"`
-	SupportedAgents  []string              `json:"supported_agents"`
 	Status           string                `json:"status"` // idle, busy, offline
 	ActiveLanes      []string              `json:"active_lanes,omitempty"`
 	ActiveAttemptIDs []string              `json:"active_attempt_ids,omitempty"`
@@ -48,7 +47,6 @@ type HeartbeatRequest struct {
 	BrowserRuntime           *task.VerificationRuntime          `json:"browser_runtime,omitempty"`
 	RunnerID                 string                             `json:"runner_id"`
 	Hostname                 string                             `json:"hostname,omitempty"`
-	SupportedAgents          []string                           `json:"supported_agents,omitempty"`
 	CurrentAttemptID         string                             `json:"current_attempt_id,omitempty"`
 	ActiveAttemptIDs         []string                           `json:"active_attempt_ids,omitempty"`
 	ActiveProgressAttemptIDs []string                           `json:"active_progress_attempt_ids,omitempty"`
@@ -99,7 +97,6 @@ type ClaimTaskRequest struct {
 	SupportsLiveInspection           bool     `json:"supports_live_inspection,omitempty"`
 	SupportsVerificationFinalization bool     `json:"supports_verification_finalization,omitempty"`
 	RunnerID                         string   `json:"runner_id"`
-	SupportedAgents                  []string `json:"supported_agents"`
 	AvailableLanes                   []string `json:"available_lanes,omitempty"`   // code, ops, readonly
 	PreferredTaskID                  string   `json:"preferred_task_id,omitempty"` // Task Affinity: run-to-completion active task bundle
 }
