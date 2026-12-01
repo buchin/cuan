@@ -106,12 +106,28 @@ func TestRunAttempt_PreflightSyncFastForwardsBaseRepo(t *testing.T) {
 		t.Fatalf("expected v1 before run, got %s", string(c1))
 	}
 
+	// The claim refresh already fetched the baseline with the project's
+	// credentials. The runner must never fetch on its own, so remove network
+	// access to the remote before the attempt starts.
+	runPreflightGit(t, baseRepo, "fetch", "origin", "dev")
+	if err := os.Rename(remotePath, remotePath+".offline"); err != nil {
+		t.Fatalf("detach remote: %v", err)
+	}
+
 	r.runAttempt(context.Background(), claim)
 
 	// Verify after runAttempt, baseRepo was fast-forwarded to commit 2 (file.txt has v2)
 	c2, _ := os.ReadFile(filepath.Join(baseRepo, "file.txt"))
 	if string(c2) != "v2" {
-		t.Fatalf("expected base repo to be fast-forwarded to v2, got %s", string(c2))
+		t.Fatalf("expected base repo to be fast-forwarded to v2 without remote access, got %s", string(c2))
+	}
+}
+
+func runPreflightGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v failed: %s (%v)", args, string(out), err)
 	}
 }
 
@@ -125,6 +141,12 @@ func TestRunAttempt_PreflightSyncNonBlockingOnDirtyBase(t *testing.T) {
 
 	// Dirty working tree in baseRepo
 	_ = os.WriteFile(filepath.Join(baseRepo, "dirty.txt"), []byte("uncommitted change"), 0644)
+
+	// Claim-time refresh fetched the baseline; the runner must not fetch.
+	runPreflightGit(t, baseRepo, "fetch", "origin", "dev")
+	if err := os.Rename(remotePath, remotePath+".offline"); err != nil {
+		t.Fatalf("detach remote: %v", err)
+	}
 
 	workspacesDir := filepath.Join(t.TempDir(), "workspaces")
 	r := NewRunner(&config.Config{
@@ -159,9 +181,13 @@ func TestRunAttempt_PreflightSyncNonBlockingOnDirtyBase(t *testing.T) {
 	// runAttempt should not panic or fail workspace setup
 	r.runAttempt(context.Background(), claim)
 
-	// Verify dirty file is still intact
+	// Verify dirty file is still intact and the base was not silently advanced
 	dirtyContent, err := os.ReadFile(filepath.Join(baseRepo, "dirty.txt"))
 	if err != nil || string(dirtyContent) != "uncommitted change" {
 		t.Fatalf("dirty file corrupted or missing: %v", err)
+	}
+	baseContent, err := os.ReadFile(filepath.Join(baseRepo, "file.txt"))
+	if err != nil || string(baseContent) != "v1" {
+		t.Fatalf("dirty base was modified: %q (%v)", string(baseContent), err)
 	}
 }

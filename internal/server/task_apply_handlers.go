@@ -48,6 +48,10 @@ func (s *Server) handleApplyTask(w http.ResponseWriter, r *http.Request) {
 		respondJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
+	if err := s.taskApplyDeployPermission(r.Context(), policy, taskDetail.ProjectID); err != nil {
+		respondJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
 	if taskDetail.PRNumber <= 0 && taskDetail.BranchName == "" {
 		respondJSONError(w, http.StatusBadRequest, "This task has no pull request or task branch to apply")
 		return
@@ -61,13 +65,15 @@ func (s *Server) handleApplyTask(w http.ResponseWriter, r *http.Request) {
 
 	// Check if auto_deploy is enabled for this project
 	autoDeployTriggered := false
-	if proj, err := s.projectSvc.Get(r.Context(), taskDetail.ProjectID); err == nil && proj != nil {
-		settings := project.SettingsFromMetadata(proj.Metadata)
-		if settings.IsAutoDeployEnabled() {
-			autoDeployTriggered = true
-			go func() {
-				s.triggerAutoDeploy(context.Background(), taskDetail.ProjectID, taskID)
-			}()
+	if !policy.DenyDeploy && s.projectSvc != nil {
+		if proj, err := s.projectSvc.Get(r.Context(), taskDetail.ProjectID); err == nil && proj != nil {
+			settings := project.SettingsFromMetadata(proj.Metadata)
+			if settings.IsAutoDeployEnabled() {
+				autoDeployTriggered = true
+				go func() {
+					s.triggerAutoDeploy(context.Background(), taskDetail.ProjectID, taskID)
+				}()
+			}
 		}
 	}
 
@@ -141,6 +147,9 @@ func (s *Server) applyTaskInternal(ctx context.Context, taskID, projectID, title
 	if err := taskApplyPermission(policy); err != nil {
 		return nil, err
 	}
+	if err := s.taskApplyDeployPermission(ctx, policy, projectID); err != nil {
+		return nil, err
+	}
 	commitTitle := fmt.Sprintf("Apply Task %s: %s", taskID, title)
 	commitMessage := fmt.Sprintf("Applied via Cuan One-Click Apply.\n\nTask: %s\nSummary: %s", taskID, summary)
 
@@ -208,14 +217,67 @@ func (s *Server) taskPublicationPolicy(ctx context.Context, detail *task.TaskDet
 	return s.taskSvc.AttemptPublicationPolicy(ctx, detail.ID, attemptID)
 }
 
+// taskApplyPermission governs repository publication only. Deployment is a
+// separate publication axis: allow_deploy=false forbids a release, not the
+// verified branch merge itself. taskApplyDeployPermission decides whether this
+// particular merge would actually start one.
 func taskApplyPermission(policy executionpolicy.PublicationPolicy) error {
 	if policy.DenyPush {
 		return errors.New("Scope task melarang publikasi perubahan ke repository; perubahan belum diterapkan")
 	}
-	if policy.DenyDeploy {
-		return errors.New("Scope task melarang deployment dan apply/merge; perubahan belum diterapkan")
-	}
 	return nil
+}
+
+// taskApplyDeployPermission refuses the merge only when merging into the
+// default branch would start a deployment the approved scope forbids. A project
+// without a deployable target publishes the branch without deploying anything,
+// so a no-deploy scope cannot strand verified work. When the project's
+// deployment state cannot be read, the merge fails closed.
+func (s *Server) taskApplyDeployPermission(ctx context.Context, policy executionpolicy.PublicationPolicy, projectID string) error {
+	if !policy.DenyDeploy {
+		return nil
+	}
+	if s.projectSvc == nil {
+		return errors.New("Status deployment project tidak dapat dipastikan; perubahan belum diterapkan")
+	}
+	proj, err := s.projectSvc.Get(ctx, projectID)
+	if err != nil || proj == nil {
+		return errors.New("Status deployment project tidak dapat dipastikan; perubahan belum diterapkan")
+	}
+	if !s.mergeWouldDeploy(ctx, proj) {
+		return nil
+	}
+	return errors.New("Scope task melarang deployment, dan merge ini akan langsung men-deploy project; perubahan belum diterapkan")
+}
+
+// mergeWouldDeploy reports whether applying a task into the project's default
+// branch actually starts a deployment. Deployment follows the deploy branch;
+// a merge into another branch only publishes source.
+func (s *Server) mergeWouldDeploy(ctx context.Context, proj *project.ProjectResponse) bool {
+	if proj == nil {
+		return false
+	}
+	settings := project.SettingsFromMetadata(proj.Metadata)
+	if !settings.IsAutoDeployEnabled() {
+		return false
+	}
+	defaultBranch := strings.TrimSpace(proj.DefaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+	deployBranch := strings.TrimSpace(settings.DeployBranch)
+	if deployBranch == "" {
+		deployBranch = defaultBranch
+	}
+	if deployBranch != defaultBranch {
+		return false
+	}
+	if s.scriptDeployRepo != nil {
+		if dep, err := s.scriptDeployRepo.GetDeploymentByProjectID(ctx, proj.ID); err == nil && dep != nil {
+			return true
+		}
+	}
+	return strings.TrimSpace(project.EffectiveDeployScript(proj.Metadata, proj.LocalPath)) != ""
 }
 
 // triggerAutoDeploy initiates automated live deployment when project auto_deploy is enabled.
@@ -346,7 +408,9 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 		} else {
 			note += "🚀 Perubahan telah berhasil diterapkan."
 		}
-		note += " Verifikasi deployment production belum dikonfirmasi."
+		if !policy.DenyDeploy {
+			note += " Verifikasi deployment production belum dikonfirmasi."
+		}
 	}
 	doneStatus := task.TaskStatusReview
 	autoUpdateReq := task.UpdateTaskRequest{

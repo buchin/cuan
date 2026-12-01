@@ -206,3 +206,119 @@ func TestTryAcquireVerificationLease(t *testing.T) {
 	}
 	lease3.Close()
 }
+
+// The runner holds no repository credential, so it must fast-forward from the
+// ref the claim already fetched instead of re-fetching a private remote.
+func TestFastForwardToRemoteTrackingUsesFetchedRefWithoutNetwork(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	local := filepath.Join(root, "local")
+	seed := filepath.Join(root, "seed")
+
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %s (%v)", args, string(out), err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	run("init", "--bare", remote)
+	run("init", "-b", "dev", seed)
+	run("-C", seed, "config", "user.name", "Tester")
+	run("-C", seed, "config", "user.email", "tester@example.com")
+	_ = os.WriteFile(filepath.Join(seed, "file.txt"), []byte("commit 1"), 0644)
+	run("-C", seed, "add", "file.txt")
+	run("-C", seed, "commit", "-m", "Commit 1")
+	run("-C", seed, "push", remote, "dev")
+	run("clone", "-b", "dev", remote, local)
+	run("-C", local, "config", "user.name", "Tester")
+	run("-C", local, "config", "user.email", "tester@example.com")
+
+	_ = os.WriteFile(filepath.Join(seed, "file.txt"), []byte("commit 2"), 0644)
+	run("-C", seed, "add", "file.txt")
+	run("-C", seed, "commit", "-m", "Commit 2")
+	run("-C", seed, "push", remote, "dev")
+
+	// The claim refresh fetched refs/remotes/origin/dev with the project's token.
+	run("-C", local, "fetch", "origin", "dev")
+	if err := os.Rename(remote, remote+".offline"); err != nil {
+		t.Fatalf("detach remote: %v", err)
+	}
+
+	if err := NewClient().FastForwardToRemoteTracking(context.Background(), local, "dev"); err != nil {
+		t.Fatalf("FastForwardToRemoteTracking must not need network: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(local, "file.txt"))
+	if err != nil || string(content) != "commit 2" {
+		t.Fatalf("base clone was not fast-forwarded: %q (%v)", string(content), err)
+	}
+}
+
+func TestFastForwardToRemoteTrackingRequiresRefreshedBaseline(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	local := filepath.Join(root, "local")
+	seed := filepath.Join(root, "seed")
+
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %s (%v)", args, string(out), err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	run("init", "--bare", remote)
+	run("init", "-b", "dev", seed)
+	run("-C", seed, "config", "user.name", "Tester")
+	run("-C", seed, "config", "user.email", "tester@example.com")
+	_ = os.WriteFile(filepath.Join(seed, "file.txt"), []byte("commit 1"), 0644)
+	run("-C", seed, "add", "file.txt")
+	run("-C", seed, "commit", "-m", "Commit 1")
+	run("-C", seed, "push", remote, "dev")
+	run("clone", "-b", "dev", remote, local)
+	run("-C", local, "update-ref", "-d", "refs/remotes/origin/dev")
+
+	err := NewClient().FastForwardToRemoteTracking(context.Background(), local, "dev")
+	if err == nil || !strings.Contains(err.Error(), "refs/remotes/origin/dev") {
+		t.Fatalf("expected an explicit unrefreshed-baseline error, got %v", err)
+	}
+}
+
+func TestFastForwardToRemoteTrackingRefusesDirtyTree(t *testing.T) {
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	local := filepath.Join(root, "local")
+	seed := filepath.Join(root, "seed")
+
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %s (%v)", args, string(out), err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	run("init", "--bare", remote)
+	run("init", "-b", "dev", seed)
+	run("-C", seed, "config", "user.name", "Tester")
+	run("-C", seed, "config", "user.email", "tester@example.com")
+	_ = os.WriteFile(filepath.Join(seed, "file.txt"), []byte("commit 1"), 0644)
+	run("-C", seed, "add", "file.txt")
+	run("-C", seed, "commit", "-m", "Commit 1")
+	run("-C", seed, "push", remote, "dev")
+	run("clone", "-b", "dev", remote, local)
+	_ = os.WriteFile(filepath.Join(local, "dirty.txt"), []byte("uncommitted"), 0644)
+
+	err := NewClient().FastForwardToRemoteTracking(context.Background(), local, "dev")
+	if !errors.Is(err, ErrWorkingTreeDirty) {
+		t.Fatalf("expected ErrWorkingTreeDirty, got %v", err)
+	}
+}

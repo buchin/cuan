@@ -136,14 +136,13 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		}
 
 		if baseRepoDir != "" && !git.IsLocalRepositoryURL(claim.RepoURL) {
-			syncBranch := claim.DefaultBranch
-			if syncBranch == "" {
-				syncBranch = "dev"
-			}
-			if syncErr := r.gitClient.PreflightSync(ctx, baseRepoDir, syncBranch, ""); syncErr != nil {
-				r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Pre-flight git sync notice pada '%s' (%s): %v", baseRepoDir, syncBranch, syncErr))
+			// The claim refresh already fetched refs/remotes/origin/<branch> with
+			// the project's saved credentials. Fast-forward locally from that ref;
+			// this worker has no credential and must never fetch the remote itself.
+			if syncErr := r.gitClient.FastForwardToRemoteTracking(ctx, baseRepoDir, defaultBranch); syncErr != nil {
+				r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Pre-flight git sync notice pada '%s' (%s): %v", baseRepoDir, defaultBranch, syncErr))
 			} else {
-				r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Pre-flight git sync berhasil menyelaraskan branch '%s' dari origin.", syncBranch))
+				r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Pre-flight git sync berhasil menyelaraskan branch '%s' dengan baseline project.", defaultBranch))
 			}
 		}
 
