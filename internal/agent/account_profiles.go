@@ -512,6 +512,17 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 	if key, err := DecryptCredential(a.EncryptedAPIKey); err == nil && key != "" {
 		a.APIKeyMasked = MaskAPIKey(key)
 	}
+	// A brain saved before credentials lived on the account still resolves through
+	// the shared store. Show that credential here too, or the drawer would look
+	// empty and an owner could not correct an endpoint they can see is in use.
+	if a.BaseURL == "" && (strings.HasPrefix(a.ID, "byok_") || IsBYOKProvider(a.Provider)) {
+		if key, base, _, _ := a.BYOKCredential(); key != "" {
+			a.BaseURL = base
+			if a.APIKeyMasked == "" {
+				a.APIKeyMasked = MaskAPIKey(key)
+			}
+		}
+	}
 	if a.Provider == "agy" || a.Provider == "antigravity" || (a.Provider == "google" && !strings.HasPrefix(a.ID, "byok_")) {
 		if a.Email == "" {
 			a.Email = extractAccountEmail(filepath.Join(dir, "home"))
