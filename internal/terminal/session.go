@@ -172,6 +172,21 @@ func (s *Session) RawHistory() []byte {
 	return s.historyBuffer.Bytes()
 }
 
+// NudgeRepaint asks the running program to redraw its screen.
+func (s *Session) NudgeRepaint() error {
+	s.mu.Lock()
+	closed := s.closed
+	pty := s.pty
+	s.mu.Unlock()
+	if closed {
+		return ErrSessionClosed
+	}
+	if pty == nil {
+		return ErrPTYClosed
+	}
+	return pty.NudgeRepaint()
+}
+
 // Unsubscribe removes a client subscriber.
 func (s *Session) Unsubscribe(subID string) {
 	s.mu.Lock()

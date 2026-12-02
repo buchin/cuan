@@ -90,10 +90,10 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		taskResolver: cfg.TaskResolver,
 		upgrader: websocket.Upgrader{
 			HandshakeTimeout: 15 * time.Second,
-			ReadBufferSize:  4096,
-			WriteBufferSize: 4096,
-			CheckOrigin:     checkOrigin,
-			Subprotocols:    []string{"cuan-terminal"},
+			ReadBufferSize:   4096,
+			WriteBufferSize:  4096,
+			CheckOrigin:      checkOrigin,
+			Subprotocols:     []string{"cuan-terminal"},
 		},
 	}
 }
@@ -300,6 +300,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Send initial scrollback history if available
 	if len(history) > 0 {
 		_ = writeMessage(websocket.BinaryMessage, history)
+		// The seed is a slice of the raw PTY stream. For a full-screen TUI that is
+		// only the text: its layout lives in cursor-addressing sequences, so boxes
+		// and borders vanish on reload. Ask the program to repaint, which restores
+		// the real screen; for a plain shell this is a harmless redraw.
+		_ = session.NudgeRepaint()
 	}
 
 	// Setup ping/pong heartbeat
