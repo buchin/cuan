@@ -47,6 +47,10 @@ type Session struct {
 	onEmpty       func(s *Session)
 	onOutput      func([]byte)
 	readerDone    chan struct{}
+	// screenAddressed records that the program draws with absolute cursor
+	// movement, i.e. it is a full-screen TUI whose screen cannot be rebuilt by
+	// replaying raw bytes.
+	screenAddressed bool
 }
 
 // NewSession creates and starts a managed terminal session for a spawned PTY process.
@@ -280,12 +284,58 @@ func (s *Session) BroadcastBytes(chunk []byte) {
 		return
 	}
 	s.historyBuffer.Write(chunk)
+	if !s.screenAddressed && screenAddressed(chunk) {
+		s.screenAddressed = true
+	}
 	for _, sub := range s.subscribers {
 		select {
 		case sub.SendChan <- chunk:
 		default:
 		}
 	}
+}
+
+// UsesCursorAddressing reports whether the program on this PTY has drawn its
+// screen with absolute cursor movement (a full-screen TUI) rather than by
+// appending lines. Such a screen cannot be restored from a slice of the raw
+// stream, so a client attaching to it must let the program repaint instead.
+func (s *Session) UsesCursorAddressing() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.screenAddressed
+}
+
+// screenAddressed reports whether a chunk positions the cursor absolutely or
+// switches to the alternate screen. Both are things a line-oriented shell does
+// not do, so they identify a redrawing TUI closely enough to choose the attach
+// strategy.
+func screenAddressed(chunk []byte) bool {
+	for i := 0; i+1 < len(chunk); i++ {
+		if chunk[i] != 0x1b || chunk[i+1] != '[' {
+			continue
+		}
+		j := i + 2
+		// Alternate screen: ESC [ ? 1049 h
+		if j < len(chunk) && chunk[j] == '?' {
+			k := j + 1
+			for k < len(chunk) && chunk[k] >= '0' && chunk[k] <= '9' {
+				k++
+			}
+			if k < len(chunk) && chunk[k] == 'h' && string(chunk[j+1:k]) == "1049" {
+				return true
+			}
+			continue
+		}
+		// Cursor position: ESC [ {row} ; {col} H   or   ESC [ H
+		k := j
+		for k < len(chunk) && ((chunk[k] >= '0' && chunk[k] <= '9') || chunk[k] == ';') {
+			k++
+		}
+		if k < len(chunk) && chunk[k] == 'H' && k > j {
+			return true
+		}
+	}
+	return false
 }
 
 // Resize updates the terminal size.

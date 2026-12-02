@@ -10,6 +10,11 @@ const (
 	// Bounding initial seed (32 KiB) keeps attach instant (1 frame, ~0ms) and prevents flooding client memory,
 	// matching native terminal standards (Blink Shell / Termux / Fural).
 	DefaultAttachSeedMaxBytes = 32 * 1024
+
+	// FullScrollbackSeedBytes is the seed cap used for a full-screen TUI. Its
+	// repaint replaces the viewport, so anything below the retained history would
+	// leave the reloaded terminal with nothing to scroll.
+	FullScrollbackSeedBytes = 256 * 1024
 )
 
 var (

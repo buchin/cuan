@@ -67,3 +67,24 @@ while [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done
 	}
 	t.Fatal("the program never received SIGWINCH; a TUI would stay blank after reload")
 }
+
+// A full-screen TUI must be seeded with the whole retained scrollback. Its
+// repaint replaces the viewport, so a small seed leaves the reloaded terminal
+// with nothing to scroll.
+func TestCursorAddressingSessionSeedsFullScrollback(t *testing.T) {
+	if !screenAddressed([]byte("\x1b[1;1Hframe")) {
+		t.Fatal("absolute cursor positioning must be detected as a redrawing TUI")
+	}
+	if !screenAddressed([]byte("\x1b[?1049halt")) {
+		t.Fatal("alternate-screen switch must be detected as a redrawing TUI")
+	}
+	// A line-oriented shell must keep the bounded seed.
+	for _, plain := range [][]byte{
+		[]byte("$ ls\r\nfile.txt\r\n"),
+		[]byte("\x1b[32m$\x1b[0m git status\r\n"),
+	} {
+		if screenAddressed(plain) {
+			t.Fatalf("plain shell output was treated as a redrawing TUI: %q", plain)
+		}
+	}
+}

@@ -276,6 +276,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			seedMaxBytes = n
 		}
 	}
+	// A redrawing TUI needs a repaint to restore its layout, but the repaint
+	// replaces the viewport — and with only the default 32 KiB seed there was
+	// almost nothing left to scroll to. Give such a session the full retained
+	// scrollback so reloading it is still navigable.
+	if session.UsesCursorAddressing() && seedMaxBytes > 0 && seedMaxBytes < FullScrollbackSeedBytes {
+		seedMaxBytes = FullScrollbackSeedBytes
+	}
 	sub, history, err := session.SubscribeWithSeedCap(subID, clientMode, seedMaxBytes)
 	if err != nil {
 		_ = writeJSON(TerminalMessage{
@@ -297,13 +304,18 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Rows:    curRows,
 	})
 
-	// Send initial scrollback history if available
+	// Send initial scrollback history if available.
+	//
+	// The seed is what gives a reloaded terminal something to scroll, so it is
+	// always sent. It is a slice of the raw PTY stream, and a program that draws
+	// with absolute cursor movement cannot be rebuilt from one — the text is
+	// right but the layout is not. So the program is also asked to repaint
+	// (SIGWINCH), which restores the visible screen; the replayed lines below it
+	// keep their historical content available for scrolling.
 	if len(history) > 0 {
 		_ = writeMessage(websocket.BinaryMessage, history)
-		// The seed is a slice of the raw PTY stream. For a full-screen TUI that is
-		// only the text: its layout lives in cursor-addressing sequences, so boxes
-		// and borders vanish on reload. Ask the program to repaint, which restores
-		// the real screen; for a plain shell this is a harmless redraw.
+	}
+	if len(history) > 0 || session.UsesCursorAddressing() {
 		_ = session.NudgeRepaint()
 	}
 
