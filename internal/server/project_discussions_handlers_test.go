@@ -28,8 +28,14 @@ func newTestServerWithMemoryDB(t *testing.T) *Server {
 	return s
 }
 
+func serveAuthed(s *Server, token string, rec *httptest.ResponseRecorder, req *http.Request) {
+	req.Header.Set("Authorization", "Bearer "+token)
+	s.Router().ServeHTTP(rec, req)
+}
+
 func TestProjectRooms_CRUD(t *testing.T) {
 	s := newTestServerWithMemoryDB(t)
+	token := authenticateTestOwner(t, s)
 	projectID := "proj-" + db.GenerateUUID()[:8]
 
 	// 1. Create Room (Success)
@@ -40,7 +46,7 @@ func TestProjectRooms_CRUD(t *testing.T) {
 	bodyBytes, _ := json.Marshal(createBody)
 	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/projects/%s/rooms", projectID), bytes.NewReader(bodyBytes))
 	rec := httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected status 201, got %d: %s", rec.Code, rec.Body.String())
@@ -61,7 +67,7 @@ func TestProjectRooms_CRUD(t *testing.T) {
 	invalidBody, _ := json.Marshal(map[string]interface{}{"title": "   ", "topic": "test"})
 	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/projects/%s/rooms", projectID), bytes.NewReader(invalidBody))
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for empty title, got %d", rec.Code)
 	}
@@ -69,7 +75,7 @@ func TestProjectRooms_CRUD(t *testing.T) {
 	// 3. List Rooms for Project
 	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/projects/%s/rooms", projectID), nil)
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
@@ -91,7 +97,7 @@ func TestProjectRooms_CRUD(t *testing.T) {
 	} {
 		req = httptest.NewRequest(http.MethodGet, path, nil)
 		rec = httptest.NewRecorder()
-		s.Router().ServeHTTP(rec, req)
+		serveAuthed(s, token, rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("expected 200 for %s, got %d", path, rec.Code)
 		}
@@ -111,7 +117,7 @@ func TestProjectRooms_CRUD(t *testing.T) {
 	})
 	req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/rooms/%s", roomID), bytes.NewReader(updateBody))
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on update, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -126,7 +132,7 @@ func TestProjectRooms_CRUD(t *testing.T) {
 	// 6. Delete Room
 	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/rooms/%s", roomID), nil)
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on delete, got %d", rec.Code)
 	}
@@ -134,7 +140,7 @@ func TestProjectRooms_CRUD(t *testing.T) {
 	// Verify room is deleted
 	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/rooms/%s", roomID), nil)
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for deleted room, got %d", rec.Code)
 	}
@@ -142,6 +148,7 @@ func TestProjectRooms_CRUD(t *testing.T) {
 
 func TestProjectMessages_CRUD(t *testing.T) {
 	s := newTestServerWithMemoryDB(t)
+	token := authenticateTestOwner(t, s)
 	projectID := "proj-" + db.GenerateUUID()[:8]
 
 	// Create room first
@@ -164,7 +171,7 @@ func TestProjectMessages_CRUD(t *testing.T) {
 	bodyBytes, _ := json.Marshal(msgPayload)
 	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/rooms/%s/messages", room.ID), bytes.NewReader(bodyBytes))
 	rec := httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 created, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -190,7 +197,7 @@ func TestProjectMessages_CRUD(t *testing.T) {
 	replyBytes, _ := json.Marshal(replyPayload)
 	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/projects/rooms/%s/messages", room.ID), bytes.NewReader(replyBytes))
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 created for reply, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -208,7 +215,7 @@ func TestProjectMessages_CRUD(t *testing.T) {
 	invalidReq, _ := json.Marshal(map[string]interface{}{"content": "  "})
 	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/rooms/%s/messages", room.ID), bytes.NewReader(invalidReq))
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for empty content, got %d", rec.Code)
 	}
@@ -217,7 +224,7 @@ func TestProjectMessages_CRUD(t *testing.T) {
 	invalidAuthor, _ := json.Marshal(map[string]interface{}{"content": "Valid content", "author_type": "alien"})
 	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/rooms/%s/messages", room.ID), bytes.NewReader(invalidAuthor))
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid author_type, got %d", rec.Code)
 	}
@@ -225,7 +232,7 @@ func TestProjectMessages_CRUD(t *testing.T) {
 	// 4. List Messages in Room
 	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/rooms/%s/messages", room.ID), nil)
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
 	}
@@ -243,7 +250,7 @@ func TestProjectMessages_CRUD(t *testing.T) {
 	// 5. Delete Message
 	req = httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/messages/%s", secondMsgID), nil)
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on delete message, got %d", rec.Code)
 	}
@@ -251,7 +258,7 @@ func TestProjectMessages_CRUD(t *testing.T) {
 	// Verify remaining count is 1
 	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/rooms/%s/messages", room.ID), nil)
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	_ = json.Unmarshal(rec.Body.Bytes(), &listResp)
 	if listResp.Count != 1 {
 		t.Fatalf("expected 1 message remaining, got %d", listResp.Count)
@@ -260,6 +267,7 @@ func TestProjectMessages_CRUD(t *testing.T) {
 
 func TestProjectDiscussions_RealTimeSSE_StreamingAndHeartbeat(t *testing.T) {
 	s := newTestServerWithMemoryDB(t)
+	token := authenticateTestOwner(t, s)
 	// Configure fast heartbeat for test execution speed (50ms instead of 15s)
 	s.RoomEventBroker().SetHeartbeatInterval(50 * time.Millisecond)
 
@@ -284,6 +292,7 @@ func TestProjectDiscussions_RealTimeSSE_StreamingAndHeartbeat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create sse request: %v", err)
 	}
+	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := ts.Client().Do(req)
 	if err != nil {
@@ -367,6 +376,7 @@ func TestProjectDiscussions_RealTimeSSE_StreamingAndHeartbeat(t *testing.T) {
 	pBytes, _ := json.Marshal(postMsgPayload)
 	postReq, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("%s/api/rooms/%s/messages", ts.URL, room.ID), bytes.NewReader(pBytes))
 	postReq.Header.Set("Content-Type", "application/json")
+	postReq.Header.Set("Authorization", "Bearer "+token)
 	postResp, postErr := ts.Client().Do(postReq)
 	if postErr != nil || postResp.StatusCode != http.StatusCreated {
 		t.Fatalf("failed posting message: %v, status: %d", postErr, postResp.StatusCode)
@@ -405,6 +415,7 @@ func TestProjectDiscussions_RealTimeSSE_StreamingAndHeartbeat(t *testing.T) {
 
 func TestProjectDiscussions_Distiller(t *testing.T) {
 	s := newTestServerWithMemoryDB(t)
+	token := authenticateTestOwner(t, s)
 	projectID := "proj-" + db.GenerateUUID()[:8]
 
 	room := &db.ProjectRoom{
@@ -438,7 +449,7 @@ func TestProjectDiscussions_Distiller(t *testing.T) {
 	pBytes, _ := json.Marshal(distillPayload)
 	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/rooms/%s/distill", room.ID), bytes.NewReader(pBytes))
 	rec := httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected status 201, got %d: %s", rec.Code, rec.Body.String())
@@ -468,6 +479,7 @@ func TestProjectDiscussions_Distiller(t *testing.T) {
 
 func TestProjectDiscussions_V1AliasEndpoints(t *testing.T) {
 	s := newTestServerWithMemoryDB(t)
+	token := authenticateTestOwner(t, s)
 	projectID := "proj-" + db.GenerateUUID()[:8]
 
 	// Create room via /api/v1/projects/{id}/rooms
@@ -477,7 +489,7 @@ func TestProjectDiscussions_V1AliasEndpoints(t *testing.T) {
 	})
 	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/projects/%s/rooms", projectID), bytes.NewReader(body))
 	rec := httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 on /api/v1/projects/{id}/rooms, got %d", rec.Code)
 	}
@@ -491,7 +503,7 @@ func TestProjectDiscussions_V1AliasEndpoints(t *testing.T) {
 	// Get room via /api/v1/rooms/{id}
 	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/rooms/%s", roomID), nil)
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on /api/v1/rooms/{id}, got %d", rec.Code)
 	}
@@ -504,7 +516,7 @@ func TestProjectDiscussions_V1AliasEndpoints(t *testing.T) {
 	})
 	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/rooms/%s/messages", roomID), bytes.NewReader(msgBody))
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 on /api/v1/rooms/{id}/messages, got %d", rec.Code)
 	}
@@ -512,7 +524,7 @@ func TestProjectDiscussions_V1AliasEndpoints(t *testing.T) {
 	// List messages via /api/v1/rooms/{id}/messages
 	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/rooms/%s/messages", roomID), nil)
 	rec = httptest.NewRecorder()
-	s.Router().ServeHTTP(rec, req)
+	serveAuthed(s, token, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on /api/v1/rooms/{id}/messages, got %d", rec.Code)
 	}
@@ -520,6 +532,7 @@ func TestProjectDiscussions_V1AliasEndpoints(t *testing.T) {
 
 func TestDistillerEngine_And_ExecutionHook_E2E(t *testing.T) {
 	s := newTestServerWithMemoryDB(t)
+	token := authenticateTestOwner(t, s)
 	projectID := "proj-" + db.GenerateUUID()[:8]
 
 	// 1. Create discussion room
@@ -541,6 +554,7 @@ func TestDistillerEngine_And_ExecutionHook_E2E(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create sse request: %v", err)
 	}
+	sseReq.Header.Set("Authorization", "Bearer "+token)
 	sseResp, err := sseClient.Do(sseReq)
 	if err != nil {
 		t.Fatalf("connect sse: %v", err)
@@ -587,7 +601,7 @@ func TestDistillerEngine_And_ExecutionHook_E2E(t *testing.T) {
 	distillReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("%s/api/projects/rooms/%s/distill", ts.URL, room.ID), bytes.NewReader([]byte(`{"title":"S07.3 - Distiller Engine Task"}`)))
 	distillReq.Header.Set("Content-Type", "application/json")
 	distillRec := httptest.NewRecorder()
-	s.Router().ServeHTTP(distillRec, distillReq)
+	serveAuthed(s, token, distillRec, distillReq)
 
 	if distillRec.Code != http.StatusCreated {
 		t.Fatalf("expected 201 from /api/projects/rooms/{id}/distill, got %d: %s", distillRec.Code, distillRec.Body.String())

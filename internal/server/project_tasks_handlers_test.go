@@ -296,7 +296,9 @@ func TestProjectTasks_SSEBroadcasting(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
+	ownerToken := authenticateTestOwner(t, s)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/api/rooms/%s/events", ts.URL, room.ID), nil)
+	req.Header.Set("Authorization", "Bearer "+ownerToken)
 	resp, err := ts.Client().Do(req)
 	if err != nil {
 		t.Fatalf("sse client connect: %v", err)

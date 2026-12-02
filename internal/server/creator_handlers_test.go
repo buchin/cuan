@@ -274,7 +274,9 @@ func TestInstantiateCreatorProjects_AllFourBlueprints(t *testing.T) {
 
 			// 5. Query Project Studio endpoints to verify data is accessible via GET APIs
 			// GET /api/projects/{id}/rooms
+			ownerToken := authenticateTestOwner(t, srv)
 			roomReq := httptest.NewRequest(http.MethodGet, "/api/projects/"+resp.Project.ID+"/rooms", nil)
+			roomReq.Header.Set("Authorization", "Bearer "+ownerToken)
 			roomRec := httptest.NewRecorder()
 			srv.Router().ServeHTTP(roomRec, roomReq)
 			if roomRec.Code != http.StatusOK {
@@ -578,7 +580,9 @@ func TestExecuteTaskAgent_Success_FullWorkflow(t *testing.T) {
 	}
 
 	// 5. Verify Room Messages via GET /api/projects/rooms/{id}/messages
+	ownerToken := authenticateTestOwner(t, srv)
 	roomMsgReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/projects/rooms/%s/messages", instResp.Room.ID), nil)
+	roomMsgReq.Header.Set("Authorization", "Bearer "+ownerToken)
 	roomMsgW := httptest.NewRecorder()
 	srv.Router().ServeHTTP(roomMsgW, roomMsgReq)
 	if roomMsgW.Code != http.StatusOK {
