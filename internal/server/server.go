@@ -745,6 +745,12 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 	s.routes()
 	s.setupStaticRoutes()
 	s.SetExtensionRegistry(s.extensions)
+	if cfg != nil && cfg.SkillsDir != "" {
+		s.mcpRegistry.SetSkillsDir(cfg.SkillsDir)
+	}
+	if err := s.mcpRegistry.LoadDiskSkills(); err != nil {
+		log.Printf("[Startup] LoadDiskSkills error: %v", err)
+	}
 	if db != nil {
 		go func() {
 			restoreCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

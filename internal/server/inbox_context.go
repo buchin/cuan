@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/mcp"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
@@ -147,6 +148,7 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 		b.WriteString(facts)
 	} else {
 		b.WriteString(s.inboxActiveProjectAndTaskContext(ctx, q))
+		b.WriteString(s.inboxActiveSkillsContext(ctx, q))
 		b.WriteString(s.inboxRemoteMCPContext(ctx, q))
 	}
 	// Reconciliation delegates external identity checks to the original task.
@@ -396,6 +398,45 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 		if c.errMsg != "" {
 			b.WriteString(fmt.Sprintf("  error: %s\n", truncateProjectText(c.errMsg, 200)))
 		}
+	}
+	return b.String()
+}
+
+func (s *Server) inboxActiveSkillsContext(ctx context.Context, q db.InboxRequest) string {
+	if s == nil || s.mcpRegistry == nil {
+		return ""
+	}
+	s.syncMCPRegistryState(ctx)
+	agentID := strings.TrimSpace(q.AgentID)
+	if agentID == "" {
+		agentID = "agent_cuan"
+	}
+	skills := s.MCPRegistry().ActiveSkillsForAgent(agentID)
+	var activeWithContent []*mcp.Skill
+	for _, sk := range skills {
+		if sk != nil && strings.TrimSpace(sk.Content) != "" {
+			activeWithContent = append(activeWithContent, sk)
+		}
+	}
+	if len(activeWithContent) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n## Active Agent Skills\n")
+	totalBudget := 16000
+	for _, sk := range activeWithContent {
+		if totalBudget <= 0 {
+			break
+		}
+		content := strings.TrimSpace(sk.Content)
+		if len(content) > 6000 {
+			content = truncateProjectText(content, 6000)
+		}
+		if len(content) > totalBudget {
+			content = truncateProjectText(content, totalBudget)
+		}
+		totalBudget -= len(content)
+		b.WriteString(fmt.Sprintf("### %s (skill_id: %s)\n%s\n\n", sk.Name, sk.ID, content))
 	}
 	return b.String()
 }

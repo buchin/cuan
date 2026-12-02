@@ -373,7 +373,7 @@ func (r *Registry) DisconnectApp(id string) (*App, error) {
 
 	if app.IsCustom {
 		if client, ok := r.remoteClients[id]; ok && client != nil {
-			client.closeSSE()
+			client.Close()
 			delete(r.remoteClients, id)
 		}
 		if sk, ok := r.skills["skill_"+id]; ok && sk != nil {
@@ -408,6 +408,46 @@ func (r *Registry) ListSkills() []*Skill {
 		return list[i].Name < list[j].Name
 	})
 	return list
+}
+
+// ActiveSkillsForAgent returns all globally enabled skills that are permitted for agentID,
+// ordered by skill name.
+func (r *Registry) ActiveSkillsForAgent(agentID string) []*Skill {
+	normAgent := NormalizeSkillAgentID(agentID)
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+
+	agentBindings := r.agentSkills[normAgent]
+	var active []*Skill
+	for _, s := range r.skills {
+		if s == nil || !s.Enabled {
+			continue
+		}
+		if normAgent != "" && (agentBindings == nil || !agentBindings[s.ID]) {
+			continue
+		}
+		copySkill := *s
+		active = append(active, &copySkill)
+	}
+	sort.Slice(active, func(i, j int) bool {
+		return active[i].Name < active[j].Name
+	})
+	return active
+}
+
+// AttachSkillApp links an installed skill to an MCP app and updates its tool list if empty.
+func (r *Registry) AttachSkillApp(skillID, appID string, toolNames []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sk, ok := r.skills[skillID]
+	if !ok || sk == nil {
+		return
+	}
+	sk.AppID = appID
+	if len(sk.Tools) == 0 && len(toolNames) > 0 {
+		sk.Tools = append([]string(nil), toolNames...)
+	}
+	sk.UpdatedAt = time.Now()
 }
 
 // GetSkill retrieves a specific skill by ID.
