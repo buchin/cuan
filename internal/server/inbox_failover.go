@@ -395,6 +395,11 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 						routes = remainingRoutes
 						continue
 					}
+					if step != nil {
+						step("failover_exhausted", fmt.Sprintf("No alternate brain remained after %s failed (safe=%v cmdSafe=%v retryable=%v routes=%d).", route.provider, safe, cmdSafe, isRetryableProviderFailure(failure), len(routes)))
+					}
+				} else if isRetryableProviderFailure(failure) && step != nil {
+					step("failover_skipped", fmt.Sprintf("Provider %s failed but failover not taken (safe=%v cmdSafe=%v retries=%d/%d routes=%d).", route.provider, safe, cmdSafe, replyRetries, maxReplyRetries, len(routes)))
 				}
 				return "", failure
 			}
