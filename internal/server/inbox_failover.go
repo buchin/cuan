@@ -58,6 +58,46 @@ func routeReadsImages(provider, model string) bool {
 	return agent.IsModelVisionCapable(provider, model)
 }
 
+// pickVisionFallback chooses a model that can read an image when the current one
+// cannot. Two fallbacks exist and either may qualify: the agent's own setting and
+// the brain-level fallback the owner names in the drawer. Only the first was
+// consulted, so a text-only primary with a vision-capable brain fallback still
+// failed the turn. An empty result means no fallback can read images.
+func pickVisionFallback(owner, agentID, connectionID, provider, current, agentFallback string, step func(string, string)) string {
+	trimHash := func(s string) string {
+		if idx := strings.Index(s, "#"); idx != -1 {
+			return s[idx+1:]
+		}
+		return s
+	}
+	reads := func(model string) bool {
+		if model == "" || model == current {
+			return false
+		}
+		if declared, ok := agent.DeclaredModelVision(provider, model); ok {
+			return declared
+		}
+		return agent.IsModelVisionCapable(provider, model)
+	}
+	if chosen := trimHash(strings.TrimSpace(agentFallback)); reads(chosen) {
+		return chosen
+	}
+	if owner == "" {
+		return ""
+	}
+	bound, err := agent.ProviderAccountForConnection(owner, agentID, connectionID)
+	if err != nil || bound == nil || !bound.AllowModelFallback {
+		return ""
+	}
+	if chosen := trimHash(strings.TrimSpace(bound.FallbackModelID)); reads(chosen) {
+		if step != nil {
+			step("model_fallback", fmt.Sprintf("Using fallback model %s so this turn can read its image.", chosen))
+		}
+		return chosen
+	}
+	return ""
+}
+
 // Only read-only Inbox turns can fail over. Execution tasks are never replayed.
 // No native conversation is resumed under a different profile: the same durable
 // Cuan conversation context is supplied to a fresh CLI turn, with the same agent.
@@ -135,12 +175,8 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			return agent.IsModelVisionCapable(brainProvider, model)
 		}
 		if hasImageAttachment && !visionCapable(modelID) {
-			fallbackID := strings.TrimSpace(registered.FallbackModelID)
-			if idx := strings.Index(fallbackID, "#"); idx != -1 {
-				fallbackID = fallbackID[idx+1:]
-			}
-			if fallbackID != "" && visionCapable(fallbackID) {
-				modelID = fallbackID
+			if chosen := pickVisionFallback(owner, registered.ID, registered.ConnectionID, brainProvider, modelID, strings.TrimSpace(registered.FallbackModelID), step); chosen != "" {
+				modelID = chosen
 			} else {
 				return "", fmt.Sprintf("Model %s does not support image input (vision). Remove image attachments or switch to a vision-capable model.", modelID)
 			}

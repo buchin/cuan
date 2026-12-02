@@ -273,6 +273,46 @@ func TestSubscriptionFallbackRouteSurvivesLease(t *testing.T) {
 	release()
 }
 
+// An image turn whose primary model cannot read images must consider the brain
+// fallback the owner named, not only the agent-level fallback. The drawer stores
+// its fallback on the brain, so a text-only primary with a vision-capable brain
+// fallback still failed the turn.
+func TestImageTurnUsesTheBrainFallbackWhenTheAgentHasNone(t *testing.T) {
+	_, _, _, primary, _, _, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	// A subscription brain, like the one in production: the owner's fallback is
+	// text-only while the primary can read images, and the reverse must also work.
+	brain := signedInCommandCodeBrain(t, owner)
+	connID := "conn_profile_vision"
+	if err := agent.BindProviderAccount(owner, brain.ID, "agent_vision", connID); err != nil {
+		t.Fatal(err)
+	}
+	// Primary text-only, brain fallback vision-capable: the fallback must be used.
+	updated, err := agent.UpdateProviderAccountSettings(owner, brain.ID, brain.Label, "xai/grok-4.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	brain = updated
+	if _, err := agent.SetProviderAccountFallbackModel(owner, brain.ID, "deepseek/deepseek-v4.1-flash"); err != nil {
+		t.Fatal(err)
+	}
+	if picked := pickVisionFallback(owner, "agent_vision", connID, "commandcode", "reflection/beam:free", "", nil); picked != "deepseek/deepseek-v4.1-flash" {
+		t.Fatalf("the brain fallback was not used: got %q", picked)
+	}
+	// An agent-level fallback wins when it can read images.
+	if picked := pickVisionFallback(owner, "agent_vision", connID, "commandcode", "reflection/beam:free", "claude-sonnet-5-5", nil); picked != "claude-sonnet-5-5" {
+		t.Fatalf("agent fallback ignored: got %q", picked)
+	}
+	// A text-only brain fallback must never be used for an image turn. The
+	// primary is set explicitly so it differs from the fallback.
+	if _, err := agent.SetProviderAccountFallbackModel(owner, brain.ID, "reflection/beam:free"); err != nil {
+		t.Fatal(err)
+	}
+	if picked := pickVisionFallback(owner, "agent_vision", connID, "commandcode", "reflection/beam:free", "", nil); picked != "" {
+		t.Fatalf("a text-only fallback must not be used for an image turn: %q", picked)
+	}
+}
+
 // A turn carrying an image must never be routed to a model that cannot read it.
 // The filter asked the "agy" table about every route, so a CommandCode route was
 // judged by Gemini rules instead of its own provider's.
