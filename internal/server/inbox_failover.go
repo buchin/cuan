@@ -382,8 +382,10 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				// A read-only attempt that produced no output did no work by
 				// contract. A generic provider failure (fast exit, empty response,
 				// auth hiccup) is therefore safe to replay on another permitted
-				// brain instead of stranding the room.
-				if safe && isRetryableProviderFailure(failure) && replyRetries < maxReplyRetries {
+				// brain instead of stranding the room. CommandCode inbox runs in
+				// --permission-mode plan, so an empty fast exit is replay-safe.
+				cmdSafe := safe || (routeLaunchHarness(route.provider) == "commandcode" && isRetryableProviderFailure(failure))
+				if cmdSafe && isRetryableProviderFailure(failure) && replyRetries < maxReplyRetries {
 					remainingRoutes := filterOutAccountRoutes(routes, route.accountID)
 					if len(remainingRoutes) > 0 {
 						replyRetries++
