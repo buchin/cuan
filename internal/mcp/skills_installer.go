@@ -410,14 +410,47 @@ func (r *Registry) UninstallSkill(ctx context.Context, skillID string) error {
 	return nil
 }
 
+// EncodeStdioBaseURL encodes a stdio ServerConfig command, args, and working_dir into a stdio:// URI.
+func EncodeStdioBaseURL(cfg ServerConfig) string {
+	cmd := strings.TrimSpace(cfg.Command)
+	if cmd == "" {
+		return ""
+	}
+	u := &url.URL{
+		Scheme: "stdio",
+		Host:   "local",
+	}
+	q := u.Query()
+	q.Set("cmd", cmd)
+	for _, a := range cfg.Args {
+		q.Add("arg", a)
+	}
+	if wd := strings.TrimSpace(cfg.WorkingDir); wd != "" {
+		q.Set("dir", wd)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// DecodeStdioBaseURL extracts command, args, and workingDir from an encoded stdio:// URI.
+func DecodeStdioBaseURL(raw string) (command string, args []string, workingDir string, ok bool) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || strings.ToLower(parsed.Scheme) != "stdio" {
+		return "", nil, "", false
+	}
+	q := parsed.Query()
+	cmd := strings.TrimSpace(q.Get("cmd"))
+	if cmd == "" {
+		// Support simple stdio://<command> or stdio:///<path>
+		cmd = strings.TrimSpace(parsed.Host + parsed.Path)
+	}
+	if cmd == "" {
+		return "", nil, "", false
+	}
+	return cmd, q["arg"], strings.TrimSpace(q.Get("dir")), true
+}
+
 func normalizeRemoteMCPConfig(cfg ServerConfig) (ServerConfig, error) {
-	cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
-	if cfg.BaseURL == "" {
-		return cfg, errors.New("base_url is required for remote MCP server")
-	}
-	if err := ValidateRemoteMCPURL(cfg.BaseURL, cfg.AllowPrivateNetwork); err != nil {
-		return cfg, err
-	}
 	cfg.Name = strings.TrimSpace(cfg.Name)
 	if cfg.Name == "" {
 		cfg.Name = "Custom MCP Server"
@@ -425,10 +458,42 @@ func normalizeRemoteMCPConfig(cfg ServerConfig) (ServerConfig, error) {
 	cfg.ID = strings.TrimSpace(cfg.ID)
 	cfg.Description = strings.TrimSpace(cfg.Description)
 	if cfg.Transport == "" {
-		cfg.Transport = TransportHTTP
+		if strings.TrimSpace(cfg.Command) != "" {
+			cfg.Transport = TransportStdio
+		} else {
+			cfg.Transport = TransportHTTP
+		}
 	}
-	if cfg.Transport != TransportHTTP && cfg.Transport != TransportSSE {
-		return cfg, fmt.Errorf("unsupported remote MCP transport %q (expected http or sse)", cfg.Transport)
+	switch cfg.Transport {
+	case TransportHTTP, TransportSSE:
+		cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
+		if cfg.BaseURL == "" {
+			return cfg, errors.New("base_url is required for remote MCP server")
+		}
+		if err := ValidateRemoteMCPURL(cfg.BaseURL, cfg.AllowPrivateNetwork); err != nil {
+			return cfg, err
+		}
+	case TransportStdio:
+		cfg.Command = strings.TrimSpace(cfg.Command)
+		if cfg.Command == "" && strings.TrimSpace(cfg.BaseURL) != "" {
+			if cmd, args, wd, ok := DecodeStdioBaseURL(cfg.BaseURL); ok {
+				cfg.Command = cmd
+				if len(cfg.Args) == 0 {
+					cfg.Args = args
+				}
+				if strings.TrimSpace(cfg.WorkingDir) == "" {
+					cfg.WorkingDir = wd
+				}
+			}
+		}
+		if cfg.Command == "" {
+			return cfg, errors.New("command is required for stdio MCP server")
+		}
+		if strings.TrimSpace(cfg.BaseURL) == "" {
+			cfg.BaseURL = EncodeStdioBaseURL(cfg)
+		}
+	default:
+		return cfg, fmt.Errorf("unsupported MCP transport %q (expected http, sse, or stdio)", cfg.Transport)
 	}
 	return cfg, nil
 }
@@ -483,9 +548,10 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		r.remoteClients[cfg.ID] = client
 	}
 
-	// Companion Skill for agent prompt awareness
+	// Companion Skill for agent prompt awareness (preserve SKILL.md content if already installed)
 	companionSkillID := "skill_" + cfg.ID
 	bound := r.seedCustomSkillBindingsLocked(companionSkillID)
+	existingSkill := r.skills[companionSkillID]
 	companionSkill := &Skill{
 		ID:          companionSkillID,
 		AppID:       cfg.ID,
@@ -499,6 +565,23 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		BoundAgents: bound,
 		CreatedAt:   now,
 		UpdatedAt:   now,
+	}
+	if existingSkill != nil {
+		if existingSkill.Content != "" {
+			companionSkill.Content = existingSkill.Content
+		}
+		if existingSkill.Name != "" {
+			companionSkill.Name = existingSkill.Name
+		}
+		if existingSkill.Description != "" {
+			companionSkill.Description = existingSkill.Description
+		}
+		if existingSkill.Category != "" {
+			companionSkill.Category = existingSkill.Category
+		}
+		if existingSkill.SourceURL != "" {
+			companionSkill.SourceURL = existingSkill.SourceURL
+		}
 	}
 	r.skills[companionSkillID] = companionSkill
 
@@ -535,7 +618,7 @@ func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*Ap
 	client := NewClient(cfg)
 	tools, err := client.DiscoverTools(ctx)
 	if err != nil {
-		client.closeSSE()
+		client.Close()
 		return nil, nil, fmt.Errorf("failed to discover tools from MCP server %s: %w", cfg.BaseURL, err)
 	}
 
@@ -544,7 +627,7 @@ func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*Ap
 		cfg.ID = r.uniqueRemoteMCPIDLocked(cfg.Name)
 	}
 	if prevClient, ok := r.remoteClients[cfg.ID]; ok && prevClient != nil && prevClient != client {
-		prevClient.closeSSE()
+		prevClient.Close()
 	}
 	app := r.storeRemoteMCPAppLocked(cfg, client, tools, "connected", "")
 	r.mu.Unlock()
@@ -579,7 +662,7 @@ func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App
 	client := NewClient(cfg)
 	tools, err := client.DiscoverTools(ctx)
 	if err != nil {
-		client.closeSSE()
+		client.Close()
 		r.mu.Lock()
 		app := r.storeRemoteMCPAppLocked(cfg, nil, nil, "error", err.Error())
 		r.mu.Unlock()
@@ -706,7 +789,7 @@ func (r *Registry) UnregisterRemoteMCP(ctx context.Context, appID string) error 
 	}
 	delete(r.apps, appID)
 	if client, ok := r.remoteClients[appID]; ok && client != nil {
-		client.closeSSE()
+		client.Close()
 	}
 	delete(r.remoteClients, appID)
 

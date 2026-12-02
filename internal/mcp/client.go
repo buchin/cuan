@@ -12,6 +12,9 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,17 +37,21 @@ const (
 	TransportStdio TransportType = "stdio"
 )
 
-// ServerConfig defines an external MCP server connection (e.g. tebar.app).
+// ServerConfig defines an external MCP server connection (e.g. tebar.app or local stdio).
 type ServerConfig struct {
-	ID                  string        `json:"id"`
-	Name                string        `json:"name"`
-	Description         string        `json:"description,omitempty"`
-	BaseURL             string        `json:"base_url"`
-	Transport           TransportType `json:"transport"`
-	APIKey              string        `json:"api_key,omitempty"`
-	Enabled             bool          `json:"enabled"`
-	Timeout             time.Duration `json:"timeout,omitempty"`
-	AllowPrivateNetwork bool          `json:"allow_private_network,omitempty"`
+	ID                  string            `json:"id"`
+	Name                string            `json:"name"`
+	Description         string            `json:"description,omitempty"`
+	BaseURL             string            `json:"base_url"`
+	Transport           TransportType     `json:"transport"`
+	Command             string            `json:"command,omitempty"`
+	Args                []string          `json:"args,omitempty"`
+	Env                 map[string]string `json:"env,omitempty"`
+	WorkingDir          string            `json:"working_dir,omitempty"`
+	APIKey              string            `json:"api_key,omitempty"`
+	Enabled             bool              `json:"enabled"`
+	Timeout             time.Duration     `json:"timeout,omitempty"`
+	AllowPrivateNetwork bool              `json:"allow_private_network,omitempty"`
 }
 
 // ToolDefinition describes a capability exposed by the remote MCP server.
@@ -128,6 +135,15 @@ type Client struct {
 	ssePending      map[int64]chan sseRPCResult
 	sseCancel       context.CancelFunc
 	sseClosed       chan struct{}
+
+	stdioMu      sync.Mutex
+	stdioWriteMu sync.Mutex
+	stdioCmd     *exec.Cmd
+	stdioStdin   io.WriteCloser
+	stdioPending map[int64]chan sseRPCResult
+	stdioCancel  context.CancelFunc
+	stdioClosed  chan struct{}
+	stdioHomeDir string
 }
 
 // NewClient instantiates a client for the designated MCP server.
@@ -145,10 +161,11 @@ func NewClient(cfg ServerConfig, client ...*http.Client) *Client {
 		cfg.Transport = TransportHTTP
 	}
 	return &Client{
-		cfg:        cfg,
-		httpClient: hc,
-		tools:      make([]ToolDefinition, 0),
-		ssePending: make(map[int64]chan sseRPCResult),
+		cfg:          cfg,
+		httpClient:   hc,
+		tools:        make([]ToolDefinition, 0),
+		ssePending:   make(map[int64]chan sseRPCResult),
+		stdioPending: make(map[int64]chan sseRPCResult),
 	}
 }
 
@@ -167,7 +184,7 @@ func (c *Client) DiscoverTools(ctx context.Context) ([]ToolDefinition, error) {
 
 	tools, err := c.discoverToolsStreamable(ctx)
 	if err != nil {
-		if c.cfg.Transport != TransportSSE && c.shouldFallbackToLegacy(err) {
+		if c.cfg.Transport == TransportHTTP && c.shouldFallbackToLegacy(err) {
 			legacyTools, legacyErr := c.discoverToolsLegacy(ctx)
 			if legacyErr == nil {
 				c.sessionMu.Lock()
@@ -198,7 +215,7 @@ func (c *Client) ExecuteTool(ctx context.Context, toolName string, args map[stri
 
 	resp, err := c.executeToolStreamable(ctx, toolName, args)
 	if err != nil {
-		if c.cfg.Transport != TransportSSE && c.shouldFallbackToLegacy(err) {
+		if c.cfg.Transport == TransportHTTP && c.shouldFallbackToLegacy(err) {
 			legacyResp, legacyErr := c.executeToolLegacy(ctx, toolName, args)
 			if legacyErr == nil {
 				c.sessionMu.Lock()
@@ -334,8 +351,13 @@ func (c *Client) executeToolStreamable(ctx context.Context, toolName string, arg
 }
 
 func (c *Client) ensureInitialized(ctx context.Context) error {
-	if c.cfg.Transport == TransportSSE {
+	switch c.cfg.Transport {
+	case TransportSSE:
 		if err := c.ensureSSEConnected(ctx); err != nil {
+			return err
+		}
+	case TransportStdio:
+		if err := c.ensureStdioStarted(ctx); err != nil {
 			return err
 		}
 	}
@@ -399,6 +421,12 @@ func (c *Client) resetSession() {
 	c.initialized = false
 	c.sessionMu.Unlock()
 	c.closeSSE()
+	c.closeStdio()
+}
+
+// Close releases any persistent transport resources (SSE stream or Stdio child process).
+func (c *Client) Close() {
+	c.resetSession()
 }
 
 func (c *Client) callJSONRPC(ctx context.Context, method string, params interface{}) (*jsonRPCResponse, error) {
@@ -408,6 +436,10 @@ func (c *Client) callJSONRPC(ctx context.Context, method string, params interfac
 		ID:      &reqID,
 		Method:  method,
 		Params:  params,
+	}
+
+	if c.cfg.Transport == TransportStdio {
+		return c.callStdioJSONRPC(ctx, reqID, payload)
 	}
 
 	var sseCh chan sseRPCResult
@@ -486,6 +518,10 @@ func (c *Client) sendNotification(ctx context.Context, method string, params int
 		JSONRPC: "2.0",
 		Method:  method,
 		Params:  params,
+	}
+
+	if c.cfg.Transport == TransportStdio {
+		return c.sendStdioNotification(ctx, payload)
 	}
 
 	resp, err := c.doJSONRPCRequest(ctx, payload)
@@ -1062,4 +1098,305 @@ func newSafeMCPTransport() *http.Transport {
 			return nil, lastErr
 		},
 	}
+}
+
+// buildSandboxedStdioEnv constructs a minimal, isolated environment for a stdio MCP subprocess
+// without inheriting host environment variables or SSH agent sockets.
+func buildSandboxedStdioEnv(explicit map[string]string, isolatedHome string) []string {
+	pathVal := os.Getenv("PATH")
+	if strings.TrimSpace(pathVal) == "" {
+		pathVal = "/usr/local/bin:/usr/bin:/bin"
+	}
+	envMap := map[string]string{
+		"PATH":   pathVal,
+		"HOME":   isolatedHome,
+		"TMPDIR": os.TempDir(),
+		"LANG":   "C.UTF-8",
+	}
+	for k, v := range explicit {
+		k = strings.TrimSpace(k)
+		if k == "" {
+			continue
+		}
+		if k == "SSH_AUTH_SOCK" || k == "SSH_AGENT_PID" || strings.HasPrefix(k, "CUAN_TASK_") {
+			continue
+		}
+		envMap[k] = v
+	}
+	keys := make([]string, 0, len(envMap))
+	for k := range envMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+envMap[k])
+	}
+	return out
+}
+
+func (c *Client) ensureStdioStarted(ctx context.Context) error {
+	c.stdioMu.Lock()
+	if c.stdioCmd != nil && c.stdioClosed != nil {
+		select {
+		case <-c.stdioClosed:
+			// Process exited; restart below.
+		default:
+			c.stdioMu.Unlock()
+			return nil
+		}
+	}
+
+	command := strings.TrimSpace(c.cfg.Command)
+	if command == "" {
+		c.stdioMu.Unlock()
+		return errors.New("mcp stdio command is required")
+	}
+
+	isolatedHome, err := os.MkdirTemp("", "cuan-mcp-stdio-*")
+	if err != nil {
+		isolatedHome = os.TempDir()
+	}
+
+	procCtx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(procCtx, command, c.cfg.Args...)
+	cmd.Env = buildSandboxedStdioEnv(c.cfg.Env, isolatedHome)
+	if strings.TrimSpace(c.cfg.WorkingDir) != "" {
+		cmd.Dir = strings.TrimSpace(c.cfg.WorkingDir)
+	} else {
+		cmd.Dir = isolatedHome
+	}
+
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		if isolatedHome != os.TempDir() {
+			_ = os.RemoveAll(isolatedHome)
+		}
+		c.stdioMu.Unlock()
+		return fmt.Errorf("failed to open mcp stdio stdin: %w", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		cancel()
+		_ = stdin.Close()
+		if isolatedHome != os.TempDir() {
+			_ = os.RemoveAll(isolatedHome)
+		}
+		c.stdioMu.Unlock()
+		return fmt.Errorf("failed to open mcp stdio stdout: %w", err)
+	}
+	var stderrBuf bytes.Buffer
+	cmd.Stderr = &limitedWriter{buf: &stderrBuf, limit: 4096}
+
+	if err := cmd.Start(); err != nil {
+		cancel()
+		_ = stdin.Close()
+		if isolatedHome != os.TempDir() {
+			_ = os.RemoveAll(isolatedHome)
+		}
+		c.stdioMu.Unlock()
+		return fmt.Errorf("failed to start mcp stdio process %q: %w", command, err)
+	}
+
+	closedCh := make(chan struct{})
+	c.stdioCmd = cmd
+	c.stdioStdin = stdin
+	c.stdioCancel = cancel
+	c.stdioClosed = closedCh
+	c.stdioHomeDir = isolatedHome
+	if c.stdioPending == nil {
+		c.stdioPending = make(map[int64]chan sseRPCResult)
+	}
+	c.stdioMu.Unlock()
+
+	go func() {
+		defer close(closedCh)
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+		for scanner.Scan() {
+			line := strings.TrimSpace(scanner.Text())
+			if line == "" {
+				continue
+			}
+			var rpcResp jsonRPCResponse
+			if uErr := json.Unmarshal([]byte(line), &rpcResp); uErr != nil {
+				continue
+			}
+			if idNum, ok := parseRPCID(rpcResp.ID); ok {
+				c.stdioMu.Lock()
+				ch, exists := c.stdioPending[idNum]
+				c.stdioMu.Unlock()
+				if exists {
+					select {
+					case ch <- sseRPCResult{resp: &rpcResp}:
+					default:
+					}
+				}
+			}
+		}
+		waitErr := cmd.Wait()
+		c.sessionMu.Lock()
+		c.initialized = false
+		c.sessionMu.Unlock()
+
+		// Notify any pending callers if process exited unexpectedly.
+		errMsg := "mcp stdio process exited"
+		if waitErr != nil {
+			errMsg = fmt.Sprintf("mcp stdio process exited: %v", waitErr)
+		}
+		if snippet := strings.TrimSpace(stderrBuf.String()); snippet != "" {
+			errMsg += ": " + snippet
+		}
+		c.stdioMu.Lock()
+		for id, ch := range c.stdioPending {
+			select {
+			case ch <- sseRPCResult{err: errors.New(errMsg)}:
+			default:
+			}
+			delete(c.stdioPending, id)
+		}
+		c.stdioMu.Unlock()
+	}()
+
+	select {
+	case <-ctx.Done():
+		c.closeStdio()
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
+
+func (c *Client) writeStdioPayload(payload jsonRPCRequest) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("failed to encode json-rpc request: %w", err)
+	}
+	data = append(data, '\n')
+
+	c.stdioMu.Lock()
+	stdin := c.stdioStdin
+	c.stdioMu.Unlock()
+	if stdin == nil {
+		return errors.New("mcp stdio stdin is not open")
+	}
+
+	c.stdioWriteMu.Lock()
+	defer c.stdioWriteMu.Unlock()
+	if _, err := stdin.Write(data); err != nil {
+		return fmt.Errorf("failed to write mcp stdio request: %w", err)
+	}
+	return nil
+}
+
+func (c *Client) callStdioJSONRPC(ctx context.Context, reqID int64, payload jsonRPCRequest) (*jsonRPCResponse, error) {
+	ch := make(chan sseRPCResult, 1)
+	c.stdioMu.Lock()
+	if c.stdioPending == nil {
+		c.stdioPending = make(map[int64]chan sseRPCResult)
+	}
+	c.stdioPending[reqID] = ch
+	closedCh := c.stdioClosed
+	c.stdioMu.Unlock()
+
+	defer func() {
+		c.stdioMu.Lock()
+		delete(c.stdioPending, reqID)
+		c.stdioMu.Unlock()
+	}()
+
+	if err := c.writeStdioPayload(payload); err != nil {
+		return nil, err
+	}
+
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			return nil, res.err
+		}
+		if res.resp == nil {
+			return nil, errors.New("empty mcp stdio json-rpc response")
+		}
+		if res.resp.Error != nil {
+			return nil, fmt.Errorf("mcp rpc error %d: %s", res.resp.Error.Code, res.resp.Error.Message)
+		}
+		return res.resp, nil
+	case <-closedCh:
+		select {
+		case res := <-ch:
+			if res.err != nil {
+				return nil, res.err
+			}
+			if res.resp != nil {
+				if res.resp.Error != nil {
+					return nil, fmt.Errorf("mcp rpc error %d: %s", res.resp.Error.Code, res.resp.Error.Message)
+				}
+				return res.resp, nil
+			}
+		default:
+		}
+		return nil, errors.New("mcp stdio process closed before response arrived")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *Client) sendStdioNotification(ctx context.Context, payload jsonRPCRequest) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+	return c.writeStdioPayload(payload)
+}
+
+func (c *Client) closeStdio() {
+	c.stdioMu.Lock()
+	stdin := c.stdioStdin
+	cancel := c.stdioCancel
+	closedCh := c.stdioClosed
+	homeDir := c.stdioHomeDir
+	c.stdioStdin = nil
+	c.stdioCancel = nil
+	c.stdioCmd = nil
+	c.stdioClosed = nil
+	c.stdioHomeDir = ""
+	c.stdioMu.Unlock()
+
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if cancel != nil {
+		cancel()
+	}
+	if closedCh != nil {
+		select {
+		case <-closedCh:
+		case <-time.After(2 * time.Second):
+		}
+	}
+	if homeDir != "" && homeDir != os.TempDir() {
+		_ = os.RemoveAll(homeDir)
+	}
+}
+
+type limitedWriter struct {
+	mu    sync.Mutex
+	buf   *bytes.Buffer
+	limit int
+}
+
+func (w *limitedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.buf.Len() < w.limit {
+		rem := w.limit - w.buf.Len()
+		if len(p) > rem {
+			w.buf.Write(p[:rem])
+		} else {
+			w.buf.Write(p)
+		}
+	}
+	return len(p), nil
 }

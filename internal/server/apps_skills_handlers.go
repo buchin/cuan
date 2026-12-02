@@ -107,25 +107,38 @@ func (s *Server) handleDisconnectApp(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleConnectRemoteApp registers and connects an external MCP server (e.g. tebar.app).
+// handleConnectRemoteApp registers and connects an external MCP server (e.g. tebar.app or stdio).
 // Route: POST /api/v1/apps/connect-remote
 // Alias: POST /api/apps/connect-remote
 func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ID          string `json:"id"`
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		BaseURL     string `json:"base_url"`
-		Transport   string `json:"transport"`
-		APIKey      string `json:"api_key"`
-		ClearAPIKey bool   `json:"clear_api_key"`
+		ID          string            `json:"id"`
+		Name        string            `json:"name"`
+		Description string            `json:"description"`
+		BaseURL     string            `json:"base_url"`
+		Transport   string            `json:"transport"`
+		Command     string            `json:"command"`
+		Args        []string          `json:"args"`
+		Env         map[string]string `json:"env"`
+		WorkingDir  string            `json:"working_dir"`
+		APIKey      string            `json:"api_key"`
+		ClearAPIKey bool              `json:"clear_api_key"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
-	if strings.TrimSpace(req.BaseURL) == "" {
+	transport := mcp.TransportType(strings.TrimSpace(req.Transport))
+	if transport == "" && strings.TrimSpace(req.Command) != "" {
+		transport = mcp.TransportStdio
+	}
+	if transport == mcp.TransportStdio {
+		if strings.TrimSpace(req.Command) == "" && strings.TrimSpace(req.BaseURL) == "" {
+			respondJSONError(w, http.StatusBadRequest, "command is required for stdio MCP server")
+			return
+		}
+	} else if strings.TrimSpace(req.BaseURL) == "" {
 		respondJSONError(w, http.StatusBadRequest, "base_url is required")
 		return
 	}
@@ -135,7 +148,11 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 		Name:        strings.TrimSpace(req.Name),
 		Description: strings.TrimSpace(req.Description),
 		BaseURL:     strings.TrimSpace(req.BaseURL),
-		Transport:   mcp.TransportType(strings.TrimSpace(req.Transport)),
+		Transport:   transport,
+		Command:     strings.TrimSpace(req.Command),
+		Args:        req.Args,
+		Env:         req.Env,
+		WorkingDir:  strings.TrimSpace(req.WorkingDir),
 		APIKey:      strings.TrimSpace(req.APIKey),
 		Enabled:     true,
 	}
@@ -182,17 +199,34 @@ func (s *Server) remoteMCPSecret() (string, error) {
 	return "", errors.New("server AuthSecret must be configured to encrypt/decrypt remote MCP credentials")
 }
 
+type remoteMCPSecretPayload struct {
+	APIKey string            `json:"api_key,omitempty"`
+	Env    map[string]string `json:"env,omitempty"`
+}
+
 func (s *Server) persistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, app *mcp.App) error {
 	if s.remoteMCPRepo == nil || app == nil {
 		return nil
 	}
 	var encKey string
-	if strings.TrimSpace(cfg.APIKey) != "" {
+	trimmedKey := strings.TrimSpace(cfg.APIKey)
+	if trimmedKey != "" || len(cfg.Env) > 0 {
 		secret, err := s.remoteMCPSecret()
 		if err != nil {
 			return err
 		}
-		encKey, err = crypto.EncryptStringAES256GCM(strings.TrimSpace(cfg.APIKey), secret)
+		rawSecret := trimmedKey
+		if len(cfg.Env) > 0 {
+			b, mErr := json.Marshal(remoteMCPSecretPayload{
+				APIKey: trimmedKey,
+				Env:    cfg.Env,
+			})
+			if mErr != nil {
+				return mErr
+			}
+			rawSecret = string(b)
+		}
+		encKey, err = crypto.EncryptStringAES256GCM(rawSecret, secret)
 		if err != nil {
 			return err
 		}
@@ -273,6 +307,17 @@ func (s *Server) decryptRemoteMCPKey(id, encrypted string) string {
 		return ""
 	}
 	return decrypted
+}
+
+func (s *Server) decryptRemoteMCPConfigSecrets(id, encrypted string) (string, map[string]string) {
+	decrypted := s.decryptRemoteMCPKey(id, encrypted)
+	if strings.HasPrefix(strings.TrimSpace(decrypted), "{") {
+		var payload remoteMCPSecretPayload
+		if err := json.Unmarshal([]byte(decrypted), &payload); err == nil {
+			return payload.APIKey, payload.Env
+		}
+	}
+	return decrypted, nil
 }
 
 type syncedRemoteMCPRecord struct {
@@ -387,7 +432,7 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			apiKey := s.decryptRemoteMCPKey(c.ID, c.APIKeyEncrypted)
+			apiKey, envMap := s.decryptRemoteMCPConfigSecrets(c.ID, c.APIKeyEncrypted)
 			connCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 
@@ -397,6 +442,7 @@ func (s *Server) syncMCPRegistryState(ctx context.Context) {
 				Description: c.Description,
 				BaseURL:     c.BaseURL,
 				Transport:   mcp.TransportType(c.Transport),
+				Env:         envMap,
 				APIKey:      apiKey,
 				Enabled:     c.Enabled,
 				Timeout:     5 * time.Second,
@@ -512,7 +558,11 @@ func (s *Server) upsertAndPersistRemoteMCP(ctx context.Context, cfg mcp.ServerCo
 			cfg.Description = existingDesc
 		}
 		if !clearAPIKey && cfg.APIKey == "" && existingEncKey != "" {
-			cfg.APIKey = s.decryptRemoteMCPKey(cfg.ID, existingEncKey)
+			decKey, decEnv := s.decryptRemoteMCPConfigSecrets(cfg.ID, existingEncKey)
+			cfg.APIKey = decKey
+			if len(cfg.Env) == 0 && len(decEnv) > 0 {
+				cfg.Env = decEnv
+			}
 		}
 	}
 
@@ -760,19 +810,35 @@ func (s *Server) handleUpdateAgentSkills(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// handleInstallSkill installs a modular skill from URL or raw markdown content.
+type installMCPConnectorRequest struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	BaseURL     string            `json:"base_url"`
+	Transport   string            `json:"transport"`
+	Command     string            `json:"command"`
+	Args        []string          `json:"args"`
+	Env         map[string]string `json:"env"`
+	WorkingDir  string            `json:"working_dir"`
+	APIKey      string            `json:"api_key"`
+}
+
+// handleInstallSkill installs a modular skill from URL or raw markdown content,
+// and optionally attaches an MCP connector as an Integration Pack bundle.
 // Route: POST /api/v1/skills/install
 // Alias: POST /api/skills/install
 func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 	reg := s.MCPRegistry()
 	var req struct {
-		URL         string   `json:"url"`
-		ID          string   `json:"id"`
-		Name        string   `json:"name"`
-		Description string   `json:"description"`
-		Category    string   `json:"category"`
-		Content     string   `json:"content"`
-		BoundAgents []string `json:"bound_agents"`
+		URL          string                      `json:"url"`
+		ID           string                      `json:"id"`
+		Name         string                      `json:"name"`
+		Description  string                      `json:"description"`
+		Category     string                      `json:"category"`
+		Content      string                      `json:"content"`
+		BoundAgents  []string                    `json:"bound_agents"`
+		MCPConnector *installMCPConnectorRequest `json:"mcp_connector"`
+		Connector    *installMCPConnectorRequest `json:"connector"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -796,10 +862,62 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respondJSON(w, http.StatusCreated, map[string]any{
+	connReq := req.MCPConnector
+	if connReq == nil {
+		connReq = req.Connector
+	}
+
+	resp := map[string]any{
 		"status": "success",
 		"skill":  skill,
-	})
+	}
+
+	if connReq != nil {
+		connName := strings.TrimSpace(connReq.Name)
+		if connName == "" {
+			connName = skill.Name
+		}
+		connDesc := strings.TrimSpace(connReq.Description)
+		if connDesc == "" {
+			connDesc = skill.Description
+		}
+		transport := mcp.TransportType(strings.TrimSpace(connReq.Transport))
+		if transport == "" && strings.TrimSpace(connReq.Command) != "" {
+			transport = mcp.TransportStdio
+		}
+		cfg := mcp.ServerConfig{
+			ID:          strings.TrimSpace(connReq.ID),
+			Name:        connName,
+			Description: connDesc,
+			BaseURL:     strings.TrimSpace(connReq.BaseURL),
+			Transport:   transport,
+			Command:     strings.TrimSpace(connReq.Command),
+			Args:        connReq.Args,
+			Env:         connReq.Env,
+			WorkingDir:  strings.TrimSpace(connReq.WorkingDir),
+			APIKey:      strings.TrimSpace(connReq.APIKey),
+			Enabled:     true,
+		}
+		app, tools, statusCode, connErr := s.upsertAndPersistRemoteMCP(r.Context(), cfg, false)
+		if connErr != nil {
+			_ = reg.UninstallSkill(r.Context(), skill.ID)
+			respondJSONError(w, statusCode, fmt.Sprintf("integration pack MCP connector failed: %v", connErr))
+			return
+		}
+		toolNames := make([]string, 0, len(tools))
+		for _, t := range tools {
+			toolNames = append(toolNames, t.Name)
+		}
+		reg.AttachSkillApp(skill.ID, app.ID, toolNames)
+		if updated, getErr := reg.GetSkill(skill.ID); getErr == nil && updated != nil {
+			skill = updated
+			resp["skill"] = skill
+		}
+		resp["app"] = app
+		resp["tools"] = tools
+	}
+
+	respondJSON(w, http.StatusCreated, resp)
 }
 
 // handleUninstallSkill uninstalls a custom modular skill.
