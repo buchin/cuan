@@ -62,3 +62,43 @@ func TestClaimDisablesAutoDeployWithoutPublicationChannel(t *testing.T) {
 		})
 	}
 }
+
+// The full chain that production actually exercises: a repo-less project, a task
+// whose instructions carry a frozen guidance snapshot, and a claim. The snapshot
+// used to materialise the "on when unset" default into an explicit true, which
+// made the project look like it had asked to deploy.
+func TestClaimOnRepoLessProjectWithSnapshotDoesNotOweDeployment(t *testing.T) {
+	ctx := context.Background()
+	projects := project.NewMemoryStore()
+	svc := project.NewService(projects, nil, "fixture", t.TempDir())
+	if _, err := svc.EnsureDefault(ctx); err != nil {
+		t.Fatal(err)
+	}
+	original, err := svc.Get(ctx, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	instructions := project.SnapshotProjectGuidance("Do the work", original)
+
+	store := task.NewMemoryStore()
+	tasks := task.NewService(store, nil)
+	created, err := tasks.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		Title: "Do the work", ProjectID: "default", Instructions: instructions,
+		ExecutionCategory: task.ExecutionCategoryCode,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tasks.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{RunnerID: "fixture", AgentName: "agent"}); err != nil {
+		t.Fatal(err)
+	}
+
+	r := NewService(NewMemoryStore(store), store, svc)
+	claim, err := r.Claim(ctx, ClaimTaskRequest{RunnerID: "fixture"}, time.Minute)
+	if err != nil || !claim.Claimed {
+		t.Fatalf("claim failed: %v %+v", err, claim)
+	}
+	if claim.AutoDeploy {
+		t.Fatalf("a repo-less project with no deploy script must not owe a deployment")
+	}
+}

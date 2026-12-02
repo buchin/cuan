@@ -431,3 +431,32 @@ func TestProjectSettingsEnvironment(t *testing.T) {
 		t.Fatalf("expected snapshot to include environment, got %s", snapshot)
 	}
 }
+
+// A project that never configured auto_deploy must not have the default frozen
+// into its task snapshot as an explicit decision. Doing so made every task look
+// like a deliberate deploy request, so the repo-less Default project demanded
+// deployment evidence it could never produce and its tasks could never finish.
+func TestSnapshotProjectGuidanceDoesNotFreezeDefaultAutoDeploy(t *testing.T) {
+	p := &ProjectResponse{ID: "default", Metadata: json.RawMessage(`{}`)}
+	snapshot := SnapshotProjectGuidance("Do the work", p)
+
+	var found map[string]any
+	body := snapshot[strings.Index(snapshot, "```cuan-project-context")+len("```cuan-project-context"):]
+	body = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(body), "```"))
+	if err := json.Unmarshal([]byte(body), &found); err != nil {
+		t.Fatalf("snapshot is not valid JSON: %v\n%s", err, body)
+	}
+	if _, present := found["auto_deploy"]; present {
+		t.Fatalf("an unset setting must not be frozen as explicit: %s", body)
+	}
+}
+
+// An explicit owner decision must still be frozen, so later project edits cannot
+// change what an in-flight task was approved to do.
+func TestSnapshotProjectGuidanceFreezesExplicitAutoDeploy(t *testing.T) {
+	p := &ProjectResponse{ID: "proj", Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`)}
+	snapshot := SnapshotProjectGuidance("Do the work", p)
+	if !strings.Contains(snapshot, `"auto_deploy":true`) {
+		t.Fatalf("explicit auto_deploy must be frozen:\n%s", snapshot)
+	}
+}

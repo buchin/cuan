@@ -194,14 +194,21 @@ func TaskReviewGuidance(instructions string) (goal, guidance string, err error) 
 // creation. Historical workspace paths never come from task text.
 func SnapshotProjectGuidance(instructions string, p *ProjectResponse) string {
 	settings := SettingsFromMetadata(p.Metadata)
-	autoDeploy := settings.IsAutoDeployEnabled()
+	// Snapshot only what the owner actually decided. Materialising the default
+	// ("auto_deploy on when unset") into an explicit true made every task look like
+	// a deliberate deploy request, so a project with no publication channel was
+	// required to produce deployment evidence it could never produce.
+	var autoDeploy *bool
+	if settings.AutoDeploy != nil {
+		autoDeploy = settings.AutoDeploy
+	}
 	raw, _ := json.Marshal(taskProjectSnapshot{
 		IsolatedRepository: p.RepoURL != "",
 		ProjectID:          p.ID,
 		Revision:           settings.WorkspaceRevision,
 		Goal:               settings.Goal,
 		Instructions:       settings.Instructions,
-		AutoDeploy:         &autoDeploy,
+		AutoDeploy:         autoDeploy,
 		DeployBranch:       settings.DeployBranch,
 		DeployScript:       settings.DeployScript,
 		Environment:        settings.Environment,
