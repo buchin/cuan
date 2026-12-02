@@ -159,6 +159,15 @@ func TestReleaseSweepOpensBreakerAndEscalatesOnce(t *testing.T) {
 	if escalations != 1 {
 		t.Fatalf("breaker must escalate exactly once, got %d", escalations)
 	}
+	// The breaker informs, it does not pin: the sweep must still have spent its
+	// one attempt for this release, otherwise a real fix could never land.
+	detail, err = s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil || detail == nil {
+		t.Fatalf("detail unavailable after sweep: %v", err)
+	}
+	if !s.releaseReEvaluationAttempted(ctx, detail, cause, s.cfg.CommitSHA) {
+		t.Fatal("an open breaker must not block the once-per-release attempt")
+	}
 }
 
 // Production recorded two failed re-evaluations before the JSON payload existed.

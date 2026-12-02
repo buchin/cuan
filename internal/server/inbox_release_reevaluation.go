@@ -238,9 +238,13 @@ func (s *Server) sweepReleaseReEvaluations(ctx context.Context) {
 		if !isRetryableRecoveryCause(cause) {
 			continue
 		}
+		// The breaker informs the owner once; it must not block the attempt.
+		// Blocking conflicts with the sprint guarantee itself: an attempt is
+		// already limited to one per (task, cause, release), so a loop is
+		// impossible — while a hard pin permanently denied a task the release
+		// that actually fixed its cause (observed in production).
 		if s.recoveryBreakerOpen(detail, cause) {
 			s.escalateRecoveryBreaker(ctx, detail, cause)
-			continue
 		}
 		s.recordReleaseReEvaluation(ctx, detail, cause, release)
 		before := detail.Status
