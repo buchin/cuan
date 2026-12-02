@@ -65,14 +65,17 @@ func TestNewBYOKBrainDefaultsToBackupAndModelFallback(t *testing.T) {
 	if !brain.AllowFailover {
 		t.Fatal("a new brain should be usable as a backup by default")
 	}
-	if !brain.AllowModelFallback {
-		t.Fatal("a new brain should switch model by default")
+	// Model switching stays off on an API-key brain until a model is named: there
+	// is no catalog to resolve one from, so enabling it early would promise a
+	// switch with nowhere to switch.
+	if brain.AllowModelFallback {
+		t.Fatal("model switching must not start enabled without a fallback model")
 	}
 	reloaded, err := GetProviderAccount("owner", brain.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reloaded.AllowFailover || !reloaded.AllowModelFallback {
+	if !reloaded.AllowFailover || reloaded.AllowModelFallback {
 		t.Fatalf("defaults did not persist: failover=%v fallback=%v", reloaded.AllowFailover, reloaded.AllowModelFallback)
 	}
 }
@@ -94,5 +97,37 @@ func TestBackupStillRequiresCredentials(t *testing.T) {
 	}
 	if _, err := SetProviderAccountFailover("owner", brain.ID, false); err != nil {
 		t.Fatalf("turning backup off must always work: %v", err)
+	}
+}
+
+// Enabling model switching without a model is a promise with nothing behind it:
+// the provider has no catalog to resolve one from, so a quota-limited brain would
+// stay in the pool with no other model to run. That state was reachable through
+// the API even though the drawer blocked it.
+func TestModelSwitchingRequiresANamedFallback(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	brain, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "NoFallback", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc, _ := EncryptCredential("sk-nf")
+	brain.EncryptedAPIKey = enc
+	if err := SaveProviderAccountCredential(brain); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetProviderAccountModelFallback("owner", brain.ID, true); err == nil {
+		t.Fatal("enabling model switching without a fallback model must be refused")
+	}
+	var err2 error
+	if _, err2 = SetProviderAccountModelFallback("owner", brain.ID, false); err2 != nil {
+		t.Fatalf("disabling must always work: %v", err2)
+	}
+	// Naming a model enables it in the same step.
+	if _, err := SetProviderAccountFallbackModel("owner", brain.ID, "deepseek-pro"); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, _ := GetProviderAccount("owner", brain.ID)
+	if !reloaded.AllowModelFallback || reloaded.FallbackModelID != "deepseek-pro" {
+		t.Fatalf("naming a model should enable switching: allow=%v model=%q", reloaded.AllowModelFallback, reloaded.FallbackModelID)
 	}
 }

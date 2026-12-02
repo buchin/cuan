@@ -206,6 +206,25 @@ func (a *ProviderAccount) BYOKCredential() (apiKey, baseURL, model, providerType
 	return key, strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"), model, providerType
 }
 
+// BrainResolvesModelFallbackFromCatalog reports whether this provider can pick a
+// fallback model by itself. agy/antigravity (and a Google subscription brain)
+// report a real per-model catalog, so "switch model" is meaningful the moment it
+// is enabled. Every other provider reports no comparable catalog: a fallback
+// there exists only if the owner names it, so enabling the policy without a
+// model is a promise with nothing behind it — it would keep a quota-limited
+// brain in the pool with no other model to run.
+func BrainResolvesModelFallbackFromCatalog(id, provider string) bool {
+	if strings.HasPrefix(id, "byok_") {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "agy", "antigravity", "google", "gemini":
+		return true
+	default:
+		return false
+	}
+}
+
 // UpdateBYOKCredential edits an API-key brain's key and/or endpoint. A nil field
 // means "leave it alone", so saving a model never rewrites the credential.
 // Changing either one invalidates the old verdict: a previous key rejection must
@@ -391,12 +410,13 @@ func EnsureBYOKProviderAccount(owner, providerType, label, model string) (*Provi
 		CredentialsPresent: true,
 		State:              "verified",
 		CreatedAt:          time.Now().UTC(),
-		// A working brain should be usable without the owner hunting for a checkbox.
-		// Both policies are opt-out, not opt-in: a brain that cannot back up and
-		// cannot switch model stops answering the moment one model's quota runs
-		// out, which is exactly what a non-developer reads as "it is broken".
+		// A working brain should be usable without the owner hunting for a checkbox,
+		// so both policies default on — but model switching only where the provider
+		// can actually resolve a fallback by itself. On an API-key brain there is no
+		// per-model catalog, so the policy starts off until the owner names a model;
+		// enabling it earlier would promise a switch with nowhere to switch.
 		AllowFailover:      true,
-		AllowModelFallback: true,
+		AllowModelFallback: BrainResolvesModelFallbackFromCatalog(id, pType),
 	}
 	if label != "" {
 		a.Label = label
@@ -510,7 +530,7 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 					State:              "verified",
 					VerifiedAt:         &now,
 					AllowFailover:      true,
-					AllowModelFallback: true,
+					AllowModelFallback: BrainResolvesModelFallbackFromCatalog(id, pType),
 					CreatedAt:          cfg.UpdatedAt,
 				}, nil
 			}
@@ -1154,6 +1174,13 @@ func SetProviderAccountModelFallback(owner, id string, enabled bool) (*ProviderA
 	}
 	if a.Legacy {
 		return nil, errors.New("Private account required")
+	}
+	// A provider without a per-model catalog cannot resolve a fallback on its own,
+	// so enabling the policy there requires a named model. Letting it through left
+	// brains marked "switch model" with nowhere to switch, which only kept a
+	// quota-limited brain in the pool.
+	if enabled && a.FallbackModelID == "" && !BrainResolvesModelFallbackFromCatalog(a.ID, a.Provider) {
+		return nil, errors.New("Choose a fallback model for this brain first")
 	}
 	a.AllowModelFallback = enabled
 	if err := saveProviderAccount(a); err != nil {
