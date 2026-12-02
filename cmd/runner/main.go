@@ -144,6 +144,12 @@ Environment variables:
 
 	r := runner.NewRunner(cfg, adapter)
 
+	releaseLock, lockErr := runner.AcquireRunnerInstanceLock(cfg.RunnerWorkerRegistryDir, cfg.RunnerID)
+	if lockErr != nil {
+		log.Fatalf("Cannot start cuan-runner: %v", lockErr)
+	}
+	defer releaseLock()
+
 	if *drainFile != "" {
 		r.SetDrainCoordinator(runner.NewDrainCoordinator(*drainFile))
 	}
@@ -161,6 +167,16 @@ Environment variables:
 		for range drainSig {
 			log.Println("Received SIGUSR1 signal: activating graceful drain on worker...")
 			r.RequestDrain("SIGUSR1 signal received")
+		}
+	}()
+
+	// SIGUSR2 cancels graceful drain and resumes accepting tasks
+	undrainSig := make(chan os.Signal, 1)
+	signal.Notify(undrainSig, syscall.SIGUSR2)
+	go func() {
+		for range undrainSig {
+			log.Println("Received SIGUSR2 signal: resuming worker task claims...")
+			r.CancelDrain()
 		}
 	}()
 

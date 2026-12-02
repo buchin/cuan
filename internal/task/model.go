@@ -8,14 +8,15 @@ import (
 
 // Task status constants (Pemisahan status task dari status attempt eksekusi)
 const (
-	TaskStatusBacklog = "backlog"
-	TaskStatusQueued  = "queued"
-	TaskStatusPending = "pending"
-	TaskStatusDoing   = "doing"
-	TaskStatusReview  = "review"
-	TaskStatusDone    = "done"
-	TaskStatusBlocked = "blocked"
-	TaskStatusFailed  = "failed"
+	TaskStatusBacklog   = "backlog"
+	TaskStatusQueued    = "queued"
+	TaskStatusPending   = "pending"
+	TaskStatusDoing     = "doing"
+	TaskStatusReview    = "review"
+	TaskStatusDone      = "done"
+	TaskStatusBlocked   = "blocked"
+	TaskStatusFailed    = "failed"
+	TaskStatusCancelled = "cancelled"
 )
 
 // Attempt execution status constants
@@ -127,6 +128,7 @@ type TaskAttempt struct {
 	TaskID            string     `json:"task_id"`
 	RunnerID          string     `json:"runner_id"`
 	AgentName         string     `json:"agent_name"`
+	Kind              string     `json:"kind,omitempty"`
 	Status            string     `json:"status"` // queued, running, succeeded, failed, canceled, interrupted
 	ExitCode          *int       `json:"exit_code,omitempty"`
 	PeakRSSBytes      int64      `json:"peak_rss_bytes"`
@@ -170,6 +172,7 @@ type TaskItemResponse struct {
 	ReviewFinding        string      `json:"review_finding,omitempty"`
 	ReviewAction         string      `json:"review_action,omitempty"`
 	ReviewState          string      `json:"review_state,omitempty"`
+	PublicationStatus    string      `json:"publication_status,omitempty"`
 	Launch               *LaunchInfo `json:"launch,omitempty"`
 	ResultKind           string      `json:"result_kind,omitempty"`
 	Task
@@ -186,6 +189,7 @@ type TaskDetailResponse struct {
 	ReviewFinding        string      `json:"review_finding,omitempty"`
 	ReviewAction         string      `json:"review_action,omitempty"`
 	ReviewState          string      `json:"review_state,omitempty"`
+	PublicationStatus    string      `json:"publication_status,omitempty"`
 	ResultKind           string      `json:"result_kind,omitempty"`
 	Launch               *LaunchInfo `json:"launch,omitempty"`
 	Task
@@ -203,8 +207,8 @@ type TaskDetailResponse struct {
 type CreateTaskRequest struct {
 	RequestID         string    `json:"request_id,omitempty"`
 	Status            string    `json:"status,omitempty"`
-	SourceRoomID      string    `json:"-"`
-	SourceMessageID   string    `json:"-"`
+	SourceRoomID      string    `json:"source_room_id,omitempty"`
+	SourceMessageID   string    `json:"source_message_id,omitempty"`
 	ProjectID         string    `json:"project_id"`
 	ProjectIDs        []string  `json:"project_ids,omitempty"`
 	Title             string    `json:"title"`
@@ -222,6 +226,7 @@ type CreateTaskRequest struct {
 
 type UpdateTaskRequest struct {
 	ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty"`
+	SourceRoomID      *string    `json:"source_room_id,omitempty"`
 	ProjectIDs        *[]string  `json:"project_ids,omitempty"`
 	Title             *string    `json:"title,omitempty"`
 	Summary           *string    `json:"summary,omitempty"`

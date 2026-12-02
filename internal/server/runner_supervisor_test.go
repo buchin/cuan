@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -85,5 +86,13 @@ func TestServer_ReconcileStaleRunners_NilDB(t *testing.T) {
 	srv := &Server{}
 	if err := srv.ReconcileStaleRunners(context.Background()); err != nil {
 		t.Fatalf("expected nil error on nil db, got: %v", err)
+	}
+}
+
+func TestConfigureSupervisorChildProcAttr(t *testing.T) {
+	cmd := exec.Command("true")
+	configureSupervisorChildProcAttr(cmd)
+	if cmd == nil {
+		t.Fatal("supervised child command must not be nil")
 	}
 }

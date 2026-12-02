@@ -33,11 +33,17 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	t := claim.Task
 	startTime := time.Now()
 	deadline := verificationDeadline(task.AttemptDeadline(t, att), startTime, claim.Verification != nil || claim.LiveInspection != nil)
+	maxCeiling := task.MaxAttemptCeiling(t, att)
 	if claim.Verification != nil && claim.Verification.FinalizeAttemptID != "" && startTime.Add(30*time.Second).Before(deadline) {
 		deadline = startTime.Add(30 * time.Second)
+		maxCeiling = deadline
 	}
-	ctx, cancelAttempt := context.WithDeadline(ctx, deadline)
+	adaptiveCtx, cancelAttempt := newAdaptiveDeadlineContext(ctx, deadline, maxCeiling)
 	defer cancelAttempt()
+	ctx = withProjectVerifierActivity(adaptiveCtx, func() {
+		r.recordAttemptActivity(att.ID)
+	})
+	r.setAttemptDeadlineExtender(att.ID, adaptiveCtx.Extend)
 
 	lane := task.NormalizeExecutionCategory(t.ExecutionCategory)
 	if lane == "" {
@@ -127,6 +133,17 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		baseRepoDir := claim.WorkingDir
 		if baseRepoDir == "" && t.ProjectID != "" {
 			baseRepoDir = filepath.Join("data", "projects", t.ProjectID)
+		}
+
+		if baseRepoDir != "" && !git.IsLocalRepositoryURL(claim.RepoURL) {
+			// The claim refresh already fetched refs/remotes/origin/<branch> with
+			// the project's saved credentials. Fast-forward locally from that ref;
+			// this worker has no credential and must never fetch the remote itself.
+			if syncErr := r.gitClient.FastForwardToRemoteTracking(ctx, baseRepoDir, defaultBranch); syncErr != nil {
+				r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Pre-flight git sync notice pada '%s' (%s): %v", baseRepoDir, defaultBranch, syncErr))
+			} else {
+				r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Pre-flight git sync berhasil menyelaraskan branch '%s' dengan baseline project.", defaultBranch))
+			}
 		}
 
 		var wsErr error
@@ -223,6 +240,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	if claim.DeployBranch != "" {
 		env["CUAN_DEPLOY_BRANCH"] = claim.DeployBranch
 	}
+	env["GIT_OPTIONAL_LOCKS"] = "0"
 	if claim.Environment != "" {
 		for k, v := range project.ParseEnvironment(claim.Environment) {
 			env[k] = v
@@ -443,13 +461,9 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		r.logAgentStage(agentCtx, att.ID, agentStageStarted, false, nil, nil)
 	}
 	if err == nil {
-		// If using the official agy adapter on a host where agy binary is present,
-		// execute inside a native OS pseudo-terminal (creack/pty) and expose a live
-		// Unix domain socket bridge for zero-downtime streaming.
+		// Execute with Brain Cluster if using official runner adapter
 		if _, isAGY := r.adapter.(*agent.AGYAdapter); isAGY {
-			if agyPath, rErr := agent.ResolveAGYBinaryPath(); rErr == nil && agyPath != "" {
-				result, err = r.executeWithBrains(agentCtx, claim, t, att, prompt, workingDir, env, timeoutDuration, &liveStreamedCount)
-			}
+			result, err = r.executeWithBrains(agentCtx, claim, t, att, prompt, workingDir, env, timeoutDuration, &liveStreamedCount)
 		}
 
 		// Fallback to standard adapter execution (used by mock adapters in test suite)
@@ -463,6 +477,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 				OutputFormat: "stream-json",
 				OnLog: func(stream, line string) {
 					atomic.AddInt64(&liveStreamedCount, 1)
+					r.recordAttemptActivity(att.ID)
 					r.streamLogLine(ctx, att.ID, stream, line)
 				},
 				RegisterSteer: func(steerFn func(prompt string) error) {
@@ -591,8 +606,16 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		} else {
 			compReq.Status = task.AttemptStatusSucceeded
 			compReq.ExitCode = 0
-			compReq.AgentReportConfirmed = r.confirmAgentReport(ctx, claim)
-			if !compReq.AgentReportConfirmed {
+			reportState := r.finalAgentReportState(ctx, claim)
+			compReq.AgentReportConfirmed = reportState == task.TaskStatusReview || reportState == task.TaskStatusDone
+			if result.Status == "BLOCKED" || reportState == task.TaskStatusBlocked {
+				compReq.Status = task.AttemptStatusFailed
+				compReq.AgentReportConfirmed = true
+				compReq.ErrorMessage = result.Error
+				if compReq.ErrorMessage == "" {
+					compReq.ErrorMessage = "Agent reported a blocker; saved findings require review."
+				}
+			} else if !compReq.AgentReportConfirmed {
 				compReq.Status = task.AttemptStatusFailed
 				compReq.ErrorMessage = "Agent finished without a confirmed final task report"
 			}
@@ -663,6 +686,13 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 							// reconciliation needs both facts kept separately.
 							compReq.CommitSHA = commit
 							if claim.ManagedRelease != nil && ws != nil {
+								// Always preserve the workspace branch identity so DB task row
+								// retains branch_name even if release handoff verification fails.
+								// Without this, native_release_initial.go rejects the merge with
+								// "native developer source workspace identity unavailable".
+								if compReq.BranchName == "" {
+									compReq.BranchName = ws.BranchName
+								}
 								source, sourceErr := observeManagedReleaseSource(ctx, workingDir, commit, ws.BranchName, compReq.TestSummary)
 								if sourceErr != nil {
 									errNote = "Managed release source could not be verified; local work is preserved"
@@ -680,7 +710,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 							compReq.ErrorMessage = errNote
 						} else {
 							compReq.CommitSHA = commit
-							compReq.LiveDeploymentConfirmed = claim.ManagedRelease == nil
+							compReq.LiveDeploymentConfirmed = claim.ManagedRelease == nil && strings.TrimSpace(claim.DeployScript) == ""
 						}
 					} else if claim.ManagedRelease != nil && lane == task.ExecutionCategoryCode {
 						if err := observeUnchangedManagedSource(ctx, ws, &compReq); err != nil {

@@ -2,6 +2,7 @@ import { TerminalInputBuffer } from './terminal-input-buffer'
 import { TerminalHelperTextareaInputFilter, terminalInputInvalidatesHelperTextarea } from './terminal/mobile-input'
 import { createPortal } from 'react-dom'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   Copy,
   Download,
@@ -11,16 +12,16 @@ import {
   ChevronUp,
   RefreshCw,
   MoreHorizontal,
-  WifiOff,
   Trash2,
   Maximize2,
   Minimize2,
   ExternalLink,
   Keyboard,
-  SquarePen,
+  MessageSquare,
   LoaderCircle,
 } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
+import { Badge } from '../../components/ui/badge'
 import { getAuthToken } from '../../api/client'
 import { tasksApi, type LiveTaskSession, type TaskLog } from '../../api/tasks'
 import type { TaskAttempt } from '../../api/types'
@@ -30,6 +31,7 @@ import '@xterm/xterm/css/xterm.css'
 import './task-workspace.css'
 import { MobileTerminalKeyboard } from './terminal/MobileTerminalKeyboard'
 import { TerminalContextMenu } from './terminal/TerminalContextMenu'
+import { TerminalDisconnectBanner, TerminalPopoutBanner } from './terminal/TerminalBanners'
 import { TerminalComposer, type TerminalComposerHandle } from './terminal/TerminalComposer'
 import { formatLogLineForTerminal } from './terminal/ndjsonFormatter'
 import { FilePreviewModal } from '../../components/dialogs/FilePreviewModal'
@@ -54,6 +56,8 @@ export function TaskTerminal({
   onConnectionChange,
   isDedicatedTerminal,
   isPopout,
+  hideStatus = false,
+  reconnectNonce = 0,
 }: {
   taskId: string
   attempt: TaskAttempt
@@ -63,8 +67,11 @@ export function TaskTerminal({
   onConnectionChange?: (connection: string) => void
   isDedicatedTerminal?: boolean
   isPopout?: boolean
+  hideStatus?: boolean
+  reconnectNonce?: number
 }) {
   const { t, language } = useLanguage()
+  const [searchParams] = useSearchParams()
   const menu = useRef<HTMLDetailsElement>(null)
   const mount = useRef<HTMLDivElement>(null)
   const terminalRoot = useRef<HTMLElement>(null)
@@ -100,7 +107,7 @@ export function TaskTerminal({
     y: 0,
   })
   const [isMobileKeyboardActive, setIsMobileKeyboardActive] = useState(false)
-  const [showComposer, setShowComposer] = useState(false)
+  const [showComposer, setShowComposer] = useState(true)
   const [previewAttachment, setPreviewAttachment] = useState<Attachment | null>(null)
   const composerRef = useRef<TerminalComposerHandle>(null)
   const [isDraggingOver, setIsDraggingOver] = useState(false)
@@ -136,7 +143,12 @@ export function TaskTerminal({
   const heartbeatTimer = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const isDedicated = Boolean(isDedicatedTerminal)
-  const isTaskActive = isDedicated || ['running', 'queued'].includes(attempt?.status || '')
+  const isCancelledOrFinished = isDedicated
+    ? Boolean(attempt?.status === 'canceled')
+    : Boolean(attempt && ['canceled', 'failed', 'succeeded', 'interrupted'].includes(attempt.status))
+  const isTaskActive = isDedicated
+    ? !isCancelledOrFinished
+    : !isCancelledOrFinished && ['running', 'queued'].includes(attempt?.status || '')
   const isTaskActiveRef = useRef(isTaskActive)
   isTaskActiveRef.current = isTaskActive
 
@@ -332,6 +344,9 @@ export function TaskTerminal({
     if (isTaskActiveRef.current && taskId) {
       try {
         setNotice(t('Stopping task execution…'))
+        if (socket.current) {
+          socket.current.close(1000, 'User stopped execution')
+        }
         await tasksApi.cancel(taskId)
         setNotice(t('Task execution stopped.'))
         setTimeout(() => setNotice(''), 3000)
@@ -369,9 +384,20 @@ export function TaskTerminal({
           throw new Error(errJson.error || errJson.message || `Upload failed (${res.status})`)
         }
 
-        const paths = fileList
-          .map((f) => (f.name.includes(' ') ? `"./${f.name}"` : `./${f.name}`))
-          .join(' ')
+        const data = await res.json().catch(() => ({}))
+        const serverFiles: Array<{ filename?: string; path?: string; abs_path?: string }> =
+          Array.isArray(data?.files) ? data.files : []
+        const paths =
+          serverFiles.length > 0
+            ? serverFiles
+                .map((sf) => {
+                  const p = sf.abs_path || sf.path || `./${sf.filename || ''}`
+                  return /\s/.test(p) ? `"${p}"` : p
+                })
+                .join(' ')
+            : fileList
+                .map((f) => (f.name.includes(' ') ? `"./${f.name}"` : `./${f.name}`))
+                .join(' ')
 
         // Inject relative path into terminal stdin with trailing space
         sendKey(paths + ' ')
@@ -594,10 +620,11 @@ export function TaskTerminal({
     let baseline = Math.max(window.innerHeight, viewport?.height || 0)
     let lastHeight = 0
     let lastWidth = 0
-    const update = () => {
+    const update = (source?: string) => {
       const height = Math.round(viewport?.height || window.innerHeight)
       const width = Math.round(viewport?.width || window.innerWidth)
-      if (Math.abs(height - lastHeight) < 8 && Math.abs(width - lastWidth) < 8) return
+      const isDimensionChange = Math.abs(height - lastHeight) >= 8 || Math.abs(width - lastWidth) >= 8
+      if (!isDimensionChange && source === 'resize') return
       lastHeight = height
       lastWidth = width
       baseline = Math.max(baseline, height)
@@ -607,7 +634,10 @@ export function TaskTerminal({
       const isTouchMobile = navigator.maxTouchPoints > 0 || (typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches)
       const isKeyboardShrunk = baseline - height > Math.max(100, baseline * 0.15)
       const isWithinTerminal = Boolean(active && terminalRoot.current?.contains(active))
-      const open = isTouchMobile && isKeyboardShrunk && (isTerminalHelper || editing || isWithinTerminal)
+      const open = isTouchMobile && (
+        isTerminalHelper ||
+        (isKeyboardShrunk && (editing || isWithinTerminal || !active || active === document.body))
+      )
 
       setIsMobileKeyboardActive(Boolean(open))
 
@@ -621,21 +651,23 @@ export function TaskTerminal({
         fitTerminalRef.current?.()
       }
     }
-    const rotate = () => { baseline = viewport?.height || window.innerHeight; lastHeight = 0; lastWidth = 0; update() }
-    update()
-    viewport?.addEventListener('resize', update)
-    window.addEventListener('resize', update)
+    const rotate = () => { baseline = viewport?.height || window.innerHeight; lastHeight = 0; lastWidth = 0; update('rotate') }
+    update('init')
+    const handleResize = () => update('resize')
+    viewport?.addEventListener('resize', handleResize)
+    window.addEventListener('resize', handleResize)
     window.screen.orientation?.addEventListener('change', rotate)
-    document.addEventListener('focusin', update)
+    const handleFocusIn = () => update('focusin')
+    document.addEventListener('focusin', handleFocusIn)
     const handleFocusOut = () => {
-      setTimeout(update, 50)
+      setTimeout(() => update('focusout'), 50)
     }
     document.addEventListener('focusout', handleFocusOut)
     return () => {
-      viewport?.removeEventListener('resize', update)
-      window.removeEventListener('resize', update)
+      viewport?.removeEventListener('resize', handleResize)
+      window.removeEventListener('resize', handleResize)
       window.screen.orientation?.removeEventListener('change', rotate)
-      document.removeEventListener('focusin', update)
+      document.removeEventListener('focusin', handleFocusIn)
       document.removeEventListener('focusout', handleFocusOut)
     }
   }, [])
@@ -656,6 +688,12 @@ export function TaskTerminal({
     onRefresh()
     connectSocketRef.current()
   }, [onRefresh])
+
+  useEffect(() => {
+    if (!reconnectNonce) return
+    term.current?.clear()
+    handleReconnect()
+  }, [reconnectNonce, handleReconnect])
 
   // Handle active / online recovery
   const lastAutoRetry = useRef(0)
@@ -759,6 +797,10 @@ export function TaskTerminal({
         url.searchParams.set('cols', String(term.current.cols))
         url.searchParams.set('rows', String(term.current.rows))
       }
+      const requestedAccount = searchParams.get('account_id')
+      if (requestedAccount) {
+        url.searchParams.set('account_id', requestedAccount)
+      }
 
       const token = getAuthToken()
       const ws = new WebSocket(
@@ -781,11 +823,26 @@ export function TaskTerminal({
         }
       }, 15000)
 
+      ws.onopen = () => {
+        if (!disposed && socket.current === ws) {
+          everConnected.current = true
+          isReconnecting.current = false
+          retryCount.current = 0
+          setConnection('connected')
+          setNotice('')
+          setError('')
+        }
+      }
+
       ws.onmessage = (event) => {
         if (disposed || socket.current !== ws || !term.current) return
         const t = term.current
 
         if (event.data instanceof ArrayBuffer) {
+          if (typeof everConnected !== 'undefined') everConnected.current = true
+          if (typeof isReconnecting !== 'undefined') isReconnecting.current = false
+          if (typeof retryCount !== 'undefined') retryCount.current = 0
+          if (typeof setConnection === 'function') setConnection('connected')
           const sequence = ++outputSequence
           const rawBytes = new Uint8Array(event.data)
           if (typeof writeQueueRef !== 'undefined' && writeQueueRef.current && typeof streamDecoderRef !== 'undefined' && streamDecoderRef.current) {
@@ -897,6 +954,8 @@ export function TaskTerminal({
             !raw.includes('", "data": "}{') &&
             !raw.includes('{"type":')
           ) {
+            if (typeof everConnected !== 'undefined') everConnected.current = true
+            if (typeof setConnection === 'function') setConnection('connected')
             term.current?.write(raw)
           }
         }
@@ -1174,12 +1233,23 @@ export function TaskTerminal({
           ? new TerminalHelperTextareaInputFilter(() => terminal?.textarea)
           : null
 
-        // Prevent iOS Safari auto-zoom on textarea focus
+        // Prevent iOS Safari auto-zoom on textarea focus and position helper within viewport
         if (terminal.textarea) {
           terminal.textarea.style.fontSize = '16px'
           terminal.textarea.setAttribute('autocorrect', 'off')
           terminal.textarea.setAttribute('autocapitalize', 'none')
           terminal.textarea.setAttribute('spellcheck', 'false')
+          terminal.textarea.setAttribute('autocomplete', 'off')
+          terminal.textarea.setAttribute('inputmode', 'text')
+          terminal.textarea.setAttribute('enterkeyhint', 'send')
+          terminal.textarea.style.position = 'absolute'
+          terminal.textarea.style.top = '0px'
+          terminal.textarea.style.left = '0px'
+          terminal.textarea.style.width = '1px'
+          terminal.textarea.style.height = '1px'
+          terminal.textarea.style.opacity = '0.01'
+          terminal.textarea.style.pointerEvents = 'none'
+          terminal.textarea.style.zIndex = '0'
         }
 
         // Match Fural's single measured-cell path. Mixing fit() with a
@@ -1294,11 +1364,12 @@ export function TaskTerminal({
         const onTouchEnd = () => {
           if (!isTouchDragging && terminal) {
             // User did not drag: this was a short tap!
-            // Focus xterm helper textarea with preventScroll so soft keyboard opens cleanly
+            // Focus xterm helper textarea synchronously with preventScroll so soft keyboard opens cleanly on single tap
             const tapDuration = Date.now() - touchStartTime
             if (tapDuration < 450) {
-              setIsMobileKeyboardActive(true)
               if (terminal.textarea) {
+                terminal.textarea.setAttribute('inputmode', 'text')
+                terminal.textarea.setAttribute('enterkeyhint', 'send')
                 try {
                   terminal.textarea.focus({ preventScroll: true })
                 } catch {
@@ -1307,6 +1378,7 @@ export function TaskTerminal({
               } else {
                 terminal.focus()
               }
+              setIsMobileKeyboardActive(true)
               setTimeout(() => {
                 terminal?.scrollToBottom()
               }, 50)
@@ -1555,25 +1627,31 @@ export function TaskTerminal({
     retryCount.current > 0 &&
     !logs.current.length
 
+  const isInline = !controlsTarget || isFullscreen
+  const btnClass = isInline
+    ? 'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors'
+    : 'icon-action'
+
   const controls = (
     <div
       className={
         controlsTarget && !isFullscreen
           ? 'flex items-center gap-1'
-          : 'flex shrink-0 items-center justify-between gap-1.5 bg-background px-2 py-1'
+          : 'flex shrink-0 items-center justify-between gap-1.5 border-b border-border/40 bg-background/95 px-2.5 py-1 text-xs'
       }
     >
-      {/* Status indicator: only rendered standalone (e.g. fullscreen) because TaskSessionPage header already displays statusBadge */}
-      {(!controlsTarget || isFullscreen) && (
+      {/* Status indicator: only rendered in fullscreen, or when standalone without an external status badge */}
+      {(isFullscreen || (!controlsTarget && !hideStatus)) && (
         <div className="flex items-center gap-1.5 min-w-0">
           {isTaskActive && (connection === 'streaming' || connection === 'connected') ? (
-            <span
-              className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-2xs"
+            <Badge
+              variant="success"
+              className="gap-1.5 px-2 py-0.5 text-[11px] font-medium"
               role="status"
             >
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse task-pulse-subtle" />
               <span>{language === 'id' ? '• Berjalan' : '• Live'}</span>
-            </span>
+            </Badge>
           ) : (
             <span
               role="status"
@@ -1604,7 +1682,7 @@ export function TaskTerminal({
               className={
                 'mx-1 h-1.5 w-1.5 shrink-0 rounded-full ' +
                 (connection === 'connected' || connection === 'streaming'
-                  ? 'bg-emerald-500 animate-pulse'
+                  ? 'bg-emerald-500 animate-pulse task-pulse-subtle'
                   : connection === 'saved'
                     ? 'bg-muted-foreground'
                     : 'bg-amber-500')
@@ -1616,12 +1694,12 @@ export function TaskTerminal({
       )}
 
       {/* Action Toolbar: Clean Calm Design without redundant header clutter */}
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-1 ml-auto">
         {/* Detach / Popout Window */}
         {!isPopoutMode && (
           <button
             type="button"
-            className="icon-action text-muted-foreground hover:text-foreground hidden sm:inline-flex"
+            className={`${btnClass} text-muted-foreground hover:text-foreground hover:bg-muted/40 hidden sm:inline-flex`}
             aria-label={t('Open terminal in separate window')}
             title={t('Open terminal in separate window')}
             onClick={handlePopout}
@@ -1633,7 +1711,7 @@ export function TaskTerminal({
         {/* Mobile Keyboard Accessory Bar Toggle */}
         <button
           type="button"
-          className={`icon-action sm:hidden ${isMobileKeyboardActive ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground'}`}
+          className={`${btnClass} sm:hidden ${isMobileKeyboardActive ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'}`}
           aria-label={t('Toggle mobile keyboard')}
           title={t('Toggle mobile keyboard accessory keys')}
           onClick={() => {
@@ -1641,9 +1719,13 @@ export function TaskTerminal({
             setIsMobileKeyboardActive(next)
             if (next && term.current?.textarea) {
               term.current.textarea.setAttribute('inputmode', 'text')
+              term.current.textarea.setAttribute('enterkeyhint', 'send')
               try {
                 term.current.textarea.focus({ preventScroll: true })
               } catch {}
+            } else if (!next) {
+              term.current?.textarea?.blur()
+              term.current?.blur()
             }
           }}
         >
@@ -1651,20 +1733,22 @@ export function TaskTerminal({
         </button>
 
         {/* Toggle Composer button */}
-        <button
-          type="button"
-          className={`icon-action ${showComposer ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground'}`}
-          aria-label={t('Toggle input composer')}
-          title={t('Toggle input composer capsule')}
-          onClick={() => setShowComposer((prev) => !prev)}
-        >
-          <SquarePen className="h-3.5 w-3.5" />
-        </button>
+        {(isTaskActive || Boolean(activeSessionId || live?.session_id)) && (
+          <button
+            type="button"
+            className={`${btnClass} ${showComposer ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'}`}
+            aria-label={t('Toggle input composer')}
+            title={showComposer ? (language === 'id' ? 'Sembunyikan bar input' : 'Hide composer') : (language === 'id' ? 'Tampilkan bar input' : 'Show composer')}
+            onClick={() => setShowComposer((prev) => !prev)}
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+          </button>
+        )}
 
         {/* Fullscreen / Maximize toggle */}
         <button
           type="button"
-          className="icon-action text-muted-foreground hover:text-foreground"
+          className={`${btnClass} text-muted-foreground hover:text-foreground hover:bg-muted/40`}
           aria-label={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}
           title={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}
           onClick={() => setIsFullscreen((prev) => !prev)}
@@ -1682,7 +1766,7 @@ export function TaskTerminal({
           <summary
             aria-label={t('Terminal tools')}
             title={t('Terminal tools')}
-            className="icon-action cursor-pointer list-none text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden"
+            className={`${btnClass} cursor-pointer list-none text-muted-foreground hover:text-foreground hover:bg-muted/40 [&::-webkit-details-marker]:hidden`}
           >
             <MoreHorizontal className="h-4 w-4" />
           </summary>
@@ -1839,60 +1923,16 @@ export function TaskTerminal({
         : controls}
 
       {isPoppedOut && !isPopoutMode && (
-        <div className="flex shrink-0 items-center justify-between px-3 py-1.5 bg-muted/40 border-b border-border/50 text-xs text-muted-foreground select-none">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-            <span className="truncate">{t('Terminal aktif di jendela terpisah')}</span>
-          </div>
-          <button
-            type="button"
-            className="text-primary hover:underline text-xs shrink-0 ml-2 font-medium cursor-pointer"
-            onClick={handleReturnToMain}
-          >
-            {t('Tampilkan di sini')}
-          </button>
-        </div>
+        <TerminalPopoutBanner onReturnToMain={handleReturnToMain} t={t} />
       )}
 
       {showDisconnectBanner && (
-        <div
-          role="status"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <WifiOff className="h-4 w-4 shrink-0 text-amber-400" />
-            <div className="min-w-0 flex-1">
-              <p className="font-medium text-amber-200">
-                {connection === 'connecting'
-                  ? t('Reconnecting to terminal…')
-                  : t(
-                      'Terminal disconnected. The task is still running in the background.',
-                    )}
-              </p>
-              <p className="text-[11px] text-amber-300/80">
-                {connection === 'connecting'
-                  ? t('Connecting to active session…')
-                  : t('Auto-retry when tab becomes active')}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={connection === 'connecting'}
-            onClick={handleReconnect}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-black transition-colors hover:bg-amber-400 disabled:opacity-50"
-            aria-label={language === 'id' ? 'Sambungkan Ulang' : t('Reconnect')}
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${connection === 'connecting' ? 'animate-spin' : ''}`}
-            />
-            {connection === 'connecting'
-              ? t('Connecting…')
-              : language === 'id'
-                ? 'Sambungkan Ulang'
-                : t('Reconnect')}
-          </button>
-        </div>
+        <TerminalDisconnectBanner
+          connection={connection}
+          language={language}
+          onReconnect={handleReconnect}
+          t={t}
+        />
       )}
 
       {error && !showDisconnectBanner && (
@@ -2003,11 +2043,7 @@ export function TaskTerminal({
           onClearScreen={handleClear}
           onInterrupt={handleInterrupt}
           disabled={false}
-          className={
-            isMobileKeyboardActive
-              ? 'hidden sm:flex'
-              : 'pb-[max(0.75rem,env(safe-area-inset-bottom))]'
-          }
+          className="pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         />
       )}
 
@@ -2018,16 +2054,20 @@ export function TaskTerminal({
           onCopy={handleCopy}
           onPaste={handlePaste}
           onClear={handleClear}
-          onClose={() => setIsMobileKeyboardActive(false)}
+          onClose={() => {
+            setIsMobileKeyboardActive(false)
+            term.current?.textarea?.blur()
+            term.current?.blur()
+          }}
           disabled={false}
-          compact={false}
+          compact={Boolean(showComposer)}
           className="pb-[max(0.5rem,env(safe-area-inset-bottom))] border-t border-border/40 bg-[#18181b]"
         />
       )}
 
       <p className="sr-only">
         {activeSessionId || live?.session_id
-          ? 'Closing this view does not stop the task. Use Cancel session to stop execution.'
+          ? 'Closing this view does not stop the task. Use Stop session to stop execution.'
           : 'Saved output is bounded and redacted. This view does not start a process.'}
       </p>
     </section>

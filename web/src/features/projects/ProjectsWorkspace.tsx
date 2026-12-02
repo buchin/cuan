@@ -1,16 +1,38 @@
 import { ListSearch, ListTabs, ListTab, ListRowContent } from '../../components/layout/ListControls'
 import { ListCreateAction } from '../../components/layout/ListCreateAction'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Folder, FolderGit2, ChevronLeft, Archive, MoreHorizontal, Sparkles, Terminal, ExternalLink, Loader2 } from 'lucide-react'
 import type { Project, Task } from '../../api/types'
 import { tasksApi } from '../../api/tasks'
 import { agentsApi } from '../../api/agents'
 import { useLanguage } from '../../context/LanguageContext'
-import { TaskProgress, taskProgressModel } from '../../components/ui/TaskProgress'
+import { TaskProgress } from '../../components/ui/TaskProgress'
 import { ProjectIcon } from './ProjectIcon'
 import { ProjectWorkView } from './ProjectWorkView'
+import { ProjectActivityView } from './ProjectActivityView'
+import { ProjectDeploymentsView } from './ProjectDeploymentsView'
+
+function formatProjectActivity(item: Project, language: string): string {
+  const timestamp = item.updated_at || item.created_at
+  if (!timestamp) return ''
+  const parsed = Date.parse(timestamp)
+  if (!Number.isFinite(parsed)) return ''
+  const seconds = Math.max(0, Math.round((Date.now() - parsed) / 1000))
+  if (language === 'id') {
+    if (seconds < 60) return 'Baru saja'
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} mnt lalu`
+    if (seconds < 86400) return `${Math.floor(seconds / 3600)} jam lalu`
+    if (seconds < 604800) return `${Math.floor(seconds / 86400)} hari lalu`
+    return new Date(parsed).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' })
+  }
+  if (seconds < 60) return 'Just now'
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`
+  if (seconds < 604800) return `${Math.floor(seconds / 86400)}d ago`
+  return new Date(parsed).toLocaleDateString(language || 'en-US', { day: 'numeric', month: 'short' })
+}
 
 export function ProjectsWorkspace({
   projects,
@@ -38,12 +60,12 @@ export function ProjectsWorkspace({
   onArchiveProject?: (id: string, archived: boolean) => Promise<void>
   onNewTask?: () => void
 }) {
-  const { t } = useLanguage()
+  const { t, language } = useLanguage()
   const navigate = useNavigate()
   const location = useLocation()
   const pathSegments = location.pathname.split('/').filter(Boolean)
-  const repositoryView = pathSegments[2] === 'repository'
-  const environmentView = pathSegments[2] === 'environment'
+  const deploymentsView = pathSegments[2] === 'deployments'
+  const activityView = pathSegments[2] === 'tasks' || pathSegments[2] === 'activity'
   const [query, setQuery] = useState('')
   const [archived, setArchived] = useState(!!project?.is_archived)
   useEffect(() => {
@@ -53,11 +75,40 @@ export function ProjectsWorkspace({
   const [busy, setBusy] = useState(false)
   const [openingTerminalId, setOpeningTerminalId] = useState('')
   const [saveError, setSaveError] = useState('')
-  const visible = projects.filter(
-    (item) =>
-      !!item.is_archived === archived &&
-      item.name.toLowerCase().includes(query.toLowerCase().trim()),
-  )
+  const { activeCount, archivedCount } = useMemo(() => {
+    let active = 0
+    let arch = 0
+    for (const item of projects) {
+      if (item.is_archived) arch++
+      else active++
+    }
+    return { activeCount: active, archivedCount: arch }
+  }, [projects])
+
+  const visible = useMemo(() => {
+    const q = query.toLowerCase().trim()
+    return projects
+      .filter(
+        (item) =>
+          !!item.is_archived === archived &&
+          (!q || item.name.toLowerCase().includes(q)),
+      )
+      .sort((a, b) => {
+        // 1. Projects with active / queued tasks first
+        const aActive = (a.task_progress?.active || 0) + (a.task_progress?.queued || 0)
+        const bActive = (b.task_progress?.active || 0) + (b.task_progress?.queued || 0)
+        if (aActive > 0 && bActive === 0) return -1
+        if (bActive > 0 && aActive === 0) return 1
+
+        // 2. Latest updated_at (or created_at)
+        const aTime = Date.parse(a.updated_at || a.created_at || '') || 0
+        const bTime = Date.parse(b.updated_at || b.created_at || '') || 0
+        if (bTime !== aTime) return bTime - aTime
+
+        // 3. Alphabetical tie-breaker
+        return (a.name || '').localeCompare(b.name || '')
+      })
+  }, [projects, archived, query])
   async function archive() {
     if (!project || !onArchiveProject || busy) return
     if (
@@ -126,12 +177,15 @@ export function ProjectsWorkspace({
           ? project
           : projects.find((p) => p.id === projId)
       const projName = targetProj?.name || 'Workspace'
+      const terminalTitle = `Terminal · ${projName}`
 
       // 1. Reconnect to an existing dedicated project terminal task in memory if available
       let targetTask = tasks.find(
         (item) =>
           (item.project_id === projId || item.project_ids?.includes(projId)) &&
-          item.title.startsWith('Terminal ·'),
+          item.title.startsWith('Terminal ·') &&
+          item.title === terminalTitle &&
+          (item.status as string) !== 'cancelled',
       )
 
       // 2. Query API if not cached in memory (without restrictive status filter so any previous terminal task is reused)
@@ -139,18 +193,20 @@ export function ProjectsWorkspace({
         try {
           const res = await tasksApi.page({
             project_id: projId,
-            search: 'Terminal ·',
+            search: terminalTitle,
             page_size: 20,
           })
           targetTask = res.tasks.find((item) =>
-            item.title.startsWith('Terminal ·'),
+            item.title.startsWith('Terminal ·') &&
+            item.title === terminalTitle &&
+            (item.status as string) !== 'cancelled',
           )
         } catch {}
       }
 
-      // 3. Create dedicated terminal task if none exists yet
-      let assignedAgentId = 'default'
-      if (!targetTask) {
+      // 3. Resolve active agent and create dedicated terminal task if none exists yet
+      let assignedAgentId = targetTask?.assignee_id || (targetTask as any)?.assigned_agent || ''
+      if (!assignedAgentId) {
         try {
           const agentList = await agentsApi.list()
           const available = agentList.filter(
@@ -161,28 +217,40 @@ export function ProjectsWorkspace({
             available[0]
           if (selected) assignedAgentId = selected.id
         } catch {}
+      }
 
+      if (!targetTask) {
         targetTask = await tasksApi.create({
-          title: `Terminal · ${projName}`,
+          title: terminalTitle,
+          project_id: projId,
           project_ids: [projId],
           description: `Interactive terminal workspace session with AI agent for ${projName}.`,
           assignee_id: assignedAgentId,
         })
       }
 
-      try {
-        localStorage.setItem('cuan_terminal_pin', 'true')
-        localStorage.setItem(
-          'cuan-task-launch:' + targetTask.id,
-          JSON.stringify({
-            request_id: crypto.randomUUID(),
-            agent_id: assignedAgentId,
-            runner_id: 'local_terminal',
-          }),
-        )
-      } catch {}
+      let targetSessionId = targetTask.latest_attempt?.id || 'latest'
+      const isTaskActive = targetTask.status === 'doing' || targetTask.latest_attempt?.status === 'running'
+      if (!isTaskActive) {
+        const launchPayload = {
+          request_id: crypto.randomUUID(),
+          agent_id: assignedAgentId,
+          runner_id: 'local_terminal',
+        }
+        try {
+          localStorage.setItem('cuan_terminal_pin', 'true')
+          localStorage.setItem('cuan-task-launch:' + targetTask.id, JSON.stringify(launchPayload))
+        } catch {}
 
-      const targetSessionId = targetTask.latest_attempt?.id || 'latest'
+        try {
+          const runRes = await tasksApi.runAgent(targetTask.id, launchPayload)
+          if (runRes.attempt?.id) {
+            targetSessionId = runRes.attempt.id
+          }
+        } catch (err) {
+          console.warn('Direct runAgent attempt fallback to session route:', err)
+        }
+      }
 
       if (popout) {
         const popoutUrl = `/tasks/${encodeURIComponent(targetTask.id)}/sessions/${encodeURIComponent(targetSessionId)}?terminal=open&popout=true`
@@ -216,37 +284,81 @@ export function ProjectsWorkspace({
     >
       <aside
         aria-label={t('Project list')}
-        className={`min-h-0 w-full min-w-0 flex-col min-[1200px]:w-72 min-[1200px]:shrink-0 min-[1200px]:border-r ${project ? 'hidden min-[1200px]:flex' : 'flex'}`}
+        className={`min-h-0 w-full min-w-0 flex-col min-[1200px]:w-80 min-[1200px]:shrink-0 min-[1200px]:border-r ${project ? 'hidden min-[1200px]:flex' : 'flex'}`}
       >
         <div className="shrink-0 border-b border-border/40 px-4 pt-4">
           <ListCreateAction label="New project" kind="projects" onClick={onNewProject} />
           <ListSearch aria-label={t('Search projects')} placeholder={t('Search projects…')} value={query} onChange={event => setQuery(event.target.value)} />
           <ListTabs className="mt-3 border-b-0" aria-label={t('Project filters')}>
-            {[false,true].map(value => <ListTab key={String(value)} selected={archived===value} count={projects.filter(item=>!!item.is_archived===value).length} onClick={()=>setArchived(value)}>{t(value?'Archived':'Active')}</ListTab>)}
+            {[false, true].map(value => (
+              <ListTab
+                key={String(value)}
+                selected={archived === value}
+                count={value ? archivedCount : activeCount}
+                onClick={() => setArchived(value)}
+              >
+                {t(value ? 'Archived' : 'Active')}
+              </ListTab>
+            ))}
           </ListTabs>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
-          {visible.map((item) => (
-            <ItemActions key={item.id} label={item.name} actions={[
-              { label: 'Open project', run: () => navigate('/projects/' + encodeURIComponent(item.id) + '/settings') },
-              { label: 'Activity', run: () => navigate('/projects/' + encodeURIComponent(item.id) + '/tasks') },
-              { label: 'Terminal', run: () => void handleOpenProjectTerminal(item.id) },
-              { label: 'Copy link', run: () => copyItemLink('/projects/' + encodeURIComponent(item.id) + '/settings') },
-              ...(onArchiveProject ? [{ label: item.is_archived ? 'Restore project' : 'Archive project', run: () => onArchiveProject(item.id, !item.is_archived) }] : []),
-            ]}>
-            <div data-project-row className="relative">
-            <Link
-              key={item.id}
-              to={`/projects/${encodeURIComponent(item.id)}/settings`}
-              aria-current={project?.id === item.id ? 'page' : undefined}
-              className={`project-list-row group flex rounded-lg min-h-[4.5rem] items-center gap-3 px-3 py-2.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${project?.id === item.id ? 'bg-accent' : ''}`}
-            >
-              <ListRowContent leading={<ProjectIcon repoUrl={item.repo_url} />} title={<span className={`block truncate ${taskProgressModel(item.task_progress || {}) ? 'pl-9' : ''}`}>{item.name}</span>} description={String(item.metadata?.cuan_settings?.goal || '') || (item.repo_url ? t('GitHub connected') : t('No repository needed'))} />
-            </Link>
-            <div className="absolute left-[50px] top-1 z-10"><TaskProgress {...item.task_progress} /></div>
-            </div>
-            </ItemActions>
-          ))}
+          {visible.map((item) => {
+            const hasProgress = Boolean(
+              item.task_progress &&
+                ((item.task_progress.active || 0) > 0 ||
+                  (item.task_progress.queued || 0) > 0 ||
+                  (item.task_progress.review || 0) > 0 ||
+                  (item.task_progress.blocked || 0) > 0)
+            )
+            return (
+              <ItemActions key={item.id} label={item.name} actions={[
+                { label: 'Open project', run: () => navigate('/projects/' + encodeURIComponent(item.id) + '/tasks') },
+                { label: 'Settings', run: () => navigate('/projects/' + encodeURIComponent(item.id) + '/settings') },
+                { label: 'Terminal', run: () => void handleOpenProjectTerminal(item.id) },
+                { label: 'Copy link', run: () => copyItemLink('/projects/' + encodeURIComponent(item.id) + '/tasks') },
+                ...(onArchiveProject ? [{ label: item.is_archived ? 'Restore project' : 'Archive project', run: () => onArchiveProject(item.id, !item.is_archived) }] : []),
+              ]}>
+                <div data-project-row className={`group flex rounded-lg min-h-[4.5rem] items-center transition-colors ${project?.id === item.id ? 'bg-accent' : ''}`}>
+                  <Link
+                    key={item.id}
+                    to={`/projects/${encodeURIComponent(item.id)}/tasks`}
+                    aria-current={project?.id === item.id ? 'page' : undefined}
+                    className="project-list-row flex-1 min-w-0 flex items-center gap-3 px-3 py-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
+                  >
+                    <ListRowContent
+                      leading={<ProjectIcon repoUrl={item.repo_url} />}
+                      title={<span className="block truncate font-medium text-foreground">{item.name}</span>}
+                      description={formatProjectActivity(item, language)}
+                    />
+                  </Link>
+                  {hasProgress && (
+                    <div className="shrink-0 pr-1">
+                      <TaskProgress {...item.task_progress} />
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    disabled={Boolean(openingTerminalId)}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      e.preventDefault()
+                      void handleOpenProjectTerminal(item.id)
+                    }}
+                    className={`icon-action text-muted-foreground hover:text-foreground shrink-0 transition-colors ${openingTerminalId === item.id ? 'inline-flex' : 'hidden group-hover:inline-flex group-focus-within:inline-flex'}`}
+                    title={t('Open terminal for this project')}
+                    aria-label={t('Open terminal for this project')}
+                  >
+                    {openingTerminalId === item.id ? (
+                      <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+                    ) : (
+                      <Terminal className="h-4 w-4 text-muted-foreground hover:text-foreground transition-colors" />
+                    )}
+                  </button>
+                </div>
+              </ItemActions>
+            )
+          })}
           {(error || saveError) && !project && (
             <div role="alert" className="p-3 text-sm">
               <p>{t(error || saveError)}</p>
@@ -292,7 +404,13 @@ export function ProjectsWorkspace({
                 ) : (
                   <Folder className="h-4 w-4 text-muted-foreground shrink-0" />
                 )}
-                <TaskProgress {...project.task_progress} />
+                {Boolean(
+                  project.task_progress &&
+                    ((project.task_progress.active || 0) > 0 ||
+                      (project.task_progress.queued || 0) > 0 ||
+                      (project.task_progress.review || 0) > 0 ||
+                      (project.task_progress.blocked || 0) > 0)
+                ) && <TaskProgress {...project.task_progress} />}
                 <h2 className="truncate text-sm font-semibold">
                   {project.name}
                 </h2>
@@ -311,9 +429,9 @@ export function ProjectsWorkspace({
                   title={t('Open terminal for this project')}
                 >
                   {openingTerminalId === project.id ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-500" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
                   ) : (
-                    <Terminal className="h-3.5 w-3.5 text-emerald-500" />
+                    <Terminal className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground transition-colors" />
                   )}
                   <span>
                     {openingTerminalId === project.id ? t('Opening…') : t('Terminal')}
@@ -339,17 +457,16 @@ export function ProjectsWorkspace({
                 </details>
               </div>
             </div>}
-            {!taskId && <nav aria-label={t('Project navigation')} className="flex shrink-0 gap-5 border-b bg-transparent px-4 sm:px-5">
+            {!taskId && <nav aria-label={t('Project navigation')} className="flex shrink-0 gap-5 border-b bg-transparent px-4 sm:px-5 overflow-x-auto no-scrollbar scrollbar-none">
               {[
-                {label: 'Settings', path: 'settings', active: !!settingsContent && !repositoryView && !environmentView},
-                {label: 'Environment', path: 'environment', active: !!settingsContent && environmentView},
-                ...(project.id !== 'default' ? [{label: 'Repository', path: 'repository', active: !!settingsContent && repositoryView}] : []),
-                {label: 'Activity', path: 'tasks', active: !settingsContent}
+                {label: 'Activity', path: 'tasks', active: activityView || (!settingsContent && !deploymentsView)},
+                {label: 'Deployments', path: 'deployments', active: deploymentsView},
+                {label: 'Settings', path: 'settings', active: !!settingsContent && !deploymentsView}
               ].map(item => <Link
                 key={item.path}
                 to={`/projects/${encodeURIComponent(project.id)}/${item.path}`}
                 aria-current={item.active ? 'page' : undefined}
-                className={`inline-flex min-h-11 items-center border-b-2 text-sm bg-transparent transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring ${item.active ? 'border-primary font-medium text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+                className={`inline-flex min-h-11 items-center border-b-2 text-sm bg-transparent transition-colors shrink-0 whitespace-nowrap focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring ${item.active ? 'border-primary font-medium text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
               >{t(item.label)}</Link>)}
             </nav>}
             {saveError && (
@@ -358,15 +475,27 @@ export function ProjectsWorkspace({
               </p>
             )}
             <div className={`min-h-0 flex-1 ${settingsContent ? 'overflow-y-auto' : 'overflow-hidden'}`}>
-              {settingsContent || <ProjectWorkView
-                project={project}
-                tasks={tasks}
-                taskId={taskId}
-                sessionId={sessionId}
-                loading={loading}
-                error={error}
-                onRetry={onRetry}
-              />}
+              {settingsContent || (deploymentsView ? (
+                <ProjectDeploymentsView
+                  project={project}
+                  onRetry={onRetry}
+                />
+              ) : taskId ? (
+                <ProjectWorkView
+                  project={project}
+                  tasks={tasks}
+                  taskId={taskId}
+                  sessionId={sessionId}
+                  loading={loading}
+                  error={error}
+                  onRetry={onRetry}
+                />
+              ) : (
+                <ProjectActivityView
+                  project={project}
+                  onRetry={onRetry}
+                />
+              ))}
             </div>
           </>
         ) : (

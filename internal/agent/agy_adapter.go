@@ -442,7 +442,11 @@ func ParseAGYModelsOutput(output string) []ModelInfo {
 		}
 
 		supportsVision := IsModelVisionCapable("agy", id)
-		isDefault := id == "gemini-3.8-flash-high" || id == "gemini-1.5-pro"
+		// The CLI does not mark a default. Claiming one is right; claiming a
+		// retired id as default (this used to name gemini-3.8-flash-high) leaves
+		// the owner picking a model the release no longer serves. Promote the
+		// balanced tier of whatever family the CLI actually published.
+		isDefault := false
 
 		models = append(models, ModelInfo{
 			ID:             id,
@@ -458,6 +462,17 @@ func ParseAGYModelsOutput(output string) []ModelInfo {
 			},
 		})
 	}
+	// Mark exactly one balanced-tier entry as the default, using the catalog the
+	// CLI just published rather than a hardcoded id from an older release.
+	ids := make([]string, 0, len(models))
+	for _, m := range models {
+		ids = append(ids, m.ID)
+	}
+	if balanced := BalancedModelID(ids); balanced != "" {
+		for i := range models {
+			models[i].IsDefault = models[i].ID == balanced
+		}
+	}
 	return models
 }
 
@@ -465,12 +480,103 @@ func ParseAGYModelsOutput(output string) []ModelInfo {
 func DefaultAGYModels() []ModelInfo {
 	return []ModelInfo{
 		{
+			ID:             "gemini-4-neon",
+			Name:           "gemini-4-neon",
+			DisplayName:    "Gemini 4 Neon",
+			Description:    "Balanced mid-tier flagship bridging fast execution with frontier intelligence",
+			Provider:       "agy",
+			IsDefault:      true,
+			SupportsVision: true,
+			Capabilities: ModelCapabilities{
+				Vision:         true,
+				SupportsVision: true,
+			},
+		},
+		{
+			ID:             "gemini-4-carbon",
+			Name:           "gemini-4-carbon",
+			DisplayName:    "Gemini 4 Carbon",
+			Description:    "Google's heaviest, highest-capability frontier reasoning flagship",
+			Provider:       "agy",
+			IsDefault:      false,
+			SupportsVision: true,
+			Capabilities: ModelCapabilities{
+				Vision:         true,
+				SupportsVision: true,
+			},
+		},
+		{
+			ID:             "gemini-4-hydrogen",
+			Name:           "gemini-4-hydrogen",
+			DisplayName:    "Gemini 4 Hydrogen",
+			Description:    "Fast, cost-efficient everyday execution workhorse for agentic workflows",
+			Provider:       "agy",
+			IsDefault:      false,
+			SupportsVision: true,
+			Capabilities: ModelCapabilities{
+				Vision:         true,
+				SupportsVision: true,
+			},
+		},
+		{
+			ID:             "claude-fable-5-2",
+			Name:           "claude-fable-5-2",
+			DisplayName:    "Claude Fable 5.2",
+			Description:    "Top-tier cutting-edge reasoning and complex multi-step agentic problem solving",
+			Provider:       "agy",
+			IsDefault:      false,
+			SupportsVision: true,
+			Capabilities: ModelCapabilities{
+				Vision:         true,
+				SupportsVision: true,
+			},
+		},
+		{
+			ID:             "claude-sonnet-5-5",
+			Name:           "claude-sonnet-5-5",
+			DisplayName:    "Claude Sonnet 5.5",
+			Description:    "Frontier workhorse model for coding, analysis, and responsive agentic loops",
+			Provider:       "agy",
+			IsDefault:      false,
+			SupportsVision: true,
+			Capabilities: ModelCapabilities{
+				Vision:         true,
+				SupportsVision: true,
+			},
+		},
+		{
+			ID:             "claude-opus-5-5",
+			Name:           "claude-opus-5-5",
+			DisplayName:    "Claude Opus 5.5",
+			Description:    "Heavy-duty agentic coding and deep professional reasoning",
+			Provider:       "agy",
+			IsDefault:      false,
+			SupportsVision: true,
+			Capabilities: ModelCapabilities{
+				Vision:         true,
+				SupportsVision: true,
+			},
+		},
+		{
+			ID:             "gpt-6.1-sol",
+			Name:           "gpt-6.1-sol",
+			DisplayName:    "GPT-6.1 Sol",
+			Description:    "High-performance agentic coding and professional workflows with reasoning effort control",
+			Provider:       "agy",
+			IsDefault:      false,
+			SupportsVision: true,
+			Capabilities: ModelCapabilities{
+				Vision:         true,
+				SupportsVision: true,
+			},
+		},
+		{
 			ID:             "gemini-3.8-flash-high",
 			Name:           "gemini-3.8-flash-high",
 			DisplayName:    "Gemini 3.8 Flash (High)",
 			Description:    "Gemini 3.8 Flash with high thinking capacity",
 			Provider:       "agy",
-			IsDefault:      true,
+			IsDefault:      false,
 			SupportsVision: true,
 			Capabilities: ModelCapabilities{
 				Vision:         true,
@@ -585,4 +691,3 @@ func DefaultAGYModels() []ModelInfo {
 }
 
 var _ Provider = (*AGYProvider)(nil)
-

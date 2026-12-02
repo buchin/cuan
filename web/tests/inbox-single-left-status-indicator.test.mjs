@@ -37,12 +37,7 @@ test('DoD 1: Indikator status percakapan dan task terintegrasi rapi pada sudut a
   )
 })
 
-test('DoD 2: Percakapan biasa tanpa task menampilkan ring terbuka (○) saat aktif dan centang (✓) saat resolved', () => {
-  // Unresolved without tasks renders Circle (○)
-  assert.ok(
-    subPanelSource.includes('<Circle className="h-4 w-4" strokeWidth={1.5} />'),
-    'Active conversation without tasks must render open ring Circle with strokeWidth 1.5'
-  )
+test('DoD 2: Percakapan biasa tanpa task bersih tanpa visual noise saat idle dan centang (✓) saat resolved', () => {
   // Resolved renders CheckCircle2 (✓)
   assert.ok(
     subPanelSource.includes('<CheckCircle2 className="h-4 w-4" strokeWidth={2} />'),
@@ -100,11 +95,16 @@ test('DoD 4: Animasi pulsating lama di sisi kanan dihilangkan secara tuntas; sis
   )
 })
 
-test('DoD 5: Saat task berstatus working, indikator kiri beranimasi subtle breathing pulse yang halus dan tidak mencolok', () => {
-  // Checks task-pulse-subtle conditional class when isWorking is true
+test('DoD 5: Saat task berstatus working, badge avatar menampilkan pulsating dot beranimasi halus menggantikan ring pie', () => {
+  // Checks StatusDot rendering on avatar badge when isWorking is true
   assert.ok(
-    subPanelSource.includes('isWorking && "task-pulse-subtle"'),
-    'Left pie indicator applies task-pulse-subtle when task is working'
+    subPanelSource.includes('isWorking ? (') &&
+      subPanelSource.includes('<StatusDot status="working"'),
+    'Left avatar badge renders StatusDot with working status when task is working'
+  )
+  assert.ok(
+    !subPanelSource.includes('isWorking && (\n                <StatusDot'),
+    'Conversation title row is clean of redundant StatusDot'
   )
   // Check CSS definition of task-subtle-pulse keyframes and duration ~2s
   assert.ok(

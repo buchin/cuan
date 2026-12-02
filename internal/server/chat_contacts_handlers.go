@@ -15,6 +15,7 @@ type ChatContact struct {
 	ResolutionObservedAt time.Time  `json:"resolution_observed_at"`
 	Resolved             bool       `json:"resolved"`
 	ResolvedAt           *time.Time `json:"resolved_at,omitempty"`
+	OnlySystemNotices    bool       `json:"only_system_notices,omitempty"`
 	ContactID            string     `json:"contact_id,omitempty"`
 	AgentID              string     `json:"agent_id,omitempty"`
 	AgentName            string     `json:"agent_name,omitempty"`
@@ -27,6 +28,9 @@ type ChatContact struct {
 	Product              string     `json:"product,omitempty"`
 	GuestUUID            string     `json:"guest_uuid,omitempty"`
 	ConversationID       string     `json:"conversation_id"`
+	ActorType            string     `json:"actor_type,omitempty"`
+	ActorHandle          string     `json:"actor_handle,omitempty"`
+	CreatedByTaskID      string     `json:"created_by_task_id,omitempty"`
 	UnreadCount          int        `json:"unread_count"`
 	LastMessage          string     `json:"last_message,omitempty"`
 	LastMessageAt        time.Time  `json:"last_message_at,omitempty"`
@@ -51,8 +55,6 @@ type ChatContact struct {
 
 // GET /api/v1/chat/contacts
 func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Request) {
-	inboxRoomResolutionMu.Lock()
-	defer inboxRoomResolutionMu.Unlock()
 	s.ensureDefaultAgentRooms(r.Context())
 
 	typeFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type")))
@@ -76,7 +78,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		cutoff, _ := time.Parse(time.RFC3339Nano, state.ReadAt)
 		count := 0
 		for _, message := range messages {
-			if internalInboxReviewInput(message) || !message.CreatedAt.After(cutoff) {
+			if internalInboxReviewInput(message) || isSystemLifecycleNotice(message) || !message.CreatedAt.After(cutoff) {
 				continue
 			}
 			if isAgent {
@@ -100,6 +102,29 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	}
 	contacts := make([]ChatContact, 0)
 
+	// Single batch load of rooms and recent messages to eliminate N+1 query storms
+	var allRooms []db.ProjectRoom
+	var allMessages map[string][]db.ProjectMessage
+	roomsByTopic := make(map[string]string)
+	roomsByTitle := make(map[string]string)
+	roomsByID := make(map[string]db.ProjectRoom)
+	if s.projectStudioRepo != nil {
+		allRooms, _ = s.projectStudioRepo.ListAllRooms(r.Context())
+		allMessages, _ = s.projectStudioRepo.ListRecentMessages(r.Context(), 5)
+		for i := range allRooms {
+			roomsByID[allRooms[i].ID] = allRooms[i]
+			if allRooms[i].Topic != "" && roomsByTopic[allRooms[i].Topic] == "" {
+				roomsByTopic[allRooms[i].Topic] = allRooms[i].ID
+			}
+			if allRooms[i].Title != "" && roomsByTitle[allRooms[i].Title] == "" {
+				roomsByTitle[allRooms[i].Title] = allRooms[i].ID
+			}
+		}
+	}
+	if allMessages == nil {
+		allMessages = make(map[string][]db.ProjectMessage)
+	}
+
 	// Count active tasks and total tasks per conversation room
 	counts, err := s.readTaskCounts(r.Context())
 	if err != nil {
@@ -109,6 +134,9 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	resolutionObserved := map[string]time.Time{}
 	observeResolution := func(id string, messages []db.ProjectMessage) {
 		for _, message := range messages {
+			if internalInboxReviewInput(message) || isSystemLifecycleNotice(message) {
+				continue
+			}
 			if message.CreatedAt.After(resolutionObserved[id]) {
 				resolutionObserved[id] = message.CreatedAt
 			}
@@ -123,119 +151,131 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		return 0, 0, 0, 0, 0, 0, 0
 	}
 
-	if typeFilter != "customers" {
-		// Include any agents from s.agentRepo that are active and not already included
-		if s.agentRepo != nil {
-			if dbAgents, err := s.agentRepo.ListAgents(r.Context(), db.AgentFilter{Status: db.AgentStatusActive}); err == nil {
-				hasCuanAgent := false
-				for _, a := range dbAgents {
-					if a.Enabled && (a.ID == db.AgentIDCuan || a.Name == db.DefaultAgentHandle) {
-						hasCuanAgent = true
-						break
-					}
-				}
-				for _, a := range dbAgents {
-					if !a.Enabled {
-						continue
-					}
-					// Single Agent Facade: when @cuan is active, hide internal legacy agents from contacts list
-					if hasCuanAgent && isLegacyInternalAgent(a.ID) && a.ID != db.AgentIDCuan {
-						continue
-					}
-					roomID := ""
-					lastMsg := "No conversations yet."
-					lastAt := a.UpdatedAt
-					unread := 0
-					if s.projectStudioRepo != nil {
-						if allRooms, err := s.projectStudioRepo.ListAllRooms(r.Context()); err == nil {
-							for _, rm := range allRooms {
-								if rm.Topic == "agent:"+a.ID || rm.Title == a.Name {
-									roomID = rm.ID
-									break
-								}
-							}
-						}
-						if roomID == "" {
-							deterministicID := db.GenerateDeterministicUUID("agent", a.ID)
-							for _, candidateID := range []string{deterministicID, "contact_" + a.ID, a.ID} {
-								if msgs, _ := s.projectStudioRepo.ListMessagesByRoomID(r.Context(), candidateID); len(msgs) > 0 {
-									roomID = candidateID
-									break
-								}
-							}
-						}
-						if roomID != "" {
-							if msgs, _ := s.projectStudioRepo.ListMessagesByRoomID(r.Context(), roomID); len(msgs) > 0 {
-								observeResolution(roomID, msgs)
-								msgs = visibleInboxMessages(msgs)
-								if len(msgs) > 0 {
-									lastMsg = msgs[len(msgs)-1].Content
-									lastAt = msgs[len(msgs)-1].CreatedAt
-									unread = countUnread(roomID, msgs, true)
-								}
-							}
-						}
-					}
-					hasRoom := roomID != ""
-					if roomID == "" {
-						// Deterministic room UUID for registered agent without pre-creating empty rooms
-						roomID = db.GenerateDeterministicUUID("agent", a.ID)
-					}
-					tc, at, qt, dt, ft, rt, ct := getRoomTaskCounts(roomID, "contact_"+a.ID, a.ID)
-					c := ChatContact{
-						ID:      "contact_" + a.ID,
-						AgentID: a.ID, AgentName: a.Name,
-						Type:           "agent",
-						Name:           a.Name,
-						Avatar:         a.Avatar,
-						Status:         "idle",
-						ConversationID: roomID,
-						UnreadCount:    unread,
-						LastMessage:    attachmentPreview(lastMsg),
-						LastMessageAt:  lastAt,
-						UpdatedAt:      lastAt,
-						HasMessages:    hasRoom,
-						MessageCount:   0,
-						IsOnline:       true,
-						TaskCount:      tc,
-						ActiveTasks:    at,
-						QueuedTasks:    qt,
-						DoneTasks:      dt,
-						FailedTasks:    ft,
-						CanceledTasks:  ct,
-						ReviewTasks:    rt,
-					}
-					contacts = append(contacts, c)
+	var activeAgentsByID map[string]*db.Agent
+	var cuanAgent *db.Agent
+	var dbAgents []db.Agent
+	if typeFilter != "customers" && s.agentRepo != nil {
+		if loaded, err := s.agentRepo.ListAgents(r.Context(), db.AgentFilter{Status: db.AgentStatusActive}); err == nil {
+			dbAgents = loaded
+			activeAgentsByID = make(map[string]*db.Agent, len(dbAgents))
+			for i := range dbAgents {
+				a := &dbAgents[i]
+				activeAgentsByID[a.ID] = a
+				if a.Enabled && (a.ID == db.AgentIDCuan || a.Name == db.DefaultAgentHandle) {
+					cuanAgent = a
 				}
 			}
 		}
 	}
 
-	if typeFilter != "customers" && s.projectStudioRepo != nil && s.agentRepo != nil {
-		if rooms, err := s.projectStudioRepo.ListAllRooms(r.Context()); err == nil {
-			for _, room := range rooms {
-				if !strings.HasPrefix(room.Topic, "agent-topic:") {
-					continue
-				}
-				a, err := s.agentRepo.GetAgentByID(r.Context(), roomAgentID(room.Topic))
-				if err != nil || a == nil || !a.Enabled {
-					continue
-				}
-				last := "No messages yet."
-				at := room.UpdatedAt
-				unread := 0
-				if messages, err := s.projectStudioRepo.ListMessagesByRoomID(r.Context(), room.ID); err == nil && len(messages) > 0 {
-					observeResolution(room.ID, messages)
-					messages = visibleInboxMessages(messages)
-					if len(messages) > 0 {
-						last = messages[len(messages)-1].Content
-						at = messages[len(messages)-1].CreatedAt
-						unread = countUnread(room.ID, messages, true)
+	if typeFilter != "customers" && len(dbAgents) > 0 {
+		hasCuanAgent := cuanAgent != nil
+		for _, a := range dbAgents {
+			if !a.Enabled {
+				continue
+			}
+			// Single Agent Facade: when @cuan is active, hide internal legacy agents from contacts list
+			if hasCuanAgent && isLegacyInternalAgent(a.ID) && a.ID != db.AgentIDCuan {
+				continue
+			}
+			roomID := ""
+			lastMsg := "No conversations yet."
+			lastAt := a.UpdatedAt
+			unread := 0
+			if id, ok := roomsByTopic["agent:"+a.ID]; ok {
+				roomID = id
+			} else if id, ok := roomsByTitle[a.Name]; ok {
+				roomID = id
+			}
+			if roomID == "" {
+				deterministicID := db.GenerateDeterministicUUID("agent", a.ID)
+				for _, candidateID := range []string{deterministicID, "contact_" + a.ID, a.ID} {
+					if len(allMessages[candidateID]) > 0 {
+						roomID = candidateID
+						break
 					}
 				}
-				tc, activeCnt, queuedCnt, doneCnt, failedCnt, reviewCnt, canceledCnt := getRoomTaskCounts(room.ID, "topic_"+room.ID, room.Topic)
-				contacts = append(contacts, ChatContact{ID: "topic_" + room.ID, AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, UnreadCount: unread, LastMessage: attachmentPreview(last), LastMessageAt: at, UpdatedAt: at, HasMessages: true, MessageCount: 1, IsOnline: true, TaskCount: tc, ActiveTasks: activeCnt, QueuedTasks: queuedCnt, DoneTasks: doneCnt, FailedTasks: failedCnt, ReviewTasks: reviewCnt, CanceledTasks: canceledCnt})
 			}
+			if roomID != "" {
+				if msgs := allMessages[roomID]; len(msgs) > 0 {
+					observeResolution(roomID, msgs)
+					msgs = visibleInboxMessages(msgs)
+					if len(msgs) > 0 {
+						if p := clientPreviewMessage(msgs); p != nil {
+							lastMsg = p.Content
+							lastAt = p.CreatedAt
+						} else {
+							lastMsg = msgs[len(msgs)-1].Content
+							lastAt = msgs[len(msgs)-1].CreatedAt
+						}
+						unread = countUnread(roomID, msgs, true)
+					}
+				}
+			}
+			hasRoom := roomID != ""
+			if roomID == "" {
+				// Deterministic room UUID for registered agent without pre-creating empty rooms
+				roomID = db.GenerateDeterministicUUID("agent", a.ID)
+			}
+			tc, at, qt, dt, ft, rt, ct := getRoomTaskCounts(roomID, "contact_"+a.ID, a.ID)
+			c := ChatContact{
+				ID:      "contact_" + a.ID,
+				AgentID: a.ID, AgentName: a.Name,
+				Type:           "agent",
+				Name:           a.Name,
+				Avatar:         a.Avatar,
+				Status:         "idle",
+				ConversationID: roomID,
+				UnreadCount:    unread,
+				LastMessage:    attachmentPreview(lastMsg),
+				LastMessageAt:  lastAt,
+				UpdatedAt:      lastAt,
+				HasMessages:    hasRoom,
+				MessageCount:   0,
+				IsOnline:       true,
+				TaskCount:      tc,
+				ActiveTasks:    at,
+				QueuedTasks:    qt,
+				DoneTasks:      dt,
+				FailedTasks:    ft,
+				CanceledTasks:  ct,
+				ReviewTasks:    rt,
+			}
+			contacts = append(contacts, c)
+		}
+	}
+
+	if typeFilter != "customers" && len(allRooms) > 0 && activeAgentsByID != nil {
+		for _, room := range allRooms {
+			if !strings.HasPrefix(room.Topic, "agent-topic:") {
+				continue
+			}
+			a := activeAgentsByID[roomAgentID(room.Topic)]
+			if a == nil || !a.Enabled {
+				a = cuanAgent
+				if a == nil || !a.Enabled {
+					continue
+				}
+			}
+			last := "No messages yet."
+			at := room.UpdatedAt
+			unread := 0
+			if messages := allMessages[room.ID]; len(messages) > 0 {
+				observeResolution(room.ID, messages)
+				messages = visibleInboxMessages(messages)
+				if len(messages) > 0 {
+					if p := clientPreviewMessage(messages); p != nil {
+						last = p.Content
+						at = p.CreatedAt
+					} else {
+						last = messages[len(messages)-1].Content
+						at = messages[len(messages)-1].CreatedAt
+					}
+					unread = countUnread(room.ID, messages, true)
+				}
+			}
+			tc, activeCnt, queuedCnt, doneCnt, failedCnt, reviewCnt, canceledCnt := getRoomTaskCounts(room.ID, "topic_"+room.ID, room.Topic)
+			contacts = append(contacts, ChatContact{ID: "topic_" + room.ID, AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, ActorType: room.ActorType, ActorHandle: room.ActorHandle, CreatedByTaskID: room.CreatedByTaskID, UnreadCount: unread, LastMessage: attachmentPreview(last), LastMessageAt: at, UpdatedAt: at, HasMessages: true, MessageCount: 1, IsOnline: true, TaskCount: tc, ActiveTasks: activeCnt, QueuedTasks: queuedCnt, DoneTasks: doneCnt, FailedTasks: failedCnt, ReviewTasks: reviewCnt, CanceledTasks: canceledCnt})
 		}
 	}
 
@@ -248,28 +288,28 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			respondJSONError(w, 503, "Could not load customer conversations")
 			return
 		}
-		for _, c := range saved {
-			if c.IsManual {
+		crmBySession := make(map[string]*CRMContact, len(saved))
+		for i := range saved {
+			crmBySession[saved[i].SessionUUID] = &saved[i]
+			if saved[i].IsManual {
 				continue
 			}
-			contactIDs[c.SessionUUID] = c.ID
-			name := c.Name
+			contactIDs[saved[i].SessionUUID] = saved[i].ID
+			name := saved[i].Name
 			if name == "" {
-				name = "Visitor #" + c.ID[:6]
+				name = "Visitor #" + saved[i].ID[:6]
 			}
-			sessionList = append(sessionList, &LiveChatSession{UUID: c.SessionUUID, GuestUUID: c.GuestUUID, Product: c.Product, Name: name, Email: c.Email, Status: "offline", CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt})
+			sessionList = append(sessionList, &LiveChatSession{UUID: saved[i].SessionUUID, GuestUUID: saved[i].GuestUUID, Product: saved[i].Product, Name: name, Email: saved[i].Email, Status: "offline", CreatedAt: saved[i].CreatedAt, UpdatedAt: saved[i].UpdatedAt})
 		}
 
-		if s.projectStudioRepo != nil {
+		if len(allRooms) > 0 {
 			known := map[string]bool{}
 			for _, v := range sessionList {
 				known[v.UUID] = true
 			}
-			if rooms, e := s.projectStudioRepo.ListAllRooms(r.Context()); e == nil {
-				for _, rm := range rooms {
-					if !known[rm.ID] && rm.ID != defaultScrumMasterRoomID && rm.ID != defaultAntigravityRoomID && !strings.Contains(strings.ToLower(rm.Title), "scrum") && roomAgentID(rm.Topic) == "" && !strings.Contains(rm.Topic, "Interactive Agent Chat") {
-						sessionList = append(sessionList, &LiveChatSession{UUID: rm.ID, GuestUUID: rm.ID, Product: rm.Topic, Name: rm.Title, Status: "offline", CreatedAt: rm.CreatedAt, UpdatedAt: rm.UpdatedAt})
-					}
+			for _, rm := range allRooms {
+				if !known[rm.ID] && rm.ID != defaultScrumMasterRoomID && rm.ID != defaultAntigravityRoomID && !strings.Contains(strings.ToLower(rm.Title), "scrum") && roomAgentID(rm.Topic) == "" && !strings.Contains(rm.Topic, "Interactive Agent Chat") {
+					sessionList = append(sessionList, &LiveChatSession{UUID: rm.ID, GuestUUID: rm.ID, Product: rm.Topic, Name: rm.Title, Status: "offline", CreatedAt: rm.CreatedAt, UpdatedAt: rm.UpdatedAt})
 				}
 			}
 		}
@@ -285,17 +325,20 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			hasMessages := false
 			msgCount := 0
 
-			if s.projectStudioRepo != nil {
-				if msgs, _ := s.projectStudioRepo.ListMessagesByRoomID(r.Context(), sess.UUID); len(msgs) > 0 {
-					observeResolution(sess.UUID, msgs)
-					msgs = visibleInboxMessages(msgs)
-					if len(msgs) > 0 {
-						msgCount = len(msgs)
-						hasMessages = true
+			if msgs := allMessages[sess.UUID]; len(msgs) > 0 {
+				observeResolution(sess.UUID, msgs)
+				msgs = visibleInboxMessages(msgs)
+				if len(msgs) > 0 {
+					msgCount = len(msgs)
+					hasMessages = true
+					if p := clientPreviewMessage(msgs); p != nil {
+						lastMsg = p.Content
+						lastAt = p.CreatedAt
+					} else {
 						lastMsg = msgs[len(msgs)-1].Content
 						lastAt = msgs[len(msgs)-1].CreatedAt
-						unread = countUnread(sess.UUID, msgs, false)
 					}
+					unread = countUnread(sess.UUID, msgs, false)
 				}
 			}
 
@@ -313,7 +356,12 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			}
 			globalChatManager.RUnlock()
 
-			// Skip sessions that have no messages AND are no longer online to prevent clutter.
+			tc, at, qt, dt, ft, rt, ct := getRoomTaskCounts(sess.UUID, "cust_"+sess.UUID)
+			if !hasMessages && (tc > 0 || len(allMessages[sess.UUID]) >= 5) {
+				hasMessages = true
+			}
+
+			// Skip sessions that have no messages/tasks AND are no longer online to prevent clutter.
 			if !hasMessages && !isOnline {
 				continue
 			}
@@ -337,14 +385,13 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				}
 			}
 
-			tc, at, qt, dt, ft, rt, ct := getRoomTaskCounts(sess.UUID, "cust_"+sess.UUID)
 			contactEmail := sess.Email
 			if contactEmail == "" && liveSess != nil && liveSess.Email != "" {
 				contactEmail = liveSess.Email
 			}
 			if contactEmail == "" {
-				if crmS, err := s.crmSession(r.Context(), sess.UUID); err == nil && crmS != nil && crmS.Email != "" {
-					contactEmail = crmS.Email
+				if crmC := crmBySession[sess.UUID]; crmC != nil && crmC.Email != "" {
+					contactEmail = crmC.Email
 				}
 			}
 
@@ -354,7 +401,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				Type:           "customer",
 				Name:           sess.Name,
 				Email:          contactEmail,
-				Avatar:         "👤",
+				Avatar:         "",
 				Status:         status,
 				Product:        sess.Product,
 				GuestUUID:      sess.GuestUUID,
@@ -380,15 +427,16 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
-	if s.agentRepo != nil {
-		if cuan, err := s.agentRepo.GetAgentByID(r.Context(), db.AgentIDCuan); err == nil && cuan != nil && cuan.Enabled {
-			for i := range contacts {
-				if contacts[i].Type == "agent" {
-					if strings.HasPrefix(contacts[i].ID, "contact_") {
-						contacts[i].Name = cuan.Name
-					}
-					contacts[i].AgentID, contacts[i].AgentName, contacts[i].Avatar = cuan.ID, cuan.Name, cuan.Avatar
+	if cuanAgent == nil && s.agentRepo != nil {
+		cuanAgent, _ = s.agentRepo.GetAgentByID(r.Context(), db.AgentIDCuan)
+	}
+	if cuanAgent != nil && cuanAgent.Enabled {
+		for i := range contacts {
+			if contacts[i].Type == "agent" {
+				if strings.HasPrefix(contacts[i].ID, "contact_") {
+					contacts[i].Name = cuanAgent.Name
 				}
+				contacts[i].AgentID, contacts[i].AgentName, contacts[i].Avatar = cuanAgent.ID, cuanAgent.Name, cuanAgent.Avatar
 			}
 		}
 	}
@@ -406,29 +454,26 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	}
 
 	// Shared resolution is independent from each operator's read marker.
-	if s.projectStudioRepo != nil {
-		rooms, err := s.projectStudioRepo.ListAllRooms(r.Context())
-		if err != nil {
-			respondJSONError(w, 503, "Could not load conversation status")
-			return
-		}
-		byID := make(map[string]db.ProjectRoom, len(rooms))
-		for _, room := range rooms {
-			byID[room.ID] = room
-		}
-		for i := range contacts {
-			room := byID[contacts[i].ConversationID]
-			contacts[i].ResolvedAt = room.ResolvedAt
-			observed := resolutionObserved[contacts[i].ConversationID]
-			if observed.IsZero() {
-				observed = contacts[i].LastMessageAt
-			}
-			contacts[i].ResolutionObservedAt = observed
-			contacts[i].Resolved = room.IsResolved(observed) && contacts[i].ActiveTasks == 0 && contacts[i].QueuedTasks == 0 && contacts[i].ReviewTasks == 0 && contacts[i].FailedTasks == 0 && contacts[i].TaskCount == contacts[i].DoneTasks+contacts[i].CanceledTasks
-		}
-	}
 	for i := range contacts {
-		if preferences["conversation:"+contacts[i].ConversationID].Unread && contacts[i].UnreadCount == 0 {
+		room := roomsByID[contacts[i].ConversationID]
+		contacts[i].ResolvedAt = room.ResolvedAt
+		observed := resolutionObserved[contacts[i].ConversationID]
+		if observed.IsZero() {
+			observed = contacts[i].LastMessageAt
+		}
+		contacts[i].ResolutionObservedAt = observed
+		onlySystemNotices := hasOnlySystemLifecycleNotices(allMessages[contacts[i].ConversationID])
+		hasNoUnfinishedTasks := contacts[i].ActiveTasks == 0 && contacts[i].QueuedTasks == 0 && contacts[i].ReviewTasks == 0 && contacts[i].FailedTasks == 0 && contacts[i].TaskCount == contacts[i].DoneTasks+contacts[i].CanceledTasks
+		contacts[i].OnlySystemNotices = onlySystemNotices && hasNoUnfinishedTasks
+		if onlySystemNotices && hasNoUnfinishedTasks {
+			contacts[i].Resolved = true
+			contacts[i].UnreadCount = 0
+		} else {
+			contacts[i].Resolved = room.IsResolved(observed) && hasNoUnfinishedTasks
+		}
+		if contacts[i].Resolved {
+			contacts[i].UnreadCount = 0
+		} else if preferences["conversation:"+contacts[i].ConversationID].Unread && contacts[i].UnreadCount == 0 {
 			contacts[i].UnreadCount = 1
 		}
 	}

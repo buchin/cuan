@@ -33,11 +33,19 @@ var defaultAllowedPermissions = []string{
 	"mcp(cuan-inspect/update_task_status)",
 	"mcp(cuan-inspect/list_inbox_conversations)",
 	"mcp(cuan-inspect/get_inbox_messages)",
+	"mcp(cuan-inspect/delete_inbox_message)",
 	"mcp(cuan-inspect/create_inbox_conversation)",
 	"mcp(cuan-inspect/send_inbox_message)",
 	"mcp(cuan-inspect/list_contacts)",
 	"mcp(cuan-inspect/get_contact)",
 	"mcp(cuan-inspect/list_scheduled_jobs)",
+	"mcp(cuan-inspect/list_scheduled_tasks)",
+	"mcp(cuan-inspect/create_scheduled_task)",
+	"mcp(cuan-inspect/update_scheduled_task)",
+	"mcp(cuan-inspect/delete_scheduled_task)",
+	"mcp(cuan-inspect/trigger_scheduled_task)",
+	"mcp(cuan-inspect/get_project_environment)",
+	"mcp(cuan-inspect/update_project_environment)",
 	"mcp(cuan-inspect/get_system_settings)",
 	"mcp(cuan-inspect/inspect_database_query)",
 	"mcp(cuan-inspect/inspect_database_schema)",
@@ -47,6 +55,28 @@ var defaultAllowedPermissions = []string{
 	"mcp(cuan-inspect/toggle_agent_skill)",
 	"mcp(cuan-inspect/probe_endpoint_health)",
 	"mcp(cuan-inspect/inspect_deployment_status)",
+	"mcp(cuan-inspect/get_project_deployment_config)",
+	"mcp(cuan-inspect/update_project_deployment_config)",
+	"mcp(cuan-inspect/list_project_deployments)",
+	"mcp(cuan-inspect/get_project_deployment)",
+	"mcp(cuan-inspect/rotate_terminal_git_token)",
+	"mcp(cuan-inspect/get_github_connection)",
+	"mcp(cuan-inspect/list_provider_accounts)",
+	"mcp(cuan-inspect/get_provider_account_usage)",
+	"mcp(cuan-inspect/verify_provider_account)",
+	"mcp(cuan-inspect/update_provider_account)",
+	"mcp(cuan-inspect/create_project)",
+	"mcp(cuan-inspect/update_project)",
+	"mcp(cuan-inspect/run_task)",
+	"mcp(cuan-inspect/link_task_to_room)",
+	"mcp(cuan-inspect/create_inbox_conversation_with_task)",
+	"mcp(cuan-inspect/create_contact)",
+	"mcp(cuan-inspect/update_contact)",
+	"mcp(cuan-inspect/list_team_members)",
+	"mcp(cuan-inspect/get_brand_memory)",
+	"mcp(cuan-inspect/update_brand_memory)",
+	"mcp(cuan-inspect/http_request)",
+	"mcp(cuan-inspect/browser_fetch)",
 	"mcp(cuan-inspect/web_fetch)",
 	"mcp(cuan-platform-mcp/inspect_git_status)",
 	"mcp(cuan-platform-mcp/inspect_git_log)",
@@ -62,11 +92,19 @@ var defaultAllowedPermissions = []string{
 	"mcp(cuan-platform-mcp/update_task_status)",
 	"mcp(cuan-platform-mcp/list_inbox_conversations)",
 	"mcp(cuan-platform-mcp/get_inbox_messages)",
+	"mcp(cuan-platform-mcp/delete_inbox_message)",
 	"mcp(cuan-platform-mcp/create_inbox_conversation)",
 	"mcp(cuan-platform-mcp/send_inbox_message)",
 	"mcp(cuan-platform-mcp/list_contacts)",
 	"mcp(cuan-platform-mcp/get_contact)",
 	"mcp(cuan-platform-mcp/list_scheduled_jobs)",
+	"mcp(cuan-platform-mcp/list_scheduled_tasks)",
+	"mcp(cuan-platform-mcp/create_scheduled_task)",
+	"mcp(cuan-platform-mcp/update_scheduled_task)",
+	"mcp(cuan-platform-mcp/delete_scheduled_task)",
+	"mcp(cuan-platform-mcp/trigger_scheduled_task)",
+	"mcp(cuan-platform-mcp/get_project_environment)",
+	"mcp(cuan-platform-mcp/update_project_environment)",
 	"mcp(cuan-platform-mcp/get_system_settings)",
 	"mcp(cuan-platform-mcp/inspect_database_query)",
 	"mcp(cuan-platform-mcp/inspect_database_schema)",
@@ -76,6 +114,8 @@ var defaultAllowedPermissions = []string{
 	"mcp(cuan-platform-mcp/toggle_agent_skill)",
 	"mcp(cuan-platform-mcp/probe_endpoint_health)",
 	"mcp(cuan-platform-mcp/inspect_deployment_status)",
+	"mcp(cuan-platform-mcp/get_project_deployment_config)",
+	"mcp(cuan-platform-mcp/update_project_deployment_config)",
 	"mcp(cuan-platform-mcp/web_fetch)",
 	"view_file(*)",
 	"list_dir(*)",
@@ -98,9 +138,17 @@ var defaultAllowedPermissions = []string{
 	"create_task_draft(*)",
 	"list_inbox_conversations(*)",
 	"get_inbox_messages(*)",
+	"delete_inbox_message(*)",
 	"list_contacts(*)",
 	"get_contact(*)",
 	"list_scheduled_jobs(*)",
+	"list_scheduled_tasks(*)",
+	"create_scheduled_task(*)",
+	"update_scheduled_task(*)",
+	"delete_scheduled_task(*)",
+	"trigger_scheduled_task(*)",
+	"get_project_environment(*)",
+	"update_project_environment(*)",
 	"get_system_settings(*)",
 	"inspect_database_query(*)",
 	"inspect_database_schema(*)",
@@ -147,6 +195,57 @@ func applyDefaultReadOnlyPermissions(settings map[string]json.RawMessage) bool {
 	return false
 }
 
+// sanitizeTaskExecutionPermissions ensures that when trusted workspaces are registered
+// for task execution, broad tool deny rules (e.g. from prior read-only chat turns on the same profile)
+// are removed from permissions.deny so the runner can edit files and run commands.
+func sanitizeTaskExecutionPermissions(settings map[string]json.RawMessage) bool {
+	perms := map[string]json.RawMessage{}
+	if raw, ok := settings["permissions"]; ok {
+		if json.Unmarshal(raw, &perms) != nil || perms == nil {
+			return false
+		}
+	} else {
+		return false
+	}
+	var deny []string
+	if raw := perms["deny"]; len(raw) > 0 && json.Unmarshal(raw, &deny) != nil {
+		return false
+	}
+	if len(deny) == 0 {
+		return false
+	}
+	var cleaned []string
+	changed := false
+	for _, rule := range deny {
+		trimmed := strings.TrimSpace(rule)
+		if trimmed == "command(*)" ||
+			trimmed == "write_file(*)" ||
+			trimmed == "edit_file(*)" ||
+			trimmed == "replace_file_content(*)" ||
+			strings.HasPrefix(trimmed, "write_file(") ||
+			strings.HasPrefix(trimmed, "edit_file(") ||
+			strings.HasPrefix(trimmed, "command(") ||
+			strings.HasPrefix(trimmed, "replace_file_content(") {
+			changed = true
+			continue
+		}
+		cleaned = append(cleaned, rule)
+	}
+	if !changed {
+		return false
+	}
+	if len(cleaned) == 0 {
+		delete(perms, "deny")
+	} else {
+		perms["deny"], _ = json.Marshal(cleaned)
+	}
+	if data, err := json.Marshal(perms); err == nil {
+		settings["permissions"] = data
+		return true
+	}
+	return false
+}
+
 // Antigravity's documented permission engine gives deny precedence over allow.
 // Restrict agent file tools without hiding the profile from the provider process
 // itself, which still needs native authentication and session state.
@@ -173,12 +272,53 @@ func applyChatProfileReadDeny(settings map[string]json.RawMessage, home string) 
 		}
 	}
 	seen := map[string]bool{}
-	for _, rule := range denied {
-		seen[rule] = true
-	}
+	legacyGeminiRule := "read_file(" + filepath.Join(home, ".gemini") + ")"
+	var filtered []string
 	changed := false
-	for _, dir := range []string{".gemini", ".cuan", ".ssh", ".claude", ".codex"} {
-		rule := "read_file(" + filepath.Join(home, dir) + ")"
+	for _, rule := range denied {
+		if rule == legacyGeminiRule {
+			changed = true
+			continue
+		}
+		if !seen[rule] {
+			seen[rule] = true
+			filtered = append(filtered, rule)
+		}
+	}
+	denied = filtered
+	// Narrow .gemini deny rules to sensitive credential and session-state paths so
+	// MCP tool schemas under .gemini/antigravity-cli/mcp/ remain readable via read_file.
+	sensitivePaths := []string{
+		".cuan",
+		".ssh",
+		".claude",
+		".codex",
+		filepath.Join(".gemini", "oauth_creds.json"),
+		filepath.Join(".gemini", "google_accounts.json"),
+		filepath.Join(".gemini", "config"),
+		filepath.Join(".gemini", "antigravity-cli", "antigravity-oauth-token"),
+		filepath.Join(".gemini", "antigravity-cli", "google_credentials"),
+		filepath.Join(".gemini", "antigravity-cli", "auth.json"),
+		filepath.Join(".gemini", "antigravity-cli", "settings.json"),
+		filepath.Join(".gemini", "antigravity-cli", "mcp_config.json"),
+		filepath.Join(".gemini", "antigravity-cli", "brain"),
+		filepath.Join(".gemini", "antigravity-cli", "conversations"),
+		filepath.Join(".gemini", "antigravity-cli", "conversation_summaries.db"),
+		filepath.Join(".gemini", "antigravity-cli", "conversation_summaries.db-shm"),
+		filepath.Join(".gemini", "antigravity-cli", "conversation_summaries.db-wal"),
+		filepath.Join(".gemini", "antigravity-cli", "history.jsonl"),
+		filepath.Join(".gemini", "antigravity-cli", "implicit"),
+		filepath.Join(".gemini", "antigravity-cli", "jetbox_summaries_proto.pb"),
+		filepath.Join(".gemini", "antigravity-cli", "jetski_state.pbtxt"),
+		filepath.Join(".gemini", "antigravity-cli", "log"),
+		filepath.Join(".gemini", "antigravity-cli", "cache"),
+		filepath.Join(".gemini", "antigravity-cli", "presence"),
+		filepath.Join(".gemini", "antigravity-cli", "annotations"),
+		filepath.Join(".gemini", "antigravity-cli", "crashes"),
+		filepath.Join(".gemini", "antigravity-cli", "installation_id"),
+	}
+	for _, rel := range sensitivePaths {
+		rule := "read_file(" + filepath.Join(home, rel) + ")"
 		if !seen[rule] {
 			denied = append(denied, rule)
 			seen[rule] = true
@@ -268,6 +408,13 @@ func prepareAntigravitySettings(home string, trustedWorkspaces ...string) error 
 			}
 		}
 		if applyDefaultReadOnlyPermissions(settings) {
+			changed = true
+		}
+		if sanitizeTaskExecutionPermissions(settings) {
+			changed = true
+		}
+	} else if settings["permissions"] != nil {
+		if sanitizeTaskExecutionPermissions(settings) {
 			changed = true
 		}
 	}

@@ -1,0 +1,60 @@
+# Automatic deployment on push
+
+A push is a request to deploy. Cuan treats the branch as the request and the
+webhook only as the fast way to hear about it.
+
+## The webhook is a hint
+
+GitHub delivers a push webhook in one best-effort HTTP call to this host. On
+2026-12-01 two deliveries never reached the application at all: nginx recorded
+one as `408` because the request body stalled, another as `499` because the
+client went away, and GitHub logged `giving up after 1 attempt`. Both were real
+commits on the `dev` branch. Neither produced a deployment, and nothing said so.
+
+The handler itself was never slow; a normal delivery is answered in under a
+second. The transport is not a guarantee, so deployment cannot depend on it.
+
+## The branch head is the source of truth
+
+Every `CUAN_DEPLOY_BRANCH_WATCH_INTERVAL` (default `3m`; `0`, `off` or `none`
+disables) Cuan reads the head of each auto-deploy project's deploy branch with
+`git ls-remote origin refs/heads/<branch>` and compares it with what is deployed:
+
+- Head is the live release (Cuan) or the last successful deployment: nothing to do.
+- A deployment for that head is queued or building: nothing to do.
+- That commit previously **failed to build**: not retried automatically, because
+  a broken tree would otherwise be rebuilt every cycle forever.
+- That commit **failed because the host interrupted or stalled it** (restart,
+  timeout, release lock, build stalled): retried. This is evidence about the
+  machine, not about the commit.
+- Head was deployed successfully before but is not live now (a rollback): deploy.
+- Head has no deployment at all: **deploy**, with trigger source `git push` and
+  author `Deploy Watch`.
+
+The watcher skips projects with `auto_deploy` disabled, archived projects,
+projects without a git checkout, and any project whose lane already has a
+building or queued deployment. A missed push therefore lands within one cycle,
+after the current build finishes.
+
+## One push, one deployment
+
+Webhook deliveries are retried by GitHub, and the watcher can describe the same
+push at the same moment. Both are automatic triggers, so the enqueue path
+serializes the decision per project and reuses a deployment that already covers
+the commit instead of building it twice. The second webhook delivery is answered
+`200 {"status":"already_deployed"}` — the push is deployed, it is simply not
+deployed again.
+
+An explicit trigger (`manual`, `cli`) is an order, not a duplicate request, so it
+is never deduped: asking for the same commit again is a legitimate retry after a
+failure.
+
+## Configuration
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `CUAN_DEPLOY_BRANCH_WATCH_INTERVAL` | `3m` | How often branch heads are compared with deployed commits. `0`/`off`/`none` disables the watcher. |
+
+Disabling the watcher is only appropriate where a lost webhook is acceptable.
+With it enabled, a push to an auto-deploy branch always produces a deployment
+without anyone watching GitHub's delivery log.

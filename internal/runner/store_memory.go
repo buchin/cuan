@@ -46,9 +46,6 @@ func (m *MemoryStore) RegisterOrUpdateHeartbeat(ctx context.Context, info *Runne
 
 	existing.RuntimeEvidence = info.RuntimeEvidence
 	existing.Hostname = info.Hostname
-	if len(info.SupportedAgents) > 0 {
-		existing.SupportedAgents = info.SupportedAgents
-	}
 	existing.Status = info.Status
 	if info.LastHeartbeatAt.IsZero() {
 		existing.LastHeartbeatAt = now
@@ -100,7 +97,7 @@ func (m *MemoryStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 	return list, nil
 }
 
-func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, supportedAgents []string, leaseDuration time.Duration, availableLanes ...[]string) (*task.TaskAttempt, *task.Task, error) {
+func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, leaseDuration time.Duration, availableLanes ...[]string) (*task.TaskAttempt, *task.Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -176,7 +173,17 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 	var oldestQueued *task.TaskAttempt
 	var matchedTask *task.Task
 
+	preferredTaskID, _ := ctx.Value(preferredTaskClaimKey{}).(string)
+
 	for _, t := range tasks {
+		if preferredTaskID != "" && t.ID != preferredTaskID {
+			if prefT, err := m.taskStore.GetTask(ctx, preferredTaskID); err == nil && prefT != nil {
+				if !isTerminalTaskStatus(prefT.Status) && time.Since(prefT.UpdatedAt) < 15*time.Minute {
+					// Full sticky affinity on active task bundle: hold until preferred task reaches terminal status
+					continue
+				}
+			}
+		}
 		candidateLane := t.ExecutionCategory
 		if candidateLane == "" {
 			candidateLane = task.ExecutionCategoryCode
@@ -207,9 +214,15 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 			isCandidateMigration := task.IsTaskSchemaMigration(t)
 
 			for _, otherTask := range tasks {
+				if task.IsDedicatedTerminalTitle(otherTask.Title) {
+					continue
+				}
 				if otherTask.ID != t.ID && (otherTask.ProjectID == t.ProjectID || containsString(otherTask.ProjectIDs, t.ProjectID)) {
 					isOtherActive := false
 					if otherTask.Status == task.TaskStatusDoing || otherTask.Status == "working" {
+						isOtherActive = true
+					} else if !isTerminalTaskStatus(otherTask.Status) && otherTask.Status != task.TaskStatusBacklog && otherTask.Status != "todo" && otherTask.Status != task.TaskStatusQueued && time.Since(otherTask.UpdatedAt) < 15*time.Minute {
+						// Full task affinity: in-progress tasks retain lock across review and staging until terminal status
 						isOtherActive = true
 					} else {
 						otherAttempts, _ := m.taskStore.ListAttempts(ctx, otherTask.ID)
@@ -276,7 +289,6 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 		}
 		for _, a := range attempts {
 			if a.Status == task.AttemptStatusQueued {
-				isNativeRelease := false
 				if reader, ok := m.taskStore.(task.AttemptLaunchStore); ok {
 					launch, err := reader.LaunchForAttempt(ctx, a.ID)
 					if err != nil {
@@ -286,11 +298,10 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 						if ctx.Value(nativeReleaseClaimKey{}) != true {
 							continue
 						}
-						proof, err := task.NativeReleaseIntentForLaunch(t, launch)
+						_, err := task.NativeReleaseIntentForLaunch(t, launch)
 						if err != nil {
 							return nil, nil, err
 						}
-						isNativeRelease = proof != nil
 					}
 				}
 				if ctx.Value(verificationFinalizationClaimKey{}) != true || ctx.Value(dependencyPreparationClaimKey{}) != true {
@@ -312,28 +323,30 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 					}
 				}
 
-				// Check agent compatibility if specified
-				targetAgent := a.AgentName
-				if targetAgent == "" {
-					targetAgent = t.AssignedAgent
-					if targetAgent == "" {
-						targetAgent = "agy"
-					}
-				}
-				if len(supportedAgents) > 0 && !isNativeRelease {
-					supported := false
-					for _, sa := range supportedAgents {
-						if strings.EqualFold(sa, targetAgent) {
-							supported = true
-							break
+				isBetterCandidate := false
+				if oldestQueued == nil {
+					isBetterCandidate = true
+				} else {
+					aIsPreferred := preferredTaskID != "" && a.TaskID == preferredTaskID
+					bestIsPreferred := preferredTaskID != "" && oldestQueued.TaskID == preferredTaskID
+					if aIsPreferred && !bestIsPreferred {
+						isBetterCandidate = true
+					} else if !aIsPreferred && bestIsPreferred {
+						isBetterCandidate = false
+					} else {
+						aIsContinuation := a.AttemptNumber > 1
+						bestIsContinuation := oldestQueued.AttemptNumber > 1
+						if aIsContinuation && !bestIsContinuation {
+							isBetterCandidate = true
+						} else if aIsContinuation == bestIsContinuation {
+							if a.CreatedAt.Before(oldestQueued.CreatedAt) {
+								isBetterCandidate = true
+							}
 						}
-					}
-					if !supported {
-						continue
 					}
 				}
 
-				if oldestQueued == nil || a.CreatedAt.Before(oldestQueued.CreatedAt) {
+				if isBetterCandidate {
 					oldestQueued = a
 					matchedTask = t
 				}
@@ -397,26 +410,58 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 }
 
 func (m *MemoryStore) RenewLease(ctx context.Context, attemptID, runnerID string, leaseDuration time.Duration) (bool, error) {
+	canceled, _, err := m.RenewLeaseWithActivity(ctx, attemptID, runnerID, leaseDuration, false, 0, 0)
+	return canceled, err
+}
+
+func (m *MemoryStore) RenewLeaseWithActivity(ctx context.Context, attemptID, runnerID string, leaseDuration time.Duration, activeProgress bool, deadlineExtension, maxCeiling time.Duration) (bool, *time.Time, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	att, err := m.taskStore.GetAttempt(ctx, attemptID)
 	if err != nil {
-		return false, err
-	}
-
-	if att.RunnerID != runnerID || att.Status != task.AttemptStatusRunning || (att.LeaseExpiresAt != nil && !att.LeaseExpiresAt.After(time.Now())) {
-		return false, task.ErrAttemptFinal
-	}
-	if att.CancelRequested || att.Status == task.AttemptStatusCanceled {
-		return true, nil
+		return false, nil, err
 	}
 
 	now := time.Now().UTC()
+	if att.RunnerID != runnerID || att.Status != task.AttemptStatusRunning || (att.LeaseExpiresAt != nil && !att.LeaseExpiresAt.After(now)) {
+		return false, nil, task.ErrAttemptFinal
+	}
+	if att.CancelRequested || att.Status == task.AttemptStatusCanceled {
+		return true, nil, nil
+	}
+
 	leaseExpires := now.Add(leaseDuration)
 	att.LeaseExpiresAt = &leaseExpires
+
+	var extended *time.Time
+	if activeProgress && deadlineExtension > 0 {
+		anchor := att.CreatedAt
+		if att.StartedAt != nil && !att.StartedAt.IsZero() {
+			anchor = *att.StartedAt
+		}
+		if anchor.IsZero() {
+			anchor = now
+		}
+		candidate := now.Add(deadlineExtension)
+		if maxCeiling > 0 {
+			hardCap := anchor.Add(maxCeiling)
+			if att.ExecutionDeadline != nil && att.ExecutionDeadline.After(hardCap) {
+				hardCap = *att.ExecutionDeadline
+			}
+			if candidate.After(hardCap) {
+				candidate = hardCap
+			}
+		}
+		if att.ExecutionDeadline == nil || candidate.After(*att.ExecutionDeadline) {
+			att.ExecutionDeadline = &candidate
+			cp := candidate
+			extended = &cp
+		}
+	}
+
 	if err := m.taskStore.UpdateAttempt(ctx, att); err != nil {
-		return false, err
+		return false, nil, err
 	}
 
 	if r, exists := m.runners[runnerID]; exists {
@@ -424,7 +469,7 @@ func (m *MemoryStore) RenewLease(ctx context.Context, attemptID, runnerID string
 		r.UpdatedAt = now
 	}
 
-	return false, nil
+	return false, extended, nil
 }
 
 func (m *MemoryStore) MarkInterruptedLeases(ctx context.Context) ([]*task.TaskAttempt, error) {
@@ -522,6 +567,18 @@ func containsString(slice []string, val string) bool {
 		}
 	}
 	return false
+}
+
+func isTerminalTaskStatus(status string) bool {
+	switch status {
+	case string(task.TaskStatusDone),
+		string(task.TaskStatusCancelled), "canceled",
+		"failed",
+		string(task.TaskStatusBlocked):
+		return true
+	default:
+		return false
+	}
 }
 
 func (m *MemoryStore) ReleaseAssignment(_ context.Context, runnerID, attemptID string) error {

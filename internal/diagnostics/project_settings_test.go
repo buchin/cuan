@@ -141,3 +141,85 @@ func TestProjectSettingsCLIRun(t *testing.T) {
 		t.Fatalf("expected new script and auto_deploy false in output: %s", out.String())
 	}
 }
+
+func TestProjectListAndGetCLI(t *testing.T) {
+	projects := []map[string]any{
+		{
+			"id":             "proj_alpha",
+			"name":           "Alpha Project",
+			"repo_url":       "https://github.com/example/alpha",
+			"default_branch": "main",
+		},
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/projects" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"projects": projects, "total": len(projects)})
+			return
+		}
+		if r.URL.Path == "/api/v1/projects/proj_alpha" {
+			_ = json.NewEncoder(w).Encode(projects[0])
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	origClient := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: server.URL, AuthToken: "test-token", HTTPClient: server.Client()}
+	defer func() { globalCuanClient = origClient }()
+
+	var out, errOut bytes.Buffer
+	code := RunProjectCLI([]string{"list"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("cli list failed code=%d err=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "proj_alpha") {
+		t.Fatalf("expected proj_alpha in list output: %s", out.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	code = RunProjectCLI([]string{"get", "proj_alpha"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("cli get failed code=%d err=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "Alpha Project") {
+		t.Fatalf("expected Alpha Project in get output: %s", out.String())
+	}
+}
+
+func TestRunProjectDeploymentsCLI(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/projects/proj_alpha/deployments":
+			_, _ = w.Write([]byte(`{"project_id":"proj_alpha","deployments":[{"id":"dep_1","status":"failed","short_sha":"451d24b"}],"total":1}`))
+		case r.Method == "GET" && r.URL.Path == "/api/v1/projects/proj_alpha/deployments/dep_1":
+			_, _ = w.Write([]byte(`{"id":"dep_1","status":"failed","error_message":"build timeout"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	origClient := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: srv.URL, AuthToken: "test-tok", HTTPClient: srv.Client()}
+	defer func() { globalCuanClient = origClient }()
+
+	var out, errOut bytes.Buffer
+	if code := RunProjectCLI([]string{"deployments", "proj_alpha", "--limit", "5"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("deployments CLI failed code=%d err=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "dep_1") {
+		t.Fatalf("expected dep_1 in deployments output: %s", out.String())
+	}
+
+	out.Reset()
+	errOut.Reset()
+	if code := RunProjectCLI([]string{"deployment", "proj_alpha", "dep_1"}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("deployment CLI failed code=%d err=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "build timeout") {
+		t.Fatalf("expected build timeout in deployment detail output: %s", out.String())
+	}
+}

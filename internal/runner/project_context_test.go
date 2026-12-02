@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +21,15 @@ func TestRunnerClaimAndCompletionUseFrozenProjectContext(t *testing.T) {
 				ctx := context.Background()
 				projects := project.NewMemoryStore()
 				metadata, _ := json.Marshal(map[string]any{"cuan_settings": project.Settings{AutoDeploy: &originalDeploy, Environment: "DEPLOY_TARGET=saved\nCUAN_VERIFICATION_PHPUNIT_TARGETS=[\"tests/Feature/SavedTest.php\"]", DeployBranch: "saved-release"}})
-				p := &project.Project{ID: "context-project", LocalPath: t.TempDir(), DefaultBranch: "main", Metadata: metadata}
+				// auto-deploy now requires a real publication channel: a local file://
+				// repository is one, and it lets the claim verify the base without a
+				// network remote. Without any channel the claim correctly disables it,
+				// and this test is about the saved values being honoured.
+				repoDir := t.TempDir()
+				if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0755); err != nil {
+					t.Fatal(err)
+				}
+				p := &project.Project{ID: "context-project", RepoURL: "file://" + repoDir, LocalPath: repoDir, DefaultBranch: "main", Metadata: metadata}
 				if err := projects.CreateProject(ctx, p); err != nil {
 					t.Fatal(err)
 				}

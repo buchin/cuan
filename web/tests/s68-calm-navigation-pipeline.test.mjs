@@ -100,16 +100,31 @@ test('4. S68-T4: Mobile Navigation Ergonomics & Preservation of Projects', () =>
     'Projects button must navigate to projects'
   )
 
-  // Verify navigation ordering: Chat -> Tasks -> Projects -> Contacts -> Account (NavUser)
-  const chatIdx = appShellSource.indexOf('data-testid="bottom-nav-inbox"')
-  const tasksIdx = appShellSource.indexOf('data-testid="bottom-nav-tasks"')
+  // Verify symmetrical navigation ordering: Inbox -> Projects -> Studio (+) -> Contacts -> Settings
+  const inboxIdx = appShellSource.indexOf('data-testid="bottom-nav-inbox"')
   const projectsIdx = appShellSource.indexOf('data-testid="bottom-nav-projects"')
-  const contactsIdx = appShellSource.indexOf('data-testid="bottom-nav-studio"')
-  const userIdx = appShellSource.indexOf('data-testid="bottom-nav-user"')
+  const studioIdx = appShellSource.indexOf('data-testid="bottom-nav-studio"')
+  const contactsIdx = appShellSource.indexOf('data-testid="bottom-nav-contacts"')
+  const settingsIdx = appShellSource.indexOf('data-testid="bottom-nav-settings"')
 
-  assert.ok(chatIdx !== -1 && tasksIdx !== -1 && projectsIdx !== -1 && contactsIdx !== -1 && userIdx !== -1, 'All bottom navigation items must exist')
-  assert.ok(chatIdx < tasksIdx, 'Chat must be before Tasks')
-  assert.ok(tasksIdx < projectsIdx, 'Tasks must be before Projects')
-  assert.ok(contactsIdx < chatIdx, 'Studio must be before Inbox')
-  assert.ok(projectsIdx < userIdx, 'Projects must be before Account')
+  assert.ok(inboxIdx !== -1 && projectsIdx !== -1 && studioIdx !== -1 && contactsIdx !== -1 && settingsIdx !== -1, 'All bottom navigation items must exist')
+  assert.ok(inboxIdx < projectsIdx, 'Inbox must be before Projects')
+  assert.ok(projectsIdx < studioIdx, 'Projects must be before Studio (New work +)')
+  assert.ok(studioIdx < contactsIdx, 'Studio (New work +) must be before Contacts')
+  assert.ok(contactsIdx < settingsIdx, 'Contacts must be before Settings')
+
+  // Verify subtle circle accent container on New work (+)
+  const indexCss = fs.readFileSync(path.resolve(webDir, 'src/index.css'), 'utf8')
+  assert.ok(
+    appShellSource.includes('data-action-trigger="true"'),
+    'New work (+) button must have data-action-trigger attribute for circular container styling'
+  )
+  assert.ok(
+    appShellSource.includes('action-trigger-circle'),
+    'New work (+) button must have action-trigger-circle class'
+  )
+  assert.ok(
+    indexCss.includes('[data-action-trigger]'),
+    'index.css must exempt [data-action-trigger] from flat border-radius reset'
+  )
 })

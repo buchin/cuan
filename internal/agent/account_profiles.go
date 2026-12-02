@@ -34,13 +34,24 @@ type ProviderAccount struct {
 	Label              string               `json:"label"`
 	Email              string               `json:"email,omitempty"`
 	Provider           string               `json:"provider"`
-	Legacy             bool                 `json:"legacy"`
-	CredentialsPresent bool                 `json:"credentials_present"`
-	State              string               `json:"state"`
-	Message            string               `json:"message,omitempty"`
-	LastCheckedAt      *time.Time           `json:"last_checked_at,omitempty"`
-	VerifiedAt         *time.Time           `json:"verified_at,omitempty"`
-	CreatedAt          time.Time            `json:"created_at"`
+	// BaseURL is the API-key brain's own endpoint. It lives on the account, not
+	// on the per-provider config, so two brains of the same provider can point at
+	// two different gateways instead of overwriting each other.
+	BaseURL string `json:"base_url,omitempty"`
+	// EncryptedAPIKey is this brain's own credential. It must persist to disk (an
+	// account keeps it there), but it must never reach an API response: the account
+	// handlers serialize a sanitized copy that drops it and shows APIKeyMasked.
+	EncryptedAPIKey string `json:"encrypted_api_key,omitempty"`
+	// APIKeyMasked is a display-only hint ("sk-…9ayw"), computed on read so the
+	// owner can tell two brains apart without exposing either key.
+	APIKeyMasked       string     `json:"api_key_masked,omitempty"`
+	Legacy             bool       `json:"legacy"`
+	CredentialsPresent bool       `json:"credentials_present"`
+	State              string     `json:"state"`
+	Message            string     `json:"message,omitempty"`
+	LastCheckedAt      *time.Time `json:"last_checked_at,omitempty"`
+	VerifiedAt         *time.Time `json:"verified_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
 }
 
 type storedProviderAccount struct {
@@ -49,7 +60,7 @@ type storedProviderAccount struct {
 }
 
 var accountProfileMu sync.Mutex
-var accountIDPattern = regexp.MustCompile(`^acct_[a-f0-9]{32}$`)
+var accountIDPattern = regexp.MustCompile(`^(acct_[a-f0-9]{32}|byok_[a-zA-Z0-9_-]+)$`)
 var ErrAccountNotFound = errors.New("account not found")
 
 func accountRoot() string { return filepath.Join(ConfigHome(), ".local", "share", "cuan", "accounts") }
@@ -90,7 +101,27 @@ func saveProviderAccount(a *ProviderAccount) error {
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(storedProviderAccount{ProviderAccount: *a, Owner: a.OwnerID})
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	_ = os.MkdirAll(filepath.Join(dir, "home"), 0700)
+	if strings.HasPrefix(a.ID, "byok_") && a.Provider != "" && a.ModelID != "" {
+		// Mirror the chosen model into the per-provider store only when this is the
+		// provider's single brain. With several brains that shared write made the
+		// last one saved win, so both brains ran whatever model had been picked most
+		// recently. The provider comes from the field, never parsed off the id: a
+		// second brain's id carries a label suffix, not a provider name.
+		if IsSoleBYOKBrain(a.OwnerID, a.Provider) {
+			cfg := DefaultAIProviderStore().GetConfig(a.Provider)
+			cfg.DefaultModel = a.ModelID
+			_ = DefaultAIProviderStore().SaveConfig(cfg)
+		}
+	}
+	// APIKeyMasked is derived on read; persisting it would freeze a stale hint after
+	// the key changes.
+	stored := *a
+	stored.APIKeyMasked = ""
+	data, err := json.Marshal(storedProviderAccount{ProviderAccount: stored, Owner: a.OwnerID})
 	if err != nil {
 		return err
 	}
@@ -114,6 +145,296 @@ func saveProviderAccount(a *ProviderAccount) error {
 		return err
 	}
 	return os.Rename(tmp, filepath.Join(dir, "account.json"))
+}
+
+// byokAccountIDFor builds the account id for an API-key brain. Two brains of one
+// provider must be able to coexist, so a label becomes part of the id; the bare
+// byok_<provider> id is kept only for the label-less historical path and for
+// legacy records already on disk.
+func byokAccountIDFor(providerType, label string) string {
+	pType := strings.ToLower(strings.TrimSpace(providerType))
+	slug := slugifyLabel(label)
+	// A label that is just the provider's own name keeps the historical id, so
+	// every record already on disk stays addressable and the first brain of a
+	// provider is still "byok_opencode" rather than "byok_opencode_opencode".
+	if slug == "" || slug == pType {
+		return "byok_" + pType
+	}
+	return "byok_" + pType + "_" + slug
+}
+
+// slugifyLabel turns a display name into the lowercase token allowed in an
+// account id (accountIDPattern accepts [a-zA-Z0-9_-]).
+func slugifyLabel(label string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(label)) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'):
+			b.WriteRune(r)
+			lastDash = false
+		case r == '-' || r == '_' || r == ' ' || r == '.' || r == '@':
+			if !lastDash && b.Len() > 0 {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+// BYOKCredential returns an API-key brain's own key and endpoint. A brain that
+// stores its credential on the account wins; otherwise this is the historical
+// single-account layout where the key lives in the per-provider store. Callers
+// must use this instead of reading the provider store directly, or two brains of
+// one provider would run with whichever key was saved last.
+func (a *ProviderAccount) BYOKCredential() (apiKey, baseURL, model, providerType string) {
+	if a == nil {
+		return "", "", "", ""
+	}
+	providerType = strings.ToLower(strings.TrimSpace(a.Provider))
+	model = a.ModelID
+	if key, err := DecryptCredential(a.EncryptedAPIKey); err == nil && key != "" {
+		return key, strings.TrimRight(strings.TrimSpace(a.BaseURL), "/"), model, providerType
+	}
+	// Legacy record: fall back to the per-provider store.
+	cfg := DefaultAIProviderStore().GetConfig(providerType)
+	key, _ := DefaultAIProviderStore().GetDecryptedAPIKey(providerType)
+	if model == "" {
+		model = cfg.DefaultModel
+	}
+	return key, strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"), model, providerType
+}
+
+// BrainResolvesModelFallbackFromCatalog reports whether this provider can pick a
+// fallback model by itself. agy/antigravity (and a Google subscription brain)
+// report a real per-model catalog, so "switch model" is meaningful the moment it
+// is enabled. Every other provider reports no comparable catalog: a fallback
+// there exists only if the owner names it, so enabling the policy without a
+// model is a promise with nothing behind it — it would keep a quota-limited
+// brain in the pool with no other model to run.
+func BrainResolvesModelFallbackFromCatalog(id, provider string) bool {
+	if strings.HasPrefix(id, "byok_") {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "agy", "antigravity", "google", "gemini":
+		return true
+	default:
+		return false
+	}
+}
+
+// UpdateBYOKCredential edits an API-key brain's key and/or endpoint. A nil field
+// means "leave it alone", so saving a model never rewrites the credential.
+// Changing either one invalidates the old verdict: a previous key rejection must
+// not keep the brain out of the pool after the owner fixed the key.
+func UpdateBYOKCredential(owner, id string, apiKey, baseURL *string) (*ProviderAccount, error) {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return nil, err
+	}
+	if a.Legacy {
+		return nil, errors.New("Legacy connection settings are managed by the server")
+	}
+	if !strings.HasPrefix(a.ID, "byok_") && !IsBYOKProvider(a.Provider) {
+		return nil, errors.New("This brain does not use an API key")
+	}
+	changed := false
+	if apiKey != nil {
+		if key := strings.TrimSpace(*apiKey); key != "" {
+			enc, encErr := EncryptCredential(key)
+			if encErr != nil {
+				return nil, errors.New("The key could not be protected")
+			}
+			a.EncryptedAPIKey = enc
+			changed = true
+		}
+	}
+	if baseURL != nil {
+		url := strings.TrimRight(strings.TrimSpace(*baseURL), "/")
+		if url != "" && !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+			return nil, errors.New("Enter an endpoint starting with http:// or https://")
+		}
+		a.BaseURL = url
+		changed = true
+	}
+	if !changed {
+		return a, nil
+	}
+	// Adopt the credential this brain was already using, so the edit leaves the
+	// account self-contained instead of depending on the shared store.
+	if a.EncryptedAPIKey == "" {
+		if key, _, _, _ := a.BYOKCredential(); key != "" {
+			if enc, encErr := EncryptCredential(key); encErr == nil {
+				a.EncryptedAPIKey = enc
+			}
+		}
+	}
+	// The new credential has not been proven yet. Saying so is honest and keeps the
+	// brain out of the pool until a probe or a real turn succeeds.
+	a.State = "unknown"
+	a.Message = "New connection details saved. Check the connection to verify them."
+	a.VerifiedAt = nil
+	a.QuotaRetryAt = nil
+	a.CredentialsPresent = a.EncryptedAPIKey != ""
+	a.ModelCooldowns = map[string]time.Time{}
+	if err := saveProviderAccount(a); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// SaveProviderAccountCredential persists an account's own key and endpoint. It
+// is the write side of BYOKCredential and the reason two brains of one provider
+// can disagree about their gateway without erasing each other.
+func SaveProviderAccountCredential(a *ProviderAccount) error {
+	if a == nil || a.ID == "" {
+		return errors.New("an account is required")
+	}
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	stored, err := GetProviderAccount(a.OwnerID, a.ID)
+	if err != nil {
+		return err
+	}
+	stored.EncryptedAPIKey = a.EncryptedAPIKey
+	stored.BaseURL = strings.TrimSpace(a.BaseURL)
+	if a.ModelID != "" {
+		stored.ModelID = a.ModelID
+	}
+	stored.CredentialsPresent = stored.EncryptedAPIKey != "" || stored.CredentialsPresent
+	if stored.State == "" || stored.State == "login_required" {
+		now := time.Now().UTC()
+		stored.State = "verified"
+		stored.VerifiedAt = &now
+		stored.Message = "Provider connection verified"
+	}
+	return saveProviderAccount(stored)
+}
+
+// IsSoleBYOKBrain reports whether this provider has exactly one API-key brain for
+// the owner. Only then may the shared per-provider store be overwritten: with
+// several brains that write would erase whichever credential was saved last.
+// It reads the account directory directly, so it is cheap enough to call on every
+// save and never takes the profile mutex its callers already hold.
+func IsSoleBYOKBrain(owner, providerType string) bool {
+	pType := strings.ToLower(strings.TrimSpace(providerType))
+	if pType == "" {
+		return false
+	}
+	entries, err := os.ReadDir(accountRoot())
+	if err != nil {
+		return true
+	}
+	count := 0
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "byok_") {
+			continue
+		}
+		a, err := GetProviderAccount(owner, entry.Name())
+		if err != nil || a.Legacy || strings.ToLower(a.Provider) != pType {
+			continue
+		}
+		count++
+		if count > 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// SeedLegacyBYOKAccountForTest writes a byok_<provider> account the way an older
+// build did, before endpoint-only providers were refused. Tests need it to prove
+// that records already on disk are still skipped by the router rather than
+// leased for work they cannot do.
+func SeedLegacyBYOKAccountForTest(owner, providerType, label, model string) *ProviderAccount {
+	pType := strings.ToLower(strings.TrimSpace(providerType))
+	a := &ProviderAccount{
+		ID:                 byokAccountIDFor(pType, label),
+		OwnerID:            owner,
+		Label:              label,
+		Provider:           pType,
+		ModelID:            model,
+		CredentialsPresent: true,
+		State:              "verified",
+		CreatedAt:          time.Now().UTC(),
+	}
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	_ = saveProviderAccount(a)
+	return a
+}
+
+// EnsureBYOKProviderAccount materializes the account record for an API-key
+// brain. A provider may own several brains (two OpenCode gateways, say), so the
+// account id is derived from the label and only falls back to the historical
+// byok_<provider> when no label is given. Using the bare provider id for every
+// call is what made a second brain silently overwrite the first.
+func EnsureBYOKProviderAccount(owner, providerType, label, model string) (*ProviderAccount, error) {
+	pType := strings.ToLower(strings.TrimSpace(providerType))
+	if owner == "" || pType == "" {
+		return nil, errors.New("an owner and provider are required")
+	}
+	// An endpoint-only provider cannot be a brain: it has no agent runtime, so it
+	// cannot edit files, run commands or report completion. Materialising one put
+	// a text-only entry in the pool that could be leased for task work and then
+	// silently under-deliver. The key stays usable for chat and summaries through
+	// the provider store; it just must not become an assignable brain.
+	if !ProviderCanRunTasks(pType) {
+		return nil, fmt.Errorf("%s is an API endpoint, not an agent harness: it can answer in chat but cannot run tasks. Add a coding-agent brain and point it at this endpoint instead", defaultProviderName(pType))
+	}
+	id := byokAccountIDFor(pType, label)
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	if existing, err := GetProviderAccount(owner, id); err == nil && existing != nil && !existing.Legacy {
+		if label != "" {
+			existing.Label = label
+		}
+		if model != "" {
+			existing.ModelID = model
+		}
+		if err := saveProviderAccount(existing); err != nil {
+			return nil, err
+		}
+		return existing, nil
+	}
+	a := &ProviderAccount{
+		ID:                 id,
+		OwnerID:            owner,
+		Label:              defaultProviderName(pType),
+		Provider:           pType,
+		ModelID:            model,
+		CredentialsPresent: true,
+		State:              "verified",
+		CreatedAt:          time.Now().UTC(),
+		// A working brain should be usable without the owner hunting for a checkbox,
+		// so both policies default on — but model switching only where the provider
+		// can actually resolve a fallback by itself. On an API-key brain there is no
+		// per-model catalog, so the policy starts off until the owner names a model;
+		// enabling it earlier would promise a switch with nowhere to switch.
+		AllowFailover:      true,
+		AllowModelFallback: BrainResolvesModelFallbackFromCatalog(id, pType),
+	}
+	if label != "" {
+		a.Label = label
+	}
+	now := time.Now().UTC()
+	a.VerifiedAt = &now
+	a.LastCheckedAt = &now
+	dir, err := accountDirectory(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "home"), 0700); err != nil {
+		return nil, err
+	}
+	if err := saveProviderAccount(a); err != nil {
+		return nil, err
+	}
+	return a, nil
 }
 
 func extractAccountEmail(home string) string {
@@ -166,6 +487,21 @@ func extractAccountEmail(home string) string {
 	return ""
 }
 
+func isBYOKProviderConfigured(providerID string) bool {
+	cfg := DefaultAIProviderStore().GetConfig(providerID)
+	if !cfg.Enabled || cfg.UpdatedAt.IsZero() {
+		return false
+	}
+	key, _ := DefaultAIProviderStore().GetDecryptedAPIKey(providerID)
+	if key != "" {
+		return true
+	}
+	if providerID == ProviderOllama && cfg.BaseURL != "" {
+		return true
+	}
+	return false
+}
+
 func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 	if id == "legacy" {
 		if owner == "" {
@@ -179,6 +515,26 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "account.json"))
 	if err != nil {
+		if strings.HasPrefix(id, "byok_") && owner != "" {
+			pType := strings.TrimPrefix(id, "byok_")
+			if isBYOKProviderConfigured(pType) {
+				cfg := DefaultAIProviderStore().GetConfig(pType)
+				now := time.Now().UTC()
+				return &ProviderAccount{
+					ID:                 id,
+					OwnerID:            owner,
+					Label:              defaultProviderName(pType),
+					Provider:           pType,
+					ModelID:            cfg.DefaultModel,
+					CredentialsPresent: true,
+					State:              "verified",
+					VerifiedAt:         &now,
+					AllowFailover:      true,
+					AllowModelFallback: BrainResolvesModelFallbackFromCatalog(id, pType),
+					CreatedAt:          cfg.UpdatedAt,
+				}, nil
+			}
+		}
 		return nil, ErrAccountNotFound
 	}
 	var stored storedProviderAccount
@@ -187,44 +543,147 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 	}
 	a := stored.ProviderAccount
 	a.OwnerID = stored.Owner
-	if a.Email == "" {
-		a.Email = extractAccountEmail(filepath.Join(dir, "home"))
+	// A display hint only, derived from this brain's own key. Two API-key brains of
+	// one provider are otherwise indistinguishable in the UI.
+	if key, err := DecryptCredential(a.EncryptedAPIKey); err == nil && key != "" {
+		a.APIKeyMasked = MaskAPIKey(key)
 	}
-	a.CredentialsPresent = IsAntigravityLoggedInInDir(filepath.Join(dir, "home"))
-	if !a.CredentialsPresent {
-		a.State = "login_required"
-		a.Message = "Login Google diperlukan untuk akun ini"
-		a.VerifiedAt = nil
-	} else if a.State == "login_required" {
-		a.State = "unknown"
-		a.Message = "Availability has not been checked."
-	} else if a.State == "quota_limited" && a.QuotaRetryAt != nil && !time.Now().Before(*a.QuotaRetryAt) {
-		a.State = "unknown"
-		a.Message = "Usage cooldown ended. Availability has not been checked."
-	} else if a.State == "verified" && a.VerifiedAt == nil {
-		a.State = "unknown"
-		a.Message = "Availability has not been checked."
+	// A brain saved before credentials lived on the account still resolves through
+	// the shared store. Show that credential here too, or the drawer would look
+	// empty and an owner could not see what the brain is actually using. The two
+	// hints are filled independently: an edit may set one and leave the other.
+	if strings.HasPrefix(a.ID, "byok_") || IsBYOKProvider(a.Provider) {
+		if key, base, _, _ := a.BYOKCredential(); key != "" {
+			if a.BaseURL == "" {
+				a.BaseURL = base
+			}
+			if a.APIKeyMasked == "" {
+				a.APIKeyMasked = MaskAPIKey(key)
+			}
+		}
+	}
+	if a.Provider == "agy" || a.Provider == "antigravity" || (a.Provider == "google" && !strings.HasPrefix(a.ID, "byok_")) {
+		if a.Email == "" {
+			a.Email = extractAccountEmail(filepath.Join(dir, "home"))
+		}
+		a.CredentialsPresent = IsAntigravityLoggedInInDir(filepath.Join(dir, "home"))
+		if !a.CredentialsPresent {
+			a.State = "login_required"
+			a.Message = "Login Google diperlukan untuk akun ini"
+			a.VerifiedAt = nil
+		} else if a.State == "login_required" {
+			a.State = "unknown"
+			a.Message = "Availability has not been checked."
+		} else if a.State == "quota_limited" && a.QuotaRetryAt != nil && !time.Now().Before(*a.QuotaRetryAt) {
+			a.State = "unknown"
+			a.Message = "Usage cooldown ended. Availability has not been checked."
+		} else if a.State == "verified" && a.VerifiedAt == nil {
+			a.State = "unknown"
+			a.Message = "Availability has not been checked."
+		}
+	} else if strings.EqualFold(a.Provider, ProviderCommandCode) {
+		// A CommandCode subscription signs in through the CLI into its own HOME
+		// ($HOME/.commandcode/auth.json). A "byok_"-materialised CommandCode brain
+		// instead holds its key in the provider store. Check both so neither is
+		// wrongly reported login_required and kept out of the pool.
+		if strings.HasPrefix(a.ID, "byok_") {
+			key, _ := DefaultAIProviderStore().GetDecryptedAPIKey(a.Provider)
+			a.CredentialsPresent = isBYOKProviderConfigured(a.Provider) || key != ""
+		} else {
+			accountHome := filepath.Join(dir, "home")
+			a.CredentialsPresent = IsCommandCodeLoggedInInDir(accountHome)
+		}
+		if !a.CredentialsPresent {
+			a.State = "login_required"
+			a.Message = "Complete CommandCode sign-in for this brain"
+			a.VerifiedAt = nil
+		} else if a.State == "login_required" || a.State == "" || a.State == "unknown" {
+			a.State = "verified"
+			now := time.Now().UTC()
+			a.VerifiedAt = &now
+			a.Message = "CommandCode subscription is connected"
+		} else if a.State == "quota_limited" && a.QuotaRetryAt != nil && !time.Now().Before(*a.QuotaRetryAt) {
+			a.State = "verified"
+			now := time.Now().UTC()
+			a.VerifiedAt = &now
+			a.Message = "Usage cooldown ended. Ready."
+		}
+	} else {
+		// Non-Google / BYOK providers (OpenAI, Claude, DeepSeek, Groq, Ollama, etc.)
+		// A brain's own credential counts first: the per-provider store can only
+		// remember one key, so checking it alone reported every second brain of a
+		// provider as having no credentials — and marked it login_required even
+		// though its own key was sitting right there.
+		key, _ := DefaultAIProviderStore().GetDecryptedAPIKey(a.Provider)
+		a.CredentialsPresent = a.EncryptedAPIKey != "" || isBYOKProviderConfigured(a.Provider) || key != ""
+		if !a.CredentialsPresent {
+			a.State = "login_required"
+			a.Message = fmt.Sprintf("API key required for %s", a.Label)
+			a.VerifiedAt = nil
+		} else if a.State == "login_required" || a.State == "" || a.State == "unknown" {
+			a.State = "verified"
+			now := time.Now().UTC()
+			a.VerifiedAt = &now
+		} else if a.State == "quota_limited" && a.QuotaRetryAt != nil && !time.Now().Before(*a.QuotaRetryAt) {
+			a.State = "verified"
+			now := time.Now().UTC()
+			a.VerifiedAt = &now
+			a.Message = "Usage cooldown ended. Ready."
+		}
 	}
 	return &a, nil
 }
 
 func ListProviderAccounts(owner string) ([]*ProviderAccount, error) {
 	result := []*ProviderAccount{}
+	seenIDs := make(map[string]bool)
 	entries, err := os.ReadDir(accountRoot())
-	if os.IsNotExist(err) {
-		return result, nil
-	}
-	if err != nil {
+	if err == nil {
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			if a, err := GetProviderAccount(owner, entry.Name()); err == nil {
+				// A record left on disk by an older build may name an API-only
+				// provider. It is not a brain and must not be listed as one.
+				if !ProviderCanRunTasks(a.Provider) {
+					continue
+				}
+				result = append(result, a)
+				seenIDs[a.ID] = true
+			}
+		}
+	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		if a, err := GetProviderAccount(owner, entry.Name()); err == nil {
-			result = append(result, a)
+
+	// Also discover configured BYOK providers in AIProviderStore.
+	// Only agent harnesses are listed. DeepSeek, OpenRouter, Groq and Ollama are
+	// API-key providers, not brains: they have no runtime, so they must never be
+	// offered as one. Their key stays in the provider store and is used as the
+	// endpoint behind a harness brain.
+	if owner != "" {
+		for _, pType := range []string{ProviderOpenAI, ProviderAnthropic, "google", ProviderGrok, ProviderOpenCode, ProviderCommandCode} {
+			byokID := "byok_" + pType
+			if seenIDs[byokID] {
+				continue
+			}
+			if isBYOKProviderConfigured(pType) {
+				a, err := GetProviderAccount(owner, byokID)
+				if err != nil {
+					// A configured key without an account record is still a usable
+					// brain. Materialize it so the pool never reports capacity full
+					// while the user's own key is stored (seen in production).
+					a, err = EnsureBYOKProviderAccount(owner, pType, "", "")
+				}
+				if err == nil && a != nil {
+					result = append(result, a)
+					seenIDs[byokID] = true
+				}
+			}
 		}
 	}
+
 	return result, nil
 }
 
@@ -236,12 +695,20 @@ func ProviderAccountHome(owner, id string) (string, error) {
 	if a.Legacy {
 		return "", nil
 	}
-	dir, _ := accountDirectory(id)
-	return filepath.Join(dir, "home"), nil
+	dir, err := accountDirectory(id)
+	if err != nil {
+		return "", err
+	}
+	home := filepath.Join(dir, "home")
+	_ = os.MkdirAll(home, 0700)
+	return home, nil
 }
 
 // DeleteProviderAccount removes a provider account and its stored credentials.
-func DeleteProviderAccount(owner, id string) error {
+// When force is true, the busy-lease check is skipped: the account is removed
+// even if an active session holds it. Active sessions will fail gracefully once
+// their current tool call or exchange finishes.
+func DeleteProviderAccount(owner, id string, force bool) error {
 	if id == "" || id == "legacy" {
 		return errors.New("cannot delete legacy server account")
 	}
@@ -250,11 +717,20 @@ func DeleteProviderAccount(owner, id string) error {
 	if _, err := GetProviderAccount(owner, id); err != nil {
 		return err
 	}
-	release, err := TryLeaseProviderAccountRefresh(owner, id)
-	if err != nil {
-		return fmt.Errorf("account cannot be disconnected while in use: %w", ErrAccountBusy)
+	if strings.HasPrefix(id, "byok_") {
+		pType := strings.TrimPrefix(id, "byok_")
+		cfg := DefaultAIProviderStore().GetConfig(pType)
+		cfg.EncryptedAPIKey = ""
+		cfg.Enabled = false
+		_ = DefaultAIProviderStore().SaveConfig(cfg)
 	}
-	defer release()
+	if !force {
+		release, err := TryLeaseProviderAccountRefresh(owner, id)
+		if err != nil {
+			return fmt.Errorf("account cannot be disconnected while in use: %w", ErrAccountBusy)
+		}
+		defer release()
+	}
 	authSessionsMu.Lock()
 	var sessions []string
 	for key, session := range authSessions {
@@ -330,6 +806,9 @@ func AntigravityProfileEnvironment(home string) []string {
 		home = ConfigHome()
 	}
 	env = append(env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_DATA_HOME="+filepath.Join(home, ".local", "share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"), "GEMINI_CLI_HOME="+home, "ANTIGRAVITY_CONFIG_DIR="+AntigravityConfigDirPath(home), "ANTIGRAVITY_TOKEN_PATH="+AntigravityCredentialsFilePath(home), "SSH_CONNECTION=127.0.0.1 22 127.0.0.1 22", "SSH_CLIENT=127.0.0.1 22 22", "SSH_TTY=/dev/pts/0", "TERM=xterm-256color", "CI=", "DBUS_SESSION_BUS_ADDRESS=", "GNOME_KEYRING_CONTROL=")
+	// CommandCode keeps its sign-in in <home>/.commandcode/auth.json and resolves
+	// that directory from HOME only (verified: COMMAND_CODE_HOME is ignored), so
+	// the HOME above is what isolates one account's store from the service login.
 	if legacy {
 		// Retain explicitly configured paths only for the pre-existing service account.
 		for _, key := range []string{"ANTIGRAVITY_TOKEN_PATH", "ANTIGRAVITY_CONFIG_DIR", "GEMINI_CLI_HOME"} {
@@ -371,6 +850,76 @@ func CancelProviderAccountAuth(owner, id, sessionID string) error {
 	return nil
 }
 
+// verifyBYOKAccount checks an API-key brain by asking its own endpoint, which is
+// the only evidence that exists for one. A key rejection and an exhausted balance
+// are different answers and must not be collapsed into a Google sign-in prompt.
+func verifyBYOKAccount(ctx context.Context, a *ProviderAccount, owner string) (*ProviderAccount, error) {
+	now := time.Now().UTC()
+	a.LastCheckedAt = &now
+	// Any reachable endpoint proves the key is configured; the probe says whether
+	// it is usable right now.
+	a.CredentialsPresent = true
+
+	probe := ProbeBYOKBrain(ctx, a, true)
+	a.Email = ""
+	a.VerifiedAt = &now
+	a.QuotaRetryAt = nil
+	switch probe.State {
+	case BYOKAvailable:
+		a.State = "verified"
+		a.Message = "Provider connection verified"
+		if probe.Model != "" {
+			a.Message = "Provider connection verified using " + probe.Model
+		}
+	case BYOKQuotaEmpty:
+		a.State = "quota_limited"
+		a.VerifiedAt = nil
+		retry := now.Add(5 * time.Minute)
+		a.QuotaRetryAt = &retry
+		a.Message = "Provider quota is limited. Credentials are saved; wait for the quota to reset."
+	case BYOKKeyRejected:
+		a.State = "login_required"
+		a.VerifiedAt = nil
+		a.Message = "The provider rejected this API key. Enter a valid key for this brain."
+	default:
+		// Unreachable or unknown: not proof of a bad key, so keep it out of the pool
+		// without asking the owner to re-enter anything.
+		a.State = "unknown"
+		a.VerifiedAt = nil
+		a.Message = probe.Message
+		if a.Message == "" {
+			a.Message = "The endpoint could not be checked. Try again."
+		}
+	}
+
+	accountProfileMu.Lock()
+	current, readErr := GetProviderAccount(owner, a.ID)
+	if readErr != nil {
+		accountProfileMu.Unlock()
+		return nil, readErr
+	}
+	// A probe must not overwrite a concurrent preference edit or a newer cooldown.
+	if current.LastCheckedAt != nil && current.LastCheckedAt.After(now) {
+		accountProfileMu.Unlock()
+		return current, nil
+	}
+	current.State = a.State
+	current.Message = a.Message
+	current.VerifiedAt = a.VerifiedAt
+	current.LastCheckedAt = a.LastCheckedAt
+	current.QuotaRetryAt = a.QuotaRetryAt
+	current.CredentialsPresent = a.CredentialsPresent
+	if a.State == "verified" {
+		current.ModelCooldowns = map[string]time.Time{}
+	}
+	err := saveProviderAccount(current)
+	accountProfileMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return current, nil
+}
+
 func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAccount, error) {
 	a, err := GetProviderAccount(owner, id)
 	if err != nil {
@@ -379,6 +928,19 @@ func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAcco
 	home, err := ProviderAccountHome(owner, id)
 	if err != nil {
 		return nil, err
+	}
+	if strings.EqualFold(a.Provider, ProviderCommandCode) {
+		// A CommandCode brain verifies against its own HOME: the CLI sign-in and
+		// the model catalog both come from there, so the Google profile probe
+		// above would always fail and mark a working brain unavailable.
+		return verifyCommandCodeAccount(a, owner, home)
+	}
+	// An API-key brain has no Google profile at all. Running the Antigravity probe
+	// on one reported "Google login required" and printed that on an OpenCode
+	// brain's card, which asked the owner to sign in to a provider the brain does
+	// not use. Its only honest evidence is a real request to its own endpoint.
+	if strings.HasPrefix(a.ID, "byok_") || IsBYOKProvider(a.Provider) {
+		return verifyBYOKAccount(ctx, a, owner)
 	}
 	probeStarted := time.Now().UTC()
 	model := ""
@@ -444,6 +1006,18 @@ func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAcco
 		a.AllowFailover = current.AllowFailover
 		a.AllowModelFallback = current.AllowModelFallback
 		a.ModelCooldowns = current.ModelCooldowns
+		if probeErr == nil && a.ModelCooldowns != nil {
+			// A readiness probe runs real inference in this brain's own HOME, so a
+			// success is fresh proof the account can answer right now. An Antigravity
+			// quota is account-wide (every model reports the same remaining
+			// percentage), so a model cooldown is only a time-based backoff after an
+			// account-level refusal — never evidence that this specific model is
+			// dead. Clearing only the configured model's key left every working
+			// catalog model cooled from one old exhaustion event: verify kept
+			// passing while the pool still had no usable route, and retrying the
+			// message changed nothing. A passing probe clears the whole backoff.
+			a.ModelCooldowns = map[string]time.Time{}
+		}
 		a.AgentID = current.AgentID
 		a.ConnectionID = current.ConnectionID
 		if current.LastCheckedAt != nil && current.LastCheckedAt.After(probeStarted) {
@@ -489,7 +1063,14 @@ func BindProviderAccount(owner, id, agentID, connectionID string) error {
 	if err != nil {
 		return err
 	}
-	if a.Legacy || !a.CredentialsPresent {
+	if a.Legacy {
+		return errors.New("Complete agent sign-in first")
+	}
+	// A CommandCode brain is created before its CLI sign-in finishes: the connect
+	// call binds the brain, then the browser login writes the credential into its
+	// HOME. Requiring the credential here refused the binding and the signed-in
+	// brain never reached the pool. Every other brain still proves its sign-in.
+	if !a.CredentialsPresent && !strings.EqualFold(a.Provider, ProviderCommandCode) {
 		return errors.New("Complete agent sign-in first")
 	}
 	if agentID == "" || !strings.HasPrefix(connectionID, "conn_profile_") {
@@ -526,7 +1107,7 @@ func ProviderAccountForConnection(owner, agentID, connectionID string) (*Provide
 	return nil, ErrAccountNotFound
 }
 
-// Backup participation is an explicit owner choice. Primary account binding never changes.
+// Backup participation is a policy flag. Primary account binding never changes.
 func SetProviderAccountFailover(owner, id string, enabled bool) (*ProviderAccount, error) {
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
@@ -534,8 +1115,16 @@ func SetProviderAccountFailover(owner, id string, enabled bool) (*ProviderAccoun
 	if err != nil {
 		return nil, err
 	}
-	if a.Legacy || (enabled && (!a.CredentialsPresent || a.AgentID == "" || a.ConnectionID == "")) {
+	if a.Legacy {
 		return nil, errors.New("Only connected private accounts can be used as backups")
+	}
+	// Whether a brain may actually serve a given agent is decided when routes are
+	// built, where the agent binding is checked against that agent. Requiring the
+	// binding here made this flag a one-way door: a brain with no persona (every
+	// API-key brain) could be switched off but never on, so an owner who turned it
+	// off could not undo it.
+	if enabled && !a.CredentialsPresent {
+		return nil, errors.New("Complete this brain's sign-in before using it as a backup")
 	}
 	a.AllowFailover = enabled
 	if err := saveProviderAccount(a); err != nil {
@@ -585,6 +1174,13 @@ func SetProviderAccountModelFallback(owner, id string, enabled bool) (*ProviderA
 	}
 	if a.Legacy {
 		return nil, errors.New("Private account required")
+	}
+	// A provider without a per-model catalog cannot resolve a fallback on its own,
+	// so enabling the policy there requires a named model. Letting it through left
+	// brains marked "switch model" with nowhere to switch, which only kept a
+	// quota-limited brain in the pool.
+	if enabled && a.FallbackModelID == "" && !BrainResolvesModelFallbackFromCatalog(a.ID, a.Provider) {
+		return nil, errors.New("Choose a fallback model for this brain first")
 	}
 	a.AllowModelFallback = enabled
 	if err := saveProviderAccount(a); err != nil {

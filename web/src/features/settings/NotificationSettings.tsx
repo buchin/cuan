@@ -4,6 +4,8 @@ import { useLanguage } from '../../context/LanguageContext'
 import { usePWA } from '../../context/PWAContext'
 import { Bell, AlertCircle } from 'lucide-react'
 import { Link } from 'react-router-dom'
+import { FormField, Input, Select, FormGrid } from '../../components/ui/forms'
+import { Badge } from '../../components/ui/badge'
 
 interface Preferences {
   approval: boolean
@@ -24,6 +26,8 @@ export function NotificationSettings() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [formError, setFormError] = useState('')
+  const [formNotice, setFormNotice] = useState('')
   const [connected, setConnected] = useState(false)
   const [savedPrefs, setSavedPrefs] = useState('')
   const [permission, setPermission] = useState<NotificationPermission>(() => {
@@ -35,7 +39,11 @@ export function NotificationSettings() {
 
   const dirty = !!prefs && JSON.stringify(prefs) !== savedPrefs
   useEffect(() => {
-    if (dirty) setNotice('')
+    setFormError('')
+    if (dirty) {
+      setNotice('')
+      setFormNotice('')
+    }
   }, [dirty, prefs])
 
   const supported =
@@ -192,20 +200,14 @@ export function NotificationSettings() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium border ${
-                connected
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                  : 'border-border bg-muted/50 text-muted-foreground'
-              }`}
-            >
+            <Badge variant={connected ? 'success' : 'neutral'} className="gap-1.5">
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
                   connected ? 'bg-emerald-500' : 'bg-muted-foreground'
                 }`}
               />
               {t(connected ? 'Active on this device' : 'Inactive on this device')}
-            </span>
+            </Badge>
 
           </div>
         </div>
@@ -270,22 +272,31 @@ export function NotificationSettings() {
       {/* Notification Preferences & Quiet Hours Form */}
       {prefs ? (
         <form
+          noValidate
           className="space-y-5"
           onSubmit={async (e) => {
             e.preventDefault()
             if (!dirty || busy) return
+            setFormError('')
+            setFormNotice('')
+            if (prefs.quiet && !prefs.timezone.trim()) {
+              setFormError('Timezone is required when quiet hours are enabled.')
+              return
+            }
             setBusy(true)
             setError('')
             setNotice('')
             try {
+              const payload = { ...prefs, timezone: prefs.timezone.trim() || 'UTC' }
               await apiFetch('/api/v1/notifications/preferences', {
                 method: 'PATCH',
-                body: JSON.stringify(prefs),
+                body: JSON.stringify(payload),
               })
-              setSavedPrefs(JSON.stringify(prefs))
-              setNotice('Notification preferences saved.')
+              setPrefs(payload)
+              setSavedPrefs(JSON.stringify(payload))
+              setFormNotice('Notification preferences saved.')
             } catch (e) {
-              setError(
+              setFormError(
                 e instanceof Error
                   ? e.message
                   : 'Could not save notification preferences.',
@@ -358,13 +369,11 @@ export function NotificationSettings() {
             </div>
 
             {prefs.quiet && (
-              <div className="space-y-3 rounded-lg border border-border/60 bg-muted/20 p-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-4 rounded-xl border border-border/60 bg-muted/20 p-4">
+                <FormGrid cols={2}>
                   {(['start_hour', 'end_hour'] as const).map((key) => (
-                    <label key={key} className="space-y-1.5 text-sm font-medium">
-                      <span>{t(key === 'start_hour' ? 'From' : 'Until')}</span>
-                      <select
-                        className="field-control w-full min-h-11"
+                    <FormField key={key} label={t(key === 'start_hour' ? 'From' : 'Until')}>
+                      <Select
                         value={prefs[key]}
                         disabled={busy}
                         onChange={(e) =>
@@ -376,14 +385,12 @@ export function NotificationSettings() {
                             {String(i).padStart(2, '0')}:00
                           </option>
                         ))}
-                      </select>
-                    </label>
+                      </Select>
+                    </FormField>
                   ))}
-                </div>
-                <label className="block space-y-1.5 text-sm font-medium">
-                  <span>{t('Timezone')}</span>
-                  <input
-                    className="field-control w-full min-h-11"
+                </FormGrid>
+                <FormField label={t('Timezone')}>
+                  <Input
                     value={prefs.timezone}
                     disabled={busy}
                     required
@@ -392,15 +399,38 @@ export function NotificationSettings() {
                       setPrefs({ ...prefs, timezone: e.target.value })
                     }
                   />
-                </label>
+                </FormField>
               </div>
             )}
           </div>
 
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-t border-border/50 pt-4">
-            <p role="status" className="text-xs text-muted-foreground">
-              {t(busy ? 'Saving…' : dirty ? 'Unsaved changes' : 'All changes saved')}
-            </p>
+            <div className="space-y-1">
+              {formError ? (
+                <p role="alert" className="text-sm text-destructive">
+                  {t(formError)}
+                </p>
+              ) : (
+                <p
+                  role="status"
+                  className={`text-xs ${
+                    formNotice
+                      ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                      : 'text-muted-foreground'
+                  }`}
+                >
+                  {t(
+                    busy
+                      ? 'Saving…'
+                      : formNotice
+                        ? formNotice
+                        : dirty
+                          ? 'Unsaved changes'
+                          : 'All changes saved',
+                  )}
+                </p>
+              )}
+            </div>
             <button
               type="submit"
               className="action-primary min-h-11 inline-flex items-center justify-center px-4"

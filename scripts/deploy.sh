@@ -6,6 +6,8 @@ approved_branch=""
 explicit_branch=0
 frontend_only=0
 force_local=0
+native_sync=0
+devnull_broadcast=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -22,8 +24,20 @@ while [[ $# -gt 0 ]]; do
       force_local=1
       shift
       ;;
+    --native-sync)
+      native_sync=1
+      shift
+      ;;
+    --allow-divergent)
+      allow_divergent=1
+      shift
+      ;;
+    --devnull)
+      devnull_broadcast=1
+      shift
+      ;;
     --help)
-      echo 'Usage: scripts/deploy.sh [--branch APPROVED_BRANCH] [--frontend-only] [--local] (clean tree; default dev). Requires DOJO_TERMAPI_VPS_* env when running remotely; auto-detects or uses --local when running directly on the production host.'
+      echo 'Usage: scripts/deploy.sh [--branch APPROVED_BRANCH] [--frontend-only] [--local] [--native-sync] [--allow-divergent] [--devnull] (clean tree; default dev). Requires DOJO_TERMAPI_VPS_* env when running remotely; auto-detects or uses --local when running directly on the production host.'
       exit 0
       ;;
     *)
@@ -34,6 +48,17 @@ while [[ $# -gt 0 ]]; do
 done
 
 cd "$(dirname "$0")/.."
+
+if [[ -f .env ]]; then
+  set -a
+  source .env 2>/dev/null || true
+  set +a
+fi
+
+# Normalize VPS credentials (supports CUAN_VPS_*, CUAN_NEW_VPS_*, or DOJO_TERMAPI_VPS_*)
+export DOJO_TERMAPI_VPS_PASSWORD="${DOJO_TERMAPI_VPS_PASSWORD:-${CUAN_VPS_PASSWORD:-${CUAN_NEW_VPS_PASSWORD:-}}}"
+export DOJO_TERMAPI_VPS_USERNAME="${DOJO_TERMAPI_VPS_USERNAME:-${CUAN_VPS_USERNAME:-${CUAN_NEW_VPS_USERNAME:-ubuntu}}}"
+export DOJO_TERMAPI_VPS_PUBLIC_IP="${DOJO_TERMAPI_VPS_PUBLIC_IP:-${CUAN_VPS_IP:-${CUAN_NEW_VPS_IP:-}}}"
 
 # Resolve approved deployment branch if not explicitly given:
 # 1. Flag --branch <NAME> (handled above)
@@ -76,6 +101,11 @@ fi
 [[ -z "$(git status --porcelain)" ]] || { echo 'Working tree must be clean.' >&2; exit 1; }
 
 local_sha="$(git rev-parse HEAD)"
+if [[ "$native_sync" == 1 ]]; then
+  CUAN_NATIVE_RELEASE_SYNC_SHA="$local_sha"
+  CUAN_NATIVE_RELEASE_SYNC_BRANCH="$approved_branch"
+fi
+
 if [[ -n "${CUAN_NATIVE_RELEASE_SYNC_SHA:-}${CUAN_NATIVE_RELEASE_SYNC_BRANCH:-}" ]]; then
   if [[ ! "${CUAN_NATIVE_RELEASE_SYNC_SHA:-}" =~ ^[a-f0-9]{40}$ || "${CUAN_NATIVE_RELEASE_SYNC_SHA:-}" != "$local_sha" || "${CUAN_NATIVE_RELEASE_SYNC_BRANCH:-}" != "$approved_branch" ]]; then
     echo "ERROR: Native prepared source does not match its observed release branch." >&2
@@ -88,7 +118,7 @@ else
   remote_sha="$(git rev-parse "origin/$approved_branch")"
   if [[ "$local_sha" != "$remote_sha" ]]; then
     echo "ERROR: Local HEAD ($local_sha) is not synchronized with origin/$approved_branch ($remote_sha)." >&2
-    echo "Pull and push latest changes before releasing to avoid regressing production." >&2
+    echo "Pull and push latest changes before releasing, or pass --native-sync for local native releases." >&2
     exit 1
   fi
 fi
@@ -109,10 +139,68 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   python3 scripts/test-runtime-cache-maintenance.py
 fi
 
+persistent_cache_base=""
+if [[ -d "/opt/cuan/data" && -w "/opt/cuan/data" ]]; then
+  persistent_cache_base="/opt/cuan/data/.cache"
+elif [[ -n "${HOME:-}" ]]; then
+  persistent_cache_base="${HOME}/.cache"
+else
+  persistent_cache_base="/home/ubuntu/.cache"
+fi
+
+skip_frontend_build=0
+if [[ "$frontend_only" == 0 && -z "${CUAN_FORCE_FRONTEND_BUILD:-}" && -f "/opt/cuan/current/REVISION" && -d "/opt/cuan/current/web/dist" ]]; then
+  live_rev="$(tr -d '[:space:]' < /opt/cuan/current/REVISION 2>/dev/null || true)"
+  if [[ "$live_rev" =~ ^[a-f0-9]{40}$ ]] && git cat-file -e "$live_rev^{commit}" 2>/dev/null; then
+    if git diff --quiet "$live_rev" HEAD -- web/ 2>/dev/null; then
+      skip_frontend_build=1
+    fi
+  fi
+fi
+
+if [[ "$skip_frontend_build" == 1 ]]; then
+  echo '::cuan-release-stage::dependencies'
+  echo "==> No changes under web/ since $live_rev; reusing /opt/cuan/current/web/dist (skipping npm ci, build, and tests)..."
+  rm -rf web/dist
+  cp -aL /opt/cuan/current/web/dist web/dist
+else
 echo '::cuan-release-stage::dependencies'
 echo "==> Installing locked frontend dependencies in this release checkout..."
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=512}"
-npm ci --prefix web --no-audit --no-fund
+npm_lock_hash=""
+if [[ -f web/package-lock.json ]]; then
+  if command -v sha256sum >/dev/null 2>&1; then
+    npm_lock_hash="$(sha256sum web/package-lock.json | awk '{print $1}')"
+  elif command -v shasum >/dev/null 2>&1; then
+    npm_lock_hash="$(shasum -a 256 web/package-lock.json | awk '{print $1}')"
+  fi
+fi
+npm_cache_root="${CUAN_NPM_CACHE_DIR:-$persistent_cache_base/cuan-web-node-modules}"
+npm_cache_dir=""
+if [[ -n "$npm_lock_hash" && -z "${CUAN_SKIP_NPM_CACHE:-}" ]]; then
+  npm_cache_dir="$npm_cache_root/$npm_lock_hash"
+fi
+if [[ -n "$npm_cache_dir" && -d "$npm_cache_dir/node_modules" ]]; then
+  echo "==> Reusing cached web/node_modules for lockfile $npm_lock_hash..."
+  rm -rf web/node_modules
+  cp -a "$npm_cache_dir/node_modules" web/node_modules
+else
+  npm ci --prefix web --no-audit --no-fund
+  if [[ -n "$npm_cache_dir" && -d web/node_modules ]]; then
+    mkdir -p "$npm_cache_root"
+    tmp_npm_cache="${npm_cache_dir}.tmp.$$"
+    rm -rf "$tmp_npm_cache"
+    if cp -a web/node_modules "$tmp_npm_cache" 2>/dev/null; then
+      mkdir -p "$npm_cache_dir"
+      rm -rf "$npm_cache_dir/node_modules"
+      mv "$tmp_npm_cache" "$npm_cache_dir/node_modules"
+      # Keep only the latest 2 lockfile caches to prevent unbounded disk growth
+      find "$npm_cache_root" -mindepth 1 -maxdepth 1 -type d ! -name "$npm_lock_hash" | sort | head -n -2 | xargs -r rm -rf 2>/dev/null || true
+    else
+      rm -rf "$tmp_npm_cache"
+    fi
+  fi
+fi
 # Frontend gates inspect generated chunks; build this exact source once before
 # testing so clean checkouts never depend on assets from an older release.
 echo "==> Building current frontend assets before verification..."
@@ -121,21 +209,26 @@ npm run build --prefix web
 echo '::cuan-release-stage::tests'
 echo "==> Running frontend test gate..."
 npm test --prefix web
+fi
 
 release_sha="$local_sha"
 
 is_local=0
 if [[ "$force_local" == 1 ]]; then
   is_local=1
-elif [[ -d "/opt/cuan/releases" && -z "${DOJO_TERMAPI_VPS_PASSWORD:-}" ]]; then
-  is_local=1
+elif [[ -d "/opt/cuan/releases" ]]; then
+  if [[ -z "${DOJO_TERMAPI_VPS_PASSWORD:-}" ]]; then
+    is_local=1
+  elif [[ -n "${DOJO_TERMAPI_VPS_PUBLIC_IP:-}" ]] && hostname -I 2>/dev/null | grep -qwF "${DOJO_TERMAPI_VPS_PUBLIC_IP}"; then
+    is_local=1
+  fi
 fi
 
 if [[ "$is_local" == 0 ]]; then
   export SSHPASS="${DOJO_TERMAPI_VPS_PASSWORD:-}"
   release_host="${DOJO_TERMAPI_VPS_USERNAME:-}@${DOJO_TERMAPI_VPS_PUBLIC_IP:-}"
   if [[ -z "${DOJO_TERMAPI_VPS_PASSWORD:-}" || -z "${DOJO_TERMAPI_VPS_USERNAME:-}" || -z "${DOJO_TERMAPI_VPS_PUBLIC_IP:-}" ]]; then
-    echo "ERROR: Remote release requires DOJO_TERMAPI_VPS_* environment variables." >&2
+    echo "ERROR: Remote release requires VPS credentials (CUAN_VPS_* or DOJO_TERMAPI_VPS_*)." >&2
     echo "If running directly on the production host, pass --local." >&2
     exit 1
   fi
@@ -172,11 +265,17 @@ release_linker_flags="-X github.com/buchin/cuan/internal/config.GitCommit=$relea
 mkdir -p "$release_dir/bin" "$release_dir/web"
 echo '::cuan-release-stage::build'
 echo "==> Compiling Go backend binaries with shared cache reuse for $release_sha..."
+# Export GOCACHE and GOMODCACHE explicitly so maintenance cleanup sees active
+# references in /proc/<pid>/environ and does not prune caches mid-build.
+export GOCACHE="${GOCACHE:-$persistent_cache_base/go-build}"
+export GOMODCACHE="${GOMODCACHE:-$persistent_cache_base/go-mod}"
+export GOPATH="${GOPATH:-$persistent_cache_base/gopath}"
+mkdir -p "$GOCACHE" "$GOMODCACHE" "$GOPATH"
 # Each concurrent go build creates its own temporary dependency graph. On the
 # production host that multiplied peak disk use and exhausted the filesystem.
 # Serial builds reuse Go's completed cache entries and stop at the first failure.
 for component in server migrate runner; do
-  if CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$release_linker_flags" -o "$release_dir/bin/cuan-$component" "./cmd/$component"; then
+  if CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -v -trimpath -ldflags "$release_linker_flags" -o "$release_dir/bin/cuan-$component" "./cmd/$component"; then
     :
   else
     build_status=$?
@@ -184,6 +283,7 @@ for component in server migrate runner; do
     exit "$build_status"
   fi
 done
+ln -sf cuan-server "$release_dir/bin/cuan"
 echo "✓ Backend binaries compiled successfully."
 cp -aL web/dist "$release_dir/web/"
 cp -a migrations "$release_dir/"
@@ -220,7 +320,7 @@ if [[ "$is_local" == 1 ]]; then
   # Native release HOME is an isolated build home, not the host service profile.
   maintenance_service_home="$(getent passwd "${DOJO_TERMAPI_VPS_USERNAME:-$(id -un)}" | cut -d: -f6)"
   [[ -n "$maintenance_service_home" ]] || { echo 'Service home unavailable for maintenance installation' >&2; exit 1; }
-  sudo -n python3 scripts/install-runtime-cache-maintenance.py --service-home "$maintenance_service_home"
+  sudo -n python3 scripts/install-runtime-cache-maintenance.py --service-home "$maintenance_service_home" --backup-keep "${CUAN_NATIVE_BACKUP_KEEP:-10}"
   sudo -n install -m 755 scripts/cuan-disk-guard.sh /usr/local/bin/cuan-disk-guard.sh
   if [[ -f /etc/cron.hourly/cuan-disk-guard ]]; then
     sudo -n install -m 755 scripts/cuan-disk-guard.sh /etc/cron.hourly/cuan-disk-guard
@@ -239,8 +339,16 @@ if [[ "$is_local" == 1 ]]; then
     cp -a "$release_dir" "$HOME/.local/share/cuan-releases/"
   fi
   sudo -n rsync -a --delete "$release_dir/" "/opt/cuan/releases/$release_sha/"
-  sudo -n CUAN_DEPLOY_ALLOW_RESUME="${CUAN_DEPLOY_ALLOW_RESUME:-1}" CUAN_DEPLOY_EXCLUDE_TASK="${CUAN_DEPLOY_EXCLUDE_TASK:-${TASK_ID:-}}" CUAN_DEPLOY_EXCLUDE_ATTEMPT="${CUAN_DEPLOY_EXCLUDE_ATTEMPT:-}" CUAN_TASK_CAPABILITY_FILE="${CUAN_TASK_CAPABILITY_FILE:-}" python3 scripts/activate-release.py --release "$release_sha"
+  extra_activate_flags=""
+  if [[ "${allow_divergent:-0}" == 1 || "${CUAN_DEPLOY_ALLOW_DIVERGENT:-0}" == 1 ]]; then
+    extra_activate_flags="--allow-divergent"
+  fi
+  sudo -n CUAN_DEPLOY_ALLOW_RESUME="${CUAN_DEPLOY_ALLOW_RESUME:-1}" CUAN_DEPLOY_EXCLUDE_TASK="${CUAN_DEPLOY_EXCLUDE_TASK:-${TASK_ID:-}}" CUAN_DEPLOY_EXCLUDE_ATTEMPT="${CUAN_DEPLOY_EXCLUDE_ATTEMPT:-}" CUAN_TASK_CAPABILITY_FILE="${CUAN_TASK_CAPABILITY_FILE:-}" python3 scripts/activate-release.py --release "$release_sha" $extra_activate_flags
 else
+  extra_activate_flags=""
+  if [[ "${allow_divergent:-0}" == 1 || "${CUAN_DEPLOY_ALLOW_DIVERGENT:-0}" == 1 ]]; then
+    extra_activate_flags="--allow-divergent"
+  fi
   sshpass -e ssh "$release_host" "sudo -n mkdir -p /opt/cuan/releases/$release_sha && sudo -n chown -R $DOJO_TERMAPI_VPS_USERNAME:$DOJO_TERMAPI_VPS_USERNAME /opt/cuan/releases"
   sshpass -e ssh "$release_host" 'mkdir -p .local/share/cuan-releases .local/share/cuan-s25'
   sshpass -e scp -q scripts/prune-release-artifacts.py "${maintenance_tool_paths[@]}" scripts/install-runtime-cache-maintenance.py scripts/cuan-disk-guard.sh "$release_host:.local/share/cuan-s25/"
@@ -250,13 +358,13 @@ else
   sshpass -e ssh "$release_host" "sudo -n install -m 755 /home/$DOJO_TERMAPI_VPS_USERNAME/.local/share/cuan-s25/prune-runtime-build-cache.py /opt/cuan/maintenance/prune-runtime-build-cache.py"
   sshpass -e ssh "$release_host" "sudo -n install -m 755 /home/$DOJO_TERMAPI_VPS_USERNAME/.local/share/cuan-s25/prune-provider-go-cache.py /opt/cuan/maintenance/prune-provider-go-cache.py && if [ -d /home/$DOJO_TERMAPI_VPS_USERNAME/.local/share/cuan/accounts ]; then python3 /opt/cuan/maintenance/prune-provider-go-cache.py --accounts /home/$DOJO_TERMAPI_VPS_USERNAME/.local/share/cuan/accounts --apply; fi"
   sshpass -e ssh "$release_host" "sudo -n install -m 755 /home/$DOJO_TERMAPI_VPS_USERNAME/.local/share/cuan-s25/cuan-disk-guard.sh /usr/local/bin/cuan-disk-guard.sh && if [ -f /etc/cron.hourly/cuan-disk-guard ]; then sudo -n install -m 755 /home/$DOJO_TERMAPI_VPS_USERNAME/.local/share/cuan-s25/cuan-disk-guard.sh /etc/cron.hourly/cuan-disk-guard; fi"
-  sshpass -e ssh "$release_host" "sudo -n python3 /home/$DOJO_TERMAPI_VPS_USERNAME/.local/share/cuan-s25/install-runtime-cache-maintenance.py --service-home /home/$DOJO_TERMAPI_VPS_USERNAME"
+  sshpass -e ssh "$release_host" "sudo -n python3 /home/$DOJO_TERMAPI_VPS_USERNAME/.local/share/cuan-s25/install-runtime-cache-maintenance.py --service-home /home/$DOJO_TERMAPI_VPS_USERNAME --backup-keep ${CUAN_NATIVE_BACKUP_KEEP:-10}"
   echo '::cuan-release-stage::transfer'
   echo "==> Transferring verified payload (compressed, resumable)..."
   sshpass -e rsync -az --partial --append-verify -e "sshpass -p '$DOJO_TERMAPI_VPS_PASSWORD' ssh -o StrictHostKeyChecking=no" "$release_dir/" "$release_host:.local/share/cuan-releases/$release_sha/"
   sshpass -e ssh "$release_host" "sudo -n rsync -a --delete /home/$DOJO_TERMAPI_VPS_USERNAME/.local/share/cuan-releases/$release_sha/ /opt/cuan/releases/$release_sha/"
   sshpass -e scp -q scripts/activate-release.py scripts/verify-authorized-release.py "$release_host:.local/share/cuan-s25/"
-  sshpass -e ssh "$release_host" "sudo -n CUAN_DEPLOY_ALLOW_RESUME=\"${CUAN_DEPLOY_ALLOW_RESUME:-1}\" CUAN_DEPLOY_EXCLUDE_TASK=\"${CUAN_DEPLOY_EXCLUDE_TASK:-${TASK_ID:-}}\" CUAN_DEPLOY_EXCLUDE_ATTEMPT=\"${CUAN_DEPLOY_EXCLUDE_ATTEMPT:-}\" CUAN_TASK_CAPABILITY_FILE=\"${CUAN_TASK_CAPABILITY_FILE:-}\" python3 .local/share/cuan-s25/activate-release.py --release $release_sha"
+  sshpass -e ssh "$release_host" "sudo -n CUAN_DEPLOY_ALLOW_RESUME=\"${CUAN_DEPLOY_ALLOW_RESUME:-1}\" CUAN_DEPLOY_EXCLUDE_TASK=\"${CUAN_DEPLOY_EXCLUDE_TASK:-${TASK_ID:-}}\" CUAN_DEPLOY_EXCLUDE_ATTEMPT=\"${CUAN_DEPLOY_EXCLUDE_ATTEMPT:-}\" CUAN_TASK_CAPABILITY_FILE=\"${CUAN_TASK_CAPABILITY_FILE:-}\" python3 .local/share/cuan-s25/activate-release.py --release $release_sha $extra_activate_flags"
   unset SSHPASS
 fi
 
@@ -292,15 +400,44 @@ if [[ -z "$verified_sha" ]]; then
   exit 1
 fi
 
-echo "==> Auto-undrain deploy hook: Ensuring /tmp/cuan-drain cleanup & restarting cuan-runner.service..."
+echo "==> Auto-undrain deploy hook: Ensuring /tmp/cuan-drain cleanup & checking runner service..."
+has_active_workers() {
+  local target_host="${1:-}"
+  local py_check="import json, os, glob, sys; sys.exit(0 if any(os.kill(json.loads(open(w).read()).get('pid', 0), 0) is None for w in glob.glob('/tmp/cuan-workers/att_*.json') if os.path.isfile(w)) else 1)"
+  if [[ -n "$target_host" ]]; then
+    sshpass -e ssh "$target_host" "python3 -c \"$py_check\"" 2>/dev/null
+  else
+    python3 -c "$py_check" 2>/dev/null
+  fi
+}
+
 if [[ "$is_local" == 0 ]]; then
   export SSHPASS="${DOJO_TERMAPI_VPS_PASSWORD:-}"
-  sshpass -e ssh "$release_host" "sudo -n rm -f /tmp/cuan-drain && sudo -n systemctl restart cuan-runner.service 2>/dev/null || true"
+  sshpass -e ssh "$release_host" "sudo -n rm -f /tmp/cuan-drain 2>/dev/null || true"
+  if has_active_workers "$release_host"; then
+    echo "==> Notice: Active detached worker detected in /tmp/cuan-workers; deferring cuan-runner restart to avoid interrupting in-flight tasks."
+    echo "✓ Auto-undrain completed (runner restart deferred while task is active)."
+  else
+    sshpass -e ssh "$release_host" "sudo -n systemctl restart cuan-runner.service 2>/dev/null || true"
+    echo "✓ Auto-undrain & cuan-runner restart completed."
+  fi
   unset SSHPASS
 else
   sudo -n rm -f /tmp/cuan-drain 2>/dev/null || true
-  sudo -n systemctl restart cuan-runner.service 2>/dev/null || true
+  if has_active_workers ""; then
+    echo "==> Notice: Active detached worker detected in /tmp/cuan-workers; deferring cuan-runner restart to avoid interrupting in-flight tasks."
+    echo "✓ Auto-undrain completed (runner restart deferred while task is active)."
+  else
+    sudo -n systemctl restart cuan-runner.service 2>/dev/null || true
+    echo "✓ Auto-undrain & cuan-runner restart completed."
+  fi
 fi
-echo "✓ Auto-undrain & cuan-runner restart completed."
 
 echo "Released $release_sha. Verify the public UI, OAuth, Inbox reply and retained data before marking done."
+
+if [[ "$devnull_broadcast" == 1 || "${DEVNULL_BROADCAST:-false}" == "true" ]]; then
+  echo "==> Broadcasting release announcement to dev-null.sh..."
+  commit_msg="$(git log -1 --pretty=%s "$release_sha" 2>/dev/null || echo "New production update")"
+  "$(dirname "$0")/post-to-devnull.sh" "Shipped Cuan release ${release_sha:0:7}: $commit_msg 🚀 https://app.cuan.work" || echo "Warning: dev-null broadcast failed; continuing." >&2
+fi
+

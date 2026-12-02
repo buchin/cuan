@@ -74,6 +74,7 @@ export interface TaskAttempt {
   task_id: string
   runner_id: string
   agent_name: string
+  kind?: 'execution' | 'verification' | 'inspection' | 'native_release'
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'canceled' | 'interrupted'
   attempt_number: number
   exit_code?: number
@@ -110,6 +111,7 @@ export interface Task {
   /** Native Done transition; independent of subsequent edits. Absent when unknown. */
   completed_at?: string
   review_state?: 'queued' | 'running'
+  publication_status?: 'pending' | 'held' | 'deploying' | 'live'
   review_finding?: string
   review_action?: 'continue' | 'replan' | 'wait' | 'needs_owner'
   repo_url?: string
@@ -152,6 +154,7 @@ export interface CreateTaskRequest {
   request_id?: string
   title: string
   description?: string
+  project_id?: string
   project_ids?: string[]
   priority?: TaskPriority
   status?: TaskStatus
@@ -168,6 +171,7 @@ export interface UpdateTaskRequest {
   complete_note?: string
   title?: string
   description?: string
+  project_id?: string
   project_ids?: string[]
   priority?: TaskPriority
   status?: TaskStatus

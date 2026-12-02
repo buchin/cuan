@@ -1,0 +1,673 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/task"
+)
+
+type taskReviewCompletionKey struct{}
+type taskReviewRoomIDKey struct{}
+
+func matchesTaskSourceMessage(replyTo *string, sourceMessageID string) bool {
+	if sourceMessageID == "" {
+		return replyTo == nil || *replyTo == ""
+	}
+	return replyTo != nil && *replyTo == sourceMessageID
+}
+
+// taskDeliveredImageAttachmentIDs collects unique image attachment IDs delivered by
+// this task's attempts (newest first, up to 5) so Inbox completion messages render
+// inline image previews directly in the chat bubble.
+func (s *Server) taskDeliveredImageAttachmentIDs(ctx context.Context, t *task.Task, detail *task.TaskDetailResponse) []string {
+	if s.projectStudioRepo == nil {
+		return nil
+	}
+	if detail == nil && t != nil && s.taskSvc != nil {
+		detail, _ = s.taskSvc.GetTaskDetail(ctx, t.ID)
+	}
+	if detail == nil || detail.SourceRoomID == "" {
+		return nil
+	}
+	owner, _ := s.taskArtifactOwner(ctx, detail)
+
+	attempts := make([]*task.TaskAttempt, 0, len(detail.Attempts)+1)
+	if detail.LatestAttempt != nil {
+		attempts = append(attempts, detail.LatestAttempt)
+	}
+	sortedAttempts := append([]*task.TaskAttempt(nil), detail.Attempts...)
+	sort.SliceStable(sortedAttempts, func(i, j int) bool {
+		if sortedAttempts[i] == nil {
+			return false
+		}
+		if sortedAttempts[j] == nil {
+			return true
+		}
+		return sortedAttempts[i].CreatedAt.After(sortedAttempts[j].CreatedAt)
+	})
+	for _, a := range sortedAttempts {
+		if a == nil {
+			continue
+		}
+		if detail.LatestAttempt != nil && a.ID == detail.LatestAttempt.ID {
+			continue
+		}
+		attempts = append(attempts, a)
+	}
+
+	var imageIDs []string
+	seen := map[string]bool{}
+	for _, attempt := range attempts {
+		if attempt == nil {
+			continue
+		}
+		for _, prefix := range []string{"task-visual-delivery:", "task-delivery:"} {
+			m, err := s.projectStudioRepo.GetMessageByID(ctx, delegationMessageID(prefix+attempt.ID))
+			if err != nil || m == nil || m.RoomID != detail.SourceRoomID || m.AuthorType != "agent" || !matchesTaskSourceMessage(m.ReplyToID, detail.SourceMessageID) {
+				continue
+			}
+			_, ids := decodeAttachmentMessage(m.Content)
+			for _, id := range ids {
+				if seen[id] {
+					continue
+				}
+				var att conversationAttachment
+				var loadErr error
+				if owner != "" {
+					att, _, loadErr = loadAttachment(owner, id)
+				} else {
+					loadErr = errors.New("no owner")
+				}
+				if loadErr != nil {
+					att, _, loadErr = findAttachmentAcrossOwners(id)
+				}
+				if loadErr != nil || !isImageAttachmentNameOrType(att.Name, att.Type) {
+					continue
+				}
+				seen[id] = true
+				imageIDs = append(imageIDs, id)
+				if len(imageIDs) >= 5 {
+					return imageIDs
+				}
+			}
+		}
+	}
+	return imageIDs
+}
+
+func isDevNullShipLogTask(title, summary string) bool {
+	combined := strings.ToLower(title + "\n" + summary)
+	return strings.Contains(combined, "devnull daily ship log") ||
+		strings.Contains(combined, "dev-null.sh") ||
+		strings.Contains(combined, "--- draft narasi siap posting ---")
+}
+
+func sanitizeDevNullDraftText(raw string) string {
+	text := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	text = strings.ReplaceAll(text, "`scripts/post-to-devnull.sh`", "dev-null.sh")
+	text = strings.ReplaceAll(text, "scripts/post-to-devnull.sh", "dev-null.sh")
+	text = strings.ReplaceAll(text, "`short_sha`", "ringkasan commit")
+	text = strings.ReplaceAll(text, "short_sha", "ringkasan commit")
+	text = strings.ReplaceAll(text, "chained auto-recovery", "pemulihan otomatis berantai")
+	return strings.TrimSpace(text)
+}
+
+func extractDevNullPostDraft(summary string) string {
+	normalized := strings.ReplaceAll(summary, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	startIdx := -1
+	endIdx := len(lines)
+
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		lower := strings.ToLower(trimmed)
+		if startIdx < 0 && (strings.Contains(lower, "draft narasi siap posting") || strings.Contains(lower, "--- draft")) {
+			startIdx = i + 1
+			continue
+		}
+		if strings.Contains(lower, "--- rekomendasi gambar") ||
+			strings.HasPrefix(lower, "balas \"setuju") ||
+			strings.HasPrefix(lower, "balas 'setuju") ||
+			strings.HasPrefix(lower, "pilih \"setuju") {
+			if startIdx >= 0 || i > 0 {
+				endIdx = i
+				break
+			}
+		}
+	}
+	if startIdx < 0 {
+		startIdx = 0
+		for i, line := range lines {
+			lower := strings.ToLower(strings.TrimSpace(line))
+			if strings.HasPrefix(lower, "draft daily ship log") ||
+				strings.Contains(lower, "siap ditinjau sebagai approval proposal") ||
+				strings.Contains(lower, "belum diposting ke dev-null.sh") ||
+				lower == "" {
+				startIdx = i + 1
+				continue
+			}
+			break
+		}
+	}
+	if startIdx >= endIdx {
+		return sanitizeDevNullDraftText(summary)
+	}
+	extracted := strings.TrimSpace(strings.Join(lines[startIdx:endIdx], "\n"))
+	if extracted == "" {
+		return sanitizeDevNullDraftText(summary)
+	}
+	return sanitizeDevNullDraftText(extracted)
+}
+
+const (
+	devNullApproveLabel = "Setuju & Posting"
+	devNullActionNote   = "Menyetujui akan langsung memposting draft di atas ke dev-null.sh."
+	devNullCTAID        = "Ikuti progres build-nya atau dukung Cuan menuju open-source v1.0: https://cuan.work | https://github.com/buchin/cuan"
+	devNullCTAEN        = "Follow the build or back Cuan toward open-source v1.0: https://cuan.work | https://github.com/buchin/cuan"
+)
+
+func ensureDevNullSponsorwareCTA(draft string) string {
+	text := strings.TrimSpace(strings.ReplaceAll(draft, "\r\n", "\n"))
+	if text == "" {
+		return text
+	}
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "v1.0") ||
+		strings.Contains(lower, "sponsorware") ||
+		strings.Contains(lower, "back cuan") ||
+		strings.Contains(lower, "dukung cuan") {
+		return text
+	}
+
+	cta := devNullCTAEN
+	if strings.Contains(lower, " dan ") || strings.Contains(lower, " yang ") || strings.Contains(lower, " untuk ") || strings.Contains(lower, "perkembangannya") {
+		cta = devNullCTAID
+	}
+
+	lines := strings.Split(text, "\n")
+	cut := len(lines)
+	for cut > 0 {
+		trimmed := strings.TrimSpace(lines[cut-1])
+		l := strings.ToLower(trimmed)
+		if trimmed == "" ||
+			trimmed == "https://cuan.work" ||
+			trimmed == "https://github.com/buchin/cuan" ||
+			trimmed == "https://cuan.work | https://github.com/buchin/cuan" ||
+			strings.HasPrefix(l, "coba & ikuti perkembangannya") {
+			cut--
+			continue
+		}
+		break
+	}
+	body := strings.TrimSpace(strings.Join(lines[:cut], "\n"))
+	if body == "" {
+		return cta
+	}
+	return body + "\n\n" + cta
+}
+
+func formatDevNullProposalForInbox(d *task.TaskDetailResponse, hasImages bool) string {
+	if d == nil {
+		return ""
+	}
+	summary := strings.TrimSpace(d.Summary)
+	if plan := parseInboxApprovalPlan(summary); plan != nil {
+		prose, _ := splitInboxApproval("agent", summary)
+		prose = sanitizeDevNullDraftText(prose)
+		if plan.ExecutionCategory == "" {
+			plan.ExecutionCategory = task.ExecutionCategoryOps
+		}
+		if strings.TrimSpace(plan.ApproveLabel) == "" {
+			plan.ApproveLabel = devNullApproveLabel
+		}
+		if strings.TrimSpace(plan.ActionNote) == "" {
+			plan.ActionNote = devNullActionNote
+		}
+		plan.Description = ensureDevNullSponsorwareCTA(sanitizeDevNullDraftText(plan.Description))
+		rawPlan, _ := json.Marshal(plan)
+		out := strings.TrimSpace(prose) + "\n\n```cuan-approval\n" + string(rawPlan) + "\n```"
+		if d.ID != "" && !strings.Contains(out, "/tasks/"+d.ID) {
+			out += fmt.Sprintf("\n\n[Lihat rincian](/tasks/%s)", d.ID)
+		}
+		return strings.TrimSpace(out)
+	}
+
+	draft := ensureDevNullSponsorwareCTA(extractDevNullPostDraft(summary))
+	if len([]rune(draft)) > 5800 {
+		runes := []rune(draft)
+		draft = string(runes[:5800]) + "..."
+	}
+
+	intro := "Berikut preview postingan **Daily Ship Log** untuk **dev-null.sh** yang siap ditinjau:"
+	if hasImages {
+		intro = "Berikut preview postingan **Daily Ship Log** untuk **dev-null.sh** beserta gambar lampirannya:"
+	}
+
+	plan := inboxApprovalPlan{
+		Title:             "Posting Daily Ship Log ke dev-null.sh",
+		Description:       draft,
+		ExecutionCategory: task.ExecutionCategoryOps,
+		ApproveLabel:      devNullApproveLabel,
+		ActionNote:        devNullActionNote,
+		RequiredStages:    []string{},
+	}
+	if strings.TrimSpace(d.ProjectID) != "" {
+		plan.ProjectID = strings.TrimSpace(d.ProjectID)
+	} else if strings.TrimSpace(d.ProjectName) != "" {
+		plan.ProjectName = strings.TrimSpace(d.ProjectName)
+	} else {
+		plan.ProjectID = "default"
+	}
+	rawPlan, _ := json.Marshal(plan)
+
+	var sb strings.Builder
+	sb.WriteString(intro)
+	sb.WriteString("\n\n```cuan-approval\n")
+	sb.Write(rawPlan)
+	sb.WriteString("\n```")
+	if d.ID != "" {
+		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian](/tasks/%s)", d.ID))
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+func (s *Server) attachReviewedTaskImages(ctx context.Context, q db.InboxRequest, output string) string {
+	if strings.HasPrefix(output, attachmentEnvelope) {
+		return output
+	}
+	if reviewed := s.inboxReviewedTask(ctx, q); reviewed != nil && reviewed.Status == task.TaskStatusDone {
+		if imageIDs := s.taskDeliveredImageAttachmentIDs(ctx, &reviewed.Task, reviewed); len(imageIDs) > 0 {
+			return encodeAttachmentMessage(output, imageIDs)
+		}
+	}
+	return output
+}
+
+func isInvestigationTask(d *task.TaskDetailResponse) bool {
+	if d == nil {
+		return false
+	}
+	if d.ExecutionCategory == task.ExecutionCategoryReadOnly || task.ScopePublicationPolicy(&d.Task).ReadOnlyRepository {
+		return true
+	}
+	lowerTitle := strings.ToLower(d.Title)
+	return strings.Contains(lowerTitle, "analisis mandiri") ||
+		strings.Contains(lowerTitle, "sesi analisis") ||
+		strings.Contains(lowerTitle, "investigasi") ||
+		strings.Contains(lowerTitle, "audit") ||
+		strings.Contains(lowerTitle, "pemeriksaan") ||
+		strings.Contains(lowerTitle, "diagnostic")
+}
+
+func hasActionableFindingsOrGaps(d *task.TaskDetailResponse) bool {
+	if d == nil {
+		return false
+	}
+	combined := strings.ToLower(d.Summary + "\n" + d.CompleteNote)
+	if combined == "" {
+		return false
+	}
+	// Check negative indicators first: if it explicitly states no issues/no gaps found, or all clear
+	negativeIndicators := []string{
+		"tidak ditemukan celah", "tidak ada celah",
+		"tidak ditemukan kendala", "tidak ada kendala",
+		"tidak ditemukan masalah", "tidak ada masalah",
+		"tidak ada perbaikan yang diperlukan", "tidak perlu perbaikan",
+		"semua berfungsi normal", "seluruh fungsi normal",
+		"berjalan dengan baik tanpa kendala", "berjalan normal tanpa kendala",
+		"no issues found", "no gaps found", "no defects found",
+	}
+	for _, neg := range negativeIndicators {
+		if strings.Contains(combined, neg) {
+			return false
+		}
+	}
+
+	// Check positive indicators:
+	positiveIndicators := []string{
+		"celah", "temuan", "rekomendasi perbaikan", "daftar perbaikan",
+		"perbaikan konkret", "langkah perbaikan", "langkah lanjutan",
+		"tindak lanjut", "belum terpasang", "belum memiliki", "kendala",
+		"masalah", "gap", "gaps", "issues found", "defects found",
+		"recommended fix", "action item", "next step", "rencana perbaikan",
+		"usulan perbaikan", "perlu diperbaiki", "harus diperbaiki",
+	}
+	for _, pos := range positiveIndicators {
+		if strings.Contains(combined, pos) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPostInvestigationTaskWithGaps(d *task.TaskDetailResponse) bool {
+	if d == nil {
+		return false
+	}
+	return isInvestigationTask(d) && hasActionableFindingsOrGaps(d) && parseInboxApprovalPlan(d.Summary) == nil
+}
+
+func hasExistingFollowupProposalInMessages(msgs []db.ProjectMessage, d *task.TaskDetailResponse) bool {
+	if d == nil || len(msgs) == 0 {
+		return false
+	}
+	closingID := delegationMessageID("task-completed-closing:" + d.ID)
+	derivedTitle := derivePostInvestigationPlanTitle(d.Title)
+	for _, m := range msgs {
+		if m.AuthorType != "agent" || m.ID == closingID {
+			continue
+		}
+		if !d.CreatedAt.IsZero() && !m.CreatedAt.IsZero() && m.CreatedAt.Before(d.CreatedAt) {
+			continue
+		}
+		plan := parseInboxApprovalPlan(m.Content)
+		if plan == nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(plan.Title), derivedTitle) || (d.ID != "" && strings.Contains(m.Content, "/tasks/"+d.ID)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) hasExistingFollowupProposal(ctx context.Context, roomID string, d *task.TaskDetailResponse) bool {
+	if s == nil || s.projectStudioRepo == nil || roomID == "" || d == nil {
+		return false
+	}
+	msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		return false
+	}
+	return hasExistingFollowupProposalInMessages(msgs, d)
+}
+
+func derivePostInvestigationPlanTitle(rawTitle string) string {
+	title := strings.TrimSpace(rawTitle)
+	if title == "" {
+		return "Eksekusi Perbaikan Pasca Analisis Mandiri"
+	}
+	lower := strings.ToLower(title)
+	prefixes := []string{
+		"sesi analisis mandiri:",
+		"sesi analisis mandiri -",
+		"sesi analisis mandiri",
+		"investigasi:",
+		"investigasi -",
+		"audit:",
+		"audit -",
+		"pemeriksaan:",
+		"pemeriksaan -",
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(lower, p) {
+			remaining := strings.TrimSpace(title[len(p):])
+			if remaining != "" {
+				return "Eksekusi Perbaikan: " + remaining
+			}
+			return "Eksekusi Perbaikan Pasca Analisis Mandiri"
+		}
+	}
+	return "Eksekusi Perbaikan: " + title
+}
+
+func generatePostInvestigationApprovalPlan(d *task.TaskDetailResponse) inboxApprovalPlan {
+	planTitle := derivePostInvestigationPlanTitle(d.Title)
+	if len([]rune(planTitle)) > 200 {
+		planTitle = string([]rune(planTitle)[:197]) + "..."
+	}
+
+	summary := strings.TrimSpace(d.Summary)
+	desc := fmt.Sprintf("Implementasi langkah perbaikan konkret berdasarkan temuan hasil analisis (%s):\n\n%s\n\nDefinition of Done:\n- Mengatasi seluruh celah dan kendala yang teridentifikasi pada hasil audit/analisis.\n- Menjalankan targeted test dan verifikasi fungsional hingga lulus.\n- Memastikan hasil terverifikasi dan siap digunakan.", d.Title, summary)
+	if len([]rune(desc)) > 6000 {
+		desc = string([]rune(desc)[:5997]) + "..."
+	}
+
+	projectID := strings.TrimSpace(d.ProjectID)
+	projectName := strings.TrimSpace(d.ProjectName)
+	if projectID == "" && projectName == "" {
+		projectID = "default"
+	}
+
+	return inboxApprovalPlan{
+		Title:             planTitle,
+		Description:       desc,
+		ProjectID:         projectID,
+		ProjectName:       projectName,
+		ExecutionCategory: task.ExecutionCategoryCode,
+		RequiredStages:    []string{"implement", "verify"},
+	}
+}
+
+func formatPostInvestigationProposalForInbox(d *task.TaskDetailResponse) string {
+	if d == nil {
+		return ""
+	}
+	summary := strings.TrimSpace(d.Summary)
+	completeNote := strings.TrimSpace(d.CompleteNote)
+	title := strings.TrimSpace(d.Title)
+
+	var sb strings.Builder
+	if title != "" {
+		sb.WriteString(fmt.Sprintf("Pekerjaan **%s** telah selesai dan diverifikasi.\n\n", title))
+	} else {
+		sb.WriteString("Pekerjaan analisis/investigasi telah selesai dan seluruh hasil telah diverifikasi.\n\n")
+	}
+
+	if summary != "" {
+		sb.WriteString("### Ringkasan Hasil\n")
+		sb.WriteString(summary)
+		sb.WriteString("\n\n")
+	}
+
+	if completeNote != "" && completeNote != summary {
+		sb.WriteString("### Bukti Verifikasi\n")
+		sb.WriteString(completeNote)
+		sb.WriteString("\n\n")
+	}
+
+	sb.WriteString("Berdasarkan temuan di atas, terdapat celah/langkah perbaikan yang perlu ditindaklanjuti untuk mencapai gol yang diharapkan. Berikut usulan rencana eksekusi perbaikannya:\n\n")
+
+	plan := generatePostInvestigationApprovalPlan(d)
+	rawPlan, _ := json.Marshal(plan)
+	sb.WriteString("```cuan-approval\n")
+	sb.Write(rawPlan)
+	sb.WriteString("\n```")
+
+	if d.ID != "" {
+		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian pekerjaan](/tasks/%s)", d.ID))
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+func formatTaskCompletionForInbox(d *task.TaskDetailResponse, hasImages bool) string {
+	return formatTaskCompletionForInboxWithOptions(d, hasImages, true)
+}
+
+func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImages bool, allowPostInvestigationProposal bool) string {
+	if d == nil {
+		return ""
+	}
+	summary := strings.TrimSpace(d.Summary)
+	if isDevNullShipLogTask(d.Title, summary) {
+		return formatDevNullProposalForInbox(d, hasImages)
+	}
+	if parseInboxApprovalPlan(summary) != nil {
+		out := summary
+		if d.ID != "" && !strings.Contains(out, "/tasks/"+d.ID) {
+			out += fmt.Sprintf("\n\n[Lihat rincian](/tasks/%s)", d.ID)
+		}
+		return strings.TrimSpace(out)
+	}
+	if allowPostInvestigationProposal && isPostInvestigationTaskWithGaps(d) {
+		return formatPostInvestigationProposalForInbox(d)
+	}
+
+	var sb strings.Builder
+	title := strings.TrimSpace(d.Title)
+	liveInProd := (d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) &&
+		(strings.Contains(d.CompleteNote, "telah diverifikasi aktif pada rilis live") || strings.Contains(d.CompleteNote, "Perubahan telah berhasil diterapkan"))
+	if title != "" {
+		if liveInProd {
+			sb.WriteString(fmt.Sprintf("Pekerjaan **%s** telah selesai, diverifikasi, dan kini sudah aktif berjalan di produksi.\n\n", title))
+		} else {
+			sb.WriteString(fmt.Sprintf("Pekerjaan **%s** telah selesai dan diverifikasi.\n\n", title))
+		}
+	} else {
+		if liveInProd {
+			sb.WriteString("Pekerjaan telah selesai, diverifikasi, dan kini sudah aktif berjalan di produksi.\n\n")
+		} else {
+			sb.WriteString("Pekerjaan telah selesai dan seluruh hasil telah diverifikasi.\n\n")
+		}
+	}
+	if summary != "" {
+		sb.WriteString("### Ringkasan Hasil\n")
+		sb.WriteString(summary)
+		sb.WriteString("\n\n")
+	}
+	completeNote := strings.TrimSpace(d.CompleteNote)
+	if completeNote != "" && completeNote != summary {
+		sb.WriteString("### Bukti Verifikasi\n")
+		sb.WriteString(completeNote)
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString(fmt.Sprintf("[Lihat rincian pekerjaan](/tasks/%s)", d.ID))
+	return strings.TrimSpace(sb.String())
+}
+
+// PostTaskCompletionMessage delivers a closing delivery summary and verification note
+// to the associated chat room when a task transitions to 'done' (closing the communication loop).
+func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) error {
+	if ctx != nil && ctx.Value(taskReviewCompletionKey{}) != nil {
+		reviewRoom, _ := ctx.Value(taskReviewRoomIDKey{}).(string)
+		if reviewRoom == "" || t == nil || t.SourceRoomID == reviewRoom {
+			// Post-verify review in inbox is actively handling this task completion
+			// and will emit the unified confirmation message. Avoid duplicate emitter.
+			return nil
+		}
+	}
+	if s.projectStudioRepo == nil || t == nil || t.SourceRoomID == "" || t.Status != task.TaskStatusDone {
+		return nil
+	}
+
+	msgID := delegationMessageID("task-completed-closing:" + t.ID)
+
+	// Idempotency: avoid creating duplicate message if this task's closing note already exists
+	if existing, err := s.projectStudioRepo.GetMessageByID(ctx, msgID); err == nil && existing != nil {
+		return nil
+	}
+
+	// Single-bubble idempotency: avoid inserting duplicate message if already present in room
+	var roomMsgs []db.ProjectMessage
+	if msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, t.SourceRoomID); err == nil && len(msgs) > 0 {
+		roomMsgs = msgs
+		for i := len(msgs) - 1; i >= 0 && i >= len(msgs)-10; i-- {
+			if msgs[i].ID == msgID || isTaskCompletionChatMessage(msgs[i].Content, t.ID) {
+				return nil
+			}
+		}
+	}
+
+	var detail *task.TaskDetailResponse
+	if s.taskSvc != nil {
+		detail, _ = s.taskSvc.GetTaskDetail(ctx, t.ID)
+	}
+	if detail == nil {
+		detail = &task.TaskDetailResponse{Task: *t}
+	}
+	imageIDs := s.taskDeliveredImageAttachmentIDs(ctx, t, detail)
+	allowProposal := !hasExistingFollowupProposalInMessages(roomMsgs, detail)
+	content := encodeAttachmentMessage(formatTaskCompletionForInboxWithOptions(detail, len(imageIDs) > 0, allowProposal), imageIDs)
+
+	authorID := "agent_cuan"
+	authorName := "@cuan"
+	if t.AssignedAgent != "" {
+		authorID = t.AssignedAgent
+		if s.agentRepo != nil {
+			if ag, err := s.runtimeAgent(ctx, t.AssignedAgent); err == nil && ag != nil && ag.Name != "" {
+				authorName = ag.Name
+			}
+		}
+	}
+
+	now := time.Now().UTC()
+	var replyTo *string
+	if t.SourceMessageID != "" {
+		replyTo = &t.SourceMessageID
+	}
+
+	msg := &db.ProjectMessage{
+		ID:         msgID,
+		RoomID:     t.SourceRoomID,
+		AuthorType: "agent",
+		AuthorID:   authorID,
+		AuthorName: authorName,
+		Content:    content,
+		ReplyToID:  replyTo,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+
+	err := s.projectStudioRepo.CreateMessage(ctx, msg)
+	if err == nil || errors.Is(err, db.ErrDuplicateMessage) {
+		s.publishInbox(t.SourceRoomID)
+		if s.roomEventBroker != nil {
+			s.roomEventBroker.Broadcast(t.SourceRoomID, "message.created", msg.ToDTO())
+		}
+		return nil
+	}
+	return err
+}
+
+func isHeldPublicationChatMessage(content string) bool {
+	lower := strings.ToLower(content)
+	for _, marker := range []string{
+		"belum berjalan di produksi",
+		"belum tayang",
+		"belum aktif di produksi",
+		"masih tertahan",
+		"sedang menerapkannya",
+		"menunggu rilis",
+		"belum live",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTaskCompletionChatMessage(content, taskID string) bool {
+	if taskID == "" || !strings.Contains(content, "/tasks/"+taskID) {
+		return false
+	}
+	if isHeldPublicationChatMessage(content) {
+		return false
+	}
+	for _, marker := range []string{
+		"Hasil pekerjaan memenuhi kriteria",
+		"Pekerjaan ditandai selesai",
+		"Pekerjaan telah diselesaikan",
+		"Pekerjaan telah selesai",
+		"sudah selesai dan diverifikasi",
+		"telah selesai dan diverifikasi",
+		"telah selesai, diverifikasi",
+		"sudah aktif berjalan di produksi",
+		"sudah diterima",
+		"cuan-approval",
+		"Draf balasan untuk pengunjung",
+		"Customer reply draft",
+	} {
+		if strings.Contains(content, marker) {
+			return true
+		}
+	}
+	return false
+}

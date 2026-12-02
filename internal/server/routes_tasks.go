@@ -13,8 +13,10 @@ import (
 
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
+	"github.com/buchin/cuan/internal/terminal"
 )
 
 // registerTaskRoutes mounts all task, attempt, and runner endpoints on the protected router.
@@ -51,6 +53,12 @@ func (s *Server) registerTasksRootRoutes(r chi.Router) {
 	// Project Tasks
 	r.Post("/api/projects/{id}/tasks", s.handleCreateProjectTask)
 	r.Get("/api/projects/{id}/tasks", s.handleListProjectTasks)
+	r.Get("/api/projects/{id}/git-log", s.handleGetProjectGitLog)
+	r.Get("/api/projects/{id}/activity", s.handleGetProjectGitLog)
+	r.Get("/api/projects/{id}/commits/{sha}", s.handleGetProjectCommitDetail)
+	r.Get("/projects/{id}/git-log", s.handleGetProjectGitLog)
+	r.Get("/projects/{id}/activity", s.handleGetProjectGitLog)
+	r.Get("/projects/{id}/commits/{sha}", s.handleGetProjectCommitDetail)
 	r.Get("/api/projects/{id}/runner-state", s.handleGetProjectRunnerState)
 	r.Get("/api/tasks/{id}", s.handleGetProjectTask)
 	r.Put("/api/tasks/{id}", s.handleUpdateProjectTask)
@@ -75,6 +83,8 @@ func (s *Server) registerTasksRootRoutes(r chi.Router) {
 	r.Get("/api/projects/tasks/{id}/terminal", s.handleTaskTerminalWebSocket)
 	r.Delete("/api/projects/tasks/{id}/terminal", s.handleCloseTaskTerminalSession)
 	r.Get("/api/terminal/sessions", s.handleGetTerminalSessionsStatus)
+	r.Get("/api/terminal/active", s.handleGetActiveTerminalStatus)
+	r.Delete("/api/terminal/active", s.handleResetActiveTerminalStatus)
 
 	// Project Terminal Engine
 	r.Get("/api/projects/{id}/terminal", s.handleProjectTerminalWebSocket)
@@ -94,6 +104,9 @@ func (s *Server) registerTasksV1Routes(r chi.Router) {
 	// Project Tasks in v1
 	r.Post("/projects/{id}/tasks", s.handleCreateProjectTask)
 	r.Get("/projects/{id}/tasks", s.handleListProjectTasks)
+	r.Get("/projects/{id}/git-log", s.handleGetProjectGitLog)
+	r.Get("/projects/{id}/activity", s.handleGetProjectGitLog)
+	r.Get("/projects/{id}/commits/{sha}", s.handleGetProjectCommitDetail)
 	r.Get("/projects/{id}/runner-state", s.handleGetProjectRunnerState)
 	r.Get("/projects/tasks/{id}", s.handleGetProjectTask)
 	r.Put("/projects/tasks/{id}", s.handleUpdateProjectTask)
@@ -113,6 +126,8 @@ func (s *Server) registerTasksV1Routes(r chi.Router) {
 	r.Get("/projects/tasks/{id}/terminal", s.handleTaskTerminalWebSocket)
 	r.Delete("/projects/tasks/{id}/terminal", s.handleCloseTaskTerminalSession)
 	r.Get("/terminal/sessions", s.handleGetTerminalSessionsStatus)
+	r.Get("/terminal/active", s.handleGetActiveTerminalStatus)
+	r.Delete("/terminal/active", s.handleResetActiveTerminalStatus)
 
 	// Project Terminal Engine in v1
 	r.Get("/projects/{id}/terminal", s.handleProjectTerminalWebSocket)
@@ -192,6 +207,21 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		tasks = []*task.TaskItemResponse{}
 	}
 
+	totalCount := len(tasks)
+	offset := 0
+	if offsetStr := r.URL.Query().Get("offset"); offsetStr != "" {
+		if parsedOffset, err := strconv.Atoi(offsetStr); err == nil && parsedOffset > 0 {
+			offset = parsedOffset
+		}
+	}
+	if offset > 0 {
+		if offset >= len(tasks) {
+			tasks = []*task.TaskItemResponse{}
+		} else {
+			tasks = tasks[offset:]
+		}
+	}
+
 	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
 		if limit, err := strconv.Atoi(limitStr); err == nil && limit > 0 && len(tasks) > limit {
 			tasks = tasks[:limit]
@@ -202,10 +232,18 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		respondJSONError(w, 503, "Could not read task review findings")
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]interface{}{
-		"tasks": tasks,
-		"total": len(tasks),
-	})
+	hasMore := offset+len(tasks) < totalCount
+	resp := map[string]interface{}{
+		"tasks":       tasks,
+		"total":       len(tasks),
+		"total_count": totalCount,
+		"offset":      offset,
+		"has_more":    hasMore,
+	}
+	if hasMore {
+		resp["next_offset"] = offset + len(tasks)
+	}
+	respondJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
@@ -220,17 +258,45 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 			respondJSONError(w, 503, "Projects are unavailable")
 			return
 		}
-		p, err := s.projectSvc.EnsureDefault(r.Context())
+		projects, err := s.projectSvc.List(r.Context())
 		if err != nil {
-			respondJSONError(w, 503, "Default project is unavailable")
+			respondJSONError(w, 503, "Projects are unavailable")
 			return
 		}
-		if p.IsArchived {
-			respondJSONError(w, 409, "Default project is archived. Choose an active project.")
-			return
+		var active []*project.ProjectResponse
+		for _, p := range projects {
+			if !p.IsArchived && p.ID != "default" && !strings.EqualFold(p.Name, "default") {
+				active = append(active, p)
+			}
 		}
-		req.ProjectID = "default"
-		req.ProjectIDs = []string{"default"}
+		if len(active) == 1 {
+			req.ProjectID = active[0].ID
+			req.ProjectIDs = []string{active[0].ID}
+		} else if len(active) > 1 {
+			cleanTitle := strings.TrimSpace(req.Title)
+			if strings.HasPrefix(cleanTitle, "Terminal ") || strings.HasPrefix(cleanTitle, "Terminal·") || strings.HasPrefix(cleanTitle, "Terminal:") || strings.HasPrefix(cleanTitle, "Terminal-") || strings.Contains(cleanTitle, "Terminal ·") {
+				chosen := active[0].ID
+				for _, p := range active {
+					if strings.EqualFold(p.Name, "cuan") {
+						chosen = p.ID
+						break
+					}
+				}
+				req.ProjectID = chosen
+				req.ProjectIDs = []string{chosen}
+			} else {
+				respondJSONError(w, 400, "Multiple active projects found. Choose an active project.")
+				return
+			}
+		} else {
+			p, err := s.projectSvc.EnsureDefault(r.Context())
+			if err != nil {
+				respondJSONError(w, 503, "Default project is unavailable")
+				return
+			}
+			req.ProjectID = p.ID
+			req.ProjectIDs = []string{p.ID}
+		}
 	}
 
 	author := "owner"
@@ -310,7 +376,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 			for _, attempt := range detail.Attempts {
 				for _, prefix := range []string{"task-visual-delivery:", "task-delivery:"} {
 					m, exists := byID[delegationMessageID(prefix+attempt.ID)]
-					if !exists || m.RoomID != detail.SourceRoomID || m.AuthorType != "agent" || m.ReplyToID == nil || *m.ReplyToID != detail.SourceMessageID {
+					if !exists || m.RoomID != detail.SourceRoomID || m.AuthorType != "agent" || !matchesTaskSourceMessage(m.ReplyToID, detail.SourceMessageID) {
 						continue
 					}
 					_, ids := decodeAttachmentMessage(m.Content)
@@ -373,7 +439,24 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Status != nil {
+		if updated != nil && (updated.Status == task.TaskStatusDone || updated.Status == task.TaskStatusReview || updated.Status == task.TaskStatusBlocked || updated.Status == "cancelled" || updated.Status == "failed") {
+			if s.terminalManager != nil {
+				_ = s.terminalManager.CloseSession(id)
+				if task.IsDedicatedTerminalTitle(updated.Title) && updated.ProjectID != "" {
+					_ = s.terminalManager.ResetProjectSession(updated.ProjectID)
+				}
+			}
+			if s.taskSvc != nil {
+				_ = s.taskSvc.FinishTaskLaunches(r.Context(), id, "stopped")
+			}
+		}
 		s.kickTaskLaunches()
+		if updated != nil && updated.Status == task.TaskStatusDone {
+			s.DispatchTaskCompletedPush(r.Context(), updated)
+			if updated.SourceRoomID != "" && s.projectStudioRepo != nil {
+				s.publishInbox(updated.SourceRoomID)
+			}
+		}
 	}
 
 	respondJSON(w, http.StatusOK, updated)
@@ -556,6 +639,10 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 		author = owner.Email
 	}
 
+	if s.terminalManager != nil {
+		defer s.terminalManager.CloseSession(taskID)
+	}
+
 	cancelledLaunches, launchErr := s.taskSvc.CancelLaunches(r.Context(), taskID, time.Now().UTC())
 	if launchErr != nil {
 		respondJSONError(w, 503, "Could not save cancellation. Check the launch status before retrying.")
@@ -563,8 +650,11 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	}
 	att, err := s.taskSvc.CancelTask(r.Context(), taskID, author)
 	if cancelledLaunches > 0 && (errors.Is(err, task.ErrAttemptNotFound) || errors.Is(err, task.ErrInvalidTaskInput)) {
-		blocked := task.TaskStatusBlocked
-		_, _ = s.taskSvc.UpdateTask(r.Context(), taskID, author, task.UpdateTaskRequest{Status: &blocked})
+		cancelled := task.TaskStatusCancelled
+		_, _ = s.taskSvc.UpdateTask(r.Context(), taskID, author, task.UpdateTaskRequest{Status: &cancelled})
+		if s.projectStudioRepo != nil {
+			_ = s.projectStudioRepo.UpdateTaskStatus(r.Context(), taskID, "cancelled")
+		}
 		if detail, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil {
 			s.publishInbox(detail.SourceRoomID)
 		}
@@ -580,21 +670,87 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 			respondJSONError(w, http.StatusNotFound, "No attempt is available to cancel")
 			return
 		}
+		if errors.Is(err, task.ErrInvalidTaskInput) {
+			cancelled := task.TaskStatusCancelled
+			_, _ = s.taskSvc.UpdateTask(r.Context(), taskID, author, task.UpdateTaskRequest{Status: &cancelled})
+			if s.projectStudioRepo != nil {
+				_ = s.projectStudioRepo.UpdateTaskStatus(r.Context(), taskID, "cancelled")
+			}
+			if s.terminalManager != nil {
+				_ = s.terminalManager.CloseSession(taskID)
+			}
+			if s.taskSvc != nil {
+				_ = s.taskSvc.FinishTaskLaunches(r.Context(), taskID, "cancelled")
+				s.kickTaskLaunches()
+			}
+			if detail, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil && detail != nil {
+				s.resetDedicatedProjectTerminalOnCancel(detail, nil)
+				if detail.SourceRoomID != "" {
+					s.publishInbox(detail.SourceRoomID)
+				}
+			}
+			respondJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
+			return
+		}
 		respondJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
+	cancelled := task.TaskStatusCancelled
+	_, _ = s.taskSvc.UpdateTask(r.Context(), taskID, author, task.UpdateTaskRequest{Status: &cancelled})
+	if s.projectStudioRepo != nil {
+		_ = s.projectStudioRepo.UpdateTaskStatus(r.Context(), taskID, "cancelled")
+	}
+	if s.runnerSupervisor != nil && att != nil {
+		s.runnerSupervisor.CancelAttempt(att.ID)
+	}
+	if s.runnerSvc != nil && att != nil {
+		_ = s.runnerSvc.CancelAttempt(r.Context(), att.ID)
+	}
 	if s.terminalManager != nil {
 		_ = s.terminalManager.CloseSession(taskID)
+		if att != nil && att.ID != "" && att.ID != taskID {
+			_ = s.terminalManager.CloseSession(att.ID)
+		}
+	}
+	if detail, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil && detail != nil {
+		s.resetDedicatedProjectTerminalOnCancel(detail, att)
+		if detail.SourceRoomID != "" {
+			s.publishInbox(detail.SourceRoomID)
+		}
 	}
 	if s.taskSvc != nil {
 		_ = s.taskSvc.FinishTaskLaunches(r.Context(), taskID, "cancelled")
 		s.kickTaskLaunches()
 	}
-	if detail, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil && detail.SourceRoomID != "" {
-		s.publishInbox(detail.SourceRoomID)
+	if att != nil {
+		respondJSON(w, http.StatusOK, att)
+	} else {
+		respondJSON(w, http.StatusOK, map[string]string{"status": "cancelled"})
 	}
-	respondJSON(w, http.StatusOK, att)
+}
+
+func (s *Server) resetDedicatedProjectTerminalOnCancel(detail *task.TaskDetailResponse, att *task.TaskAttempt) {
+	if detail == nil {
+		return
+	}
+	isDedicated := task.IsDedicatedTerminalTitle(detail.Title) || (att != nil && att.RunnerID == "local_terminal")
+	if !isDedicated {
+		return
+	}
+	projID := detail.ProjectID
+	if projID == "" && len(detail.ProjectIDs) > 0 {
+		projID = detail.ProjectIDs[0]
+	}
+	if projID == "" {
+		return
+	}
+	s.markProjectTerminalStopped(projID)
+	if s.terminalManager != nil {
+		_ = s.terminalManager.ResetProjectSession(projID)
+	} else {
+		_ = terminal.TerminateProjectWorker(projID)
+	}
 }
 
 func (s *Server) handleRetryTask(w http.ResponseWriter, r *http.Request) {

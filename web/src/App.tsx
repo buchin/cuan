@@ -3,18 +3,23 @@ import {
   NotificationsNavigation,
   NotificationsActions,
 } from './features/notifications/NotificationsView'
-import { useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react'
+import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, lazy, Suspense } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
+import { useLanguage } from './context/LanguageContext'
+import { reloadApp } from './lib/reload'
 import { AppShell, AppTab } from './components/layout/AppShell'
-import { ActionDialog } from './components/dialogs/ActionDialog'
+import { Button } from './components/ui/button'
 import { agentsApi, type Agent } from './api/agents'
 import { projectsApi } from './api/projects'
 import { tasksApi } from './api/tasks'
 import { chatApi, ChatContact } from './api/chat'
 import { InboxSubPanel, ContactFilterTab } from './features/inbox/InboxSubPanel'
+import { getRoomActiveSubstage } from './features/inbox/task-substage'
+import { readInboxContactsCache, writeInboxContactsCache } from './features/inbox/contacts-cache'
 import { Project, Task, CreateTaskRequest, ProjectType } from './api/types'
 import { useMediaQuery } from './hooks/useMediaQuery'
+import { useArchivedItems } from './hooks/useArchivedItems'
 import { Loader2 } from 'lucide-react'
 
 // Code-splitting via dynamic imports for heavy routes and dialogs
@@ -102,10 +107,126 @@ function ViewFallback() {
   )
 }
 
+function preloadRouteChunk(pathname: string) {
+  const seg = pathname.split('/').filter(Boolean)[0] || ''
+  switch (seg) {
+    case 'projects':
+      void import('./features/projects/ProjectsWorkspace')
+      break
+    case 'tasks':
+      void import('./features/tasks/TaskBoardView')
+      break
+    case 'contacts':
+      void import('./features/contacts/ContactsView')
+      break
+    case 'schedules':
+      void import('./features/schedules/SchedulesView')
+      break
+    case 'settings':
+    case 'account':
+      void import('./features/settings/SettingsView')
+      break
+    case 'studio':
+      void import('./features/inbox/StudioView')
+      break
+    case 'notifications':
+      break
+    default:
+      void import('./features/inbox/InboxView')
+      break
+  }
+}
+
+function isProjectEqual(a?: Project, b?: Project): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (
+    a.id !== b.id ||
+    a.name !== b.name ||
+    a.repo_url !== b.repo_url ||
+    a.default_branch !== b.default_branch ||
+    a.is_archived !== b.is_archived ||
+    a.updated_at !== b.updated_at ||
+    a.clone_status !== b.clone_status ||
+    a.has_token !== b.has_token ||
+    a.last_fetched_at !== b.last_fetched_at ||
+    a.last_error !== b.last_error ||
+    JSON.stringify(a.metadata) !== JSON.stringify(b.metadata)
+  ) {
+    return false
+  }
+  const pa = a.task_progress
+  const pb = b.task_progress
+  if (pa !== pb) {
+    if (!pa || !pb) return false
+    if (
+      pa.total !== pb.total ||
+      pa.done !== pb.done ||
+      pa.active !== pb.active ||
+      pa.queued !== pb.queued ||
+      pa.review !== pb.review ||
+      pa.blocked !== pb.blocked ||
+      pa.canceled !== pb.canceled
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function areProjectsEqual(prev: Project[], next: Project[]): boolean {
+  if (prev === next) return true
+  if (prev.length !== next.length) return false
+  for (let i = 0; i < prev.length; i++) {
+    if (!isProjectEqual(prev[i], next[i])) return false
+  }
+  return true
+}
+
+function isContactEqual(a: ChatContact, b: ChatContact): boolean {
+  return (
+    a === b ||
+    (a.id === b.id &&
+      a.conversation_id === b.conversation_id &&
+      a.name === b.name &&
+      a.status === b.status &&
+      a.unread_count === b.unread_count &&
+      a.last_message === b.last_message &&
+      a.last_message_at === b.last_message_at &&
+      a.updated_at === b.updated_at &&
+      a.is_online === b.is_online &&
+      a.task_count === b.task_count &&
+      a.active_tasks === b.active_tasks &&
+      a.review_tasks === b.review_tasks &&
+      a.queued_tasks === b.queued_tasks &&
+      a.done_tasks === b.done_tasks &&
+      a.canceled_tasks === b.canceled_tasks &&
+      a.failed_tasks === b.failed_tasks &&
+      a.active_substage === b.active_substage &&
+      a.resolved === b.resolved)
+  )
+}
+
+function areContactsEqual(prev: ChatContact[], next: ChatContact[]): boolean {
+  if (prev === next) return true
+  if (prev.length !== next.length) return false
+  for (let i = 0; i < prev.length; i++) {
+    if (!isContactEqual(prev[i], next[i])) return false
+  }
+  return true
+}
+
 export function App() {
-  const { isAuthenticated, isLoading: authLoading } = useAuth()
+  const { isAuthenticated, isLoading: authLoading, user } = useAuth()
+  const userIdRef = useRef<string | undefined>(user?.id)
+  userIdRef.current = user?.id
   const location = useLocation()
   const navigate = useNavigate()
+
+  // Preload active route chunk while auth status is still resolving to avoid sequential Suspense waterfall.
+  useEffect(() => {
+    preloadRouteChunk(location.pathname)
+  }, [location.pathname])
 
   // Parse URL pathname segments: /:tab/:id
   const pathSegments = useMemo(
@@ -167,16 +288,93 @@ export function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [projectsLoading, setProjectsLoading] = useState(true)
   const [projectsError, setProjectsError] = useState('')
-  const [contacts, setContacts] = useState<ChatContact[]>([])
+  const [contacts, setContacts] = useState<ChatContact[]>(() => readInboxContactsCache(user?.id) ?? [])
+  const contactsRef = useRef<ChatContact[]>(contacts)
+  contactsRef.current = contacts
   const [directoryAgents, setDirectoryAgents] = useState<Agent[]>([])
   const [agentsLoaded, setAgentsLoaded] = useState(false)
   const [agentsError, setAgentsError] = useState(false)
-  const [contactsLoading, setContactsLoading] = useState(true)
+  const [contactsLoading, setContactsLoading] = useState<boolean>(() => readInboxContactsCache(user?.id) === undefined)
   const [contactsError, setContactsError] = useState('')
+
+  useLayoutEffect(() => {
+    if (!user?.id) {
+      setContacts([])
+      setContactsLoading(true)
+      setContactsError('')
+      return
+    }
+    const cached = readInboxContactsCache(user.id)
+    if (cached !== undefined) {
+      setContacts(cached)
+      setContactsLoading(false)
+      setContactsError('')
+    } else {
+      setContacts([])
+      setContactsLoading(true)
+    }
+  }, [user?.id])
+  const conversationArchive = useArchivedItems('conversation')
+  const inboxUnread = useMemo(() => {
+    return contacts.filter((contact) => {
+      if (contact.has_messages === false || contact.resolved || contact.only_system_notices) return false
+      const id = contact.conversation_id || contact.id
+      let count = conversationArchive.unreadCount(
+        id,
+        Number(contact.unread_count) || 0,
+        contact.last_message_at || contact.updated_at,
+      )
+      if (count > 0 && contact.conversation_id && contact.id && contact.conversation_id !== contact.id) {
+        count = conversationArchive.unreadCount(
+          contact.id,
+          count,
+          contact.last_message_at || contact.updated_at,
+        )
+      }
+      return count > 0
+    }).length
+  }, [contacts, conversationArchive])
   useEffect(() => {
     if (rootSegment === 'team')
       navigate('/settings/team' + location.search, { replace: true })
   }, [rootSegment, location.search, navigate])
+
+  const { t } = useLanguage()
+  const [newReleaseAvailable, setNewReleaseAvailable] = useState(false)
+  const [reloadingRelease, setReloadingRelease] = useState(false)
+  const initialShaRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    if (!isAuthenticated) return
+
+    const checkLiveVersion = async () => {
+      if (document.hidden) return
+      try {
+        const res = await fetch('/healthz')
+        if (res.ok) {
+          const data = await res.json()
+          const currentSha = data.commit_sha
+          if (currentSha && typeof currentSha === 'string') {
+            if (!initialShaRef.current) {
+              initialShaRef.current = currentSha
+            } else if (initialShaRef.current !== currentSha) {
+              setNewReleaseAvailable(true)
+            }
+          }
+        }
+      } catch {
+        // quiet ignore
+      }
+    }
+
+    void checkLiveVersion()
+    const timer = setInterval(checkLiveVersion, 25000)
+    window.addEventListener('focus', checkLiveVersion)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', checkLiveVersion)
+    }
+  }, [isAuthenticated])
 
   // Active selections
   const [activeProject, setActiveProject] = useState<Project | undefined>(
@@ -193,11 +391,11 @@ export function App() {
   // Modals
   const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false)
   const [isCreateTaskOpen, setIsCreateTaskOpen] = useState(false)
-  const [newFlow, setNewFlow] = useState<'contact' | 'menu' | null>(null)
+  const [newFlow, setNewFlow] = useState<'contact' | null>(null)
   const [contactRevision, setContactRevision] = useState(0)
   const [agentCreateRequested, setAgentCreateRequested] = useState(false)
   const openNew = (
-    kind: 'message' | 'contact' | 'task' | 'project' | 'agent' | 'menu',
+    kind: 'message' | 'contact' | 'task' | 'project' | 'agent',
   ) => {
     setNewFlow(null)
     if (kind === 'message') navigate('/studio')
@@ -231,12 +429,16 @@ export function App() {
   const refreshProjects = useCallback(async () => {
     try {
       const data = await projectsApi.list()
-      setProjects(previous => JSON.stringify(previous) === JSON.stringify(data) ? previous : data)
+      setProjects(previous => areProjectsEqual(previous, data) ? previous : data)
       setProjectsError('')
       setActiveProject(previous => {
         if (!previous) return undefined
         const next = data.find(project => project.id === previous.id) || previous
-        return JSON.stringify(previous) === JSON.stringify(next) ? previous : next
+        if (previous.metadata && !next.metadata) {
+          const merged = { ...next, metadata: previous.metadata }
+          return isProjectEqual(previous, merged) ? previous : merged
+        }
+        return isProjectEqual(previous, next) ? previous : next
       })
     } catch (err) {
       setProjectsError(
@@ -254,10 +456,37 @@ export function App() {
   const refreshContacts = useCallback(async () => {
     try {
       const list = await chatApi.listContacts()
-      setContacts(previous => JSON.stringify(previous) === JSON.stringify(list) ? previous : list)
+      setContacts(previous => {
+        const prevMap = new Map<string, ChatContact>()
+        for (const p of previous) {
+          if (p.id) prevMap.set(p.id, p)
+          if (p.conversation_id) prevMap.set(p.conversation_id, p)
+        }
+        const merged = list.map(c => {
+          const id = c.conversation_id || c.id
+          const prev = (c.id ? prevMap.get(c.id) : undefined) || (c.conversation_id ? prevMap.get(c.conversation_id) : undefined)
+          const cachedSubstage = id ? getRoomActiveSubstage(id) : undefined
+          const substage = c.active_substage || prev?.active_substage || cachedSubstage
+          const cQueued = typeof c.queued_tasks === 'number' ? c.queued_tasks : Number(c.queued_tasks) || 0
+          const prevQueued = typeof prev?.queued_tasks === 'number' ? prev.queued_tasks : Number(prev?.queued_tasks) || 0
+          const queued = cQueued > 0
+            ? cQueued
+            : (prevQueued > 0 && (c.active_tasks || 0) === 0 && (c.review_tasks || 0) === 0 && (c.task_count || 0) > (c.done_tasks || 0) + (c.canceled_tasks || 0) ? prevQueued : cQueued)
+          return {
+            ...c,
+            queued_tasks: queued,
+            active_substage: substage,
+          }
+        })
+        writeInboxContactsCache(userIdRef.current, merged)
+        return areContactsEqual(previous, merged) ? previous : merged
+      })
       setContactsError('')
-    } catch { setContactsError('Could not load contacts. Check your connection and try again.') }
-    finally { setContactsLoading(false) }
+    } catch {
+      if (contactsRef.current.length === 0) {
+        setContactsError('Could not load contacts. Check your connection and try again.')
+      }
+    } finally { setContactsLoading(false) }
   }, [])
   useEffect(() => {
     const changed = (e?: Event) => {
@@ -280,11 +509,41 @@ export function App() {
       }
       void refreshContacts()
     }
+    const handleSubstage = (e?: Event) => {
+      const custom = e as CustomEvent<{ roomId: string; substage?: string }> | undefined
+      if (custom?.detail?.roomId) {
+        const targetId = custom.detail.roomId
+        const newSubstage = custom.detail.substage
+        setContacts((prev) => {
+          let changedAny = false
+          const next = prev.map((c) => {
+            if (
+              c.conversation_id === targetId ||
+              c.id === targetId ||
+              c.id === 'topic_' + targetId
+            ) {
+              if (c.active_substage !== newSubstage) {
+                changedAny = true
+                return { ...c, active_substage: newSubstage }
+              }
+            }
+            return c
+          })
+          if (changedAny) {
+            writeInboxContactsCache(userIdRef.current, next)
+            return next
+          }
+          return prev
+        })
+      }
+    }
     window.addEventListener('cuan-conversation-resolution', changed)
     window.addEventListener('cuan-conversation-updated', changed)
+    window.addEventListener('cuan:task-substage-changed', handleSubstage)
     return () => {
       window.removeEventListener('cuan-conversation-resolution', changed)
       window.removeEventListener('cuan-conversation-updated', changed)
+      window.removeEventListener('cuan:task-substage-changed', handleSubstage)
     }
   }, [refreshContacts])
   const refreshAgents = useCallback(async () => {
@@ -309,7 +568,7 @@ export function App() {
           refreshing = false
         }
       }
-      const interval = setInterval(() => void refresh(), 5000)
+      const interval = setInterval(() => void refresh(), 15000)
       const agentInterval = setInterval(() => { if (!document.hidden) void refreshAgents() }, 60000)
       document.addEventListener('visibilitychange', refresh)
       return () => {
@@ -353,18 +612,53 @@ export function App() {
   // Read the visible conversation directly from the URL. Back/forward and
   // responsive list mode cannot race against an effect restoring old selection.
   const wide = useMediaQuery('(min-width: 1200px)')
-  const visibleContact =
-    subParam && (rootSegment === 'inbox' || rootSegment === 'chat')
-      ? contacts.find(
-          (c) =>
-            c.conversation_id === subParam ||
-            c.id === subParam ||
-            c.id === 'contact_' + subParam ||
-            c.name.toLowerCase() === subParam.toLowerCase(),
+  const visibleContact = useMemo(() => {
+    if (subParam && (rootSegment === 'inbox' || rootSegment === 'chat')) {
+      const found = contacts.find(
+        (c) =>
+          c.conversation_id === subParam ||
+          c.id === subParam ||
+          c.id === 'contact_' + subParam ||
+          c.id === 'topic_' + subParam ||
+          c.id === 'cust_' + subParam ||
+          c.name.toLowerCase() === subParam.toLowerCase(),
+      )
+      if (found) return found
+      // Fallback placeholder contact derived from subParam so deep-links directly render chat and load messages
+      return {
+        id: subParam,
+        conversation_id: subParam,
+        agent_id: subParam.startsWith('agent_') ? subParam : (subParam === 'cuan' ? 'agent_cuan' : undefined),
+        name: subParam === 'cuan' || subParam === 'agent_cuan' ? 'Cuan' : 'Conversation',
+        type: 'agent' as const,
+        avatar: '',
+        unread_count: 0,
+        status: 'online' as const,
+        updated_at: new Date().toISOString(),
+      }
+    }
+    return wide && rootSegment === 'inbox'
+      ? contacts.find((c) => c.id === activeContact?.id) || contacts[0]
+      : undefined
+  }, [subParam, rootSegment, contacts, wide, activeContact?.id])
+
+  // Listen for service worker notification click navigation events
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return
+    const handleSWMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'cuan:notification-click' && event.data?.href) {
+        const target = event.data.href
+        navigate(target)
+        window.dispatchEvent(
+          new CustomEvent('cuan:notification-navigate', { detail: { href: target } }),
         )
-      : wide && rootSegment === 'inbox'
-        ? contacts.find((c) => c.id === activeContact?.id) || contacts[0]
-        : undefined
+      }
+    }
+    navigator.serviceWorker.addEventListener('message', handleSWMessage)
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', handleSWMessage)
+    }
+  }, [navigate])
 
   // URL drives the SidePeek so refresh/back/forward cannot leave a stale panel.
   const activeDetailTaskId = useMemo(() => {
@@ -413,12 +707,19 @@ export function App() {
 
   // Deep Link Synchronization: /projects/:projectId
   useEffect(() => {
-    if (rootSegment === 'projects' && projects.length > 0) {
-      if (subParam) {
-        const matched = projects.find((p) => p.id === subParam)
-        if (matched) {
-          setActiveProject(matched)
+    if (rootSegment === 'projects' && subParam) {
+      let active = true
+      const matched = projects.find((p) => p.id === subParam)
+      if (matched && (!activeProject || activeProject.id !== subParam)) {
+        setActiveProject(matched)
+      }
+      projectsApi.get(subParam).then((full) => {
+        if (active && full) {
+          setActiveProject(full)
         }
+      }).catch(() => {})
+      return () => {
+        active = false
       }
     }
   }, [rootSegment, subParam, projects])
@@ -491,7 +792,7 @@ export function App() {
         },
       })
     }
-    if (rootSegment === 'account' && ['general', 'team', 'ai-providers', 'memory', 'agent', 'agents', 'apps-skills', 'integrations'].includes(subParam)) {
+    if (rootSegment === 'account' && ['general', 'team', 'ai-providers', 'memory', 'agent', 'agents', 'apps-skills', 'integrations', 'schedules'].includes(subParam)) {
       navigate('/settings/' + encodeURIComponent(subParam) + location.search + location.hash, {
         replace: true,
         state: location.state,
@@ -714,13 +1015,8 @@ export function App() {
 
   if (authLoading) {
     return (
-      <div className="h-screen w-screen flex items-center justify-center bg-background text-primary font-mono">
-        <div className="flex flex-col items-center gap-3">
-          <Loader2 className="h-8 w-8 animate-spin" />
-          <span className="text-xs uppercase tracking-widest text-muted-foreground">
-            Initializing Cuan...
-          </span>
-        </div>
+      <div className="h-dvh w-screen flex items-center justify-center bg-background">
+        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
       </div>
     )
   }
@@ -730,7 +1026,15 @@ export function App() {
       ? projects.find((p) => p.id === subParam)
       : undefined
   const projectDetail = currentTab === 'projects' && !!subParam
-  const projectSettings = projectDetail && pathSegments[2] !== 'tasks'
+  const projectSubSection = projectDetail ? pathSegments[2] : ''
+  const projectSubTitles: Record<string, string> = {
+    repository: 'Repository',
+    environment: 'Environment',
+    deployments: 'Deployments',
+    activity: 'Activity',
+    settings: 'Settings',
+  }
+  const projectSettings = projectDetail && projectSubSection !== 'tasks'
   const settingTitles: Record<string, string> = {
     agent: 'Assistant & AI brains',
     'apps-skills': 'Apps & Skills',
@@ -746,16 +1050,20 @@ export function App() {
     general: 'General',
     schedules: 'Schedules',
   }
+  const integrationSubTitles: Record<string, string> = {
+    'live-chat': 'Live Chat',
+    github: 'GitHub',
+    resend: 'Resend Email',
+    instabox: 'Instabox',
+  }
   const isAccountOrSettings = currentTab === 'settings' || currentTab === 'account'
   const settingsDetail = isAccountOrSettings && !!settingTitles[subParam]
   const headerTitle = projectDetail
     ? projectSettings
-      ? pathSegments[2] === 'repository' ? 'Repository' : 'Settings'
+      ? projectSubTitles[projectSubSection] || 'Settings'
       : headerProject?.name || 'Project'
     : settingsDetail
-      ? pathSegments[2] === 'live-chat'
-        ? 'Live Chat'
-        : pathSegments[2] === 'github' ? 'GitHub' : pathSegments[2] === 'resend' ? 'Resend Email' : settingTitles[subParam]
+      ? integrationSubTitles[pathSegments[2]] || settingTitles[subParam]
       : currentTab === 'account'
         ? 'Account'
         : currentTab === 'studio'
@@ -779,7 +1087,7 @@ export function App() {
             label: currentTab === 'account' ? 'Account' : 'Settings',
             to: currentTab === 'account' ? '/account' : '/settings',
           },
-          ...(['live-chat', 'github', 'resend'].includes(pathSegments[2])
+          ...(integrationSubTitles[pathSegments[2]]
             ? [{ label: 'Integrations', to: '/settings/integrations' }]
             : []),
         ]
@@ -831,19 +1139,19 @@ export function App() {
           projectDetail && !!headerProject
         }
         breadcrumbs={headerBreadcrumbs}
-        inboxUnread={contacts.filter(contact => !contact.resolved && contact.has_messages !== false).length}
+        inboxUnread={inboxUnread}
         onSelectTab={handleSelectTab}
         newAction={
           currentTab === 'notifications' ||
           projectDetail ||
           (currentTab === 'inbox' && (!!subParam || isMobileChatActive)) ||
-          (currentTab === 'contacts' && !!new URLSearchParams(location.search).get('contact')) ||
+          (currentTab === 'contacts' && (!!new URLSearchParams(location.search).get('contact') || new URLSearchParams(location.search).get('view') === 'broadcast')) ||
           ((currentTab === 'settings' || currentTab === 'account') && subParam !== 'contacts') ||
-          (currentTab === 'account' && subParam === 'contacts' && !!new URLSearchParams(location.search).get('contact'))
+          (currentTab === 'account' && subParam === 'contacts' && (!!new URLSearchParams(location.search).get('contact') || new URLSearchParams(location.search).get('view') === 'broadcast'))
             ? undefined
             : {
                 label:
-                  currentTab === 'inbox'
+                  currentTab === 'inbox' || currentTab === 'chat'
                     ? 'New message'
                     : currentTab === 'contacts' || (currentTab === 'account' && subParam === 'contacts')
                       ? 'New contact'
@@ -851,10 +1159,10 @@ export function App() {
                         ? 'New task'
                         : currentTab === 'projects'
                           ? 'New project'
-                          : 'New',
+                          : 'New message',
                 onClick: () =>
                   openNew(
-                    currentTab === 'inbox'
+                    currentTab === 'inbox' || currentTab === 'chat'
                       ? 'message'
                       : currentTab === 'contacts' || (currentTab === 'account' && subParam === 'contacts')
                         ? 'contact'
@@ -862,7 +1170,7 @@ export function App() {
                           ? 'task'
                           : currentTab === 'projects'
                             ? 'project'
-                            : 'menu',
+                            : 'message',
                   ),
               }
         }
@@ -896,7 +1204,7 @@ export function App() {
         <Suspense fallback={<ViewFallback />}>
           {currentTab === 'notifications' && <NotificationsView />}
           {currentTab === 'studio' && (
-            <div className="h-full flex-1 overflow-y-auto px-4 py-6 md:px-8 bg-background">
+            <div className="h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background">
               <StudioView
                 onAccepted={() => void refreshContacts()}
                 onConversationCreated={(id) => navigate('/inbox/' + encodeURIComponent(id))}
@@ -905,10 +1213,10 @@ export function App() {
                   directoryAgents.some((a) => a.enabled !== false && a.status !== 'inactive')
                     ? 'ready' : 'needed'
                 }
-                firstGoal={!projectsLoading && !projectsError && projects.every(project => project.task_progress?.total === 0)}
+                firstGoal={!projectsLoading && !projectsError && projects.filter((p) => !p.is_archived && p.id !== 'default').every(project => project.task_progress?.total === 0)}
                 hasProject={
                   projectsLoading || !!projectsError ||
-                  projects.some((p) => p.id !== 'default' || !!p.repo_url)
+                  projects.some((p) => !p.is_archived && p.id !== 'default')
                 }
                 onAgentConnected={() => void refreshContacts()}
                 onCreateProject={() => setIsCreateProjectOpen(true)}
@@ -918,7 +1226,7 @@ export function App() {
                   ['codex', 'claude'].includes(a.harness || a.provider || '')
                 )}
                 autoFocus={true}
-                projects={projects}
+                projects={projects.filter((p) => !p.is_archived && p.id !== 'default')}
               />
             </div>
           )}
@@ -1075,7 +1383,7 @@ export function App() {
                 )}
               </section>
             ) : subParam && activeProject?.id === subParam ? (
-              pathSegments[2] !== 'tasks' ? (
+              pathSegments[2] !== 'tasks' && pathSegments[2] !== 'activity' && pathSegments[2] !== 'deployments' ? (
                 <ProjectsWorkspace
                   onNewProject={() => openNew('project')}
                   projects={projects}
@@ -1166,28 +1474,6 @@ export function App() {
             void refreshContacts()
           }}
         />
-        <ActionDialog
-          open={newFlow === 'menu'}
-          title="New"
-          onClose={() => setNewFlow(null)}
-        >
-          <p className="mb-3 text-sm text-muted-foreground">
-            What would you like to create?
-          </p>
-          <div className="grid gap-2">
-            {(['message', 'contact', 'task', 'project', 'agent'] as const).map(
-              (kind) => (
-                <button
-                  key={kind}
-                  className="action-secondary justify-start"
-                  onClick={() => openNew(kind)}
-                >
-                  New {kind}
-                </button>
-              ),
-            )}
-          </div>
-        </ActionDialog>
 
         <CreateProjectModal
           isOpen={isCreateProjectOpen}
@@ -1214,6 +1500,32 @@ export function App() {
           onRunAgent={handleRunAgent}
         />
       </Suspense>
+
+      {newReleaseAvailable && (
+        <aside
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-50 flex items-center gap-2.5 pl-3.5 pr-2 py-1.5 rounded-full bg-secondary/95 backdrop-blur border border-border/40 shadow-sm text-xs text-foreground transition-all animate-in fade-in slide-in-from-bottom-2"
+        >
+          <span className="flex h-2 w-2 rounded-full bg-emerald-500" />
+          <span className="font-normal text-muted-foreground">{t('Versi baru aktif')}</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="default"
+            disabled={reloadingRelease}
+            onClick={() => {
+              if (reloadingRelease) return
+              setReloadingRelease(true)
+              void reloadApp().catch(() => setReloadingRelease(false))
+            }}
+            className="h-8 px-3 text-xs shadow-none"
+          >
+            {reloadingRelease && <Loader2 className="h-3 w-3 animate-spin" />}
+            {reloadingRelease ? t('Memuat ulang...') : t('Muat Ulang')}
+          </Button>
+        </aside>
+      )}
     </>
   )
 }

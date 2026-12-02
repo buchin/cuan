@@ -22,8 +22,9 @@ func (s *Server) handleConversationResolution(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var req struct {
-		Resolved   *bool      `json:"resolved"`
-		ObservedAt *time.Time `json:"observed_at"`
+		Resolved         *bool      `json:"resolved"`
+		ObservedAt       *time.Time `json:"observed_at"`
+		CancelUnfinished *bool      `json:"cancel_unfinished"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	decoder.DisallowUnknownFields()
@@ -41,9 +42,39 @@ func (s *Server) handleConversationResolution(w http.ResponseWriter, r *http.Req
 	if *req.Resolved {
 		now := time.Now().UTC()
 		if req.ObservedAt == nil || req.ObservedAt.IsZero() || req.ObservedAt.After(now) {
-			respondJSONError(w, 400, "Review the latest conversation before resolving it")
-			return
+			req.ObservedAt = &now
 		}
+
+		if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
+			requests, err := store.ListInboxRequests(r.Context(), id)
+			if err != nil {
+				respondJSONError(w, 503, "Could not check conversation work")
+				return
+			}
+			for _, request := range requests {
+				if request.State == "queued" || request.State == "running" || request.State == "cancelling" {
+					respondJSONError(w, 409, "Wait for the current reply before resolving this conversation")
+					return
+				}
+			}
+		}
+
+		if items, err := s.taskSvc.Store().ListTasks(r.Context(), task.TaskFilter{SourceRoomID: id}); err == nil {
+			for _, item := range items {
+				if item.Status != "done" && item.Status != "cancelled" && item.Status != "canceled" && time.Since(item.CreatedAt) < 60*time.Second {
+					respondJSONError(w, 409, "A task was just created. Wait for it to start before resolving this conversation")
+					return
+				}
+			}
+		}
+
+		if req.CancelUnfinished != nil && *req.CancelUnfinished {
+			if err := s.cancelUnfinishedConversationTasks(r.Context(), id); err != nil {
+				respondJSONError(w, 500, "Could not cancel unfinished conversation tasks")
+				return
+			}
+		}
+
 		reason, err := s.conversationResolutionBlocker(r.Context(), id)
 		if err != nil {
 			respondJSONError(w, 503, "Could not check conversation work")
@@ -149,4 +180,62 @@ func (s *Server) resolutionTaskStatus(ctx context.Context, item *task.Task) (str
 		attempt = latest.Status
 	}
 	return task.EffectiveStatus(item.Status, attempt, ""), nil
+}
+
+// cancelUnfinishedConversationTasks cancels any unfinished tasks, attempts, and requests
+// linked to this room so that a user who considers the issue no longer relevant can resolve
+// the conversation cleanly without cognitive friction.
+func (s *Server) cancelUnfinishedConversationTasks(ctx context.Context, id string) error {
+	now := time.Now().UTC()
+	items, err := s.taskSvc.Store().ListTasks(ctx, task.TaskFilter{SourceRoomID: id})
+	if err == nil {
+		for _, item := range items {
+			status, _ := s.resolutionTaskStatus(ctx, item)
+			if status != "done" && status != "cancelled" && status != "canceled" {
+				attempts, _ := s.taskSvc.Store().ListAttempts(ctx, item.ID)
+				for _, attempt := range attempts {
+					if attempt.Status == "queued" || attempt.Status == "running" {
+						_, _ = s.taskSvc.CancelTask(ctx, item.ID, "user")
+						break
+					}
+				}
+				item.Status = "cancelled"
+				item.UpdatedAt = now
+				_ = s.taskSvc.Store().UpdateTask(ctx, item)
+				if s.taskSvc != nil {
+					_, _ = s.taskSvc.CancelLaunches(ctx, item.ID, now)
+					_ = s.taskSvc.FinishTaskLaunches(ctx, item.ID, "cancelled")
+				}
+				for _, attempt := range attempts {
+					if attempt.Status != "succeeded" && attempt.Status != "canceled" && attempt.Status != "cancelled" {
+						attempt.Status = "canceled"
+						attempt.CancelRequested = true
+						attempt.CanceledAt = &now
+						attempt.FinishedAt = &now
+						_ = s.taskSvc.Store().UpdateAttempt(ctx, attempt)
+					}
+				}
+			}
+		}
+	}
+	legacy, err := s.projectStudioRepo.ListTasksByRoomID(ctx, id)
+	if err == nil {
+		for _, item := range legacy {
+			if item.Status != "done" && item.Status != "cancelled" && item.Status != "canceled" {
+				item.Status = "cancelled"
+				_ = s.projectStudioRepo.UpdateTask(ctx, &item)
+			}
+		}
+	}
+	if store, ok := s.projectStudioRepo.(db.InboxLifecycleRepository); ok {
+		requests, err := store.ListInboxRequests(ctx, id)
+		if err == nil {
+			for _, request := range requests {
+				if request.State == "queued" || request.State == "running" {
+					_, _ = store.CancelInboxRequest(ctx, id, request.RequestID)
+				}
+			}
+		}
+	}
+	return nil
 }

@@ -46,12 +46,66 @@ func inboxResponseDiagnostic(raw string) string {
 	}
 	if json.Unmarshal(fields["action"], &action) == nil && string(fields["action"]) != "null" {
 		switch action.Kind {
-		case "approval", "delegation", "memory", "memory_search", "task_draft", "task_cancel", "task_reopen", "prompt_choices", "customer_reply":
+		case "approval", "delegation", "memory", "memory_search", "task_draft", "task_cancel", "task_reopen", "task_link", "prompt_choices", "secret_input", "customer_reply", "schedule", "project", "skill", "team", "brain", "brand_memory":
 		default:
 			return "Response format: unsupported action kind."
 		}
 		if len(action.Payload) == 0 || string(action.Payload) == "null" {
 			return "Response format: action payload missing."
+		}
+		if action.Kind == "schedule" {
+			var payload inboxScheduleAction
+			if strictCoordinatorJSON(action.Payload, &payload) != nil {
+				return "Response format: schedule payload fields or types rejected."
+			}
+			if _, _, err := parseInboxSchedule("```cuan-schedule\n" + string(action.Payload) + "\n```"); err != nil {
+				return "Response format: " + err.Error()
+			}
+		}
+		if action.Kind == "project" {
+			var payload inboxProjectAction
+			if strictCoordinatorJSON(action.Payload, &payload) != nil {
+				return "Response format: project payload fields or types rejected."
+			}
+			if _, _, err := parseInboxProject("```cuan-project\n" + string(action.Payload) + "\n```"); err != nil {
+				return "Response format: " + err.Error()
+			}
+		}
+		if action.Kind == "skill" {
+			var payload inboxSkillAction
+			if strictCoordinatorJSON(action.Payload, &payload) != nil {
+				return "Response format: skill payload fields or types rejected."
+			}
+			if _, _, err := parseInboxSkill("```cuan-skill\n" + string(action.Payload) + "\n```"); err != nil {
+				return "Response format: " + err.Error()
+			}
+		}
+		if action.Kind == "team" {
+			var payload inboxTeamAction
+			if strictCoordinatorJSON(action.Payload, &payload) != nil {
+				return "Response format: team payload fields or types rejected."
+			}
+			if _, _, err := parseInboxTeam("```cuan-team\n" + string(action.Payload) + "\n```"); err != nil {
+				return "Response format: " + err.Error()
+			}
+		}
+		if action.Kind == "brain" {
+			var payload inboxBrainAction
+			if strictCoordinatorJSON(action.Payload, &payload) != nil {
+				return "Response format: brain payload fields or types rejected."
+			}
+			if _, _, err := parseInboxBrain("```cuan-brain\n" + string(action.Payload) + "\n```"); err != nil {
+				return "Response format: " + err.Error()
+			}
+		}
+		if action.Kind == "brand_memory" {
+			var payload inboxBrandMemoryAction
+			if strictCoordinatorJSON(action.Payload, &payload) != nil {
+				return "Response format: brand memory payload fields or types rejected."
+			}
+			if _, _, err := parseInboxBrandMemory("```cuan-brand-memory\n" + string(action.Payload) + "\n```"); err != nil {
+				return "Response format: " + err.Error()
+			}
 		}
 		if action.Kind == "task_reopen" {
 			var payload inboxTaskReopenAction
@@ -111,15 +165,56 @@ func inboxReconciliationResponseDiagnostic(raw string) string {
 
 // Review labels identify contract conflicts without recording findings or values.
 func inboxReviewResponseDiagnostic(raw string) string {
-	var result inboxReviewEvaluation
-	if json.Unmarshal([]byte(raw), &result) != nil {
+	cleaned, ok := stripReviewJSONFences(raw)
+	if !ok {
 		return "Review format: invalid JSON object or field types."
+	}
+	var result inboxReviewEvaluation
+	decoder := json.NewDecoder(strings.NewReader(cleaned))
+	if decoder.Decode(&result) != nil {
+		return "Review format: invalid JSON object or field types."
+	}
+	if result.Decision != "pass" && result.Decision != "revise" && result.Decision != "blocked" {
+		return "Review format: decision must be pass, revise, or blocked."
+	}
+	if strings.TrimSpace(result.Explanation) == "" && !(result.Decision == "pass" && strings.TrimSpace(result.Finding) != "") {
+		return "Review format: explanation is required."
+	}
+	if len(result.Finding) > 6000 {
+		return "Review format: finding exceeds 6000 characters."
+	}
+	if len(result.Explanation) > 6000 {
+		return "Review format: explanation exceeds 6000 characters."
+	}
+	if len(result.VisualInspection) > 4000 {
+		return "Review format: visual_inspection exceeds 4000 characters."
+	}
+	if len(result.ManagerReason) > 1500 {
+		return "Review format: manager_reason exceeds 1500 characters."
+	}
+	if result.Decision == "pass" && (result.ManagerAction != "" || result.ManagerReason != "") {
+		return "Review format: pass decision must omit manager_action and manager_reason."
+	}
+	if result.SourceReview == "revise" && result.Decision == "pass" {
+		return "Review format: source_review revise conflicts with pass decision."
 	}
 	if result.SourceReview == "pass" && result.Decision != "pass" && result.RemainingWork != "publication" {
 		return "Review format: source pass with unfinished outcome requires publication classification."
 	}
+	if result.ManagerAction != "" && strings.TrimSpace(result.ManagerReason) == "" {
+		return "Review format: manager_reason is required when manager_action is set."
+	}
 	if (result.ManagerAction == "continue" || result.ManagerAction == "replan") && (result.Decision != "revise" || result.RemainingWork == "external" || result.RequestedOutcome == "needs_input") {
 		return "Review format: continuation conflicts with decision or owner prerequisite."
+	}
+	if (result.ManagerAction == "wait" || result.ManagerAction == "needs_owner") && result.Decision != "blocked" {
+		return "Review format: wait/needs_owner requires blocked decision."
+	}
+	if result.ManagerAction == "wait" && result.RemainingWork != "external" && !(result.SourceReview == "pass" && result.RemainingWork == "publication") {
+		return "Review format: wait manager_action requires external remaining_work (or publication when source_review is pass)."
+	}
+	if result.ManagerAction == "needs_owner" && result.RemainingWork != "external" && result.RequestedOutcome != "needs_input" && !(result.SourceReview == "pass" && result.RemainingWork == "publication") {
+		return "Review format: needs_owner requires external remaining_work, needs_input outcome, or publication when source_review is pass."
 	}
 	if result.Decision == "revise" && strings.TrimSpace(result.Revision) == "" {
 		return "Review format: revision missing for revise decision."

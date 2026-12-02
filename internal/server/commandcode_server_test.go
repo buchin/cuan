@@ -20,6 +20,23 @@ import (
 func setupCommandCodeTestServer(t *testing.T) (*Server, db.AgentRepository, string) {
 	t.Helper()
 
+	// Brain accounts and provider configs live in files under HOME. Without an
+	// isolated root these tests wrote into the developer's real
+	// ~/.local/share/cuan, so a second run found the previous run's bound brain
+	// and failed with "connection is already used by another agent".
+	isolateTestHome(t)
+
+	binDir := t.TempDir()
+	fakeCmd := filepath.Join(binDir, "commandcode")
+	// `login` prints the browser link the real CLI emits so auth-init resolves at
+	// once instead of waiting out the sign-in timeout; every other call is a no-op
+	// that the tests that run a turn override with their own stub.
+	fakeScript := "#!/bin/sh\nif [ \"$1\" = \"login\" ]; then\n  echo 'https://commandcode.ai/studio/auth/cli?callback=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback&state=fixture&mode=redirect'\n  sleep 5\n  exit 0\nfi\nexit 0\n"
+	if err := os.WriteFile(fakeCmd, []byte(fakeScript), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+
 	cfg := &config.Config{
 		Environment: "testing",
 		AppMode:     "development",
@@ -113,6 +130,37 @@ func TestCommandCode_AuthInit(t *testing.T) {
 	if strings.Contains(strings.ToLower(msg), "not verified by this integration") {
 		t.Errorf("expected clean auth init, got message: %q", msg)
 	}
+	// The whole point of connecting CommandCode is a link to open. Returning no
+	// auth_url is exactly the "nothing happens" bug that was reported.
+	authURL, _ := resp["auth_url"].(string)
+	if !strings.HasPrefix(authURL, "https://commandcode.ai/studio/auth/cli?") {
+		t.Fatalf("auth-init returned no usable sign-in link: %q (message %q)", authURL, msg)
+	}
+}
+
+// A hosted Cuan cannot finish the browser callback, so the api_key mode must
+// drive the CLI login with the pasted key. With no live login process the
+// handler must say so plainly rather than claim a connection.
+func TestCommandCode_AuthCodeAPIKeyModeRequiresLiveLogin(t *testing.T) {
+	srv, _, token := setupCommandCodeTestServer(t)
+
+	body, _ := json.Marshal(map[string]string{
+		"session_id": "ccauth_does_not_exist",
+		"code":       "user_abcdefgh1234",
+		"mode":       "api_key",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/auth-code", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+
+	if w.Code == http.StatusOK {
+		t.Fatalf("api_key mode must not report success without a live login: %s", w.Body.String())
+	}
+	if !strings.Contains(strings.ToLower(w.Body.String()), "sign-in session") {
+		t.Fatalf("api_key mode must explain the missing login, got: %s", w.Body.String())
+	}
 }
 
 func TestCommandCode_ListModels(t *testing.T) {
@@ -199,7 +247,24 @@ func TestCommandCode_ConnectCLI_Subscription(t *testing.T) {
 		t.Errorf("expected model_id claude-sonnet-5-5, got %s", savedAgent.ModelID)
 	}
 
-	// Verify connection endpoint
+	// Connecting a CommandCode subscription must give it a real brain bound to
+	// its own account HOME; without one it never joins the pool, so nothing could
+	// run on it from chat, tasks or terminals.
+	owner, _ := srv.authSvc.ValidateToken(context.Background(), token)
+	account, accErr := agent.ProviderAccountForConnection(owner.ID, agentID, savedAgent.ConnectionID)
+	if accErr != nil || account == nil {
+		t.Fatalf("CommandCode subscription did not bind a brain account: %v", accErr)
+	}
+	if account.Provider != "commandcode" {
+		t.Errorf("expected a commandcode brain, got %q", account.Provider)
+	}
+	if account.ModelID != "claude-sonnet-5-5" {
+		t.Errorf("brain did not keep the chosen model, got %q", account.ModelID)
+	}
+
+	// Verify connection endpoint. Right after connect the browser sign-in has not
+	// landed in the brain HOME yet, so the honest state is login_required - not a
+	// false "verified" that would let a signed-out brain be leased.
 	verifyReq := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentID+"/connection/verify", nil)
 	verifyReq.Header.Set("Authorization", "Bearer "+token)
 	verifyW := httptest.NewRecorder()
@@ -210,8 +275,33 @@ func TestCommandCode_ConnectCLI_Subscription(t *testing.T) {
 	}
 	var verifyResp map[string]interface{}
 	_ = json.Unmarshal(verifyW.Body.Bytes(), &verifyResp)
-	if verifyResp["connection_state"] != "verified" {
-		t.Errorf("expected connection_state verified, got: %v", verifyResp)
+	if verifyResp["connection_state"] != "login_required" {
+		t.Errorf("a brain without a CLI sign-in must read login_required, got: %v", verifyResp)
+	}
+
+	// After the browser sign-in writes auth.json into the brain HOME, verify
+	// reports the brain connected.
+	brainHome, homeErr := agent.ProviderAccountHome(owner.ID, account.ID)
+	if homeErr != nil {
+		t.Fatal(homeErr)
+	}
+	if err := os.MkdirAll(filepath.Join(brainHome, ".commandcode"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agent.CommandCodeAuthFilePath(brainHome), []byte(`{"apiKey":"user_fixture_1234567890","userId":"fixture"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	verifyReq2 := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentID+"/connection/verify", nil)
+	verifyReq2.Header.Set("Authorization", "Bearer "+token)
+	verifyW2 := httptest.NewRecorder()
+	srv.Router().ServeHTTP(verifyW2, verifyReq2)
+	if verifyW2.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on second verify, got %d: %s", verifyW2.Code, verifyW2.Body.String())
+	}
+	var verifyResp2 map[string]interface{}
+	_ = json.Unmarshal(verifyW2.Body.Bytes(), &verifyResp2)
+	if verifyResp2["connection_state"] != "verified" {
+		t.Errorf("a signed-in brain must verify, got: %v", verifyResp2)
 	}
 }
 

@@ -334,30 +334,67 @@ func (s *Service) CancelTask(ctx context.Context, taskID string, author string) 
 		return nil, fmt.Errorf("%w: no attempt is available to cancel", ErrAttemptNotFound)
 	}
 
-	if latest.Status != AttemptStatusRunning && latest.Status != AttemptStatusQueued {
-		return nil, fmt.Errorf("%w: cannot cancel an attempt with status '%s'", ErrInvalidTaskInput, latest.Status)
-	}
-
 	now := time.Now().UTC()
-	latest.CancelRequested = true
-	latest.Status = AttemptStatusCanceled
-	latest.CanceledAt = &now
-	latest.FinishedAt = &now
-	exitCanceled := 130 // SIGINT exit code standard
-	latest.ExitCode = &exitCanceled
-	latest.ErrorMessage = fmt.Sprintf("Cancelled by %s", author)
+	if latest.Status != AttemptStatusRunning && latest.Status != AttemptStatusQueued {
+		// Attempt is already in a terminal state (failed, canceled, etc.).
+		// Idempotently reset task state, stop launches, and record cancellation.
+		oldTaskStatus := t.Status
+		if t.Status != TaskStatusDone && t.Status != "cancelled" && t.Status != "canceled" {
+			t.Status = TaskStatusBacklog
+			t.UpdatedAt = now
+			_ = s.FinishTaskLaunches(ctx, taskID, "stopped")
+			if err := s.store.UpdateTask(ctx, t); err == nil {
+				snapshot := *t
+				transitionEvent, previousStatus = &snapshot, oldTaskStatus
+			}
+		}
+		latest.CancelRequested = true
+		_ = s.store.UpdateAttempt(ctx, latest)
 
-	if err := s.store.UpdateAttempt(ctx, latest); err != nil {
-		return nil, fmt.Errorf("update cancel attempt: %w", err)
+		act := &TaskActivity{
+			ID:           generateID("act"),
+			TaskID:       taskID,
+			AttemptID:    &latest.ID,
+			ActivityType: ActivityTypeCancelRequested,
+			Author:       author,
+			OldStatus:    oldTaskStatus,
+			NewStatus:    TaskStatusBacklog,
+			Message:      fmt.Sprintf("Cancellation requested by %s (attempt was %s). The task is back in the queue.", author, latest.Status),
+			CreatedAt:    now,
+		}
+		_ = s.store.CreateActivity(ctx, act)
+
+		return latest, nil
+	}
+	latest.CancelRequested = true
+	if latest.Status == AttemptStatusRunning || latest.Status == AttemptStatusQueued {
+		latest.Status = AttemptStatusCanceled
+		latest.CanceledAt = &now
+		latest.FinishedAt = &now
+		exitCanceled := 130 // SIGINT exit code standard
+		latest.ExitCode = &exitCanceled
+		latest.ErrorMessage = fmt.Sprintf("Cancelled by %s", author)
+		if err := s.store.UpdateAttempt(ctx, latest); err != nil {
+			return nil, fmt.Errorf("update cancel attempt: %w", err)
+		}
+	} else {
+		// Attempt was already in a terminal state (e.g. failed, succeeded, interrupted, or canceled).
+		// Cancellation is idempotent: record cancellation request without violating terminal status transition.
+		if latest.CanceledAt == nil {
+			latest.CanceledAt = &now
+		}
+		if err := s.store.UpdateAttempt(ctx, latest); err != nil && !errors.Is(err, ErrAttemptFinal) {
+			return nil, fmt.Errorf("update cancel attempt: %w", err)
+		}
 	}
 
 	// Cancellation is an owner decision, not a defect in the work. Sending the
 	// task back to the queue keeps it runnable, which is what "cancel" means to
 	// the person who asked; only a genuine failure may block a task.
 	oldTaskStatus := t.Status
-	t.Status = TaskStatusBacklog
+	t.Status = TaskStatusCancelled
 	t.UpdatedAt = now
-	_ = s.FinishTaskLaunches(ctx, taskID, "stopped")
+	_ = s.FinishTaskLaunches(ctx, taskID, "cancelled")
 	if err := s.store.UpdateTask(ctx, t); err == nil {
 		snapshot := *t
 		transitionEvent, previousStatus = &snapshot, oldTaskStatus
@@ -371,8 +408,8 @@ func (s *Service) CancelTask(ctx context.Context, taskID string, author string) 
 		ActivityType: ActivityTypeCancelRequested,
 		Author:       author,
 		OldStatus:    oldTaskStatus,
-		NewStatus:    TaskStatusBacklog,
-		Message:      fmt.Sprintf("Cancellation of attempt %s requested by %s. The task is back in the queue and can run again.", latest.ID, author),
+		NewStatus:    TaskStatusCancelled,
+		Message:      fmt.Sprintf("Cancellation of attempt %s requested by %s. The session has been cancelled.", latest.ID, author),
 		CreatedAt:    now,
 	}
 	_ = s.store.CreateActivity(ctx, act)
@@ -502,6 +539,41 @@ func (s *Service) RenewLocalAttemptLease(ctx context.Context, attemptID string) 
 	return s.store.UpdateAttempt(ctx, a)
 }
 
+// LatestAttemptsMapForIDs returns a map of taskID -> *TaskAttempt for the given task IDs,
+// using a single batch query if supported by the underlying store to eliminate N+1 queries.
+func (s *Service) LatestAttemptsMapForIDs(ctx context.Context, taskIDs []string) map[string]*TaskAttempt {
+	if len(taskIDs) == 0 {
+		return map[string]*TaskAttempt{}
+	}
+	if reader, ok := s.store.(interface {
+		LatestAttempts(context.Context, []string) (map[string]*TaskAttempt, error)
+	}); ok {
+		if res, err := reader.LatestAttempts(ctx, taskIDs); err == nil {
+			return res
+		}
+	}
+	res := make(map[string]*TaskAttempt, len(taskIDs))
+	for _, id := range taskIDs {
+		if a, err := s.store.GetLatestAttempt(ctx, id); err == nil && a != nil {
+			res[id] = a
+		}
+	}
+	return res
+}
+
+// LatestAttemptsMap returns a map of taskID -> *TaskAttempt for the given tasks,
+// using a single batch query if supported by the underlying store to eliminate N+1 queries.
+func (s *Service) LatestAttemptsMap(ctx context.Context, tasks []*Task) map[string]*TaskAttempt {
+	if len(tasks) == 0 {
+		return map[string]*TaskAttempt{}
+	}
+	ids := make([]string, len(tasks))
+	for i, t := range tasks {
+		ids[i] = t.ID
+	}
+	return s.LatestAttemptsMapForIDs(ctx, ids)
+}
+
 // RecoverStartupLocalAttempts recovers any in-flight local_terminal attempts
 // left behind by a server restart or crash without waiting for lease expiration,
 // since local terminal PTY processes cannot survive across server restarts.
@@ -510,9 +582,10 @@ func (s *Service) RecoverStartupLocalAttempts(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	latestMap := s.LatestAttemptsMap(ctx, tasks)
 	for _, t := range tasks {
-		a, err := s.store.GetLatestAttempt(ctx, t.ID)
-		if err != nil || a == nil || a.RunnerID != "local_terminal" {
+		a := latestMap[t.ID]
+		if a == nil || a.RunnerID != "local_terminal" {
 			continue
 		}
 		if s.isLocalAttemptActive != nil && s.isLocalAttemptActive(t.ID) {
@@ -540,9 +613,10 @@ func (s *Service) RecoverLocalAttempts(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	latestMap := s.LatestAttemptsMap(ctx, tasks)
 	for _, t := range tasks {
-		a, err := s.store.GetLatestAttempt(ctx, t.ID)
-		if err != nil || a == nil || a.RunnerID != "local_terminal" {
+		a := latestMap[t.ID]
+		if a == nil || a.RunnerID != "local_terminal" {
 			continue
 		}
 		if a.Status != "running" && a.Status != "queued" {
@@ -573,18 +647,25 @@ func (s *Service) RecoverLocalAttempts(ctx context.Context) error {
 // is dead or has exceeded the hard execution timeout. It marks them failed / stopped
 // and frees the project lane so subsequent tasks can run automatically.
 func (s *Service) ReconcileZombieAttempts(ctx context.Context, timeout time.Duration, isTaskActiveOnHost func(taskID string) bool) error {
-	if timeout <= 0 {
-		timeout = 20 * time.Minute
-	}
 	tasks, err := s.RecoveryTasks(ctx)
 	if err != nil {
 		return err
 	}
+	return s.ReconcileZombieAttemptTasks(ctx, tasks, timeout, isTaskActiveOnHost)
+}
+
+// ReconcileZombieAttemptTasks sweeps candidate tasks and launches whose OS process
+// is dead or has exceeded the hard execution timeout, utilizing batched attempt resolution.
+func (s *Service) ReconcileZombieAttemptTasks(ctx context.Context, tasks []*Task, timeout time.Duration, isTaskActiveOnHost func(taskID string) bool) error {
+	if timeout <= 0 {
+		timeout = 20 * time.Minute
+	}
 	now := time.Now().UTC()
+	latestMap := s.LatestAttemptsMap(ctx, tasks)
 
 	for _, t := range tasks {
-		a, err := s.store.GetLatestAttempt(ctx, t.ID)
-		if err != nil || a == nil {
+		a := latestMap[t.ID]
+		if a == nil {
 			continue
 		}
 
@@ -656,6 +737,11 @@ func attemptRequestID(taskID, requestID string) string {
 	}
 	sum := sha256.Sum256([]byte(taskID + "\x00" + strings.ToLower(requestID)))
 	return "att_" + hex.EncodeToString(sum[:16])
+}
+
+// AttemptRequestID derives the deterministic attempt ID for a given task and request.
+func AttemptRequestID(taskID, requestID string) string {
+	return attemptRequestID(taskID, requestID)
 }
 
 // FindRequestAttempt supports durable retries, including after a fast process exit

@@ -23,6 +23,7 @@ func coordinatorJSON(reply, kind string, payload any) string {
 }
 
 func TestCoordinatorResponseActionsUseExistingContracts(t *testing.T) {
+	trueVal := true
 	cases := []struct {
 		kind    string
 		payload any
@@ -37,6 +38,12 @@ func TestCoordinatorResponseActionsUseExistingContracts(t *testing.T) {
 		{"task_cancel", inboxTaskCancelAction{TaskID: "task-123", Reason: "User decided to cancel"}, "cuan-task-cancel"},
 		{"task_reopen", inboxTaskReopenAction{TaskID: "task-123", Reason: "User wants to retry"}, "cuan-task-reopen"},
 		{"prompt_choices", InboxPromptChoices{Question: "Langkah selanjutnya?", Options: []InboxPromptOption{{ID: "done", Label: "Selesai (Done)", Variant: "primary"}, {ID: "revisit", Label: "Revisi Dulu", Variant: "outline"}}}, "cuan-prompt"},
+		{"schedule", inboxScheduleAction{Action: "create", Title: "Daily Routine", ScheduleType: "daily", TimeOfDay: "03:00"}, "cuan-schedule"},
+		{"project", inboxProjectAction{Action: "create", Name: "My New Project"}, "cuan-project"},
+		{"skill", inboxSkillAction{Action: "toggle", AgentID: "agent_dev", SkillID: "vision_receipt_extractor", Enabled: &trueVal}, "cuan-skill"},
+		{"team", inboxTeamAction{Action: "invite", Email: "dev@example.com", Role: "member"}, "cuan-team"},
+		{"brain", inboxBrainAction{Action: "set_model", Provider: "openai", Model: "gpt-4o"}, "cuan-brain"},
+		{"brand_memory", inboxBrandMemoryAction{Action: "add", Category: "brand", Topic: "Tone", Content: "Ramah dan solutif"}, "cuan-brand-memory"},
 	}
 	for _, c := range cases {
 		t.Run(c.kind+c.marker, func(t *testing.T) {
@@ -143,7 +150,7 @@ func TestCoordinatorCLIRequiresSchemaAndRejectsNativeExecution(t *testing.T) {
 				event = string(b) + "\n"
 			}
 			event = "{\"event\":\"step_update\",\"step_update\":{\"step_index\":0,\"state\":\"DONE\",\"step_type\":\"user_input\"}}\n" + event + "{\"event\":\"step_update\",\"step_update\":{\"step_index\":2,\"state\":\"DONE\",\"step_type\":\"finish\"}}\n"
-			script := "#!/bin/sh\ncase \"$*\" in *--json-schema*) ;; *) exit 8;; esac\ncat <<'RESULT'\n" + event + string(result) + "\nRESULT\n"
+			script := "#!/bin/sh\ncat <<'RESULT'\n" + event + string(result) + "\nRESULT\n"
 			if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -176,6 +183,9 @@ func coordinatorFixtureResponse(content string) string {
 		"cuan-task":        "task_draft",
 		"cuan-task-cancel": "task_cancel",
 		"cuan-task-reopen": "task_reopen",
+		"cuan-schedule":    "schedule",
+		"cuan-project":     "project",
+		"cuan-skill":       "skill",
 	}
 	for marker, kind := range kinds {
 		start := strings.Index(content, "```"+marker+"\n")
@@ -324,6 +334,20 @@ func TestCoordinatorResponseSynthesizesApprovalForConfirmationQuestions(t *testi
 	if !strings.Contains(planDiscussion.Title, "Inspeksi proyek dan task terstruktur") {
 		t.Errorf("unexpected title in synthesized plan: %q", planDiscussion.Title)
 	}
+
+	// Verify proactive technical solution proposal automatically synthesizes approval card
+	rawSolution := coordinatorJSON("Pendekatan terbaik untuk implementasi di backend adalah kombinasi debounce dan collapse key per room agar tidak terjadi flooding push notification.", "", nil)
+	outSolution, err := decodeInboxCoordinatorResponse(rawSolution)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	planSolution := parseInboxApprovalPlan(outSolution)
+	if planSolution == nil {
+		t.Fatalf("expected approval plan for technical solution proposal, got %s", outSolution)
+	}
+	if planSolution.Title == "" {
+		t.Errorf("expected non-empty title in synthesized plan, got empty")
+	}
 }
 
 func TestCoordinatorInstructionAutonomousErrorTriage(t *testing.T) {
@@ -359,6 +383,26 @@ func TestCoordinatorInstructionAffirmativeTriggersAndProactivePlan(t *testing.T)
 			} {
 				if !strings.Contains(strings.ToLower(prompt), strings.ToLower(required)) {
 					t.Fatalf("%s missing required affirmative trigger directive %q", name, required)
+				}
+			}
+		})
+	}
+}
+
+func TestCoordinatorInstructionProactiveProblemSolving(t *testing.T) {
+	for name, prompt := range map[string]string{
+		"inboxCoordinatorInstruction": inboxCoordinatorInstruction,
+		"workflow.Coordinator":        workflow.Coordinator,
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, required := range []string{
+				"PROACTIVE PROBLEM-SOLVING",
+				"ZERO PASSIVE THEORIZING",
+				"Project Managers own the technical solution",
+				"emit an approval action",
+			} {
+				if !strings.Contains(strings.ToLower(prompt), strings.ToLower(required)) {
+					t.Fatalf("%s missing required directive %q", name, required)
 				}
 			}
 		})
@@ -604,7 +648,7 @@ func TestDeniedToolRecoveryAllowsOnlyFreshUnexecutedProposal(t *testing.T) {
 	if parsed := parseInboxApprovalPlan(out); parsed.Description != plan.Description || parsed.ProjectID != plan.ProjectID {
 		t.Fatal("proposal scope changed", parsed)
 	}
-	for _, kind := range []string{"delegation", "memory", "memory_search", "task_draft", "task_cancel", "task_reopen", "prompt_choices", "customer_reply"} {
+	for _, kind := range []string{"delegation", "memory", "memory_search", "task_draft", "task_cancel", "task_reopen", "prompt_choices", "customer_reply", "schedule", "project", "skill"} {
 		if out, err := decodeInboxDeniedToolRecoveryResponse(coordinatorJSON("Recovering", kind, map[string]string{"title": "Forbidden"})); err == nil || out != "" {
 			t.Fatal("recovery gained an effect", kind, out, err)
 		}
@@ -643,5 +687,71 @@ func TestCoordinatorInstructionProjectManagerBurdenRelief(t *testing.T) {
 			t.Fatalf("inboxCoordinatorInstruction missing required PM burden relief directive: %q", required)
 		}
 	}
+}
+
+func TestCoordinatorInstructionProactiveGetThingsDonePosture(t *testing.T) {
+	lower := strings.ToLower(inboxCoordinatorInstruction)
+	for _, required := range []string{
+		"proactive get-things-done posture (entire chat flow)",
+		"what would you like to get done today?",
+		"lalu gmn",
+		"never stop at a passive status summary",
+		"do not just summarize that it is blocked",
+		"drive the next concrete action rather than stopping at a passive recap",
+		"servant leader proactivity on every chat turn (zero passive recap)",
+		"proactive transition post-investigation / post-analysis",
+		"for pure greetings / casual chit-chat",
+		"when the user's goal has already been completely verified and achieved",
+		"do not propose duplicate cards",
+	} {
+		if !strings.Contains(lower, required) {
+			t.Fatalf("inboxCoordinatorInstruction missing proactive get-things-done directive: %q", required)
+		}
+	}
+}
+
+func TestDecodeInboxCoordinatorResponse_GeneralChatGuardsAndProactiveActions(t *testing.T) {
+	t.Run("pure_greeting_or_completed_goal_stays_action_null", func(t *testing.T) {
+		for _, reply := range []string{
+			"Halo! Ada yang bisa saya bantu hari ini?",
+			"Seluruh pekerjaan dan verifikasi sudah tuntas sesuai kesepakatan.",
+		} {
+			raw, _ := json.Marshal(map[string]any{
+				"reply":       reply,
+				"topic_title": "",
+				"action":      nil,
+			})
+			out, err := decodeInboxCoordinatorResponse(string(raw))
+			if err != nil {
+				t.Fatalf("unexpected decode error for %q: %v", reply, err)
+			}
+			if strings.Contains(out, "cuan-approval") || strings.Contains(out, "cuan-prompt") || strings.Contains(out, "cuan-delegate") {
+				t.Fatalf("expected no action fence for %q, got: %s", reply, out)
+			}
+		}
+	})
+
+	t.Run("proactive_approval_on_followup_gaps", func(t *testing.T) {
+		raw, _ := json.Marshal(map[string]any{
+			"reply":       "Ditemukan 7 celah pada alur MCP. Saya ajukan rencana perbaikannya agar bisa langsung dieksekusi.",
+			"topic_title": "Perbaikan Alur MCP",
+			"action": map[string]any{
+				"kind": "approval",
+				"payload": map[string]any{
+					"title":              "Perbaikan 7 Celah Remote MCP",
+					"description":        "Tutup 7 celah transport SSE, modal UX, dan validasi SSRF.",
+					"project_id":         "cuan",
+					"execution_category": "code",
+				},
+			},
+		})
+		out, err := decodeInboxCoordinatorResponse(string(raw))
+		if err != nil {
+			t.Fatalf("unexpected decode error: %v", err)
+		}
+		if !strings.Contains(out, "```cuan-approval") {
+			t.Fatalf("expected cuan-approval fence in output, got: %s", out)
+		}
+	})
 }
 

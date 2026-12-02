@@ -1,10 +1,14 @@
 import { BackAction } from '../../components/layout/DetailLayout'
 import { ListSearch, ListRowContent } from '../../components/layout/ListControls'
 import { IconButton } from '../../components/ui/IconButton'
+import { Badge } from '../../components/ui/badge'
+import { Button } from '../../components/ui/button'
+import { Avatar } from '../../components/ui/Avatar'
 import { ListCreateAction } from '../../components/layout/ListCreateAction'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
 import { useArchivedItems, ArchiveNotice } from '../../hooks/useArchivedItems'
 import { ContactMemoryPanel } from './ContactMemoryPanel'
+import { BroadcastAudiencePanel } from './BroadcastAudiencePanel'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
@@ -15,9 +19,11 @@ import {
   X,
   FileText,
   Tag,
+  Radio,
 } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { apiFetch } from '../../api/client'
+import { Input, Select } from '../../components/ui/forms'
 
 type Contact = {
   search_note?: { id: string; snippet: string }
@@ -25,6 +31,8 @@ type Contact = {
   id: string
   name: string
   email: string
+  avatar?: string
+  type?: 'agent' | 'customer' | string
   product: string
   conversation_id: string
   tags: string[]
@@ -187,6 +195,24 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
     if (selectedId) detailRef.current?.focus({ preventScroll: true })
     else lastOpened.current?.focus({ preventScroll: true })
   }, [selectedId, loading])
+  const isBroadcast = params.get('view') === 'broadcast'
+  const toggleBroadcast = () => {
+    const next = new URLSearchParams(params)
+    if (isBroadcast) {
+      next.delete('view')
+    } else {
+      next.set('view', 'broadcast')
+      next.delete('contact')
+      next.delete('note')
+      next.delete('note_query')
+    }
+    setParams(next)
+  }
+  const closeBroadcast = () => {
+    const next = new URLSearchParams(params)
+    next.delete('view')
+    setParams(next)
+  }
   function select(id: string) {
     if (
       id !== selectedId &&
@@ -196,6 +222,7 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
       return
     noteDirty.current = false
     const next = new URLSearchParams(params)
+    next.delete('view')
     if (id) next.set('contact', id)
     else next.delete('contact')
     const match = filtered.find((c) => c.id === id)?.search_note
@@ -272,7 +299,7 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
       {/* Left List: Clean Scanning Canvas without Tag Badge Clutter */}
       <aside
         aria-label={t('Contact list')}
-        className={`min-h-0 min-w-0 w-full flex-col min-[1200px]:w-80 min-[1200px]:shrink-0 min-[1200px]:border-r border-border/40 ${selectedId ? 'hidden min-[1200px]:flex' : 'flex'}`}
+        className={`min-h-0 min-w-0 w-full flex-col min-[1200px]:w-80 min-[1200px]:shrink-0 min-[1200px]:border-r border-border/40 ${selectedId || isBroadcast ? 'hidden min-[1200px]:flex' : 'flex'}`}
       >
         <div className="shrink-0 border-b border-border/40 p-4">
           <ListCreateAction label="New contact" kind="contacts" onClick={onNewContact} />
@@ -305,6 +332,16 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
               >
                 <Archive className="h-4 w-4" aria-hidden="true" />
               </IconButton>
+              <IconButton
+                type="button"
+                active={isBroadcast}
+                label={t('Broadcast')}
+                title={t('Broadcast')}
+                aria-pressed={isBroadcast}
+                onClick={toggleBroadcast}
+              >
+                <Radio className="h-4 w-4" />
+              </IconButton>
             </div>
 
             {(tag || product) && !filtersOpen && (
@@ -319,9 +356,8 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
 
             {filtersOpen && (
               <div id="contact-filters" className="grid grid-cols-2 gap-2 pt-1">
-                <select
+                <Select
                   aria-label={t('Filter by tag')}
-                  className="field-control min-w-0 text-sm"
                   value={tag}
                   onChange={(e) => setTag(e.target.value)}
                 >
@@ -329,10 +365,9 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                   {tags.map((t) => (
                     <option key={t}>{t}</option>
                   ))}
-                </select>
-                <select
+                </Select>
+                <Select
                   aria-label={t('Filter by source')}
-                  className="field-control min-w-0 text-sm"
                   value={product}
                   onChange={(e) => setProduct(e.target.value)}
                 >
@@ -340,7 +375,7 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                   {sources.map((s) => (
                     <option key={s}>{s}</option>
                   ))}
-                </select>
+                </Select>
                 {filteredActive && (
                   <button
                     className="action-secondary col-span-2 text-xs"
@@ -456,7 +491,7 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                           selectedId === c.id ? 'bg-muted/50 font-medium' : ''
                         }`}
                       >
-                        <ListRowContent leading={<span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-foreground/80">{Array.from(label(c)).slice(0,2).join('').toUpperCase()}</span>} title={label(c)} description={c.email || t(source(c))}>
+                        <ListRowContent leading={<Avatar name={label(c)} avatar={c.avatar} type={c.type} />} title={label(c)} description={c.email || t(source(c))}>
                           {c.search_note && query.trim() && <span className="mt-1 block text-xs text-muted-foreground"><span className="font-medium">{t('Note')}:</span> {c.search_note.snippet}</span>}
                         </ListRowContent>
                       </button>
@@ -483,10 +518,15 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
       {/* Right Detail: Serene Bear Note Pad Canvas (65-80ch Typographic Constraint, Zero Nested Cards) */}
       <div
         className={`min-h-0 min-w-0 flex-1 overflow-y-auto p-4 md:p-6 bg-background ${
-          selectedId ? '' : 'hidden min-[1200px]:block'
+          selectedId || isBroadcast ? '' : 'hidden min-[1200px]:block'
         }`}
       >
-        {selectedId ? (
+        {isBroadcast ? (
+          <BroadcastAudiencePanel
+            onClose={closeBroadcast}
+            initialTags={tag ? [tag] : []}
+          />
+        ) : selectedId ? (
           <aside
             ref={detailRef}
             tabIndex={-1}
@@ -510,12 +550,13 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                         </p>
                       )}
                       <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <span
-                          className="inline-flex items-center rounded-full bg-muted/60 px-2.5 py-0.5 text-xs text-muted-foreground border border-border/40"
+                        <Badge
+                          variant="neutral"
+                          className="font-normal text-muted-foreground"
                           title={t('Source')}
                         >
                           {t(source(selected))}
-                        </span>
+                        </Badge>
                         <span className="text-xs text-muted-foreground/60">·</span>
                         <span className="text-xs text-muted-foreground">
                           {t('Updated')} {dateLabel(selected.updated_at, language)}
@@ -604,12 +645,14 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
 
                     <div className="flex flex-wrap items-center gap-1.5">
                       {draft.map((tItem) => (
-                        <button
+                        <Button
                           key={tItem}
                           type="button"
+                          variant="outline"
+                          size="sm"
                           disabled={saving}
                           aria-label={t('Remove tag') + ' ' + tItem}
-                          className="inline-flex min-h-[32px] max-w-full items-center gap-1.5 rounded-full bg-muted/40 border border-border/40 px-2.5 py-1 text-xs text-foreground hover:bg-destructive/10 hover:text-destructive hover:border-destructive/30 transition-colors"
+                          className="h-auto min-h-[32px] max-w-full gap-1.5 bg-muted/40 border-border/40 px-2.5 py-1 text-xs font-normal text-foreground hover:bg-destructive/10 hover:text-destructive hover:border-destructive/30"
                           onClick={() => {
                             const next = draft.filter((value) => value !== tItem)
                             setDrafts((old) => ({ ...old, [selected.id]: next }))
@@ -619,7 +662,7 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                           <span className="font-mono text-muted-foreground">#</span>
                           <span className="break-all">{tItem}</span>
                           <X className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        </button>
+                        </Button>
                       ))}
                     </div>
 
@@ -635,10 +678,10 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                         }}
                       >
                         <div className="flex gap-2">
-                          <input
+                          <Input
                             id="contact-add-tag"
                             aria-label={t('Add tag')}
-                            className="field-control min-w-0 flex-1 text-xs"
+                            className="min-w-0 flex-1 text-xs"
                             placeholder={t('For example: New customer')}
                             value={tagInput}
                             disabled={saving}
@@ -715,6 +758,14 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
             <p className="text-xs text-muted-foreground">
               {t('Select a contact to view their details, tags, and conversation.')}
             </p>
+            <button
+              type="button"
+              className="action-secondary mt-4 inline-flex items-center gap-1.5 text-xs min-h-[36px] px-3.5 rounded-full"
+              onClick={toggleBroadcast}
+            >
+              <Radio className="h-3.5 w-3.5" />
+              <span>{t('New broadcast')}</span>
+            </button>
           </aside>
         )}
       </div>

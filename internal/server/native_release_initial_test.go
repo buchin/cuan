@@ -434,7 +434,7 @@ func verifyStaleNativeInspectionRecovery(t *testing.T, s *Server, item *task.Tas
 	must(err)
 	current, err = s.taskSvc.GetTaskDetail(ctx, item.ID)
 	must(err)
-	claimed, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "stale-verifier", SupportedAgents: []string{current.LatestAttempt.AgentName}, SupportsLiveInspection: true, SupportsNativeVisualVerification: true}, time.Minute)
+	claimed, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "stale-verifier", SupportsLiveInspection: true, SupportsNativeVisualVerification: true}, time.Minute)
 	must(err)
 	if !claimed.Claimed || claimed.LiveInspection == nil {
 		t.Fatal("fixture verifier not claimed")
@@ -520,7 +520,7 @@ func verifyStaleNativeInspectionRecovery(t *testing.T, s *Server, item *task.Tas
 			t.Fatalf("reporting fixture admission state=%s: %v", job.State, err)
 		}
 	}
-	reporting, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "stale-verifier", SupportedAgents: []string{job.AgentID}, SupportsLiveInspection: true, SupportsNativeVisualVerification: true}, time.Minute)
+	reporting, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "stale-verifier", SupportsLiveInspection: true, SupportsNativeVisualVerification: true}, time.Minute)
 	if err != nil {
 		t.Fatalf("reporting fixture claim: %v", err)
 	}
@@ -556,14 +556,14 @@ func verifyStaleNativeInspectionRecovery(t *testing.T, s *Server, item *task.Tas
 		t.Fatal("reporting recovery duplicated or accepted execution")
 	}
 	must(s.taskSvc.Store().DeleteTask(ctx, blocker.ID))
-	reservation, err := s.taskSvc.ClaimLaunch(ctx, time.Now(), "reporting-recovery-dispatcher", next.ID)
+	reservation, err := s.taskSvc.ClaimLaunch(ctx, time.Now().Add(time.Second), "reporting-recovery-dispatcher", next.ID)
 	must(err)
 	if reservation == nil {
 		t.Fatal("reporting recovery not claimable")
 	}
 	_, err = s.taskSvc.CreateAttempt(ctx, item.ID, next.OwnerID, task.CreateAttemptRequest{RunnerID: "cuan-runner", AgentName: next.AgentID, RequestID: next.RequestID, ExpectedPredecessorID: reporting.Attempt.ID, InitializeQueuedTask: true, PreserveQueuedReport: true})
 	must(err)
-	final, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "stale-verifier", SupportedAgents: []string{next.AgentID}, SupportsLiveInspection: true, SupportsNativeVisualVerification: true}, time.Minute)
+	final, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "stale-verifier", SupportsLiveInspection: true, SupportsNativeVisualVerification: true}, time.Minute)
 	must(err)
 	if !final.Claimed || final.LiveInspection == nil || !final.PublicationLimits.ReadOnlyRepository || !final.PublicationLimits.DenyPush || !final.PublicationLimits.DenyDeploy || final.AutoDeploy {
 		t.Fatal("reporting recovery lost read-only execution")
@@ -651,7 +651,7 @@ func verifyNativeReportingManagerReplan(t *testing.T, s *Server, terminal *task.
 	}
 	_, err = s.taskSvc.CreateAttempt(ctx, current.ID, job.OwnerID, task.CreateAttemptRequest{RunnerID: "cuan-runner", AgentName: job.AgentID, RequestID: job.RequestID, ExpectedPredecessorID: current.LatestAttempt.ID, InitializeQueuedTask: true, PreserveQueuedReport: true})
 	must(err)
-	claimed, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "stale-verifier", SupportedAgents: []string{job.AgentID}, SupportsLiveInspection: true, SupportsNativeVisualVerification: true, SupportsEvidenceRevalidation: true, SupportsLiveInspectionRecovery: true}, time.Minute)
+	claimed, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "stale-verifier", SupportsLiveInspection: true, SupportsNativeVisualVerification: true, SupportsEvidenceRevalidation: true, SupportsLiveInspectionRecovery: true}, time.Minute)
 	must(err)
 	if !claimed.Claimed || claimed.LiveInspection == nil || !claimed.PublicationLimits.ReadOnlyRepository || !claimed.PublicationLimits.DenyPush || !claimed.PublicationLimits.DenyDeploy || claimed.AutoDeploy {
 		t.Fatal("PM replan lost read-only scope")

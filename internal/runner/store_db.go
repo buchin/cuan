@@ -34,7 +34,6 @@ func (s *DBStore) RegisterOrUpdateHeartbeat(ctx context.Context, info *RunnerInf
 		info.Status = StatusIdle
 	}
 
-	agentsStr := strings.Join(info.SupportedAgents, ",")
 	runtimeJSON, err := json.Marshal(info.RuntimeEvidence)
 	if err != nil {
 		return err
@@ -42,15 +41,14 @@ func (s *DBStore) RegisterOrUpdateHeartbeat(ctx context.Context, info *RunnerInf
 
 	query := `
 		INSERT INTO runners (
-			id, name, hostname, supported_agents, status, last_heartbeat_at,
+			id, name, hostname, status, last_heartbeat_at,
 			current_task_id, current_attempt_id, cpu_percent, memory_used_bytes,
 			memory_total_bytes, disk_used_bytes, disk_total_bytes, created_at, updated_at, runtime_evidence
 		) VALUES (
-			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
 		)
 		ON CONFLICT (id) DO UPDATE SET
 			hostname = EXCLUDED.hostname,
-			supported_agents = EXCLUDED.supported_agents,
 			status = EXCLUDED.status,
 			last_heartbeat_at = EXCLUDED.last_heartbeat_at,
 			current_task_id = EXCLUDED.current_task_id,
@@ -75,7 +73,6 @@ func (s *DBStore) RegisterOrUpdateHeartbeat(ctx context.Context, info *RunnerInf
 		info.ID,
 		info.Name,
 		info.Hostname,
-		agentsStr,
 		info.Status,
 		info.LastHeartbeatAt,
 		taskID,
@@ -98,7 +95,7 @@ func (s *DBStore) RegisterOrUpdateHeartbeat(ctx context.Context, info *RunnerInf
 func (s *DBStore) GetRunner(ctx context.Context, id string) (*RunnerInfo, error) {
 	query := `
 		SELECT 
-			id, name, hostname, supported_agents, status, last_heartbeat_at,
+			id, name, hostname, status, last_heartbeat_at,
 			COALESCE(current_task_id, ''), COALESCE(current_attempt_id, ''),
 			cpu_percent, memory_used_bytes, memory_total_bytes, disk_used_bytes, disk_total_bytes,
 			created_at, updated_at, runtime_evidence
@@ -106,13 +103,11 @@ func (s *DBStore) GetRunner(ctx context.Context, id string) (*RunnerInfo, error)
 		WHERE id = $1
 	`
 	var r RunnerInfo
-	var agentsStr string
 	var runtimeJSON []byte
 	err := s.db.QueryRowContext(ctx, query, id).Scan(
 		&r.ID,
 		&r.Name,
 		&r.Hostname,
-		&agentsStr,
 		&r.Status,
 		&r.LastHeartbeatAt,
 		&r.CurrentTaskID,
@@ -135,16 +130,13 @@ func (s *DBStore) GetRunner(ctx context.Context, id string) (*RunnerInfo, error)
 	if err := json.Unmarshal(runtimeJSON, &r.RuntimeEvidence); err != nil {
 		return nil, fmt.Errorf("invalid runner runtime evidence: %w", err)
 	}
-	if agentsStr != "" {
-		r.SupportedAgents = strings.Split(agentsStr, ",")
-	}
 	return &r, nil
 }
 
 func (s *DBStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 	query := `
 		SELECT 
-			id, name, hostname, supported_agents, status, last_heartbeat_at,
+			id, name, hostname, status, last_heartbeat_at,
 			COALESCE(current_task_id, ''), COALESCE(current_attempt_id, ''),
 			cpu_percent, memory_used_bytes, memory_total_bytes, disk_used_bytes, disk_total_bytes,
 			created_at, updated_at, runtime_evidence
@@ -161,13 +153,11 @@ func (s *DBStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 	now := time.Now().UTC()
 	for rows.Next() {
 		var r RunnerInfo
-		var agentsStr string
 		var runtimeJSON []byte
 		if err := rows.Scan(
 			&r.ID,
 			&r.Name,
 			&r.Hostname,
-			&agentsStr,
 			&r.Status,
 			&r.LastHeartbeatAt,
 			&r.CurrentTaskID,
@@ -186,9 +176,6 @@ func (s *DBStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 		if err := json.Unmarshal(runtimeJSON, &r.RuntimeEvidence); err != nil {
 			return nil, fmt.Errorf("invalid runner runtime evidence: %w", err)
 		}
-		if agentsStr != "" {
-			r.SupportedAgents = strings.Split(agentsStr, ",")
-		}
 		if now.Sub(r.LastHeartbeatAt) > 30*time.Second {
 			r.Status = StatusOffline
 		}
@@ -197,7 +184,7 @@ func (s *DBStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 	return list, nil
 }
 
-func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, supportedAgents []string, leaseDuration time.Duration, availableLanes ...[]string) (*task.TaskAttempt, *task.Task, error) {
+func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, leaseDuration time.Duration, availableLanes ...[]string) (*task.TaskAttempt, *task.Task, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, nil, fmt.Errorf("begin claim tx: %w", err)
@@ -262,6 +249,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, s
  AND ($8 OR NOT EXISTS(SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan live-result inspection v1:%' AND l.revision LIKE '%"revalidation_kind":"evidence"%'))
  AND ($10 OR NOT EXISTS(SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan verification-only intent v1:%' AND l.revision LIKE '%"recovery_cause":"php_preparation"%'))
  AND ($9 OR NOT EXISTS(SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan native-release intent%'))
+ AND ($11 = '' OR a.task_id = $11 OR NOT EXISTS (SELECT 1 FROM tasks pref_t WHERE pref_t.id = $11 AND pref_t.status NOT IN ('done', 'cancelled', 'canceled', 'failed', 'blocked') AND pref_t.updated_at > NOW() - INTERVAL '15 minutes'))
 		  AND (
 		      ($1 = true AND COALESCE(t.execution_category, 'code') = 'code')
 		      OR ($2 = true AND COALESCE(t.execution_category, 'code') = 'ops')
@@ -277,6 +265,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, s
 		              WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
 		                AND active_att.status = 'running'
 		                AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                AND active_t.title NOT LIKE 'Terminal · %'
 		                AND (
 		                    active_t.instructions ILIKE '%migration%' OR active_t.instructions ILIKE '%migrate%' OR active_t.title ILIKE '%migration%' OR active_t.title ILIKE '%migrate%'
 		                )
@@ -291,12 +280,18 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, s
 		                      JOIN tasks active_t ON active_att.task_id = active_t.id
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
 		                        AND active_att.status = 'running'
+		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                  )
 		                  AND NOT EXISTS (
 		                      SELECT 1 FROM tasks active_t
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
 		                        AND active_t.id != t.id
 		                        AND active_t.status IN ('doing', 'working')
+		                        AND active_t.title NOT LIKE 'Terminal · %'
+		                        AND (
+		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND live_a.status = 'running')
+		                            OR EXISTS (SELECT 1 FROM task_launches live_l WHERE live_l.task_id = active_t.id AND live_l.state IN ('claimed', 'started') AND (live_l.lease_until IS NULL OR live_l.lease_until > NOW()))
+		                        )
 		                  )
 		              )
 		          )
@@ -310,6 +305,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, s
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
 		                        AND active_att.status = 'running'
 		                        AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                  )
 		                  AND NOT EXISTS (
 		                      SELECT 1 FROM tasks active_t
@@ -317,6 +313,11 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, s
 		                        AND active_t.id != t.id
 		                        AND active_t.status IN ('doing', 'working')
 		                        AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                        AND active_t.title NOT LIKE 'Terminal · %'
+		                        AND (
+		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND live_a.status = 'running')
+		                            OR EXISTS (SELECT 1 FROM task_launches live_l WHERE live_l.task_id = active_t.id AND live_l.state IN ('claimed', 'started') AND (live_l.lease_until IS NULL OR live_l.lease_until > NOW()))
+		                        )
 		                  )
 		                  AND NOT EXISTS (
 		                      SELECT 1 FROM task_launches active_tl
@@ -325,6 +326,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, s
 		                        AND active_tl.task_id != t.id
 		                        AND active_t.status NOT IN ('done', 'cancelled', 'failed', 'blocked', 'review')
 		                        AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                        AND (
 		                            (active_tl.state = 'started' AND NOT EXISTS (
 		                                SELECT 1 FROM task_attempts pending_att
@@ -334,6 +336,22 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, s
 		                            ))
 		                            OR (active_tl.state = 'claimed' AND active_tl.lease_until > NOW())
 		                        )
+		                  )
+		                  -- Full task affinity: an active code task bundle in progress retains exclusive lock on project's code lane until terminal status
+		                  AND NOT EXISTS (
+		                      SELECT 1 FROM (
+		                          SELECT active_t.id FROM tasks active_t
+		                          WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
+		                            AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                            AND active_t.title NOT LIKE 'Terminal · %'
+		                            AND active_t.status NOT IN ('backlog', 'todo', 'queued', 'done', 'cancelled', 'canceled', 'failed', 'blocked')
+		                            AND active_t.updated_at > NOW() - INTERVAL '15 minutes'
+		                          ORDER BY 
+		                            CASE WHEN EXISTS (SELECT 1 FROM task_attempts WHERE task_id = active_t.id AND status = 'running') THEN 0 ELSE 1 END ASC,
+		                            active_t.updated_at DESC
+		                          LIMIT 1
+		                      ) current_active_bundle
+		                      WHERE current_active_bundle.id != t.id
 		                  )
 		              )
 		          )
@@ -347,6 +365,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, s
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
 		                        AND active_att.status = 'running'
 		                        AND COALESCE(active_t.execution_category, 'code') = 'ops'
+		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                  )
 		                  AND NOT EXISTS (
 		                      SELECT 1 FROM tasks active_t
@@ -354,19 +373,40 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, s
 		                        AND active_t.id != t.id
 		                        AND active_t.status IN ('doing', 'working')
 		                        AND COALESCE(active_t.execution_category, 'code') = 'ops'
+		                        AND active_t.title NOT LIKE 'Terminal · %'
+		                  )
+		                  -- Full task affinity for ops:
+		                  AND NOT EXISTS (
+		                      SELECT 1 FROM (
+		                          SELECT active_t.id FROM tasks active_t
+		                          WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
+		                            AND COALESCE(active_t.execution_category, 'code') = 'ops'
+		                            AND active_t.title NOT LIKE 'Terminal · %'
+		                            AND active_t.status NOT IN ('backlog', 'todo', 'queued', 'done', 'cancelled', 'canceled', 'failed', 'blocked')
+		                            AND active_t.updated_at > NOW() - INTERVAL '15 minutes'
+		                          ORDER BY 
+		                            CASE WHEN EXISTS (SELECT 1 FROM task_attempts WHERE task_id = active_t.id AND status = 'running') THEN 0 ELSE 1 END ASC,
+		                            active_t.updated_at DESC
+		                          LIMIT 1
+		                      ) current_active_bundle
+		                      WHERE current_active_bundle.id != t.id
 		                  )
 		              )
 		          )
 		      )
 		  )
-		ORDER BY a.created_at ASC
+		ORDER BY
+			CASE WHEN $11 != '' AND a.task_id = $11 THEN 0 ELSE 1 END ASC,
+			CASE WHEN COALESCE(a.attempt_number, 1) > 1 THEN 0 ELSE 1 END ASC,
+			a.created_at ASC
 		LIMIT 1
 		FOR UPDATE OF a SKIP LOCKED
 	`
 
+	preferredTaskID, _ := ctx.Value(preferredTaskClaimKey{}).(string)
 	var att task.TaskAttempt
 	var t task.Task
-	err = tx.QueryRowContext(ctx, query, canClaimCode, canClaimOps, canClaimRead, ctx.Value(verificationFinalizationClaimKey{}) == true, ctx.Value(liveInspectionClaimKey{}) == true, ctx.Value(liveInspectionRecoveryClaimKey{}) == true, ctx.Value(currentOutcomeClaimKey{}) == true, ctx.Value(evidenceRevalidationClaimKey{}) == true, ctx.Value(nativeReleaseClaimKey{}) == true, ctx.Value(dependencyPreparationClaimKey{}) == true).Scan(
+	err = tx.QueryRowContext(ctx, query, canClaimCode, canClaimOps, canClaimRead, ctx.Value(verificationFinalizationClaimKey{}) == true, ctx.Value(liveInspectionClaimKey{}) == true, ctx.Value(liveInspectionRecoveryClaimKey{}) == true, ctx.Value(currentOutcomeClaimKey{}) == true, ctx.Value(evidenceRevalidationClaimKey{}) == true, ctx.Value(nativeReleaseClaimKey{}) == true, ctx.Value(dependencyPreparationClaimKey{}) == true, preferredTaskID).Scan(
 		&att.ID,
 		&att.TaskID,
 		&att.RunnerID,
@@ -417,10 +457,10 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, s
 		if !locked {
 			return nil, nil, nil
 		}
-		check := strings.Replace(query, "ORDER BY a.created_at ASC", "AND a.id=$11 ORDER BY a.created_at ASC", 1)
+		check := strings.Replace(query, "ORDER BY", "AND a.id=$12 ORDER BY", 1)
 		check = "SELECT EXISTS(SELECT 1 FROM (" + check + ") eligible)"
 		var eligible bool
-		if err := tx.QueryRowContext(ctx, check, canClaimCode, canClaimOps, canClaimRead, ctx.Value(verificationFinalizationClaimKey{}) == true, ctx.Value(liveInspectionClaimKey{}) == true, ctx.Value(liveInspectionRecoveryClaimKey{}) == true, ctx.Value(currentOutcomeClaimKey{}) == true, ctx.Value(evidenceRevalidationClaimKey{}) == true, ctx.Value(nativeReleaseClaimKey{}) == true, ctx.Value(dependencyPreparationClaimKey{}) == true, att.ID).Scan(&eligible); err != nil {
+		if err := tx.QueryRowContext(ctx, check, canClaimCode, canClaimOps, canClaimRead, ctx.Value(verificationFinalizationClaimKey{}) == true, ctx.Value(liveInspectionClaimKey{}) == true, ctx.Value(liveInspectionRecoveryClaimKey{}) == true, ctx.Value(currentOutcomeClaimKey{}) == true, ctx.Value(evidenceRevalidationClaimKey{}) == true, ctx.Value(nativeReleaseClaimKey{}) == true, ctx.Value(dependencyPreparationClaimKey{}) == true, preferredTaskID, att.ID).Scan(&eligible); err != nil {
 			return nil, nil, fmt.Errorf("recheck project claim: %w", err)
 		}
 		if !eligible {
@@ -514,6 +554,78 @@ func (s *DBStore) RenewLease(ctx context.Context, attemptID, runnerID string, le
 		return false, err
 	}
 	return cancel, nil
+}
+
+func (s *DBStore) RenewLeaseWithActivity(ctx context.Context, attemptID, runnerID string, leaseDuration time.Duration, activeProgress bool, deadlineExtension, maxCeiling time.Duration) (bool, *time.Time, error) {
+	if !activeProgress || deadlineExtension <= 0 {
+		cancel, err := s.RenewLease(ctx, attemptID, runnerID, leaseDuration)
+		return cancel, nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, nil, err
+	}
+	defer tx.Rollback()
+
+	var (
+		cancel            bool
+		executionDeadline *time.Time
+		startedAt         *time.Time
+		createdAt         time.Time
+	)
+	err = tx.QueryRowContext(ctx,
+		`SELECT COALESCE(cancel_requested,false), execution_deadline, started_at, created_at
+		 FROM task_attempts
+		 WHERE id=$1 AND runner_id=$2 AND status='running' AND lease_expires_at>NOW()
+		 FOR UPDATE`,
+		attemptID, runnerID).Scan(&cancel, &executionDeadline, &startedAt, &createdAt)
+	if err == sql.ErrNoRows {
+		return false, nil, task.ErrAttemptFinal
+	}
+	if err != nil {
+		return false, nil, err
+	}
+	if cancel {
+		return true, nil, nil
+	}
+
+	now := time.Now().UTC()
+	leaseExpires := now.Add(leaseDuration)
+	anchor := createdAt
+	if startedAt != nil && !startedAt.IsZero() {
+		anchor = *startedAt
+	}
+	if anchor.IsZero() {
+		anchor = now
+	}
+	candidate := now.Add(deadlineExtension)
+	if maxCeiling > 0 {
+		hardCap := anchor.Add(maxCeiling)
+		if executionDeadline != nil && executionDeadline.After(hardCap) {
+			hardCap = *executionDeadline
+		}
+		if candidate.After(hardCap) {
+			candidate = hardCap
+		}
+	}
+
+	var extended *time.Time
+	newDeadline := executionDeadline
+	if executionDeadline == nil || candidate.After(*executionDeadline) {
+		newDeadline = &candidate
+		cp := candidate
+		extended = &cp
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE task_attempts SET lease_expires_at=$2, execution_deadline=$3 WHERE id=$1`,
+		attemptID, leaseExpires, newDeadline); err != nil {
+		return false, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, nil, err
+	}
+	return false, extended, nil
 }
 
 func (s *DBStore) MarkInterruptedLeases(ctx context.Context) ([]*task.TaskAttempt, error) {

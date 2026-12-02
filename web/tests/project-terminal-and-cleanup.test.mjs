@@ -85,8 +85,8 @@ test('5. Quick Project Terminal button in ProjectsView (Grid & List)', () => {
   )
   assert.match(
     content,
-    /Terminal className="h-3\.5 w-3\.5 text-emerald-500"/,
-    'ProjectsView must render emerald Terminal icon button',
+    /Terminal className="h-3\.5 w-3\.5 text-muted-foreground/,
+    'ProjectsView must render calm Terminal icon button',
   )
   assert.match(
     content,
@@ -116,6 +116,11 @@ test('6. Quick Project Terminal in ProjectsWorkspace (Header & Item Actions)', (
     content,
     /title=\{t\('Open terminal for this project'\)\}/,
     'ProjectsWorkspace must provide Terminal button in project header',
+  )
+  assert.match(
+    content,
+    /data-project-row[\s\S]*?onClick=\{\(e\)\s*=>\s*\{[\s\S]*?void handleOpenProjectTerminal\(item\.id\)/,
+    'ProjectsWorkspace must provide direct quick Terminal button on each project row',
   )
 })
 
@@ -255,3 +260,23 @@ test('11. Terminal back button cleans openTerminal state to prevent infinite bac
     'ProjectsWorkspace must not set openTerminal in task session state',
   )
 })
+
+test('12. TaskStartingPage proactively reopens done tasks before running agent', () => {
+  const startingPagePath = path.join(
+    rootDir,
+    'src/features/tasks/TaskStartingPage.tsx',
+  )
+  const startingContent = fs.readFileSync(startingPagePath, 'utf8')
+
+  assert.match(
+    startingContent,
+    /taskStatus === 'done'/,
+    'TaskStartingPage checks taskStatus before running agent',
+  )
+  assert.match(
+    startingContent,
+    /await tasksApi\.updateStatus\(taskId, 'todo'\)/,
+    'TaskStartingPage reopens task to todo when status is done',
+  )
+})
+

@@ -15,10 +15,11 @@ import (
 // Only explicit tool_info fields are eligible. Never capture text deltas,
 // reasoning, native profile files or the format tool's completed reply.
 type inboxToolDetailRecorder struct {
-	secrets   []string
-	workspace string
-	steps     map[int]map[string]string
-	private   map[int]bool
+	secrets      []string
+	workspace    string
+	steps        map[int]map[string]string
+	private      map[int]bool
+	allowedTools map[string]bool
 }
 
 var inboxPrivateKeyBlock = regexp.MustCompile(`(?s)-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----`)
@@ -97,7 +98,9 @@ func (r *inboxToolDetailRecorder) sanitize(value any) any {
 }
 
 func (r *inboxToolDetailRecorder) observe(index int, tool string, info map[string]json.RawMessage) {
-	if !isSafeInboxTool(tool) || tool == "finish" || strings.HasSuffix(tool, "/finish") || strings.HasSuffix(tool, ":finish") || len(info) == 0 {
+	clean := cleanInboxToolName(tool)
+	allowed := isSafeInboxTool(tool) || (r.allowedTools != nil && (r.allowedTools[clean] || r.allowedTools[tool]))
+	if !allowed || clean == "finish" || len(info) == 0 {
 		return
 	}
 	if r.steps[index] == nil {

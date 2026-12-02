@@ -176,14 +176,6 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 						}
 					}
 				}
-				if selected == nil && room != nil && strings.EqualFold(room.ProjectID, "default") {
-					for _, p := range active {
-						if strings.EqualFold(p.Name, "cuan") || strings.Contains(p.LocalPath, "/default") {
-							selected = p
-							break
-						}
-					}
-				}
 				if selected == nil {
 					var withRepo []*project.ProjectResponse
 					for _, p := range active {
@@ -220,15 +212,9 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 				}
 			}
 		}
-		// If analyzing an internal link and still unselected, select Default if available
+		// If analyzing an internal link and still unselected, select single active project if available
 		if selected == nil && linkedContext != "" {
-			for _, p := range active {
-				if strings.EqualFold(p.ID, "default") || strings.EqualFold(p.Name, "default") {
-					selected = p
-					break
-				}
-			}
-			if selected == nil && len(active) == 1 {
+			if len(active) == 1 {
 				selected = active[0]
 			}
 		}
@@ -250,13 +236,8 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 				}
 				settings := project.SettingsFromMetadata(p.Metadata)
 				desc := settings.Goal
-				pNameLower := strings.ToLower(p.Name)
 				if desc == "" {
-					if strings.Contains(pNameLower, "cuan") {
-						desc = "Cuan agentic platform UI & server (Studio, Inbox, Tasks, Account, Settings, Go, React, Vite)"
-					} else if strings.Contains(pNameLower, "dojo") {
-						desc = "Dojo portal (Shuriken licenses, customer portal, checkout, support, Laravel)"
-					}
+					desc = fmt.Sprintf("Project %s workspace", p.Name)
 				}
 				fmt.Fprintf(&b, "- %s [%s]: Repository %s. %s\n", p.Name, p.ID, repo, desc)
 			}
@@ -307,10 +288,10 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 			fmt.Fprintf(&b, "Sprint & Backlog Metrics: Total=%d, Done=%d, Review=%d, Doing=%d, Blocked=%d, Backlog=%d.\n", total, doneCount, reviewCount, doingCount, blockedCount, backlogCount)
 
 			var activeBlockers []string
-			if len(items) > 40 {
-				items = items[:40]
+			if len(items) > 10 {
+				items = items[:10]
 			}
-			fmt.Fprintf(&b, "Project backlog: %d tasks; up to 40 most recent.\n", total)
+			fmt.Fprintf(&b, "Project backlog: %d tasks; up to 10 most recent.\n", total)
 			for _, t := range items {
 				fields := map[string]string{"id": t.ID, "title": truncateProjectText(t.Title, 300), "status": t.Status, "priority": t.Priority}
 				var taskLogs string
@@ -322,7 +303,7 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 					if detail, err := s.taskSvc.GetTaskDetail(ctx, t.ID); err == nil && detail.LatestAttempt != nil {
 						fields["execution_state"] = string(detail.LatestAttempt.Status)
 						fields["execution_error"] = truncateProjectText(detail.LatestAttempt.ErrorMessage, 1000)
-						if t.Status == task.TaskStatusBlocked || detail.LatestAttempt.Status == task.AttemptStatusFailed || fields["execution_error"] != "" {
+						if t.Status == task.TaskStatusBlocked || detail.LatestAttempt.Status == task.AttemptStatusFailed || detail.LatestAttempt.Status == task.AttemptStatusInterrupted || fields["execution_error"] != "" {
 							taskLogs = s.formatAttemptTerminalLogs(ctx, detail.LatestAttempt.ID, 50)
 							if taskLogs != "" {
 								fields["terminal_failure_logs"] = truncateProjectText(taskLogs, 3000)
@@ -344,7 +325,7 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 				if related {
 					fields["summary"] = truncateProjectText(t.Summary, 1500)
 				}
-				if (t.Status == task.TaskStatusBlocked || fields["execution_error"] != "") && len(activeBlockers) < 5 {
+				if (t.Status == task.TaskStatusBlocked || fields["execution_state"] == string(task.AttemptStatusInterrupted) || fields["execution_state"] == string(task.AttemptStatusFailed) || fields["execution_error"] != "") && len(activeBlockers) < 5 {
 					errSummary := fields["execution_error"]
 					if errSummary == "" {
 						errSummary = "Status is blocked; needs root cause review"
@@ -558,6 +539,9 @@ func (s *Server) formatProjectRunnerLiveState(ctx context.Context, projectID str
 	if activeTaskID == "" && s.taskSvc != nil {
 		if tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: projectID}); err == nil {
 			for _, t := range tasks {
+				if task.IsDedicatedTerminalTitle(t.Title) {
+					continue
+				}
 				if t.Status == task.TaskStatusDoing || t.Status == "working" {
 					activeTaskID = t.ID
 					startedAt = t.UpdatedAt

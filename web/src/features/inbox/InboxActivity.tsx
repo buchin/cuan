@@ -15,6 +15,7 @@ import { SlideDrawer } from '../../components/layout/SlideDrawer'
 import { inboxRecoveryControls } from './inbox-recovery'
 import { StatusDot } from '../../components/ui/StatusDot'
 import { AccordionTimeline } from '../../components/ui/AccordionTimeline'
+import { ChatMarkdown } from './ChatMarkdown'
 
 export function evaluateInboxQuotaStatus(q: {
   steps?: { seq: number; kind: string; text: string; at: string }[]
@@ -70,6 +71,163 @@ export function evaluateInboxQuotaStatus(q: {
   }
 }
 
+export function TypingDots({
+  className = '',
+  size = 'md',
+  'aria-hidden': ariaHidden = true,
+}: {
+  className?: string
+  size?: 'sm' | 'md'
+  'aria-hidden'?: boolean | 'true' | 'false'
+}) {
+  const cleanClassName = className.replace(/\banimate-spin\b/g, '').trim()
+  const dotSize = size === 'sm' || cleanClassName.includes('h-3.5') ? 'h-1 w-1' : 'h-1.5 w-1.5'
+  const gap = size === 'sm' || cleanClassName.includes('h-3.5') ? 'gap-0.5' : 'gap-1'
+  return (
+    <span
+      data-testid="inbox-activity-typing-dots"
+      aria-hidden={ariaHidden}
+      className={`inline-flex items-center ${gap} h-4 shrink-0 text-muted-foreground ${cleanClassName}`}
+    >
+      <span
+        className={`${dotSize} rounded-full bg-current typing-dot-1 animate-pulse motion-reduce:animate-none`}
+        style={{ animationDuration: '1.4s', animationDelay: '0ms' }}
+      />
+      <span
+        className={`${dotSize} rounded-full bg-current typing-dot-2 animate-pulse motion-reduce:animate-none`}
+        style={{ animationDuration: '1.4s', animationDelay: '200ms' }}
+      />
+      <span
+        className={`${dotSize} rounded-full bg-current typing-dot-3 animate-pulse motion-reduce:animate-none`}
+        style={{ animationDuration: '1.4s', animationDelay: '400ms' }}
+      />
+    </span>
+  )
+}
+
+export const INBOX_ACTIVITY_VERBS = [
+  'Exploring',
+  'Analyzing',
+  'Synthesizing',
+  'Reviewing',
+  'Connecting',
+  'Checking',
+  'Structuring',
+  'Curating',
+  'Drafting',
+  'Organizing',
+  'Refining',
+  'Preparing',
+  'Inspecting',
+  'Formulating',
+  'Evaluating',
+  'Processing',
+  'Researching',
+  'Polishing',
+  'Verifying',
+  'Brainstorming',
+  'Conceptualizing',
+  'Envisioning',
+  'Strategizing',
+  'Deliberating',
+  'Investigating',
+  'Discovering',
+  'Gathering',
+  'Sifting',
+  'Surveying',
+  'Examining',
+  'Browsing',
+  'Uncovering',
+  'Categorizing',
+  'Arranging',
+  'Mapping',
+  'Outlining',
+  'Sorting',
+  'Cataloging',
+  'Coordinating',
+  'Systematizing',
+  'Composing',
+  'Writing',
+  'Assembling',
+  'Creating',
+  'Crafting',
+  'Designing',
+  'Generating',
+  'Calculating',
+  'Computing',
+  'Estimating',
+  'Forecasting',
+  'Budgeting',
+  'Assessing',
+  'Auditing',
+  'Quantifying',
+  'Measuring',
+  'Editing',
+  'Enhancing',
+  'Streamlining',
+  'Perfecting',
+  'Tailoring',
+  'Fine-tuning',
+  'Clarifying',
+  'Harmonizing',
+  'Planning',
+  'Scheduling',
+  'Aligning',
+  'Optimizing',
+  'Prioritizing',
+  'Consolidating',
+  'Orchestrating',
+  'Validating',
+  'Balancing',
+  'Finalizing',
+  'Summarizing',
+  'Distilling',
+  'Reconciling',
+  'Cross-checking',
+  'Imagining',
+  'Thinking',
+] as const
+
+export const INBOX_ACTIVITY_CONTEXT_OBJECTS = [
+  'workspace',
+  'tasks',
+  'context',
+  'conversation',
+  'project details',
+  'inbox activity',
+  'workflow',
+  'requirements',
+  'resources',
+  'brief',
+  'milestones',
+  'timeline',
+  'action items',
+  'deliverables',
+  'notes',
+  'guidelines',
+] as const
+
+export function formatActivityPhrase(verb: string, contextObject: string): string {
+  return `${verb} ${contextObject}…`
+}
+
+export const INBOX_ACTIVITY_ROTATING_PHRASES: string[] = (() => {
+  const phrases: string[] = []
+  // Generate multi-cycle variety (160 distinct dynamic pairs) so the assistant never feels repetitive
+  for (let cycle = 0; cycle < 2; cycle++) {
+    for (let i = 0; i < INBOX_ACTIVITY_VERBS.length; i++) {
+      const verb = INBOX_ACTIVITY_VERBS[i]
+      const objIndex = (i + cycle * 5) % INBOX_ACTIVITY_CONTEXT_OBJECTS.length
+      phrases.push(formatActivityPhrase(verb, INBOX_ACTIVITY_CONTEXT_OBJECTS[objIndex]))
+    }
+  }
+  return phrases
+})()
+
+export const INBOX_ACTIVITY_ROTATING_WORDS = INBOX_ACTIVITY_ROTATING_PHRASES
+
+export const ACTIVITY_ROTATION_INTERVAL_MS = 3500
+
 export function InboxActivity({
   request: q,
   onCancel,
@@ -77,6 +235,7 @@ export function InboxActivity({
   onCheckStatus,
   previousAttempts = [],
   bubble = false,
+  streamingText,
 }: {
   request: InboxRequest
   onCancel: () => Promise<void>
@@ -84,8 +243,54 @@ export function InboxActivity({
   onCheckStatus?: () => Promise<void>
   previousAttempts?: InboxRequest[]
   bubble?: boolean
+  streamingText?: string
 }) {
   const { t, language } = useLanguage()
+
+  const [displayedText, setDisplayedText] = useState(streamingText || '')
+  const targetTextRef = useRef(streamingText || '')
+  targetTextRef.current = streamingText || ''
+  const animFrameRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!streamingText) {
+      setDisplayedText('')
+      if (animFrameRef.current) {
+        cancelAnimationFrame(animFrameRef.current)
+        animFrameRef.current = null
+      }
+      return
+    }
+
+    const step = () => {
+      const target = targetTextRef.current
+      setDisplayedText((prev) => {
+        if (prev.length >= target.length) {
+          animFrameRef.current = null
+          return target
+        }
+        const gap = target.length - prev.length
+        const charsToAdd = Math.max(1, Math.min(gap, Math.ceil(gap / 6)))
+        return target.slice(0, prev.length + charsToAdd)
+      })
+      if (targetTextRef.current.length > displayedText.length) {
+        animFrameRef.current = requestAnimationFrame(step)
+      } else {
+        animFrameRef.current = null
+      }
+    }
+
+    if (!animFrameRef.current) {
+      animFrameRef.current = requestAnimationFrame(step)
+    }
+
+    return () => {
+      if (animFrameRef.current) {
+        cancelAnimationFrame(animFrameRef.current)
+        animFrameRef.current = null
+      }
+    }
+  }, [streamingText])
 
   const [now, setNow] = useState(Date.now())
   const [expanded, setExpanded] = useState(false)
@@ -149,9 +354,47 @@ export function InboxActivity({
         'persistence',
       ].includes(step.kind),
     )
-  const activityText = latestActivity?.text
-    ? Array.from(latestActivity.text.split('\n')[0]).slice(0, 140).join('')
-    : t('Working…')
+
+  const hasSpecificStep = Boolean(latestActivity?.text?.trim())
+  const hasStreaming = Boolean(streamingText && streamingText.length > 0)
+  const shouldRotate = q.state === 'running' && !autoPending && !hasSpecificStep && !hasStreaming
+
+  const [rotatingIndex, setRotatingIndex] = useState(0)
+  const [fading, setFading] = useState(false)
+
+  // Reset index when request_id changes
+  useEffect(() => {
+    setRotatingIndex(0)
+    setFading(false)
+  }, [q.request_id])
+
+  // Periodic word rotation with clean lifecycle management
+  useEffect(() => {
+    if (!shouldRotate) {
+      setFading(false)
+      return
+    }
+
+    let fadeTimer: ReturnType<typeof setTimeout> | undefined
+
+    const rotationTimer = setInterval(() => {
+      setFading(true)
+      fadeTimer = setTimeout(() => {
+        setRotatingIndex((prev) => (prev + 1) % INBOX_ACTIVITY_ROTATING_WORDS.length)
+        setFading(false)
+      }, 250)
+    }, ACTIVITY_ROTATION_INTERVAL_MS)
+
+    return () => {
+      clearInterval(rotationTimer)
+      if (fadeTimer) clearTimeout(fadeTimer)
+    }
+  }, [shouldRotate, q.request_id])
+
+  const rotatingWord = INBOX_ACTIVITY_ROTATING_WORDS[rotatingIndex % INBOX_ACTIVITY_ROTATING_WORDS.length]
+  const activityText = hasSpecificStep
+    ? Array.from(latestActivity!.text.split('\n')[0]).slice(0, 140).join('')
+    : rotatingWord
   const autoRecovery = q.steps?.some((step) => step.kind === 'retry_auto')
   const active = ['queued', 'running', 'cancelling'].includes(q.state)
   const lastStepSeq = q.steps?.at(-1)?.seq
@@ -176,8 +419,30 @@ export function InboxActivity({
     return () => clearInterval(timer)
   }, [active])
   const compact = q.state === 'completed' && !bubble
+  const brainAnswered = q.steps
+    ?.slice()
+    .reverse()
+    .find((step) => step.kind === 'brain_answered')
+    ?.text.trim() || ''
   if (compact && !q.steps?.some(step => step.kind.startsWith('runtime_tool_') && step.text.includes('\n\n'))) {
-    return null
+    // A finished reply keeps one quiet line naming the brain that produced it.
+    // It is the platform's record from the route that ran, not the model's own
+    // claim about itself, so an owner can always check who answered.
+    if (!brainAnswered) return null
+    if (!expanded) {
+      return (
+        <div className="mt-1 max-w-full min-w-0">
+          <button
+            type="button"
+            data-testid="inbox-answered-by"
+            onClick={() => setExpanded(true)}
+            className="inline-flex min-h-11 max-w-full cursor-pointer list-none items-center gap-1 px-1 text-[11px] text-muted-foreground/80 hover:text-muted-foreground hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <span className="truncate">{t('Answered by')} {brainAnswered}</span>
+          </button>
+        </div>
+      )
+    }
   }
   const start = Date.parse(q.started_at || q.created_at)
   const finished = q.steps
@@ -195,8 +460,26 @@ export function InboxActivity({
     Number.isFinite(duration) && duration >= 0
       ? Math.floor(duration / 1000)
       : null
+  const formatQueueReason = (reason?: string) => {
+    if (!reason) return ''
+    if (reason === 'waiting_verification') {
+      return language === 'id' ? 'Menunggu verifikasi tugas selesai…' : 'Waiting for task verification…'
+    }
+    if (reason === 'waiting_previous_message') {
+      return language === 'id' ? 'Menunggu respon pesan sebelumnya…' : 'Waiting for previous message…'
+    }
+    if (reason === 'waiting_capacity') {
+      return language === 'id' ? 'Menunggu kapasitas AI tersedia…' : 'Waiting for AI capacity…'
+    }
+    if (reason.startsWith('queue_position:')) {
+      const pos = reason.split(':')[1]
+      return language === 'id' ? `Antrean pesan ke-${pos}…` : `Position ${pos} in queue…`
+    }
+    return reason
+  }
+  const queueLabel = formatQueueReason(q.queue_reason)
   const label = {
-    queued: q.safe_error?.startsWith('AI capacity is temporarily full.') ? 'Waiting for capacity' : 'Queued',
+    queued: queueLabel || (q.safe_error?.startsWith('AI capacity is temporarily full.') ? 'Waiting for capacity' : 'Queued'),
     running: 'Running',
     cancelling: 'Cancelling…',
     completed: 'Completed',
@@ -209,64 +492,94 @@ export function InboxActivity({
       (step) =>
         step.kind !== 'provider_result' && step.kind !== 'runtime_session' && step.kind !== 'recovery_policy' && step.kind !== 'response_input',
     ) || []
+  const isRunning = active && q.state !== 'queued' && !autoPending
   const Icon =
     (autoPending || waitingForCapacity) ? Clock3 : q.state === 'queued'
       ? Clock3
       : active
-        ? LoaderCircle
+        ? TypingDots
         : q.state === 'completed'
           ? CheckCircle2
           : CircleAlert
   return (
     <div
+      data-bubble-tail={bubble ? 'incoming' : undefined}
       className={
-        bubble || compact
-          ? 'max-w-full min-w-0 text-xs break-words'
-          : 'mt-2 max-w-full min-w-0 text-xs break-words'
+        bubble
+          ? 'wa-message-bubble wa-incoming relative min-w-[min(100%,272px)] rounded-2xl text-xs break-words'
+          : compact
+            ? 'max-w-full min-w-0 text-xs break-words'
+            : 'mt-2 max-w-full min-w-0 text-xs break-words'
       }
       aria-label={t('Response status')}
       data-response-state={q.state}
     >
-      {bubble && (
-        <div className="flex items-center gap-2 px-2 pt-2 text-sm">
-          <Icon
-            aria-hidden
-            className={
-              'h-4 w-4 shrink-0 ' +
-              ((active && q.state !== 'queued') || autoPending
-                ? 'animate-spin'
-                : q.state === 'failed' && !waitingForCapacity
-                  ? 'text-destructive'
-                  : '')
-            }
+      {bubble && (displayedText || streamingText) ? (
+        <div className="wa-plain-text break-words font-sans mb-1.5">
+          <ChatMarkdown content={displayedText || streamingText || ''} />
+          <span
+            className="inline-block w-1.5 h-3.5 ml-1 align-baseline bg-foreground/60 animate-pulse rounded-xs"
+            aria-hidden="true"
           />
+        </div>
+      ) : null}
+      {bubble && !(displayedText || streamingText) && (
+        <div className="flex items-center gap-2 pt-0.5 pb-1 text-sm">
+          {isRunning ? (
+            <TypingDots />
+          ) : (
+            <Icon
+              aria-hidden
+              className={
+                'h-4 w-4 shrink-0 ' +
+                (autoPending
+                  ? 'animate-spin'
+                  : q.state === 'failed' && !waitingForCapacity
+                    ? 'text-destructive'
+                    : '')
+              }
+            />
+          )}
           <span
             role="status"
-            className="min-w-0 font-medium break-words"
+            className="min-w-0 flex-1 font-medium break-words"
             aria-live="polite"
           >
             {autoPending || (q.state === 'queued' && autoRecovery)
               ? t('Recovering reply…')
               : q.state === 'running'
-              ? activityText
+              ? (
+                <span
+                  data-testid="inbox-activity-text"
+                  className={`inline-block transition-opacity duration-300 ease-in-out motion-reduce:transition-none ${
+                    fading ? 'opacity-0' : 'opacity-100'
+                  }`}
+                >
+                  {activityText}
+                </span>
+              )
+              : q.state === 'queued' && queueLabel
+              ? queueLabel
               : q.state === 'failed'
                 ? (waitingForCapacity ? t('Waiting for AI capacity') : t('Could not reply'))
                 : q.state === 'interrupted' ? t('Reply interrupted') : t(label)}
           </span>
           {!autoPending && seconds !== null && (
             <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
-              {seconds} s
+              {seconds}s
             </span>
           )}
         </div>
       )}
-      <div className="flex min-w-0 items-start gap-2">
+      <div className={bubble ? 'flex min-w-0 items-center justify-between gap-2' : 'flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2'}>
         <div className="min-w-0 flex-1">
           <button type="button" aria-expanded={expanded} onClick={() => setExpanded(true)}
             className={
               compact
                 ? 'inline-flex min-h-11 cursor-pointer list-none items-center gap-1 px-1 text-xs text-muted-foreground hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
-                : 'flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md px-2 text-muted-foreground hover:bg-muted/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
+                : bubble
+                  ? '-ml-1.5 inline-flex min-h-10 cursor-pointer list-none items-center gap-1.5 rounded-md px-1.5 text-muted-foreground hover:bg-muted/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
+                  : 'flex min-h-11 w-full cursor-pointer list-none items-center gap-2 rounded-md px-2 text-muted-foreground hover:bg-muted/50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden'
             }
           >
             {compact && (
@@ -283,26 +596,45 @@ export function InboxActivity({
               </>
             )}
             {!bubble && !compact && (
-              <Icon
-                className={`h-4 w-4 shrink-0 ${active && q.state !== 'queued' ? 'animate-spin' : q.state === 'failed' && !waitingForCapacity ? 'text-destructive' : q.state === 'completed' ? 'text-emerald-700 dark:text-emerald-400' : ''}`}
-                aria-hidden="true"
-              />
+              isRunning ? (
+                <TypingDots />
+              ) : (
+                <Icon
+                  className={`h-4 w-4 shrink-0 ${q.state === 'failed' && !waitingForCapacity ? 'text-destructive' : q.state === 'completed' ? 'text-emerald-700 dark:text-emerald-400' : ''}`}
+                  aria-hidden="true"
+                />
+              )
             )}
             {!bubble && !compact && (
-              <span className="font-medium" role="status">
+              <span className="min-w-0 text-left font-medium" role="status">
                 {label}
               </span>
             )}
             {!bubble && !compact && seconds !== null && (
-              <span className="tabular-nums">
-                {seconds} s{!active && ' recorded'}
+              <span className="shrink-0 whitespace-nowrap tabular-nums">
+                {seconds}s{!active && ' recorded'}
               </span>
+            )}
+            {bubble && (displayedText || streamingText) && (
+              isRunning ? (
+                <TypingDots size="sm" />
+              ) : (
+                <Icon
+                  className="h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+              )
             )}
             {!compact && (
               <>
-                <span className={bubble ? 'text-xs' : 'ml-auto text-xs'}>
+                <span className={bubble ? 'text-xs' : 'ml-auto shrink-0 whitespace-nowrap text-xs'}>
                   {t('Detail')}
                 </span>
+                {bubble && (displayedText || streamingText) && seconds !== null && (
+                  <span className="tabular-nums text-xs">
+                    · {seconds}s
+                  </span>
+                )}
                 <ChevronRight
                   className="h-4 w-4 shrink-0"
                   aria-hidden="true"
@@ -336,7 +668,7 @@ export function InboxActivity({
                     ? 'Reply saved.'
                     : 'Message sent.'
                   : q.state === 'queued'
-                    ? (q.safe_error?.startsWith('AI capacity is temporarily full.') ? 'Your message is saved and will continue automatically.' : 'Message saved and queued.')
+                    ? (queueLabel || (q.safe_error?.startsWith('AI capacity is temporarily full.') ? 'Your message is saved and will continue automatically.' : 'Message saved and queued.'))
                     : q.state === 'running'
                       ? 'The agent is preparing a reply.'
                       : q.state === 'interrupted'
@@ -491,7 +823,11 @@ export function InboxActivity({
           <button
             type="button"
             disabled={cancelling}
-            className="inline-flex min-h-11 shrink-0 items-center gap-1 px-2 text-muted-foreground hover:text-foreground disabled:opacity-50"
+            className={
+              bubble
+                ? '-mr-1.5 inline-flex min-h-10 shrink-0 items-center gap-1 rounded-md px-1.5 text-muted-foreground hover:bg-muted/50 hover:text-foreground disabled:opacity-50'
+                : 'inline-flex min-h-11 shrink-0 items-center gap-1 self-end px-2 text-muted-foreground hover:text-foreground disabled:opacity-50 sm:self-auto'
+            }
             onClick={async () => {
               setCancelling(true)
               setError('')
@@ -512,7 +848,7 @@ export function InboxActivity({
         )}
       </div>
       {failed && (
-        <div className="px-2 pb-2">
+        <div className={bubble ? 'pt-1 pb-1' : 'px-2 pb-2'}>
           <p className="mb-1 max-w-prose text-muted-foreground">
             {t(
               recovery === 'recovering'

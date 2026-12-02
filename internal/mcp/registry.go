@@ -6,20 +6,69 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/buchin/cuan/internal/webfetch"
 )
 
+// ErrPermissionDenied indicates an agent lacks permission to access a skill or MCP tool.
+var ErrPermissionDenied = errors.New("agent does not have permission to use this skill")
+
+var defaultKnownSkillAgents = []string{
+	"agent_cuan",
+	"agent_sm",
+	"agent_dev",
+	"agent_support",
+	"agent_cc",
+	"agent_opencode",
+}
+
+// NormalizeSkillAgentID canonicalizes user-facing agent handles while preserving explicit agent_* IDs.
+func NormalizeSkillAgentID(agentID string) string {
+	trimmed := strings.TrimSpace(agentID)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	switch lower {
+	case "@cuan", "cuan":
+		return "agent_cuan"
+	case "@sm", "sm", "scrum", "scrum_master":
+		return "agent_sm"
+	case "@dev", "dev", "developer":
+		return "agent_dev"
+	case "@support", "support", "cs":
+		return "agent_support"
+	case "@cc", "cc", "commandcode":
+		return "agent_cc"
+	case "@opencode", "opencode":
+		return "agent_opencode"
+	default:
+		return strings.TrimPrefix(trimmed, "@")
+	}
+}
+
 // Registry manages the lifecycle of Apps, Skills, Agent bindings, and MCP tools.
 type Registry struct {
-	mu          sync.RWMutex
-	apps        map[string]*App
-	skills      map[string]*Skill
-	agentSkills map[string]map[string]bool // agentID -> skillID -> enabled
-	tools       map[string]ToolDefinition
-	handlers    map[string]ToolHandler
+	mu                    sync.RWMutex
+	apps                  map[string]*App
+	skills                map[string]*Skill
+	agentSkills           map[string]map[string]bool // agentID -> skillID -> enabled
+	knownAgents           map[string]bool
+	tools                 map[string]ToolDefinition
+	handlers              map[string]ToolHandler
+	skillsDir             string
+	remoteClients         map[string]*Client
+	allowPrivateRemoteMCP bool
+}
+
+// SetAllowPrivateRemoteMCP configures whether Remote MCP URLs may target private/loopback networks (for tests/local dev).
+func (r *Registry) SetAllowPrivateRemoteMCP(allow bool) {
+	r.mu.Lock()
+	r.allowPrivateRemoteMCP = allow
+	r.mu.Unlock()
 }
 
 var (
@@ -37,12 +86,19 @@ func GetDefaultRegistry() *Registry {
 
 // NewRegistry initializes an MCP Registry pre-populated with built-in connectors and default agent bindings.
 func NewRegistry() *Registry {
+	known := make(map[string]bool, len(defaultKnownSkillAgents))
+	for _, a := range defaultKnownSkillAgents {
+		known[a] = true
+	}
 	r := &Registry{
-		apps:        make(map[string]*App),
-		skills:      make(map[string]*Skill),
-		agentSkills: make(map[string]map[string]bool),
-		tools:       make(map[string]ToolDefinition),
-		handlers:    make(map[string]ToolHandler),
+		apps:          make(map[string]*App),
+		skills:        make(map[string]*Skill),
+		agentSkills:   make(map[string]map[string]bool),
+		knownAgents:   known,
+		tools:         make(map[string]ToolDefinition),
+		handlers:      make(map[string]ToolHandler),
+		skillsDir:     ".agents/skills",
+		remoteClients: make(map[string]*Client),
 	}
 
 	// 1. Register Built-in Apps
@@ -315,6 +371,16 @@ func (r *Registry) DisconnectApp(id string) (*App, error) {
 	app.ConnectedAt = nil
 	app.Error = ""
 
+	if app.IsCustom {
+		if client, ok := r.remoteClients[id]; ok && client != nil {
+			client.closeSSE()
+			delete(r.remoteClients, id)
+		}
+		if sk, ok := r.skills["skill_"+id]; ok && sk != nil {
+			sk.Enabled = false
+		}
+	}
+
 	copyApp := *app
 	return &copyApp, nil
 }
@@ -365,12 +431,106 @@ func (r *Registry) GetSkill(id string) (*Skill, error) {
 	return &copySkill, nil
 }
 
+// SetKnownAgents registers active agent IDs (e.g. loaded from DB) so newly connected custom/MCP
+// skills seed default access for them unless explicitly disabled.
+func (r *Registry) SetKnownAgents(agentIDs []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.knownAgents == nil {
+		r.knownAgents = make(map[string]bool)
+	}
+	for _, raw := range agentIDs {
+		norm := NormalizeSkillAgentID(raw)
+		if norm != "" {
+			r.knownAgents[norm] = true
+		}
+	}
+	for skillID, sk := range r.skills {
+		if sk != nil && sk.IsCustom {
+			r.seedCustomSkillBindingsLocked(skillID)
+		}
+	}
+}
+
+// LoadAgentSkillPermissions applies persisted per-agent skill enabled states, overriding defaults.
+func (r *Registry) LoadAgentSkillPermissions(agentID, skillID string, enabled bool) {
+	normAgent := NormalizeSkillAgentID(agentID)
+	trimmedSkill := strings.TrimSpace(skillID)
+	if normAgent == "" || trimmedSkill == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.knownAgents == nil {
+		r.knownAgents = make(map[string]bool)
+	}
+	r.knownAgents[normAgent] = true
+	if r.agentSkills[normAgent] == nil {
+		r.agentSkills[normAgent] = make(map[string]bool)
+	}
+	r.agentSkills[normAgent][trimmedSkill] = enabled
+}
+
+// ExportAgentSkillPermissions returns a snapshot of all explicit per-agent skill permissions.
+func (r *Registry) ExportAgentSkillPermissions(skillID string) map[string]bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make(map[string]bool)
+	for agentID, bindings := range r.agentSkills {
+		if val, ok := bindings[skillID]; ok {
+			out[agentID] = val
+		}
+	}
+	return out
+}
+
+func (r *Registry) allKnownAgentsLocked() []string {
+	seen := make(map[string]bool)
+	var list []string
+	add := func(id string) {
+		norm := NormalizeSkillAgentID(id)
+		if norm != "" && !seen[norm] {
+			seen[norm] = true
+			list = append(list, norm)
+		}
+	}
+	for _, id := range defaultKnownSkillAgents {
+		add(id)
+	}
+	for id := range r.knownAgents {
+		add(id)
+	}
+	for id := range r.agentSkills {
+		add(id)
+	}
+	sort.Strings(list)
+	return list
+}
+
+func (r *Registry) seedCustomSkillBindingsLocked(skillID string) []string {
+	var bound []string
+	for _, agentID := range r.allKnownAgentsLocked() {
+		if r.agentSkills[agentID] == nil {
+			r.agentSkills[agentID] = make(map[string]bool)
+		}
+		// Never clobber an explicit permission choice (true or false) already stored.
+		if _, exists := r.agentSkills[agentID][skillID]; !exists {
+			r.agentSkills[agentID][skillID] = true
+		}
+		if r.agentSkills[agentID][skillID] {
+			bound = append(bound, agentID)
+		}
+	}
+	return bound
+}
+
 // GetAgentSkills returns all skills and their enablement state for a given agent.
 func (r *Registry) GetAgentSkills(agentID string) ([]AgentSkillView, error) {
+	normAgent := NormalizeSkillAgentID(agentID)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	agentBindings := r.agentSkills[agentID]
+	agentBindings := r.agentSkills[normAgent]
 	var views []AgentSkillView
 
 	for _, s := range r.skills {
@@ -399,22 +559,29 @@ func (r *Registry) GetAgentSkills(agentID string) ([]AgentSkillView, error) {
 
 // UpdateAgentSkills replaces the skill enablement state for an agent.
 func (r *Registry) UpdateAgentSkills(agentID string, inputs []AgentSkillInput) ([]AgentSkillView, error) {
+	normAgent := NormalizeSkillAgentID(agentID)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if r.agentSkills[agentID] == nil {
-		r.agentSkills[agentID] = make(map[string]bool)
+	if r.knownAgents == nil {
+		r.knownAgents = make(map[string]bool)
+	}
+	if normAgent != "" {
+		r.knownAgents[normAgent] = true
+	}
+	if r.agentSkills[normAgent] == nil {
+		r.agentSkills[normAgent] = make(map[string]bool)
 	}
 
 	for _, input := range inputs {
 		if _, ok := r.skills[input.SkillID]; ok {
-			r.agentSkills[agentID][input.SkillID] = input.Enabled
+			r.agentSkills[normAgent][input.SkillID] = input.Enabled
 		}
 	}
 
 	var views []AgentSkillView
 	for _, s := range r.skills {
-		enabled := r.agentSkills[agentID][s.ID]
+		enabled := r.agentSkills[normAgent][s.ID]
 		views = append(views, AgentSkillView{
 			SkillID:     s.ID,
 			Name:        s.Name,
@@ -436,6 +603,7 @@ func (r *Registry) UpdateAgentSkills(agentID string, inputs []AgentSkillInput) (
 
 // ToggleAgentSkill toggles a single skill binding for an agent.
 func (r *Registry) ToggleAgentSkill(agentID string, skillID string, enabled bool) error {
+	normAgent := NormalizeSkillAgentID(agentID)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -443,10 +611,16 @@ func (r *Registry) ToggleAgentSkill(agentID string, skillID string, enabled bool
 		return fmt.Errorf("skill '%s' does not exist", skillID)
 	}
 
-	if r.agentSkills[agentID] == nil {
-		r.agentSkills[agentID] = make(map[string]bool)
+	if r.knownAgents == nil {
+		r.knownAgents = make(map[string]bool)
 	}
-	r.agentSkills[agentID][skillID] = enabled
+	if normAgent != "" {
+		r.knownAgents[normAgent] = true
+	}
+	if r.agentSkills[normAgent] == nil {
+		r.agentSkills[normAgent] = make(map[string]bool)
+	}
+	r.agentSkills[normAgent][skillID] = enabled
 	return nil
 }
 

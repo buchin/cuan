@@ -63,3 +63,41 @@ func TestReviewContractDiagnosticPreservesRejectionAndPrivacy(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewContractDiagnostic_FencedAndDuplicateFindingLimit(t *testing.T) {
+	oversized := strings.Repeat("PRIVATE_DATA", 600)
+	fenced := "```json\n{\"decision\":\"pass\",\"finding\":\"" + oversized + "\",\"explanation\":\"PRIVATE_DATA\",\"revision\":\"\"}\n```"
+	dupObj := `{"decision":"pass","finding":"` + oversized + `","explanation":"PRIVATE_DATA","revision":""}`
+	duplicate := dupObj + dupObj
+
+	for _, raw := range []string{fenced, duplicate} {
+		if _, err := parseInboxReviewEvaluation(raw); err == nil {
+			t.Fatal("oversized finding fixture accepted")
+		}
+		diagnostic := inboxReviewResponseDiagnostic(raw)
+		if !strings.Contains(diagnostic, "finding exceeds 6000") || strings.Contains(diagnostic, "PRIVATE_DATA") {
+			t.Fatalf("unexpected diagnostic: %q", diagnostic)
+		}
+		if !strings.Contains(inboxReviewFormatRepairPrompt(raw), diagnostic) {
+			t.Fatal("review repair lost native rejection category")
+		}
+	}
+}
+
+func TestReviewContractAllowsBlockedPublicationWhenSourcePassed(t *testing.T) {
+	for _, action := range []string{"wait", "needs_owner"} {
+		raw := `{"visual_inspection":"","decision":"blocked","source_review":"pass","finding":"Source verified; publication blocked.","remaining_work":"publication","explanation":"Source passed, waiting for publication.","revision":"","manager_action":"` + action + `","manager_reason":"Deployment configuration missing."}`
+		got, err := parseInboxReviewEvaluation(raw)
+		if err != nil {
+			t.Fatalf("expected %s with source_review=pass and remaining_work=publication to pass, got err: %v", action, err)
+		}
+		if got.ManagerAction != action || got.RemainingWork != "publication" || got.Decision != "blocked" {
+			t.Fatalf("unexpected parsed evaluation: %+v", got)
+		}
+	}
+
+	invalidWait := `{"visual_inspection":"","decision":"blocked","source_review":"not_checked","finding":"Blocked","remaining_work":"publication","explanation":"Blocked","revision":"","manager_action":"wait","manager_reason":"Waiting"}`
+	if _, err := parseInboxReviewEvaluation(invalidWait); err == nil {
+		t.Fatal("expected wait with remaining_work=publication and source_review!=pass to fail")
+	}
+}

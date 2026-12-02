@@ -18,6 +18,7 @@ import (
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/mcp"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/taskcli"
@@ -326,7 +327,7 @@ capability file. Need structured metadata? task --help documents --report-file.
 	return []string{"CUAN_TASK_CAPABILITY_FILE=" + file, "CUAN_TASK_EXECUTABLE=" + executable, "CUAN_TASK_ARTIFACTS_DIR=" + evidenceDir, "CUAN_TASK_REPORT_FILE=" + reportFile, "CUAN_TASK_CAPABILITY_JSON="}, prompt, token, cleanup, nil
 
 }
-func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
+func (s *Server) authenticateTaskAgentGrant(w http.ResponseWriter, r *http.Request) (taskAgentGrant, *task.TaskDetailResponse, bool) {
 	raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	digest := sha256.Sum256([]byte(raw))
 	value, ok := s.taskAgentGrants.Load(digest)
@@ -340,23 +341,32 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 
 	if !ok || raw == "" {
 		respondJSONError(w, 401, "Task session access is unavailable")
-		return
+		return taskAgentGrant{}, nil, false
 	}
 	g := value.(taskAgentGrant)
 	if time.Now().After(g.Expires) {
 		s.forgetTaskGrant(digest)
 		respondJSONError(w, 401, "Task session access expired")
-		return
+		return taskAgentGrant{}, nil, false
 	}
 	if chi.URLParam(r, "id") != g.TaskID {
 		respondJSONError(w, 403, "This session can access only its bound task")
-		return
+		return taskAgentGrant{}, nil, false
 	}
 	latest, e := s.taskSvc.GetTaskDetail(r.Context(), g.TaskID)
 	if e != nil || latest.LatestAttempt == nil || latest.LatestAttempt.ID != g.AttemptID || latest.LatestAttempt.Status != task.AttemptStatusRunning {
 		respondJSONError(w, 409, "This task attempt is no longer active")
+		return taskAgentGrant{}, nil, false
+	}
+	return g, latest, true
+}
+
+func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
+	g, latest, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
 		return
 	}
+	var e error
 	if r.Method == "POST" && (strings.HasSuffix(r.URL.Path, "/push") || strings.HasSuffix(r.URL.Path, "/publish")) {
 		limits, policyErr := s.taskSvc.AttemptPublicationPolicy(r.Context(), g.TaskID, g.AttemptID)
 		if policyErr != nil {
@@ -527,7 +537,12 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if report.State == "review" || report.State == "blocked" || report.State == "done" {
+	cleanTitle := ""
+	if updated != nil {
+		cleanTitle = strings.TrimSpace(updated.Title)
+	}
+	isDedicatedTerminal := task.IsDedicatedTerminalTitle(cleanTitle)
+	if !isDedicatedTerminal && (report.State == "review" || report.State == "blocked" || report.State == "done") {
 		// A report is a claim, not acceptance. Publication must not race the
 		// runner's process-exit, repository verification and deployment gates.
 		// Return the tool response before closing its parent PTY. Never stop a later
@@ -549,4 +564,69 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+}
+
+func (s *Server) taskAgentGrantEffectiveID(g taskAgentGrant) string {
+	if norm := mcp.NormalizeSkillAgentID(g.AgentID); norm != "" {
+		return norm
+	}
+	return "agent_cuan"
+}
+
+// handleTaskAgentRemoteMCPTools lists external remote MCP tools permitted for the task grant's agent.
+// Route: GET /api/v1/task-agent/{id}/mcp/remote-tools
+func (s *Server) handleTaskAgentRemoteMCPTools(w http.ResponseWriter, r *http.Request) {
+	g, _, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	s.syncKnownAgentsToRegistry(r.Context())
+	s.loadPersistedAgentSkillPermissions(r.Context())
+	tools := s.MCPRegistry().ListRemoteMCPToolsForAgent(s.taskAgentGrantEffectiveID(g))
+	if tools == nil {
+		tools = []mcp.ToolDefinition{}
+	}
+	respondJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"tools":  tools,
+		"total":  len(tools),
+	})
+}
+
+// handleTaskAgentRemoteMCPToolCall executes a remote MCP tool permitted for the task grant's agent.
+// Route: POST /api/v1/task-agent/{id}/mcp/remote-tools/call
+func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http.Request) {
+	g, _, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	toolName := strings.TrimSpace(req.Name)
+	if toolName == "" {
+		respondJSONError(w, http.StatusBadRequest, "tool name is required")
+		return
+	}
+	s.syncKnownAgentsToRegistry(r.Context())
+	s.loadPersistedAgentSkillPermissions(r.Context())
+	resp, err := s.MCPRegistry().ExecuteRemoteMCPToolForAgent(r.Context(), s.taskAgentGrantEffectiveID(g), toolName, req.Arguments)
+	if err != nil {
+		if errors.Is(err, mcp.ErrPermissionDenied) {
+			respondJSONError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if strings.Contains(err.Error(), "not found") {
+			respondJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		respondJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, resp)
 }

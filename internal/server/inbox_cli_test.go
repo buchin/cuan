@@ -100,7 +100,7 @@ func TestInboxCLIDeniedToolExplainedWithoutReplay(t *testing.T) {
 	script := `#!/bin/sh
 case "$*" in *--disable-slash-commands*) ;; *) exit 9;; esac
 case "$*" in *--dangerously-skip-permissions*) exit 8;; esac
-case "$*" in *"--mode plan --sandbox"*) ;; *) exit 6;; esac
+case "$*" in *"--sandbox"*) ;; *) exit 6;; esac
 case "$2" in *"Do not use terminal"*|*"terminal execution"*) ;; *) exit 7;; esac
 printf x >> "$HOME/invocations"
 printf '%s\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"tool","tool_name":"run_command"}}' '{"event":"result","result":{"status":"SUCCESS","response":"","denied_actions":[{"action":"private-command","display_name":"private-path"}]}}'
@@ -217,6 +217,37 @@ fi
 	}
 	if !strings.Contains(joined, "response_recovery") {
 		t.Fatalf("expected response_recovery trace, got: %s", joined)
+	}
+}
+
+func TestInboxCLIOversizedPromptUsesStreamJSONStdin(t *testing.T) {
+	home, workspace, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+  *"-p= --input-format stream-json"*) ;;
+  *) echo "missing stream-json stdin flags: $*" >&2; exit 8 ;;
+esac
+stdin_data=$(cat)
+case "$stdin_data" in
+  *'"event":"user"'*oversized-marker*) ;;
+  *) echo "missing user event on stdin" >&2; exit 9 ;;
+esac
+printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"{\"reply\":\"Prompt besar berhasil diproses via stdin.\",\"topic_title\":\"\",\"action\":null}"}}'
+`
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	installInboxSandboxStub(t, bin)
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	s := &Server{cfg: &config.Config{Environment: "staging"}}
+	oversized := strings.Repeat("a", 150*1024) + "\noversized-marker"
+	safe := false
+	out, failure := s.executeInboxCLIWithSafety(context.Background(), "Coordinator", "agy", oversized, home, workspace, nil, &safe)
+	if failure != "" {
+		t.Fatalf("expected oversized prompt to succeed via stdin without E2BIG, got failure: %q", failure)
+	}
+	if !strings.Contains(out, "Prompt besar berhasil diproses via stdin.") {
+		t.Fatalf("unexpected output: %q", out)
 	}
 }
 

@@ -2,13 +2,17 @@ package server
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -21,6 +25,7 @@ import (
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/executionpolicy"
 	cuangit "github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/mcp"
 	projectpkg "github.com/buchin/cuan/internal/project"
 	cuanPrompt "github.com/buchin/cuan/internal/prompt"
 	"github.com/buchin/cuan/internal/runner"
@@ -47,7 +52,7 @@ func (s *Server) resolveTaskID(ctx context.Context, rawID string) string {
 
 	// 2. Direct check if raw ID is already a task ID
 	if s.taskSvc != nil {
-		if _, err := s.taskSvc.GetTaskDetail(ctx, raw); err == nil {
+		if _, err := s.taskSvc.Store().GetTask(ctx, raw); err == nil {
 			return raw
 		}
 	}
@@ -61,7 +66,7 @@ func (s *Server) resolveTaskID(ctx context.Context, rawID string) string {
 	if !strings.HasPrefix(raw, "msg_") && !strings.HasPrefix(raw, "task_") {
 		msgID := "msg_" + raw
 		if s.taskSvc != nil {
-			if _, err := s.taskSvc.GetTaskDetail(ctx, msgID); err == nil {
+			if _, err := s.taskSvc.Store().GetTask(ctx, msgID); err == nil {
 				return msgID
 			}
 		}
@@ -118,13 +123,15 @@ func (s *Server) handleTaskTerminalWebSocket(w http.ResponseWriter, r *http.Requ
 	taskID := s.resolveTaskID(r.Context(), rawTaskID)
 
 	found := false
-	if s.projectStudioRepo != nil {
-		if _, e := s.projectStudioRepo.GetTaskByID(r.Context(), taskID); e == nil {
+	var tDetail *task.TaskDetailResponse
+	if s.taskSvc != nil {
+		if td, err := s.taskSvc.GetTaskDetail(r.Context(), taskID); err == nil && td != nil {
 			found = true
+			tDetail = td
 		}
 	}
-	if !found && s.taskSvc != nil {
-		if _, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil {
+	if !found && s.projectStudioRepo != nil {
+		if _, e := s.projectStudioRepo.GetTaskByID(r.Context(), taskID); e == nil {
 			found = true
 		}
 	}
@@ -138,12 +145,6 @@ func (s *Server) handleTaskTerminalWebSocket(w http.ResponseWriter, r *http.Requ
 
 	// Project terminal auto-route & activation:
 	// Dedicated project terminals (title "Terminal · ...") run independently without task queue delays.
-	var tDetail *task.TaskDetailResponse
-	if s.taskSvc != nil {
-		if td, err := s.taskSvc.GetTaskDetail(r.Context(), taskID); err == nil && td != nil {
-			tDetail = td
-		}
-	}
 	targetProjID := ""
 	if tDetail != nil {
 		targetProjID = tDetail.ProjectID
@@ -151,9 +152,39 @@ func (s *Server) handleTaskTerminalWebSocket(w http.ResponseWriter, r *http.Requ
 			targetProjID = tDetail.ProjectIDs[0]
 		}
 	}
-	isDedicatedTerminalTask := tDetail != nil && strings.HasPrefix(tDetail.Title, "Terminal ·") && targetProjID != ""
+	cleanTitle := ""
+	if tDetail != nil {
+		cleanTitle = strings.TrimSpace(tDetail.Title)
+	}
+	if cleanTitle == "" && s.projectStudioRepo != nil {
+		if pt, err := s.projectStudioRepo.GetTaskByID(r.Context(), taskID); err == nil && pt != nil {
+			cleanTitle = strings.TrimSpace(pt.Title)
+		}
+	}
+	isDedicatedTerminalTask := (cleanTitle != "" && (strings.HasPrefix(cleanTitle, "Terminal ") || strings.HasPrefix(cleanTitle, "Terminal·") || strings.HasPrefix(cleanTitle, "Terminal:") || strings.HasPrefix(cleanTitle, "Terminal-") || strings.Contains(cleanTitle, "Terminal ·"))) ||
+		r.URL.Query().Get("runner_id") == "local_terminal" ||
+		(r.URL.Query().Get("mode") == "interactive" && strings.HasPrefix(cleanTitle, "Terminal"))
+
+	if targetProjID == "" && isDedicatedTerminalTask && s.projectSvc != nil {
+		if projs, err := s.projectSvc.List(r.Context()); err == nil && len(projs) > 0 {
+			for _, p := range projs {
+				if strings.EqualFold(p.Name, "cuan") {
+					targetProjID = p.ID
+					break
+				}
+			}
+			if targetProjID == "" {
+				targetProjID = projs[0].ID
+			}
+		}
+	}
+	isCancelled := tDetail != nil && (tDetail.Status == task.TaskStatusCancelled || tDetail.Status == "canceled")
 
 	if isDedicatedTerminalTask {
+		if isCancelled {
+			respondJSONError(w, http.StatusGone, "Terminal session has ended")
+			return
+		}
 		sessionKey := terminal.ProjectSessionKey(targetProjID)
 		if s.terminalManager != nil {
 			s.terminalManager.RegisterTaskAlias(taskID, sessionKey)
@@ -168,9 +199,6 @@ func (s *Server) handleTaskTerminalWebSocket(w http.ResponseWriter, r *http.Requ
 					if tDetail.LatestAttempt.Status != task.AttemptStatusRunning {
 						_, _ = s.taskSvc.UpdateAttemptStatus(r.Context(), tDetail.LatestAttempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning})
 					}
-				} else if tDetail.LatestAttempt != nil && terminal.ProjectSocketExists(targetProjID) {
-					activeAttID = tDetail.LatestAttempt.ID
-					_, _ = s.taskSvc.UpdateAttemptStatus(r.Context(), tDetail.LatestAttempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning})
 				} else {
 					if att, err := s.taskSvc.CreateAttempt(r.Context(), taskID, "runner", task.CreateAttemptRequest{
 						RunnerID:  "local_terminal",
@@ -186,6 +214,7 @@ func (s *Server) handleTaskTerminalWebSocket(w http.ResponseWriter, r *http.Requ
 				q := r.URL.Query()
 				q.Set("project_id", targetProjID)
 				q.Set("id", targetProjID)
+				q.Set("task_id", sessionKey)
 				if strings.HasPrefix(q.Get("session_id"), "att_") || q.Get("session_id") == "live" {
 					q.Del("session_id")
 				}
@@ -283,6 +312,85 @@ func (s *Server) handleGetTerminalSessionsStatus(w http.ResponseWriter, r *http.
 	})
 }
 
+// handleGetActiveTerminalStatus returns status of active project terminal runners and sessions.
+// GET /api/terminal/active or GET /api/v1/terminal/active
+// Optional query parameter: ?project_id=... (or ?id=...)
+func (s *Server) handleGetActiveTerminalStatus(w http.ResponseWriter, r *http.Request) {
+	if s.terminalManager == nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "terminal manager is not configured")
+		return
+	}
+
+	projectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
+	if projectID == "" {
+		projectID = strings.TrimSpace(r.URL.Query().Get("id"))
+	}
+
+	if projectID != "" {
+		active := s.terminalManager.GetProjectActiveRunner(projectID)
+		if active == nil {
+			respondJSON(w, http.StatusOK, map[string]interface{}{
+				"active":     false,
+				"project_id": projectID,
+			})
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]interface{}{
+			"active":        true,
+			"project_id":    active.ProjectID,
+			"task_id":       active.TaskID,
+			"pid":           active.PID,
+			"created_at":    active.CreatedAt.Format(time.RFC3339),
+			"last_activity": active.LastActivity.Format(time.RFC3339),
+			"recent_output": active.RecentOutput,
+		})
+		return
+	}
+
+	activeRunners := s.terminalManager.ActiveProjectRunners()
+	respondJSON(w, http.StatusOK, map[string]interface{}{
+		"active":   len(activeRunners) > 0,
+		"count":    len(activeRunners),
+		"runners":  activeRunners,
+		"sessions": activeRunners,
+	})
+}
+
+// handleResetActiveTerminalStatus cleanly terminates and resets active terminal sessions for a project or all projects.
+// DELETE /api/terminal/active or DELETE /api/v1/terminal/active
+// Optional query parameter: ?project_id=... (or ?id=...)
+func (s *Server) handleResetActiveTerminalStatus(w http.ResponseWriter, r *http.Request) {
+	if s.terminalManager == nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "terminal manager is not configured")
+		return
+	}
+
+	projectID := strings.TrimSpace(r.URL.Query().Get("project_id"))
+	if projectID == "" {
+		projectID = strings.TrimSpace(r.URL.Query().Get("id"))
+	}
+
+	if projectID != "" {
+		_ = terminal.TerminateProjectWorker(projectID)
+		_ = s.terminalManager.CloseProjectSession(projectID)
+		if s.taskSvc != nil {
+			_ = s.taskSvc.FinishTaskLaunches(r.Context(), projectID, "stopped")
+		}
+		s.kickTaskLaunches()
+		respondJSON(w, http.StatusOK, map[string]interface{}{
+			"status":     "reset",
+			"project_id": projectID,
+		})
+		return
+	}
+
+	_ = s.terminalManager.CloseAll()
+	s.kickTaskLaunches()
+	respondJSON(w, http.StatusOK, map[string]interface{}{
+		"status": "reset_all",
+	})
+}
+
 // handleCloseTaskTerminalSession terminates an active terminal session for a task.
 // DELETE /api/tasks/{id}/terminal or DELETE /api/v1/tasks/{id}/terminal
 func (s *Server) handleCloseTaskTerminalSession(w http.ResponseWriter, r *http.Request) {
@@ -304,10 +412,26 @@ func (s *Server) handleCloseTaskTerminalSession(w http.ResponseWriter, r *http.R
 	}
 	taskID := s.resolveTaskID(r.Context(), rawID)
 
+	if s.taskSvc != nil {
+		if detail, err := s.taskSvc.GetTaskDetail(r.Context(), taskID); err == nil && detail != nil {
+			if task.IsDedicatedTerminalTitle(detail.Title) || (detail.LatestAttempt != nil && detail.LatestAttempt.RunnerID == "local_terminal") {
+				projID := detail.ProjectID
+				if projID == "" && len(detail.ProjectIDs) > 0 {
+					projID = detail.ProjectIDs[0]
+				}
+				if projID != "" {
+					s.markProjectTerminalStopped(projID)
+					_ = s.terminalManager.ResetProjectSession(projID)
+				}
+			}
+		}
+	}
+
 	_ = terminal.TerminateProjectWorker(taskID)
 	if s.terminalManager != nil {
 		_ = s.terminalManager.CloseSession(taskID)
 	}
+	s.kickTaskLaunches()
 
 	respondJSON(w, http.StatusOK, map[string]interface{}{
 		"status":  "closed",
@@ -391,21 +515,49 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 
 	sessionKey := terminal.ProjectSessionKey(proj.ID)
 
+	// A project terminal is persistent and bound to the brain that started it.
+	// Opening it for a different brain must replace the session instead of
+	// silently attaching to the previous harness (which is why testing an
+	// OpenCode brain showed agy).
+	requestedAccountID := strings.TrimSpace(r.URL.Query().Get("account_id"))
+	if requestedAccountID == "" {
+		requestedAccountID = strings.TrimSpace(r.URL.Query().Get("brain_id"))
+	}
+	projectSessionNeedsReplace := s.projectTerminalBelongsToAnotherBrain(proj.ID, requestedAccountID)
+
 	// 1. If in-memory session already exists, re-attach directly without leasing a new brain or advancing brainCursor!
 	//    Check this FIRST so test harnesses and in-process sessions always win over any stale socket.
 	if existing, ok := s.terminalManager.GetSession(sessionKey); ok && existing != nil && !existing.IsClosed() {
-		q := r.URL.Query()
-		q.Set("task_id", sessionKey)
-		q.Set("session_id", existing.ID())
-		q.Set("attach", "1")
-		r.URL.RawQuery = q.Encode()
+		if !projectSessionNeedsReplace {
+			// Silently refresh the on-disk git askpass config so a long-running session
+			// always has a valid token without requiring a PTY restart.
+			if ownerID != "" {
+				s.projectTerminalGitEnv(r, proj.ID, ownerID)
+			}
+			q := r.URL.Query()
+			q.Set("task_id", sessionKey)
+			q.Set("session_id", existing.ID())
+			q.Set("attach", "1")
+			r.URL.RawQuery = q.Encode()
 
-		s.terminalHandler.ServeHTTP(w, r)
-		return
+			s.terminalHandler.ServeHTTP(w, r)
+			return
+		}
+		s.terminalManager.CloseSession(sessionKey)
 	}
 
-	// 2. If detached Unix socket bridge already exists (surviving a deploy), proxy directly!
-	if terminal.ProjectSocketExists(proj.ID) {
+	// 2. A detached bridge started by another brain must also be replaced.
+	keepDetachedBridge := !projectSessionNeedsReplace
+	if terminal.ProjectSocketExists(proj.ID) && !keepDetachedBridge {
+		// A bridge left by a previous brain would keep answering for the old
+		// harness, so stop it before the requested brain takes over.
+		_ = terminal.TerminateProjectWorker(proj.ID)
+	}
+	if terminal.ProjectSocketExists(proj.ID) && keepDetachedBridge {
+		// Also refresh the git askpass config file for socket-bridged sessions.
+		if ownerID != "" {
+			s.projectTerminalGitEnv(r, proj.ID, ownerID)
+		}
 		q := r.URL.Query()
 		q.Set("task_id", sessionKey)
 		q.Set("attach", "1")
@@ -415,22 +567,83 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	var selectedBrain *agent.ProviderAccount
+	selectedModel := ""
 	if ownerID != "" {
-		if home, brain, release, err := agent.LeaseHealthyBrainForProject(ownerID, proj.ID, nil); err == nil && home != "" {
-			env = append(env, agent.AntigravityProfileEnvironment(home)...)
-			if brain != nil && brain.ModelID != "" {
-				env = append(env, "CUAN_AGENT_MODEL="+brain.ModelID)
+		var home string
+		var brain *agent.ProviderAccount
+		var release func()
+		var err error
+
+		preferredAccountID, lastStoppedID, rotateOffset := s.consumeProjectTerminalPreference(proj.ID)
+		if requestedAccountID != "" {
+			if h, b, rel, e := agent.LeaseSpecificBrain(ownerID, requestedAccountID); e == nil {
+				home, brain, release = h, b, rel
 			}
-			release()
+		} else if preferredAccountID != "" {
+			if h, b, rel, e := agent.LeaseSpecificBrain(ownerID, preferredAccountID); e == nil {
+				home, brain, release = h, b, rel
+			}
+		}
+		if home == "" {
+			var excluded map[string]bool
+			if lastStoppedID != "" {
+				excluded = map[string]bool{lastStoppedID: true}
+			}
+			home, brain, release, err = agent.LeaseHealthyBrainForProjectWithOffset(ownerID, proj.ID, rotateOffset, excluded)
+			if (err != nil || home == "") && len(excluded) > 0 {
+				home, brain, release, err = agent.LeaseHealthyBrainForProjectWithOffset(ownerID, proj.ID, rotateOffset, nil)
+			}
+		}
+		if err == nil && home != "" {
+			_ = agent.PrepareAntigravitySettings(home, workDir)
+			_ = agent.EnsureAntigravityOnboarding(home)
+			env = append(env, agent.AntigravityProfileEnvironment(home)...)
+			if brain != nil {
+				selectedBrain = brain
+				selectedModel = brain.ExecutionModelID()
+				if selectedModel != "" {
+					env = append(env, "CUAN_AGENT_MODEL="+selectedModel)
+				}
+				if brain.Provider != "" {
+					env = append(env, "CUAN_AGENT_PROVIDER="+brain.Provider)
+					env = append(env, "CUAN_AGENT_HARNESS="+brain.Provider)
+				}
+				// A BYOK CLI (e.g. OpenCode) needs its own endpoint, key and model
+				// written into the profile it runs as. Without this the CLI starts
+				// with no provider and asks the user to connect one, so a brain
+				// would be "connected" in Cuan but unusable in its own terminal.
+				if customEnv, ok := s.prepareBrainHarnessConfig(brain, home, selectedModel); ok {
+					env = append(env, customEnv...)
+				}
+			}
+			requestedAgentParam := strings.TrimSpace(r.URL.Query().Get("agent_id"))
+			if mcpEnv := s.projectTerminalMCPEnv(r.Context(), ownerID, home, brain, requestedAgentParam); len(mcpEnv) > 0 {
+				env = append(env, mcpEnv...)
+			}
+			if release != nil {
+				release()
+			}
 		}
 	}
+
+	env = append(env, s.projectTerminalGitEnv(r, proj.ID, ownerID)...)
 
 	// 3. Try launching detached project terminal worker with SocketBridge
 	payload := terminal.ProjectWorkerPayload{
 		ProjectID: proj.ID,
 		WorkDir:   workDir,
 		Env:       env,
+		OwnerID:   ownerID,
 	}
+	if selectedBrain != nil {
+		payload.AccountID = selectedBrain.ID
+		payload.AccountLabel = selectedBrain.Label
+		payload.ModelID = selectedModel
+		payload.Provider = selectedBrain.Provider
+	}
+	s.recordProjectTerminalBrain(proj.ID, selectedBrain, selectedModel)
+
 	runnerBin := ""
 	if s.cfg != nil {
 		runnerBin = s.cfg.RunnerBinPath
@@ -519,10 +732,14 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 		}
 	}
 	if sessSummary == nil && terminal.ProjectSocketExists(proj.ID) {
+		activeWorkDir := terminal.ReadProjectWorkerWorkDir(proj.ID)
+		if activeWorkDir == "" {
+			activeWorkDir = workDir
+		}
 		sessSummary = map[string]interface{}{
 			"active":     true,
 			"session_id": terminal.ProjectSessionKey(proj.ID),
-			"work_dir":   workDir,
+			"work_dir":   activeWorkDir,
 		}
 	}
 	if sessSummary == nil {
@@ -531,13 +748,20 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	respondJSON(w, http.StatusOK, map[string]interface{}{
-		"project_id":   proj.ID,
-		"project_name": proj.Name,
-		"work_dir":     workDir,
-		"session":      sessSummary,
-		"upstream":     integrity,
-	})
+	resp := map[string]interface{}{
+		"project_id":      proj.ID,
+		"project_name":    proj.Name,
+		"work_dir":        workDir,
+		"session":         sessSummary,
+		"upstream":        integrity,
+		"worker_log_tail": terminal.ProjectWorkerLogTail(proj.ID, 25),
+	}
+	if active, _ := sessSummary["active"].(bool); active {
+		if brainInfo := s.activeProjectTerminalBrain(proj.ID); brainInfo != nil {
+			resp["brain"] = brainInfo
+		}
+	}
+	respondJSON(w, http.StatusOK, resp)
 }
 
 // handleProjectTerminalSyncUpstream triggers a non-destructive git fetch to check upstream commits.
@@ -605,13 +829,14 @@ func (s *Server) handleCloseProjectTerminalSession(w http.ResponseWriter, r *htt
 
 	_ = terminal.TerminateProjectWorker(rawProjID)
 	_ = s.terminalManager.CloseProjectSession(rawProjID)
+	s.kickTaskLaunches()
 	respondJSON(w, http.StatusOK, map[string]interface{}{
 		"status":     "closed",
 		"project_id": rawProjID,
 	})
 }
 
-// handleRotateProjectTerminalBrain rotates the AI brain for an active project terminal session upon quota limits.
+// handleRotateProjectTerminalBrain rotates the AI brain for a project terminal session upon quota limits or user request.
 // POST /api/projects/{id}/terminal/rotate-brain or POST /api/v1/projects/{id}/terminal/rotate-brain
 func (s *Server) handleRotateProjectTerminalBrain(w http.ResponseWriter, r *http.Request) {
 	rawProjID := strings.TrimSpace(r.URL.Query().Get("project_id"))
@@ -634,32 +859,392 @@ func (s *Server) handleRotateProjectTerminalBrain(w http.ResponseWriter, r *http
 		return
 	}
 
-	sess, ok := s.terminalManager.GetProjectSession(rawProjID)
-	if !ok || sess == nil || sess.IsClosed() {
-		respondJSONError(w, http.StatusNotFound, "No active terminal session for project")
-		return
+	var req struct {
+		AccountID string `json:"account_id"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			respondJSONError(w, http.StatusBadRequest, "Invalid rotation request")
+			return
+		}
+	}
+	req.AccountID = strings.TrimSpace(req.AccountID)
+
+	currentBrain := s.activeProjectTerminalBrain(rawProjID)
+	currentAccountID := ""
+	if currentBrain != nil {
+		currentAccountID = currentBrain.AccountID
 	}
 
-	// Lease healthy backup brain
-	home, brain, release, err := agent.LeaseHealthyBrainForTask(ownerID, nil)
-	if err != nil || brain == nil {
-		respondJSON(w, http.StatusConflict, map[string]string{
-			"error": "No healthy backup AI model available",
-			"code":  "provider_capacity",
-		})
-		return
+	var home string
+	var brain *agent.ProviderAccount
+	var release func()
+	var err error
+
+	if req.AccountID != "" {
+		home, brain, release, err = agent.LeaseSpecificBrain(ownerID, req.AccountID)
+		if err != nil || brain == nil {
+			respondJSON(w, http.StatusConflict, map[string]string{
+				"error": "Selected AI account is unavailable",
+				"code":  "provider_capacity",
+			})
+			return
+		}
+	} else {
+		excluded := map[string]bool{}
+		if currentAccountID != "" {
+			excluded[currentAccountID] = true
+		}
+		offset := s.bumpProjectTerminalRotateOffset(rawProjID)
+		home, brain, release, err = agent.LeaseHealthyBrainForProjectWithOffset(ownerID, rawProjID, offset, excluded)
+		if err != nil || brain == nil {
+			respondJSON(w, http.StatusConflict, map[string]string{
+				"error": "No healthy backup AI model available",
+				"code":  "provider_capacity",
+			})
+			return
+		}
 	}
 	defer release()
 
-	notice := fmt.Sprintf("\r\n\x1b[32m[cuan]\x1b[0m Rotated to healthy brain %s (%s). Terminal session remains active.\r\n", brain.ModelID, brain.ID)
-	sess.BroadcastBytes([]byte(notice))
+	workDir := ""
+	if s.projectSvc != nil {
+		if proj, pErr := s.projectSvc.Get(r.Context(), rawProjID); pErr == nil && proj != nil {
+			if wd, e := s.projectSvc.ProjectTerminalWorkspace(r.Context(), proj.ID, proj); e == nil && wd != "" {
+				workDir = wd
+			} else {
+				workDir = proj.LocalPath
+			}
+		}
+	}
+	_ = agent.PrepareAntigravitySettings(home, workDir)
+	_ = agent.EnsureAntigravityOnboarding(home)
+
+	selectedModel := brain.ExecutionModelID()
+	s.setProjectTerminalPreferredBrain(rawProjID, brain, selectedModel)
+
+	// Terminate any active detached worker or in-process session so the client
+	// reconnects cleanly to a fresh terminal session using the newly selected brain.
+	if s.terminalManager != nil {
+		_ = s.terminalManager.ResetProjectSession(rawProjID)
+	} else {
+		_ = terminal.TerminateProjectWorker(rawProjID)
+	}
 
 	respondJSON(w, http.StatusOK, map[string]interface{}{
-		"status":     "rotated",
-		"account_id": brain.ID,
-		"model_id":   brain.ModelID,
-		"home":       home,
+		"status":        "rotated",
+		"account_id":    brain.ID,
+		"account_label": brain.Label,
+		"model_id":      selectedModel,
+		"provider":      brain.Provider,
 	})
+}
+
+type projectTerminalBrainInfo struct {
+	AccountID    string `json:"account_id,omitempty"`
+	AccountLabel string `json:"account_label,omitempty"`
+	ModelID      string `json:"model_id,omitempty"`
+	Provider     string `json:"provider,omitempty"`
+}
+
+type projectTerminalBrainState struct {
+	active             *projectTerminalBrainInfo
+	preferredAccountID string
+	lastStoppedID      string
+	rotateOffset       int
+}
+
+func (s *Server) ensureProjectTerminalStateLocked(projID string) *projectTerminalBrainState {
+	if s.projectTerminalState == nil {
+		s.projectTerminalState = make(map[string]*projectTerminalBrainState)
+	}
+	st, ok := s.projectTerminalState[projID]
+	if !ok {
+		st = &projectTerminalBrainState{}
+		s.projectTerminalState[projID] = st
+	}
+	return st
+}
+
+// prepareBrainHarnessConfig writes the BYOK harness config for a leased brain
+// into its profile home and returns the environment the CLI needs. It reports
+// false for subscription brains (agy, Google login), which manage their own
+// credentials.
+func (s *Server) prepareBrainHarnessConfig(brain *agent.ProviderAccount, home, model string) ([]string, bool) {
+	if brain == nil || s.AIProviderStore() == nil {
+		return nil, false
+	}
+	provider := strings.ToLower(strings.TrimSpace(brain.Provider))
+	if provider == "" || provider == "agy" || provider == "antigravity" || provider == "google" {
+		return nil, false
+	}
+	key, err := s.AIProviderStore().GetDecryptedAPIKey(provider)
+	if err != nil || key == "" {
+		return nil, false
+	}
+	cfg := s.AIProviderStore().GetConfig(provider)
+	baseURL := cfg.BaseURL
+	if baseURL == "" {
+		// Only providers that ship an official endpoint may default to one.
+		baseURL = s.defaultEndpointForProvider(provider)
+	}
+	harnessModel := model
+	if harnessModel == "" || harnessModel == "default" {
+		harnessModel = cfg.DefaultModel
+	}
+	if harnessModel == "" || harnessModel == "default" {
+		return nil, false
+	}
+	if err := agent.PrepareHarnessCustomConfig(provider, home, key, baseURL, harnessModel, 128000); err != nil {
+		return nil, false
+	}
+	// AntigravityProfileEnvironment redirects XDG_CONFIG_HOME into the profile,
+	// so OpenCode is told explicitly where its config lives rather than relying
+	// on the default ~/.config path.
+	customEnv := agent.HarnessCustomEnv(provider, key, baseURL, harnessModel, home, 128000)
+	return customEnv, true
+}
+
+// defaultEndpointForProvider returns the official API endpoint for providers
+// Cuan can address without user configuration. OpenCode deliberately has none:
+// it runs on the endpoint the user supplied.
+func (s *Server) defaultEndpointForProvider(provider string) string {
+	switch provider {
+	case "claude", "anthropic":
+		return "https://api.anthropic.com"
+	case "codex", "openai":
+		return "https://api.openai.com/v1"
+	case "grok", "xai":
+		return "https://api.x.ai/v1"
+	default:
+		return ""
+	}
+}
+
+func (s *Server) localServerBaseURL() string {
+	if s != nil {
+		if u := strings.TrimRight(strings.TrimSpace(s.taskAgentURL), "/"); u != "" {
+			return u
+		}
+		if s.cfg != nil {
+			if u := strings.TrimRight(strings.TrimSpace(s.cfg.RunnerServerURL), "/"); u != "" {
+				return u
+			}
+			if port := strings.TrimSpace(s.cfg.ServerPort); port != "" {
+				return "http://127.0.0.1:" + port
+			}
+		}
+	}
+	return "http://127.0.0.1:8080"
+}
+
+func (s *Server) resolveProjectTerminalAgentID(ctx context.Context, requestedAgentID string, selectedBrain *agent.ProviderAccount) string {
+	if norm := mcp.NormalizeSkillAgentID(requestedAgentID); norm != "" {
+		return norm
+	}
+	if s != nil && s.agentRepo != nil && selectedBrain != nil {
+		if agents, err := s.agentRepo.ListAgents(ctx, db.AgentFilter{}); err == nil && len(agents) > 0 {
+			if connID := strings.TrimSpace(selectedBrain.ConnectionID); connID != "" {
+				var matched []string
+				for _, a := range agents {
+					if strings.TrimSpace(a.ConnectionID) == connID && strings.TrimSpace(a.ID) != "" {
+						matched = append(matched, a.ID)
+					}
+				}
+				if len(matched) == 1 {
+					return matched[0]
+				}
+				for _, id := range matched {
+					if id == "agent_cuan" {
+						return id
+					}
+				}
+			}
+			provider := strings.ToLower(strings.TrimSpace(selectedBrain.Provider))
+			if provider != "" && provider != "agy" && provider != "antigravity" && provider != "google" {
+				var matched []string
+				for _, a := range agents {
+					if strings.EqualFold(strings.TrimSpace(a.Harness), provider) || strings.EqualFold(strings.TrimSpace(a.Provider), provider) {
+						matched = append(matched, a.ID)
+					}
+				}
+				if len(matched) == 1 {
+					return matched[0]
+				}
+			}
+		}
+	}
+	if selectedBrain != nil {
+		switch strings.ToLower(strings.TrimSpace(selectedBrain.Provider)) {
+		case "commandcode":
+			return "agent_cc"
+		case agent.ProviderOpenCode:
+			return "agent_opencode"
+		}
+	}
+	return "agent_cuan"
+}
+
+func (s *Server) projectTerminalMCPEnv(ctx context.Context, ownerID, home string, selectedBrain *agent.ProviderAccount, requestedAgentID string) []string {
+	if s == nil {
+		return nil
+	}
+	harness := ""
+	if selectedBrain != nil {
+		harness = selectedBrain.Provider
+	}
+	termAgentID := s.resolveProjectTerminalAgentID(ctx, requestedAgentID, selectedBrain)
+	apiURL := s.localServerBaseURL()
+
+	mcpEnv := map[string]string{
+		"CUAN_API_URL":  apiURL,
+		"CUAN_AGENT_ID": termAgentID,
+	}
+	out := []string{
+		"CUAN_API_URL=" + apiURL,
+		"CUAN_AGENT_ID=" + termAgentID,
+	}
+	if ownerID != "" && s.authSvc != nil {
+		if token, err := s.authSvc.IssueEphemeralSession(ctx, ownerID, 12*time.Hour); err == nil && strings.TrimSpace(token) != "" {
+			mcpEnv["CUAN_AUTH_TOKEN"] = token
+			out = append(out, "CUAN_AUTH_TOKEN="+token)
+		}
+	}
+	if strings.TrimSpace(home) != "" {
+		cuanBin := agent.ResolveCuanMCPBinary()
+		_ = agent.EnsureHarnessMCPConfig(harness, home, cuanBin, []string{"mcp"}, mcpEnv)
+	}
+	return out
+}
+
+// projectTerminalBrainInfo returns the brain a project terminal currently serves.
+func (s *Server) projectTerminalBrainInfo(projID string) *projectTerminalBrainInfo {
+	if projID == "" {
+		return nil
+	}
+	s.projectTerminalMu.Lock()
+	defer s.projectTerminalMu.Unlock()
+	if st, ok := s.projectTerminalState[projID]; ok && st.active != nil {
+		copyInfo := *st.active
+		return &copyInfo
+	}
+	return nil
+}
+
+// projectTerminalBelongsToAnotherBrain reports whether the live project
+// terminal belongs to a brain other than the requested one. A terminal with no
+// recorded brain (e.g. after a restart) cannot be proven to belong to the
+// requested brain, so it is replaced too. An empty request keeps the default
+// attach behaviour.
+func (s *Server) projectTerminalBelongsToAnotherBrain(projID, requestedAccountID string) bool {
+	if requestedAccountID == "" {
+		return false
+	}
+	active := s.projectTerminalBrainInfo(projID)
+	if active == nil || active.AccountID == "" {
+		return true
+	}
+	return active.AccountID != requestedAccountID
+}
+
+func (s *Server) recordProjectTerminalBrain(projID string, brain *agent.ProviderAccount, model string) {
+	if projID == "" {
+		return
+	}
+	s.projectTerminalMu.Lock()
+	defer s.projectTerminalMu.Unlock()
+	st := s.ensureProjectTerminalStateLocked(projID)
+	if brain == nil {
+		st.active = nil
+		return
+	}
+	st.active = &projectTerminalBrainInfo{
+		AccountID:    brain.ID,
+		AccountLabel: brain.Label,
+		ModelID:      model,
+		Provider:     brain.Provider,
+	}
+}
+
+func (s *Server) setProjectTerminalPreferredBrain(projID string, brain *agent.ProviderAccount, model string) {
+	if projID == "" || brain == nil {
+		return
+	}
+	s.projectTerminalMu.Lock()
+	defer s.projectTerminalMu.Unlock()
+	st := s.ensureProjectTerminalStateLocked(projID)
+	st.preferredAccountID = brain.ID
+	st.active = &projectTerminalBrainInfo{
+		AccountID:    brain.ID,
+		AccountLabel: brain.Label,
+		ModelID:      model,
+		Provider:     brain.Provider,
+	}
+}
+
+func (s *Server) markProjectTerminalStopped(projID string) {
+	if projID == "" {
+		return
+	}
+	meta, hasMeta := terminal.ReadProjectWorkerMeta(projID)
+	s.projectTerminalMu.Lock()
+	defer s.projectTerminalMu.Unlock()
+	st := s.ensureProjectTerminalStateLocked(projID)
+	if st.active != nil && st.active.AccountID != "" {
+		st.lastStoppedID = st.active.AccountID
+	} else if hasMeta && meta.AccountID != "" {
+		st.lastStoppedID = meta.AccountID
+	}
+	st.active = nil
+	st.preferredAccountID = ""
+	st.rotateOffset++
+}
+
+func (s *Server) bumpProjectTerminalRotateOffset(projID string) int {
+	if projID == "" {
+		return 0
+	}
+	s.projectTerminalMu.Lock()
+	defer s.projectTerminalMu.Unlock()
+	st := s.ensureProjectTerminalStateLocked(projID)
+	st.rotateOffset++
+	return st.rotateOffset
+}
+
+func (s *Server) consumeProjectTerminalPreference(projID string) (preferredAccountID, lastStoppedID string, rotateOffset int) {
+	if projID == "" {
+		return "", "", 0
+	}
+	s.projectTerminalMu.Lock()
+	defer s.projectTerminalMu.Unlock()
+	st, ok := s.projectTerminalState[projID]
+	if !ok {
+		return "", "", 0
+	}
+	preferredAccountID = st.preferredAccountID
+	st.preferredAccountID = ""
+	return preferredAccountID, st.lastStoppedID, st.rotateOffset
+}
+
+func (s *Server) activeProjectTerminalBrain(projID string) *projectTerminalBrainInfo {
+	if projID == "" {
+		return nil
+	}
+	if meta, ok := terminal.ReadProjectWorkerMeta(projID); ok && (meta.AccountID != "" || meta.ModelID != "") {
+		return &projectTerminalBrainInfo{
+			AccountID:    meta.AccountID,
+			AccountLabel: meta.AccountLabel,
+			ModelID:      meta.ModelID,
+			Provider:     meta.Provider,
+		}
+	}
+	s.projectTerminalMu.Lock()
+	defer s.projectTerminalMu.Unlock()
+	if st, ok := s.projectTerminalState[projID]; ok && st.active != nil {
+		copyInfo := *st.active
+		return &copyInfo
+	}
+	return nil
 }
 
 type runTaskAgentPayload struct {
@@ -670,6 +1255,7 @@ type runTaskAgentPayload struct {
 	RequestID       string `json:"request_id"`
 	Revision        string `json:"revision"`
 	AgentID         string `json:"agent_id"`
+	AccountID       string `json:"account_id,omitempty"`
 	Prompt          string `json:"prompt"`
 	Binary          string `json:"binary"`
 	RunnerID        string `json:"runner_id,omitempty"`
@@ -799,11 +1385,24 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			projID = pt.ProjectID
 		}
 	}
-	isDedicatedTerminalTask := (tDetail != nil && strings.HasPrefix(tDetail.Title, "Terminal ·")) || strings.HasPrefix(payload.Prompt, "Terminal ·")
+	cleanTaskTitle := ""
+	if tDetail != nil {
+		cleanTaskTitle = strings.TrimSpace(tDetail.Title)
+	}
+	if cleanTaskTitle == "" && s.projectStudioRepo != nil {
+		if pt, err := s.projectStudioRepo.GetTaskByID(r.Context(), taskID); err == nil && pt != nil {
+			cleanTaskTitle = strings.TrimSpace(pt.Title)
+		}
+	}
+	isDedicatedTerminalTask := (cleanTaskTitle != "" && (strings.HasPrefix(cleanTaskTitle, "Terminal ") || strings.HasPrefix(cleanTaskTitle, "Terminal·") || strings.HasPrefix(cleanTaskTitle, "Terminal:") || strings.HasPrefix(cleanTaskTitle, "Terminal-") || strings.Contains(cleanTaskTitle, "Terminal ·"))) ||
+		strings.HasPrefix(payload.Prompt, "Terminal")
 	if !isDedicatedTerminalTask && projID != "" && s.isProjectLaneActive(r.Context(), projID, taskCategory, taskID) {
 		status := task.TaskStatusQueued
 		if s.taskSvc != nil {
 			_, _ = s.taskSvc.UpdateTask(r.Context(), taskID, "runner", task.UpdateTaskRequest{Status: &status})
+			if candidate, cErr := s.ensureTaskLaunchCandidate(r.Context(), taskID, payload.RequestID, ownerID, payload.AgentID, payload.Revision); cErr == nil && candidate != nil {
+				_, _ = s.taskSvc.SaveLaunch(r.Context(), *candidate)
+			}
 		}
 		if s.projectStudioRepo != nil {
 			_ = s.projectStudioRepo.UpdateTaskStatus(r.Context(), taskID, "queued")
@@ -815,16 +1414,24 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		return
 	}
 	agentID := strings.TrimSpace(payload.AgentID)
-	if agentID == "" && s.taskSvc != nil {
-		if t, err := s.taskSvc.GetTaskDetail(r.Context(), taskID); err == nil && t != nil {
-			if t.AssignedAgent != "" {
-				agentID = t.AssignedAgent
-			} else if t.LatestAttempt != nil && t.LatestAttempt.AgentName != "" {
-				agentID = t.LatestAttempt.AgentName
+	if (agentID == "" || agentID == "default") && tDetail != nil {
+		if tDetail.AssignedAgent != "" && tDetail.AssignedAgent != "default" {
+			agentID = tDetail.AssignedAgent
+		} else if tDetail.LatestAttempt != nil && tDetail.LatestAttempt.AgentName != "" && tDetail.LatestAttempt.AgentName != "default" {
+			agentID = tDetail.LatestAttempt.AgentName
+		}
+	}
+	if (agentID == "" || agentID == "default") && s.agentRepo != nil {
+		if ags, e := s.agentRepo.ListAgents(r.Context(), db.AgentFilter{}); e == nil {
+			for _, a := range ags {
+				if a.Enabled && a.Status != "archived" && a.Status != "inactive" {
+					agentID = a.ID
+					break
+				}
 			}
 		}
 	}
-	if agentID == "" {
+	if agentID == "" || agentID == "default" {
 		respondJSONError(w, http.StatusBadRequest, "Select a registered agent first")
 		return
 	}
@@ -847,6 +1454,16 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 					break
 				}
 			}
+			if registeredAgent == nil {
+				for _, a := range ags {
+					if a.Enabled && a.Status != "archived" && a.Status != "inactive" {
+						agCopy := a
+						registeredAgent = &agCopy
+						err = nil
+						break
+					}
+				}
+			}
 		}
 	}
 	if err != nil || registeredAgent == nil {
@@ -859,8 +1476,13 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 	}
 	profileHome, err := s.ownedAgentProfileHome(r.Context(), ownerID, registeredAgent)
 	if err != nil {
-		respondJSONError(w, http.StatusConflict, err.Error())
-		return
+		if isDedicatedTerminalTask {
+			profileHome = ""
+			err = nil
+		} else {
+			respondJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
 	}
 	expectedBinary := "agy"
 	harness := db.NormalizeHarness(registeredAgent.Harness, registeredAgent.Provider)
@@ -869,8 +1491,12 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		expectedBinary = "claude"
 	case "codex":
 		expectedBinary = "codex"
+	case "grok":
+		expectedBinary = "grok"
 	case "commandcode":
 		expectedBinary = "commandcode"
+	case agent.HarnessOpenCode:
+		expectedBinary = agent.HarnessOpenCode
 	case "", "agy", "antigravity":
 	default:
 		respondJSONError(w, 409, "This agent type cannot run tasks")
@@ -917,7 +1543,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			}
 		}
 	}
-	nativePublicTask := expectedBinary == "agy" && registeredAgent.ID == db.AgentIDCuan && (payload.RunnerID == "" || payload.RunnerID == "cuan-runner")
+	nativePublicTask := !isDedicatedTerminalTask && expectedBinary == "agy" && registeredAgent.ID == db.AgentIDCuan && (payload.RunnerID == "" || payload.RunnerID == "cuan-runner")
 	if nativePublicTask {
 		// Admission must use the worker's selected-model and task-slot policy,
 		// not the separate chat router's legacy model fallbacks. Release this
@@ -930,39 +1556,115 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		release()
 		profileHome = home
 	} else if expectedBinary == "agy" {
-		primary, _ := agent.ProviderAccountForConnection(ownerID, registeredAgent.ID, registeredAgent.ConnectionID)
-		limited := primary != nil && primary.State == "quota_limited"
-		routes := s.providerRoutes(r.Context(), ownerID, registeredAgent, profileHome, limited)
-		if needsVision {
-			visionRoutes := make([]inboxAccountRoute, 0, len(routes))
-			for _, r := range routes {
-				if r.model == "" || agent.IsModelVisionCapable("agy", r.model) {
-					visionRoutes = append(visionRoutes, r)
+		if payload.AccountID != "" {
+			if targetAcct, aErr := agent.GetProviderAccount(ownerID, payload.AccountID); aErr == nil && targetAcct != nil && targetAcct.CredentialsPresent {
+				if targetHome, hErr := agent.ProviderAccountHome(ownerID, targetAcct.ID); hErr == nil {
+					targetModel := targetAcct.ModelID
+					// A brain set to Auto (or pinned to an id its CLI no longer
+					// serves) must launch Auto. Naming a retired id here sent it
+					// to the CLI, which rejected the turn before inference started —
+					// the same failure the Inbox path already had closed.
+					if targetModel == "" || agent.IsRetiredModelID(targetModel) {
+						targetModel = ""
+					}
+					if release, lErr := s.leaseProviderRoute(r.Context(), ownerID, registeredAgent, inboxAccountRoute{
+						accountID: targetAcct.ID,
+						home:      targetHome,
+						model:     targetModel,
+						provider:  targetAcct.Provider,
+						primary:   true,
+					}); lErr == nil {
+						routeRelease = release
+						selectedAccountID = targetAcct.ID
+						selectedModel = targetModel
+						profileHome = targetHome
+						selected = &inboxAccountRoute{
+							accountID: targetAcct.ID,
+							home:      targetHome,
+							model:     targetModel,
+							provider:  targetAcct.Provider,
+							primary:   true,
+						}
+					}
 				}
-			}
-			routes = visionRoutes
-		}
-		if len(routes) == 0 {
-			msg := "No allowed account/model route is available. Check usage and fallback settings in Settings → Agents. The task has not started."
-			code := "provider_unavailable"
-			if needsVision {
-				msg = fmt.Sprintf("Task requires image/visual inspection, but no vision-capable model route is available for agent %s.", registeredAgent.Name)
-				code = "provider_vision_unsupported"
-			}
-			respondJSON(w, 409, map[string]string{"error": msg, "code": code})
-			return
-		}
-		for i := range routes {
-			release, err := s.leaseProviderRoute(r.Context(), ownerID, registeredAgent, routes[i])
-			if err == nil {
-				routeRelease = release
-				selected = &routes[i]
-				break
 			}
 		}
 		if selected == nil {
-			respondJSON(w, 409, map[string]string{"error": "All allowed AI account session slots are in use. The task has not started. Try again when a session finishes.", "code": "provider_capacity"})
-			return
+			primary, _ := agent.ProviderAccountForConnection(ownerID, registeredAgent.ID, registeredAgent.ConnectionID)
+			limited := primary != nil && primary.State == "quota_limited"
+			routes := s.providerRoutes(r.Context(), ownerID, registeredAgent, profileHome, limited)
+			// A route can only run on a CLI this launcher can start. A brain from
+			// another provider without one must never be handed to the identity's
+			// own binary with credentials it does not own.
+			launchableRoutes := make([]inboxAccountRoute, 0, len(routes))
+			for _, r := range routes {
+				if strings.TrimSpace(r.provider) == "" || routeLaunchHarness(r.provider) != "" {
+					launchableRoutes = append(launchableRoutes, r)
+				}
+			}
+			routes = launchableRoutes
+			if needsVision {
+				visionRoutes := make([]inboxAccountRoute, 0, len(routes))
+				for _, r := range routes {
+					// A pooled route may name a brain from another harness, so the
+					// vision check must use the CLI that will actually run it.
+					routeHarness := routeLaunchHarness(r.provider)
+					if routeHarness == "" {
+						routeHarness = expectedBinary
+					}
+					if r.model == "" || agent.IsModelVisionCapable(routeHarness, r.model) {
+						visionRoutes = append(visionRoutes, r)
+					}
+				}
+				routes = visionRoutes
+			}
+			for i := range routes {
+				release, err := s.leaseProviderRoute(r.Context(), ownerID, registeredAgent, routes[i])
+				if err == nil {
+					routeRelease = release
+					selected = &routes[i]
+					break
+				}
+			}
+			if selected == nil && isDedicatedTerminalTask {
+				if home, brain, rel, bErr := agent.LeaseHealthyBrain(ownerID, nil, needsVision); bErr == nil && brain != nil {
+					routeRelease = rel
+					profileHome = home
+					selectedModel = brain.ExecutionModelID()
+					selectedAccountID = brain.ID
+					selected = &inboxAccountRoute{
+						accountID: brain.ID,
+						home:      home,
+						model:     selectedModel,
+						provider:  brain.Provider,
+						primary:   false,
+					}
+				}
+			}
+			if selected == nil {
+				if isDedicatedTerminalTask {
+					selected = &inboxAccountRoute{
+						accountID: "",
+						home:      "",
+						model:     "",
+						provider:  "shell",
+						primary:   false,
+					}
+				} else {
+					if len(routes) == 0 {
+						msg := "No allowed account/model route is available. Check usage and fallback settings in Settings → Agents. The task has not started."
+						code := "provider_unavailable"
+						if needsVision {
+							msg = fmt.Sprintf("Task requires image/visual inspection, but no vision-capable model route is available for agent %s.", registeredAgent.Name)
+							code = "provider_vision_unsupported"
+						}
+						respondJSON(w, 409, map[string]string{"error": msg, "code": code})
+						return
+					}
+					respondJSON(w, 409, map[string]string{"error": "All allowed AI account session slots are in use. The task has not started. Try again when a session finishes.", "code": "provider_capacity"})
+					return
+				}
+			}
 		}
 		profileHome = selected.home
 		selectedModel = selected.model
@@ -977,25 +1679,77 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		}
 		routeNote = fmt.Sprintf("Provider preflight selected %s; model: %s. Agent identity and task scope are unchanged.", source, model)
 	}
+	// The public @cuan identity spans harnesses, so a pooled brain may belong to
+	// another CLI than the identity's own. The harness that owns the selected
+	// credentials must run the turn: launching agy with another brain's home and
+	// model reports "not signed in" and burns the attempt without doing the work.
+	if selected != nil {
+		if routed := routeLaunchHarness(selected.provider); routed != "" && routed != expectedBinary {
+			expectedBinary = routed
+			payload.Binary = routed
+		}
+		if strings.TrimSpace(selected.model) != "" {
+			selectedModel = selected.model
+		}
+		if strings.TrimSpace(selected.home) != "" {
+			profileHome = selected.home
+		}
+	}
 	var commandCodeKey string
-	if expectedBinary == "commandcode" {
+	var harnessCustomKey string
+	if expectedBinary == "claude" || expectedBinary == "codex" || expectedBinary == "grok" || expectedBinary == "commandcode" || expectedBinary == agent.HarnessOpenCode {
 		var conn *db.AgentConnection
 		if registeredAgent.ConnectionID != "" {
 			conn, _ = s.agentRepo.GetConnectionByID(r.Context(), registeredAgent.ConnectionID)
 		}
 		if (conn == nil || conn.CredentialsEncrypted == "") && ownerID != "" {
-			if userConn, err := s.agentRepo.GetConnectionByUserAndProvider(r.Context(), ownerID, "commandcode"); err == nil && userConn != nil && userConn.CredentialsEncrypted != "" {
+			if userConn, err := s.agentRepo.GetConnectionByUserAndProvider(r.Context(), ownerID, expectedBinary); err == nil && userConn != nil && userConn.CredentialsEncrypted != "" {
 				conn = userConn
 			}
 		}
 		if conn != nil && conn.CredentialsEncrypted != "" {
 			if key, err := agent.DecryptCredential(conn.CredentialsEncrypted); err == nil {
-				commandCodeKey = key
+				harnessCustomKey = key
+				if expectedBinary == "commandcode" {
+					commandCodeKey = key
+				}
+			}
+		}
+		if harnessCustomKey == "" && s.AIProviderStore() != nil {
+			if key, err := s.AIProviderStore().GetDecryptedAPIKey(expectedBinary); err == nil && key != "" {
+				harnessCustomKey = key
+			} else {
+				switch expectedBinary {
+				case "codex":
+					if k, err := s.AIProviderStore().GetDecryptedAPIKey("openai"); err == nil && k != "" {
+						harnessCustomKey = k
+					}
+				case "claude":
+					if k, err := s.AIProviderStore().GetDecryptedAPIKey("anthropic"); err == nil && k != "" {
+						harnessCustomKey = k
+					}
+				case "grok":
+					if k, err := s.AIProviderStore().GetDecryptedAPIKey("xai"); err == nil && k != "" {
+						harnessCustomKey = k
+					}
+				}
 			}
 		}
 		selectedModel = registeredAgent.ModelID
 		if idx := strings.Index(selectedModel, "#"); idx != -1 {
 			selectedModel = selectedModel[idx+1:]
+		}
+		if selected != nil && strings.TrimSpace(selected.model) != "" {
+			// A pooled route already carries the model its own account can serve;
+			// the identity's model belongs to a different brain.
+			selectedModel = selected.model
+		}
+		// A BYOK brain runs on the user's endpoint and chosen model. Prefer the
+		// connection's own stored model so reconnects apply immediately.
+		if harnessCustomKey != "" {
+			if connCfg := s.AIProviderStore().GetConfig(expectedBinary); connCfg.DefaultModel != "" && (selectedModel == "" || selectedModel == "default") {
+				selectedModel = connCfg.DefaultModel
+			}
 		}
 	}
 	if expectedBinary != "agy" && needsVision {
@@ -1061,9 +1815,16 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				respondJSONError(w, 400, "Describe the changes needed before starting a revision")
 				return
 			}
-			if detail.Status == task.TaskStatusDone {
-				respondJSONError(w, 409, "Reopen the completed task before starting a new session")
-				return
+			if detail.Status == task.TaskStatusDone || detail.Status == task.TaskStatusCancelled || detail.Status == "canceled" {
+				cleanTitle := strings.TrimSpace(detail.Title)
+				if isDedicatedTerminalTask || strings.HasPrefix(cleanTitle, "Terminal") {
+					doingStatus := task.TaskStatusDoing
+					_, _ = s.taskSvc.UpdateTask(r.Context(), detail.ID, "runner", task.UpdateTaskRequest{Status: &doingStatus})
+					detail.Status = task.TaskStatusDoing
+				} else if detail.Status == task.TaskStatusDone {
+					respondJSONError(w, 409, "Reopen the completed task before starting a new session")
+					return
+				}
 			}
 			sourceRoom = detail.SourceRoomID
 			if detail.SourceRoomID != "" {
@@ -1106,7 +1867,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 						respondJSONError(w, 409, "Task project is unavailable")
 						return
 					}
-					if project.IsArchived {
+					if project.IsArchived && project.ID != "default" {
 						respondJSONError(w, 409, "Restore the archived project before starting a task")
 						return
 					}
@@ -1193,7 +1954,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				return
 			}
 			if runnerID == "" {
-				if agentID == "agent_lifecycle" || agentID == "agent_queued" || (detail != nil && strings.HasPrefix(detail.Title, "Terminal ·")) {
+				if isDedicatedTerminalTask || agentID == "agent_lifecycle" || agentID == "agent_queued" || (detail != nil && strings.HasPrefix(detail.Title, "Terminal")) {
 					runnerID = "local_terminal"
 				} else {
 					runnerID = "cuan-runner"
@@ -1306,7 +2067,29 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		if commandCodeKey != "" {
 			reportEnv = append(reportEnv, "COMMAND_CODE_API_KEY="+commandCodeKey)
 		}
-		if expectedBinary == "commandcode" && detail != nil && strings.HasPrefix(detail.Title, "Terminal · ") && strings.TrimSpace(payload.Prompt) == "" {
+		if harnessCustomKey != "" {
+			cfg := s.AIProviderStore().GetConfig(expectedBinary)
+			baseURL := cfg.BaseURL
+			if baseURL == "" {
+				switch expectedBinary {
+				case "codex":
+					baseURL = s.AIProviderStore().GetConfig("openai").BaseURL
+				case "claude":
+					baseURL = s.AIProviderStore().GetConfig("anthropic").BaseURL
+				case "grok":
+					baseURL = s.AIProviderStore().GetConfig("xai").BaseURL
+				}
+			}
+			harnessModel := selectedModel
+			if harnessModel == "" || harnessModel == "default" {
+				harnessModel = cfg.DefaultModel
+			}
+			customEnv := agent.HarnessCustomEnv(expectedBinary, harnessCustomKey, baseURL, harnessModel, profileHome, 128000)
+			reportEnv = append(reportEnv, customEnv...)
+			_ = agent.PrepareHarnessCustomConfig(expectedBinary, profileHome, harnessCustomKey, baseURL, harnessModel, 128000)
+		}
+		isDedicatedBrainTerminal := detail != nil && (strings.HasPrefix(detail.Title, "Terminal · ") || strings.HasPrefix(detail.Title, "Terminal - ") || strings.HasPrefix(detail.Title, "Terminal:"))
+		if (expectedBinary == "commandcode" || expectedBinary == "grok" || expectedBinary == "claude" || expectedBinary == "codex" || expectedBinary == agent.HarnessOpenCode) && isDedicatedBrainTerminal && strings.TrimSpace(payload.Prompt) == "" {
 			taskPrompt = ""
 		} else {
 			taskPrompt += extra
@@ -1385,20 +2168,21 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 
 		// 3. Spawn PTY process via Manager
 		runCfg := terminal.TaskAgentRunConfig{
-			Model:             selectedModel,
-			AttachmentPaths:   attachmentPaths,
-			AttemptID:         attemptID,
-			TaskID:            taskID,
-			ProjectID:         projID,
-			ExecutionCategory: taskCategory,
-			AgentID:           agentID,
-			AgentName:         agentName,
-			Command:           payload.Binary,
-			Prompt:            taskPrompt,
-			WorkDir:           workDir,
-			Cols:              payload.Cols,
-			Rows:              payload.Rows,
-			Mode:              terminal.ModeInteractive,
+			Model:               selectedModel,
+			AttachmentPaths:     attachmentPaths,
+			AttemptID:           attemptID,
+			TaskID:              taskID,
+			ProjectID:           projID,
+			ExecutionCategory:   taskCategory,
+			AgentID:             agentID,
+			AgentName:           agentName,
+			Command:             payload.Binary,
+			Prompt:              taskPrompt,
+			WorkDir:             workDir,
+			Cols:                payload.Cols,
+			Rows:                payload.Rows,
+			Mode:                terminal.ModeInteractive,
+			IsDedicatedTerminal: isDedicatedTerminalTask,
 			OnOutput: func(chunk []byte) {
 				if output != nil {
 					output.append(chunk)
@@ -1448,6 +2232,12 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 							return
 						}
 					}
+					if isDedicatedTerminalTask {
+						// Dedicated interactive terminals never transition to 'done' or auto-stopped on exit.
+						// Retain their exit in attempt history, but do not set task to 'done'.
+						_, _ = s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusSucceeded, ExitCode: &h.ExitCode, ErrorMessage: note})
+						return
+					}
 					if h.EndReason == "agent_report" || (ready && h.ExitCode == 0) {
 						updatedAttempt, e = s.taskSvc.FinishReportedAttempt(ctx, attempt.ID, h.ExitCode)
 					} else {
@@ -1475,9 +2265,16 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				_ = agent.PrepareAntigravitySettings(profileHome, workDir)
 				_ = agent.EnsureAntigravityOnboarding(profileHome)
 			}
+			_ = agent.EnsureHarnessMCPConfig(expectedBinary, profileHome, agent.ResolveCuanMCPBinary(), []string{"mcp"}, nil)
 			runCfg.Env = agent.AntigravityProfileEnvironment(profileHome)
 		}
+		if normAgent := mcp.NormalizeSkillAgentID(agentID); normAgent != "" {
+			runCfg.Env = append(runCfg.Env, "CUAN_AGENT_ID="+normAgent)
+		}
 		runCfg.Env = append(runCfg.Env, reportEnv...)
+		if isDedicatedTerminalTask {
+			runCfg.Env = append(runCfg.Env, "CUAN_TASK_TIMEOUT=0")
+		}
 		if projID != "" && s.projectSvc != nil {
 			if p, pErr := s.projectSvc.Get(r.Context(), projID); pErr == nil && p != nil {
 				settings := projectpkg.SettingsFromMetadata(p.Metadata)
@@ -1647,37 +2444,38 @@ func (s *Server) handleGetTaskRunHistory(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		if live["attempt_id"] == "" && s.taskSvc != nil {
-			if t, err := s.taskSvc.GetTaskDetail(r.Context(), taskID); err == nil && t != nil && t.LatestAttempt != nil {
-				live["attempt_id"] = t.LatestAttempt.ID
+			if latest, err := s.taskSvc.Store().GetLatestAttempt(r.Context(), taskID); err == nil && latest != nil {
+				live["attempt_id"] = latest.ID
 				if live["agent_id"] == nil || live["agent_id"] == "" {
-					live["agent_id"] = t.LatestAttempt.AgentName
+					live["agent_id"] = latest.AgentName
 				}
 			}
 		}
 	}
 	// The decoupled runner owns its PTY; check for active project socket or attempt socket.
 	if live == nil && s.taskSvc != nil {
-		if detail, err := s.taskSvc.GetTaskDetail(r.Context(), taskID); err == nil && detail != nil {
-			targetProjID := detail.ProjectID
-			if targetProjID == "" && len(detail.ProjectIDs) > 0 {
-				targetProjID = detail.ProjectIDs[0]
+		if t, err := s.taskSvc.Store().GetTask(r.Context(), taskID); err == nil && t != nil {
+			targetProjID := t.ProjectID
+			if targetProjID == "" && len(t.ProjectIDs) > 0 {
+				targetProjID = t.ProjectIDs[0]
 			}
+			latest, _ := s.taskSvc.Store().GetLatestAttempt(r.Context(), taskID)
 			if targetProjID != "" && terminal.ProjectSocketExists(targetProjID) {
 				sessionKey := terminal.ProjectSessionKey(targetProjID)
 				attID := ""
-				agentName := detail.AssignedAgent
+				agentName := t.AssignedAgent
 				var startedAt time.Time
-				if detail.LatestAttempt != nil {
-					attID = detail.LatestAttempt.ID
+				if latest != nil {
+					attID = latest.ID
 					if agentName == "" {
-						agentName = detail.LatestAttempt.AgentName
+						agentName = latest.AgentName
 					}
-					if detail.LatestAttempt.StartedAt != nil {
-						startedAt = *detail.LatestAttempt.StartedAt
+					if latest.StartedAt != nil {
+						startedAt = *latest.StartedAt
 					}
 				}
 				if startedAt.IsZero() {
-					startedAt = detail.CreatedAt
+					startedAt = t.CreatedAt
 				}
 				live = map[string]any{
 					"session_id": sessionKey,
@@ -1685,11 +2483,8 @@ func (s *Server) handleGetTaskRunHistory(w http.ResponseWriter, r *http.Request)
 					"agent_id":   agentName,
 					"started_at": startedAt,
 				}
-			} else if detail.LatestAttempt != nil {
-				att := detail.LatestAttempt
-				if att.Status == task.AttemptStatusRunning && terminal.SocketExists(att.ID) {
-					live = map[string]any{"session_id": "runner-sess-" + att.ID, "attempt_id": att.ID, "agent_id": att.AgentName, "started_at": att.StartedAt}
-				}
+			} else if latest != nil && latest.Status == task.AttemptStatusRunning && terminal.SocketExists(latest.ID) {
+				live = map[string]any{"session_id": "runner-sess-" + latest.ID, "attempt_id": latest.ID, "agent_id": latest.AgentName, "started_at": latest.StartedAt}
 			}
 		}
 	}
@@ -1776,4 +2571,131 @@ func (s *Server) taskRequiresVision(ctx context.Context, ownerID string, detail 
 		}
 	}
 	return false
+}
+
+func (s *Server) terminalGitSecret() []byte {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.AuthSecret) != "" {
+		return []byte("cuan-terminal-git:" + s.cfg.AuthSecret)
+	}
+	return []byte("cuan-terminal-git:dev-ephemeral-secret")
+}
+
+func (s *Server) signTerminalGitToken(projectID, ownerID string, ttl time.Duration) string {
+	exp := time.Now().Add(ttl).Unix()
+	payload := projectID + ":" + ownerID + ":" + strconv.FormatInt(exp, 10)
+	encoded := base64.RawURLEncoding.EncodeToString([]byte(payload))
+	mac := hmac.New(sha256.New, s.terminalGitSecret())
+	mac.Write([]byte(encoded))
+	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return encoded + "." + sig
+}
+
+func (s *Server) verifyTerminalGitToken(token, expectedProjectID string) (string, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 {
+		return "", false
+	}
+	mac := hmac.New(sha256.New, s.terminalGitSecret())
+	mac.Write([]byte(parts[0]))
+	expectedSig := mac.Sum(nil)
+	gotSig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || !hmac.Equal(expectedSig, gotSig) {
+		return "", false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return "", false
+	}
+	fields := strings.Split(string(raw), ":")
+	if len(fields) != 3 {
+		return "", false
+	}
+	projectID, ownerID, expStr := fields[0], fields[1], fields[2]
+	if projectID == "" || ownerID == "" || projectID != expectedProjectID {
+		return "", false
+	}
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || time.Now().Unix() > exp {
+		return "", false
+	}
+	return ownerID, true
+}
+
+func (s *Server) projectTerminalGitEnv(r *http.Request, projectID, ownerID string) []string {
+	if ownerID == "" || s.projectSvc == nil || projectID == "" {
+		return nil
+	}
+	baseURL := "http://127.0.0.1:8080"
+	if s.cfg != nil && strings.TrimSpace(s.cfg.ServerPort) != "" {
+		baseURL = "http://127.0.0.1:" + strings.TrimPrefix(strings.TrimSpace(s.cfg.ServerPort), ":")
+	}
+	if r != nil && strings.HasPrefix(r.Host, "127.0.0.1:") {
+		baseURL = "http://" + r.Host
+	}
+	askpassURL := baseURL + "/api/v1/projects/" + projectID + "/terminal/git-credentials"
+	token := s.signTerminalGitToken(projectID, ownerID, 7*24*time.Hour)
+	scriptPath, err := terminal.EnsureGitAskpassScript("", projectID, askpassURL, token)
+	if err != nil || scriptPath == "" {
+		return nil
+	}
+	return []string{
+		"GIT_ASKPASS=" + scriptPath,
+		"GIT_TERMINAL_PROMPT=0",
+		"CUAN_GIT_ASKPASS_URL=" + askpassURL,
+		"CUAN_GIT_ASKPASS_TOKEN=" + token,
+	}
+}
+
+// POST /api/v1/projects/{id}/terminal/rotate-git-token
+// Rotates the git askpass token for an existing terminal session without restarting the PTY.
+// Overwrites the on-disk config file that cuan-git-askpass reads on every git operation,
+// so the very next git push/pull inside the live terminal will use the fresh token.
+func (s *Server) handleProjectTerminalRotateGitToken(w http.ResponseWriter, r *http.Request) {
+	projectID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if projectID == "" || s.projectSvc == nil {
+		respondJSONError(w, http.StatusNotFound, "Project not found")
+		return
+	}
+	owner := auth.GetOwnerFromContext(r.Context())
+	if owner == nil {
+		respondJSONError(w, http.StatusUnauthorized, "Sign in to Cuan to rotate terminal token")
+		return
+	}
+	baseURL := "http://127.0.0.1:8080"
+	if s.cfg != nil && strings.TrimSpace(s.cfg.ServerPort) != "" {
+		baseURL = "http://127.0.0.1:" + strings.TrimPrefix(strings.TrimSpace(s.cfg.ServerPort), ":")
+	}
+	askpassURL := baseURL + "/api/v1/projects/" + projectID + "/terminal/git-credentials"
+	newToken := s.signTerminalGitToken(projectID, owner.ID, 7*24*time.Hour)
+	if _, err := terminal.EnsureGitAskpassScript("", projectID, askpassURL, newToken); err != nil {
+		respondJSONError(w, http.StatusInternalServerError, "Failed to rotate git token: "+err.Error())
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	respondJSON(w, http.StatusOK, map[string]string{"status": "rotated", "project_id": projectID})
+}
+
+// GET /api/v1/projects/{id}/terminal/git-credentials
+func (s *Server) handleProjectTerminalGitCredentials(w http.ResponseWriter, r *http.Request) {
+	projectID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if projectID == "" || s.projectSvc == nil {
+		respondJSONError(w, http.StatusNotFound, "Project not found")
+		return
+	}
+	bearer := auth.ExtractToken(r)
+	if _, ok := s.verifyTerminalGitToken(bearer, projectID); !ok {
+		respondJSONError(w, http.StatusUnauthorized, "Invalid or expired terminal git credential token")
+		return
+	}
+	token, err := s.projectSvc.RepositoryToken(r.Context(), projectID)
+	if err != nil {
+		status := http.StatusConflict
+		if errors.Is(err, projectpkg.ErrProjectNotFound) {
+			status = http.StatusNotFound
+		}
+		respondJSONError(w, status, err.Error())
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	respondJSON(w, http.StatusOK, map[string]string{"token": token})
 }

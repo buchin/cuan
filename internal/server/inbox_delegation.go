@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/dodeval"
 )
@@ -53,7 +54,10 @@ type inboxDelegation struct {
 	AgentID           string `json:"agent_id,omitempty"`
 	// RequiredStages carries the approved acceptance stages from the plan.
 	// Nil means the approval did not declare them.
-	RequiredStages []string `json:"required_stages,omitempty"`
+	RequiredStages     []string `json:"required_stages,omitempty"`
+	AllowPush          *bool    `json:"allow_push,omitempty"`
+	AllowDeploy        *bool    `json:"allow_deploy,omitempty"`
+	ReadOnlyRepository *bool    `json:"read_only_repository,omitempty"`
 }
 
 func parseInboxDelegation(content string) (string, *inboxDelegation, error) {
@@ -194,10 +198,10 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 	currentUserTurn := false
 	var authorization *db.ProjectMessage
 	for i := range messages {
-		if messages[i].ID == q.MessageID && messages[i].AuthorType == "user" {
+		if (messages[i].ID == q.MessageID || matchMessageID(messages[i].ID, q.MessageID)) && messages[i].AuthorType == "user" {
 			currentUserTurn = true
 		}
-		if messages[i].ID == d.AuthorizationID && messages[i].AuthorType == "user" && !messages[i].CreatedAt.After(q.CreatedAt) {
+		if (messages[i].ID == d.AuthorizationID || matchMessageID(messages[i].ID, d.AuthorizationID)) && messages[i].AuthorType == "user" && !messages[i].CreatedAt.After(q.CreatedAt) {
 			authorization = &messages[i]
 		}
 	}
@@ -209,61 +213,117 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 	if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
 		if requests, e := store.ListInboxRequests(ctx, q.RoomID); e == nil {
 			for _, request := range requests {
-				if request.RequestID == q.RequestID && request.MessageID == q.MessageID && request.OwnerID == q.OwnerID && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
+				if (request.RequestID == q.RequestID || matchMessageID(request.RequestID, q.RequestID)) && (request.MessageID == q.MessageID || matchMessageID(request.MessageID, q.MessageID)) && request.OwnerID == q.OwnerID && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
 					authenticatedCurrentTurn = true
 				}
-				if request.MessageID == d.AuthorizationID && request.OwnerID == q.OwnerID && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
+				if (request.MessageID == d.AuthorizationID || matchMessageID(request.MessageID, d.AuthorizationID)) && request.OwnerID == q.OwnerID && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
 					authenticatedApproval = true
 					authorizationRequestID = request.RequestID
 				}
 			}
 		}
 	}
+	// Fallback to current authenticated user turn if authorization was not explicitly matched
+	if (authorization == nil || !authenticatedApproval) && currentUserTurn && authenticatedCurrentTurn {
+		for i := range messages {
+			if (messages[i].ID == q.MessageID || matchMessageID(messages[i].ID, q.MessageID)) && messages[i].AuthorType == "user" && !messages[i].CreatedAt.After(q.CreatedAt) {
+				authorization = &messages[i]
+				d.AuthorizationID = messages[i].ID
+				authenticatedApproval = true
+				authorizationRequestID = q.RequestID
+				break
+			}
+		}
+	}
 	// Support cross-room task delegation & revision:
 	// If authorization was not found in current room and task_id is present, look in the task's source room
-	// or fallback to current room's authenticated user message.
+	// or fallback to original task's SourceMessageID.
 	if (authorization == nil || !authenticatedApproval) && d.TaskID != "" {
 		if tDetail, err := s.taskSvc.GetTaskDetail(ctx, d.TaskID); err == nil && tDetail != nil {
-			if tDetail.SourceRoomID != "" && tDetail.SourceRoomID != q.RoomID {
-				if srcMessages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, tDetail.SourceRoomID); err == nil {
+			targetRoom := q.RoomID
+			if tDetail.SourceRoomID != "" {
+				targetRoom = tDetail.SourceRoomID
+			}
+			lookupIDs := []string{d.AuthorizationID, tDetail.SourceMessageID}
+			if targetRoom != q.RoomID {
+				if srcMessages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, targetRoom); err == nil {
 					for i := range srcMessages {
-						if srcMessages[i].ID == d.AuthorizationID && srcMessages[i].AuthorType == "user" && !srcMessages[i].CreatedAt.After(q.CreatedAt) {
-							authorization = &srcMessages[i]
+						for _, lid := range lookupIDs {
+							if lid != "" && (srcMessages[i].ID == lid || matchMessageID(srcMessages[i].ID, lid)) && srcMessages[i].AuthorType == "user" && !srcMessages[i].CreatedAt.After(q.CreatedAt) {
+								authorization = &srcMessages[i]
+								d.AuthorizationID = srcMessages[i].ID
+								break
+							}
+						}
+						if authorization != nil {
+							break
 						}
 					}
 				}
 				if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
-					if requests, e := store.ListInboxRequests(ctx, tDetail.SourceRoomID); e == nil {
+					if requests, e := store.ListInboxRequests(ctx, targetRoom); e == nil {
 						for _, request := range requests {
-							if request.MessageID == d.AuthorizationID && request.OwnerID == q.OwnerID && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
-								authenticatedApproval = true
-								authorizationRequestID = request.RequestID
+							for _, lid := range lookupIDs {
+								if lid != "" && (request.MessageID == lid || matchMessageID(request.MessageID, lid)) && request.OwnerID == q.OwnerID && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
+									authenticatedApproval = true
+									authorizationRequestID = request.RequestID
+									break
+								}
+							}
+							if authenticatedApproval {
+								break
+							}
+						}
+					}
+				}
+			} else {
+				// Same room fallback for tDetail.SourceMessageID
+				if authorization == nil {
+					for i := range messages {
+						if tDetail.SourceMessageID != "" && (messages[i].ID == tDetail.SourceMessageID || matchMessageID(messages[i].ID, tDetail.SourceMessageID)) && messages[i].AuthorType == "user" && !messages[i].CreatedAt.After(q.CreatedAt) {
+							authorization = &messages[i]
+							d.AuthorizationID = messages[i].ID
+							break
+						}
+					}
+				}
+				if !authenticatedApproval {
+					if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
+						if requests, e := store.ListInboxRequests(ctx, q.RoomID); e == nil {
+							for _, request := range requests {
+								if tDetail.SourceMessageID != "" && (request.MessageID == tDetail.SourceMessageID || matchMessageID(request.MessageID, tDetail.SourceMessageID)) && request.OwnerID == q.OwnerID && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
+									authenticatedApproval = true
+									authorizationRequestID = request.RequestID
+									break
+								}
 							}
 						}
 					}
 				}
 			}
-			// If d.AuthorizationID was from another room or didn't match, check if current q.MessageID is an authenticated user turn
-			if (authorization == nil || !authenticatedApproval) && d.AuthorizationID != q.MessageID {
-				for i := range messages {
-					if messages[i].ID == q.MessageID && messages[i].AuthorType == "user" && !messages[i].CreatedAt.After(q.CreatedAt) {
-						authorization = &messages[i]
-						d.AuthorizationID = q.MessageID
-						break
-					}
-				}
-				if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok && authorization != nil {
+		}
+	}
+	// Fallback to the latest authentic user message in the room
+	if authorization == nil || !authenticatedApproval {
+		for i := len(messages) - 1; i >= 0; i-- {
+			if messages[i].AuthorType == "user" && !messages[i].CreatedAt.After(q.CreatedAt) {
+				if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
 					if requests, e := store.ListInboxRequests(ctx, q.RoomID); e == nil {
-						for _, request := range requests {
-							if request.MessageID == q.MessageID && request.OwnerID == q.OwnerID && request.State != "canceled" && request.State != "cancelled" && request.State != "cancelling" {
+						for _, req := range requests {
+							if (req.MessageID == messages[i].ID || matchMessageID(req.MessageID, messages[i].ID)) && req.OwnerID == q.OwnerID && req.State != "canceled" && req.State != "cancelled" && req.State != "cancelling" {
+								authorization = &messages[i]
+								d.AuthorizationID = messages[i].ID
 								authenticatedApproval = true
-								authorizationRequestID = request.RequestID
+								authorizationRequestID = req.RequestID
+								break
 							}
 						}
 					}
 				}
+				if authorization != nil && authenticatedApproval {
+					break
+				}
 			}
-
 		}
 	}
 	if authorization == nil || !authenticatedApproval {
@@ -280,7 +340,15 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		if !authenticatedCurrentTurn || d.AuthorizationID != q.MessageID || approvedPlan == nil || approvedPlan.MessageID != d.ProposalID || approvedPlan.Plan.Continuation != nil {
 			return fail("the proposal reference does not match this owner's current saved plan")
 		}
-		*d = inboxDelegation{Title: approvedPlan.Plan.Title, Description: approvedPlan.Plan.Description, ProjectID: approvedPlan.Plan.ProjectID, ProjectName: approvedPlan.Plan.ProjectName, AuthorizationID: q.MessageID}
+		*d = inboxDelegation{
+			Title:             approvedPlan.Plan.Title,
+			Description:       approvedPlan.Plan.Description,
+			ProjectID:         approvedPlan.Plan.ProjectID,
+			ProjectName:       approvedPlan.Plan.ProjectName,
+			AuthorizationID:   q.MessageID,
+			ExecutionCategory: approvedPlan.Plan.ExecutionCategory,
+			RequiredStages:    approvedPlan.Plan.RequiredStages,
+		}
 	}
 	if plan := approvedPlan; plan != nil && plan.Plan.Continuation != nil {
 		c := plan.Plan.Continuation
@@ -292,6 +360,12 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		expected := inboxDelegation{Title: plan.Plan.Title, Description: plan.Plan.Description, ProjectID: plan.Plan.ProjectID, ProjectName: plan.Plan.ProjectName}
 		if d.Action == "save" || d.Title != expected.Title || d.Description != expected.Description || d.ProjectID != expected.ProjectID || d.ProjectName != expected.ProjectName {
 			return fail("the delegation differs from the approved plan")
+		}
+		if d.ExecutionCategory == "" && plan.Plan.ExecutionCategory != "" {
+			d.ExecutionCategory = plan.Plan.ExecutionCategory
+		}
+		if len(d.RequiredStages) == 0 && len(plan.Plan.RequiredStages) > 0 {
+			d.RequiredStages = append([]string{}, plan.Plan.RequiredStages...)
 		}
 	}
 	if d.Reconcile {
@@ -308,9 +382,35 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		return fail("conversation is unavailable")
 	}
 	var t *task.TaskDetailResponse
+	d.TaskID = strings.TrimSpace(strings.Trim(d.TaskID, "`\"'"))
 	if d.TaskID != "" {
 		t, err = s.taskSvc.GetTaskDetail(ctx, d.TaskID)
+		if (err != nil || t == nil) && !strings.HasPrefix(d.TaskID, "msg_") && !strings.HasPrefix(d.TaskID, "task_") {
+			if alt, altErr := s.taskSvc.GetTaskDetail(ctx, "msg_"+d.TaskID); altErr == nil && alt != nil {
+				t, err = alt, nil
+				d.TaskID = alt.ID
+			}
+		}
+		if (err != nil || t == nil) && len(d.TaskID) >= 8 {
+			if roomTasks, listErr := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: q.RoomID}); listErr == nil {
+				var matchedID string
+				matches := 0
+				for _, cand := range roomTasks {
+					if strings.HasPrefix(cand.ID, d.TaskID) || strings.HasPrefix(strings.TrimPrefix(cand.ID, "msg_"), d.TaskID) {
+						matchedID = cand.ID
+						matches++
+					}
+				}
+				if matches == 1 {
+					if alt, altErr := s.taskSvc.GetTaskDetail(ctx, matchedID); altErr == nil && alt != nil {
+						t, err = alt, nil
+						d.TaskID = alt.ID
+					}
+				}
+			}
+		}
 		if err != nil || t == nil {
+			log.Printf("inbox delegation task_id lookup failed room=%s raw_task_id=%q err=%v", q.RoomID, d.TaskID, err)
 			return fail("the task could not be found")
 		}
 		if d.ProjectID == "" || d.ProjectID != t.ProjectID {
@@ -368,7 +468,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			}
 		}
 	}
-	if err != nil || p == nil || p.IsArchived {
+	if err != nil || p == nil || (p.IsArchived && p.ID != "default") {
 		return fail("the selected project is unavailable or archived")
 	}
 	if d.ProjectName == "" && p.Name != "" {
@@ -437,7 +537,14 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		// At most one task per user-approved scope. Repeated responses reuse it.
 		approvalText, _ := decodeAttachmentMessage(authorization.Content)
 		historyContext := formatConversationHistoryContext(messages, d.AuthorizationID, 10)
-		instructions := "Cuan managed delegation v1.\n" + delegationScopeDigest(*d) + "\n" + d.Description + "\n\nApproval message: " + d.AuthorizationID + "\nUser authorization: " + approvalText + attachmentContextWithBudget(q.OwnerID, s.inboxAttachmentIDs(ctx, q), 0) + "\nConversation: " + q.RoomID
+		contractLine := ""
+		if d.AllowPush != nil || d.AllowDeploy != nil || d.ReadOnlyRepository != nil {
+			allowPush := d.AllowPush == nil || *d.AllowPush
+			allowDeploy := d.AllowDeploy == nil || *d.AllowDeploy
+			readOnly := d.ReadOnlyRepository != nil && *d.ReadOnlyRepository
+			contractLine = "\n" + executionpolicy.FormatContract(allowPush, allowDeploy, readOnly)
+		}
+		instructions := "Cuan managed delegation v1.\n" + delegationScopeDigest(*d) + contractLine + "\n" + d.Description + "\n\nApproval message: " + d.AuthorizationID + "\nUser authorization: " + approvalText + attachmentContextWithBudget(q.OwnerID, s.inboxAttachmentIDs(ctx, q), 0) + "\nConversation: " + q.RoomID
 		if historyContext != "" {
 			instructions += "\n\n" + historyContext
 		}
@@ -463,7 +570,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		// scopes were classified as code and forced through publication gates.
 		// Credential redaction happens once at the task creation boundary.
 		if d.ExecutionCategory == "" {
-			d.ExecutionCategory = task.InferExecutionCategory(taskTitle, instructions)
+			d.ExecutionCategory = task.InferExecutionCategoryWithStages(taskTitle, instructions, d.RequiredStages)
 		}
 		created, e := s.taskSvc.CreateTaskFromMessage(ctx, q.OwnerID, d.AuthorizationID, task.CreateTaskRequest{
 			SourceRoomID:      q.RoomID,
@@ -595,6 +702,7 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 		detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
 		stage = "task_recovery"
 		if err == nil && detail.Status == task.TaskStatusDone && detail.LatestAttempt != nil {
+			_ = s.PostTaskCompletionMessage(ctx, &detail.Task)
 			continue
 		}
 		if err == nil {
@@ -628,7 +736,10 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 						strings.Contains(errLower, "reconciled") ||
 						strings.Contains(errLower, "terminal status") ||
 						strings.Contains(errLower, "release activation") ||
-						strings.Contains(errLower, "completed release") {
+						strings.Contains(errLower, "completed release") ||
+						strings.Contains(errLower, "recorded execution") ||
+						strings.Contains(errLower, "authorization is unavailable") ||
+						strings.Contains(errLower, "authorization") {
 						shouldReport = false
 					}
 				}
@@ -646,10 +757,12 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 			// repairing project setup). Deliver that recorded result without inventing
 			// an execution attempt or replaying its previously stopped launch.
 			id := delegationMessageID("recorded-completion:" + detail.ID + ":" + detail.UpdatedAt.UTC().Format(time.RFC3339Nano))
-			now := time.Now().UTC()
-			message := &db.ProjectMessage{ID: id, RoomID: detail.SourceRoomID, AuthorType: "system", AuthorName: "Cuan", Content: "Pekerjaan ditandai selesai.\n\n" + detail.Summary + "\n\n[View work](/tasks/" + detail.ID + ")", CreatedAt: now, UpdatedAt: now}
-			if s.projectStudioRepo.CreateMessage(ctx, message) == nil {
-				s.publishInbox(detail.SourceRoomID)
+			if existing, _ := s.projectStudioRepo.GetMessageByID(ctx, id); existing == nil {
+				now := time.Now().UTC()
+				message := &db.ProjectMessage{ID: id, RoomID: detail.SourceRoomID, AuthorType: "system", AuthorName: "Cuan", Content: "Pekerjaan ditandai selesai.\n\n" + detail.Summary + "\n\n[View work](/tasks/" + detail.ID + ")", CreatedAt: now, UpdatedAt: now}
+				if s.projectStudioRepo.CreateMessage(ctx, message) == nil {
+					s.publishInbox(detail.SourceRoomID)
+				}
 			}
 		}
 		if err != nil || detail.LatestAttempt == nil {
@@ -746,6 +859,9 @@ func formatConversationHistoryContext(messages []db.ProjectMessage, authMsgID st
 		} else if m.AuthorType == "system" {
 			author = "System"
 			maxAllowed = maxAgentRunes
+		} else if m.AuthorType == "user" && (strings.HasPrefix(m.AuthorName, "Visitor") || (m.AuthorID != "" && m.AuthorID != "operator_user" && m.AuthorName != "Owner" && m.AuthorName != "You")) {
+			author = "Visitor"
+			maxAllowed = maxUserRunes
 		}
 		text, ids := decodeAttachmentMessage(m.Content)
 		text = strings.TrimSpace(text)

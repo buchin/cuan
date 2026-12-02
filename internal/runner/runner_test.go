@@ -89,7 +89,7 @@ func TestRunner_QueueAndConcurrencyLimit(t *testing.T) {
 	runnerID := "runner_test_01"
 
 	// 1. Runner 01 claims first task
-	claimedAttempt, claimedTask, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerID, []string{"agy"}, 10*time.Second)
+	claimedAttempt, claimedTask, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerID, 10*time.Second)
 	if err != nil {
 		t.Fatalf("Claim failed: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestRunner_QueueAndConcurrencyLimit(t *testing.T) {
 	t.Logf("Runner %s successfully claimed oldest attempt %s (Task: '%s')", runnerID, claimedAttempt.ID, claimedTask.Title)
 
 	// 2. Concurrency Limit Check: Runner 01 tries to claim again while busy
-	secondClaim, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerID, []string{"agy"}, 10*time.Second)
+	secondClaim, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerID, 10*time.Second)
 	if err != nil {
 		t.Fatalf("Second claim error: %v", err)
 	}
@@ -123,6 +123,188 @@ func TestRunner_QueueAndConcurrencyLimit(t *testing.T) {
 		t.Errorf("Expected attempt 2 to remain 'queued', got '%s'", att2.Status)
 	}
 	t.Logf("Second task attempt %s remains queued waiting for next runner/turn", att2.ID)
+}
+
+func TestRunner_PrioritizeContinuationOrVerificationAttempt(t *testing.T) {
+	taskStore := task.NewMemoryStore()
+	runnerStore := NewMemoryStore(taskStore)
+	ctx := context.Background()
+
+	now := time.Now().UTC()
+
+	// Task 1: Brand new task, queued earlier (T0), attempt #1
+	t1 := &task.Task{
+		ID:                "task_01_initial",
+		Title:             "Initial Task 1",
+		Status:            task.TaskStatusQueued,
+		AssignedAgent:     "agy",
+		ExecutionCategory: task.ExecutionCategoryCode,
+		CreatedAt:         now.Add(-10 * time.Minute),
+		UpdatedAt:         now.Add(-10 * time.Minute),
+	}
+	a1 := &task.TaskAttempt{
+		ID:            "att_task_01_attempt_1",
+		TaskID:        t1.ID,
+		Status:        task.AttemptStatusQueued,
+		AttemptNumber: 1,
+		CreatedAt:     now.Add(-10 * time.Minute),
+	}
+
+	// Task 2: In-flight task continuation / verifier attempt, queued later (T1 > T0), attempt #2
+	t2 := &task.Task{
+		ID:                "task_02_verification",
+		Title:             "Verification Task 2",
+		Status:            task.TaskStatusQueued,
+		AssignedAgent:     "agy",
+		ExecutionCategory: task.ExecutionCategoryCode,
+		CreatedAt:         now.Add(-5 * time.Minute),
+		UpdatedAt:         now.Add(-5 * time.Minute),
+	}
+	a2 := &task.TaskAttempt{
+		ID:            "att_task_02_attempt_2",
+		TaskID:        t2.ID,
+		Status:        task.AttemptStatusQueued,
+		AttemptNumber: 2,
+		CreatedAt:     now.Add(-5 * time.Minute),
+	}
+
+	_ = taskStore.CreateTask(ctx, t1)
+	_ = taskStore.CreateTask(ctx, t2)
+	_ = taskStore.CreateAttempt(ctx, a1)
+	_ = taskStore.CreateAttempt(ctx, a2)
+
+	runnerID := "runner_test_priority"
+
+	// Runner claims next queued attempt.
+	// Even though a1 was created earlier, a2 is attempt #2 (continuation/verification),
+	// so a2 MUST be claimed first to complete the active cycle and avoid Convoy Effect.
+	claimedAttempt, claimedTask, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("Claim failed: %v", err)
+	}
+	if claimedAttempt == nil || claimedTask == nil {
+		t.Fatalf("Expected attempt to be claimed")
+	}
+	if claimedAttempt.ID != a2.ID {
+		t.Fatalf("Expected continuation attempt %s (attempt #2) to take priority, got %s (attempt #%d)", a2.ID, claimedAttempt.ID, claimedAttempt.AttemptNumber)
+	}
+	t.Logf("Continuation attempt %s correctly prioritized over older initial attempt %s", claimedAttempt.ID, a1.ID)
+}
+
+func TestRunner_TaskAffinity_AtomicBundleRunToCompletion(t *testing.T) {
+	taskStore := task.NewMemoryStore()
+	runnerStore := NewMemoryStore(taskStore)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Task 1: Stale continuation attempt from an older task (created 10 minutes ago)
+	t1 := &task.Task{
+		ID:                "task_01_older_continuation",
+		Title:             "Older Continuation Task 1",
+		Status:            task.TaskStatusQueued,
+		AssignedAgent:     "agy",
+		ExecutionCategory: task.ExecutionCategoryCode,
+		CreatedAt:         now.Add(-10 * time.Minute),
+		UpdatedAt:         now.Add(-10 * time.Minute),
+	}
+	a1 := &task.TaskAttempt{
+		ID:            "att_task_01_attempt_2",
+		TaskID:        t1.ID,
+		Status:        task.AttemptStatusQueued,
+		AttemptNumber: 2,
+		CreatedAt:     now.Add(-10 * time.Minute),
+	}
+
+	// Task 2: Active task bundle in progress! Implementer just finished, verifier attempt queued 5s ago
+	t2 := &task.Task{
+		ID:                "task_02_active_bundle",
+		Title:             "Active Bundle Task 2",
+		Status:            task.TaskStatusQueued,
+		AssignedAgent:     "agy",
+		ExecutionCategory: task.ExecutionCategoryCode,
+		CreatedAt:         now.Add(-5 * time.Minute),
+		UpdatedAt:         now.Add(-5 * time.Second),
+	}
+	a2 := &task.TaskAttempt{
+		ID:            "att_task_02_verifier_attempt_2",
+		TaskID:        t2.ID,
+		Status:        task.AttemptStatusQueued,
+		AttemptNumber: 2,
+		CreatedAt:     now.Add(-5 * time.Second),
+	}
+
+	_ = taskStore.CreateTask(ctx, t1)
+	_ = taskStore.CreateTask(ctx, t2)
+	_ = taskStore.CreateAttempt(ctx, a1)
+	_ = taskStore.CreateAttempt(ctx, a2)
+
+	runnerID := "runner_affinity_test"
+
+	// Case 1: Runner calls claim with Task Affinity (PreferredTaskID = t2.ID).
+	// Because t2 is the active task bundle, its verifier attempt MUST be claimed
+	// immediately rather than being interleaved behind t1.
+	affinityCtx := context.WithValue(ctx, preferredTaskClaimKey{}, t2.ID)
+	claimedAttempt, claimedTask, err := runnerStore.ClaimNextQueuedAttempt(affinityCtx, runnerID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("Claim with affinity failed: %v", err)
+	}
+	if claimedAttempt == nil || claimedTask == nil {
+		t.Fatalf("Expected active bundle attempt to be claimed")
+	}
+	if claimedAttempt.ID != a2.ID {
+		t.Fatalf("Expected preferred task attempt %s to be claimed, got %s", a2.ID, claimedAttempt.ID)
+	}
+	t.Logf("✓ Task Affinity correctly claimed active bundle attempt %s ahead of older continuation attempt %s", a2.ID, a1.ID)
+
+	// Case 2: Active task is currently in coordinator review (status = 'review'), and hasn't queued its verifier/publisher attempt yet.
+	// Runner should hold (not claim unrelated tasks) to prevent lane hijacking up to 15 minutes.
+	t3 := &task.Task{
+		ID:                "task_03_in_review",
+		Title:             "In-Review Task 3",
+		Status:            task.TaskStatusReview,
+		AssignedAgent:     "agy",
+		ExecutionCategory: task.ExecutionCategoryCode,
+		CreatedAt:         now.Add(-2 * time.Minute),
+		UpdatedAt:         now.Add(-2 * time.Minute), // updated 2 minutes ago (< 15m hold window)
+	}
+	_ = taskStore.CreateTask(ctx, t3)
+
+	reviewAffinityCtx := context.WithValue(ctx, preferredTaskClaimKey{}, t3.ID)
+	heldAttempt, heldTask, err := runnerStore.ClaimNextQueuedAttempt(reviewAffinityCtx, runnerID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("Claim during review check failed: %v", err)
+	}
+	if heldAttempt != nil || heldTask != nil {
+		t.Fatalf("Expected claim to hold while preferred task is in review, but claimed %s", heldAttempt.ID)
+	}
+	t.Logf("✓ Runner claim cleanly held while active task is in coordinator review (2m in review)")
+
+	// Case 3: Active task is in queued stage (transitioning to publication launch, < 15m)
+	t3.Status = task.TaskStatusQueued
+	t3.UpdatedAt = now.Add(-1 * time.Minute)
+	_ = taskStore.UpdateTask(ctx, t3)
+	heldAttempt2, _, err := runnerStore.ClaimNextQueuedAttempt(reviewAffinityCtx, runnerID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("Claim during queued stage check failed: %v", err)
+	}
+	if heldAttempt2 != nil {
+		t.Fatalf("Expected claim to hold while preferred task is in queued stage, but claimed %s", heldAttempt2.ID)
+	}
+	t.Logf("✓ Runner claim cleanly held while active task is in queued stage")
+
+	// Case 4: Active bundle finishes (a2 succeeds), preferred task was completed ('done'). Hold is immediately released and next backlog task is claimed.
+	a2.Status = task.AttemptStatusSucceeded
+	_ = taskStore.UpdateAttempt(ctx, a2)
+	t3.Status = task.TaskStatusDone
+	_ = taskStore.UpdateTask(ctx, t3)
+	releasedAttempt, _, err := runnerStore.ClaimNextQueuedAttempt(reviewAffinityCtx, runnerID, 10*time.Second)
+	if err != nil {
+		t.Fatalf("Claim after task done failed: %v", err)
+	}
+	if releasedAttempt == nil || releasedAttempt.ID != a1.ID {
+		t.Fatalf("Expected backlog attempt %s to be claimed after task done, got %v", a1.ID, releasedAttempt)
+	}
+	t.Logf("✓ Backlog attempt %s claimed immediately after preferred task reached terminal 'done'", a1.ID)
 }
 
 func TestRunner_DuplicateClaimProtection(t *testing.T) {
@@ -159,7 +341,7 @@ func TestRunner_DuplicateClaimProtection(t *testing.T) {
 		runnerID := fmt.Sprintf("runner_race_%02d", i)
 		go func(rID string) {
 			defer wg.Done()
-			claimedAtt, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, rID, nil, 15*time.Second)
+			claimedAtt, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, rID, 15*time.Second)
 			if err == nil && claimedAtt != nil {
 				atomic.AddInt32(&successfulClaims, 1)
 				winnerMu.Lock()
@@ -278,14 +460,14 @@ func TestRunner_ProjectConcurrencyLock(t *testing.T) {
 	runner2 := "runner_p2"
 
 	// 1. Runner 1 claims task 1
-	claimed1, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runner1, []string{"agy"}, 10*time.Second)
+	claimed1, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runner1, 10*time.Second)
 	if err != nil || claimed1 == nil || claimed1.ID != a1.ID {
 		t.Fatalf("Runner 1 failed to claim task 1: %v", err)
 	}
 	t.Logf("Runner 1 successfully claimed Task 1 (attempt: %s)", claimed1.ID)
 
 	// 2. Runner 2 tries to claim next queued task for the same project while Runner 1 is executing
-	claimed2, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runner2, []string{"agy"}, 10*time.Second)
+	claimed2, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runner2, 10*time.Second)
 	if err != nil {
 		t.Fatalf("Runner 2 claim returned error: %v", err)
 	}
@@ -301,7 +483,7 @@ func TestRunner_ProjectConcurrencyLock(t *testing.T) {
 	_ = taskStore.UpdateTask(ctx, &task.Task{ID: t1.ID, ProjectID: projectID, Status: doneStatus})
 
 	// 4. Runner 2 tries again now that project lock is released
-	claimed2After, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runner2, []string{"agy"}, 10*time.Second)
+	claimed2After, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runner2, 10*time.Second)
 	if err != nil {
 		t.Fatalf("Runner 2 second claim returned error: %v", err)
 	}
@@ -630,7 +812,7 @@ func TestRunner_MultiLaneQueue_Concurrency(t *testing.T) {
 
 	// --- VERIFICATION STEP A: Code Task 1 is claimed by Runner A ---
 	runnerA := "runner_node_a"
-	claimedCode1, taskC1, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerA, []string{"agy"}, 10*time.Second)
+	claimedCode1, taskC1, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerA, 10*time.Second)
 	if err != nil || claimedCode1 == nil || claimedCode1.ID != aCode1.ID {
 		t.Fatalf("Runner A failed to claim Code Task 1: %v", err)
 	}
@@ -641,7 +823,7 @@ func TestRunner_MultiLaneQueue_Concurrency(t *testing.T) {
 
 	// --- VERIFICATION STEP B: Runner B claims OPS Task 1 concurrently (Non-Blocking Ops Lane!) ---
 	runnerB := "runner_node_b"
-	claimedOps1, taskO1, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerB, []string{"agy"}, 10*time.Second)
+	claimedOps1, taskO1, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerB, 10*time.Second)
 	if err != nil || claimedOps1 == nil {
 		t.Fatalf("CRITICAL: Ops task was blocked by running code task! err: %v", err)
 	}
@@ -655,7 +837,7 @@ func TestRunner_MultiLaneQueue_Concurrency(t *testing.T) {
 
 	// --- VERIFICATION STEP C: Runner C claims READONLY Task 1 concurrently (Shared Reader Pool!) ---
 	runnerC := "runner_node_c"
-	claimedRead1, taskR1, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerC, []string{"agy"}, 10*time.Second)
+	claimedRead1, taskR1, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerC, 10*time.Second)
 	if err != nil || claimedRead1 == nil {
 		t.Fatalf("CRITICAL: Readonly task was blocked! err: %v", err)
 	}
@@ -669,7 +851,7 @@ func TestRunner_MultiLaneQueue_Concurrency(t *testing.T) {
 
 	// --- VERIFICATION STEP D: Git Deployment Lock strictly blocks second Code Task ---
 	runnerD := "runner_node_d"
-	claimedCode2, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerD, []string{"agy"}, 10*time.Second, []string{task.ExecutionCategoryCode})
+	claimedCode2, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerD, 10*time.Second, []string{task.ExecutionCategoryCode})
 	if err != nil {
 		t.Fatalf("Runner D claim error: %v", err)
 	}
@@ -679,7 +861,7 @@ func TestRunner_MultiLaneQueue_Concurrency(t *testing.T) {
 	t.Logf("✓ Git Deployment Lock Verified: Second code task blocked from collision while Code Task 1 is active")
 
 	// --- VERIFICATION STEP E: Operational Lock strictly blocks second Ops Task (Protects DB mutations) ---
-	claimedOps2, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerD, []string{"agy"}, 10*time.Second, []string{task.ExecutionCategoryOps})
+	claimedOps2, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerD, 10*time.Second, []string{task.ExecutionCategoryOps})
 	if err != nil {
 		t.Fatalf("Runner D claim error: %v", err)
 	}
@@ -694,7 +876,7 @@ func TestRunner_MultiLaneQueue_Concurrency(t *testing.T) {
 	doneStatus := task.TaskStatusDone
 	_ = taskStore.UpdateTask(ctx, &task.Task{ID: tOps1.ID, ProjectID: projectID, ExecutionCategory: task.ExecutionCategoryOps, Status: doneStatus})
 
-	claimedOps2After, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerD, []string{"agy"}, 10*time.Second, []string{task.ExecutionCategoryOps})
+	claimedOps2After, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerD, 10*time.Second, []string{task.ExecutionCategoryOps})
 	if err != nil || claimedOps2After == nil || claimedOps2After.ID != aOps2.ID {
 		t.Fatalf("Expected Runner D to claim Ops Task 2 after Ops Task 1 completed, got: %+v (err: %v)", claimedOps2After, err)
 	}
@@ -739,7 +921,7 @@ func TestRunner_MultiLaneQueue_Concurrency(t *testing.T) {
 	_ = taskStore.CreateAttempt(ctx, aOps3)
 
 	runnerE := "runner_node_e"
-	claimedDuringMig, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerE, []string{"agy"}, 10*time.Second, []string{task.ExecutionCategoryOps})
+	claimedDuringMig, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerE, 10*time.Second, []string{task.ExecutionCategoryOps})
 	if err != nil {
 		t.Fatalf("Claim check during migration error: %v", err)
 	}
@@ -758,7 +940,7 @@ func TestRunner_MultiLaneQueue_Concurrency(t *testing.T) {
 	_ = taskStore.UpdateAttempt(ctx, claimedOps2After)
 	_ = taskStore.UpdateTask(ctx, &task.Task{ID: tOps2.ID, ProjectID: projectID, ExecutionCategory: task.ExecutionCategoryOps, Status: task.TaskStatusDone})
 
-	claimedAfterMig, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerE, []string{"agy"}, 10*time.Second, []string{task.ExecutionCategoryOps})
+	claimedAfterMig, _, err := runnerStore.ClaimNextQueuedAttempt(ctx, runnerE, 10*time.Second, []string{task.ExecutionCategoryOps})
 	if err != nil || claimedAfterMig == nil || claimedAfterMig.ID != aOps3.ID {
 		t.Fatalf("Expected Ops Task 3 to be claimed after schema migration completed, got: %+v (err: %v)", claimedAfterMig, err)
 	}

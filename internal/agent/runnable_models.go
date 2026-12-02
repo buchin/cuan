@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -40,6 +41,23 @@ func ProviderAccountModels(ctx context.Context, owner, id string) ([]ModelInfo, 
 		return nil, errors.New("Connect this account before choosing a model")
 	}
 	if account.Provider != "agy" {
+		// API-key (BYOK) brains have no quota RPC, but their model catalog is
+		// the endpoint's own /models list. Without this, a connected OpenCode /
+		// OpenRouter / DeepSeek brain could never choose a model.
+		if strings.HasPrefix(account.ID, "byok_") || IsBYOKProvider(account.Provider) {
+			return byokAccountModels(ctx, account)
+		}
+		// A subscription brain lists its models through the provider's own
+		// catalog (its CLI, or the built-in list when the CLI is unavailable).
+		// Returning "not available" here hid CommandCode's whole catalog from the
+		// owner, so it could never name a fallback — even though those models,
+		// including the free ones, are exactly what a fallback should use.
+		if catalogue, err := DefaultCatalogCache().DiscoverModels(ctx, DefaultRegistry(), account.Provider, false); err == nil && len(catalogue) > 0 {
+			for i := range catalogue {
+				catalogue[i].Provider = account.Provider
+			}
+			return catalogue, nil
+		}
 		return nil, errors.New("Model discovery is not available for this provider yet")
 	}
 	catalog, ok := nativeAccountModelCatalog(ctx, owner, id)
@@ -64,6 +82,44 @@ func ProviderAccountModels(ctx context.Context, owner, id string) ([]ModelInfo, 
 				SupportsVision: supportsVision,
 			},
 		})
+	}
+	return models, nil
+}
+
+// IsBYOKProvider reports whether a provider is backed by a user API key stored
+// in the AI provider store instead of a CLI/Google sign-in profile.
+func IsBYOKProvider(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case ProviderOpenAI, ProviderDeepSeek, ProviderAnthropic, "claude", ProviderGrok, ProviderXAI,
+		ProviderOpenRouter, ProviderOpenCode, ProviderGroq, ProviderOllama:
+		return true
+	default:
+		return false
+	}
+}
+
+// byokAccountModels lists an API-key brain's models from the configured
+// endpoint, falling back to the built-in catalog. Discovery failure is not a
+// credential failure: the saved selection and defaults stay usable.
+func byokAccountModels(ctx context.Context, account *ProviderAccount) ([]ModelInfo, error) {
+	pType := strings.ToLower(strings.TrimSpace(account.Provider))
+	store := DefaultAIProviderStore()
+	cfg := store.GetConfig(pType)
+	apiKey, _ := store.GetDecryptedAPIKey(pType)
+
+	models, err := FetchEndpointModels(ctx, pType, cfg.BaseURL, apiKey)
+	if err != nil || len(models) == 0 {
+		models = DefaultBYOKModels(pType)
+		if len(models) == 0 {
+			if err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %s has no model catalog", ErrProviderNotFound, pType)
+		}
+	}
+	for i := range models {
+		NormalizeModelInfo(&models[i], pType)
+		models[i].Provider = account.Provider
 	}
 	return models, nil
 }
@@ -109,7 +165,10 @@ func FetchRunnableAccountModelUsage(ctx context.Context, owner, id string) Accou
 	for id := range models {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	// Preference order, not dictionary order: a tiered family must offer its
+	// balanced tier before the extremes, or every catalog-wide fallback silently
+	// picks the most expensive tier.
+	SortModelsForUse(ids)
 	filtered := make([]ModelUsage, 0, len(ids))
 	for _, id := range ids {
 		if known, ok := byID[id]; ok {

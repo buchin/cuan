@@ -6,6 +6,7 @@ export interface ProviderAccount {
   connection_id?: string
   allow_failover?: boolean
   allow_model_fallback?: boolean
+  fallback_model_id?: string
   quota_retry_at?: string
   id: string
   label: string
@@ -13,6 +14,8 @@ export interface ProviderAccount {
   provider: string
   auth_type?: 'subscription' | 'byok' | 'oauth' | 'cli_login' | string
   model_id?: string
+  base_url?: string
+  api_key_masked?: string
   legacy: boolean
   credentials_present: boolean
   state:
@@ -35,14 +38,17 @@ const base = '/api/v1/provider-accounts'
 export const accountsApi = {
   models: async (id: string): Promise<ModelInfo[]> =>
     (await apiFetch<{ models: ModelInfo[] }>(`${base}/${encodeURIComponent(id)}/models`)).models,
-  update: async (id: string, data: { label: string; model_id: string }) => (await apiFetch<{ account: ProviderAccount }>(`${base}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) })).account,
+  update: async (id: string, data: { label: string; model_id: string; api_key?: string; base_url?: string }) => (await apiFetch<{ account: ProviderAccount }>(`${base}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) })).account,
   usage: (id: string) =>
     apiFetch<AccountUsage>(`${base}/${encodeURIComponent(id)}/usage`),
-  modelFallback: async (id: string, enabled: boolean) =>
+  // `model` undefined leaves the saved fallback alone; an empty string clears it.
+  // Sending nothing on a clear left the old id in place, so the field looked
+  // emptied while switching stayed enabled against the stale model.
+  modelFallback: async (id: string, enabled: boolean, model?: string) =>
     (
       await apiFetch<{ account: ProviderAccount }>(
         `${base}/${encodeURIComponent(id)}/model-fallback`,
-        { method: 'PATCH', body: JSON.stringify({ enabled }) },
+        { method: 'PATCH', body: JSON.stringify(model === undefined ? { enabled } : { enabled, model_id: model }) },
       )
     ).account,
   failover: async (id: string, enabled: boolean) =>
@@ -88,8 +94,9 @@ export const accountsApi = {
         { method: 'POST' },
       )
     ).account,
-  delete: async (id: string) =>
-    apiFetch<{ status: string; id: string }>(`${base}/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
+  delete: async (id: string, force?: boolean) =>
+    apiFetch<{ status: string; id: string }>(
+      `${base}/${encodeURIComponent(id)}${force ? '?force=true' : ''}`,
+      { method: 'DELETE' },
+    ),
 }

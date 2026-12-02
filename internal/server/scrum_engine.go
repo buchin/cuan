@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"strconv"
@@ -14,14 +15,27 @@ import (
 )
 
 // InitScrumEngine initializes the autonomous event-driven Scrum Engine,
-// binding completion listeners to runner events.
+// binding completion listeners to runner events and deploy completion listeners.
 func (s *Server) InitScrumEngine(ctx context.Context) {
+	if s.deployCoordinator != nil {
+		s.deployCoordinator.SetOnDeploySuccess(func(bgCtx context.Context, job DeployJob) {
+			s.handleDeployCoordinatorSuccess(bgCtx, job)
+			s.reconcileVerifiedPublicationTasks(bgCtx)
+		})
+		s.deployCoordinator.SetOnDeployFailure(func(bgCtx context.Context, job DeployJob, err error) {
+			s.handleDeployCoordinatorFailure(bgCtx, job, err)
+		})
+	}
+
 	bus := runner.GlobalEventBus
 	if s.runnerSvc != nil && s.runnerSvc.EventBus() != nil {
 		bus = s.runnerSvc.EventBus()
 	}
 	if bus != nil {
 		bus.SubscribeCompleted(func(evtCtx context.Context, evt runner.AttemptCompletedEvent) error {
+			if s.disableBackgroundInboxUpdates.Load() {
+				return nil
+			}
 			s.handleRunnerAttemptCompleted(evtCtx, evt.TaskID, evt.AttemptID, evt.Status, evt.ExitCode, evt.Summary, evt.CompleteNote, evt.ErrorMessage, evt.SourceRoomID)
 			return nil
 		})
@@ -30,7 +44,7 @@ func (s *Server) InitScrumEngine(ctx context.Context) {
 
 // onRunnerAttemptCompleted is called when cuan-runner reports an attempt finished via HTTP POST.
 func (s *Server) onRunnerAttemptCompleted(ctx context.Context, att *task.TaskAttempt) {
-	if att == nil || att.TaskID == "" {
+	if att == nil || att.TaskID == "" || s.disableBackgroundInboxUpdates.Load() {
 		return
 	}
 	s.requestStorageMaintenance()
@@ -43,6 +57,177 @@ func (s *Server) onRunnerAttemptCompleted(ctx context.Context, att *task.TaskAtt
 		defer cancel()
 		s.handleRunnerAttemptCompleted(bgCtx, att.TaskID, att.ID, string(att.Status), exitCode, "", "", att.ErrorMessage, "")
 	}()
+}
+
+func (s *Server) handleDeployCoordinatorSuccess(ctx context.Context, job DeployJob) {
+	now := time.Now().UTC()
+	if s.projectDeploymentRepo != nil && job.ProjectID != "" && releaseObjectID.MatchString(job.CommitSHA) {
+		isCuan := false
+		if s.projectSvc != nil {
+			if proj, err := s.projectSvc.Get(ctx, job.ProjectID); err == nil {
+				isCuan = isCuanProject(proj)
+			}
+		}
+		if !isCuan {
+			branch := job.Branch
+			if branch == "" {
+				branch = "main"
+			}
+			depID := fmt.Sprintf("dep_%s", job.CommitSHA[:16])
+			existing, _ := s.projectDeploymentRepo.GetByID(ctx, depID)
+			if existing == nil {
+				_ = s.projectDeploymentRepo.Create(ctx, &db.ProjectDeployment{
+					ID:          depID,
+					ProjectID:   job.ProjectID,
+					CommitSHA:   job.CommitSHA,
+					ShortSHA:    job.CommitSHA[:7],
+					Branch:      branch,
+					Status:      db.DeploymentStatusSuccess,
+					StartedAt:   job.EnqueuedAt,
+					CompletedAt: &now,
+					CreatedAt:   now,
+					UpdatedAt:   now,
+				})
+			} else {
+				existing.Status = db.DeploymentStatusSuccess
+				existing.CompletedAt = &now
+				existing.UpdatedAt = now
+				_ = s.projectDeploymentRepo.Update(ctx, existing)
+			}
+		}
+	}
+
+	if job.TaskID == "" || s.taskSvc == nil {
+		return
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, job.TaskID)
+	if err != nil || detail == nil || detail.Status == task.TaskStatusDone || detail.Status == "cancelled" || detail.Status == "canceled" {
+		return
+	}
+	commitSHA := job.CommitSHA
+	if !releaseObjectID.MatchString(commitSHA) {
+		commitSHA = detail.CommitSHA
+	}
+	if detail.LatestAttempt != nil && releaseObjectID.MatchString(commitSHA) && !task.VerifiedDeployment(detail.Activities, detail.LatestAttempt, commitSHA, now) {
+		receipt := task.DeploymentReceipt{
+			Version:     1,
+			TaskID:      detail.ID,
+			AttemptID:   detail.LatestAttempt.ID,
+			CommitSHA:   commitSHA,
+			ReleaseSHA:  commitSHA,
+			Environment: "production",
+			Health:      "healthy",
+		}
+		raw, _ := json.Marshal(receipt)
+		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+			ID:           task.DeploymentReceiptID(detail.ID, detail.LatestAttempt.ID, commitSHA),
+			TaskID:       detail.ID,
+			AttemptID:    &detail.LatestAttempt.ID,
+			ActivityType: "deployment_verified",
+			Author:       "cuan-deploy",
+			Message:      string(raw),
+			CreatedAt:    now,
+		})
+	}
+
+	completedDoD := make([]task.DoDItem, len(detail.DoDChecklist))
+	for i, itm := range detail.DoDChecklist {
+		completedDoD[i] = task.DoDItem{
+			ID:        itm.ID,
+			Text:      itm.Text,
+			Evidence:  itm.Evidence,
+			Completed: true,
+		}
+	}
+	note := strings.ReplaceAll(detail.CompleteNote, " Verifikasi deployment production belum dikonfirmasi.", "")
+	note = strings.TrimSpace(note)
+	shortSHA := commitSHA
+	if len(shortSHA) > 8 {
+		shortSHA = shortSHA[:8]
+	}
+	if shortSHA == "" {
+		shortSHA = "live"
+	}
+	verifiedMarker := fmt.Sprintf("🚀 Perubahan telah diverifikasi aktif pada rilis live (%s).", shortSHA)
+	if !strings.Contains(note, "telah diverifikasi aktif pada rilis live") {
+		if note != "" {
+			note += "\n\n"
+		}
+		note += verifiedMarker
+	}
+	doneStatus := task.TaskStatusDone
+	summary := strings.TrimSpace(detail.Summary)
+	if summary == "" {
+		summary = fmt.Sprintf("Pekerjaan '%s' telah selesai dan di-deploy ke production.", detail.Title)
+	}
+	updated, err := s.taskSvc.UpdateTask(ctx, detail.ID, "system", task.UpdateTaskRequest{
+		Status:       &doneStatus,
+		Summary:      &summary,
+		CompleteNote: &note,
+		DoDChecklist: &completedDoD,
+	})
+	if err == nil && updated != nil {
+		log.Printf("[DeployCoordinator] Completed task %s -> DONE after deploy_script succeeded (commit %s)", detail.ID, shortSHA)
+		_ = s.PostTaskCompletionMessage(ctx, updated)
+		s.DispatchTaskCompletedPush(ctx, updated)
+		if detail.SourceRoomID != "" {
+			s.publishInbox(detail.SourceRoomID)
+		}
+	}
+}
+
+func (s *Server) handleDeployCoordinatorFailure(ctx context.Context, job DeployJob, deployErr error) {
+	now := time.Now().UTC()
+	if s.projectDeploymentRepo != nil && job.ProjectID != "" && releaseObjectID.MatchString(job.CommitSHA) {
+		branch := job.Branch
+		if branch == "" {
+			branch = "main"
+		}
+		depID := fmt.Sprintf("dep_%s", job.CommitSHA[:16])
+		existing, _ := s.projectDeploymentRepo.GetByID(ctx, depID)
+		if existing == nil {
+			_ = s.projectDeploymentRepo.Create(ctx, &db.ProjectDeployment{
+				ID:          depID,
+				ProjectID:   job.ProjectID,
+				CommitSHA:   job.CommitSHA,
+				ShortSHA:    job.CommitSHA[:7],
+				Branch:      branch,
+				Status:      db.DeploymentStatusFailed,
+				StartedAt:   job.EnqueuedAt,
+				CompletedAt: &now,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			})
+		} else {
+			existing.Status = db.DeploymentStatusFailed
+			existing.CompletedAt = &now
+			existing.UpdatedAt = now
+			_ = s.projectDeploymentRepo.Update(ctx, existing)
+		}
+	}
+	if job.TaskID == "" || s.taskSvc == nil || deployErr == nil {
+		return
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, job.TaskID)
+	if err != nil || detail == nil || detail.Status == task.TaskStatusDone {
+		return
+	}
+	failMarker := "⚠️ Deploy production gagal"
+	note := strings.TrimSpace(detail.CompleteNote)
+	if !strings.Contains(note, failMarker) {
+		if note != "" {
+			note += "\n\n"
+		}
+		note += fmt.Sprintf("%s: %v", failMarker, deployErr)
+	}
+	blockedStatus := task.TaskStatusBlocked
+	_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "system", task.UpdateTaskRequest{
+		Status:       &blockedStatus,
+		CompleteNote: &note,
+	})
+	if detail.SourceRoomID != "" {
+		s.publishInbox(detail.SourceRoomID)
+	}
 }
 
 // handleRunnerAttemptCompleted processes the completion of an attempt (exit 0 or non-zero/failed),
@@ -78,28 +263,34 @@ func (s *Server) handleRunnerAttemptCompleted(ctx context.Context, taskID, attem
 			targetRoomID = launch.RoomID
 		}
 	}
-	if targetRoomID == "" && detail.ProjectID != "" {
-		if rooms, err := s.projectStudioRepo.ListAllRooms(ctx); err == nil {
-			for _, r := range rooms {
-				if r.ProjectID == detail.ProjectID {
-					targetRoomID = r.ID
-					break
+	if targetRoomID == "" && s.projectStudioRepo != nil {
+		if recentMap, err := s.projectStudioRepo.ListRecentMessages(ctx, 20); err == nil {
+			taskPattern := "/tasks/" + detail.ID
+			var earliestTime time.Time
+			for rID, msgs := range recentMap {
+				for _, m := range msgs {
+					if strings.Contains(m.Content, taskPattern) {
+						if targetRoomID == "" || m.CreatedAt.Before(earliestTime) {
+							targetRoomID = rID
+							earliestTime = m.CreatedAt
+						}
+					}
 				}
 			}
 		}
 	}
+	// Background or system tasks without a dedicated chat room must NOT hijack
+	// unrelated user conversations.
 	if targetRoomID == "" {
-		if rooms, err := s.projectStudioRepo.ListAllRooms(ctx); err == nil && len(rooms) > 0 {
-			targetRoomID = rooms[0].ID
-		}
-	}
-	if targetRoomID == "" {
-		log.Printf("[ScrumEngine] No target chat room found for task %s", taskID)
+		log.Printf("[ScrumEngine] Task %s is not bound to a chat room; skipping room notification", taskID)
 		return
 	}
 
-	if detail.SourceRoomID == "" {
+	if detail.SourceRoomID == "" && targetRoomID != "" {
 		detail.SourceRoomID = targetRoomID
+		if s.taskSvc != nil {
+			_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &targetRoomID})
+		}
 	}
 
 	// If task is already done, ensure the completion summary report is delivered
@@ -123,14 +314,17 @@ func (s *Server) ensureTaskCompletionDelivered(ctx context.Context, detail *task
 	if targetRoom == "" {
 		return
 	}
+	msgID := delegationMessageID("task-completed-closing:" + detail.ID)
+	if existing, err := s.projectStudioRepo.GetMessageByID(ctx, msgID); err == nil && existing != nil {
+		return
+	}
 	// Single-bubble idempotency: verify whether a completion notification was already delivered to targetRoom
 	msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, targetRoom)
-	if err == nil {
+	if err != nil {
+		log.Printf("[scrum_engine] list messages failed for room=%s task=%s: %v", targetRoom, detail.ID, err)
+	} else {
 		for _, m := range msgs {
-			if strings.Contains(m.Content, "/tasks/"+detail.ID) &&
-				(strings.Contains(m.Content, "Hasil pekerjaan memenuhi kriteria") ||
-					strings.Contains(m.Content, "Pekerjaan ditandai selesai") ||
-					strings.Contains(m.Content, "Pekerjaan telah diselesaikan")) {
+			if isTaskCompletionChatMessage(m.Content, detail.ID) {
 				return
 			}
 		}
@@ -139,21 +333,58 @@ func (s *Server) ensureTaskCompletionDelivered(ctx context.Context, detail *task
 	if summary == "" {
 		summary = "Pekerjaan telah diselesaikan dan diverifikasi."
 	}
-	content := fmt.Sprintf("Hasil pekerjaan memenuhi kriteria yang disepakati.\n\n%s\n\n[View work](/tasks/%s)", summary, detail.ID)
+	imageIDs := s.taskDeliveredImageAttachmentIDs(ctx, &detail.Task, detail)
+	var content string
+	if s.isCustomerRoom(ctx, targetRoom) {
+		draft := extractCustomerReplyDraft(detail.CompleteNote)
+		if draft == "" {
+			draft = extractCustomerReplyDraft(detail.Summary)
+		}
+		if draft == "" {
+			title := strings.TrimSpace(detail.Title)
+			if title != "" {
+				draft = fmt.Sprintf("Halo kak, terkait %s sudah kami tangani dan verifikasi. Saat ini sudah normal kembali. Silakan dicek kembali ya kak. Terima kasih!", title)
+			} else {
+				draft = "Halo kak, pekerjaan sudah selesai kami tangani dan verifikasi. Saat ini sudah normal kembali. Silakan dicek kembali ya kak. Terima kasih!"
+			}
+		}
+		content = fmt.Sprintf("Investigasi dan penanganan tugas selesai diverifikasi.\n\n**Draf balasan untuk pengunjung:**\n> %s\n\n[View work](/tasks/%s)", strings.ReplaceAll(draft, "\n", "\n> "), detail.ID)
+	} else if isDevNullShipLogTask(detail.Title, summary) || (isPostInvestigationTaskWithGaps(detail) && !hasExistingFollowupProposalInMessages(msgs, detail)) || parseInboxApprovalPlan(summary) != nil {
+		content = formatTaskCompletionForInbox(detail, len(imageIDs) > 0)
+	} else {
+		title := humanizeTaskTitle(detail.Title)
+		if title == "" {
+			title = "Pekerjaan"
+		}
+		content = fmt.Sprintf("**%s** sudah selesai dan diverifikasi.\n\n%s\n\n[View work](/tasks/%s)", title, summary, detail.ID)
+	}
+	content = encodeAttachmentMessage(content, imageIDs)
+	authorID := "agent_cuan"
+	authorName := "@cuan"
+	if detail.AssignedAgent != "" {
+		authorID = detail.AssignedAgent
+		if s.agentRepo != nil {
+			if ag, err := s.runtimeAgent(ctx, detail.AssignedAgent); err == nil && ag != nil && ag.Name != "" {
+				authorName = ag.Name
+			}
+		}
+	}
 	now := time.Now().UTC()
 	msg := &db.ProjectMessage{
-		ID:         db.GenerateUUID(),
+		ID:         msgID,
 		RoomID:     targetRoom,
 		AuthorType: "agent",
-		AuthorID:   "scrum_master",
-		AuthorName: "Scrum Master",
+		AuthorID:   authorID,
+		AuthorName: authorName,
 		Content:    content,
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
-	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
-		s.publishInbox(targetRoom)
+	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err != nil {
+		log.Printf("[scrum_engine] create completion message failed for room=%s task=%s: %v", targetRoom, detail.ID, err)
+		return
 	}
+	s.publishInbox(targetRoom)
 }
 
 // evaluateTaskDoDDeterministic performs autonomous deterministic DoD evaluation when
@@ -209,7 +440,7 @@ func evaluateTaskDoDDeterministic(d *task.TaskDetailResponse) inboxReviewEvaluat
 		Decision:         "pass",
 		RequestedOutcome: "completed",
 		RemainingWork:    "none",
-		Explanation:      "Hasil pekerjaan memenuhi kriteria yang disepakati.",
+		Explanation:      "Pekerjaan sudah selesai dan diverifikasi.",
 	}
 
 }

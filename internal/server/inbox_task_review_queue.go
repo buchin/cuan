@@ -24,18 +24,8 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	}()
 	// Accepted work is final until a fresh user instruction reopens it. A late
 	// review or repaired provider must never reject an already accepted result.
-	if detail == nil || detail.LatestAttempt == nil || detail.Status == task.TaskStatusDone || detail.Status == "cancelled" || detail.Status == "canceled" || detail.LatestAttempt.Status == task.AttemptStatusRunning || detail.LatestAttempt.Status == task.AttemptStatusQueued || (detail.Launch != nil && (detail.Launch.State == "queued" || detail.Launch.State == "claimed")) {
+	if detail == nil || detail.LatestAttempt == nil || detail.Status == task.TaskStatusDone || detail.Status == "cancelled" || detail.Status == "canceled" || detail.Status == task.TaskStatusQueued || detail.LatestAttempt.Status == task.AttemptStatusRunning || detail.LatestAttempt.Status == task.AttemptStatusQueued || (detail.Launch != nil && (detail.Launch.State == "queued" || detail.Launch.State == "claimed")) {
 		return
-	}
-	if detail.Status == task.TaskStatusQueued {
-		if detail.Launch == nil || detail.Launch.State == "stopped" || detail.Launch.State == "cancelled" {
-			reviewStatus := task.TaskStatusReview
-			if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus}); err == nil {
-				detail.Status = reviewStatus
-			}
-		} else {
-			return
-		}
 	}
 
 	gate = "finalization_artifacts"
@@ -48,8 +38,10 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 		return
 	}
 	targetRoomID := detail.SourceRoomID
-	if launch, err := s.taskSvc.LatestLaunch(ctx, detail.ID); err == nil && launch != nil && launch.RoomID != "" {
-		targetRoomID = launch.RoomID
+	if targetRoomID == "" {
+		if launch, err := s.taskSvc.LatestLaunch(ctx, detail.ID); err == nil && launch != nil && launch.RoomID != "" {
+			targetRoomID = launch.RoomID
+		}
 	}
 	if targetRoomID == "" && detail.ProjectID != "" {
 		if rooms, err := s.projectStudioRepo.ListAllRooms(ctx); err == nil {
@@ -62,8 +54,8 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 		}
 	}
 	if targetRoomID == "" {
-		if rooms, err := s.projectStudioRepo.ListAllRooms(ctx); err == nil && len(rooms) > 0 {
-			targetRoomID = rooms[0].ID
+		if resolved := s.resolveConversationContext(ctx, db.AgentIDCuan, ""); resolved.RoomID != "" {
+			targetRoomID = resolved.RoomID
 		}
 	}
 	if targetRoomID == "" {
@@ -75,7 +67,7 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	}
 	var origin *db.InboxRequest
 	for i := range requests {
-		if requests[i].MessageID == detail.SourceMessageID {
+		if matchMessageID(requests[i].MessageID, detail.SourceMessageID) {
 			origin = &requests[i]
 			break
 		}
@@ -83,7 +75,7 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	if origin == nil && targetRoomID != detail.SourceRoomID && detail.SourceRoomID != "" {
 		if srcReqs, err := store.ListInboxRequests(ctx, detail.SourceRoomID); err == nil {
 			for i := range srcReqs {
-				if srcReqs[i].MessageID == detail.SourceMessageID {
+				if matchMessageID(srcReqs[i].MessageID, detail.SourceMessageID) {
 					origin = &srcReqs[i]
 					break
 				}
@@ -106,7 +98,7 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 			agentID = requests[0].AgentID
 		}
 		if agentID == "" {
-			agentID = "scrum_master"
+			agentID = db.AgentIDCuan
 		}
 		origin = &db.InboxRequest{
 			OwnerID: ownerID,
@@ -175,16 +167,19 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 			}
 		}
 	}
-	key := "task-review:" + detail.LatestAttempt.ID
+	baseKey := "task-review:" + detail.LatestAttempt.ID
+	key := baseKey
 	requestID := delegationMessageID(key)
 	// Reconcile terminal legacy reviews using current snapshots, with deterministic
 	// keys and a bounded retry. Never replay the original provider or user execution.
-	for step := 0; step < 10; step++ {
+	for step := 0; step < 30; step++ {
 		var matched *db.InboxRequest
 		for _, q := range requests {
-			if q.RequestID == requestID {
+			if q.RequestID == requestID || matchInboxRequestIDOrRetry(q.RequestID, requestID) {
 				matched = &q
-				break
+				if q.State == "completed" || q.State == "running" || q.State == "queued" {
+					break
+				}
 			}
 		}
 		if matched == nil {
@@ -199,53 +194,50 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 				return
 			}
 			if recoverSnapshot && s.verifierCorrectionContext(ctx, detail) != nil && !strings.Contains(previous.Content, inboxVerifierCorrectionPolicy) {
-				key += ":verifier-correction-v6:" + inboxReviewEvidenceDigest(detail)
+				key = baseKey + ":verifier-correction-v6:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if recoverSnapshot && legacyReviewProviderFailed(*matched) && !strings.Contains(previous.Content, inboxReviewProviderPolicy) {
-				key += ":provider-assessment:" + inboxReviewEvidenceDigest(detail)
+				key = baseKey + ":provider-assessment:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if observation := s.inboxReviewPublication(ctx, detail); recoverSnapshot && observation != nil && observation.Required && !observation.Verified && !strings.Contains(previous.Content, inboxPublicationReviewPolicy) && publicationReviewNeedsRefresh(previous.Content, s.missingManagedSourceAdmission(ctx, detail)) {
-				key += ":publication-assessment:" + inboxReviewEvidenceDigest(detail)
+				key = baseKey + ":publication-assessment:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if recoverSnapshot && isReconciliationOperation(detail) && !strings.Contains(previous.Content, inboxOperationalReviewPolicy) {
-				key += ":operational-assessment:" + inboxReviewEvidenceDigest(detail)
+				key = baseKey + ":operational-assessment:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if recoverSnapshot && inboxReviewNeedsProvenanceRepair(detail) && !strings.Contains(previous.Content, inboxReportProvenancePolicy) {
 				// Re-evaluate a misattributed historical report once. This does not
 				// reset execution limits or replay the previous provider process.
-				key += ":report-provenance:" + inboxReviewEvidenceDigest(detail)
+				key = baseKey + ":report-provenance:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if recoverSnapshot && reviewAssessmentMissing(detail) && !strings.Contains(previous.Content, inboxReviewAssessmentPolicy) {
 				// Recover the discarded assessment once, not execution approval
 				// or additional correction budget. The review remains tool-free.
-				key += ":assessment:" + inboxReviewEvidenceDigest(detail)
+				key = baseKey + ":assessment:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if recoverSnapshot && s.sourceReviewClassificationMissing(ctx, detail) && !strings.Contains(previous.Content, inboxSourceReviewPolicy) {
-				key += ":source-assessment:" + inboxReviewEvidenceDigest(detail)
+				key = baseKey + ":source-assessment:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if recoverSnapshot && visualReviewNeedsRefresh(previous.Content, len(s.inboxReviewImages(ctx, detail))) {
-				key += ":visual-assessment-v2:" + inboxReviewEvidenceDigest(detail)
+				key = baseKey + ":visual-assessment-v2:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if recoverSnapshot && verificationClassificationMissing(detail) && !strings.Contains(previous.Content, inboxVerificationReviewPolicy) {
-				key += ":verification-assessment:" + inboxReviewEvidenceDigest(detail)
+				key = baseKey + ":verification-assessment:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if recoverSnapshot && !strings.Contains(previous.Content, inboxOwnershipPolicy) {
-				key += ":ownership-assessment:" + inboxReviewEvidenceDigest(detail)
+				key = baseKey + ":ownership-assessment:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if !strings.Contains(previous.Content, "Review evidence digest: ") && recoverSnapshot {
 				// Historical text-only reviews did not reliably apply their decision.
 				// Evaluate the current snapshot once under the tool-free contract.
-				key += ":reconcile:" + inboxReviewEvidenceDigest(detail)
+				key = baseKey + ":reconcile:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if recoverSnapshot && inboxReviewEvidenceChanged(detail, previous.Content) {
-				key += ":evidence:" + inboxReviewEvidenceDigest(detail)
+				key = baseKey + ":evidence:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && inboxReviewExecutionSucceeded(detail) && len(task.AcceptanceGaps(&detail.Task)) == 0 && (reviewAssessmentMissing(detail) || detail.Status == task.TaskStatusReview || detail.Status == task.TaskStatusBlocked) {
-				if !strings.Contains(key, ":evaluation:") && !strings.Contains(key, ":evaluation-v2:") {
-					key += ":evaluation:" + inboxReviewEvidenceDigest(detail)
-					requestID = delegationMessageID(key)
-				} else if strings.Contains(key, ":evaluation:") && !strings.Contains(key, ":evaluation-v2:") {
-					key = strings.Replace(key, ":evaluation:", ":evaluation-v2:", 1)
+			} else if recoverSnapshot && !strings.Contains(key, ":ownership-assessment:") && inboxReviewExecutionSucceeded(detail) && len(task.AcceptanceGaps(&detail.Task)) == 0 && (reviewAssessmentMissing(detail) || detail.Status == task.TaskStatusReview) {
+				if !strings.Contains(key, ":evaluation:") {
+					key = baseKey + ":evaluation:" + inboxReviewEvidenceDigest(detail)
 					requestID = delegationMessageID(key)
 				} else {
 					return
@@ -261,10 +253,14 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 			}
 			requestID = delegationMessageID(key)
 		} else if (matched.State == "failed" || matched.State == "interrupted") && recoverSnapshot {
-			if strings.Contains(key, ":verifier-correction-v6:") || strings.Contains(key, ":verifier-correction-v5:") || strings.Contains(key, ":source-assessment:") || strings.Contains(key, ":reconcile:") || strings.Contains(key, ":report-provenance:") || strings.Contains(key, ":assessment:") || strings.Contains(key, ":verification-assessment:") || strings.Contains(key, ":visual-assessment:") || strings.Contains(key, ":operational-assessment:") || strings.Contains(key, ":publication-assessment:") || strings.Contains(key, ":ownership-assessment:") || strings.Contains(key, ":manager:") || strings.Contains(key, ":provider-assessment:") || strings.Contains(key, ":evidence:") || strings.Contains(key, ":evaluation:") || strings.Contains(key, ":evaluation-v2:") {
+			if strings.Contains(key, ":verifier-correction-v6:") || strings.Contains(key, ":verifier-correction-v5:") || strings.Contains(key, ":source-assessment:") || strings.Contains(key, ":reconcile:") || strings.Contains(key, ":report-provenance:") || strings.Contains(key, ":assessment:") || strings.Contains(key, ":verification-assessment:") || strings.Contains(key, ":visual-assessment:") || strings.Contains(key, ":operational-assessment:") || strings.Contains(key, ":publication-assessment:") || strings.Contains(key, ":ownership-assessment:") || strings.Contains(key, ":manager:") || strings.Contains(key, ":provider-assessment:") || strings.Contains(key, ":evidence:") || strings.Contains(key, ":evaluation:") || strings.Contains(key, ":evaluation-v2:") || strings.Contains(key, ":evaluation-v3:") {
 				if strings.HasSuffix(key, ":retry") {
-					if matched.State == "interrupted" && !strings.HasSuffix(key, ":resume") {
+					if matched.State == "interrupted" && !strings.HasSuffix(key, ":resume") && !strings.Contains(key, ":reconcile:") {
 						key += ":resume"
+						requestID = delegationMessageID(key)
+					} else if strings.Contains(key, ":evaluation-v2:") && !strings.Contains(key, ":evaluation-v3:") && inboxReviewExecutionSucceeded(detail) {
+						idx := strings.Index(key, ":evaluation-v2:")
+						key = key[:idx] + ":evaluation-v3:" + inboxReviewEvidenceDigest(detail)
 						requestID = delegationMessageID(key)
 					} else {
 						return
@@ -282,7 +278,7 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 		}
 	}
 	for _, q := range requests {
-		if q.RequestID == requestID {
+		if q.RequestID == requestID || matchInboxRequestIDOrRetry(q.RequestID, requestID) {
 			return
 		}
 	}

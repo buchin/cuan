@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/db"
 )
 
@@ -42,6 +43,7 @@ type ChatMessageDTO struct {
 	ApprovalPlan       *inboxApprovalPlan       `json:"approval_plan,omitempty"`
 	ApprovalTitle      string                   `json:"approval_title,omitempty"`
 	PromptChoices      *InboxPromptChoices      `json:"prompt_choices,omitempty"`
+	SecretInput        *InboxSecretInput        `json:"secret_input,omitempty"`
 	Attachments        []conversationAttachment `json:"attachments,omitempty"`
 	ID                 int64                    `json:"id"`
 	UUID               string                   `json:"uuid,omitempty"`
@@ -51,6 +53,9 @@ type ChatMessageDTO struct {
 	AuthorType         string                   `json:"author_type"` // "user", "agent", "system"
 	AuthorID           string                   `json:"author_id,omitempty"`
 	AuthorName         string                   `json:"author_name"`
+	ActorType          string                   `json:"actor_type,omitempty"`
+	ActorHandle        string                   `json:"actor_handle,omitempty"`
+	SourceTaskID       string                   `json:"source_task_id,omitempty"`
 	Message            string                   `json:"message"`
 	Content            string                   `json:"content"`
 	Product            string                   `json:"product,omitempty"`
@@ -65,6 +70,8 @@ type ChatMessageDTO struct {
 	MentionHandle      string                   `json:"mention_handle,omitempty"`
 	ReplyDraft         string                   `json:"reply_draft,omitempty"`
 	CreatedAt          time.Time                `json:"created_at"`
+	UpdatedAt          time.Time                `json:"updated_at,omitempty"`
+	Edited             bool                     `json:"edited,omitempty"`
 	GroundingTastes    []GroundingTaste         `json:"grounding_tastes,omitempty"`
 }
 
@@ -92,16 +99,22 @@ func chatCORSMiddleware(next http.Handler) http.Handler {
 // ensureDefaultAgentRooms retains the default project needed by registered agent conversations.
 // It never creates example agents, agent rooms or welcome messages.
 func (s *Server) ensureDefaultAgentRooms(ctx context.Context) {
+	s.defaultAgentRoomsOnce.Do(func() {
+		s.initDefaultAgentRooms(ctx)
+	})
+}
+
+func (s *Server) initDefaultAgentRooms(ctx context.Context) {
 	if s.projectStudioRepo == nil {
 		return
 	}
 
-	// 0. Ensure default project exists first so foreign key constraints on project_rooms pass
+	// 0. Ensure neutral default project placeholder exists for foreign key constraints on project_rooms
 	if s.db != nil {
 		_, _ = s.db.ExecContext(ctx, `
-			INSERT INTO projects (id, name, repo_url, default_branch, clone_status, project_type, created_at, updated_at)
-			VALUES ('default', 'Default', '', 'main', 'pending', 'custom', NOW(), NOW())
-			ON CONFLICT (id) DO NOTHING;
+			INSERT INTO projects (id, name, repo_url, default_branch, clone_status, project_type, is_archived, created_at, updated_at)
+			VALUES ('default', 'Default', '', '', 'pending', 'custom', TRUE, NOW(), NOW())
+			ON CONFLICT (id) DO UPDATE SET is_archived = TRUE, default_branch = '' WHERE projects.id = 'default' AND (projects.repo_url = '' OR projects.repo_url IS NULL);
 		`)
 	}
 	if s.projectRepo != nil {
@@ -110,7 +123,7 @@ func (s *Server) ensureDefaultAgentRooms(ctx context.Context) {
 				ID:            "default",
 				Name:          "Default",
 				RepoURL:       "",
-				DefaultBranch: "main",
+				DefaultBranch: "",
 				CloneStatus:   "pending",
 				ProjectType:   "custom",
 			})
@@ -127,8 +140,14 @@ func isLegacyInternalAgent(id string) bool {
 	case "", "agent_main", "agent_sm", "agent_dev", "agent_support", "agent_lifecycle", "agent_queued", db.AgentIDCuan:
 		return true
 	default:
-		return false
+		return strings.HasPrefix(id, "system:")
 	}
+}
+
+// isLegacyInternalAgentOrEmpty also treats a missing recipient as legacy, so a
+// conversation without an explicit agent resolves to the public identity.
+func isLegacyInternalAgentOrEmpty(id string) bool {
+	return strings.TrimSpace(id) == "" || isLegacyInternalAgent(id)
 }
 
 // ============================================================================
@@ -141,9 +160,11 @@ func isLegacyInternalAgent(id string) bool {
 
 // GET /api/v1/chat/conversations/{id}/messages
 func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r *http.Request) {
-	if s.accountOwner(w, r) == "" {
+	owner := s.authenticateOwner(w, r)
+	if owner == nil {
 		return
 	}
+	r = r.WithContext(auth.ContextWithOwner(r.Context(), owner))
 	convID := chi.URLParam(r, "id")
 	if convID == "" {
 		respondJSONError(w, http.StatusBadRequest, "conversation id is required")
@@ -171,9 +192,16 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 			Status:         "online",
 			ConversationID: resolved.RoomID,
 		}
-		if room, e := s.projectStudioRepo.GetRoomByID(r.Context(), resolved.RoomID); e == nil && room != nil && strings.HasPrefix(room.Topic, "agent-topic:") {
-			contact.ID = "topic_" + room.ID
-			contact.Name = room.Title
+		if strings.HasPrefix(resolved.RoomTopic, "agent-topic:") {
+			contact.ID = "topic_" + resolved.RoomID
+			contact.Name = resolved.RoomTitle
+			if s.projectStudioRepo != nil {
+				if rm, err := s.projectStudioRepo.GetRoomByID(r.Context(), resolved.RoomID); err == nil && rm != nil {
+					contact.ActorType = rm.ActorType
+					contact.ActorHandle = rm.ActorHandle
+					contact.CreatedByTaskID = rm.CreatedByTaskID
+				}
+			}
 		}
 	} else {
 		// Customer contact
@@ -190,11 +218,11 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 			product = sess.Product
 			guestUUID = sess.GuestUUID
 			email = sess.Email
-		} else if s.projectStudioRepo != nil {
-			if rm, err := s.projectStudioRepo.GetRoomByID(r.Context(), resolved.RoomID); err == nil && rm != nil {
-				name = rm.Title
-				product = rm.Topic
+		} else {
+			if resolved.RoomTitle != "" {
+				name = resolved.RoomTitle
 			}
+			product = resolved.RoomTopic
 		}
 
 		contactID := ""
@@ -220,7 +248,7 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 			Type:           "customer",
 			Name:           name,
 			Email:          email,
-			Avatar:         "👤",
+			Avatar:         "",
 			Status:         "online",
 			Product:        product,
 			GuestUUID:      guestUUID,
@@ -238,12 +266,6 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 			return
 		}
 	}
-	messages, err := s.getFormattedMessagesResult(r.Context(), resolved.RoomID, product)
-	if err != nil {
-		respondJSONError(w, 503, "Could not read Inbox history. Try again.")
-		return
-	}
-
 	limit := 50
 	if l := strings.TrimSpace(r.URL.Query().Get("limit")); l != "" {
 		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 {
@@ -262,31 +284,10 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 		beforeID = strings.TrimSpace(r.URL.Query().Get("before"))
 	}
 
-	hasMore := false
-	if limit > 0 && len(messages) > limit {
-		if beforeID != "" {
-			idx := -1
-			for i, m := range messages {
-				if m.UUID == beforeID || strconv.FormatInt(m.ID, 10) == beforeID {
-					idx = i
-					break
-				}
-			}
-			if idx > 0 {
-				start := idx - limit
-				if start < 0 {
-					start = 0
-				}
-				hasMore = start > 0
-				messages = messages[start:idx]
-			} else {
-				hasMore = false
-				messages = []ChatMessageDTO{}
-			}
-		} else {
-			hasMore = len(messages) > limit
-			messages = messages[len(messages)-limit:]
-		}
+	messages, hasMore, err := s.getFormattedMessagesResultPaged(r.Context(), resolved.RoomID, product, limit, beforeID, !resolved.IsAgent)
+	if err != nil {
+		respondJSONError(w, 503, "Could not read Inbox history. Try again.")
+		return
 	}
 
 	linked, err := s.inboxLinkedTasks(r.Context(), resolved.RoomID, requests)
@@ -294,12 +295,11 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 		respondJSONError(w, 503, "Could not read conversation tasks")
 		return
 	}
-	counts, err := s.readTaskCounts(r.Context())
+	c, err := s.readRoomTaskCounts(r.Context(), resolved.RoomID)
 	if err != nil {
 		respondJSONError(w, http.StatusServiceUnavailable, "Could not read conversation task progress")
 		return
 	}
-	c := counts.Rooms[resolved.RoomID]
 	activeTasks, reviewTasks, queuedTasks, doneTasks, failedTasks := c.Active, c.Review, c.Queued, c.Done, c.Failed
 	contact.TaskCount = c.Total
 	contact.ActiveTasks = activeTasks
@@ -308,6 +308,31 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 	contact.DoneTasks = doneTasks
 	contact.FailedTasks = failedTasks
 	contact.CanceledTasks = c.Canceled
+
+	visibleIDs := make(map[string]bool, len(messages))
+	for _, m := range messages {
+		if m.UUID != "" {
+			visibleIDs[m.UUID] = true
+		}
+	}
+	prunedRequests := make([]db.InboxRequest, len(requests))
+	copy(prunedRequests, requests)
+	for i := range prunedRequests {
+		q := &prunedRequests[i]
+		switch q.State {
+		case "completed":
+			// A reply the owner can still see keeps its steps: the detail drawer
+			// and the attribution line are the platform's record of what ran and
+			// which brain answered. Only history outside this page is pruned.
+			if !visibleIDs[q.MessageID] && !visibleIDs[q.ReplyID] {
+				q.Steps = nil
+			}
+		case "cancelled":
+			if !visibleIDs[q.MessageID] && !visibleIDs[q.ReplyID] {
+				q.Steps = nil
+			}
+		}
+	}
 
 	respondJSON(w, http.StatusOK, map[string]interface{}{
 		"tasks":           linked,
@@ -318,7 +343,7 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 		"done_tasks":      doneTasks,
 		"failed_tasks":    failedTasks,
 		"canceled_tasks":  c.Canceled,
-		"requests":        inboxRecoveryRequests(requests),
+		"requests":        inboxRecoveryRequests(prunedRequests),
 		"conversation_id": convID,
 		"room_id":         resolved.RoomID,
 		"contact":         contact,
@@ -412,30 +437,34 @@ func (s *Server) handleInternalSendConversationMessage(w http.ResponseWriter, r 
 		payload.ApproveMessageID = s.conversationalApprovalID(r.Context(), resolved.RoomID, text)
 	}
 	if payload.ApproveMessageID != "" {
-		if !resolved.IsAgent || len(payload.AttachmentIDs) > 0 {
-			respondJSONError(w, 400, "Approve a plan in an agent conversation without new attachments")
+		if !resolved.IsAgent && resolved.RoomID != "" && s.projectStudioRepo != nil {
+			if targetMsg, err := s.projectStudioRepo.GetMessageByID(r.Context(), payload.ApproveMessageID); err == nil && targetMsg != nil && targetMsg.RoomID == resolved.RoomID && targetMsg.AuthorType == "agent" {
+				s.resolveAgentFromMessageAuthor(r.Context(), targetMsg, &resolved)
+			}
+		}
+		if !resolved.IsAgent {
+			respondJSONError(w, 400, "Approve a plan in an agent conversation")
+			return
+		}
+		if len(payload.AttachmentIDs) > 0 {
+			respondJSONError(w, 400, "Approve a plan without new attachments")
 			return
 		}
 		plan, err := s.persistedInboxPlan(r.Context(), resolved.RoomID, ownerID, resolved.TargetAgentID, payload.ApproveMessageID)
 		if err != nil {
-			respondJSONError(w, 409, err.Error())
+			errMessage := err.Error()
+			if errors.Is(err, ErrInboxContinuationStale) || strings.Contains(errMessage, "This recommendation is no longer current") {
+				errMessage = "This recommendation is no longer current. Check the latest task result before approving."
+			}
+			respondJSONError(w, 409, errMessage)
 			return
 		}
 		payload.RequestID = delegationMessageID("approve-plan:" + resolved.RoomID + ":" + plan.MessageID)
 		decisionText := "Approved: " + plan.Plan.Title
 		if payload.PlanAction == "defer" {
-			messages, err := s.projectStudioRepo.ListMessagesByRoomID(r.Context(), resolved.RoomID)
-			if err != nil {
-				respondJSONError(w, 503, "Could not verify the plan status")
+			if plan.AlreadyApproved {
+				respondJSONError(w, 409, "This plan is already approved. Use its work controls to stop active execution.")
 				return
-			}
-			for _, m := range messages {
-				if m.AuthorType == "user" {
-					if decision := decodeApprovedInboxPlan(m.Content); decision != nil && decision.MessageID == plan.MessageID {
-						respondJSONError(w, 409, "This plan is already approved. Use its work controls to stop active execution.")
-						return
-					}
-				}
 			}
 
 			payload.RequestID = delegationMessageID("defer-plan:" + resolved.RoomID + ":" + plan.MessageID)
@@ -497,7 +526,7 @@ func (s *Server) handleInternalSendConversationMessage(w http.ResponseWriter, r 
 			q = item
 		}
 	}
-	messages := s.getFormattedMessages(r.Context(), q.RoomID, "")
+	messages := s.getFormattedMessages(r.Context(), q.RoomID, "", !resolved.IsAgent)
 	response := map[string]any{"request": q}
 	for _, m := range messages {
 		if m.UUID == q.MessageID {
@@ -578,6 +607,7 @@ func ClassifyMessageContext(msg string) ChatContextRole {
 
 // extractMentionHandle finds the first @handle mention in the message, e.g. "@dev" -> "@dev".
 func extractMentionHandle(msg string) string {
+	msg, _ = decodeAttachmentMessage(msg)
 	parts := strings.Fields(msg)
 	for _, p := range parts {
 		clean := strings.Trim(p, ",!?:;\"'()[]{}")
@@ -611,9 +641,22 @@ func safeInboxProviderFailure(ctxErr error, raw string) string {
 	if strings.Contains(lower, "user location is not supported for the api use") {
 		return "The provider rejected AI execution from this environment because of a location restriction. Google sign-in may still be saved. Your message is saved; signing in again will not resolve this restriction. No automatic retry was started."
 	}
-	if strings.Contains(lower, "quota") || strings.Contains(lower, "429") || strings.Contains(lower, "resource_exhausted") {
+	// A credit/billing refusal is a quota failure even when the endpoint never
+	// says "quota" and never returns 429. OpenRouter-compatible routers answer
+	// an unaffordable request with 402 "insufficient credits", and a harness
+	// that prints that line on stderr used to fall through to the generic
+	// "provider could not reply": the pool then kept the broke brain as the
+	// healthy route instead of cooling it down and failing over.
+	creditFailure := isInboxCreditFailure(lower)
+	if strings.Contains(lower, "quota") || strings.Contains(lower, "429") || strings.Contains(lower, "resource_exhausted") || creditFailure {
 		if dur, resetStr, ok := agent.ParseProviderQuotaResetDuration(raw); ok && dur > 0 {
 			return fmt.Sprintf("Provider quota is limited (Resets in %s). Your message is saved. Wait for the quota to reset; accounts will not be switched automatically.", resetStr)
+		}
+		if creditFailure {
+			// An empty balance does not reset itself: the honest instruction is a
+			// top-up, not waiting for a window to roll over. The "Provider quota is
+			// limited" prefix is kept so route failover still classifies it.
+			return "Provider quota is limited. The provider's credit balance is empty, so this account cannot answer until it is topped up. Your message is saved."
 		}
 		return "Provider quota is limited. Your message is saved. Wait for the quota to reset; accounts will not be switched automatically."
 	}
@@ -626,3 +669,144 @@ func safeInboxProviderFailure(ctxErr error, raw string) string {
 // Note: customerAttachmentBaseURL, isCustomerRoom, splitCustomerReplyDraft,
 // getFormattedMessages, and triage helpers are moved to chat_formatting.go.
 
+func isOwnerEditableInboxMessage(msg *db.ProjectMessage, isCustomer bool) bool {
+	if msg == nil || msg.AuthorType == "agent" || msg.AuthorType == "system" {
+		return false
+	}
+	if isCustomer {
+		return msg.AuthorID == "operator_user" || msg.AuthorName == "You" || msg.AuthorName == "Owner"
+	}
+	return msg.AuthorType == "user"
+}
+
+func (s *Server) resolveOwnedInboxMessage(w http.ResponseWriter, r *http.Request) (*http.Request, ResolvedConversation, *db.ProjectMessage, bool) {
+	owner := s.authenticateOwner(w, r)
+	if owner == nil {
+		return r, ResolvedConversation{}, nil, false
+	}
+	r = r.WithContext(auth.ContextWithOwner(r.Context(), owner))
+
+	convID := strings.TrimSpace(chi.URLParam(r, "id"))
+	msgID := strings.TrimSpace(chi.URLParam(r, "messageID"))
+	if convID == "" || msgID == "" {
+		respondJSONError(w, http.StatusBadRequest, "conversation id and message id are required")
+		return r, ResolvedConversation{}, nil, false
+	}
+	if !db.IsValidUUID(msgID) {
+		respondJSONError(w, http.StatusBadRequest, "invalid message id")
+		return r, ResolvedConversation{}, nil, false
+	}
+	if s.projectStudioRepo == nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "inbox storage is not configured")
+		return r, ResolvedConversation{}, nil, false
+	}
+
+	resolved := s.resolveConversationContext(r.Context(), convID, "")
+	msg, err := s.projectStudioRepo.GetMessageByID(r.Context(), msgID)
+	if err != nil {
+		if errors.Is(err, db.ErrMessageNotFound) {
+			respondJSONError(w, http.StatusNotFound, "message not found")
+			return r, resolved, nil, false
+		}
+		respondJSONError(w, http.StatusInternalServerError, "failed to load message")
+		return r, resolved, nil, false
+	}
+	if msg.RoomID != resolved.RoomID {
+		respondJSONError(w, http.StatusNotFound, "message not found")
+		return r, resolved, nil, false
+	}
+	if !isOwnerEditableInboxMessage(msg, !resolved.IsAgent) {
+		respondJSONError(w, http.StatusForbidden, "only your own messages can be modified")
+		return r, resolved, nil, false
+	}
+	return r, resolved, msg, true
+}
+
+// PATCH /api/v1/chat/conversations/{id}/messages/{messageID}
+func (s *Server) handleUpdateInboxMessage(w http.ResponseWriter, r *http.Request) {
+	r, resolved, msg, ok := s.resolveOwnedInboxMessage(w, r)
+	if !ok {
+		return
+	}
+
+	var payload struct {
+		Content string `json:"content"`
+		Message string `json:"message"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	newText := strings.TrimSpace(payload.Content)
+	if newText == "" {
+		newText = strings.TrimSpace(payload.Message)
+	}
+	if newText == "" {
+		respondJSONError(w, http.StatusBadRequest, "message content is required")
+		return
+	}
+
+	_, attIDs := decodeAttachmentMessage(msg.Content)
+	if len(attIDs) > 0 {
+		msg.Content = encodeAttachmentMessage(newText, attIDs)
+	} else {
+		msg.Content = newText
+	}
+
+	if err := s.projectStudioRepo.UpdateMessage(r.Context(), msg); err != nil {
+		if errors.Is(err, db.ErrMessageNotFound) {
+			respondJSONError(w, http.StatusNotFound, "message not found")
+			return
+		}
+		respondJSONError(w, http.StatusInternalServerError, "failed to update message")
+		return
+	}
+
+	s.publishInbox(resolved.RoomID)
+
+	formatted, err := s.getFormattedMessagesResult(r.Context(), resolved.RoomID, "", !resolved.IsAgent)
+	if err == nil {
+		for _, dto := range formatted {
+			if dto.UUID == msg.ID {
+				respondJSON(w, http.StatusOK, dto)
+				return
+			}
+		}
+	}
+
+	respondJSON(w, http.StatusOK, ChatMessageDTO{
+		UUID:       msg.ID,
+		RoomID:     msg.RoomID,
+		AuthorType: msg.AuthorType,
+		AuthorID:   msg.AuthorID,
+		AuthorName: msg.AuthorName,
+		Message:    newText,
+		Content:    newText,
+		CreatedAt:  msg.CreatedAt,
+		UpdatedAt:  msg.UpdatedAt,
+		Edited:     true,
+	})
+}
+
+// DELETE /api/v1/chat/conversations/{id}/messages/{messageID}
+func (s *Server) handleDeleteInboxMessage(w http.ResponseWriter, r *http.Request) {
+	r, resolved, msg, ok := s.resolveOwnedInboxMessage(w, r)
+	if !ok {
+		return
+	}
+
+	if err := s.projectStudioRepo.DeleteMessage(r.Context(), msg.ID); err != nil {
+		if errors.Is(err, db.ErrMessageNotFound) {
+			respondJSONError(w, http.StatusNotFound, "message not found")
+			return
+		}
+		respondJSONError(w, http.StatusInternalServerError, "failed to delete message")
+		return
+	}
+
+	s.publishInbox(resolved.RoomID)
+	respondJSON(w, http.StatusOK, map[string]any{
+		"status": "deleted",
+		"id":     msg.ID,
+	})
+}

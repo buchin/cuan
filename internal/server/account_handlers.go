@@ -15,17 +15,49 @@ import (
 
 var fetchSettingsModelUsage = agent.FetchAccountModelUsage
 
-func (s *Server) accountOwner(w http.ResponseWriter, r *http.Request) string {
+func (s *Server) authenticateOwner(w http.ResponseWriter, r *http.Request) *auth.Owner {
 	if s.authSvc == nil {
 		respondJSONError(w, 503, "Owner authentication is unavailable")
-		return ""
+		return nil
 	}
 	owner, err := s.authSvc.ValidateToken(r.Context(), auth.ExtractToken(r))
 	if err != nil {
 		respondJSONError(w, 401, "Masuk ke Cuan terlebih dahulu")
+		return nil
+	}
+	return owner
+}
+
+func (s *Server) accountOwner(w http.ResponseWriter, r *http.Request) string {
+	owner := s.authenticateOwner(w, r)
+	if owner == nil {
 		return ""
 	}
 	return owner.ID
+}
+
+// sanitizeAccounts returns account copies safe to send to a client: the encrypted
+// key never leaves the server, only its masked hint does. Doing it in one place
+// keeps every account response consistent instead of relying on each handler.
+func sanitizeAccounts(accounts []*agent.ProviderAccount) []*agent.ProviderAccount {
+	out := make([]*agent.ProviderAccount, 0, len(accounts))
+	for _, a := range accounts {
+		if a == nil {
+			continue
+		}
+		copied := *a
+		copied.EncryptedAPIKey = ""
+		copied.OwnerID = ""
+		out = append(out, &copied)
+	}
+	return out
+}
+
+func sanitizeAccount(a *agent.ProviderAccount) *agent.ProviderAccount {
+	if a == nil {
+		return nil
+	}
+	return sanitizeAccounts([]*agent.ProviderAccount{a})[0]
 }
 
 func (s *Server) handleListProviderAccounts(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +70,7 @@ func (s *Server) handleListProviderAccounts(w http.ResponseWriter, r *http.Reque
 		respondJSONError(w, 500, "Could not load accounts")
 		return
 	}
-	respondJSON(w, 200, map[string]any{"accounts": accounts})
+	respondJSON(w, 200, map[string]any{"accounts": sanitizeAccounts(accounts)})
 }
 func (s *Server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)
@@ -57,7 +89,7 @@ func (s *Server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Requ
 		respondJSONError(w, 400, "Could not create the account. Enter a name of up to 100 characters.")
 		return
 	}
-	respondJSON(w, 201, map[string]any{"account": a})
+	respondJSON(w, 201, map[string]any{"account": sanitizeAccount(a)})
 }
 func (s *Server) handleProviderAccountAuthInit(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)
@@ -113,7 +145,7 @@ func (s *Server) handleProviderAccountAuthCode(w http.ResponseWriter, r *http.Re
 		return
 	}
 	// Successful exchange and provider availability are distinct; quota never discards login.
-	respondJSON(w, 200, map[string]any{"account": a, "credentials_saved": a.CredentialsPresent})
+	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(a), "credentials_saved": a.CredentialsPresent})
 }
 func (s *Server) handleVerifyProviderAccount(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)
@@ -142,7 +174,7 @@ func (s *Server) handleVerifyProviderAccount(w http.ResponseWriter, r *http.Requ
 		respondJSONError(w, 404, "Account is unavailable for verification")
 		return
 	}
-	respondJSON(w, 200, map[string]any{"account": a})
+	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(a)})
 }
 
 func (s *Server) handleProviderAccountFailover(w http.ResponseWriter, r *http.Request) {
@@ -190,7 +222,7 @@ func (s *Server) handleProviderAccountFailover(w http.ResponseWriter, r *http.Re
 			respondJSONError(w, 409, err.Error())
 			return
 		}
-		respondJSON(w, 200, map[string]any{"account": updated})
+		respondJSON(w, 200, map[string]any{"account": sanitizeAccount(updated)})
 		return
 	}
 	if !*req.Enabled {
@@ -199,29 +231,43 @@ func (s *Server) handleProviderAccountFailover(w http.ResponseWriter, r *http.Re
 			respondJSONError(w, 409, "Could not update backup account settings")
 			return
 		}
-		respondJSON(w, 200, map[string]any{"account": profile})
+		respondJSON(w, 200, map[string]any{"account": sanitizeAccount(profile)})
 		return
 	}
 	if s.agentRepo == nil {
 		respondJSONError(w, 503, "Agent list is unavailable")
 		return
 	}
-	registered, err := s.agentRepo.GetAgentByID(r.Context(), profile.AgentID)
-	isCuanFacade := err == nil && registered != nil && (registered.ID == db.AgentIDCuan || registered.Name == db.DefaultAgentHandle || registered.Name == "@cuan")
-	if err != nil || registered == nil || (!isCuanFacade && registered.ConnectionID != profile.ConnectionID) {
-		respondJSONError(w, 409, "Account connection does not match its agent")
-		return
-	}
-	if _, err := s.ownedAgentProfileHome(r.Context(), owner, registered); err != nil {
-		respondJSONError(w, 409, "Account connection is unavailable")
-		return
+	// A brain with its own persona must still prove that persona is intact. A brain
+	// without one — every API-key brain — has no connection to compare, and its
+	// route eligibility is decided per agent when routes are built. Requiring a
+	// binding here refused every enable attempt with 409 while the disable path
+	// succeeded, so the checkbox could only ever be turned off.
+	if profile.AgentID != "" || profile.ConnectionID != "" {
+		registered, err := s.agentRepo.GetAgentByID(r.Context(), profile.AgentID)
+		isCuanFacade := err == nil && registered != nil && (registered.ID == db.AgentIDCuan || registered.Name == db.DefaultAgentHandle || registered.Name == "@cuan")
+		if err != nil || registered == nil || (!isCuanFacade && registered.ConnectionID != profile.ConnectionID) {
+			respondJSONError(w, 409, "Account connection does not match its agent")
+			return
+		}
+		if _, err := s.ownedAgentProfileHome(r.Context(), owner, registered); err != nil {
+			respondJSONError(w, 409, "Account connection is unavailable")
+			return
+		}
 	}
 	profile, err = setPolicy(owner, id, *req.Enabled)
 	if err != nil {
-		respondJSONError(w, 409, "Could not update backup account settings")
+		// Surface the reason when it is actionable ("choose a fallback model
+		// first"): a generic message left the owner with a rejected toggle and no
+		// hint about what to do.
+		message := err.Error()
+		if message == "" {
+			message = "Could not update backup account settings"
+		}
+		respondJSONError(w, 409, message)
 		return
 	}
-	respondJSON(w, 200, map[string]any{"account": profile})
+	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(profile)})
 }
 
 func (s *Server) handleProviderAccountUsage(w http.ResponseWriter, r *http.Request) {
@@ -261,7 +307,8 @@ func (s *Server) handleDeleteProviderAccount(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	id := chi.URLParam(r, "accountID")
-	if err := agent.DeleteProviderAccount(owner, id); err != nil {
+	force := r.URL.Query().Get("force") == "true"
+	if err := agent.DeleteProviderAccount(owner, id, force); err != nil {
 		if errors.Is(err, agent.ErrAccountBusy) {
 			respondJSONError(w, http.StatusConflict, "This AI account is in use. Wait for its active work to finish, then disconnect.")
 		} else if errors.Is(err, agent.ErrAccountNotFound) {
@@ -290,6 +337,11 @@ func (s *Server) handleUpdateProviderAccountSettings(w http.ResponseWriter, r *h
 	var input struct {
 		Label string `json:"label"`
 		Model string `json:"model_id"`
+		// An API-key brain can point somewhere else: a new key or a different
+		// gateway is a normal edit, not a reconnect. Both are optional so the model
+		// picker keeps working without touching the credential.
+		APIKey  *string `json:"api_key,omitempty"`
+		BaseURL *string `json:"base_url,omitempty"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input) != nil {
 		respondJSONError(w, 400, "Enter valid brain settings")
@@ -300,6 +352,14 @@ func (s *Server) handleUpdateProviderAccountSettings(w http.ResponseWriter, r *h
 		respondJSONError(w, 400, err.Error())
 		return
 	}
+	if input.APIKey != nil || input.BaseURL != nil {
+		changed, credErr := agent.UpdateBYOKCredential(owner, id, input.APIKey, input.BaseURL)
+		if credErr != nil {
+			respondJSONError(w, 400, credErr.Error())
+			return
+		}
+		updated = changed
+	}
 	if updated.State == "quota_limited" && updated.ModelID != "" {
 		usage := fetchSettingsModelUsage(r.Context(), owner, id)
 		updated, err = agent.ReconcileSelectedModelQuota(owner, id, usage)
@@ -308,5 +368,5 @@ func (s *Server) handleUpdateProviderAccountSettings(w http.ResponseWriter, r *h
 			return
 		}
 	}
-	respondJSON(w, 200, map[string]any{"account": updated})
+	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(updated)})
 }

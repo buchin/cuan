@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -26,6 +27,16 @@ func (s *Service) ReconcileLocalTask(ctx context.Context, taskID, attemptID stri
 	}
 	return nil
 }
+// IsDedicatedTerminalTitle reports whether a task title identifies an interactive
+// project/brain terminal session rather than an automated runner task.
+func IsDedicatedTerminalTitle(title string) bool {
+	clean := strings.TrimSpace(title)
+	return strings.HasPrefix(clean, "Terminal ·") ||
+		strings.HasPrefix(clean, "Terminal -") ||
+		strings.HasPrefix(clean, "Terminal:") ||
+		strings.HasPrefix(clean, "Terminal·")
+}
+
 func (s *DBStore) ReconcileLocalTask(ctx context.Context, taskID, attemptID string) error {
 	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
@@ -35,13 +46,17 @@ func (s *DBStore) ReconcileLocalTask(ctx context.Context, taskID, attemptID stri
 	if _, e = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "task:"+taskID); e != nil {
 		return e
 	}
-	var id, status string
-	e = tx.QueryRowContext(ctx, `SELECT id,status FROM task_attempts WHERE task_id=$1 ORDER BY created_at DESC,id DESC LIMIT 1`, taskID).Scan(&id, &status)
+	var id, status, title string
+	e = tx.QueryRowContext(ctx, `SELECT a.id, a.status, t.title FROM task_attempts a JOIN tasks t ON t.id = a.task_id WHERE a.task_id=$1 ORDER BY a.created_at DESC, a.id DESC LIMIT 1`, taskID).Scan(&id, &status, &title)
 	if e == sql.ErrNoRows {
 		return nil
 	}
 	if e != nil {
 		return e
+	}
+	if IsDedicatedTerminalTitle(title) {
+		// Dedicated interactive terminals remain in 'doing' and never transition to 'done' or 'review' via ReconcileLocalTask
+		return tx.Commit()
 	}
 	if id != attemptID || status == "running" || status == "queued" {
 		return nil
@@ -65,10 +80,9 @@ func (s *DBStore) ReconcileLocalTask(ctx context.Context, taskID, attemptID stri
 			}
 		}
 	}
-	// A cancelled task returns to the queue, so an interrupted attempt may find
-	// the board in backlog rather than doing. An unknown outcome must still be
-	// surfaced instead of silently leaving the task looking runnable.
-	result, e := tx.ExecContext(ctx, `UPDATE tasks SET status=$2,updated_at=NOW() WHERE id=$1 AND status IN ('doing','backlog')`, taskID, board)
+	// A cancelled task may still have a later attempt run; an interrupted attempt
+	// must still be surfaced instead of silently leaving the task in an unblocked state.
+	result, e := tx.ExecContext(ctx, `UPDATE tasks SET status=$2,updated_at=NOW() WHERE id=$1 AND status IN ('doing','backlog','cancelled')`, taskID, board)
 	if e != nil {
 		return e
 	}
@@ -102,10 +116,12 @@ func (s *MemoryStore) ReconcileLocalTask(ctx context.Context, taskID, attemptID 
 	if !ok {
 		return ErrTaskNotFound
 	}
-	// A cancelled task returns to the queue, so an interrupted attempt may find
-	// the board in backlog rather than doing. An unknown outcome must still be
-	// surfaced instead of silently leaving the task looking runnable.
-	if t.Status != TaskStatusDoing && t.Status != TaskStatusBacklog {
+	if IsDedicatedTerminalTitle(t.Title) {
+		return nil
+	}
+	// A cancelled task may still have a later attempt run; an interrupted attempt
+	// must still be surfaced instead of silently leaving the task in an unblocked state.
+	if t.Status != TaskStatusDoing && t.Status != TaskStatusBacklog && t.Status != TaskStatusCancelled {
 		return nil
 	}
 	t.UpdatedAt = time.Now().UTC()

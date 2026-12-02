@@ -10,6 +10,7 @@ import (
 	"time"
 
 	cuanDB "github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 )
@@ -93,8 +94,7 @@ func TestCuanRunnerDispatcherCutover_AttemptQueuedAndClaimed(t *testing.T) {
 
 	// 2. cuan-runner daemon claims the queued attempt from the database queue
 	claimResp, err := srv.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{
-		RunnerID:        "cuan-runner",
-		SupportedAgents: []string{"agy", "worker-runner"},
+		RunnerID: "cuan-runner",
 	}, 30*time.Second)
 	if err != nil {
 		t.Fatalf("runnerSvc.Claim failed: %v", err)
@@ -133,11 +133,24 @@ func TestTaskLaunchQueue_CutoverToCuanRunner(t *testing.T) {
 
 	instructions := "Verify task_launch_queue cuts over to cuan-runner"
 	taskID := "task-launch-cuan-runner"
+	projID := "proj_cutover"
+	if srv.projectSvc != nil && srv.projectSvc.Store() != nil {
+		_ = srv.projectSvc.Store().CreateProject(ctx, &project.Project{
+			ID:   projID,
+			Name: "Cutover Project",
+		})
+	}
+	if srv.projectRepo != nil {
+		_ = srv.projectRepo.CreateProject(ctx, &cuanDB.Project{
+			ID:   projID,
+			Name: "Cutover Project",
+		})
+	}
 	_ = srv.taskSvc.Store().CreateTask(ctx, &task.Task{
 		ID:              taskID,
 		Title:           "Launch Queue Task",
 		Instructions:    instructions,
-		ProjectID:       "default",
+		ProjectID:       projID,
 		SourceRoomID:    roomID,
 		SourceMessageID: msgID,
 	})
@@ -151,7 +164,7 @@ func TestTaskLaunchQueue_CutoverToCuanRunner(t *testing.T) {
 
 	savedLaunch, err := srv.taskSvc.SaveLaunch(ctx, task.TaskLaunch{
 		TaskID:           taskID,
-		ProjectID:        "default",
+		ProjectID:        projID,
 		RequestID:        reqID,
 		OwnerID:          "owner",
 		RoomID:           roomID,

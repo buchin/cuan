@@ -82,6 +82,18 @@ func (c *Client) PrepareTaskWorkspace(ctx context.Context, cfg WorkspaceConfig) 
 	if workspacesBase == "" {
 		workspacesBase = filepath.Join("data", "workspaces")
 	}
+	if err := os.MkdirAll(workspacesBase, 0755); err != nil {
+		return nil, fmt.Errorf("create workspaces base dir: %w", err)
+	}
+	ensureLiveWorkingDir(workspacesBase, cfg.BaseRepoDir, os.TempDir(), "/")
+	if absBase, err := filepath.Abs(workspacesBase); err == nil {
+		workspacesBase = absBase
+	}
+	if cfg.BaseRepoDir != "" {
+		if absRepo, err := filepath.Abs(cfg.BaseRepoDir); err == nil {
+			cfg.BaseRepoDir = absRepo
+		}
+	}
 
 	// Proactively prune stale and excess workspaces to prevent disk space exhaustion
 	_, _ = c.PruneStaleWorkspaces(workspacesBase, 24*time.Hour, cfg.TaskID, 5)
@@ -100,6 +112,14 @@ func (c *Client) PrepareTaskWorkspace(ctx context.Context, cfg WorkspaceConfig) 
 
 	gitDir := filepath.Join(workspacePath, ".git")
 	if _, err := os.Stat(gitDir); err == nil {
+		// An empty 0-commit workspace left over from an uninitialized base repo
+		// should be replaced when a populated base or remote source is available.
+		hasRemoteOrBase := cfg.RemoteURL != "" || (cfg.BaseRepoDir != "" && c.hasCommits(ctx, cfg.BaseRepoDir))
+		if !c.hasCommits(ctx, workspacePath) && c.isWorktreeClean(ctx, workspacePath) && hasRemoteOrBase {
+			_ = os.RemoveAll(workspacePath)
+		}
+	}
+	if _, err := os.Stat(gitDir); err == nil {
 		ws.BaseRef, err = c.bindWorkspaceBase(ctx, cfg.BaseRepoDir, workspacePath, defaultBranch)
 		if err != nil {
 			return nil, err
@@ -111,6 +131,19 @@ func (c *Client) PrepareTaskWorkspace(ctx context.Context, cfg WorkspaceConfig) 
 		// reset, clean, delete the workspace, or rewind the task branch.
 		if err := c.checkoutRetainedTaskBranch(ctx, workspacePath, branchName, ws.BaseCommit); err != nil {
 			return nil, err
+		}
+		// If the retained task branch does not contain the newly pinned project baseline,
+		// and the worktree is clean, reconcile them so the workspace is on the latest baseline.
+		if ws.BaseCommit != "" {
+			if contained, _ := c.CommitContained(ctx, workspacePath, ws.BaseCommit, "HEAD"); !contained {
+				if head, err := c.GetLatestCommitSHA(ctx, workspacePath); err == nil && IsCommitHash(head) {
+					if clean, err := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "status", "--porcelain").Output(); err == nil && len(bytes.TrimSpace(clean)) == 0 {
+						if reconciled, rErr := c.ReconcileCommits(ctx, workspacePath, head, ws.BaseCommit, fmt.Sprintf("Reconcile retained task branch %s with updated project baseline %s", branchName, ws.BaseCommit[:8])); rErr == nil && IsCommitHash(reconciled) {
+							_ = exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "reset", "--hard", reconciled).Run()
+						}
+					}
+				}
+			}
 		}
 		if err := c.configureWorkspaceGitIdentity(workspacePath, authorName, authorEmail); err != nil {
 			return nil, err
@@ -135,10 +168,16 @@ func (c *Client) PrepareTaskWorkspace(ctx context.Context, cfg WorkspaceConfig) 
 	// without a second remote download or a separate copy of the common object store.
 	baseGitDir := filepath.Join(cfg.BaseRepoDir, ".git")
 	if cfg.BaseRepoDir != "" {
-		if fi, err := os.Stat(baseGitDir); err == nil && (fi.IsDir() || fi.Mode().IsRegular()) {
-			cloneCmd := exec.CommandContext(ctx, c.gitBinary, "clone", "--local", cfg.BaseRepoDir, workspacePath)
+		if fi, err := os.Stat(baseGitDir); err == nil && (fi.IsDir() || fi.Mode().IsRegular()) && (c.hasCommits(ctx, cfg.BaseRepoDir) || cfg.RemoteURL == "") {
+			_ = os.RemoveAll(workspacePath)
+			cloneCmd := exec.CommandContext(ctx, c.gitBinary, "-c", "core.hooksPath=/dev/null", "clone", "--local", cfg.BaseRepoDir, workspacePath)
+			cloneCmd.Dir = workspacesBase
+			cloneCmd.Env = verificationGitEnvironment()
 			if out, err := cloneCmd.CombinedOutput(); err != nil {
-				return nil, fmt.Errorf("local clone from base repo failed: %s", string(out))
+				_ = os.RemoveAll(workspacePath)
+				if cfg.RemoteURL == "" {
+					return nil, fmt.Errorf("local clone from base repo failed: %s", string(out))
+				}
 			}
 		}
 	}
@@ -146,15 +185,22 @@ func (c *Client) PrepareTaskWorkspace(ctx context.Context, cfg WorkspaceConfig) 
 	// If workspace wasn't cloned from BaseRepoDir, clone from RemoteURL or init
 	if _, err := os.Stat(gitDir); os.IsNotExist(err) {
 		if cfg.RemoteURL != "" {
-			cloneCmd := exec.CommandContext(ctx, c.gitBinary, "clone", "--quiet", cfg.RemoteURL, workspacePath)
+			_ = os.RemoveAll(workspacePath)
+			cloneCmd := exec.CommandContext(ctx, c.gitBinary, "-c", "core.hooksPath=/dev/null", "clone", "--quiet", cfg.RemoteURL, workspacePath)
+			cloneCmd.Dir = workspacesBase
+			cloneCmd.Env = verificationGitEnvironment()
 			if out, err := cloneCmd.CombinedOutput(); err != nil {
+				_ = os.RemoveAll(workspacePath)
 				return nil, fmt.Errorf("remote clone failed: %s", string(out))
 			}
 		} else {
 			// Fallback: init empty repo with default branch
 			_ = os.MkdirAll(workspacePath, 0755)
 			initCmd := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "init", "-b", defaultBranch)
+			initCmd.Dir = workspacePath
+			initCmd.Env = verificationGitEnvironment()
 			if out, err := initCmd.CombinedOutput(); err != nil {
+				_ = os.RemoveAll(workspacePath)
 				return nil, fmt.Errorf("git init failed: %s", string(out))
 			}
 		}
@@ -213,22 +259,66 @@ func (c *Client) pinWorkspaceBase(ctx context.Context, ws *TaskWorkspace) error 
 	return nil
 }
 
+func (c *Client) hasCommits(ctx context.Context, repoDir string) bool {
+	if repoDir == "" {
+		return false
+	}
+	return exec.CommandContext(ctx, c.gitBinary, "-C", repoDir, "rev-parse", "--verify", "HEAD^{commit}").Run() == nil
+}
+
+func (c *Client) isWorktreeClean(ctx context.Context, repoDir string) bool {
+	out, err := exec.CommandContext(ctx, c.gitBinary, "-C", repoDir, "status", "--porcelain").Output()
+	return err == nil && len(bytes.TrimSpace(out)) == 0
+}
+func isGitIndexLockContention(msg string) bool {
+	return strings.Contains(msg, "index.lock") && (strings.Contains(msg, "File exists") || strings.Contains(msg, "locked") || strings.Contains(msg, "Unable to create"))
+}
+
+// executeGitWithRetry executes a git command, retrying with backoff if .git/index.lock contention is detected.
+func executeGitWithRetry(ctx context.Context, cmdFn func() *exec.Cmd, maxRetries int, delay time.Duration) ([]byte, error) {
+	var lastErr error
+	var lastOut []byte
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		cmd := cmdFn()
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			return out, nil
+		}
+		lastErr = err
+		lastOut = out
+		if isGitIndexLockContention(string(out)) && attempt < maxRetries {
+			select {
+			case <-ctx.Done():
+				return lastOut, ctx.Err()
+			case <-time.After(delay):
+				continue
+			}
+		}
+		break
+	}
+	return lastOut, lastErr
+}
+
 // checkoutRetainedTaskBranch never rewinds an existing branch or discards files.
 func (c *Client) checkoutRetainedTaskBranch(ctx context.Context, dir, branch, baseRef string) error {
-	current, err := exec.CommandContext(ctx, c.gitBinary, "-C", dir, "symbolic-ref", "--quiet", "--short", "HEAD").Output()
+	currentCmd := exec.CommandContext(ctx, c.gitBinary, "-C", dir, "symbolic-ref", "--quiet", "--short", "HEAD")
+	currentCmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	current, err := currentCmd.Output()
 	if err == nil && strings.TrimSpace(string(current)) == branch {
 		return nil // Also preserve an in-progress merge/index on this branch.
 	}
 	args := []string{"-C", dir, "checkout"}
-	local := exec.CommandContext(ctx, c.gitBinary, "-C", dir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
-	if err := local.Run(); err == nil {
+	localCmd := exec.CommandContext(ctx, c.gitBinary, "-C", dir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch)
+	localCmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+	if err := localCmd.Run(); err == nil {
 		args = append(args, branch)
 	} else {
 		if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
 			return errors.New("retained workspace branch could not be inspected; saved files were preserved")
 		}
-		remote := exec.CommandContext(ctx, c.gitBinary, "-C", dir, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+branch)
-		if err := remote.Run(); err == nil {
+		remoteCmd := exec.CommandContext(ctx, c.gitBinary, "-C", dir, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+branch)
+		remoteCmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+		if err := remoteCmd.Run(); err == nil {
 			args = append(args, "-b", branch, "--track", "origin/"+branch)
 		} else {
 			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
@@ -240,8 +330,13 @@ func (c *Client) checkoutRetainedTaskBranch(ctx context.Context, dir, branch, ba
 			}
 		}
 	}
-	if err := exec.CommandContext(ctx, c.gitBinary, args...).Run(); err != nil {
-		return errors.New("task branch checkout needs reconciliation; saved files, commits and conflicts were preserved")
+	if out, err := executeGitWithRetry(ctx, func() *exec.Cmd {
+		cmd := exec.CommandContext(ctx, c.gitBinary, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+		return cmd
+	}, 2, 250*time.Millisecond); err != nil {
+		return fmt.Errorf("task branch checkout needs reconciliation; saved files, commits and conflicts were preserved: %s", string(out))
 	}
 	return nil
 }
@@ -377,14 +472,25 @@ func (c *Client) linkWorkspaceDependencies(workspacePath, baseRepoDir string) {
 // CommitChanges stages all changes in workspace and commits with configured author identity.
 // Returns the commit SHA, or empty string if there are no changes.
 func (c *Client) CommitChanges(ctx context.Context, workspacePath, message, authorName, authorEmail string) (string, error) {
-	// Stage all changes
-	addCmd := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "add", "-A")
-	if out, err := addCmd.CombinedOutput(); err != nil {
+	// Cuan writes harness config into every workspace it runs. Keep that
+	// plumbing out of the user's commit instead of staging it with everything
+	// else; a task must never publish platform internals to a client repo.
+	if err := c.excludeHarnessWorkspaceFiles(ctx, workspacePath); err != nil {
+		return "", err
+	}
+
+	// Stage all changes with index lock retry resilience
+	if out, err := executeGitWithRetry(ctx, func() *exec.Cmd {
+		cmd := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "add", "-A")
+		cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
+		return cmd
+	}, 2, 250*time.Millisecond); err != nil {
 		return "", fmt.Errorf("git add: %s", string(out))
 	}
 
 	// Check if there are changes to commit
 	statusCmd := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "status", "--porcelain")
+	statusCmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 	statusOut, err := statusCmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("git status: %w", err)
@@ -403,19 +509,22 @@ func (c *Client) CommitChanges(ctx context.Context, workspacePath, message, auth
 	}
 
 	authorFlag := fmt.Sprintf("%s <%s>", authorName, authorEmail)
-	commitCmd := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "commit", "-m", message, "--author", authorFlag)
 
-	// Ensure author/committer env variables are preserved
+	// Ensure author/committer env variables and GIT_OPTIONAL_LOCKS are preserved
 	env := os.Environ()
 	env = append(env,
+		"GIT_OPTIONAL_LOCKS=0",
 		"GIT_AUTHOR_NAME="+authorName,
 		"GIT_AUTHOR_EMAIL="+authorEmail,
 		"GIT_COMMITTER_NAME="+authorName,
 		"GIT_COMMITTER_EMAIL="+authorEmail,
 	)
-	commitCmd.Env = env
 
-	if out, err := commitCmd.CombinedOutput(); err != nil {
+	if out, err := executeGitWithRetry(ctx, func() *exec.Cmd {
+		cmd := exec.CommandContext(ctx, c.gitBinary, "-C", workspacePath, "commit", "-m", message, "--author", authorFlag)
+		cmd.Env = env
+		return cmd
+	}, 2, 250*time.Millisecond); err != nil {
 		return "", fmt.Errorf("git commit: %s", string(out))
 	}
 
@@ -509,6 +618,24 @@ func (c *Client) GetDiffSummary(ctx context.Context, workspacePath, baseBranch s
 	return "No file modifications recorded in diff.", nil
 }
 
+// ensureLiveWorkingDir recovers the process working directory if it was unlinked
+// (for example, when a pruned release or workspace directory was the runner's cwd).
+func ensureLiveWorkingDir(fallbacks ...string) {
+	if _, err := os.Getwd(); err == nil {
+		return
+	}
+	for _, dir := range fallbacks {
+		if dir == "" {
+			continue
+		}
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			if os.Chdir(dir) == nil {
+				return
+			}
+		}
+	}
+}
+
 // PruneStaleWorkspaces scans workspacesBase and cleans up stale or excess task workspaces.
 // It skips the current activeTaskID, hidden directories (such as .task-execution-locks),
 // and any workspace whose task execution lock is actively held.
@@ -523,6 +650,7 @@ func (c *Client) PruneStaleWorkspaces(workspacesBase string, maxAge time.Duratio
 	if workspacesBase == "" {
 		return 0, nil
 	}
+	ensureLiveWorkingDir(workspacesBase, os.TempDir(), "/")
 
 	entries, err := os.ReadDir(workspacesBase)
 	if err != nil {
@@ -639,4 +767,131 @@ func (c *Client) pruneRecreatableWorkspace(ctx context.Context, dir, lockPath st
 		return false
 	}
 	return os.RemoveAll(dir) == nil
+}
+
+// PruneMergedCuanBranches prunes stale worktree metadata and safely deletes
+// local cuan/task-* and cuan/recovered-* branches that are already merged into
+// targetBranch (or HEAD if targetBranch is empty/unavailable) and not bound to
+// any active worktree.
+func (c *Client) PruneMergedCuanBranches(ctx context.Context, repoDir, targetBranch string) (int, error) {
+	if strings.TrimSpace(repoDir) == "" {
+		return 0, nil
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, ".git")); err != nil {
+		return 0, nil
+	}
+
+	_ = exec.CommandContext(ctx, c.gitBinary, "-C", repoDir, "worktree", "prune").Run()
+
+	targetRef := "HEAD"
+	if tb := strings.TrimSpace(targetBranch); tb != "" {
+		if err := exec.CommandContext(ctx, c.gitBinary, "-C", repoDir, "rev-parse", "--verify", tb).Run(); err == nil {
+			targetRef = tb
+		}
+	}
+
+	out, err := exec.CommandContext(ctx, c.gitBinary, "-C", repoDir, "branch", "--merged", targetRef).Output()
+	if err != nil {
+		return 0, fmt.Errorf("list merged branches: %w", err)
+	}
+
+	deleted := 0
+	for _, rawLine := range strings.Split(string(out), "\n") {
+		if ctx.Err() != nil {
+			break
+		}
+		if len(rawLine) == 0 {
+			continue
+		}
+		// Never touch the checked-out branch (*) or any branch bound to an active worktree (+).
+		if rawLine[0] == '*' || rawLine[0] == '+' {
+			continue
+		}
+		branch := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(branch, "cuan/task-") && !strings.HasPrefix(branch, "cuan/recovered-") {
+			continue
+		}
+		if err := exec.CommandContext(ctx, c.gitBinary, "-C", repoDir, "branch", "-d", branch).Run(); err == nil {
+			deleted++
+		}
+	}
+	return deleted, nil
+}
+
+// PruneReconstructedWorkspaces prunes stale reconstructed/<hash>/worktree
+// directories using the same safety invariants as PruneStaleWorkspaces.
+func (c *Client) PruneReconstructedWorkspaces(reconstructedBase string, maxAge time.Duration, maxWorkspaces int) (int, error) {
+	if reconstructedBase == "" {
+		return 0, nil
+	}
+	entries, err := os.ReadDir(reconstructedBase)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("read reconstructed base dir: %w", err)
+	}
+
+	locksDir := filepath.Join(reconstructedBase, ".task-execution-locks")
+	if err := os.MkdirAll(locksDir, 0700); err != nil {
+		return 0, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	type candidate struct {
+		key      string
+		parent   string
+		worktree string
+		modTime  time.Time
+	}
+
+	var remaining []candidate
+	pruned := 0
+
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return pruned, nil
+		}
+		key := entry.Name()
+		if !entry.IsDir() || strings.HasPrefix(key, ".") {
+			continue
+		}
+		parent := filepath.Join(reconstructedBase, key)
+		wtPath := filepath.Join(parent, "worktree")
+		info, sErr := os.Stat(wtPath)
+		if sErr != nil || !info.IsDir() {
+			continue
+		}
+		lockFile := filepath.Join(locksDir, key+".lock")
+		if active, aErr := taskprocess.Active(lockFile); aErr == nil && active {
+			continue
+		}
+		cand := candidate{key: key, parent: parent, worktree: wtPath, modTime: info.ModTime()}
+		if maxAge > 0 && time.Since(cand.modTime) > maxAge {
+			if c.pruneRecreatableWorkspace(ctx, cand.worktree, lockFile) {
+				_ = os.Remove(cand.parent) // remove parent only if now empty
+				pruned++
+			}
+			continue
+		}
+		remaining = append(remaining, cand)
+	}
+
+	if maxWorkspaces > 0 && len(remaining) > maxWorkspaces {
+		sort.Slice(remaining, func(i, j int) bool {
+			return remaining[i].modTime.Before(remaining[j].modTime)
+		})
+		excess := len(remaining) - maxWorkspaces
+		for i := 0; i < excess; i++ {
+			cand := remaining[i]
+			lockFile := filepath.Join(locksDir, cand.key+".lock")
+			if c.pruneRecreatableWorkspace(ctx, cand.worktree, lockFile) {
+				_ = os.Remove(cand.parent)
+				pruned++
+			}
+		}
+	}
+
+	return pruned, nil
 }

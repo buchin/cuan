@@ -10,6 +10,7 @@ export interface ChatContact {
   resolution_observed_at?: string
   resolved?: boolean
   resolved_at?: string
+  only_system_notices?: boolean
   contact_id?: string
   agent_id?: string
   agent_name?: string
@@ -22,6 +23,9 @@ export interface ChatContact {
   product?: string
   guest_uuid?: string
   conversation_id: string
+  actor_type?: string
+  actor_handle?: string
+  created_by_task_id?: string
   unread_count: number
   last_message?: string
   last_message_at?: string
@@ -38,6 +42,7 @@ export interface ChatContact {
   done_tasks?: number
   canceled_tasks?: number
   failed_tasks?: number
+  active_substage?: string
 }
 
 export interface AgentActionCard {
@@ -60,6 +65,9 @@ export interface ApprovalPlan {
   description: string
   project_id?: string
   project_name?: string
+  execution_category?: 'code' | 'ops' | 'readonly' | string
+  approve_label?: string
+  action_note?: string
   continuation?: { task_id: string; attempt_id: string }
 }
 
@@ -75,6 +83,15 @@ export interface PromptChoices {
   allow_other?: boolean
 }
 
+export interface SecretInput {
+  label: string
+  placeholder?: string
+  submit_label?: string
+  target?: 'mcp_connect' | 'brain_configure' | 'project_env' | 'vault' | string
+  params?: Record<string, string>
+  submitted?: boolean
+}
+
 export interface ChatMessage {
   work_update?: { task_id: string; attempt_id?: string; kind: 'progress' | 'files' | 'result' }
   regenerate_reply_id?: string
@@ -88,6 +105,7 @@ export interface ChatMessage {
   approval_title?: string
   approval_plan?: ApprovalPlan
   prompt_choices?: PromptChoices
+  secret_input?: SecretInput
   attachments?: import('../features/inbox/Attachments').Attachment[]
   task_draft?: InboxTaskDraft
   id: number
@@ -98,6 +116,9 @@ export interface ChatMessage {
   author_type: 'user' | 'agent' | 'system'
   author_id?: string
   author_name: string
+  actor_type?: string
+  actor_handle?: string
+  source_task_id?: string
   message: string
   content?: string
   product?: string
@@ -111,6 +132,8 @@ export interface ChatMessage {
   mention_handle?: string
   reply_draft?: string
   created_at: string
+  updated_at?: string
+  edited?: boolean
   grounding_tastes?: GroundingTaste[]
   receipt_extraction?: ReceiptExtraction
 }
@@ -119,6 +142,7 @@ export type Message = ChatMessage
 
 export interface InboxRequest {
   recovery_action?: 'try_again' | 'continue_analysis' | 'check_status' | 'check_usage' | 'check_agent' | 'recovering'
+  queue_reason?: string
 
   agent_id?: string
   request_id: string
@@ -325,6 +349,20 @@ export const chatApi = {
     )
   },
 
+  submitSecret: async (
+    conversationId: string,
+    messageId: string,
+    value: string,
+  ): Promise<{ status: string; submitted: boolean; message?: string }> => {
+    return apiFetch<{ status: string; submitted: boolean; message?: string }>(
+      `/api/v1/chat/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/secret`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ value }),
+      },
+    )
+  },
+
   updateTitle: async (
     conversationId: string,
     title: string,
@@ -337,6 +375,38 @@ export const chatApi = {
       },
     )
   },
+
+  updateMessage: async (
+    conversationId: string,
+    messageId: string,
+    content: string,
+  ): Promise<ChatMessage> => {
+    return apiFetch<ChatMessage>(
+      `/api/v1/chat/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ content, message: content }),
+      },
+    )
+  },
+
+  deleteMessage: async (
+    conversationId: string,
+    messageId: string,
+  ): Promise<{ status: string; id: string }> => {
+    return apiFetch<{ status: string; id: string }>(
+      `/api/v1/chat/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}`,
+      {
+        method: 'DELETE',
+      },
+    )
+  },
+}
+
+export interface SystemNoticeEvent {
+  id: string
+  message: string
+  created_at?: string
 }
 
 export type InboxSnapshot = Pick<
@@ -345,6 +415,12 @@ export type InboxSnapshot = Pick<
 > & {
   room_id?: string
   room_title?: string
+  system_notices?: SystemNoticeEvent[]
+}
+
+export interface ChatDeltaPayload {
+  request_id: string
+  delta: string
 }
 
 // Fetch streaming retains the app's Bearer authentication; no token in URLs.
@@ -352,6 +428,8 @@ export async function streamConversation(
   id: string,
   signal: AbortSignal,
   onSnapshot: (data: InboxSnapshot) => void,
+  onDelta?: (data: ChatDeltaPayload) => void,
+  onSystemNotice?: (data: SystemNoticeEvent) => void,
 ): Promise<void> {
   const connection = new AbortController()
   const abort = () => connection.abort()
@@ -401,14 +479,42 @@ export async function streamConversation(
         const frame = buffer.slice(0, split)
         buffer = buffer.slice(split + 2)
         const lines = frame.split('\n')
+        if (lines.some((line) => line === 'event: chat.delta')) {
+          const payload = lines
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trimStart())
+            .join('\n')
+          try {
+            const data = JSON.parse(payload) as ChatDeltaPayload
+            if (data?.request_id && typeof data.delta === 'string') {
+              onDelta?.(data)
+            }
+          } catch {}
+          continue
+        }
+        if (lines.some((line) => line === 'event: system.notice')) {
+          const payload = lines
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trimStart())
+            .join('\n')
+          try {
+            const data = JSON.parse(payload) as SystemNoticeEvent
+            if (data?.id && typeof data.message === 'string') {
+              onSystemNotice?.(data)
+            }
+          } catch {}
+          continue
+        }
         if (!lines.some((line) => line === 'event: snapshot')) continue
         const payload = lines
           .filter((line) => line.startsWith('data:'))
           .map((line) => line.slice(5).trimStart())
           .join('\n')
-        const data = JSON.parse(payload) as InboxSnapshot
-        if (Array.isArray(data.messages) && Array.isArray(data.requests))
-          onSnapshot(data)
+        try {
+          const data = JSON.parse(payload) as InboxSnapshot
+          if (Array.isArray(data.messages) && Array.isArray(data.requests))
+            onSnapshot(data)
+        } catch {}
       }
     }
   } finally {
@@ -435,5 +541,49 @@ export async function retryInboxRequest(conversationId: string, requestId: strin
   return apiFetch<{ request: InboxRequest }>(
     `/api/v1/chat/conversations/${encodeURIComponent(conversationId)}/requests/${encodeURIComponent(requestId)}/retry`,
     { method: 'POST' },
+  )
+}
+
+export interface SendCustomerEmailPayload {
+  recipient?: string
+  subject?: string
+  draft?: string
+  content?: string
+  idempotency_key?: string
+}
+
+export interface SendCustomerEmailResponse {
+  status: string
+  email_id: string
+  delivery_status: string
+  recipient?: string
+  message?: string
+  already_sent?: boolean
+}
+
+export async function sendCustomerReplyEmail(
+  conversationId: string,
+  messageId: string,
+  payload: SendCustomerEmailPayload = {}
+): Promise<SendCustomerEmailResponse> {
+  return apiFetch<SendCustomerEmailResponse>(
+    `/api/v1/chat/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/email`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  )
+}
+
+export async function sendConversationEmail(
+  conversationId: string,
+  payload: SendCustomerEmailPayload & { message_id?: string }
+): Promise<SendCustomerEmailResponse> {
+  return apiFetch<SendCustomerEmailResponse>(
+    `/api/v1/chat/conversations/${encodeURIComponent(conversationId)}/send-email`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
   )
 }

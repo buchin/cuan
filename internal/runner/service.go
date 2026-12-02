@@ -30,6 +30,9 @@ type RunnerService struct {
 	steerMu         sync.Mutex
 	pendingSteering map[string][]SteeringDirective
 	steerHandlers   map[string]func(attemptID, prompt string) error
+	cancelMu        sync.Mutex
+	pendingCancels  map[string]bool
+	cancelHandlers  map[string]func(attemptID string) error
 }
 
 func NewService(store Store, taskStore task.Store, projectFinder ...ProjectFinder) *RunnerService {
@@ -45,6 +48,8 @@ func NewService(store Store, taskStore task.Store, projectFinder ...ProjectFinde
 		eventBus:        GlobalEventBus,
 		pendingSteering: make(map[string][]SteeringDirective),
 		steerHandlers:   make(map[string]func(attemptID, prompt string) error),
+		pendingCancels:  make(map[string]bool),
+		cancelHandlers:  make(map[string]func(attemptID string) error),
 	}
 }
 
@@ -97,7 +102,6 @@ func (s *RunnerService) Heartbeat(ctx context.Context, req HeartbeatRequest, lea
 		ID:               req.RunnerID,
 		Name:             req.RunnerID,
 		Hostname:         req.Hostname,
-		SupportedAgents:  req.SupportedAgents,
 		CurrentAttemptID: req.CurrentAttemptID,
 		CPUPercent:       req.CPUPercent,
 		MemoryUsedBytes:  req.MemoryUsedBytes,
@@ -125,6 +129,19 @@ func (s *RunnerService) Heartbeat(ctx context.Context, req HeartbeatRequest, lea
 
 	shouldCancel := false
 	var canceledIDs []string
+	var extendedDeadlines map[string]time.Time
+	activeProgressSet := make(map[string]bool, len(req.ActiveProgressAttemptIDs))
+	for _, id := range req.ActiveProgressAttemptIDs {
+		if id != "" {
+			activeProgressSet[id] = true
+		}
+	}
+	deadlineExtension := task.ProgressIdleTimeout() + leaseDuration
+	if deadlineExtension < 2*leaseDuration {
+		deadlineExtension = 2 * leaseDuration
+	}
+	maxCeiling := task.MaxAdaptiveExecutionTimeout()
+
 	attemptIDsToCheck := req.ActiveAttemptIDs
 	if len(attemptIDsToCheck) == 0 && req.CurrentAttemptID != "" {
 		attemptIDsToCheck = []string{req.CurrentAttemptID}
@@ -133,8 +150,29 @@ func (s *RunnerService) Heartbeat(ctx context.Context, req HeartbeatRequest, lea
 		if attID == "" {
 			continue
 		}
-		canceled, err := s.store.RenewLease(ctx, attID, req.RunnerID, leaseDuration)
-		if err != nil || canceled {
+		var (
+			canceled         bool
+			extendedDeadline *time.Time
+			err              error
+		)
+		if renewer, ok := s.store.(ActivityLeaseRenewer); ok {
+			canceled, extendedDeadline, err = renewer.RenewLeaseWithActivity(ctx, attID, req.RunnerID, leaseDuration, activeProgressSet[attID], deadlineExtension, maxCeiling)
+		} else {
+			canceled, err = s.store.RenewLease(ctx, attID, req.RunnerID, leaseDuration)
+		}
+		if extendedDeadline != nil {
+			if extendedDeadlines == nil {
+				extendedDeadlines = make(map[string]time.Time)
+			}
+			extendedDeadlines[attID] = *extendedDeadline
+		}
+		s.cancelMu.Lock()
+		pendingCancel := s.pendingCancels != nil && s.pendingCancels[attID]
+		if pendingCancel {
+			delete(s.pendingCancels, attID)
+		}
+		s.cancelMu.Unlock()
+		if err != nil || canceled || pendingCancel {
 			shouldCancel = true
 			canceledIDs = append(canceledIDs, attID)
 		}
@@ -156,7 +194,34 @@ func (s *RunnerService) Heartbeat(ctx context.Context, req HeartbeatRequest, lea
 		ShouldCancel:       shouldCancel,
 		CanceledAttemptIDs: canceledIDs,
 		SteeringDirectives: directives,
+		ExtendedDeadlines:  extendedDeadlines,
 	}, nil
+}
+
+// RegisterCancelHandler connects an in-process or local runner's cancel dispatcher.
+func (s *RunnerService) RegisterCancelHandler(runnerID string, handler func(attemptID string) error) {
+	s.cancelMu.Lock()
+	defer s.cancelMu.Unlock()
+	s.cancelHandlers[runnerID] = handler
+}
+
+// CancelAttempt delivers a cancellation directive immediately to the runner or queues it for heartbeat.
+func (s *RunnerService) CancelAttempt(ctx context.Context, attemptID string) error {
+	s.cancelMu.Lock()
+	if s.pendingCancels == nil {
+		s.pendingCancels = make(map[string]bool)
+	}
+	s.pendingCancels[attemptID] = true
+	handlers := make([]func(attemptID string) error, 0, len(s.cancelHandlers))
+	for _, h := range s.cancelHandlers {
+		handlers = append(handlers, h)
+	}
+	s.cancelMu.Unlock()
+
+	for _, h := range handlers {
+		_ = h(attemptID)
+	}
+	return nil
 }
 
 // RegisterSteerHandler connects an in-process or local runner's steering dispatcher.
@@ -251,6 +316,8 @@ func (s *RunnerService) Steer(ctx context.Context, attemptID string, req SteerAt
 	}, nil
 }
 
+type preferredTaskClaimKey struct{}
+
 // Claim attempts to acquire the next queued task attempt for the runner.
 func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDuration time.Duration) (*ClaimTaskResponse, error) {
 	if req.RunnerID == "" {
@@ -264,7 +331,10 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 	claimCtx = context.WithValue(claimCtx, liveInspectionRecoveryClaimKey{}, req.SupportsLiveInspectionRecovery)
 	claimCtx = context.WithValue(claimCtx, currentOutcomeClaimKey{}, req.SupportsCurrentOutcomeInspection)
 	claimCtx = context.WithValue(claimCtx, evidenceRevalidationClaimKey{}, req.SupportsEvidenceRevalidation)
-	att, t, err := s.store.ClaimNextQueuedAttempt(claimCtx, req.RunnerID, req.SupportedAgents, leaseDuration, req.AvailableLanes)
+	if req.PreferredTaskID != "" {
+		claimCtx = context.WithValue(claimCtx, preferredTaskClaimKey{}, req.PreferredTaskID)
+	}
+	att, t, err := s.store.ClaimNextQueuedAttempt(claimCtx, req.RunnerID, leaseDuration, req.AvailableLanes)
 	if err != nil {
 		return nil, fmt.Errorf("claim attempt: %w", err)
 	}
@@ -387,12 +457,16 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 		// a declaration the saved project setting still governs the claim, so a
 		// frozen approval snapshot is never replaced by current defaults.
 		autoDeploy := settings.IsAutoDeployEnabled() && !limits.DenyDeploy
-		if task.StagesDeclared(t.RequiredStages) {
+		declared := task.StagesDeclared(t.RequiredStages)
+		if declared {
 			autoDeploy = task.RequiresPublish(t.RequiredStages) && !limits.DenyDeploy
 		}
+		// An explicit decision is honoured; the silent default is not imposed on a
+		// project with no publication channel. See project.AutoDeployApplies.
+		autoDeploy = project.AutoDeployApplies(p.Metadata, declared || settings.AutoDeploy != nil, limits.DenyDeploy, autoDeploy, p.RepoURL, p.LocalPath)
 		resp.AutoDeploy = autoDeploy
 		resp.Environment = settings.Environment
-		resp.DeployScript = strings.TrimSpace(settings.DeployScript)
+		resp.DeployScript = project.EffectiveDeployScript(p.Metadata, p.LocalPath)
 		resp.DeployBranch = strings.TrimSpace(settings.DeployBranch)
 		if resp.DeployBranch == "" {
 			resp.DeployBranch = p.DefaultBranch
@@ -432,4 +506,3 @@ func (s *RunnerService) ListRunners(ctx context.Context) ([]*RunnerInfo, error) 
 func (s *RunnerService) GetRunner(ctx context.Context, id string) (*RunnerInfo, error) {
 	return s.store.GetRunner(ctx, id)
 }
-

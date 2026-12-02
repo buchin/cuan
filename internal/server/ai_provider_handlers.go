@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -220,6 +222,197 @@ func (s *Server) handleTestAIProvider(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleFetchAIProviderModels discovers models dynamically from provider endpoint or catalog cache.
+// Routes: POST /api/v1/ai/providers/models, POST /api/ai/providers/models
+func (s *Server) handleFetchAIProviderModels(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Provider string `json:"provider"`
+		ID       string `json:"id"`
+		APIKey   string `json:"api_key"`
+		BaseURL  string `json:"base_url"`
+		Refresh  bool   `json:"refresh"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil && err != io.EOF {
+		respondJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
+
+	providerID := strings.TrimSpace(input.Provider)
+	if providerID == "" {
+		providerID = strings.TrimSpace(input.ID)
+	}
+	if providerID == "" {
+		providerID = "claude"
+	}
+
+	apiKey := strings.TrimSpace(input.APIKey)
+	if apiKey == "" {
+		if storedKey, err := s.AIProviderStore().GetDecryptedAPIKey(providerID); err == nil && storedKey != "" {
+			apiKey = storedKey
+		}
+	}
+
+	baseURL := strings.TrimSpace(input.BaseURL)
+	if baseURL == "" {
+		if cfg := s.AIProviderStore().GetConfig(providerID); cfg.BaseURL != "" {
+			baseURL = cfg.BaseURL
+		}
+	}
+
+	models := s.fetchDynamicProviderModels(r.Context(), providerID, baseURL, apiKey, input.Refresh)
+
+	respondJSON(w, http.StatusOK, map[string]any{
+		"status":   "success",
+		"provider": providerID,
+		"models":   models,
+	})
+}
+
+func (s *Server) fetchDynamicProviderModels(ctx context.Context, providerID, baseURL, apiKey string, refresh bool) []agent.ModelInfo {
+	p := strings.ToLower(strings.TrimSpace(providerID))
+
+	if baseURL == "" {
+		switch p {
+		case "anthropic", "claude":
+			baseURL = "https://api.anthropic.com"
+		case "openai", "codex":
+			baseURL = "https://api.openai.com/v1"
+		case "xai", "grok":
+			baseURL = "https://api.x.ai/v1"
+		case "deepseek":
+			baseURL = "https://api.deepseek.com"
+		case "groq":
+			baseURL = "https://api.groq.com/openai/v1"
+		case "openrouter":
+			baseURL = "https://openrouter.ai/api/v1"
+		case "opencode":
+			// OpenCode runs on the user's own endpoint. Never silently borrow the
+			// OpenRouter key, which would list models the brain cannot call.
+			if stored := s.AIProviderStore().GetConfig("opencode").BaseURL; stored != "" {
+				baseURL = stored
+			}
+		}
+	}
+
+	// Live remote probe. Shared with the Brain settings model picker so both
+	// surfaces see exactly the same accepted model IDs.
+	if baseURL != "" {
+		if models, err := agent.FetchEndpointModels(ctx, p, baseURL, apiKey); err == nil && len(models) > 0 {
+			return models
+		}
+	}
+
+	// CatalogCache fallback
+	if s.CatalogCache() != nil {
+		if list, err := s.CatalogCache().DiscoverModels(ctx, s.ProviderRegistry(), p, refresh); err == nil && len(list) > 0 {
+			return list
+		}
+	}
+
+	// Built-in defaults
+	switch p {
+	case "anthropic", "claude":
+		return agent.DefaultBYOKModels("anthropic")
+	case "openai", "codex":
+		return agent.DefaultBYOKModels("openai")
+	case "grok", "xai":
+		return agent.DefaultBYOKModels("grok")
+	case "google", "agy":
+		return agent.DefaultGeminiModels()
+	case "commandcode":
+		return agent.DefaultCommandCodeModels()
+	case "opencode":
+		return agent.DefaultBYOKModels("opencode")
+	case "openrouter":
+		return agent.DefaultBYOKModels("openrouter")
+	default:
+		return agent.DefaultBYOKModels("openai")
+	}
+}
+
+type rawModelResp struct {
+	Data   []rawModelItem `json:"data"`
+	Models []rawModelItem `json:"models"`
+}
+
+type rawModelItem struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	DisplayName   string `json:"display_name"`
+	ContextWindow int    `json:"context_window"`
+	ContextLength int    `json:"context_length"`
+	MaxContext    int    `json:"max_context"`
+}
+
+func parseDiscoveredModels(body []byte, provider string) []agent.ModelInfo {
+	var resp rawModelResp
+	var items []rawModelItem
+
+	if err := json.Unmarshal(body, &resp); err == nil {
+		if len(resp.Data) > 0 {
+			items = resp.Data
+		} else if len(resp.Models) > 0 {
+			items = resp.Models
+		}
+	}
+
+	if len(items) == 0 {
+		var arr []rawModelItem
+		if err := json.Unmarshal(body, &arr); err == nil {
+			items = arr
+		}
+	}
+
+	if len(items) == 0 {
+		return nil
+	}
+
+	var results []agent.ModelInfo
+	for _, it := range items {
+		mid := strings.TrimSpace(it.ID)
+		if mid == "" {
+			mid = strings.TrimSpace(it.Name)
+		}
+		if mid == "" {
+			continue
+		}
+		name := it.DisplayName
+		if name == "" {
+			name = it.Name
+		}
+		if name == "" {
+			name = mid
+		}
+		limit := it.ContextWindow
+		if limit == 0 {
+			limit = it.ContextLength
+		}
+		if limit == 0 {
+			limit = it.MaxContext
+		}
+		if limit == 0 {
+			limit = 128000
+		}
+
+		vision := agent.IsModelVisionCapable(provider, mid)
+		results = append(results, agent.ModelInfo{
+			ID:               mid,
+			Name:             mid,
+			DisplayName:      name,
+			Provider:         provider,
+			InputTokenLimit:  limit,
+			OutputTokenLimit: 8192,
+			SupportsVision:   vision,
+			Capabilities: agent.ModelCapabilities{
+				Vision:         vision,
+				SupportsVision: vision,
+			},
+		})
+	}
+	return results
+}
+
 // handleInstallHarnessBinary triggers 1-click user-space installation or update of a CLI harness binary.
 // Routes: POST /api/v1/ai/providers/install-binary, POST /api/ai/providers/install-binary
 func (s *Server) handleInstallHarnessBinary(w http.ResponseWriter, r *http.Request) {
@@ -249,6 +442,20 @@ func (s *Server) handleInstallHarnessBinary(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	if !bmInstallerAvailable(binaryName) {
+		// There is no Cuan-owned installer for this harness, and Cuan must not
+		// write a stand-in that only echoes a prompt. Say so plainly instead of
+		// failing with a generic server error.
+		respondJSON(w, http.StatusOK, map[string]any{
+			"status":    "manual_install_required",
+			"binary":    binaryName,
+			"installed": false,
+			"source":    "missing",
+			"message":   fmt.Sprintf("Cuan has no verified installer for %s yet. Install it with the vendor's official CLI installer; Cuan detects it automatically in %s or PATH.", binaryName, s.BinaryManager().BinDir()),
+		})
+		return
+	}
+
 	bm := s.BinaryManager()
 	stat, err := bm.InstallBinary(r.Context(), binaryName)
 	if err != nil {
@@ -265,6 +472,17 @@ func (s *Server) handleInstallHarnessBinary(w http.ResponseWriter, r *http.Reque
 		"source":    stat.Source,
 		"message":   fmt.Sprintf("Binary %s installed successfully to %s", stat.Name, stat.Path),
 	})
+}
+
+// bmInstallerAvailable reports whether Cuan can install this harness from a
+// verified source instead of writing a stand-in script.
+func bmInstallerAvailable(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case agent.HarnessOpenCode, agent.HarnessCommandCode:
+		return true
+	default:
+		return false
+	}
 }
 
 // handleGetAgentProvider returns the AI provider and model binding for a specific agent.

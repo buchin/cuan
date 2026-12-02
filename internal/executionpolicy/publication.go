@@ -1,6 +1,7 @@
 package executionpolicy
 
 import (
+	"fmt"
 	"regexp"
 )
 
@@ -24,6 +25,11 @@ var publicationClauseTransition = regexp.MustCompile(`(?i)\b(?:(?:lalu|kemudian)
 // This exact native header describes a completed predecessor. It is not the
 // new attempt's scope. Keep explicit owner/attempt bans elsewhere untouched.
 var completedNativeInspection = regexp.MustCompile(`(?i)^(Native publication reconciliation: the retained source (?:[a-f0-9]{40}|[a-f0-9]{64}) has completed a source-bound )read-only (inspection; the current registered release does not contain that commit\.)`)
+
+// Retrospective references to a prior completed read-only audit (e.g.
+// "Berdasarkan hasil audit read-only...", "riwayat audit `read-only`", or "audit read-only sebelumnya")
+// describe context/motivation for a follow-up code task, not a read-only lock on it.
+var historicalAuditReference = regexp.MustCompile(`(?i)\b(?:berdasarkan|dari|setelah|pasca|mengacu(?:\s+pada)?|sesuai|terkait|riwayat|hasil|temuan|laporan)\s+(?:hasil\s+|temuan\s+|laporan\s+|riwayat\s+)?(?:(?:task|tugas)\s+)?(?:audit|investigation|inspection|investigasi|pemeriksaan)\s+[` + "`" + `"']?(?:read[ -]only|baca[ -]saja)[` + "`" + `"']?\b|\b(?:audit|investigation|inspection|investigasi|pemeriksaan)\s+[` + "`" + `"']?(?:read[ -]only|baca[ -]saja)[` + "`" + `"']?\s+(?:sebelumnya|terdahulu|kemarin|lalu|tadi)\b|\b(?:based\s+on|from|after|following|per|prior|previous|completed|historical)\s+(?:the\s+)?(?:(?:audit|investigation|inspection)\s+[` + "`" + `"']?(?:read[ -]only|baca[ -]saja)[` + "`" + `"']?|[` + "`" + `"']?read[ -]only[` + "`" + `"']?\s+(?:audit|investigation|inspection))\b`)
 var repositoryTarget = regexp.MustCompile(`(?i)\b(?:repo|repository|repositori|git|kode|code)\b`)
 var pushAction = regexp.MustCompile(`(?i)\b(?:push|publishing|publish)\b`)
 var readOnlyScope = regexp.MustCompile(`(?im)(?:\b(?:audit|investigation|inspection|investigasi|pemeriksaan)\s+(?:read[ -]only|baca[ -]saja)\b|\bread[ -]only\s+(?:audit|investigation|inspection)\b|\b(?:repository|repositori|repo)\s+(?:is |must remain |harus tetap )?read[ -]only\b|^\s*(?:scope|batasan)\s*:\s*read[ -]only\b)`)
@@ -44,18 +50,62 @@ var inspectBehaviorLimit = regexp.MustCompile("(?i)^\\s*(?:jangan\\s+(?:jalankan
 // request. Original bans, read-only scope and unknown qualifiers still win.
 var publicationEvidenceLimit = regexp.MustCompile(`(?i)^\s*(?:do not repeat deployment solely to obtain evidence|jangan (?:lakukan|melakukan) deploy (?:buta|secara buta)(?: atau menandai task selesai sebelum ada bukti valid)?|jangan mengulang (?:broad suite atau )?deploy hanya demi bukti(?: bila bukti native yang sah sudah ada)?)\s*$`)
 
+// Prohibiting manual deployment (e.g. "Jangan deploy manual") forbids ad-hoc
+// manual releases, not Cuan's automated apply/merge and deployment pipeline.
+var manualDeployCaution = regexp.MustCompile(`(?i)^\s*(?:jangan|dilarang|tanpa|tidak|do not|don't|must not|never|no)\s+(?:(?:lakukan|melakukan|jalankan|menjalankan|run|execute|perform)\s+)?(?:manual\s+(?:deploy|deployment|deploying)|(?:deploy|deployment|deploying)\s+(?:manual|secara\s+manual|manually)|manually\s+(?:deploy|deployment|deploying))(?:\s+(?:ke|to)\s+(?:production|produksi|live|prod|server|vps))?\s*$`)
+
+// Prohibiting direct push from inside a runner session (e.g. "Jangan melakukan
+// push langsung ke main ... dari dalam sesi runner") forbids runner-side pushes,
+// not Cuan's automated apply/merge pipeline when managed publication is requested.
+var runnerPushCaution = regexp.MustCompile(`(?i)\b(?:dari\s+(?:dalam\s+)?sesi\s+runner|di\s+(?:dalam\s+)?sesi\s+runner|from\s+(?:inside\s+)?(?:the\s+)?runner(?:\s+session)?|in\s+(?:the\s+)?runner\s+session)\b`)
+
+// Negating false positives (e.g. "Tidak ada false positive: deployment ...")
+// asserts product correctness, not a prohibition on deployment.
+var falsePositiveAssertion = regexp.MustCompile(`(?i)\b(?:tidak\s+ada|tanpa|no)\s+false\s+positives?\b\s*:?`)
+
+// Describing a mismatch symptom (e.g. "tidak cocok ... skrip deploy",
+// "do not match") is not a prohibition on deployment.
+var mismatchCondition = regexp.MustCompile(`(?i)\b(?:tidak\s+(?:cocok|sesuai|identik|sama)|(?:do|does|did)\s+not\s+match)\b`)
+
+var publicationContractLine = regexp.MustCompile(`(?m)^Publication policy contract:\s*allow_push=(true|false)\s+allow_deploy=(true|false)\s+read_only_repository=(true|false)\s*$`)
+
+// FormatContract formats an explicit machine-readable publication policy
+// contract emitted by the AI Coordinator or approved plan.
+func FormatContract(allowPush, allowDeploy, readOnly bool) string {
+	if readOnly {
+		allowPush, allowDeploy = false, false
+	}
+	return fmt.Sprintf("Publication policy contract: allow_push=%t allow_deploy=%t read_only_repository=%t", allowPush, allowDeploy, readOnly)
+}
+
 func FromInstructions(instructions string) PublicationPolicy {
 	instructions = publicationScope(instructions)
+	if match := publicationContractLine.FindStringSubmatch(instructions); len(match) == 4 {
+		allowPush := match[1] == "true"
+		allowDeploy := match[2] == "true"
+		readOnly := match[3] == "true"
+		if readOnly {
+			return PublicationPolicy{ReadOnlyRepository: true, DenyPush: true, DenyDeploy: true}
+		}
+		return PublicationPolicy{
+			ReadOnlyRepository: false,
+			DenyPush:           !allowPush,
+			DenyDeploy:         !allowDeploy,
+		}
+	}
 	instructions = completedNativeInspection.ReplaceAllString(instructions, "${1}${2}")
+	instructions = historicalAuditReference.ReplaceAllString(instructions, " prior audit ")
 	instructions = deploymentCancellationCaution.ReplaceAllString(instructions, "${1} release")
+	instructions = falsePositiveAssertion.ReplaceAllString(instructions, " ")
+	instructions = mismatchCondition.ReplaceAllString(instructions, " mismatch ")
 	policy := PublicationPolicy{ReadOnlyRepository: readOnlyScope.MatchString(instructions) && repositoryTarget.MatchString(instructions)}
 	if policy.ReadOnlyRepository {
 		policy.DenyPush, policy.DenyDeploy = true, true
 	}
 	clauses := publicationClauseTransition.ReplaceAllString(instructions, "\n$0")
 	for _, clause := range publicationProhibition.FindAllString(clauses, -1) {
-		policy.DenyPush = policy.DenyPush || pushAction.MatchString(clause)
-		policy.DenyDeploy = policy.DenyDeploy || (deployAction.MatchString(clause) && !((inspectBehaviorLimit.MatchString(clause) || publicationEvidenceLimit.MatchString(clause)) && managedPublicationRequested(instructions)))
+		policy.DenyPush = policy.DenyPush || (pushAction.MatchString(clause) && !(runnerPushCaution.MatchString(clause) && managedPublicationRequested(instructions)))
+		policy.DenyDeploy = policy.DenyDeploy || (deployAction.MatchString(clause) && !manualDeployCaution.MatchString(clause) && !((inspectBehaviorLimit.MatchString(clause) || publicationEvidenceLimit.MatchString(clause) || runnerPushCaution.MatchString(clause)) && managedPublicationRequested(instructions)))
 	}
 	if policy.DenyDeploy && standaloneArtifactShape(instructions) {
 		policy.DenyPush = true

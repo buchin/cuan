@@ -12,11 +12,11 @@ import (
 var ErrInboxQueueFull = errors.New("inbox queue full")
 
 // InboxRequestWindow bounds one claimed chat request. It must outlast the
-// provider's own print timeout (360s) or the request deadline always wins the
+// provider's own print timeout (900s) or the request deadline always wins the
 // race: production showed a stage still reading files at 346.8s of a 346.97s
 // budget, so its answer was destroyed before the provider could finish. The
 // extra minute lets the provider stop on its own terms and report what it has.
-const InboxRequestWindow = 420 * time.Second
+const InboxRequestWindow = 960 * time.Second
 
 var ErrInboxRequestConflict = errors.New("request key already belongs to different content")
 
@@ -51,6 +51,7 @@ type InboxLifecycleRepository interface {
 	ClaimInboxRequest(context.Context, string, string) (InboxRequest, bool, error)
 	AppendInboxStep(context.Context, string, string, string, string) error
 	CancelInboxRequest(context.Context, string, string) (bool, error)
+	GetInboxRequestState(context.Context, string, string) (string, error)
 }
 
 type InboxRequestRepository interface {
@@ -100,7 +101,7 @@ func (r *SQLProjectStudioRepository) AcceptInboxRequest(ctx context.Context, q I
 		}
 		return old, false, tx.Commit()
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO project_messages(id,room_id,author_type,author_id,author_name,content,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$7)`, m.ID, m.RoomID, m.AuthorType, m.AuthorID, m.AuthorName, m.Content, m.CreatedAt)
+	_, err = tx.ExecContext(ctx, `INSERT INTO project_messages(id,room_id,author_type,author_id,author_name,actor_type,actor_handle,source_task_id,content,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)`, m.ID, m.RoomID, m.AuthorType, m.AuthorID, m.AuthorName, m.ActorType, m.ActorHandle, m.SourceTaskID, m.Content, m.CreatedAt)
 	if err != nil {
 		return q, false, err
 	}
@@ -315,7 +316,7 @@ func (r *SQLProjectStudioRepository) AppendInboxStep(ctx context.Context, room, 
 	defer tx.Rollback()
 	var raw []byte
 	var archived int
-	err = tx.QueryRowContext(ctx, `SELECT steps,COALESCE((SELECT MAX(seq) FROM inbox_request_steps s WHERE s.room_id=q.room_id AND s.request_id=q.request_id),0) FROM inbox_requests q WHERE room_id=$1 AND request_id=$2 AND state='running' FOR UPDATE`, room, id).Scan(&raw, &archived)
+	err = tx.QueryRowContext(ctx, `SELECT steps,COALESCE((SELECT MAX(seq) FROM inbox_request_steps s WHERE s.room_id=q.room_id AND s.request_id=q.request_id),0) FROM inbox_requests q WHERE room_id=$1 AND request_id=$2 AND state IN ('running','queued') FOR UPDATE`, room, id).Scan(&raw, &archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -339,6 +340,18 @@ func (r *SQLProjectStudioRepository) CancelInboxRequest(ctx context.Context, roo
 	}
 	n, err := result.RowsAffected()
 	return n > 0, err
+}
+
+func (r *SQLProjectStudioRepository) GetInboxRequestState(ctx context.Context, room, id string) (string, error) {
+	var state string
+	err := r.db.QueryRowContext(ctx, `SELECT state FROM inbox_requests WHERE room_id=$1 AND request_id=$2`, room, id).Scan(&state)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
+	}
+	return state, nil
 }
 func (r *MemoryProjectStudioRepository) ClaimInboxRequest(ctx context.Context, room, id string) (InboxRequest, bool, error) {
 	r.mu.Lock()
@@ -369,7 +382,7 @@ func (r *MemoryProjectStudioRepository) AppendInboxStep(ctx context.Context, roo
 	defer r.mu.Unlock()
 	key := room + id
 	q, ok := r.requests[key]
-	if ok && q.State == "running" {
+	if ok && (q.State == "running" || q.State == "queued") {
 		r.recordInboxStep(key, &q, kind, text)
 		r.requests[key] = q
 	}
@@ -391,6 +404,16 @@ func (r *MemoryProjectStudioRepository) CancelInboxRequest(ctx context.Context, 
 	q.SafeError = "Cancelled. Your message is saved. Provider actions that already occurred cannot be undone."
 	r.requests[key] = q
 	return true, nil
+}
+
+func (r *MemoryProjectStudioRepository) GetInboxRequestState(ctx context.Context, room, id string) (string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	key := room + id
+	if q, ok := r.requests[key]; ok {
+		return q.State, nil
+	}
+	return "", nil
 }
 
 // This receipt records a returned executor, not a verified business outcome.

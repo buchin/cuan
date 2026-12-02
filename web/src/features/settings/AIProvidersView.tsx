@@ -1,9 +1,11 @@
 import { useEffect, useState, useId } from 'react'
+import { Badge } from '../../components/ui/badge'
 import {
   Sparkles,
   Check,
   CheckCircle2,
   AlertCircle,
+  Info,
   RefreshCw,
   Download,
   Key,
@@ -26,6 +28,7 @@ import {
   type AIProviderDTO,
   type TestAIProviderResponse,
 } from '../../api/aiProviders'
+import { FormField, Input, Select } from '../../components/ui/forms'
 
 export function AIProvidersView() {
   const { t } = useLanguage()
@@ -48,7 +51,7 @@ export function AIProvidersView() {
   const [savingId, setSavingId] = useState<string | null>(null)
   const [installingBinary, setInstallingBinary] = useState<string | null>(null)
   const [testResults, setTestResults] = useState<Record<string, TestAIProviderResponse | null>>({})
-  const [messages, setMessages] = useState<Record<string, { type: 'success' | 'error'; text: string } | null>>({})
+  const [messages, setMessages] = useState<Record<string, { type: 'success' | 'error' | 'info'; text: string } | null>>({})
 
   const fetchProviders = async (silent = false) => {
     if (!silent) setLoading(true)
@@ -203,10 +206,13 @@ export function AIProvidersView() {
     setMessages((prev) => ({ ...prev, [provider.id]: null }))
     try {
       const res = await aiProvidersApi.installBinary(binaryName)
+      // A harness without a Cuan-owned installer is reported, never faked:
+      // the message tells the user to run the vendor's own installer.
+      const needsManualInstall = res.status === 'manual_install_required' || !res.installed
       setMessages((prev) => ({
         ...prev,
         [provider.id]: {
-          type: 'success',
+          type: needsManualInstall ? 'info' : 'success',
           text: res.message || t('Binary CLI {name} berhasil dipasang ke user-space (~/.local/bin).').replace('{name}', binaryName),
         },
       }))
@@ -335,15 +341,15 @@ export function AIProvidersView() {
                           {provider.name}
                         </h4>
                         {isDeepSeek && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 px-2.5 py-0.5 text-xs font-semibold">
+                          <Badge variant="success" className="font-semibold">
                             <Sparkles className="h-3 w-3" />
                             {t('Paling Hemat')}
-                          </span>
+                          </Badge>
                         )}
                         {isGoogle && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-blue-500/15 text-blue-600 dark:text-blue-400 px-2.5 py-0.5 text-xs font-semibold">
+                          <Badge variant="info" className="font-semibold">
                             {t('Bawaan Cuan')}
-                          </span>
+                          </Badge>
                         )}
                       </div>
                       <p className="text-xs text-muted-foreground mt-0.5">
@@ -361,10 +367,10 @@ export function AIProvidersView() {
                   </div>
 
                   {isStoreDefault && (
-                    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-primary/15 text-primary px-2.5 py-1 text-xs font-semibold">
+                    <Badge variant="default" className="shrink-0 py-1 font-semibold">
                       <Star className="h-3.5 w-3.5 fill-current" />
                       {t('Default Ruang Kerja')}
-                    </span>
+                    </Badge>
                   )}
                 </div>
 
@@ -422,15 +428,15 @@ export function AIProvidersView() {
                           {t('Status Binary Harness')} ({binName})
                         </span>
                         {isBinInstalled ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 px-2.5 py-0.5 text-xs font-medium">
+                          <Badge variant="success">
                             <CheckCircle2 className="h-3.5 w-3.5" />
                             {t('Terpasang')}
-                          </span>
+                          </Badge>
                         ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 px-2.5 py-0.5 text-xs font-medium">
+                          <Badge variant="warning">
                             <AlertCircle className="h-3.5 w-3.5" />
                             {t('Belum Terpasang')}
-                          </span>
+                          </Badge>
                         )}
                       </div>
 
@@ -467,20 +473,16 @@ export function AIProvidersView() {
                       </button>
                     </div>
 
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor={`${formBaseId}-sub-model-${provider.id}`}
-                        className="text-xs font-medium text-foreground block"
-                      >
-                        {t('Model Default Langganan')}
-                      </label>
-                      <select
+                    <FormField
+                      label={t('Model Default Langganan')}
+                      htmlFor={`${formBaseId}-sub-model-${provider.id}`}
+                    >
+                      <Select
                         id={`${formBaseId}-sub-model-${provider.id}`}
                         value={selectedModels[provider.id] || provider.default_model || ''}
                         onChange={(e) =>
                           setSelectedModels((prev) => ({ ...prev, [provider.id]: e.target.value }))
                         }
-                        className="field-control text-xs min-h-11 w-full"
                       >
                         {provider.models && provider.models.length > 0 ? (
                           provider.models.map((m) => (
@@ -493,31 +495,28 @@ export function AIProvidersView() {
                             {provider.default_model || t('Model Bawaan')}
                           </option>
                         )}
-                      </select>
-                    </div>
+                      </Select>
+                    </FormField>
                   </div>
                 ) : (
                   /* Mode BYOK Panel */
                   <div className="space-y-3.5">
                     {/* API Key Input */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <label
-                          htmlFor={`${formBaseId}-key-${provider.id}`}
-                          className="text-xs font-medium text-foreground"
-                        >
-                          {t('API Key {name}').replace('{name}', provider.name)}
-                        </label>
-                        {provider.has_api_key && (
+                    <FormField
+                      label={t('API Key {name}').replace('{name}', provider.name)}
+                      htmlFor={`${formBaseId}-key-${provider.id}`}
+                      accessory={
+                        provider.has_api_key ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                             <ShieldCheck className="h-3.5 w-3.5" />
                             {t('Kunci Tersimpan Aman')}
                           </span>
-                        )}
-                      </div>
-
+                        ) : undefined
+                      }
+                      helperText={t('Kredensial dienkripsi AES-256-GCM. Tidak pernah ditampilkan utuh kembali.')}
+                    >
                       <div className="relative">
-                        <input
+                        <Input
                           id={`${formBaseId}-key-${provider.id}`}
                           type={showKey[provider.id] ? 'text' : 'password'}
                           value={apiKeys[provider.id] || ''}
@@ -531,7 +530,8 @@ export function AIProvidersView() {
                                 ? 'sk-...'
                                 : t('Masukkan API Key...')
                           }
-                          className="field-control text-xs min-h-11 pr-10 w-full font-mono"
+                          className="pr-10"
+                          mono
                           autoComplete="off"
                           spellCheck={false}
                         />
@@ -550,26 +550,19 @@ export function AIProvidersView() {
                           )}
                         </button>
                       </div>
-                      <p className="text-[11px] text-muted-foreground">
-                        {t('Kredensial dienkripsi AES-256-GCM. Tidak pernah ditampilkan utuh kembali.')}
-                      </p>
-                    </div>
+                    </FormField>
 
                     {/* Model Dropdown */}
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor={`${formBaseId}-byok-model-${provider.id}`}
-                        className="text-xs font-medium text-foreground block"
-                      >
-                        {t('Model Utama Pilihan')}
-                      </label>
-                      <select
+                    <FormField
+                      label={t('Model Utama Pilihan')}
+                      htmlFor={`${formBaseId}-byok-model-${provider.id}`}
+                    >
+                      <Select
                         id={`${formBaseId}-byok-model-${provider.id}`}
                         value={selectedModels[provider.id] || provider.default_model || ''}
                         onChange={(e) =>
                           setSelectedModels((prev) => ({ ...prev, [provider.id]: e.target.value }))
                         }
-                        className="field-control text-xs min-h-11 w-full"
                       >
                         {provider.models && provider.models.length > 0 ? (
                           provider.models.map((m) => (
@@ -582,35 +575,30 @@ export function AIProvidersView() {
                             {provider.default_model || t('Model Bawaan')}
                           </option>
                         )}
-                      </select>
-                    </div>
+                      </Select>
+                    </FormField>
 
                     {/* Optional Base URL (for Ollama, Groq, custom proxy) */}
-                    <div className="space-y-1.5">
-                      <label
-                        htmlFor={`${formBaseId}-url-${provider.id}`}
-                        className="text-xs font-medium text-muted-foreground block"
-                      >
-                        {t('URL Endpoint API Kustom (Opsional)')}
-                      </label>
-                      <div className="relative">
-                        <Globe className="h-3.5 w-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-                        <input
-                          id={`${formBaseId}-url-${provider.id}`}
-                          type="url"
-                          value={baseUrls[provider.id] || ''}
-                          onChange={(e) =>
-                            setBaseUrls((prev) => ({ ...prev, [provider.id]: e.target.value }))
-                          }
-                          placeholder={
-                            provider.id === 'ollama'
-                              ? 'http://localhost:11434/v1'
-                              : 'https://api.example.com/v1'
-                          }
-                          className="field-control text-xs min-h-11 pl-9 w-full font-mono"
-                        />
-                      </div>
-                    </div>
+                    <FormField
+                      label={t('URL Endpoint API Kustom (Opsional)')}
+                      htmlFor={`${formBaseId}-url-${provider.id}`}
+                    >
+                      <Input
+                        id={`${formBaseId}-url-${provider.id}`}
+                        type="url"
+                        value={baseUrls[provider.id] || ''}
+                        onChange={(e) =>
+                          setBaseUrls((prev) => ({ ...prev, [provider.id]: e.target.value }))
+                        }
+                        placeholder={
+                          provider.id === 'ollama'
+                            ? 'http://localhost:11434/v1'
+                            : 'https://api.example.com/v1'
+                        }
+                        prefixIcon={<Globe className="h-4 w-4" />}
+                        mono
+                      />
+                    </FormField>
                   </div>
                 )}
 
@@ -657,11 +645,15 @@ export function AIProvidersView() {
                     className={`text-xs p-2.5 rounded-lg flex items-center gap-2 ${
                       msg.type === 'success'
                         ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                        : 'bg-destructive/10 text-destructive'
+                        : msg.type === 'info'
+                          ? 'bg-muted/60 text-muted-foreground'
+                          : 'bg-destructive/10 text-destructive'
                     }`}
                   >
                     {msg.type === 'success' ? (
                       <Check className="h-4 w-4 shrink-0" />
+                    ) : msg.type === 'info' ? (
+                      <Info className="h-4 w-4 shrink-0" />
                     ) : (
                       <AlertCircle className="h-4 w-4 shrink-0" />
                     )}

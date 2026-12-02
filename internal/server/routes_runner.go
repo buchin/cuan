@@ -14,7 +14,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/auth"
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/runner"
@@ -93,6 +95,18 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 
 	if resp.Claimed && resp.Task != nil && resp.Attempt != nil {
 		resp.OwnerID, _ = s.authSvc.OwnerID(r.Context())
+		// Route the worker to the brain this task was assigned to. Without this the
+		// runner leases any healthy brain, so a task assigned to a CommandCode
+		// agent ran silently on another provider's brain and could never satisfy
+		// its own runtime contract.
+		if assigned := strings.TrimSpace(resp.Task.AssignedAgent); assigned != "" {
+			if a, err := s.agentRepo.GetAgentByID(r.Context(), assigned); err == nil && a != nil {
+				resp.AssignedHarness = db.NormalizeHarness(a.Harness, a.Provider)
+				if acc, _ := agent.ProviderAccountForConnection(resp.OwnerID, a.ID, a.ConnectionID); acc != nil {
+					resp.AssignedAccountID = acc.ID
+				}
+			}
+		}
 		claimRevision := ""
 		detail, detailErr := s.taskSvc.GetTaskDetail(r.Context(), resp.Task.ID)
 		if detailErr != nil && resp.LiveInspection != nil {
@@ -340,8 +354,6 @@ func (s *Server) handleRunnerSteer(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, resp)
 }
 
-
-
 func (s *Server) handleRunnerComplete(w http.ResponseWriter, r *http.Request) {
 	attemptID := chi.URLParam(r, "id")
 	var req runner.CompleteAttemptRequest
@@ -364,6 +376,21 @@ func (s *Server) handleRunnerComplete(w http.ResponseWriter, r *http.Request) {
 		}
 		respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to complete attempt: %v", err))
 		return
+	}
+
+	// Clean up task/attempt terminal sessions cleanly without disturbing the project's interactive terminal.
+	if att != nil {
+		if s.terminalManager != nil {
+			_ = s.terminalManager.CloseSession(att.TaskID)
+			_ = s.terminalManager.CloseSession(att.ID)
+			// Do NOT call ResetProjectSession here: the interactive Project Terminal
+			// must stay alive when a runner attempt completes. Only the task's own
+			// terminal session (att.TaskID / att.ID) is closed above.
+		}
+		if s.taskSvc != nil {
+			_ = s.taskSvc.FinishTaskLaunches(r.Context(), att.TaskID, "stopped")
+			s.kickTaskLaunches()
+		}
 	}
 
 	// Trigger autonomous scrum engine for attempt completion

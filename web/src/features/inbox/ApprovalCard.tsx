@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useState, memo } from 'react'
 import { useLanguage } from '../../context/LanguageContext'
 import { Button } from '../../components/ui/button'
+import { Badge } from '../../components/ui/badge'
 import { ChatMarkdown } from './ChatMarkdown'
 import { cn } from '../../lib/utils'
 import {
@@ -10,12 +11,35 @@ import {
   Folder,
   Pencil,
   Play,
+  Send,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react'
 import type { ApprovalPlan } from '../../api/chat'
+import type { Task } from '../../api/types'
 
 export type { ApprovalPlan }
+
+export function isApprovalCardStale(
+  plan?: ApprovalPlan | null,
+  accepted?: boolean,
+  tasks?: Task[] | null,
+): boolean {
+  if (!plan?.continuation || accepted || !tasks || tasks.length === 0) return false
+  const task = tasks.find((item) => item.id === plan.continuation?.task_id)
+  if (!task) return false
+  const statusStr = task.status as string
+  if (statusStr === 'done' || statusStr === 'cancelled' || statusStr === 'canceled') return true
+  if (task.status === 'doing' || task.execution_status === 'running') return true
+  if (
+    task.latest_attempt?.id &&
+    plan.continuation.attempt_id &&
+    task.latest_attempt.id !== plan.continuation.attempt_id
+  ) {
+    return true
+  }
+  return false
+}
 
 export interface ApprovalCardProps {
   plan: ApprovalPlan
@@ -50,7 +74,7 @@ export function FormattedTitle({ title }: { title: string }) {
   )
 }
 
-export function ApprovalCard({
+const MemoizedApprovalCard = memo(function MemoizedApprovalCard({
   plan,
   accepted = false,
   deferred = false,
@@ -63,6 +87,15 @@ export function ApprovalCard({
   const { t } = useLanguage()
   const [planExpanded, setPlanExpanded] = useState(false)
   const isLongPlan = !!plan.description && (plan.description.length > 250 || plan.description.split('\n').filter(Boolean).length > 4)
+  const customApproveLabel = plan.approve_label?.trim()
+  const approveLabel = customApproveLabel
+    ? t(customApproveLabel)
+    : plan.execution_category === 'ops'
+      ? t('Approve and run')
+      : plan.execution_category === 'readonly'
+        ? t('Approve and check')
+        : t('Approve and start')
+  const isPublishAction = !!customApproveLabel && /post|publish|kirim/i.test(customApproveLabel)
 
   return (
     <div
@@ -71,17 +104,17 @@ export function ApprovalCard({
       data-testid="approval-card"
       data-status={accepted ? 'accepted' : deferred ? 'deferred' : 'pending'}
       className={cn(
-        'approval-card mt-3 rounded-xl border p-3.5 sm:p-4 space-y-3 shadow-none transition-all duration-200 min-w-0 max-w-full overflow-hidden',
+        'approval-card mt-3 border-0 border-l-2 pl-3.5 sm:pl-4 py-0.5 space-y-3 bg-transparent shadow-none transition-all duration-200 min-w-0 max-w-full overflow-hidden',
         accepted
-          ? 'border-border/30 bg-card/20 dark:bg-card/10 border-l-2 border-l-emerald-500'
+          ? 'border-l-2 border-l-emerald-500'
           : deferred
-            ? 'border-border/40 bg-muted/10 border-l-2 border-l-muted-foreground'
-            : 'border-border/60 bg-card/60 dark:bg-card/40 border-l-2 border-l-primary shadow-2xs',
+            ? 'border-l-2 border-l-muted-foreground'
+            : 'border-l-2 border-l-primary',
         className,
       )}
     >
       {/* Header Badge & Project Tag */}
-      <div className="flex items-center justify-between gap-2 border-b border-border/40 pb-2">
+      <div className="flex items-center justify-between gap-2 border-b border-border/30 pb-2">
         <div className="flex items-center gap-1.5 min-w-0">
           {accepted ? (
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -111,13 +144,15 @@ export function ApprovalCard({
         </div>
 
         {plan.project_name && (
-          <span
-            className="inline-flex items-center gap-1 text-[10px] font-mono font-medium px-2 py-0.5 rounded-full bg-secondary text-secondary-foreground shrink-0 max-w-[160px] truncate"
+          <Badge
+            variant="secondary"
+            size="sm"
+            className="font-mono px-2 py-0.5 shrink-0 max-w-[160px] truncate"
             title={plan.project_name}
           >
             <Folder className="h-2.5 w-2.5 opacity-70 shrink-0" />
             <span className="truncate">{plan.project_name}</span>
-          </span>
+          </Badge>
         )}
       </div>
 
@@ -137,7 +172,7 @@ export function ApprovalCard({
           >
             <ChatMarkdown content={plan.description} className="text-sm" />
             {!planExpanded && isLongPlan && (
-              <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-card/95 via-card/60 to-transparent pointer-events-none" />
+              <div className="absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[var(--wa-incoming,transparent)] via-[var(--wa-incoming,transparent)]/60 to-transparent pointer-events-none" />
             )}
           </div>
           {isLongPlan && (
@@ -159,17 +194,31 @@ export function ApprovalCard({
         </div>
       )}
 
+      {/* Action Context Note */}
+      {!accepted && plan.action_note && (
+        <p
+          data-testid="approval-card-action-note"
+          className="text-xs text-muted-foreground leading-relaxed"
+        >
+          {plan.action_note}
+        </p>
+      )}
+
       {/* Action Buttons (Touch target min-h-11, mobile responsive wrap) */}
       {!accepted && (
-        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-border/40">
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/30">
           <Button
             size="sm"
             className="min-h-11 text-xs gap-1.5 font-semibold px-3.5 py-2 cursor-pointer shadow-xs bg-primary text-primary-foreground"
             disabled={disabled}
             onClick={onApprove}
           >
-            <Play className="h-3.5 w-3.5 fill-current" />
-            <span>{t('Approve and start')}</span>
+            {isPublishAction ? (
+              <Send className="h-3.5 w-3.5" />
+            ) : (
+              <Play className="h-3.5 w-3.5 fill-current" />
+            )}
+            <span>{approveLabel}</span>
           </Button>
 
           {onChangePlan && (
@@ -200,4 +249,8 @@ export function ApprovalCard({
       )}
     </div>
   )
+})
+
+export function ApprovalCard(props: ApprovalCardProps) {
+  return <MemoizedApprovalCard {...props} />
 }

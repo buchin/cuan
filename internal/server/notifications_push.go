@@ -121,61 +121,174 @@ func enabledNotification(p notificationPreferences, kind string) bool {
 
 var notificationHTTPClient = &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 
-func buildPushPayload(item ownerNotification) map[string]string {
-	tag := item.ID
-	if strings.HasPrefix(item.ID, "approval:") {
-		tag = "agent:" + strings.TrimPrefix(item.ID, "approval:")
-	} else if strings.HasPrefix(item.ID, "request:") {
-		tag = "agent:" + strings.TrimPrefix(item.ID, "request:")
+func formatTaskPushTitle(rawTitle string, kind string) string {
+	raw := strings.TrimSpace(rawTitle)
+	if raw == "" || raw == "Pekerjaan Selesai" || raw == "Tugas Selesai" || strings.HasPrefix(raw, "@") {
+		switch kind {
+		case "completed":
+			return "✓ Selesai"
+		case "approval":
+			return "Butuh Persetujuan"
+		case "blocker":
+			return "Perhatian Diperlukan"
+		default:
+			return "Pekerjaan Selesai"
+		}
 	}
+	raw = humanizeTaskTitle(raw)
+	raw = strings.Join(strings.Fields(raw), " ")
 
-	title := item.Title
-	if item.Kind == "customer" {
-		if title == "" || title == "New customer message" {
-			if item.Context != "" {
-				title = "Pesan Baru dari " + item.Context
-			} else {
-				title = "Pesan Baru dari Pengunjung"
+	if kind == "completed" {
+		clean := raw
+		for _, pfx := range []string{"✓ Selesai:", "✓ Selesai", "Selesai:", "Pekerjaan Selesai:", "Pekerjaan Selesai"} {
+			if strings.HasPrefix(clean, pfx) {
+				clean = strings.TrimSpace(strings.TrimPrefix(clean, pfx))
+				break
 			}
 		}
-	} else if item.Kind == "approval" || item.Kind == "completed" || strings.HasPrefix(tag, "agent:") {
-		title = "Asisten AI"
+		if clean == "" {
+			return "✓ Selesai"
+		}
+		shortName := clean
+		runes := []rune(clean)
+		if len(runes) > 42 {
+			shortName = strings.TrimSpace(string(runes[:39])) + "..."
+		}
+		return "✓ Selesai: " + shortName
 	}
-	if title == "" {
-		title = "Cuan"
+
+	runes := []rune(raw)
+	if len(runes) > 60 {
+		return strings.TrimSpace(string(runes[:57])) + "..."
+	}
+	return raw
+}
+
+func extractRoomID(item ownerNotification) string {
+	for _, prefix := range []string{"customer:", "agent:", "approval:", "request:", "room:"} {
+		if strings.HasPrefix(item.ID, prefix) {
+			rest := strings.TrimPrefix(item.ID, prefix)
+			parts := strings.Split(rest, ":")
+			if len(parts) > 0 && parts[0] != "" {
+				return parts[0]
+			}
+		}
+	}
+	if strings.HasPrefix(item.Href, "/inbox/") {
+		trimmed := strings.TrimPrefix(item.Href, "/inbox/")
+		trimmed = strings.Split(trimmed, "?")[0]
+		trimmed = strings.Split(trimmed, "#")[0]
+		trimmed = strings.Split(trimmed, "/")[0]
+		if unescaped, err := url.PathUnescape(trimmed); err == nil && unescaped != "" {
+			return unescaped
+		}
+		if trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func buildPushPayload(item ownerNotification) map[string]string {
+	tag := item.ID
+	isTask := strings.HasPrefix(tag, "task:") || strings.HasPrefix(item.ID, "task:") || strings.Contains(item.Href, "/tasks/")
+
+	if !isTask {
+		if roomID := extractRoomID(item); roomID != "" {
+			tag = "room:" + roomID
+		} else if strings.HasPrefix(item.ID, "approval:") {
+			tag = "agent:" + strings.TrimPrefix(item.ID, "approval:")
+		} else if strings.HasPrefix(item.ID, "request:") {
+			tag = "agent:" + strings.TrimPrefix(item.ID, "request:")
+		}
+	}
+
+	title := strings.TrimSpace(item.Title)
+	if item.Kind == "customer" {
+		if title == "" || title == "New customer message" || title == "Cuan" || strings.HasPrefix(title, "@") {
+			if item.Context != "" && item.Context != "Customer" && item.Context != "Pengunjung" {
+				title = "Pesan Baru dari " + item.Context
+			} else {
+				title = "Pesan Baru"
+			}
+		}
+	} else if item.Kind == "approval" || strings.HasPrefix(item.ID, "approval:") || item.Status == "Needs approval" {
+		if !isTask || title == "" || title == "@cuan" || strings.HasPrefix(title, "@") || title == "Asisten AI" || title == "Tinjauan Tugas" {
+			title = "Butuh Persetujuan"
+		} else {
+			title = formatTaskPushTitle(title, item.Kind)
+		}
+	} else if item.Kind == "blocker" || item.Status == "Needs attention" {
+		if !isTask || title == "" || title == "@cuan" || strings.HasPrefix(title, "@") || title == "Asisten AI" {
+			title = "Perhatian Diperlukan"
+		} else {
+			title = formatTaskPushTitle(title, item.Kind)
+		}
+	} else if isTask {
+		title = formatTaskPushTitle(title, item.Kind)
+	} else if strings.HasPrefix(tag, "agent:") || strings.HasPrefix(item.ID, "agent:") {
+		if title == "" || strings.HasPrefix(title, "@") || title == "Asisten AI" || title == "Cuan" {
+			title = "Pesan Baru"
+		}
+	} else if item.Kind == "completed" || item.Status == "Completed" {
+		if title == "" || strings.HasPrefix(title, "@") || title == "Asisten AI" || title == "Cuan" {
+			title = "Pekerjaan Selesai"
+		}
+	}
+	if title == "" || strings.HasPrefix(title, "@") || title == "Cuan" {
+		title = "Pesan Baru"
 	}
 
 	body := item.Summary
 	if body == "" {
-		if item.Title != "" && item.Title != title {
-			body = item.Title
+		if isTask {
+			if item.Kind == "approval" {
+				body = "Hasil pekerjaan siap ditinjau."
+			} else if item.Kind == "completed" {
+				body = "Pekerjaan telah selesai dan aktif berjalan."
+			} else if item.Kind == "blocker" {
+				body = "Pekerjaan tertahan dan memerlukan perhatian Anda."
+			} else {
+				body = "Ada pembaruan pada tugas Anda."
+			}
+		} else if item.Title != "" && item.Title != title && !strings.HasPrefix(item.Title, "@") {
+			body = humanizeTaskTitle(item.Title)
 		} else if item.Kind == "customer" {
 			body = "Pesan baru dari pelanggan di Live Chat."
 		} else if item.Kind == "approval" {
-			body = "Asisten AI membutuhkan persetujuan Anda."
+			body = "Rencana pekerjaan baru telah disiapkan dan siap ditinjau."
+		} else if item.Kind == "completed" {
+			body = "Pekerjaan telah selesai dan aktif berjalan."
+		} else if item.Kind == "blocker" {
+			body = "Pekerjaan tertahan dan memerlukan perhatian Anda."
 		} else {
 			body = "Ada pembaruan yang memerlukan perhatian Anda."
 		}
 	}
 	body = cleanNotificationSnippet(body)
 
-	href := item.Href
-	if href == "" || !strings.HasPrefix(href, "/inbox") {
+	href := strings.TrimSpace(item.Href)
+	if href == "" {
 		parts := strings.Split(tag, ":")
 		if len(parts) >= 2 && parts[1] != "" {
-			href = "/inbox/" + url.PathEscape(parts[1])
-		} else if href == "" {
+			if strings.HasPrefix(tag, "task:") {
+				href = "/tasks/" + url.PathEscape(parts[1])
+			} else {
+				href = "/inbox/" + url.PathEscape(parts[1])
+			}
+		} else {
 			href = "/inbox"
 		}
 	}
 
 	return map[string]string{
-		"title": title,
-		"body":  body,
-		"href":  href,
-		"tag":   tag,
-		"badge": "/icons/cuan-badge-96.png",
-		"icon":  "/icons/cuan-192.png",
+		"title":  title,
+		"body":   body,
+		"href":   href,
+		"tag":    tag,
+		"badge":  "/icons/cuan-badge-96.png",
+		"kind":   item.Kind,
+		"status": item.Status,
 	}
 }
 

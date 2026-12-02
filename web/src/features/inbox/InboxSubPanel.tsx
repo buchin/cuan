@@ -5,6 +5,7 @@ import { IconButton } from '../../components/ui/IconButton'
 import { PageHeader, PageHeaderBrand, PageTitle } from '../../components/layout/PageHeader'
 import { HairlineList } from '../../components/layout/HairlineList'
 import { taskProgressModel } from '../../components/ui/TaskProgress'
+import { Avatar } from '../../components/ui/Avatar'
 import { StatusDot } from '../../components/ui/StatusDot'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
 import { useArchivedItems } from '../../hooks/useArchivedItems'
@@ -12,17 +13,66 @@ import { useConnectionClock } from '../agents/useConnectionClock'
 import { useLanguage } from '../../context/LanguageContext'
 import type { Agent } from '../../api/agents'
 import { agentForContact, connectionStatus } from '../agents/connection'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, memo } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { ChatContact, chatApi } from '../../api/chat'
-import { Bot, User, CheckCircle2, CheckCheck, Plus, Circle } from 'lucide-react'
-import { NotificationsPopover } from '../notifications/NotificationsPopover'
+import { CheckCircle2, CheckCheck, Plus, Eye, Clock3 } from 'lucide-react'
 import { cn } from '../../lib/utils'
+import { TASK_STATUS_THEMES, workDisplayStatus } from '../tasks/task-ui'
+import { setRoomActiveSubstage } from './task-substage'
+import { resolveConversationStatus, resolveScopedSubstage, pickPriorityTask } from './conversation-status'
 import './chat-calm.css'
 
 export function conversationPreview(message?: string, counts?: ChatContact, t: (value: string) => string = value => value) {
+  const resolved = resolveConversationStatus(counts, message)
+  const { activeTasks, queuedTasks, reviewTasks, substage } = resolved
+  const scopedSubstage = resolveScopedSubstage(resolved.status, substage)
+
+  if (resolved.status === 'active') {
+    if (scopedSubstage) {
+      return t(scopedSubstage) || scopedSubstage
+    }
+    return t('Sedang dikerjakan')
+  }
+  if (resolved.status === 'queued') {
+    if (scopedSubstage) {
+      return t(scopedSubstage) || scopedSubstage
+    }
+    return t('Menunggu antrean')
+  }
+  if (resolved.status === 'review') {
+    if (scopedSubstage) {
+      return t(scopedSubstage) || scopedSubstage
+    }
+    return t('Siap ditinjau')
+  }
+
   if (!message?.trim()) return 'No messages yet.'
   let text = message.trim()
+
+  // Customer reply draft indicator
+  const draftMatch = text.match(/\*\*(?:Customer reply draft|Draf balasan(?: untuk pengunjung)?|Draft balasan)\*\*:\s*(?:> )?([^\n]+)/i)
+  if (draftMatch) {
+    const cleanedDraft = draftMatch[1].replace(/^[>"\s]+|[>"\s]+$/g, '').trim()
+    if (cleanedDraft) return `Draf balasan: ${cleanedDraft}`
+  }
+
+  // Strip repetitive robotic boilerplate prefixes so user sees the actual task summary / context
+  text = text
+    .replace(/^Hasil pekerjaan memenuhi kriteria(?: yang disepakati)?\.?\s*/i, '')
+    .replace(/^Hasil pekerjaan ini sudah diterima\.?\s*(?:Bukti dan hasil tersimpan;[^\n]*\n*)?/i, '')
+    .replace(/^Pekerjaan ditandai selesai\.?\s*/i, '')
+    .replace(/^Pekerjaan telah (?:berhasil )?diselesaikan(?: dan diverifikasi)?\.?\s*/i, '')
+    .replace(/^The work has been completed and verified\.?\s*/i, '')
+    .replace(/^I could not start the work:\s*/i, '')
+    .trim()
+  if (/^Files from this work session/i.test(text)) {
+    if (substage) return t(substage) || substage
+    if (reviewTasks > 0) return t('Siap ditinjau')
+    if (activeTasks > 0) return t('Sedang dikerjakan')
+    if (queuedTasks > 0) return t('Menunggu antrean')
+    return t('File dari sesi kerja ini')
+  }
   const workPreview = workConversationPreview(text, counts)
   if (workPreview) return t(workPreview)
   if (/the work is saved, but could not start|create attempt:|invalid task status/i.test(text)) return t('The work is saved, but could not start.')
@@ -114,7 +164,7 @@ export interface ConversationItemProps {
   language?: string
 }
 
-export function ConversationItem({
+const MemoizedConversationItem = memo(function MemoizedConversationItem({
   contact,
   isSelected,
   isLast,
@@ -130,61 +180,74 @@ export function ConversationItem({
     now,
   )
   const id = contact.conversation_id || contact.id
-  const unread = archive.unreadCount(id, contact.unread_count, contact.last_message_at || contact.updated_at)
-  const activeTasks = typeof contact.active_tasks === 'number' ? contact.active_tasks : Number(contact.active_tasks) || 0
-  const reviewTasks = Number(contact.review_tasks) || 0
-  const failedTasks = Number(contact.failed_tasks) || 0
-  const doneTasks = typeof contact.done_tasks === 'number' ? contact.done_tasks : Number(contact.done_tasks) || 0
+  const unread = contact.only_system_notices ? 0 : archive.unreadCount(id, contact.unread_count, contact.last_message_at || contact.updated_at)
+  const resolvedStatus = resolveConversationStatus(contact)
+  const {
+    status: convStatus,
+    activeTasks,
+    queuedTasks,
+    reviewTasks,
+    failedTasks,
+    doneTasks,
+    totalTasks,
+    hasTasks,
+    isResolved,
+    isWorking,
+    isQueued,
+    hasReview,
+    hasFailed,
+    fraction,
+  } = resolvedStatus
   const progress = {
     total: contact.task_count === undefined ? undefined : contact.task_count - (contact.canceled_tasks || 0),
     done: doneTasks,
     canceled: contact.canceled_tasks,
     active: activeTasks,
-    queued: typeof contact.queued_tasks === 'number' ? contact.queued_tasks : Number(contact.queued_tasks) || 0,
+    queued: queuedTasks,
     review: reviewTasks,
     blocked: failedTasks,
   }
   const progModel = taskProgressModel(progress)
-  const hasActiveWork = activeTasks > 0
-  const totalTasks = contact.task_count !== undefined
-    ? Math.max(0, contact.task_count - (contact.canceled_tasks || 0))
-    : (progModel?.total ?? 0)
-  const hasTasks = totalTasks > 0 || !!progModel
   const allTasksDone = hasTasks && (progModel ? progModel.complete : doneTasks >= totalTasks)
-  const isResolved = Boolean(contact.resolved)
-  const isComplete = isResolved || allTasksDone
-  const isWorking = hasActiveWork
-
-  const fraction = progModel ? progModel.fraction : (totalTasks > 0 ? doneTasks / totalTasks : 0)
-  const angle = fraction * Math.PI * 2
-  const pieX = 8 + 4.5 * Math.sin(angle)
-  const pieY = 8 - 4.5 * Math.cos(angle)
+  const isComplete = isResolved || allTasksDone || resolvedStatus.isComplete
+  const pieX = 8 + 4.5 * Math.sin(fraction * Math.PI * 2)
+  const pieY = 8 - 4.5 * Math.cos(fraction * Math.PI * 2)
 
   const statusTitle = isResolved
     ? t('Resolved (click to reopen)')
     : allTasksDone
       ? t('All tasks completed')
-      : hasTasks
-        ? (isWorking
-            ? t('Working on tasks')
-            : t('{{done}} of {{total}} tasks completed')
-                .replace('{{done}}', String(doneTasks))
-                .replace('{{total}}', String(totalTasks)))
-        : conversationHasUnfinishedTasks(contact)
-          ? t('Unfinished tasks pending')
-          : t('Unresolved (click to resolve)')
+      : convStatus === 'active'
+        ? t('Working on tasks')
+        : convStatus === 'queued'
+          ? t('Task queued in background')
+          : convStatus === 'review'
+            ? t('Siap ditinjau')
+            : convStatus === 'failed'
+              ? t('Action required / paused')
+              : hasTasks
+                ? t('{{done}} of {{total}} tasks completed')
+                    .replace('{{done}}', String(doneTasks))
+                    .replace('{{total}}', String(totalTasks))
+                : t('Unresolved (click to resolve)')
 
   const statusAriaLabel = isResolved
     ? t('Resolved')
     : allTasksDone
       ? t('All tasks completed')
-      : hasTasks
-        ? t('Task progress')
-        : t('Unresolved')
+      : convStatus === 'active'
+        ? t('Working on tasks')
+        : convStatus === 'queued'
+          ? t('Menunggu antrean')
+          : convStatus === 'review'
+            ? t('Ready for review')
+            : hasTasks
+              ? t('Task progress')
+              : t('Unresolved')
 
   const isAgentConnectionIssue =
     contact.type === 'agent' && contact.agent_id !== 'agent_cuan' &&
-    !hasActiveWork &&
+    !isWorking &&
     ['login_required', 'quota_limited', 'unavailable'].includes(status.state)
 
   const subject = [contact.product, contact.page_title].find(value =>
@@ -195,11 +258,48 @@ export function ConversationItem({
     onSelectContact(contact)
     void archive.markRead(id, true, contact.last_message_at).catch(() => {})
   }
+
+  const prefetchConversation = () => {
+    if (!id) return
+    try {
+      if (sessionStorage.getItem('cuan_chat_cache:' + id)) return
+    } catch {}
+    chatApi.getConversation(id, { limit: 50 }).then((data) => {
+      if (data && data.messages) {
+        try {
+          if (data.tasks?.length) {
+            const activeTask = pickPriorityTask(data.tasks)
+            if (activeTask) {
+              setRoomActiveSubstage(id, workDisplayStatus(activeTask))
+            }
+          }
+          const trimmed = {
+            messages: (data.messages || []).slice(-30),
+            requests: (data.requests || []).slice(-5),
+            tasks: data.tasks || [],
+            hasMore: Boolean(data.has_more),
+            cachedAt: Date.now(),
+          }
+          sessionStorage.setItem('cuan_chat_cache:' + id, JSON.stringify(trimmed))
+        } catch {}
+      }
+    }).catch(() => {})
+  }
+
+  const handleResolveAction = async () => {
+    if (!contact.resolved && (contact.active_tasks || 0) > 0) {
+      const confirmMessage = t('Ada {{count}} tugas yang sedang berjalan di background. Batalkan tugas dan tuntaskan percakapan?')
+        .replace('{{count}}', String(contact.active_tasks))
+      if (!window.confirm(confirmMessage)) return
+    }
+    await setConversationResolved(contact, !contact.resolved, { cancelUnfinished: true })
+  }
+
   const archiveAction = {
     label: contact.resolved ? 'Reopen conversation' : 'Resolve conversation',
     previewLabel: contact.resolved ? 'Reopen' : 'Resolve',
-    disabled: !contact.resolved && conversationHasUnfinishedTasks(contact),
-    run: async () => { await setConversationResolved(contact, !contact.resolved) },
+    disabled: false,
+    run: handleResolveAction,
   }
 
 
@@ -243,6 +343,7 @@ export function ConversationItem({
       <button
         type="button"
         onClick={openContact}
+        onMouseEnter={prefetchConversation}
         aria-pressed={isSelected}
         data-testid="conversation-item"
         className={cn(
@@ -252,91 +353,97 @@ export function ConversationItem({
       >
         {/* Unified Identity Avatar with Overlaid Status Badge */}
         <div className="relative shrink-0 mt-0.5">
-          <div
-            data-avatar="true"
-            className="h-9 w-9 rounded-full bg-secondary/80 flex items-center justify-center font-bold text-xs border border-border/50 text-foreground overflow-hidden avatar"
-          >
-            {contact.avatar ? (
-              <span>{contact.avatar}</span>
-            ) : contact.type === 'agent' ? (
-              <Bot className="h-4 w-4 text-primary" />
-            ) : (
-              <User className="h-4 w-4 text-muted-foreground" />
-            )}
-          </div>
+          <Avatar
+            name={contact.name}
+            avatar={contact.avatar}
+            type={contact.type}
+          />
 
-          {/* Overlaid Status Badge at Bottom-Right */}
-          <span
-            role="button"
-            tabIndex={0}
-            onClick={async (e) => {
-              e.stopPropagation()
-              if (!contact.resolved && conversationHasUnfinishedTasks(contact)) return
-              try {
-                await setConversationResolved(contact, !contact.resolved)
-              } catch (err) {
-                console.error('Failed to toggle conversation resolved state:', err)
-              }
-            }}
-            onKeyDown={async (e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
+          {/* Overlaid Status Badge at Bottom-Right - Only when status is active, in-review, queued, or complete */}
+          {(isComplete || isWorking || hasReview || isQueued || hasTasks || (contact.type === 'customer' && contact.is_online === true)) && (
+            <span
+              role="button"
+              tabIndex={0}
+              onClick={async (e) => {
                 e.stopPropagation()
-                if (!contact.resolved && conversationHasUnfinishedTasks(contact)) return
                 try {
-                  await setConversationResolved(contact, !contact.resolved)
+                  await handleResolveAction()
                 } catch (err) {
                   console.error('Failed to toggle conversation resolved state:', err)
                 }
-              }
-            }}
-            title={statusTitle}
-            aria-label={statusAriaLabel}
-            data-testid="workflow-status-indicator"
-            className={cn(
-              'workflow-status-toggle absolute -bottom-0.5 -right-0.5 rounded-full bg-transparent flex items-center justify-center transition-transform hover:scale-110 cursor-pointer select-none',
-              isComplete
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : isWorking
-                  ? 'text-[color:var(--status-working)]'
-                  : 'text-muted-foreground/60 hover:text-foreground',
-              !contact.resolved && conversationHasUnfinishedTasks(contact) && 'cursor-default opacity-85',
-            )}
-          >
-            {isComplete ? (
-              <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
-            ) : hasTasks ? (
-              <svg
-                viewBox="0 0 16 16"
-                className={cn("h-4 w-4", isWorking && "task-pulse-subtle")}
-                data-testid="task-pie-progress"
-              >
-                <circle
-                  cx="8"
-                  cy="8"
-                  r="6.5"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  opacity={isWorking ? "0.9" : "0.65"}
+              }}
+              onKeyDown={async (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  try {
+                    await handleResolveAction()
+                  } catch (err) {
+                    console.error('Failed to toggle conversation resolved state:', err)
+                  }
+                }
+              }}
+              title={statusTitle}
+              aria-label={statusAriaLabel}
+              data-testid="workflow-status-indicator"
+              className={cn(
+                'workflow-status-toggle absolute -bottom-0.5 -right-0.5 rounded-full bg-transparent flex items-center justify-center transition-transform hover:scale-110 cursor-pointer select-none',
+                isComplete
+                  ? TASK_STATUS_THEMES.done.textColor
+                  : convStatus === 'active'
+                    ? TASK_STATUS_THEMES.working.textColor
+                    : convStatus === 'queued'
+                      ? TASK_STATUS_THEMES.queued.textColor
+                      : convStatus === 'review'
+                        ? TASK_STATUS_THEMES.review.textColor
+                        : convStatus === 'failed'
+                          ? TASK_STATUS_THEMES.attention.textColor
+                          : 'text-muted-foreground/60 hover:text-foreground',
+              )}
+            >
+              {isComplete ? (
+                <CheckCircle2 className="h-4 w-4" strokeWidth={2} />
+              ) : isWorking ? (
+                <StatusDot status="working" size="md" className="m-0.5" />
+              ) : isQueued ? (
+                <Clock3
+                  className="h-3.5 w-3.5 rounded-full bg-background"
+                  strokeWidth={2}
+                  aria-label={t('Menunggu antrean')}
                 />
-                {fraction > 0 && (
-                  <path
-                    d={`M 8 8 L 8 3.5 A 4.5 4.5 0 ${fraction > 0.5 ? 1 : 0} 1 ${pieX} ${pieY} Z`}
-                    fill="currentColor"
+              ) : convStatus === 'review' ? (
+                <Eye className="h-3.5 w-3.5" strokeWidth={2} aria-label={t('Ready for review')} />
+              ) : hasTasks ? (
+                <svg
+                  viewBox="0 0 16 16"
+                  className="h-4 w-4"
+                  data-testid="task-pie-progress"
+                >
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="6.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    opacity={hasFailed || hasReview ? "0.9" : "0.65"}
                   />
-                )}
-              </svg>
-            ) : contact.type === 'customer' && contact.is_online === true ? (
-              <span
-                className="h-2.5 w-2.5 bg-emerald-500 rounded-full status-dot m-0.5"
-                aria-label="Online"
-                title="Online"
-              />
-            ) : (
-              <Circle className="h-4 w-4" strokeWidth={1.5} />
-            )}
-          </span>
+                  {fraction > 0 && (
+                    <path
+                      d={`M 8 8 L 8 3.5 A 4.5 4.5 0 ${fraction > 0.5 ? 1 : 0} 1 ${pieX} ${pieY} Z`}
+                      fill="currentColor"
+                    />
+                  )}
+                </svg>
+              ) : contact.type === 'customer' && contact.is_online === true ? (
+                <span
+                  className="h-2.5 w-2.5 bg-emerald-500 rounded-full status-dot m-0.5"
+                  aria-label="Online"
+                  title="Online"
+                />
+              ) : null}
+            </span>
+          )}
         </div>
 
         {/* Content Body */}
@@ -346,6 +453,14 @@ export function ConversationItem({
               <span className={cn("text-sm truncate", unread > 0 ? "font-bold text-foreground" : "font-medium text-foreground/90")}>
                 {contact.name}
               </span>
+              {contact.actor_type === 'task_session' && (
+                <span
+                  data-testid="task-session-actor-badge"
+                  className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground"
+                >
+                  {contact.actor_handle || '@qa'}
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               <span className="text-xs tabular-nums text-muted-foreground">
@@ -392,6 +507,10 @@ export function ConversationItem({
       )}
     </ItemActions>
   )
+})
+
+export function ConversationItem(props: ConversationItemProps) {
+  return <MemoizedConversationItem {...props} />
 }
 
 export type ContactFilterTab = 'all' | 'agents' | 'customers'
@@ -435,9 +554,22 @@ export function InboxSubPanel({
   const [showArchived, setShowArchived] = useState(false)
   const [unresolvedOnly, setUnresolvedOnly] = useState(true)
   const [resolutionError, setResolutionError] = useState('')
+  const [, setSubstageTick] = useState(0)
   const clock = useConnectionClock(agents)
   const now = suppliedNow ?? clock
   const { t, language } = useLanguage()
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const custom = e as CustomEvent<{ roomId: string; substage?: string }>
+      if (custom?.detail?.roomId) {
+        setRoomActiveSubstage(custom.detail.roomId, custom.detail.substage)
+        setSubstageTick((v) => v + 1)
+      }
+    }
+    window.addEventListener('cuan:task-substage-changed', handler)
+    return () => window.removeEventListener('cuan:task-substage-changed', handler)
+  }, [])
 
   const [internalTab, setInternalTab] = useState<ContactFilterTab>(selectedTab)
   const [internalQuery, setInternalQuery] = useState(searchQuery)
@@ -479,7 +611,7 @@ export function InboxSubPanel({
   }
 
   const filteredContacts = contacts.filter((c) => {
-    if (showArchived ? !c.resolved : unresolvedOnly && c.resolved) return false
+    if (showArchived ? !c.resolved : unresolvedOnly && (c.resolved || c.only_system_notices)) return false
     if (activeTab === 'all') {
       if (c.type === 'customer' && c.has_messages === false) return false
     }
@@ -495,7 +627,8 @@ export function InboxSubPanel({
         .join(' ')
         .toLowerCase()
         .includes(q)
-      const matchMsg = (c.last_message || '').toLowerCase().includes(q)
+      const preview = conversationPreview(c.last_message, c, t).toLowerCase()
+      const matchMsg = (c.last_message || '').toLowerCase().includes(q) || preview.includes(q)
       const matchProduct = (c.product || '').toLowerCase().includes(q)
       const matchUrl = (c.current_url || '').toLowerCase().includes(q)
       const matchPage = (c.page_title || '').toLowerCase().includes(q)
@@ -523,7 +656,6 @@ export function InboxSubPanel({
       <PageHeader>
         <div className="flex min-w-0 items-center gap-2"><PageHeaderBrand /><PageTitle>{t('Inbox')}</PageTitle></div>
         <div className="flex items-center gap-1">
-          <NotificationsPopover />
           {onNewMessage && (
             <IconButton
               type="button"
@@ -639,7 +771,7 @@ export function InboxSubPanel({
                 activeContactId === contact.conversation_id
               const isLast = index === filteredContacts.length - 1
               return (
-                <ConversationItem
+                <MemoizedConversationItem
                   key={contact.id}
                   contact={contact}
                   isSelected={isSelected}

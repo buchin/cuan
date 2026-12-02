@@ -32,9 +32,27 @@ func (s *Server) inboxCodeVerificationHandoff(ctx context.Context, q db.InboxReq
 const inboxIndependentCodeReviewPolicy = "Independent code execution review: v4"
 
 func (s *Server) independentCodeReviewMissing(ctx context.Context, d *task.TaskDetailResponse) bool {
-	return d != nil && d.Status != task.TaskStatusDone && d.ExecutionCategory == task.ExecutionCategoryCode &&
-		!executionpolicy.FromInstructions(d.Instructions).ReadOnlyRepository && !task.IsAccountOutcome(&d.Task) && !s.accountOutcomeIndependentlyVerified(ctx, d) &&
-		s.verificationReviewContext(ctx, d) == nil && s.liveInspectionReviewContext(ctx, d) == nil
+	if d == nil || d.Status == task.TaskStatusDone || d.ExecutionCategory != task.ExecutionCategoryCode ||
+		executionpolicy.FromInstructions(d.Instructions).ReadOnlyRepository || task.IsAccountOutcome(&d.Task) || s.accountOutcomeIndependentlyVerified(ctx, d) ||
+		s.verificationReviewContext(ctx, d) != nil || s.liveInspectionReviewContext(ctx, d) != nil {
+		return false
+	}
+	if d.ProjectID == "" {
+		return false
+	}
+	if s.projectSvc != nil {
+		p, err := s.projectSvc.Get(ctx, d.ProjectID)
+		if err == nil && p != nil {
+			if p.RepoURL == "" && p.LocalPath == "" {
+				return false
+			}
+		} else if d.ProjectID == "default" {
+			return false
+		}
+	} else if d.ProjectID == "default" {
+		return false
+	}
+	return true
 }
 
 func (s *Server) requireIndependentCodeReview(ctx context.Context, d *task.TaskDetailResponse, assessment inboxReviewEvaluation) inboxReviewEvaluation {

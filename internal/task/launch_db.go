@@ -58,8 +58,16 @@ func (s *DBStore) ClaimLaunch(ctx context.Context, now time.Time, token string, 
 	if _, e := s.db.ExecContext(ctx, `UPDATE task_launches SET expires_at = $1::timestamptz + INTERVAL '24 hours', updated_at = $1 WHERE state = 'queued' AND expires_at <= $1 AND task_id IN (SELECT id FROM tasks WHERE status = 'queued')`, now); e != nil {
 		return nil, e
 	}
-	// Self-heal orphan ghost-queued tasks: if a task is queued but its launch was stopped (e.g. during restart or expired window), revive it back to queued with refreshed window
-	if _, e := s.db.ExecContext(ctx, `UPDATE task_launches SET state='queued',safe_error='',lease_token='',lease_until=NULL,available_at=$1,expires_at=GREATEST(expires_at, $1::timestamptz + INTERVAL '24 hours'),updated_at=$1 WHERE state='stopped' AND safe_error IN ('Task is in terminal status.', 'Execution stopped during server restart.') AND task_id IN (SELECT id FROM tasks WHERE status='queued')`, now); e != nil {
+	// Self-heal orphan ghost-queued tasks: if a task is queued with no active/queued launch or attempt and its latest launch was stopped transiently, revive only that latest launch.
+	if _, e := s.db.ExecContext(ctx, `UPDATE task_launches SET state='queued',safe_error='',lease_token='',lease_until=NULL,available_at=$1,expires_at=GREATEST(expires_at, $1::timestamptz + INTERVAL '24 hours'),updated_at=$1
+		WHERE state='stopped'
+		  AND safe_error NOT ILIKE '%authorization%'
+		  AND safe_error NOT ILIKE '%cancelled%'
+		  AND safe_error NOT ILIKE '%scope has changed%'
+		  AND task_id IN (SELECT id FROM tasks WHERE status='queued')
+		  AND id = (SELECT latest.id FROM task_launches latest WHERE latest.task_id = task_launches.task_id ORDER BY latest.created_at DESC, latest.id DESC LIMIT 1)
+		  AND NOT EXISTS (SELECT 1 FROM task_launches active_l WHERE active_l.task_id = task_launches.task_id AND active_l.state IN ('queued','claimed','started'))
+		  AND NOT EXISTS (SELECT 1 FROM task_attempts active_a WHERE active_a.task_id = task_launches.task_id AND active_a.status IN ('queued','running'))`, now); e != nil {
 		return nil, e
 	}
 	// Expiry is terminal even after a lost worker; a later save cannot resurrect it.
@@ -88,6 +96,7 @@ func (s *DBStore) ClaimLaunch(ctx context.Context, now time.Time, token string, 
 			  SELECT 1 FROM tasks mig_t
 			  WHERE (mig_t.project_id = tl.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = mig_t.id AND tp.project_id = tl.project_id))
 			    AND mig_t.id != tl.task_id
+			    AND mig_t.title NOT LIKE 'Terminal · %'
 			    AND mig_t.status NOT IN ('done', 'cancelled', 'failed', 'blocked', 'review', 'queued')
 			    AND (
 				    mig_t.status IN ('doing', 'working')
@@ -110,6 +119,7 @@ func (s *DBStore) ClaimLaunch(ctx context.Context, now time.Time, token string, 
 				  JOIN tasks active_task ON active_task.id = active_tl.task_id
 				  WHERE active_tl.project_id = tl.project_id
 				    AND active_tl.id != tl.id
+				    AND active_task.title NOT LIKE 'Terminal · %'
 				    AND active_task.status NOT IN ('done', 'cancelled', 'failed', 'blocked', 'review', 'queued')
 				    AND (
 					    active_tl.state = 'started'
@@ -124,6 +134,7 @@ func (s *DBStore) ClaimLaunch(ctx context.Context, now time.Time, token string, 
 				  SELECT 1 FROM tasks active_t
 				  WHERE (active_t.project_id = tl.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = tl.project_id))
 				    AND active_t.id != tl.task_id
+				    AND active_t.title NOT LIKE 'Terminal · %'
 				    AND active_t.status NOT IN ('done', 'cancelled', 'failed', 'blocked', 'review', 'queued')
 				    AND (
 					    active_t.status IN ('doing', 'working')
@@ -131,6 +142,23 @@ func (s *DBStore) ClaimLaunch(ctx context.Context, now time.Time, token string, 
 				    )
 				    AND COALESCE(active_t.execution_category, 'code') = COALESCE(cand_task.execution_category, 'code')
 			  )
+		  )
+		  -- Full task affinity: an active task bundle in progress retains exclusive lock on project lane until terminal status
+		  AND NOT EXISTS (
+			  SELECT 1 FROM (
+				  SELECT active_t.id FROM tasks active_t
+				  WHERE (active_t.project_id = tl.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = tl.project_id))
+					AND COALESCE(active_t.execution_category, 'code') = COALESCE(cand_task.execution_category, 'code')
+					AND COALESCE(active_t.execution_category, 'code') IN ('code', 'ops')
+					AND active_t.title NOT LIKE 'Terminal · %'
+					AND active_t.status NOT IN ('backlog', 'todo', 'queued', 'done', 'cancelled', 'canceled', 'failed', 'blocked', 'review')
+					AND active_t.updated_at > $1::timestamptz - INTERVAL '15 minutes'
+				  ORDER BY 
+					CASE WHEN EXISTS (SELECT 1 FROM task_attempts WHERE task_id = active_t.id AND status = 'running') THEN 0 ELSE 1 END ASC,
+					active_t.updated_at DESC
+				  LIMIT 1
+			  ) current_active_bundle
+			  WHERE current_active_bundle.id != tl.task_id
 		  )
 		ORDER BY tl.available_at, tl.id
 		FOR UPDATE SKIP LOCKED LIMIT 1
@@ -176,6 +204,38 @@ func (s *DBStore) ReconcileOrphanLaunches(ctx context.Context, now time.Time) er
 	// 2. Reconcile zombie started launches without any active running attempt
 	zombieCutoff := now.Add(-2 * time.Minute)
 	if _, err := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped',safe_error='Execution attempt is no longer active (orphan launch reconciled).',lease_token='',lease_until=NULL,updated_at=$1 WHERE state = 'started' AND updated_at < $2 AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.id = task_launches.attempt_id AND a.task_id = task_launches.task_id AND a.status IN ('queued','running'))`, now, zombieCutoff); err != nil {
+		return err
+	}
+	// 2b. Reconcile zombie tasks in 'doing' status without any active running attempt or active launch lease.
+	// If a task was left in 'doing' for > 2 minutes without active execution, heal its status:
+	// - If work completed (summary/complete_note present or succeeded attempt), move to 'review'
+	// - Otherwise, move to 'blocked' to free the project lane
+	if _, err := s.db.ExecContext(ctx, `
+		WITH zombie_candidates AS (
+			SELECT t.id,
+				CASE WHEN (btrim(COALESCE(t.summary,'')) <> '' OR EXISTS (SELECT 1 FROM task_attempts a WHERE a.task_id = t.id AND a.status = 'succeeded'))
+					THEN 'review'
+					ELSE 'blocked'
+				END AS healed_status
+			FROM tasks t
+			WHERE t.status IN ('doing', 'working')
+			  AND t.updated_at < $2
+			  AND t.title NOT LIKE 'Terminal · %'
+			  AND NOT EXISTS (
+				  SELECT 1 FROM task_attempts a
+				  WHERE a.task_id = t.id AND a.status = 'running'
+			  )
+			  AND NOT EXISTS (
+				  SELECT 1 FROM task_launches l
+				  WHERE l.task_id = t.id AND l.state IN ('claimed', 'started') AND (l.lease_until IS NULL OR l.lease_until > $1)
+			  )
+			FOR UPDATE OF t SKIP LOCKED
+		)
+		UPDATE tasks t
+		SET status = zc.healed_status, updated_at = $1
+		FROM zombie_candidates zc
+		WHERE t.id = zc.id
+	`, now, zombieCutoff); err != nil {
 		return err
 	}
 	// 3. Auto-cancel abandoned interactive terminal tasks queued or blocked for > 5 minutes

@@ -21,7 +21,7 @@ import { agentsApi, type Agent } from '../../api/agents'
 import type { TaskDetail } from '../../api/types'
 import { ChatMarkdown } from '../inbox/ChatMarkdown'
 import { useLanguage } from '../../context/LanguageContext'
-import { relativeTime, agentDisplayName } from './task-ui'
+import { relativeTime, agentDisplayName, sanitizeCompletedTaskNote } from './task-ui'
 
 export function TaskReadyPage({ task }: { task: TaskDetail }) {
   const { t } = useLanguage()
@@ -37,7 +37,7 @@ export function TaskReadyPage({ task }: { task: TaskDetail }) {
     [copied, setCopied] = useState(false),
     [applying, setApplying] = useState(false),
     [applied, setApplied] = useState(
-      task.status === 'done' && (task.complete_note?.includes('diterapkan') || !!task.pr_url),
+      Boolean(task.complete_note?.includes('diterapkan')),
     )
   const [cancelled, setCancelled] = useState(false)
 
@@ -229,7 +229,7 @@ export function TaskReadyPage({ task }: { task: TaskDetail }) {
                     </button>
                   </div>
                   <div className="text-sm leading-relaxed text-foreground">
-                    <ChatMarkdown content={task.summary} />
+                    <ChatMarkdown content={sanitizeCompletedTaskNote(task.summary, task.status === 'done')} />
                   </div>
                 </section>
               )}
@@ -242,14 +242,14 @@ export function TaskReadyPage({ task }: { task: TaskDetail }) {
                     <span>{t('Verification & Testing')}</span>
                   </div>
                   <div className="text-xs text-muted-foreground">
-                    <ChatMarkdown content={task.complete_note} />
+                    <ChatMarkdown content={sanitizeCompletedTaskNote(task.complete_note, task.status === 'done')} />
                   </div>
                 </div>
               )}
 
               {/* Action Toolbar */}
               <div className="flex flex-wrap items-center gap-2 pt-2">
-                {task.pr_url && !applied && (
+                {Boolean(task.pr_url || task.branch_name) && !applied && (
                   <button
                     type="button"
                     disabled={busy || applying}

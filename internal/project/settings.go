@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,41 @@ func (s Settings) IsAutoDeployEnabled() bool {
 		return true
 	}
 	return *s.AutoDeploy
+}
+
+// HasPublicationChannel reports whether the project can actually publish a
+// revision: it needs somewhere to push (a repository) or something that deploys
+// (a deploy script).
+func HasPublicationChannel(metadata json.RawMessage, repoURL, localPath string) bool {
+	if strings.TrimSpace(repoURL) != "" {
+		return true
+	}
+	return strings.TrimSpace(EffectiveDeployScript(metadata, localPath)) != ""
+}
+
+// AutoDeployApplies reports whether auto-deploy is a real, satisfiable obligation
+// for this project.
+//
+// An explicit decision is always honoured: if the owner set auto_deploy or
+// declared a publish stage, they asked for deployment and a project with no
+// channel will correctly block for want of a receipt.
+//
+// The *default* is different. auto_deploy defaults to on when unset, and that
+// default silently imposed deployment evidence on projects that cannot publish at
+// all — the seeded Default project has no repository and no deploy script, so its
+// work could never complete regardless of quality. An obligation nobody asked for
+// is dropped when there is no channel to satisfy it.
+//
+// The claim and the completion gate must both use this, or a task is claimed
+// expecting a deployment and then blocked for lacking one.
+func AutoDeployApplies(metadata json.RawMessage, explicit, deployDenied, autoDeploy bool, repoURL, localPath string) bool {
+	if deployDenied || !autoDeploy {
+		return false
+	}
+	if explicit {
+		return true
+	}
+	return HasPublicationChannel(metadata, repoURL, localPath)
 }
 
 type UpdateSettingsRequest struct {
@@ -75,6 +111,26 @@ func SettingsFromMetadata(raw json.RawMessage) Settings {
 		metadata.Settings.WorkspaceRevision = "initial"
 	}
 	return metadata.Settings
+}
+
+// EffectiveDeployScript returns the configured deploy_script or falls back to
+// a repository-level scripts/deploy.sh or deploy.sh when present on disk.
+func EffectiveDeployScript(metadata json.RawMessage, localPath string) string {
+	settings := SettingsFromMetadata(metadata)
+	if script := strings.TrimSpace(settings.DeployScript); script != "" {
+		return script
+	}
+	root := strings.TrimSpace(localPath)
+	if root == "" {
+		return ""
+	}
+	for _, rel := range []string{filepath.Join("scripts", "deploy.sh"), "deploy.sh"} {
+		info, err := os.Stat(filepath.Join(root, rel))
+		if err == nil && !info.IsDir() {
+			return "./" + filepath.ToSlash(rel)
+		}
+	}
+	return ""
 }
 
 const snapshotMarker = "\n\nProject guidance snapshot:\n```cuan-project-context\n"
@@ -138,14 +194,21 @@ func TaskReviewGuidance(instructions string) (goal, guidance string, err error) 
 // creation. Historical workspace paths never come from task text.
 func SnapshotProjectGuidance(instructions string, p *ProjectResponse) string {
 	settings := SettingsFromMetadata(p.Metadata)
-	autoDeploy := settings.IsAutoDeployEnabled()
+	// Snapshot only what the owner actually decided. Materialising the default
+	// ("auto_deploy on when unset") into an explicit true made every task look like
+	// a deliberate deploy request, so a project with no publication channel was
+	// required to produce deployment evidence it could never produce.
+	var autoDeploy *bool
+	if settings.AutoDeploy != nil {
+		autoDeploy = settings.AutoDeploy
+	}
 	raw, _ := json.Marshal(taskProjectSnapshot{
 		IsolatedRepository: p.RepoURL != "",
 		ProjectID:          p.ID,
 		Revision:           settings.WorkspaceRevision,
 		Goal:               settings.Goal,
 		Instructions:       settings.Instructions,
-		AutoDeploy:         &autoDeploy,
+		AutoDeploy:         autoDeploy,
 		DeployBranch:       settings.DeployBranch,
 		DeployScript:       settings.DeployScript,
 		Environment:        settings.Environment,
@@ -173,12 +236,22 @@ func (s *Service) TaskContext(ctx context.Context, id, instructions string) (*Pr
 	if !historicalProjectID(p, snapshot.ProjectID) {
 		return p, nil
 	}
-	settings := SettingsFromMetadata(p.Metadata)
+	liveSettings := SettingsFromMetadata(p.Metadata)
+	settings := liveSettings
 	settings.Goal, settings.Instructions = snapshot.Goal, snapshot.Instructions
 	settings.Environment, settings.DeployBranch, settings.DeployScript = snapshot.Environment, snapshot.DeployBranch, snapshot.DeployScript
 	settings.WorkspaceRevision = snapshot.Revision
 	if snapshot.AutoDeploy != nil {
 		settings.AutoDeploy = snapshot.AutoDeploy
+	}
+	// Rewrite stale CUAN_PUBLICATION_HEALTH_URL from frozen snapshot when the
+	// live project has an updated value. Avoids tasks re-executing against a
+	// defunct health URL that was valid at task-creation time but is now gone.
+	if liveURL := ParseEnvironment(liveSettings.Environment)["CUAN_PUBLICATION_HEALTH_URL"]; liveURL != "" {
+		snapshotURL := ParseEnvironment(settings.Environment)["CUAN_PUBLICATION_HEALTH_URL"]
+		if snapshotURL != liveURL && snapshotURL != "" {
+			settings.Environment = rewriteEnvironmentKey(settings.Environment, "CUAN_PUBLICATION_HEALTH_URL", liveURL)
+		}
 	}
 	metadata := map[string]json.RawMessage{}
 	if len(p.Metadata) > 0 && string(p.Metadata) != "null" {
@@ -433,28 +506,67 @@ func PreserveProjectGuidance(previous, next string) string {
 	return strings.TrimSpace(next) + saved
 }
 
-// ParseEnvironment parses standard KEY=VALUE lines into a map[string]string.
-// Handles comments (#), empty lines, quoted values ("val" or 'val'), and trims whitespace.
-func ParseEnvironment(raw string) map[string]string {
-	result := make(map[string]string)
-	lines := strings.Split(raw, "\n")
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		parts := strings.SplitN(trimmed, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		key := strings.TrimSpace(parts[0])
-		val := strings.TrimSpace(parts[1])
-		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
-			val = val[1 : len(val)-1]
-		}
-		if key != "" {
-			result[key] = val
+// rewriteEnvironmentKey returns a copy of the raw KEY=VALUE block with the
+// given key's value replaced by newVal. All other lines are preserved verbatim.
+// If the key is not present the block is returned unchanged.
+func rewriteEnvironmentKey(raw, key, newVal string) string {
+	var out []string
+	prefix := key + "="
+	replaced := false
+	for _, line := range strings.Split(raw, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), prefix) {
+			out = append(out, key+"="+newVal)
+			replaced = true
+		} else {
+			out = append(out, line)
 		}
 	}
+	if !replaced {
+		return raw
+	}
+	return strings.Join(out, "\n")
+}
+
+// ParseEnvironment parses standard KEY=VALUE lines into a map[string]string.
+// Handles comments (#), empty lines, quoted values ("val" or 'val'), trims whitespace,
+// and normalizes CRLF and escaped newline sequences (\n) often found in serialized metadata.
+func ParseEnvironment(raw string) map[string]string {
+	result := make(map[string]string)
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, `\r\n`, "\n")
+	if !strings.Contains(normalized, "\n") && strings.Contains(normalized, `\n`) {
+		normalized = strings.ReplaceAll(normalized, `\n`, "\n")
+	}
+	lines := strings.Split(normalized, "\n")
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.Contains(trimmed, `\n`) && strings.Count(trimmed, "=") > 1 {
+			sublines := strings.Split(trimmed, `\n`)
+			for _, sub := range sublines {
+				parseEnvLine(sub, result)
+			}
+			continue
+		}
+		parseEnvLine(trimmed, result)
+	}
 	return result
+}
+
+func parseEnvLine(line string, result map[string]string) {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return
+	}
+	parts := strings.SplitN(trimmed, "=", 2)
+	if len(parts) != 2 {
+		return
+	}
+	key := strings.TrimSpace(parts[0])
+	val := strings.TrimSpace(parts[1])
+	if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+		val = val[1 : len(val)-1]
+	}
+	if key != "" {
+		result[key] = val
+	}
 }

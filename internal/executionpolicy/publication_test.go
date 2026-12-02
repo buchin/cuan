@@ -89,6 +89,22 @@ func TestReadOnlyRepositoryScopeOverridesAutomaticCorrection(t *testing.T) {
 	}
 }
 
+func TestHistoricalAuditReferenceAndConversationHistoryDoNotLockCodeTask(t *testing.T) {
+	cases := []string{
+		"Cuan managed delegation v1.\nProblem Statement:\nBerdasarkan hasil audit read-only (msg_38687bd9), perbaiki GC di repositori.\n\nScope:\n1. Implementasikan perbaikan P0-P2 dan push ke branch dev.\n\n## Authoritative Conversation History (Single Source of Truth)\n- **Coordinator**: Audit read-only selesai pada repositori.\n",
+		"Masalah:\nTask kategori code di room yang memiliki riwayat audit read-only terkunci menjadi read-only.\nSolusi:\nPerbaiki kode di repositori.\n",
+		"Masalah:\n1. Task kategori `code` di room yang memiliki riwayat audit `read-only` terkunci menjadi read-only.\n2. Perbaiki repositori dan push ke dev.\n",
+		"Tindak lanjut dari audit `read-only` sebelumnya: perbaiki bug di repositori dan push.",
+		"Based on the previous read-only audit, implement the repository fix and push to dev.",
+	}
+	for _, tc := range cases {
+		p := FromInstructions(tc)
+		if p.ReadOnlyRepository || p.DenyPush || p.DenyDeploy {
+			t.Fatalf("historical audit reference locked code task: %+v\ninput: %s", p, tc)
+		}
+	}
+}
+
 func TestInspectBehaviorLimitRequiresSeparatePublicationRequest(t *testing.T) {
 	for _, c := range []struct {
 		text string
@@ -172,5 +188,100 @@ func TestCompletedNativeInspectionHeaderDoesNotRestrictNextDeveloper(t *testing.
 		if got.ReadOnlyRepository != tc.readonly || got.DenyPush != tc.push || got.DenyDeploy != tc.deploy {
 			t.Fatalf("historical scope crossed attempts: %+v", got)
 		}
+	}
+}
+
+func TestManualDeployCautionDoesNotBlockAutomatedPipeline(t *testing.T) {
+	for _, tc := range []struct {
+		text       string
+		push, deny bool
+	}{
+		{"Jangan deploy manual.", false, false},
+		{"Do not deploy manually.", false, false},
+		{"Jangan lakukan deploy secara manual ke production.", false, false},
+		{"Do not manually deploy to production.", false, false},
+		{"Tolong perbaiki bug ini. Commit dan push ke dev. Jangan deploy manual.", false, false},
+		{"Jangan deploy manual. Jangan deploy.", false, true},
+		{"Jangan deploy manual atau otomatis.", false, true},
+		{"Jangan deploy manual atau push.", true, true},
+		{"Do not deploy to production.", false, true},
+	} {
+		got := FromInstructions(tc.text)
+		if got.DenyPush != tc.push || got.DenyDeploy != tc.deny {
+			t.Errorf("%q: got %+v, want push=%v deny=%v", tc.text, got, tc.push, tc.deny)
+		}
+	}
+}
+
+func TestFalsePositiveAssertionDoesNotProhibitDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		text       string
+		push, deny bool
+	}{
+		{"- [ ] Tidak ada false positive: deployment `building` untuk commit yang berbeda dari active release tidak disentuh\n- [ ] Commit dan push ke branch `dev`", false, false},
+		{"No false positive: deployment for other commits must not be touched.", false, false},
+		{"Tanpa false positive: deployment lain tetap aman.", false, false},
+		{"Tidak ada false positive. Jangan deploy.", false, true},
+		{"Tidak ada deployment.", false, true},
+	} {
+		got := FromInstructions(tc.text)
+		if got.DenyPush != tc.push || got.DenyDeploy != tc.deny {
+			t.Errorf("%q: got %+v, want push=%v deny=%v", tc.text, got, tc.push, tc.deny)
+		}
+	}
+}
+
+func TestRunnerPushCautionDoesNotBlockManagedAutoDeploy(t *testing.T) {
+	for _, tc := range []struct {
+		text       string
+		push, deny bool
+	}{
+		{"Jangan melakukan push langsung ke main atau menjalankan deploy manual ke Cloudflare Pages dari dalam sesi runner. Setelah verifikasi lulus, biarkan pipeline auto-deploy Cuan yang melakukan merge ke main dan deploy ke Cloudflare Pages.", false, false},
+		{"Do not push directly to main from inside the runner session. Let Cuan auto-deploy merge and deploy.", false, false},
+		{"Jangan melakukan push langsung ke main dari dalam sesi runner.", true, false},
+		{"Do not push. Do not deploy.", true, true},
+		{"Jangan push ke repo. Biarkan pipeline auto-deploy Cuan yang merge.", true, false},
+	} {
+		got := FromInstructions(tc.text)
+		if got.DenyPush != tc.push || got.DenyDeploy != tc.deny {
+			t.Errorf("%q: got %+v, want denyPush=%v denyDeploy=%v", tc.text, got, tc.push, tc.deny)
+		}
+	}
+}
+
+func TestMismatchConditionDoesNotProhibitDeployment(t *testing.T) {
+	for _, tc := range []struct {
+		text       string
+		push, deny bool
+	}{
+		{"1. Identifikasi akar masalah mengapa direktori target <digest> bisa ada dalam kondisi tidak cocok dengan payload atau bagaimana skrip deploy memanggil install-runtime-cache-maintenance.py.\n5. Commit dan push perubahan ke branch dev agar pipeline deployment otomatis dapat memproses rilis berikutnya.", false, false},
+		{"Gabungkan dan push perubahan yang sudah terverifikasi ke branch dev agar pipeline deployment otomatis dapat memproses rilis berikutnya, tanpa menjalankan deployment manual.", false, false},
+		{"The pinned tools do not match; fix the deploy script and release.", false, false},
+		{"Jika tools tidak cocok, jangan deploy ke production.", false, true},
+	} {
+		got := FromInstructions(tc.text)
+		if got.DenyPush != tc.push || got.DenyDeploy != tc.deny {
+			t.Errorf("%q: got %+v, want denyPush=%v denyDeploy=%v", tc.text, got, tc.push, tc.deny)
+		}
+	}
+}
+
+func TestStructuredPublicationContractOverridesTextHeuristics(t *testing.T) {
+	allowAll := FormatContract(true, true, false) + "\nデプロイしないでください / jangan deploy / tidak cocok dengan skrip deploy"
+	got := FromInstructions(allowAll)
+	if got.ReadOnlyRepository || got.DenyPush || got.DenyDeploy {
+		t.Fatalf("structured contract should override text heuristics: %+v", got)
+	}
+
+	readOnly := FormatContract(true, true, true) + "\nImplement and deploy this feature"
+	gotRO := FromInstructions(readOnly)
+	if !gotRO.ReadOnlyRepository || !gotRO.DenyPush || !gotRO.DenyDeploy {
+		t.Fatalf("read_only_repository=true must deny push and deploy: %+v", gotRO)
+	}
+
+	pushOnly := FormatContract(true, false, false) + "\nDeploy everything"
+	gotPO := FromInstructions(pushOnly)
+	if gotPO.ReadOnlyRepository || gotPO.DenyPush || !gotPO.DenyDeploy {
+		t.Fatalf("allow_push=true allow_deploy=false failed: %+v", gotPO)
 	}
 }

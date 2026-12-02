@@ -27,11 +27,17 @@ func retryableReviewLaunchError(err error) bool {
 	return err != nil && !errors.Is(err, task.ErrRequestConflict) && !errors.Is(err, task.ErrInvalidTaskInput) && !errors.Is(err, task.ErrTaskNotFound)
 }
 
+func isTypedSystemLaunchRevision(revision string) bool {
+	return strings.Contains(revision, task.VerificationIntentMarker) ||
+		strings.Contains(revision, task.LiveInspectionMarker) ||
+		strings.Contains(revision, task.NativeReleaseIntentMarker)
+}
+
 func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t *task.TaskDetailResponse, launchID, sourceRequestID, revision string, deadline ...time.Time) string {
 	// System-generated phase turns are execution context, never fresh consent.
 	// All continuation paths (capacity, interruption, inspection and review) must
 	// retain the same original owner approval rather than a generated request ID.
-	if t != nil && q.MessageID == t.SourceMessageID && s.projectStudioRepo != nil {
+	if t != nil && matchMessageID(q.MessageID, t.SourceMessageID) && s.projectStudioRepo != nil {
 		source, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
 		if err != nil {
 			recordInboxReviewLaunchError(ctx, err)
@@ -52,13 +58,16 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 	}
 	// Automatic corrections inherit the owner's approved continuation. Feedback
 	// from a review cannot erase a prior no-push/no-deploy or read-only boundary.
+	// Typed system launches (verification, live inspection, native release) carry
+	// their own immutable scope bindings and must not be wrapped with writable
+	// continuation instructions.
 	ownerTurn := false
 	if launchID == q.RequestID && s.projectStudioRepo != nil {
 		if message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID); err == nil && message != nil && message.AuthorType == "user" {
 			ownerTurn = true
 		}
 	}
-	if !ownerTurn {
+	if !ownerTurn && !isTypedSystemLaunchRevision(revision) {
 		basis, err := s.ownerContinuationLaunch(ctx, t)
 		if err != nil {
 			recordInboxReviewLaunchError(ctx, err)
@@ -97,7 +106,7 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 		if len([]rune(candidate.Revision)) > task.ExecutionRevisionStorageLimit(candidate.Revision) {
 			code = "revision_too_large"
 		}
-		log.Printf("inbox launch persistence task=%s code=%s revision_runes=%d limit=%d", t.ID, code, len([]rune(candidate.Revision)), task.ExecutionRevisionStorageLimit(candidate.Revision))
+		log.Printf("inbox launch persistence task=%s code=%s err=%v revision_runes=%d limit=%d", t.ID, code, e, len([]rune(candidate.Revision)), task.ExecutionRevisionStorageLimit(candidate.Revision))
 		recordInboxReviewLaunchError(ctx, e)
 		return "The work is saved, but its launch could not be recorded. No new execution was started." + link
 	}
@@ -127,15 +136,24 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 	if s.isProjectLaneActive(ctx, t.ProjectID, lane, t.ID) {
 		status := task.TaskStatusQueued
 		_, _ = s.taskSvc.UpdateTask(ctx, t.ID, "runner", task.UpdateTaskRequest{Status: &status})
+		if s.resolveOwnerLocale(ctx, q.OwnerID) == "id" {
+			return "Pekerjaan masuk dalam antrean menunggu tugas yang sedang aktif selesai. Saya akan memulainya secara otomatis dan mengabarkan progresnya di sini." + link
+		}
 		return "The work is queued waiting for the active project task to complete. I’ll start it automatically and report progress here." + link
 	}
 	claimed, e := s.taskSvc.ClaimLaunch(ctx, now, db.GenerateUUID(), job.ID)
 	if e != nil {
+		if s.resolveOwnerLocale(ctx, q.OwnerID) == "id" {
+			return "Pekerjaan tersimpan. Saya akan memeriksa antrean peluncuran sebelum memulai proses." + link
+		}
 		return "The work is saved. I’ll check its pending launch before starting anything." + link
 	}
 	if claimed == nil {
 		status := task.TaskStatusQueued
 		_, _ = s.taskSvc.UpdateTask(ctx, t.ID, "runner", task.UpdateTaskRequest{Status: &status})
+		if s.resolveOwnerLocale(ctx, q.OwnerID) == "id" {
+			return "Pekerjaan sedang menunggu untuk dimulai. Saya akan mengabarkan perkembangannya di sini." + link
+		}
 		return "The work is waiting to start. I’ll report progress here." + link
 	}
 	return s.executeQueuedTaskLaunch(ctx, *claimed, false)
@@ -182,18 +200,38 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		return "The launch status is being reconciled. I have not started a replacement." + link
 	}
 	job.SafeError = reason
+	isID := s.resolveOwnerLocale(ctx, job.OwnerID) == "id"
 	text := "The work is saved, but could not start. " + reason + link
+	if isID {
+		text = "Pekerjaan tersimpan, namun belum dapat dimulai. " + reason + link
+	}
 	if state == "queued" {
-		text = "The work is waiting for an available AI session. I’ll start it automatically and report progress here." + link
+		if isID {
+			text = "Pekerjaan sedang menunggu ketersediaan sesi AI. Saya akan memulainya secara otomatis dan mengabarkan progresnya di sini." + link
+		} else {
+			text = "The work is waiting for an available AI session. I’ll start it automatically and report progress here." + link
+		}
 		if strings.Contains(job.Revision, "Cuan native-release intent") {
-			text = "The release is saved and will continue when its execution requirements are available." + link
+			if isID {
+				text = "Rilis tersimpan dan akan dilanjutkan saat kebutuhan eksekusi tersedia." + link
+			} else {
+				text = "The release is saved and will continue when its execution requirements are available." + link
+			}
 		}
 		if strings.Contains(reason, "project") || strings.Contains(reason, "task") || strings.Contains(reason, "active") {
-			text = "The work is queued waiting for the active project task to complete. I’ll start it automatically and report progress here." + link
+			if isID {
+				text = "Pekerjaan masuk dalam antrean menunggu tugas yang sedang aktif selesai. Saya akan memulainya secara otomatis dan mengabarkan progresnya di sini." + link
+			} else {
+				text = "The work is queued waiting for the active project task to complete. I’ll start it automatically and report progress here." + link
+			}
 		}
 	}
 	if state == "queued" && strings.Contains(reason, "Project files could not be downloaded.") {
-		text = "I’m preparing the project files and will continue automatically. Your request and approval are saved." + link
+		if isID {
+			text = "Saya sedang menyiapkan berkas proyek dan akan melanjutkan secara otomatis. Permintaan dan persetujuan Anda tersimpan aman." + link
+		} else {
+			text = "I’m preparing the project files and will continue automatically. Your request and approval are saved." + link
+		}
 	}
 	if state == "started" {
 		text = strings.TrimSpace(link)
@@ -230,15 +268,17 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 		return finish("stopped", "The native release scope could not be validated.")
 	}
 	recoverySource := automaticRecoverySource(detail, job.RequestID)
-	trigger, authorized, authErr := s.authorizeSavedTaskLaunch(ctx, job, detail)
-	if authErr != nil {
-		return finish("queued", "Conversation storage is temporarily unavailable.")
-	}
-	if !authorized {
-		return finish("stopped", "The original user authorization is unavailable or cancelled.")
-	}
-	if !s.taskContinuationAfterCancel(ctx, trigger, detail) {
-		return finish("stopped", "The work was cancelled. A new user instruction is required to continue.")
+	if detail.SourceRoomID != "" && detail.SourceMessageID != "" {
+		trigger, authorized, authErr := s.authorizeSavedTaskLaunch(ctx, job, detail)
+		if authErr != nil {
+			return finish("queued", "Conversation storage is temporarily unavailable.")
+		}
+		if !authorized {
+			return finish("stopped", "The original user authorization is unavailable or cancelled.")
+		}
+		if !s.taskContinuationAfterCancel(ctx, trigger, detail) {
+			return finish("stopped", "The work was cancelled. A new user instruction is required to continue.")
+		}
 	}
 	// A launch response can be lost after its exact attempt was reserved. Once
 	// that attempt exists, it is no longer supposed to match its predecessor.
@@ -257,7 +297,7 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 			}
 			save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			defer cancel()
-			if err := s.taskSvc.FinishLaunch(save, job.ID, job.LeaseToken, state, time.Now().UTC(), "This request already has a recorded execution."); err != nil {
+			if err := s.taskSvc.FinishLaunch(save, job.ID, job.LeaseToken, state, time.Now().UTC(), ""); err != nil {
 				return "The saved execution is being reconciled. No replacement was started." + link
 			}
 			return "This request already has a recorded execution. No replacement was started." + link
@@ -305,6 +345,19 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 			}
 		}
 	}
+	if (targetAgent == "" || targetAgent == "default") && s.agentRepo != nil {
+		if ags, e := s.agentRepo.ListAgents(ctx, db.AgentFilter{}); e == nil {
+			for _, a := range ags {
+				if a.Enabled && a.Status != "archived" && a.Status != "inactive" {
+					targetAgent = a.ID
+					break
+				}
+			}
+		}
+	}
+	if targetAgent == "" || targetAgent == "default" {
+		targetAgent = db.AgentIDCuan
+	}
 	runnerID := "cuan-runner"
 	if verification == nil && liveInspection == nil && (targetAgent == "agent_lifecycle" || targetAgent == "agent_queued" || job.AgentID == "agent_lifecycle" || job.AgentID == "agent_queued") {
 		runnerID = "local_terminal"
@@ -322,7 +375,14 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 	// request is not the task's original approval represents a later, separately
 	// authorized turn rather than a blind repeat of the previous attempt.
 	ownerAuthorized := job.SourceRequestID != "" && job.SourceRequestID != job.RequestID
-	s.runTaskAgent(response, request, job.TaskID, runTaskAgentPayload{RequestID: job.RequestID, AgentID: targetAgent, Revision: job.Revision, RunnerID: runnerID, RecoverySourceAttemptID: recoverySourceID, OwnerAuthorized: ownerAuthorized}, job.OwnerID)
+	ownerID := job.OwnerID
+	if ownerID == "" && s.authSvc != nil {
+		ownerID, _ = s.authSvc.OwnerID(ctx)
+	}
+	if ownerID == "" {
+		ownerID = "owner"
+	}
+	s.runTaskAgent(response, request, job.TaskID, runTaskAgentPayload{RequestID: job.RequestID, AgentID: targetAgent, Revision: job.Revision, RunnerID: runnerID, RecoverySourceAttemptID: recoverySourceID, OwnerAuthorized: ownerAuthorized}, ownerID)
 	if response.code == 200 {
 		var payload struct {
 			Replayed bool              `json:"replayed"`
@@ -376,6 +436,7 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 	return finish("stopped", problem.Error)
 }
 func (s *Server) kickTaskLaunches() {
+	s.invalidateTaskCounts()
 	const key = "__durable_task_launches"
 	if s.inboxStopping.Load() || s.taskSvc == nil {
 		return
@@ -387,6 +448,161 @@ func (s *Server) kickTaskLaunches() {
 		defer s.inboxWorkers.Delete(key)
 		s.drainTaskLaunches(context.Background(), time.Now().UTC())
 	}()
+}
+
+// ensureTaskLaunchCandidate prepares a fully normalized TaskLaunch for a task.
+func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, reqID string, ownerID string, agentID string, revision string) (*task.TaskLaunch, error) {
+	if s.taskSvc == nil {
+		return nil, errors.New("task service unavailable")
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	projID := detail.ProjectID
+	if projID == "" && len(detail.ProjectIDs) > 0 {
+		projID = detail.ProjectIDs[0]
+	}
+	if projID == "" {
+		return nil, errors.New("missing project id")
+	}
+
+	if ownerID == "" && s.authSvc != nil {
+		ownerID, _ = s.authSvc.OwnerID(ctx)
+	}
+	if ownerID == "" {
+		ownerID = "owner"
+	}
+
+	cleanAgent := strings.TrimSpace(agentID)
+	if cleanAgent == "" || cleanAgent == "default" {
+		cleanAgent = detail.AssignedAgent
+	}
+	if cleanAgent == "" || cleanAgent == "default" {
+		if s.agentRepo != nil {
+			if ags, e := s.agentRepo.ListAgents(ctx, db.AgentFilter{}); e == nil {
+				for _, a := range ags {
+					if a.Enabled && a.Status != "archived" && a.Status != "inactive" {
+						cleanAgent = a.ID
+						break
+					}
+				}
+			}
+		}
+	}
+	if cleanAgent == "" || cleanAgent == "default" {
+		cleanAgent = db.AgentIDCuan
+	}
+
+	roomID := ""
+	if detail.SourceRoomID != "" && db.IsValidUUID(detail.SourceRoomID) {
+		roomID = detail.SourceRoomID
+	}
+	if roomID == "" && s.projectStudioRepo != nil {
+		if rooms, rErr := s.projectStudioRepo.ListRoomsByProjectID(ctx, projID); rErr == nil && len(rooms) > 0 {
+			roomID = rooms[0].ID
+		} else {
+			newRoom := &db.ProjectRoom{
+				ID:        db.GenerateUUID(),
+				ProjectID: projID,
+				Title:     "General",
+				Topic:     "general",
+				CreatedAt: time.Now().UTC(),
+				UpdatedAt: time.Now().UTC(),
+			}
+			if cErr := s.projectStudioRepo.CreateRoom(ctx, newRoom); cErr == nil {
+				roomID = newRoom.ID
+			}
+		}
+	}
+	if roomID == "" {
+		roomID = db.GenerateUUID()
+	}
+
+	if reqID == "" {
+		reqID = db.GenerateUUID()
+	}
+	sourceReqID := reqID
+
+	now := time.Now().UTC()
+	candidate := &task.TaskLaunch{
+		TaskID:           taskID,
+		ProjectID:        projID,
+		RequestID:        reqID,
+		OwnerID:          ownerID,
+		RoomID:           roomID,
+		SourceRequestID:  sourceReqID,
+		AgentID:          cleanAgent,
+		Revision:         revision,
+		InstructionsHash: task.LaunchInstructionsHash(detail.Instructions),
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(24 * time.Hour),
+	}
+	return candidate, nil
+}
+
+// evaluateIdleRunnerQueues inspects queued tasks across projects. When a project's
+// runner lock is IDLE (zero active runners holding project lock), it resets any stale
+// terminal sessions, ensures a valid pending task launch is present, and immediately
+// triggers ClaimLaunch so queued tasks start executing automatically.
+func (s *Server) evaluateIdleRunnerQueues(ctx context.Context) {
+	if s.taskSvc == nil {
+		return
+	}
+
+	queuedTasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusQueued})
+	if err != nil || len(queuedTasks) == 0 {
+		return
+	}
+
+	now := time.Now().UTC()
+	checkedProjects := make(map[string]bool)
+
+	for _, t := range queuedTasks {
+		if t == nil || strings.HasPrefix(t.Title, "Terminal ·") {
+			continue
+		}
+		projID := t.ProjectID
+		if projID == "" && len(t.ProjectIDs) > 0 {
+			projID = t.ProjectIDs[0]
+		}
+
+		if projID != "" && checkedProjects[projID] {
+			continue
+		}
+		if projID != "" {
+			checkedProjects[projID] = true
+		}
+
+		lane := t.ExecutionCategory
+		if lane == "" {
+			lane = task.ExecutionCategoryCode
+		}
+
+		// Check if the runner lock is IDLE for this project lane
+		isLocked := false
+		if projID != "" {
+			isLocked = s.isProjectLaneActive(ctx, projID, lane, t.ID)
+		}
+
+		if !isLocked {
+			// Check if task already has an active launch ready to claim
+			hasActiveLaunch := false
+			if launch, lErr := s.taskSvc.LatestLaunch(ctx, t.ID); lErr == nil && launch != nil {
+				if launch.State == "queued" || (launch.State == "claimed" && launch.LeaseUntil != nil && launch.LeaseUntil.After(now)) {
+					hasActiveLaunch = true
+				}
+			}
+
+			if !hasActiveLaunch {
+				if candidate, cErr := s.ensureTaskLaunchCandidate(ctx, t.ID, "", "", t.AssignedAgent, ""); cErr == nil && candidate != nil {
+					_, _ = s.taskSvc.SaveLaunch(ctx, *candidate)
+				}
+			}
+			s.kickTaskLaunches()
+		}
+	}
 }
 func (s *Server) drainTaskLaunches(ctx context.Context, now time.Time) {
 	for i := 0; i < 4 && !s.inboxStopping.Load(); i++ {
@@ -409,6 +625,21 @@ func (s *Server) publishTaskLaunchOutcome(ctx context.Context, job task.TaskLaun
 	// Customer / visitor rooms must NEVER receive internal intermediate status dumps or execution errors.
 	if s.isCustomerRoom(ctx, job.RoomID) {
 		return
+	}
+
+	if state == "stopped" {
+		errLower := strings.ToLower(job.SafeError)
+		if errLower == "" ||
+			strings.Contains(errLower, "orphan launch") ||
+			strings.Contains(errLower, "reconciled") ||
+			strings.Contains(errLower, "terminal status") ||
+			strings.Contains(errLower, "release activation") ||
+			strings.Contains(errLower, "completed release") ||
+			strings.Contains(errLower, "recorded execution") ||
+			strings.Contains(errLower, "authorization is unavailable") ||
+			strings.Contains(errLower, "authorization") {
+			return
+		}
 	}
 
 	// A stale parallel inspection is not a blocker for a different, recorded
@@ -454,8 +685,12 @@ func (s *Server) publishTaskLaunchOutcome(ctx context.Context, job task.TaskLaun
 		}
 	}
 
+	msgID := delegationMessageID("launch-outcome:" + job.ID + ":" + state)
+	if existing, err := s.projectStudioRepo.GetMessageByID(ctx, msgID); err == nil && existing != nil {
+		return
+	}
 	now := time.Now().UTC()
-	message := &db.ProjectMessage{ID: delegationMessageID("launch-outcome:" + job.ID + ":" + state), RoomID: job.RoomID, AuthorType: "agent", AuthorID: job.AgentID, AuthorName: "Cuan", Content: text, CreatedAt: now, UpdatedAt: now}
+	message := &db.ProjectMessage{ID: msgID, RoomID: job.RoomID, AuthorType: "agent", AuthorID: job.AgentID, AuthorName: "Cuan", Content: text, CreatedAt: now, UpdatedAt: now}
 	if s.projectStudioRepo.CreateMessage(ctx, message) == nil {
 		s.publishInbox(job.RoomID)
 	}

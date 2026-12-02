@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/mcp"
 )
 
 // CuanAPIConfig holds connection parameters for the Cuan HTTP API.
@@ -69,9 +70,9 @@ func GetCuanConfig() CuanAPIConfig {
 		}
 	}
 
-	// 3. Current or system .env
+	// 3. System or local .env
 	if cfg.BaseURL == "" || cfg.AuthToken == "" {
-		for _, envPath := range []string{".env", "/opt/cuan/.env", "/opt/cuan/current/.env"} {
+		for _, envPath := range []string{"/opt/cuan/.env", "/opt/cuan/current/.env", ".env"} {
 			if data, err := os.ReadFile(envPath); err == nil {
 				for _, line := range strings.Split(string(data), "\n") {
 					line = strings.TrimSpace(line)
@@ -117,6 +118,24 @@ func GetCuanClient() *CuanClient {
 		},
 	}
 	return globalCuanClient
+}
+
+// SetCuanClientConfig pins the in-process Cuan API client configuration to an
+// explicit endpoint and token without reading ambient environment or config files.
+func SetCuanClientConfig(baseURL, authToken string) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	authToken = strings.TrimSpace(authToken)
+	cachedCuanConfig = &CuanAPIConfig{
+		BaseURL:   baseURL,
+		AuthToken: authToken,
+	}
+	globalCuanClient = &CuanClient{
+		BaseURL:   baseURL,
+		AuthToken: authToken,
+		HTTPClient: &http.Client{
+			Timeout: 120 * time.Second,
+		},
+	}
 }
 
 // NormalizeAgentAlias maps agent shortcuts (@cuan, @sm, @dev, @support) to agent IDs.
@@ -235,6 +254,9 @@ func (c *CuanClient) CreateConversation(ctx context.Context, agentID, projectID,
 		"agent_id":   agentID,
 		"request_id": requestID,
 		"project_id": projectID,
+	}
+	if title != "" && title != "New conversation" {
+		payload["title"] = title
 	}
 
 	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/chat/conversations", payload)
@@ -442,6 +464,31 @@ func (c *CuanClient) GetConversationSnapshot(ctx context.Context, roomID string,
 	return map[string]any{"room_id": roomID, "messages": data.Messages, "total": len(data.Messages), "requests": data.Requests, "task_count": data.TaskCount}, nil
 }
 
+// DeleteMessage deletes a message by its UUID via /api/v1/messages/{id}.
+func (c *CuanClient) DeleteMessage(ctx context.Context, messageID string) (map[string]any, error) {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return nil, fmt.Errorf("message_id is required")
+	}
+	endpoint := fmt.Sprintf("/api/v1/messages/%s", url.PathEscape(messageID))
+	resp, err := c.doRequest(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("delete message: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("delete message failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var result map[string]any
+	if err := json.Unmarshal(bodyBytes, &result); err != nil || result == nil {
+		return map[string]any{"ok": true, "deleted": true, "id": messageID}, nil
+	}
+	return result, nil
+}
+
 // ListConversations returns available inbox conversations and contacts.
 func (c *CuanClient) ListConversations(ctx context.Context, projectID string, limit int) ([]map[string]any, error) {
 	if limit <= 0 || limit > 100 {
@@ -497,15 +544,38 @@ func (c *CuanClient) ListConversations(ctx context.Context, projectID string, li
 	return res, nil
 }
 
+// TaskListPage represents a paginated response from the tasks API.
+type TaskListPage struct {
+	Tasks      []map[string]any `json:"tasks"`
+	Total      int              `json:"total"`
+	TotalCount int              `json:"total_count"`
+	Limit      int              `json:"limit"`
+	Offset     int              `json:"offset"`
+	HasMore    bool             `json:"has_more"`
+	NextOffset *int             `json:"next_offset,omitempty"`
+}
+
 // ListTasks queries tasks from the Cuan API.
 func (c *CuanClient) ListTasks(ctx context.Context, projectID, status string, limit int) ([]map[string]any, error) {
+	page, err := c.ListTasksPage(ctx, projectID, status, limit, 0)
+	if err != nil {
+		return nil, err
+	}
+	return page.Tasks, nil
+}
+
+// ListTasksPage queries a paginated list of tasks from the Cuan API.
+func (c *CuanClient) ListTasksPage(ctx context.Context, projectID, status string, limit, offset int) (*TaskListPage, error) {
 	if limit <= 0 {
 		limit = 20
 	} else if limit > 100 {
 		limit = 100
 	}
+	if offset < 0 {
+		offset = 0
+	}
 
-	endpoint := fmt.Sprintf("/api/v1/tasks?limit=%d", limit)
+	endpoint := fmt.Sprintf("/api/v1/tasks?limit=%d&offset=%d", limit, offset)
 	if projectID != "" {
 		endpoint += "&project_id=" + url.QueryEscape(projectID)
 	}
@@ -525,19 +595,64 @@ func (c *CuanClient) ListTasks(ctx context.Context, projectID, status string, li
 	}
 
 	var data struct {
-		Tasks []map[string]any `json:"tasks"`
+		Tasks      []map[string]any `json:"tasks"`
+		Total      int              `json:"total"`
+		TotalCount *int             `json:"total_count"`
+		Offset     *int             `json:"offset"`
+		HasMore    *bool            `json:"has_more"`
 	}
 	if err := json.Unmarshal(bodyBytes, &data); err != nil {
 		return nil, fmt.Errorf("unmarshal tasks: %w", err)
 	}
 
-	if data.Tasks == nil {
-		data.Tasks = []map[string]any{}
+	tasks := data.Tasks
+	if tasks == nil {
+		tasks = []map[string]any{}
 	}
-	if limit > 0 && len(data.Tasks) > limit {
-		data.Tasks = data.Tasks[:limit]
+
+	var totalCount int
+	if data.TotalCount != nil {
+		totalCount = *data.TotalCount
+		if limit > 0 && len(tasks) > limit {
+			tasks = tasks[:limit]
+		}
+	} else {
+		// Legacy server that did not apply offset/limit or return total_count.
+		totalCount = data.Total
+		if len(tasks) > totalCount {
+			totalCount = len(tasks)
+		}
+		if offset > 0 {
+			if offset >= len(tasks) {
+				tasks = []map[string]any{}
+			} else {
+				tasks = tasks[offset:]
+			}
+		}
+		if limit > 0 && len(tasks) > limit {
+			tasks = tasks[:limit]
+		}
 	}
-	return data.Tasks, nil
+
+	hasMore := offset+len(tasks) < totalCount
+	if data.HasMore != nil && data.TotalCount != nil {
+		hasMore = *data.HasMore
+	}
+	var nextOffset *int
+	if hasMore {
+		next := offset + len(tasks)
+		nextOffset = &next
+	}
+
+	return &TaskListPage{
+		Tasks:      tasks,
+		Total:      len(tasks),
+		TotalCount: totalCount,
+		Limit:      limit,
+		Offset:     offset,
+		HasMore:    hasMore,
+		NextOffset: nextOffset,
+	}, nil
 }
 
 // GetTask returns a specific task by ID.
@@ -575,11 +690,19 @@ func (c *CuanClient) GetTask(ctx context.Context, taskID string) (map[string]any
 // CreateTask delegates guidance snapshots and task identity to the Owner API.
 // An uncertain response must be reconciled before retrying this mutation.
 func (c *CuanClient) CreateTask(ctx context.Context, projectID, title, instructions, priority string, checklist []string) (map[string]any, error) {
+	return c.CreateTaskWithRoom(ctx, projectID, title, instructions, priority, "", checklist)
+}
+
+// CreateTaskWithRoom delegates guidance snapshots, task identity and room binding to the Owner API.
+func (c *CuanClient) CreateTaskWithRoom(ctx context.Context, projectID, title, instructions, priority, roomID string, checklist []string) (map[string]any, error) {
 	items := make([]map[string]any, 0, len(checklist))
 	for _, text := range checklist {
 		items = append(items, map[string]any{"text": text, "completed": false})
 	}
 	payload := map[string]any{"project_id": projectID, "title": title, "instructions": instructions, "priority": priority, "dod_checklist": items}
+	if strings.TrimSpace(roomID) != "" {
+		payload["source_room_id"] = strings.TrimSpace(roomID)
+	}
 	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/tasks", payload)
 	if err != nil {
 		return nil, fmt.Errorf("task creation could not be confirmed; inspect the task board before retrying")
@@ -652,6 +775,26 @@ func (c *CuanClient) UpdateTask(ctx context.Context, taskID, status, summary, co
 	return res, nil
 }
 
+// LinkTaskToRoom binds an existing task to an inbox room (source_room_id).
+func (c *CuanClient) LinkTaskToRoom(ctx context.Context, taskID, roomID string) (map[string]any, error) {
+	endpoint := fmt.Sprintf("/api/v1/tasks/%s", url.PathEscape(taskID))
+	resp, err := c.doRequest(ctx, http.MethodPut, endpoint, map[string]any{"source_room_id": roomID})
+	if err != nil {
+		return nil, fmt.Errorf("link task to room: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("link task to room failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal linked task: %w", err)
+	}
+	return res, nil
+}
+
 // ListProjects queries projects from the Cuan API.
 func (c *CuanClient) ListProjects(ctx context.Context, limit int) ([]map[string]any, error) {
 	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/projects", nil)
@@ -701,6 +844,778 @@ func (c *CuanClient) GetProject(ctx context.Context, projectID string) (map[stri
 	var res map[string]any
 	if err := json.Unmarshal(bodyBytes, &res); err != nil {
 		return nil, fmt.Errorf("unmarshal project: %w", err)
+	}
+	return res, nil
+}
+
+// RotateProjectTerminalGitToken rotates the git askpass token for an active project terminal session.
+func (c *CuanClient) RotateProjectTerminalGitToken(ctx context.Context, projectID string) (map[string]any, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, fmt.Errorf("project_id is required")
+	}
+	endpoint := fmt.Sprintf("/api/v1/projects/%s/terminal/rotate-git-token", url.PathEscape(projectID))
+	resp, err := c.doRequest(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("rotate terminal git token: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("rotate terminal git token failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal rotate terminal git token response: %w", err)
+	}
+	return res, nil
+}
+
+// ListProjectDeployments queries recent deployments for a project from the Cuan API.
+func (c *CuanClient) ListProjectDeployments(ctx context.Context, projectID string, limit int) (map[string]any, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	endpoint := fmt.Sprintf("/api/v1/projects/%s/deployments?limit=%d", url.PathEscape(projectID), limit)
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list project deployments: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("list project deployments failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal deployments: %w", err)
+	}
+	return res, nil
+}
+
+// GetProjectDeployment queries a single deployment (including build/deploy logs) from the Cuan API.
+func (c *CuanClient) GetProjectDeployment(ctx context.Context, projectID, deploymentID string) (map[string]any, error) {
+	endpoint := fmt.Sprintf("/api/v1/projects/%s/deployments/%s", url.PathEscape(projectID), url.PathEscape(deploymentID))
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("get project deployment: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("get project deployment failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal deployment detail: %w", err)
+	}
+	return res, nil
+}
+
+// GetProjectTerminalStatus queries the project terminal status, upstream integrity, and worker log tail.
+func (c *CuanClient) GetProjectTerminalStatus(ctx context.Context, projectID string) (map[string]any, error) {
+	endpoint := fmt.Sprintf("/api/v1/projects/%s/terminal/status", url.PathEscape(projectID))
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("get project terminal status: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("get project terminal status failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal terminal status: %w", err)
+	}
+	return res, nil
+}
+
+// ListScheduledTasks queries user-defined recurring routines from Cuan.
+func (c *CuanClient) ListScheduledTasks(ctx context.Context) ([]map[string]any, error) {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/system/scheduler/tasks", nil)
+	if err != nil {
+		return nil, fmt.Errorf("list scheduled tasks: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("list scheduled tasks failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var data struct {
+		Tasks []map[string]any `json:"tasks"`
+	}
+	if err := json.Unmarshal(bodyBytes, &data); err != nil {
+		return nil, fmt.Errorf("unmarshal scheduled tasks: %w", err)
+	}
+	if data.Tasks == nil {
+		data.Tasks = []map[string]any{}
+	}
+	return data.Tasks, nil
+}
+
+// CreateScheduledTask registers a new recurring routine in Cuan.
+func (c *CuanClient) CreateScheduledTask(ctx context.Context, payload map[string]any) (map[string]any, error) {
+	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/system/scheduler/tasks", payload)
+	if err != nil {
+		return nil, fmt.Errorf("create scheduled task: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("create scheduled task failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal created scheduled task: %w", err)
+	}
+	return res, nil
+}
+
+// UpdateScheduledTask modifies an existing recurring routine in Cuan by ID.
+func (c *CuanClient) UpdateScheduledTask(ctx context.Context, id string, payload map[string]any) (map[string]any, error) {
+	endpoint := fmt.Sprintf("/api/v1/system/scheduler/tasks/%s", url.PathEscape(id))
+	resp, err := c.doRequest(ctx, http.MethodPut, endpoint, payload)
+	if err != nil {
+		return nil, fmt.Errorf("update scheduled task: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("update scheduled task failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal updated scheduled task: %w", err)
+	}
+	return res, nil
+}
+
+// DeleteScheduledTask removes a recurring routine in Cuan by ID.
+func (c *CuanClient) DeleteScheduledTask(ctx context.Context, id string) error {
+	endpoint := fmt.Sprintf("/api/v1/system/scheduler/tasks/%s", url.PathEscape(id))
+	resp, err := c.doRequest(ctx, http.MethodDelete, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("delete scheduled task: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("delete scheduled task failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	return nil
+}
+
+// ToggleScheduledTask enables or disables a recurring routine in Cuan.
+func (c *CuanClient) ToggleScheduledTask(ctx context.Context, id string, enabled *bool) (map[string]any, error) {
+	endpoint := fmt.Sprintf("/api/v1/system/scheduler/tasks/%s/toggle", url.PathEscape(id))
+	var body any
+	if enabled != nil {
+		body = map[string]any{"enabled": *enabled}
+	}
+	resp, err := c.doRequest(ctx, http.MethodPatch, endpoint, body)
+	if err != nil {
+		return nil, fmt.Errorf("toggle scheduled task: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("toggle scheduled task failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal toggle result: %w", err)
+	}
+	return res, nil
+}
+
+// TriggerScheduledTask triggers an immediate execution of a scheduled routine in Cuan.
+func (c *CuanClient) TriggerScheduledTask(ctx context.Context, id string) error {
+	endpoint := fmt.Sprintf("/api/v1/system/scheduler/tasks/%s/trigger", url.PathEscape(id))
+	resp, err := c.doRequest(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("trigger scheduled task: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("trigger scheduled task failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	return nil
+}
+
+// CreateProject creates a new project in Cuan.
+func (c *CuanClient) CreateProject(ctx context.Context, name, description, repoURL, branch string) (map[string]any, error) {
+	payload := map[string]any{"name": name}
+	if description != "" {
+		payload["description"] = description
+	}
+	if repoURL != "" {
+		payload["repo_url"] = repoURL
+	}
+	if branch != "" {
+		payload["default_branch"] = branch
+	}
+	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/projects", payload)
+	if err != nil {
+		return nil, fmt.Errorf("create project: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("create project failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal create project result: %w", err)
+	}
+	return res, nil
+}
+
+// ListApps lists apps from the running Cuan server.
+func (c *CuanClient) ListApps(ctx context.Context) (map[string]any, error) {
+	return c.getJSONMap(ctx, "/api/v1/apps", "list apps")
+}
+
+// ListRemoteMCPTools lists active tools from connected custom Remote MCP servers.
+// If CUAN_AGENT_ID is configured in the environment, listing is filtered to that agent's
+// permitted skills.
+func (c *CuanClient) ListRemoteMCPTools(ctx context.Context) ([]mcp.ToolDefinition, error) {
+	return c.ListRemoteMCPToolsForAgent(ctx, strings.TrimSpace(os.Getenv("CUAN_AGENT_ID")))
+}
+
+// ListRemoteMCPToolsForAgent lists active remote MCP tools permitted for agentID
+// (or all connected remote tools when agentID is empty).
+func (c *CuanClient) ListRemoteMCPToolsForAgent(ctx context.Context, agentID string) ([]mcp.ToolDefinition, error) {
+	endpoint := "/api/v1/mcp/remote-tools"
+	if normAgent := mcp.NormalizeSkillAgentID(agentID); normAgent != "" {
+		endpoint += "?agent_id=" + url.QueryEscape(normAgent)
+	}
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("list remote mcp tools: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("list remote mcp tools failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var payload struct {
+		Tools []mcp.ToolDefinition `json:"tools"`
+	}
+	if err := json.Unmarshal(bodyBytes, &payload); err != nil {
+		return nil, fmt.Errorf("unmarshal remote mcp tools: %w", err)
+	}
+	return payload.Tools, nil
+}
+
+// ExecuteRemoteMCPTool invokes a tool on a connected custom Remote MCP server.
+func (c *CuanClient) ExecuteRemoteMCPTool(ctx context.Context, name string, args map[string]any) (*mcp.ToolCallResponse, error) {
+	return c.ExecuteRemoteMCPToolForAgent(ctx, strings.TrimSpace(os.Getenv("CUAN_AGENT_ID")), name, args)
+}
+
+// ExecuteRemoteMCPToolForAgent invokes a remote MCP tool scoped by agentID permissions.
+func (c *CuanClient) ExecuteRemoteMCPToolForAgent(ctx context.Context, agentID, name string, args map[string]any) (*mcp.ToolCallResponse, error) {
+	payload := map[string]any{
+		"name":      name,
+		"arguments": args,
+	}
+	if normAgent := mcp.NormalizeSkillAgentID(agentID); normAgent != "" {
+		payload["agent_id"] = normAgent
+	}
+	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/mcp/remote-tools/call", payload)
+	if err != nil {
+		return nil, fmt.Errorf("execute remote mcp tool: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errRemoteMCPToolNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("execute remote mcp tool failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var callResp mcp.ToolCallResponse
+	if err := json.Unmarshal(bodyBytes, &callResp); err != nil {
+		return nil, fmt.Errorf("unmarshal remote mcp tool response: %w", err)
+	}
+	return &callResp, nil
+}
+
+var errRemoteMCPToolNotFound = fmt.Errorf("remote mcp tool not found")
+
+// ListSkills lists skills from the running Cuan server.
+func (c *CuanClient) ListSkills(ctx context.Context) (map[string]any, error) {
+	return c.getJSONMap(ctx, "/api/v1/skills", "list skills")
+}
+
+// ToggleAgentSkill toggles a skill for an agent via the running Cuan server.
+func (c *CuanClient) ToggleAgentSkill(ctx context.Context, agentID, skillID string, enabled bool) (map[string]any, error) {
+	targetAgent := mcp.NormalizeSkillAgentID(agentID)
+	if targetAgent == "" {
+		targetAgent = "agent_cuan"
+	}
+	endpoint := fmt.Sprintf("/api/v1/agents/%s/skills", url.PathEscape(targetAgent))
+	payload := map[string]any{
+		"skills": []map[string]any{{"skill_id": skillID, "enabled": enabled}},
+	}
+	resp, err := c.doRequest(ctx, http.MethodPut, endpoint, payload)
+	if err != nil {
+		return nil, fmt.Errorf("toggle agent skill: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("toggle agent skill failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal toggle agent skill: %w", err)
+	}
+	return res, nil
+}
+
+func (c *CuanClient) getJSONMap(ctx context.Context, endpoint, op string) (map[string]any, error) {
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("%s failed (status %d): %s", op, resp.StatusCode, string(bodyBytes))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal %s: %w", op, err)
+	}
+	return res, nil
+}
+
+// UpdateProject updates an existing project in Cuan.
+func (c *CuanClient) UpdateProject(ctx context.Context, id, name, description, repoURL, branch string) (map[string]any, error) {
+	proj, err := c.GetProject(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("get current project: %w", err)
+	}
+	realID, _ := proj["id"].(string)
+	if realID == "" {
+		realID = id
+	}
+	currentName, _ := proj["name"].(string)
+	if name == "" {
+		name = currentName
+	}
+	currentRepo, _ := proj["repo_url"].(string)
+	if repoURL == "" {
+		repoURL = currentRepo
+	}
+	currentBranch, _ := proj["default_branch"].(string)
+	if branch == "" {
+		branch = currentBranch
+		if branch == "" {
+			branch = "main"
+		}
+	}
+	var cuanSettings map[string]any
+	if meta, ok := proj["metadata"].(map[string]any); ok {
+		if cs, ok := meta["cuan_settings"].(map[string]any); ok {
+			cuanSettings = cs
+		}
+	}
+	goal, _ := proj["goal"].(string)
+	if goal == "" && cuanSettings != nil {
+		goal, _ = cuanSettings["goal"].(string)
+	}
+	if description != "" {
+		goal = description
+	}
+	instructions, _ := proj["instructions"].(string)
+	if instructions == "" && cuanSettings != nil {
+		instructions, _ = cuanSettings["instructions"].(string)
+	}
+
+	payload := map[string]any{
+		"name":           name,
+		"repo_url":       repoURL,
+		"default_branch": branch,
+		"goal":           goal,
+		"instructions":   instructions,
+	}
+	if cuanSettings != nil {
+		for _, k := range []string{"deploy_branch", "deploy_script", "auto_deploy", "environment"} {
+			if v, ok := cuanSettings[k]; ok {
+				payload[k] = v
+			}
+		}
+	}
+	if updatedAtStr, ok := proj["updated_at"].(string); ok && updatedAtStr != "" {
+		if t, parseErr := time.Parse(time.RFC3339Nano, updatedAtStr); parseErr == nil {
+			payload["expected_updated_at"] = t
+		} else if t, parseErr := time.Parse(time.RFC3339, updatedAtStr); parseErr == nil {
+			payload["expected_updated_at"] = t
+		}
+	}
+
+	endpoint := fmt.Sprintf("/api/v1/projects/%s/settings", url.PathEscape(realID))
+	resp, err := c.doRequest(ctx, http.MethodPatch, endpoint, payload)
+	if err != nil {
+		return nil, fmt.Errorf("update project: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("update project failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal update project result: %w", err)
+	}
+	return res, nil
+}
+
+// GetProjectDeploymentConfig retrieves deployment configuration for a project.
+func (c *CuanClient) GetProjectDeploymentConfig(ctx context.Context, id string) (map[string]any, error) {
+	proj, err := c.GetProject(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("get current project: %w", err)
+	}
+	realID, _ := proj["id"].(string)
+	if realID == "" {
+		realID = id
+	}
+	endpoint := fmt.Sprintf("/api/v1/projects/%s/deployment-config", url.PathEscape(realID))
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("get project deployment config: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("get project deployment config failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal deployment config result: %w", err)
+	}
+	return res, nil
+}
+
+// UpdateProjectDeploymentConfig updates deployment configuration for a project.
+func (c *CuanClient) UpdateProjectDeploymentConfig(ctx context.Context, id string, autoDeploy *bool, branch, script string) (map[string]any, error) {
+	proj, err := c.GetProject(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("get current project: %w", err)
+	}
+	realID, _ := proj["id"].(string)
+	if realID == "" {
+		realID = id
+	}
+	payload := map[string]any{
+		"deploy_branch": branch,
+		"deploy_script": script,
+	}
+	if autoDeploy != nil {
+		payload["auto_deploy"] = *autoDeploy
+	}
+	endpoint := fmt.Sprintf("/api/v1/projects/%s/deployment-config", url.PathEscape(realID))
+	resp, err := c.doRequest(ctx, http.MethodPut, endpoint, payload)
+	if err != nil {
+		return nil, fmt.Errorf("update project deployment config: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("update project deployment config failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal update deployment config result: %w", err)
+	}
+	return res, nil
+}
+
+// PushProjectRepo pushes a branch from a project's workspace via the server's saved GitHub connection.
+func (c *CuanClient) PushProjectRepo(ctx context.Context, id, branch string, allowDefault bool) (map[string]any, error) {
+	payload := map[string]any{}
+	if strings.TrimSpace(branch) != "" {
+		payload["branch"] = strings.TrimSpace(branch)
+	}
+	if allowDefault {
+		payload["allow_default"] = true
+	}
+	endpoint := fmt.Sprintf("/api/v1/projects/%s/repo/push", url.PathEscape(id))
+	resp, err := c.doRequest(ctx, http.MethodPost, endpoint, payload)
+	if err != nil {
+		return nil, fmt.Errorf("push project repo: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("push project repo failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal push result: %w", err)
+	}
+	return res, nil
+}
+
+// CreateContact creates a new contact in Cuan.
+func (c *CuanClient) CreateContact(ctx context.Context, name, email, phone, role, company, notes string) (map[string]any, error) {
+	reqID := db.GenerateUUID()
+	payload := map[string]any{
+		"request_id": reqID,
+		"name":       name,
+		"email":      email,
+	}
+	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/contacts", payload)
+	if err != nil {
+		return nil, fmt.Errorf("create contact: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("create contact failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal create contact result: %w", err)
+	}
+	if notes != "" {
+		contactID, _ := res["id"].(string)
+		if contactID == "" {
+			contactID = reqID
+		}
+		notePayload := map[string]any{
+			"request_id": db.GenerateUUID(),
+			"kind":       "note",
+			"body":       notes,
+		}
+		noteEndpoint := fmt.Sprintf("/api/v1/contacts/%s/memory", url.PathEscape(contactID))
+		if noteResp, noteErr := c.doRequest(ctx, http.MethodPost, noteEndpoint, notePayload); noteErr == nil {
+			noteResp.Body.Close()
+		}
+	}
+	return res, nil
+}
+
+// UpdateContact updates an existing contact in Cuan.
+func (c *CuanClient) UpdateContact(ctx context.Context, id, name, email, phone, role, company, notes string) (map[string]any, error) {
+	endpoint := fmt.Sprintf("/api/v1/contacts/%s", url.PathEscape(id))
+	var tags []string
+	if role != "" {
+		tags = append(tags, role)
+	}
+	if company != "" {
+		tags = append(tags, company)
+	}
+	payload := map[string]any{"tags": tags}
+	resp, err := c.doRequest(ctx, http.MethodPatch, endpoint, payload)
+	if err != nil {
+		return nil, fmt.Errorf("update contact: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("update contact failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal update contact result: %w", err)
+	}
+	if notes != "" {
+		notePayload := map[string]any{
+			"request_id": db.GenerateUUID(),
+			"kind":       "note",
+			"body":       notes,
+		}
+		noteEndpoint := fmt.Sprintf("/api/v1/contacts/%s/memory", url.PathEscape(id))
+		if noteResp, noteErr := c.doRequest(ctx, http.MethodPost, noteEndpoint, notePayload); noteErr == nil {
+			noteResp.Body.Close()
+		}
+	}
+	return res, nil
+}
+
+// ListTeamMembers lists human team members in Cuan.
+func (c *CuanClient) ListTeamMembers(ctx context.Context) ([]map[string]any, error) {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/team/members", nil)
+	if err != nil {
+		return nil, fmt.Errorf("list team members: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("list team members failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var wrapper struct {
+		Members     []map[string]any `json:"members"`
+		Invitations []map[string]any `json:"invitations"`
+	}
+	if err := json.Unmarshal(bodyBytes, &wrapper); err == nil && (wrapper.Members != nil || wrapper.Invitations != nil) {
+		result := make([]map[string]any, 0, len(wrapper.Members)+len(wrapper.Invitations))
+		result = append(result, wrapper.Members...)
+		for _, inv := range wrapper.Invitations {
+			inv["status"] = "invited"
+			result = append(result, inv)
+		}
+		return result, nil
+	}
+	var members []map[string]any
+	if err := json.Unmarshal(bodyBytes, &members); err != nil {
+		return nil, fmt.Errorf("unmarshal team members: %w", err)
+	}
+	return members, nil
+}
+
+// UpdateProviderAccount updates AI provider account settings.
+func (c *CuanClient) UpdateProviderAccount(ctx context.Context, accountID, label, modelID, fallbackModelID string, allowFallback *bool) (map[string]any, error) {
+	endpoint := fmt.Sprintf("/api/v1/provider-accounts/%s", url.PathEscape(accountID))
+	payload := map[string]any{}
+	if label != "" || modelID != "" {
+		// Preserve existing label/model_id because PATCH /provider-accounts/{id}
+		// requires non-empty label and overwrites both fields.
+		if accounts, listErr := c.ListProviderAccounts(ctx); listErr == nil {
+			for _, acct := range accounts {
+				if acct != nil && acct.ID == accountID {
+					if label == "" {
+						label = acct.Label
+					}
+					if modelID == "" {
+						modelID = acct.ModelID
+					}
+					break
+				}
+			}
+		}
+	}
+	if label != "" {
+		payload["label"] = label
+	}
+	if modelID != "" {
+		payload["model_id"] = modelID
+	}
+	var res map[string]any
+	if len(payload) > 0 {
+		resp, err := c.doRequest(ctx, http.MethodPatch, endpoint, payload)
+		if err != nil {
+			return nil, fmt.Errorf("update provider account: %w", err)
+		}
+		defer resp.Body.Close()
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("update provider account failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+		}
+		_ = json.Unmarshal(bodyBytes, &res)
+	}
+	if allowFallback != nil || fallbackModelID != "" {
+		fallbackEndpoint := fmt.Sprintf("/api/v1/provider-accounts/%s/model-fallback", url.PathEscape(accountID))
+		fbPayload := map[string]any{}
+		if allowFallback != nil {
+			fbPayload["enabled"] = *allowFallback
+		} else {
+			fbPayload["enabled"] = true
+		}
+		if fallbackModelID != "" {
+			fbPayload["model_id"] = fallbackModelID
+		}
+		resp, err := c.doRequest(ctx, http.MethodPatch, fallbackEndpoint, fbPayload)
+		if err != nil {
+			return nil, fmt.Errorf("update provider account fallback: %w", err)
+		}
+		defer resp.Body.Close()
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, fmt.Errorf("update provider account fallback failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+		}
+		_ = json.Unmarshal(bodyBytes, &res)
+	}
+	if res == nil {
+		res = map[string]any{"account_id": accountID, "status": "updated"}
+	}
+	return res, nil
+}
+
+// GetBrandMemory reads brand taste guidelines and memory in Cuan.
+func (c *CuanClient) GetBrandMemory(ctx context.Context) (map[string]any, error) {
+	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/taste", nil)
+	if err != nil {
+		return nil, fmt.Errorf("get brand memory: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("get brand memory failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal brand memory: %w", err)
+	}
+	return res, nil
+}
+
+// UpdateBrandMemory updates brand taste guidelines in Cuan.
+func (c *CuanClient) UpdateBrandMemory(ctx context.Context, guidelines string) (map[string]any, error) {
+	payload := map[string]any{
+		"category": "brand",
+		"topic":    "guidelines",
+		"content":  guidelines,
+	}
+	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/taste/items", payload)
+	if err != nil {
+		return nil, fmt.Errorf("update brand memory: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("update brand memory failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal update brand memory result: %w", err)
+	}
+	return res, nil
+}
+
+// RunTask dispatches an execution attempt for a task in Cuan.
+func (c *CuanClient) RunTask(ctx context.Context, taskID, agentID string) (map[string]any, error) {
+	reqID := db.GenerateUUID()
+	payload := map[string]any{
+		"request_id": reqID,
+		"agent_id":   agentID,
+	}
+	endpoint := fmt.Sprintf("/api/v1/tasks/%s/run-agent", url.PathEscape(taskID))
+	resp, err := c.doRequest(ctx, http.MethodPost, endpoint, payload)
+	if err != nil {
+		return nil, fmt.Errorf("run task: %w", err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("run task failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal run task result: %w", err)
 	}
 	return res, nil
 }

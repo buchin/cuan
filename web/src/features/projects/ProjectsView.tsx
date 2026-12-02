@@ -52,12 +52,15 @@ export function ProjectsView({
     try {
       const targetProj = projects.find((p) => p.id === projId)
       const projName = targetProj?.name || 'Workspace'
+      const terminalTitle = `Terminal · ${projName}`
 
       // 1. Reconnect to an existing dedicated project terminal task in memory if available
       let targetTask = tasks.find(
         (item) =>
           (item.project_id === projId || item.project_ids?.includes(projId)) &&
-          item.title.startsWith('Terminal ·'),
+          item.title.startsWith('Terminal ·') &&
+          item.title === terminalTitle &&
+          (item.status as string) !== 'cancelled',
       )
 
       // 2. Query API if not cached in memory (without restrictive status filter so any previous terminal task is reused)
@@ -65,18 +68,20 @@ export function ProjectsView({
         try {
           const res = await tasksApi.page({
             project_id: projId,
-            search: 'Terminal ·',
+            search: terminalTitle,
             page_size: 20,
           })
           targetTask = res.tasks.find((item) =>
-            item.title.startsWith('Terminal ·'),
+            item.title.startsWith('Terminal ·') &&
+            item.title === terminalTitle &&
+            (item.status as string) !== 'cancelled',
           )
         } catch {}
       }
 
-      // 3. Create dedicated terminal task if none exists yet
-      let assignedAgentId = 'default'
-      if (!targetTask) {
+      // 3. Resolve active agent and create dedicated terminal task if none exists yet
+      let assignedAgentId = targetTask?.assignee_id || (targetTask as any)?.assigned_agent || ''
+      if (!assignedAgentId) {
         try {
           const agentList = await agentsApi.list()
           const available = agentList.filter(
@@ -87,28 +92,40 @@ export function ProjectsView({
             available[0]
           if (selected) assignedAgentId = selected.id
         } catch {}
+      }
 
+      if (!targetTask) {
         targetTask = await tasksApi.create({
-          title: `Terminal · ${projName}`,
+          title: terminalTitle,
+          project_id: projId,
           project_ids: [projId],
           description: `Interactive terminal workspace session with AI agent for ${projName}.`,
           assignee_id: assignedAgentId,
         })
       }
 
-      try {
-        localStorage.setItem('cuan_terminal_pin', 'true')
-        localStorage.setItem(
-          'cuan-task-launch:' + targetTask.id,
-          JSON.stringify({
-            request_id: crypto.randomUUID(),
-            agent_id: assignedAgentId,
-            runner_id: 'local_terminal',
-          }),
-        )
-      } catch {}
+      let targetSessionId = targetTask.latest_attempt?.id || 'latest'
+      const isTaskActive = targetTask.status === 'doing' || targetTask.latest_attempt?.status === 'running'
+      if (!isTaskActive) {
+        const launchPayload = {
+          request_id: crypto.randomUUID(),
+          agent_id: assignedAgentId,
+          runner_id: 'local_terminal',
+        }
+        try {
+          localStorage.setItem('cuan_terminal_pin', 'true')
+          localStorage.setItem('cuan-task-launch:' + targetTask.id, JSON.stringify(launchPayload))
+        } catch {}
 
-      const targetSessionId = targetTask.latest_attempt?.id || 'latest'
+        try {
+          const runRes = await tasksApi.runAgent(targetTask.id, launchPayload)
+          if (runRes.attempt?.id) {
+            targetSessionId = runRes.attempt.id
+          }
+        } catch (err) {
+          console.warn('Direct runAgent attempt fallback to session route:', err)
+        }
+      }
 
       if (popout) {
         const popoutUrl = `/tasks/${encodeURIComponent(targetTask.id)}/sessions/${encodeURIComponent(targetSessionId)}?terminal=open&popout=true`
@@ -168,11 +185,27 @@ export function ProjectsView({
 
   const displayedProjects = (
     activeTab === 'active' ? activeProjects : archivedProjects
-  ).filter(
-    (p) =>
-      (p.name || '').toLowerCase().includes(search.toLowerCase()) ||
-      (p.repo_url && p.repo_url.toLowerCase().includes(search.toLowerCase())),
   )
+    .filter(
+      (p) =>
+        (p.name || '').toLowerCase().includes(search.toLowerCase()) ||
+        (p.repo_url && p.repo_url.toLowerCase().includes(search.toLowerCase())),
+    )
+    .sort((a, b) => {
+      // 1. Projects with active / queued tasks first
+      const aActive = (a.task_progress?.active || 0) + (a.task_progress?.queued || 0)
+      const bActive = (b.task_progress?.active || 0) + (b.task_progress?.queued || 0)
+      if (aActive > 0 && bActive === 0) return -1
+      if (bActive > 0 && aActive === 0) return 1
+
+      // 2. Latest updated_at (or created_at)
+      const aTime = Date.parse(a.updated_at || a.created_at || '') || 0
+      const bTime = Date.parse(b.updated_at || b.created_at || '') || 0
+      if (bTime !== aTime) return bTime - aTime
+
+      // 3. Alphabetical tie-breaker
+      return (a.name || '').localeCompare(b.name || '')
+    })
 
   const getTaskCountForProject = (projectId: string) => {
     return tasks.filter(
@@ -277,6 +310,13 @@ export function ProjectsView({
             {displayedProjects.map((project) => {
               const taskCount = getTaskCountForProject(project.id)
               const statusInfo = getProjectStatus(project.id)
+              const hasActiveWork = Boolean(
+                project.task_progress &&
+                  ((project.task_progress.active || 0) > 0 ||
+                    (project.task_progress.queued || 0) > 0 ||
+                    (project.task_progress.review || 0) > 0 ||
+                    (project.task_progress.blocked || 0) > 0)
+              )
 
               return (
                 <HairlineListItem
@@ -295,7 +335,7 @@ export function ProjectsView({
                   }
                   title={
                     <div className="flex items-center gap-2 min-w-0">
-                      <TaskProgress {...project.task_progress} />
+                      {hasActiveWork && <TaskProgress {...project.task_progress} />}
                       <span className="font-semibold text-foreground group-hover:text-primary transition-colors truncate">
                         {project.name}
                       </span>
@@ -341,9 +381,9 @@ export function ProjectsView({
                         title={t('Open terminal for this project')}
                       >
                         {openingTerminalId === project.id ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-500" />
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
                         ) : (
-                          <Terminal className="h-3.5 w-3.5 text-emerald-500" />
+                          <Terminal className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground transition-colors" />
                         )}
                         <span className="hidden sm:inline">
                           {openingTerminalId === project.id ? t('Opening…') : t('Terminal')}
@@ -503,9 +543,9 @@ export function ProjectsView({
                 title={t('Open terminal for this project')}
               >
                 {openingTerminalId === drawerProject.id ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-500" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
                 ) : (
-                  <Terminal className="h-3.5 w-3.5 text-emerald-500" />
+                  <Terminal className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground transition-colors" />
                 )}
                 <span>
                   {openingTerminalId === drawerProject.id

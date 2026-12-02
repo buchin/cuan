@@ -60,18 +60,18 @@ func TestAccountDisconnectChecksOwnerAndActiveExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := DeleteProviderAccount("owner-b", a.ID); err == nil {
+	if err := DeleteProviderAccount("owner-b", a.ID, false); err == nil {
 		t.Fatal("another owner deleted account")
 	}
 	release, err := TryLeaseProviderAccount("owner-a", a.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := DeleteProviderAccount("owner-a", a.ID); err == nil {
+	if err := DeleteProviderAccount("owner-a", a.ID, false); err == nil {
 		t.Fatal("active account deleted")
 	}
 	release()
-	if err := DeleteProviderAccount("owner-a", a.ID); err != nil {
+	if err := DeleteProviderAccount("owner-a", a.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := GetProviderAccount("owner-a", a.ID); err == nil {

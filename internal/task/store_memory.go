@@ -45,6 +45,9 @@ func (m *MemoryStore) CreateTask(ctx context.Context, t *Task) error {
 	if cp.ExecutionCategory == "" {
 		cp.ExecutionCategory = ExecutionCategoryCode
 	}
+	if cp.ProjectID == "" && len(cp.ProjectIDs) > 0 {
+		cp.ProjectID = strings.TrimSpace(cp.ProjectIDs[0])
+	}
 	if cp.CreatedAt.IsZero() {
 		cp.CreatedAt = time.Now().UTC()
 	}
@@ -622,6 +625,9 @@ func (m *MemoryStore) IsProjectLaneActive(_ context.Context, projectID string, l
 	defer m.mu.Unlock()
 	for _, t := range m.tasks {
 		if (t.ProjectID == projectID || containsString(t.ProjectIDs, projectID)) && (excludeTaskID == "" || t.ID != excludeTaskID) {
+			if IsDedicatedTerminalTitle(t.Title) {
+				continue
+			}
 			if normalizedLane == ExecutionCategoryCode && WorkflowPrecedes(t, m.tasks[excludeTaskID]) && m.workflowHandoffLocked(t, time.Now().UTC()) {
 				return true, nil
 			}
@@ -630,20 +636,15 @@ func (m *MemoryStore) IsProjectLaneActive(_ context.Context, projectID string, l
 			}
 
 			taskActive := false
-			if t.Status == TaskStatusDoing || t.Status == "working" {
-				taskActive = true
-			}
-			if !taskActive {
-				for _, a := range m.attempts {
-					if a.TaskID == t.ID && a.Status == AttemptStatusRunning {
-						taskActive = true
-						break
-					}
+			for _, a := range m.attempts {
+				if a.TaskID == t.ID && a.Status == AttemptStatusRunning {
+					taskActive = true
+					break
 				}
 			}
 			if !taskActive {
 				for _, l := range m.launches {
-					if l.TaskID == t.ID && l.State == "started" {
+					if l.TaskID == t.ID && (l.State == "started" || l.State == "claimed") && (l.LeaseUntil == nil || l.LeaseUntil.After(time.Now().UTC())) {
 						taskActive = true
 						break
 					}

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -38,14 +40,28 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	r.mu.Unlock()
 	tried := map[string]bool{}
 	for len(tried) < 16 && routed.Err() == nil {
-		home, brain, release, err := agent.LeaseHealthyBrainForTask(claim.OwnerID, tried, claim.RequiresVision)
+		// Honour the task's assigned brain. Leasing "any healthy brain" made a
+		// task assigned to a CommandCode agent run on an unrelated provider's
+		// brain, which cannot satisfy that agent's own runtime contract.
+		var home string
+		var brain *agent.ProviderAccount
+		var release func()
+		var err error
+		if claim.AssignedAccountID != "" {
+			home, brain, release, err = agent.LeaseSpecificBrain(claim.OwnerID, claim.AssignedAccountID)
+		}
+		if brain == nil {
+			home, brain, release, err = agent.LeaseHealthyBrainForTask(claim.OwnerID, tried, claim.RequiresVision)
+		}
 		if err != nil {
 			return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
 		}
 		activeModel := brain.ExecutionModelID()
 		tried[agent.BrainRouteKey(brain.ID, activeModel)] = true
-		_ = agent.PrepareAntigravitySettings(home, workingDir)
-		_ = agent.EnsureAntigravityOnboarding(home)
+		if brain.Provider == "agy" || brain.Provider == "antigravity" || (brain.Provider == "google" && !strings.HasPrefix(brain.ID, "byok_")) {
+			_ = agent.PrepareAntigravitySettings(home, workingDir)
+			_ = agent.EnsureAntigravityOnboarding(home)
+		}
 		childEnv := map[string]string{}
 		for key, value := range env {
 			childEnv[key] = value
@@ -56,6 +72,10 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			}
 		}
 		childEnv["CUAN_BRAIN_MODEL"] = activeModel
+		childEnv["CUAN_BRAIN_PROVIDER"] = brain.Provider
+		if t != nil && strings.TrimSpace(t.AssignedAgent) != "" {
+			childEnv["CUAN_AGENT_ID"] = strings.TrimSpace(t.AssignedAgent)
+		}
 		nextPrompt := prompt
 		if len(tried) > 1 {
 			nextPrompt = "Continue the SAME approved task after an AI capacity interruption. Inspect existing files, git state, saved task reports and external effects FIRST. Preserve completed work. Reconcile uncertain operations before repeating them; do not repeat deployments, messages or other external writes without verification. Perform only unfinished original scope.\n\n" + prompt
@@ -63,12 +83,18 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		}
 		result, runErr := func() (*agent.ExecutionResult, error) {
 			defer release()
-			return r.executeWithPTY(routed, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count)
+			if brain.Provider == "agy" || brain.Provider == "antigravity" || (brain.Provider == "google" && !strings.HasPrefix(brain.ID, "byok_")) {
+				return r.executeWithPTY(routed, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count)
+			}
+			return r.executeBrainTask(routed, brain, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count)
 		}()
 		if runErr != nil || result == nil || result.Status != "QUOTA_LIMITED" || routed.Err() != nil {
 			return result, runErr
 		}
 		duration, _, _ := agent.ParseProviderQuotaResetDuration(result.Error)
+		if duration > 24*time.Hour {
+			duration = 24 * time.Hour
+		}
 		if err := agent.RecordProviderModelQuotaWithDuration(claim.OwnerID, brain.ID, activeModel, duration); err != nil {
 			return nil, fmt.Errorf("could not retain AI capacity cooldown")
 		}
@@ -94,7 +120,15 @@ func (r *Runner) executeWithPTY(
 		return nil, fmt.Errorf("resolve agy binary: %w", err)
 	}
 
-	execCtx, cancelExec := context.WithTimeout(ctx, timeoutDuration)
+	var (
+		execCtx    context.Context
+		cancelExec context.CancelFunc
+	)
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		execCtx, cancelExec = context.WithCancel(ctx)
+	} else {
+		execCtx, cancelExec = context.WithTimeout(ctx, timeoutDuration)
+	}
 	defer cancelExec()
 
 	r.mu.Lock()
@@ -160,6 +194,15 @@ func (r *Runner) executeWithPTY(
 	}
 	defer proc.Close()
 
+	// Terminate process group promptly when execution context is canceled
+	go func() {
+		select {
+		case <-execCtx.Done():
+			_ = proc.Close()
+		case <-proc.Done():
+		}
+	}()
+
 	sessionID := "runner-sess-" + att.ID
 	sess := terminal.NewSession(sessionID, t.ID, proc, terminal.ModeInteractive)
 	defer sess.Close()
@@ -183,6 +226,7 @@ func (r *Runner) executeWithPTY(
 	r.mu.Lock()
 	var steerCh <-chan string
 	if act, ok := r.activeAttempts[att.ID]; ok {
+		act.pid = proc.PID()
 		act.steerFunc = steerFunc
 		steerCh = act.steerChan
 	}
@@ -239,6 +283,7 @@ func (r *Runner) executeWithPTY(
 	lastProgress.Store(time.Now().UnixNano())
 	lastProgressActivity := func() {
 		lastProgress.Store(time.Now().UnixNano())
+		r.recordAttemptActivity(att.ID)
 	}
 	var stalled atomic.Bool
 	persistLines := func(logCtx context.Context, lines []string) {
@@ -286,6 +331,8 @@ func (r *Runner) executeWithPTY(
 			idle := task.ProgressIdleTimeout()
 			ticker := time.NewTicker(5 * time.Second)
 			defer ticker.Stop()
+			var prevChildCPU uint64
+			var lastChildCheck time.Time
 			for {
 				select {
 				case <-execCtx.Done():
@@ -297,6 +344,16 @@ func (r *Runner) executeWithPTY(
 						return
 					}
 					silent := time.Since(time.Unix(0, lastProgress.Load()))
+					if silent >= 15*time.Second && time.Since(lastChildCheck) >= 15*time.Second {
+						lastChildCheck = time.Now()
+						childCPU, childCount := descendantCPUTicks(proc.PID())
+						if childCount > 0 && childCPU > prevChildCPU {
+							prevChildCPU = childCPU
+							lastProgressActivity()
+							continue
+						}
+						prevChildCPU = childCPU
+					}
 					if silent < idle {
 						continue
 					}
@@ -359,8 +416,13 @@ func (r *Runner) executeWithPTY(
 		return state == task.TaskStatusReview || state == task.TaskStatusDone
 	}
 	// Monitor agent task report completion in background
-	reportCheckTicker := time.NewTicker(500 * time.Millisecond)
+	reportCheckTicker := time.NewTicker(2 * time.Second)
 	defer reportCheckTicker.Stop()
+
+	isDedicatedTerminal := (t != nil && (strings.HasPrefix(strings.TrimSpace(t.Title), "Terminal ·") || strings.HasPrefix(strings.TrimSpace(t.Title), "Terminal -") || strings.HasPrefix(strings.TrimSpace(t.Title), "Terminal:"))) ||
+		(claim.Task != nil && (strings.HasPrefix(strings.TrimSpace(claim.Task.Title), "Terminal ·") || strings.HasPrefix(strings.TrimSpace(claim.Task.Title), "Terminal -") || strings.HasPrefix(strings.TrimSpace(claim.Task.Title), "Terminal:"))) ||
+		(att != nil && att.RunnerID == "local_terminal") ||
+		(claim.Attempt != nil && claim.Attempt.RunnerID == "local_terminal")
 
 	doneChan := make(chan struct{})
 	go func() {
@@ -370,7 +432,19 @@ func (r *Runner) executeWithPTY(
 			case <-execCtx.Done():
 				return
 			case <-reportCheckTicker.C:
-				if state := reportState(); state != "" {
+				if isDedicatedTerminal {
+					// Interactive dedicated terminals (project/brain terminals) never auto-close on agent reports
+					continue
+				}
+				state := reportState()
+				if state == ReportStateInactiveConflict {
+					log.Printf("[Worker %s] Attempt %s is no longer active on server (HTTP 409 Conflict); terminating detached session.",
+						r.cfg.RunnerID, att.ID)
+					_ = sess.Close()
+					cancelExec()
+					return
+				}
+				if state != "" {
 					// Drain final output, but do not stop a newer progress turn.
 					drain := time.NewTimer(1500 * time.Millisecond)
 					select {
@@ -379,7 +453,13 @@ func (r *Runner) executeWithPTY(
 						return
 					case <-drain.C:
 					}
-					if current := reportState(); current == "" || current != state {
+					current := reportState()
+					if current == ReportStateInactiveConflict {
+						_ = sess.Close()
+						cancelExec()
+						return
+					}
+					if current == "" || current != state {
 						continue
 					}
 					if sess.IsClosed() {
@@ -416,7 +496,7 @@ func (r *Runner) executeWithPTY(
 	}
 	if exitCode != 0 {
 		// Preserve real process failures, even when a final report was saved.
-		if reportedStop.Load() && reportedStopExit(exitCode) && finalState != "" && stoppedReport.Load() == finalState {
+		if reportedStop.Load() && reportedStopExit(exitCode) && finalState != "" && finalState != ReportStateInactiveConflict && stoppedReport.Load() == finalState {
 			r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Confirmed final report; runner closed the terminal (native exit %d).", exitCode))
 			res.Status = "SUCCESS"
 			res.ExitCode = 0
@@ -472,4 +552,293 @@ func (r *Runner) executeWithPTY(
 
 func reportedStopExit(code int) bool {
 	return code == -1 || code == 128+int(syscall.SIGTERM) || code == 128+int(syscall.SIGKILL)
+}
+
+// prepareCustomHarnessBrainEnv points a coding-agent CLI at the brain's own
+// endpoint, key and model. A background task has no interactive launch earlier
+// in the request to do this, so without it the harness starts with no
+// ANTHROPIC_* / OPENAI_* credentials and silently runs as whatever account the
+// HOME happens to hold — or fails outright. The terminal and inbox paths already
+// applied this; task execution did not, which is the exact trap that makes BYOK
+// work in chat and quietly use the wrong account in tasks.
+func prepareCustomHarnessBrainEnv(harness string, brain *agent.ProviderAccount, env map[string]string) {
+	if brain == nil || env == nil {
+		return
+	}
+	home := strings.TrimSpace(env["HOME"])
+	if home == "" {
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(brain.Provider))
+	if provider == "" {
+		return
+	}
+	// Read the key and endpoint from the brain itself, not from the per-provider
+	// store: a provider may own several brains (a free gateway and a paid one), and
+	// the store only remembers one. The account's own credential wins; a legacy
+	// record without one still resolves through the store.
+	apiKey, baseURL, brainModel, _ := brain.BYOKCredential()
+	cfg := agent.DefaultAIProviderStore().GetConfig(provider)
+	// A subscription brain keeps its credential in its own HOME and must not be
+	// handed a store key that belongs to a different account.
+	if apiKey == "" {
+		return
+	}
+	if baseURL == "" {
+		baseURL = cfg.BaseURL
+	}
+	model := brain.ExecutionModelID()
+	if model == "" {
+		model = brainModel
+	}
+	if model == "" {
+		model = cfg.DefaultModel
+	}
+	if err := agent.PrepareHarnessCustomConfig(harness, home, apiKey, baseURL, model, 128000); err != nil {
+		return
+	}
+	for _, item := range agent.HarnessCustomEnv(harness, apiKey, baseURL, model, home, 128000) {
+		if key, value, ok := strings.Cut(item, "="); ok {
+			env[key] = value
+		}
+	}
+}
+
+// prepareOpenCodeBrainEnv points the OpenCode CLI at the brain's own provider,
+// endpoint and model. Without OPENCODE_CONFIG the CLI falls back to its built-in
+// defaults instead of the user's endpoint, which is a silent misconfiguration.
+func prepareOpenCodeBrainEnv(brain *agent.ProviderAccount, env map[string]string) {
+	if brain == nil || env == nil {
+		return
+	}
+	home := strings.TrimSpace(env["HOME"])
+	if home == "" {
+		return
+	}
+	provider := strings.ToLower(strings.TrimSpace(brain.Provider))
+	if provider == "" {
+		provider = agent.ProviderOpenCode
+	}
+	// Read the key and endpoint from the brain itself, not from the per-provider
+	// store: a provider may own several brains (a free gateway and a paid one), and
+	// the store only holds one. The account's own credential wins; a legacy record
+	// without one still resolves through the store.
+	apiKey, baseURL, model, _ := brain.BYOKCredential()
+	if model == "" {
+		model = brain.ExecutionModelID()
+	}
+	if apiKey == "" || baseURL == "" {
+		return
+	}
+	if err := agent.PrepareHarnessCustomConfig(agent.HarnessOpenCode, home, apiKey, baseURL, model, 128000); err != nil {
+		return
+	}
+	for _, item := range agent.HarnessCustomEnv(agent.HarnessOpenCode, apiKey, baseURL, model, home, 128000) {
+		if key, value, ok := strings.Cut(item, "="); ok {
+			env[key] = value
+		}
+	}
+}
+
+// detectOpenCodeHarness resolves the installed OpenCode CLI used to run an
+// OpenCode brain. It is a variable so routing tests can prove the fail-closed
+// path without depending on what this host has installed.
+var detectOpenCodeHarness = func() agent.HarnessBinaryStatus {
+	return agent.DefaultBinaryManager().DetectHarness(agent.HarnessOpenCode)
+}
+
+// resolveHarnessBinary returns the installed path of a harness CLI, or "" when
+// it is missing. Detection is shared so a brain never launches a binary that
+// Cuan reports as unavailable.
+func resolveHarnessBinary(harness string) string {
+	status := agent.DefaultBinaryManager().DetectHarness(harness)
+	if !status.Installed {
+		return ""
+	}
+	return strings.TrimSpace(status.Path)
+}
+
+func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAccount, claim ClaimTaskResponse, t *task.Task, att *task.TaskAttempt, prompt, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
+	pType := strings.ToLower(strings.TrimSpace(brain.Provider))
+	cuanMCPCmd := agent.ResolveCuanMCPBinary()
+	brainHome := ""
+	if env != nil {
+		brainHome = strings.TrimSpace(env["HOME"])
+	}
+	switch pType {
+	case "commandcode":
+		bin := resolveHarnessBinary("commandcode")
+		if bin == "" {
+			return nil, fmt.Errorf("commandcode brain %q requires the CommandCode CLI, but no install was detected: install it or remove this brain from task routing", strings.TrimSpace(brain.ID))
+		}
+		// A BYOK-materialised CommandCode brain keeps its key in the provider
+		// store, not in the brain HOME. A subscription brain already holds its
+		// sign-in in $HOME/.commandcode/auth.json, so never inject a store key
+		// there: that could run a subscription brain on a different account's key.
+		if strings.HasPrefix(brain.ID, "byok_") {
+			if env == nil {
+				env = map[string]string{}
+			}
+			if _, ok := env["COMMAND_CODE_API_KEY"]; !ok {
+				if key, _ := agent.DefaultAIProviderStore().GetDecryptedAPIKey(agent.ProviderCommandCode); key != "" {
+					env["COMMAND_CODE_API_KEY"] = key
+				}
+			}
+		}
+		if brainHome != "" {
+			_ = agent.EnsureHarnessMCPConfig("commandcode", brainHome, cuanMCPCmd, []string{"mcp"}, nil)
+		}
+		// A detached runner has no TTY, so CommandCode must run in print mode.
+		// Without -p it refuses outright ("Interactive mode requires a TTY
+		// terminal") and the attempt is burned before doing any work. Yolo must
+		// be passed explicitly: --permission-mode yolo still blocks writes.
+		args := []string{"-p", prompt, "--output-format", "text", "--no-session", "--trust", "--yolo", "--tools-all", "--add-dir", workingDir}
+		if model := brain.ExecutionModelID(); model != "" && model != "commandcode-default" && model != "default" {
+			args = append(args, "-m", model)
+		}
+		return r.executeCLIHarness(ctx, bin, args, workingDir, env, timeout, count)
+	case "claude", "anthropic":
+		if bin, err := exec.LookPath("claude"); err == nil && bin != "" {
+			prepareCustomHarnessBrainEnv("claude", brain, env)
+			if brainHome != "" {
+				_ = agent.EnsureHarnessMCPConfig(agent.HarnessClaude, brainHome, cuanMCPCmd, []string{"mcp"}, nil)
+			}
+			return r.executeCLIHarness(ctx, bin, []string{"--dangerously-skip-permissions", prompt}, workingDir, env, timeout, count)
+		}
+	case "codex", "openai":
+		if bin, err := exec.LookPath("codex"); err == nil && bin != "" {
+			prepareCustomHarnessBrainEnv("codex", brain, env)
+			if brainHome != "" {
+				_ = agent.EnsureHarnessMCPConfig(agent.HarnessCodex, brainHome, cuanMCPCmd, []string{"mcp"}, nil)
+			}
+			return r.executeCLIHarness(ctx, bin, []string{"--full-auto", prompt}, workingDir, env, timeout, count)
+		}
+	case "grok", "xai":
+		// Grok is a real coding agent with workspace tools, so a task must run its
+		// CLI. Without this case it fell through to the tool-less HTTP completion,
+		// which can only emit text — it cannot edit files or report completion.
+		// Mirrors the chat invocation; --always-approve is required because a
+		// detached task has nobody to answer a permission prompt.
+		if bin, err := exec.LookPath("grok"); err == nil && bin != "" {
+			prepareCustomHarnessBrainEnv("grok", brain, env)
+			if brainHome != "" {
+				_ = agent.EnsureHarnessMCPConfig(agent.HarnessGrok, brainHome, cuanMCPCmd, []string{"mcp"}, nil)
+			}
+			args := []string{"--prompt", prompt, "--always-approve"}
+			if model := brain.ExecutionModelID(); model != "" && model != "default" {
+				args = append(args, "-m", model)
+			}
+			return r.executeCLIHarness(ctx, bin, args, workingDir, env, timeout, count)
+		}
+	case agent.ProviderOpenCode:
+		// The OpenCode CLI is a real agent with workspace tools. The raw BYOK
+		// completion below cannot inspect or write files, so an OpenCode brain
+		// would emit tool markup as plain text and end without a task report.
+		// Run the installed harness against the brain's own endpoint instead.
+		status := detectOpenCodeHarness()
+		if !status.Installed || strings.TrimSpace(status.Path) == "" {
+			// Never fall through to the bare completion for this provider: a
+			// silent no-op attempt that writes nothing looks like a mysteriously
+			// fast failure instead of a missing capability. Report it.
+			return nil, fmt.Errorf("opencode brain %q requires the OpenCode CLI harness, but no install was detected: install the OpenCode CLI or remove this brain from task routing", strings.TrimSpace(brain.ID))
+		}
+		prepareOpenCodeBrainEnv(brain, env)
+		if brainHome != "" {
+			_ = agent.EnsureHarnessMCPConfig(agent.HarnessOpenCode, brainHome, cuanMCPCmd, []string{"mcp"}, nil)
+		}
+		return r.executeCLIHarness(ctx, status.Path, []string{"run", prompt}, workingDir, env, timeout, count)
+	}
+
+	// Universal BYOK Provider execution
+	// Past this point there is no agent CLI: only a plain text completion. A
+	// brain that needs tools must never reach it, or it "runs" a task while
+	// being unable to read, edit or report. Fail loudly instead.
+	if !agent.ProviderCanRunTasks(pType) {
+		return nil, fmt.Errorf("brain %q is backed by %s, which is an API endpoint without an agent runtime: it can answer in chat but cannot run tasks. Move this key to a coding-agent brain (Claude, Codex, Grok, OpenCode, CommandCode) pointed at the same endpoint", strings.TrimSpace(brain.ID), pType)
+	}
+	store := agent.DefaultAIProviderStore()
+	apiKey, _ := store.GetDecryptedAPIKey(pType)
+	cfg := store.GetConfig(pType)
+	if apiKey == "" && pType != agent.ProviderOllama {
+		if agyBin, err := agent.ResolveAGYBinaryPath(); err == nil && agyBin != "" {
+			return r.executeWithPTY(ctx, claim, t, att, prompt, workingDir, env, timeout, count)
+		}
+		return nil, fmt.Errorf("no credentials found for brain provider %s", pType)
+	}
+
+	byokClient := agent.NewUniversalBYOKProvider(pType)
+	if cfg.BaseURL != "" {
+		byokClient.SetBaseURL(cfg.BaseURL)
+	}
+	model := brain.ExecutionModelID()
+	if model == "" {
+		model = cfg.DefaultModel
+	}
+	if model == "" {
+		defModels := agent.DefaultBYOKModels(pType)
+		if len(defModels) > 0 {
+			model = defModels[0].ID
+		}
+	}
+
+	r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Executing task with Brain: %s (%s)", byokClient.Name(), model))
+	start := time.Now()
+
+	req := agent.AIProviderRequest{
+		Model:  model,
+		Prompt: prompt,
+	}
+
+	resp, err := byokClient.Stream(ctx, apiKey, req, func(chunk string) error {
+		atomic.AddInt64(count, 1)
+		r.streamLogLine(ctx, att.ID, "stdout", chunk)
+		return nil
+	})
+	if err != nil {
+		errStr := strings.ToLower(err.Error())
+		if strings.Contains(errStr, "429") || strings.Contains(errStr, "quota") || strings.Contains(errStr, "rate limit") {
+			return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: err.Error()}, nil
+		}
+		return &agent.ExecutionResult{Status: "FAILED", ExitCode: 1, Error: err.Error(), Duration: time.Since(start)}, nil
+	}
+
+	return &agent.ExecutionResult{
+		Status:   "SUCCESS",
+		ExitCode: 0,
+		Stdout:   resp.Content,
+		Duration: time.Since(start),
+	}, nil
+}
+
+func (r *Runner) executeCLIHarness(ctx context.Context, binPath string, args []string, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
+	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, binPath, args...)
+	cmd.Dir = workingDir
+	var envList []string
+	for k, v := range env {
+		envList = append(envList, fmt.Sprintf("%s=%s", k, v))
+	}
+	cmd.Env = append(os.Environ(), envList...)
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	exitCode := 0
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			exitCode = exitErr.ExitCode()
+		} else {
+			exitCode = 1
+		}
+	}
+	status := "SUCCESS"
+	if exitCode != 0 {
+		status = "FAILED"
+	}
+	atomic.AddInt64(count, 1)
+	return &agent.ExecutionResult{
+		Status:   status,
+		ExitCode: exitCode,
+		Stdout:   string(out),
+		Duration: time.Since(start),
+	}, nil
 }

@@ -47,25 +47,26 @@ type TaskRunHistory struct {
 
 // TaskAgentRunConfig specifies parameters for launching an agent process in a task workspace.
 type TaskAgentRunConfig struct {
-	Model             string
-	AttachmentPaths   []string
-	AttemptID         string
-	TaskID            string
-	ProjectID         string
-	AgentID           string
-	AgentName         string
-	Command           string // "agy", "claude", "shell", or auto
-	Args              []string
-	Prompt            string
-	ExecutionCategory string
-	WorkDir           string
-	Env               []string
-	DelegatedEnv      map[string]string
-	Cols              uint16
-	Rows              uint16
-	Mode              Mode
-	OnOutput          func([]byte)
-	OnExit            func(history *TaskRunHistory)
+	Model               string
+	AttachmentPaths     []string
+	AttemptID           string
+	TaskID              string
+	ProjectID           string
+	AgentID             string
+	AgentName           string
+	Command             string // "agy", "claude", "shell", or auto
+	Args                []string
+	Prompt              string
+	ExecutionCategory   string
+	WorkDir             string
+	Env                 []string
+	DelegatedEnv        map[string]string
+	Cols                uint16
+	Rows                uint16
+	Mode                Mode
+	IsDedicatedTerminal bool
+	OnOutput            func([]byte)
+	OnExit              func(history *TaskRunHistory)
 }
 
 // ManagerConfig defines configuration parameters for the terminal session manager.
@@ -183,6 +184,18 @@ func (m *Manager) GetOrCreateSession(ctx context.Context, taskID string, mode Mo
 	if sess, exists := m.sessions[taskID]; exists && !sess.IsClosed() {
 		return sess, nil
 	}
+	if m.taskAliases != nil {
+		if targetKey, ok := m.taskAliases[taskID]; ok {
+			if aliasedSess, ok := m.sessions[targetKey]; ok && !aliasedSess.IsClosed() {
+				return aliasedSess, nil
+			}
+		}
+	}
+	if !strings.HasPrefix(taskID, "project-term-") {
+		if projSess, ok := m.sessions[ProjectSessionKey(taskID)]; ok && !projSess.IsClosed() {
+			return projSess, nil
+		}
+	}
 
 	// 2. Prepare new session
 	if cols == 0 {
@@ -238,6 +251,16 @@ func ProjectSessionKey(projectID string) string {
 	return "project-term-" + p
 }
 
+// ProjectIDFromSessionKey returns the project ID a project terminal session key
+// was derived from, or "" when the key does not name a project terminal.
+func ProjectIDFromSessionKey(sessionKey string) string {
+	key := strings.TrimSpace(sessionKey)
+	if !strings.HasPrefix(key, "project-term-") {
+		return ""
+	}
+	return strings.TrimPrefix(key, "project-term-")
+}
+
 // ResolveProjectTerminalExecutable determines the executable path, arguments, and environment
 // for launching an interactive agent CLI (agy, commandcode, claude) or shell in the project terminal.
 func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []string) (string, []string, []string) {
@@ -245,25 +268,34 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		return FindShell(requestedShell), nil, env
 	}
 
-	// 1. Try Antigravity (agy)
-	if agyBin, err := agent.ResolveAGYBinaryPath(); err == nil && agyBin != "" {
-		args := []string{"--dangerously-skip-permissions"}
-		if workDir != "" {
+	// Read desired harness from environment if set
+	requestedHarness := ""
+	for _, e := range env {
+		if strings.HasPrefix(e, "CUAN_AGENT_HARNESS=") {
+			requestedHarness = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(e, "CUAN_AGENT_HARNESS=")))
+			break
+		}
+	}
+
+	envModel := ""
+	for _, e := range env {
+		if strings.HasPrefix(e, "CUAN_AGENT_MODEL=") {
+			envModel = strings.TrimPrefix(e, "CUAN_AGENT_MODEL=")
+			break
+		}
+	}
+
+	// Each agent CLI accepts a different flag surface. Passing one agent's flags
+	// to another makes it exit at startup, and a persistent project terminal then
+	// dies before the user can see why.
+	resolveHomeAndArgs := func(bin string, baseArgs []string, withDir, withModel bool) (string, []string, []string) {
+		args := append([]string{}, baseArgs...)
+		if withDir && workDir != "" {
 			args = append(args, "--add-dir", workDir)
 		}
-
-		// Check for CUAN_AGENT_MODEL in environment
-		for _, e := range env {
-			if strings.HasPrefix(e, "CUAN_AGENT_MODEL=") {
-				model := strings.TrimPrefix(e, "CUAN_AGENT_MODEL=")
-				if model != "" && regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$`).MatchString(model) {
-					args = append(args, "--model", model)
-				}
-				break
-			}
+		if withModel && envModel != "" && regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$`).MatchString(envModel) {
+			args = append(args, "--model", envModel)
 		}
-
-		// Configure SSH PTY env vars for agy
 		env = append(env, "SSH_CONNECTION=127.0.0.1 22 127.0.0.1 22", "SSH_CLIENT=127.0.0.1 22 22", "SSH_TTY=/dev/pts/0")
 		var homeDir string
 		for _, e := range env {
@@ -275,40 +307,122 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		if homeDir != "" {
 			_ = agent.PrepareAntigravitySettings(homeDir, workDir)
 			_ = agent.EnsureAntigravityOnboarding(homeDir)
-		}
-		return agyBin, args, env
-	}
-
-	// 2. Try CommandCode
-	candidates := []string{
-		"/home/dev/.local/bin/commandcode",
-		"/home/ubuntu/.local/bin/commandcode",
-		"/usr/local/bin/commandcode",
-	}
-	for _, cand := range candidates {
-		if _, err := os.Stat(cand); err == nil {
-			args := []string{"--yolo"}
-			if workDir != "" {
-				args = append(args, "--add-dir", workDir)
+			if requestedHarness != "" && requestedHarness != "agy" && requestedHarness != "antigravity" && requestedHarness != "gemini" {
+				_ = agent.EnsureHarnessMCPConfig(requestedHarness, homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, nil)
 			}
-			return cand, args, env
 		}
+		return bin, args, env
 	}
-	if ccBin, err := exec.LookPath("commandcode"); err == nil && ccBin != "" {
-		args := []string{"--yolo"}
+
+	// resolveAgentArgs prepares an agent terminal that needs neither extra
+	// arguments nor a prepare step (claude, codex, grok, opencode).
+	resolveAgentArgs := func(bin string, baseArgs ...string) (string, []string, []string) {
+		var homeDir string
+		for _, e := range env {
+			if strings.HasPrefix(e, "HOME=") {
+				homeDir = strings.TrimPrefix(e, "HOME=")
+				break
+			}
+		}
+		if homeDir != "" {
+			_ = agent.EnsureHarnessMCPConfig(requestedHarness, homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, nil)
+		}
+		return bin, append([]string{}, baseArgs...), env
+	}
+
+	findBinary := func(name string, extraPaths ...string) string {
+		if p, err := exec.LookPath(name); err == nil && p != "" && agent.IsRealAgentCLI(p) {
+			return p
+		}
+		candidates := append(extraPaths,
+			"/usr/local/bin/"+name,
+			"/usr/bin/"+name,
+			"/home/ubuntu/.local/bin/"+name,
+			"/home/ubuntu/.opencode/bin/"+name,
+			"/home/dev/.local/bin/"+name,
+		)
+		if h, err := os.UserHomeDir(); err == nil && h != "" {
+			// The official OpenCode installer places the CLI in ~/.opencode/bin.
+			candidates = append([]string{filepath.Join(h, ".opencode", "bin", name), filepath.Join(h, ".local", "bin", name)}, candidates...)
+		}
+		for _, cand := range candidates {
+			if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && agent.IsRealAgentCLI(cand) {
+				return cand
+			}
+		}
+		return ""
+	}
+
+	// 1. If explicit harness requested, try it first
+	switch requestedHarness {
+	case "claude", "anthropic":
+		if bin := findBinary("claude"); bin != "" {
+			return resolveAgentArgs(bin, "--add-dir", workDirForArgs(workDir))
+		}
+	case "codex", "openai":
+		if bin := findBinary("codex"); bin != "" {
+			return resolveAgentArgs(bin)
+		}
+	case "grok", "xai":
+		if bin := findBinary("grok"); bin != "" {
+			return resolveAgentArgs(bin)
+		}
+	case "opencode":
+		// OpenCode v2 takes an optional positional directory and rejects
+		// --add-dir/--model, so the workspace is passed positionally and the
+		// model is fixed by the generated opencode.json at launch.
+		var positional []string
 		if workDir != "" {
-			args = append(args, "--add-dir", workDir)
+			positional = append(positional, workDir)
 		}
-		return ccBin, args, env
+		if bin := findBinary("opencode"); bin != "" {
+			return resolveAgentArgs(bin, positional...)
+		}
+	case "commandcode":
+		if bin := findBinary("commandcode"); bin != "" {
+			return resolveHomeAndArgs(bin, []string{"--yolo"}, true, true)
+		}
+	case "agy", "antigravity", "gemini":
+		if agyBin, err := agent.ResolveAGYBinaryPath(); err == nil && agyBin != "" {
+			return resolveHomeAndArgs(agyBin, []string{"--dangerously-skip-permissions"}, true, true)
+		}
 	}
 
-	// 3. Try Claude CLI
-	if claudeBin, err := exec.LookPath("claude"); err == nil && claudeBin != "" {
-		return claudeBin, nil, env
+	// 2. Auto-discovery fallback
+	if agyBin, err := agent.ResolveAGYBinaryPath(); err == nil && agyBin != "" {
+		return resolveHomeAndArgs(agyBin, []string{"--dangerously-skip-permissions"}, true, true)
+	}
+	if bin := findBinary("opencode"); bin != "" {
+		var positional []string
+		if workDir != "" {
+			positional = append(positional, workDir)
+		}
+		return resolveAgentArgs(bin, positional...)
+	}
+	if bin := findBinary("commandcode"); bin != "" {
+		return resolveHomeAndArgs(bin, []string{"--yolo"}, true, true)
+	}
+	if bin := findBinary("claude"); bin != "" {
+		return resolveAgentArgs(bin, "--add-dir", workDirForArgs(workDir))
+	}
+	if bin := findBinary("codex"); bin != "" {
+		return bin, nil, env
+	}
+	if bin := findBinary("grok"); bin != "" {
+		return bin, nil, env
 	}
 
-	// 4. Fallback to default shell
+	// 3. Fallback to default shell
 	return FindShell(""), []string{"-i"}, env
+}
+
+// workDirForArgs returns the directory flag value for CLIs that only accept
+// --add-dir when it carries a value.
+func workDirForArgs(workDir string) string {
+	if strings.TrimSpace(workDir) == "" {
+		return "."
+	}
+	return workDir
 }
 
 // GetOrCreateProjectSession retrieves an active persistent session for the project, or spawns a new one.
@@ -366,7 +480,6 @@ func (m *Manager) GetOrCreateProjectSession(ctx context.Context, projectID, work
 	sess.SetPersistent(true)
 
 	m.sessions[key] = sess
-	m.projectSessions[projectID] = key
 	return sess, nil
 }
 
@@ -381,21 +494,41 @@ func (m *Manager) GetProjectSession(projectID string) (*Session, bool) {
 	return sess, true
 }
 
-// CloseProjectSession explicitly terminates and removes a project's terminal session.
+// CloseProjectSession explicitly terminates and removes a project's interactive terminal session
+// without disturbing any automated task runner session in the same project.
 func (m *Manager) CloseProjectSession(projectID string) error {
 	key := ProjectSessionKey(projectID)
 	m.mu.Lock()
-	sess, exists := m.sessions[key]
-	if exists {
+	var toClose []*Session
+	if sess, exists := m.sessions[key]; exists {
+		toClose = append(toClose, sess)
 		delete(m.sessions, key)
 	}
-	delete(m.projectSessions, projectID)
+	if m.taskAliases != nil {
+		for tID, targetKey := range m.taskAliases {
+			if targetKey == key {
+				delete(m.taskAliases, tID)
+			}
+		}
+	}
 	m.mu.Unlock()
 
-	if !exists {
+	var firstErr error
+	for _, sess := range toClose {
+		if err := sess.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// ResetProjectSession explicitly terminates and removes any active terminal session and aliases for a project.
+func (m *Manager) ResetProjectSession(projectID string) error {
+	if projectID == "" {
 		return nil
 	}
-	return sess.Close()
+	_ = TerminateProjectWorker(projectID)
+	return m.CloseProjectSession(projectID)
 }
 
 // RegisterTaskAlias links a task ID to an underlying session key (e.g. dedicated project terminal).
@@ -411,6 +544,21 @@ func (m *Manager) RegisterTaskAlias(taskID, sessionKey string) {
 		m.taskAliases = make(map[string]string)
 	}
 	m.taskAliases[taskID] = sessionKey
+}
+
+// TaskAlias returns the session key this task is attached to, if any. Aliases
+// are only recorded by a real attach, so the result is evidence that this task
+// is driving that session; it must never be inferred from a project session.
+func (m *Manager) TaskAlias(taskID string) (string, bool) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return "", false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	key, ok := m.taskAliases[taskID]
+	key = strings.TrimSpace(key)
+	return key, ok && key != ""
 }
 
 // AliasedTasks returns all task IDs that are linked to the given session key.
@@ -452,12 +600,28 @@ func (m *Manager) GetSession(taskID string) (*Session, bool) {
 // CloseSession terminates and removes a task's terminal session.
 func (m *Manager) CloseSession(taskID string) error {
 	m.mu.Lock()
-	sess, exists := m.sessions[taskID]
-	if exists {
+	var toClose []*Session
+	if sess, exists := m.sessions[taskID]; exists {
+		toClose = append(toClose, sess)
 		delete(m.sessions, taskID)
 	}
 	if m.taskAliases != nil {
-		delete(m.taskAliases, taskID)
+		if targetKey, ok := m.taskAliases[taskID]; ok {
+			if sess, exists := m.sessions[targetKey]; exists {
+				toClose = append(toClose, sess)
+				delete(m.sessions, targetKey)
+			}
+			delete(m.taskAliases, taskID)
+		}
+		for alias, target := range m.taskAliases {
+			if target == taskID {
+				if sess, exists := m.sessions[alias]; exists {
+					toClose = append(toClose, sess)
+					delete(m.sessions, alias)
+				}
+				delete(m.taskAliases, alias)
+			}
+		}
 	}
 	for pID, tID := range m.projectSessions {
 		if tID == taskID {
@@ -466,10 +630,13 @@ func (m *Manager) CloseSession(taskID string) error {
 	}
 	m.mu.Unlock()
 
-	if !exists {
-		return nil
+	var firstErr error
+	for _, sess := range toClose {
+		if err := sess.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return sess.Close()
+	return firstErr
 }
 
 // ReconcileZombieSessions sweeps any sessions whose OS process has died or
@@ -552,9 +719,17 @@ func (m *Manager) ReconcileZombieSessions(maxDuration time.Duration, deadlines .
 	}
 	if m.taskAliases != nil {
 		for tID, key := range m.taskAliases {
-			if s, ok := m.sessions[key]; !ok || s.IsClosed() {
-				delete(m.taskAliases, tID)
+			if s, ok := m.sessions[key]; ok && !s.IsClosed() {
+				continue
 			}
+			// A decoupled project worker serves its terminal over a Unix socket
+			// and has no in-memory session, so its alias must live while that
+			// socket does. Pruning it would erase the only evidence that this
+			// task drives that terminal and the attempt would look dead.
+			if projectID := ProjectIDFromSessionKey(key); projectID != "" && ProjectSocketExists(projectID) {
+				continue
+			}
+			delete(m.taskAliases, tID)
 		}
 	}
 
@@ -633,6 +808,25 @@ func (m *Manager) CleanIdleSessions(maxIdle time.Duration) int {
 		_ = m.CloseSession(id)
 		cleaned++
 	}
+
+	// Prune stale in-memory histories for tasks that completed long ago and have no active session
+	m.mu.Lock()
+	if len(m.histories) > 500 {
+		expireThreshold := time.Now().UTC().Add(-2 * time.Hour)
+		for tID, runs := range m.histories {
+			if _, active := m.sessions[tID]; active {
+				continue
+			}
+			if len(runs) > 0 {
+				last := runs[len(runs)-1]
+				if last.Status != "running" && !last.FinishedAt.IsZero() && last.FinishedAt.Before(expireThreshold) {
+					delete(m.histories, tID)
+				}
+			}
+		}
+	}
+	m.mu.Unlock()
+
 	return cleaned
 }
 
@@ -694,6 +888,16 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	if commandLabel == "" || commandLabel == "antigravity" {
 		commandLabel = "agy"
 	}
+	var taskHomeDir string
+	for _, e := range cfg.Env {
+		if strings.HasPrefix(e, "HOME=") {
+			taskHomeDir = strings.TrimPrefix(e, "HOME=")
+			break
+		}
+	}
+	if taskHomeDir != "" && commandLabel != "agy" {
+		_ = agent.EnsureHarnessMCPConfig(commandLabel, taskHomeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, nil)
+	}
 	var executable string
 	var ptyArgs []string
 	var err error
@@ -722,6 +926,20 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	case "codex":
 		executable, err = exec.LookPath("codex")
 		ptyArgs = []string{"--full-auto", cfg.Prompt}
+	case "opencode":
+		// OpenCode v2 runs one message with `opencode run <message>` from the
+		// workspace, and rejects --add-dir/--model. A chat turn is a message, not
+		// a new interactive TUI, so it must use the run subcommand.
+		if p, lookErr := exec.LookPath("opencode"); lookErr == nil && agent.IsRealAgentCLI(p) {
+			executable, err = p, nil
+		} else {
+			executable, err = "", fmt.Errorf("task harness opencode is not installed")
+		}
+		if cfg.Prompt != "" {
+			ptyArgs = []string{"run", cfg.Prompt}
+		} else {
+			ptyArgs = []string{}
+		}
 	case "commandcode":
 		executable, err = exec.LookPath("commandcode")
 		if err != nil || executable == "" {
@@ -803,8 +1021,10 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 		category = task.ExecutionCategoryCode
 	}
 
+	isDedicatedTerminal := cfg.IsDedicatedTerminal || strings.HasPrefix(taskID, "project-term-")
+
 	var projLease io.Closer
-	if cfg.ProjectID != "" {
+	if cfg.ProjectID != "" && !isDedicatedTerminal {
 		// Schema migration barrier: check if migration lock is active
 		if migPath, mErr := m.projectMigrationLockPath(cfg.ProjectID); mErr == nil {
 			if mActive, _ := taskprocess.Active(migPath); mActive {
@@ -837,7 +1057,7 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 			// Readonly: shared reader pool! Only blocked by active migration lock (checked above)
 		} else {
 			// Code lane: git deployment lock
-			if activeTaskID, exists := m.projectSessions[cfg.ProjectID]; exists && activeTaskID != taskID {
+			if activeTaskID, exists := m.projectSessions[cfg.ProjectID]; exists && activeTaskID != taskID && !strings.HasPrefix(activeTaskID, "project-term-") {
 				if sess, ok := m.sessions[activeTaskID]; ok && !sess.IsClosed() {
 					m.mu.Unlock()
 					return nil, taskprocess.ErrActive
@@ -913,8 +1133,12 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	}
 
 	m.sessions[taskID] = sess
-	m.histories[taskID] = append(m.histories[taskID], history)
-	if cfg.ProjectID != "" {
+	runs := append(m.histories[taskID], history)
+	if len(runs) > 20 {
+		runs = runs[len(runs)-20:]
+	}
+	m.histories[taskID] = runs
+	if cfg.ProjectID != "" && !isDedicatedTerminal {
 		m.projectSessions[cfg.ProjectID] = taskID
 	}
 	m.mu.Unlock()
@@ -934,7 +1158,7 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 		}
 		exitCode := proc.ExitCode()
 		m.mu.Lock()
-		if cfg.ProjectID != "" && m.projectSessions[cfg.ProjectID] == taskID {
+		if cfg.ProjectID != "" && !isDedicatedTerminal && m.projectSessions[cfg.ProjectID] == taskID {
 			delete(m.projectSessions, cfg.ProjectID)
 		}
 		history.FinishedAt = time.Now().UTC()
@@ -1138,7 +1362,7 @@ func (m *Manager) ProjectLaneActive(projectID string, lane string) (bool, error)
 
 	// Code lane: check git deployment lock
 	m.mu.RLock()
-	if activeTaskID, exists := m.projectSessions[projectID]; exists && activeTaskID != "" {
+	if activeTaskID, exists := m.projectSessions[projectID]; exists && activeTaskID != "" && !strings.HasPrefix(activeTaskID, "project-term-") {
 		if sess, ok := m.sessions[activeTaskID]; ok && !sess.IsClosed() {
 			m.mu.RUnlock()
 			return true, nil
@@ -1190,19 +1414,28 @@ func (m *Manager) GetProjectActiveRunner(projectID string) *ProjectActiveRunner 
 	if projectID == "" {
 		return nil
 	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.mu.Lock()
 	activeTaskID, exists := m.projectSessions[projectID]
-	if !exists || activeTaskID == "" {
+	if !exists || activeTaskID == "" || strings.HasPrefix(activeTaskID, "project-term-") {
+		m.mu.Unlock()
 		return nil
 	}
 	sess, ok := m.sessions[activeTaskID]
 	if !ok || sess.IsClosed() {
+		delete(m.projectSessions, projectID)
+		m.mu.Unlock()
 		return nil
 	}
 	var pid int
 	if sess.PTY() != nil {
 		pid = sess.PTY().PID()
+		if pid <= 0 || (syscall.Kill(pid, 0) != nil && errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)) {
+			delete(m.projectSessions, projectID)
+			delete(m.sessions, activeTaskID)
+			_ = sess.Close()
+			m.mu.Unlock()
+			return nil
+		}
 	}
 	var output string
 	if buf := sess.historyBuffer; buf != nil {
@@ -1213,14 +1446,36 @@ func (m *Manager) GetProjectActiveRunner(projectID string) *ProjectActiveRunner 
 			output = string(b)
 		}
 	}
+	createdAt := sess.CreatedAt()
+	lastActivity := sess.LastActivity()
+	m.mu.Unlock()
+
 	return &ProjectActiveRunner{
 		ProjectID:    projectID,
 		TaskID:       activeTaskID,
 		PID:          pid,
-		CreatedAt:    sess.CreatedAt(),
-		LastActivity: sess.LastActivity(),
+		CreatedAt:    createdAt,
+		LastActivity: lastActivity,
 		RecentOutput: output,
 	}
+}
+
+// ActiveProjectRunners returns a snapshot of all active project runners with live processes.
+func (m *Manager) ActiveProjectRunners() []*ProjectActiveRunner {
+	m.mu.RLock()
+	var projects []string
+	for pID := range m.projectSessions {
+		projects = append(projects, pID)
+	}
+	m.mu.RUnlock()
+
+	var result []*ProjectActiveRunner
+	for _, pID := range projects {
+		if active := m.GetProjectActiveRunner(pID); active != nil {
+			result = append(result, active)
+		}
+	}
+	return result
 }
 
 // ensureResourceGuardrailEnv injects sensible resource constraints into task runner environments

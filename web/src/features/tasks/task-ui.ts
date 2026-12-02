@@ -1,4 +1,98 @@
 import type { Task, TaskAttempt, TaskDetail, TaskStatus } from '../../api/types'
+import type { StatusDotVariant } from '../../components/ui/StatusDot'
+
+export type TaskStateKey = 'review' | 'working' | 'done' | 'queued' | 'attention' | 'neutral'
+
+export interface TaskStatusTheme {
+  key: TaskStateKey
+  dotVariant: StatusDotVariant
+  textColor: string
+  badgeClass: string
+  counterBadgeClass: string
+}
+
+export const TASK_STATUS_THEMES: Record<TaskStateKey, TaskStatusTheme> = {
+  review: {
+    key: 'review',
+    dotVariant: 'review',
+    textColor: 'text-purple-600 dark:text-purple-400',
+    badgeClass: 'bg-purple-500/15 text-purple-700 dark:text-purple-300',
+    counterBadgeClass: 'bg-muted/80 text-muted-foreground',
+  },
+  working: {
+    key: 'working',
+    dotVariant: 'working',
+    textColor: 'text-[color:var(--status-working)]',
+    badgeClass: 'bg-blue-500/15 text-blue-700 dark:text-blue-300',
+    counterBadgeClass: 'bg-muted/80 text-muted-foreground',
+  },
+  done: {
+    key: 'done',
+    dotVariant: 'success',
+    textColor: 'text-[color:var(--status-success)]',
+    badgeClass: 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300',
+    counterBadgeClass: 'bg-muted/80 text-muted-foreground',
+  },
+  queued: {
+    key: 'queued',
+    dotVariant: 'queued',
+    textColor: 'text-muted-foreground',
+    badgeClass: 'bg-muted/80 text-muted-foreground',
+    counterBadgeClass: 'bg-muted/80 text-muted-foreground',
+  },
+  attention: {
+    key: 'attention',
+    dotVariant: 'warning',
+    textColor: 'text-destructive',
+    badgeClass: 'bg-destructive/15 text-destructive dark:text-red-400',
+    counterBadgeClass: 'bg-muted/80 text-muted-foreground',
+  },
+  neutral: {
+    key: 'neutral',
+    dotVariant: 'neutral',
+    textColor: 'text-muted-foreground',
+    badgeClass: 'bg-muted/80 text-muted-foreground',
+    counterBadgeClass: 'bg-muted/80 text-muted-foreground',
+  },
+}
+
+export function isTaskPublicationPending(task: Task): boolean {
+  return (
+    task.publication_status === 'pending' ||
+    task.publication_status === 'held' ||
+    task.publication_status === 'deploying'
+  )
+}
+
+export function getTaskStateKey(statusOrTask: string | Task): TaskStateKey {
+  if (typeof statusOrTask === 'object' && statusOrTask !== null) {
+    const task = statusOrTask
+    if (task.publication_status === 'deploying') return 'working'
+    if (task.publication_status === 'pending') return 'queued'
+    if (task.publication_status === 'held') return 'attention'
+    if (task.status === 'done') return 'done'
+    if (task.review_state || task.status === 'review') return 'review'
+    const ws = workStatus(task)
+    if (ws === 'Completed' || ws === 'Answered') return 'done'
+    if (ws === 'Ready for review') return 'review'
+    if (ws === 'Working') return 'working'
+    if (ws === 'Queued') return 'queued'
+    if (ws === 'Needs attention') return 'attention'
+    return 'neutral'
+  }
+  const s = String(statusOrTask).toLowerCase()
+  if (['review', 'ready for review', 'waiting for review', 'waiting for checks', 'checking result', 'memeriksa hasil', 'menunggu pemeriksaan'].includes(s)) return 'review'
+  if (['working', 'doing', 'running', 'in progress', 'deploying'].includes(s)) return 'working'
+  if (['done', 'completed', 'answered', 'success'].includes(s)) return 'done'
+  if (['queued', 'waiting to deploy', 'waiting to start', 'pending'].includes(s)) return 'queued'
+  if (['needs attention', 'attention', 'blocked', 'failed', 'warning', 'release pending', 'rilis tertahan'].includes(s)) return 'attention'
+  return 'neutral'
+}
+
+export function getTaskStatusTheme(statusOrTask: string | Task): TaskStatusTheme {
+  const key = getTaskStateKey(statusOrTask)
+  return TASK_STATUS_THEMES[key] || TASK_STATUS_THEMES.neutral
+}
 export const TASK_STATUSES: { id: TaskStatus; label: string }[] = [
   { id: 'backlog', label: 'Backlog' },
   { id: 'todo', label: 'Todo' },
@@ -74,18 +168,21 @@ export function attemptLabel(attempt: TaskAttempt) {
 // One user-facing status across project lists and session headers. A finished
 // process is not proof that a task was accepted or completed.
 export function workStatus(task: Task) {
-  if (task.status === 'done') return 'Completed'
   if (['cancelled', 'canceled'].includes(task.status as string)) return 'Cancelled'
+  if (task.publication_status === 'deploying') return 'Working'
+  if (task.publication_status === 'pending') return 'Queued'
+  if (task.publication_status === 'held') return 'Needs attention'
+  if (task.status === 'done') return 'Completed'
   if (task.launch?.state === 'queued' || task.launch?.state === 'claimed') return 'Queued'
   const attempt = task.latest_attempt?.status || task.execution_status
   if (attempt === 'running') return 'Working'
   if (attempt === 'queued') return 'Queued'
   if (attempt === 'canceled' || attempt === 'cancelled') return 'Cancelled'
+  if (task.status === 'review') return task.result_kind === 'answer' && ['succeeded', 'completed'].includes(attempt || '') ? 'Answered' : 'Ready for review'
   if (task.launch?.state === 'stopped') return 'Needs attention'
   if (task.launch?.state === 'cancelled') return 'Cancelled'
-  if ((task.status as string) === 'queued' || (task.status as string) === 'pending') return 'Queued'
   if (task.status === 'blocked' || ['failed', 'interrupted'].includes(attempt || '')) return 'Needs attention'
-  if (task.status === 'review') return task.result_kind === 'answer' && ['succeeded', 'completed'].includes(attempt || '') ? 'Answered' : 'Ready for review'
+  if ((task.status as string) === 'queued' || (task.status as string) === 'pending') return 'Queued'
   if (task.status === 'doing') return 'Not running'
   return 'Not started'
 }
@@ -93,6 +190,9 @@ export function workStatus(task: Task) {
 // Display the actual automated checking phase without changing execution,
 // queue, terminal availability or completion semantics.
 export function workDisplayStatus(task: Task) {
+  if (task.publication_status === 'deploying') return 'Deploying'
+  if (task.publication_status === 'pending') return 'Waiting to deploy'
+  if (task.publication_status === 'held') return 'Release pending'
   const status = workStatus(task)
   if (status === 'Completed' || status === 'Cancelled') return status
   if (status === 'Queued') {
@@ -103,9 +203,6 @@ export function workDisplayStatus(task: Task) {
   if (status === 'Working' && task.launch?.kind === 'native_release') return 'Deploying'
   if (task.review_state === 'running') return 'Checking result'
   if (task.review_state === 'queued') return 'Waiting for checks'
-  if (task.source_room_id && task.latest_attempt) {
-    return task.review_action === 'needs_owner' ? 'Needs your input' : 'Working'
-  }
   if (status === 'Needs attention') {
     if (task.review_action === 'needs_owner') return 'Needs your input'
     if (task.review_action === 'wait') return 'Waiting'
@@ -186,43 +283,43 @@ export function isTaskRunning(task: Task) {
 export function workStatusBadgeClass(status: string) {
   switch (status) {
     case 'Working':
-      return 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30'
+      return TASK_STATUS_THEMES.working.badgeClass
     case 'Waiting to start':
     case 'Queued':
-      return 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/35'
+      return TASK_STATUS_THEMES.queued.badgeClass
     case 'Completed':
     case 'Answered':
-      return 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-500/30'
+      return TASK_STATUS_THEMES.done.badgeClass
     case 'Ready for review':
-      return 'bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/35'
+      return TASK_STATUS_THEMES.review.badgeClass
     case 'Needs attention':
-      return 'bg-destructive/15 text-destructive dark:text-red-400 border-destructive/35'
+      return TASK_STATUS_THEMES.attention.badgeClass
     case 'Cancelled':
-      return 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300 border-zinc-500/30'
+      return 'bg-zinc-500/15 text-zinc-700 dark:text-zinc-300'
     case 'Not running':
     case 'Not started':
     default:
-      return 'bg-muted/80 text-muted-foreground border-border/40'
+      return TASK_STATUS_THEMES.neutral.badgeClass
   }
 }
 
 export function taskStatusBadgeClass(status: TaskStatus | string) {
   switch (status) {
     case 'doing':
-      return 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30'
+      return TASK_STATUS_THEMES.working.badgeClass
     case 'queued':
-      return 'bg-amber-500/15 text-amber-800 dark:text-amber-200 border-amber-500/35'
+      return TASK_STATUS_THEMES.queued.badgeClass
     case 'review':
-      return 'bg-purple-500/15 text-purple-700 dark:text-purple-300 border-purple-500/35'
+      return TASK_STATUS_THEMES.review.badgeClass
     case 'done':
-      return 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-500/30'
+      return TASK_STATUS_THEMES.done.badgeClass
     case 'blocked':
     case 'failed':
-      return 'bg-destructive/15 text-destructive dark:text-red-400 border-destructive/35'
+      return TASK_STATUS_THEMES.attention.badgeClass
     case 'todo':
     case 'backlog':
     default:
-      return 'bg-muted text-muted-foreground border-border/40'
+      return TASK_STATUS_THEMES.neutral.badgeClass
   }
 }
 
@@ -374,10 +471,59 @@ export function taskLiveActivityText(task: Task | TaskDetail, fallbackText: stri
   return fallbackText
 }
 
+const PRE_PUBLICATION_GAP_RE = /\s*Remaining gap:\s*[^\n]*(?:not yet pushed|not yet merged|not yet deployed|belum di-push|belum di-merge|belum dirilis)[^\n]*\.?/gim
+const UNCONFIRMED_DEPLOY_RE = /\s*Verifikasi deployment production belum dikonfirmasi\.?/gim
+
+/** Removes stale pre-publication gap notes once a task is done/live. */
+export function sanitizeCompletedTaskNote(text: string, isDone: boolean): string {
+  if (!text) return ''
+  if (!isDone) return text.trim()
+  return text
+    .replace(PRE_PUBLICATION_GAP_RE, '')
+    .replace(UNCONFIRMED_DEPLOY_RE, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+function conciseLiveMarkerLine(note: string): string {
+  const match = note.match(/🚀\s*Perubahan telah (?:diverifikasi aktif pada rilis live|berhasil diterapkan)[^\n]*/)
+  return match ? match[0].trim() : ''
+}
+
+function stripTechnicalVerificationNoise(text: string): string {
+  return text
+    .replace(/\s*\((?:saved in|audit in)[^)]*session:[^)]*\)/gi, '')
+    .replace(/\b([0-9a-f]{8})[0-9a-f]{32}\b/gi, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/** Concise, non-contradictory task summary for the Conversation tasks drawer. */
+export function taskConversationSummary(task: Task): string {
+  const work = workStatus(task)
+  const isDone = task.status === 'done'
+  const cleanNote = sanitizeCompletedTaskNote(task.complete_note || '', isDone)
+  const cleanSummary = sanitizeCompletedTaskNote(task.summary || '', isDone)
+  if (work === 'Needs attention') {
+    return task.review_finding || cleanNote || cleanSummary
+  }
+  if (work === 'Completed' || work === 'Answered') {
+    if (cleanSummary && !cleanSummary.startsWith('{')) {
+      const liveMarker = conciseLiveMarkerLine(cleanNote)
+      if (liveMarker && !cleanSummary.includes(liveMarker) && !cleanSummary.includes('rilis live')) {
+        return `${cleanSummary}\n\n${liveMarker}`
+      }
+      return cleanSummary
+    }
+    return stripTechnicalVerificationNoise(cleanNote)
+  }
+  return taskLiveActivityText(task, '') || cleanNote || cleanSummary
+}
+
 export function taskSummaryText(task: Task) {
   const status = workStatus(task)
   if (status === 'Completed' || status === 'Answered') {
-    const text = task.complete_note || task.summary || ''
+    const text = sanitizeCompletedTaskNote(task.complete_note || task.summary || '', task.status === 'done')
     return text.replace(/\s+/g, ' ').trim()
   }
   if (status === 'Needs attention') {

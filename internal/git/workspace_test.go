@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/buchin/cuan/internal/agent"
 )
 
 func createTestBaseRepo(t *testing.T, dir string) {
@@ -448,5 +450,226 @@ func TestPrepareTaskWorkspace_AutomaticPruning(t *testing.T) {
 	// The new workspace must exist
 	if _, err := os.Stat(ws.Path); err != nil {
 		t.Errorf("new workspace path %s does not exist: %v", ws.Path, err)
+	}
+}
+
+func TestPruneMergedCuanBranches(t *testing.T) {
+	tempDir := t.TempDir()
+	repoDir := filepath.Join(tempDir, "repo")
+	createTestBaseRepo(t, repoDir)
+
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repoDir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Tester",
+			"GIT_AUTHOR_EMAIL=tester@example.com",
+			"GIT_COMMITTER_NAME=Tester",
+			"GIT_COMMITTER_EMAIL=tester@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %s (%v)", args, out, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	// Ensure default branch is named main or dev
+	defaultBranch := runGit("symbolic-ref", "--short", "HEAD")
+
+	// 1. Merged cuan/task-* without worktree -> should be pruned
+	runGit("branch", "cuan/task-merged-1")
+	// 2. Merged cuan/recovered-* without worktree -> should be pruned
+	runGit("branch", "cuan/recovered-merged-1")
+	// 3. Non-cuan merged branch -> should be preserved
+	runGit("branch", "feature/keep-me")
+	// 4. Merged cuan/task-* bound to an active worktree -> should be preserved
+	wtDir := filepath.Join(tempDir, "active-wt")
+	runGit("worktree", "add", "-b", "cuan/task-active-wt", wtDir, defaultBranch)
+	// 5. Unmerged cuan/task-* -> should be preserved
+	runGit("checkout", "-b", "cuan/task-unmerged-1")
+	if err := os.WriteFile(filepath.Join(repoDir, "unmerged.txt"), []byte("wip"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "unmerged.txt")
+	runGit("commit", "-m", "unmerged work")
+	runGit("checkout", defaultBranch)
+
+	client := NewClient()
+	pruned, err := client.PruneMergedCuanBranches(context.Background(), repoDir, defaultBranch)
+	if err != nil {
+		t.Fatalf("PruneMergedCuanBranches failed: %v", err)
+	}
+	if pruned != 2 {
+		t.Fatalf("expected 2 pruned branches, got %d", pruned)
+	}
+
+	hasBranch := func(name string) bool {
+		err := exec.Command("git", "-C", repoDir, "show-ref", "--verify", "--quiet", "refs/heads/"+name).Run()
+		return err == nil
+	}
+	if hasBranch("cuan/task-merged-1") || hasBranch("cuan/recovered-merged-1") {
+		t.Fatal("expected merged non-worktree cuan/* branches to be deleted")
+	}
+	for _, keep := range []string{"feature/keep-me", "cuan/task-active-wt", "cuan/task-unmerged-1"} {
+		if !hasBranch(keep) {
+			t.Fatalf("expected branch %s to be preserved", keep)
+		}
+	}
+}
+
+func TestPruneReconstructedWorkspaces(t *testing.T) {
+	tempDir := t.TempDir()
+	base := filepath.Join(tempDir, "base-repo")
+	createTestBaseRepo(t, base)
+
+	recBase := filepath.Join(tempDir, "reconstructed-workspaces")
+	now := time.Now()
+
+	makeRec := func(key string, modTime time.Time) string {
+		wt := filepath.Join(recBase, key, "worktree")
+		if err := os.MkdirAll(filepath.Dir(wt), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("git", "clone", base, wt).CombinedOutput(); err != nil {
+			t.Fatalf("clone %s: %s", key, out)
+		}
+		_ = os.Chtimes(wt, modTime, modTime)
+		return wt
+	}
+
+	oldWt := makeRec("old_key", now.Add(-10*24*time.Hour))
+	recentWt := makeRec("recent_key", now.Add(-2*time.Hour))
+
+	client := NewClient()
+	pruned, err := client.PruneReconstructedWorkspaces(recBase, 7*24*time.Hour, 10)
+	if err != nil {
+		t.Fatalf("PruneReconstructedWorkspaces failed: %v", err)
+	}
+	if pruned != 1 {
+		t.Fatalf("expected 1 pruned reconstructed workspace, got %d", pruned)
+	}
+	if _, err := os.Stat(filepath.Dir(oldWt)); !os.IsNotExist(err) {
+		t.Fatalf("expected old reconstructed parent dir to be removed")
+	}
+	if _, err := os.Stat(recentWt); err != nil {
+		t.Fatalf("expected recent reconstructed workspace to remain: %v", err)
+	}
+}
+
+func TestPrepareTaskWorkspace_RecoversDeletedProcessCwd(t *testing.T) {
+	origCwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("Getwd failed: %v", err)
+	}
+	defer func() { _ = os.Chdir(origCwd) }()
+
+	tempDir := t.TempDir()
+	base := filepath.Join(tempDir, "base-repo")
+	createTestBaseRepo(t, base)
+
+	deadCwd := filepath.Join(tempDir, "deleted-release-dir")
+	if err := os.MkdirAll(deadCwd, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(deadCwd); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(deadCwd); err != nil {
+		t.Fatal(err)
+	}
+
+	workspacesDir := filepath.Join(tempDir, "workspaces")
+	client := NewClient()
+	ws, err := client.PrepareTaskWorkspace(context.Background(), WorkspaceConfig{
+		TaskID:            "task_dead_cwd_recovery",
+		BaseRepoDir:       base,
+		WorkspacesBaseDir: workspacesDir,
+		DefaultBranch:     "main",
+	})
+	if err != nil {
+		t.Fatalf("PrepareTaskWorkspace failed after deleted process cwd: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(ws.Path, ".git")); err != nil {
+		t.Fatalf("expected cloned workspace .git to exist: %v", err)
+	}
+}
+
+// Cuan writes harness MCP config into every task workspace. A task commit must
+// carry only the agent's work, never Cuan's own sandbox plumbing.
+func TestCommitChangesExcludesHarnessWorkspaceConfig(t *testing.T) {
+	tempDir := t.TempDir()
+	baseRepoDir := filepath.Join(tempDir, "base_repo")
+	workspacesDir := filepath.Join(tempDir, "workspaces")
+
+	createTestBaseRepo(t, baseRepoDir)
+
+	client := NewClient()
+	ctx := context.Background()
+	ws, err := client.PrepareTaskWorkspace(ctx, WorkspaceConfig{
+		TaskID:            "task_harness_config",
+		BaseRepoDir:       baseRepoDir,
+		WorkspacesBaseDir: workspacesDir,
+		AuthorName:        "Buchin",
+		AuthorEmail:       "buchin@dropsugar.com",
+	})
+	if err != nil {
+		t.Fatalf("prepare workspace: %v", err)
+	}
+
+	generated := map[string]string{
+		".agents/mcp_config.json":        string(agent.GeneratedWorkspaceMCPConfig()),
+		".gemini/config/mcp_config.json": string(agent.GeneratedWorkspaceMCPConfig()),
+	}
+	for rel, body := range generated {
+		path := filepath.Join(ws.Path, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", rel, err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", rel, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ws.Path, "SPEC.md"), []byte("# Deliverable\n"), 0o644); err != nil {
+		t.Fatalf("write deliverable: %v", err)
+	}
+
+	if _, err := client.CommitChanges(ctx, ws.Path, "feat: deliverable", "Buchin", "buchin@dropsugar.com"); err != nil {
+		t.Fatalf("commit changes: %v", err)
+	}
+
+	tree, err := exec.Command("git", "-C", ws.Path, "ls-tree", "-r", "--name-only", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("git ls-tree: %v", err)
+	}
+	files := string(tree)
+	if !strings.Contains(files, "SPEC.md") {
+		t.Fatalf("deliverable missing from commit:\n%s", files)
+	}
+	for rel := range generated {
+		if strings.Contains(files, rel) {
+			t.Fatalf("harness config %s leaked into the task commit:\n%s", rel, files)
+		}
+	}
+
+	// Only harness plumbing changed again: there is nothing new to commit.
+	second, err := client.CommitChanges(ctx, ws.Path, "chore: noop", "Buchin", "buchin@dropsugar.com")
+	if err != nil {
+		t.Fatalf("second commit: %v", err)
+	}
+	head, err := client.GetLatestCommitSHA(ctx, ws.Path)
+	if err != nil {
+		t.Fatalf("latest sha: %v", err)
+	}
+	if second != head {
+		t.Fatalf("harness-only change produced a commit %s (head %s)", second, head)
+	}
+
+	status, err := exec.Command("git", "-C", ws.Path, "status", "--porcelain").Output()
+	if err != nil {
+		t.Fatalf("git status: %v", err)
+	}
+	if strings.TrimSpace(string(status)) != "" {
+		t.Fatalf("harness config must not leave the tree dirty, got:\n%s", status)
 	}
 }

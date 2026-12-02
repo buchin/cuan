@@ -37,7 +37,17 @@ func (c *Client) PushBoundBranch(ctx context.Context, path, repoURL, branch, tok
 // Retained native clones must still identify the saved repository: a changed
 // project connection cannot redirect historical work into another repository.
 func (c *Client) PushExecutionBranch(ctx context.Context, path, repoURL, branch, defaultBranch, token string) (string, error) {
-	if branch == "" || branch == defaultBranch || branch == "main" || branch == "master" {
+	return c.pushCheckedBranch(ctx, path, repoURL, branch, defaultBranch, token, false)
+}
+
+// PushProjectBranch pushes a checked-out project branch after verifying repository identity.
+// When allowDefault is false, pushing to the project's default branch (or main/master) is rejected.
+func (c *Client) PushProjectBranch(ctx context.Context, path, repoURL, branch, defaultBranch, token string, allowDefault bool) (string, error) {
+	return c.pushCheckedBranch(ctx, path, repoURL, branch, defaultBranch, token, allowDefault)
+}
+
+func (c *Client) pushCheckedBranch(ctx context.Context, path, repoURL, branch, defaultBranch, token string, allowDefault bool) (string, error) {
+	if branch == "" || (!allowDefault && (branch == defaultBranch || branch == "main" || branch == "master")) {
 		return "", ErrDefaultBranchProtected
 	}
 	if err := exec.CommandContext(ctx, c.gitBinary, "check-ref-format", "--branch", branch).Run(); err != nil {
@@ -74,6 +84,23 @@ func (c *Client) pushExactBranch(ctx context.Context, path, repoURL, branch, tok
 		return "", classifyPushFailure(ctx, output)
 	}
 	return strings.TrimSpace(string(head)), nil
+}
+
+// PushCommitToBranch pushes an exact commit to a remote branch using the project token.
+func (c *Client) PushCommitToBranch(ctx context.Context, path, repoURL, branch, commit, token string) error {
+	if !IsCommitHash(commit) || strings.TrimSpace(token) == "" || branch == "" {
+		return errors.New("exact commit, branch and saved token required")
+	}
+	owner, repo, err := ParseGitHubURL(repoURL)
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, c.gitBinary, "-C", path, "push", "--porcelain", "--", c.repoURL(owner, repo), commit+":refs/heads/"+branch)
+	cmd.Env = repositoryEnvironment(token)
+	if output, pushErr := cmd.CombinedOutput(); pushErr != nil {
+		return classifyPushFailure(ctx, output)
+	}
+	return nil
 }
 
 // Never expose Git output: remote URLs and credential-helper failures may carry

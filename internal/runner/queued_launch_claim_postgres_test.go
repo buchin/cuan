@@ -58,11 +58,11 @@ func queuedLaunchClaimPostgresContract(t *testing.T, db *sql.DB) {
 			results := make(chan result, 2)
 			for i := 0; i < 2; i++ {
 				id := fmt.Sprintf("%s-runner-%d", project, i)
-				if err := rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: id, Name: id, Status: StatusIdle, SupportedAgents: []string{"agy"}}); err != nil {
+				if err := rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: id, Name: id, Status: StatusIdle}); err != nil {
 					t.Fatal(err)
 				}
 				go func() {
-					a, _, err := rs.ClaimNextQueuedAttempt(ctx, id, []string{"agy"}, time.Minute, []string{task.ExecutionCategoryCode})
+					a, _, err := rs.ClaimNextQueuedAttempt(ctx, id, time.Minute, []string{task.ExecutionCategoryCode})
 					results <- result{a, err}
 				}()
 			}
@@ -94,7 +94,7 @@ func queuedLaunchClaimPostgresContract(t *testing.T, db *sql.DB) {
 				if _, err := NewService(rs, ts).Complete(ctx, claimed.ID, req); err != nil {
 					t.Fatal(err)
 				}
-				next, _, err := rs.ClaimNextQueuedAttempt(ctx, claimed.RunnerID, []string{"agy"}, time.Minute, []string{task.ExecutionCategoryCode})
+				next, _, err := rs.ClaimNextQueuedAttempt(ctx, claimed.RunnerID, time.Minute, []string{task.ExecutionCategoryCode})
 				if err != nil || next == nil || next.TaskID != project+"-1" {
 					t.Fatal("queue did not advance after completion", next, err)
 				}

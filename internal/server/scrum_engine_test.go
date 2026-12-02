@@ -110,7 +110,7 @@ func TestAutonomousScrumEngine_AttemptSucceeded_PassAndDone(t *testing.T) {
 	foundReview := false
 	foundSummary := false
 	for _, m := range messages {
-		if strings.Contains(m.Content, "Hasil pekerjaan memenuhi kriteria yang disepakati.") && !strings.Contains(m.Content, "### Evaluasi") {
+		if strings.Contains(m.Content, "sudah selesai dan diverifikasi.") && !strings.Contains(m.Content, "### Evaluasi") {
 			foundReview = true
 			if strings.Contains(m.Content, tItem.Summary) {
 				foundSummary = true
@@ -123,6 +123,22 @@ func TestAutonomousScrumEngine_AttemptSucceeded_PassAndDone(t *testing.T) {
 	}
 	if !foundSummary {
 		t.Errorf("expected completed summary report in room messages")
+	}
+}
+
+func TestInternalInboxReviewInputHidesIntermediateChatter(t *testing.T) {
+	for _, content := range []string{
+		"Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](/tasks/msg_123)",
+		"Rilis hasil yang diperiksa belum tuntas.\n\n[View work](/tasks/msg_123)",
+		"Keputusan review belum tersimpan. Status dan hasil pekerjaan belum diubah.\n\n[View work](/tasks/msg_123)",
+		"CUAN_MESSAGE_V1\n{\"text\":\"Files from this work session\",\"attachments\":[\"a\"]}",
+	} {
+		if !internalInboxReviewInput(cuanDB.ProjectMessage{AuthorType: "agent", Content: content}) {
+			t.Errorf("expected intermediate chatter to be hidden: %q", content)
+		}
+	}
+	if internalInboxReviewInput(cuanDB.ProjectMessage{AuthorType: "agent", Content: "**Perbaikan badge** sudah selesai dan diverifikasi."}) {
+		t.Errorf("final completion message must stay visible")
 	}
 }
 
@@ -305,16 +321,21 @@ func TestAutonomousScrumEngine_GlobalEventBusSubscription(t *testing.T) {
 		CompleteNote:  "Verified event bus",
 	})
 
-	// Allow goroutine execution
-	time.Sleep(100 * time.Millisecond)
-
-	// 3. Drain room
-	srv.drainInboxRoom(room.ID)
+	// 3. Drain room so review request executes
+	deadline := time.Now().Add(2 * time.Second)
+	var detail *task.TaskDetailResponse
+	for time.Now().Before(deadline) {
+		srv.drainInboxRoom(room.ID)
+		detail, _ = srv.taskSvc.GetTaskDetail(ctx, taskID)
+		if detail != nil && detail.Status == task.TaskStatusDone {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 
 	// 4. Verify task is completed
-	detail, err := srv.taskSvc.GetTaskDetail(ctx, taskID)
-	if err != nil {
-		t.Fatalf("failed to get task detail: %v", err)
+	if detail == nil {
+		t.Fatalf("failed to get task detail")
 	}
 	if detail.Status != task.TaskStatusDone {
 		t.Errorf("expected task status 'done', got '%s'", detail.Status)
@@ -478,5 +499,186 @@ func TestAutonomousScrumEngine_TaskAlreadyDone_DeliversProactiveSummary(t *testi
 	}
 	if !found {
 		t.Errorf("expected proactive completion summary report in chat room")
+	}
+}
+
+func TestAutonomousScrumEngine_BackgroundTask_DoesNotHijackUnrelatedRoom(t *testing.T) {
+	srv, _ := setupTestChatServer(t)
+	ctx := context.Background()
+
+	_ = srv.agentRepo.CreateAgent(ctx, &cuanDB.Agent{
+		ID:      "scrum_master",
+		Name:    "Scrum Master",
+		Harness: "agy",
+		Enabled: true,
+		Status:  cuanDB.AgentStatusActive,
+	})
+	roomID := cuanDB.GenerateUUID()
+	room := &cuanDB.ProjectRoom{
+		ID:        roomID,
+		ProjectID: "proj-unrelated",
+		Topic:     "unrelated conversation",
+		Title:     "User Chat Room",
+	}
+	if err := srv.projectStudioRepo.CreateRoom(ctx, room); err != nil {
+		t.Fatalf("failed to create room: %v", err)
+	}
+
+	taskID := "task-background-maintenance"
+	tItem := &task.Task{
+		ID:           taskID,
+		Title:        "Routine code health maintenance",
+		Instructions: "Inspect dependencies and run security audit",
+		ProjectID:    "proj-unrelated",
+		SourceRoomID: "", // pure background task
+		Status:       task.TaskStatusDone,
+		Summary:      "All dependencies inspected and healthy.",
+		CompleteNote: "Security check passed with 0 vulnerabilities.",
+	}
+	if err := srv.taskSvc.Store().CreateTask(ctx, tItem); err != nil {
+		t.Fatalf("failed to create task: %v", err)
+	}
+
+	attID := "att-bg-done-1"
+	exit0 := 0
+	now := time.Now().UTC()
+	att := &task.TaskAttempt{
+		ID:            attID,
+		TaskID:        taskID,
+		AttemptNumber: 1,
+		RunnerID:      "cuan-runner",
+		Status:        task.AttemptStatusSucceeded,
+		ExitCode:      &exit0,
+		CreatedAt:     now,
+		FinishedAt:    &now,
+	}
+	if err := srv.taskSvc.Store().CreateAttempt(ctx, att); err != nil {
+		t.Fatalf("failed to create attempt: %v", err)
+	}
+
+	// Trigger attempt completion event with NO room specified
+	srv.handleRunnerAttemptCompleted(ctx, taskID, attID, string(task.AttemptStatusSucceeded), 0, tItem.Summary, tItem.CompleteNote, "", "")
+
+	// Verify that the unrelated room was NOT spammed with the background task completion
+	messages, err := srv.projectStudioRepo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatalf("failed to list messages: %v", err)
+	}
+	for _, m := range messages {
+		if strings.Contains(m.Content, taskID) || strings.Contains(m.Content, tItem.Summary) {
+			t.Errorf("unrelated chat room was hijacked by background task completion: %s", m.Content)
+		}
+	}
+}
+
+func TestShouldSkipDuplicateInboxReply(t *testing.T) {
+	ctx := context.Background()
+	srv, _ := setupTestChatServer(t)
+	roomID := cuanDB.GenerateUUID()
+	if err := srv.projectStudioRepo.CreateRoom(ctx, &cuanDB.ProjectRoom{ID: roomID, ProjectID: "default", Title: "Dedup Room"}); err != nil {
+		t.Fatal(err)
+	}
+	firstUserMsg := cuanDB.GenerateUUID()
+	secondUserMsg := cuanDB.GenerateUUID()
+	now := time.Now().UTC()
+
+	// 1. User reply "Siap" to u1; same reply to u2 must NOT be skipped, while exact duplicate to u1 IS skipped.
+	if err := srv.projectStudioRepo.CreateMessage(ctx, &cuanDB.ProjectMessage{
+		ID: cuanDB.GenerateUUID(), RoomID: roomID, AuthorType: "agent", AuthorID: "agent_cuan",
+		Content: "Siap", ReplyToID: &firstUserMsg, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !shouldSkipDuplicateInboxReply(ctx, srv.projectStudioRepo, roomID, firstUserMsg, "Siap", false) {
+		t.Fatal("expected exact duplicate reply to same user message to be skipped")
+	}
+	if shouldSkipDuplicateInboxReply(ctx, srv.projectStudioRepo, roomID, secondUserMsg, "Siap", false) {
+		t.Fatal("expected legitimate short reply to a different user message NOT to be skipped")
+	}
+
+	// 2. Scrum Engine already posted completion for task t_123 -> snapshotReview completion MUST be skipped.
+	if err := srv.projectStudioRepo.CreateMessage(ctx, &cuanDB.ProjectMessage{
+		ID: cuanDB.GenerateUUID(), RoomID: roomID, AuthorType: "agent", AuthorID: "scrum_master",
+		Content: "Hasil pekerjaan memenuhi kriteria yang disepakati.\n\nFix selesai.\n\n[View work](/tasks/t_123)", CreatedAt: now.Add(time.Second), UpdatedAt: now.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !shouldSkipDuplicateInboxReply(ctx, srv.projectStudioRepo, roomID, "", "Pekerjaan telah selesai dan diverifikasi.\n\nFix selesai.\n\n[View work](/tasks/t_123)", true) {
+		t.Fatal("expected duplicate completion notice for t_123 to be skipped")
+	}
+
+	// 3. Customer draft for t_123 is NOT skipped if previous message had no draft, and IS skipped once draft exists.
+	draftMsg := "Investigasi selesai.\n\n**Draf balasan untuk pengunjung:**\n> Halo kak, sudah beres!\n\n[View work](/tasks/t_123)"
+	if shouldSkipDuplicateInboxReply(ctx, srv.projectStudioRepo, roomID, "", draftMsg, true) {
+		t.Fatal("expected customer reply draft NOT to be skipped when no draft was posted yet")
+	}
+	if err := srv.projectStudioRepo.CreateMessage(ctx, &cuanDB.ProjectMessage{
+		ID: cuanDB.GenerateUUID(), RoomID: roomID, AuthorType: "agent", AuthorID: "scrum_master",
+		Content: draftMsg, CreatedAt: now.Add(2 * time.Second), UpdatedAt: now.Add(2 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !shouldSkipDuplicateInboxReply(ctx, srv.projectStudioRepo, roomID, "", draftMsg, true) {
+		t.Fatal("expected duplicate customer reply draft to be skipped")
+	}
+}
+
+func TestEnsureTaskCompletionDeliveredSkipsUnifiedCompletionMessage(t *testing.T) {
+	srv, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	roomID := cuanDB.GenerateUUID()
+	now := time.Now().UTC()
+	if err := srv.projectStudioRepo.CreateMessage(ctx, &cuanDB.ProjectMessage{
+		ID:         cuanDB.GenerateUUID(),
+		RoomID:     roomID,
+		AuthorType: "agent",
+		AuthorID:   "agent_cuan",
+		AuthorName: "cuan",
+		Content:    "Pekerjaan **Audit Branch** telah selesai dan diverifikasi.\n\n[Lihat rincian pekerjaan](/tasks/t_456)",
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv.ensureTaskCompletionDelivered(ctx, &task.TaskDetailResponse{
+		Task: task.Task{ID: "t_456", Status: task.TaskStatusDone, SourceRoomID: roomID, Summary: "Audit selesai"},
+	}, roomID)
+	msgs, err := srv.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("expected no duplicate Scrum Master message, got %d messages", len(msgs))
+	}
+}
+
+func TestEnsureTaskCompletionDelivered_PostInvestigationEmitsProposalOnce(t *testing.T) {
+	srv, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	roomID := cuanDB.GenerateUUID()
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:                 "t_inv_1",
+			Title:              "Sesi Analisis Mandiri: Audit MCP",
+			Status:             task.TaskStatusDone,
+			ProjectID:          "cuan",
+			SourceRoomID:       roomID,
+			Summary:           "Ditemukan 7 celah nyata dan daftar perbaikan konkret.",
+			ExecutionCategory: task.ExecutionCategoryReadOnly,
+			CreatedAt:         time.Now().UTC().Add(-time.Minute),
+		},
+	}
+	srv.ensureTaskCompletionDelivered(ctx, detail, roomID)
+	srv.ensureTaskCompletionDelivered(ctx, detail, roomID)
+
+	msgs, err := srv.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(msgs))
+	}
+	if plan := parseInboxApprovalPlan(msgs[0].Content); plan == nil {
+		t.Fatalf("expected cuan-approval card in delivered completion message, got: %s", msgs[0].Content)
 	}
 }

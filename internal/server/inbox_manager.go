@@ -56,6 +56,11 @@ func (s *Server) managerContinuationAllowed(ctx context.Context, q db.InboxReque
 	if err != nil || (verification != nil && !s.verifiedImplementationCorrectionAllowed(ctx, q, d, revision)) {
 		return false
 	}
+	// Hard cap: autonomous attempts must not exceed attempt budget without owner sign-off.
+	// Independent inspection and verification handoffs validate their own source correction invariants.
+	if intent == nil && verification == nil && taskRevisionAttemptCount(d) >= 4 {
+		return false
+	}
 	saved, found := reviewAssessment(d, q.RequestID)
 	if !found || saved.Decision != "revise" || saved.RemainingWork == "external" || saved.RequestedOutcome == "needs_input" || saved.ManagerReason == "" || !matchesManagerRevision(saved, revision) || (saved.ManagerAction != "continue" && saved.ManagerAction != "replan") {
 		return false
@@ -64,6 +69,7 @@ func (s *Server) managerContinuationAllowed(ctx context.Context, q db.InboxReque
 	// not a new strategy. Return it to the coordinator, never to an approval form.
 	normalized := func(value string) string { return strings.ToLower(strings.Join(strings.Fields(value), " ")) }
 	repeats := 0
+	revisionAttempts := 0
 	seen := map[string]bool{}
 	for i := len(d.Activities) - 1; i >= 0; i-- {
 		e := d.Activities[i]
@@ -75,11 +81,22 @@ func (s *Server) managerContinuationAllowed(ctx context.Context, q db.InboxReque
 			continue
 		}
 		seen[*e.AttemptID] = true
-		if normalized(old.Assessment.Revision) != normalized(saved.Revision) {
-			break
+		if old.Assessment.Decision == "revise" {
+			revisionAttempts++
 		}
-		repeats++
-		if repeats >= 2 {
+		oldFinding := normalized(old.Assessment.Finding)
+		savedFinding := normalized(saved.Finding)
+		sameFinding := oldFinding != "" && oldFinding == savedFinding
+		sameRemaining := old.Assessment.RemainingWork != "" && old.Assessment.RemainingWork == saved.RemainingWork
+		samePrefix := false
+		if strings.HasPrefix(saved.Revision, "First reconcile the registered project's existing release") &&
+			strings.HasPrefix(old.Assessment.Revision, "First reconcile the registered project's existing release") {
+			samePrefix = true
+		}
+		if normalized(old.Assessment.Revision) == normalized(saved.Revision) || (sameFinding && sameRemaining) || samePrefix {
+			repeats++
+		}
+		if repeats >= 2 || revisionAttempts >= 3 {
 			return false
 		}
 	}

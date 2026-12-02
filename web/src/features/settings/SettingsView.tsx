@@ -5,6 +5,7 @@ import { IntegrationOverview } from './IntegrationOverview'
 import { GitHubIntegration } from './GitHubIntegration'
 import { IntegrationsView } from './IntegrationsView'
 import { ResendSettingsCard } from './ResendSettingsCard'
+import { InstaboxIntegration } from './InstaboxIntegration'
 import { ProjectSettings } from './ProjectSettings'
 import { ProfileSettings } from './ProfileSettings'
 import { NotificationSettings } from './NotificationSettings'
@@ -22,6 +23,7 @@ import { AppsSkillsView } from './AppsSkillsView'
 import { AgentSettingsView } from '../agents/AgentSettingsView'
 import { TeamMembersView } from '../team/TeamMembersView'
 import { AgentMemoryView } from './AgentMemoryView'
+import { Select } from '../../components/ui/forms'
 import { SettingsMasterNav } from './SettingsMasterNav'
 import { GroupedSection, GroupedRow } from '../../components/layout/GroupedSection'
 
@@ -111,7 +113,7 @@ export function SettingsView({
           ) : section === 'notifications' ? (
             <NotificationSettings />
           ) : section === 'integrations' ? (
-            location.pathname.split('/')[3] === 'github' ? <GitHubIntegration /> : location.pathname.split('/')[3] === 'live-chat' ? <IntegrationsView /> : location.pathname.split('/')[3] === 'resend' ? <ResendSettingsCard /> : <IntegrationOverview />
+            location.pathname.split('/')[3] === 'github' ? <GitHubIntegration /> : location.pathname.split('/')[3] === 'live-chat' ? <IntegrationsView /> : location.pathname.split('/')[3] === 'resend' ? <ResendSettingsCard /> : location.pathname.split('/')[3] === 'instabox' ? <InstaboxIntegration /> : <IntegrationOverview />
           ) : section === 'apps-skills' ? (
             <AppsSkillsView showHeading={false} />
           ) : section === 'appearance' ? (
@@ -128,10 +130,10 @@ export function SettingsView({
                     'Choose your interface language. Conversation content stays unchanged.',
                   )}
                   control={
-                    <select
+                    <Select
                       id="interface-language"
                       aria-label={t('Language')}
-                      className="field-control text-xs w-44 sm:w-52"
+                      className="w-44 sm:w-52"
                       value={preference}
                       onChange={(e) =>
                         setPreference(e.target.value as LanguagePreference)
@@ -140,7 +142,7 @@ export function SettingsView({
                       <option value="auto">{t('Auto (browser language)')}</option>
                       <option value="en">{t('English')}</option>
                       <option value="id">Bahasa Indonesia</option>
-                    </select>
+                    </Select>
                   }
                 />
                 <GroupedRow

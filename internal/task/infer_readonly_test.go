@@ -1,6 +1,16 @@
 package task
 
-import "testing"
+import (
+	"testing"
+)
+
+func TestInferIndonesianBugfixTitleAndDescriptionIsNotReadOnly(t *testing.T) {
+	title := "Perbaikan Scroll Textarea New Work & Relokasi Task Bar ke Bawah Navbar"
+	instructions := "Cuan managed delegation v1.\nProblem Statement:\n1. Mengetik pesan panjang di textarea halaman New work memicu scroll melompat.\n2. Task card saat ini menempel di atas composer.\n\nScope:\n1. Perbaikan Bug Scroll Textarea (New work).\n2. Relokasi & Redesign Task Banner.\n\nDefinition of Done (DoD):\n- Mengetik teks panjang di textarea New work berjalan mulus.\n- Inspect the layout."
+	if got := InferExecutionCategory(title, instructions); got != ExecutionCategoryCode {
+		t.Fatalf("expected ExecutionCategoryCode, got %q", got)
+	}
+}
 
 func TestInferExplicitReadOnlyRepositoryScope(t *testing.T) {
 	for _, tt := range []struct{ title, instructions, want string }{
@@ -72,5 +82,28 @@ func TestInferTitleTermsRespectWordBoundaries(t *testing.T) {
 		if got := InferExecutionCategory(title, "Buat komponen frontend."); got != ExecutionCategoryCode {
 			t.Fatalf("title %q routed to %q, want code", title, got)
 		}
+	}
+}
+
+func TestInferMultilingualTaskWithImplementStageNeverReadOnly(t *testing.T) {
+	// Task in Spanish with incidental "view" and "inspect" words in conversation history
+	titleES := "Corregir problema de interfaz de usuario"
+	instructionsES := "Conversation:\nUser: Por favor inspeccione la vista y luego corrija el error.\nDoD:\n- Inspect the layout."
+	if got := InferExecutionCategoryWithStages(titleES, instructionsES, []string{"implement"}); got != ExecutionCategoryCode {
+		t.Fatalf("Spanish task with implement stage got %q, want code", got)
+	}
+
+	// Task in Japanese with incidental "query" and "list" words in instructions
+	titleJA := "ボタンの不具合を修正する"
+	instructionsJA := "Conversation:\n- User: list all items and inspect queries."
+	if got := InferExecutionCategoryWithStages(titleJA, instructionsJA, []string{"implement", "verify"}); got != ExecutionCategoryCode {
+		t.Fatalf("Japanese task with implement stage got %q, want code", got)
+	}
+
+	// Incidental words in instructions without implement stage must not degrade task to readonly if title is not audit
+	titleGeneral := "Perbaharui tampilan navbar"
+	instructionsWithChat := "Conversation:\n- User: coba cek list navbar dan inspect perbedaannya."
+	if got := InferExecutionCategory(titleGeneral, instructionsWithChat); got == ExecutionCategoryReadOnly {
+		t.Fatalf("Incidental chat words degraded task to readonly")
 	}
 }

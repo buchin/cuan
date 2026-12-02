@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/task"
 )
 
 // customerAttachmentBaseURL is the public origin widget visitors should use to
@@ -118,28 +120,98 @@ func splitCustomerReplyDraft(content string) (string, string) {
 	return content, ""
 }
 
-func (s *Server) getFormattedMessages(ctx context.Context, roomID string, product string) []ChatMessageDTO {
-	messages, _ := s.getFormattedMessagesResult(ctx, roomID, product)
+func (s *Server) getFormattedMessages(ctx context.Context, roomID string, product string, isCustomerOpt ...bool) []ChatMessageDTO {
+	messages, _ := s.getFormattedMessagesResult(ctx, roomID, product, isCustomerOpt...)
 	return messages
 }
 
-func (s *Server) getFormattedMessagesResult(ctx context.Context, roomID, product string) ([]ChatMessageDTO, error) {
+func (s *Server) getFormattedMessagesResult(ctx context.Context, roomID, product string, isCustomerOpt ...bool) ([]ChatMessageDTO, error) {
+	dtos, _, err := s.getFormattedMessagesResultPaged(ctx, roomID, product, 0, "", isCustomerOpt...)
+	return dtos, err
+}
+
+func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, product string, limit int, beforeID string, isCustomerOpt ...bool) ([]ChatMessageDTO, bool, error) {
 	if s.projectStudioRepo == nil {
-		return []ChatMessageDTO{}, nil
+		return []ChatMessageDTO{}, false, nil
 	}
 
 	rawMsgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(rawMsgs) == 0 {
-		return []ChatMessageDTO{}, nil
+		return []ChatMessageDTO{}, false, nil
 	}
 
-	isCustomer := s.isCustomerRoom(ctx, roomID)
-	workUpdates := s.inboxWorkUpdates(ctx, roomID, rawMsgs)
+	type indexedMsg struct {
+		msg   db.ProjectMessage
+		dtoID int64
+	}
+	filtered := make([]indexedMsg, 0, len(rawMsgs))
+	for _, m := range rawMsgs {
+		if internalInboxReviewInput(m) || isTransientSystemUpdateNotice(m) {
+			continue
+		}
+		filtered = append(filtered, indexedMsg{
+			msg:   m,
+			dtoID: int64(len(filtered) + 1),
+		})
+	}
+	if len(filtered) == 0 {
+		return []ChatMessageDTO{}, false, nil
+	}
+
+	hasMore := false
+	var target []indexedMsg
+
+	if limit > 0 && len(filtered) > limit {
+		if beforeID != "" {
+			idx := -1
+			for i, item := range filtered {
+				if item.msg.ID == beforeID || strconv.FormatInt(item.dtoID, 10) == beforeID {
+					idx = i
+					break
+				}
+			}
+			if idx > 0 {
+				start := idx - limit
+				if start < 0 {
+					start = 0
+				}
+				hasMore = start > 0
+				target = filtered[start:idx]
+			} else {
+				hasMore = false
+				target = nil
+			}
+		} else {
+			hasMore = true
+			target = filtered[len(filtered)-limit:]
+		}
+	} else {
+		hasMore = false
+		target = filtered
+	}
+
+	if len(target) == 0 {
+		return []ChatMessageDTO{}, hasMore, nil
+	}
+
+	isCustomer := false
+	if len(isCustomerOpt) > 0 {
+		isCustomer = isCustomerOpt[0]
+	} else {
+		isCustomer = s.isCustomerRoom(ctx, roomID)
+	}
+	targetMsgs := make([]db.ProjectMessage, len(target))
+	for i, item := range target {
+		targetMsgs[i] = item.msg
+	}
+	workUpdates := s.inboxWorkUpdates(ctx, roomID, targetMsgs)
+
 	approved := map[string]bool{}
 	deferred := map[string]bool{}
+	secretSubmitted := map[string]bool{}
 	for _, m := range rawMsgs {
 		if m.AuthorType == "user" {
 			if p := decodeInboxPlanDecision(m.Content); p != nil {
@@ -150,28 +222,34 @@ func (s *Server) getFormattedMessagesResult(ctx context.Context, roomID, product
 				}
 			}
 		}
+		if _, receiptMsgID := splitInboxSecretReceipt(m.Content); receiptMsgID != "" {
+			secretSubmitted[receiptMsgID] = true
+		}
 	}
-	dtos := make([]ChatMessageDTO, 0, len(rawMsgs))
+	dtos := make([]ChatMessageDTO, 0, len(target))
 	emailDeliveries := map[string]*ChatEmailDelivery{}
 	if isCustomer {
 		emailDeliveries, err = s.chatEmailDeliveries(ctx, roomID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	receipts := map[string]db.MessageReceipt{}
 	if store, ok := s.projectStudioRepo.(db.ChatReceiptRepository); ok && isCustomer {
 		receipts, err = store.MessageReceipts(ctx, roomID)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
-	for _, m := range rawMsgs {
-		// Filter out internal synthetic review trigger prompts from client chat timeline
-		if internalInboxReviewInput(m) {
-			continue
+	var defaultGroundingTastes []GroundingTaste
+	for _, item := range target {
+		if item.msg.AuthorType == "agent" {
+			defaultGroundingTastes = s.activeBrandGroundingTastesForRoom(ctx, roomID)
+			break
 		}
-
+	}
+	for _, item := range target {
+		m := item.msg
 		senderType := "visitor"
 		if isCustomer {
 			if m.AuthorID == "operator_user" || m.AuthorName == "You" || m.AuthorName == "Owner" || m.AuthorType == "agent" || m.AuthorType == "system" {
@@ -187,12 +265,19 @@ func (s *Server) getFormattedMessagesResult(ctx context.Context, roomID, product
 		if m.AuthorType == "user" && m.AuthorID == "operator_user" {
 			regenerateID = decodeRegenerateReplyID(m.Content)
 		}
-		mention := extractMentionHandle(m.Content)
+		mention := ""
+		if senderType == "operator" {
+			mention = extractMentionHandle(m.Content)
+		}
 		isInternal := false
 		if isCustomer {
-			isInternal = customerMessageInternal(&m)
+			if senderType == "visitor" {
+				isInternal = false
+			} else {
+				isInternal = customerMessageInternal(&m)
+			}
 		}
-		messageContent := m.Content
+		messageContent, attachmentIDs := decodeAttachmentMessage(m.Content)
 		replyDraft := ""
 		if m.AuthorType == "agent" {
 			messageContent, replyDraft = splitCustomerReplyDraft(messageContent)
@@ -202,21 +287,46 @@ func (s *Server) getFormattedMessagesResult(ctx context.Context, roomID, product
 		content, draft := splitInboxTaskDraft(m.AuthorType, messageContent)
 		content, approvalTitle := splitInboxApproval(m.AuthorType, content)
 		content, promptChoices := splitInboxPromptChoices(m.AuthorType, content)
+		content, secretInput := splitInboxSecretInput(m.AuthorType, content)
+		if secretInput != nil && secretSubmitted[m.ID] {
+			secretInput.Submitted = true
+		}
+		content, _ = splitInboxSecretReceipt(content)
 		var approvalPlan *inboxApprovalPlan
 		approvalRequestID := ""
 		if m.AuthorType == "agent" {
-			approvalPlan = parseInboxApprovalPlan(m.Content)
+			approvalPlan = parseInboxApprovalPlan(messageContent)
 			if approvalPlan != nil {
 				approvalRequestID = delegationMessageID("approve-plan:" + roomID + ":" + m.ID)
 				content = presentContinuationText(content, approvalPlan)
 				approvalPlan = presentContinuationPlan(approvalPlan)
+
+				if approvalPlan != nil && approvalPlan.Continuation != nil && !approved[m.ID] {
+					dismissed := false
+					if s.taskSvc != nil {
+						d, err := s.taskSvc.GetTaskDetail(ctx, approvalPlan.Continuation.TaskID)
+						if err != nil || d == nil || d.Status == task.TaskStatusDone || d.Status == "cancelled" || d.Status == "canceled" {
+							dismissed = true
+						} else if d.LatestAttempt != nil && d.LatestAttempt.ID != approvalPlan.Continuation.AttemptID {
+							dismissed = true
+						} else if d.Status == task.TaskStatusDoing || (d.LatestAttempt != nil && (d.LatestAttempt.Status == task.AttemptStatusRunning || d.LatestAttempt.Status == task.AttemptStatusQueued)) {
+							dismissed = true
+						} else if err := s.validateInboxContinuation(ctx, roomID, approvalPlan); err != nil {
+							dismissed = true
+						}
+					}
+					if dismissed {
+						approvalPlan = nil
+						approvalRequestID = ""
+						approvalTitle = ""
+						content = cleanStaleContinuationText(content)
+					}
+				}
 			}
 		}
 		var attached []conversationAttachment
 		if m.AuthorType == "user" || m.AuthorType == "agent" {
-			var ids []string
-			content, ids = decodeAttachmentMessage(content)
-			for _, id := range ids {
+			for _, id := range attachmentIDs {
 				// Owner-only APIs share the account context; files remain private.
 				a, _, err := loadAttachmentForMessage(ctx, s, roomID, m.ID, id)
 				if err != nil {
@@ -255,7 +365,7 @@ func (s *Server) getFormattedMessagesResult(ctx context.Context, roomID, product
 			if recorded, ok := s.GetMessageGrounding(m.ID); ok && len(recorded) > 0 {
 				groundingTastes = recorded
 			} else {
-				groundingTastes = s.activeBrandGroundingTastesForRoom(ctx, roomID)
+				groundingTastes = defaultGroundingTastes
 			}
 		}
 
@@ -264,7 +374,7 @@ func (s *Server) getFormattedMessagesResult(ctx context.Context, roomID, product
 			WorkUpdate:        workUpdates[m.ID],
 			MessageReceipt:    receipts[m.ID],
 			EmailDelivery:     emailDeliveries[m.ID],
-			ID:                int64(len(dtos) + 1), // Monotonic numeric ID for Dojo widget
+			ID:                item.dtoID, // Monotonic numeric ID for Dojo widget
 			UUID:              m.ID,
 			ApprovalRequestID: approvalRequestID,
 			ApprovalAccepted:  approved[m.ID],
@@ -281,6 +391,9 @@ func (s *Server) getFormattedMessagesResult(ctx context.Context, roomID, product
 			AuthorType:      m.AuthorType,
 			AuthorID:        m.AuthorID,
 			AuthorName:      m.AuthorName,
+			ActorType:       m.ActorType,
+			ActorHandle:     m.ActorHandle,
+			SourceTaskID:    m.SourceTaskID,
 			Message:         content,
 			Content:         content,
 			Product:         product,
@@ -297,13 +410,16 @@ func (s *Server) getFormattedMessagesResult(ctx context.Context, roomID, product
 			ApprovalTitle:   approvalTitle,
 			ApprovalPlan:    approvalPlan,
 			PromptChoices:   promptChoices,
+			SecretInput:     secretInput,
 			Attachments:     attached,
 			CreatedAt:       m.CreatedAt,
+			UpdatedAt:       m.UpdatedAt,
+			Edited:          m.AuthorType != "agent" && m.AuthorType != "system" && !m.UpdatedAt.IsZero() && m.UpdatedAt.After(m.CreatedAt),
 			GroundingTastes: groundingTastes,
 		})
 	}
 
-	return dtos, nil
+	return dtos, hasMore, nil
 }
 
 // SMTriageResult holds distilled problem analysis and DoD.

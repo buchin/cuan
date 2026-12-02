@@ -23,12 +23,16 @@ var (
 )
 
 const (
-	AgentStatusActive    = "active"
-	AgentStatusInactive  = "inactive"
-	AgentStatusArchived  = "archived"
-	AgentIDCuan          = "agent_cuan"
-	DefaultAgentHandle   = "@cuan"
-	DefaultAgentModelID  = "gemini-1.5-pro"
+	AgentStatusActive   = "active"
+	AgentStatusInactive = "inactive"
+	AgentStatusArchived = "archived"
+	AgentIDCuan         = "agent_cuan"
+	DefaultAgentHandle  = "@cuan"
+	// Auto. An agent used to default to "gemini-1.5-pro", an id the installed
+	// CLI no longer serves, so every agent created from a blueprint was born
+	// unable to answer. An empty model means Auto everywhere (route building,
+	// launch, attribution), and Auto is the one choice that survives a release.
+	DefaultAgentModelID  = ""
 	DefaultAgentProvider = "google"
 	DefaultAgentStatus   = "active"
 
@@ -441,7 +445,10 @@ func (in *UpdateAgentInput) ApplyTo(agent *Agent) error {
 	if in.SystemPrompt != nil {
 		agent.SystemPrompt = strings.TrimSpace(*in.SystemPrompt)
 	}
-	if in.ModelID != nil && strings.TrimSpace(*in.ModelID) != "" {
+	// An explicit empty model_id means Auto. Ignoring it made Auto unreachable
+	// through the API: clearing a retired id appeared to save while the old value
+	// stayed, so the agent kept launching a model its CLI no longer serves.
+	if in.ModelID != nil {
 		agent.ModelID = strings.TrimSpace(*in.ModelID)
 	}
 	if in.FallbackModelID != nil {

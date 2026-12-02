@@ -25,11 +25,48 @@ import { getAuthToken } from '../../../api/client'
 import { ActionDialog } from '../../../components/dialogs/ActionDialog'
 import { useLanguage } from '../../../context/LanguageContext'
 import { isImageFile } from '../../../components/dialogs/filePreviewUtils'
+import { TerminalQuickRepliesPicker } from './TerminalQuickRepliesPicker'
 import '../../inbox/chat-calm.css'
 
 export interface TerminalComposerHandle {
   uploadFiles: (files: FileList | File[]) => Promise<void>
   focus: () => void
+}
+
+export function formatSpeechTranscription(
+  baseText: string,
+  results: { length: number; [index: number]: { isFinal?: boolean; [index: number]: { transcript?: string } } }
+): {
+  text: string
+  finalTranscript: string
+  interimTranscript: string
+} {
+  const finalParts: string[] = []
+  const interimParts: string[] = []
+
+  for (let i = 0; i < results.length; ++i) {
+    const item = results[i]
+    const transcript = item?.[0]?.transcript?.trim()
+    if (!transcript) continue
+
+    if (item.isFinal) {
+      finalParts.push(transcript)
+    } else {
+      interimParts.push(transcript)
+    }
+  }
+
+  const finalTranscript = finalParts.join(' ')
+  const interimTranscript = interimParts.join(' ')
+  const base = baseText.trim()
+  const parts = [base, finalTranscript, interimTranscript].filter(Boolean)
+  const text = parts.join(' ')
+
+  return {
+    text,
+    finalTranscript,
+    interimTranscript,
+  }
 }
 
 export type TerminalComposerProps = {
@@ -119,12 +156,25 @@ export function TerminalComposer({
   const [speechSupported, setSpeechSupported] = useState(false)
   const [isListening, setIsListening] = useState(false)
   const recognitionRef = useRef<any>(null)
+  const textRef = useRef(text)
+  const baseTextRef = useRef('')
+
+  useEffect(() => {
+    textRef.current = text
+  }, [text])
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const SpeechRecognition =
         (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
       setSpeechSupported(Boolean(SpeechRecognition))
+    }
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop()
+        } catch {}
+      }
     }
   }, [])
 
@@ -179,6 +229,7 @@ export function TerminalComposer({
     if (!SpeechRecognition) return
 
     try {
+      baseTextRef.current = textRef.current.trim()
       const recognition = new SpeechRecognition()
       recognitionRef.current = recognition
       recognition.continuous = true
@@ -190,26 +241,13 @@ export function TerminalComposer({
       }
 
       recognition.onresult = (event: any) => {
-        let interim = ''
-        let final = ''
-        for (let i = event.resultIndex; i < event.results.length; ++i) {
-          if (event.results[i].isFinal) {
-            final += event.results[i][0].transcript
-          } else {
-            interim += event.results[i][0].transcript
-          }
-        }
-        const transcript = (final || interim).trim()
-        if (transcript) {
-          setText((prev) => {
-            const base = prev.trim()
-            return base ? `${base} ${transcript}` : transcript
-          })
-          if (textareaRef.current) {
-            setTimeout(() => {
-              if (textareaRef.current) autoResizeTextarea(textareaRef.current)
-            }, 0)
-          }
+        if (!event?.results) return
+        const { text: newText } = formatSpeechTranscription(baseTextRef.current, event.results)
+        setText(newText)
+        if (textareaRef.current) {
+          setTimeout(() => {
+            if (textareaRef.current) autoResizeTextarea(textareaRef.current)
+          }, 0)
         }
       }
 
@@ -391,6 +429,18 @@ export function TerminalComposer({
     }
   }
 
+  const handleSelectQuickReply = useCallback((content: string) => {
+    setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${content}` : content))
+    setShowSlashPopup(false)
+    setSlashQuery('')
+    setTimeout(() => {
+      if (textareaRef.current) {
+        autoResizeTextarea(textareaRef.current)
+        textareaRef.current.focus()
+      }
+    }, 0)
+  }, [])
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (showSlashPopup && filteredCommands.length > 0) {
       if (e.key === 'ArrowDown') {
@@ -505,24 +555,32 @@ export function TerminalComposer({
         throw new Error(errJson.error || errJson.message || `Upload failed (${res.status})`)
       }
 
+      const data = await res.json().catch(() => ({}))
+      const serverFiles: Array<{ filename?: string; path?: string; abs_path?: string; size?: number }> =
+        Array.isArray(data?.files) ? data.files : []
+
       const newUploaded: { name: string; path: string; size: number; previewUrl?: string }[] = []
 
-      for (const f of fileList) {
-        const isImg = isImageFile(f.name, f.type)
+      for (let i = 0; i < fileList.length; i++) {
+        const f = fileList[i]
+        const serverFile = serverFiles[i]
+        const savedName = serverFile?.filename || f.name
+        const savedPath = serverFile?.abs_path || serverFile?.path || `./${savedName}`
+        const isImg = isImageFile(savedName, f.type)
         const previewUrl = isImg ? URL.createObjectURL(f) : undefined
         newUploaded.push({
-          name: f.name,
-          path: f.name,
-          size: f.size,
+          name: savedName,
+          path: savedPath,
+          size: serverFile?.size ?? f.size,
           previewUrl,
         })
       }
 
       setUploadedFiles((prev) => [...prev, ...newUploaded])
 
-      // Automatically append uploaded paths into composer input (quote if filename contains spaces)
+      // Automatically append uploaded paths into composer input (quote if path contains spaces)
       const paths = newUploaded
-        .map((f) => (f.name.includes(' ') ? `"./${f.name}"` : `./${f.name}`))
+        .map((f) => (/\s/.test(f.path) ? `"${f.path}"` : f.path))
         .join(' ')
       setText((prev) => (prev ? `${prev.trim()} ${paths} ` : `${paths} `))
       if (textareaRef.current) {
@@ -560,7 +618,16 @@ export function TerminalComposer({
       if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl)
       const next = prev.filter((_, i) => i !== idx)
       if (target) {
-        setText((current) => current.replace(`./${target.name}`, '').replace(target.name, '').trim())
+        const quotedPath = `"${target.path}"`
+        setText((current) =>
+          current
+            .replace(quotedPath, '')
+            .replace(target.path, '')
+            .replace(`./${target.name}`, '')
+            .replace(target.name, '')
+            .replace(/\s{2,}/g, ' ')
+            .trim(),
+        )
       }
       return next
     })
@@ -588,21 +655,21 @@ export function TerminalComposer({
         }
       }}
     >
-      <div className="mx-auto max-w-[75ch] bg-transparent space-y-1.5">
+      <div className="relative mx-auto max-w-[75ch] bg-transparent space-y-1.5">
       {/* ── Slash Commands Autocomplete Popup ── */}
       {showSlashPopup && filteredCommands.length > 0 && (
-        <div className="absolute left-2.5 right-2.5 bottom-full mb-1.5 z-40 max-h-56 overflow-y-auto rounded-xl border border-neutral-700 bg-[#1f1f23] p-1 shadow-2xl backdrop-blur-md">
-          <div className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-neutral-400 border-b border-neutral-800">
+        <div className="absolute left-0 right-0 bottom-full mb-2 z-40 max-h-60 overflow-y-auto rounded-2xl border border-neutral-700/70 bg-[#1f1f23]/95 p-1.5 shadow-xl backdrop-blur-md">
+          <div className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-neutral-400 border-b border-neutral-800/80 mb-1">
             <Sparkles className="h-3 w-3 text-amber-400" />
             <span>Slash Commands</span>
           </div>
-          <div className="py-1">
+          <div className="space-y-0.5">
             {filteredCommands.map((cmd, idx) => (
               <button
                 key={cmd.command}
                 type="button"
                 onClick={() => executeSlashCommand(cmd)}
-                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs font-mono transition-colors ${
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-xs font-mono transition-colors ${
                   idx === activeSlashIndex
                     ? 'bg-primary/25 text-primary-foreground font-medium'
                     : 'text-neutral-300 hover:bg-neutral-800'
@@ -621,7 +688,7 @@ export function TerminalComposer({
 
       {/* ── Loading Overlay ── */}
       {(loadingUsage || loadingDiff) && (
-        <div className="absolute left-2.5 right-2.5 bottom-full mb-2 z-40 rounded-xl border border-neutral-700 bg-[#18181b] p-3 shadow-2xl flex items-center gap-2 text-xs text-neutral-300 font-mono">
+        <div className="absolute left-0 right-0 bottom-full mb-2 z-40 rounded-xl border border-neutral-700 bg-[#18181b] p-3 shadow-2xl flex items-center gap-2 text-xs text-neutral-300 font-mono">
           <Loader2 className="h-4 w-4 animate-spin text-primary" />
           <span>Memuat data {loadingUsage ? 'resource usage' : 'git diff'}...</span>
         </div>
@@ -629,7 +696,7 @@ export function TerminalComposer({
 
       {/* ── Usage Overlay Card ── */}
       {usageData && (
-        <div className="absolute left-2.5 right-2.5 bottom-full mb-2 z-40 rounded-xl border border-neutral-700 bg-[#18181b] p-3 shadow-2xl text-xs space-y-2">
+        <div className="absolute left-0 right-0 bottom-full mb-2 z-40 rounded-xl border border-neutral-700 bg-[#18181b] p-3 shadow-2xl text-xs space-y-2">
           <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
             <div className="flex items-center gap-2 font-semibold text-neutral-200">
               <Clock className="h-4 w-4 text-primary" />
@@ -666,7 +733,7 @@ export function TerminalComposer({
 
       {/* ── Diff Overlay Card ── */}
       {diffData && (
-        <div className="absolute left-2.5 right-2.5 bottom-full mb-2 z-40 rounded-xl border border-neutral-700 bg-[#18181b] p-3 shadow-2xl text-xs space-y-2 max-h-60 overflow-y-auto">
+        <div className="absolute left-0 right-0 bottom-full mb-2 z-40 rounded-xl border border-neutral-700 bg-[#18181b] p-3 shadow-2xl text-xs space-y-2 max-h-60 overflow-y-auto">
           <div className="flex items-center justify-between border-b border-neutral-800 pb-2">
             <div className="flex items-center gap-2 font-semibold text-neutral-200">
               <GitBranch className="h-4 w-4 text-emerald-400" />
@@ -874,14 +941,22 @@ export function TerminalComposer({
           )}
         </div>
 
+        {/* Quick Reply Trigger (beside Mic/Send on the right, matching Inbox composer) */}
+        <ComposerAccessory>
+          <TerminalQuickRepliesPicker
+            onSelect={handleSelectQuickReply}
+            disabled={disabled}
+          />
+        </ComposerAccessory>
+
         {/* Unified Send / Dictation Action (Yields space to Send while typing like Inbox) */}
-        {speechSupported && !text.trim() ? (
+        {(speechSupported && !text.trim()) || isListening ? (
           <ComposerSendButton
             type="button"
             disabled={disabled}
             onClick={toggleListening}
             title={isListening ? 'Hentikan dikte suara' : 'Dikte suara (Speech-to-Text)'}
-            aria-label="Voice input"
+            aria-label={isListening ? 'Stop voice input' : 'Voice input'}
             className="text-muted-foreground hover:text-foreground"
           >
             {isListening ? (
@@ -967,7 +1042,7 @@ export function TerminalComposer({
             },
             {
               label: t('Choose files'),
-              description: 'Unggah file kode, teks, dokumen, dsb.',
+              description: 'Unggah file / video / dokumen (maks 32MB)',
               Icon: FolderOpen,
               ref: filesInputRef,
             },
@@ -975,18 +1050,18 @@ export function TerminalComposer({
             <button
               key={label}
               type="button"
-              className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-accent text-neutral-100 transition-colors"
+              className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2 text-left text-foreground hover:bg-accent hover:text-accent-foreground transition-colors"
               onClick={() => {
                 ref.current?.click()
                 setShowAttachmentMenu(false)
               }}
             >
-              <div className="h-9 w-9 rounded-full bg-emerald-500/10 flex items-center justify-center text-emerald-400 shrink-0">
+              <div className="h-9 w-9 rounded-full bg-emerald-500/10 dark:bg-emerald-500/15 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
                 <Icon className="h-5 w-5" />
               </div>
               <div className="min-w-0 flex flex-col">
-                <span className="text-sm font-medium text-neutral-100">{label}</span>
-                <span className="text-xs text-neutral-400">{description}</span>
+                <span className="text-sm font-medium text-foreground">{label}</span>
+                <span className="text-xs text-muted-foreground">{description}</span>
               </div>
             </button>
           ))}

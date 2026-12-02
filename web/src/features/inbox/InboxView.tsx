@@ -1,14 +1,22 @@
-import { ConversationResolutionAction } from './conversation-resolution'
+import {
+  ConversationResolutionAction,
+  setConversationResolved,
+} from './conversation-resolution'
 import { mergeConversationMessages } from './message-reconciliation'
+import { SecretInputCard } from './SecretInputCard'
 import { Composer, ComposerAccessory, ComposerSendButton } from '../../components/ui/Composer'
 import { ComposerInput, resizeComposerInput } from '../../components/ui/ComposerInput'
 import { ReplyDraftCard } from './ReplyDraftCard'
 import { useMessageReceipts } from './useMessageReceipts'
 import { InternalVisibility } from '../../components/ui/InternalVisibility'
-import { workStatus } from '../tasks/task-ui'
+import { workStatus, workDisplayStatus, taskExecutionActive } from '../tasks/task-ui'
+import { TaskStatusIcon } from './ComposerTasks'
+import { setRoomActiveSubstage } from './task-substage'
+import { pickPriorityTask } from './conversation-status'
 import { startsMessageGroup } from './message-group'
 import { PageHeader, PageTitle } from '../../components/layout/PageHeader'
 import { IconButton } from '../../components/ui/IconButton'
+import { ActionDialog } from '../../components/dialogs/ActionDialog'
 import { updateItemPreference } from '../../hooks/useArchivedItems'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
 import { useConnectionClock } from '../agents/useConnectionClock'
@@ -17,6 +25,7 @@ import {
   AttachmentPicker,
   AttachmentPreviews,
   AttachmentFile,
+  AttachmentGallery,
   isImageAttachment,
   useAttachments,
 } from './Attachments'
@@ -39,31 +48,38 @@ import {
   ChatContact,
   ChatMessage,
   InboxRequest,
+  SystemNoticeEvent,
   chatApi,
   AgentActionCard,
   streamConversation,
   cancelInboxRequest,
   retryInboxRequest,
+  sendCustomerReplyEmail,
 } from '../../api/chat'
+import { ApiError } from '../../api/client'
 import {
   Send,
   Bot,
   User,
   Check,
   CheckCheck,
+  CheckCircle2,
   MailCheck,
   Play,
-  CheckSquare,
   Sparkles,
   RefreshCw,
   ChevronLeft,
   ChevronDown,
   Lock,
   Copy,
+  Undo2,
+  Loader2,
+  X,
   Inbox as InboxIcon,
 } from 'lucide-react'
 import { Task } from '../../api/types'
 import { tasksApi } from '../../api/tasks'
+import { getContactInitials } from './contact-initials'
 import './chat-calm.css'
 import { StudioView } from './StudioView'
 import { MessageContent } from './MessageContent'
@@ -72,10 +88,12 @@ import { taskMessageBindings, isBackgroundWorkUpdate } from './task-message-bind
 import { InboxActivity } from './InboxActivity'
 import { InboxTaskAction } from './InboxTaskAction'
 import { ApprovalCard } from './ApprovalCard'
+import { isApprovalCardStale } from './ApprovalCard'
 import { PromptChoiceChips } from './PromptChoiceChips'
 import { ReceiptPreviewCard, parseReceiptExtraction } from './ReceiptPreviewCard'
 import { InboxWorkPanel } from './InboxWorkPanel'
 import { ComposerTasks } from './ComposerTasks'
+import { StatusDot } from '../../components/ui/StatusDot'
 
 import { isTaskActive } from './task-progress'
 import { cacheTasks } from './TaskCard'
@@ -95,6 +113,46 @@ const EscalateTaskDialog = lazy(() =>
     default: m.EscalateTaskDialog,
   })),
 )
+
+export interface CachedConversation {
+  messages: any[]
+  requests: any[]
+  tasks: Task[]
+  hasMore?: boolean
+  cachedAt: number
+}
+// SWR conversation cache: eliminates blank screen and loading delays when switching conversations
+const conversationCache = new Map<string, CachedConversation>()
+
+function getCachedConversation(convId: string): CachedConversation | undefined {
+  if (!convId) return undefined
+  const memory = conversationCache.get(convId)
+  if (memory && memory.messages?.length > 0) return memory
+  try {
+    const raw = sessionStorage.getItem('cuan_chat_cache:' + convId)
+    if (raw) {
+      const parsed = JSON.parse(raw) as CachedConversation
+      if (parsed && Array.isArray(parsed.messages) && parsed.messages.length > 0) {
+        conversationCache.set(convId, parsed)
+        return parsed
+      }
+    }
+  } catch {}
+  return undefined
+}
+
+function setCachedConversation(convId: string, data: CachedConversation) {
+  if (!convId) return
+  conversationCache.set(convId, data)
+  try {
+    const trimmed: CachedConversation = {
+      ...data,
+      messages: (data.messages || []).slice(-30),
+      requests: (data.requests || []).slice(-5),
+    }
+    sessionStorage.setItem('cuan_chat_cache:' + convId, JSON.stringify(trimmed))
+  } catch {}
+}
 
 interface InboxViewProps {
   onNewMessage?: () => void
@@ -123,6 +181,52 @@ interface InboxViewProps {
   onCreateProject?: () => void
   checkRuntime?: boolean
   onRetrySetup?: () => void
+}
+
+function tasksListUnchanged(prev: Task[], next: Task[]): boolean {
+  if (prev.length !== next.length) return false
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i]
+    const b = next[i]
+    if (
+      a.id !== b.id ||
+      a.status !== b.status ||
+      a.updated_at !== b.updated_at ||
+      a.title !== b.title ||
+      a.execution_status !== b.execution_status ||
+      a.review_state !== b.review_state ||
+      a.review_action !== b.review_action ||
+      a.result_kind !== b.result_kind ||
+      a.latest_attempt?.status !== b.latest_attempt?.status ||
+      a.latest_attempt?.cancel_requested !== b.latest_attempt?.cancel_requested ||
+      a.latest_attempt?.canceled_at !== b.latest_attempt?.canceled_at ||
+      a.launch?.state !== b.launch?.state ||
+      a.launch?.kind !== b.launch?.kind
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function isSameConversation(a?: string | null, b?: string | null, contact?: ChatContact | null): boolean {
+  if (!a || !b) return false
+  if (a === b) return true
+  if (!contact) return false
+  const isDirect = Boolean(
+    contact.type === 'agent' &&
+    (contact.id.startsWith('contact_') || contact.id === contact.agent_id || contact.id === 'cuan' || contact.conversation_id === 'cuan')
+  )
+  const ids = new Set(
+    [
+      contact.conversation_id,
+      contact.id,
+      isDirect ? contact.agent_id : '',
+      isDirect && contact.agent_id ? 'contact_' + contact.agent_id : '',
+      isDirect ? contact.name?.toLowerCase() : '',
+    ].filter(Boolean) as string[],
+  )
+  return ids.has(a) && ids.has(b)
 }
 
 export function InboxView({
@@ -205,6 +309,8 @@ export function InboxView({
 
   const unsentDrafts = useRef<Record<string, string>>({})
   const loadVersion = useRef(0)
+  const httpFetchVersion = useRef(0)
+  const prevLoadedConvId = useRef<string | null>(null)
   const readReceipts = useRef(new Map<string, string>())
   const latestLoaded = useRef<{ id: string; messages: ChatMessage[] }>()
   function markConversationSeen(id: string, next: ChatMessage[]) {
@@ -224,8 +330,12 @@ export function InboxView({
       const loaded = latestLoaded.current
       if (loaded) markConversationSeen(loaded.id, loaded.messages)
     }
+    window.addEventListener('focus', visible)
     document.addEventListener('visibilitychange', visible)
-    return () => document.removeEventListener('visibilitychange', visible)
+    return () => {
+      window.removeEventListener('focus', visible)
+      document.removeEventListener('visibilitychange', visible)
+    }
   }, [])
 
   const followTail = useRef(true)
@@ -401,8 +511,54 @@ export function InboxView({
   }, [activeContact?.email])
   const [regenerationStart, setRegenerationStart] = useState<{ convId: string; sourceId: string; requestId: string } | null>(null)
   const [requests, setRequests] = useState<InboxRequest[]>([])
+  const [streamingReplies, setStreamingReplies] = useState<Record<string, string>>({})
+  const deltaBufferRef = useRef<Record<string, string>>({})
+  const streamRafRef = useRef<number | null>(null)
   const [sendError, setSendError] = useState('')
   const [retryCount, setRetryCount] = useState(0)
+  const [systemToast, setSystemToast] = useState<{ id: string; message: string } | null>(null)
+  const seenSystemNoticeIdsRef = useRef<Set<string> | null>(null)
+  if (!seenSystemNoticeIdsRef.current) {
+    let initial: string[] = []
+    try {
+      const raw = sessionStorage.getItem('cuan_seen_system_notices')
+      if (raw) {
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed)) initial = parsed.filter((x): x is string => typeof x === 'string')
+      }
+    } catch {}
+    seenSystemNoticeIdsRef.current = new Set(initial)
+  }
+  const showSystemNotices = useCallback((notices?: SystemNoticeEvent[]) => {
+    if (!Array.isArray(notices) || notices.length === 0) return
+    const seen = seenSystemNoticeIdsRef.current!
+    let latestUnseen: SystemNoticeEvent | null = null
+    let added = false
+    for (const notice of notices) {
+      if (!notice?.id || !notice.message) continue
+      if (!seen.has(notice.id)) {
+        seen.add(notice.id)
+        latestUnseen = notice
+        added = true
+      }
+    }
+    if (added) {
+      try {
+        sessionStorage.setItem('cuan_seen_system_notices', JSON.stringify(Array.from(seen).slice(-50)))
+      } catch {}
+    }
+    if (latestUnseen) {
+      setSystemToast({ id: latestUnseen.id, message: latestUnseen.message })
+    }
+  }, [])
+  useEffect(() => {
+    if (!systemToast) return
+    const timer = setTimeout(() => {
+      setSystemToast((current) => (current?.id === systemToast.id ? null : current))
+    }, 5500)
+    return () => clearTimeout(timer)
+  }, [systemToast])
+  const staleNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingRef = useRef<{
     convId: string
     text: string
@@ -473,6 +629,97 @@ export function InboxView({
   )
   const [showCannedManageModal, setShowCannedManageModal] = useState(false)
   const [isMultiline, setIsMultiline] = useState(false)
+  const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null)
+  const [editingDraft, setEditingDraft] = useState('')
+  const [editingBusy, setEditingBusy] = useState(false)
+  const [editError, setEditError] = useState('')
+  const [deletingMessage, setDeletingMessage] = useState<ChatMessage | null>(null)
+  const [deletingBusy, setDeletingBusy] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+
+  useEffect(() => {
+    setEditingMessage(null)
+    setEditingDraft('')
+    setEditError('')
+    setDeletingMessage(null)
+    setDeleteError('')
+  }, [activeContact?.id])
+
+  const startEditingMessage = useCallback((target: ChatMessage) => {
+    setEditingMessage(target)
+    setEditingDraft(target.content || target.message || '')
+    setEditError('')
+  }, [])
+
+  const cancelEditingMessage = useCallback(() => {
+    if (editingBusy) return
+    setEditingMessage(null)
+    setEditingDraft('')
+    setEditError('')
+  }, [editingBusy])
+
+  const saveEditedMessage = useCallback(async () => {
+    if (!editingMessage?.uuid || !activeContact || editingBusy) return
+    const trimmed = editingDraft.trim()
+    if (!trimmed) {
+      setEditError(t('Message content cannot be empty.'))
+      return
+    }
+    const convId = activeContact.conversation_id || activeContact.id
+    setEditingBusy(true)
+    setEditError('')
+    try {
+      const updated = await chatApi.updateMessage(convId, editingMessage.uuid, trimmed)
+      setMessages((prev) => {
+        const next = prev.map((m) =>
+          m.uuid === editingMessage.uuid
+            ? { ...m, ...updated, content: updated.content || trimmed, message: updated.message || trimmed, edited: true }
+            : m,
+        )
+        const existing = getCachedConversation(convId)
+        if (existing) {
+          setCachedConversation(convId, { ...existing, messages: next, cachedAt: Date.now() })
+        }
+        return next
+      })
+      setEditingMessage(null)
+      setEditingDraft('')
+      onContactUpdated?.()
+    } catch {
+      setEditError(t('Could not update message. Try again.'))
+    } finally {
+      setEditingBusy(false)
+    }
+  }, [editingMessage, editingDraft, editingBusy, activeContact, t, onContactUpdated])
+
+  const confirmDeleteMessage = useCallback(async () => {
+    if (!deletingMessage?.uuid || !activeContact || deletingBusy) return
+    const convId = activeContact.conversation_id || activeContact.id
+    const targetId = deletingMessage.uuid
+    setDeletingBusy(true)
+    setDeleteError('')
+    try {
+      await chatApi.deleteMessage(convId, targetId)
+      setMessages((prev) => {
+        const next = prev.filter((m) => m.uuid !== targetId)
+        const existing = getCachedConversation(convId)
+        if (existing) {
+          setCachedConversation(convId, { ...existing, messages: next, cachedAt: Date.now() })
+        }
+        return next
+      })
+      if (editingMessage?.uuid === targetId) {
+        setEditingMessage(null)
+        setEditingDraft('')
+      }
+      setDeletingMessage(null)
+      onContactUpdated?.()
+    } catch {
+      setDeleteError(t('Could not delete message. Try again.'))
+    } finally {
+      setDeletingBusy(false)
+    }
+  }, [deletingMessage, deletingBusy, activeContact, editingMessage, t, onContactUpdated])
 
   // Real-time auto-whisper when mentioning an agent in customer conversations
   const isWhisper = isComposerWhisper(activeContact?.type, inputMessage)
@@ -511,7 +758,7 @@ export function InboxView({
   }, [activeContact?.type])
 
   // Mobile Single-View WhatsApp/Telegram state: 'contacts' | 'chat'
-  const [mobileView, setMobileView] = useState<'contacts' | 'chat'>('contacts')
+  const [mobileView, setMobileView] = useState<'contacts' | 'chat'>(() => activeContact ? 'chat' : 'contacts')
 
   useEffect(() => {
     setMobileView(activeContact ? 'chat' : 'contacts')
@@ -527,21 +774,52 @@ export function InboxView({
 
   const messageListRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const isComposingRef = useRef(false)
+  const handleSendMessageRef = useRef<(approveMessageId?: string, approvalRequestId?: string, planAction?: 'approve' | 'defer', overrideText?: string, regenerateReplyId?: string) => Promise<void>>(() => Promise.resolve())
+  const handle1ClickApproveRef = useRef<(card: AgentActionCard, convId: string) => Promise<void>>(() => Promise.resolve())
 
   const loadConversation = useCallback(
     async (convId: string, showSpinner = false, all = false) => {
       if (showSpinner) setLoading(true)
-      const version = ++loadVersion.current
+      const version = ++httpFetchVersion.current
       try {
         const data = await chatApi.getConversation(
           convId,
           all ? { all: true } : { limit: 50 },
         )
-        if (activeConvRef.current !== convId || version !== loadVersion.current)
+        if (activeConvRef.current !== convId || version !== httpFetchVersion.current)
           return
-        setMessages((prev) => mergeConversationMessages(prev, data.messages || []))
+        setLoading(false)
+        setMessages((prev) => {
+          const merged = mergeConversationMessages(prev, data.messages || [], {
+            authoritativeSnapshot: true,
+          })
+          const existing = getCachedConversation(convId)
+          setCachedConversation(convId, {
+            messages: merged,
+            requests: data.requests || existing?.requests || [],
+            tasks: data.tasks || existing?.tasks || [],
+            hasMore: !!data.has_more,
+            cachedAt: Date.now(),
+          })
+          return merged
+        })
         setHasMoreOlder(!!data.has_more)
         markConversationSeen(convId, data.messages || [])
+        setStreamingReplies((prev) => {
+          let changed = false
+          const next = { ...prev }
+          const messageIds = new Set((data.messages || []).map((m) => m.uuid).filter(Boolean))
+          for (const req of data.requests || []) {
+            const replyDelivered = Boolean(req.reply_id && messageIds.has(req.reply_id))
+            const isTerminalFailure = req.state === 'failed' || req.state === 'interrupted'
+            if ((replyDelivered || isTerminalFailure) && next[req.request_id]) {
+              delete next[req.request_id]
+              changed = true
+            }
+          }
+          return changed ? next : prev
+        })
         setRequests((prev) => {
           const next = data.requests || []
           if (prev.length === next.length) {
@@ -562,32 +840,43 @@ export function InboxView({
         })
         setLinkedTasks((prev) => {
           const next = data.tasks || []
-          if (prev.length === next.length) {
-            let same = true
-            for (let i = 0; i < prev.length; i++) {
-              if (
-                prev[i].id !== next[i].id ||
-                prev[i].status !== next[i].status ||
-                prev[i].updated_at !== next[i].updated_at ||
-                prev[i].title !== next[i].title
-              ) {
-                same = false
-                break
-              }
-            }
-            if (same) return prev
-          }
-          return next
+          return tasksListUnchanged(prev, next) ? prev : next
         })
         if (data.tasks) cacheTasks(data.tasks)
-        if (data.contact?.name && activeContact && activeContact.name !== data.contact.name) {
-          activeContact.name = data.contact.name
-          window.dispatchEvent(
-            new CustomEvent('cuan-conversation-updated', {
-              detail: { roomId: convId, title: data.contact.name },
-            }),
-          )
-          onContactUpdated?.()
+        if (data.contact && activeContact) {
+          let updatedMeta = false
+          if (data.contact.name && activeContact.name !== data.contact.name) {
+            activeContact.name = data.contact.name
+            updatedMeta = true
+            window.dispatchEvent(
+              new CustomEvent('cuan-conversation-updated', {
+                detail: { roomId: convId, title: data.contact.name },
+              }),
+            )
+          }
+          if (data.contact.type && activeContact.type !== data.contact.type) {
+            activeContact.type = data.contact.type
+            updatedMeta = true
+          }
+          if (data.contact.avatar && activeContact.avatar !== data.contact.avatar) {
+            activeContact.avatar = data.contact.avatar
+            updatedMeta = true
+          }
+          if (activeContact.actor_type !== data.contact.actor_type) {
+            activeContact.actor_type = data.contact.actor_type
+            updatedMeta = true
+          }
+          if (activeContact.actor_handle !== data.contact.actor_handle) {
+            activeContact.actor_handle = data.contact.actor_handle
+            updatedMeta = true
+          }
+          if (activeContact.created_by_task_id !== data.contact.created_by_task_id) {
+            activeContact.created_by_task_id = data.contact.created_by_task_id
+            updatedMeta = true
+          }
+          if (updatedMeta) {
+            onContactUpdated?.()
+          }
         }
         if (activeContact && data.tasks) {
           const states = data.tasks.map(task => task.status === 'done' ? 'Completed' : workStatus(task))
@@ -602,6 +891,9 @@ export function InboxView({
           const ct = count('canceled_tasks', states.filter(state => state === 'Cancelled').length)
           const ft = count('failed_tasks', states.filter(state => ['Needs attention', 'Not running'].includes(state)).length)
 
+          const activeTask = pickPriorityTask(data.tasks)
+          const substage = activeTask ? workDisplayStatus(activeTask) : undefined
+
           const changed =
             activeContact.task_count !== total ||
             activeContact.active_tasks !== at ||
@@ -609,7 +901,8 @@ export function InboxView({
             activeContact.queued_tasks !== qt ||
             activeContact.done_tasks !== dt ||
             activeContact.canceled_tasks !== ct ||
-            activeContact.failed_tasks !== ft
+            activeContact.failed_tasks !== ft ||
+            activeContact.active_substage !== substage
           activeContact.task_count = total
           activeContact.active_tasks = at
           activeContact.review_tasks = rt
@@ -617,14 +910,24 @@ export function InboxView({
           activeContact.done_tasks = dt
           activeContact.canceled_tasks = ct
           activeContact.failed_tasks = ft
+          activeContact.active_substage = substage
+          if (convId) {
+            setRoomActiveSubstage(convId, substage)
+          }
           if (changed) {
             onContactUpdated?.()
+            window.dispatchEvent(
+              new CustomEvent('cuan:task-substage-changed', {
+                detail: { roomId: convId, substage },
+              }),
+            )
           }
         }
         const pending = pendingRef.current
         if (
           pending?.convId === convId &&
-          data.requests?.some((q) => q.request_id === pending.id)
+          (data.requests?.some((q) => q.request_id === pending.id) ||
+           data.messages?.some((m) => m.uuid === pending.id || (pending.text && m.content === pending.text)))
         ) {
           localStorage.removeItem('cuan_inbox_pending:' + convId)
           uploads.acknowledge(
@@ -699,9 +1002,10 @@ export function InboxView({
   }, [loadingOlder, activeContact, messages])
 
   // Auto-resize textarea
-  const autoResizeTextarea = (el: HTMLTextAreaElement) => {
-    setIsMultiline(resizeComposerInput(el))
-  }
+  const autoResizeTextarea = useCallback((el: HTMLTextAreaElement) => {
+    const next = resizeComposerInput(el)
+    setIsMultiline((prev) => (prev !== next ? next : prev))
+  }, [])
 
   useEffect(() => {
     const resize = () => {
@@ -714,12 +1018,25 @@ export function InboxView({
       window.visualViewport?.removeEventListener('resize', resize)
       window.removeEventListener('resize', resize)
     }
-  }, [inputMessage, activeContact?.id])
+  }, [activeContact?.id, autoResizeTextarea])
+
+  const isDirectAgentChat = Boolean(
+    activeContact?.type === 'agent' &&
+    (activeContact.id.startsWith('contact_') || activeContact.id === activeContact.agent_id || activeContact.id === 'cuan' || activeContact.conversation_id === 'cuan')
+  )
+  const convKey = activeContact
+    ? isDirectAgentChat
+      ? activeContact.agent_id || activeContact.id.replace(/^contact_/, '')
+      : activeContact.conversation_id || activeContact.id
+    : ''
 
   // Load conversation when activeContact changes
   useEffect(() => {
     if (activeContact) {
       const convId = activeContact.conversation_id || activeContact.id
+      const isDifferentConv = prevLoadedConvId.current !== convId && !isSameConversation(prevLoadedConvId.current, convId, activeContact)
+      prevLoadedConvId.current = convId
+
       followTail.current = !requestedMessageId
       setHasNewMessages(false)
       const draft = unsentDrafts.current[convId] || ''
@@ -730,12 +1047,29 @@ export function InboxView({
       setUnreadCount(0)
       isScrollingToBottomRef.current = false
       if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current)
-      setMessages([])
-      setRequests([])
-      setLinkedTasks([])
-      setSendError('')
-      setRetryCount(0)
-      pendingRef.current = null
+      if (isDifferentConv) {
+        setMessages([])
+        setRequests([])
+        setLinkedTasks([])
+        setLoading(true)
+        const cached = getCachedConversation(convId)
+        if (cached && cached.messages.length > 0) {
+          setMessages(cached.messages)
+          setRequests(cached.requests || [])
+          setLinkedTasks(cached.tasks || [])
+          setHasMoreOlder(Boolean(cached.hasMore))
+          setLoading(false)
+        }
+        setStreamingReplies({})
+        if (streamRafRef.current) {
+          cancelAnimationFrame(streamRafRef.current)
+          streamRafRef.current = null
+        }
+        deltaBufferRef.current = {}
+        setSendError('')
+        setRetryCount(0)
+        pendingRef.current = null
+      }
       try {
         const saved = localStorage.getItem('cuan_inbox_pending:' + convId)
         if (saved) {
@@ -753,9 +1087,10 @@ export function InboxView({
           ),
         )
       }
-      loadConversation(convId, true)
+      const hasCached = Boolean(getCachedConversation(convId)?.messages?.length)
+      loadConversation(convId, isDifferentConv && !hasCached)
     }
-  }, [activeContact?.conversation_id, activeContact?.id, loadConversation])
+  }, [convKey, loadConversation])
 
   // SSE updates carry authoritative snapshots. Poll only while disconnected.
   useEffect(() => {
@@ -768,14 +1103,40 @@ export function InboxView({
     const connect = async () => {
       try {
         await streamConversation(convId, abort.signal, (data) => {
-          if (abort.signal.aborted || activeConvRef.current !== convId) return
+          if (abort.signal.aborted || !isSameConversation(activeConvRef.current, convId, activeContact)) return
           ++loadVersion.current
           connected = true
           failures = 0
           setStreamState('live')
           setLoading(false)
-          setMessages((prev) => mergeConversationMessages(prev, data.messages || []))
+          setMessages((prev) => {
+            const merged = mergeConversationMessages(prev, data.messages || [], {
+              authoritativeSnapshot: true,
+            })
+            setCachedConversation(convId, {
+              messages: merged,
+              requests: data.requests || [],
+              tasks: data.tasks || [],
+              hasMore: false,
+              cachedAt: Date.now(),
+            })
+            return merged
+          })
           markConversationSeen(convId, data.messages || [])
+          setStreamingReplies((prev) => {
+            let changed = false
+            const next = { ...prev }
+            const messageIds = new Set((data.messages || []).map((m) => m.uuid).filter(Boolean))
+            for (const req of data.requests || []) {
+              const replyDelivered = Boolean(req.reply_id && messageIds.has(req.reply_id))
+              const isTerminalFailure = req.state === 'failed' || req.state === 'interrupted'
+              if ((replyDelivered || isTerminalFailure) && next[req.request_id]) {
+                delete next[req.request_id]
+                changed = true
+              }
+            }
+            return changed ? next : prev
+          })
           setRequests((prev) => {
             const next = data.requests || []
             if (prev.length === next.length) {
@@ -796,23 +1157,9 @@ export function InboxView({
           })
           setLinkedTasks((prev) => {
             const next = data.tasks || []
-            if (prev.length === next.length) {
-              let same = true
-              for (let i = 0; i < prev.length; i++) {
-                if (
-                  prev[i].id !== next[i].id ||
-                  prev[i].status !== next[i].status ||
-                  prev[i].updated_at !== next[i].updated_at ||
-                  prev[i].title !== next[i].title
-                ) {
-                  same = false
-                  break
-                }
-              }
-              if (same) return prev
-            }
-            return next
+            return tasksListUnchanged(prev, next) ? prev : next
           })
+          showSystemNotices(data.system_notices)
           if (data.tasks) cacheTasks(data.tasks)
           if (data.room_title && activeContact && activeContact.name !== data.room_title) {
             window.dispatchEvent(
@@ -832,6 +1179,9 @@ export function InboxView({
             const ct = states.filter(state => state === 'Cancelled').length
             const ft = states.filter(state => ['Needs attention', 'Not running'].includes(state)).length
 
+            const activeTask = pickPriorityTask(data.tasks)
+            const substage = activeTask ? workDisplayStatus(activeTask) : undefined
+
             const changed =
               activeContact.task_count !== total ||
               activeContact.active_tasks !== at ||
@@ -839,7 +1189,8 @@ export function InboxView({
               activeContact.queued_tasks !== qt ||
               activeContact.done_tasks !== dt ||
               activeContact.canceled_tasks !== ct ||
-              activeContact.failed_tasks !== ft
+              activeContact.failed_tasks !== ft ||
+              activeContact.active_substage !== substage
             activeContact.task_count = total
             activeContact.active_tasks = at
             activeContact.review_tasks = rt
@@ -847,8 +1198,17 @@ export function InboxView({
             activeContact.done_tasks = dt
             activeContact.canceled_tasks = ct
             activeContact.failed_tasks = ft
+            activeContact.active_substage = substage
+            if (convId) {
+              setRoomActiveSubstage(convId, substage)
+            }
             if (changed) {
               onContactUpdated?.()
+              window.dispatchEvent(
+                new CustomEvent('cuan:task-substage-changed', {
+                  detail: { roomId: convId, substage },
+                }),
+              )
             }
           }
           const pending = pendingRef.current
@@ -868,6 +1228,29 @@ export function InboxView({
               current.trim() === pending.text ? '' : current,
             )
           }
+        }, (deltaData) => {
+          if (abort.signal.aborted || !isSameConversation(activeConvRef.current, convId, activeContact)) return
+          deltaBufferRef.current[deltaData.request_id] =
+            (deltaBufferRef.current[deltaData.request_id] || '') + deltaData.delta
+          if (!streamRafRef.current) {
+            streamRafRef.current = requestAnimationFrame(() => {
+              streamRafRef.current = null
+              const flushed = { ...deltaBufferRef.current }
+              deltaBufferRef.current = {}
+              const entries = Object.entries(flushed)
+              if (entries.length === 0) return
+              setStreamingReplies((prev) => {
+                const next = { ...prev }
+                for (const [reqId, text] of entries) {
+                  next[reqId] = (next[reqId] || '') + text
+                }
+                return next
+              })
+            })
+          }
+        }, (notice) => {
+          if (abort.signal.aborted || !isSameConversation(activeConvRef.current, convId, activeContact)) return
+          showSystemNotices([notice])
         })
       } catch (e: any) {
         if (abort.signal.aborted) return
@@ -889,19 +1272,49 @@ export function InboxView({
     setStreamState('connecting')
     void connect()
     const poll = setInterval(() => {
-      if (!connected) void loadConversation(convId)
+      if (!connected && typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        void loadConversation(convId)
+      }
     }, 10000)
-    const visible = () => {
-      if (document.visibilityState === 'visible') void loadConversation(convId)
+    const onFocusOrResume = () => {
+      if (document.visibilityState === 'visible') {
+        void loadConversation(convId)
+        if (!connected) {
+          clearTimeout(retry)
+          void connect()
+        }
+      }
     }
-    document.addEventListener('visibilitychange', visible)
+    const onNotificationNavigate = (e: Event) => {
+      const custom = e as CustomEvent<{ href?: string }>
+      const href = custom?.detail?.href || ''
+      setMobileView('chat')
+      const match = href.match(/\/inbox\/([^/?#]+)/)
+      const targetRoomId = match ? decodeURIComponent(match[1]) : convId
+      const hasTargetMessage = href.includes('message=') || href.includes('msg=')
+      if (targetRoomId && (targetRoomId === convId || !convId)) {
+        void loadConversation(targetRoomId, true, hasTargetMessage)
+      } else if (custom?.detail?.href && custom.detail.href.includes(convId)) {
+        void loadConversation(convId, true)
+      }
+    }
+    window.addEventListener('focus', onFocusOrResume)
+    document.addEventListener('visibilitychange', onFocusOrResume)
+    window.addEventListener('cuan:notification-navigate', onNotificationNavigate)
     return () => {
       abort.abort()
       clearTimeout(retry)
       clearInterval(poll)
-      document.removeEventListener('visibilitychange', visible)
+      if (streamRafRef.current) {
+        cancelAnimationFrame(streamRafRef.current)
+        streamRafRef.current = null
+      }
+      deltaBufferRef.current = {}
+      window.removeEventListener('focus', onFocusOrResume)
+      document.removeEventListener('visibilitychange', onFocusOrResume)
+      window.removeEventListener('cuan:notification-navigate', onNotificationNavigate)
     }
-  }, [activeContact?.conversation_id, activeContact?.id, loadConversation])
+  }, [convKey, loadConversation])
 
   // Adaptive task poller: 3-5s (4000ms) when in-flight tasks exist, idle backoff (20000ms) otherwise
   const hasActiveTasks = activeConversationTasks.length > 0
@@ -948,6 +1361,11 @@ export function InboxView({
   const lastMessageKey =
     messages[messages.length - 1]?.uuid || messages[messages.length - 1]?.id
 
+  const requestsKey = useMemo(
+    () => requests.map((q) => q.request_id + q.state).join(','),
+    [requests],
+  )
+
   // Only scroll for a new message, not identical polling results.
   useEffect(() => {
     const currentContactId = activeContact?.id
@@ -992,8 +1410,19 @@ export function InboxView({
     lastMessageKey,
     activeContact?.id,
     sendError,
-    requests.map((q) => q.request_id + q.state).join(','),
+    requestsKey,
   ])
+
+  useEffect(() => {
+    if (messageListRef.current && followTail.current && Object.keys(streamingReplies).length > 0) {
+      const rafId = requestAnimationFrame(() => {
+        if (messageListRef.current && followTail.current) {
+          messageListRef.current.scrollTop = messageListRef.current.scrollHeight
+        }
+      })
+      return () => cancelAnimationFrame(rafId)
+    }
+  }, [streamingReplies])
 
   const SCROLL_THRESHOLD = 200
   const BOTTOM_THRESHOLD = 80
@@ -1064,7 +1493,14 @@ export function InboxView({
   const handleSendMessage = async (approveMessageId?: string, approvalRequestId?: string, planAction?: 'approve' | 'defer', overrideText?: string, regenerateReplyId?: string) => {
     if (!activeContact || sending || uploads.busy) return
     const convId = activeContact.conversation_id || activeContact.id
-    const pending = pendingRef.current?.convId === convId ? pendingRef.current : null
+    const isExplicitAction =
+      Boolean(approveMessageId) ||
+      overrideText !== undefined ||
+      Boolean(regenerateReplyId) ||
+      Boolean(inputMessage.trim() || uploads.items.length)
+
+    // A fresh composer submission or explicit card action supersedes any stale pending state
+    const pending = !isExplicitAction && pendingRef.current?.convId === convId ? pendingRef.current : null
     let text = pending?.convId === convId ? pending.text : overrideText ? overrideText : approveMessageId ? t(planAction === 'defer' ? 'Not now' : 'Approve this plan') : inputMessage.trim()
     if (!pending && !regenerateReplyId && !approveMessageId && activeContact.type === 'customer' && isWhisper && text && !extractMentionHandle(text) && !text.startsWith('@')) {
       text = `${whisperHandle} ${text}`
@@ -1145,14 +1581,68 @@ export function InboxView({
         setRetryCount(0)
         await loadConversation(convId)
       }
+      if (isResolved) {
+        setLocalResolved(false)
+        if (activeContact) {
+          activeContact.resolved = false
+          activeContact.resolved_at = undefined
+        }
+      }
       onContactUpdated?.()
-    } catch {
-      if (activeConvRef.current === convId)
-        setSendError(
-          t(
-            'Reconnecting… Your message is saved.',
-          ),
-        )
+    } catch (err: unknown) {
+      const isStaleContinuation =
+        (err instanceof ApiError && err.status === 409) ||
+        (err instanceof Error &&
+          (err.message.includes('This recommendation is no longer current') ||
+            err.message.includes('continuationDescriptionMatches') ||
+            err.message.includes('no longer current') ||
+            err.message.includes('kedaluwarsa')))
+
+      if (isStaleContinuation) {
+        try {
+          const key = 'cuan_inbox_pending:' + convId
+          localStorage.removeItem(key)
+        } catch { /* ignore */ }
+        if (pendingRef.current === request) pendingRef.current = null
+        if (activeConvRef.current === convId) {
+          setSendError(
+            t(
+              'Rekomendasi persetujuan ini sudah tidak berlaku karena status tugas telah diperbarui.',
+            ),
+          )
+          setRetryCount(0)
+          void loadConversation(convId)
+          if (staleNoticeTimerRef.current) clearTimeout(staleNoticeTimerRef.current)
+          staleNoticeTimerRef.current = setTimeout(() => {
+            setSendError((prev) =>
+              prev ===
+              t(
+                'Rekomendasi persetujuan ini sudah tidak berlaku karena status tugas telah diperbarui.',
+              )
+                ? ''
+                : prev,
+            )
+          }, 6000)
+        }
+      } else if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        // Server rejected this request (4xx). Do not deadlock user in retry loop; clear pending.
+        try {
+          const key = 'cuan_inbox_pending:' + convId
+          localStorage.removeItem(key)
+        } catch { /* ignore */ }
+        if (pendingRef.current === request) pendingRef.current = null
+        if (activeConvRef.current === convId) {
+          setSendError(err.message || t('Permintaan tidak dapat diproses.'))
+          setRetryCount(0)
+        }
+      } else {
+        if (activeConvRef.current === convId)
+          setSendError(
+            t(
+              'Reconnecting… Your message is saved.',
+            ),
+          )
+      }
     } finally {
       setSending(false)
     }
@@ -1176,8 +1666,10 @@ export function InboxView({
     return () => window.removeEventListener('online', reconnect)
   }, [sending, activeContact?.id])
 
+  handleSendMessageRef.current = handleSendMessage
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !isComposingRef.current) {
       e.preventDefault()
       handleSendMessage()
     }
@@ -1206,6 +1698,7 @@ export function InboxView({
       setApproving(null)
     }
   }
+  handle1ClickApproveRef.current = handle1ClickApprove
 
   const formatMessageTime = (iso?: string) => {
     if (!iso) return ''
@@ -1221,17 +1714,53 @@ export function InboxView({
     }
   }
 
-  const handleSelectContactInternal = (contact: ChatContact) => {
+  const handleSelectContactInternal = useCallback((contact: ChatContact) => {
     if (onSelectContact) {
       onSelectContact(contact)
     }
     setMobileView('chat')
-  }
+  }, [onSelectContact])
 
   const handleBackToContacts = () => {
     setMobileView('contacts')
     if (onBackToContacts) {
       onBackToContacts()
+    }
+  }
+
+  const [localResolved, setLocalResolved] = useState<boolean>(Boolean(activeContact?.resolved))
+  const [resolving, setResolving] = useState(false)
+
+  useEffect(() => {
+    setLocalResolved(Boolean(activeContact?.resolved))
+  }, [activeContact?.id, activeContact?.resolved])
+
+  useEffect(() => {
+    const handleResolution = (e: Event) => {
+      const detail = (e as CustomEvent<{ id: string; resolved: boolean; resolved_at?: string }>).detail
+      if (detail && (detail.id === activeContact?.id || detail.id === activeContact?.conversation_id)) {
+        setLocalResolved(Boolean(detail.resolved))
+      }
+    }
+    window.addEventListener('cuan-conversation-resolution', handleResolution)
+    return () => window.removeEventListener('cuan-conversation-resolution', handleResolution)
+  }, [activeContact?.id, activeContact?.conversation_id])
+
+  const isResolved = localResolved
+
+  const handleReopenConversation = async () => {
+    if (!activeContact || resolving) return
+    setResolving(true)
+    try {
+      await setConversationResolved(activeContact, false)
+      setLocalResolved(false)
+      activeContact.resolved = false
+      activeContact.resolved_at = undefined
+      onContactUpdated?.()
+    } catch (err) {
+      console.error('Failed to reopen conversation:', err)
+    } finally {
+      setResolving(false)
     }
   }
 
@@ -1278,284 +1807,11 @@ export function InboxView({
     if (pending?.convId === activeConvRef.current && pending.regenerateReplyId && (sending || retryCount < 3)) active.add(pending.regenerateReplyId)
     return active
   }, [messages, requests, sending, retryCount, regenerationStart, sendError])
-  useLayoutEffect(() => {
-    const list = messageListRef.current
-    if (list && olderAnchor.current) {
-      list.scrollTop =
-        olderAnchor.current.top + list.scrollHeight - olderAnchor.current.height
-      olderAnchor.current = null
-    }
-  }, [messages.length])
-  let previousBubbleMessage: ChatMessage | undefined
 
-  return (
-    <div className="h-full min-h-0 min-w-0 w-full flex overflow-hidden">
-      {/* ── Mobile Contacts List View (100% width on < md when in 'contacts' state) ── */}
-      <div
-        className={cn(
-          'w-full h-full min-[1200px]:hidden flex-col relative',
-          mobileView === 'contacts' ? 'flex' : 'hidden',
-        )}
-      >
-        <InboxSubPanel
-          contacts={contacts}
-          agents={agents}
-          now={now}
-          loading={contactsLoading}
-          error={contactsError}
-          onRetry={onRetry}
-          activeContactId={activeContact?.id}
-          onSelectContact={handleSelectContactInternal}
-          onNewStudio={handleOpenStudio}
-          onNewMessage={handleOpenStudio}
-          selectedTab={contactTab}
-          onTabChange={onContactTabChange}
-          searchQuery={contactSearch}
-          onSearchChange={onContactSearchChange}
-        />
-      </div>
-
-      {/* ── Main Chat Stream Container (100% width on mobile when 'chat', flex-1 on desktop >= md) ── */}
-      <div
-        className={cn(
-          'wa-chat flex-1 min-h-0 min-w-0 flex-col h-full overflow-hidden',
-          mobileView === 'chat' ? 'flex' : 'hidden min-[1200px]:flex',
-          peekTask && 'min-[1200px]:hidden min-[1600px]:flex',
-        )}
-      >
-        {canvasMode === 'studio' ? (
-          <div className="flex h-full flex-1 flex-col overflow-hidden">
-            <PageHeader className="wa-studio-header"><PageTitle>{t('New work')}</PageTitle></PageHeader>
-            <div data-testid="studio-dynamic-canvas" className="h-full flex-1 overflow-y-auto px-4 py-6 md:px-8 bg-background">
-              <div className="calm-stream-constraint max-w-2xl mx-auto">
-                <StudioView
-                  onAccepted={() => onContactUpdated?.()}
-                  onConversationCreated={handleStudioConversationCreated}
-                  agentSetup={agentSetup}
-                  firstGoal={firstGoal}
-                  hasProject={hasProject}
-                  onAgentConnected={onAgentConnected ?? (() => {})}
-                  onCreateProject={onCreateProject ?? (() => {})}
-                  onRetrySetup={onRetrySetup ?? (() => {})}
-                  checkRuntime={checkRuntime}
-                  autoFocus={true}
-                />
-              </div>
-            </div>
-          </div>
-        ) : !activeContact ? (
-          <div className="flex h-full flex-1 flex-col items-center justify-center p-8 text-center bg-background select-none">
-            <div className="h-16 w-16 mb-4 flex items-center justify-center border border-border/60 bg-muted/20 text-muted-foreground">
-              <InboxIcon className="h-8 w-8 stroke-[1.25]" />
-            </div>
-            <h3 className="text-xl font-bold tracking-tight text-foreground">{t('Select a conversation')}</h3>
-            <p className="mt-1 text-sm text-muted-foreground max-w-sm">
-              {t('Choose a conversation from your inbox to read the full thread, view customer details, and reply.')}
-            </p>
-          </div>
-        ) : (
-          <>
-            {/* ── Top Header (aligning with shadcn Mail h-13) ── */}
-            <PageHeader className="wa-chat-header border-b-0 min-[1200px]:border-b">
-              <div className="flex flex-1 items-center gap-1.5 sm:gap-2.5 min-w-0">
-                {/* Mobile Back Button (<) */}
-                <IconButton label={t('Back to conversations')} onClick={handleBackToContacts} className="min-[1200px]:hidden"><ChevronLeft /></IconButton>
-
-                <div className="relative shrink-0">
-                  <div
-                    data-avatar="true"
-                    className="h-8 w-8 rounded-full bg-secondary flex items-center justify-center text-xs font-bold border border-border avatar overflow-hidden"
-                  >
-                    {activeContact.avatar ? (
-                      <span>{activeContact.avatar}</span>
-                    ) : activeContact.type === 'agent' ? (
-                      <Bot className="h-4 w-4 text-primary" />
-                    ) : (
-                      <User className="h-4 w-4 text-muted-foreground" />
-                    )}
-                  </div>
-                </div>
-
-                <div className="min-w-0 flex-1 flex flex-col justify-center">
-                  <div className="flex min-w-0 flex-col sm:flex-row sm:items-center sm:gap-2">
-                    <h2 className="truncate text-base font-semibold leading-tight text-foreground">
-                      {contactDisplayName || activeContact.name}
-                    </h2>
-                    {activeContact.type === 'customer' && activeContact.email && (
-                      <div className="flex items-center gap-1 min-w-0" data-testid="customer-email-header">
-                        <span className="text-muted-foreground text-xs hidden sm:inline" aria-hidden="true">·</span>
-                        <span
-                          className="truncate text-xs text-muted-foreground font-normal max-w-full sm:max-w-[200px]"
-                          title={activeContact.email}
-                          data-testid="customer-email-text"
-                        >
-                          {activeContact.email}
-                        </span>
-
-                      </div>
-                    )}
-                  </div>
-                  {activeContact.type !== 'customer' && !(activeContact.type === 'agent' && agents.some(a => a.id === 'agent_cuan')) && <ContactStatus
-                    contact={activeContact}
-                    agents={agents}
-                    now={now}
-                  />}
-                </div>
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1">
-                <ConversationResolutionAction key={activeContact.conversation_id} contact={activeContact} compact onChanged={onContactUpdated} />
-                {activeContact.type === 'customer' && activeContact.email && (
-                        <button
-                          type="button"
-                          onClick={handleCopyCustomerEmail}
-                          aria-label={copiedEmail ? t('Disalin!') : t('Copy email')}
-                          title={copiedEmail ? t('Disalin!') : `${t('Copy email')}: ${activeContact.email}`}
-                          data-testid="copy-customer-email-button"
-                          className={cn(
-                            "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-1.5 py-1 text-xs font-medium transition-colors cursor-pointer shrink-0",
-                            copiedEmail
-                              ? "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10"
-                              : "text-muted-foreground hover:text-foreground hover:bg-muted"
-                          )}
-                        >
-                          {copiedEmail ? (
-                            <span className="inline-flex items-center text-emerald-600 dark:text-emerald-400">
-                              <Check className="h-3.5 w-3.5 shrink-0" />
-                            </span>
-                          ) : (
-                            <Copy className="h-3.5 w-3.5 shrink-0" />
-                          )}
-                        </button>
-                )}
-                {activeContact.type === 'customer' && activeContact.contact_id && (
-                  <Link
-                    className="icon-action text-muted-foreground hover:text-foreground"
-                    aria-label="View contact details"
-                    title={t('View contact details & memory')}
-                    to={`/contacts?contact=${encodeURIComponent(activeContact.contact_id)}`}
-                  >
-                    <User className="h-4 w-4" />
-                  </Link>
-                )}
-                {/* Hidden New Studio button preserved for test contracts */}
-                <button
-                  type="button"
-                  data-testid="header-new-studio-btn"
-                  onClick={handleOpenStudio}
-                  className="hidden"
-                  aria-hidden="true"
-                />
-              </div>
-            </PageHeader>
-
-            {/* Sub-tabs: Obrolan (Chat) & Pekerjaan (Tasks) eliminated for serene canvas in S59-T6 */}
-
-            {/* ── Main Chat Stream (WhatsApp/Telegram Style) ── */}
-            <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
-              <div
-                ref={messageListRef}
-                onScroll={handleScroll}
-                onClick={handleMessageContainerClick}
-                className="inbox-message-list wa-conversation calm-conversation min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 sm:px-6 sm:py-4 space-y-2"
-              >
-                <div className="calm-stream-constraint max-w-[75ch] mx-auto w-full space-y-2 pb-4">
-              {messages.length === 0 && !loading && (
-                <div className="flex flex-col items-center justify-center py-10 px-4 text-center text-muted-foreground space-y-3 max-w-sm mx-auto">
-                  {activeContact?.type === 'customer' ? (
-                    <>
-                      <div className="relative">
-                        <div data-avatar="true" className="h-12 w-12 rounded-full bg-secondary flex items-center justify-center text-lg border border-border shadow-xs">
-                          {activeContact.avatar ? (
-                            <span>{activeContact.avatar}</span>
-                          ) : (
-                            <User className="h-6 w-6 text-muted-foreground" />
-                          )}
-                        </div>
-                        {activeContact.is_online && (
-                          <span
-                            className="absolute bottom-0 right-0 block h-3 w-3 rounded-full bg-emerald-500 ring-2 ring-background"
-                            title={t('Online on website')}
-                          />
-                        )}
-                      </div>
-                      <div className="space-y-1">
-                        <p className="text-sm font-semibold text-foreground">
-                          {activeContact.is_online
-                            ? `${activeContact.name} ${t('is online right now')}`
-                            : activeContact.name}
-                        </p>
-                        {activeContact.page_title || activeContact.current_url || activeContact.product ? (
-                          <p className="text-xs text-muted-foreground inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-muted/60 border border-border/40">
-                            <span className="truncate max-w-[240px]">
-                              {activeContact.page_title || activeContact.current_url || activeContact.product}
-                            </span>
-                          </p>
-                        ) : (
-                          <p className="text-xs text-muted-foreground">
-                            {t('No messages with this contact yet.')}
-                          </p>
-                        )}
-                      </div>
-                      <p className="text-xs text-muted-foreground/80">
-                        {t('Send a greeting to start a proactive chat with this visitor.')}
-                      </p>
-                      {/* Quick proactive greetings */}
-                      <div className="flex flex-wrap justify-center gap-1.5 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInputMessage(t('Hello! Anything we can help you with today?'))
-                            textareaRef.current?.focus()
-                          }}
-                          className="px-2.5 py-1 text-xs rounded-full border border-border bg-background hover:bg-accent hover:text-accent-foreground transition active:scale-95"
-                        >
-                          👋 {t('Say hello')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInputMessage(t('Hi there! Looking for specific information or need help?'))
-                            textareaRef.current?.focus()
-                          }}
-                          className="px-2.5 py-1 text-xs rounded-full border border-border bg-background hover:bg-accent hover:text-accent-foreground transition active:scale-95"
-                        >
-                          💬 {t('Offer assistance')}
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <Bot className="h-8 w-8 text-muted-foreground/60" />
-                      <p className="text-xs">
-                        {t('No messages with this contact yet.')}
-                      </p>
-                      <p className="text-[11px] text-muted-foreground/80">
-                        {t('Type a message below to start a conversation.')}
-                      </p>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {hasMoreOlder && (
-                <div className="flex justify-center py-2">
-                  <button
-                    type="button"
-                    disabled={loadingOlder}
-                    className="min-h-11 rounded-md border border-border bg-card px-4 py-2 text-xs font-medium text-foreground hover:bg-muted active:scale-95 transition-all inline-flex items-center gap-2 shadow-sm disabled:opacity-50"
-                    onClick={loadOlderMessages}
-                  >
-                    {loadingOlder && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
-                    <span>
-                      {loadingOlder
-                        ? t('Loading older messages…')
-                        : t('Load older messages')}
-                    </span>
-                  </button>
-                </div>
-              )}
-              {messages.map((msg, index) => {
+  const renderedMessages = useMemo(() => {
+    let previousBubbleMessage: ChatMessage | undefined
+    if (!activeContact) return null
+    return messages.map((msg, index) => {
                 // In WhatsApp/Telegram: User/Operator is right-aligned, Contact (Agent/Customer) is left-aligned
                 const isUserInAgentRoom =
                   msg.author_type === 'user' && activeContact.type === 'agent'
@@ -1578,6 +1834,9 @@ export function InboxView({
                 const isFormattedMessage = true
 
                 const isOutgoing = isUserInAgentRoom || isOperatorInCustomerRoom
+                const isInternalNote = Boolean(
+                  msg.is_internal && (activeContact.type !== 'customer' || isOutgoing || msg.author_type === 'agent')
+                )
                 const msgContent = msg.content || msg.message || ''
 
                 // Suppress internal system cues (e.g. cuan_work_review) and stale notices
@@ -1670,15 +1929,31 @@ export function InboxView({
                 const groupStart = startsMessageGroup(msg, previousBubbleMessage)
                 if (!msg.regenerate_reply_id && !backgroundWork) previousBubbleMessage = msg
                 const hasSpeech = !backgroundWork && withoutTaskLaunchAcknowledgement(msgContent.replace(/\[[^\]]*\]\(\/tasks\/[^)]+\)/g, '').replace(/\/tasks\/[A-Za-z0-9_-]+/g, '').trim(), Boolean(msgTaskIdMatch || linkedTaskForMsg), isOutgoing).length > 0
-                const hasBubbleContent = hasSpeech || (!msg.reply_draft && !(linkedTaskForMsg || isSupersededTaskMessage) && msgContent.trim().length > 0) || !!(msg.attachments?.length || msg.attachment_url || msg.approval_title || msg.approval_plan || msg.action_card || msg.receipt_extraction || msg.product)
+                const hasBubbleContent = hasSpeech || (!msg.reply_draft && !(linkedTaskForMsg || isSupersededTaskMessage) && msgContent.trim().length > 0) || !!(msg.attachments?.length || msg.attachment_url || msg.approval_title || msg.approval_plan || msg.action_card || msg.receipt_extraction || msg.product || msg.secret_input)
                 const showMessageSurface = !backgroundWork && !msg.regenerate_reply_id && (hasBubbleContent || !!msg.prompt_choices)
                 const onlyImages = msg.attachments?.length
                   ? msg.attachments.every(isImageAttachment)
                   : !!msg.attachment_url && isImageAttachment({ name: msg.attachment_name || '', type: msg.attachment_type })
-                const imageBubble = onlyImages && !msg.approval_title && !msg.action_card && !msg.product && !msg.receipt_extraction && !msg.prompt_choices
+                const imageBubble = onlyImages && !msg.approval_title && !msg.action_card && !msg.product && !msg.receipt_extraction && !msg.prompt_choices && !msg.secret_input
                 const imageOnly = imageBubble && !hasSpeech && !msg.email_delivery
                 const emailStatusLabel = msg.email_delivery ? t(({ sent: 'Email sent', delivered: 'Email delivered', delivery_delayed: 'Email delayed', bounced: 'Email bounced', failed: 'Email failed', complained: 'Email reported', suppressed: 'Email suppressed' } as Record<string, string>)[msg.email_delivery.status] || 'Email status unavailable') : ''
                 const emailDescription = msg.email_delivery ? `${emailStatusLabel} · ${t(msg.email_delivery.recipient_type === 'operator' ? 'Email notification to your team; independent of chat read status' : 'Email delivery to customer; independent of chat read status')}` : ''
+                const isUserOwnedMessage =
+                  isOutgoing &&
+                  msg.author_type !== 'agent' &&
+                  msg.author_type !== 'system' &&
+                  Boolean(msg.uuid)
+                const isEditedMessage =
+                  msg.author_type !== 'agent' &&
+                  msg.author_type !== 'system' &&
+                  Boolean(
+                    msg.edited ||
+                      (msg.updated_at &&
+                        msg.created_at &&
+                        Date.parse(msg.updated_at) - Date.parse(msg.created_at) > 1000),
+                  )
+                const isEditingThisMessage =
+                  Boolean(editingMessage?.uuid && editingMessage.uuid === msg.uuid)
                 const metadata = (
                   <span className="wa-message-meta">
                     {msg.email_delivery && !msg.is_internal && <span className="inline-flex items-center" title={emailDescription} role={msg.email_delivery.status === 'delivered' ? 'img' : undefined} aria-label={msg.email_delivery.status === 'delivered' ? emailDescription : undefined}>
@@ -1686,6 +1961,9 @@ export function InboxView({
                         ? <MailCheck className="h-3.5 w-3.5" aria-hidden="true" />
                         : <>{msg.email_delivery.recipient_type === 'operator' ? t('Team') + ' · ' : ''}{emailStatusLabel}</>}
                     </span>}
+                    {isEditedMessage && (
+                      <span className="italic opacity-75">({t('edited')})</span>
+                    )}
                     <time dateTime={msg.created_at}>
                       {formatMessageTime(msg.created_at)}
                     </time>
@@ -1740,6 +2018,18 @@ export function InboxView({
                         label: t('Escalate to task'),
                         run: () => setEscalatingMessage(msg),
                       }] : []),
+                      ...(isUserOwnedMessage && msgContent.trim() ? [{
+                        label: 'Edit message',
+                        run: () => startEditingMessage(msg),
+                      }] : []),
+                      ...(isUserOwnedMessage ? [{
+                        label: 'Delete message',
+                        destructive: true,
+                        run: () => {
+                          setDeleteError('')
+                          setDeletingMessage(msg)
+                        },
+                      }] : []),
                     ]}>
                     {hasBubbleContent && (
                     <div
@@ -1748,37 +2038,56 @@ export function InboxView({
                         'wa-message-bubble relative min-w-0 rounded-2xl',
                         imageBubble && 'wa-image-bubble',
                         imageOnly && 'wa-image-only',
-                        msg.is_internal && 'wa-whisper',
+                        isInternalNote && 'wa-whisper',
                         msg.uuid === requestedMessageId && 'ring-2 ring-ring',
                         isOutgoing ? 'wa-outgoing' : 'wa-incoming',
                       )}
                     >
-                      {msg.is_internal && !imageBubble && (msgContent.trim() || !(msg.attachments?.length || msg.attachment_url)) && (
+                      {isInternalNote && !imageBubble && (msgContent.trim() || !(msg.attachments?.length || msg.attachment_url)) && (
                         <div className="-ml-3 -mt-2 -mb-1 w-fit"><InternalVisibility /></div>
+                      )}
+                      {msg.actor_type === 'task_session' && (
+                        <div
+                          data-testid="message-task-actor-label"
+                          className="mb-1 text-[11px] font-medium leading-none text-muted-foreground"
+                        >
+                          {msg.actor_handle || '@qa'}
+                        </div>
                       )}
                       {msg.approval_title && !msg.approval_plan && (
                         <p className="mb-2 text-xs font-medium">
                           {t(msg.approval_accepted ? 'Approved' : msg.plan_deferred ? 'Saved for later' : 'Needs approval')}
                         </p>
                       )}
-                      {msg.attachments?.map((a) => (
-                        <div key={a.id} className={imageBubble ? 'wa-image-attachment' : 'mb-2 last:mb-0'}><AttachmentFile attachment={a} imagePreview internal={msg.is_internal === true} /></div>
-                      ))}
-                      {msg.attachment_url && !msg.attachments?.length && (
-                        <div className={imageBubble ? 'wa-image-attachment' : undefined}>
-                        <AttachmentFile
-                          imagePreview
-                          internal={msg.is_internal === true}
-                          attachment={{
-                            id: msg.attachment_url,
-                            name: msg.attachment_name || 'Customer file',
-                            type: msg.attachment_type || 'application/octet-stream',
-                            size: msg.attachment_size || 0,
-                            url: msg.attachment_url,
-                          }}
-                        />
-                        </div>
-                      )}
+                      {(() => {
+                        const allAttachments = msg.attachments?.length
+                          ? msg.attachments
+                          : msg.attachment_url
+                            ? [{
+                                id: msg.attachment_url,
+                                name: msg.attachment_name || 'Customer file',
+                                type: msg.attachment_type || 'application/octet-stream',
+                                size: msg.attachment_size || 0,
+                                url: msg.attachment_url,
+                              }]
+                            : []
+                        if (!allAttachments.length) return null
+
+                        const hasMultiImage = allAttachments.filter(isImageAttachment).length > 1
+                        if (hasMultiImage) {
+                          return (
+                            <div className={imageBubble ? 'wa-image-attachment' : 'mb-2 last:mb-0'}>
+                              <AttachmentGallery attachments={allAttachments} internal={isInternalNote} />
+                            </div>
+                          )
+                        }
+
+                        return allAttachments.map((a) => (
+                          <div key={a.id} className={imageBubble && isImageAttachment(a) ? 'wa-image-attachment' : 'mb-2 last:mb-0'}>
+                            <AttachmentFile attachment={a} imagePreview internal={isInternalNote} />
+                          </div>
+                        ))
+                      })()}
                       {msg.product && (
                         <p className="mb-1 text-xs font-medium opacity-80">
                           {msg.product}
@@ -1786,7 +2095,52 @@ export function InboxView({
                       )}
 
                       {/* Message Body */}
-                      {isFormattedMessage ? (
+                      {isEditingThisMessage ? (
+                        <div className="space-y-2 py-0.5 min-w-[220px] sm:min-w-[280px]" data-message-edit-form>
+                          <textarea
+                            autoFocus
+                            rows={Math.min(8, Math.max(2, editingDraft.split('\n').length))}
+                            value={editingDraft}
+                            disabled={editingBusy}
+                            aria-label={t('Edit message')}
+                            onChange={(e) => {
+                              setEditingDraft(e.target.value)
+                              if (editError) setEditError('')
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.preventDefault()
+                                cancelEditingMessage()
+                              } else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                e.preventDefault()
+                                void saveEditedMessage()
+                              }
+                            }}
+                            className="w-full resize-none rounded-lg border border-border/80 bg-background/90 px-2.5 py-1.5 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20 disabled:opacity-50"
+                          />
+                          {editError && (
+                            <p role="alert" className="text-xs text-destructive">{editError}</p>
+                          )}
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              disabled={editingBusy}
+                              onClick={cancelEditingMessage}
+                              className="rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted/60 hover:text-foreground disabled:opacity-50"
+                            >
+                              {t('Cancel')}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={editingBusy || !editingDraft.trim()}
+                              onClick={() => void saveEditedMessage()}
+                              className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                            >
+                              {t('Save')}
+                            </button>
+                          </div>
+                        </div>
+                      ) : isFormattedMessage ? (
                         <MessageContent
                           content={msgContent}
                           hideTaskActions={Boolean(linkedTaskForMsg || isSupersededTaskMessage)}
@@ -1797,7 +2151,7 @@ export function InboxView({
                           onRetry={handleTaskRetry}
                           onContinueChat={handleTaskDiscussion}
                           isCustomerRoom={activeContact.type === 'customer'}
-                          hasSiblingCard={!!(isAgentMessage && msg.approval_plan) || !!msg.action_card}
+                          hasSiblingCard={false}
                           isOutgoing={isOutgoing}
                         />
                       ) : (
@@ -1807,18 +2161,48 @@ export function InboxView({
                         </div>
                       )}
 
-                      {isAgentMessage && msg.approval_plan && (
+                      {(isAgentMessage || msg.author_type === 'agent') && msg.approval_plan &&
+                        !isApprovalCardStale(
+                          msg.approval_plan,
+                          msg.approval_accepted,
+                          linkedTasks,
+                        ) && (
                         <ApprovalCard
                           plan={msg.approval_plan}
                           accepted={msg.approval_accepted}
                           deferred={msg.plan_deferred}
-                          disabled={sending || uploads.busy || retryCount >= 3 || !!pendingRef.current}
-                          onApprove={() => handleSendMessage(msg.uuid, msg.approval_request_id)}
+                          disabled={sending || uploads.busy || !!pendingRef.current}
+                          onApprove={() => {
+                            if (
+                              isApprovalCardStale(
+                                msg.approval_plan,
+                                msg.approval_accepted,
+                                linkedTasks,
+                              )
+                            ) {
+                              setSendError(
+                                t(
+                                  'Rekomendasi persetujuan ini sudah tidak berlaku karena status tugas telah diperbarui.',
+                                ),
+                              )
+                              void loadConversation(activeContact?.id || '')
+                              return
+                            }
+                            setSendError('')
+                            setRetryCount(0)
+                            handleSendMessageRef.current(msg.uuid, msg.approval_request_id)
+                          }}
                           onChangePlan={() => {
+                            setSendError('')
+                            setRetryCount(0)
                             setInputMessage(current => (current ? current + '\n\n' : '') + t('Changes to this plan') + ' — ' + msg.approval_plan!.title + ': ')
                             textareaRef.current?.focus()
                           }}
-                          onDefer={() => handleSendMessage(msg.uuid, msg.plan_defer_request_id, 'defer')}
+                          onDefer={() => {
+                            setSendError('')
+                            setRetryCount(0)
+                            handleSendMessageRef.current(msg.uuid, msg.plan_defer_request_id, 'defer')
+                          }}
                         />
                       )}
 
@@ -1868,7 +2252,7 @@ export function InboxView({
                                   approving === msg.action_card.task_title
                                 }
                                 onClick={() =>
-                                  handle1ClickApprove(
+                                  handle1ClickApproveRef.current(
                                     msg.action_card!,
                                     activeContact.conversation_id ||
                                       activeContact.id,
@@ -1888,20 +2272,36 @@ export function InboxView({
                         </div>
                       )}
 
-                      {isOutgoing && msg.uuid && linkedTasks.some((t) => t.source_message_id === msg.uuid) && (
-                        <button
-                          type="button"
-                          data-testid="assigned-task-btn"
-                          onClick={() => {
-                            const task = linkedTasks.find((t) => t.source_message_id === msg.uuid)
-                            if (task) handleOpenTaskDrawer(task)
+                      {(() => {
+                        const task = isOutgoing && msg.uuid ? linkedTasks.find((t) => t.source_message_id === msg.uuid) : undefined
+                        if (!task) return null
+                        const isActive = taskExecutionActive(task)
+                        const displayStatus = workDisplayStatus(task)
+                        const labelText = isActive && displayStatus !== 'Deploying' ? t('Assigned to task') : t(displayStatus)
+                        return (
+                          <button
+                            type="button"
+                            data-testid="assigned-task-btn"
+                            data-task-status={displayStatus}
+                            onClick={() => handleOpenTaskDrawer(task)}
+                            className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer bg-transparent border-0 p-0"
+                            title={t('View in Tasks')}
+                          >
+                            <TaskStatusIcon task={task} size="sm" />
+                            <span>{labelText}</span>
+                          </button>
+                        )
+                      })()}
+                      {(isAgentMessage || (msg.author_type === 'agent' && msg.is_internal === true)) && msg.secret_input && msg.uuid && (
+                        <SecretInputCard
+                          secretInput={msg.secret_input}
+                          disabled={sending || uploads.busy}
+                          onSubmit={async (secretVal) => {
+                            const convId = activeContact.conversation_id || activeContact.id
+                            await chatApi.submitSecret(convId, msg.uuid!, secretVal)
+                            void loadConversation(activeContact.id)
                           }}
-                          className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer bg-transparent border-0 p-0"
-                          title={t('View in Tasks')}
-                        >
-                          <CheckSquare className="h-3.5 w-3.5 text-muted-foreground" />
-                          <span>{t('Assigned to task')}</span>
-                        </button>
+                        />
                       )}
                       {isFormattedMessage && (
                         <div className="wa-markdown-footer">{metadata}</div>
@@ -1915,7 +2315,7 @@ export function InboxView({
                           if (activeContact.type === 'customer') setWhisperMode(true)
                         }}
                         disabled={sending || uploads.busy || retryCount >= 3 || !!pendingRef.current}
-                        onSelect={(option) => handleSendMessage(undefined, undefined, undefined, activeContact.type === 'customer' ? '@cuan ' + option.label : option.label)}
+                        onSelect={(option) => handleSendMessageRef.current(undefined, undefined, undefined, activeContact.type === 'customer' ? '@cuan ' + option.label : option.label)}
                         className={hasBubbleContent ? 'mt-2.5' : 'mt-0.5'}
                       />
                     )}
@@ -1937,15 +2337,28 @@ export function InboxView({
                         />
                       )}
                     {msg.reply_draft && (
-                      <ReplyDraftCard draft={msg.reply_draft} internal={msg.is_internal === true}
+                      <ReplyDraftCard
+                        draft={msg.reply_draft}
+                        internal={msg.is_internal === true}
+                        messageId={msg.uuid}
+                        conversationId={activeContact.conversation_id || activeContact.id}
+                        defaultRecipient={activeContact.email}
+                        emailDelivery={msg.email_delivery}
                         regenerateDisabled={sending || uploads.busy || !!pendingRef.current || requests.some((q) => ['queued', 'running', 'retrying'].includes(q.state))}
                         regenerating={!!msg.uuid && regeneratingDrafts.has(msg.uuid)}
-                        onRegenerate={msg.uuid ? () => { void handleSendMessage(undefined, undefined, undefined, 'Regenerate draft', msg.uuid) } : undefined}
+                        onRegenerate={msg.uuid ? () => { void handleSendMessageRef.current(undefined, undefined, undefined, 'Regenerate draft', msg.uuid) } : undefined}
                         onUse={(draft) => {
-                        setInputMessage(draft)
-                        textareaRef.current?.focus()
-                        if (textareaRef.current) autoResizeTextarea(textareaRef.current)
-                      }} />
+                          setInputMessage(draft)
+                          textareaRef.current?.focus()
+                          if (textareaRef.current) autoResizeTextarea(textareaRef.current)
+                        }}
+                        onSendEmail={async (recipient) => {
+                          if (!msg.uuid) return
+                          const convId = activeContact.conversation_id || activeContact.id
+                          await sendCustomerReplyEmail(convId, msg.uuid, { recipient, draft: msg.reply_draft })
+                          await loadConversation(convId)
+                        }}
+                      />
                     )}
                     {(!msg.work_update ? requestsByMessage.get(msg.uuid || '') || [] : []).map((q) => {
                       const placeholder =
@@ -1955,6 +2368,7 @@ export function InboxView({
                         <InboxActivity
                           request={q}
                           bubble={!!placeholder && !msg.regenerate_reply_id}
+                          streamingText={streamingReplies[q.request_id]}
                           previousAttempts={(requestAttempts.get(q.message_id) || []).filter((attempt) => attempt.request_id !== q.request_id)}
                           onRetry={async () => {
                             const id = activeContact.conversation_id || activeContact.id
@@ -1978,9 +2392,13 @@ export function InboxView({
                           aria-label="Agent response progress"
                           className="mt-2.5 flex w-full self-stretch flex-col items-start"
                         >
-                          <div className="inbox-attachment relative">
-                            {activity}
-                          </div>
+                          {!msg.regenerate_reply_id ? (
+                            activity
+                          ) : (
+                            <div className="inbox-attachment relative">
+                              {activity}
+                            </div>
+                          )}
                         </div>
                       ) : (
                         <div key={q.request_id} className="max-w-full">
@@ -1990,7 +2408,440 @@ export function InboxView({
                     })}
                   </div>
                 )
-              })}
+              })
+              }, [
+                messages,
+                activeContact,
+                linkedTasks,
+                latestMessageIdPerTask,
+                approving,
+                approvedTasks,
+                regeneratingDrafts,
+                requestsByMessage,
+                requestAttempts,
+                streamingReplies,
+                sending,
+                uploads.busy,
+                retryCount,
+                requestedMessageId,
+                language,
+                t,
+                handleTaskDetailsClick,
+                handleTaskTerminalClick,
+                handleUseDraft,
+                handleTaskRetry,
+                handleTaskDiscussion,
+                handleOpenTaskDrawer,
+                editingMessage,
+                editingDraft,
+                editingBusy,
+                editError,
+                startEditingMessage,
+                cancelEditingMessage,
+                saveEditedMessage,
+  ])
+  useLayoutEffect(() => {
+    const list = messageListRef.current
+    if (list && olderAnchor.current) {
+      list.scrollTop =
+        olderAnchor.current.top + list.scrollHeight - olderAnchor.current.height
+      olderAnchor.current = null
+    }
+  }, [messages.length])
+
+  return (
+    <div className="h-full min-h-0 min-w-0 w-full flex overflow-hidden">
+      {/* ── Mobile Contacts List View (100% width on < md when in 'contacts' state) ── */}
+      <div
+        className={cn(
+          'w-full h-full min-[1200px]:hidden flex-col relative',
+          mobileView === 'contacts' ? 'flex' : 'hidden',
+        )}
+      >
+        <InboxSubPanel
+          contacts={contacts}
+          agents={agents}
+          now={now}
+          loading={contactsLoading}
+          error={contactsError}
+          onRetry={onRetry}
+          activeContactId={activeContact?.id}
+          onSelectContact={handleSelectContactInternal}
+          onNewStudio={handleOpenStudio}
+          onNewMessage={handleOpenStudio}
+          selectedTab={contactTab}
+          onTabChange={onContactTabChange}
+          searchQuery={contactSearch}
+          onSearchChange={onContactSearchChange}
+        />
+      </div>
+
+      {/* ── Main Chat Stream Container (100% width on mobile when 'chat', flex-1 on desktop >= md) ── */}
+      <div
+        className={cn(
+          'wa-chat flex-1 min-h-0 min-w-0 flex-col h-full overflow-hidden',
+          mobileView === 'chat' ? 'flex' : 'hidden min-[1200px]:flex',
+          peekTask && 'min-[1200px]:hidden min-[1600px]:flex',
+        )}
+      >
+        {canvasMode === 'studio' ? (
+          <div className="flex h-full flex-1 flex-col overflow-hidden">
+            <PageHeader className="wa-studio-header"><PageTitle>{t('New work')}</PageTitle></PageHeader>
+            <div data-testid="studio-dynamic-canvas" className="h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background">
+              <div className="calm-stream-constraint max-w-[75ch] mx-auto w-full">
+                <StudioView
+                  onAccepted={() => onContactUpdated?.()}
+                  onConversationCreated={handleStudioConversationCreated}
+                  agentSetup={agentSetup}
+                  firstGoal={firstGoal}
+                  hasProject={hasProject}
+                  onAgentConnected={onAgentConnected ?? (() => {})}
+                  onCreateProject={onCreateProject ?? (() => {})}
+                  onRetrySetup={onRetrySetup ?? (() => {})}
+                  checkRuntime={checkRuntime}
+                  autoFocus={true}
+                />
+              </div>
+            </div>
+          </div>
+        ) : !activeContact ? (
+          <div className="flex h-full flex-1 flex-col items-center justify-center p-8 text-center bg-background select-none">
+            <div className="h-16 w-16 mb-4 flex items-center justify-center border border-border/60 bg-muted/20 text-muted-foreground">
+              <InboxIcon className="h-8 w-8 stroke-[1.25]" />
+            </div>
+            <h3 className="text-xl font-bold tracking-tight text-foreground">{t('Select a conversation')}</h3>
+            <p className="mt-1 text-sm text-muted-foreground max-w-sm">
+              {t('Choose a conversation from your inbox to read the full thread, view customer details, and reply.')}
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* ── Top Header (aligning with shadcn Mail h-13) ── */}
+            <PageHeader className="wa-chat-header border-b-0 min-[1200px]:border-b">
+              <div className="flex flex-1 items-center gap-1.5 sm:gap-2.5 min-w-0">
+                {/* Mobile Back Button (<) */}
+                <IconButton label={t('Back to conversations')} onClick={handleBackToContacts} className="min-[1200px]:hidden"><ChevronLeft /></IconButton>
+
+                <div className="relative shrink-0">
+                  <div
+                    data-avatar="true"
+                    className="h-8 w-8 rounded-full bg-secondary flex items-center justify-center text-xs font-semibold border border-border avatar overflow-hidden select-none"
+                  >
+                    {activeContact.avatar && activeContact.avatar !== '👤' ? (
+                      activeContact.avatar.startsWith('http') || activeContact.avatar.startsWith('/') ? (
+                        <img src={activeContact.avatar} alt="" className="h-full w-full object-cover rounded-full" />
+                      ) : (
+                        <span>{activeContact.avatar}</span>
+                      )
+                    ) : activeContact.type === 'agent' ? (
+                      <Bot className="h-4 w-4 text-primary" />
+                    ) : getContactInitials(activeContact.name) ? (
+                      <span className="tracking-wide select-none">{getContactInitials(activeContact.name)}</span>
+                    ) : (
+                      <User className="h-4 w-4 text-muted-foreground" />
+                    )}
+                  </div>
+                </div>
+
+                <div className="min-w-0 flex-1 flex flex-col justify-center">
+                  <div className="flex min-w-0 flex-col sm:flex-row sm:items-center sm:gap-2">
+                    <h2 className="truncate text-base font-semibold leading-tight text-foreground">
+                      {contactDisplayName || activeContact.name}
+                    </h2>
+                    {activeContact.actor_type === 'task_session' && (
+                      <span
+                        data-testid="header-task-actor-badge"
+                        className="w-fit shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                      >
+                        {activeContact.actor_handle || '@qa'}
+                      </span>
+                    )}
+                    {activeContact.type === 'customer' && activeContact.email && (
+                      <div className="flex items-center gap-1 min-w-0" data-testid="customer-email-header">
+                        <span className="text-muted-foreground text-xs hidden sm:inline" aria-hidden="true">·</span>
+                        <span
+                          className="truncate text-xs text-muted-foreground font-normal max-w-full sm:max-w-[200px]"
+                          title={activeContact.email}
+                          data-testid="customer-email-text"
+                        >
+                          {activeContact.email}
+                        </span>
+
+                      </div>
+                    )}
+                  </div>
+                  {activeContact.type !== 'customer' && !(activeContact.type === 'agent' && agents.some(a => a.id === 'agent_cuan')) && <ContactStatus
+                    contact={activeContact}
+                    agents={agents}
+                    now={now}
+                  />}
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {activeConversationTasks.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="header-active-task-pill"
+                    onClick={() => handleOpenTaskDrawer(activeConversationTasks[0])}
+                    className="hidden"
+                    title={t('View active task details')}
+                    aria-hidden="true"
+                  >
+                    <StatusDot status="working" size="xs" label={t('In progress')} />
+                    <span className="truncate">
+                      {activeConversationTasks.length === 1
+                        ? activeConversationTasks[0].title || t('Task in progress')
+                        : t('{{count}} tasks in progress').replace('{{count}}', String(activeConversationTasks.length))}
+                    </span>
+                  </button>
+                )}
+                <ConversationResolutionAction
+                  key={activeContact.conversation_id}
+                  contact={activeContact}
+                  compact
+                  onChanged={() => {
+                    setLocalResolved(Boolean(activeContact.resolved))
+                    onContactUpdated?.()
+                    if (activeContact.resolved && typeof window !== 'undefined' && window.innerWidth < 1200) {
+                      handleBackToContacts()
+                    }
+                  }}
+                />
+                {activeContact.type === 'customer' && activeContact.email && (
+                        <button
+                          type="button"
+                          onClick={handleCopyCustomerEmail}
+                          aria-label={copiedEmail ? t('Disalin!') : t('Copy email')}
+                          title={copiedEmail ? t('Disalin!') : `${t('Copy email')}: ${activeContact.email}`}
+                          data-testid="copy-customer-email-button"
+                          className={cn(
+                            "inline-flex min-h-11 min-w-11 items-center justify-center rounded-md px-1.5 py-1 text-xs font-medium transition-colors cursor-pointer shrink-0",
+                            copiedEmail
+                              ? "text-emerald-600 dark:text-emerald-400 bg-emerald-500/10"
+                              : "text-muted-foreground hover:text-foreground hover:bg-muted"
+                          )}
+                        >
+                          {copiedEmail ? (
+                            <span className="inline-flex items-center text-emerald-600 dark:text-emerald-400">
+                              <Check className="h-3.5 w-3.5 shrink-0" />
+                            </span>
+                          ) : (
+                            <Copy className="h-3.5 w-3.5 shrink-0" />
+                          )}
+                        </button>
+                )}
+                {activeContact.type === 'customer' && activeContact.contact_id && (
+                  <Link
+                    className="icon-action text-muted-foreground hover:text-foreground"
+                    aria-label="View contact details"
+                    title={t('View contact details & memory')}
+                    to={`/contacts?contact=${encodeURIComponent(activeContact.contact_id)}`}
+                  >
+                    <User className="h-4 w-4" />
+                  </Link>
+                )}
+                {/* Hidden New Studio button preserved for test contracts */}
+                <button
+                  type="button"
+                  data-testid="header-new-studio-btn"
+                  onClick={handleOpenStudio}
+                  className="hidden"
+                  aria-hidden="true"
+                />
+              </div>
+            </PageHeader>
+
+            {/* Sub-tabs: Obrolan (Chat) & Pekerjaan (Tasks) eliminated for serene canvas in S59-T6 */}
+
+            {/* ── Task Banner relocated below Navbar ── */}
+            {linkedTasks.length > 0 && (
+              <ComposerTasks
+                key={activeContact.conversation_id || activeContact.id}
+                tasks={linkedTasks}
+                onDetails={task => handleOpenTaskDrawer(task)}
+                onTerminal={task => handleOpenTaskDrawer(task, 'terminal')}
+              />
+            )}
+
+            {/* ── Main Chat Stream (WhatsApp/Telegram Style) ── */}
+            <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
+              <div
+                ref={messageListRef}
+                onScroll={handleScroll}
+                onClick={handleMessageContainerClick}
+                className="inbox-message-list wa-conversation calm-conversation min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 sm:px-6 sm:py-4 space-y-2"
+              >
+                <div className="calm-stream-constraint max-w-[75ch] mx-auto w-full space-y-2 pb-4">
+              {messages.length === 0 && loading && (
+                <div className="py-8 px-4 space-y-4 max-w-lg mx-auto animate-pulse" data-testid="chat-loading-skeleton">
+                  <div className="flex gap-3 items-start">
+                    <div className="h-8 w-8 rounded-full bg-muted/60 shrink-0" />
+                    <div className="space-y-2 flex-1">
+                      <div className="h-3 w-24 rounded bg-muted/60" />
+                      <div className="h-14 w-3/4 rounded-2xl bg-muted/40" />
+                    </div>
+                  </div>
+                  <div className="flex gap-3 items-start justify-end">
+                    <div className="space-y-2 flex-1 flex flex-col items-end">
+                      <div className="h-3 w-20 rounded bg-muted/60" />
+                      <div className="h-10 w-2/3 rounded-2xl bg-muted/40" />
+                    </div>
+                    <div className="h-8 w-8 rounded-full bg-muted/60 shrink-0" />
+                  </div>
+                  <div className="flex gap-3 items-start">
+                    <div className="h-8 w-8 rounded-full bg-muted/60 shrink-0" />
+                    <div className="space-y-2 flex-1">
+                      <div className="h-3 w-32 rounded bg-muted/60" />
+                      <div className="h-16 w-5/6 rounded-2xl bg-muted/40" />
+                    </div>
+                  </div>
+                </div>
+              )}
+              {messages.length === 0 && !loading && (
+                <div className="flex flex-col items-center justify-center py-10 px-4 text-center text-muted-foreground space-y-3 max-w-sm mx-auto">
+                  {activeContact?.type === 'customer' ? (
+                    <>
+                      <div className="relative">
+                        <div data-avatar="true" className="h-12 w-12 rounded-full bg-secondary flex items-center justify-center text-base font-semibold border border-border shadow-xs select-none">
+                          {activeContact.avatar && activeContact.avatar !== '👤' ? (
+                            activeContact.avatar.startsWith('http') || activeContact.avatar.startsWith('/') ? (
+                              <img src={activeContact.avatar} alt="" className="h-full w-full object-cover rounded-full" />
+                            ) : (
+                              <span>{activeContact.avatar}</span>
+                            )
+                          ) : getContactInitials(activeContact.name) ? (
+                            <span className="tracking-wide select-none">{getContactInitials(activeContact.name)}</span>
+                          ) : (
+                            <User className="h-6 w-6 text-muted-foreground" />
+                          )}
+                        </div>
+                        {activeContact.is_online && (
+                          <span
+                            className="absolute bottom-0 right-0 block h-3 w-3 rounded-full bg-emerald-500 ring-2 ring-background"
+                            title={t('Online on website')}
+                          />
+                        )}
+                      </div>
+                      <div className="space-y-1">
+                        <p className="text-sm font-semibold text-foreground">
+                          {activeContact.is_online
+                            ? `${activeContact.name} ${t('is online right now')}`
+                            : activeContact.name}
+                        </p>
+                        {activeContact.page_title || activeContact.current_url || activeContact.product ? (
+                          <p className="text-xs text-muted-foreground inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-muted/60 border border-border/40">
+                            <span className="truncate max-w-[240px]">
+                              {activeContact.page_title || activeContact.current_url || activeContact.product}
+                            </span>
+                          </p>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">
+                            {t('No messages with this contact yet.')}
+                          </p>
+                        )}
+                      </div>
+                      <p className="text-xs text-muted-foreground/80">
+                        {t('Send a greeting to start a proactive chat with this visitor.')}
+                      </p>
+                      {/* Quick proactive greetings */}
+                      <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInputMessage(t('Hello! Anything we can help you with today?'))
+                            textareaRef.current?.focus()
+                          }}
+                          className="px-2.5 py-1 text-xs rounded-lg border border-border bg-background hover:bg-accent hover:text-accent-foreground transition active:scale-95"
+                        >
+                          👋 {t('Say hello')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInputMessage(t('Hi there! Looking for specific information or need help?'))
+                            textareaRef.current?.focus()
+                          }}
+                          className="px-2.5 py-1 text-xs rounded-lg border border-border bg-background hover:bg-accent hover:text-accent-foreground transition active:scale-95"
+                        >
+                          💬 {t('Offer assistance')}
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div data-avatar="true" className="h-12 w-12 rounded-full bg-secondary flex items-center justify-center text-lg border border-border/50 shadow-2xs">
+                        <Bot className="h-6 w-6 text-muted-foreground" />
+                      </div>
+                      <div className="space-y-1">
+                        <p className="text-sm font-semibold text-foreground">
+                          {activeContact?.name || t('Cuan Assistant')}
+                        </p>
+                        <p className="text-xs text-muted-foreground">
+                          {t('Sampaikan kebutuhan operasional atau pilih contoh tugas di bawah:')}
+                        </p>
+                      </div>
+                      <div data-testid="agent-prompt-starters" className="flex flex-wrap justify-center gap-1.5 pt-1 max-w-md">
+                        {[
+                          {
+                            emoji: '🎯',
+                            label: t('Analisis CRM & Draf Broadcast'),
+                            text: t('Tolong analisis segmen kontak pelanggan CRM dan siapkan draf email broadcast promosi yang relevan.'),
+                          },
+                          {
+                            emoji: '🛠️',
+                            label: t('Webhook & Bot WhatsApp'),
+                            text: t('Tolong hubungkan webhook form order ke bot WhatsApp notifikasi admin.'),
+                          },
+                          {
+                            emoji: '⚡',
+                            label: t('Kesehatan Server & Antrean'),
+                            text: t('Tolong periksa status kesehatan daemon runner, antrean tugas yang berjalan, dan metrik sistem VPS saat ini.'),
+                          },
+                          {
+                            emoji: '📋',
+                            label: t('Fitur Baru & Kriteria Selesai (DoD)'),
+                            text: t('Saya ingin membuat peningkatan fitur baru di project. Tolong pelajari codebase, buatkan Approval Card dengan rencana kerja dan kriteria pengujian (DoD) sebelum eksekusi.'),
+                          },
+                        ].map((item) => (
+                          <button
+                            key={item.label}
+                            type="button"
+                            data-testid="starter-chip"
+                            onClick={() => {
+                              setInputMessage(item.text)
+                              textareaRef.current?.focus()
+                            }}
+                            className="px-2.5 py-1 text-xs rounded-lg border border-border/60 bg-muted/20 hover:bg-muted/50 text-foreground transition active:scale-95 text-left inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <span>{item.emoji}</span>
+                            <span>{item.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {hasMoreOlder && (
+                <div className="flex justify-center py-2">
+                  <button
+                    type="button"
+                    disabled={loadingOlder}
+                    className="min-h-11 rounded-md border border-border bg-card px-4 py-2 text-xs font-medium text-foreground hover:bg-muted active:scale-95 transition-all inline-flex items-center gap-2 shadow-sm disabled:opacity-50"
+                    onClick={loadOlderMessages}
+                  >
+                    {loadingOlder && <RefreshCw className="h-3.5 w-3.5 animate-spin" />}
+                    <span>
+                      {loadingOlder
+                        ? t('Loading older messages…')
+                        : t('Load older messages')}
+                    </span>
+                  </button>
+                </div>
+              )}
+              {renderedMessages}
 
               {sendError && (
                 <div
@@ -2029,15 +2880,15 @@ export function InboxView({
                     </span>
                     <div className="flex items-center gap-1 ml-1 shrink-0">
                       <span
-                        className="h-1.5 w-1.5 rounded-full bg-primary/70 animate-bounce"
+                        className="h-1.5 w-1.5 rounded-full typing-dot bg-primary/70 animate-bounce"
                         style={{ animationDelay: '0ms' }}
                       />
                       <span
-                        className="h-1.5 w-1.5 rounded-full bg-primary/70 animate-bounce"
+                        className="h-1.5 w-1.5 rounded-full typing-dot bg-primary/70 animate-bounce"
                         style={{ animationDelay: '150ms' }}
                       />
                       <span
-                        className="h-1.5 w-1.5 rounded-full bg-primary/70 animate-bounce"
+                        className="h-1.5 w-1.5 rounded-full typing-dot bg-primary/70 animate-bounce"
                         style={{ animationDelay: '300ms' }}
                       />
                     </div>
@@ -2116,21 +2967,39 @@ export function InboxView({
               }}
               onDragOver={uploads.onDragOver}
             >
-              <div className="mx-auto max-w-[75ch] bg-transparent">
-                <AttachmentPreviews uploads={uploads} disabled={sending} internal={activeContact.type === 'customer' && isWhisper} />
-                <ComposerTasks
-                  key={activeContact.conversation_id || activeContact.id}
-                  tasks={linkedTasks}
-                  onDetails={task => handleOpenTaskDrawer(task)}
-                  onTerminal={task => handleOpenTaskDrawer(task, 'terminal')}
-                  modes={activeContact.type === 'customer' && isWhisper ? (
-                    <div className="flex items-center gap-1.5 py-1 px-1 text-xs text-amber-600 dark:text-amber-400 font-medium animate-in fade-in duration-150">
-                      <Lock className="h-3 w-3 shrink-0" />
-                      <span>{detectedMention && detectedMention !== '@cuan' ? `${t('Whisper AI:')} ${detectedMention}` : t('Whisper @cuan')}</span>
-                      <span className="text-[11px] text-muted-foreground font-normal">({t('Internal · Invisible to visitor')})</span>
+              <div className="calm-stream-constraint max-w-[75ch] mx-auto w-full bg-transparent">
+                {/* ── Archived / Resolved Banner ── */}
+                {isResolved && (
+                  <div
+                    data-testid="conversation-resolved-banner"
+                    className="mx-auto mb-2 flex items-center justify-between gap-3 rounded-xl border border-border/40 bg-muted/20 px-3.5 py-2 backdrop-blur-xs transition-colors"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                      <span className="text-xs text-muted-foreground truncate">
+                        {t('Percakapan telah tuntas dan diarsipkan. Ketik pesan untuk membuka kembali.')}
+                      </span>
                     </div>
-                  ) : undefined}
-                />
+                    <button
+                      type="button"
+                      data-testid="reopen-conversation-button"
+                      disabled={resolving}
+                      onClick={handleReopenConversation}
+                      className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      {resolving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Undo2 className="h-3.5 w-3.5" />}
+                      <span>{t('Buka kembali')}</span>
+                    </button>
+                  </div>
+                )}
+                <AttachmentPreviews uploads={uploads} disabled={sending} internal={activeContact.type === 'customer' && isWhisper} />
+                {activeContact.type === 'customer' && isWhisper && (
+                  <div className="flex items-center gap-1.5 py-1 px-1 text-xs text-amber-600 dark:text-amber-400 font-medium animate-in fade-in duration-150">
+                    <Lock className="h-3 w-3 shrink-0" />
+                    <span>{detectedMention && detectedMention !== '@cuan' ? `${t('Whisper AI:')} ${detectedMention}` : t('Whisper @cuan')}</span>
+                    <span className="text-[11px] text-muted-foreground font-normal">({t('Internal · Invisible to visitor')})</span>
+                  </div>
+                )}
                 <Composer
                   id="compose-panel"
                   aria-description={activeContact.type === 'customer' ? (isWhisper ? t('Whisper @cuan') : t('Public reply')) : undefined}
@@ -2155,7 +3024,21 @@ export function InboxView({
                     aria-label={t('Message')}
                     rows={1}
                     value={inputMessage}
+                    onCompositionStart={() => {
+                      isComposingRef.current = true
+                    }}
+                    onCompositionEnd={(e) => {
+                      isComposingRef.current = false
+                      const val = (e.target as HTMLTextAreaElement).value
+                      unsentDrafts.current[activeConvRef.current] = val
+                      setInputMessage(val)
+                      autoResizeTextarea(e.target as HTMLTextAreaElement)
+                    }}
                     onChange={(e) => {
+                      if (sendError) {
+                        setSendError('')
+                        setRetryCount(0)
+                      }
                       unsentDrafts.current[activeConvRef.current] =
                         e.target.value
                       setInputMessage(e.target.value)
@@ -2260,6 +3143,76 @@ export function InboxView({
             }}
           />
         </Suspense>
+      )}
+
+      <ActionDialog
+        open={!!deletingMessage}
+        title={t('Delete message')}
+        busy={deletingBusy}
+        onClose={() => {
+          if (!deletingBusy) {
+            setDeletingMessage(null)
+            setDeleteError('')
+          }
+        }}
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-muted-foreground">
+            {t('This message will be permanently deleted from the conversation.')}
+          </p>
+          {deletingMessage && (
+            <p className="rounded-md bg-muted/50 px-3 py-2 text-xs text-foreground/80 line-clamp-3">
+              {deletingMessage.content || deletingMessage.message}
+            </p>
+          )}
+          {deleteError && (
+            <p role="alert" className="text-xs text-destructive">{deleteError}</p>
+          )}
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={deletingBusy}
+              onClick={() => {
+                setDeletingMessage(null)
+                setDeleteError('')
+              }}
+              className="btn-secondary min-h-9 px-3 py-1.5 text-sm"
+            >
+              {t('Cancel')}
+            </button>
+            <button
+              type="button"
+              disabled={deletingBusy}
+              onClick={() => void confirmDeleteMessage()}
+              data-confirm-delete-message
+              className="inline-flex min-h-9 items-center justify-center rounded-md bg-destructive px-3.5 py-1.5 text-sm font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50"
+            >
+              {t('Delete message')}
+            </button>
+          </div>
+        </div>
+      </ActionDialog>
+
+      {systemToast && (
+        <aside
+          role="status"
+          aria-live="polite"
+          data-testid="system-update-toast"
+          className="fixed inset-x-4 top-14 md:inset-x-auto md:top-5 md:left-1/2 md:-translate-x-1/2 z-50 mx-auto max-w-md md:w-max flex items-center gap-2.5 pl-3.5 pr-2 py-2.5 rounded-2xl bg-popover/95 backdrop-blur border border-border/50 shadow-md text-xs text-popover-foreground transition-all animate-in fade-in slide-in-from-top-2"
+        >
+          <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
+          <span className="flex-1 font-normal text-foreground/90 leading-snug">
+            {systemToast.message}
+          </span>
+          <button
+            type="button"
+            onClick={() => setSystemToast(null)}
+            className="p-1 rounded-full text-muted-foreground hover:text-foreground transition-colors shrink-0"
+            aria-label={t('Dismiss')}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </aside>
       )}
     </div>
   )

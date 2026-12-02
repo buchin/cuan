@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
+	"sync/atomic"
 	"time"
 
 	"github.com/buchin/cuan/internal/agent"
@@ -28,27 +28,29 @@ import (
 const DefaultExecutionOutputFormat = "stream-json"
 
 type activeAttempt struct {
-	attempt   *task.TaskAttempt
-	lane      string
-	cancel    context.CancelFunc
-	steerFunc func(prompt string) error
-	steerChan chan string
-	detached  bool
-	pid       int
+	attempt        *task.TaskAttempt
+	lane           string
+	cancel         context.CancelFunc
+	extendDeadline func(time.Time)
+	steerFunc      func(prompt string) error
+	steerChan      chan string
+	detached       bool
+	pid            int
+	lastActivity   atomic.Int64
 }
 
 type Runner struct {
-	completionMu     sync.Mutex
-	browserMu        sync.Mutex
+	completionMu         sync.Mutex
+	browserMu            sync.Mutex
 	browserEvidence      *task.VerificationRuntime
 	browserNextProbe     time.Time
 	browserLastFullProbe time.Time
 	browserProbing       bool
-	cfg              *config.Config
-	adapter          agent.Adapter
-	gitClient        *git.Client
-	httpClient       *http.Client
-	baseURL          string
+	cfg                  *config.Config
+	adapter              agent.Adapter
+	gitClient            *git.Client
+	httpClient           *http.Client
+	baseURL              string
 
 	// Multi-Lane Concurrency Mutexes (Pemisahan Mutex Runner)
 	gitDeployMu sync.Mutex   // Code lane: git operations, builds, deploys
@@ -69,6 +71,10 @@ type Runner struct {
 	// Detached Worker Registry & Launcher (Pola #1: Detached Worker Process)
 	registry *WorkerRegistry
 	launcher *DetachedLauncher
+
+	// Task Affinity for run-to-completion active task bundles (Implementer -> Verifier)
+	preferredTaskID string
+	preferredUntil  time.Time
 }
 
 func NewRunner(cfg *config.Config, adapter agent.Adapter, customHTTPClient ...*http.Client) *Runner {
@@ -172,6 +178,12 @@ func (r *Runner) RequestDrain(reason string) {
 	}
 }
 
+func (r *Runner) CancelDrain() {
+	if r.drainCoord != nil {
+		r.drainCoord.CancelDrain()
+	}
+}
+
 func (r *Runner) IsDraining() bool {
 	if r.drainCoord != nil {
 		return r.drainCoord.IsDraining()
@@ -257,9 +269,21 @@ func (r *Runner) Start(ctx context.Context) error {
 	// Immediate initial heartbeat (reports reconciled workers to renew leases)
 	r.sendHeartbeat(ctx, hostname)
 
-	// Heartbeat ticker (every 3 seconds)
-	heartbeatTicker := time.NewTicker(3 * time.Second)
-	defer heartbeatTicker.Stop()
+	// Heartbeat ticker runs in its own goroutine so long poll/claim operations cannot delay heartbeats.
+	hbDone := make(chan struct{})
+	go func() {
+		defer close(hbDone)
+		heartbeatTicker := time.NewTicker(3 * time.Second)
+		defer heartbeatTicker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-heartbeatTicker.C:
+				r.sendHeartbeat(ctx, hostname)
+			}
+		}
+	}()
 
 	// Queue poll ticker
 	pollTicker := time.NewTicker(r.cfg.RunnerInterval)
@@ -268,6 +292,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			<-hbDone
 			log.Printf("[Runner %s] Shutdown signaled, initiating graceful supervisor stop...", r.cfg.RunnerID)
 			r.RequestDrain("shutdown context canceled")
 
@@ -301,9 +326,6 @@ func (r *Runner) Start(ctx context.Context) error {
 
 			return nil
 
-		case <-heartbeatTicker.C:
-			r.sendHeartbeat(ctx, hostname)
-
 		case <-pollTicker.C:
 			r.pollAndExecute(ctx)
 		}
@@ -316,11 +338,18 @@ func (r *Runner) sendHeartbeat(ctx context.Context, hostname string) {
 
 	r.mu.Lock()
 	var attemptIDs []string
+	var activeProgressIDs []string
 	primaryAttemptID := ""
-	for attID := range r.activeAttempts {
+	idleWindow := task.ProgressIdleTimeout()
+	for attID, act := range r.activeAttempts {
 		attemptIDs = append(attemptIDs, attID)
 		if primaryAttemptID == "" {
 			primaryAttemptID = attID
+		}
+		if act != nil {
+			if last := act.lastActivity.Load(); last > 0 && time.Since(time.Unix(0, last)) < idleWindow {
+				activeProgressIDs = append(activeProgressIDs, attID)
+			}
 		}
 	}
 	if primaryAttemptID == "" && r.currentAttempt != nil {
@@ -345,18 +374,18 @@ func (r *Runner) sendHeartbeat(ctx context.Context, hostname string) {
 		}
 	}
 	reqPayload := HeartbeatRequest{
-		BrowserRuntime:        r.browserRuntimeEvidence(ctx),
-		DependencyPreparation: r.phpPreparationEvidence(),
-		RunnerID:              r.cfg.RunnerID,
-		Hostname:              hostname,
-		SupportedAgents:       []string{r.adapter.Name()},
-		CurrentAttemptID:      primaryAttemptID,
-		ActiveAttemptIDs:      attemptIDs,
-		CPUPercent:            metrics.CPUPercent,
-		MemoryUsedBytes:       metrics.MemoryUsedBytes,
-		MemoryTotalBytes:      metrics.MemoryTotalBytes,
-		DiskUsedBytes:         metrics.DiskUsedBytes,
-		DiskTotalBytes:        metrics.DiskTotalBytes,
+		BrowserRuntime:           r.browserRuntimeEvidence(ctx),
+		DependencyPreparation:    r.phpPreparationEvidence(),
+		RunnerID:                 r.cfg.RunnerID,
+		Hostname:                 hostname,
+		CurrentAttemptID:         primaryAttemptID,
+		ActiveAttemptIDs:         attemptIDs,
+		ActiveProgressAttemptIDs: activeProgressIDs,
+		CPUPercent:               metrics.CPUPercent,
+		MemoryUsedBytes:          metrics.MemoryUsedBytes,
+		MemoryTotalBytes:         metrics.MemoryTotalBytes,
+		DiskUsedBytes:            metrics.DiskUsedBytes,
+		DiskTotalBytes:           metrics.DiskTotalBytes,
 	}
 
 	resp, err := r.doRequest(ctx, http.MethodPost, "/api/v1/runner/heartbeat", reqPayload)
@@ -390,8 +419,42 @@ func (r *Runner) sendHeartbeat(ctx context.Context, hostname string) {
 					}
 				}
 			}
+
+			// Apply activity-extended execution deadlines from server
+			if len(hbResp.ExtendedDeadlines) > 0 {
+				r.mu.Lock()
+				for attID, newDeadline := range hbResp.ExtendedDeadlines {
+					if act, ok := r.activeAttempts[attID]; ok && act != nil && act.extendDeadline != nil {
+						act.extendDeadline(newDeadline)
+					}
+				}
+				r.mu.Unlock()
+			}
 		}
 	}
+}
+
+func (r *Runner) recordAttemptActivity(attemptID string) {
+	if attemptID == "" {
+		return
+	}
+	r.mu.Lock()
+	act := r.activeAttempts[attemptID]
+	r.mu.Unlock()
+	if act != nil {
+		act.lastActivity.Store(time.Now().UnixNano())
+	}
+}
+
+func (r *Runner) setAttemptDeadlineExtender(attemptID string, fn func(time.Time)) {
+	if attemptID == "" {
+		return
+	}
+	r.mu.Lock()
+	if act := r.activeAttempts[attemptID]; act != nil {
+		act.extendDeadline = fn
+	}
+	r.mu.Unlock()
 }
 
 // SteerAttempt delivers an interactive steering prompt into the stdin of an active agent execution.
@@ -458,6 +521,10 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	if readCount < 4 {
 		availableLanes = append(availableLanes, task.ExecutionCategoryReadOnly)
 	}
+	prefTaskID := ""
+	if r.preferredTaskID != "" && time.Now().Before(r.preferredUntil) {
+		prefTaskID = r.preferredTaskID
+	}
 	r.mu.Unlock()
 
 	if len(availableLanes) == 0 {
@@ -465,6 +532,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	}
 
 	claimReq := ClaimTaskRequest{
+		PreferredTaskID:                  prefTaskID,
 		SupportsNativeRelease:            r.cfg.RunnerNativeRelease,
 		SupportsNativeVisualVerification: true,
 		SupportsCurrentOutcomeInspection: true,
@@ -473,7 +541,6 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 		SupportsLiveInspection:           true,
 		SupportsVerificationFinalization: true,
 		RunnerID:                         r.cfg.RunnerID,
-		SupportedAgents:                  []string{r.adapter.Name()},
 		AvailableLanes:                   availableLanes,
 	}
 
@@ -499,6 +566,18 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	}
 
 	log.Printf("[Runner %s] Claimed %s task attempt %s (Task: '%s')", r.cfg.RunnerID, lane, claimResp.Attempt.ID, claimResp.Task.Title)
+
+	r.mu.Lock()
+	if claimResp.Task != nil {
+		if claimResp.Task.ID == r.preferredTaskID {
+			// Kept full affinity on active task bundle, extend window
+			r.preferredUntil = time.Now().Add(15 * time.Minute)
+		} else {
+			r.preferredTaskID = claimResp.Task.ID
+			r.preferredUntil = time.Now().Add(15 * time.Minute)
+		}
+	}
+	r.mu.Unlock()
 
 	// Acquire specific lane mutex:
 	// - code: git deployment mutex (build/git isolated)
@@ -545,12 +624,14 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	if r.activeAttempts == nil {
 		r.activeAttempts = make(map[string]*activeAttempt)
 	}
-	r.activeAttempts[claimResp.Attempt.ID] = &activeAttempt{
+	act := &activeAttempt{
 		attempt:   claimResp.Attempt,
 		lane:      lane,
 		cancel:    cancelFunc,
 		steerChan: steerChan,
 	}
+	act.lastActivity.Store(time.Now().UnixNano())
+	r.activeAttempts[claimResp.Attempt.ID] = act
 	r.currentAttempt = claimResp.Attempt
 	r.cancelAttempt = cancelFunc
 	r.mu.Unlock()
@@ -568,6 +649,10 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 			}
 
 			r.mu.Lock()
+			if claim.Task != nil {
+				r.preferredTaskID = claim.Task.ID
+				r.preferredUntil = time.Now().Add(15 * time.Minute)
+			}
 			delete(r.activeAttempts, claim.Attempt.ID)
 			if r.currentAttempt != nil && r.currentAttempt.ID == claim.Attempt.ID {
 				r.currentAttempt = nil
@@ -591,6 +676,11 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	}(claimResp, lane)
 }
 
+// CancelCurrentExecution terminates all actively running attempts on this runner.
+func (r *Runner) CancelCurrentExecution() {
+	r.cancelCurrentExecution()
+}
+
 func (r *Runner) cancelCurrentExecution() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -602,10 +692,14 @@ func (r *Runner) cancelCurrentExecution() {
 			act.cancel()
 		}
 		if act.pid > 0 {
-			_ = syscall.Kill(-act.pid, syscall.SIGTERM)
-			_ = syscall.Kill(act.pid, syscall.SIGTERM)
+			terminal.TerminateProcessGroup(act.pid)
 		}
 	}
+}
+
+// CancelSpecificAttempt cancels and terminates a specific attempt by ID.
+func (r *Runner) CancelSpecificAttempt(attemptID string) {
+	r.cancelSpecificAttempt(attemptID)
 }
 
 func (r *Runner) cancelSpecificAttempt(attemptID string) {
@@ -616,14 +710,12 @@ func (r *Runner) cancelSpecificAttempt(attemptID string) {
 			act.cancel()
 		}
 		if act.pid > 0 {
-			_ = syscall.Kill(-act.pid, syscall.SIGTERM)
-			_ = syscall.Kill(act.pid, syscall.SIGTERM)
+			terminal.TerminateProcessGroup(act.pid)
 		}
 	}
 	if r.registry != nil {
 		if rec, err := r.registry.Get(attemptID); err == nil && rec != nil && rec.PID > 0 {
-			_ = syscall.Kill(-rec.PID, syscall.SIGTERM)
-			_ = syscall.Kill(rec.PID, syscall.SIGTERM)
+			terminal.TerminateProcessGroup(rec.PID)
 		}
 	}
 }
@@ -654,4 +746,3 @@ func (r *Runner) doRequest(ctx context.Context, method, path string, body interf
 
 	return r.httpClient.Do(req)
 }
-

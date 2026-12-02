@@ -81,6 +81,7 @@ export function SlideDrawer({
     <dialog
       ref={dialogRef}
       aria-modal="true"
+      data-slide-drawer
       data-testid={dataTestId}
       aria-label={ariaLabel || (typeof title === "string" ? title : "Slide Drawer")}
       onKeyDown={(e) => {
@@ -112,6 +113,8 @@ export function SlideDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close drawer"
+            data-testid={dataTestId === "composer-tasks-drawer" ? "composer-tasks-collapse" : dataTestId ? `${dataTestId}-close` : "slide-drawer-close"}
+            data-drawer-close
             className="rounded-md p-2 text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring min-h-11 min-w-11 flex items-center justify-center"
           >
             <X className="h-4 w-4" />
@@ -124,7 +127,7 @@ export function SlideDrawer({
         onScroll={onBodyScroll}
         data-drawer-scroll
         className={cn(
-          "flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5 min-w-0 focus:outline-none",
+          "flex-1 min-h-0 overflow-y-auto overscroll-contain scroll-pb-2 px-4 py-4 sm:px-6 sm:py-5 min-w-0 focus:outline-none",
           contentClassName
         )}
       >

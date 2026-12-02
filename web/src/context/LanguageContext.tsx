@@ -55,6 +55,17 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
           /* Preference still works in this tab. */
         }
         setValue(next)
+        if (typeof window !== 'undefined' && localStorage.getItem('cuan_token')) {
+          const nextLocale = next === 'auto' ? resolveLanguage(next, languages) : next
+          fetch('/api/v1/profile', {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${localStorage.getItem('cuan_token')}`,
+            },
+            body: JSON.stringify({ locale: nextLocale }),
+          }).catch(() => {})
+        }
       },
       t: (text: string) => {
         const dict = dictionaries[language]
@@ -66,6 +77,19 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     }),
     [preference, language],
   )
+  useEffect(() => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('cuan_token') : ''
+    if (token) {
+      fetch('/api/v1/profile', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ locale: language }),
+      }).catch(() => {})
+    }
+  }, [language])
   useEffect(() => {
     document.documentElement.lang = language
   }, [language])

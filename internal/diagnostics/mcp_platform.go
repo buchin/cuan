@@ -19,9 +19,16 @@ import (
 )
 
 var (
-	platformDB     *sql.DB
-	platformDBOnce sync.Once
+	platformDB         *sql.DB
+	platformDBOnce     sync.Once
+	platformDBDisabled bool
 )
+
+// DisablePlatformDB prevents fallback to ambient DATABASE_URL or host .env files.
+func DisablePlatformDB() {
+	platformDBDisabled = true
+	platformDB = nil
+}
 
 // SetPlatformDB allows injecting a database connection for tests or custom environments.
 func SetPlatformDB(db *sql.DB) {
@@ -29,44 +36,50 @@ func SetPlatformDB(db *sql.DB) {
 }
 
 func getPlatformDB() *sql.DB {
+	if platformDBDisabled {
+		return nil
+	}
 	platformDBOnce.Do(func() {
 		if platformDB != nil {
 			return
 		}
-		dbURL := os.Getenv("DATABASE_URL")
-		if dbURL == "" {
-			for _, envPath := range []string{
-				".env",
-				"/opt/cuan/.env",
-				"/opt/cuan/current/.env",
-			} {
-				if data, err := os.ReadFile(envPath); err == nil {
-					for _, line := range strings.Split(string(data), "\n") {
-						line = strings.TrimSpace(line)
-						if strings.HasPrefix(line, "DATABASE_URL=") {
-							dbURL = strings.TrimPrefix(line, "DATABASE_URL=")
-							dbURL = strings.Trim(dbURL, "\"'")
-							break
+		var candidates []string
+		if envURL := os.Getenv("DATABASE_URL"); envURL != "" {
+			candidates = append(candidates, envURL)
+		}
+		for _, envPath := range []string{
+			"/opt/cuan/.env",
+			"/opt/cuan/current/.env",
+			".env",
+		} {
+			if data, err := os.ReadFile(envPath); err == nil {
+				for _, line := range strings.Split(string(data), "\n") {
+					line = strings.TrimSpace(line)
+					if strings.HasPrefix(line, "DATABASE_URL=") {
+						u := strings.Trim(strings.TrimPrefix(line, "DATABASE_URL="), "\"'")
+						if u != "" {
+							candidates = append(candidates, u)
 						}
-					}
-					if dbURL != "" {
 						break
 					}
 				}
 			}
 		}
-		if dbURL == "" {
-			dbURL = "postgres://cuan:cuan@localhost:5432/cuan?sslmode=disable"
-		}
+		candidates = append(candidates, "postgres://cuan:cuan@localhost:5432/cuan?sslmode=disable")
 
-		conn, err := sql.Open("pgx", dbURL)
-		if err != nil {
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if err := conn.PingContext(ctx); err == nil {
-			platformDB = conn
+		for _, candidate := range candidates {
+			conn, err := sql.Open("pgx", candidate)
+			if err != nil {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			err = conn.PingContext(ctx)
+			cancel()
+			if err == nil {
+				platformDB = conn
+				return
+			}
+			conn.Close()
 		}
 	})
 	return platformDB
@@ -190,57 +203,106 @@ type TaskSummary struct {
 	UpdatedAt    string   `json:"updated_at"`
 }
 
-// ListTasks lists tasks with optional project and status filters.
+// ListTasksOptions configures filtering, pagination, and verbosity for ListTasksWithOptions.
+type ListTasksOptions struct {
+	ProjectID string
+	Status    string
+	Limit     int
+	Offset    int
+	Full      bool
+}
+
+// GetTaskOptions configures verbosity for GetTaskWithOptions.
+type GetTaskOptions struct {
+	Full bool
+}
+
+// ListTasks lists tasks with optional project and status filters using compact defaults.
 func ListTasks(ctx context.Context, projectID, status string, limit int) (any, error) {
+	return ListTasksWithOptions(ctx, ListTasksOptions{
+		ProjectID: projectID,
+		Status:    status,
+		Limit:     limit,
+	})
+}
+
+// ListTasksWithOptions lists tasks with optional project, status, pagination, and full-payload options.
+func ListTasksWithOptions(ctx context.Context, opts ListTasksOptions) (any, error) {
+	limit := opts.Limit
 	if limit <= 0 {
 		limit = 20
 	} else if limit > 100 {
 		limit = 100
 	}
+	offset := opts.Offset
+	if offset < 0 {
+		offset = 0
+	}
 	// A configured Owner endpoint is authoritative. Do not replace a remote
 	// failure with local database contents or a fabricated empty task board.
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
-		tasks, err := client.ListTasks(ctx, projectID, status, limit)
+		page, err := client.ListTasksPage(ctx, opts.ProjectID, opts.Status, limit, offset)
 		if err != nil {
 			return nil, fmt.Errorf("Cuan connection unavailable; task list could not be confirmed")
 		}
-		if limit > 0 && len(tasks) > limit {
-			tasks = tasks[:limit]
-		}
-		for _, item := range tasks {
+		tasks := page.Tasks
+		for i, item := range tasks {
 			redactTaskDiagnostic(item)
+			if !opts.Full {
+				tasks[i] = compactTaskListItem(item)
+			}
 		}
-		return map[string]any{"tasks": tasks, "total": len(tasks)}, nil
+		res := map[string]any{
+			"tasks":       tasks,
+			"total":       len(tasks),
+			"total_count": page.TotalCount,
+			"limit":       limit,
+			"offset":      offset,
+			"has_more":    page.HasMore,
+			"compact":     !opts.Full,
+		}
+		if page.NextOffset != nil {
+			res["next_offset"] = *page.NextOffset
+		}
+		return res, nil
 	}
 	db := getPlatformDB()
 	if db == nil {
 		return nil, fmt.Errorf("Configure a Cuan connection before reading tasks")
 	}
 
-	query := "SELECT id, project_id, title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks WHERE 1=1"
+	whereClause := " WHERE 1=1"
 	args := []any{}
 	argIdx := 1
 
-	if projectID != "" {
-		query += fmt.Sprintf(" AND (project_id = $%d OR project_id IN (SELECT id FROM projects WHERE LOWER(name) = LOWER($%d)))", argIdx, argIdx)
-		args = append(args, projectID)
+	if opts.ProjectID != "" {
+		whereClause += fmt.Sprintf(" AND (project_id = $%d OR project_id IN (SELECT id FROM projects WHERE LOWER(name) = LOWER($%d)))", argIdx, argIdx)
+		args = append(args, opts.ProjectID)
 		argIdx++
 	}
-	if status != "" {
-		query += fmt.Sprintf(" AND status = $%d", argIdx)
-		args = append(args, status)
+	if opts.Status != "" {
+		whereClause += fmt.Sprintf(" AND status = $%d", argIdx)
+		args = append(args, opts.Status)
 		argIdx++
 	}
-	query += fmt.Sprintf(" ORDER BY updated_at DESC LIMIT $%d", argIdx)
-	args = append(args, limit)
 
-	rows, err := db.QueryContext(ctx, query, args...)
+	var totalCount int
+	countQuery := "SELECT COUNT(*) FROM tasks" + whereClause
+	if err := db.QueryRowContext(ctx, countQuery, args...).Scan(&totalCount); err != nil {
+		return nil, fmt.Errorf("count tasks: %w", err)
+	}
+
+	query := "SELECT id, project_id, title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks" + whereClause
+	query += fmt.Sprintf(" ORDER BY updated_at DESC LIMIT $%d OFFSET $%d", argIdx, argIdx+1)
+	queryArgs := append(append([]any{}, args...), limit, offset)
+
+	rows, err := db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("query tasks: %w", err)
 	}
 	defer rows.Close()
 
-	var tasks []TaskSummary
+	var fullTasks []TaskSummary
 	for rows.Next() {
 		var t TaskSummary
 		var dodRaw []byte
@@ -265,23 +327,47 @@ func ListTasks(ctx context.Context, projectID, status string, limit int) (any, e
 		t.CreatedAt = createdAt.Format(time.RFC3339)
 		redactTaskSummary(&t)
 		t.UpdatedAt = updatedAt.Format(time.RFC3339)
-		tasks = append(tasks, t)
+		fullTasks = append(fullTasks, t)
 	}
-	if tasks == nil {
-		tasks = []TaskSummary{}
+	if fullTasks == nil {
+		fullTasks = []TaskSummary{}
 	}
-	if limit > 0 && len(tasks) > limit {
-		tasks = tasks[:limit]
+	if limit > 0 && len(fullTasks) > limit {
+		fullTasks = fullTasks[:limit]
 	}
 
-	return map[string]any{
-		"tasks": tasks,
-		"total": len(tasks),
-	}, nil
+	hasMore := offset+len(fullTasks) < totalCount
+	res := map[string]any{
+		"total":       len(fullTasks),
+		"total_count": totalCount,
+		"limit":       limit,
+		"offset":      offset,
+		"has_more":    hasMore,
+		"compact":     !opts.Full,
+	}
+	if hasMore {
+		res["next_offset"] = offset + len(fullTasks)
+	}
+	if opts.Full {
+		res["tasks"] = fullTasks
+	} else {
+		compactTasks := make([]map[string]any, 0, len(fullTasks))
+		for _, t := range fullTasks {
+			compactTasks = append(compactTasks, compactTaskSummaryItem(t))
+		}
+		res["tasks"] = compactTasks
+	}
+
+	return res, nil
 }
 
-// GetTask returns details of a single task.
+// GetTask returns details of a single task using compact defaults.
 func GetTask(ctx context.Context, taskID string) (any, error) {
+	return GetTaskWithOptions(ctx, taskID, GetTaskOptions{})
+}
+
+// GetTaskWithOptions returns details of a single task, compacted by default or full when opts.Full is true.
+func GetTaskWithOptions(ctx context.Context, taskID string, opts GetTaskOptions) (any, error) {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
 		return nil, fmt.Errorf("task_id is required")
@@ -292,6 +378,9 @@ func GetTask(ctx context.Context, taskID string) (any, error) {
 			return nil, fmt.Errorf("Cuan connection unavailable; task state could not be confirmed")
 		}
 		redactTaskDiagnostic(result)
+		if !opts.Full {
+			return compactTaskDetail(result), nil
+		}
 		return result, nil
 	}
 	db := getPlatformDB()
@@ -364,10 +453,280 @@ func GetTask(ctx context.Context, taskID string) (any, error) {
 		}
 	}
 
-	return map[string]any{
+	res := map[string]any{
 		"task":     t,
 		"attempts": attempts,
-	}, nil
+	}
+	if !opts.Full {
+		return compactTaskDetail(res), nil
+	}
+	return res, nil
+}
+
+const (
+	compactListSummaryMaxChars      = 240
+	compactDetailInstructionsMax    = 600
+	compactDetailSummaryMax         = 500
+	compactDetailCompleteNoteMax    = 800
+	compactDetailProgressMax        = 500
+	compactDetailDiffTestMax        = 500
+	compactDetailDoDEvidenceMax     = 200
+	compactDetailAttemptErrMax      = 300
+	compactDetailActivityMsgMax     = 200
+	compactDetailMaxAttempts        = 3
+	compactDetailMaxActivities      = 5
+)
+
+func truncateDiagnosticText(s string, maxChars int) (string, bool) {
+	if maxChars <= 0 || s == "" {
+		return s, false
+	}
+	runes := []rune(s)
+	if len(runes) <= maxChars {
+		return s, false
+	}
+	if maxChars < 80 {
+		return string(runes[:maxChars]) + "...", true
+	}
+	const marker = "\n... (truncated) ...\n"
+	headLen := (maxChars - len([]rune(marker))) / 2
+	tailLen := maxChars - len([]rune(marker)) - headLen
+	if headLen < 1 || tailLen < 1 {
+		return string(runes[:maxChars]) + "...", true
+	}
+	return string(runes[:headLen]) + marker + string(runes[len(runes)-tailLen:]), true
+}
+
+func compactTaskAttempt(raw map[string]any) (map[string]any, bool) {
+	if raw == nil {
+		return nil, false
+	}
+	out := map[string]any{}
+	for _, key := range []string{"id", "status", "attempt_number", "runner_id", "agent_name", "exit_code", "started_at", "finished_at"} {
+		if val, ok := raw[key]; ok && val != nil && val != "" {
+			out[key] = val
+		}
+	}
+	truncated := false
+	if errMsg, ok := raw["error_message"].(string); ok && errMsg != "" {
+		trimmed, didTrunc := truncateDiagnosticText(errMsg, compactDetailAttemptErrMax)
+		out["error_message"] = trimmed
+		truncated = didTrunc
+	}
+	return out, truncated
+}
+
+func compactTaskListItem(item map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, key := range []string{"id", "project_id", "project_name", "title", "status", "priority", "assigned_agent", "review_state", "created_at", "updated_at"} {
+		if val, ok := item[key]; ok && val != nil && val != "" {
+			out[key] = val
+		}
+	}
+	if summary, ok := item["summary"].(string); ok && summary != "" {
+		out["summary"], _ = truncateDiagnosticText(summary, compactListSummaryMaxChars)
+	}
+	if la, ok := item["latest_attempt"].(map[string]any); ok && la != nil {
+		compactedLA, _ := compactTaskAttempt(la)
+		out["latest_attempt"] = compactedLA
+	}
+	return out
+}
+
+func compactTaskSummaryItem(t TaskSummary) map[string]any {
+	out := map[string]any{
+		"id":         t.ID,
+		"project_id": t.ProjectID,
+		"title":      t.Title,
+		"status":     t.Status,
+		"priority":   t.Priority,
+		"created_at": t.CreatedAt,
+		"updated_at": t.UpdatedAt,
+	}
+	if t.Summary != "" {
+		out["summary"], _ = truncateDiagnosticText(t.Summary, compactListSummaryMaxChars)
+	}
+	return out
+}
+
+func compactTaskDetail(result map[string]any) map[string]any {
+	if result == nil {
+		return nil
+	}
+	if _, hasErr := result["error"]; hasErr {
+		return result
+	}
+
+	// Normalize DB fallback shape {"task": TaskSummary|map, "attempts": ...}
+	src := result
+	if nestedTask, ok := result["task"]; ok && nestedTask != nil {
+		flat := map[string]any{}
+		switch t := nestedTask.(type) {
+		case TaskSummary:
+			flat["id"] = t.ID
+			flat["project_id"] = t.ProjectID
+			flat["title"] = t.Title
+			flat["instructions"] = t.Instructions
+			flat["status"] = t.Status
+			flat["priority"] = t.Priority
+			flat["summary"] = t.Summary
+			flat["complete_note"] = t.CompleteNote
+			flat["dod_checklist"] = t.DoDChecklist
+			flat["created_at"] = t.CreatedAt
+			flat["updated_at"] = t.UpdatedAt
+		case map[string]any:
+			for k, v := range t {
+				flat[k] = v
+			}
+		}
+		if attempts, ok := result["attempts"]; ok {
+			flat["attempts"] = attempts
+		}
+		src = flat
+	}
+
+	out := map[string]any{
+		"compact": true,
+	}
+	truncated := false
+
+	for _, key := range []string{
+		"id", "project_id", "project_ids", "project_name", "title",
+		"status", "priority", "execution_category", "assigned_agent",
+		"branch_name", "pr_url", "pr_number", "commit_sha",
+		"result_kind", "review_state", "review_finding", "review_action",
+		"created_at", "updated_at", "completed_at",
+	} {
+		if val, ok := src[key]; ok && val != nil && val != "" {
+			out[key] = val
+		}
+	}
+
+	textLimits := []struct {
+		key string
+		max int
+	}{
+		{"instructions", compactDetailInstructionsMax},
+		{"summary", compactDetailSummaryMax},
+		{"complete_note", compactDetailCompleteNoteMax},
+		{"latest_progress", compactDetailProgressMax},
+		{"diff_summary", compactDetailDiffTestMax},
+		{"test_summary", compactDetailDiffTestMax},
+	}
+	for _, spec := range textLimits {
+		if val, ok := src[spec.key].(string); ok && val != "" {
+			trimmed, didTrunc := truncateDiagnosticText(val, spec.max)
+			out[spec.key] = trimmed
+			if didTrunc {
+				truncated = true
+			}
+		}
+	}
+
+	if la, ok := src["latest_attempt"].(map[string]any); ok && la != nil {
+		compactedLA, didTrunc := compactTaskAttempt(la)
+		out["latest_attempt"] = compactedLA
+		if didTrunc {
+			truncated = true
+		}
+	}
+
+	if dodRaw, ok := src["dod_checklist"]; ok && dodRaw != nil {
+		switch items := dodRaw.(type) {
+		case []any:
+			compactedDoD := make([]any, 0, len(items))
+			for _, item := range items {
+				if m, ok := item.(map[string]any); ok {
+					entry := map[string]any{}
+					if id, ok := m["id"]; ok && id != "" {
+						entry["id"] = id
+					}
+					if text, ok := m["text"]; ok {
+						entry["text"] = text
+					}
+					if completed, ok := m["completed"]; ok {
+						entry["completed"] = completed
+					}
+					if ev, ok := m["evidence"].(string); ok && ev != "" {
+						trimmedEv, didTrunc := truncateDiagnosticText(ev, compactDetailDoDEvidenceMax)
+						entry["evidence"] = trimmedEv
+						if didTrunc {
+							truncated = true
+						}
+					}
+					compactedDoD = append(compactedDoD, entry)
+				} else {
+					compactedDoD = append(compactedDoD, item)
+				}
+			}
+			out["dod_checklist"] = compactedDoD
+		case []string:
+			out["dod_checklist"] = items
+		}
+	}
+
+	if rawAttempts, ok := src["attempts"]; ok && rawAttempts != nil {
+		var attemptList []map[string]any
+		switch typed := rawAttempts.(type) {
+		case []any:
+			for _, a := range typed {
+				if m, ok := a.(map[string]any); ok {
+					attemptList = append(attemptList, m)
+				}
+			}
+		case []map[string]any:
+			attemptList = typed
+		}
+		if len(attemptList) > 0 {
+			if len(attemptList) > compactDetailMaxAttempts {
+				out["attempts_total"] = len(attemptList)
+				attemptList = attemptList[:compactDetailMaxAttempts]
+				truncated = true
+			}
+			compacted := make([]map[string]any, 0, len(attemptList))
+			for _, a := range attemptList {
+				ca, didTrunc := compactTaskAttempt(a)
+				compacted = append(compacted, ca)
+				if didTrunc {
+					truncated = true
+				}
+			}
+			out["attempts"] = compacted
+		}
+	}
+
+	if rawActivities, ok := src["activities"].([]any); ok && len(rawActivities) > 0 {
+		if len(rawActivities) > compactDetailMaxActivities {
+			out["activities_total"] = len(rawActivities)
+			rawActivities = rawActivities[len(rawActivities)-compactDetailMaxActivities:]
+			truncated = true
+		}
+		compacted := make([]map[string]any, 0, len(rawActivities))
+		for _, rawAct := range rawActivities {
+			if m, ok := rawAct.(map[string]any); ok {
+				entry := map[string]any{}
+				for _, k := range []string{"id", "activity_type", "author", "old_status", "new_status", "created_at"} {
+					if val, exists := m[k]; exists && val != nil && val != "" {
+						entry[k] = val
+					}
+				}
+				if msg, ok := m["message"].(string); ok && msg != "" {
+					trimmedMsg, didTrunc := truncateDiagnosticText(msg, compactDetailActivityMsgMax)
+					entry["message"] = trimmedMsg
+					if didTrunc {
+						truncated = true
+					}
+				}
+				compacted = append(compacted, entry)
+			}
+		}
+		out["activities"] = compacted
+	}
+
+	if truncated {
+		out["truncated"] = true
+	}
+	return out
 }
 
 // Diagnostic consumers need approved scope, not the frozen execution environment.
@@ -403,6 +762,11 @@ func redactTaskSummary(t *TaskSummary) {
 
 // CreateTaskDraft proposes or creates a new task draft for user approval or queueing.
 func CreateTaskDraft(ctx context.Context, projectID, title, instructions, priority string, dodChecklist []string) (any, error) {
+	return CreateTaskDraftWithRoom(ctx, projectID, title, instructions, priority, "", dodChecklist)
+}
+
+// CreateTaskDraftWithRoom proposes or creates a new task draft with an optional source room binding.
+func CreateTaskDraftWithRoom(ctx context.Context, projectID, title, instructions, priority, roomID string, dodChecklist []string) (any, error) {
 	if err := taskSessionOwnerWriteError(); err != nil {
 		return nil, err
 	}
@@ -419,8 +783,9 @@ func CreateTaskDraft(ctx context.Context, projectID, title, instructions, priori
 		priority = "normal"
 	}
 	projectID = strings.TrimSpace(projectID)
+	roomID = strings.TrimSpace(roomID)
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
-		created, err := client.CreateTask(ctx, projectID, title, instructions, priority, dodChecklist)
+		created, err := client.CreateTaskWithRoom(ctx, projectID, title, instructions, priority, roomID, dodChecklist)
 		if err != nil {
 			return nil, err
 		}
@@ -454,12 +819,22 @@ func CreateTaskDraft(ctx context.Context, projectID, title, instructions, priori
 	dodJSON, _ := json.Marshal(dodChecklist)
 
 	if db != nil && realProjectID != "" {
-		_, err := db.ExecContext(ctx,
-			"INSERT INTO tasks (id, project_id, title, instructions, status, priority, dod_checklist, created_at, updated_at) VALUES ($1, $2, $3, $4, 'backlog', $5, $6, NOW(), NOW())",
-			taskID, realProjectID, title, instructions, priority, dodJSON,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("insert task: %w", err)
+		if roomID != "" {
+			_, err := db.ExecContext(ctx,
+				"INSERT INTO tasks (id, project_id, title, instructions, status, priority, dod_checklist, source_room_id, created_at, updated_at) VALUES ($1, $2, $3, $4, 'backlog', $5, $6, $7, NOW(), NOW())",
+				taskID, realProjectID, title, instructions, priority, dodJSON, roomID,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("insert task: %w", err)
+			}
+		} else {
+			_, err := db.ExecContext(ctx,
+				"INSERT INTO tasks (id, project_id, title, instructions, status, priority, dod_checklist, created_at, updated_at) VALUES ($1, $2, $3, $4, 'backlog', $5, $6, NOW(), NOW())",
+				taskID, realProjectID, title, instructions, priority, dodJSON,
+			)
+			if err != nil {
+				return nil, fmt.Errorf("insert task: %w", err)
+			}
 		}
 	}
 
@@ -489,6 +864,9 @@ type InboxConversation struct {
 
 // ListInboxConversations lists customer chat sessions and project rooms.
 func ListInboxConversations(ctx context.Context, projectID string, limit int) (any, error) {
+	if boundTaskSession() {
+		return listTaskSessionConversations(ctx, projectID, limit)
+	}
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -508,15 +886,27 @@ func ListInboxConversations(ctx context.Context, projectID string, limit int) (a
 		}, nil
 	}
 
-	query := "SELECT id, project_id, title, topic, created_at, updated_at FROM project_rooms WHERE 1=1"
+	query := `
+		SELECT r.id, r.project_id, r.title, r.topic, r.created_at, r.updated_at,
+		       COALESCE(tc.total, 0), COALESCE(tc.active, 0)
+		FROM project_rooms r
+		LEFT JOIN (
+			SELECT source_room_id,
+			       COUNT(*) AS total,
+			       COUNT(CASE WHEN status NOT IN ('done', 'canceled', 'cancelled') THEN 1 END) AS active
+			FROM tasks
+			WHERE source_room_id IS NOT NULL
+			GROUP BY source_room_id
+		) tc ON tc.source_room_id = r.id
+		WHERE 1=1`
 	args := []any{}
 	argIdx := 1
 	if projectID != "" {
-		query += fmt.Sprintf(" AND (project_id = $%d OR project_id IN (SELECT id FROM projects WHERE LOWER(name) = LOWER($%d)))", argIdx, argIdx)
+		query += fmt.Sprintf(" AND (r.project_id = $%d OR r.project_id IN (SELECT id FROM projects WHERE LOWER(name) = LOWER($%d)))", argIdx, argIdx)
 		args = append(args, projectID)
 		argIdx++
 	}
-	query += fmt.Sprintf(" ORDER BY updated_at DESC LIMIT $%d", argIdx)
+	query += fmt.Sprintf(" ORDER BY r.updated_at DESC LIMIT $%d", argIdx)
 	args = append(args, limit)
 
 	rows, err := db.QueryContext(ctx, query, args...)
@@ -529,16 +919,11 @@ func ListInboxConversations(ctx context.Context, projectID string, limit int) (a
 	for rows.Next() {
 		var c InboxConversation
 		var createdAt, updatedAt time.Time
-		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Title, &c.Topic, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Title, &c.Topic, &createdAt, &updatedAt, &c.TaskCount, &c.ActiveTasks); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = createdAt.Format(time.RFC3339)
 		c.UpdatedAt = updatedAt.Format(time.RFC3339)
-
-		var tc, at int
-		_ = db.QueryRowContext(ctx, "SELECT COUNT(*), COUNT(CASE WHEN status != 'done' THEN 1 END) FROM tasks WHERE room_id = $1", c.ID).Scan(&tc, &at)
-		c.TaskCount = tc
-		c.ActiveTasks = at
 
 		convs = append(convs, c)
 	}
@@ -567,6 +952,9 @@ func GetInboxMessages(ctx context.Context, roomID string, limit int) (any, error
 	roomID = strings.TrimSpace(roomID)
 	if roomID == "" {
 		return nil, fmt.Errorf("room_id is required")
+	}
+	if boundTaskSession() {
+		return getTaskSessionMessages(ctx, roomID, limit)
 	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
 		return client.GetConversationSnapshot(ctx, roomID, limit)
@@ -610,6 +998,44 @@ func GetInboxMessages(ctx context.Context, roomID string, limit int) (any, error
 		"room_id":  roomID,
 		"messages": messages,
 		"total":    len(messages),
+	}, nil
+}
+
+// DeleteInboxMessage deletes an inbox or conversation message by its UUID.
+func DeleteInboxMessage(ctx context.Context, messageID string) (any, error) {
+	messageID = strings.TrimSpace(messageID)
+	if messageID == "" {
+		return nil, fmt.Errorf("message_id is required")
+	}
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.DeleteMessage(ctx, messageID)
+	}
+	db := getPlatformDB()
+	if db == nil {
+		return nil, fmt.Errorf("configure the Cuan API to manage conversation messages")
+	}
+
+	var roomID string
+	err := db.QueryRowContext(ctx, "SELECT room_id::text FROM project_messages WHERE id::text = $1", messageID).Scan(&roomID)
+	if err != nil {
+		return nil, fmt.Errorf("message not found: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE project_messages SET reply_to_id = NULL WHERE reply_to_id::text = $1", messageID); err != nil {
+		return nil, fmt.Errorf("unlink replies: %w", err)
+	}
+	res, err := db.ExecContext(ctx, "DELETE FROM project_messages WHERE id::text = $1", messageID)
+	if err != nil {
+		return nil, fmt.Errorf("delete message: %w", err)
+	}
+	affected, _ := res.RowsAffected()
+	if affected == 0 {
+		return nil, fmt.Errorf("message not found")
+	}
+	return map[string]any{
+		"ok":      true,
+		"deleted": true,
+		"id":      messageID,
+		"room_id": roomID,
 	}, nil
 }
 
@@ -995,6 +1421,9 @@ func InspectAppLogs(ctx context.Context, lines int, filter string) (any, error) 
 
 // ListApps lists external third-party applications in Cuan.
 func ListApps(ctx context.Context) (any, error) {
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.ListApps(ctx)
+	}
 	reg := mcp.GetDefaultRegistry()
 	apps := reg.ListApps()
 	return map[string]any{
@@ -1006,6 +1435,9 @@ func ListApps(ctx context.Context) (any, error) {
 
 // ListSkills lists modular intelligence skills in Cuan.
 func ListSkills(ctx context.Context) (any, error) {
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.ListSkills(ctx)
+	}
 	reg := mcp.GetDefaultRegistry()
 	skills := reg.ListSkills()
 	return map[string]any{
@@ -1021,6 +1453,9 @@ func ToggleAgentSkill(ctx context.Context, agentID, skillID string, enabled bool
 		return nil, err
 	}
 
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.ToggleAgentSkill(ctx, agentID, skillID, enabled)
+	}
 	reg := mcp.GetDefaultRegistry()
 	if err := reg.ToggleAgentSkill(agentID, skillID, enabled); err != nil {
 		return nil, err
@@ -1040,8 +1475,8 @@ func ToggleAgentSkill(ctx context.Context, agentID, skillID string, enabled bool
 
 // CreateInboxConversation creates a new discussion room or agent topic conversation.
 func CreateInboxConversation(ctx context.Context, agentID, projectID, title string) (any, error) {
-	if err := taskSessionOwnerWriteError(); err != nil {
-		return nil, err
+	if boundTaskSession() {
+		return createTaskSessionConversation(ctx, agentID, projectID, title)
 	}
 
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
@@ -1091,12 +1526,73 @@ func CreateInboxConversation(ctx context.Context, agentID, projectID, title stri
 	}, nil
 }
 
-// SendInboxMessage sends a user message to an inbox conversation and optionally waits for the agent's reply.
-func SendInboxMessage(ctx context.Context, roomID, message string, waitForReply bool, waitSeconds int) (any, error) {
+// LinkTaskToRoom binds an existing task to an inbox room (source_room_id).
+func LinkTaskToRoom(ctx context.Context, taskID, roomID string) (any, error) {
 	if err := taskSessionOwnerWriteError(); err != nil {
 		return nil, err
 	}
+	taskID = strings.TrimSpace(taskID)
+	roomID = strings.TrimSpace(roomID)
+	if taskID == "" || roomID == "" {
+		return nil, fmt.Errorf("task_id and room_id are required")
+	}
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.LinkTaskToRoom(ctx, taskID, roomID)
+	}
+	db := getPlatformDB()
+	if db == nil {
+		return nil, fmt.Errorf("cuan client is not configured and database connection is unavailable")
+	}
+	res, err := db.ExecContext(ctx, "UPDATE tasks SET source_room_id = $1, updated_at = $2 WHERE id = $3", roomID, time.Now().UTC(), taskID)
+	if err != nil {
+		return nil, fmt.Errorf("link task to room in db: %w", err)
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return nil, fmt.Errorf("task not found: %s", taskID)
+	}
+	return map[string]any{
+		"status":         "success",
+		"task_id":        taskID,
+		"source_room_id": roomID,
+	}, nil
+}
 
+// CreateInboxConversationWithTask atomically creates an inbox room and a linked task.
+func CreateInboxConversationWithTask(ctx context.Context, projectID, title, instructions, priority, agentID, initialMessage string, dodList []string) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	convRes, err := CreateInboxConversation(ctx, agentID, projectID, title)
+	if err != nil {
+		return nil, err
+	}
+	convMap, _ := convRes.(map[string]any)
+	roomID, _ := convMap["room_id"].(string)
+	if roomID == "" {
+		roomID, _ = convMap["conversation_id"].(string)
+	}
+	if roomID == "" {
+		return nil, fmt.Errorf("created conversation did not return a room_id")
+	}
+	taskRes, err := CreateTaskDraftWithRoom(ctx, projectID, title, instructions, priority, roomID, dodList)
+	if err != nil {
+		return nil, fmt.Errorf("create linked task: %w", err)
+	}
+	var msgRes any
+	if strings.TrimSpace(initialMessage) != "" {
+		msgRes, _ = SendInboxMessage(ctx, roomID, initialMessage, false, 0)
+	}
+	return map[string]any{
+		"status":       "success",
+		"conversation": convMap,
+		"room_id":      roomID,
+		"task":         taskRes,
+		"message":      msgRes,
+	}, nil
+}
+
+// SendInboxMessage sends a user message to an inbox conversation and optionally waits for the agent's reply.
+func SendInboxMessage(ctx context.Context, roomID, message string, waitForReply bool, waitSeconds int) (any, error) {
 	roomID = strings.TrimSpace(roomID)
 	if roomID == "" {
 		return nil, fmt.Errorf("room_id is required")
@@ -1104,6 +1600,9 @@ func SendInboxMessage(ctx context.Context, roomID, message string, waitForReply 
 	message = strings.TrimSpace(message)
 	if message == "" {
 		return nil, fmt.Errorf("message is required")
+	}
+	if boundTaskSession() {
+		return sendTaskSessionMessage(ctx, roomID, message, waitForReply, waitSeconds)
 	}
 
 	client := GetCuanClient()
@@ -1202,4 +1701,302 @@ func UpdateTaskStatus(ctx context.Context, taskID, status, summary, completeNote
 		"complete_note": completeNote,
 		"updated_at":    time.Now().UTC().Format(time.RFC3339),
 	}, nil
+}
+
+// CreateProject creates a new project in Cuan.
+func CreateProject(ctx context.Context, name, description, repoURL, branch string) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("name is required")
+	}
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.CreateProject(ctx, name, description, repoURL, branch)
+	}
+	db := getPlatformDB()
+	if db == nil {
+		return nil, fmt.Errorf("configure Cuan connection or database before creating projects")
+	}
+	id := dbPkg.GenerateUUID()
+	if branch == "" {
+		branch = "main"
+	}
+	_, err := db.ExecContext(ctx, "INSERT INTO projects (id, name, repo_url, default_branch, created_at, updated_at) VALUES ($1, $2, $3, $4, NOW(), NOW())", id, name, repoURL, branch)
+	if err != nil {
+		return nil, fmt.Errorf("create project in db: %w", err)
+	}
+	return map[string]any{
+		"id":             id,
+		"name":           name,
+		"repo_url":       repoURL,
+		"default_branch": branch,
+		"status":         "created",
+	}, nil
+}
+
+// UpdateProject updates an existing project in Cuan.
+func UpdateProject(ctx context.Context, id, name, description, repoURL, branch string) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("project_id is required")
+	}
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.UpdateProject(ctx, id, name, description, repoURL, branch)
+	}
+	db := getPlatformDB()
+	if db == nil {
+		return nil, fmt.Errorf("configure Cuan connection or database before updating projects")
+	}
+	_, err := db.ExecContext(ctx,
+		"UPDATE projects SET name = CASE WHEN $1 <> '' THEN $1 ELSE name END, repo_url = CASE WHEN $2 <> '' THEN $2 ELSE repo_url END, default_branch = CASE WHEN $3 <> '' THEN $3 ELSE default_branch END, updated_at = NOW() WHERE id = $4 OR LOWER(name) = LOWER($4)",
+		name, repoURL, branch, id)
+	if err != nil {
+		return nil, fmt.Errorf("update project: %w", err)
+	}
+	return map[string]any{"id": id, "status": "updated"}, nil
+}
+
+// GetProjectDeploymentConfig reads deployment configuration for a project.
+func GetProjectDeploymentConfig(ctx context.Context, projectID string) (any, error) {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, fmt.Errorf("project_id is required")
+	}
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.GetProjectDeploymentConfig(ctx, projectID)
+	}
+	db := getPlatformDB()
+	if db == nil {
+		return nil, fmt.Errorf("configure Cuan connection or database before reading project deployment config")
+	}
+	var id, name string
+	var metadataRaw []byte
+	err := db.QueryRowContext(ctx,
+		"SELECT id, name, COALESCE(metadata, '{}'::jsonb) FROM projects WHERE id = $1 OR LOWER(name) = LOWER($1) LIMIT 1",
+		projectID,
+	).Scan(&id, &name, &metadataRaw)
+	if err == sql.ErrNoRows {
+		return map[string]any{"error": "project_not_found", "project_id": projectID}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get project deployment config: %w", err)
+	}
+	var settings project.Settings
+	_ = json.Unmarshal(metadataRaw, &settings)
+	return map[string]any{
+		"project_id":    id,
+		"project_name":  name,
+		"auto_deploy":   settings.IsAutoDeployEnabled(),
+		"deploy_branch": settings.DeployBranch,
+		"deploy_script": settings.DeployScript,
+	}, nil
+}
+
+// UpdateProjectDeploymentConfig updates deployment configuration for a project.
+func UpdateProjectDeploymentConfig(ctx context.Context, projectID string, autoDeploy *bool, branch, script string) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil, fmt.Errorf("project_id is required")
+	}
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.UpdateProjectDeploymentConfig(ctx, projectID, autoDeploy, branch, script)
+	}
+	db := getPlatformDB()
+	if db == nil {
+		return nil, fmt.Errorf("configure Cuan connection or database before updating project deployment config")
+	}
+	var id, name string
+	var metadataRaw []byte
+	err := db.QueryRowContext(ctx,
+		"SELECT id, name, COALESCE(metadata, '{}'::jsonb) FROM projects WHERE id = $1 OR LOWER(name) = LOWER($1) LIMIT 1",
+		projectID,
+	).Scan(&id, &name, &metadataRaw)
+	if err == sql.ErrNoRows {
+		return map[string]any{"error": "project_not_found", "project_id": projectID}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("update project deployment config: %w", err)
+	}
+	var settings project.Settings
+	_ = json.Unmarshal(metadataRaw, &settings)
+	if autoDeploy != nil {
+		settings.AutoDeploy = autoDeploy
+	}
+	if strings.TrimSpace(branch) != "" {
+		settings.DeployBranch = strings.TrimSpace(branch)
+	}
+	if script != "" {
+		settings.DeployScript = strings.TrimSpace(script)
+	}
+	updatedMetadata, err := json.Marshal(settings)
+	if err != nil {
+		return nil, fmt.Errorf("marshal updated settings: %w", err)
+	}
+	_, err = db.ExecContext(ctx, "UPDATE projects SET metadata = $1, updated_at = NOW() WHERE id = $2", updatedMetadata, id)
+	if err != nil {
+		return nil, fmt.Errorf("update project metadata: %w", err)
+	}
+	return map[string]any{
+		"message":       "Deployment configuration updated successfully",
+		"project_id":    id,
+		"project_name":  name,
+		"auto_deploy":   settings.IsAutoDeployEnabled(),
+		"deploy_branch": settings.DeployBranch,
+		"deploy_script": settings.DeployScript,
+	}, nil
+}
+
+// CreateContact creates a new CRM contact in Cuan.
+func CreateContact(ctx context.Context, name, email, phone, role, company, notes string) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("name is required")
+	}
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		return nil, fmt.Errorf("Connect Cuan to create CRM contacts")
+	}
+	return client.CreateContact(ctx, name, email, phone, role, company, notes)
+}
+
+// UpdateContact updates an existing CRM contact in Cuan.
+func UpdateContact(ctx context.Context, id, name, email, phone, role, company, notes string) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("contact_id is required")
+	}
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		return nil, fmt.Errorf("Connect Cuan to update CRM contacts")
+	}
+	return client.UpdateContact(ctx, id, name, email, phone, role, company, notes)
+}
+
+// ListTeamMembers lists team members and agent personas in Cuan.
+func ListTeamMembers(ctx context.Context) (any, error) {
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		members, err := client.ListTeamMembers(ctx)
+		if err == nil {
+			return map[string]any{"members": members, "total": len(members)}, nil
+		}
+	}
+	db := getPlatformDB()
+	if db != nil {
+		rows, err := db.QueryContext(ctx, "SELECT id, name, handle, role, status FROM agents ORDER BY name ASC")
+		if err == nil {
+			defer rows.Close()
+			var agents []map[string]any
+			for rows.Next() {
+				var id, name, handle, role, status string
+				if scanErr := rows.Scan(&id, &name, &handle, &role, &status); scanErr == nil {
+					agents = append(agents, map[string]any{
+						"id":     id,
+						"name":   name,
+						"handle": handle,
+						"role":   role,
+						"status": status,
+					})
+				}
+			}
+			return map[string]any{"members": agents, "total": len(agents)}, nil
+		}
+	}
+	return map[string]any{"members": []any{}, "total": 0}, nil
+}
+
+// VerifyProviderAccount probes and verifies an AI provider account.
+func VerifyProviderAccount(ctx context.Context, accountID string) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return nil, fmt.Errorf("account_id is required")
+	}
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		return nil, fmt.Errorf("Connect Cuan to verify AI provider accounts")
+	}
+	return client.VerifyProviderAccount(ctx, accountID)
+}
+
+// UpdateProviderAccount updates an AI provider account's label, models, or fallback policy.
+func UpdateProviderAccount(ctx context.Context, accountID, label, modelID, fallbackModelID string, allowFallback *bool) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return nil, fmt.Errorf("account_id is required")
+	}
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		return nil, fmt.Errorf("Connect Cuan to update AI provider accounts")
+	}
+	return client.UpdateProviderAccount(ctx, accountID, label, modelID, fallbackModelID, allowFallback)
+}
+
+// GetBrandMemory retrieves brand guidelines and taste memory in Cuan.
+func GetBrandMemory(ctx context.Context) (any, error) {
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.GetBrandMemory(ctx)
+	}
+	db := getPlatformDB()
+	if db != nil {
+		var content string
+		err := db.QueryRowContext(ctx, "SELECT content FROM system_settings WHERE key = 'brand_taste' LIMIT 1").Scan(&content)
+		if err == nil {
+			return map[string]any{"content": content}, nil
+		}
+	}
+	return map[string]any{"content": ""}, nil
+}
+
+// UpdateBrandMemory updates brand guidelines and taste memory in Cuan.
+func UpdateBrandMemory(ctx context.Context, guidelines string) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	if client := GetCuanClient(); client != nil && client.IsConfigured() {
+		return client.UpdateBrandMemory(ctx, guidelines)
+	}
+	db := getPlatformDB()
+	if db == nil {
+		return nil, fmt.Errorf("Connect Cuan or configure database to update brand memory")
+	}
+	_, err := db.ExecContext(ctx, "INSERT INTO system_settings (key, content, updated_at) VALUES ('brand_taste', $1, NOW()) ON CONFLICT (key) DO UPDATE SET content = $1, updated_at = NOW()", guidelines)
+	if err != nil {
+		return nil, fmt.Errorf("update brand memory: %w", err)
+	}
+	return map[string]any{"status": "updated", "content": guidelines}, nil
+}
+
+// RunTask dispatches an execution attempt for a task in Cuan.
+func RunTask(ctx context.Context, taskID, agentID string) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil, fmt.Errorf("task_id is required")
+	}
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		return nil, fmt.Errorf("Connect Cuan to run tasks")
+	}
+	return client.RunTask(ctx, taskID, agentID)
 }

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/go-chi/chi/v5"
 )
@@ -516,6 +517,11 @@ func attachmentContextWithBudget(owner string, ids []string, textBudget int) str
 // Find the authenticated acceptance that owns an attachment; do not infer ownership
 // from client-provided URLs or an author label.
 func loadAttachmentForMessage(ctx context.Context, s *Server, room, messageID, id string) (conversationAttachment, string, error) {
+	if owner := auth.GetOwnerFromContext(ctx); owner != nil && owner.ID != "" {
+		if a, path, err := loadAttachment(owner.ID, id); err == nil {
+			return a, path, nil
+		}
+	}
 	store, ok := s.projectStudioRepo.(db.InboxRequestRepository)
 	if !ok {
 		return conversationAttachment{}, "", errors.New("unavailable")
@@ -564,6 +570,18 @@ func (s *Server) inboxAttachmentIDs(ctx context.Context, q db.InboxRequest) []st
 	}
 	if len(selected) > 20 {
 		selected = selected[len(selected)-20:]
+		targetPresent := false
+		for _, m := range selected {
+			if m.ID == q.MessageID {
+				targetPresent = true
+				break
+			}
+		}
+		if !targetPresent {
+			if target, e := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID); e == nil && target != nil && target.RoomID == q.RoomID && target.AuthorType == "user" {
+				selected = append([]db.ProjectMessage{*target}, selected...)
+			}
+		}
 	}
 	ids := []string{}
 	seen := map[string]bool{}
@@ -594,6 +612,10 @@ func attachmentPreview(content string) string {
 	text, ids := decodeAttachmentMessage(content)
 	if text == "" && len(ids) > 0 {
 		return "Shared files"
+	}
+	runes := []rune(text)
+	if len(runes) > 180 {
+		return string(runes[:180]) + "..."
 	}
 	return text
 }

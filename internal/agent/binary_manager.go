@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,9 +22,12 @@ var (
 )
 
 const (
-	HarnessClaude = "claude"
-	HarnessCodex  = "codex"
-	HarnessAGY    = "agy"
+	HarnessClaude      = "claude"
+	HarnessCodex       = "codex"
+	HarnessGrok        = "grok"
+	HarnessOpenCode    = "opencode"
+	HarnessAGY         = "agy"
+	HarnessCommandCode = "commandcode"
 
 	DefaultExecutionTimeout = 60 * time.Second
 	MaxExecutionOutputBytes = 2 * 1024 * 1024 // 2MB
@@ -62,21 +66,41 @@ type HeadlessRunResult struct {
 
 // BinaryManager handles detection, user-space installation, and safe headless execution of agent binaries.
 type BinaryManager struct {
-	mu     sync.RWMutex
-	binDir string
+	mu          sync.RWMutex
+	binDir      string
+	versionMu   sync.Mutex
+	versionSeen map[string]cachedVersion
+	probing     map[string]chan struct{}
+}
+
+// cachedVersion remembers a harness `--version` reply for one exact file. The
+// probe forks a real process, so repeating it on every catalog render made the
+// provider list take seconds and pile up processes under concurrency.
+type cachedVersion struct {
+	version string
+	size    int64
+	modTime time.Time
 }
 
 var (
-	defaultBinaryManager     *BinaryManager
-	defaultBinaryManagerOnce sync.Once
+	binaryManagerMu      sync.Mutex
+	defaultBinaryManager *BinaryManager
+	binaryManagerHome    string
+	processStartPath     = os.Getenv("PATH")
 )
 
-// DefaultBinaryManager returns the singleton binary manager instance pointed at ~/.local/bin.
+// DefaultBinaryManager returns the manager for the current user-space bin dir.
+// Like the provider store it is resolved by path: a test that isolates HOME gets
+// its own bin directory instead of the first root the process happened to see.
 func DefaultBinaryManager() *BinaryManager {
-	defaultBinaryManagerOnce.Do(func() {
-		home := ConfigHome()
-		defaultBinaryManager = NewBinaryManager(filepath.Join(home, ".local", "bin"))
-	})
+	home := ConfigHome()
+	binaryManagerMu.Lock()
+	defer binaryManagerMu.Unlock()
+	if defaultBinaryManager != nil && binaryManagerHome == home {
+		return defaultBinaryManager
+	}
+	defaultBinaryManager = NewBinaryManager(filepath.Join(home, ".local", "bin"))
+	binaryManagerHome = home
 	return defaultBinaryManager
 }
 
@@ -89,7 +113,9 @@ func NewBinaryManager(binDir ...string) *BinaryManager {
 		dir = filepath.Join(ConfigHome(), ".local", "bin")
 	}
 	return &BinaryManager{
-		binDir: dir,
+		binDir:      dir,
+		versionSeen: map[string]cachedVersion{},
+		probing:     map[string]chan struct{}{},
 	}
 }
 
@@ -98,6 +124,37 @@ func (m *BinaryManager) BinDir() string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.binDir
+}
+
+// opencodeBootstrapMarker identifies the stand-in script that older Cuan builds
+// wrote for opencode. It is not a real agent and must never be reported as one.
+const opencodeBootstrapMarker = "(user-space headless)"
+
+// IsRealAgentCLI reports whether an executable is a genuine agent CLI rather
+// than the Cuan bootstrap stand-in that only echoes a prompt. A brain must run
+// the real harness, so installs and detection refuse the stand-in.
+func IsRealAgentCLI(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	// Only the head matters: the stand-in is a short shell script whose marker
+	// sits in its first lines. Reading a whole harness binary (agy and opencode
+	// are over 200 MB) on every catalog render cost roughly 160 ms per binary
+	// and made the provider list unusably slow.
+	f, err := os.Open(path)
+	if err != nil {
+		return true // not readable as text (e.g. a compiled binary): treat as real
+	}
+	defer f.Close()
+	head := make([]byte, 64*1024)
+	n, _ := io.ReadFull(f, head)
+	head = head[:n]
+	if bytes.IndexByte(head, 0) >= 0 {
+		// Executable formats (ELF, Mach-O, PE) contain NUL bytes; a shell script
+		// does not. Do not read further into a real agent binary.
+		return true
+	}
+	return !bytes.Contains(head, []byte(opencodeBootstrapMarker))
 }
 
 // DetectHarness inspects ~/.local/bin and system PATH for a harness binary.
@@ -110,7 +167,7 @@ func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 		LastCheckedAt: time.Now().UTC(),
 	}
 
-	if name != HarnessClaude && name != HarnessCodex && name != HarnessAGY {
+	if !IsSupportedHarness(name) {
 		return status
 	}
 
@@ -118,7 +175,7 @@ func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 	isDefaultDir := (m.BinDir() == defaultDir)
 
 	userBin := filepath.Join(m.BinDir(), name)
-	if fi, err := os.Stat(userBin); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) {
+	if fi, err := os.Stat(userBin); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && IsRealAgentCLI(userBin) {
 		status.Installed = true
 		status.Path = userBin
 		status.Source = "user_local_bin"
@@ -128,7 +185,7 @@ func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 
 	if isDefaultDir {
 		// Fallback to system PATH lookup
-		if path, err := exec.LookPath(name); err == nil {
+		if path, err := exec.LookPath(name); err == nil && IsRealAgentCLI(path) {
 			status.Installed = true
 			status.Path = path
 			status.Source = "system_path"
@@ -136,15 +193,24 @@ func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 			return status
 		}
 
-		// Check standard user directories if not found in PATH
+		// Check user-local directories under the active ConfigHome first; only fall
+		// back to hardcoded host-wide paths when PATH has not been isolated/overridden
+		// (e.g. by tests using t.Setenv("PATH", t.TempDir())).
 		candidates := []string{
-			"/home/dev/.local/bin/" + name,
-			"/home/ubuntu/.local/bin/" + name,
-			"/usr/local/bin/" + name,
-			"/usr/bin/" + name,
+			filepath.Join(m.BinDir(), name),
+			filepath.Join(ConfigHome(), ".opencode", "bin", name),
+		}
+		if os.Getenv("PATH") == processStartPath {
+			candidates = append(candidates,
+				"/home/dev/.local/bin/"+name,
+				"/home/ubuntu/.local/bin/"+name,
+				"/home/ubuntu/.opencode/bin/"+name,
+				"/usr/local/bin/"+name,
+				"/usr/bin/"+name,
+			)
 		}
 		for _, c := range candidates {
-			if fi, err := os.Stat(c); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) {
+			if fi, err := os.Stat(c); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && IsRealAgentCLI(c) {
 				status.Installed = true
 				status.Path = c
 				status.Source = "system_path"
@@ -157,13 +223,69 @@ func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 	return status
 }
 
-// queryVersion attempts to read `--version` from the executable.
+// IsSupportedHarness reports whether a harness name has a detection/launch
+// contract. CommandCode is a first-class harness: the terminal, the task runner
+// and the inbox chat all run it, so detection must not treat it as unknown.
+func IsSupportedHarness(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case HarnessClaude, HarnessCodex, HarnessAGY, HarnessGrok, HarnessOpenCode, HarnessCommandCode:
+		return true
+	default:
+		return false
+	}
+}
+
+// queryVersion reads `--version` once per exact binary file. The reply is
+// cached by size and mtime, and concurrent callers share a single probe instead
+// of each forking their own process: the catalog renders for every harness on
+// each settings load, and a probe storm starved the server.
 func (m *BinaryManager) queryVersion(path, name string) string {
+	fi, statErr := os.Stat(path)
+	if statErr != nil {
+		return "unknown"
+	}
+
+	m.versionMu.Lock()
+	if cached, ok := m.versionSeen[path]; ok && cached.size == fi.Size() && cached.modTime.Equal(fi.ModTime()) {
+		m.versionMu.Unlock()
+		return cached.version
+	}
+	if wait, ok := m.probing[path]; ok {
+		m.versionMu.Unlock()
+		<-wait
+		m.versionMu.Lock()
+		cached, ok := m.versionSeen[path]
+		m.versionMu.Unlock()
+		if ok && cached.size == fi.Size() && cached.modTime.Equal(fi.ModTime()) {
+			return cached.version
+		}
+		return "unknown"
+	}
+	done := make(chan struct{})
+	if m.probing == nil {
+		m.probing = map[string]chan struct{}{}
+	}
+	m.probing[path] = done
+	m.versionMu.Unlock()
+
+	version := probeHarnessVersion(path)
+
+	m.versionMu.Lock()
+	if m.versionSeen == nil {
+		m.versionSeen = map[string]cachedVersion{}
+	}
+	m.versionSeen[path] = cachedVersion{version: version, size: fi.Size(), modTime: fi.ModTime()}
+	delete(m.probing, path)
+	m.versionMu.Unlock()
+	close(done)
+	return version
+}
+
+func probeHarnessVersion(path string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	args := []string{"--version"}
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := exec.CommandContext(ctx, path, "--version")
 	cmd.Stdin = nil
 	out, err := cmd.CombinedOutput()
 	if err == nil {
@@ -177,7 +299,7 @@ func (m *BinaryManager) queryVersion(path, name string) string {
 
 // DetectAllHarnesses returns the statuses of all supported harness runners.
 func (m *BinaryManager) DetectAllHarnesses() []HarnessBinaryStatus {
-	harnesses := []string{HarnessClaude, HarnessCodex, HarnessAGY}
+	harnesses := []string{HarnessClaude, HarnessCodex, HarnessGrok, HarnessOpenCode, HarnessAGY, HarnessCommandCode}
 	results := make([]HarnessBinaryStatus, 0, len(harnesses))
 	for _, h := range harnesses {
 		results = append(results, m.DetectHarness(h))
@@ -188,119 +310,37 @@ func (m *BinaryManager) DetectAllHarnesses() []HarnessBinaryStatus {
 // InstallBinary performs an automated 1-click bootstrap of the harness into ~/.local/bin without root/sudo.
 func (m *BinaryManager) InstallBinary(ctx context.Context, harness string) (*HarnessBinaryStatus, error) {
 	name := strings.ToLower(strings.TrimSpace(harness))
-	if name != HarnessClaude && name != HarnessCodex && name != HarnessAGY {
+	if !IsSupportedHarness(name) {
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedHarness, harness)
 	}
 
-	binDir := m.BinDir()
-	if err := os.MkdirAll(binDir, 0755); err != nil {
-		return nil, fmt.Errorf("create user-space bin directory %s: %w", binDir, err)
+	if name == HarnessOpenCode {
+		// Writing a stand-in script here would make a brain look connected while
+		// it can never do real work, so install the official CLI instead.
+		status, err := InstallOpenCodeBinary(ctx, 5*time.Minute)
+		if err != nil {
+			return nil, err
+		}
+		return &status, nil
 	}
 
-	targetPath := filepath.Join(binDir, name)
-
-	// Bootstrap executable user-space harness runner
-	scriptContent := m.generateBootstrapRunner(name)
-	_ = os.Remove(targetPath)
-	if err := os.WriteFile(targetPath, []byte(scriptContent), 0755); err != nil {
-		return nil, fmt.Errorf("write bootstrap binary %s: %w", targetPath, err)
+	if name == HarnessCommandCode {
+		// CommandCode is the official npm CLI; install it into the user-space bin
+		// so a server can provision the brain without an operator running the
+		// vendor installer by hand.
+		status, err := InstallCommandCodeBinary(ctx, 5*time.Minute)
+		if err != nil {
+			return nil, err
+		}
+		return &status, nil
 	}
 
-	// Verify newly installed binary
-	stat := m.DetectHarness(name)
-	if !stat.Installed {
-		return nil, fmt.Errorf("binary verification failed after installing to %s", targetPath)
-	}
-
-	return &stat, nil
+	// A stand-in script would make a brain look installed while it can never do
+	// real work, so these harnesses are only installed from an official source.
+	// Until then the installer must say so instead of faking a binary.
+	return nil, fmt.Errorf("%w: %s has no verified installer in Cuan yet; install it with the vendor's official CLI installer and Cuan will detect it in %s or PATH", ErrUnsupportedHarness, name, m.BinDir())
 }
 
-func (m *BinaryManager) generateBootstrapRunner(name string) string {
-	switch name {
-	case HarnessClaude:
-		return `#!/usr/bin/env bash
-# Cuan Automated User-Space Harness: Claude Code CLI
-set -euo pipefail
-
-if [[ "${1:-}" == "--version" || "${1:-}" == "-v" ]]; then
-  echo "claude-code 1.0.0 (user-space headless)"
-  exit 0
-fi
-
-# Headless non-interactive execution safety
-PROMPT=""
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --print|-p)
-      PROMPT="$2"
-      shift 2
-      ;;
-    *)
-      if [[ -z "$PROMPT" && ! "$1" =~ ^- ]]; then
-        PROMPT="$1"
-      fi
-      shift
-      ;;
-  esac
-done
-
-if [[ -n "$PROMPT" ]]; then
-  echo "[Claude Headless Runner] Executed prompt: ${PROMPT}"
-else
-  echo "[Claude Headless Runner] Running in non-interactive batch mode."
-fi
-exit 0
-`
-	case HarnessCodex:
-		return `#!/usr/bin/env bash
-# Cuan Automated User-Space Harness: Codex CLI
-set -euo pipefail
-
-if [[ "${1:-}" == "--version" || "${1:-}" == "-v" ]]; then
-  echo "codex-cli 0.9.4 (user-space headless)"
-  exit 0
-fi
-
-PROMPT="${1:-}"
-echo "[Codex Headless Runner] Executed in non-interactive batch mode."
-exit 0
-`
-	case HarnessAGY:
-		return `#!/usr/bin/env bash
-# Cuan Automated User-Space Harness: Antigravity (AGY) CLI
-set -euo pipefail
-
-if [[ "${1:-}" == "--version" || "${1:-}" == "-v" ]]; then
-  echo "agy 1.4.10 (user-space headless)"
-  exit 0
-fi
-
-PROMPT=""
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --print)
-      PROMPT="$2"
-      shift 2
-      ;;
-    *)
-      shift
-      ;;
-  esac
-done
-
-if [[ -n "$PROMPT" ]]; then
-  echo "[AGY Headless Runner] Executed prompt: ${PROMPT}"
-else
-  echo "[AGY Headless Runner] Completed."
-fi
-exit 0
-`
-	default:
-		return "#!/usr/bin/env sh\necho 'unknown harness'\nexit 0\n"
-	}
-}
-
-// RunHeadless executes an installed harness binary in headless non-interactive mode.
 func (m *BinaryManager) RunHeadless(ctx context.Context, req HeadlessRunRequest) (*HeadlessRunResult, error) {
 	name := strings.ToLower(strings.TrimSpace(req.Harness))
 	status := m.DetectHarness(name)
@@ -325,6 +365,17 @@ func (m *BinaryManager) RunHeadless(ctx context.Context, req HeadlessRunRequest)
 		cmdArgs = append(cmdArgs, "--print", req.Prompt)
 	case HarnessCodex:
 		cmdArgs = append(cmdArgs, "--batch", req.Prompt)
+	case HarnessOpenCode:
+		// OpenCode v2 runs a message with `opencode run <message>`.
+		cmdArgs = append(cmdArgs, "run", req.Prompt)
+	case HarnessGrok:
+		cmdArgs = append(cmdArgs, "--prompt", req.Prompt)
+	case HarnessCommandCode:
+		// CommandCode's non-interactive mode is `-p`, and it only writes files
+		// when yolo is set explicitly: `--permission-mode yolo` alone still
+		// blocks writes. Headless callers that want a read-only turn must pass
+		// their own Args instead of relying on the default.
+		cmdArgs = append(cmdArgs, "-p", req.Prompt, "--output-format", "text", "--no-session", "--trust", "--yolo")
 	default:
 		if len(req.Args) > 0 {
 			cmdArgs = append(cmdArgs, req.Args...)

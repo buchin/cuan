@@ -19,7 +19,27 @@ import (
 	cuanDB "github.com/buchin/cuan/internal/db"
 )
 
+// testProcessHome is the config root the test binary started with. A fixture
+// that still sees it has not isolated the test yet.
+var testProcessHome = os.Getenv("HOME")
+
+// isolateTestHome gives a test its own config root, exactly once. Provider
+// configs and brains live in files under HOME, so a shared root leaked one
+// test's brain into another and wrote test accounts into the developer's real
+// ~/.local/share/cuan. Repeated setups in one test keep the same root, because
+// those tests build a second server over the same durable state.
+func isolateTestHome(t *testing.T) string {
+	t.Helper()
+	home := os.Getenv("HOME")
+	if testProcessHome == "" || home == testProcessHome {
+		home = t.TempDir()
+		t.Setenv("HOME", home)
+	}
+	return home
+}
+
 func setupTestChatServer(t *testing.T) (*Server, string) {
+	isolateTestHome(t)
 	cfg := &config.Config{
 		Environment: "testing",
 		ServerPort:  "8080",
@@ -1143,6 +1163,24 @@ func TestChat_SingleAgentCuanMentionAndContacts(t *testing.T) {
 			t.Fatalf("expected legacy mention %q TargetHarness 'agy', got %q", mention, resLegacy.TargetHarness)
 		}
 	}
+
+	// 4. Test mention in existing room with empty topic (customer/visitor room)
+	custRoomID := cuanDB.GenerateUUID()
+	_ = srv.projectStudioRepo.CreateRoom(ctx, &cuanDB.ProjectRoom{
+		ID:        custRoomID,
+		ProjectID: "default",
+		Title:     "Customer Visitor #123",
+		Topic:     "",
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	})
+	resInRoom := srv.resolveConversationContext(ctx, custRoomID, "@cuan aktifkan akses user ini dan bikinkan respon balasan")
+	if !resInRoom.IsAgent || resInRoom.TargetAgentID != cuanDB.AgentIDCuan {
+		t.Fatalf("expected mention @cuan in customer room to resolve to agent_cuan, got %+v", resInRoom)
+	}
+	if resInRoom.RoomID != custRoomID {
+		t.Fatalf("expected RoomID to be preserved as %s, got %s", custRoomID, resInRoom.RoomID)
+	}
 }
 
 func TestCuanAgent_LoadBalancerRouting(t *testing.T) {
@@ -1221,5 +1259,166 @@ func TestCuanAgent_LoadBalancerRouting(t *testing.T) {
 	}
 	if release != nil {
 		release()
+	}
+}
+
+func TestHandleUpdateAndDeleteInboxMessage(t *testing.T) {
+	srv, token := setupTestChatServer(t)
+	ctx := context.Background()
+
+	roomID := cuanDB.GenerateUUID()
+	if err := srv.projectStudioRepo.CreateRoom(ctx, &cuanDB.ProjectRoom{
+		ID:        roomID,
+		ProjectID: "default",
+		Title:     "Test Edit Delete Room",
+		Topic:     "agent:agent_cuan",
+	}); err != nil {
+		t.Fatalf("create room: %v", err)
+	}
+
+	userMsgID := cuanDB.GenerateUUID()
+	agentMsgID := cuanDB.GenerateUUID()
+	sysMsgID := cuanDB.GenerateUUID()
+	oldTime := time.Now().UTC().Add(-2 * time.Minute)
+
+	for _, m := range []*cuanDB.ProjectMessage{
+		{
+			ID:         userMsgID,
+			RoomID:     roomID,
+			AuthorType: "user",
+			AuthorID:   "operator_user",
+			AuthorName: "Owner",
+			Content:    "Original user message",
+			CreatedAt:  oldTime,
+			UpdatedAt:  oldTime,
+		},
+		{
+			ID:         agentMsgID,
+			RoomID:     roomID,
+			AuthorType: "agent",
+			AuthorID:   "agent_cuan",
+			AuthorName: "Cuan",
+			Content:    "Agent reply",
+			CreatedAt:  oldTime,
+			UpdatedAt:  oldTime,
+		},
+		{
+			ID:         sysMsgID,
+			RoomID:     roomID,
+			AuthorType: "system",
+			AuthorID:   "cuan_system_lifecycle",
+			AuthorName: "System",
+			Content:    "System notice",
+			CreatedAt:  oldTime,
+			UpdatedAt:  oldTime,
+		},
+	} {
+		if err := srv.projectStudioRepo.CreateMessage(ctx, m); err != nil {
+			t.Fatalf("create message %s: %v", m.ID, err)
+		}
+	}
+	// Reset user message CreatedAt back to 2 minutes ago so UpdatedAt - CreatedAt > 1s after PATCH
+	if fetched, err := srv.projectStudioRepo.GetMessageByID(ctx, userMsgID); err == nil {
+		if memRepo, ok := srv.projectStudioRepo.(*cuanDB.MemoryProjectStudioRepository); ok {
+			_ = memRepo
+			fetched.CreatedAt = oldTime
+		}
+	}
+
+	// 1. Forbidden on agent and system messages
+	for _, forbiddenID := range []string{agentMsgID, sysMsgID} {
+		req := httptest.NewRequest(http.MethodPatch, "/api/v1/chat/conversations/"+roomID+"/messages/"+forbiddenID, strings.NewReader(`{"content":"hijack"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for PATCH on %s, got %d: %s", forbiddenID, rec.Code, rec.Body.String())
+		}
+
+		reqDel := httptest.NewRequest(http.MethodDelete, "/api/v1/chat/conversations/"+roomID+"/messages/"+forbiddenID, nil)
+		reqDel.Header.Set("Authorization", "Bearer "+token)
+		recDel := httptest.NewRecorder()
+		srv.Router().ServeHTTP(recDel, reqDel)
+		if recDel.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for DELETE on %s, got %d: %s", forbiddenID, recDel.Code, recDel.Body.String())
+		}
+	}
+
+	// 2. Empty content rejected on PATCH
+	reqEmpty := httptest.NewRequest(http.MethodPatch, "/api/v1/chat/conversations/"+roomID+"/messages/"+userMsgID, strings.NewReader(`{"content":"   "}`))
+	reqEmpty.Header.Set("Authorization", "Bearer "+token)
+	recEmpty := httptest.NewRecorder()
+	srv.Router().ServeHTTP(recEmpty, reqEmpty)
+	if recEmpty.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty PATCH, got %d", recEmpty.Code)
+	}
+
+	// 3. Valid PATCH on user message updates content and sets edited=true (even when edited <= 1s after creation)
+	immediateMsgID := cuanDB.GenerateUUID()
+	if err := srv.projectStudioRepo.CreateMessage(ctx, &cuanDB.ProjectMessage{
+		ID:         immediateMsgID,
+		RoomID:     roomID,
+		AuthorType: "user",
+		AuthorID:   "operator_user",
+		AuthorName: "Owner",
+		Content:    "Immediate message",
+	}); err != nil {
+		t.Fatalf("create immediate message: %v", err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	reqImmediatePatch := httptest.NewRequest(http.MethodPatch, "/api/v1/chat/conversations/"+roomID+"/messages/"+immediateMsgID, strings.NewReader(`{"content":"Immediate edited"}`))
+	reqImmediatePatch.Header.Set("Authorization", "Bearer "+token)
+	recImmediatePatch := httptest.NewRecorder()
+	srv.Router().ServeHTTP(recImmediatePatch, reqImmediatePatch)
+	if recImmediatePatch.Code != http.StatusOK {
+		t.Fatalf("expected 200 for immediate PATCH, got %d: %s", recImmediatePatch.Code, recImmediatePatch.Body.String())
+	}
+	var immediateDTO ChatMessageDTO
+	if err := json.Unmarshal(recImmediatePatch.Body.Bytes(), &immediateDTO); err != nil {
+		t.Fatalf("unmarshal immediate PATCH response: %v", err)
+	}
+	if !immediateDTO.Edited {
+		t.Fatalf("expected Edited=true for immediate edit within <=1s, got false")
+	}
+
+	reqPatch := httptest.NewRequest(http.MethodPatch, "/api/v1/chat/conversations/"+roomID+"/messages/"+userMsgID, strings.NewReader(`{"content":"Updated user message"}`))
+	reqPatch.Header.Set("Authorization", "Bearer "+token)
+	recPatch := httptest.NewRecorder()
+	srv.Router().ServeHTTP(recPatch, reqPatch)
+	if recPatch.Code != http.StatusOK {
+		t.Fatalf("expected 200 for PATCH, got %d: %s", recPatch.Code, recPatch.Body.String())
+	}
+	var updatedDTO ChatMessageDTO
+	if err := json.Unmarshal(recPatch.Body.Bytes(), &updatedDTO); err != nil {
+		t.Fatalf("unmarshal PATCH response: %v", err)
+	}
+	if updatedDTO.Content != "Updated user message" {
+		t.Fatalf("expected updated content, got %q", updatedDTO.Content)
+	}
+
+	// Verify persisted in GET messages
+	reqGet := httptest.NewRequest(http.MethodGet, "/api/v1/chat/conversations/"+roomID+"/messages", nil)
+	reqGet.Header.Set("Authorization", "Bearer "+token)
+	recGet := httptest.NewRecorder()
+	srv.Router().ServeHTTP(recGet, reqGet)
+	if recGet.Code != http.StatusOK || !strings.Contains(recGet.Body.String(), "Updated user message") {
+		t.Fatalf("expected updated message in GET response, got %d: %s", recGet.Code, recGet.Body.String())
+	}
+
+	// 4. Valid DELETE on user message removes it permanently
+	reqDel := httptest.NewRequest(http.MethodDelete, "/api/v1/chat/conversations/"+roomID+"/messages/"+userMsgID, nil)
+	reqDel.Header.Set("Authorization", "Bearer "+token)
+	recDel := httptest.NewRecorder()
+	srv.Router().ServeHTTP(recDel, reqDel)
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("expected 200 for DELETE, got %d: %s", recDel.Code, recDel.Body.String())
+	}
+
+	reqGetAfter := httptest.NewRequest(http.MethodGet, "/api/v1/chat/conversations/"+roomID+"/messages", nil)
+	reqGetAfter.Header.Set("Authorization", "Bearer "+token)
+	recGetAfter := httptest.NewRecorder()
+	srv.Router().ServeHTTP(recGetAfter, reqGetAfter)
+	if strings.Contains(recGetAfter.Body.String(), userMsgID) || strings.Contains(recGetAfter.Body.String(), "Updated user message") {
+		t.Fatalf("expected deleted message to be absent after DELETE, got: %s", recGetAfter.Body.String())
 	}
 }

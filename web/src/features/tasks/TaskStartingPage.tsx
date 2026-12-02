@@ -26,6 +26,7 @@ export function TaskStartingPage({ taskId }: { taskId: string }) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [title, setTitle] = useState(''),
+    [taskStatus, setTaskStatus] = useState(''),
     [agents, setAgents] = useState<Agent[]>([]),
     [selectedAgent, setSelectedAgent] = useState<string>('')
   const mounted = useRef(false),
@@ -49,6 +50,7 @@ export function TaskStartingPage({ taskId }: { taskId: string }) {
       .then((t) => {
         if (mounted.current) {
           setTitle(t.title)
+          setTaskStatus(t.status)
           if (t.assignee_id) setSelectedAgent(t.assignee_id)
         }
       })
@@ -72,6 +74,27 @@ export function TaskStartingPage({ taskId }: { taskId: string }) {
     setBusy(true)
     setError('')
     try {
+      let currentStatus = taskStatus
+      if (!currentStatus) {
+        try {
+          const t = await tasksApi.get(taskId)
+          currentStatus = t.status
+          if (mounted.current) {
+            setTitle(t.title)
+            setTaskStatus(t.status)
+            if (t.assignee_id) setSelectedAgent(t.assignee_id)
+          }
+        } catch {}
+      }
+      if (currentStatus === 'done' || currentStatus === 'cancelled' || currentStatus === 'canceled') {
+        try {
+          await tasksApi.updateStatus(taskId, 'todo')
+          if (mounted.current) setTaskStatus('doing')
+        } catch {}
+      }
+      if (!request.runner_id && (title.startsWith('Terminal') || title.includes('Terminal'))) {
+        request.runner_id = 'local_terminal'
+      }
       const result = await tasksApi.runAgent(taskId, request)
       if (!result.attempt) throw new Error('The session was not confirmed.')
       try {
@@ -158,9 +181,16 @@ export function TaskStartingPage({ taskId }: { taskId: string }) {
           <p className="break-words text-sm text-muted-foreground">{title}</p>
         )}
         {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
+          <div className="space-y-1">
+            <p role="alert" className="text-sm text-destructive">
+              {error}
+            </p>
+            {title.startsWith('Terminal ·') && (
+              <p className="text-xs text-muted-foreground">
+                Kapasitas model utama mungkin sedang dalam antrian atau cooldown. Anda dapat mencoba lagi atau memilih agent / model lain di bawah ini.
+              </p>
+            )}
+          </div>
         )}
 
         {!request && !busy && agents.length > 0 && (
@@ -184,15 +214,54 @@ export function TaskStartingPage({ taskId }: { taskId: string }) {
             <button
               className="action-primary inline-flex items-center gap-1.5"
               disabled={!selectedAgent || busy}
-              onClick={() => {
+              onClick={async () => {
+                setBusy(true)
+                setError('')
+                const isTerminal =
+                  title.startsWith('Terminal') ||
+                  title.includes('Terminal')
                 const req: RunTaskRequest = {
                   request_id: crypto.randomUUID(),
                   agent_id: selectedAgent,
+                  runner_id: isTerminal ? 'local_terminal' : undefined,
                 }
-                setRequest(req)
                 try {
+                  if (
+                    error.includes('Reopen the completed task') ||
+                    taskStatus === 'done' ||
+                    taskStatus === 'cancelled' ||
+                    taskStatus === 'canceled'
+                  ) {
+                    await tasksApi.updateStatus(taskId, 'todo')
+                    setTaskStatus('doing')
+                  }
                   localStorage.setItem(key, JSON.stringify(req))
-                } catch {}
+                  const result = await tasksApi.runAgent(taskId, req)
+                  if (!result.attempt) throw new Error('The session was not confirmed.')
+                  try {
+                    localStorage.setItem(
+                      resultKey,
+                      JSON.stringify({
+                        request_id: req.request_id,
+                        attempt_id: result.attempt.id,
+                      }),
+                    )
+                    localStorage.removeItem(key)
+                  } catch {}
+                  openSession(result.attempt.id)
+                } catch (e) {
+                  if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+                    try {
+                      localStorage.removeItem(key)
+                    } catch {}
+                    setRequest(null)
+                    setError('Could not start the agent: ' + e.message)
+                  } else {
+                    setError('Session start was not confirmed. Check the same request to continue.')
+                  }
+                } finally {
+                  setBusy(false)
+                }
               }}
             >
               <Play className="h-4 w-4" />

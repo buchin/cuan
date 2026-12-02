@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -82,27 +84,30 @@ func (s *Server) handleInboxStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
 	var lastSnapshot []byte
+	roomTitle := resolved.RoomTitle
 	snapshot := func() bool {
 		requests, err := store.ListInboxRequests(r.Context(), resolved.RoomID)
 		if err != nil {
 			return false
 		}
-		messages, err := s.getFormattedMessagesResult(r.Context(), resolved.RoomID, "")
+		messages, _, err := s.getFormattedMessagesResultPaged(r.Context(), resolved.RoomID, "", 50, "", !resolved.IsAgent)
 		if err != nil {
 			return false
-		}
-		if len(messages) > 50 {
-			messages = messages[len(messages)-50:]
 		}
 		linked, err := s.inboxLinkedTasks(r.Context(), resolved.RoomID, requests)
 		if err != nil {
 			return false
 		}
-		roomTitle := ""
-		if room, rErr := s.projectStudioRepo.GetRoomByID(r.Context(), resolved.RoomID); rErr == nil && room != nil {
-			roomTitle = room.Title
+		if roomTitle == "" {
+			if room, rErr := s.projectStudioRepo.GetRoomByID(r.Context(), resolved.RoomID); rErr == nil && room != nil {
+				roomTitle = room.Title
+			}
 		}
-		data, err := json.Marshal(map[string]any{"requests": inboxRecoveryRequests(requests), "messages": messages, "tasks": linked, "room_id": resolved.RoomID, "room_title": roomTitle})
+		payload := map[string]any{"requests": inboxRecoveryRequests(requests), "messages": messages, "tasks": linked, "room_id": resolved.RoomID, "room_title": roomTitle}
+		if notices := s.activeSystemNotices(resolved.RoomID, time.Now().UTC()); len(notices) > 0 {
+			payload["system_notices"] = notices
+		}
+		data, err := json.Marshal(payload)
 		if err != nil {
 			return false
 		}
@@ -133,9 +138,22 @@ func (s *Server) handleInboxStream(w http.ResponseWriter, r *http.Request) {
 			if !snapshot() {
 				return
 			}
-		case _, ok := <-ch:
-			if !ok || !snapshot() {
+		case ev, ok := <-ch:
+			if !ok {
 				return
+			}
+			if ev.Type == "chat.delta" || ev.Type == "system.notice" {
+				dataBytes, err := json.Marshal(ev.Data)
+				if err == nil {
+					if _, err = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, string(dataBytes)); err != nil {
+						return
+					}
+					flusher.Flush()
+				}
+			} else {
+				if !snapshot() {
+					return
+				}
 			}
 		}
 	}
@@ -167,7 +185,81 @@ func (s *Server) inboxLinkedTasks(ctx context.Context, room string, requestSets 
 	if err := s.projectInboxTaskReviews(ctx, items, requests, time.Now().UTC()); err != nil {
 		return nil, err
 	}
+	s.projectTaskPublicationStatus(ctx, items)
 	return items, nil
+}
+
+func (s *Server) projectTaskPublicationStatus(ctx context.Context, items []*task.TaskItemResponse) {
+	if s.projectSvc == nil || len(items) == 0 {
+		return
+	}
+	autoDeployByProject := map[string]bool{}
+	deployStateByProject := map[string]string{}
+	for _, item := range items {
+		if item == nil || item.ProjectID == "" || item.Status == "cancelled" || item.Status == "canceled" {
+			continue
+		}
+		if item.ExecutionCategory != "" && item.ExecutionCategory != task.ExecutionCategoryCode {
+			continue
+		}
+		autoDeploy, cached := autoDeployByProject[item.ProjectID]
+		if !cached {
+			if p, err := s.projectSvc.Get(ctx, item.ProjectID); err == nil && p != nil {
+				autoDeploy = project.SettingsFromMetadata(p.Metadata).IsAutoDeployEnabled()
+			}
+			autoDeployByProject[item.ProjectID] = autoDeploy
+		}
+		if !autoDeploy {
+			continue
+		}
+		if item.Launch != nil && item.Launch.Kind == "native_release" &&
+			(item.Launch.State == "queued" || item.Launch.State == "claimed" || item.Launch.State == "started") {
+			if item.Launch.State == "started" || (item.LatestAttempt != nil && item.LatestAttempt.Status == task.AttemptStatusRunning) {
+				item.PublicationStatus = "deploying"
+			} else {
+				item.PublicationStatus = "pending"
+			}
+			continue
+		}
+		if item.Status != task.TaskStatusDone || strings.Contains(item.CompleteNote, "Verifikasi deployment production belum dikonfirmasi") {
+			depState, depCached := deployStateByProject[item.ProjectID]
+			if !depCached {
+				if s.projectDeploymentRepo != nil {
+					if deps, err := s.projectDeploymentRepo.ListByProjectID(ctx, item.ProjectID, 5); err == nil {
+						for _, dep := range deps {
+							if dep == nil {
+								continue
+							}
+							if dep.Status == db.DeploymentStatusBuilding {
+								depState = "deploying"
+								break
+							}
+							if dep.Status == db.DeploymentStatusQueued && depState == "" {
+								depState = "pending"
+							}
+						}
+					}
+				}
+				deployStateByProject[item.ProjectID] = depState
+			}
+			if depState != "" {
+				item.PublicationStatus = depState
+				continue
+			}
+		}
+		if strings.Contains(item.CompleteNote, "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis") ||
+			(item.Status != task.TaskStatusDone && isPublicationGapText(item.ReviewFinding)) {
+			item.PublicationStatus = "held"
+			continue
+		}
+		if strings.Contains(item.CompleteNote, "Verifikasi deployment production belum dikonfirmasi") {
+			item.PublicationStatus = "pending"
+			continue
+		}
+		if item.Status == task.TaskStatusDone {
+			item.PublicationStatus = "live"
+		}
+	}
 }
 
 // Read-only projection: a live review is not human approval or task completion.
@@ -187,6 +279,15 @@ func (s *Server) projectInboxTaskReviews(ctx context.Context, items []*task.Task
 		}
 		message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
 		if err != nil {
+			// A request row can outlive its message: history cleanup, a deleted
+			// message, or an id that never resolved. Failing the whole read made the
+			// room unreachable — GET /messages answered 503 "Could not read
+			// conversation tasks" and the client stayed on "Connecting…" forever, with
+			// no history and no way to see the newest turn. A missing message only
+			// means this review request has nothing to project.
+			if errors.Is(err, db.ErrMessageNotFound) || errors.Is(err, db.ErrInvalidUUID) {
+				continue
+			}
 			return err
 		}
 		if message == nil || message.RoomID != q.RoomID || message.AuthorType != "system" || message.AuthorID != "cuan_work_review" {

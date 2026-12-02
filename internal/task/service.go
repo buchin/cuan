@@ -22,16 +22,19 @@ type ProjectFinder interface {
 }
 
 type TaskCreationListener func(ctx context.Context, t *Task)
+type TaskCompletionListener func(ctx context.Context, t *Task)
 
 type Service struct {
-	extensions            *sdk.Registry
-	taskMu                sync.Mutex
-	attemptMu             sync.Mutex
-	store                 Store
-	projectFinder         ProjectFinder
-	isLocalAttemptActive  func(taskID string) bool
-	listenerMu            sync.RWMutex
-	taskCreationListeners []TaskCreationListener
+	extensions              *sdk.Registry
+	taskMu                  sync.Mutex
+	attemptMu               sync.Mutex
+	store                   Store
+	projectFinder           ProjectFinder
+	isLocalAttemptActive    func(taskID string) bool
+	listenerMu              sync.RWMutex
+	taskCreationListeners   []TaskCreationListener
+	completionMu            sync.RWMutex
+	taskCompletionListeners []TaskCompletionListener
 }
 
 func NewService(store Store, projectFinder ProjectFinder) *Service {
@@ -61,6 +64,27 @@ func (s *Service) notifyTaskCreated(ctx context.Context, t *Task) {
 	s.listenerMu.RLock()
 	listeners := append([]TaskCreationListener{}, s.taskCreationListeners...)
 	s.listenerMu.RUnlock()
+	for _, fn := range listeners {
+		fn(ctx, t)
+	}
+}
+
+func (s *Service) OnTaskCompleted(fn TaskCompletionListener) {
+	if fn == nil {
+		return
+	}
+	s.completionMu.Lock()
+	defer s.completionMu.Unlock()
+	s.taskCompletionListeners = append(s.taskCompletionListeners, fn)
+}
+
+func (s *Service) notifyTaskCompleted(ctx context.Context, t *Task) {
+	if t == nil {
+		return
+	}
+	s.completionMu.RLock()
+	listeners := append([]TaskCompletionListener{}, s.taskCompletionListeners...)
+	s.completionMu.RUnlock()
 	for _, fn := range listeners {
 		fn(ctx, t)
 	}
@@ -264,7 +288,15 @@ func (s *Service) createTaskWithID(ctx context.Context, author string, req Creat
 		executionCategory = NormalizeExecutionCategory(req.Category)
 	}
 	if executionCategory == "" {
-		executionCategory = InferExecutionCategory(title, instructions)
+		executionCategory = InferExecutionCategoryWithStages(title, instructions, req.RequiredStages)
+	}
+	for _, stage := range req.RequiredStages {
+		if strings.EqualFold(stage, "implement") || strings.EqualFold(stage, "publish") {
+			if executionCategory == ExecutionCategoryReadOnly {
+				executionCategory = ExecutionCategoryCode
+			}
+			break
+		}
 	}
 	executionCategory = scopeConstrainedCategory(title, instructions, executionCategory)
 	t := &Task{
@@ -315,6 +347,31 @@ func (s *Service) GetTaskDetail(ctx context.Context, id string) (*TaskDetailResp
 	attempts, _ := s.store.ListAttempts(ctx, id)
 	if attempts == nil {
 		attempts = []*TaskAttempt{}
+	}
+	if reader, ok := s.store.(attemptLaunchBatchReader); ok && len(attempts) > 0 {
+		attemptIDs := make([]string, 0, len(attempts))
+		for _, att := range attempts {
+			if att != nil && att.ID != "" {
+				attemptIDs = append(attemptIDs, att.ID)
+			}
+		}
+		if launches, err := reader.LaunchesForAttempts(ctx, attemptIDs); err == nil {
+			for _, att := range attempts {
+				if att == nil {
+					continue
+				}
+				if launch := launches[att.ID]; launch != nil {
+					if kind := launchPresentationKind(launch.Revision); kind != "" {
+						att.Kind = kind
+					} else {
+						att.Kind = "execution"
+					}
+					if latestAttempt != nil && latestAttempt.ID == att.ID {
+						latestAttempt.Kind = att.Kind
+					}
+				}
+			}
+		}
 	}
 	activities, _ := s.store.ListActivities(ctx, id)
 	if activities == nil {
@@ -529,6 +586,9 @@ func (s *Service) UpdateTask(ctx context.Context, id string, author string, req 
 	statusChanged := false
 	oldStatus := t.Status
 	newStatus := oldStatus
+	before := *t
+	beforeDoD := append([]DoDItem(nil), t.DoDChecklist...)
+	beforeProjectIDs := append([]string(nil), t.ProjectIDs...)
 
 	if req.Title != nil {
 		title := strings.TrimSpace(*req.Title)
@@ -565,6 +625,9 @@ func (s *Service) UpdateTask(ctx context.Context, id string, author string, req 
 			return nil, err
 		}
 		t.DoDChecklist = append([]DoDItem{}, (*req.DoDChecklist)...)
+	}
+	if req.SourceRoomID != nil {
+		t.SourceRoomID = strings.TrimSpace(*req.SourceRoomID)
 	}
 	if req.ProjectIDs != nil {
 		t.ProjectIDs = *req.ProjectIDs
@@ -622,7 +685,7 @@ func (s *Service) UpdateTask(ctx context.Context, id string, author string, req 
 						hasSucceeded := false
 						if attempts, err := s.store.ListAttempts(ctx, id); err == nil {
 							for _, a := range attempts {
-								if a.Status == AttemptStatusSucceeded {
+								if a.Status == AttemptStatusSucceeded || (a.ExitCode != nil && *a.ExitCode == 0 && a.ErrorMessage == PublicationReceiptRequiredMessage) {
 									hasSucceeded = true
 									break
 								}
@@ -665,6 +728,10 @@ func (s *Service) UpdateTask(ctx context.Context, id string, author string, req 
 	}
 	if req.TestSummary != nil {
 		t.TestSummary = strings.TrimSpace(*req.TestSummary)
+	}
+
+	if !statusChanged && taskNonStatusFieldsEqual(&before, beforeDoD, beforeProjectIDs, t) {
+		return t, nil
 	}
 
 	t.UpdatedAt = time.Now().UTC()
@@ -782,4 +849,44 @@ func taskCreationHash(req CreateTaskRequest) string {
 	data, _ := json.Marshal(req)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+func taskNonStatusFieldsEqual(before *Task, beforeDoD []DoDItem, beforeProjectIDs []string, after *Task) bool {
+	if before == nil || after == nil {
+		return false
+	}
+	if before.Title != after.Title ||
+		before.Instructions != after.Instructions ||
+		before.Summary != after.Summary ||
+		before.CompleteNote != after.CompleteNote ||
+		before.SourceRoomID != after.SourceRoomID ||
+		before.ProjectID != after.ProjectID ||
+		before.Priority != after.Priority ||
+		before.AssignedAgent != after.AssignedAgent ||
+		before.ExecutionCategory != after.ExecutionCategory ||
+		before.BranchName != after.BranchName ||
+		before.PRURL != after.PRURL ||
+		before.PRNumber != after.PRNumber ||
+		before.CommitSHA != after.CommitSHA ||
+		before.DiffSummary != after.DiffSummary ||
+		before.TestSummary != after.TestSummary {
+		return false
+	}
+	if len(beforeDoD) != len(after.DoDChecklist) {
+		return false
+	}
+	for i := range beforeDoD {
+		if beforeDoD[i] != after.DoDChecklist[i] {
+			return false
+		}
+	}
+	if len(beforeProjectIDs) != len(after.ProjectIDs) {
+		return false
+	}
+	for i := range beforeProjectIDs {
+		if beforeProjectIDs[i] != after.ProjectIDs[i] {
+			return false
+		}
+	}
+	return true
 }

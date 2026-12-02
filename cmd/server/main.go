@@ -33,6 +33,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "worker-project" {
 		os.Exit(terminal.RunProjectWorkerCLI(os.Args[2:]))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "git-askpass" {
+		os.Exit(terminal.RunGitAskpassCLI(os.Args[2:]))
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "admin" || os.Args[1] == "backup" || os.Args[1] == "restore") {
 		os.Exit(diagnostics.RunAdminCLI(os.Args[1:], os.Stdout, os.Stderr))
 	}
@@ -62,6 +65,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "chat" {
 		os.Exit(diagnostics.RunChatCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "schedule" {
+		os.Exit(diagnostics.RunScheduleCLI(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "config" {
 		os.Exit(diagnostics.RunConfigCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}
@@ -78,6 +84,13 @@ func main() {
 		os.Exit(diagnostics.RunDiagCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		if len(os.Args) >= 3 && os.Args[2] == "--inbox-chat" {
+			if len(os.Args) != 4 {
+				fmt.Fprintln(os.Stderr, "usage: cuan mcp --inbox-chat SESSION")
+				os.Exit(1)
+			}
+			os.Exit(diagnostics.RunInboxChatMCP(os.Args[3], os.Stdin, os.Stdout, os.Stderr))
+		}
 		if len(os.Args) >= 3 && os.Args[2] == "--inbox-crm" {
 			if len(os.Args) != 4 {
 				fmt.Fprintln(os.Stderr, "usage: cuan mcp --inbox-crm SNAPSHOT")
@@ -155,17 +168,21 @@ func main() {
 	}
 
 	if *detectAgents {
-		bins := agent.DetectAgentBinaries()
-		fmt.Printf("Detected host agent executables (%d candidates):\n", len(bins))
-		for _, b := range bins {
+		// Report what the runtime actually uses. Scanning PATH alone said
+		// "NOT FOUND" for harnesses installed in the user-space directories
+		// Cuan launches from, which made operations report broken brains.
+		bm := agent.DefaultBinaryManager()
+		statuses := bm.DetectAllHarnesses()
+		fmt.Printf("Detected harness binaries (%d harnesses):\n", len(statuses))
+		for _, st := range statuses {
 			status := "NOT FOUND"
-			if b.Available {
-				status = fmt.Sprintf("AVAILABLE (%s)", b.Path)
-				if b.Version != "" {
-					status += fmt.Sprintf(" - %s", b.Version)
+			if st.Installed {
+				status = fmt.Sprintf("AVAILABLE (%s) [%s]", st.Path, st.Source)
+				if st.Version != "" {
+					status += fmt.Sprintf(" - %s", st.Version)
 				}
 			}
-			fmt.Printf("  • %-10s : %s\n", b.Name, status)
+			fmt.Printf("  • %-10s : %s\n", st.Name, status)
 		}
 		os.Exit(0)
 	}
@@ -281,6 +298,7 @@ func main() {
 		signal.Notify(shutdown, os.Interrupt, syscall.SIGTERM)
 		srv.StartInboxEvents(ctx)
 		srv.StartInboxDispatcher(ctx)
+		srv.StartProactiveWatchdog(ctx)
 		if ready := os.Getenv("CUAN_CHAT_WORKER_READY_FILE"); ready != "" {
 			data, _ := json.Marshal(map[string]any{"release": cfg.CommitSHA, "pid": os.Getpid()})
 			temporary := filepath.Join(filepath.Dir(ready), ".ready.next")
@@ -323,6 +341,8 @@ func main() {
 	srv.StartWorkspaceRetention(inboxCtx)
 	srv.StartGitHubRecovery(inboxCtx)
 	srv.StartRunnerSupervisor(inboxCtx)
+	srv.ReconcileActiveProjectDeployments(inboxCtx)
+	srv.StartDeployBranchWatch(inboxCtx)
 	srv.StartProactiveWatchdog(inboxCtx)
 	go server.EnsureRuntimePrerequisites(inboxCtx)
 
@@ -435,6 +455,7 @@ func printUsage() {
 Usage:
   cuan-server [flags]
   cuan chat <subcommand> [flags]
+  cuan schedule <subcommand> [flags]
   cuan task <subcommand> [flags]
   cuan account <list|usage|models|model|fallback|verify> [arguments]
   cuan maintenance <status|run>
@@ -450,6 +471,7 @@ Usage:
 
 Subcommands:
   chat              Agent chat & inbox conversations (new, send, list, messages)
+  schedule          Recurring routines & automations (list, create, delete, toggle, trigger)
   task              Task management (list, get, update, create) & runner reporting
   account           AI account readiness, capacity and existing-sign-in verification
   config            CLI and MCP connection settings (show, set)

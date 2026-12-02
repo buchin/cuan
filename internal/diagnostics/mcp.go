@@ -4,8 +4,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -168,8 +172,77 @@ var nativeMCPTools = []mcpToolDefinition{
 		},
 	},
 	{
+		Name:        "create_project",
+		Description: "Create a new project workspace in Cuan with name, optional description, repository URL, and default branch.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name":        map[string]any{"type": "string", "description": "Project name"},
+				"description": map[string]any{"type": "string", "description": "Project goal or description"},
+				"repo_url":    map[string]any{"type": "string", "description": "Optional GitHub repository URL"},
+				"branch":      map[string]any{"type": "string", "description": "Default git branch (default: main)"},
+			},
+			"required": []string{"name"},
+		},
+	},
+	{
+		Name:        "update_project",
+		Description: "Update an existing project workspace in Cuan (name, description, repo URL, default branch).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"project_id":  map[string]any{"type": "string", "description": "Project ID or name"},
+				"name":        map[string]any{"type": "string", "description": "Updated project name"},
+				"description": map[string]any{"type": "string", "description": "Updated project goal or description"},
+				"repo_url":    map[string]any{"type": "string", "description": "Updated repository URL"},
+				"branch":      map[string]any{"type": "string", "description": "Updated default branch"},
+			},
+			"required": []string{"project_id"},
+		},
+	},
+	{
+		Name:        "get_project_deployment_config",
+		Description: "Get deployment configuration for a project: auto_deploy enabled status, deploy_branch, and custom deploy_script.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"project_id": map[string]any{
+					"type":        "string",
+					"description": "Project ID or project name",
+				},
+			},
+			"required": []string{"project_id"},
+		},
+	},
+	{
+		Name:        "update_project_deployment_config",
+		Description: "Configure deployment settings for a project: toggle auto_deploy (true/false), set target deploy_branch (e.g. 'main' or 'dev'), and set custom deployment build/release script.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"project_id": map[string]any{
+					"type":        "string",
+					"description": "Project ID or project name",
+				},
+				"auto_deploy": map[string]any{
+					"type":        "boolean",
+					"description": "Whether Cuan should automatically build and deploy releases when commits are pushed to deploy_branch",
+				},
+				"deploy_branch": map[string]any{
+					"type":        "string",
+					"description": "Target git branch for automated deployment (e.g. 'main' or 'dev')",
+				},
+				"deploy_script": map[string]any{
+					"type":        "string",
+					"description": "Build and release script command (e.g. './scripts/deploy.sh', 'npm run build', or custom script)",
+				},
+			},
+			"required": []string{"project_id"},
+		},
+	},
+	{
 		Name:        "list_tasks",
-		Description: "List tasks across all projects or filtered by project ID, with optional status filter (backlog, doing, review, done, blocked).",
+		Description: "List tasks across all projects or filtered by project ID and status. Returns compact task summaries with pagination metadata by default; set full=true for complete fields.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -183,20 +256,32 @@ var nativeMCPTools = []mcpToolDefinition{
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Maximum number of tasks (default: 20, max: 100)",
+					"description": "Maximum number of tasks per page (default: 20, max: 100)",
+				},
+				"offset": map[string]any{
+					"type":        "integer",
+					"description": "Number of tasks to skip for pagination (default: 0)",
+				},
+				"full": map[string]any{
+					"type":        "boolean",
+					"description": "Return full task fields instead of compact summary (default: false)",
 				},
 			},
 		},
 	},
 	{
 		Name:        "get_task",
-		Description: "Get detailed task specification, status, priority, Definition of Done checklist, attempt history, and latest execution logs.",
+		Description: "Get task specification, status, latest attempt status, and bounded notes/history by default; set full=true for complete uncompacted payload.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"task_id": map[string]any{
 					"type":        "string",
 					"description": "Task ID",
+				},
+				"full": map[string]any{
+					"type":        "boolean",
+					"description": "Return full uncompacted task payload including complete instructions, notes, all attempts, and activities (default: false)",
 				},
 			},
 			"required": []string{"task_id"},
@@ -230,6 +315,10 @@ var nativeMCPTools = []mcpToolDefinition{
 					"items":       map[string]any{"type": "string"},
 					"description": "Definition of Done acceptance checklist",
 				},
+				"room_id": map[string]any{
+					"type":        "string",
+					"description": "Optional conversation room ID to link this task to the active inbox conversation",
+				},
 			},
 			"required": []string{"project_id", "title", "instructions"},
 		},
@@ -259,6 +348,64 @@ var nativeMCPTools = []mcpToolDefinition{
 				},
 			},
 			"required": []string{"task_id", "status"},
+		},
+	},
+	{
+		Name:        "link_task_to_room",
+		Description: "Link an existing task to an inbox room (sets source_room_id) so task cards and completion updates appear in that conversation.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"task_id": map[string]any{
+					"type":        "string",
+					"description": "Task ID",
+				},
+				"room_id": map[string]any{
+					"type":        "string",
+					"description": "Inbox room UUID",
+				},
+			},
+			"required": []string{"task_id", "room_id"},
+		},
+	},
+	{
+		Name:        "create_inbox_conversation_with_task",
+		Description: "Create a new inbox conversation and a linked task in a single operation.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"project_id": map[string]any{
+					"type":        "string",
+					"description": "Project ID for the task",
+				},
+				"title": map[string]any{
+					"type":        "string",
+					"description": "Title for both conversation and task",
+				},
+				"instructions": map[string]any{
+					"type":        "string",
+					"description": "Task instructions and acceptance criteria",
+				},
+				"dod_checklist": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "string"},
+					"description": "Optional Definition of Done checklist items",
+				},
+				"priority": map[string]any{
+					"type":        "string",
+					"enum":        []string{"low", "normal", "high", "urgent"},
+					"description": "Optional task priority (default: normal)",
+				},
+				"agent_id": map[string]any{
+					"type":        "string",
+					"description": "Optional agent ID or alias (default: agent_cuan)",
+				},
+				"initial_message": map[string]any{
+					"type":        "string",
+					"description": "Optional initial message posted to the room after creation",
+				},
+			},
+			"required": []string{"project_id", "title", "instructions"},
 		},
 	},
 	{
@@ -294,6 +441,20 @@ var nativeMCPTools = []mcpToolDefinition{
 				},
 			},
 			"required": []string{"room_id"},
+		},
+	},
+	{
+		Name:        "delete_inbox_message",
+		Description: "Delete an inbox or conversation message by its message ID (UUID).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"message_id": map[string]any{
+					"type":        "string",
+					"description": "Message UUID to delete",
+				},
+			},
+			"required": []string{"message_id"},
 		},
 	},
 	{
@@ -379,6 +540,39 @@ var nativeMCPTools = []mcpToolDefinition{
 		},
 	},
 	{
+		Name:        "create_contact",
+		Description: "Create a new CRM contact in Cuan with name and optional email, phone, role, company, or relationship notes.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name":    map[string]any{"type": "string", "description": "Contact person or organization name"},
+				"email":   map[string]any{"type": "string", "description": "Contact email address"},
+				"phone":   map[string]any{"type": "string", "description": "Contact phone number"},
+				"role":    map[string]any{"type": "string", "description": "Role or title"},
+				"company": map[string]any{"type": "string", "description": "Company name"},
+				"notes":   map[string]any{"type": "string", "description": "Initial relationship notes or memory"},
+			},
+			"required": []string{"name"},
+		},
+	},
+	{
+		Name:        "update_contact",
+		Description: "Update an existing CRM contact in Cuan with role/company tags or additional memory notes.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"contact_id": map[string]any{"type": "string", "description": "Contact UUID or identity"},
+				"name":       map[string]any{"type": "string", "description": "Updated name"},
+				"email":      map[string]any{"type": "string", "description": "Updated email"},
+				"phone":      map[string]any{"type": "string", "description": "Updated phone"},
+				"role":       map[string]any{"type": "string", "description": "Role or tag"},
+				"company":    map[string]any{"type": "string", "description": "Company tag"},
+				"notes":      map[string]any{"type": "string", "description": "Relationship note to append"},
+			},
+			"required": []string{"contact_id"},
+		},
+	},
+	{
 		Name:        "list_scheduled_jobs",
 		Description: "List scheduled background jobs, cron automations, and recurring tasks in Cuan.",
 		InputSchema: map[string]any{
@@ -387,11 +581,194 @@ var nativeMCPTools = []mcpToolDefinition{
 		},
 	},
 	{
+		Name:        "list_scheduled_tasks",
+		Description: "List all user-defined recurring scheduled routines and automations in Cuan.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+	{
+		Name:        "create_scheduled_task",
+		Description: "Register a new recurring routine or automated prompt schedule in Cuan.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"title": map[string]any{
+					"type":        "string",
+					"description": "Routine title",
+				},
+				"prompt": map[string]any{
+					"type":        "string",
+					"description": "Instruction prompt for agent execution",
+				},
+				"schedule_type": map[string]any{
+					"type":        "string",
+					"enum":        []string{"daily", "weekly", "interval"},
+					"description": "Schedule frequency type (default: daily)",
+				},
+				"time_of_day": map[string]any{
+					"type":        "string",
+					"description": "Time of day in HH:MM format (default: 08:00)",
+				},
+				"day_of_week": map[string]any{
+					"type":        "integer",
+					"description": "Day of week: 0=Sunday..6=Saturday (default: 1)",
+				},
+				"interval_mins": map[string]any{
+					"type":        "integer",
+					"description": "Interval in minutes if schedule_type is interval",
+				},
+				"project_id": map[string]any{
+					"type":        "string",
+					"description": "Target project ID (default: default)",
+				},
+			},
+			"required": []string{"title", "prompt"},
+		},
+	},
+	{
+		Name:        "update_scheduled_task",
+		Description: "Update an existing recurring routine (title, prompt, timing, or project) in Cuan.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id": map[string]any{
+					"type":        "string",
+					"description": "Scheduled task ID (e.g. sch_...)",
+				},
+				"title": map[string]any{
+					"type":        "string",
+					"description": "Updated routine title",
+				},
+				"prompt": map[string]any{
+					"type":        "string",
+					"description": "Updated instruction prompt for agent execution",
+				},
+				"schedule_type": map[string]any{
+					"type":        "string",
+					"enum":        []string{"daily", "weekly", "interval"},
+					"description": "Schedule frequency type",
+				},
+				"time_of_day": map[string]any{
+					"type":        "string",
+					"description": "Time of day in HH:MM format",
+				},
+				"day_of_week": map[string]any{
+					"type":        "integer",
+					"description": "Day of week: 0=Sunday..6=Saturday",
+				},
+				"interval_mins": map[string]any{
+					"type":        "integer",
+					"description": "Interval in minutes if schedule_type is interval",
+				},
+				"project_id": map[string]any{
+					"type":        "string",
+					"description": "Target project ID or name",
+				},
+			},
+			"required": []string{"id"},
+		},
+	},
+	{
+		Name:        "delete_scheduled_task",
+		Description: "Delete a recurring scheduled routine in Cuan by ID.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id": map[string]any{
+					"type":        "string",
+					"description": "Scheduled task ID (e.g. sch_...)",
+				},
+			},
+			"required": []string{"id"},
+		},
+	},
+	{
+		Name:        "trigger_scheduled_task",
+		Description: "Trigger an immediate run of a recurring scheduled routine in Cuan.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id": map[string]any{
+					"type":        "string",
+					"description": "Scheduled task ID to trigger",
+				},
+			},
+			"required": []string{"id"},
+		},
+	},
+	{
 		Name:        "get_system_settings",
 		Description: "Get platform overview: server version, license, registered agent accounts, telemetry, database connection, and environment.",
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{},
+		},
+	},
+	{
+		Name:        "list_team_members",
+		Description: "List all team members and AI agent personas configured in Cuan.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+	{
+		Name:        "verify_provider_account",
+		Description: "Probe and verify an AI provider account connection in Cuan, clearing stale cooldowns upon success.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"account_id": map[string]any{"type": "string", "description": "AI provider account ID"},
+			},
+			"required": []string{"account_id"},
+		},
+	},
+	{
+		Name:        "update_provider_account",
+		Description: "Update AI provider account settings including label, model ID, fallback model, or allow fallback policy.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"account_id":           map[string]any{"type": "string", "description": "AI provider account ID"},
+				"label":                map[string]any{"type": "string", "description": "Updated account label"},
+				"model_id":             map[string]any{"type": "string", "description": "Primary model ID"},
+				"fallback_model_id":    map[string]any{"type": "string", "description": "Backup fallback model ID"},
+				"allow_model_fallback": map[string]any{"type": "boolean", "description": "Enable automatic model fallback"},
+			},
+			"required": []string{"account_id"},
+		},
+	},
+	{
+		Name:        "get_brand_memory",
+		Description: "Retrieve brand taste guidelines, principles, tone, and memory settings in Cuan.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{},
+		},
+	},
+	{
+		Name:        "update_brand_memory",
+		Description: "Update brand taste guidelines, tone, and quality standards in Cuan memory.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"guidelines": map[string]any{"type": "string", "description": "Brand tone, guidelines, or quality criteria"},
+			},
+			"required": []string{"guidelines"},
+		},
+	},
+	{
+		Name:        "run_task",
+		Description: "Dispatch an execution attempt for a task in Cuan using a designated agent or default runner.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"task_id":  map[string]any{"type": "string", "description": "Task ID to execute"},
+				"agent_id": map[string]any{"type": "string", "description": "Optional agent persona or brain ID"},
+			},
+			"required": []string{"task_id"},
 		},
 	},
 	{
@@ -534,6 +911,79 @@ var nativeMCPTools = []mcpToolDefinition{
 			},
 		},
 	},
+	{
+		Name:        "list_project_deployments",
+		Description: "List recent deployments (queued, running, success, failed) and step summaries for a project via the Cuan API.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"project_id": map[string]any{
+					"type":        "string",
+					"description": "Project ID (e.g. 'proj_4978b0b914eaaf0d588df037977fb652')",
+				},
+				"limit": map[string]any{
+					"type":        "integer",
+					"description": "Maximum number of deployments to return (default: 20)",
+				},
+			},
+			"required": []string{"project_id"},
+		},
+	},
+	{
+		Name:        "rotate_terminal_git_token",
+		Description: "Rotate the git askpass credential token for an existing Project Terminal session without restarting the terminal. Use when git push/pull inside a long-running terminal fails with 401.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"project_id": map[string]any{
+					"type":        "string",
+					"description": "Project ID (e.g. 'proj_4978b0b914eaaf0d588df037977fb652')",
+				},
+			},
+			"required": []string{"project_id"},
+		},
+	},
+	{
+		Name:        "get_project_deployment",
+		Description: "Get detailed status, step logs, and error diagnostics for a single project deployment.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"project_id": map[string]any{
+					"type":        "string",
+					"description": "Project ID",
+				},
+				"deployment_id": map[string]any{
+					"type":        "string",
+					"description": "Deployment ID",
+				},
+			},
+			"required": []string{"project_id", "deployment_id"},
+		},
+	},
+}
+
+var (
+	inboxChatAgentIDMu  sync.RWMutex
+	inboxChatAgentIDVal string
+)
+
+func setActiveInboxChatAgentID(agentID string) string {
+	inboxChatAgentIDMu.Lock()
+	defer inboxChatAgentIDMu.Unlock()
+	prev := inboxChatAgentIDVal
+	inboxChatAgentIDVal = strings.TrimSpace(agentID)
+	return prev
+}
+
+func activeMCPAgentID() string {
+	inboxChatAgentIDMu.RLock()
+	id := inboxChatAgentIDVal
+	inboxChatAgentIDMu.RUnlock()
+	if id != "" {
+		return id
+	}
+	return strings.TrimSpace(os.Getenv("CUAN_AGENT_ID"))
 }
 
 // RunMCP implements a Stdio MCP (Model Context Protocol) JSON-RPC 2.0 server.
@@ -630,17 +1080,61 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		resp.Result = map[string]any{}
 
 	case "tools/list":
-		tools := nativeMCPTools
+		tools := make([]mcpToolDefinition, len(nativeMCPTools))
+		copy(tools, nativeMCPTools)
 		if boundTaskSession() {
-			tools = make([]mcpToolDefinition, 0, len(nativeMCPTools))
+			filtered := make([]mcpToolDefinition, 0, len(nativeMCPTools))
 			for _, tool := range nativeMCPTools {
 				switch tool.Name {
-				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "toggle_agent_skill", "update_project_environment":
+				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task":
 					continue
 				}
-				tools = append(tools, tool)
+				filtered = append(filtered, tool)
 			}
-			tools = append(tools, taskSessionMCPTools...)
+			tools = append(filtered, taskSessionMCPTools...)
+			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			remoteTools, err := listTaskSessionRemoteMCPTools(listCtx)
+			listCancel()
+			if err == nil && len(remoteTools) > 0 {
+				existing := make(map[string]bool, len(tools))
+				for _, t := range tools {
+					existing[t.Name] = true
+				}
+				for _, rt := range remoteTools {
+					if !existing[rt.Name] {
+						tools = append(tools, mcpToolDefinition{
+							Name:        rt.Name,
+							Description: rt.Description,
+							InputSchema: rt.InputSchema,
+						})
+					}
+				}
+			}
+		} else if client := GetCuanClient(); client != nil && client.IsConfigured() {
+			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			remoteTools, err := client.ListRemoteMCPToolsForAgent(listCtx, activeMCPAgentID())
+			listCancel()
+			if err == nil && len(remoteTools) > 0 {
+				existing := make(map[string]bool, len(tools))
+				for _, t := range tools {
+					existing[t.Name] = true
+				}
+				for _, rt := range remoteTools {
+					if rt.Name == "" || existing[rt.Name] {
+						continue
+					}
+					existing[rt.Name] = true
+					schema := rt.InputSchema
+					if schema == nil {
+						schema = map[string]any{"type": "object", "properties": map[string]any{}}
+					}
+					tools = append(tools, mcpToolDefinition{
+						Name:        rt.Name,
+						Description: rt.Description,
+						InputSchema: schema,
+					})
+				}
+			}
 		}
 		resp.Result = map[string]any{"tools": tools}
 
@@ -716,6 +1210,31 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		case "get_project":
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			toolResult, toolErr = GetProject(ctx, projectID)
+		case "create_project":
+			name, _ := callParams.Arguments["name"].(string)
+			desc, _ := callParams.Arguments["description"].(string)
+			repoURL, _ := callParams.Arguments["repo_url"].(string)
+			branch, _ := callParams.Arguments["branch"].(string)
+			toolResult, toolErr = CreateProject(ctx, name, desc, repoURL, branch)
+		case "update_project":
+			projectID, _ := callParams.Arguments["project_id"].(string)
+			name, _ := callParams.Arguments["name"].(string)
+			desc, _ := callParams.Arguments["description"].(string)
+			repoURL, _ := callParams.Arguments["repo_url"].(string)
+			branch, _ := callParams.Arguments["branch"].(string)
+			toolResult, toolErr = UpdateProject(ctx, projectID, name, desc, repoURL, branch)
+		case "get_project_deployment_config":
+			projectID, _ := callParams.Arguments["project_id"].(string)
+			toolResult, toolErr = GetProjectDeploymentConfig(ctx, projectID)
+		case "update_project_deployment_config":
+			projectID, _ := callParams.Arguments["project_id"].(string)
+			var autoDeploy *bool
+			if val, ok := callParams.Arguments["auto_deploy"].(bool); ok {
+				autoDeploy = &val
+			}
+			branch, _ := callParams.Arguments["deploy_branch"].(string)
+			script, _ := callParams.Arguments["deploy_script"].(string)
+			toolResult, toolErr = UpdateProjectDeploymentConfig(ctx, projectID, autoDeploy, branch, script)
 		case "list_tasks":
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			status, _ := callParams.Arguments["status"].(string)
@@ -723,10 +1242,22 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			if rawLimit, ok := callParams.Arguments["limit"].(float64); ok {
 				limit = int(rawLimit)
 			}
-			toolResult, toolErr = ListTasks(ctx, projectID, status, limit)
+			offset := 0
+			if rawOffset, ok := callParams.Arguments["offset"].(float64); ok {
+				offset = int(rawOffset)
+			}
+			full, _ := callParams.Arguments["full"].(bool)
+			toolResult, toolErr = ListTasksWithOptions(ctx, ListTasksOptions{
+				ProjectID: projectID,
+				Status:    status,
+				Limit:     limit,
+				Offset:    offset,
+				Full:      full,
+			})
 		case "get_task":
 			taskID, _ := callParams.Arguments["task_id"].(string)
-			toolResult, toolErr = GetTask(ctx, taskID)
+			full, _ := callParams.Arguments["full"].(bool)
+			toolResult, toolErr = GetTaskWithOptions(ctx, taskID, GetTaskOptions{Full: full})
 		case "update_task_status":
 			taskID, _ := callParams.Arguments["task_id"].(string)
 			status, _ := callParams.Arguments["status"].(string)
@@ -738,6 +1269,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			title, _ := callParams.Arguments["title"].(string)
 			instructions, _ := callParams.Arguments["instructions"].(string)
 			priority, _ := callParams.Arguments["priority"].(string)
+			roomID, _ := callParams.Arguments["room_id"].(string)
 			var dodList []string
 			if rawDoD, ok := callParams.Arguments["dod_checklist"].([]any); ok {
 				for _, item := range rawDoD {
@@ -746,7 +1278,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 					}
 				}
 			}
-			toolResult, toolErr = CreateTaskDraft(ctx, projectID, title, instructions, priority, dodList)
+			toolResult, toolErr = CreateTaskDraftWithRoom(ctx, projectID, title, instructions, priority, roomID, dodList)
 		case "list_inbox_conversations":
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			limit := 20
@@ -761,11 +1293,34 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 				limit = int(rawLimit)
 			}
 			toolResult, toolErr = GetInboxMessages(ctx, roomID, limit)
+		case "delete_inbox_message":
+			messageID, _ := callParams.Arguments["message_id"].(string)
+			toolResult, toolErr = DeleteInboxMessage(ctx, messageID)
 		case "create_inbox_conversation":
 			agentID, _ := callParams.Arguments["agent_id"].(string)
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			title, _ := callParams.Arguments["title"].(string)
 			toolResult, toolErr = CreateInboxConversation(ctx, agentID, projectID, title)
+		case "link_task_to_room":
+			taskID, _ := callParams.Arguments["task_id"].(string)
+			roomID, _ := callParams.Arguments["room_id"].(string)
+			toolResult, toolErr = LinkTaskToRoom(ctx, taskID, roomID)
+		case "create_inbox_conversation_with_task":
+			projectID, _ := callParams.Arguments["project_id"].(string)
+			title, _ := callParams.Arguments["title"].(string)
+			instructions, _ := callParams.Arguments["instructions"].(string)
+			priority, _ := callParams.Arguments["priority"].(string)
+			agentID, _ := callParams.Arguments["agent_id"].(string)
+			initialMessage, _ := callParams.Arguments["initial_message"].(string)
+			var dodList []string
+			if rawDoD, ok := callParams.Arguments["dod_checklist"].([]any); ok {
+				for _, item := range rawDoD {
+					if str, ok := item.(string); ok {
+						dodList = append(dodList, str)
+					}
+				}
+			}
+			toolResult, toolErr = CreateInboxConversationWithTask(ctx, projectID, title, instructions, priority, agentID, initialMessage, dodList)
 		case "send_inbox_message":
 			roomID, _ := callParams.Arguments["room_id"].(string)
 			message, _ := callParams.Arguments["message"].(string)
@@ -789,10 +1344,95 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		case "get_contact":
 			contactID, _ := callParams.Arguments["contact_id"].(string)
 			toolResult, toolErr = GetContact(ctx, contactID)
+		case "create_contact":
+			name, _ := callParams.Arguments["name"].(string)
+			email, _ := callParams.Arguments["email"].(string)
+			phone, _ := callParams.Arguments["phone"].(string)
+			role, _ := callParams.Arguments["role"].(string)
+			company, _ := callParams.Arguments["company"].(string)
+			notes, _ := callParams.Arguments["notes"].(string)
+			toolResult, toolErr = CreateContact(ctx, name, email, phone, role, company, notes)
+		case "update_contact":
+			contactID, _ := callParams.Arguments["contact_id"].(string)
+			name, _ := callParams.Arguments["name"].(string)
+			email, _ := callParams.Arguments["email"].(string)
+			phone, _ := callParams.Arguments["phone"].(string)
+			role, _ := callParams.Arguments["role"].(string)
+			company, _ := callParams.Arguments["company"].(string)
+			notes, _ := callParams.Arguments["notes"].(string)
+			toolResult, toolErr = UpdateContact(ctx, contactID, name, email, phone, role, company, notes)
 		case "list_scheduled_jobs":
 			toolResult, toolErr = ListScheduledJobs(ctx)
+		case "list_scheduled_tasks":
+			client := GetCuanClient()
+			if client == nil || !client.IsConfigured() {
+				toolErr = fmt.Errorf("Cuan connection not configured")
+			} else {
+				toolResult, toolErr = client.ListScheduledTasks(ctx)
+			}
+		case "create_scheduled_task":
+			client := GetCuanClient()
+			if client == nil || !client.IsConfigured() {
+				toolErr = fmt.Errorf("Cuan connection not configured")
+			} else {
+				toolResult, toolErr = client.CreateScheduledTask(ctx, callParams.Arguments)
+			}
+		case "update_scheduled_task":
+			client := GetCuanClient()
+			if client == nil || !client.IsConfigured() {
+				toolErr = fmt.Errorf("Cuan connection not configured")
+			} else {
+				id, _ := callParams.Arguments["id"].(string)
+				toolResult, toolErr = client.UpdateScheduledTask(ctx, id, callParams.Arguments)
+			}
+		case "delete_scheduled_task":
+			client := GetCuanClient()
+			if client == nil || !client.IsConfigured() {
+				toolErr = fmt.Errorf("Cuan connection not configured")
+			} else {
+				id, _ := callParams.Arguments["id"].(string)
+				toolErr = client.DeleteScheduledTask(ctx, id)
+				if toolErr == nil {
+					toolResult = map[string]any{"status": "deleted", "id": id}
+				}
+			}
+		case "trigger_scheduled_task":
+			client := GetCuanClient()
+			if client == nil || !client.IsConfigured() {
+				toolErr = fmt.Errorf("Cuan connection not configured")
+			} else {
+				id, _ := callParams.Arguments["id"].(string)
+				toolErr = client.TriggerScheduledTask(ctx, id)
+				if toolErr == nil {
+					toolResult = map[string]any{"status": "triggered", "id": id}
+				}
+			}
 		case "get_system_settings":
 			toolResult, toolErr = GetSystemSettings(ctx)
+		case "list_team_members":
+			toolResult, toolErr = ListTeamMembers(ctx)
+		case "verify_provider_account":
+			accountID, _ := callParams.Arguments["account_id"].(string)
+			toolResult, toolErr = VerifyProviderAccount(ctx, accountID)
+		case "update_provider_account":
+			accountID, _ := callParams.Arguments["account_id"].(string)
+			label, _ := callParams.Arguments["label"].(string)
+			modelID, _ := callParams.Arguments["model_id"].(string)
+			fallbackModelID, _ := callParams.Arguments["fallback_model_id"].(string)
+			var allowFallback *bool
+			if af, ok := callParams.Arguments["allow_model_fallback"].(bool); ok {
+				allowFallback = &af
+			}
+			toolResult, toolErr = UpdateProviderAccount(ctx, accountID, label, modelID, fallbackModelID, allowFallback)
+		case "get_brand_memory":
+			toolResult, toolErr = GetBrandMemory(ctx)
+		case "update_brand_memory":
+			guidelines, _ := callParams.Arguments["guidelines"].(string)
+			toolResult, toolErr = UpdateBrandMemory(ctx, guidelines)
+		case "run_task":
+			taskID, _ := callParams.Arguments["task_id"].(string)
+			agentID, _ := callParams.Arguments["agent_id"].(string)
+			toolResult, toolErr = RunTask(ctx, taskID, agentID)
 		case "inspect_database_query":
 			query, _ := callParams.Arguments["query"].(string)
 			limit := 50
@@ -848,7 +1488,60 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			project, _ := callParams.Arguments["project"].(string)
 			healthURL, _ := callParams.Arguments["health_url"].(string)
 			toolResult, toolErr = InspectDeploymentStatus(ctx, project, pathVal, healthURL)
+		case "list_project_deployments":
+			projectID, _ := callParams.Arguments["project_id"].(string)
+			limit := 20
+			if l, ok := callParams.Arguments["limit"].(float64); ok && l > 0 {
+				limit = int(l)
+			}
+			toolResult, toolErr = GetCuanClient().ListProjectDeployments(ctx, projectID, limit)
+		case "get_project_deployment":
+			projectID, _ := callParams.Arguments["project_id"].(string)
+			deployID, _ := callParams.Arguments["deployment_id"].(string)
+			toolResult, toolErr = GetCuanClient().GetProjectDeployment(ctx, projectID, deployID)
+		case "rotate_terminal_git_token":
+			projectID, _ := callParams.Arguments["project_id"].(string)
+			toolResult, toolErr = GetCuanClient().RotateProjectTerminalGitToken(ctx, projectID)
 		default:
+			if boundTaskSession() {
+				callResp, callErr := executeTaskSessionRemoteMCPTool(ctx, callParams.Name, callParams.Arguments)
+				if callErr != nil {
+					if errors.Is(callErr, errRemoteMCPToolNotFound) {
+						toolErr = fmt.Errorf("Unknown tool: %s", callParams.Name)
+					} else {
+						toolErr = callErr
+					}
+					break
+				}
+				toolResult = callResp
+				break
+			}
+			if !boundTaskSession() {
+				if client := GetCuanClient(); client != nil && client.IsConfigured() {
+					callResp, callErr := client.ExecuteRemoteMCPToolForAgent(ctx, activeMCPAgentID(), callParams.Name, callParams.Arguments)
+					if callErr == nil && callResp != nil {
+						resp.Result = map[string]any{
+							"content": callResp.Content,
+							"isError": callResp.IsError,
+						}
+						sendResponse(out, resp)
+						return
+					}
+					if callErr != nil && callErr != errRemoteMCPToolNotFound {
+						resp.Result = map[string]any{
+							"content": []map[string]any{
+								{
+									"type": "text",
+									"text": fmt.Sprintf("Error executing remote MCP tool %s: %v", callParams.Name, callErr),
+								},
+							},
+							"isError": true,
+						}
+						sendResponse(out, resp)
+						return
+					}
+				}
+			}
 			resp.Error = &jsonRPCError{Code: -32601, Message: fmt.Sprintf("Tool not found: %s", callParams.Name)}
 			sendResponse(out, resp)
 			return

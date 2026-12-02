@@ -60,9 +60,12 @@ type inboxProviderAccountTraceKey struct{}
 type inboxRequestTrace struct{ RequestID, RoomID, AgentID string }
 
 type inboxResponseInput struct {
-	PromptBytes    int
-	ContextBytes   int
-	CandidateBytes int
+	PromptBytes         int
+	ContextBytes        int
+	CandidateBytes      int
+	ChatSessionAttached bool
+	ChatSessionReason   string
+	RejectionReason     *string
 }
 
 // Persist only sizes in the existing durable trace. Diagnostics must remain
@@ -75,22 +78,51 @@ func traceInboxResponseInput(step func(string, string), phase string, input inbo
 	step("response_input", fmt.Sprintf("Stage %s: prompt %d bytes; context %d bytes; repair candidate %d bytes. Byte counts are not token usage.", stage, max(0, input.PromptBytes), max(0, input.ContextBytes), max(0, input.CandidateBytes)))
 }
 
+// traceInboxExecutionMetadata persists bounded room execution metadata (harness,
+// model, chat_session_attached, and any rejection reason) in the durable step trace.
+func traceInboxExecutionMetadata(step func(string, string), phase, harness, model string, chatSessionAttached bool, chatSessionReason, rejectionReason string) {
+	if step == nil {
+		return
+	}
+	stage := reviewTraceEnum(phase, "analysis", "format_repair", "analysis_recovery", "retry_reconciliation", "draft_regeneration", "proposal_decision", "direct_recovery", "task_review", "answer_only")
+	h := strings.TrimSpace(harness)
+	if h == "" {
+		h = "agy"
+	}
+	m := strings.TrimSpace(model)
+	if m == "" {
+		m = "auto"
+	}
+	reason := reviewTraceEnum(chatSessionReason, "attached", "session_prepare_failed", "missing_trace", "missing_room_id", "missing_request_id", "missing_owner", "auth_service_unavailable", "unsupported_harness", "mode_not_applicable")
+	if reason == "" {
+		reason = "unknown"
+	}
+	if rejectionReason != "" {
+		step("execution_metadata", fmt.Sprintf("Stage %s: harness=%s model=%s chat_session_attached=%t chat_session_reason=%s rejection_reason=%s.", stage, h, m, chatSessionAttached, reason, strings.TrimSpace(rejectionReason)))
+		return
+	}
+	step("execution_metadata", fmt.Sprintf("Stage %s: harness=%s model=%s chat_session_attached=%t chat_session_reason=%s.", stage, h, m, chatSessionAttached, reason))
+}
+
 type inboxResponseStageRecord struct {
-	RequestID      string `json:"request_id"`
-	RoomID         string `json:"room_id"`
-	AgentID        string `json:"agent_id"`
-	Stage          string `json:"stage"`
-	Provider       string `json:"provider"`
-	Release        string `json:"release"`
-	Outcome        string `json:"outcome"`
-	ElapsedMS      int64  `json:"elapsed_ms"`
-	BudgetMS       int64  `json:"budget_ms,omitempty"`
-	FailureKey     string `json:"failure_key,omitempty"`
-	AccountID      string `json:"account_id,omitempty"`
-	RequestedModel string `json:"requested_model"`
-	PromptBytes    int    `json:"prompt_bytes"`
-	ContextBytes   int    `json:"context_bytes"`
-	CandidateBytes int    `json:"candidate_bytes,omitempty"`
+	RequestID           string `json:"request_id"`
+	RoomID              string `json:"room_id"`
+	AgentID             string `json:"agent_id"`
+	Stage               string `json:"stage"`
+	Provider            string `json:"provider"`
+	Release             string `json:"release"`
+	Outcome             string `json:"outcome"`
+	ElapsedMS           int64  `json:"elapsed_ms"`
+	BudgetMS            int64  `json:"budget_ms,omitempty"`
+	FailureKey          string `json:"failure_key,omitempty"`
+	AccountID           string `json:"account_id,omitempty"`
+	RequestedModel      string `json:"requested_model"`
+	ChatSessionAttached bool   `json:"chat_session_attached"`
+	ChatSessionReason   string `json:"chat_session_reason,omitempty"`
+	RejectionReason     string `json:"rejection_reason,omitempty"`
+	PromptBytes         int    `json:"prompt_bytes"`
+	ContextBytes        int    `json:"context_bytes"`
+	CandidateBytes      int    `json:"candidate_bytes,omitempty"`
 }
 
 // Aggregate counters survive the UI's bounded activity timeline. Field-presence
@@ -145,9 +177,22 @@ func traceInboxResponseStage(parent, stage context.Context, phase, provider, rel
 		return func(bool) {}
 	}
 	started := time.Now()
-	record := inboxResponseStageRecord{RequestID: trace.RequestID, RoomID: trace.RoomID, AgentID: trace.AgentID, Stage: phase, Provider: provider, Release: release, Outcome: "started"}
+	record := inboxResponseStageRecord{
+		RequestID:           trace.RequestID,
+		RoomID:              trace.RoomID,
+		AgentID:             trace.AgentID,
+		Stage:               phase,
+		Provider:            provider,
+		Release:             release,
+		Outcome:             "started",
+		ChatSessionAttached: input.ChatSessionAttached,
+		ChatSessionReason:   reviewTraceEnum(input.ChatSessionReason, "attached", "session_prepare_failed", "missing_trace", "missing_room_id", "missing_request_id", "missing_owner", "auth_service_unavailable", "unsupported_harness", "mode_not_applicable"),
+	}
 	record.AccountID, _ = parent.Value(inboxProviderAccountTraceKey{}).(string)
-	record.RequestedModel, _ = parent.Value(inboxModelKey{}).(string)
+	record.RequestedModel, _ = stage.Value(inboxModelKey{}).(string)
+	if strings.TrimSpace(record.RequestedModel) == "" {
+		record.RequestedModel, _ = parent.Value(inboxModelKey{}).(string)
+	}
 	if record.RequestedModel = strings.TrimSpace(record.RequestedModel); record.RequestedModel == "" {
 		record.RequestedModel = "auto"
 	}
@@ -165,6 +210,9 @@ func traceInboxResponseStage(parent, stage context.Context, phase, provider, rel
 			record.Outcome = inboxResponseStageOutcome(parent, stage, failed)
 			if record.Outcome != "completed" {
 				record.FailureKey = "inbox_response:" + record.Provider + ":" + record.Stage + ":" + record.Outcome
+			}
+			if input.RejectionReason != nil && strings.TrimSpace(*input.RejectionReason) != "" {
+				record.RejectionReason = strings.TrimSpace(*input.RejectionReason)
 			}
 			record.ElapsedMS = time.Since(started).Milliseconds()
 			emit()

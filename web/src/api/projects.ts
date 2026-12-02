@@ -74,7 +74,26 @@ export const projectsApi = {
         sync_status: string
         warnings?: string[]
       }
+      brain?: {
+        account_id?: string
+        account_label?: string
+        model_id?: string
+        provider?: string
+      }
     }>(`/api/v1/projects/${encodeURIComponent(id)}/terminal/status${fetch ? '?fetch=1' : ''}`)
+  },
+
+  rotateTerminalBrain: async (id: string, accountId?: string) => {
+    return apiFetch<{
+      status: string
+      account_id: string
+      account_label?: string
+      model_id?: string
+      provider?: string
+    }>(`/api/v1/projects/${encodeURIComponent(id)}/terminal/rotate-brain`, {
+      method: 'POST',
+      body: JSON.stringify(accountId ? { account_id: accountId } : {}),
+    })
   },
 
   syncTerminalUpstream: async (id: string) => {
@@ -95,4 +114,135 @@ export const projectsApi = {
       method: 'POST',
     })
   },
+
+  getGitLog: async (id: string, limit = 50, branch?: string): Promise<ProjectGitLogResponse> => {
+    const params = new URLSearchParams()
+    if (limit) params.set('limit', String(limit))
+    if (branch) params.set('branch', branch)
+    const qs = params.toString() ? `?${params.toString()}` : ''
+    return apiFetch<ProjectGitLogResponse>(`/api/v1/projects/${encodeURIComponent(id)}/git-log${qs}`)
+  },
+
+  getCommitDetail: async (id: string, sha: string): Promise<ProjectCommitDetail> => {
+    return apiFetch<ProjectCommitDetail>(`/api/v1/projects/${encodeURIComponent(id)}/commits/${encodeURIComponent(sha)}`)
+  },
+
+  getDeployments: async (id: string, limit = 50): Promise<ProjectDeploymentsResponse> => {
+    const params = new URLSearchParams()
+    if (limit) params.set('limit', String(limit))
+    const qs = params.toString() ? `?${params.toString()}` : ''
+    return apiFetch<ProjectDeploymentsResponse>(`/api/v1/projects/${encodeURIComponent(id)}/deployments${qs}`)
+  },
+
+  getDeploymentDetail: async (id: string, depId: string): Promise<{ deployment: ProjectDeploymentItem }> => {
+    return apiFetch<{ deployment: ProjectDeploymentItem }>(`/api/v1/projects/${encodeURIComponent(id)}/deployments/${encodeURIComponent(depId)}`)
+  },
+
+  triggerDeploy: async (id: string, data?: { branch?: string; commit_sha?: string }): Promise<{ deployment: ProjectDeploymentItem; message: string }> => {
+    return apiFetch<{ deployment: ProjectDeploymentItem; message: string }>(`/api/v1/projects/${encodeURIComponent(id)}/deployments`, {
+      method: 'POST',
+      body: JSON.stringify(data || {}),
+    })
+  },
+
+  cancelDeploy: async (id: string, depId: string): Promise<{ deployment: ProjectDeploymentItem; message: string }> => {
+    return apiFetch<{ deployment: ProjectDeploymentItem; message: string }>(`/api/v1/projects/${encodeURIComponent(id)}/deployments/${encodeURIComponent(depId)}/cancel`, {
+      method: 'POST',
+    })
+  },
+
+  updateDeploymentConfig: async (id: string, data: { auto_deploy?: boolean; deploy_branch?: string; deploy_script?: string }): Promise<{ message: string; auto_deploy: boolean; deploy_branch: string; deploy_script: string }> => {
+    return apiFetch(`/api/v1/projects/${encodeURIComponent(id)}/deployment-config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    })
+  },
+}
+
+export interface ProjectDeploymentStep {
+  id: string
+  name: string
+  status: 'pending' | 'building' | 'success' | 'failed' | 'skipped'
+  duration?: string
+  started_at?: string
+  completed_at?: string
+  summary?: string
+  log?: string
+}
+
+export interface ProjectDeploymentItem {
+  id: string
+  project_id: string
+  commit_sha: string
+  short_sha: string
+  commit_message: string
+  branch: string
+  status: 'queued' | 'building' | 'success' | 'failed' | 'canceled'
+  trigger_source: 'manual' | 'auto_deploy' | 'git_push' | 'cli' | 'webhook'
+  trigger_author: string
+  duration_seconds: number
+  duration: string
+  started_at: string
+  completed_at?: string
+  steps: ProjectDeploymentStep[]
+  error_message?: string
+  created_at: string
+  relative_time: string
+}
+
+export interface ProjectDeploymentsResponse {
+  project_id: string
+  project_name: string
+  branch: string
+  domain: string
+  deployments: ProjectDeploymentItem[]
+  total: number
+  live_sha?: string
+  webhook_url?: string
+  webhook_secret?: string
+  auto_deploy?: boolean
+  deploy_branch?: string
+  deploy_script?: string
+}
+
+export interface ProjectCommit {
+  sha: string
+  short_sha: string
+  author_name: string
+  author_email: string
+  date: string
+  relative_date: string
+  message: string
+  task_id?: string
+  task_ref?: string
+}
+
+export interface ProjectGitLogResponse {
+  project_id: string
+  branch: string
+  commits: ProjectCommit[]
+  total: number
+}
+
+export interface CommitFileStat {
+  path: string
+  insertions: number
+  deletions: number
+}
+
+export interface ProjectCommitDetail {
+  sha: string
+  short_sha: string
+  author_name: string
+  author_email: string
+  date: string
+  relative_date: string
+  message: string
+  body: string
+  stats_summary: string
+  files: CommitFileStat[]
+  patch_preview?: string
+  task_id?: string
+  task_ref?: string
 }

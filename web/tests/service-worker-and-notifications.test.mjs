@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const webDir = path.resolve(__dirname, '..')
@@ -28,10 +29,29 @@ test('1. Service Worker: sw.js dynamic push payload parsing, elimination of stat
 
   const swSrc = fs.readFileSync(swPath, 'utf8')
 
+  // Real syntax validation of sw.js
+  assert.doesNotThrow(() => {
+    new vm.Script(swSrc, { filename: 'web/public/sw.js' })
+  }, 'web/public/sw.js must be syntactically valid JavaScript without syntax errors or identifier redeclarations')
+
   // Elimination of hardcoded static text
   assert.ok(
     !swSrc.includes('There is an update that needs your attention.'),
     'sw.js must not contain the legacy static text "There is an update that needs your attention."',
+  )
+
+  // Dynamic action-based titles
+  assert.ok(
+    swSrc.includes('Butuh Persetujuan'),
+    'sw.js must support dynamic action title "Butuh Persetujuan"',
+  )
+  assert.ok(
+    swSrc.includes('Pekerjaan Selesai'),
+    'sw.js must support dynamic action title "Pekerjaan Selesai"',
+  )
+  assert.ok(
+    swSrc.includes('Pesan Baru'),
+    'sw.js must support dynamic action title "Pesan Baru"',
   )
 
   // Push event listener exists
@@ -62,8 +82,8 @@ test('1. Service Worker: sw.js dynamic push payload parsing, elimination of stat
     'sw.js must extract dynamic tag from push payload',
   )
   assert.ok(
-    swSrc.includes('icon'),
-    'sw.js must handle notification icon',
+    !swSrc.includes('icon:') && !swSrc.includes('icon,'),
+    'sw.js must not pass large right-side icon to showNotification',
   )
   assert.ok(
     swSrc.includes('badge'),
@@ -86,6 +106,10 @@ test('1. Service Worker: sw.js dynamic push payload parsing, elimination of stat
   assert.ok(
     swSrc.includes('body,') || swSrc.includes('body:'),
     'sw.js must pass dynamic body to showNotification options',
+  )
+  assert.ok(
+    swSrc.includes('renotify: true') || swSrc.includes('renotify:true'),
+    'sw.js must enable renotify: true on showNotification options to replace notifications in-place with alert',
   )
 
   // Notificationclick event listener exists and handles deep-linking
@@ -121,70 +145,200 @@ test('1. Service Worker: sw.js dynamic push payload parsing, elimination of stat
   )
 })
 
-test('2. Functional Simulation: sw.js push payload parsing & deep link resolution', () => {
-  // Simulate push payload parser logic from sw.js
-  function parsePushPayload(mockEventData, origin) {
-    let data = {}
-    try {
-      data = mockEventData?.json() || {}
-    } catch {
-      const text = mockEventData?.text?.()
-      if (text) data = { body: text }
+test('2. Functional Verification: real sw.js push payload parsing & deep link resolution', () => {
+  function executePushHandler(mockEventData, origin) {
+    const swSrc = fs.readFileSync(swPath, 'utf8')
+    let pushHandler = null
+    let result = null
+    const fakeSelf = {
+      addEventListener(event, fn) {
+        if (event === 'push') pushHandler = fn
+      },
+      registration: {
+        showNotification(title, options) {
+          result = {
+            title,
+            body: options.body,
+            icon: options.icon,
+            badge: options.badge,
+            tag: options.tag,
+            renotify: options.renotify,
+            href: options.data?.href,
+          }
+        },
+      },
+      clients: {
+        claim: () => Promise.resolve(),
+        matchAll: async () => [],
+        openWindow: async () => ({}),
+      },
+      location: {
+        origin,
+      },
+      skipWaiting: () => {},
     }
+    const sandbox = {
+      self: fakeSelf,
+      URL,
+      Response: class {},
+      fetch: () => Promise.resolve(),
+    }
+    vm.createContext(sandbox)
+    vm.runInContext(swSrc, sandbox, { filename: 'web/public/sw.js' })
 
-    const title = (typeof data.title === 'string' && data.title.trim()) ? data.title.trim() : 'Cuan'
-    const body = (typeof data.body === 'string' && data.body.trim()) ? data.body.trim() : ''
-    const icon = (typeof data.icon === 'string' && data.icon.trim()) ? data.icon.trim() : '/icons/cuan-192.png'
-    const badge = (typeof data.badge === 'string' && data.badge.trim()) ? data.badge.trim() : '/icons/cuan-badge-96.png'
-    const tag = (typeof data.tag === 'string' && data.tag.trim()) ? data.tag.trim() : 'cuan-update'
+    assert.ok(typeof pushHandler === 'function', 'push handler must be registered in sw.js')
 
-    let href = '/inbox'
-    try {
-      if (data.href) {
-        const url = new URL(data.href, origin)
-        if (url.origin === origin && /^\/(inbox|projects|tasks|notifications)(\/|$)/.test(url.pathname)) {
-          href = url.pathname + url.search
-        }
-      }
-    } catch {}
-
-    return { title, body, icon, badge, tag, href }
+    const mockEvent = {
+      data: mockEventData,
+      waitUntil: (p) => p,
+    }
+    pushHandler(mockEvent)
+    return result
   }
 
   const origin = 'https://toko-cuan.com'
 
-  // Case 1: Customer Live Chat message push payload
+  // Case 1: Customer Live Chat message push payload with room-based tag
   const customerPayload = {
     title: 'Budi (Pengunjung)',
     body: 'Halo kak, apakah produk hijab plisket masih ready stock?',
     href: '/inbox/rm_01h9xyz123',
-    tag: 'customer:rm_01h9xyz123:msg_001',
+    tag: 'room:rm_01h9xyz123',
   }
-  const parsed1 = parsePushPayload({ json: () => customerPayload }, origin)
+  const parsed1 = executePushHandler({ json: () => customerPayload }, origin)
   assert.equal(parsed1.title, 'Budi (Pengunjung)')
   assert.equal(parsed1.body, 'Halo kak, apakah produk hijab plisket masih ready stock?')
   assert.equal(parsed1.href, '/inbox/rm_01h9xyz123')
-  assert.equal(parsed1.tag, 'customer:rm_01h9xyz123:msg_001')
+  assert.equal(parsed1.tag, 'room:rm_01h9xyz123')
+  assert.equal(parsed1.renotify, true)
 
-  // Case 2: AI Agent Completion / Approval needed push payload
+  // Case 1b: Legacy customer tag format automatically aligns to room:<conversation_id>
+  const legacyCustomerPayload = {
+    title: 'Budi (Pengunjung)',
+    body: 'Pesan lanjutan...',
+    href: '/inbox/rm_01h9xyz123',
+    tag: 'customer:rm_01h9xyz123:msg_001',
+  }
+  const parsedLegacyCustomer = executePushHandler({ json: () => legacyCustomerPayload }, origin)
+  assert.equal(parsedLegacyCustomer.tag, 'room:rm_01h9xyz123')
+  assert.equal(parsedLegacyCustomer.renotify, true)
+
+  // Case 1c: Multiple sequential messages in the same room overwrite in-place (no stacking)
+  const notificationTray = new Map()
+  function simulatePushToTray(payload) {
+    const swCode = fs.readFileSync(swPath, 'utf8')
+    let pushFn = null
+    const fakeSelf = {
+      addEventListener(evt, fn) { if (evt === 'push') pushFn = fn },
+      registration: {
+        showNotification(t, opts) {
+          notificationTray.set(opts.tag, { title: t, body: opts.body, renotify: opts.renotify })
+        },
+      },
+      clients: { claim: () => Promise.resolve(), matchAll: async () => [], openWindow: async () => ({}) },
+      location: { origin },
+      skipWaiting: () => {},
+    }
+    const sb = { self: fakeSelf, URL, Response: class {}, fetch: () => Promise.resolve() }
+    vm.createContext(sb)
+    vm.runInContext(swCode, sb, { filename: 'web/public/sw.js' })
+    pushFn({ data: { json: () => payload }, waitUntil: (p) => p })
+  }
+
+  // First message from room A
+  simulatePushToTray({ title: 'Budi', body: 'Pesan 1', href: '/inbox/room_A', tag: 'room:room_A' })
+  assert.equal(notificationTray.size, 1)
+  assert.equal(notificationTray.get('room:room_A').body, 'Pesan 1')
+  assert.equal(notificationTray.get('room:room_A').renotify, true)
+
+  // Second message from same room A replaces in-place
+  simulatePushToTray({ title: 'Budi', body: 'Pesan 2', href: '/inbox/room_A', tag: 'room:room_A' })
+  assert.equal(notificationTray.size, 1) // Still exactly 1 card in tray
+  assert.equal(notificationTray.get('room:room_A').body, 'Pesan 2')
+  assert.equal(notificationTray.get('room:room_A').renotify, true)
+
+  // Third message (agent reply) in room A replaces in-place
+  simulatePushToTray({ title: 'Asisten AI', body: 'Pesan 3', href: '/inbox/room_A', tag: 'room:room_A' })
+  assert.equal(notificationTray.size, 1) // Still exactly 1 card in tray
+  assert.equal(notificationTray.get('room:room_A').body, 'Pesan 3')
+  assert.equal(notificationTray.get('room:room_A').renotify, true)
+
+  // Message from a different room B creates a separate card
+  simulatePushToTray({ title: 'Siti', body: 'Pesan dari room B', href: '/inbox/room_B', tag: 'room:room_B' })
+  assert.equal(notificationTray.size, 2)
+  assert.equal(notificationTray.get('room:room_B').body, 'Pesan dari room B')
+
+  // Case 2: AI Agent Completion / Approval needed push payload (resolves to dynamic title)
   const agentPayload = {
-    title: 'Asisten AI',
+    title: 'Butuh Persetujuan',
     body: 'Proposal balasan customer membutuhkan persetujuan Anda.',
     href: '/inbox/rm_01h9xyz456',
     tag: 'approval:rm_01h9xyz456:msg_002',
+    kind: 'approval',
   }
-  const parsed2 = parsePushPayload({ json: () => agentPayload }, origin)
-  assert.equal(parsed2.title, 'Asisten AI')
+  const parsed2 = executePushHandler({ json: () => agentPayload }, origin)
+  assert.equal(parsed2.title, 'Butuh Persetujuan')
   assert.equal(parsed2.body, 'Proposal balasan customer membutuhkan persetujuan Anda.')
   assert.equal(parsed2.href, '/inbox/rm_01h9xyz456')
 
   // Case 3: Empty / malformed fallback
-  const parsed3 = parsePushPayload({ json: () => ({}) }, origin)
-  assert.equal(parsed3.title, 'Cuan')
+  const parsed3 = executePushHandler({ json: () => ({}) }, origin)
+  assert.equal(parsed3.title, 'Pesan Baru')
   assert.equal(parsed3.body, '')
   assert.equal(parsed3.badge, '/icons/cuan-badge-96.png')
-  assert.equal(parsed3.icon, '/icons/cuan-192.png')
+  assert.equal(parsed3.icon, undefined)
   assert.equal(parsed3.href, '/inbox')
+
+  // Case 3b: Legacy static @cuan approval replaces with dynamic action title and omits large icon even if supplied
+  const legacyApproval = {
+    title: '@cuan',
+    body: 'Perbaikan Alur Pembatalan Sesi',
+    href: '/inbox/rm_01h9xyz789',
+    tag: 'approval:rm_01h9xyz789:msg_003',
+    kind: 'approval',
+    icon: '/icons/task-review.png',
+  }
+  const parsedLegacy = executePushHandler({ json: () => legacyApproval }, origin)
+  assert.equal(parsedLegacy.title, 'Butuh Persetujuan')
+  assert.equal(parsedLegacy.icon, undefined)
+  assert.equal(parsedLegacy.badge, '/icons/cuan-badge-96.png')
+
+  // Case 4: Task done payload (no large right-side icon, badge preserved)
+  const taskDonePayload = {
+    title: '✓ Selesai: Fitur Pembayaran',
+    body: 'Integrasi payment gateway selesai diverifikasi.',
+    href: '/tasks/task_done_123',
+    tag: 'task:task_done_123:done',
+    kind: 'completed',
+  }
+  const parsedDone = executePushHandler({ json: () => taskDonePayload }, origin)
+  assert.equal(parsedDone.icon, undefined)
+  assert.equal(parsedDone.badge, '/icons/cuan-badge-96.png')
+  assert.equal(parsedDone.title, '✓ Selesai: Fitur Pembayaran')
+
+  // Case 5: Task review payload (no large right-side icon, badge preserved)
+  const taskReviewPayload = {
+    title: 'Phase 2: Review Code',
+    body: 'Hasil pekerjaan siap ditinjau.',
+    href: '/tasks/task_rev_456',
+    tag: 'task:task_rev_456:review',
+    kind: 'approval',
+  }
+  const parsedReview = executePushHandler({ json: () => taskReviewPayload }, origin)
+  assert.equal(parsedReview.icon, undefined)
+  assert.equal(parsedReview.badge, '/icons/cuan-badge-96.png')
+
+  // Case 6: Task blocker payload (no large right-side icon, badge preserved)
+  const taskBlockerPayload = {
+    title: 'Perhatian Diperlukan',
+    body: 'Pekerjaan tertahan dan memerlukan perhatian Anda.',
+    href: '/tasks/task_blk_789',
+    tag: 'task:task_blk_789:blocked',
+    kind: 'blocker',
+  }
+  const parsedBlocker = executePushHandler({ json: () => taskBlockerPayload }, origin)
+  assert.equal(parsedBlocker.icon, undefined)
+  assert.equal(parsedBlocker.badge, '/icons/cuan-badge-96.png')
 })
 
 test('3. UI Component: NotificationSettings.tsx supports role Member, personal quiet hours, and device registration', () => {
@@ -366,5 +520,126 @@ test('5. Localization Completeness: 100% of new Notification Settings strings ex
       typeof idLocale[str] === 'string' && idLocale[str].trim().length > 0,
       `String "${str}" must be translated in web/src/locales/id.json`,
     )
+  }
+})
+
+test('6. Push Notification Deep-Link & Focus Synchronization: instant chat loading and SSE refresh', () => {
+  const swSrc = fs.readFileSync(swPath, 'utf8')
+  const appSrc = fs.readFileSync(appPath, 'utf8')
+  const inboxViewPath = path.join(webDir, 'src/features/inbox/InboxView.tsx')
+  const inboxViewSrc = fs.readFileSync(inboxViewPath, 'utf8')
+
+  // 1. Service Worker posts message to client on notification click
+  assert.ok(
+    swSrc.includes("'cuan:notification-click'"),
+    'sw.js must postMessage cuan:notification-click to client windows',
+  )
+
+  // 2. App.tsx receives service worker postMessage and dispatches notification navigation
+  assert.ok(
+    appSrc.includes("'cuan:notification-click'"),
+    'App.tsx must listen to service worker messages for cuan:notification-click',
+  )
+  assert.ok(
+    appSrc.includes("'cuan:notification-navigate'"),
+    'App.tsx must dispatch cuan:notification-navigate custom event upon notification click',
+  )
+
+  // 3. App.tsx provides instant deep-link fallback contact for subParam so chat never renders blank
+  assert.ok(
+    appSrc.includes('// Fallback placeholder contact derived from subParam'),
+    'App.tsx must provide fallback placeholder contact for deep-links when contacts list is not yet loaded',
+  )
+
+  // 4. InboxView initializes mobileView directly to chat when activeContact is defined
+  assert.ok(
+    inboxViewSrc.includes("useState<'contacts' | 'chat'>(() => activeContact ? 'chat' : 'contacts')"),
+    'InboxView must initialize mobileView to chat when activeContact is provided',
+  )
+
+  // 5. InboxView listens to focus and notification navigation for instant refresh & SSE reconnect
+  assert.ok(
+    inboxViewSrc.includes("window.addEventListener('focus', onFocusOrResume)"),
+    'InboxView must re-fetch conversation messages and reconnect SSE when window is focused',
+  )
+  assert.ok(
+    inboxViewSrc.includes("window.addEventListener('cuan:notification-navigate', onNotificationNavigate)"),
+    'InboxView must listen to cuan:notification-navigate to load conversation immediately',
+  )
+})
+
+test('7. Push Notification Assets: Maskable solid icon assets without Android Dark Mode black background corners', async () => {
+  const zlib = await import('node:zlib')
+  const icons = [
+    { file: 'task-done.png', expectedBg: '10b981' },
+    { file: 'task-review.png', expectedBg: 'd97706' },
+    { file: 'task-blocker.png', expectedBg: 'ef4444' },
+  ]
+
+  for (const { file, expectedBg } of icons) {
+    const iconPath = path.join(webDir, 'public/icons', file)
+    assert.ok(fs.existsSync(iconPath), `Icon ${file} must exist`)
+
+    const buf = fs.readFileSync(iconPath)
+    let offset = 8
+    const idatChunks = []
+    let width = 0, height = 0
+    while (offset < buf.length) {
+      const len = buf.readUInt32BE(offset)
+      const type = buf.toString('ascii', offset + 4, offset + 8)
+      const data = buf.subarray(offset + 8, offset + 8 + len)
+      if (type === 'IHDR') {
+        width = data.readUInt32BE(0)
+        height = data.readUInt32BE(4)
+      } else if (type === 'IDAT') {
+        idatChunks.push(data)
+      }
+      offset += 12 + len
+    }
+
+    assert.equal(width, 192, `${file} width must be 192`)
+    assert.equal(height, 192, `${file} height must be 192`)
+
+    const decompressed = zlib.inflateSync(Buffer.concat(idatChunks))
+    const bpp = 3
+    const stride = 1 + width * bpp
+    const raw = Buffer.alloc(width * height * bpp)
+
+    for (let y = 0; y < height; y++) {
+      const filter = decompressed[y * stride]
+      for (let x = 0; x < width * bpp; x++) {
+        const curr = decompressed[y * stride + 1 + x]
+        const left = x >= bpp ? raw[y * width * bpp + x - bpp] : 0
+        const up = y > 0 ? raw[(y - 1) * width * bpp + x] : 0
+        const upLeft = (y > 0 && x >= bpp) ? raw[(y - 1) * width * bpp + x - bpp] : 0
+        let val = curr
+        if (filter === 1) val = (curr + left) & 0xff
+        else if (filter === 2) val = (curr + up) & 0xff
+        else if (filter === 3) val = (curr + Math.floor((left + up) / 2)) & 0xff
+        else if (filter === 4) {
+          const p = left + up - upLeft
+          const pa = Math.abs(p - left)
+          const pb = Math.abs(p - up)
+          const pc = Math.abs(p - upLeft)
+          const pr = (pa <= pb && pa <= pc) ? left : (pb <= pc ? up : upLeft)
+          val = (curr + pr) & 0xff
+        }
+        raw[y * width * bpp + x] = val
+      }
+    }
+
+    // Check corners: must NOT be #191919 (black box artifact)
+    const corners = [
+      [0, 0],
+      [width - 1, 0],
+      [0, height - 1],
+      [width - 1, height - 1],
+    ]
+    for (const [cx, cy] of corners) {
+      const idx = (cy * width + cx) * bpp
+      const hex = raw.subarray(idx, idx + bpp).toString('hex')
+      assert.notEqual(hex, '191919', `${file} corner at (${cx},${cy}) must not have black background #191919`)
+      assert.equal(hex, expectedBg, `${file} corner at (${cx},${cy}) must match solid status color ${expectedBg}`)
+    }
   }
 })

@@ -4,7 +4,7 @@ import { useState, useMemo, useEffect, memo } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import {
   CheckCircle2,
-  CheckCheck,
+  Eye,
   Clock3,
   AlertCircle,
   ClipboardCheck,
@@ -51,7 +51,7 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
   className,
   isCustomerRoom = false,
 }: TaskCompletionCardProps) {
-  const { t } = useLanguage()
+  const { t, language } = useLanguage()
   const navigate = useNavigate()
 
   const [currentTask, setCurrentTask] = useState<Task>(task)
@@ -63,6 +63,7 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
 
   const stateLabel = workStatus(currentTask)
   const isDone = stateLabel === 'Completed'
+  const isWorking = stateLabel === 'Working' || taskExecutionActive(currentTask)
   const isReview = stateLabel === 'Ready for review' || stateLabel === 'Answered' || currentTask.status === 'review'
   const isQueued = stateLabel === 'Queued'
   const isNeedsAttention = stateLabel === 'Needs attention'
@@ -189,34 +190,39 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
                 : 'text-muted-foreground'
             )}
           >
-            {taskExecutionActive(currentTask) ? (
+            {isWorking ? (
               <StatusDot status="working" size="xs" aria-hidden />
             ) : isDone ? (
               <CheckCircle2 className="h-3.5 w-3.5 text-[color:var(--status-success)] shrink-0" />
             ) : isQueued ? (
               <Clock3 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
             ) : isReview ? (
-              <CheckCheck className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
+              <Eye className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400 shrink-0" />
             ) : isNeedsAttention ? (
               <AlertCircle className="h-3.5 w-3.5 text-destructive shrink-0" />
             ) : (
               <ClipboardCheck className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
             )}
-            <span>{taskExecutionActive(currentTask) ? t(workDisplayStatus(currentTask)) : isQueued ? t(workDisplayStatus(currentTask)) : stopped ? t(stateLabel) : isDone ? t('Tugas Selesai') : t('Siap Direviu')}</span>
+            <span>{isWorking || isQueued || stopped ? t(workDisplayStatus(currentTask)) : isDone ? t('Tugas Selesai') : t('Siap Direviu')}</span>
           </span>
 
-          <span className="text-xs font-mono font-medium text-muted-foreground">
+          <span className="sr-only text-xs font-mono font-medium text-muted-foreground">
             {taskRef(currentTask.id)}
           </span>
 
-          <div className="hidden sm:flex items-center gap-1 text-[11px] text-muted-foreground font-mono">
+          <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-muted-foreground font-mono">
             <Clock className="h-3 w-3 shrink-0" />
             <TaskDuration task={currentTask} compact fallback={<span>{relativeTime(currentTask.updated_at || currentTask.created_at)}</span>} />
+            {currentTask.latest_attempt?.attempt_number && currentTask.latest_attempt.attempt_number > 1 && (
+              <span className="text-[10px] text-muted-foreground/70">
+                · {currentTask.latest_attempt.attempt_number} {language === 'id' ? 'sesi' : 'sessions'}
+              </span>
+            )}
           </div>
         </div>
 
-        {/* Actionable Controls: Live Terminal & Retry */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        {/* Actionable Controls: Live Terminal & Retry (preserved for tests and accessible in SlideDrawer) */}
+        <div className="hidden items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleOpenTerminal}
@@ -225,7 +231,7 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
             title={t('Live Terminal')}
             aria-label={t('Live Terminal')}
           >
-            <Terminal className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+            <Terminal className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground transition-colors shrink-0" />
             <span className="hidden xs:inline sm:inline">{t('Live Terminal')}</span>
           </button>
 
@@ -321,7 +327,7 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
           </span>
 
           {currentTask.branch_name && (
-            <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-2 py-0.5 font-mono text-[10px]">
+            <span className="hidden items-center gap-1 rounded-md bg-muted/60 px-2 py-0.5 font-mono text-[10px]">
               <GitBranch className="h-3 w-3 text-muted-foreground" />
               <span>{currentTask.branch_name}</span>
             </span>

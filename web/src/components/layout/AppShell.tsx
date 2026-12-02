@@ -10,13 +10,10 @@ import { useEffect, useRef, useState, type ComponentType } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import { CuanMark } from '../brand/CuanMark'
-import { NavUser } from './NavUser'
 import { CreateAction } from './CreateAction'
 import { SlideDrawer } from './SlideDrawer'
-import { NotificationsPopover } from '../../features/notifications/NotificationsPopover'
 import {
   Inbox,
-  CheckSquare,
   FolderGit2,
   PanelLeft,
   Users,
@@ -61,7 +58,6 @@ interface AppShellProps {
 const NAV_ITEMS = [
   { id: 'studio', label: 'New work', icon: Plus },
   { id: 'inbox', label: 'Inbox', icon: Inbox },
-  { id: 'tasks', label: 'Tasks', icon: CheckSquare },
   { id: 'projects', label: 'Projects', icon: FolderGit2 },
 ] as const
 
@@ -86,16 +82,8 @@ export const NAV_GROUPS: NavGroupConfig[] = [
     items: [
       { id: 'studio', label: 'New work', icon: Plus, to: '/studio' },
       { id: 'inbox', label: 'Inbox', icon: Inbox, to: '/inbox', description: 'Chat & pesan masuk' },
-      { id: 'tasks', label: 'Tasks', icon: CheckSquare, to: '/tasks', description: 'Papan tiket agen' },
-    ],
-  },
-  {
-    id: 'manage',
-    label: 'Manage',
-    items: [
       { id: 'projects', label: 'Projects', icon: FolderGit2, to: '/projects', description: 'Workspaces & repo' },
       { id: 'contacts', label: 'Contacts', icon: Users, to: '/contacts', description: 'CRM & memori pelanggan' },
-      { id: 'settings', label: 'Settings', icon: Settings, to: '/settings', description: 'Pengaturan & preferensi' },
     ],
   },
 ]
@@ -205,7 +193,7 @@ export function AppShell({
       )
     }
     if (id === 'settings') {
-      return currentTab === 'settings'
+      return currentTab === 'settings' || currentTab === 'account'
     }
     return currentTab === id
   }
@@ -254,21 +242,22 @@ export function AppShell({
         aria-current={active ? 'page' : undefined}
         onClick={() => navigate(id)}
         className={cn(
-          'nav-action',
-          active &&
-            'bg-sidebar-accent text-sidebar-accent-foreground font-semibold',
+          'nav-action transition-colors',
+          active
+            ? 'bg-sidebar-accent text-primary font-semibold'
+            : 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground',
         )}
       >
         <span className="relative flex items-center justify-center">
           {id === 'chat' ? (
             <CuanMark decorative className="h-4 w-4 text-inherit" />
           ) : (
-            <Icon className="h-4 w-4 shrink-0" />
+            <Icon className="h-4 w-4 shrink-0 text-inherit" />
           )}
           {id === 'inbox' && effectiveInboxUnread > 0 && effectiveCollapsed && (
             <span
               data-testid="inbox-unread-badge-rail"
-              aria-label={`${effectiveInboxUnread} ${t('unresolved conversations')}`}
+              aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
               className="absolute -right-2 -top-1.5 notification-count min-w-4 rounded-full bg-primary px-1 text-[9px] font-bold font-mono leading-4 text-primary-foreground"
             >
               {effectiveInboxUnread > 99 ? '99+' : effectiveInboxUnread}
@@ -279,8 +268,8 @@ export function AppShell({
         {id === 'inbox' && effectiveInboxUnread > 0 && !effectiveCollapsed && (
           <span
             data-testid="inbox-unread-badge-rail"
-            aria-label={`${effectiveInboxUnread} ${t('unresolved conversations')}`}
-            className="nav-label notification-count ml-auto inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold font-mono tabular-nums text-primary-foreground"
+            aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
+            className="notification-count ml-auto self-center inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold font-mono leading-none tabular-nums text-primary-foreground"
           >
             {effectiveInboxUnread > 99 ? '99+' : effectiveInboxUnread}
           </span>
@@ -356,13 +345,7 @@ export function AppShell({
           ))}
         </div>
         <div className="border-t border-border p-2">
-          <NavUser
-            sidebar
-            collapsed={effectiveCollapsed}
-            active={currentTab === 'account'}
-            onWork={() => navigate('tasks')}
-            onSettings={() => navigate('settings')}
-          />
+          {navButton('settings', 'Settings', Settings)}
         </div>
       </nav>
       {(currentTab === 'inbox' || currentTab === 'chat') && listOpen && (
@@ -437,7 +420,6 @@ export function AppShell({
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <UniversalSearch hideTrigger={shouldHideSearch} />
-            {currentTab !== 'notifications' && <NotificationsPopover />}
             {headerActions}
             {currentTab === 'inbox' && (
               <IconButton
@@ -488,21 +470,10 @@ export function AppShell({
             aria-label={t('Bottom navigation')}
             className="bottom-navigation fixed bottom-0 left-0 right-0 z-30 flex items-center border-t border-border bg-sidebar md:hidden"
           >
+            {/* Pillar 1: Inbox */}
             <button
+              key="inbox"
               type="button"
-              data-nav-tone="studio"
-              data-testid="bottom-nav-studio"
-              aria-label={t('New work')}
-              aria-current={currentTab === 'studio' ? 'page' : undefined}
-              onClick={() => navigate('studio')}
-              className={cn('flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs', currentTab === 'studio' ? 'font-semibold text-primary' : 'text-muted-foreground')}
-            >
-              <span className="flex h-7 w-7 items-center justify-center"><Plus aria-hidden="true" className="h-5 w-5" /></span>
-              <span>{t('New work')}</span>
-            </button>
-            {/* Inbox */}
-            <button
-              key="chat"
               data-nav-tone="inbox"
               data-testid="bottom-nav-inbox"
               aria-label={t('Inbox')}
@@ -512,84 +483,135 @@ export function AppShell({
                 navigate('inbox')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs',
+                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
                 isTabActive('inbox')
                   ? 'font-semibold text-primary'
-                  : 'text-muted-foreground',
+                  : 'text-muted-foreground hover:text-foreground',
               )}
             >
               <span className="relative flex h-7 w-7 items-center justify-center">
-                <Inbox className="h-5 w-5" />
+                <Inbox className="h-5 w-5 text-inherit" />
                 {effectiveInboxUnread > 0 && (
                   <span
                     data-testid="inbox-unread-badge-bottom"
-                    aria-label={`${effectiveInboxUnread} ${t('unresolved conversations')}`}
+                    aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
                     className="absolute -right-3 -top-2 notification-count min-w-4 rounded-full bg-primary px-1 text-[10px] font-bold font-mono leading-4 text-primary-foreground"
                   >
                     {effectiveInboxUnread > 99 ? '99+' : effectiveInboxUnread}
                   </span>
                 )}
               </span>
-              <span>{t('Inbox')}</span>
+              <span className="truncate max-w-full px-0.5">{t('Inbox')}</span>
             </button>
 
-            {/* Pillar 2: Tasks */}
-            <button
-              key="tasks"
-              data-nav-tone="tasks"
-              data-testid="bottom-nav-tasks"
-              aria-label={t('Tasks')}
-              aria-current={currentTab === 'tasks' ? 'page' : undefined}
-              onClick={() => {
-                setMobileMenuOpen(false)
-                navigate('tasks')
-              }}
-              className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs',
-                currentTab === 'tasks'
-                  ? 'font-semibold text-primary'
-                  : 'text-muted-foreground',
-              )}
-            >
-              <span className="flex h-7 w-7 items-center justify-center"><CheckSquare className="h-5 w-5" /></span>
-              <span>{t('Tasks')}</span>
-            </button>
-
-            {/* Pillar 3: Projects */}
+            {/* Pillar 2: Projects */}
             <button
               key="projects"
+              type="button"
               data-nav-tone="projects"
               data-testid="bottom-nav-projects"
               aria-label={t('Projects')}
-              aria-current={currentTab === 'projects' ? 'page' : undefined}
+              aria-current={isTabActive('projects') ? 'page' : undefined}
               onClick={() => {
                 setMobileMenuOpen(false)
                 navigate('projects')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs',
-                currentTab === 'projects'
+                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                isTabActive('projects')
                   ? 'font-semibold text-primary'
-                  : 'text-muted-foreground',
+                  : 'text-muted-foreground hover:text-foreground',
               )}
             >
-              <span className="flex h-7 w-7 items-center justify-center"><FolderGit2 className="h-5 w-5" /></span>
-              <span>{t('Projects')}</span>
+              <span className="flex h-7 w-7 items-center justify-center">
+                <FolderGit2 className="h-5 w-5 text-inherit" />
+              </span>
+              <span className="truncate max-w-full px-0.5">{t('Projects')}</span>
             </button>
 
-            {/* Pillar 5: Avatar Profil Pengguna (NavUser compact) */}
-            <div
-              data-testid="bottom-nav-user"
-              className="flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center"
+            {/* Pillar 3: New work (+) */}
+            <button
+              key="studio"
+              type="button"
+              data-nav-tone="studio"
+              data-testid="bottom-nav-studio"
+              aria-label={t('New work')}
+              aria-current={currentTab === 'studio' ? 'page' : undefined}
+              onClick={() => {
+                setMobileMenuOpen(false)
+                navigate('studio')
+              }}
+              className={cn(
+                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                currentTab === 'studio'
+                  ? 'font-semibold text-primary'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
             >
-              <NavUser
-                bottomNavigation
-                active={currentTab === 'account'}
-                dropdownPosition="top-right"
-                onSettings={() => navigate('settings')}
-                onWork={() => navigate('tasks')}
-              />
-            </div>
+              <span
+                data-action-trigger="true"
+                data-testid="bottom-nav-studio-accent"
+                className={cn(
+                  'action-trigger-circle flex h-8 w-8 items-center justify-center rounded-full transition-colors',
+                  currentTab === 'studio'
+                    ? 'bg-primary/20 text-primary shadow-xs'
+                    : 'bg-primary/10 text-primary hover:bg-primary/15',
+                )}
+              >
+                <Plus aria-hidden="true" className="h-4.5 w-4.5 text-inherit" />
+              </span>
+              <span className="truncate max-w-full px-0.5">{t('New work')}</span>
+            </button>
+
+            {/* Pillar 4: Contacts */}
+            <button
+              key="contacts"
+              type="button"
+              data-nav-tone="contacts"
+              data-testid="bottom-nav-contacts"
+              aria-label={t('Contacts')}
+              aria-current={isTabActive('contacts') ? 'page' : undefined}
+              onClick={() => {
+                setMobileMenuOpen(false)
+                navigate('contacts')
+              }}
+              className={cn(
+                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                isTabActive('contacts')
+                  ? 'font-semibold text-primary'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <span className="flex h-7 w-7 items-center justify-center">
+                <Users className="h-5 w-5 text-inherit" />
+              </span>
+              <span className="truncate max-w-full px-0.5">{t('Contacts')}</span>
+            </button>
+
+            {/* Pillar 5: Settings */}
+            <button
+              key="settings"
+              type="button"
+              data-nav-tone="settings"
+              data-testid="bottom-nav-settings"
+              aria-label={t('Settings')}
+              aria-current={isTabActive('settings') ? 'page' : undefined}
+              onClick={() => {
+                setMobileMenuOpen(false)
+                navigate('settings')
+              }}
+              className={cn(
+                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                isTabActive('settings')
+                  ? 'font-semibold text-primary'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              <span className="flex h-7 w-7 items-center justify-center">
+                <Settings className="h-5 w-5 text-inherit" />
+              </span>
+              <span className="truncate max-w-full px-0.5">{t('Settings')}</span>
+            </button>
           </nav>
 
           {/* Mobile Menu Drawer */}
@@ -620,14 +642,17 @@ export function AppShell({
                       'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors',
                       currentTab === 'projects'
                         ? 'bg-primary/10 text-primary font-semibold'
-                        : 'text-foreground/90 hover:bg-muted/50',
+                        : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
                     )}
                   >
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted/60 text-foreground">
-                      <FolderGit2 className="h-4 w-4" />
+                    <div className={cn(
+                      "flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors",
+                      currentTab === 'projects' ? 'bg-primary/15 text-primary' : 'bg-muted/60 text-muted-foreground'
+                    )}>
+                      <FolderGit2 className="h-4 w-4 text-inherit" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="font-medium text-foreground">{t('Projects')}</div>
+                      <div className={cn("font-medium", currentTab === 'projects' ? 'text-primary font-semibold' : 'text-foreground')}>{t('Projects')}</div>
                       <div className="text-xs text-muted-foreground truncate">
                         {t('Workspaces & repo')}
                       </div>
@@ -653,14 +678,17 @@ export function AppShell({
                       'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors',
                       currentTab === 'contacts'
                         ? 'bg-primary/10 text-primary font-semibold'
-                        : 'text-foreground/90 hover:bg-muted/50',
+                        : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
                     )}
                   >
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted/60 text-foreground">
-                      <Users className="h-4 w-4" />
+                    <div className={cn(
+                      "flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors",
+                      currentTab === 'contacts' ? 'bg-primary/15 text-primary' : 'bg-muted/60 text-muted-foreground'
+                    )}>
+                      <Users className="h-4 w-4 text-inherit" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="font-medium text-foreground">{t('Contacts')}</div>
+                      <div className={cn("font-medium", currentTab === 'contacts' ? 'text-primary font-semibold' : 'text-foreground')}>{t('Contacts')}</div>
                       <div className="text-xs text-muted-foreground truncate">
                         {t('CRM & memori pelanggan')}
                       </div>
@@ -686,14 +714,17 @@ export function AppShell({
                       'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors',
                       currentTab === 'settings'
                         ? 'bg-primary/10 text-primary font-semibold'
-                        : 'text-foreground/90 hover:bg-muted/50',
+                        : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
                     )}
                   >
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted/60 text-foreground">
-                      <Settings className="h-4 w-4" />
+                    <div className={cn(
+                      "flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors",
+                      currentTab === 'settings' ? 'bg-primary/15 text-primary' : 'bg-muted/60 text-muted-foreground'
+                    )}>
+                      <Settings className="h-4 w-4 text-inherit" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="font-medium text-foreground">{t('Settings')}</div>
+                      <div className={cn("font-medium", currentTab === 'settings' ? 'text-primary font-semibold' : 'text-foreground')}>{t('Settings')}</div>
                       <div className="text-xs text-muted-foreground truncate">
                         {t('Profil, asisten & otak AI, tim')}
                       </div>
@@ -721,14 +752,14 @@ export function AppShell({
                       'flex min-h-14 w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors',
                       currentTab === 'account'
                         ? 'bg-primary/10 text-primary font-semibold'
-                        : 'text-foreground/90 hover:bg-muted/50',
+                        : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
                     )}
                   >
                     <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground font-mono font-bold text-xs">
                       {user?.display_name ? user.display_name.slice(0, 2).toUpperCase() : 'CU'}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="font-medium text-foreground">
+                      <div className={cn("font-medium", currentTab === 'account' ? 'text-primary font-semibold' : 'text-foreground')}>
                         {user?.display_name || user?.username || 'User'}
                       </div>
                       <div className="text-xs text-muted-foreground truncate">

@@ -11,20 +11,138 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/buchin/cuan/internal/agent"
 )
 
 // ProjectWorkerPayload contains all parameters needed to initialize a detached project terminal session.
 type ProjectWorkerPayload struct {
-	ProjectID string   `json:"project_id"`
-	WorkDir   string   `json:"work_dir"`
-	Shell     string   `json:"shell,omitempty"`
-	Cols      uint16   `json:"cols,omitempty"`
-	Rows      uint16   `json:"rows,omitempty"`
-	Env       []string `json:"env,omitempty"`
+	ProjectID    string   `json:"project_id"`
+	WorkDir      string   `json:"work_dir"`
+	Shell        string   `json:"shell,omitempty"`
+	Cols         uint16   `json:"cols,omitempty"`
+	Rows         uint16   `json:"rows,omitempty"`
+	Env          []string `json:"env,omitempty"`
+	OwnerID      string   `json:"owner_id,omitempty"`
+	AccountID    string   `json:"account_id,omitempty"`
+	AccountLabel string   `json:"account_label,omitempty"`
+	ModelID      string   `json:"model_id,omitempty"`
+	Provider     string   `json:"provider,omitempty"`
+}
+
+// ProjectWorkerMeta describes the active brain and session metadata for a detached project worker.
+type ProjectWorkerMeta struct {
+	ProjectID    string `json:"project_id"`
+	SessionID    string `json:"session_id,omitempty"`
+	WorkDir      string `json:"work_dir,omitempty"`
+	AccountID    string `json:"account_id,omitempty"`
+	AccountLabel string `json:"account_label,omitempty"`
+	ModelID      string `json:"model_id,omitempty"`
+	Provider     string `json:"provider,omitempty"`
+}
+
+var projectQuotaANSI = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+
+type projectQuotaWatcher struct {
+	mu       sync.Mutex
+	ownerID  string
+	acctID   string
+	modelID  string
+	tail     string
+	recorded bool
+}
+
+func newProjectQuotaWatcher(ownerID, acctID, modelID string) *projectQuotaWatcher {
+	if ownerID == "" || acctID == "" {
+		return nil
+	}
+	return &projectQuotaWatcher{
+		ownerID: ownerID,
+		acctID:  acctID,
+		modelID: modelID,
+	}
+}
+
+func (w *projectQuotaWatcher) Observe(chunk []byte) {
+	if w == nil || len(chunk) == 0 {
+		return
+	}
+	w.mu.Lock()
+	if w.recorded {
+		w.mu.Unlock()
+		return
+	}
+	w.tail += string(chunk)
+	if len(w.tail) > 8192 {
+		w.tail = w.tail[len(w.tail)-8192:]
+	}
+	plain := strings.Join(strings.Fields(projectQuotaANSI.ReplaceAllString(w.tail, "")), " ")
+	hit := (strings.Contains(plain, "Individual quota reached") && strings.Contains(plain, "Please upgrade your subscription")) ||
+		(strings.Contains(plain, "RESOURCE_EXHAUSTED") && strings.Contains(plain, "Individual quota reached"))
+	if !hit {
+		w.mu.Unlock()
+		return
+	}
+	w.recorded = true
+	w.mu.Unlock()
+
+	duration, resetStr, _ := agent.ParseProviderQuotaResetDuration(plain)
+	if duration > 24*time.Hour {
+		duration = 24 * time.Hour
+	}
+	if w.modelID != "" {
+		_ = agent.RecordProviderModelQuotaWithDuration(w.ownerID, w.acctID, w.modelID, duration)
+	} else {
+		_ = agent.RecordProviderAccountQuotaWithDuration(w.ownerID, w.acctID, duration, resetStr)
+	}
+}
+
+func projectWorkerMetaPath(projectID string) string {
+	safeID := safeSocketNameRegex.ReplaceAllString(strings.TrimPrefix(strings.TrimSpace(projectID), "project-term-"), "_")
+	return filepath.Join(socketDir(), "cuan-workers", fmt.Sprintf("project-meta-%s.json", safeID))
+}
+
+// ReadProjectWorkerMeta reads the active brain metadata for a detached project terminal worker, if present.
+func ReadProjectWorkerMeta(projectID string) (*ProjectWorkerMeta, bool) {
+	if strings.TrimSpace(projectID) == "" {
+		return nil, false
+	}
+	data, err := os.ReadFile(projectWorkerMetaPath(projectID))
+	if err != nil {
+		return nil, false
+	}
+	var meta ProjectWorkerMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return nil, false
+	}
+	return &meta, true
+}
+
+// ReadProjectWorkerWorkDir returns the active working directory of a detached project terminal worker, if known.
+func ReadProjectWorkerWorkDir(projectID string) string {
+	trimmed := strings.TrimSpace(projectID)
+	if trimmed == "" {
+		return ""
+	}
+	if meta, ok := ReadProjectWorkerMeta(trimmed); ok && strings.TrimSpace(meta.WorkDir) != "" {
+		return strings.TrimSpace(meta.WorkDir)
+	}
+	safeID := safeSocketNameRegex.ReplaceAllString(strings.TrimPrefix(trimmed, "project-term-"), "_")
+	payloadFile := filepath.Join(socketDir(), "cuan-workers", fmt.Sprintf("project-payload-%s.json", safeID))
+	if data, err := os.ReadFile(payloadFile); err == nil {
+		var payload ProjectWorkerPayload
+		if json.Unmarshal(data, &payload) == nil && strings.TrimSpace(payload.WorkDir) != "" {
+			return strings.TrimSpace(payload.WorkDir)
+		}
+	}
+	return ""
 }
 
 // ProjectSocketPath returns the standard Unix domain socket path for a project terminal session.
@@ -86,7 +204,12 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 	defer proc.Close()
 
 	sessionID := fmt.Sprintf("proj-sess-%s-%d", projectID, time.Now().Unix())
-	sess := NewSession(sessionID, sessionKey, proc, ModeInteractive)
+	quotaWatcher := newProjectQuotaWatcher(payload.OwnerID, payload.AccountID, payload.ModelID)
+	var onOutput func([]byte)
+	if quotaWatcher != nil {
+		onOutput = quotaWatcher.Observe
+	}
+	sess := NewSession(sessionID, sessionKey, proc, ModeInteractive, onOutput)
 	sess.SetPersistent(true)
 	defer sess.Close()
 
@@ -102,6 +225,17 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 		go RunTerminalMemoryGuardrail(guardrailCtx, proc.cmd.Process.Pid, proc.ptyFile, GetTerminalMaxRSSMB(), 5*time.Second)
 	}
 
+	// Nothing else owns a detached worker once its client goes away. Release it,
+	// and with it the agent, instead of running for days against the host that
+	// serves production.
+	idleReleased := make(chan time.Duration, 1)
+	go runProjectWorkerIdleReaper(guardrailCtx, sess, bridge, ProjectTerminalIdleTimeout(), 0, func(idle time.Duration) {
+		select {
+		case idleReleased <- idle:
+		default:
+		}
+	})
+
 	// Write worker metadata/PID
 	statusDir := filepath.Join(socketDir(), "cuan-workers")
 	_ = os.MkdirAll(statusDir, 0755)
@@ -110,8 +244,24 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 	_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0644)
 	defer os.Remove(pidFile)
 
+	metaFile := projectWorkerMetaPath(projectID)
+	if metaBytes, mErr := json.Marshal(ProjectWorkerMeta{
+		ProjectID:    projectID,
+		SessionID:    sessionID,
+		WorkDir:      payload.WorkDir,
+		AccountID:    payload.AccountID,
+		AccountLabel: payload.AccountLabel,
+		ModelID:      payload.ModelID,
+		Provider:     payload.Provider,
+	}); mErr == nil {
+		_ = os.WriteFile(metaFile, metaBytes, 0600)
+	}
+	defer os.Remove(metaFile)
+
+	// Detached project workers survive parent restarts and must ignore stray SIGHUP.
+	signal.Ignore(syscall.SIGHUP)
 	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	signal.Notify(sigChan, syscall.SIGTERM, syscall.SIGINT)
 	defer signal.Stop(sigChan)
 
 	select {
@@ -121,6 +271,8 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 		log.Printf("[ProjectWorker] Received signal %v, terminating project %s", sig, projectID)
 	case <-ctx.Done():
 		log.Printf("[ProjectWorker] Context cancelled for project %s", projectID)
+	case idle := <-idleReleased:
+		releaseIdleProjectWorker(projectID, idle)
 	}
 
 	_ = os.Remove(sockPath)
@@ -286,13 +438,61 @@ func TerminateProjectWorker(projectID string) error {
 	statusDir := filepath.Join(socketDir(), "cuan-workers")
 	safeID := safeSocketNameRegex.ReplaceAllString(rawID, "_")
 	pidFile := filepath.Join(statusDir, fmt.Sprintf("project_%s.pid", safeID))
+	payloadFile := filepath.Join(statusDir, fmt.Sprintf("project-payload-%s.json", safeID))
 	if pidData, err := os.ReadFile(pidFile); err == nil {
 		if pid, pErr := strconv.Atoi(strings.TrimSpace(string(pidData))); pErr == nil && pid > 0 {
-			_ = syscall.Kill(pid, syscall.SIGTERM)
+			caller := "unknown"
+			if pc, file, line, ok := runtime.Caller(1); ok {
+				fn := runtime.FuncForPC(pc)
+				fnName := ""
+				if fn != nil {
+					fnName = fn.Name()
+				}
+				caller = fmt.Sprintf("%s:%d (%s)", filepath.Base(file), line, fnName)
+			}
+			logFile := filepath.Join(statusDir, fmt.Sprintf("project-%s.log", safeID))
+			if lf, lErr := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); lErr == nil {
+				_, _ = fmt.Fprintf(lf, "%s [ProjectWorker] TerminateProjectWorker(%s) pid=%d called from %s\n",
+					time.Now().Format("2006/01/02 15:04:05"), rawID, pid, caller)
+				_ = lf.Close()
+			}
+			if pid == os.Getpid() {
+				_ = syscall.Kill(pid, syscall.SIGTERM)
+			} else {
+				// Signal entire process group first (Setsid creates a process group with PGID == PID)
+				_ = syscall.Kill(-pid, syscall.SIGTERM)
+				_ = syscall.Kill(pid, syscall.SIGTERM)
+				time.Sleep(30 * time.Millisecond)
+				_ = syscall.Kill(-pid, syscall.SIGKILL)
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
 		}
 		_ = os.Remove(pidFile)
 	}
 
+	_ = os.Remove(payloadFile)
+	_ = os.Remove(projectWorkerMetaPath(rawID))
 	_ = os.Remove(sockPath)
 	return nil
+}
+
+// ProjectWorkerLogTail returns the last maxLines from the detached project worker log file.
+func ProjectWorkerLogTail(projectID string, maxLines int) []string {
+	if maxLines <= 0 {
+		maxLines = 25
+	}
+	safeID := safeSocketNameRegex.ReplaceAllString(strings.TrimPrefix(strings.TrimSpace(projectID), "project-term-"), "_")
+	if safeID == "" {
+		return nil
+	}
+	logFile := filepath.Join(socketDir(), "cuan-workers", fmt.Sprintf("project-%s.log", safeID))
+	data, err := os.ReadFile(logFile)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\r\n"), "\n")
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	return lines
 }

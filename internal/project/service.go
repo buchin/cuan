@@ -200,19 +200,57 @@ func (s *Service) Get(ctx context.Context, id string) (*ProjectResponse, error) 
 	return p.ToResponse(), nil
 }
 
-// List returns all connected projects.
+// List returns all connected projects. Prefer ListFiltered for the HTTP list
+// endpoint, which pushes the archive predicate to the database layer.
 func (s *Service) List(ctx context.Context) ([]*ProjectResponse, error) {
 	list, err := s.store.ListProjects(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	var res []*ProjectResponse
+	if len(list) > 1 {
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, 8)
+		for _, p := range list {
+			wg.Add(1)
+			go func(proj *Project) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				s.ensureValidLocalPath(ctx, proj)
+			}(p)
+		}
+		wg.Wait()
+	} else if len(list) == 1 {
+		s.ensureValidLocalPath(ctx, list[0])
+	}
+
+	res := make([]*ProjectResponse, 0, len(list))
 	for _, p := range list {
-		s.ensureValidLocalPath(ctx, p)
 		res = append(res, p.ToResponse())
 	}
 	return res, nil
+}
+
+// ListFiltered returns projects pre-filtered by archive state at the database
+// layer, avoiding in-memory scanning. It also skips per-project disk I/O
+// (ensureValidLocalPath) which is unnecessary for the list view.
+func (s *Service) ListFiltered(ctx context.Context, filter ArchivedFilter) ([]*ProjectListItem, error) {
+	list, err := s.store.ListProjectsFiltered(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+
+	items := make([]*ProjectListItem, 0, len(list))
+	for _, p := range list {
+		items = append(items, p.ToListItem())
+	}
+	return items, nil
+}
+
+// Touch refreshes the project's updated_at timestamp to now, signalling fresh task or user activity.
+func (s *Service) Touch(ctx context.Context, id string) error {
+	return s.store.TouchProject(ctx, id)
 }
 
 // Sync triggers a fetch / sync against the remote GitHub repository.
@@ -224,12 +262,32 @@ func (s *Service) Sync(ctx context.Context, id string) (*ProjectResponse, error)
 
 	s.ensureValidLocalPath(ctx, p)
 
+	now := time.Now().UTC()
+	if isLocalRepositoryURL(p.RepoURL) {
+		// Archive projects live on disk and have no hosted remote to fetch from.
+		// They are in sync as long as the extracted repository is intact.
+		if err := verifyLocalRepository(p.LocalPath); err != nil {
+			p.CloneStatus = "failed"
+			p.LastError = err.Error()
+			p.UpdatedAt = now
+			_ = s.store.UpdateProject(ctx, p)
+			return p.ToResponse(), err
+		}
+		p.CloneStatus = "synced"
+		p.LastFetchedAt = &now
+		p.LastError = ""
+		p.UpdatedAt = now
+		if err := s.store.UpdateProject(ctx, p); err != nil {
+			return nil, err
+		}
+		return p.ToResponse(), nil
+	}
+
 	token, err := s.repositoryToken(ctx, p.EncryptedToken)
 	if err != nil {
 		return nil, err
 	}
 
-	now := time.Now().UTC()
 	if err := s.gitClient.CloneOrFetch(ctx, p.RepoOwner, p.RepoName, token, p.LocalPath); err != nil {
 		p.CloneStatus = "failed"
 		p.LastError = err.Error()
@@ -278,7 +336,7 @@ func (s *Service) ensureValidLocalPath(ctx context.Context, p *Project) {
 	if p == nil || p.ID == "" {
 		return
 	}
-	if p.ID == "default" && p.RepoURL == "" && p.LocalPath == "" {
+	if p.RepoURL == "" && p.LocalPath == "" {
 		return
 	}
 	// A stored path that belongs to this project and exists on disk is authoritative.
@@ -436,7 +494,7 @@ func (s *Service) EnsureDefault(ctx context.Context) (*ProjectResponse, error) {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	p := &Project{ID: "default", Name: "Default", ProjectType: "custom", DefaultBranch: "main", CreatedAt: now, UpdatedAt: now}
+	p := &Project{ID: "default", Name: "Default", ProjectType: "custom", DefaultBranch: "", IsArchived: true, CreatedAt: now, UpdatedAt: now}
 	if err := s.store.CreateProject(ctx, p); err != nil {
 		return s.Get(ctx, "default")
 	}

@@ -1,0 +1,367 @@
+// Real AgentSettingsView (the "Assistant & AI brains" page) with isolated API
+// fixtures. Renders the actual component, asserts the UI behaviours this change
+// fixed, and captures screenshots. Exits non-zero if any assertion fails, so the
+// output is machine-checkable rather than a bare build.
+import fs from 'node:fs/promises'
+import fsSync from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import { createRequire } from 'node:module'
+import { createServer } from 'vite'
+
+const require = createRequire(import.meta.url)
+const playwrightPath =
+  process.env.CUAN_BROWSER_MODULE ||
+  ['/home/ubuntu/.local/node_modules/playwright', path.join(os.homedir(), '.local/node_modules/playwright')].find((p) => fsSync.existsSync(p)) ||
+  'playwright'
+const { chromium } = require(playwrightPath)
+
+const outputDir = path.resolve(process.argv[2] || '/tmp/agent-settings-ui')
+await fs.mkdir(outputDir, { recursive: true })
+
+const entry = `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { BrowserRouter } from 'react-router-dom';
+import { LanguageProvider } from '/src/context/LanguageContext.tsx';
+import { AuthProvider } from '/src/context/AuthContext.tsx';
+import { AgentSettingsView } from '/src/features/agents/AgentSettingsView.tsx';
+import '/src/index.css';
+
+function Fixture() {
+  return React.createElement(
+    BrowserRouter,
+    null,
+    React.createElement(AuthProvider, null,
+      React.createElement(LanguageProvider, null,
+        React.createElement(AgentSettingsView, { showHeading: true })
+      )
+    )
+  );
+}
+
+createRoot(document.getElementById('root')).render(React.createElement(Fixture));
+`
+
+const webRoot = fsSync.existsSync(path.resolve('web')) ? path.resolve('web') : path.resolve('.')
+const distAssets = path.join(webRoot, 'dist/assets')
+const cssFiles = (await fs.readdir(distAssets)).filter((f) => f.endsWith('.css'))
+const mainCss = cssFiles.find((f) => f.startsWith('style-')) || cssFiles[0]
+const compiledCss = await fs.readFile(path.join(distAssets, mainCss), 'utf8')
+
+// The fixture mirrors what connect-cli + the agy account list produce: an agy
+// subscription brain, and a CommandCode brain account bound to a commandcode
+// agent. The agent row must NOT be listed again (dedup), and the provider must
+// read as "CommandCode", not the raw provider id.
+const accounts = [
+  {
+    id: 'acct_agy', label: 'Primary Google', provider: 'agy', legacy: false,
+    credentials_present: true, state: 'verified', model_id: 'gemini-3.8-flash-medium',
+  },
+  {
+    id: 'acct_cc', label: 'CC Brain', provider: 'commandcode', legacy: false,
+    credentials_present: true, state: 'verified', model_id: 'deepseek/deepseek-v4.1-flash',
+    agent_id: 'agent_livecc', connection_id: 'conn_livecc',
+  },
+  {
+    // An API-key brain: exactly the case that used to show "Google login
+    // required" and could not have its key or endpoint edited.
+    id: 'byok_opencode', label: 'OpenCode', provider: 'opencode', legacy: false,
+    credentials_present: true, state: 'verified',
+    model_id: 'apimurah/deepseek-v4.1-flash-1017',
+    base_url: 'https://apimurah.com/v1', api_key_masked: 'sk-...9ayw',
+    message: 'Provider connection verified using apimurah/deepseek-v4.1-flash-1017',
+    allow_failover: true, allow_model_fallback: true,
+  },
+]
+// Policy toggles are asserted to actually reach the API and change the record.
+const policyState = new Map(accounts.map((a) => [a.id, { failover: !!a.allow_failover, modelFallback: !!a.allow_model_fallback }]))
+const policyCalls = []
+
+const agents = [
+  { id: 'agent_cuan', name: '@cuan', provider: 'agy', harness: 'agy', status: 'active' },
+  { id: 'agent_livecc', name: 'CommandCode Agent', provider: 'commandcode', harness: 'commandcode', connection_id: 'conn_livecc', status: 'active', model_id: 'deepseek/deepseek-v4.1-flash' },
+]
+
+const server = await createServer({
+  root: webRoot,
+  server: { host: '127.0.0.1', port: 0 },
+  plugins: [
+    {
+      name: 'agent-settings-fixture',
+      enforce: 'pre',
+      resolveId(id) {
+        if (id === '/__agent_settings_entry.jsx') return '\0agent-settings-fixture-entry.jsx'
+      },
+      load(id) {
+        if (id === '\0agent-settings-fixture-entry.jsx') return entry
+      },
+      configureServer(server) {
+        server.middlewares.use(async (req, res, next) => {
+          const json = (body, code = 200) => {
+            res.statusCode = code
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify(body))
+          }
+          const url = req.url || ''
+          if (url === '/api/v1/auth/status') return json({ setup_required: false })
+          if (url === '/api/v1/auth/me') return json({ user: { id: 'owner_admin', email: 'owner@example.com', role: 'owner' } })
+          if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/models')) {
+            return json({ models: [
+              { id: 'deepseek/deepseek-v4.1-flash', name: 'deepseek/deepseek-v4.1-flash', display_name: 'DeepSeek V4.1 Flash' },
+              { id: 'google/gemini-4-neon', name: 'google/gemini-4-neon', display_name: 'Gemini 4 Neon' },
+            ] })
+          }
+          if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/usage')) {
+            return json({ available: true, checked_at: new Date().toISOString(), models: [{ model: 'gemini-3.8-flash-medium', remaining_percent: 82 }] })
+          }
+          if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/verify')) {
+            const id = url.split('/')[4]
+            const found = accounts.find((a) => a.id === id) || accounts[0]
+            return json({ account: found })
+          }
+          if (url.match(/\/provider-accounts\/[^/]+\/(failover|model-fallback)$/)) {
+            const parts = url.split('?')[0].split('/')
+            const id = parts[4]
+            const kind = parts[5]
+            const body = await new Promise((resolve) => {
+              let raw = ''
+              req.on('data', (chunk) => { raw += chunk })
+              req.on('end', () => resolve(raw ? JSON.parse(raw) : {}))
+            })
+            const state = policyState.get(id) || { failover: false, modelFallback: false, fallbackModel: '' }
+            if (kind === 'failover') state.failover = !!body.enabled
+            else {
+              state.modelFallback = !!body.enabled
+              if (typeof body.model_id === 'string') state.fallbackModel = body.model_id
+            }
+            policyState.set(id, state)
+            policyCalls.push({ id, kind, enabled: !!body.enabled })
+            const found = accounts.find((a) => a.id === id) || accounts[0]
+            return json({
+              account: {
+                ...found,
+                allow_failover: state.failover,
+                allow_model_fallback: state.modelFallback,
+                fallback_model_id: state.fallbackModel || '',
+              },
+            })
+          }
+          if (url.startsWith('/api/v1/provider-accounts')) return json({ accounts: accounts.map((a) => ({ ...a, ...(policyState.get(a.id) ? { allow_failover: policyState.get(a.id).failover, allow_model_fallback: policyState.get(a.id).modelFallback } : {}) })) })
+          if (url.startsWith('/api/v1/ai/providers')) return json({ status: 'success', providers: [] })
+          if (url.startsWith('/api/v1/agents')) return json({ status: 'success', agents, count: agents.length })
+          if (url === '/' || url.startsWith('/?')) {
+            res.setHeader('Content-Type', 'text/html')
+            res.end(
+              await server.transformIndexHtml(
+                url,
+                `<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>${compiledCss}</style></head><body class="bg-background text-foreground"><div id="root"></div><script type="module" src="/__agent_settings_entry.jsx"></script></body></html>`
+              )
+            )
+            return
+          }
+          next()
+        })
+      },
+    },
+  ],
+})
+
+const results = []
+function check(name, ok, detail = '') {
+  results.push({ name, ok, detail })
+  console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${detail ? ' — ' + detail : ''}`)
+}
+
+await server.listen()
+const origin = server.resolvedUrls.local[0]
+let browser
+try {
+  browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] })
+
+  async function render(width, height, mobile) {
+    const context = await browser.newContext({ viewport: { width, height }, isMobile: !!mobile })
+    await context.addInitScript(() => {
+      localStorage.setItem('cuan-language', 'id')
+      localStorage.setItem('cuan-theme', 'light')
+      localStorage.setItem('cuan_token', 'fixture-owner-token')
+    })
+    const page = await context.newPage()
+    await page.goto(origin)
+    await page.getByText('CC Brain', { exact: true }).first().waitFor({ timeout: 10000 })
+    await page.waitForTimeout(400)
+    return { context, page }
+  }
+
+  // Desktop 1440
+  const { context: dctx, page } = await render(1440, 900, false)
+  const consoleErrors = []
+  page.on('pageerror', (err) => consoleErrors.push(String(err)))
+  page.on('console', (msg) => { if (msg.type() === 'error') consoleErrors.push(msg.text()) })
+  const bodyText = await page.locator('body').innerText()
+
+  check('CommandCode brain is listed on the AI brains page', bodyText.includes('CC Brain'))
+  check('CommandCode provider label is humanised', bodyText.includes('CommandCode'))
+  check('Bound CLI agent is not listed a second time (dedup)', !bodyText.includes('CommandCode Agent'), 'agent row hidden')
+  const ccRows = await page.getByText('CC Brain', { exact: true }).count()
+  const agyRows = await page.getByText('Primary Google', { exact: true }).count()
+  check('Exactly one CommandCode brain row renders', ccRows === 1, `cc=${ccRows}`)
+  check('Exactly one agy brain row renders', agyRows === 1, `agy=${agyRows}`)
+
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-1440.png')
+
+  // Open the CommandCode brain drawer by clicking the row title.
+  await page.getByText('CC Brain', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const drawerText = await page.locator('body').innerText()
+  const dialogOpen = await page.locator('dialog[open]').count()
+  check('Brain settings drawer opens for the CommandCode brain',
+    dialogOpen > 0 && /Pengaturan otak AI|Brain settings|Model pilihan|Preferred model/.test(drawerText),
+    `dialogs=${dialogOpen} errors=${JSON.stringify(consoleErrors.slice(0, 3))}`)
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-drawer-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-drawer-1440.png')
+
+  // An API-key brain must be editable in place and must never be described in
+  // Google terms. Its connection details are the whole point of the drawer.
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  await page.getByText('OpenCode', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const byokText = await page.locator('body').innerText()
+  check('A BYOK brain never mentions Google sign-in', !/google login|login google|google sign-in/i.test(byokText))
+  check('A BYOK brain exposes an API key field', (await page.locator('#brain-api-key').count()) === 1)
+  check('A BYOK brain exposes an editable endpoint', (await page.inputValue('#brain-base-url')) === 'https://apimurah.com/v1')
+  check('The saved key is offered as a mask, not a value', (await page.inputValue('#brain-api-key')) === '', 'key field starts empty')
+  const verifiedLine = /Provider connection verified using/i.test(byokText)
+  check('The redundant "verified using …" line is suppressed', !verifiedLine)
+  // Scope to the drawer: the identity form above has its own Save button.
+  const drawerSave = page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/ }).first()
+  check('Save is inert until something actually changes', await drawerSave.isDisabled(), 'no unsaved edit')
+  await page.fill('#brain-base-url', 'https://apimurah.com/v2')
+  await page.waitForTimeout(250)
+  check('Editing the endpoint enables Save', !(await page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/ }).first().isDisabled()))
+  await page.fill('#brain-base-url', 'https://apimurah.com/v1')
+  await page.waitForTimeout(250)
+  check('Reverting the endpoint disables Save again', await page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/ }).first().isDisabled())
+  // The two policies used to live only under Team -> Agent details. They belong in
+  // the brain drawer, they default on, and turning one off must actually persist.
+  const failoverBox = page.getByRole('checkbox', { name: /Gunakan sebagai cadangan|Use as backup/ })
+  const fallbackBox = page.getByRole('checkbox', { name: /Ganti model otomatis|Allow model fallback/ })
+  check('Backup policy is shown in the brain drawer', (await failoverBox.count()) === 1)
+  check('Model fallback policy is shown in the brain drawer', (await fallbackBox.count()) === 1)
+  check('Both policies default to on for a BYOK brain',
+    (await failoverBox.isChecked()) && (await fallbackBox.isChecked()))
+
+  // A controlled checkbox only flips after the API answers, so click and wait
+  // for the saved state instead of asserting the DOM immediately.
+  await failoverBox.click()
+  await page.waitForFunction(
+    () => {
+      const box = document.querySelector('input[type=checkbox]')
+      return box && !box.checked
+    },
+    null,
+    { timeout: 5000 },
+  ).catch(() => {})
+  check('Turning backup off reaches the API',
+    policyCalls.some((c) => c.kind === 'failover' && c.enabled === false),
+    JSON.stringify(policyCalls))
+  check('The checkbox reflects the saved state', !(await failoverBox.isChecked()))
+
+  await failoverBox.click()
+  await page.waitForFunction(
+    () => {
+      const box = document.querySelector('input[type=checkbox]')
+      return box && box.checked
+    },
+    null,
+    { timeout: 5000 },
+  ).catch(() => {})
+  check('Turning backup back on is allowed',
+    policyCalls.some((c) => c.kind === 'failover' && c.enabled === true),
+    'this used to fail with 409 for every API-key brain')
+  check('Backup is on again', await failoverBox.isChecked())
+
+  // A subscription brain (CommandCode) also has no per-model quota to compare
+  // against, so it needs the same explicit fallback field.
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  await page.getByText('CC Brain', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const ccDrawer = page.locator('dialog[open]')
+  check('A subscription brain offers an explicit fallback model',
+    (await ccDrawer.locator('#brain-fallback-model').count()) === 1,
+    'CommandCode has a model catalog with free models')
+  check('A subscription brain keeps backup controls',
+    (await ccDrawer.getByRole('checkbox', { name: /Gunakan sebagai cadangan|Use as backup/ }).count()) === 1)
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  await page.getByText('OpenCode', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+
+  // An API-key brain cannot infer a fallback from a usage list, so the owner names
+  // one. Until they do, switching must stay unavailable rather than pretend.
+  const fallbackSelect = page.locator('#brain-fallback-model')
+  check('A BYOK brain offers an explicit fallback model', (await fallbackSelect.count()) === 1)
+  check('Model switching is locked until a fallback is chosen', await fallbackBox.isDisabled())
+
+  await fallbackSelect.selectOption('deepseek/deepseek-v4.1-flash')
+  await page.waitForFunction(
+    () => {
+      const box = document.querySelectorAll('input[type=checkbox]')[1]
+      return box && !box.disabled && box.checked
+    },
+    null,
+    { timeout: 5000 },
+  ).catch(() => {})
+  check('Choosing a fallback model saves it',
+    policyCalls.some((c) => c.kind === 'model-fallback' && c.enabled === true),
+    JSON.stringify(policyCalls.filter((c) => c.kind === 'model-fallback')))
+  check('Model switching becomes usable once a fallback exists', !(await fallbackBox.isDisabled()))
+  check('The saved fallback model is shown', (await fallbackSelect.inputValue()) === 'deepseek/deepseek-v4.1-flash')
+
+  await fallbackSelect.selectOption('')
+  await page.waitForFunction(
+    () => {
+      const box = document.querySelectorAll('input[type=checkbox]')[1]
+      return box && box.disabled
+    },
+    null,
+    { timeout: 5000 },
+  ).catch(() => {})
+  const dbg = await page.evaluate(() => {
+    const boxes = [...document.querySelectorAll('input[type=checkbox]')]
+    return {
+      count: boxes.length,
+      states: boxes.map((b) => ({ checked: b.checked, disabled: b.disabled })),
+      fallbackValue: document.querySelector('#brain-fallback-model')?.value,
+      text: document.body.innerText.includes('Model cadangan'),
+    }
+  })
+  check('Clearing the fallback disables switching again', await fallbackBox.isDisabled(), JSON.stringify(dbg))
+  await fallbackSelect.selectOption('deepseek/deepseek-v4.1-flash')
+  await page.waitForTimeout(400)
+
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-byok-drawer-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-byok-drawer-1440.png')
+  await dctx.close()
+
+  // Mobile 390
+  const { context: mctx, page: mpage } = await render(390, 844, true)
+  await mpage.screenshot({ path: path.join(outputDir, 'agent-settings-390.png'), fullPage: false })
+  console.log('Saved agent-settings-390.png')
+  await mctx.close()
+
+  const failed = results.filter((r) => !r.ok)
+  console.log(`\n${results.length - failed.length}/${results.length} checks passed`)
+  if (failed.length) {
+    console.log('FAILED CHECKS: ' + failed.map((r) => r.name).join('; '))
+    process.exitCode = 1
+  } else {
+    console.log('ALL AGENT-SETTINGS UI CHECKS PASSED')
+  }
+} finally {
+  if (browser) await browser.close()
+  await server.close()
+}

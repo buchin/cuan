@@ -64,14 +64,14 @@ test('1. Splash Screen & Login: warm monochrome / deep graphite (#121214) and hi
 test('2. Inbox Room List: visual differentiation of Unread (bold + 6px micro-dot) vs Unresolved (open ring ○)', () => {
   const inboxSubPanelSrc = fs.readFileSync(inboxSubPanelPath, 'utf8')
 
-  // Workflow status on left side: open ring (Circle) for unresolved, CheckCircle2 for resolved
+  // Workflow status on left side: CheckCircle2 for resolved
   assert.ok(
     inboxSubPanelSrc.includes('data-testid="workflow-status-indicator"'),
     'ConversationItem must include workflow-status-indicator'
   )
   assert.ok(
-    inboxSubPanelSrc.includes('<Circle') && inboxSubPanelSrc.includes('<CheckCircle2'),
-    'ConversationItem must differentiate unresolved with Circle (○) and resolved with CheckCircle2 (✓)'
+    inboxSubPanelSrc.includes('<CheckCircle2'),
+    'ConversationItem must render resolved with CheckCircle2 (✓)'
   )
   assert.ok(
     inboxSubPanelSrc.includes('setConversationResolved'),
@@ -128,5 +128,18 @@ test('3. Notification Icon: clean neutral-muted Bell with soft amber micro-dot b
   assert.ok(
     !popoverSrc.includes('bg-primary px-1 text-[10px] leading-4 text-primary-foreground'),
     'NotificationsPopover must eliminate the large primary neon number badge pill'
+  )
+})
+
+test('4. Navbar/Header: NotificationsPopover is removed from AppShell header', () => {
+  const appShellPath = path.join(webDir, 'src/components/layout/AppShell.tsx')
+  const appShellSrc = fs.readFileSync(appShellPath, 'utf8')
+  assert.ok(
+    !appShellSrc.includes('<NotificationsPopover'),
+    'AppShell must not render NotificationsPopover in PageHeader'
+  )
+  assert.ok(
+    !appShellSrc.includes('NotificationsPopover'),
+    'AppShell must not import NotificationsPopover'
   )
 })

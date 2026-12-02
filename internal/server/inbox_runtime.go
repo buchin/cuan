@@ -25,8 +25,11 @@ type inboxRuntimeStream struct {
 	unsafeTool                              bool
 	seen                                    map[string]bool
 	step                                    func(string, string)
+	onDelta                                 func(string)
+	extractor                               *streamReplyExtractor
 	maxToolCalls                            int
 	disallowTools                           bool
+	attachmentOnlyTools                     bool
 	adaptiveBatching                        bool
 	inspectionBatchFactor                   int
 	toolCalls                               int
@@ -42,7 +45,9 @@ type inboxRuntimeStream struct {
 	toolErrorEvents                         int
 	exitSignal                              int
 	details                                 *inboxToolDetailRecorder
+	allowedTools                            map[string]bool
 	publicWebNotes                          map[int]string
+	finishPayload                           []byte
 }
 
 func (s *inboxRuntimeStream) emit(kind, text string) {
@@ -59,20 +64,43 @@ func (s *inboxRuntimeStream) emit(kind, text string) {
 	s.traceCount++
 	s.step(kind, text)
 }
-func isSafeInboxTool(tool string) bool {
+func cleanInboxToolName(tool string) string {
 	clean := tool
 	if idx := strings.Index(clean, "/"); idx != -1 {
 		clean = clean[idx+1:]
 	} else if idx := strings.Index(clean, ":"); idx != -1 {
 		clean = clean[idx+1:]
 	}
+	clean = strings.TrimPrefix(clean, "mcp__cuan-inspect__")
+	return clean
+}
+
+func (s *inboxRuntimeStream) allowTool(tool string) bool {
+	if isSafeInboxTool(tool) {
+		return true
+	}
+	if s == nil || len(s.allowedTools) == 0 {
+		return false
+	}
+	clean := cleanInboxToolName(tool)
+	return s.allowedTools[clean] || s.allowedTools[tool]
+}
+
+func isSafeInboxTool(tool string) bool {
+	clean := cleanInboxToolName(tool)
 	switch clean {
 	case "read_file", "view_file", "view_file_outline", "view_code_item", "list_dir", "grep_search", "find_by_name", "finish",
 		"inspect_git_status", "inspect_git_log", "inspect_git_diff", "inspect_git_branches", "inspect_system_health", "inspect_typecheck",
-		"search_web", "web_fetch", "http_request", "browser_fetch",
-		"list_projects", "get_project", "get_github_connection", "list_tasks", "get_task", "create_task_draft",
-		"list_inbox_conversations", "get_inbox_messages", "list_contacts", "get_contact",
-		"list_scheduled_jobs", "get_system_settings",
+		"search_web", "web_fetch", "http_request", "browser_fetch", "probe_endpoint_health",
+		"list_projects", "get_project", "create_project", "update_project",
+		"get_project_deployment_config", "update_project_deployment_config",
+		"inspect_deployment_status", "list_project_deployments", "get_project_deployment", "rotate_terminal_git_token",
+		"get_github_connection", "list_provider_accounts", "get_provider_account_usage", "verify_provider_account", "update_provider_account",
+		"list_tasks", "get_task", "create_task_draft", "update_task_status", "run_task", "link_task_to_room", "create_inbox_conversation_with_task",
+		"list_inbox_conversations", "get_inbox_messages", "delete_inbox_message", "create_inbox_conversation", "send_inbox_message",
+		"list_contacts", "get_contact", "create_contact", "update_contact",
+		"list_scheduled_jobs", "list_scheduled_tasks", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task",
+		"get_project_environment", "update_project_environment", "get_system_settings", "list_team_members", "get_brand_memory", "update_brand_memory",
 		"list_apps", "list_skills", "toggle_agent_skill",
 		"inspect_database_query", "inspect_database_schema", "inspect_app_logs",
 		"call_mcp_tool":
@@ -80,6 +108,16 @@ func isSafeInboxTool(tool string) bool {
 	default:
 		return false
 	}
+}
+
+func isAttachmentReadTool(tool string) bool {
+	clean := tool
+	if idx := strings.Index(clean, "/"); idx != -1 {
+		clean = clean[idx+1:]
+	} else if idx := strings.Index(clean, ":"); idx != -1 {
+		clean = clean[idx+1:]
+	}
+	return clean == "read_file" || clean == "view_file"
 }
 
 func isInspectionTool(tool string) bool {
@@ -98,7 +136,7 @@ func isInspectionTool(tool string) bool {
 		"search_web", "web_fetch", "http_request", "browser_fetch", "call_mcp_tool",
 		"list_projects", "get_project", "list_tasks", "get_task",
 		"list_inbox_conversations", "get_inbox_messages", "list_contacts", "get_contact",
-		"list_scheduled_jobs", "get_system_settings", "list_apps", "list_skills":
+		"list_scheduled_jobs", "list_scheduled_tasks", "get_project_environment", "get_system_settings", "list_apps", "list_skills":
 		return true
 	default:
 		return strings.HasPrefix(clean, "inspect_") || strings.HasPrefix(clean, "get_") || strings.HasPrefix(clean, "list_") || strings.HasPrefix(clean, "search_")
@@ -159,12 +197,13 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 		ConversationID string          `json:"conversation_id"`
 		Result         json.RawMessage `json:"result"`
 		Update         struct {
-			Index    *int                       `json:"step_index"`
-			State    string                     `json:"state"`
-			Type     string                     `json:"step_type"`
-			Tool     string                     `json:"tool_name"`
-			Duration *float64                   `json:"duration_seconds"`
-			Info     map[string]json.RawMessage `json:"tool_info"`
+			Index     *int                       `json:"step_index"`
+			State     string                     `json:"state"`
+			Type      string                     `json:"step_type"`
+			Tool      string                     `json:"tool_name"`
+			TextDelta string                     `json:"text_delta"`
+			Duration  *float64                   `json:"duration_seconds"`
+			Info      map[string]json.RawMessage `json:"tool_info"`
 		} `json:"step_update"`
 	}
 	if err := json.Unmarshal(line, &e); err != nil {
@@ -191,10 +230,51 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 			s.emit("runtime_permission_denied", "Tool permission denied by the runtime. Activity ending does not mean the command succeeded.")
 		}
 	case "step_update":
+		if e.Update.Type == "agent_response" && e.Update.TextDelta != "" && s.onDelta != nil {
+			if s.extractor == nil {
+				s.extractor = newStreamReplyExtractor()
+			}
+			if text := s.extractor.Feed(e.Update.TextDelta); text != "" {
+				s.onDelta(text)
+			}
+		}
+		cleanTool := e.Update.Tool
+		if idx := strings.LastIndex(cleanTool, "/"); idx != -1 {
+			cleanTool = cleanTool[idx+1:]
+		} else if idx := strings.LastIndex(cleanTool, ":"); idx != -1 {
+			cleanTool = cleanTool[idx+1:]
+		}
+		if (cleanTool == "finish" || e.Update.Type == "finish") && len(e.Update.Info) > 0 {
+			for _, k := range []string{"parameters", "arguments", "input"} {
+				if val, ok := e.Update.Info[k]; ok && len(val) > 0 && string(val) != "null" {
+					var sVal string
+					if err := json.Unmarshal(val, &sVal); err == nil && json.Valid([]byte(sVal)) {
+						s.finishPayload = []byte(sVal)
+					} else {
+						s.finishPayload = append([]byte(nil), val...)
+					}
+					break
+				}
+			}
+			if len(s.finishPayload) == 0 {
+				if raw, err := json.Marshal(e.Update.Info); err == nil && len(raw) > 2 {
+					s.finishPayload = raw
+				}
+			}
+			if s.onDelta != nil && len(s.finishPayload) > 0 && (s.extractor == nil || !s.extractor.hasEmitted()) {
+				if s.extractor == nil {
+					s.extractor = newStreamReplyExtractor()
+				}
+				if text := s.extractor.Feed(string(s.finishPayload)); text != "" {
+					s.onDelta(text)
+				}
+			}
+		}
 		// Native AGY also emits input/finish lifecycle steps. They are not
 		// tools, and must not make a schema-only reply look like execution.
-		if e.Update.Type == "user_input" || e.Update.Type == "finish" || e.Update.Type == "error_message" {
-			if e.Update.Tool != "" {
+		if e.Update.Type == "user_input" || e.Update.Type == "finish" || e.Update.Type == "error_message" ||
+			e.Update.Type == "system_message" || e.Update.Type == "system" || e.Update.Type == "thought" || e.Update.Type == "agent_thought" {
+			if e.Update.Tool != "" && cleanTool != "finish" {
 				s.unsafeTool = true
 			}
 			return
@@ -204,7 +284,7 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 			s.unsafeTool = true
 		}
 		if e.Update.Type == "tool" {
-			if !isSafeInboxTool(e.Update.Tool) {
+			if !s.allowTool(e.Update.Tool) {
 				s.unsafeTool = true
 			}
 		}
@@ -261,11 +341,11 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 			duration = fmt.Sprintf(" (%.1f s)", *u.Duration)
 		}
 		if u.Type == "tool" {
-			if !isSafeInboxTool(u.Tool) {
+			if !s.allowTool(u.Tool) {
 				s.unsafeTool = true
 			}
-			if u.Tool != "finish" && u.Index != nil {
-				if s.disallowTools {
+			if cleanTool != "finish" && u.Index != nil {
+				if s.disallowTools || (s.attachmentOnlyTools && !isAttachmentReadTool(u.Tool)) {
 					s.toolBudgetExceeded = true
 					s.emit("runtime_tool_budget_exceeded", "Tools are disallowed for this response stage. Finishing response.")
 					if s.cancel != nil {
@@ -333,26 +413,61 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 				"inspect_git_branches":     "Inspect Git branches",
 				"inspect_system_health":    "Inspect system health",
 				"inspect_typecheck":        "Inspect project typecheck",
-				"search_web":               "Web search",
-				"web_fetch":                "Web fetch",
-				"list_projects":            "List projects",
-				"get_project":              "Get project",
-				"list_tasks":               "List tasks",
-				"get_task":                 "Get task",
-				"create_task_draft":        "Create task draft",
-				"list_inbox_conversations": "List inbox conversations",
-				"get_inbox_messages":       "Get inbox messages",
-				"list_contacts":            "List contacts",
-				"get_contact":              "Get contact",
-				"list_scheduled_jobs":      "List scheduled jobs",
-				"list_apps":                "List Apps",
-				"list_skills":              "List Skills",
-				"toggle_agent_skill":       "Toggle Agent Skill",
-				"get_system_settings":      "Get system settings",
-				"inspect_database_query":   "Inspect database query",
-				"inspect_database_schema":  "Inspect database schema",
-				"inspect_app_logs":         "Inspect app logs",
-				"call_mcp_tool":            "Call MCP tool",
+				"search_web":                       "Web search",
+				"web_fetch":                        "Web fetch",
+				"http_request":                     "HTTP request",
+				"browser_fetch":                    "Browser fetch",
+				"probe_endpoint_health":            "Probe endpoint health",
+				"get_github_connection":            "Get GitHub connection",
+				"list_provider_accounts":           "List provider accounts",
+				"get_provider_account_usage":       "Get provider account usage",
+				"verify_provider_account":          "Verify provider account",
+				"update_provider_account":          "Update provider account",
+				"list_projects":                    "List projects",
+				"get_project":                      "Get project",
+				"create_project":                   "Create project",
+				"update_project":                   "Update project",
+				"get_project_deployment_config":    "Get deployment config",
+				"update_project_deployment_config": "Update deployment config",
+				"inspect_deployment_status":        "Inspect deployment status",
+				"list_project_deployments":         "List project deployments",
+				"get_project_deployment":           "Get project deployment",
+				"rotate_terminal_git_token":        "Rotate terminal git token",
+				"list_tasks":                       "List tasks",
+				"get_task":                         "Get task",
+				"create_task_draft":                "Create task draft",
+				"update_task_status":               "Update task status",
+				"run_task":                         "Run task",
+				"link_task_to_room":                "Link task to room",
+				"create_inbox_conversation_with_task": "Create conversation with task",
+				"list_inbox_conversations":         "List inbox conversations",
+				"get_inbox_messages":               "Get inbox messages",
+				"delete_inbox_message":             "Delete inbox message",
+				"create_inbox_conversation":        "Create inbox conversation",
+				"send_inbox_message":               "Send inbox message",
+				"list_contacts":                    "List contacts",
+				"get_contact":                      "Get contact",
+				"create_contact":                   "Create contact",
+				"update_contact":                   "Update contact",
+				"list_scheduled_jobs":              "List scheduled jobs",
+				"list_scheduled_tasks":             "List scheduled tasks",
+				"create_scheduled_task":            "Create scheduled task",
+				"update_scheduled_task":            "Update scheduled task",
+				"delete_scheduled_task":            "Delete scheduled task",
+				"trigger_scheduled_task":           "Trigger scheduled task",
+				"get_project_environment":          "Get project environment",
+				"update_project_environment":       "Update project environment",
+				"list_team_members":                "List team members",
+				"get_brand_memory":                 "Get brand memory",
+				"update_brand_memory":              "Update brand memory",
+				"list_apps":                        "List Apps",
+				"list_skills":                      "List Skills",
+				"toggle_agent_skill":               "Toggle Agent Skill",
+				"get_system_settings":              "Get system settings",
+				"inspect_database_query":           "Inspect database query",
+				"inspect_database_schema":          "Inspect database schema",
+				"inspect_app_logs":                 "Inspect app logs",
+				"call_mcp_tool":                    "Call MCP tool",
 			}
 			cleanName := u.Tool
 			if idx := strings.Index(cleanName, "/"); idx != -1 {
@@ -401,6 +516,9 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 			}
 			s.emit(kind, label)
 		}
+	case "thought", "agent_thought", "system_message", "system", "ping", "keepalive":
+		// Streaming non-tool events
+		return
 	default:
 		s.unsafeTool = true
 	}
@@ -420,6 +538,13 @@ func (s *inboxRuntimeStream) finish() (string, string, string) {
 		return "", "Invalid runtime event format. Your message is saved. The request was not rerun.", "runtime_invalid"
 	}
 	if len(s.result) == 0 {
+		if len(s.finishPayload) > 0 && json.Valid(s.finishPayload) {
+			fakeResult, _ := json.Marshal(inboxAgyResult{
+				Status:   "SUCCESS",
+				Response: string(s.finishPayload),
+			})
+			return string(fakeResult), "", ""
+		}
 		return "", "The process stopped before a final result. Your message is saved, but the result is unknown. The request was not rerun.", "runtime_missing_result"
 	}
 	return strings.TrimSpace(string(s.result)), "", ""

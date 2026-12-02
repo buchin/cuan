@@ -1,4 +1,5 @@
 import { CardActions } from './CardActions'
+import { Button } from '../../components/ui/button'
 import { SurfaceHeader } from '../../components/layout/SurfaceHeader'
 import { InternalVisibility } from '../../components/ui/InternalVisibility'
 import { useLanguage } from '../../context/LanguageContext'
@@ -9,10 +10,11 @@ import { InboxTaskDraft } from '../../api/chat'
 import { tasksApi } from '../../api/tasks'
 import { projectsApi } from '../../api/projects'
 import { Project, Task } from '../../api/types'
-import { FileText, Terminal, Folder, FolderGit2, Clock3, Check, CheckCircle2, CheckCheck, AlertCircle, Circle, X } from 'lucide-react'
+import { FileText, Terminal, Folder, FolderGit2, Clock3, Check, CheckCircle2, Eye, AlertCircle, Circle, X } from 'lucide-react'
 import { StatusDot } from '../../components/ui/StatusDot'
 import { workStatus, workDisplayStatus, taskExecutionActive, taskDetailUrl, taskTerminalUrl } from '../tasks/task-ui'
 import { taskAttention } from '../tasks/task-attention'
+import { FormField, Input, Select, Textarea } from '../../components/ui/forms'
 
 
 export function InboxTaskAction({
@@ -56,12 +58,17 @@ export function InboxTaskAction({
   useEffect(() => {
     if (!working || !existing?.id || !attemptId) { setTerminalAttempt(''); return }
     let active = true
-    const check = () => tasksApi.runtime(existing.id).then(runtime => {
-      if (active) setTerminalAttempt(runtime.live_session?.attempt_id === attemptId ? attemptId : '')
-    }).catch(() => { if (active) setTerminalAttempt('') })
+    const check = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      tasksApi.runtime(existing.id).then(runtime => {
+        if (active) setTerminalAttempt(runtime.live_session?.attempt_id === attemptId ? attemptId : '')
+      }).catch(() => { if (active) setTerminalAttempt('') })
+    }
     void check()
     const timer = setInterval(check, 5000)
-    return () => { active = false; clearInterval(timer) }
+    const onResume = () => void check()
+    document.addEventListener('visibilitychange', onResume)
+    return () => { active = false; clearInterval(timer); document.removeEventListener('visibilitychange', onResume) }
   }, [existing?.id, attemptId, working])
   const hasLiveTerminal = Boolean(attemptId) && working && terminalAttempt === attemptId
 
@@ -114,7 +121,7 @@ export function InboxTaskAction({
       : rawUpdate
     const project = existing.project_name || existing.project_names?.join(', ')
     const ProjectIcon = /(?:https?:\/\/github\.com\/|git@github\.com:)/i.test(existing.repo_url || '') ? FolderGit2 : Folder
-    const StateIcon = state === 'Completed' ? CheckCircle2 : (state === 'Queued' || state === 'Waiting for checks' || state === 'Waiting to deploy') ? Clock3 : state === 'Ready for review' ? CheckCheck : state === 'Cancelled' ? X : workStatus(existing) === 'Needs attention' ? AlertCircle : Circle
+    const StateIcon = state === 'Completed' ? CheckCircle2 : (state === 'Queued' || state === 'Waiting for checks' || state === 'Waiting to deploy') ? Clock3 : state === 'Ready for review' ? Eye : state === 'Cancelled' ? X : workStatus(existing) === 'Needs attention' ? AlertCircle : Circle
 
     return <section data-card="task-card" data-task-id={existing.id} aria-label={t('Task') + ': ' + existing.title} className="inbox-attachment mt-2.5 space-y-3 rounded-xl bg-muted/30 px-4 pt-3">
       <SurfaceHeader variant="card" className="-mx-4 -mt-3 rounded-t-xl bg-muted/50"
@@ -125,14 +132,14 @@ export function InboxTaskAction({
       {attention ? <p className="break-words text-sm leading-5 text-muted-foreground"><span className="text-foreground">{t(attention.reason)}</span></p> : update && <p data-task-latest-update className="line-clamp-2 break-words text-xs leading-5 text-muted-foreground">{update}</p>}
       {attention && proposal && <p data-task-recommendation className="whitespace-pre-wrap break-words text-sm leading-5">{proposal.description}</p>}
       <CardActions className="-mx-4 px-4">
-        {onViewTask ? <button type="button" data-task-detail className="mr-auto inline-flex min-h-11 items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground" onClick={() => onViewTask(existing)}><FileText aria-hidden className="h-4 w-4" />{t('Detail')}</button>
-          : <Link data-task-detail className="mr-auto inline-flex min-h-11 items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground" to={taskDetailUrl(existing)}><FileText aria-hidden className="h-4 w-4" />{t('Detail')}</Link>}
+        {onViewTask ? <Button type="button" variant="ghost" size="sm" data-task-detail className="mr-auto h-auto min-h-9 px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground" onClick={() => onViewTask(existing)}><FileText aria-hidden className="h-4 w-4" />{t('Detail')}</Button>
+          : <Link data-task-detail className="mr-auto inline-flex min-h-9 items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-none hover:bg-muted text-muted-foreground hover:text-foreground transition-colors" to={taskDetailUrl(existing)}><FileText aria-hidden className="h-4 w-4" />{t('Detail')}</Link>}
         {attention && proposal && <>
-          <button type="button" data-task-other disabled={proposal.disabled || proposal.accepted} className="inline-flex min-h-11 items-center gap-1.5 text-xs" onClick={proposal.onOther}>{t('Others')}</button>
-          <button type="button" data-task-approve data-primary-action disabled={proposal.disabled || proposal.accepted} className="inline-flex min-h-11 items-center gap-1.5 text-xs font-medium disabled:opacity-50" onClick={proposal.onApprove}><Check aria-hidden className="h-4 w-4" />{t(proposal.accepted ? 'Approved' : 'Approve')}</button>
+          <Button type="button" variant="outline" size="sm" data-task-other disabled={proposal.disabled || proposal.accepted} className="h-auto min-h-9 px-3 py-1.5 text-xs" onClick={proposal.onOther}>{t('Others')}</Button>
+          <Button type="button" variant="default" size="sm" data-task-approve data-primary-action disabled={proposal.disabled || proposal.accepted} className="h-auto min-h-9 px-3 py-1.5 text-xs shadow-none" onClick={proposal.onApprove}><Check aria-hidden className="h-4 w-4" />{t(proposal.accepted ? 'Approved' : 'Approve')}</Button>
         </>}
-        {hasLiveTerminal && (onOpenTerminal ? <button type="button" className="inline-flex min-h-11 items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground" onClick={() => onOpenTerminal(existing)}><Terminal aria-hidden className="h-4 w-4" />{t('Terminal')}</button>
-          : <Link className="inline-flex min-h-11 items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground" to={taskTerminalUrl(existing)}><Terminal aria-hidden className="h-4 w-4" />{t('Terminal')}</Link>)}
+        {hasLiveTerminal && (onOpenTerminal ? <Button type="button" variant="ghost" size="sm" className="h-auto min-h-9 px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground" onClick={() => onOpenTerminal(existing)}><Terminal aria-hidden className="h-4 w-4" />{t('Terminal')}</Button>
+          : <Link className="inline-flex min-h-9 items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-none hover:bg-muted text-muted-foreground hover:text-foreground transition-colors" to={taskTerminalUrl(existing)}><Terminal aria-hidden className="h-4 w-4" />{t('Terminal')}</Link>)}
       </CardActions>
     </section>
   }
@@ -175,34 +182,29 @@ export function InboxTaskAction({
           started.
         </p>
       </div>
-      <label className="block">
-        Task title
-        <input
-          className="field-control mt-1"
+      <FormField label="Task title" required>
+        <Input
           maxLength={200}
           required
           disabled={busy}
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />
-      </label>
-      <label className="block">
-        Description
-        <textarea
+      </FormField>
+      <FormField label="Description" required>
+        <Textarea
           aria-label="Description"
-          className="field-control mt-1 min-h-36 resize-y"
+          className="min-h-36"
           maxLength={6000}
           required
           disabled={busy}
           value={description}
           onChange={(e) => setDescription(e.target.value)}
         />
-      </label>
-      <label className="block">
-        Project
-        <select
+      </FormField>
+      <FormField label="Project" required>
+        <Select
           aria-label="Project"
-          className="field-control mt-1"
           required
           disabled={loading || busy || !ready}
           value={projectId}
@@ -214,8 +216,8 @@ export function InboxTaskAction({
               {p.name}
             </option>
           ))}
-        </select>
-      </label>
+        </Select>
+      </FormField>
       {loading && <p role="status">Loading projects and task status…</p>}
       {!loading && projects.length === 0 && !error && (
         <p>

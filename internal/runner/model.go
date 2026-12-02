@@ -26,7 +26,6 @@ type RunnerInfo struct {
 	ID               string                `json:"id"`
 	Name             string                `json:"name"`
 	Hostname         string                `json:"hostname"`
-	SupportedAgents  []string              `json:"supported_agents"`
 	Status           string                `json:"status"` // idle, busy, offline
 	ActiveLanes      []string              `json:"active_lanes,omitempty"`
 	ActiveAttemptIDs []string              `json:"active_attempt_ids,omitempty"`
@@ -44,27 +43,28 @@ type RunnerInfo struct {
 
 // HeartbeatRequest is sent periodically by runner daemon to keep its lease alive and report metrics.
 type HeartbeatRequest struct {
-	DependencyPreparation *task.DependencyPreparationRuntime `json:"dependency_preparation,omitempty"`
-	BrowserRuntime        *task.VerificationRuntime          `json:"browser_runtime,omitempty"`
-	RunnerID              string                             `json:"runner_id"`
-	Hostname              string                             `json:"hostname,omitempty"`
-	SupportedAgents       []string                           `json:"supported_agents,omitempty"`
-	CurrentAttemptID      string                             `json:"current_attempt_id,omitempty"`
-	ActiveAttemptIDs      []string                           `json:"active_attempt_ids,omitempty"`
-	CPUPercent            float64                            `json:"cpu_percent"`
-	MemoryUsedBytes       int64                              `json:"memory_used_bytes"`
-	MemoryTotalBytes      int64                              `json:"memory_total_bytes"`
-	DiskUsedBytes         int64                              `json:"disk_used_bytes"`
-	DiskTotalBytes        int64                              `json:"disk_total_bytes"`
+	DependencyPreparation    *task.DependencyPreparationRuntime `json:"dependency_preparation,omitempty"`
+	BrowserRuntime           *task.VerificationRuntime          `json:"browser_runtime,omitempty"`
+	RunnerID                 string                             `json:"runner_id"`
+	Hostname                 string                             `json:"hostname,omitempty"`
+	CurrentAttemptID         string                             `json:"current_attempt_id,omitempty"`
+	ActiveAttemptIDs         []string                           `json:"active_attempt_ids,omitempty"`
+	ActiveProgressAttemptIDs []string                           `json:"active_progress_attempt_ids,omitempty"`
+	CPUPercent               float64                            `json:"cpu_percent"`
+	MemoryUsedBytes          int64                              `json:"memory_used_bytes"`
+	MemoryTotalBytes         int64                              `json:"memory_total_bytes"`
+	DiskUsedBytes            int64                              `json:"disk_used_bytes"`
+	DiskTotalBytes           int64                              `json:"disk_total_bytes"`
 }
 
 // HeartbeatResponse instructs the runner on lease renewal and whether cancellation is requested.
 type HeartbeatResponse struct {
-	Status             string              `json:"status"`
-	LeaseDurationSec   int                 `json:"lease_duration_sec"`
-	ShouldCancel       bool                `json:"should_cancel"`
-	CanceledAttemptIDs []string            `json:"canceled_attempt_ids,omitempty"`
-	SteeringDirectives []SteeringDirective `json:"steering_directives,omitempty"`
+	Status             string               `json:"status"`
+	LeaseDurationSec   int                  `json:"lease_duration_sec"`
+	ShouldCancel       bool                 `json:"should_cancel"`
+	CanceledAttemptIDs []string             `json:"canceled_attempt_ids,omitempty"`
+	SteeringDirectives []SteeringDirective  `json:"steering_directives,omitempty"`
+	ExtendedDeadlines  map[string]time.Time `json:"extended_deadlines,omitempty"`
 }
 
 // SteeringDirective is sent from server to runner to steer an in-flight attempt.
@@ -97,8 +97,8 @@ type ClaimTaskRequest struct {
 	SupportsLiveInspection           bool     `json:"supports_live_inspection,omitempty"`
 	SupportsVerificationFinalization bool     `json:"supports_verification_finalization,omitempty"`
 	RunnerID                         string   `json:"runner_id"`
-	SupportedAgents                  []string `json:"supported_agents"`
-	AvailableLanes                   []string `json:"available_lanes,omitempty"` // code, ops, readonly
+	AvailableLanes                   []string `json:"available_lanes,omitempty"`   // code, ops, readonly
+	PreferredTaskID                  string   `json:"preferred_task_id,omitempty"` // Task Affinity: run-to-completion active task bundle
 }
 
 // ClaimTaskResponse contains the claimed attempt and task payload if a task was assigned.
@@ -129,6 +129,14 @@ type ClaimTaskResponse struct {
 	LeaseExpires           time.Time                         `json:"lease_expires"`
 	TaskAgent              *TaskAgentCapability              `json:"task_agent,omitempty"`
 	AgentPrompt            string                            `json:"agent_prompt,omitempty"`
+	// AssignedAccountID is the brain the task was routed to. Without it the
+	// runner leases any healthy brain from the pool, so work assigned to a
+	// CommandCode agent silently ran on a different provider's brain.
+	AssignedAccountID string `json:"assigned_account_id,omitempty"`
+	// AssignedHarness keeps the worker on the assigned agent's runtime even when
+	// its specific brain is momentarily unavailable, instead of switching model
+	// families mid-task.
+	AssignedHarness string `json:"assigned_harness,omitempty"`
 }
 
 // TaskAgentCapability is scoped to one task attempt and is used by the

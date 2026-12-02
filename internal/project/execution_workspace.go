@@ -376,6 +376,16 @@ func syncWorkspaceEnvironment(destDir string, envText string) error {
 }
 
 func (s *Service) ensureRepositorySource(ctx context.Context, p *ProjectResponse) (string, error) {
+	if isLocalRepositoryURL(p.RepoURL) {
+		source, err := filepath.EvalSymlinks(p.LocalPath)
+		if err != nil {
+			return "", errLocalRepositoryMissing
+		}
+		if err := verifyLocalRepository(source); err != nil {
+			return "", err
+		}
+		return source, nil
+	}
 	source, err := filepath.EvalSymlinks(p.LocalPath)
 	gitDir := filepath.Join(source, ".git")
 	fi, statErr := os.Stat(gitDir)

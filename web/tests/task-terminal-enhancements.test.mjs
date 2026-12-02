@@ -424,5 +424,61 @@ test('14. Mobile Haptic Feedback & Nerd Font CLI Glyphs Support', () => {
   assert.ok(fs.existsSync(boldFont), 'JetBrainsMonoNerdFontMono-Bold.woff2 must exist in public/fonts')
 })
 
+test('15. Single-Tap Mobile Virtual Keyboard Focus and Non-Collapsing Composer', () => {
+  const taskTerminalPath = path.join(rootDir, 'src/features/tasks/TaskTerminal.tsx')
+  const content = fs.readFileSync(taskTerminalPath, 'utf8')
+
+  // 1. Textarea must be positioned within the viewport with inputmode and enterkeyhint
+  assert.match(content, /terminal\.textarea\.setAttribute\('inputmode',\s*'text'\)/, 'Must set inputmode text on xterm textarea')
+  assert.match(content, /terminal\.textarea\.setAttribute\('enterkeyhint',\s*'send'\)/, 'Must set enterkeyhint send on xterm textarea')
+  assert.match(content, /terminal\.textarea\.style\.position\s*=\s*'absolute'/, 'Must position textarea in viewport to avoid offscreen soft-keyboard suppression')
+
+  // 2. onTouchEnd must synchronously invoke .focus({ preventScroll: true })
+  assert.match(content, /terminal\.textarea\.focus\(\{\s*preventScroll:\s*true\s*\}\)/, 'Must call preventScroll focus on touch gesture')
+
+  // 3. update() must keep accessory open for terminal helper focus without premature isKeyboardShrunk collapse
+  assert.match(content, /isTouchMobile\s*&&\s*\(\s*isTerminalHelper\s*\|\|\s*\(isKeyboardShrunk/, 'Must keep terminal helper active during keyboard slide-in')
+
+  // 4. TerminalComposer must not collapse with hidden sm:flex when focused on mobile
+  assert.doesNotMatch(content, /isMobileKeyboardActive\s*\?\s*['"]hidden sm:flex['"]/, 'TerminalComposer must not be hidden when mobile keyboard is active')
+})
+
+test('16. Anti-Duplicate Status & Mobile Toolbar Zero-Noise: hideStatus and compact inline buttons', () => {
+  const terminalPath = path.join(rootDir, 'src/features/tasks/TaskTerminal.tsx')
+  const sessionPagePath = path.join(rootDir, 'src/features/tasks/TaskSessionPage.tsx')
+  const terminalContent = fs.readFileSync(terminalPath, 'utf8')
+  const sessionPageContent = fs.readFileSync(sessionPagePath, 'utf8')
+
+  // 1. TaskTerminal must support hideStatus prop
+  assert.match(terminalContent, /hideStatus\s*=\s*false/, 'TaskTerminal must have hideStatus default parameter')
+  assert.match(terminalContent, /hideStatus\?:\s*boolean/, 'TaskTerminalProps must include optional hideStatus')
+
+  // 2. Status indicator condition must honor hideStatus when not fullscreen
+  assert.match(
+    terminalContent,
+    /\(isFullscreen \|\| \(!controlsTarget && !hideStatus\)\)/,
+    'Status indicator must be suppressed when hideStatus is true and not fullscreen'
+  )
+
+  // 3. TaskSessionPage must pass hideStatus to TaskTerminal to eliminate duplicate Berjalan pill
+  assert.match(
+    sessionPageContent,
+    /<TaskTerminal[^>]*\bhideStatus\b[^>]*\/>/s,
+    'TaskSessionPage must pass hideStatus to TaskTerminal'
+  )
+
+  // 4. Compact inline action buttons when rendered on mobile / sub-toolbar
+  assert.match(
+    terminalContent,
+    /const isInline = !controlsTarget \|\| isFullscreen/,
+    'TaskTerminal must detect inline toolbar mode'
+  )
+  assert.match(
+    terminalContent,
+    /h-8 w-8/,
+    'Inline terminal action buttons must use compact h-8 w-8 sizing to avoid bulky 44px box clutter'
+  )
+})
+
 
 

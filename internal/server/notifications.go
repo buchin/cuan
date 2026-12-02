@@ -19,6 +19,7 @@ import (
 type ownerPreferences struct {
 	PushSubject   string                  `json:"push_subject,omitempty"`
 	DisplayName   string                  `json:"display_name"`
+	Locale        string                  `json:"locale,omitempty"`
 	Notifications notificationPreferences `json:"notifications"`
 	Items         []ownerNotification     `json:"items"`
 	Subscriptions []ownerPushSubscription `json:"subscriptions,omitempty"`
@@ -101,34 +102,6 @@ func replyNotification(q db.InboxRequest, context, nextState string) ownerNotifi
 	}
 	return n
 }
-func cleanNotificationSnippet(content string) string {
-	if strings.HasPrefix(content, attachmentEnvelope) {
-		text, _ := decodeAttachmentMessage(content)
-		content = text
-	}
-	var b strings.Builder
-	inTag := false
-	for _, r := range content {
-		if r == '<' {
-			inTag = true
-			continue
-		}
-		if r == '>' {
-			inTag = false
-			continue
-		}
-		if !inTag {
-			b.WriteRune(r)
-		}
-	}
-	cleaned := strings.Join(strings.Fields(b.String()), " ")
-	cleaned = agent.MaskSecrets(cleaned, nil)
-	runes := []rune(cleaned)
-	if len(runes) > 100 {
-		return string(runes[:97]) + "..."
-	}
-	return cleaned
-}
 
 func proposalNotification(room, id, title, context, decision string, at time.Time) ownerNotification {
 	cleanTitle := notificationText(title, 160)
@@ -166,35 +139,36 @@ func (s *Server) notificationSnapshot(ctx context.Context, owner string) ([]owne
 			return nil, nil, err
 		}
 		for _, t := range tasks {
+			if strings.HasPrefix(t.Title, "Terminal ·") {
+				continue
+			}
 			attempt := ""
 			if t.LatestAttempt != nil {
 				attempt = t.LatestAttempt.ID
 			}
-			href := "/tasks/" + url.PathEscape(t.ID)
-			if t.ProjectID != "" {
-				href = "/projects/" + url.PathEscape(t.ProjectID) + "/tasks/" + url.PathEscape(t.ID)
-			}
-			action := "View work"
-			if t.SourceRoomID != "" {
-				href = "/inbox/" + url.PathEscape(t.SourceRoomID)
-				action = "Open conversation"
-			}
+			href, action := taskNotificationTarget(t.ID, t.ProjectID, t.SourceRoomID, t.Status)
 			state := notificationTaskState{Status: t.Status, Attempt: attempt, Title: notificationText(t.Title, 160), Context: notificationText(t.ProjectName, 120), Href: href}
 			states[t.ID] = state
-			kind, status := "", ""
+			kind, status, summary := "", "", ""
 			switch t.Status {
 			case "done":
 				kind = "completed"
 				status = "Completed"
+				summary = "Pekerjaan telah selesai dan aktif berjalan."
 			case "review":
 				kind = "approval"
 				status = "Review requested"
+				summary = "Hasil pekerjaan siap ditinjau."
 			case "blocked":
 				kind = "blocker"
 				status = "Needs attention"
+				summary = "Pekerjaan tertahan dan memerlukan perhatian Anda."
+			}
+			if strings.TrimSpace(t.Summary) != "" {
+				summary = cleanNotificationSnippet(t.Summary)
 			}
 			if kind != "" {
-				items = append(items, ownerNotification{ID: "task:" + t.ID + ":" + t.Status + ":" + attempt, Kind: kind, Title: state.Title, Context: state.Context, Status: status, ActionLabel: action, Href: href, At: t.UpdatedAt})
+				items = append(items, ownerNotification{ID: "task:" + t.ID + ":" + t.Status + ":" + attempt, Kind: kind, Title: state.Title, Context: state.Context, Summary: summary, Status: status, ActionLabel: action, Href: href, At: t.UpdatedAt})
 			}
 		}
 	}
@@ -230,6 +204,16 @@ func (s *Server) notificationChatCandidatesMemory(ctx context.Context, owner str
 		if err != nil {
 			return nil, err
 		}
+		activeStaff := map[string]bool{owner: true}
+		if s.authSvc != nil {
+			if members, _, err := s.authSvc.ListTeamMembers(ctx); err == nil {
+				for _, m := range members {
+					if m.IsActive {
+						activeStaff[m.ID] = true
+					}
+				}
+			}
+		}
 		for _, room := range rooms {
 			if roomAgentID(room.Topic) == "" {
 				continue
@@ -237,16 +221,6 @@ func (s *Server) notificationChatCandidatesMemory(ctx context.Context, owner str
 			requests, err := store.ListInboxRequests(ctx, room.ID)
 			if err != nil {
 				return nil, err
-			}
-			activeStaff := map[string]bool{owner: true}
-			if s.authSvc != nil {
-				if members, _, err := s.authSvc.ListTeamMembers(ctx); err == nil {
-					for _, m := range members {
-						if m.IsActive {
-							activeStaff[m.ID] = true
-						}
-					}
-				}
 			}
 			allowed := map[string]bool{}
 			ownedMessages := map[string]bool{}
@@ -288,6 +262,10 @@ func (s *Server) notificationChatCandidatesMemory(ctx context.Context, owner str
 			}
 			for _, m := range messages {
 				if m.AuthorType == "agent" && allowed[m.ID] {
+					plan := parseInboxApprovalPlan(m.Content)
+					if plan != nil && plan.Continuation != nil {
+						continue
+					}
 					_, title := splitInboxApproval(m.AuthorType, m.Content)
 					if title != "" {
 						items = append(items, proposalNotification(room.ID, m.ID, title, notificationContext(room.Title, ""), decisions[m.ID], m.CreatedAt))
@@ -519,6 +497,14 @@ func (s *Server) dispatchItemToStaff(ctx context.Context, staffID string, item o
 		if !sub.Since.IsZero() && item.At.Before(sub.Since.Add(-1*time.Minute)) {
 			continue
 		}
+		// Filter out intermediate/internal runner task progress from push notifications:
+		// Task review is an internal coordinator/verifier check, not a user approval.
+		// Task blocked on an inbox-linked task is internal coordinator retry/recovery.
+		if strings.HasPrefix(item.ID, "task:") && strings.Contains(item.Href, "/inbox/") {
+			if strings.Contains(item.ID, ":review:") || strings.Contains(item.ID, ":blocked:") {
+				continue
+			}
+		}
 		code, err := sendOwnerPush(ctx, p, sub.Subscription, item)
 		if err != nil {
 			continue
@@ -599,6 +585,9 @@ func (s *Server) DispatchCustomerMessagePush(ctx context.Context, roomID, messag
 
 // DispatchAgentUpdatePush sends an instant push notification for agent completions or approvals needed.
 func (s *Server) DispatchAgentUpdatePush(ctx context.Context, roomID, messageID, authorName, content string, isApproval bool) {
+	if !isApproval && isIntermediateRunnerMessage(authorName, content) {
+		return
+	}
 	agentName := strings.TrimSpace(authorName)
 	if agentName == "" {
 		agentName = "Asisten AI"
@@ -607,19 +596,33 @@ func (s *Server) DispatchAgentUpdatePush(ctx context.Context, roomID, messageID,
 	status := "Completed"
 	actionLabel := "View conversation"
 	summary := cleanNotificationSnippet(content)
-	title := agentName
+	title := "Pesan Baru"
 	if isApproval {
 		kind = "approval"
 		status = "Needs approval"
 		actionLabel = "Review proposal"
+		title = "Butuh Persetujuan"
+		plan := parseInboxApprovalPlan(content)
+		if plan != nil && plan.Continuation != nil {
+			// Internal continuations (verification, publication, etc.) are internal agent/pipeline work,
+			// never an end-user approval decision. Do NOT notify as "Butuh Persetujuan".
+			return
+		}
 		_, approvalTitle := splitInboxApproval("agent", content)
 		if approvalTitle != "" {
-			summary = cleanNotificationSnippet(approvalTitle)
+			cleanTitle := humanizeTaskTitle(approvalTitle)
+			if cleanTitle != "" {
+				summary = "Rencana pekerjaan siap ditinjau: " + cleanTitle
+			} else {
+				summary = "Rencana pekerjaan baru telah disiapkan dan siap ditinjau."
+			}
+		} else {
+			summary = "Rencana pekerjaan baru telah disiapkan dan siap ditinjau."
 		}
 	}
 	if summary == "" {
 		if isApproval {
-			summary = "Asisten AI membutuhkan persetujuan Anda."
+			summary = "Rencana pekerjaan baru telah disiapkan dan siap ditinjau."
 		} else {
 			summary = "Asisten AI telah menyelesaikan respons."
 		}
@@ -637,6 +640,86 @@ func (s *Server) DispatchAgentUpdatePush(ctx context.Context, roomID, messageID,
 	}
 	if isApproval {
 		item.ID = "approval:" + roomID + ":" + messageID
+	}
+	pushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s.broadcastPushNotification(pushCtx, item)
+}
+
+// taskNotificationTarget resolves the destination href and action label for a task notification.
+// Tasks originating from an Inbox room route directly back to that conversation;
+// standalone or project-created tasks fall back to their project task or task detail route.
+func taskNotificationTarget(taskID, projectID, sourceRoomID, status string) (href string, actionLabel string) {
+	if roomID := strings.TrimSpace(sourceRoomID); roomID != "" {
+		href = "/inbox/" + url.PathEscape(roomID)
+		if status == task.TaskStatusReview || status == task.TaskStatusBlocked {
+			href += "?work=" + url.PathEscape(taskID)
+		}
+		return href, "Open conversation"
+	}
+	if pid := strings.TrimSpace(projectID); pid != "" {
+		return "/projects/" + url.PathEscape(pid) + "/tasks/" + url.PathEscape(taskID), "View work"
+	}
+	return "/tasks/" + url.PathEscape(taskID), "View work"
+}
+
+func (s *Server) resolveTaskSourceRoomID(ctx context.Context, taskID string) string {
+	if s.projectStudioRepo == nil || strings.TrimSpace(taskID) == "" {
+		return ""
+	}
+	recentMap, err := s.projectStudioRepo.ListRecentMessages(ctx, 20)
+	if err != nil {
+		return ""
+	}
+	taskPattern := "/tasks/" + taskID
+	var targetRoom string
+	var earliestTime time.Time
+	for rID, msgs := range recentMap {
+		for _, m := range msgs {
+			if strings.Contains(m.Content, taskPattern) {
+				if targetRoom == "" || m.CreatedAt.Before(earliestTime) {
+					targetRoom = rID
+					earliestTime = m.CreatedAt
+				}
+			}
+		}
+	}
+	return targetRoom
+}
+
+// DispatchTaskCompletedPush sends an instant push notification when a task reaches 'done'.
+func (s *Server) DispatchTaskCompletedPush(ctx context.Context, t *task.Task) {
+	if t == nil || t.Status != task.TaskStatusDone {
+		return
+	}
+	resolvedTask := *t
+	if strings.TrimSpace(resolvedTask.SourceRoomID) == "" {
+		if roomID := s.resolveTaskSourceRoomID(ctx, resolvedTask.ID); roomID != "" {
+			resolvedTask.SourceRoomID = roomID
+		}
+	}
+	_ = s.PostTaskCompletionMessage(ctx, &resolvedTask)
+	href, actionLabel := taskNotificationTarget(resolvedTask.ID, resolvedTask.ProjectID, resolvedTask.SourceRoomID, resolvedTask.Status)
+
+	title := "Pekerjaan Selesai"
+	if strings.TrimSpace(resolvedTask.Title) != "" {
+		title = resolvedTask.Title
+	}
+	summary := "Pekerjaan telah selesai dan aktif berjalan."
+	if strings.TrimSpace(resolvedTask.Summary) != "" {
+		summary = cleanNotificationSnippet(resolvedTask.Summary)
+	}
+
+	item := ownerNotification{
+		ID:          "task:" + resolvedTask.ID + ":done",
+		Kind:        "completed",
+		Title:       title,
+		Context:     resolvedTask.ProjectID,
+		Summary:     summary,
+		Status:      "Completed",
+		ActionLabel: actionLabel,
+		Href:        href,
+		At:          time.Now().UTC(),
 	}
 	pushCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -689,6 +772,14 @@ func (s *Server) dispatchOwnerNotifications(ctx context.Context, owner string) {
 			}
 			if item.Read || item.Resolved || sub.Sent[item.ID] || (tag != "" && sub.Sent[tag]) || !item.At.After(sub.Since) || time.Since(item.At) > 24*time.Hour || !enabledNotification(p.Notifications, item.Kind) {
 				continue
+			}
+			// Filter out intermediate/internal runner task progress from push notifications:
+			// Task review is an internal coordinator/verifier check, not a user approval.
+			// Task blocked on an inbox-linked task is internal coordinator retry/recovery.
+			if strings.HasPrefix(item.ID, "task:") && strings.Contains(item.Href, "/inbox/") {
+				if strings.Contains(item.ID, ":review:") || strings.Contains(item.ID, ":blocked:") {
+					continue
+				}
 			}
 			code, e := sendOwnerPush(ctx, p, sub.Subscription, item)
 			if e != nil {
@@ -781,6 +872,10 @@ func (s *Server) notificationChatCandidatesSQL(ctx context.Context, owner string
 		case "request":
 			items = append(items, replyNotification(db.InboxRequest{RoomID: room, RequestID: id, State: state, SafeError: safe, CreatedAt: at}, context, nextState))
 		case "approval":
+			plan := parseInboxApprovalPlan(content)
+			if plan != nil && plan.Continuation != nil {
+				continue
+			}
 			_, title := splitInboxApproval("agent", content)
 			if title != "" {
 				items = append(items, proposalNotification(room, id, title, context, "", at))

@@ -15,15 +15,23 @@ import (
 // persisted approval, project, cancellation and task launch checks still apply.
 // Keep the provider's delegation fields aligned with the native parser. A free
 // object here lets the formatter emit payloads that the application cannot use.
-const inboxDelegationPayloadSchema = `{"type":"object","properties":{"proposal_message_id":{"type":"string"},"reconcile":{"type":"boolean"},"execution_category":{"type":"string","enum":["code","ops","readonly"]},"action":{"type":"string","enum":["run","save"]},"title":{"type":"string","maxLength":200},"description":{"type":"string","maxLength":6000},"project_id":{"type":"string"},"project_name":{"type":"string","maxLength":100},"authorization_message_id":{"type":"string"},"task_id":{"type":"string"},"revision":{"type":"string","maxLength":6000},"agent_id":{"type":"string"},"required_stages":{"type":"array","items":{"type":"string","enum":["implement","verify","publish"]}}},"anyOf":[{"required":["proposal_message_id","authorization_message_id"]},{"required":["title","description","authorization_message_id"],"anyOf":[{"required":["project_id"]},{"required":["project_name"]}]},{"required":["task_id","revision"]}],"additionalProperties":false}`
+const inboxDelegationPayloadSchema = `{"type":"object","properties":{"proposal_message_id":{"type":"string"},"reconcile":{"type":"boolean"},"execution_category":{"type":"string","enum":["code","ops","readonly"]},"action":{"type":"string","enum":["run","save"]},"title":{"type":"string","maxLength":200},"description":{"type":"string","maxLength":6000},"project_id":{"type":"string"},"project_name":{"type":"string","maxLength":100},"authorization_message_id":{"type":"string"},"task_id":{"type":"string"},"revision":{"type":"string","maxLength":6000},"agent_id":{"type":"string"},"required_stages":{"type":"array","items":{"type":"string","enum":["implement","verify","publish"]}},"allow_push":{"type":"boolean"},"allow_deploy":{"type":"boolean"},"read_only_repository":{"type":"boolean"}},"anyOf":[{"required":["proposal_message_id","authorization_message_id"]},{"required":["title","description","authorization_message_id"],"anyOf":[{"required":["project_id"]},{"required":["project_name"]}]},{"required":["task_id","revision"]}],"additionalProperties":false}`
 
-const inboxCoordinatorSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["approval","memory","memory_search","task_draft","task_cancel","task_reopen","prompt_choices","customer_reply"]},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
+const inboxCoordinatorSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["approval","memory","memory_search","task_draft","task_cancel","task_reopen","task_link","prompt_choices","secret_input","customer_reply","schedule","project","skill","team","brain","brand_memory"]},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
 
 const inboxAnalysisRecoverySchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string","maxLength":0},"action":{"type":"null"}},"required":["reply","topic_title","action"],"additionalProperties":false}`
 
 const inboxDeniedToolRecoverySchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string","maxLength":0},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["approval"]},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
 
 var inboxCoordinatorInstruction = cuanPrompt.ConversationStyle + "\n\n" + workflow.Coordinator
+
+// inboxScrumMasterDirectives closes the two passivity loops observed in real
+// unresolved rooms: delegating an Owner-inbox read to a bound task session
+// (which is denied Owner rooms and reports the denial as a dead end), and
+// leaving a stale "not yet live" message after the commit already shipped.
+const inboxScrumMasterDirectives = `
+- Reading or searching the Owner's Inbox history (room contents, past conversations, attachments, or anything only Owner rooms can see) is chat work you do yourself with the cuan-inspect tools already exposed to this coordinator (list_inbox_conversations, get_inbox_messages, list_tasks, get_task). NEVER delegate an Owner-inbox read to a task session: a bound task session is denied Owner rooms (HTTP 403) and will report that denial as a dead end. Only delegate work that belongs in an isolated project/terminal session, and answer inbox-history questions directly from your own tool results.
+- Close the loop against the PO's intent, not task status alone. Before claiming completion, verify every linked task is done and compare the delivered result with the original requested outcome; a done task or merged commit by itself does not prove the PO's intent was met. For production claims, verify deployment success for the relevant commit. Then post one concise, evidence-backed close-out message; do not leave a stale "belum rilis / belum aktif" message as the last word. Mark the conversation resolved only through a supported resolution action and only when all tasks are done, the PO's intent is verified met, and no unresolved blocker or complaint remains. If deployment is unavailable, distinguish clearly between code-verified/merged and live in production; never claim either without evidence or ask the PO to publish work already handled.`
 
 const inboxAnalysisRecoveryInstruction = `The previous reply attempted a tool that the runtime denied. Its partial reply was not accepted and none of its application actions were applied. This does not establish the outcome of other native activity. Answer the SAME original target message, preserving its intent and all supplied constraints: a request for a plan remains planning, a clarification remains clarification, and an actual code question remains that question. Do not turn every recovery into technical investigation. Use supplied conversation and task evidence first. Do not read platform/orchestration source merely to compose a plan, ask a question or format JSON. Use native read-only file/search tools only when the original requested answer depends on specific missing current implementation facts. Never call run_command, terminal, browser, write or execution tools, even for a search. Do not repeat implementation or external effects, or inspect provider HOME/transcripts to reconstruct history. Preserve uncertainty; never claim denied activity succeeded or work started.
 Return topic_title:"". Return action:null for ordinary discussion. If the original request needs a concrete plan for a new user approval, you may return a NEW approval proposal containing its complete visible scope, constraints, acceptance and project binding. It remains unexecuted until separately approved; never reuse an action or partial plan from the rejected reply. Delegation, execution, task mutation, memory writes and all other application actions remain forbidden in this recovery. Do not ask for fresh approval merely to retry already authorized work. If evidence is insufficient, state the specific missing evidence without inventing a plan or outcome. Answer naturally in the user's language with detail appropriate to the original request.`
@@ -232,10 +240,26 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 			marker, payload = "cuan-task-cancel", &inboxTaskCancelAction{}
 		case "task_reopen":
 			marker, payload = "cuan-task-reopen", &inboxTaskReopenAction{}
+		case "task_link":
+			marker, payload = "cuan-task-link", &inboxTaskLinkAction{}
 		case "prompt_choices":
 			marker, payload = "cuan-prompt", &InboxPromptChoices{}
+		case "secret_input":
+			marker, payload = "cuan-secret", &InboxSecretInput{}
 		case "customer_reply":
 			marker, payload = "cuan-customer-reply", &customerReplyPayload{}
+		case "schedule":
+			marker, payload = "cuan-schedule", &inboxScheduleAction{}
+		case "project":
+			marker, payload = "cuan-project", &inboxProjectAction{}
+		case "skill":
+			marker, payload = "cuan-skill", &inboxSkillAction{}
+		case "team":
+			marker, payload = "cuan-team", &inboxTeamAction{}
+		case "brain":
+			marker, payload = "cuan-brain", &inboxBrainAction{}
+		case "brand_memory":
+			marker, payload = "cuan-brand-memory", &inboxBrandMemoryAction{}
 		default:
 			return "", bad
 		}
@@ -276,8 +300,36 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 			if _, prompt := splitInboxPromptChoices("agent", output); prompt == nil {
 				return "", bad
 			}
+		case "secret_input":
+			if _, secret := splitInboxSecretInput("agent", output); secret == nil {
+				return "", bad
+			}
 		case "customer_reply":
 			if _, draft := splitCustomerReplyDraft(output); draft == "" {
+				return "", bad
+			}
+		case "schedule":
+			if _, scheduleAction, err := parseInboxSchedule(output); err != nil || scheduleAction == nil {
+				return "", bad
+			}
+		case "project":
+			if _, projectAction, err := parseInboxProject(output); err != nil || projectAction == nil {
+				return "", bad
+			}
+		case "skill":
+			if _, skillAction, err := parseInboxSkill(output); err != nil || skillAction == nil {
+				return "", bad
+			}
+		case "team":
+			if _, teamAction, err := parseInboxTeam(output); err != nil || teamAction == nil {
+				return "", bad
+			}
+		case "brain":
+			if _, brainAction, err := parseInboxBrain(output); err != nil || brainAction == nil {
+				return "", bad
+			}
+		case "brand_memory":
+			if _, brandMemoryAction, err := parseInboxBrandMemory(output); err != nil || brandMemoryAction == nil {
 				return "", bad
 			}
 		}
@@ -303,6 +355,15 @@ func isConfirmationQuestion(reply string) bool {
 		"ingin kita mulai", "bagaimana menurut anda", "tertarik untuk mencoba",
 		"sesi analisis mandiri", "analisis mandiri", "investigasi mandiri",
 		"investigasi mendalam", "analisis mendalam",
+		"pendekatan terbaik untuk implementasi", "solusi terbaik adalah",
+		"solusi yang direkomendasikan", "rekomendasi perbaikan",
+		"rencana perbaikan", "rekomendasi implementasi",
+		"solusi dan standar", "rencana kerja", "kartu persetujuan",
+		"solusinya adalah", "langkah perbaikan",
+		"rencana perapian", "susun rencana", "tinggal klik", "klik gas", "balas gas",
+		"langsung dirapikan", "langsung dieksekusi", "mau dirapikan", "mau dieksekusi",
+		"apakah mau dirapikan", "bisa langsung dirapikan",
+		"best approach for implementation", "recommended implementation",
 		"would you like me to", "should i", "do you want me to", "shall i",
 		"do you approve", "please confirm",
 	}
@@ -516,8 +577,22 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 					marker = "cuan-task-reopen"
 				case "prompt_choices":
 					marker = "cuan-prompt"
+				case "secret_input":
+					marker = "cuan-secret"
 				case "customer_reply":
 					marker = "cuan-customer-reply"
+				case "schedule":
+					marker = "cuan-schedule"
+				case "project":
+					marker = "cuan-project"
+				case "skill":
+					marker = "cuan-skill"
+				case "team":
+					marker = "cuan-team"
+				case "brain":
+					marker = "cuan-brain"
+				case "brand_memory":
+					marker = "cuan-brand-memory"
 				}
 				if marker != "" {
 					out := textReply
@@ -538,6 +613,41 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 					}
 					if marker == "cuan-prompt" {
 						if _, choices := splitInboxPromptChoices("agent", out); choices == nil {
+							return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+						}
+					}
+					if marker == "cuan-secret" {
+						if _, secret := splitInboxSecretInput("agent", out); secret == nil {
+							return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+						}
+					}
+					if marker == "cuan-schedule" {
+						if _, action, err := parseInboxSchedule(out); err != nil || action == nil {
+							return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+						}
+					}
+					if marker == "cuan-project" {
+						if _, action, err := parseInboxProject(out); err != nil || action == nil {
+							return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+						}
+					}
+					if marker == "cuan-skill" {
+						if _, action, err := parseInboxSkill(out); err != nil || action == nil {
+							return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+						}
+					}
+					if marker == "cuan-team" {
+						if _, action, err := parseInboxTeam(out); err != nil || action == nil {
+							return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+						}
+					}
+					if marker == "cuan-brain" {
+						if _, action, err := parseInboxBrain(out); err != nil || action == nil {
+							return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+						}
+					}
+					if marker == "cuan-brand-memory" {
+						if _, action, err := parseInboxBrandMemory(out); err != nil || action == nil {
 							return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 						}
 					}

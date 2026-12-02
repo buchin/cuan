@@ -43,7 +43,9 @@ func isCustomerReplyDelivery(q db.InboxRequest, d *task.TaskDetailResponse) bool
 		return false
 	}
 	key := customerReplyKey(d)
-	return (q.RequestID == delegationMessageID(key) && q.MessageID == delegationMessageID(key+":input")) || (q.RequestID == delegationMessageID(key+":retry") && q.MessageID == delegationMessageID(key+":retry:input"))
+	reqMatches := matchInboxRequestIDOrRetry(q.RequestID, delegationMessageID(key), delegationMessageID(key+":retry"))
+	msgMatches := q.MessageID == delegationMessageID(key+":input") || q.MessageID == delegationMessageID(key+":retry:input")
+	return reqMatches && msgMatches
 }
 
 func (s *Server) acceptedCustomerReplyEligible(ctx context.Context, d *task.TaskDetailResponse) bool {
@@ -72,7 +74,7 @@ func (s *Server) customerReplyAuthorized(ctx context.Context, q db.InboxRequest,
 		}
 	}
 	for _, origin := range requests {
-		if origin.MessageID != d.SourceMessageID || origin.OwnerID != q.OwnerID || origin.AgentID != q.AgentID {
+		if (!matchMessageID(origin.MessageID, d.SourceMessageID) && origin.MessageID != d.SourceMessageID) || origin.OwnerID != q.OwnerID || origin.AgentID != q.AgentID {
 			continue
 		}
 		_, authorized, err := s.authorizeSavedTaskLaunch(ctx, task.TaskLaunch{OwnerID: origin.OwnerID, RoomID: origin.RoomID, SourceRequestID: origin.RequestID, CreatedAt: time.Now().UTC()}, d)
@@ -107,7 +109,7 @@ func (s *Server) queueAcceptedCustomerReplies(ctx context.Context) {
 		}
 		var origin *db.InboxRequest
 		for i := range requests {
-			if requests[i].MessageID == d.SourceMessageID {
+			if requests[i].MessageID == d.SourceMessageID || matchMessageID(requests[i].MessageID, d.SourceMessageID) {
 				origin = &requests[i]
 				break
 			}

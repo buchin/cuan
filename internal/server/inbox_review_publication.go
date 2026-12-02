@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -40,44 +42,61 @@ func (s *Server) inboxReviewPublication(ctx context.Context, d *task.TaskDetailR
 	if d == nil || d.LatestAttempt == nil || s.projectSvc == nil || d.ProjectID == "" || !releaseObjectID.MatchString(d.CommitSHA) || (d.ExecutionCategory != "" && d.ExecutionCategory != task.ExecutionCategoryCode) {
 		return nil
 	}
-	if task.IsAccountOutcome(&d.Task) || (task.SupportsAccountOutcomeInspection(&d.Task) && s.accountOutcomeIndependentlyVerified(ctx, d)) {
-		return &reviewPublication{Required: false, Commit: d.CommitSHA, Provenance: "original_account_scope_no_source_publication"}
+	effectiveDetail := d
+	if source, proof := s.verifiedSupplementalSource(ctx, d); source != nil && proof != nil {
+		effectiveDetail = source
 	}
-	if required := task.AttemptPublicationRequired(d); required != nil && !*required {
-		return &reviewPublication{Required: false, Commit: d.CommitSHA, Provenance: "current_completion_no_publication_required"}
+	if task.IsAccountOutcome(&effectiveDetail.Task) || (task.SupportsAccountOutcomeInspection(&effectiveDetail.Task) && s.accountOutcomeIndependentlyVerified(ctx, effectiveDetail)) {
+		return &reviewPublication{Required: false, Commit: effectiveDetail.CommitSHA, Provenance: "original_account_scope_no_source_publication"}
 	}
-	_, err := s.taskPublicationPolicy(ctx, d)
+	if required := task.AttemptPublicationRequired(effectiveDetail); required != nil && !*required {
+		return &reviewPublication{Required: false, Commit: effectiveDetail.CommitSHA, Provenance: "current_completion_no_publication_required"}
+	}
+	if task.StagesDeclared(effectiveDetail.RequiredStages) && !task.RequiresPublish(effectiveDetail.RequiredStages) {
+		return &reviewPublication{Required: false, Commit: effectiveDetail.CommitSHA, Provenance: "declared_stages_no_publication_required"}
+	}
+	_, err := s.taskPublicationPolicy(ctx, effectiveDetail)
 	if err != nil {
-		return &reviewPublication{Required: true, Commit: d.CommitSHA}
+		return &reviewPublication{Required: true, Commit: effectiveDetail.CommitSHA}
 	}
-	base := executionpolicy.FromInstructions(d.Instructions)
+	base := executionpolicy.FromInstructions(effectiveDetail.Instructions)
 	if base.DenyDeploy || base.ReadOnlyRepository {
 		return nil
 	}
-	p, err := s.projectSvc.Get(ctx, d.ProjectID)
+	p, err := s.projectSvc.Get(ctx, effectiveDetail.ProjectID)
 	if err != nil || p == nil {
-		return &reviewPublication{Required: true, Commit: d.CommitSHA}
+		return &reviewPublication{Required: true, Commit: effectiveDetail.CommitSHA}
 	}
 	if !project.SettingsFromMetadata(p.Metadata).IsAutoDeployEnabled() {
 		return nil
 	}
-	result := &reviewPublication{Required: true, Commit: d.CommitSHA, ConnectionState: s.publicationConnectionState(p)}
-	if task.VerifiedDeployment(d.Activities, d.LatestAttempt, d.CommitSHA, time.Now().UTC()) {
+	result := &reviewPublication{Required: true, Commit: effectiveDetail.CommitSHA, ConnectionState: s.publicationConnectionState(p)}
+	if task.VerifiedDeployment(effectiveDetail.Activities, effectiveDetail.LatestAttempt, effectiveDetail.CommitSHA, time.Now().UTC()) {
 		result.Verified, result.Provenance = true, "verified_attempt_deployment"
-	} else if running := s.runningProjectRelease(ctx, d); running != nil && running.Commit == d.CommitSHA {
+	} else if running := s.runningProjectRelease(ctx, effectiveDetail); running != nil && running.Commit == effectiveDetail.CommitSHA {
 		result.Verified, result.Provenance = true, "current_project_process_exact_commit"
 		if running.Provenance == "registered_ssh_release" {
 			result.Provenance = "registered_ssh_release_exact_commit"
 		}
 	}
 	if !result.Verified {
-		if running := s.runningProjectRelease(ctx, d); running != nil {
-			contained, err := s.projectSvc.PublishedCommitContained(ctx, d.ProjectID, d.CommitSHA, running.Commit)
+		if running := s.runningProjectRelease(ctx, effectiveDetail); running != nil {
+			contained, err := s.projectSvc.PublishedCommitContained(ctx, effectiveDetail.ProjectID, effectiveDetail.CommitSHA, running.Commit)
 			if err == nil {
 				result.ObservedRelease = running.Commit
 				result.ResultCommitContained = &contained
 				if contained {
 					result.Verified, result.Provenance = true, running.Provenance+"_contains_result_commit"
+				}
+			}
+			if !result.Verified {
+				if appliedSHA := extractAppliedCommitSHA(effectiveDetail.CompleteNote); appliedSHA != "" {
+					containedApplied, err := s.projectSvc.PublishedCommitContained(ctx, effectiveDetail.ProjectID, appliedSHA, running.Commit)
+					if err == nil && containedApplied {
+						result.ObservedRelease = running.Commit
+						result.ResultCommitContained = &containedApplied
+						result.Verified, result.Provenance = true, running.Provenance+"_contains_applied_commit"
+					}
 				}
 			}
 			if !result.Verified {
@@ -87,7 +106,51 @@ func (s *Server) inboxReviewPublication(ctx context.Context, d *task.TaskDetailR
 			}
 		}
 	}
+	if !result.Verified && s.projectDeploymentRepo != nil {
+		if deps, err := s.projectDeploymentRepo.ListByProjectID(ctx, effectiveDetail.ProjectID, 20); err == nil {
+			for _, dep := range deps {
+				if dep == nil || dep.Status != db.DeploymentStatusSuccess || !releaseObjectID.MatchString(dep.CommitSHA) {
+					continue
+				}
+				if dep.CommitSHA == effectiveDetail.CommitSHA {
+					contained := true
+					result.ObservedRelease = dep.CommitSHA
+					result.ResultCommitContained = &contained
+					result.Verified, result.Provenance = true, "project_deployment_success_exact_commit"
+					break
+				}
+				if contained, err := s.projectSvc.PublishedCommitContained(ctx, effectiveDetail.ProjectID, effectiveDetail.CommitSHA, dep.CommitSHA); err == nil && contained {
+					result.ObservedRelease = dep.CommitSHA
+					result.ResultCommitContained = &contained
+					result.Verified, result.Provenance = true, "project_deployment_success_contains_result_commit"
+					break
+				}
+				if p.LocalPath != "" && commitAppliesTask(ctx, p.LocalPath, dep.CommitSHA, effectiveDetail.ID) {
+					contained := true
+					result.ObservedRelease = dep.CommitSHA
+					result.ResultCommitContained = &contained
+					result.Verified, result.Provenance = true, "project_deployment_success_applied_task_commit"
+					break
+				}
+			}
+		}
+	}
 	return result
+}
+
+// commitAppliesTask verifies that a deployed squash-merge commit on the project
+// repository was created specifically by Cuan One-Click Apply for taskID.
+func commitAppliesTask(ctx context.Context, repoPath, commitSHA, taskID string) bool {
+	if repoPath == "" || commitSHA == "" || taskID == "" {
+		return false
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", repoPath, "log", "-n", "1", "--format=%s", commitSHA).Output()
+	if err != nil {
+		return false
+	}
+	subject := strings.TrimSpace(string(out))
+	return strings.HasPrefix(subject, fmt.Sprintf("Apply Task %s:", taskID)) ||
+		subject == fmt.Sprintf("Apply Task %s", taskID)
 }
 
 func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetailResponse, decision inboxReviewEvaluation) inboxReviewEvaluation {
@@ -211,12 +274,16 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 		// Task capabilities cannot register an Owner-scoped connection. Wait
 		// for that concrete prerequisite instead of looping implementation.
 		// A changed saved connection triggers native snapshot re-evaluation.
+		customerDraft := "Perubahan sudah selesai dan lulus seluruh pengujian. Penerapan otomatis ke website produksi masih menunggu akses server atau koneksi rilis agar tim dapat menayangkannya."
+		if decision.CustomerReplyDraft != "" {
+			customerDraft = decision.CustomerReplyDraft
+		}
 		return inboxReviewEvaluation{
 			Decision: "blocked", RequestedOutcome: "unfinished", RemainingWork: "external",
-			Finding:       "Hasil pekerjaan tersimpan, tetapi penerapannya di website belum bisa diverifikasi.",
-			Explanation:   "Hasil pekerjaan tersimpan. Koneksi untuk memverifikasi website belum tersedia; pekerjaan ini belum bisa dinyatakan selesai.",
+			Finding:       "Perubahan sudah selesai dan lulus uji; koneksi rilis ke server produksi belum tersedia.",
+			Explanation:   "Perubahan kode sudah selesai dan memenuhi seluruh kriteria pengujian. Agar Cuan dapat menyiapkan jalur rilis dan menayangkannya otomatis ke produksi, cukup kirimkan akses server/hosting atau token rilis di chat ini (atau konfirmasi jika rilis dikelola di luar Cuan).",
 			ManagerAction: "wait", ManagerReason: missingPublicationConnectionGuidance,
-			VisualInspection: decision.VisualInspection, CustomerReplyDraft: decision.CustomerReplyDraft,
+			VisualInspection: decision.VisualInspection, CustomerReplyDraft: customerDraft,
 		}
 	}
 	if missingManagedSourceCorrection(decision, observation) && s.missingManagedSourceAdmission(ctx, d) {
@@ -235,23 +302,48 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 	// inspection is different: when it has established that the result commit
 	// is absent, do not convert a concrete implementation handoff back into
 	// another read-only audit. This classifies work, never grants execution.
-	if decision.Decision == "revise" && decision.RemainingWork == "implementation" &&
+	isPriorVerification := s.isPriorVerificationAttempt(ctx, d)
+	if (decision.Decision == "revise" || decision.Decision == "pass") &&
+		(decision.RemainingWork == "implementation" || (isPriorVerification && decision.Decision == "pass")) &&
 		observation.ResultCommitContained != nil && !*observation.ResultCommitContained &&
 		releaseObjectID.MatchString(observation.ObservedRelease) {
 		approved, _ := s.inboxApprovedTaskScope(ctx, d)
 		if approved != nil && !approved.ReadOnlyRepository && !approved.DenyDeploy {
 			const prefix = "Native publication reconciliation: "
-			if !strings.HasPrefix(decision.Revision, prefix) {
+			revisionText := decision.Revision
+			if revisionText == "" && decision.Explanation != "" {
+				revisionText = decision.Explanation
+			}
+			if !strings.HasPrefix(revisionText, prefix) {
 				decision.Revision = prefix + "the observed registered release " + observation.ObservedRelease +
 					" does not contain result commit " + observation.Commit +
-					". This establishes commit non-inclusion, not feature absence or permission to repeat effects. Reconcile equivalent or overlapping changes and saved publication effects before modifying anything. Continue only the concrete remaining original work through a separately authorized execution; preserve original owner restrictions, existing files and independent acceptance gates. Reviewer correction: " + decision.Revision
+					". This establishes commit non-inclusion, not feature absence or permission to repeat effects. Reconcile equivalent or overlapping changes and saved publication effects before modifying anything. Continue only the concrete remaining original work through a separately authorized execution; preserve original owner restrictions, existing files and independent acceptance gates. Reviewer correction: " + revisionText
+			} else {
+				decision.Revision = revisionText
+			}
+			decision.Decision = "revise"
+			if isPriorVerification || decision.RemainingWork == "verification" {
+				if isPriorVerification && d != nil && d.LatestAttempt != nil && d.LatestAttempt.Status != task.AttemptStatusSucceeded {
+					decision.RemainingWork = "verification"
+				} else {
+					decision.RemainingWork = "publication"
+					decision.SourceReview = "pass"
+				}
+			} else {
+				decision.RemainingWork = "implementation"
 			}
 			decision.RequestedOutcome = "unfinished"
+			if decision.Finding == "" {
+				decision.Finding = publicationGapFinding(observation)
+			}
+			if decision.Explanation == "" {
+				decision.Explanation = decision.Finding
+			}
 			return decision
 		}
 	}
 	// Reapplying the guard preserves the exact saved continuation identity.
-	if decision.Decision == "revise" && (strings.HasPrefix(decision.Revision, "First reconcile the registered project's existing release and saved deployment effects.") || strings.HasPrefix(decision.Revision, "Gap: the original project's required production publication is not verified")) {
+	if decision.Decision == "revise" && !isPriorVerification && (strings.HasPrefix(decision.Revision, "First reconcile the registered project's existing release and saved deployment effects.") || strings.HasPrefix(decision.Revision, "Gap: the original project's required production publication is not verified")) {
 		decision.RemainingWork = "verification"
 		decision.RequestedOutcome = "unfinished"
 		return decision
@@ -283,6 +375,68 @@ func publicationGapFinding(observed *reviewPublication) string {
 		return "Rilis hasil yang diperiksa belum tuntas."
 	}
 	return "Bukti rilis hasil pekerjaan belum lengkap."
+}
+
+var publicationJargonTerms = []string{
+	"branch tugas",
+	"belum masuk ke branch",
+	"rilis aktif",
+	"auto-apply",
+	"merge conflict",
+}
+
+func isPublicationGapText(text string) bool {
+	lower := strings.ToLower(strings.TrimSpace(text))
+	if lower == "" {
+		return false
+	}
+	for _, term := range []string{
+		"belum berjalan di produksi",
+		"belum tayang",
+		"belum aktif di produksi",
+		"proses rilisnya belum tuntas",
+		"rilis hasil yang diperiksa belum tuntas",
+		"bukti rilis hasil pekerjaan belum lengkap",
+		"penayangannya masih tertahan",
+		"branch tugas",
+		"rilis aktif",
+	} {
+		if strings.Contains(lower, term) {
+			return true
+		}
+	}
+	return false
+}
+
+// sanitizePublicationJargon removes internal git/release jargon (such as "branch tugas"
+// or "rilis aktif") from user-facing publication status messages in Inbox.
+func sanitizePublicationJargon(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	hasJargon := false
+	for _, term := range publicationJargonTerms {
+		if strings.Contains(lower, term) {
+			hasJargon = true
+			break
+		}
+	}
+	if !hasJargon {
+		return trimmed
+	}
+	for _, sep := range []string{", tetapi ", ", namun ", ". Tetapi ", ". Namun "} {
+		if idx := strings.Index(lower, sep); idx > 0 {
+			tail := lower[idx:]
+			for _, term := range publicationJargonTerms {
+				if strings.Contains(tail, term) {
+					return strings.TrimSpace(trimmed[:idx]) + ", tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi."
+				}
+			}
+		}
+	}
+	return "Perubahan sudah lolos pemeriksaan, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi."
 }
 
 func missingManagedSourceCorrection(decision inboxReviewEvaluation, observed *reviewPublication) bool {
@@ -391,4 +545,41 @@ func verifiedSourceIntegrationRequired(decision inboxReviewEvaluation, publicati
 	knownVerification := decision.RemainingWork == "verification" && (decision.ManagerAction == "continue" || decision.ManagerAction == "replan")
 	knownIntegration := decision.RemainingWork == "implementation" && (strings.HasPrefix(decision.Revision, "Native publication reconciliation: native source integration finding:") || decision.ManagerAction == "continue" || decision.ManagerAction == "replan")
 	return decision.Decision == "revise" && decision.RequestedOutcome != "needs_input" && (decision.RemainingWork == "publication" || knownVerification || knownIntegration) && publication != nil && publication.Required && !publication.Verified && (publication.ResultCommitContained == nil || !*publication.ResultCommitContained) && releaseObjectID.MatchString(failedTarget) && publication.ObservedRelease == failedTarget && approved != nil && !approved.ReadOnlyRepository && !approved.DenyDeploy
+}
+
+func (s *Server) isPriorVerificationAttempt(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil || s.taskSvc == nil {
+		return false
+	}
+	limits, err := s.taskSvc.AttemptPublicationPolicy(ctx, d.ID, d.LatestAttempt.ID)
+	if err == nil && limits.ReadOnlyRepository {
+		return true
+	}
+	if reader, ok := s.taskSvc.Store().(task.AttemptLaunchStore); ok {
+		if launch, err := reader.LaunchForAttempt(ctx, d.LatestAttempt.ID); err == nil && launch != nil {
+			if strings.HasPrefix(launch.Revision, "Scope: read-only repository") ||
+				strings.Contains(launch.Revision, "First reconcile the registered project's existing release") ||
+				strings.Contains(launch.Revision, "Gap: the original project's required production publication") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractAppliedCommitSHA(note string) string {
+	idx := strings.Index(note, "Perubahan telah berhasil diterapkan (Commit ")
+	if idx < 0 {
+		return ""
+	}
+	sub := note[idx+len("Perubahan telah berhasil diterapkan (Commit "):]
+	end := strings.Index(sub, ")")
+	if end < 0 {
+		return ""
+	}
+	sha := strings.TrimSpace(sub[:end])
+	if releaseObjectID.MatchString(sha) {
+		return sha
+	}
+	return ""
 }

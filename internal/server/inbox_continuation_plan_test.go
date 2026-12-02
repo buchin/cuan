@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,5 +197,286 @@ func TestInboxContinuationApprovalHTTPReplaySurvivesTaskAdvance(t *testing.T) {
 	after, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
 	if err != nil || len(after.Attempts) != 1 || after.Status != task.TaskStatusDoing {
 		t.Fatal("HTTP replay changed execution", err)
+	}
+}
+
+func TestInboxContinuationWatchdogExternalCardApproval(t *testing.T) {
+	s, d, q := stalledReviewFixture(t, "completed")
+	ctx := context.Background()
+	decision := inboxReviewEvaluation{
+		Decision:         "blocked",
+		Finding:          "Hasil pekerjaan tersimpan, tetapi penerapannya di website belum bisa diverifikasi.",
+		Explanation:      "Hasil pekerjaan tersimpan. Koneksi untuk memverifikasi website belum tersedia; pekerjaan ini belum bisa dinyatakan selesai.",
+		RemainingWork:    "external",
+		ManagerAction:    "wait",
+		ManagerReason:    "The registered project has no usable production verification connection.",
+		RequestedOutcome: "unfinished",
+	}
+	if _, err := s.saveReviewAssessment(ctx, d, q, decision); err != nil {
+		t.Fatal(err)
+	}
+	blocked := task.TaskStatusBlocked
+	if _, err := s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &blocked}); err != nil {
+		t.Fatal(err)
+	}
+
+	room := q.RoomID
+	ownerID := q.OwnerID
+	now := time.Now().UTC()
+
+	// Watchdog / Agent posts message directly to project_messages without an inbox_requests row
+	cardMsgID := db.GenerateUUID()
+	cardPlan := inboxApprovalPlan{
+		Title:             "Lanjutkan: Landing page",
+		Description:       decision.Explanation,
+		ProjectID:         d.ProjectID,
+		ExecutionCategory: "code",
+		RequiredStages:    []string{"implement"},
+		Continuation: &inboxContinuationPlan{
+			RemainingWork:       "external",
+			TaskID:              d.ID,
+			AttemptID:           d.LatestAttempt.ID,
+			AssessmentRequestID: q.RequestID,
+			Revision:            "Lanjutkan perbaikan Landing page sesuai persetujuan pemilik, terapkan perubahan pada repositori dan jalankan verifikasi.",
+		},
+	}
+	rawPlan, _ := json.Marshal(cardPlan)
+	cardMsgContent := fmt.Sprintf("Untuk melanjutkan perbaikan, silakan konfirmasi melalui tombol di bawah:\n\n```cuan-approval\n%s\n```\n\n[View work](/tasks/%s)", string(rawPlan), d.ID)
+	cardMsg := &db.ProjectMessage{
+		ID:         cardMsgID,
+		RoomID:     room,
+		AuthorType: "agent",
+		AuthorID:   q.AgentID,
+		Content:    cardMsgContent,
+		CreatedAt:  now.Add(time.Second),
+		UpdatedAt:  now.Add(time.Second),
+	}
+	if err := s.projectStudioRepo.CreateMessage(ctx, cardMsg); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Verify persistedInboxPlan resolves and validates the card
+	plan, err := s.persistedInboxPlan(ctx, room, ownerID, q.AgentID, cardMsgID)
+	if err != nil {
+		t.Fatalf("persistedInboxPlan failed: %v", err)
+	}
+	if plan == nil || plan.Plan.Continuation == nil || plan.Plan.Continuation.TaskID != d.ID {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+
+	// 2. Verify foreign owner is rejected
+	if _, err := s.persistedInboxPlan(ctx, room, "foreign-owner", q.AgentID, cardMsgID); err == nil {
+		t.Fatal("foreign owner was not rejected")
+	}
+
+	// 3. Verify conversational approval ("Gas") resolves conversationalApprovalID before new messages
+	convApproveID := s.conversationalApprovalID(ctx, room, "Gas")
+	if convApproveID != cardMsgID {
+		t.Fatalf("conversationalApprovalID expected %q, got %q", cardMsgID, convApproveID)
+	}
+
+	// 4. Verify approve payload is accepted
+	// Generate an authenticated user approval payload
+	approvalID := delegationMessageID("approve-plan:" + room + ":" + cardMsgID)
+	userMsgID := db.GenerateUUID()
+	decisionEnvelope, _ := json.Marshal(attachmentMessage{
+		Text:     "Approved: " + cardPlan.Title,
+		Approval: &approvedInboxPlan{MessageID: cardMsgID, Plan: cardPlan},
+	})
+	store := s.projectStudioRepo.(db.InboxRequestRepository)
+	userReq := db.InboxRequest{
+		RoomID:      room,
+		RequestID:   approvalID,
+		PayloadHash: fmt.Sprintf("%x", sha256.Sum256(decisionEnvelope)),
+		MessageID:   userMsgID,
+		ReplyID:     db.GenerateUUID(),
+		OwnerID:     ownerID,
+		AgentID:     q.AgentID,
+		State:       "queued",
+		CreatedAt:   now.Add(2 * time.Second),
+		Deadline:    now.Add(24 * time.Hour),
+	}
+	userMsg := &db.ProjectMessage{
+		ID:         userMsgID,
+		RoomID:     room,
+		AuthorType: "user",
+		Content:    attachmentEnvelope + string(decisionEnvelope),
+		CreatedAt:  now.Add(2 * time.Second),
+	}
+	if _, _, err := store.AcceptInboxRequest(ctx, userReq, userMsg); err != nil {
+		t.Fatalf("AcceptInboxRequest failed: %v", err)
+	}
+
+	// Verify inboxApprovedPlan accepts this approved plan
+	approved, err := s.inboxApprovedPlan(ctx, userReq)
+	if err != nil {
+		t.Fatalf("inboxApprovedPlan failed: %v", err)
+	}
+	if approved == nil || approved.MessageID != cardMsgID {
+		t.Fatalf("expected approved plan for %s, got %+v", cardMsgID, approved)
+	}
+}
+
+func TestInboxContinuationStaleCardAutoDismissedAndUpdated(t *testing.T) {
+	s, token, call, _ := inboxFixture(t)
+	s.inboxStopping.Store(true)
+	ctx := context.Background()
+	owner, err := s.authSvc.ValidateToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "").RoomID
+	now := time.Now().UTC()
+	store := s.projectStudioRepo.(db.InboxRequestRepository)
+
+	source := db.InboxRequest{
+		OwnerID:     owner.ID,
+		AgentID:     "agent_lifecycle",
+		RoomID:      room,
+		RequestID:   db.GenerateUUID(),
+		MessageID:   db.GenerateUUID(),
+		ReplyID:     db.GenerateUUID(),
+		PayloadHash: "source-req",
+		State:       "completed",
+		CreatedAt:   now,
+		Deadline:    now.Add(time.Hour),
+	}
+	if _, _, err := store.AcceptInboxRequest(ctx, source, &db.ProjectMessage{
+		ID:         source.MessageID,
+		RoomID:     room,
+		AuthorType: "user",
+		Content:    "Periksa timeline task chat.",
+		CreatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	taskItem := &task.Task{
+		ID:              "task-stale-card-test",
+		ProjectID:       "default",
+		SourceRoomID:    room,
+		SourceMessageID: source.MessageID,
+		Instructions:    "Cuan managed delegation v1.\nPenyederhanaan Timeline Task Chat",
+		Title:           "Penyederhanaan Timeline Task Chat",
+		Status:          task.TaskStatusBlocked,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := s.taskSvc.Store().CreateTask(ctx, taskItem); err != nil {
+		t.Fatal(err)
+	}
+	attemptItem := &task.TaskAttempt{
+		ID:        "attempt-stale-card-test",
+		TaskID:    taskItem.ID,
+		Status:    task.AttemptStatusFailed,
+		CreatedAt: now,
+	}
+	if err := s.taskSvc.Store().CreateAttempt(ctx, attemptItem); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.taskSvc.GetTaskDetail(ctx, taskItem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proposal := source
+	proposal.RequestID, proposal.MessageID, proposal.ReplyID = db.GenerateUUID(), db.GenerateUUID(), db.GenerateUUID()
+	proposal.PayloadHash, proposal.State = "proposal", "completed"
+	decision := inboxReviewEvaluation{
+		Decision:      "revise",
+		Explanation:   "Rilis hasil yang diperiksa belum tuntas.",
+		Revision:      "Lengkapi pemeriksaan agar hasil pekerjaan bisa dipastikan.",
+		RemainingWork: "verification",
+	}
+	if _, err := s.saveReviewAssessment(ctx, d, proposal, decision); err != nil {
+		t.Fatal(err)
+	}
+
+	cardPlan := continuationPlan(d, proposal.RequestID, decision)
+	cardMsgContent := fmt.Sprintf("Rilis hasil yang diperiksa belum tuntas.\n\nUntuk melanjutkan, silakan konfirmasi melalui tombol di bawah:%s\n\n[View work](/tasks/%s)", cardPlan, d.ID)
+	cardMsg := &db.ProjectMessage{
+		ID:         proposal.ReplyID,
+		RoomID:     room,
+		AuthorType: "agent",
+		AuthorID:   source.AgentID,
+		Content:    cardMsgContent,
+		CreatedAt:  now.Add(time.Second),
+		UpdatedAt:  now.Add(time.Second),
+	}
+	if err := s.projectStudioRepo.CreateMessage(ctx, cardMsg); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Initial State: Task is blocked, continuation card is present and approvable
+	msgs, _, err := s.getFormattedMessagesResultPaged(ctx, room, "", 50, "")
+	if err != nil {
+		t.Fatalf("getFormattedMessagesResultPaged failed: %v", err)
+	}
+	var targetDTO *ChatMessageDTO
+	for i := range msgs {
+		if msgs[i].UUID == cardMsg.ID {
+			targetDTO = &msgs[i]
+			break
+		}
+	}
+	if targetDTO == nil {
+		t.Fatalf("target DTO for message %s not found", cardMsg.ID)
+	}
+	if targetDTO.ApprovalPlan == nil || targetDTO.ApprovalPlan.Title != "Lanjutkan pemeriksaan" {
+		t.Fatalf("expected ApprovalPlan 'Lanjutkan pemeriksaan', got: %+v", targetDTO.ApprovalPlan)
+	}
+
+	// 2. Final State: Task is verified and marked DONE.
+	// The card must be automatically DISMISSED (ApprovalPlan == nil, ApprovalTitle == "")
+	// and the prompt text referencing the button stripped.
+	itemDone, err := s.taskSvc.Store().GetTask(ctx, taskItem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	itemDone.Status = task.TaskStatusDone
+	if err := s.taskSvc.Store().UpdateTask(ctx, itemDone); err != nil {
+		t.Fatal(err)
+	}
+
+	msgs, _, err = s.getFormattedMessagesResultPaged(ctx, room, "", 50, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range msgs {
+		if msgs[i].UUID == cardMsg.ID {
+			targetDTO = &msgs[i]
+			break
+		}
+	}
+	if targetDTO.ApprovalPlan != nil {
+		t.Fatalf("expected ApprovalPlan to be dismissed (nil) after task is done, got: %+v", targetDTO.ApprovalPlan)
+	}
+	if targetDTO.ApprovalTitle != "" {
+		t.Fatalf("expected ApprovalTitle to be empty, got: %q", targetDTO.ApprovalTitle)
+	}
+	if strings.Contains(targetDTO.Message, "Untuk melanjutkan, silakan konfirmasi melalui tombol di bawah:") {
+		t.Fatalf("expected stale prompt line to be stripped from message text, got: %s", targetDTO.Message)
+	}
+
+	// 4. Stale Card Click / Approval Rejection:
+	// If a user clicks an expired/stale card, the API returns HTTP 409
+	// with clean error message WITHOUT raw technical suffixes like ': continuationDescriptionMatches false'
+	body := fmt.Sprintf(`{"request_id":%q,"message":"Approve","approve_message_id":%q}`, db.GenerateUUID(), cardMsg.ID)
+	w := call("POST", "/api/v1/chat/conversations/"+room+"/messages", body)
+	if w.Code != 409 {
+		t.Fatalf("expected status 409 Conflict for stale card approval, got: %d (%s)", w.Code, w.Body.String())
+	}
+	var errResp struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &errResp); err != nil {
+		t.Fatalf("failed to decode error json: %v", err)
+	}
+	expectedMsg := "This recommendation is no longer current. Check the latest task result before approving."
+	if errResp.Error != expectedMsg {
+		t.Fatalf("expected clean error %q, got: %q", expectedMsg, errResp.Error)
+	}
+	if strings.Contains(errResp.Error, "continuationDescriptionMatches") || strings.Contains(errResp.Error, "status mismatch") {
+		t.Fatalf("error exposed raw technical debugging detail: %q", errResp.Error)
 	}
 }

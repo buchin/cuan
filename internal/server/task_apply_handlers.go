@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/buchin/cuan/internal/git"
@@ -47,6 +48,10 @@ func (s *Server) handleApplyTask(w http.ResponseWriter, r *http.Request) {
 		respondJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
+	if err := s.taskApplyDeployPermission(r.Context(), policy, taskDetail.ProjectID); err != nil {
+		respondJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
 	if taskDetail.PRNumber <= 0 && taskDetail.BranchName == "" {
 		respondJSONError(w, http.StatusBadRequest, "This task has no pull request or task branch to apply")
 		return
@@ -60,13 +65,15 @@ func (s *Server) handleApplyTask(w http.ResponseWriter, r *http.Request) {
 
 	// Check if auto_deploy is enabled for this project
 	autoDeployTriggered := false
-	if proj, err := s.projectSvc.Get(r.Context(), taskDetail.ProjectID); err == nil && proj != nil {
-		settings := project.SettingsFromMetadata(proj.Metadata)
-		if settings.IsAutoDeployEnabled() {
-			autoDeployTriggered = true
-			go func() {
-				s.triggerAutoDeploy(context.Background(), taskDetail.ProjectID, taskID)
-			}()
+	if !policy.DenyDeploy && s.projectSvc != nil {
+		if proj, err := s.projectSvc.Get(r.Context(), taskDetail.ProjectID); err == nil && proj != nil {
+			settings := project.SettingsFromMetadata(proj.Metadata)
+			if settings.IsAutoDeployEnabled() {
+				autoDeployTriggered = true
+				go func() {
+					s.triggerAutoDeploy(context.Background(), taskDetail.ProjectID, taskID)
+				}()
+			}
 		}
 	}
 
@@ -76,29 +83,40 @@ func (s *Server) handleApplyTask(w http.ResponseWriter, r *http.Request) {
 	if autoDeployTriggered {
 		doneStatus = task.TaskStatusReview
 	}
-	note := taskDetail.CompleteNote
-	if note != "" {
-		note += "\n\n"
-	}
 	appliedSHA := ""
 	if mergeResult != nil {
 		appliedSHA = mergeResult.SHA
 	}
-	if appliedSHA != "" {
-		note += fmt.Sprintf("🚀 Perubahan telah berhasil diterapkan (Commit %s).", appliedSHA)
-	} else {
-		note += "🚀 Perubahan telah berhasil diterapkan."
-	}
-	if autoDeployTriggered {
-		note += " Verifikasi deployment production belum dikonfirmasi."
+	note := taskDetail.CompleteNote
+	if !strings.Contains(note, "Perubahan telah berhasil diterapkan") {
+		if note != "" {
+			note += "\n\n"
+		}
+		if appliedSHA != "" {
+			note += fmt.Sprintf("🚀 Perubahan telah berhasil diterapkan (Commit %s).", appliedSHA)
+		} else {
+			note += "🚀 Perubahan telah berhasil diterapkan."
+		}
+		if autoDeployTriggered {
+			note += " Verifikasi deployment production belum dikonfirmasi."
+		}
 	}
 
-	updated, err := s.taskSvc.UpdateTask(r.Context(), taskID, "owner", task.UpdateTaskRequest{
+	updateReq := task.UpdateTaskRequest{
 		Status:       &doneStatus,
 		CompleteNote: &note,
-	})
+	}
+	if appliedSHA != "" {
+		updateReq.CommitSHA = &appliedSHA
+	}
+	updated, err := s.taskSvc.UpdateTask(r.Context(), taskID, "owner", updateReq)
 	if err != nil {
 		log.Printf("[Server] Task %s merged but status update note error: %v", taskID, err)
+	} else if updated != nil && updated.Status == task.TaskStatusDone {
+		s.DispatchTaskCompletedPush(r.Context(), updated)
+		if updated.SourceRoomID != "" && s.projectStudioRepo != nil {
+			s.publishInbox(updated.SourceRoomID)
+		}
 	}
 
 	respondJSON(w, http.StatusOK, map[string]interface{}{
@@ -129,14 +147,47 @@ func (s *Server) applyTaskInternal(ctx context.Context, taskID, projectID, title
 	if err := taskApplyPermission(policy); err != nil {
 		return nil, err
 	}
+	if err := s.taskApplyDeployPermission(ctx, policy, projectID); err != nil {
+		return nil, err
+	}
 	commitTitle := fmt.Sprintf("Apply Task %s: %s", taskID, title)
 	commitMessage := fmt.Sprintf("Applied via Cuan One-Click Apply.\n\nTask: %s\nSummary: %s", taskID, summary)
 
+	var prErr error
 	if prNumber > 0 {
-		return s.projectSvc.ApplyTaskPullRequest(ctx, projectID, prNumber, commitTitle, commitMessage, detail.CommitSHA)
+		res, err := s.projectSvc.ApplyTaskPullRequest(ctx, projectID, prNumber, commitTitle, commitMessage, detail.CommitSHA)
+		if err == nil {
+			return res, nil
+		}
+		prErr = err
+		log.Printf("[applyTaskInternal] ApplyTaskPullRequest for task %s (PR #%d) failed: %v; attempting ApplyTaskBranch fallback", taskID, prNumber, err)
 	}
 	if branchName != "" {
-		return s.projectSvc.ApplyTaskBranch(ctx, projectID, branchName, commitTitle, commitMessage, detail.CommitSHA)
+		if s.cfg != nil && s.cfg.WorkspacesDir != "" && s.projectSvc != nil {
+			sourcePath := filepath.Join(s.cfg.WorkspacesDir, taskID)
+			if info, err := os.Stat(sourcePath); err == nil && info.IsDir() {
+				if _, _, pushErr := s.projectSvc.PushNativeTaskBranch(ctx, taskID, projectID, detail.Instructions, sourcePath, branchName, false, title); pushErr != nil {
+					log.Printf("[applyTaskInternal] note: PushNativeTaskBranch for %s: %v", taskID, pushErr)
+				}
+				if proj, err := s.projectSvc.Get(ctx, projectID); err == nil && proj != nil && proj.LocalPath != "" {
+					cmd := exec.CommandContext(ctx, "git", "-C", proj.LocalPath, "fetch", sourcePath, fmt.Sprintf("%s:%s", branchName, branchName))
+					if out, fetchErr := cmd.CombinedOutput(); fetchErr != nil {
+						log.Printf("[applyTaskInternal] note: local workspace branch fetch for %s: %v (%s)", taskID, fetchErr, strings.TrimSpace(string(out)))
+					}
+				}
+			}
+		}
+		res, err := s.projectSvc.ApplyTaskBranch(ctx, projectID, branchName, commitTitle, commitMessage, detail.CommitSHA)
+		if err == nil {
+			return res, nil
+		}
+		if prErr != nil {
+			return nil, fmt.Errorf("pull request apply failed (%v) and task branch apply failed: %w", prErr, err)
+		}
+		return nil, err
+	}
+	if prErr != nil {
+		return nil, prErr
 	}
 	return nil, errors.New("neither pull request nor task branch is available")
 }
@@ -155,17 +206,78 @@ func (s *Server) taskPublicationPolicy(ctx context.Context, detail *task.TaskDet
 	if detail.LatestAttempt == nil {
 		return executionpolicy.FromInstructions(detail.Instructions), nil
 	}
-	return s.taskSvc.AttemptPublicationPolicy(ctx, detail.ID, detail.LatestAttempt.ID)
+	attemptID := detail.LatestAttempt.ID
+	if s.taskSvc != nil && s.taskSvc.Store() != nil {
+		if proof, err := task.ValidateVerificationSource(ctx, s.taskSvc.Store(), &detail.Task, attemptID); err == nil && proof != nil && proof.SourceAttemptID != "" {
+			attemptID = proof.SourceAttemptID
+		} else if liveProof, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &detail.Task, attemptID); err == nil && liveProof != nil && liveProof.SourceAttemptID != "" && detail.CommitSHA == liveProof.SourceCommit {
+			attemptID = liveProof.SourceAttemptID
+		}
+	}
+	return s.taskSvc.AttemptPublicationPolicy(ctx, detail.ID, attemptID)
 }
 
+// taskApplyPermission governs repository publication only. Deployment is a
+// separate publication axis: allow_deploy=false forbids a release, not the
+// verified branch merge itself. taskApplyDeployPermission decides whether this
+// particular merge would actually start one.
 func taskApplyPermission(policy executionpolicy.PublicationPolicy) error {
 	if policy.DenyPush {
 		return errors.New("Scope task melarang publikasi perubahan ke repository; perubahan belum diterapkan")
 	}
-	if policy.DenyDeploy {
-		return errors.New("Scope task melarang deployment dan apply/merge; perubahan belum diterapkan")
-	}
 	return nil
+}
+
+// taskApplyDeployPermission refuses the merge only when merging into the
+// default branch would start a deployment the approved scope forbids. A project
+// without a deployable target publishes the branch without deploying anything,
+// so a no-deploy scope cannot strand verified work. When the project's
+// deployment state cannot be read, the merge fails closed.
+func (s *Server) taskApplyDeployPermission(ctx context.Context, policy executionpolicy.PublicationPolicy, projectID string) error {
+	if !policy.DenyDeploy {
+		return nil
+	}
+	if s.projectSvc == nil {
+		return errors.New("Status deployment project tidak dapat dipastikan; perubahan belum diterapkan")
+	}
+	proj, err := s.projectSvc.Get(ctx, projectID)
+	if err != nil || proj == nil {
+		return errors.New("Status deployment project tidak dapat dipastikan; perubahan belum diterapkan")
+	}
+	if !s.mergeWouldDeploy(ctx, proj) {
+		return nil
+	}
+	return errors.New("Scope task melarang deployment, dan merge ini akan langsung men-deploy project; perubahan belum diterapkan")
+}
+
+// mergeWouldDeploy reports whether applying a task into the project's default
+// branch actually starts a deployment. Deployment follows the deploy branch;
+// a merge into another branch only publishes source.
+func (s *Server) mergeWouldDeploy(ctx context.Context, proj *project.ProjectResponse) bool {
+	if proj == nil {
+		return false
+	}
+	settings := project.SettingsFromMetadata(proj.Metadata)
+	if !settings.IsAutoDeployEnabled() {
+		return false
+	}
+	defaultBranch := strings.TrimSpace(proj.DefaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = "main"
+	}
+	deployBranch := strings.TrimSpace(settings.DeployBranch)
+	if deployBranch == "" {
+		deployBranch = defaultBranch
+	}
+	if deployBranch != defaultBranch {
+		return false
+	}
+	if s.scriptDeployRepo != nil {
+		if dep, err := s.scriptDeployRepo.GetDeploymentByProjectID(ctx, proj.ID); err == nil && dep != nil {
+			return true
+		}
+	}
+	return strings.TrimSpace(project.EffectiveDeployScript(proj.Metadata, proj.LocalPath)) != ""
 }
 
 // triggerAutoDeploy initiates automated live deployment when project auto_deploy is enabled.
@@ -199,25 +311,27 @@ func (s *Server) triggerAutoDeploy(ctx context.Context, projectID, taskID string
 		proj, err := s.projectSvc.Get(ctx, projectID)
 		if err == nil && proj != nil {
 			settings := project.SettingsFromMetadata(proj.Metadata)
-			if strings.TrimSpace(settings.DeployScript) != "" && proj.LocalPath != "" {
-				log.Printf("[AutoDeploy] Executing project deploy script for %s in %s", projectID, proj.LocalPath)
-				cmd := exec.CommandContext(ctx, "bash", "-c", settings.DeployScript)
-				cmd.Dir = proj.LocalPath
-				if settings.Environment != "" {
-					envMap := project.ParseEnvironment(settings.Environment)
-					var envSlice []string
-					for k, v := range envMap {
-						envSlice = append(envSlice, fmt.Sprintf("%s=%s", k, v))
-					}
-					cmd.Env = append(os.Environ(), envSlice...)
-				}
-				if out, err := cmd.CombinedOutput(); err != nil {
-					log.Printf("[AutoDeploy] Project deploy script failed for %s: %v: %s", projectID, err, string(out))
-				} else {
-					log.Printf("[AutoDeploy] Project deploy script succeeded for %s", projectID)
-				}
+			branch := strings.TrimSpace(settings.DeployBranch)
+			if branch == "" {
+				branch = strings.TrimSpace(proj.DefaultBranch)
 			}
-			if proj.RepoName == "cuan" || strings.Contains(strings.ToLower(proj.Name), "cuan") {
+			if branch == "" {
+				branch = "main"
+			}
+			job := DeployJob{
+				ProjectID:    projectID,
+				TaskID:       taskID,
+				LocalPath:    proj.LocalPath,
+				DeployScript: project.EffectiveDeployScript(proj.Metadata, proj.LocalPath),
+				Environment:  settings.Environment,
+				Branch:       branch,
+				CommitSHA:    detail.CommitSHA,
+			}
+			if s.deployCoordinator == nil {
+				s.deployCoordinator = NewDeployCoordinator()
+			}
+			s.deployCoordinator.Enqueue(ctx, job)
+			if isCuanProject(proj) {
 				log.Printf("[AutoDeploy] Native Cuan project %s auto-deploy acknowledged", projectID)
 			}
 		}
@@ -225,56 +339,96 @@ func (s *Server) triggerAutoDeploy(ctx context.Context, projectID, taskID string
 }
 
 // autoApplyAndDeployTask is called when an agent completes a task on a project with auto_deploy enabled.
-func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID string) {
+// Returns true if auto-apply/deploy was attempted, or false if skipped by policy/preconditions.
+func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID string) bool {
 	taskDetail, err := s.taskSvc.GetTaskDetail(ctx, taskID)
 	if err != nil || taskDetail == nil {
-		return
+		return false
 	}
 	if taskDetail.LatestAttempt == nil || taskDetail.LatestAttempt.Status != task.AttemptStatusSucceeded {
-		return // Never publish from an unverified agent report or failed attempt.
+		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s: latest attempt not succeeded", taskID)
+		return false // Never publish from an unverified agent report or failed attempt.
 	}
 	policy, err := s.taskPublicationPolicy(ctx, taskDetail)
-	if err != nil || taskApplyPermission(policy) != nil {
-		return
+	if err != nil {
+		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s: policy error: %v", taskID, err)
+		return false
+	}
+	if permErr := taskApplyPermission(policy); permErr != nil {
+		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s: %v", taskID, permErr)
+		return false
+	}
+	if taskDetail.ExecutionCategory != "" && taskDetail.ExecutionCategory != task.ExecutionCategoryCode {
+		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for non-code task %s (category: %s)", taskID, taskDetail.ExecutionCategory)
+		return false
+	}
+	if taskDetail.ExecutionCategory != task.ExecutionCategoryCode && isInvestigationOrNonCodeText(taskDetail.Title) {
+		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for non-code investigation task %s", taskID)
+		return false
 	}
 	if taskDetail.PRNumber <= 0 && taskDetail.BranchName == "" {
-		return
+		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s without branch or PR", taskID)
+		return false
 	}
-	if taskDetail.ExecutionCategory == task.ExecutionCategoryReadOnly || isInvestigationOrNonCodeText(taskDetail.Title, taskDetail.Instructions, taskDetail.Summary, taskDetail.CompleteNote) {
-		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for non-code investigation task %s", taskID)
-		return
+	if !releaseObjectID.MatchString(taskDetail.CommitSHA) {
+		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s without valid commit SHA", taskID)
+		return false
 	}
-	mergeRes, err := s.applyTaskInternal(ctx, taskDetail.ID, taskDetail.ProjectID, taskDetail.Title, taskDetail.Summary, taskDetail.BranchName, taskDetail.PRNumber)
+	branch := taskDetail.BranchName
+	mergeRes, err := s.applyTaskInternal(ctx, taskDetail.ID, taskDetail.ProjectID, taskDetail.Title, taskDetail.Summary, branch, taskDetail.PRNumber)
 	if err != nil {
 		log.Printf("[AutoDeploy] Auto-apply failed for task %s: %v", taskID, err)
-		return
+		const autoApplyFailMarker = "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis"
+		if !strings.Contains(taskDetail.CompleteNote, autoApplyFailMarker) || taskDetail.Status != task.TaskStatusReview {
+			reviewStatus := task.TaskStatusReview
+			req := task.UpdateTaskRequest{Status: &reviewStatus}
+			if !strings.Contains(taskDetail.CompleteNote, autoApplyFailMarker) {
+				failNote := taskDetail.CompleteNote
+				if failNote != "" {
+					failNote += "\n\n"
+				}
+				failNote += fmt.Sprintf("%s (%v). Hasil pekerjaan tetap tersimpan untuk ditinjau.", autoApplyFailMarker, err)
+				req.CompleteNote = &failNote
+			}
+			_, _ = s.taskSvc.UpdateTask(ctx, taskID, "system", req)
+		}
+		return false
 	}
 	appliedSHA := ""
 	if mergeRes != nil {
 		appliedSHA = mergeRes.SHA
 	}
 	note := taskDetail.CompleteNote
-	if note != "" {
-		note += "\n\n"
+	if !strings.Contains(note, "Perubahan telah berhasil diterapkan") {
+		if note != "" {
+			note += "\n\n"
+		}
+		if appliedSHA != "" {
+			note += fmt.Sprintf("🚀 Perubahan telah berhasil diterapkan (Commit %s).", appliedSHA)
+		} else {
+			note += "🚀 Perubahan telah berhasil diterapkan."
+		}
+		if !policy.DenyDeploy {
+			note += " Verifikasi deployment production belum dikonfirmasi."
+		}
 	}
-	if appliedSHA != "" {
-		note += fmt.Sprintf("🚀 Perubahan telah berhasil diterapkan (Commit %s).", appliedSHA)
-	} else {
-		note += "🚀 Perubahan telah berhasil diterapkan."
-	}
-	note += " Verifikasi deployment production belum dikonfirmasi."
 	doneStatus := task.TaskStatusReview
-	_, _ = s.taskSvc.UpdateTask(ctx, taskID, "system", task.UpdateTaskRequest{
+	autoUpdateReq := task.UpdateTaskRequest{
 		Status:       &doneStatus,
 		CompleteNote: &note,
-	})
+	}
+	if appliedSHA != "" {
+		autoUpdateReq.CommitSHA = &appliedSHA
+	}
+	_, _ = s.taskSvc.UpdateTask(ctx, taskID, "system", autoUpdateReq)
 	s.triggerAutoDeploy(ctx, projectID, taskID)
+	return true
 }
 
 func isInvestigationOrNonCodeText(texts ...string) bool {
 	combined := strings.ToLower(strings.Join(texts, " "))
 	for _, term := range []string{
-		"investigasi", "investigation", "rca", "root cause",
+		"investigasi", "investigation", "root cause",
 		"analisis", "analysis", "klarifikasi", "audit", "pemadaman", "outage",
 	} {
 		if strings.Contains(combined, term) {

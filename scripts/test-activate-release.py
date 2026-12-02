@@ -2,6 +2,7 @@
 import importlib.util
 import fcntl
 import json
+import os
 import tempfile
 import subprocess
 import unittest
@@ -20,7 +21,17 @@ class Response:
     def __exit__(self, *args): pass
     def read(self): return self.body
 
+REPOSITORY_SCHEMA = a.release_schema_count(Path(__file__).resolve().parent.parent)
+
+
 class Gates(unittest.TestCase):
+    def setUp(self):
+        # main() resolves this from the release payloads; tests that drive the
+        # readiness gate state it the same way instead of relying on a constant.
+        previous = a.SCHEMA_COUNT
+        a.SCHEMA_COUNT = REPOSITORY_SCHEMA
+        self.addCleanup(setattr, a, 'SCHEMA_COUNT', previous)
+
     def test_external_worker_does_not_wait_for_active_chat_during_api_switch(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'admission.lock'
@@ -117,10 +128,32 @@ class Gates(unittest.TestCase):
         with patch.object(a.urllib.request, 'urlopen', return_value=Response(b'{"status":"healthy"}')):
             self.assertFalse(a.healthy(target_sha='a'*40))
 
-    def test_release_schema_count_matches_repository_migrations(self):
-        migrations = Path(__file__).resolve().parent.parent / 'migrations'
-        versions = [int(path.name.split('_', 1)[0]) for path in migrations.glob('*.up.sql')]
-        self.assertEqual(a.SCHEMA_COUNT, max(versions), 'Update release readiness when adding a migration')
+    def test_schema_gate_derives_from_release_payloads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def release(name, count):
+                path = root / name
+                (path / 'migrations').mkdir(parents=True)
+                for version in range(1, count + 1):
+                    (path / 'migrations' / f'{version:06d}_step.up.sql').write_text('')
+                return path
+            older, newer = release('older', 49), release('newer', 50)
+            self.assertEqual(a.release_schema_count(newer), 50)
+            self.assertEqual(a.release_schema_count(root / 'missing'), 0)
+            # Forward activation applies the target's migrations.
+            self.assertEqual(a.expected_schema_count(older, newer), 50)
+            # A rollback runs older code against a database that keeps the newer
+            # rows, so the expected count stays at the largest activated set.
+            self.assertEqual(a.expected_schema_count(newer, older), 50)
+            # An isolated drill may still state the exact count explicitly.
+            self.assertEqual(a.expected_schema_count(newer, older, 47), 47)
+
+    def test_schema_gate_is_not_a_hand_maintained_constant(self):
+        # 000050 shipped while the module still said 49, so every deployment
+        # after it failed the readyz gate and never activated. The expected count
+        # comes from the release payloads, never from a number to keep in sync.
+        source = Path(a.__file__).read_text()
+        self.assertNotRegex(source, r'(?m)^SCHEMA_COUNT\s*=\s*\d+')
 
     def test_current_schema_and_exact_html_required_for_old_and_new_code(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -250,17 +283,16 @@ class Gates(unittest.TestCase):
             )
 
     def test_worker_drain_signal_and_cleanup(self):
-        drain_file = Path('/tmp/cuan-drain')
-        try:
-            drain_file.unlink(missing_ok=True)
-            with patch.object(a.subprocess, 'run') as mock_run:
-                a.signal_worker_drain()
-                self.assertTrue(drain_file.exists())
-                mock_run.assert_called_once_with(['systemctl', 'kill', '--kill-whom=main', '--signal=USR1', a.SERVICE+'-runner.service'], check=False)
-            a.cleanup_worker_drain()
-            self.assertFalse(drain_file.exists())
-        finally:
-            drain_file.unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory() as td:
+            drain_file = Path(td) / 'cuan-drain'
+            with patch.dict(os.environ, {'CUAN_DRAIN_FILE': str(drain_file)}):
+                with patch.object(a.subprocess, 'run') as mock_run:
+                    a.signal_worker_drain()
+                    self.assertTrue(drain_file.exists())
+                    expected_drain_cmd = (['sudo', '-n'] if os.getuid() != 0 else []) + ['systemctl', 'kill', '--kill-whom=main', '--signal=USR1', a.SERVICE+'-runner.service']
+                    mock_run.assert_called_once_with(expected_drain_cmd, check=False)
+                a.cleanup_worker_drain()
+                self.assertFalse(drain_file.exists())
 
     def test_runner_name_in_prompt_matches_unrelated_provider_process(self):
         # Reproduce selection only: never broadcast a signal in this test.
@@ -275,14 +307,73 @@ class Gates(unittest.TestCase):
             child.wait(timeout=3)
 
     def test_worker_service_restart_and_auto_undrain(self):
-        drain_file = Path('/tmp/cuan-drain')
-        try:
-            drain_file.touch(exist_ok=True)
-            with patch.object(a.subprocess, 'run', return_value=subprocess.CompletedProcess(['systemctl'], 0, '')) as mock_run:
-                a.restart_worker_service()
-                self.assertFalse(drain_file.exists())
-                mock_run.assert_called_once_with(['systemctl', 'restart', 'cuan-runner'], check=False, capture_output=True, text=True)
-        finally:
-            drain_file.unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory() as td:
+            drain_file = Path(td) / 'cuan-drain'
+            workers_dir = Path(td) / 'workers'
+            workers_dir.mkdir()
+            with patch.dict(os.environ, {'CUAN_DRAIN_FILE': str(drain_file), 'CUAN_WORKERS_DIR': str(workers_dir)}):
+                drain_file.touch(exist_ok=True)
+                with patch.object(a.subprocess, 'run', return_value=subprocess.CompletedProcess(['systemctl'], 0, '')) as mock_run:
+                    a.restart_worker_service()
+                    self.assertFalse(drain_file.exists())
+                    expected_restart_cmd = (['sudo', '-n'] if os.getuid() != 0 else []) + ['systemctl', 'restart', 'cuan-runner']
+                    mock_run.assert_called_once_with(expected_restart_cmd, check=False, capture_output=True, text=True)
+
+    def test_worker_service_restart_defers_when_worker_active(self):
+        with tempfile.TemporaryDirectory() as td:
+            drain_file = Path(td) / 'cuan-drain'
+            workers_dir = Path(td) / 'workers'
+            workers_dir.mkdir()
+            # Write a worker record with current process PID (which is alive)
+            (workers_dir / 'att_test.json').write_text(json.dumps({'pid': os.getpid()}))
+            with patch.dict(os.environ, {'CUAN_DRAIN_FILE': str(drain_file), 'CUAN_WORKERS_DIR': str(workers_dir)}):
+                drain_file.touch(exist_ok=True)
+                with patch.object(a.subprocess, 'run') as mock_run:
+                    a.restart_worker_service()
+                    self.assertFalse(drain_file.exists())
+                    mock_run.assert_not_called()
+
+class ReleaseLock(unittest.TestCase):
+    """A release colliding with another activation must wait, not fail."""
+
+    def test_lock_waits_for_the_concurrent_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'release.lock'
+            holder = path.open('w')
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            sleeps = []
+
+            def release_then_sleep(seconds):
+                sleeps.append(seconds)
+                holder.close()  # the other release finished and released the lock
+
+            with patch.object(a.time, 'sleep', side_effect=release_then_sleep):
+                with path.open('w') as lock:
+                    a.acquire_release_lock(lock, timeout=30)
+            self.assertEqual(sleeps, [1])
+
+    def test_lock_timeout_reports_a_busy_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'release.lock'
+            holder = path.open('w')
+            self.addCleanup(holder.close)
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with patch.object(a.time, 'monotonic', side_effect=[0, 5]), patch.object(a.time, 'sleep') as sleep:
+                with path.open('w') as lock:
+                    with self.assertRaises(SystemExit) as raised:
+                        a.acquire_release_lock(lock, timeout=5)
+            self.assertEqual(raised.exception.code, 75)
+            sleep.assert_not_called()
+
+    def test_lock_timeout_is_configurable_and_bounded(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(a.release_lock_timeout(), a.DEFAULT_RELEASE_LOCK_TIMEOUT)
+        with patch.dict(os.environ, {'CUAN_RELEASE_LOCK_TIMEOUT': '45'}, clear=True):
+            self.assertEqual(a.release_lock_timeout(), 45)
+        for invalid in ('soon', '0', str(a.MAX_RELEASE_LOCK_TIMEOUT + 1)):
+            with patch.dict(os.environ, {'CUAN_RELEASE_LOCK_TIMEOUT': invalid}, clear=True):
+                with self.assertRaises(SystemExit):
+                    a.release_lock_timeout()
+
 
 if __name__ == '__main__': unittest.main()

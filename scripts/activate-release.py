@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import time
 import tempfile
 import urllib.request
@@ -18,7 +19,36 @@ import urllib.parse
 BASE = Path('/opt/cuan')
 SERVICE = 'cuan'
 PORT = 8080
-SCHEMA_COUNT = 42
+# Applied schema count the running database must report. It is resolved from the
+# release payloads (see expected_schema_count) instead of being maintained by
+# hand: a stale constant is invisible until it blocks a release that ships a new
+# migration while every earlier gate stays green.
+SCHEMA_COUNT = None
+
+
+def release_schema_count(release):
+    """Number of migrations a release ships, which the database must contain.
+
+    Migrations are forward-only, so the applied count is the largest set any
+    activated release has embedded, never a number a human keeps in sync with the
+    repository.
+    """
+    directory = Path(release) / 'migrations'
+    if not directory.is_dir():
+        return 0
+    return len(list(directory.glob('*.up.sql')))
+
+
+def expected_schema_count(old, target, override=None):
+    """Applied schema count required to activate target.
+
+    A rollback runs older code against a database that already has the newer
+    migrations, so the expected count is the larger of the active and target
+    releases rather than the target's alone.
+    """
+    if override is not None:
+        return override
+    return max(release_schema_count(old), release_schema_count(target))
 
 
 def switch(link, target):
@@ -232,6 +262,48 @@ def drain_inbox_admission(no_restart=False, timeout=660, wait_active=True):
             fcntl.flock(admission, fcntl.LOCK_UN)
 
 
+DEFAULT_RELEASE_LOCK_TIMEOUT = 300
+MAX_RELEASE_LOCK_TIMEOUT = 1800
+
+
+def release_lock_timeout():
+    """Seconds to wait for a release that is already being activated.
+
+    The activation lock is host-wide, so two projects (or a release and a
+    native installer) can legitimately overlap. Failing immediately turns a
+    scheduling collision into a failed deployment, which is why the wait is
+    bounded but not zero.
+    """
+    raw = os.environ.get('CUAN_RELEASE_LOCK_TIMEOUT', '').strip()
+    if not raw:
+        return DEFAULT_RELEASE_LOCK_TIMEOUT
+    try:
+        seconds = int(raw)
+    except ValueError:
+        raise SystemExit('CUAN_RELEASE_LOCK_TIMEOUT must be an integer number of seconds')
+    if not 1 <= seconds <= MAX_RELEASE_LOCK_TIMEOUT:
+        raise SystemExit(f'CUAN_RELEASE_LOCK_TIMEOUT must be between 1 and {MAX_RELEASE_LOCK_TIMEOUT} seconds')
+    return seconds
+
+
+def acquire_release_lock(lock, timeout):
+    """Serialize release activations instead of failing the losing deployment."""
+    deadline = time.monotonic() + timeout
+    announced = False
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if not announced:
+                print(f'==> Another release holds the activation lock; waiting up to {timeout}s for it to finish.', flush=True)
+                announced = True
+            if time.monotonic() >= deadline:
+                print(f'ERROR: the activation lock is still held after {timeout}s; no release was switched.', file=sys.stderr, flush=True)
+                raise SystemExit(75)
+            time.sleep(1)
+
+
 def assert_project_workspace_support(manifest, retained_environment=None):
     if manifest.get('features', {}).get('project_workspace_revisions') == 1:
         return
@@ -373,29 +445,66 @@ def apply_pending_migrations(target_dir, env):
             raise RuntimeError(f"Could not apply migration {up_file.name}: {e}")
 
 
+def drain_file_path():
+    return Path(os.environ.get('CUAN_DRAIN_FILE', '/tmp/cuan-drain'))
+
+
 def signal_worker_drain():
     try:
-        drain_file = Path('/tmp/cuan-drain')
+        drain_file = drain_file_path()
         drain_file.touch(mode=0o666, exist_ok=True)
-        subprocess.run(['systemctl', 'kill', '--kill-whom=main', '--signal=USR1', SERVICE+'-runner.service'], check=False)
-        print('==> Signaled graceful drain to the task-runner supervisor only (/tmp/cuan-drain & SIGUSR1).')
+        try:
+            os.chmod(drain_file, 0o666)
+        except Exception:
+            pass
+        cmd = ['systemctl', 'kill', '--kill-whom=main', '--signal=USR1', SERVICE+'-runner.service']
+        if os.getuid() != 0:
+            cmd = ['sudo', '-n'] + cmd
+        subprocess.run(cmd, check=False)
+        print(f'==> Signaled graceful drain to the task-runner supervisor only ({drain_file} & SIGUSR1).')
     except Exception as e:
         print(f'==> Notice: Could not signal worker drain: {e}')
 
 
 def cleanup_worker_drain():
     try:
-        Path('/tmp/cuan-drain').unlink(missing_ok=True)
-        print('==> Cleaned up /tmp/cuan-drain flag.')
+        drain_file_path().unlink(missing_ok=True)
+        print('==> Cleaned up drain flag.')
     except Exception:
         pass
 
 
+def active_workers_dir():
+    return Path(os.environ.get('CUAN_WORKERS_DIR', '/tmp/cuan-workers'))
+
+
+def has_active_detached_workers():
+    workers_dir = active_workers_dir()
+    if not workers_dir.is_dir():
+        return False
+    for json_file in workers_dir.glob('att_*.json'):
+        try:
+            data = json.loads(json_file.read_text())
+            pid = data.get('pid')
+            if pid and isinstance(pid, int):
+                os.kill(pid, 0)
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def restart_worker_service():
-    """Auto-restart cuan-runner service to ensure new release binary is active without leftover drain state."""
+    """Auto-restart cuan-runner service when idle, preserving active in-flight worker attempts."""
     try:
         cleanup_worker_drain()
-        res = subprocess.run(['systemctl', 'restart', 'cuan-runner'], check=False, capture_output=True, text=True)
+        if has_active_detached_workers():
+            print('==> Notice: Active detached worker detected in cuan-workers; deferring cuan-runner restart to avoid interrupting in-flight tasks.')
+            return
+        cmd = ['systemctl', 'restart', 'cuan-runner']
+        if os.getuid() != 0:
+            cmd = ['sudo', '-n'] + cmd
+        res = subprocess.run(cmd, check=False, capture_output=True, text=True)
         if res.returncode == 0:
             print('==> Successfully restarted cuan-runner.service on new release.')
         else:
@@ -594,19 +703,20 @@ def main():
     parser.add_argument('--base', type=Path, default=BASE, help='Native installation directory (isolated drill uses its own base)')
     parser.add_argument('--service', default=SERVICE, help='Existing systemd service')
     parser.add_argument('--port', type=int, default=PORT, help='Loopback health port')
-    parser.add_argument('--schema-count', type=int, choices=(19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42), default=SCHEMA_COUNT, help='Exact applied DB count, including on application rollback')
+    parser.add_argument('--schema-count', type=int, default=None, help='Exact applied DB count, including on application rollback; defaults to every migration the active and target releases embed')
     parser.add_argument('--allow-divergent', action='store_true', help='Allow activating a release that does not contain active release commits')
     parser.add_argument('--no-restart', action='store_true', help='Skip service restart for zero-downtime static asset releases')
     args = parser.parse_args()
     if args.allow_divergent and (os.environ.get('CUAN_TASK_CAPABILITY_FILE') or os.environ.get('CUAN_TASK_CAPABILITY_JSON')):
         parser.error('Task executions cannot override release ancestry; retain saved work for publication reconciliation')
-    BASE, SERVICE, PORT, SCHEMA_COUNT = args.base.resolve(), args.service, args.port, args.schema_count
+    BASE, SERVICE, PORT = args.base.resolve(), args.service, args.port
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', SERVICE) or not 1 <= PORT <= 65535:
         parser.error('Invalid service or port')
     if os.geteuid() != 0:
         parser.error('Run with sudo on the deployment host')
+    lock_timeout = release_lock_timeout()
     with (BASE / '.release.lock').open('w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        acquire_release_lock(lock, lock_timeout)
         if args.release:
             if not re.fullmatch(r'[0-9a-f]{40}',args.release): parser.error('Invalid release SHA')
 
@@ -630,6 +740,12 @@ def main():
             if not re.fullmatch(r'[0-9a-f]{40}', args.release):
                 parser.error('Release must be a complete Git SHA')
             target = BASE / 'releases' / args.release
+        # The readyz gate compares the database's applied count with what these
+        # two releases require, so a new migration can never be blocked by a
+        # number that someone forgot to bump.
+        SCHEMA_COUNT = expected_schema_count(old, target, args.schema_count)
+        if SCHEMA_COUNT < 19:
+            parser.error('Schema count is implausibly low for this installation')
         manifest = json.loads((target / 'release.json').read_text())
         if manifest.get('sha') != target.name:
             parser.error('Release manifest mismatch')
@@ -705,6 +821,11 @@ def main():
                 old_sha = old_manifest.get('sha')
                 old_healthy = (lambda: healthy(old_sha)) if args.no_restart else (lambda: restart_and_check(old_sha))
                 recovered = old_healthy()
+                if supports_chat_worker(old_manifest) and not args.no_restart:
+                    try:
+                        start_chat_worker(old_manifest)
+                    except Exception as err:
+                        print(f'==> Warning: Failed to restart prior chat worker on rollback: {err}', flush=True)
                 restart_worker_service()
                 raise SystemExit('Release health failed; rollback ' + ('healthy' if recovered else 'requires intervention'))
             if not args.no_restart:

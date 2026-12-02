@@ -213,13 +213,28 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 				if policyErr != nil {
 					return nil, policyErr
 				}
+				// An explicit auto_deploy setting or a declared publish stage is the
+				// owner asking for deployment, and is honoured even with no channel.
+				// The silent default is dropped where it cannot be satisfied, which is
+				// what stranded every code task on the repo-less Default project. The
+				// claim uses the same helper, so the two cannot disagree.
+				// "explicit" only relaxes the channel requirement; it must not
+				// override auto_deploy being switched off.
+				owsDeployment := project.AutoDeployApplies(
+					p.Metadata,
+					declared || settings.AutoDeploy != nil,
+					limits.DenyDeploy,
+					settings.IsAutoDeployEnabled() && requiresDeploy,
+					p.RepoURL,
+					p.LocalPath,
+				)
 				// Persist the same native decision used here so later review
 				// cannot revive a historical commit's deployment requirement.
-				if req.HasCodeChanges != nil || req.RequiresDeploy != nil {
-					required := settings.IsAutoDeployEnabled() && requiresDeploy && !limits.DenyDeploy
-					publicationRequired = &required
+				if declared || req.HasCodeChanges != nil || req.RequiresDeploy != nil {
+					publicationRequired = &owsDeployment
 				}
-				if settings.IsAutoDeployEnabled() && requiresDeploy && !limits.DenyDeploy && managedHandoff == nil && nativeDelivery == nil {
+				hasDeployScript := project.EffectiveDeployScript(p.Metadata, p.LocalPath) != ""
+				if owsDeployment && !hasDeployScript && managedHandoff == nil && nativeDelivery == nil {
 					activities, receiptErr := s.taskStore.ListActivities(ctx, att.TaskID)
 					if receiptErr != nil {
 						return nil, receiptErr

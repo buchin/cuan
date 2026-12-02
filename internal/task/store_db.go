@@ -34,6 +34,9 @@ func (s *DBStore) CreateTask(ctx context.Context, t *Task) error {
 	if t.ExecutionCategory == "" {
 		t.ExecutionCategory = ExecutionCategoryCode
 	}
+	if t.ProjectID == "" && len(t.ProjectIDs) > 0 {
+		t.ProjectID = strings.TrimSpace(t.ProjectIDs[0])
+	}
 
 	query := `
 		INSERT INTO tasks (
@@ -287,6 +290,9 @@ func (s *DBStore) UpdateTask(ctx context.Context, t *Task) error {
 	if t.ExecutionCategory == "" {
 		t.ExecutionCategory = ExecutionCategoryCode
 	}
+	if t.ProjectID == "" && len(t.ProjectIDs) > 0 {
+		t.ProjectID = strings.TrimSpace(t.ProjectIDs[0])
+	}
 
 	t.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
 	query := `
@@ -304,7 +310,8 @@ func (s *DBStore) UpdateTask(ctx context.Context, t *Task) error {
 			test_summary = $12,
 			updated_at = $13,summary=$14,complete_note=$15,dod_checklist=$16::jsonb,project_id=NULLIF($17,''),
 			execution_category = $18,
-			required_stages = $19
+			required_stages = $19,
+			source_room_id = COALESCE(NULLIF($20,'')::uuid, source_room_id)
 		WHERE id = $1
 	`
 	res, err := tx.ExecContext(ctx, query,
@@ -323,6 +330,7 @@ func (s *DBStore) UpdateTask(ctx context.Context, t *Task) error {
 		t.UpdatedAt, t.Summary, t.CompleteNote, checklistJSON(t.DoDChecklist), t.ProjectID,
 		t.ExecutionCategory,
 		t.RequiredStages,
+		t.SourceRoomID,
 	)
 	if err != nil {
 		return fmt.Errorf("update task: %w", err)
@@ -711,6 +719,15 @@ func (s *DBStore) CreateActivity(ctx context.Context, act *TaskActivity) error {
 		) VALUES (
 			$1, $2, $3, $4, $5, $6, $7, $8, $9
 		)
+		ON CONFLICT (id) DO UPDATE SET
+			task_id = EXCLUDED.task_id,
+			attempt_id = EXCLUDED.attempt_id,
+			activity_type = EXCLUDED.activity_type,
+			author = EXCLUDED.author,
+			old_status = EXCLUDED.old_status,
+			new_status = EXCLUDED.new_status,
+			message = EXCLUDED.message,
+			created_at = EXCLUDED.created_at
 	`
 	_, err := s.db.ExecContext(ctx, query,
 		act.ID,
@@ -937,11 +954,11 @@ func (s *DBStore) IsProjectLaneActive(ctx context.Context, projectID string, lan
 		SELECT 1 FROM tasks t
 		WHERE (t.project_id = $1 OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = t.id AND tp.project_id = $1))
 		  AND ($2 = '' OR t.id != $2)
+		  AND t.title NOT LIKE 'Terminal · %'
 		  AND t.status NOT IN ('done', 'cancelled', 'failed', 'blocked', 'review', 'queued')
 		  AND (
-			  t.status IN ('doing', 'working')
-			  OR EXISTS (SELECT 1 FROM task_attempts a WHERE a.task_id = t.id AND a.status = 'running')
-			  OR EXISTS (SELECT 1 FROM task_launches l WHERE l.task_id = t.id AND l.state = 'started')
+			  EXISTS (SELECT 1 FROM task_attempts a WHERE a.task_id = t.id AND a.status = 'running')
+			  OR EXISTS (SELECT 1 FROM task_launches l WHERE l.task_id = t.id AND l.state IN ('claimed', 'started') AND (l.lease_until IS NULL OR l.lease_until > NOW()))
 		  )
 		  AND COALESCE(t.execution_category, 'code') = 'code'
 		  AND (
@@ -969,11 +986,11 @@ func (s *DBStore) IsProjectLaneActive(ctx context.Context, projectID string, lan
 		SELECT 1 FROM tasks t
 		WHERE (t.project_id = $1 OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = t.id AND tp.project_id = $1))
 		  AND ($2 = '' OR t.id != $2)
+		  AND t.title NOT LIKE 'Terminal · %'
 		  AND COALESCE(t.execution_category, 'code') = $3
  AND ((t.status NOT IN ('done', 'cancelled', 'failed', 'blocked', 'review', 'queued') AND (
-			  t.status IN ('doing', 'working')
-			  OR EXISTS (SELECT 1 FROM task_attempts a WHERE a.task_id = t.id AND a.status = 'running')
-			  OR EXISTS (SELECT 1 FROM task_launches l WHERE l.task_id = t.id AND l.state = 'started')
+			  EXISTS (SELECT 1 FROM task_attempts a WHERE a.task_id = t.id AND a.status = 'running')
+			  OR EXISTS (SELECT 1 FROM task_launches l WHERE l.task_id = t.id AND l.state IN ('claimed', 'started') AND (l.lease_until IS NULL OR l.lease_until > NOW()))
 		  )) OR ($3='code' AND ($2='' OR (t.created_at,t.id)<(SELECT created_at,id FROM tasks WHERE id=$2)) AND ` + WorkflowHandoffSQL("t") + `))
 	)`
 	err := s.db.QueryRowContext(ctx, query, projectID, excludeTaskID, normalizedLane).Scan(&laneActive)

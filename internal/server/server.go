@@ -45,13 +45,19 @@ import (
 )
 
 type Server struct {
+	instanceID                  string
 	publicationVerifier         func(context.Context, publication.Config, string) error
 	publicationObserver         func(context.Context, publication.Config) (string, error)
 	releaseObservations         sync.Map
+	broadcastUnsubscribes       sync.Map
+	deployCancels               sync.Map
+	deployEnqueueLocks          sync.Map
+	deployWatchLastErr          sync.Map
 	scopeAuditNext              atomic.Int64
 	inboxDeliveryDiagnosticNext atomic.Int64
 	extensions                  *extensionSDK.Registry
 	crm                         *crmStore
+	broadcastHistory            *broadcastHistoryStore
 	canned                      *cannedStore
 	taste                       *tasteStore
 	cfg                         *config.Config
@@ -90,22 +96,31 @@ type Server struct {
 	campaignDecompiler          *campaign.DecompilerEngine
 	campaignRunner              *campaign.MultiProjectRunner
 	campaignAggregator          *campaign.RollupAggregator
-	inboxSlots                  chan struct{}
-	inboxStopping               atomic.Bool
-	inboxAdmission              sync.RWMutex
+	inboxSlots                     chan struct{}
+	inboxStopping                  atomic.Bool
+	disableBackgroundInboxUpdates atomic.Bool
+	inboxAdmission                 sync.RWMutex
 	inboxWorkers                sync.Map
 	taskLaunches                sync.Map
 	taskAgentGrants             sync.Map
 	taskAgentURL                string
 	inboxCancels                sync.Map
 	messageGrounding            sync.Map
+	secretVault                 sync.Map
 	githubDeviceMu              sync.Mutex
 	githubDeviceJobs            map[string]*githubDeviceLogin
 	roomEventBroker             *RoomEventBroker
+	systemNoticesMu             sync.Mutex
+	systemNotices               map[string][]SystemNoticeEvent
 	terminalManager             *terminal.Manager
 	terminalHandler             *terminal.Handler
+	projectTerminalMu           sync.Mutex
+	projectTerminalState        map[string]*projectTerminalBrainState
+	projectDeploymentRepo       cuanDB.ProjectDeploymentRepository
+	cuanCurrentPath             string
 	projectIntegrationRepo      cuanDB.ProjectIntegrationRepository
 	publisherEngine             *publisher.Engine
+	defaultAgentRoomsOnce       sync.Once
 	scriptDeployRepo            cuanDB.ScriptDeploymentRepository
 	provisionedDBRepo           cuanDB.ProvisionedDatabaseRepository
 	provisionerEngine           *deployer.DatabaseProvisioner
@@ -118,10 +133,17 @@ type Server struct {
 	taskProjectRepo             cuanDB.TaskProjectRepository
 	agentSessionStore           agent.SessionStore
 	mcpRegistry                 *mcp.Registry
+	remoteMCPRepo               cuanDB.RemoteMCPConnectorRepository
+	agentSkillPermRepo          cuanDB.AgentSkillPermissionRepository
 	scheduler                   *scheduler.Scheduler
 	taskManager                 *scheduler.TaskManager
 	updater                     *updater.Service
 	resendClient                resend.Client
+	deployCoordinator           *DeployCoordinator
+	taskCountsMu                sync.RWMutex
+	taskCountsCached            scopedTaskCounts
+	taskCountsExpires           time.Time
+	taskCountsTTL               time.Duration
 	router                      *chi.Mux
 }
 
@@ -490,12 +512,21 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 
 	var projRepo cuanDB.ProjectRepository
 	var tpRepo cuanDB.TaskProjectRepository
+	var projDepRepo cuanDB.ProjectDeploymentRepository
+	var remoteMCPRepo cuanDB.RemoteMCPConnectorRepository
+	var agentSkillPermRepo cuanDB.AgentSkillPermissionRepository
 	if db != nil {
 		projRepo = cuanDB.NewSQLProjectRepository(db)
 		tpRepo = cuanDB.NewSQLTaskProjectRepository(db)
+		projDepRepo = cuanDB.NewSQLProjectDeploymentRepository(db)
+		remoteMCPRepo = cuanDB.NewSQLRemoteMCPConnectorRepository(db)
+		agentSkillPermRepo = cuanDB.NewSQLAgentSkillPermissionRepository(db)
 	} else {
 		projRepo = cuanDB.NewMemoryProjectRepository()
 		tpRepo = cuanDB.NewMemoryTaskProjectRepository()
+		projDepRepo = cuanDB.NewMemoryProjectDeploymentRepository()
+		remoteMCPRepo = cuanDB.NewMemoryRemoteMCPConnectorRepository()
+		agentSkillPermRepo = cuanDB.NewMemoryAgentSkillPermissionRepository()
 	}
 
 	sched := scheduler.New()
@@ -521,13 +552,22 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		sched.Start(context.Background())
 	}
 
+	var s *Server
 	taskMgr := scheduler.NewTaskManager(filepath.Join("data", "scheduled_tasks.json"), func(ctx context.Context, task *scheduler.ScheduledTask) error {
+		if s != nil {
+			return s.executeScheduledTask(ctx, task)
+		}
 		return nil
 	})
+	if cfg.InboxExecutionRole != "worker" {
+		taskMgr.Start(context.Background())
+	}
 
-	s := &Server{
+	s = &Server{
+		instanceID:             cuanDB.GenerateUUID(),
 		extensions:             extensionSDK.New(),
 		crm:                    &crmStore{contacts: make(map[string]CRMContact)},
+		broadcastHistory:       &broadcastHistoryStore{logs: make(map[string][]CRMBroadcastLog)},
 		canned:                 newCannedStore(),
 		taste:                  newTasteStore(),
 		cfg:                    cfg,
@@ -566,6 +606,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		inboxSlots:             make(chan struct{}, 4),
 		terminalManager:        termMgr,
 		terminalHandler:        termHandler,
+		projectDeploymentRepo:  projDepRepo,
 		projectIntegrationRepo: intRepo,
 		publisherEngine:        pubEngine,
 		scriptDeployRepo:       scriptDeployRepo,
@@ -574,15 +615,24 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		scriptRunner:           scriptRunner,
 		processSupervisor:      processSupervisor,
 		wordpressRepo:          wpRepo,
+		deployCoordinator:      NewDeployCoordinator(),
 		wordpressOrchestrator:  wpOrchestrator,
 		wordpressWebmaster:     wpWebmaster,
 		projectRepo:            projRepo,
 		taskProjectRepo:        tpRepo,
 		agentSessionStore:      agent.NewMemorySessionStore(),
 		mcpRegistry:            mcp.NewRegistry(),
+		remoteMCPRepo:          remoteMCPRepo,
+		agentSkillPermRepo:     agentSkillPermRepo,
 		scheduler:              sched,
 		taskManager:            taskMgr,
 		updater:                updateSvc,
+		taskCountsTTL: func() time.Duration {
+			if cfg != nil && cfg.Environment == "testing" {
+				return 0
+			}
+			return 2 * time.Second
+		}(),
 		router:                 r,
 	}
 
@@ -693,6 +743,13 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 	s.routes()
 	s.setupStaticRoutes()
 	s.SetExtensionRegistry(s.extensions)
+	if db != nil {
+		go func() {
+			restoreCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			s.RestoreRemoteMCPConnectors(restoreCtx)
+		}()
+	}
 	if cfg.InboxExecutionRole != "worker" {
 		s.reconcileStartupState(context.Background())
 	}
@@ -723,6 +780,7 @@ func (s *Server) reconcileStartupState(ctx context.Context) {
 	if err := s.ReconcileStaleRunners(ctx); err != nil {
 		log.Printf("[Startup] ReconcileStaleRunners error: %v", err)
 	}
+	s.reconcileVerifiedPublicationTasks(ctx)
 	s.deliverInboxTaskUpdates(ctx)
 	s.kickTaskLaunches()
 }
@@ -753,6 +811,12 @@ func (s *Server) ReconcileStaleRunners(ctx context.Context) error {
 // PrepareGracefulShutdown broadcasts restart notifications to active terminal sessions
 // and flushes/closes active session runners cleanly before server exit.
 func (s *Server) PrepareGracefulShutdown(_ time.Duration) {
+	if s.taskManager != nil {
+		s.taskManager.Stop()
+	}
+	if s.scheduler != nil {
+		s.scheduler.Stop()
+	}
 	if s.terminalManager == nil {
 		return
 	}
@@ -775,6 +839,14 @@ func (s *Server) routes() {
 	s.router.Post("/api/v1/task-agent/{id}", s.handleTaskAgent)
 	s.router.Post("/api/v1/task-agent/{id}/push", s.handleTaskAgent)
 	s.router.Post("/api/v1/task-agent/{id}/publish", s.handleTaskAgent)
+	s.router.Get("/api/v1/task-agent/{id}/chat/conversations", s.handleTaskAgentChatList)
+	s.router.Post("/api/v1/task-agent/{id}/chat/conversations", s.handleTaskAgentChatCreate)
+	s.router.Get("/api/v1/task-agent/{id}/chat/conversations/{roomID}/messages", s.handleTaskAgentChatMessages)
+	s.router.Post("/api/v1/task-agent/{id}/chat/conversations/{roomID}/messages", s.handleTaskAgentChatSendMessage)
+	s.router.Get("/api/v1/task-agent/{id}/mcp/remote-tools", s.handleTaskAgentRemoteMCPTools)
+	s.router.Post("/api/v1/task-agent/{id}/mcp/remote-tools/call", s.handleTaskAgentRemoteMCPToolCall)
+	s.router.Get("/api/v1/projects/{id}/terminal/git-credentials", s.handleProjectTerminalGitCredentials)
+	s.router.With(auth.Middleware(s.authSvc)).Post("/api/v1/projects/{id}/terminal/rotate-git-token", s.handleProjectTerminalRotateGitToken)
 
 	// Domain route registrations (root router)
 	s.registerSystemRoutes(s.router)
@@ -866,6 +938,12 @@ func (s *Server) routes() {
 			pr.Post("/settings/resend/validate", s.handleValidateResendKey)
 			pr.Post("/settings/resend/test", s.handleTestResendEmail)
 			pr.Post("/chat/idle/check", s.handleTriggerChatIdleCheck)
+
+			// Instabox / Remote Browser Service Integration
+			pr.Get("/settings/instabox", s.handleGetInstaboxSettings)
+			pr.Post("/settings/instabox", s.handleSaveInstaboxSettings)
+			pr.Patch("/settings/instabox", s.handleSaveInstaboxSettings)
+			pr.Post("/settings/instabox/validate", s.handleValidateInstaboxEndpoint)
 
 			// Tasks endpoints (T4 & T5)
 			s.registerTaskRoutes(pr)

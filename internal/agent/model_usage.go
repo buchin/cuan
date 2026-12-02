@@ -42,8 +42,22 @@ var usageCache = map[string]struct {
 }{}
 
 func IsTextModel(id string) bool {
-	lower := strings.ToLower(id)
-	return modelIDPattern.MatchString(id) && (strings.HasPrefix(lower, "gemini-") || strings.HasPrefix(lower, "claude-")) && !strings.Contains(lower, "image") && !strings.Contains(lower, "embedding") && !strings.Contains(lower, "computer-use")
+	lower := strings.ToLower(strings.TrimSpace(id))
+	if !modelIDPattern.MatchString(id) {
+		return false
+	}
+	if strings.Contains(lower, "image") || strings.Contains(lower, "embedding") || strings.Contains(lower, "computer-use") || strings.Contains(lower, "dall-e") || strings.Contains(lower, "whisper") || strings.Contains(lower, "tts-") {
+		return false
+	}
+	knownPrefixes := []string{
+		"gemini-", "claude-", "gpt-", "o1", "o3", "deepseek", "llama", "mistral", "qwen", "grok", "mixtral", "commandcode",
+	}
+	for _, p := range knownPrefixes {
+		if strings.HasPrefix(lower, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // NormalizeModelAlias resolves common model aliases to their canonical CLI catalog IDs.
@@ -63,6 +77,22 @@ func FetchAccountModelUsage(ctx context.Context, owner, id string) AccountModelU
 	result := AccountModelUsage{CheckedAt: time.Now().UTC(), Models: []ModelUsage{}, Message: "Model usage is unavailable. No remaining quota is assumed."}
 	a, err := GetProviderAccount(owner, id)
 	if err != nil || a.Legacy || !a.CredentialsPresent {
+		return result
+	}
+	// An API-key brain has no quota RPC. Its only honest evidence is a real
+	// request, so report the one-token probe instead of a token-refresh error.
+	if strings.HasPrefix(a.ID, "byok_") || IsBYOKProvider(a.Provider) {
+		probe := ProbeBYOKBrain(ctx, a, false)
+		result.CheckedAt = probe.CheckedAt
+		result.Available = probe.Available
+		result.Message = probe.Message
+		if probe.Model != "" {
+			remaining := 0.0
+			if probe.Available {
+				remaining = 100
+			}
+			result.Models = []ModelUsage{{Model: probe.Model, Remaining: remaining}}
+		}
 		return result
 	}
 	usageCtx, cancelUsage := context.WithTimeout(ctx, 8*time.Second)

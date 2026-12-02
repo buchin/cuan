@@ -20,7 +20,7 @@ import {
   Rocket,
   CheckCircle2,
   Clock3,
-  CheckCheck,
+  Eye,
   AlertCircle,
   FolderOpen,
   ChevronDown,
@@ -66,6 +66,7 @@ import {
   taskStatusBadgeClass,
   taskPriorityBadgeClass,
   parseTaskInstructions,
+  sanitizeCompletedTaskNote,
 } from './task-ui'
 import './task-workspace.css'
 interface Props {
@@ -611,7 +612,7 @@ function TaskDetailView({
           {detail.title}
         </h2>
         <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
-          <span className={cn("inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border", taskStatusBadgeClass(detail.status))}>
+          <span className={cn("inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-xs font-semibold border", taskStatusBadgeClass(detail.status))}>
             {detail.status === 'done' ? (
               <CheckCircle2 className="h-3.5 w-3.5 text-[color:var(--status-success)]" aria-hidden />
             ) : taskExecutionActive(detail) ? (
@@ -619,14 +620,19 @@ function TaskDetailView({
             ) : taskAgentQueued(detail) ? (
               <Clock3 className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
             ) : detail.status === 'review' ? (
-              <CheckCheck className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" aria-hidden />
+              <Eye className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" aria-hidden />
             ) : detail.status === 'blocked' ? (
               <AlertCircle className="h-3.5 w-3.5 text-destructive" aria-hidden />
             ) : null}
             {t(workDisplayStatus(detail))}
           </span>
-          <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground ml-auto sm:ml-0">
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground ml-auto sm:ml-0">
             <TaskDuration task={detail} fallback={<>Updated {relativeTime(detail.updated_at)}</>} />
+            {detail.attempts && detail.attempts.length > 1 && (
+              <span className="text-[10px] text-muted-foreground/70">
+                · {detail.attempts.length} {id ? 'sesi' : 'sessions'}
+              </span>
+            )}
           </span>
         </div>
       </header>
@@ -889,7 +895,7 @@ function TaskDetailView({
                       <div className="flex items-center min-h-10">
                         <span
                           className={cn(
-                            'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold border capitalize',
+                            'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border capitalize',
                             taskPriorityBadgeClass(detail.priority),
                           )}
                         >
@@ -903,7 +909,7 @@ function TaskDetailView({
                         Assignee
                       </span>
                       <div className="flex items-center min-h-10">
-                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-muted/60 border border-border/50 text-foreground">
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-muted/60 border border-border/50 text-foreground">
                           <Bot className="h-3.5 w-3.5 text-primary" />
                           <span className="truncate max-w-[140px] font-mono">
                             {authorName(
@@ -915,18 +921,18 @@ function TaskDetailView({
                     </div>
                   </div>
                   </details>
-                  {detail.pr_url && /^https?:\/\//i.test(detail.pr_url) && (
+                  {Boolean(detail.pr_url || detail.branch_name) && (
                     <div className="mt-3.5 rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3.5 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <Rocket className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                           <span className="text-xs font-semibold text-foreground">
-                            {detail.status === 'done' || detail.complete_note?.includes('diterapkan')
+                            {detail.complete_note?.includes('diterapkan')
                               ? t('Changes applied')
                               : t('Changes ready to apply')}
                           </span>
                         </div>
-                        {detail.status === 'done' || detail.complete_note?.includes('diterapkan') ? (
+                        {detail.complete_note?.includes('diterapkan') ? (
                           <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
                             <CheckCircle2 className="h-3.5 w-3.5" />
                             {t('Changes applied')}
@@ -934,7 +940,7 @@ function TaskDetailView({
                         ) : null}
                       </div>
 
-                      {detail.status !== 'done' && !detail.complete_note?.includes('diterapkan') ? (
+                      {!detail.complete_note?.includes('diterapkan') ? (
                         <>
                           <p className="text-xs text-muted-foreground leading-relaxed">
                             {t('Agent work has been verified and is ready to be applied to your project.')}
@@ -951,17 +957,19 @@ function TaskDetailView({
                         </>
                       ) : null}
 
-                      <div className="pt-1 border-t border-border/40">
-                        <a
-                          href={detail.pr_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground hover:underline"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          <span>{t('View technical details on GitHub')}</span>
-                        </a>
-                      </div>
+                      {detail.pr_url && /^https?:\/\//i.test(detail.pr_url) && (
+                        <div className="pt-1 border-t border-border/40">
+                          <a
+                            href={detail.pr_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground hover:underline"
+                          >
+                            <ExternalLink className="h-3 w-3" />
+                            <span>{t('View technical details on GitHub')}</span>
+                          </a>
+                        </div>
+                      )}
                     </div>
                   )}
                 </section>
@@ -971,7 +979,7 @@ function TaskDetailView({
                     <Sparkles className="h-4 w-4 text-primary" />
                     <span>{id ? 'Ringkasan pekerjaan' : 'Work summary'}</span>
                   </h3>
-                  {emptyProse(detail.summary, id ? 'Belum ada ringkasan pekerjaan.' : 'No work summary recorded yet.')}
+                  {emptyProse(sanitizeCompletedTaskNote(detail.summary, detail.status === 'done'), id ? 'Belum ada ringkasan pekerjaan.' : 'No work summary recorded yet.')}
                 </section>}
                 {detail.complete_note?.trim() && <section className="space-y-2">
                   <h3 className="text-sm font-medium flex items-center gap-2">
@@ -979,7 +987,7 @@ function TaskDetailView({
                     <span>{id ? 'Hasil & bukti' : 'Result & verification'}</span>
                   </h3>
                   {emptyProse(
-                    detail.complete_note,
+                    sanitizeCompletedTaskNote(detail.complete_note, detail.status === 'done'),
                     id ? 'Belum ada hasil terverifikasi. Jangan setujui sebelum hasil dan buktinya tersedia.' : 'No verified result yet. Check the result and evidence before approval.',
                   )}
                 </section>}
@@ -1147,7 +1155,7 @@ function TaskDetailView({
 
                           <span
                             className={cn(
-                              'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold border',
+                              'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-xs font-semibold border',
                               isAllDone
                                 ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
                                 : 'bg-muted text-muted-foreground border-border/60',
@@ -1589,13 +1597,12 @@ function TaskDetailView({
       </ActionDialog>
       <ActionDialog
         open={modal === 'cancel'}
-        title="Cancel session?"
+        title={t('Stop session?')}
         onClose={() => setModal(null)}
         busy={busy}
       >
         <p className="mb-4 text-sm">
-          Stop the active agent process? Existing output is retained. Changes
-          already made by the agent are not rolled back.
+          {t('Stop the active agent process? Existing output is retained. Changes already made by the agent are not rolled back.')}
         </p>
         {error && (
           <p role="alert" className="mb-3 text-sm text-destructive">
@@ -1608,21 +1615,31 @@ function TaskDetailView({
             disabled={busy}
             onClick={() => setModal(null)}
           >
-            Keep running
+            {t('Keep running')}
           </button>
           <button
             className="action-primary"
             disabled={busy}
             onClick={() =>
               void working(async () => {
-                await tasksApi.cancel(initial.id)
+                try {
+                  await tasksApi.cancel(initial.id)
+                } catch (e) {
+                  const message = e instanceof Error ? e.message : ''
+                  if (
+                    !message.includes('cannot cancel an attempt with status') &&
+                    !message.includes('cannot stop an attempt with status') &&
+                    !message.includes('no attempt is available to cancel')
+                  ) {
+                    throw e
+                  }
+                }
                 setModal(null)
                 await reload()
-                await onRunAgent(initial.id)
               })
             }
           >
-            Cancel session
+            {busy ? t('Stopping…') : t('Stop session')}
           </button>
         </div>
       </ActionDialog>

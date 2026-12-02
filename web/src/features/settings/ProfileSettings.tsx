@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useAuth } from '../../context/AuthContext'
 import { useLanguage } from '../../context/LanguageContext'
 import { apiFetch } from '../../api/client'
 import { ChangePasswordModal } from '../../components/auth/ChangePasswordModal'
 import { GroupedSection, GroupedRow } from '../../components/layout/GroupedSection'
+import { Input } from '../../components/ui/forms'
+import { Badge } from '../../components/ui/badge'
 import { User, KeyRound, Mail, Shield, LogOut } from 'lucide-react'
 
 export function ProfileSettings() {
@@ -20,17 +22,80 @@ export function ProfileSettings() {
     [passwordOpen, setPasswordOpen] = useState(false),
     [savedName, setSavedName] = useState(user?.display_name || ''),
     [savedEmail, setSavedEmail] = useState(user?.email || ''),
-    [saving, setSaving] = useState<'name' | 'username' | 'email' | null>(null)
+    [saving, setSaving] = useState<'name' | 'username' | 'email' | null>(null),
+    [feedbackSection, setFeedbackSection] = useState<'name' | 'username' | 'email' | null>(null)
   const nameDirty = name.trim() !== savedName.trim()
   const usernameDirty = username.trim().toLowerCase() !== (user?.username || '').toLowerCase()
   const emailDirty = email.trim().toLowerCase() !== savedEmail.trim().toLowerCase()
 
+  useEffect(() => {
+    const nextName = user?.display_name || ''
+    const nextUsername = user?.username || ''
+    const nextEmail = user?.email || ''
+    setSavedName(nextName)
+    setSavedEmail(nextEmail)
+    setName((prev) => (prev.trim() === savedName.trim() ? nextName : prev))
+    setUsername((prev) =>
+      prev.trim().toLowerCase() === (user?.username || '').toLowerCase() ? nextUsername : prev,
+    )
+    setEmail((prev) =>
+      prev.trim().toLowerCase() === savedEmail.trim().toLowerCase() ? nextEmail : prev,
+    )
+  }, [user?.display_name, user?.username, user?.email])
+
+  function renderSectionFeedback(section: 'name' | 'username' | 'email') {
+    if (feedbackSection !== section) return null
+    return (
+      <>
+        {error && (
+          <p role="alert" className="mt-2 text-sm text-destructive">
+            {error}
+          </p>
+        )}
+        {notice && (
+          <p role="status" className="mt-2 text-sm text-emerald-600 dark:text-emerald-400 font-medium">
+            {notice}
+          </p>
+        )}
+      </>
+    )
+  }
+
   async function save(kind: 'name' | 'username' | 'email') {
     if (busy || (kind === 'name' ? !nameDirty : kind === 'username' ? !usernameDirty : !emailDirty)) return
-    setSaving(kind)
-    setBusy(true)
+    setFeedbackSection(kind)
     setError('')
     setNotice('')
+
+    if (kind === 'name' && !name.trim()) {
+      setError(t('Display name is required.'))
+      return
+    }
+    if (kind === 'username') {
+      const cleanUser = username.trim()
+      if (!/^[a-zA-Z0-9._\-]{3,32}$/.test(cleanUser)) {
+        setError(t('Use 3–32 letters, numbers, dots, underscores or hyphens.'))
+        return
+      }
+      if (!password) {
+        setError(t('Current password is required to change your username.'))
+        return
+      }
+    }
+    if (kind === 'email') {
+      const cleanEmail = email.trim()
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        setError(t('Enter a valid email address.'))
+        return
+      }
+      if (!emailPassword) {
+        setError(t('Current password is required to change your email address.'))
+        return
+      }
+    }
+
+    setSaving(kind)
+    setBusy(true)
     try {
       if (kind === 'name')
         await apiFetch('/api/v1/profile', {
@@ -97,23 +162,20 @@ export function ProfileSettings() {
               : t('Akses penuh: mengelola tim staf, setelan model AI, koneksi aplikasi, dan operasional bisnis.')}
           </p>
         </div>
-        <span
-          className={`px-2.5 py-1 text-xs font-semibold rounded-full uppercase tracking-wider border shrink-0 ${
-            !isOwner
-              ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/30'
-              : 'bg-green-500/15 text-green-600 dark:text-green-400 border-green-500/30'
-          }`}
+        <Badge
+          variant={!isOwner ? 'info' : 'success'}
+          className="px-2.5 py-1 text-xs font-semibold uppercase tracking-wider shrink-0"
         >
           {!isOwner ? t('Member') : t('Owner')}
-        </span>
+        </Badge>
       </div>
 
-      {error && (
+      {error && !feedbackSection && (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
-      {notice && (
+      {notice && !feedbackSection && (
         <p role="status" className="text-sm text-emerald-600 dark:text-emerald-400 font-medium">
           {notice}
         </p>
@@ -121,6 +183,7 @@ export function ProfileSettings() {
 
       {/* 1. Profile & Display Name */}
       <form
+        noValidate
         onSubmit={(e) => {
           e.preventDefault()
           void save('name')
@@ -135,13 +198,13 @@ export function ProfileSettings() {
             icon={<User className="h-4 w-4 text-primary" />}
             control={
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full max-w-sm">
-                <input
+                <Input
                   id="profile-name"
-                  className="field-control text-xs flex-1"
+                  className="flex-1"
                   autoComplete="name"
                   maxLength={80}
                   value={name}
-                  onChange={(e) => { setName(e.target.value); setNotice('') }}
+                  onChange={(e) => { setName(e.target.value); setNotice(''); if (feedbackSection === 'name') setError('') }}
                   disabled={busy}
                 />
                 <button
@@ -155,10 +218,12 @@ export function ProfileSettings() {
             }
           />
         </GroupedSection>
+        {renderSectionFeedback('name')}
       </form>
 
       {/* 2. Sign-in Details (Username & Password) */}
       <form
+        noValidate
         onSubmit={(e) => {
           e.preventDefault()
           void save('username')
@@ -173,9 +238,9 @@ export function ProfileSettings() {
             icon={<Shield className="h-4 w-4 text-primary" />}
             control={
               <div className="w-full max-w-sm">
-                <input
+                <Input
                   id="profile-username"
-                  className="field-control text-xs w-full"
+                  className="w-full"
                   autoComplete="username"
                   value={username}
                   minLength={3}
@@ -183,7 +248,7 @@ export function ProfileSettings() {
                   pattern="[a-zA-Z0-9._\-]{3,32}"
                   required
                   disabled={busy}
-                  onChange={(e) => { setUsername(e.target.value); setNotice('') }}
+                  onChange={(e) => { setUsername(e.target.value); setNotice(''); if (feedbackSection === 'username') setError('') }}
                 />
               </div>
             }
@@ -194,15 +259,15 @@ export function ProfileSettings() {
               description={t('Required to authorize username changes.')}
               control={
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full max-w-sm">
-                  <input
+                  <Input
                     id="profile-current-password"
-                    className="field-control text-xs flex-1"
+                    className="flex-1"
                     type="password"
                     autoComplete="current-password"
                     required
                     value={password}
                     disabled={busy}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(e) => { setPassword(e.target.value); if (feedbackSection === 'username') setError('') }}
                   />
                   <button
                     type="submit"
@@ -230,10 +295,12 @@ export function ProfileSettings() {
             }
           />
         </GroupedSection>
+        {renderSectionFeedback('username')}
       </form>
 
       {/* 3. Email Address Form */}
       <form
+        noValidate
         onSubmit={(e) => {
           e.preventDefault()
           void save('email')
@@ -248,15 +315,15 @@ export function ProfileSettings() {
             icon={<Mail className="h-4 w-4 text-primary" />}
             control={
               <div className="w-full max-w-sm">
-                <input
+                <Input
                   id="profile-email"
                   type="email"
-                  className="field-control text-xs w-full"
+                  className="w-full"
                   autoComplete="email"
                   value={email}
                   required
                   disabled={busy}
-                  onChange={(e) => { setEmail(e.target.value); setNotice('') }}
+                  onChange={(e) => { setEmail(e.target.value); setNotice(''); if (feedbackSection === 'email') setError('') }}
                 />
               </div>
             }
@@ -266,15 +333,15 @@ export function ProfileSettings() {
             description={t('Required to authorize email address changes.')}
             control={
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full max-w-sm">
-                <input
+                <Input
                   id="profile-email-current-password"
-                  className="field-control text-xs flex-1"
+                  className="flex-1"
                   type="password"
                   autoComplete="current-password"
                   required={emailDirty}
                   value={emailPassword}
                   disabled={busy}
-                  onChange={(e) => setEmailPassword(e.target.value)}
+                  onChange={(e) => { setEmailPassword(e.target.value); if (feedbackSection === 'email') setError('') }}
                 />
                 <button
                   type="submit"
@@ -287,6 +354,7 @@ export function ProfileSettings() {
             }
           />
         </GroupedSection>
+        {renderSectionFeedback('email')}
       </form>
 
       {/* 4. Session & Sign Out */}

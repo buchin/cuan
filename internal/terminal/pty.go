@@ -179,7 +179,20 @@ func SpawnPTY(ctx context.Context, cfg PTYConfig) (*PTYProcess, error) {
 		return nil, fmt.Errorf("resolve canonical workdir %q: %w", cfg.WorkDir, err)
 	}
 
-	shellPath := FindShell(cfg.Shell)
+	shellPath := cfg.Shell
+	cmdArgs := cfg.Args
+	if shellPath == "" {
+		shellPath = FindShell("")
+		cmdArgs = []string{"-i"}
+	} else if fi, err := os.Stat(shellPath); err != nil || fi.IsDir() || (fi.Mode()&0111 == 0) {
+		// If custom executable is missing or not executable, look up in PATH or fall back to default shell without custom flags
+		if looked, err := exec.LookPath(shellPath); err == nil {
+			shellPath = looked
+		} else {
+			shellPath = FindShell("")
+			cmdArgs = []string{"-i"}
+		}
+	}
 	if shellPath == "" {
 		return nil, ErrShellNotFound
 	}
@@ -215,14 +228,17 @@ func SpawnPTY(ctx context.Context, cfg PTYConfig) (*PTYProcess, error) {
 		env = append(filtered, prefix+value)
 	}
 
-	cmd := exec.CommandContext(ctx, shellPath, cfg.Args...)
+	cmd := exec.CommandContext(ctx, shellPath, cmdArgs...)
 	cmd.Dir = canonicalDir
 	cmd.Env = env
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
 		}
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGINT)
+		_ = syscall.Kill(cmd.Process.Pid, syscall.SIGINT)
 		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		_ = syscall.Kill(cmd.Process.Pid, syscall.SIGTERM)
 		if err == syscall.ESRCH {
 			return os.ErrProcessDone
 		}
@@ -314,6 +330,30 @@ func (p *PTYProcess) Write(buf []byte) (int, error) {
 	return f.Write(buf)
 }
 
+// NudgeRepaint asks the foreground program to redraw its screen. It delivers
+// SIGWINCH without changing the window size.
+//
+// Replaying raw PTY bytes cannot reconstruct a full-screen TUI: those programs
+// draw with cursor addressing, so replaying an arbitrary slice of their stream
+// paints the text but loses the layout — boxes and borders disappear on reload.
+// The program has to repaint, and SIGWINCH is how it is asked to.
+func (p *PTYProcess) NudgeRepaint() error {
+	p.mu.Lock()
+	cmd := p.cmd
+	closed := p.closed || p.ptyFile == nil
+	p.mu.Unlock()
+
+	if closed || cmd == nil || cmd.Process == nil {
+		return ErrPTYClosed
+	}
+	// pty.StartWithSize makes the child a session leader, so its pid is also the
+	// process group id; signal the group so the TUI (not just the shell) repaints.
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGWINCH); err != nil && err != syscall.ESRCH {
+		return fmt.Errorf("pty nudge repaint: %w", err)
+	}
+	return nil
+}
+
 // SetSize updates the pseudo-terminal window dimensions and emits SIGWINCH.
 func (p *PTYProcess) SetSize(cols, rows uint16) error {
 	p.mu.Lock()
@@ -374,7 +414,12 @@ func (p *PTYProcess) Wait() error {
 	return p.waitErr
 }
 
-// Kill terminates the process group gracefully with SIGHUP/SIGTERM, followed by SIGKILL if required.
+// Done returns a channel that is closed when the process has exited.
+func (p *PTYProcess) Done() <-chan struct{} {
+	return p.waitDone
+}
+
+// Kill terminates the process group gracefully with SIGINT/SIGTERM, followed by SIGKILL if required.
 func (p *PTYProcess) Kill() error {
 	p.mu.Lock()
 	if p.closed {
@@ -388,9 +433,13 @@ func (p *PTYProcess) Kill() error {
 	ptyFile := p.ptyFile
 	p.mu.Unlock()
 
-	// 1. Signal process group SIGHUP
+	// 1. Signal process group with SIGINT and SIGTERM
 	if cmd != nil && cmd.Process != nil {
 		pid := cmd.Process.Pid
+		_ = syscall.Kill(-pid, syscall.SIGINT)
+		_ = cmd.Process.Signal(syscall.SIGINT)
+		_ = syscall.Kill(-pid, syscall.SIGTERM)
+		_ = cmd.Process.Signal(syscall.SIGTERM)
 		_ = syscall.Kill(-pid, syscall.SIGHUP)
 		_ = cmd.Process.Signal(syscall.SIGHUP)
 	}
@@ -416,21 +465,31 @@ func (p *PTYProcess) Kill() error {
 	return nil
 }
 
-// Only the fresh session/process group created by SpawnPTY is signalled. This
-// does not discover daemonized children that explicitly leave that group.
-func terminateOwnedPTYGroup(pid int) {
-	if pid <= 0 || syscall.Kill(-pid, 0) == syscall.ESRCH {
+// TerminateProcessGroup terminates an entire process group gracefully with SIGINT and SIGTERM,
+// escalating to SIGKILL if processes remain alive.
+func TerminateProcessGroup(pid int) {
+	if pid <= 0 {
 		return
 	}
+	if syscall.Kill(-pid, 0) == syscall.ESRCH && syscall.Kill(pid, 0) == syscall.ESRCH {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGINT)
+	_ = syscall.Kill(pid, syscall.SIGINT)
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	_ = syscall.Kill(pid, syscall.SIGTERM)
 	if waitPTYGroupExit(pid, 200*time.Millisecond) {
 		return
 	}
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
-	// Signal delivery is asynchronous. Give the owned group a bounded period to
-	// exit before the caller can release its execution slot. Orphan zombies may
-	// still await OS/PID1 reaping; they cannot continue task work.
+	_ = syscall.Kill(pid, syscall.SIGKILL)
 	waitPTYGroupExit(pid, 200*time.Millisecond)
+}
+
+// Only the fresh session/process group created by SpawnPTY is signalled. This
+// does not discover daemonized children that explicitly leave that group.
+func terminateOwnedPTYGroup(pid int) {
+	TerminateProcessGroup(pid)
 }
 
 func waitPTYGroupExit(pid int, timeout time.Duration) bool {
@@ -439,7 +498,7 @@ func waitPTYGroupExit(pid int, timeout time.Duration) bool {
 	poll := time.NewTicker(10 * time.Millisecond)
 	defer poll.Stop()
 	for {
-		if syscall.Kill(-pid, 0) == syscall.ESRCH {
+		if syscall.Kill(-pid, 0) == syscall.ESRCH && syscall.Kill(pid, 0) == syscall.ESRCH {
 			return true
 		}
 		select {
