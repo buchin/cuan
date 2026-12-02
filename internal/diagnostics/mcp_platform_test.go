@@ -2,8 +2,11 @@ package diagnostics
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -58,6 +61,7 @@ func TestPlatformMCPToolsList(t *testing.T) {
 		"list_tasks",
 		"get_task",
 		"update_task_status",
+		"merge_task_pr",
 		"create_task_draft",
 		"list_inbox_conversations",
 		"get_inbox_messages",
@@ -206,5 +210,42 @@ func TestInspectDatabaseQuerySafety(t *testing.T) {
 		if err == nil {
 			t.Errorf("expected error for mutation query %q, got nil", m)
 		}
+	}
+}
+
+func TestCuanClientApplyTaskAndMergePR(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/tasks/task_ok/apply":
+			if r.Method != http.MethodPost {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"applied": true,
+				"sha":     "sha_merged_001",
+				"message": "Perubahan berhasil diterapkan!",
+			})
+		case "/api/v1/tasks/task_conflict/apply":
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "merge conflict"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := &CuanClient{BaseURL: srv.URL, AuthToken: "owner-token", HTTPClient: srv.Client()}
+	res, err := client.ApplyTask(context.Background(), "task_ok")
+	if err != nil {
+		t.Fatalf("ApplyTask failed: %v", err)
+	}
+	if res["applied"] != true || res["sha"] != "sha_merged_001" {
+		t.Fatalf("unexpected ApplyTask result: %+v", res)
+	}
+
+	if _, err := client.ApplyTask(context.Background(), "task_conflict"); err == nil || !strings.Contains(err.Error(), "status 409") {
+		t.Fatalf("expected 409 error on conflict, got: %v", err)
 	}
 }

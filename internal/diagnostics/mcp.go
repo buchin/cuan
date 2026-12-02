@@ -351,6 +351,20 @@ var nativeMCPTools = []mcpToolDefinition{
 		},
 	},
 	{
+		Name:        "merge_task_pr",
+		Description: "Merge a verified task's GitHub pull request (or task branch) into the project's default branch using the connected GitHub account.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"task_id": map[string]any{
+					"type":        "string",
+					"description": "Task ID whose verified PR/branch should be merged to the default branch",
+				},
+			},
+			"required": []string{"task_id"},
+		},
+	},
+	{
 		Name:        "link_task_to_room",
 		Description: "Link an existing task to an inbox room (sets source_room_id) so task cards and completion updates appear in that conversation.",
 		InputSchema: map[string]any{
@@ -1090,7 +1104,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			filtered := make([]mcpToolDefinition, 0, len(nativeMCPTools))
 			for _, tool := range nativeMCPTools {
 				switch tool.Name {
-				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task":
+				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "merge_task_pr", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task":
 					continue
 				}
 				filtered = append(filtered, tool)
@@ -1268,6 +1282,9 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			summary, _ := callParams.Arguments["summary"].(string)
 			completeNote, _ := callParams.Arguments["complete_note"].(string)
 			toolResult, toolErr = UpdateTaskStatus(ctx, taskID, status, summary, completeNote)
+		case "merge_task_pr":
+			taskID, _ := callParams.Arguments["task_id"].(string)
+			toolResult, toolErr = MergeTaskPR(ctx, taskID)
 		case "create_task_draft":
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			title, _ := callParams.Arguments["title"].(string)

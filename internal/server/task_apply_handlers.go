@@ -52,6 +52,10 @@ func (s *Server) handleApplyTask(w http.ResponseWriter, r *http.Request) {
 		respondJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
+	if err := taskApplyVerificationGuard(taskDetail); err != nil {
+		respondJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if taskDetail.PRNumber <= 0 && taskDetail.BranchName == "" {
 		respondJSONError(w, http.StatusBadRequest, "This task has no pull request or task branch to apply")
 		return
@@ -59,7 +63,16 @@ func (s *Server) handleApplyTask(w http.ResponseWriter, r *http.Request) {
 
 	mergeResult, err := s.applyTaskInternal(r.Context(), taskDetail.ID, taskDetail.ProjectID, taskDetail.Title, taskDetail.Summary, taskDetail.BranchName, taskDetail.PRNumber)
 	if err != nil {
-		respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Gagal menerapkan perubahan: %v", err))
+		statusCode := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, git.ErrPRMergeConflict), errors.Is(err, git.ErrPRHeadMismatch):
+			statusCode = http.StatusConflict
+		case errors.Is(err, git.ErrPRPermissionDenied), errors.Is(err, project.ErrGitHubConnectionRequired):
+			statusCode = http.StatusForbidden
+		case errors.Is(err, git.ErrPRNotFound):
+			statusCode = http.StatusNotFound
+		}
+		respondJSONError(w, statusCode, fmt.Sprintf("Gagal menerapkan perubahan: %v", err))
 		return
 	}
 
@@ -150,6 +163,9 @@ func (s *Server) applyTaskInternal(ctx context.Context, taskID, projectID, title
 	if err := s.taskApplyDeployPermission(ctx, policy, projectID); err != nil {
 		return nil, err
 	}
+	if err := taskApplyVerificationGuard(detail); err != nil {
+		return nil, err
+	}
 	commitTitle := fmt.Sprintf("Apply Task %s: %s", taskID, title)
 	commitMessage := fmt.Sprintf("Applied via Cuan One-Click Apply.\n\nTask: %s\nSummary: %s", taskID, summary)
 
@@ -158,6 +174,9 @@ func (s *Server) applyTaskInternal(ctx context.Context, taskID, projectID, title
 		res, err := s.projectSvc.ApplyTaskPullRequest(ctx, projectID, prNumber, commitTitle, commitMessage, detail.CommitSHA)
 		if err == nil {
 			return res, nil
+		}
+		if errors.Is(err, git.ErrPRMergeConflict) || errors.Is(err, git.ErrPRPermissionDenied) || errors.Is(err, git.ErrPRNotFound) || errors.Is(err, git.ErrPRHeadMismatch) || errors.Is(err, project.ErrGitHubConnectionRequired) {
+			return nil, err
 		}
 		prErr = err
 		log.Printf("[applyTaskInternal] ApplyTaskPullRequest for task %s (PR #%d) failed: %v; attempting ApplyTaskBranch fallback", taskID, prNumber, err)
@@ -192,6 +211,22 @@ func (s *Server) applyTaskInternal(ctx context.Context, taskID, projectID, title
 	return nil, errors.New("neither pull request nor task branch is available")
 }
 
+func taskApplyVerificationGuard(detail *task.TaskDetailResponse) error {
+	if detail == nil {
+		return errors.New("task detail is required")
+	}
+	switch detail.Status {
+	case task.TaskStatusReview, task.TaskStatusDone:
+	default:
+		return fmt.Errorf("task must be in review or done status before merging (current status: %s)", detail.Status)
+	}
+	if detail.LatestAttempt != nil && detail.LatestAttempt.Status != task.AttemptStatusSucceeded {
+		return fmt.Errorf("latest task execution attempt has not succeeded (status: %s)", detail.LatestAttempt.Status)
+	}
+	return nil
+}
+
+// taskPublicationPolicy resolves the effective publication policy for a task.
 // The exact latest attempt supplies continuation restrictions. An unrelated
 // newer queued launch must neither remove nor add limits to the result applied.
 func (s *Server) taskPublicationPolicy(ctx context.Context, detail *task.TaskDetailResponse) (executionpolicy.PublicationPolicy, error) {
@@ -423,6 +458,75 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 	_, _ = s.taskSvc.UpdateTask(ctx, taskID, "system", autoUpdateReq)
 	s.triggerAutoDeploy(ctx, projectID, taskID)
 	return true
+}
+
+// autoMergeVerifiedTask merges a verified task PR/branch into the default branch
+// without triggering deployment (used when auto_deploy is disabled but allow_merge=true).
+func (s *Server) autoMergeVerifiedTask(ctx context.Context, taskID, projectID string) (bool, error) {
+	taskDetail, err := s.taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil || taskDetail == nil {
+		return false, err
+	}
+	if taskDetail.LatestAttempt == nil || taskDetail.LatestAttempt.Status != task.AttemptStatusSucceeded {
+		return false, errors.New("latest attempt not succeeded")
+	}
+	policy, err := s.taskPublicationPolicy(ctx, taskDetail)
+	if err != nil {
+		return false, err
+	}
+	if !policy.AllowMerge || policy.DenyPush || policy.ReadOnlyRepository {
+		return false, errors.New("task policy does not allow auto-merge")
+	}
+	if taskDetail.ExecutionCategory != "" && taskDetail.ExecutionCategory != task.ExecutionCategoryCode {
+		return false, errors.New("non-code task cannot be auto-merged")
+	}
+	if taskDetail.PRNumber <= 0 && taskDetail.BranchName == "" {
+		return false, errors.New("no pull request or task branch to merge")
+	}
+	if !releaseObjectID.MatchString(taskDetail.CommitSHA) {
+		return false, errors.New("valid commit SHA is required to merge")
+	}
+	mergeRes, err := s.applyTaskInternal(ctx, taskDetail.ID, taskDetail.ProjectID, taskDetail.Title, taskDetail.Summary, taskDetail.BranchName, taskDetail.PRNumber)
+	if err != nil {
+		const autoApplyFailMarker = "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis"
+		if !strings.Contains(taskDetail.CompleteNote, autoApplyFailMarker) || taskDetail.Status != task.TaskStatusReview {
+			reviewStatus := task.TaskStatusReview
+			req := task.UpdateTaskRequest{Status: &reviewStatus}
+			if !strings.Contains(taskDetail.CompleteNote, autoApplyFailMarker) {
+				failNote := taskDetail.CompleteNote
+				if failNote != "" {
+					failNote += "\n\n"
+				}
+				failNote += fmt.Sprintf("%s (%v). Hasil pekerjaan tetap tersimpan untuk ditinjau.", autoApplyFailMarker, err)
+				req.CompleteNote = &failNote
+			}
+			_, _ = s.taskSvc.UpdateTask(ctx, taskID, "system", req)
+		}
+		return false, err
+	}
+	appliedSHA := ""
+	if mergeRes != nil {
+		appliedSHA = mergeRes.SHA
+	}
+	note := taskDetail.CompleteNote
+	if !strings.Contains(note, "Perubahan telah berhasil diterapkan") {
+		if note != "" {
+			note += "\n\n"
+		}
+		if appliedSHA != "" {
+			note += fmt.Sprintf("🚀 Perubahan telah berhasil diterapkan (Commit %s).", appliedSHA)
+		} else {
+			note += "🚀 Perubahan telah berhasil diterapkan."
+		}
+	}
+	autoUpdateReq := task.UpdateTaskRequest{
+		CompleteNote: &note,
+	}
+	if appliedSHA != "" {
+		autoUpdateReq.CommitSHA = &appliedSHA
+	}
+	_, _ = s.taskSvc.UpdateTask(ctx, taskID, "system", autoUpdateReq)
+	return true, nil
 }
 
 func isInvestigationOrNonCodeText(texts ...string) bool {

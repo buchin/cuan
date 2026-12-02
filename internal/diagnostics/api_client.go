@@ -894,6 +894,26 @@ func (c *CuanClient) LinkTaskToRoom(ctx context.Context, taskID, roomID string) 
 	return res, nil
 }
 
+// ApplyTask merges a verified task's PR or task branch into the project's default branch.
+func (c *CuanClient) ApplyTask(ctx context.Context, taskID string) (map[string]any, error) {
+	endpoint := fmt.Sprintf("/api/v1/tasks/%s/apply", url.PathEscape(strings.TrimSpace(taskID)))
+	resp, err := c.doRequest(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("merge task PR: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("merge task PR failed (status %d): %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+	}
+	var res map[string]any
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
+		return nil, fmt.Errorf("unmarshal merge task PR result: %w", err)
+	}
+	return res, nil
+}
+
 // ListProjects queries projects from the Cuan API.
 func (c *CuanClient) ListProjects(ctx context.Context, limit int) ([]map[string]any, error) {
 	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/projects", nil)

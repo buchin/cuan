@@ -281,7 +281,23 @@ func TestStructuredPublicationContractOverridesTextHeuristics(t *testing.T) {
 
 	pushOnly := FormatContract(true, false, false) + "\nDeploy everything"
 	gotPO := FromInstructions(pushOnly)
-	if gotPO.ReadOnlyRepository || gotPO.DenyPush || !gotPO.DenyDeploy {
+	if gotPO.ReadOnlyRepository || gotPO.DenyPush || !gotPO.DenyDeploy || gotPO.AllowMerge {
 		t.Fatalf("allow_push=true allow_deploy=false failed: %+v", gotPO)
+	}
+
+	mergeAllowed := FormatContractWithMerge(true, false, false, true) + "\nSimple verified fix"
+	gotMerge := FromInstructions(mergeAllowed)
+	if gotMerge.ReadOnlyRepository || gotMerge.DenyPush || !gotMerge.DenyDeploy || !gotMerge.AllowMerge {
+		t.Fatalf("allow_merge=true failed: %+v", gotMerge)
+	}
+
+	mergeDeniedPush := FormatContractWithMerge(false, false, false, true)
+	if FromInstructions(mergeDeniedPush).AllowMerge {
+		t.Fatalf("allow_merge must be false when allow_push=false")
+	}
+
+	mergeReadOnly := FormatContractWithMerge(true, true, true, true)
+	if gotRO2 := FromInstructions(mergeReadOnly); gotRO2.AllowMerge || !gotRO2.DenyPush || !gotRO2.ReadOnlyRepository {
+		t.Fatalf("allow_merge must be false when read_only_repository=true: %+v", gotRO2)
 	}
 }
