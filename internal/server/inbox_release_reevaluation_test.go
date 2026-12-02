@@ -278,3 +278,37 @@ func TestRecoveryActivityIDsFitTheColumn(t *testing.T) {
 		t.Fatal("different causes must produce different activity ids")
 	}
 }
+
+// Three read-only scope failures plus one provider failure previously counted as
+// four business revisions, which permanently tripped the 3-attempt budget and
+// blocked the retry a fixed release would have allowed. Workspace faults must not
+// consume that budget.
+func TestReadOnlyScopeFailuresDoNotConsumeRevisionBudget(t *testing.T) {
+	exit := func(code int) *int { return &code }
+	finished := time.Now().UTC()
+	detail := &task.TaskDetailResponse{Task: task.Task{ID: "task_budget", Status: task.TaskStatusBlocked}}
+	for i := 0; i < 3; i++ {
+		detail.Attempts = append(detail.Attempts, &task.TaskAttempt{
+			ID:           "scope-" + string(rune('a'+i)),
+			Status:       task.AttemptStatusFailed,
+			ExitCode:     exit(0),
+			FinishedAt:   &finished,
+			ErrorMessage: "Read-only scope verification failed: repository state changed or could not be verified. Preserve existing work; do not repair unrelated tests or publish changes.",
+		})
+	}
+	detail.LatestAttempt = &task.TaskAttempt{
+		ID:           "provider",
+		Status:       task.AttemptStatusFailed,
+		ExitCode:     exit(1),
+		FinishedAt:   &finished,
+		ErrorMessage: `anthropic stream failed: Post "https://proxy.example.test/messages": dial tcp: lookup proxy.example.test: no such host`,
+	}
+	detail.Attempts = append(detail.Attempts, detail.LatestAttempt)
+
+	if got := taskRevisionAttemptCount(detail); got != 0 {
+		t.Fatalf("workspace faults must not count as business revisions, got %d", got)
+	}
+	if !task.ReadOnlyScopeStoppedVerification(detail.Attempts[0]) {
+		t.Fatal("the read-only scope failure must be recognised")
+	}
+}

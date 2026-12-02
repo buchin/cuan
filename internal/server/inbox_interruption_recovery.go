@@ -255,6 +255,17 @@ func taskRevisionAttemptCount(d *task.TaskDetailResponse) int {
 		if a.Status == task.AttemptStatusInterrupted || runner.IsInfraFault(a.Status, a.ErrorMessage, exitCode) || diagnosedStorageInterruption(d, a) {
 			continue
 		}
+		// A read-only audit that could not prove its own workspace unchanged is a
+		// runner/workspace fault. It says nothing about the quality of the answer,
+		// so it must not consume the owner's business revision budget.
+		if task.ReadOnlyScopeStoppedVerification(a) {
+			continue
+		}
+		// A provider transport/DNS failure stopped the run before any answer was
+		// produced, so it is infrastructure as well, not a business revision.
+		if task.TransportStoppedVerification(a) {
+			continue
+		}
 		count++
 	}
 	return count

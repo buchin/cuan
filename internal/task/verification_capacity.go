@@ -140,3 +140,20 @@ func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *
 	}
 	return ErrInvalidTaskInput
 }
+
+// ReadOnlyScopeStoppedVerification reports whether an attempt failed solely
+// because the read-only audit could not prove its own workspace was unchanged.
+//
+// That is a runner/workspace fault, not a business revision: the agent's answer
+// may have been perfectly good. Counting it against the revision budget is what
+// permanently locked two production audits after three attempts, when a later
+// release had already fixed the underlying cause.
+func ReadOnlyScopeStoppedVerification(a *TaskAttempt) bool {
+	if a == nil || a.Status != AttemptStatusFailed {
+		return false
+	}
+	if a.CancelRequested || a.CanceledAt != nil {
+		return false
+	}
+	return strings.HasPrefix(a.ErrorMessage, "Read-only scope verification failed:")
+}
