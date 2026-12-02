@@ -648,7 +648,7 @@ func safeInboxProviderFailure(ctxErr error, raw string) string {
 	// "provider could not reply": the pool then kept the broke brain as the
 	// healthy route instead of cooling it down and failing over.
 	creditFailure := isInboxCreditFailure(lower)
-	if strings.Contains(lower, "quota") || strings.Contains(lower, "429") || strings.Contains(lower, "resource_exhausted") || creditFailure {
+	if isInboxQuotaDiagnostic(raw) {
 		if dur, resetStr, ok := agent.ParseProviderQuotaResetDuration(raw); ok && dur > 0 {
 			return fmt.Sprintf("Provider quota is limited (Resets in %s). Your message is saved. Wait for the quota to reset; accounts will not be switched automatically.", resetStr)
 		}

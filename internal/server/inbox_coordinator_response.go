@@ -474,6 +474,32 @@ func sanitizeReplyText(text string) string {
 	return strings.TrimSpace(text)
 }
 
+func claimsTaskDelegatedWithoutAction(reply string) bool {
+	lower := strings.ToLower(reply)
+	for _, marker := range []string{
+		"ane udah lempar",
+		"ane sudah lempar",
+		"sudah ane lempar",
+		"saya sudah lempar",
+		"ane bikin task",
+		"ane buatkan task",
+		"saya buatkan task",
+		"saya buat task",
+		"sudah ane delegasikan",
+		"sudah saya delegasikan",
+		"ane delegasikan sekarang",
+		"saya delegasikan sekarang",
+		"i've delegated this",
+		"i have delegated this",
+		"i'm creating the task now",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func recoverCoordinatorReply(raw string, analysisRecovery bool) (string, string) {
 	output, failure := recoverCoordinatorReplyContent(raw, analysisRecovery)
 	// Lenient extraction is never authority to recover an application action.
@@ -655,7 +681,7 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 				}
 			}
 
-			if isExplicitChoicePrompt(textReply) {
+			if isExplicitChoicePrompt(textReply) || claimsTaskDelegatedWithoutAction(textReply) {
 				return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 			}
 			if isConfirmationQuestion(textReply) {
@@ -686,7 +712,7 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 							if analysisRecovery {
 								return extracted, ""
 							}
-							if isExplicitChoicePrompt(extracted) {
+							if isExplicitChoicePrompt(extracted) || claimsTaskDelegatedWithoutAction(extracted) {
 								return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 							}
 							if isConfirmationQuestion(extracted) {
@@ -728,7 +754,7 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 			}
 			return textReply, ""
 		}
-		if isExplicitChoicePrompt(textReply) {
+		if isExplicitChoicePrompt(textReply) || claimsTaskDelegatedWithoutAction(textReply) {
 			return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 		}
 		if isConfirmationQuestion(textReply) {

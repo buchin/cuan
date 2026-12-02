@@ -1158,7 +1158,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			break
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
 		pathVal, _ := callParams.Arguments["path"].(string)
@@ -1513,7 +1513,14 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 					}
 					break
 				}
-				toolResult = callResp
+				if callResp != nil {
+					resp.Result = map[string]any{
+						"content": callResp.Content,
+						"isError": callResp.IsError,
+					}
+					sendResponse(out, resp)
+					return
+				}
 				break
 			}
 			if !boundTaskSession() {

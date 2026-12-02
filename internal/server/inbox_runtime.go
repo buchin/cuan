@@ -480,7 +480,11 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 				name = names[u.Tool]
 			}
 			if name == "" {
-				name = "Tool"
+				if clean := cleanInboxToolName(u.Tool); clean != "" {
+					name = "MCP · " + clean
+				} else {
+					name = "Tool"
+				}
 			}
 			kind, label := "runtime_tool_started", "started"
 			if u.State == "DONE" {

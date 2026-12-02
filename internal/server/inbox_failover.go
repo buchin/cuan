@@ -542,6 +542,10 @@ func isInboxQuotaDiagnostic(raw string) bool {
 	return strings.Contains(lower, "quota") ||
 		strings.Contains(lower, "429") ||
 		strings.Contains(lower, "resource_exhausted") ||
+		strings.Contains(lower, "usage limit") ||
+		strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "rate_limit") ||
+		strings.Contains(lower, "too many requests") ||
 		isInboxCreditFailure(lower)
 }
 

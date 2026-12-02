@@ -1105,7 +1105,7 @@ func (s *Server) projectTerminalMCPEnv(ctx context.Context, ownerID, home string
 		"CUAN_AGENT_ID=" + termAgentID,
 	}
 	if ownerID != "" && s.authSvc != nil {
-		if token, err := s.authSvc.IssueEphemeralSession(ctx, ownerID, 12*time.Hour); err == nil && strings.TrimSpace(token) != "" {
+		if token, err := s.authSvc.IssueEphemeralSession(ctx, ownerID, 7*24*time.Hour); err == nil && strings.TrimSpace(token) != "" {
 			mcpEnv["CUAN_AUTH_TOKEN"] = token
 			out = append(out, "CUAN_AUTH_TOKEN="+token)
 		}

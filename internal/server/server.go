@@ -133,6 +133,8 @@ type Server struct {
 	taskProjectRepo             cuanDB.TaskProjectRepository
 	agentSessionStore           agent.SessionStore
 	mcpRegistry                 *mcp.Registry
+	mcpSyncMu                   sync.Mutex
+	syncedRemoteMCP             map[string]syncedRemoteMCPRecord
 	remoteMCPRepo               cuanDB.RemoteMCPConnectorRepository
 	agentSkillPermRepo          cuanDB.AgentSkillPermissionRepository
 	scheduler                   *scheduler.Scheduler

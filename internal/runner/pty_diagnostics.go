@@ -84,6 +84,9 @@ func (c *ptyDiagnosticCollector) Feed(chunk []byte) ([]string, string) {
 		"capacity available for model",
 		"high traffic right now",
 		"UNAVAILABLE (code 503)",
+		"reached your 5-hour usage limit",
+		"reached your usage limit",
+		"5-hour usage limit",
 	} {
 		if strings.Contains(probe, signal) {
 			quota = probe

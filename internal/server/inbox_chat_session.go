@@ -51,7 +51,7 @@ func (s *Server) prepareInboxChatSession(ctx context.Context, workspace, crmSnap
 		return "", noop, err
 	}
 
-	apiURL := "http://127.0.0.1:8080"
+	apiURL := s.localServerBaseURL()
 	if s.cfg != nil && strings.TrimSpace(s.cfg.RunnerServerURL) != "" {
 		apiURL = strings.TrimRight(strings.TrimSpace(s.cfg.RunnerServerURL), "/")
 	}

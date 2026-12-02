@@ -258,8 +258,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			chatSessionAttached = true
 			chatSessionReason = "attached"
 			if s.mcpRegistry != nil {
-				s.syncKnownAgentsToRegistry(ctx)
-				s.loadPersistedAgentSkillPermissions(ctx)
+				s.syncMCPRegistryState(ctx)
 				chatAgentID := "agent_cuan"
 				if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && strings.TrimSpace(trace.AgentID) != "" {
 					chatAgentID = trace.AgentID
@@ -419,9 +418,14 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		binary = "claude"
 		allowedClaudeTools := "Read,Glob,Grep"
 		if chatSession != "" {
-			allowedClaudeTools = "Read,Glob,Grep,mcp__cuan-inspect"
+			allowedClaudeTools = "Read,Glob,Grep,mcp__cuan-inspect__*"
 		}
-		args = []string{"-p", "--permission-mode", "plan", "--allowedTools", allowedClaudeTools, "--tools", allowedClaudeTools, "--output-format", "text", system}
+		if len(system) > agyMaxArgPromptBytes {
+			args = []string{"-p", "--permission-mode", "plan", "--allowedTools", allowedClaudeTools, "--tools", "Read,Glob,Grep", "--output-format", "text"}
+			agyStdin = system
+		} else {
+			args = []string{"-p", "--permission-mode", "plan", "--allowedTools", allowedClaudeTools, "--tools", "Read,Glob,Grep", "--output-format", "text", system}
+		}
 	case "codex":
 		binary = "codex"
 		args = []string{"exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", system}
@@ -502,7 +506,24 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		// --model/--add-dir (verified on v1.19.6 and v2.4.3). The brain's model
 		// and endpoint come from its profile via OPENCODE_CONFIG, not argv.
 		binary = "opencode"
-		args = []string{"run", system}
+		if len(system) > agyMaxArgPromptBytes {
+			if promptFile, pfErr := os.CreateTemp("", "cuan-opencode-prompt-*.txt"); pfErr == nil {
+				_, writeErr := promptFile.WriteString(system)
+				_ = promptFile.Close()
+				if writeErr == nil {
+					promptPath := promptFile.Name()
+					defer os.Remove(promptPath)
+					args = []string{"run", "--file", promptPath, "Read and follow all instructions and context in the attached prompt file completely."}
+				} else {
+					_ = os.Remove(promptFile.Name())
+					args = []string{"run", system}
+				}
+			} else {
+				args = []string{"run", system}
+			}
+		} else {
+			args = []string{"run", system}
+		}
 	default:
 		binary = normHarness
 	}

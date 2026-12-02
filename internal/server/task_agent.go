@@ -580,8 +580,7 @@ func (s *Server) handleTaskAgentRemoteMCPTools(w http.ResponseWriter, r *http.Re
 	if !ok {
 		return
 	}
-	s.syncKnownAgentsToRegistry(r.Context())
-	s.loadPersistedAgentSkillPermissions(r.Context())
+	s.syncMCPRegistryState(r.Context())
 	tools := s.MCPRegistry().ListRemoteMCPToolsForAgent(s.taskAgentGrantEffectiveID(g))
 	if tools == nil {
 		tools = []mcp.ToolDefinition{}
@@ -613,8 +612,7 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 		respondJSONError(w, http.StatusBadRequest, "tool name is required")
 		return
 	}
-	s.syncKnownAgentsToRegistry(r.Context())
-	s.loadPersistedAgentSkillPermissions(r.Context())
+	s.syncMCPRegistryState(r.Context())
 	resp, err := s.MCPRegistry().ExecuteRemoteMCPToolForAgent(r.Context(), s.taskAgentGrantEffectiveID(g), toolName, req.Arguments)
 	if err != nil {
 		if errors.Is(err, mcp.ErrPermissionDenied) {
