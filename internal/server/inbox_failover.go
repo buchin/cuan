@@ -406,14 +406,23 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				return "", failure
 			}
 			if !safe {
+				if step != nil {
+					step("failover_skipped", fmt.Sprintf("Provider %s failed after quota failover but attempt not replay-safe (hadQuota=%v routes=%d).", route.provider, hadQuotaFailure, len(routes)))
+				}
 				return "", failure
 			}
-			// When failover to a backup account fails with a non-quota error,// When failover to a backup account fails with a non-quota error,
+			// When failover to a backup account fails with a non-quota error,
 			// drop remaining routes for this same account so we don't repeat
 			// the same technical issue on different models of the same profile.
 			routes = filterOutAccountRoutes(routes, route.accountID)
 			if len(routes) > 0 {
+				if step != nil {
+					step("response_recovery", "This brain could not answer after quota failover. Trying another available brain.")
+				}
 				continue
+			}
+			if step != nil {
+				step("failover_exhausted", fmt.Sprintf("No alternate brain remained after %s failed post-quota.", route.provider))
 			}
 			return "", failure
 		}
