@@ -361,11 +361,6 @@ func (s *Server) sendBusinessFriendlyReviewNotification(ctx context.Context, tas
 	}
 }
 
-func isAutoApplyPublicationGapFinding(finding string) bool {
-	return strings.Contains(finding, "Bukti rilis hasil pekerjaan belum lengkap") ||
-		strings.Contains(finding, "Rilis hasil yang diperiksa belum tuntas")
-}
-
 // recoverPendingAutoApplyRelease retries auto-apply for tasks whose saved review
 // already verified the implementation and only flagged a pending release.
 func (s *Server) recoverPendingAutoApplyRelease(ctx context.Context, d *task.TaskDetailResponse) bool {
@@ -382,8 +377,7 @@ func (s *Server) recoverPendingAutoApplyRelease(ctx context.Context, d *task.Tas
 	if !found {
 		return false
 	}
-	pendingPublication := (latest.SourceReview == "pass" && latest.RemainingWork == "publication") ||
-		(latest.Decision == "revise" && (latest.RemainingWork == "publication" || latest.RemainingWork == "verification") && isAutoApplyPublicationGapFinding(latest.Finding))
+	pendingPublication := pendingPublicationFromAssessment(latest)
 	if !pendingPublication || s.projectSvc == nil || d.ProjectID == "" {
 		return false
 	}

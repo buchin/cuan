@@ -635,8 +635,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	decision = s.requirePublicationReview(ctx, d, decision)
 	decision = s.requireIndependentCodeReview(ctx, d, decision)
 	decision = s.requireIndependentArtifactReview(ctx, q, d, decision)
-	canAutoApplyPendingRelease := (decision.SourceReview == "pass" && decision.RemainingWork == "publication") ||
-		(decision.Decision == "revise" && (decision.RemainingWork == "publication" || decision.RemainingWork == "verification") && isAutoApplyPublicationGapFinding(decision.Finding))
+	canAutoApplyPendingRelease := pendingPublicationFromAssessment(decision)
 	if canAutoApplyPendingRelease {
 		if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
 			if requests, err := store.ListInboxRequests(ctx, d.SourceRoomID); err == nil && s.recoverNativeReleaseHandoff(ctx, d, requests) {
@@ -1003,5 +1002,3 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 	}
 	return content
 }
-
-

@@ -372,9 +372,9 @@ func managedSourceAdmissionRevision(commit string) string {
 
 func publicationGapFinding(observed *reviewPublication) string {
 	if observed != nil && observed.ResultCommitContained != nil && !*observed.ResultCommitContained && releaseObjectID.MatchString(observed.ObservedRelease) {
-		return "Rilis hasil yang diperiksa belum tuntas."
+		return publicationGapUncontained
 	}
-	return "Bukti rilis hasil pekerjaan belum lengkap."
+	return publicationGapIncomplete
 }
 
 var publicationJargonTerms = []string{
@@ -385,18 +385,23 @@ var publicationJargonTerms = []string{
 	"merge conflict",
 }
 
+// isPublicationGapText is deliberately broader than isPublicationGapFinding: it
+// also catches reviewer prose that talks about unpublished work, so the reply
+// gets sanitized instead of leaking release jargon. The two saved findings still
+// come from their canonical constants so a wording change cannot drift.
 func isPublicationGapText(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	if lower == "" {
 		return false
+	}
+	if isPublicationGapFinding(lower) {
+		return true
 	}
 	for _, term := range []string{
 		"belum berjalan di produksi",
 		"belum tayang",
 		"belum aktif di produksi",
 		"proses rilisnya belum tuntas",
-		"rilis hasil yang diperiksa belum tuntas",
-		"bukti rilis hasil pekerjaan belum lengkap",
 		"penayangannya masih tertahan",
 		"branch tugas",
 		"rilis aktif",
