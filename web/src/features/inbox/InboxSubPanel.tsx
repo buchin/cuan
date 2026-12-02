@@ -358,9 +358,10 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
             type={contact.type}
           />
 
-          {/* Overlaid Status Badge at Bottom-Right - Only when status is active, in-review, queued, or complete */}
-          {(isComplete || isWorking || hasReview || isQueued || hasTasks || (contact.type === 'customer' && contact.is_online === true)) && (
-            <span
+          {/* Overlaid status badge at bottom-right. Every row shows one: a
+              conversation with no tasks still has a state, and the badge is also
+              the only visible way to resolve it from this list. */}
+          <span
               role="button"
               tabIndex={0}
               onClick={async (e) => {
@@ -440,9 +441,21 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                   aria-label="Online"
                   title="Online"
                 />
-              ) : null}
+              ) : (
+                // Open conversation with no task yet: an empty dot reads as
+                // "not started" instead of leaving a blank corner. It uses the
+                // shared status-dot contract because this product deliberately
+                // squares every other radius (see index.css rounded-full rule).
+                <span
+                  className="status-dot m-0.5 h-2.5 w-2.5 border border-current bg-transparent opacity-45"
+                  data-status-dot="empty"
+                  data-task-empty=""
+                  aria-label={t('Unresolved')}
+                  title={statusTitle}
+                />
+              )}
             </span>
-          )}
+
         </div>
 
         {/* Content Body */}
