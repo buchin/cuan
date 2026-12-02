@@ -696,23 +696,39 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			}
 			if d.Status != task.TaskStatusDone {
 				if s.projectSvc != nil && d.ProjectID != "" && (d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) && (d.BranchName != "" || d.PRNumber > 0) && releaseObjectID.MatchString(d.CommitSHA) {
-					if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil && project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
-						observation := s.inboxReviewPublication(ctx, d)
-						hasDeployScript := project.EffectiveDeployScript(proj.Metadata, proj.LocalPath) != ""
-						unmergedDeployScript := hasDeployScript && !strings.Contains(d.CompleteNote, "Perubahan telah berhasil diterapkan") && extractNativeReleaseHandoffCommit(d.Activities) == ""
-						needsMerge := unmergedDeployScript || (observation != nil && observation.Required && !observation.Verified)
-						if needsMerge {
-							if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
-								return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](/tasks/" + d.ID + ")"
+					if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil {
+						if project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+							observation := s.inboxReviewPublication(ctx, d)
+							hasDeployScript := project.EffectiveDeployScript(proj.Metadata, proj.LocalPath) != ""
+							unmergedDeployScript := hasDeployScript && !strings.Contains(d.CompleteNote, "Perubahan telah berhasil diterapkan") && extractNativeReleaseHandoffCommit(d.Activities) == ""
+							needsMerge := unmergedDeployScript || (observation != nil && observation.Required && !observation.Verified)
+							if needsMerge {
+								if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
+									return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](/tasks/" + d.ID + ")"
+								}
+								reviewStatus := task.TaskStatusReview
+								if d.Status != task.TaskStatusReview {
+									_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus})
+								}
+								if d.SourceRoomID != "" {
+									s.publishInbox(d.SourceRoomID)
+								}
+								return "Perubahan sudah selesai dan lolos pengujian, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi.\n\n[View work](/tasks/" + d.ID + ")"
 							}
-							reviewStatus := task.TaskStatusReview
-							if d.Status != task.TaskStatusReview {
-								_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus})
+						} else if policy, pErr := s.taskPublicationPolicy(ctx, d); pErr == nil && policy.AllowMerge && !policy.DenyPush && !policy.ReadOnlyRepository && !strings.Contains(d.CompleteNote, "Perubahan telah berhasil diterapkan") {
+							if merged, mergeErr := s.autoMergeVerifiedTask(ctx, d.ID, d.ProjectID); !merged {
+								reviewStatus := task.TaskStatusReview
+								if d.Status != task.TaskStatusReview {
+									_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus})
+								}
+								if d.SourceRoomID != "" {
+									s.publishInbox(d.SourceRoomID)
+								}
+								return fmt.Sprintf("Perubahan sudah selesai dan lolos pengujian, tetapi penggabungan ke branch utama gagal: %v\n\n[View work](/tasks/%s)", mergeErr, d.ID)
 							}
-							if d.SourceRoomID != "" {
-								s.publishInbox(d.SourceRoomID)
+							if refreshed, rErr := s.taskSvc.GetTaskDetail(ctx, d.ID); rErr == nil && refreshed != nil {
+								completeNote = refreshed.CompleteNote
 							}
-							return "Perubahan sudah selesai dan lolos pengujian, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi.\n\n[View work](/tasks/" + d.ID + ")"
 						}
 					}
 				}

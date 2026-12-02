@@ -25,7 +25,13 @@ func (s *Service) ApplyTaskPullRequest(ctx context.Context, projectID string, pr
 	if err != nil {
 		return nil, fmt.Errorf("project not found: %w", err)
 	}
-	if p.RepoOwner == "" || p.RepoName == "" {
+	owner, repo := p.RepoOwner, p.RepoName
+	if (owner == "" || repo == "") && p.RepoURL != "" {
+		if parsedOwner, parsedRepo, parseErr := git.ParseGitHubURL(p.RepoURL); parseErr == nil {
+			owner, repo = parsedOwner, parsedRepo
+		}
+	}
+	if owner == "" || repo == "" {
 		return nil, errors.New("project does not have a GitHub repository connected")
 	}
 
@@ -38,8 +44,8 @@ func (s *Service) ApplyTaskPullRequest(ctx context.Context, projectID string, pr
 	}
 
 	result, err := s.gitClient.MergePullRequest(ctx, git.MergePullRequestRequest{
-		Owner:           p.RepoOwner,
-		Repo:            p.RepoName,
+		Owner:           owner,
+		Repo:            repo,
 		PullNumber:      prNumber,
 		CommitTitle:     title,
 		CommitMessage:   message,
@@ -53,7 +59,7 @@ func (s *Service) ApplyTaskPullRequest(ctx context.Context, projectID string, pr
 
 	// If local repository path exists, fetch remote updates to keep workspace fresh
 	if p.LocalPath != "" {
-		_ = s.gitClient.CloneOrFetch(ctx, p.RepoOwner, p.RepoName, token, p.LocalPath)
+		_ = s.gitClient.CloneOrFetch(ctx, owner, repo, token, p.LocalPath)
 	}
 
 	return result, nil

@@ -213,6 +213,22 @@ type ListTasksOptions struct {
 	Full      bool
 }
 
+// MergeTaskPR merges a verified task's GitHub PR (or task branch) into the project's default branch.
+func MergeTaskPR(ctx context.Context, taskID string) (any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil, fmt.Errorf("task_id is required")
+	}
+	client := GetCuanClient()
+	if client == nil || !client.IsConfigured() {
+		return nil, fmt.Errorf("Cuan connection is not configured; cannot merge task PR")
+	}
+	return client.ApplyTask(ctx, taskID)
+}
+
 // GetTaskOptions configures verbosity for GetTaskWithOptions.
 type GetTaskOptions struct {
 	Full bool

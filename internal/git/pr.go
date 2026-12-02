@@ -320,6 +320,17 @@ type MergePullRequestRequest struct {
 	Token           string `json:"token,omitempty"`
 }
 
+var (
+	// ErrPRMergeConflict indicates GitHub rejected the PR merge due to a merge conflict or non-mergeable state.
+	ErrPRMergeConflict = errors.New("pull request has a merge conflict or is not mergeable")
+	// ErrPRPermissionDenied indicates the GitHub token lacks permission to merge the pull request.
+	ErrPRPermissionDenied = errors.New("GitHub token does not have permission to merge this pull request")
+	// ErrPRNotFound indicates the pull request or repository was not found or the token lacks repository access.
+	ErrPRNotFound = errors.New("pull request or repository not found")
+	// ErrPRHeadMismatch indicates the PR head commit changed or the PR is already closed/merged.
+	ErrPRHeadMismatch = errors.New("pull request head commit changed or PR cannot be merged")
+)
+
 // MergePullRequestResult contains the details of the merge result.
 type MergePullRequestResult struct {
 	SHA     string `json:"sha"`
@@ -416,5 +427,16 @@ func (c *Client) mergePullRequestREST(ctx context.Context, req MergePullRequestR
 	if msg, ok := errResp["message"].(string); ok {
 		errMsg = fmt.Sprintf("status %d: %s", resp.StatusCode, msg)
 	}
-	return nil, fmt.Errorf("github api merge PR failed (%s)", errMsg)
+	switch resp.StatusCode {
+	case http.StatusMethodNotAllowed, http.StatusConflict:
+		return nil, fmt.Errorf("%w (%s)", ErrPRMergeConflict, errMsg)
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, fmt.Errorf("%w (%s)", ErrPRPermissionDenied, errMsg)
+	case http.StatusNotFound:
+		return nil, fmt.Errorf("%w (%s)", ErrPRNotFound, errMsg)
+	case http.StatusUnprocessableEntity:
+		return nil, fmt.Errorf("%w (%s)", ErrPRHeadMismatch, errMsg)
+	default:
+		return nil, fmt.Errorf("github api merge PR failed (%s)", errMsg)
+	}
 }

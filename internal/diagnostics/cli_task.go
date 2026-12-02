@@ -44,6 +44,8 @@ func RunTaskCLI(args []string, out, errOut io.Writer) int {
 		return runTaskGet(ctx, extraArgs, out, errOut)
 	case "update", "set":
 		return runTaskUpdate(ctx, extraArgs, out, errOut)
+	case "merge", "apply":
+		return runTaskMerge(ctx, extraArgs, out, errOut)
 	case "create", "draft", "new":
 		return runTaskCreate(ctx, extraArgs, out, errOut)
 	default:
@@ -126,6 +128,7 @@ Usage:
   cuan task cancel <task-id>
   cuan task steer <task-id> "guidance"
   cuan task update <task-id> --status doing [--summary "Plan"] [--complete-note "Evidence"] [--json]
+  cuan task merge <task-id> [--json]
   cuan task create --title "Title" --instructions "Scope" [--priority normal] [--project default] [--json]
 
 Subcommands:
@@ -141,6 +144,39 @@ Examples:
   cuan task get task_36ecce9be1f5
   cuan task update task_36ecce9be1f5 --status done --complete-note "Verified unit tests passed"
   cuan task create --title "Add OAuth2" --instructions "Integrate GitHub OAuth2 callback"`)
+}
+
+func runTaskMerge(ctx context.Context, args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("task merge", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	jsonFlag := fs.Bool("json", false, "Output in JSON format")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
+		fmt.Fprintln(errOut, "Usage: cuan task merge <task-id> [--json]")
+		return 2
+	}
+	res, err := MergeTaskPR(ctx, fs.Arg(0))
+	if err != nil {
+		fmt.Fprintf(errOut, "Error merging task PR: %v\n", err)
+		return 1
+	}
+	if *jsonFlag {
+		enc := json.NewEncoder(out)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+		return 0
+	}
+	if m, ok := res.(map[string]any); ok {
+		fmt.Fprintf(out, "Merged task %s (commit: %v)\n", fs.Arg(0), m["sha"])
+		return 0
+	}
+	fmt.Fprintf(out, "Merged task %s\n", fs.Arg(0))
+	return 0
 }
 
 func runTaskList(ctx context.Context, args []string, out, errOut io.Writer) int {
