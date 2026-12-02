@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/task"
@@ -21,6 +22,8 @@ func TestReleaseReEvaluationStreakResetsOnSuccess(t *testing.T) {
 			TaskID:       detail.ID,
 			ActivityType: releaseReEvaluationOutcome,
 			NewStatus:    outcome,
+			Message:      `{"cause":"interruption","release":"` + release + `"}`,
+			CreatedAt:    time.Now().UTC(),
 		})
 	}
 	s := &Server{}
@@ -50,11 +53,14 @@ func TestReleaseReEvaluationStreakResetsOnSuccess(t *testing.T) {
 func TestRecoveryBreakerIsPerCause(t *testing.T) {
 	detail := &task.TaskDetailResponse{Task: task.Task{ID: "task_percause"}}
 	for i := 0; i < recoveryBreakerLimit; i++ {
+		release := "rel" + string(rune('A'+i))
 		detail.Activities = append(detail.Activities, &task.TaskActivity{
-			ID:           recoveryOutcomeEventID(detail.ID, recoveryCausePublication, "rel"+string(rune('A'+i)), "failed"),
+			ID:           recoveryOutcomeEventID(detail.ID, recoveryCausePublication, release, "failed"),
 			TaskID:       detail.ID,
 			ActivityType: releaseReEvaluationOutcome,
 			NewStatus:    "failed",
+			Message:      `{"cause":"publication","release":"` + release + `"}`,
+			CreatedAt:    time.Now().UTC(),
 		})
 	}
 	s := &Server{}

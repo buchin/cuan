@@ -109,7 +109,7 @@ func TestAssessmentExhaustedMessageIsPostedOncePerAttempt(t *testing.T) {
 	}
 	posted := 0
 	for _, m := range messages {
-		if strings.Contains(m.Content, "assessment-exhausted:"+created.ID) {
+		if strings.Contains(m.Content, assessmentExhaustedEventID(created.ID, detail.LatestAttempt.ID)) {
 			posted++
 		}
 	}

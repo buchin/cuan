@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"sort"
@@ -28,7 +29,7 @@ const (
 )
 
 func recoveryOutcomeEventID(taskID string, cause inboxRecoveryCause, release, outcome string) string {
-	return "release-reeval-outcome:" + taskID + ":" + string(cause) + ":" + release + ":" + outcome
+	return taskActivityID("release-reeval-outcome", taskID, string(cause), release, outcome)
 }
 
 // recordReleaseReEvaluationOutcome stores the observed result so the breaker can
@@ -54,6 +55,10 @@ func (s *Server) recordReleaseReEvaluationOutcome(ctx context.Context, d *task.T
 		id := d.LatestAttempt.ID
 		attemptID = &id
 	}
+	payload, marshalErr := json.Marshal(recoveryReceipt{Cause: string(cause), Release: release, Outcome: outcome})
+	if marshalErr != nil {
+		return
+	}
 	_ = store.CreateActivity(ctx, &task.TaskActivity{
 		ID:           recoveryOutcomeEventID(d.ID, cause, release, outcome),
 		TaskID:       d.ID,
@@ -61,7 +66,7 @@ func (s *Server) recordReleaseReEvaluationOutcome(ctx context.Context, d *task.T
 		ActivityType: releaseReEvaluationOutcome,
 		Author:       "watchdog",
 		NewStatus:    outcome,
-		Message:      message,
+		Message:      string(payload) + "\n" + message,
 		CreatedAt:    time.Now().UTC(),
 	})
 }
@@ -74,7 +79,6 @@ func (s *Server) releaseReEvaluationStreak(d *task.TaskDetailResponse, cause inb
 	if d == nil {
 		return 0
 	}
-	prefix := "release-reeval-outcome:" + d.ID + ":" + string(cause) + ":"
 	type outcome struct {
 		release string
 		ok      bool
@@ -85,15 +89,14 @@ func (s *Server) releaseReEvaluationStreak(d *task.TaskDetailResponse, cause inb
 		if event == nil || event.ActivityType != releaseReEvaluationOutcome {
 			continue
 		}
-		if !strings.HasPrefix(event.ID, prefix) {
+		var receipt recoveryReceipt
+		if json.Unmarshal([]byte(firstLine(event.Message)), &receipt) != nil {
 			continue
 		}
-		rest := strings.TrimPrefix(event.ID, prefix)
-		idx := strings.LastIndex(rest, ":")
-		if idx <= 0 {
+		if receipt.Cause != string(cause) || receipt.Release == "" {
 			continue
 		}
-		events = append(events, outcome{release: rest[:idx], ok: event.NewStatus == "succeeded", at: event.CreatedAt})
+		events = append(events, outcome{release: receipt.Release, ok: event.NewStatus == "succeeded", at: event.CreatedAt})
 	}
 	sort.SliceStable(events, func(i, j int) bool { return events[i].at.Before(events[j].at) })
 
@@ -178,4 +181,13 @@ func newInternalAgentMessage(roomID, agentID, content string) *db.ProjectMessage
 		CreatedAt:  now,
 		UpdatedAt:  now,
 	}
+}
+
+// firstLine returns the first line of a message, where structured payloads are
+// stored so the human-readable explanation can follow on later lines.
+func firstLine(message string) string {
+	if idx := strings.IndexByte(message, '\n'); idx >= 0 {
+		return message[:idx]
+	}
+	return message
 }

@@ -17,7 +17,7 @@ import (
 const assessmentExhaustedActivity = "review_assessment_exhausted"
 
 func assessmentExhaustedEventID(taskID, attemptID string) string {
-	return "assessment-exhausted:" + taskID + ":" + attemptID
+	return taskActivityID("assessment-exhausted", taskID, attemptID)
 }
 
 // noteAssessmentExhausted writes the receipt once per attempt. It returns the
@@ -74,7 +74,7 @@ func (s *Server) notifyAssessmentExhausted(ctx context.Context, q db.InboxReques
 	if s.projectStudioRepo == nil || q.RoomID == "" || d == nil || d.LatestAttempt == nil {
 		return message
 	}
-	marker := "assessment-exhausted:" + d.ID + ":" + d.LatestAttempt.ID
+	marker := assessmentExhaustedEventID(d.ID, d.LatestAttempt.ID)
 	existing, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, q.RoomID)
 	if err == nil {
 		for _, m := range existing {

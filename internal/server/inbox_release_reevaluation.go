@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -26,12 +29,40 @@ const (
 	recoveryCauseUnclassified   inboxRecoveryCause = "unclassified"
 )
 
+// taskActivityID builds a deterministic activity id that fits the
+// VARCHAR(64) primary key on task_activities. Concatenating task, cause and
+// release overflows that column, and a rejected insert silently disables the
+// bound it was meant to record. A truncated digest keeps the id stable for the
+// same inputs without relying on its length.
+func taskActivityID(prefix string, parts ...string) string {
+	h := sha256.New()
+	for _, part := range parts {
+		h.Write([]byte(part))
+		h.Write([]byte{0})
+	}
+	sum := hex.EncodeToString(h.Sum(nil))[:24]
+	id := prefix + ":" + sum
+	if len(id) > 64 {
+		return id[:64]
+	}
+	return id
+}
+
+// recoveryReceipt is the recorded evidence for one re-evaluation attempt. Release
+// and cause live in the payload, not in the activity id, because the id column is
+// too small to carry them.
+type recoveryReceipt struct {
+	Cause   string `json:"cause"`
+	Release string `json:"release"`
+	Outcome string `json:"outcome,omitempty"`
+}
+
 // recoveryCauseEventID is the deterministic activity id that records that this
 // exact (task, cause, release) was already attempted. It is the persistent
 // replacement for the in-process watchdog cooldown, which is lost on every
 // restart — precisely when a new release lands.
 func recoveryCauseEventID(taskID string, cause inboxRecoveryCause, release string) string {
-	return "release-reeval:" + taskID + ":" + string(cause) + ":" + release
+	return taskActivityID("release-reeval", taskID, string(cause), release)
 }
 
 // classifyInboxRecoveryCause decides whether a blocked task may be retried
@@ -135,12 +166,17 @@ func (s *Server) releaseReEvaluationAttempted(ctx context.Context, d *task.TaskD
 	if d == nil || release == "" {
 		return false
 	}
-	target := recoveryCauseEventID(d.ID, cause, release)
 	for _, event := range d.Activities {
-		if event == nil {
+		if event == nil || event.ActivityType != "release_reevaluation" {
 			continue
 		}
-		if event.ID == target && event.ActivityType == "release_reevaluation" {
+		var receipt recoveryReceipt
+		if json.Unmarshal([]byte(event.Message), &receipt) != nil {
+			// Legacy plain-text receipts cannot prove which release they belong to,
+			// so they never satisfy the bound for a specific release.
+			continue
+		}
+		if receipt.Cause == string(cause) && receipt.Release == release {
 			return true
 		}
 	}
@@ -163,6 +199,10 @@ func (s *Server) recordReleaseReEvaluation(ctx context.Context, d *task.TaskDeta
 		id := d.LatestAttempt.ID
 		attemptID = &id
 	}
+	payload, marshalErr := json.Marshal(recoveryReceipt{Cause: string(cause), Release: release})
+	if marshalErr != nil {
+		return
+	}
 	_ = store.CreateActivity(ctx, &task.TaskActivity{
 		ID:           recoveryCauseEventID(d.ID, cause, release),
 		TaskID:       d.ID,
@@ -170,7 +210,7 @@ func (s *Server) recordReleaseReEvaluation(ctx context.Context, d *task.TaskDeta
 		ActivityType: "release_reevaluation",
 		Author:       "watchdog",
 		NewStatus:    "ready",
-		Message:      "Re-evaluating this blocked task because the platform release changed (" + string(cause) + " at " + release + "). Recorded once per task, cause and release.",
+		Message:      string(payload),
 		CreatedAt:    time.Now().UTC(),
 	})
 }

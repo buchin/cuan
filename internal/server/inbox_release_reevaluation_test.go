@@ -252,3 +252,29 @@ func TestReleaseSweepActsOncePerRelease(t *testing.T) {
 		t.Fatalf("a new release must be allowed one more re-evaluation, got %d", got)
 	}
 }
+
+// task_activities.id is VARCHAR(64). A longer id is rejected by the database, and
+// a silently rejected receipt disables the once-per-release bound entirely — the
+// exact failure observed in production.
+func TestRecoveryActivityIDsFitTheColumn(t *testing.T) {
+	taskID := "msg_84d73fa3-7cfb-4ab5-9937-c7b4d32d0a0d"
+	release := "54aa4a961e889e268c5db6b7de80fc32bb900a7b"
+	for _, id := range []string{
+		recoveryCauseEventID(taskID, recoveryCauseInterruption, release),
+		recoveryOutcomeEventID(taskID, recoveryCauseInterruption, release, "failed"),
+		assessmentExhaustedEventID(taskID, "att_a5c5e5a301b831daac82dc13cf187a57"),
+	} {
+		if len(id) > 64 {
+			t.Fatalf("activity id %q is %d chars, the column allows 64", id, len(id))
+		}
+		if id == "" {
+			t.Fatal("activity id must not be empty")
+		}
+	}
+	// Different inputs must not collide.
+	a := recoveryCauseEventID(taskID, recoveryCauseInterruption, release)
+	b := recoveryCauseEventID(taskID, recoveryCausePublication, release)
+	if a == b {
+		t.Fatal("different causes must produce different activity ids")
+	}
+}
