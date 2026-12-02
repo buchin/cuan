@@ -171,6 +171,25 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		} else if t.ProjectID != "" {
 			workingDir = filepath.Join("data", "projects", t.ProjectID)
 		}
+		// A read-only task must prove the repository did not change, but a shared
+		// operational checkout is written by other actors (dependency installs,
+		// builds, concurrent tasks). Fingerprinting that directory fails for
+		// reasons the audit never caused, which is how two production audits were
+		// failed three times in a row. Give the audit its own private snapshot of
+		// the exact commit so the baseline it reports is about its own workspace.
+		readOnlyPolicy := executionpolicy.FromInstructions(t.Instructions).Restrict(claim.PublicationLimits)
+		if readOnlyPolicy.ReadOnlyRepository && r.gitClient != nil && workingDir != "" && git.HasGitDir(workingDir) {
+			if head, headErr := r.gitClient.SnapshotHead(ctx, workingDir); headErr == nil && head != "" {
+				snapshotDir := git.VerificationWorkspacePath(r.cfg.WorkspacesDir, t.ID, head)
+				if prepared, prepErr := r.gitClient.PrepareVerificationSnapshot(ctx, workingDir, snapshotDir, head, head); prepErr == nil && prepared != "" {
+					workingDir = prepared
+					r.streamLogLine(ctx, att.ID, "system", "Read-only audit runs in a private snapshot of "+head[:12]+" so unrelated writes cannot fail its scope check.")
+				} else if prepErr != nil {
+					// Never fall back to the shared checkout: that is the defect.
+					err = fmt.Errorf("read-only audit snapshot could not be prepared: %w", prepErr)
+				}
+			}
+		}
 		r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Lane %s: menggunakan direktori operasional '%s' tanpa checkout git branch baru.", lane, workingDir))
 	}
 

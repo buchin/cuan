@@ -407,3 +407,25 @@ func (c *Client) CommittedPathsChanged(parent context.Context, root, source, tar
 	}
 	return false, nil
 }
+
+// HasGitDir reports whether path is a Git work tree root. A read-only audit may
+// only be moved into a snapshot when there is a real repository to snapshot.
+func HasGitDir(path string) bool {
+	if path == "" {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
+		return false
+	}
+	return true
+}
+
+// SnapshotHead resolves the commit a work tree currently has checked out. It is
+// used to give a read-only audit its own snapshot of that exact commit.
+func (c *Client) SnapshotHead(ctx context.Context, root string) (string, error) {
+	raw, err := c.snapshotGit(ctx, root, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
