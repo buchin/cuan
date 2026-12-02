@@ -4,8 +4,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -959,6 +963,29 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 }
 
+var (
+	inboxChatAgentIDMu  sync.RWMutex
+	inboxChatAgentIDVal string
+)
+
+func setActiveInboxChatAgentID(agentID string) string {
+	inboxChatAgentIDMu.Lock()
+	defer inboxChatAgentIDMu.Unlock()
+	prev := inboxChatAgentIDVal
+	inboxChatAgentIDVal = strings.TrimSpace(agentID)
+	return prev
+}
+
+func activeMCPAgentID() string {
+	inboxChatAgentIDMu.RLock()
+	id := inboxChatAgentIDVal
+	inboxChatAgentIDMu.RUnlock()
+	if id != "" {
+		return id
+	}
+	return strings.TrimSpace(os.Getenv("CUAN_AGENT_ID"))
+}
+
 // RunMCP implements a Stdio MCP (Model Context Protocol) JSON-RPC 2.0 server.
 func RunMCP(in io.Reader, out io.Writer, errOut io.Writer) int {
 	return runMCP(in, out, errOut, handleMCPRequest)
@@ -1065,9 +1092,27 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 				filtered = append(filtered, tool)
 			}
 			tools = append(filtered, taskSessionMCPTools...)
+			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			remoteTools, err := listTaskSessionRemoteMCPTools(listCtx)
+			listCancel()
+			if err == nil && len(remoteTools) > 0 {
+				existing := make(map[string]bool, len(tools))
+				for _, t := range tools {
+					existing[t.Name] = true
+				}
+				for _, rt := range remoteTools {
+					if !existing[rt.Name] {
+						tools = append(tools, mcpToolDefinition{
+							Name:        rt.Name,
+							Description: rt.Description,
+							InputSchema: rt.InputSchema,
+						})
+					}
+				}
+			}
 		} else if client := GetCuanClient(); client != nil && client.IsConfigured() {
 			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			remoteTools, err := client.ListRemoteMCPTools(listCtx)
+			remoteTools, err := client.ListRemoteMCPToolsForAgent(listCtx, activeMCPAgentID())
 			listCancel()
 			if err == nil && len(remoteTools) > 0 {
 				existing := make(map[string]bool, len(tools))
@@ -1458,9 +1503,22 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			toolResult, toolErr = GetCuanClient().RotateProjectTerminalGitToken(ctx, projectID)
 		default:
+			if boundTaskSession() {
+				callResp, callErr := executeTaskSessionRemoteMCPTool(ctx, callParams.Name, callParams.Arguments)
+				if callErr != nil {
+					if errors.Is(callErr, errRemoteMCPToolNotFound) {
+						toolErr = fmt.Errorf("Unknown tool: %s", callParams.Name)
+					} else {
+						toolErr = callErr
+					}
+					break
+				}
+				toolResult = callResp
+				break
+			}
 			if !boundTaskSession() {
 				if client := GetCuanClient(); client != nil && client.IsConfigured() {
-					callResp, callErr := client.ExecuteRemoteMCPTool(ctx, callParams.Name, callParams.Arguments)
+					callResp, callErr := client.ExecuteRemoteMCPToolForAgent(ctx, activeMCPAgentID(), callParams.Name, callParams.Arguments)
 					if callErr == nil && callResp != nil {
 						resp.Result = map[string]any{
 							"content": callResp.Content,

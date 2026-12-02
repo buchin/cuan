@@ -220,20 +220,36 @@ func (s *Server) inboxActiveProjectAndTaskContext(ctx context.Context, q db.Inbo
 
 	if s.taskSvc != nil {
 		var tasks []*task.TaskItemResponse
+		seenTaskIDs := make(map[string]bool)
 		if tasksResp, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: q.RoomID}); err == nil {
-			tasks = tasksResp
+			for _, t := range tasksResp {
+				if t != nil && !seenTaskIDs[t.ID] {
+					seenTaskIDs[t.ID] = true
+					tasks = append(tasks, t)
+				}
+			}
 		}
-		if len(tasks) == 0 && boundProjectID != "" {
+		if len(tasks) < 8 && boundProjectID != "" {
 			if tasksResp, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: boundProjectID}); err == nil {
-				tasks = tasksResp
+				for _, t := range tasksResp {
+					if t != nil && !seenTaskIDs[t.ID] {
+						seenTaskIDs[t.ID] = true
+						tasks = append(tasks, t)
+					}
+				}
 			}
 		}
 		if len(tasks) > 0 {
 			sort.SliceStable(tasks, func(i, j int) bool {
+				iOpen := tasks[i].Status != task.TaskStatusDone && tasks[i].Status != task.TaskStatusCancelled
+				jOpen := tasks[j].Status != task.TaskStatusDone && tasks[j].Status != task.TaskStatusCancelled
+				if iOpen != jOpen {
+					return iOpen
+				}
 				return tasks[i].CreatedAt.After(tasks[j].CreatedAt)
 			})
 			b.WriteString("\n## Recent Tasks in this Room / Project\n")
-			limit := 3
+			limit := 10
 			if len(tasks) < limit {
 				limit = len(tasks)
 			}

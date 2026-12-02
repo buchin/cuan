@@ -1096,8 +1096,20 @@ func (c *CuanClient) ListApps(ctx context.Context) (map[string]any, error) {
 }
 
 // ListRemoteMCPTools lists active tools from connected custom Remote MCP servers.
+// If CUAN_AGENT_ID is configured in the environment, listing is filtered to that agent's
+// permitted skills.
 func (c *CuanClient) ListRemoteMCPTools(ctx context.Context) ([]mcp.ToolDefinition, error) {
-	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/mcp/remote-tools", nil)
+	return c.ListRemoteMCPToolsForAgent(ctx, strings.TrimSpace(os.Getenv("CUAN_AGENT_ID")))
+}
+
+// ListRemoteMCPToolsForAgent lists active remote MCP tools permitted for agentID
+// (or all connected remote tools when agentID is empty).
+func (c *CuanClient) ListRemoteMCPToolsForAgent(ctx context.Context, agentID string) ([]mcp.ToolDefinition, error) {
+	endpoint := "/api/v1/mcp/remote-tools"
+	if normAgent := mcp.NormalizeSkillAgentID(agentID); normAgent != "" {
+		endpoint += "?agent_id=" + url.QueryEscape(normAgent)
+	}
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("list remote mcp tools: %w", err)
 	}
@@ -1117,9 +1129,17 @@ func (c *CuanClient) ListRemoteMCPTools(ctx context.Context) ([]mcp.ToolDefiniti
 
 // ExecuteRemoteMCPTool invokes a tool on a connected custom Remote MCP server.
 func (c *CuanClient) ExecuteRemoteMCPTool(ctx context.Context, name string, args map[string]any) (*mcp.ToolCallResponse, error) {
+	return c.ExecuteRemoteMCPToolForAgent(ctx, strings.TrimSpace(os.Getenv("CUAN_AGENT_ID")), name, args)
+}
+
+// ExecuteRemoteMCPToolForAgent invokes a remote MCP tool scoped by agentID permissions.
+func (c *CuanClient) ExecuteRemoteMCPToolForAgent(ctx context.Context, agentID, name string, args map[string]any) (*mcp.ToolCallResponse, error) {
 	payload := map[string]any{
 		"name":      name,
 		"arguments": args,
+	}
+	if normAgent := mcp.NormalizeSkillAgentID(agentID); normAgent != "" {
+		payload["agent_id"] = normAgent
 	}
 	resp, err := c.doRequest(ctx, http.MethodPost, "/api/v1/mcp/remote-tools/call", payload)
 	if err != nil {
@@ -1149,7 +1169,11 @@ func (c *CuanClient) ListSkills(ctx context.Context) (map[string]any, error) {
 
 // ToggleAgentSkill toggles a skill for an agent via the running Cuan server.
 func (c *CuanClient) ToggleAgentSkill(ctx context.Context, agentID, skillID string, enabled bool) (map[string]any, error) {
-	endpoint := fmt.Sprintf("/api/v1/agents/%s/skills", url.PathEscape(NormalizeAgentAlias(agentID)))
+	targetAgent := mcp.NormalizeSkillAgentID(agentID)
+	if targetAgent == "" {
+		targetAgent = "agent_cuan"
+	}
+	endpoint := fmt.Sprintf("/api/v1/agents/%s/skills", url.PathEscape(targetAgent))
 	payload := map[string]any{
 		"skills": []map[string]any{{"skill_id": skillID, "enabled": enabled}},
 	}

@@ -225,12 +225,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	chatSession := ""
 	chatSessionAttached := false
 	chatSessionReason := "mode_not_applicable"
-	if normHarness != "" && normHarness != "agy" && normHarness != "antigravity" {
-		// The live MCP chat session is attached through AGY's MCP config only.
-		// A different harness still gets the read-only snapshot below, so this
-		// states a real limitation instead of silently dropping all context.
-		chatSessionReason = "unsupported_harness"
-	}
+	var allowedRemoteTools map[string]bool
 	if coordinator && !regenerate && !proposalDecision && !reconcileRetry && !analysisRecovery && !directCoordinator && !formatRepair {
 		snapshotPath, cleanup, setupErr := s.prepareInboxCRMSnapshot(ctx)
 		if setupErr != nil {
@@ -239,34 +234,43 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		defer cleanup()
 		crmSnapshot = snapshotPath
 
-		// The MCP chat session is bound to AGY's MCP configuration; only that
-		// harness can consume it. Other brains use the snapshot above.
-		if normHarness != "" && normHarness != "agy" && normHarness != "antigravity" {
-			chatSessionReason = "unsupported_harness"
+		chatSessionPath, chatCleanup, chatErr := s.prepareInboxChatSession(ctx, workspace, crmSnapshot)
+		if chatErr != nil {
+			chatSessionReason = "session_prepare_failed"
+			trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
+			log.Printf("inbox chat session prepare failed room=%s request=%s err=%v", trace.RoomID, trace.RequestID, chatErr)
+			if step != nil {
+				step("chat_session", fmt.Sprintf("Authenticated chat MCP session could not be prepared (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
+			}
+		} else if chatSessionPath == "" {
+			chatSessionReason = diagnoseInboxChatSessionPrereqs(ctx, s.authSvc != nil)
+			if chatSessionReason == "" {
+				chatSessionReason = "unknown"
+			}
+			trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
+			log.Printf("inbox chat session skipped room=%s request=%s reason=%s", trace.RoomID, trace.RequestID, chatSessionReason)
+			if step != nil {
+				step("chat_session", fmt.Sprintf("Authenticated chat MCP session skipped (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
+			}
 		} else {
-			chatSessionPath, chatCleanup, chatErr := s.prepareInboxChatSession(ctx, workspace, crmSnapshot)
-			if chatErr != nil {
-				chatSessionReason = "session_prepare_failed"
-				trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
-				log.Printf("inbox chat session prepare failed room=%s request=%s err=%v", trace.RoomID, trace.RequestID, chatErr)
-				if step != nil {
-					step("chat_session", fmt.Sprintf("Authenticated chat MCP session could not be prepared (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
+			defer chatCleanup()
+			chatSession = chatSessionPath
+			chatSessionAttached = true
+			chatSessionReason = "attached"
+			if s.mcpRegistry != nil {
+				s.syncKnownAgentsToRegistry(ctx)
+				s.loadPersistedAgentSkillPermissions(ctx)
+				chatAgentID := "agent_cuan"
+				if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && strings.TrimSpace(trace.AgentID) != "" {
+					chatAgentID = trace.AgentID
 				}
-			} else if chatSessionPath == "" {
-				chatSessionReason = diagnoseInboxChatSessionPrereqs(ctx, s.authSvc != nil)
-				if chatSessionReason == "" {
-					chatSessionReason = "unknown"
+				remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgent(chatAgentID)
+				if len(remoteTools) > 0 {
+					allowedRemoteTools = make(map[string]bool, len(remoteTools))
+					for _, rt := range remoteTools {
+						allowedRemoteTools[rt.Name] = true
+					}
 				}
-				trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
-				log.Printf("inbox chat session skipped room=%s request=%s reason=%s", trace.RoomID, trace.RequestID, chatSessionReason)
-				if step != nil {
-					step("chat_session", fmt.Sprintf("Authenticated chat MCP session skipped (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
-				}
-			} else {
-				defer chatCleanup()
-				chatSession = chatSessionPath
-				chatSessionAttached = true
-				chatSessionReason = "attached"
 			}
 		}
 	}
@@ -327,7 +331,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	}
 	if coordinator {
 		if chatSession != "" {
-			system += "\nCuan workspace MCP tools are available on cuan-inspect for this authenticated session (including list_inbox_conversations, get_inbox_messages, list_tasks, get_task, list_projects, get_project, list_contacts, get_contact, and all other Cuan MCP tools scoped to this workspace). Use them when you need live Cuan state beyond the injected snapshot; get_contact accepts current for the contact bound to this conversation. Never ask for an Owner API token or attempt to configure a global Cuan connection.\n"
+			system += "\nCuan workspace MCP tools are available on cuan-inspect for this authenticated session (including list_inbox_conversations, get_inbox_messages, list_tasks, get_task, list_projects, get_project, list_contacts, get_contact, plus any external/remote MCP connector tools permitted for this agent). Use them when you need live Cuan state or external MCP actions beyond the injected snapshot; get_contact accepts current for the contact bound to this conversation. Never ask for an Owner API token or attempt to configure a global Cuan connection.\n"
 		} else if !reconcileRetry && !directCoordinator && !formatRepair {
 			system += "\nCuan platform state is supplied by the backend in this request context. Account/workspace MCP servers are unavailable in chat. Use the supplied task/room/project evidence and validated coordinator actions; never ask for an Owner API token or attempt to configure a global Cuan connection. Missing snapshot evidence is uncertainty, not proof of absence.\n"
 		}
@@ -391,7 +395,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				}
 				step("response_contract", diagnostic)
 			}
-			if alreadyRepaired || normHarness == "commandcode" {
+			if alreadyRepaired {
 				if reconcileRetry {
 					return "", "The retry response could not be validated. Your original request is saved; no new execution was started."
 				}
@@ -413,7 +417,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	switch normHarness {
 	case "claude":
 		binary = "claude"
-		args = []string{"-p", "--permission-mode", "plan", "--allowedTools", "Read,Glob,Grep", "--tools", "Read,Glob,Grep", "--output-format", "text", system}
+		allowedClaudeTools := "Read,Glob,Grep"
+		if chatSession != "" {
+			allowedClaudeTools = "Read,Glob,Grep,mcp__cuan-inspect"
+		}
+		args = []string{"-p", "--permission-mode", "plan", "--allowedTools", allowedClaudeTools, "--tools", allowedClaudeTools, "--output-format", "text", system}
 	case "codex":
 		binary = "codex"
 		args = []string{"exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", system}
@@ -472,6 +480,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	case "commandcode":
 		binary = "commandcode"
 		args = []string{"-p", system, "--output-format", "text", "--permission-mode", "plan", "--trust", "--no-session"}
+		if chatSession != "" {
+			args = append(args, "--tools-all")
+		}
 		if model, _ := ctx.Value(inboxModelKey{}).(string); model != "" && model != "commandcode-default" && model != "default" {
 			args = append(args, "-m", model)
 		}
@@ -728,6 +739,17 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 	}
 
+	if binary != "agy" && binary != "antigravity" && chatSessionAttached && chatSession != "" {
+		overlayCleanup, overlayEnv, overlayArgs, overlayErr := prepareInboxNonAgyMCPOverlay(binary, home, chatSession, profileEnv, args)
+		if overlayErr != nil {
+			log.Printf("inbox chat MCP overlay skipped binary=%s err=%v", binary, overlayErr)
+		} else {
+			defer overlayCleanup()
+			profileEnv = overlayEnv
+			args = overlayArgs
+		}
+	}
+
 	if binary == "agy" {
 		path, args, err = sandboxInboxCommandWithChat(path, args, profileEnv, home, executionWorkspace, attachmentPaths, crmSnapshot, chatSession)
 		if err == nil {
@@ -798,6 +820,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			inspectionBatchFactor: getChatInspectionBatchFactor(),
 			disallowTools:         (directCoordinator && len(attachmentPaths) == 0) || formatRepair || (snapshotReview && len(attachmentPaths) == 0),
 			attachmentOnlyTools:   directCoordinator && len(attachmentPaths) > 0,
+			allowedTools:          allowedRemoteTools,
 			cancel: func() {
 				if cmd.Cancel != nil {
 					_ = cmd.Cancel()
@@ -806,6 +829,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 		if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && trace.RequestID != "" && step != nil {
 			runtime.details = newInboxToolDetailRecorder(workspace)
+			runtime.details.allowedTools = allowedRemoteTools
 		}
 		if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && trace.RequestID != "" && trace.RoomID != "" {
 			reqID := trace.RequestID
@@ -1013,7 +1037,18 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		return "", safeInboxProviderFailure(nil, stderr.String())
 	}
 
-	return validateReply(output)
+	validated, failMsg := validateReply(output)
+	if failMsg != "" && (coordinator || snapshotReview) && !alreadyRepaired && !directCoordinator && !regenerate && ctx.Err() == nil && len(output) <= 40000 {
+		rejectionReason = "coordinator_invalid"
+		traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
+		if step != nil {
+			step("response_recovery", "Repairing the completed reply's format without repeating investigation or applying the rejected response.")
+		}
+		repairCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
+		repairCtx = context.WithValue(repairCtx, inboxFormatRepairKey{}, output)
+		return s.executeInboxCLIWithSafety(repairCtx, name, harness, prompt+"\n\nResponse-format recovery: the previous response did not match the JSON transport contract and no application action was applied. Answer the same target message using exactly one valid schema object. Preserve existing task identity, original authorization and scope. Do not implement work or call execution tools.", home, workspace, step, retrySafe, attachmentPaths...)
+	}
+	return validated, failMsg
 }
 
 // inboxAgyResult is the native CLI's final JSON envelope. Only Status and

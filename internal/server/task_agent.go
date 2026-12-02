@@ -18,6 +18,7 @@ import (
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/mcp"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/taskcli"
@@ -563,4 +564,69 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+}
+
+func (s *Server) taskAgentGrantEffectiveID(g taskAgentGrant) string {
+	if norm := mcp.NormalizeSkillAgentID(g.AgentID); norm != "" {
+		return norm
+	}
+	return "agent_cuan"
+}
+
+// handleTaskAgentRemoteMCPTools lists external remote MCP tools permitted for the task grant's agent.
+// Route: GET /api/v1/task-agent/{id}/mcp/remote-tools
+func (s *Server) handleTaskAgentRemoteMCPTools(w http.ResponseWriter, r *http.Request) {
+	g, _, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	s.syncKnownAgentsToRegistry(r.Context())
+	s.loadPersistedAgentSkillPermissions(r.Context())
+	tools := s.MCPRegistry().ListRemoteMCPToolsForAgent(s.taskAgentGrantEffectiveID(g))
+	if tools == nil {
+		tools = []mcp.ToolDefinition{}
+	}
+	respondJSON(w, http.StatusOK, map[string]any{
+		"status": "success",
+		"tools":  tools,
+		"total":  len(tools),
+	})
+}
+
+// handleTaskAgentRemoteMCPToolCall executes a remote MCP tool permitted for the task grant's agent.
+// Route: POST /api/v1/task-agent/{id}/mcp/remote-tools/call
+func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http.Request) {
+	g, _, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	toolName := strings.TrimSpace(req.Name)
+	if toolName == "" {
+		respondJSONError(w, http.StatusBadRequest, "tool name is required")
+		return
+	}
+	s.syncKnownAgentsToRegistry(r.Context())
+	s.loadPersistedAgentSkillPermissions(r.Context())
+	resp, err := s.MCPRegistry().ExecuteRemoteMCPToolForAgent(r.Context(), s.taskAgentGrantEffectiveID(g), toolName, req.Arguments)
+	if err != nil {
+		if errors.Is(err, mcp.ErrPermissionDenied) {
+			respondJSONError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		if strings.Contains(err.Error(), "not found") {
+			respondJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		respondJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, resp)
 }

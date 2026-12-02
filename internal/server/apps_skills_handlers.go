@@ -158,6 +158,9 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 		Enabled:     true,
 	}
 
+	s.syncKnownAgentsToRegistry(r.Context())
+	s.loadPersistedAgentSkillPermissions(r.Context())
+
 	app, tools, err := reg.RegisterRemoteMCP(r.Context(), cfg)
 	if err != nil {
 		respondJSONError(w, http.StatusBadRequest, err.Error())
@@ -235,7 +238,44 @@ func (s *Server) persistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, app
 	})
 }
 
+func (s *Server) syncKnownAgentsToRegistry(ctx context.Context) {
+	if s == nil || s.agentRepo == nil {
+		return
+	}
+	agents, err := s.agentRepo.ListAgents(ctx, cuanDB.AgentFilter{})
+	if err != nil || len(agents) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(agents))
+	for _, a := range agents {
+		if strings.TrimSpace(a.ID) != "" {
+			ids = append(ids, a.ID)
+		}
+	}
+	s.MCPRegistry().SetKnownAgents(ids)
+}
+
+func (s *Server) loadPersistedAgentSkillPermissions(ctx context.Context) {
+	if s == nil || s.agentSkillPermRepo == nil {
+		return
+	}
+	perms, err := s.agentSkillPermRepo.ListAgentSkillPermissions(ctx)
+	if err != nil {
+		log.Printf("[Startup] ListAgentSkillPermissions error: %v", err)
+		return
+	}
+	reg := s.MCPRegistry()
+	for _, p := range perms {
+		if p != nil {
+			reg.LoadAgentSkillPermissions(p.AgentID, p.SkillID, p.Enabled)
+		}
+	}
+}
+
 func (s *Server) deletePersistedRemoteMCP(ctx context.Context, appID string) error {
+	if s.agentSkillPermRepo != nil && strings.TrimSpace(appID) != "" {
+		_ = s.agentSkillPermRepo.DeleteSkillPermissions(ctx, "skill_"+strings.TrimSpace(appID))
+	}
 	if s.remoteMCPRepo == nil {
 		return nil
 	}
@@ -245,6 +285,8 @@ func (s *Server) deletePersistedRemoteMCP(ctx context.Context, appID string) err
 // RestoreRemoteMCPConnectors reloads saved Remote MCP connectors from the database into the registry.
 // Unreachable endpoints are recorded with status "error" without blocking startup.
 func (s *Server) RestoreRemoteMCPConnectors(ctx context.Context) {
+	s.syncKnownAgentsToRegistry(ctx)
+	s.loadPersistedAgentSkillPermissions(ctx)
 	if s.remoteMCPRepo == nil {
 		return
 	}
@@ -302,8 +344,12 @@ func (s *Server) RestoreRemoteMCPConnectors(ctx context.Context) {
 // Route: GET /api/v1/mcp/remote-tools
 // Alias: GET /api/mcp/remote-tools
 func (s *Server) handleListRemoteMCPTools(w http.ResponseWriter, r *http.Request) {
+	agentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
+	if agentID == "" {
+		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
+	}
 	reg := s.MCPRegistry()
-	tools := reg.ListRemoteMCPTools()
+	tools := reg.ListRemoteMCPToolsForAgent(agentID)
 	if tools == nil {
 		tools = []mcp.ToolDefinition{}
 	}
@@ -321,6 +367,7 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 	var req struct {
 		Name      string         `json:"name"`
 		Arguments map[string]any `json:"arguments"`
+		AgentID   string         `json:"agent_id,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -331,17 +378,41 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 		respondJSONError(w, http.StatusBadRequest, "tool name is required")
 		return
 	}
-
-	reg := s.MCPRegistry()
-	if !reg.IsRemoteMCPTool(toolName) {
-		respondJSONError(w, http.StatusNotFound, "remote MCP tool not found or connector disconnected: "+toolName)
-		return
+	agentID := strings.TrimSpace(req.AgentID)
+	if agentID == "" {
+		agentID = strings.TrimSpace(r.URL.Query().Get("agent_id"))
+	}
+	if agentID == "" {
+		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
 	}
 
-	resp, err := reg.ExecuteTool(r.Context(), toolName, req.Arguments)
-	if err != nil {
-		respondJSONError(w, http.StatusBadGateway, err.Error())
-		return
+	reg := s.MCPRegistry()
+	var resp *mcp.ToolCallResponse
+	var err error
+	if agentID != "" {
+		resp, err = reg.ExecuteRemoteMCPToolForAgent(r.Context(), agentID, toolName, req.Arguments)
+		if err != nil {
+			if errors.Is(err, mcp.ErrPermissionDenied) {
+				respondJSONError(w, http.StatusForbidden, err.Error())
+				return
+			}
+			if strings.Contains(err.Error(), "not found") {
+				respondJSONError(w, http.StatusNotFound, err.Error())
+				return
+			}
+			respondJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	} else {
+		if !reg.IsRemoteMCPTool(toolName) {
+			respondJSONError(w, http.StatusNotFound, "remote MCP tool not found or connector disconnected: "+toolName)
+			return
+		}
+		resp, err = reg.ExecuteTool(r.Context(), toolName, req.Arguments)
+		if err != nil {
+			respondJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
 	}
 	respondJSON(w, http.StatusOK, resp)
 }
@@ -354,6 +425,8 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 // Route: GET /api/v1/skills
 // Alias: GET /api/skills
 func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
+	s.syncKnownAgentsToRegistry(r.Context())
+	s.loadPersistedAgentSkillPermissions(r.Context())
 	reg := s.MCPRegistry()
 	skills := reg.ListSkills()
 
@@ -379,6 +452,8 @@ func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
 // Route: GET /api/v1/agents/{id}/skills
 // Alias: GET /api/agents/{id}/skills
 func (s *Server) handleGetAgentSkills(w http.ResponseWriter, r *http.Request) {
+	s.syncKnownAgentsToRegistry(r.Context())
+	s.loadPersistedAgentSkillPermissions(r.Context())
 	reg := s.MCPRegistry()
 	agentID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if agentID == "" {
@@ -426,6 +501,23 @@ func (s *Server) handleUpdateAgentSkills(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		respondJSONError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if s.agentSkillPermRepo != nil && len(inputs) > 0 {
+		normAgent := mcp.NormalizeSkillAgentID(agentID)
+		perms := make([]cuanDB.AgentSkillPermission, 0, len(inputs))
+		for _, in := range inputs {
+			if strings.TrimSpace(in.SkillID) != "" {
+				perms = append(perms, cuanDB.AgentSkillPermission{
+					AgentID: normAgent,
+					SkillID: strings.TrimSpace(in.SkillID),
+					Enabled: in.Enabled,
+				})
+			}
+		}
+		if err := s.agentSkillPermRepo.BulkSetAgentSkillPermissions(r.Context(), perms); err != nil {
+			respondJSONError(w, http.StatusInternalServerError, "failed to persist agent skill permissions: "+err.Error())
+			return
+		}
 	}
 
 	respondJSON(w, http.StatusOK, map[string]any{

@@ -66,8 +66,13 @@ func (s *Server) prepareInboxChatSession(ctx context.Context, workspace, crmSnap
 		}
 	}
 
+	agentID := strings.TrimSpace(trace.AgentID)
+	if agentID == "" {
+		agentID = "agent_cuan"
+	}
 	session := diagnostics.InboxChatSession{
 		OwnerID:          owner,
+		AgentID:          agentID,
 		RoomID:           trace.RoomID,
 		RequestID:        trace.RequestID,
 		Workspace:        workspace,

@@ -25,6 +25,7 @@ import (
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/executionpolicy"
 	cuangit "github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/mcp"
 	projectpkg "github.com/buchin/cuan/internal/project"
 	cuanPrompt "github.com/buchin/cuan/internal/prompt"
 	"github.com/buchin/cuan/internal/runner"
@@ -616,6 +617,10 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 					env = append(env, customEnv...)
 				}
 			}
+			requestedAgentParam := strings.TrimSpace(r.URL.Query().Get("agent_id"))
+			if mcpEnv := s.projectTerminalMCPEnv(r.Context(), ownerID, home, brain, requestedAgentParam); len(mcpEnv) > 0 {
+				env = append(env, mcpEnv...)
+			}
 			if release != nil {
 				release()
 			}
@@ -1014,6 +1019,102 @@ func (s *Server) defaultEndpointForProvider(provider string) string {
 	default:
 		return ""
 	}
+}
+
+func (s *Server) localServerBaseURL() string {
+	if s != nil {
+		if u := strings.TrimRight(strings.TrimSpace(s.taskAgentURL), "/"); u != "" {
+			return u
+		}
+		if s.cfg != nil {
+			if u := strings.TrimRight(strings.TrimSpace(s.cfg.RunnerServerURL), "/"); u != "" {
+				return u
+			}
+			if port := strings.TrimSpace(s.cfg.ServerPort); port != "" {
+				return "http://127.0.0.1:" + port
+			}
+		}
+	}
+	return "http://127.0.0.1:8080"
+}
+
+func (s *Server) resolveProjectTerminalAgentID(ctx context.Context, requestedAgentID string, selectedBrain *agent.ProviderAccount) string {
+	if norm := mcp.NormalizeSkillAgentID(requestedAgentID); norm != "" {
+		return norm
+	}
+	if s != nil && s.agentRepo != nil && selectedBrain != nil {
+		if agents, err := s.agentRepo.ListAgents(ctx, db.AgentFilter{}); err == nil && len(agents) > 0 {
+			if connID := strings.TrimSpace(selectedBrain.ConnectionID); connID != "" {
+				var matched []string
+				for _, a := range agents {
+					if strings.TrimSpace(a.ConnectionID) == connID && strings.TrimSpace(a.ID) != "" {
+						matched = append(matched, a.ID)
+					}
+				}
+				if len(matched) == 1 {
+					return matched[0]
+				}
+				for _, id := range matched {
+					if id == "agent_cuan" {
+						return id
+					}
+				}
+			}
+			provider := strings.ToLower(strings.TrimSpace(selectedBrain.Provider))
+			if provider != "" && provider != "agy" && provider != "antigravity" && provider != "google" {
+				var matched []string
+				for _, a := range agents {
+					if strings.EqualFold(strings.TrimSpace(a.Harness), provider) || strings.EqualFold(strings.TrimSpace(a.Provider), provider) {
+						matched = append(matched, a.ID)
+					}
+				}
+				if len(matched) == 1 {
+					return matched[0]
+				}
+			}
+		}
+	}
+	if selectedBrain != nil {
+		switch strings.ToLower(strings.TrimSpace(selectedBrain.Provider)) {
+		case "commandcode":
+			return "agent_cc"
+		case agent.ProviderOpenCode:
+			return "agent_opencode"
+		}
+	}
+	return "agent_cuan"
+}
+
+func (s *Server) projectTerminalMCPEnv(ctx context.Context, ownerID, home string, selectedBrain *agent.ProviderAccount, requestedAgentID string) []string {
+	if s == nil {
+		return nil
+	}
+	harness := ""
+	if selectedBrain != nil {
+		harness = selectedBrain.Provider
+	}
+	termAgentID := s.resolveProjectTerminalAgentID(ctx, requestedAgentID, selectedBrain)
+	apiURL := s.localServerBaseURL()
+
+	mcpEnv := map[string]string{
+		"CUAN_API_URL":  apiURL,
+		"CUAN_AGENT_ID": termAgentID,
+	}
+	out := []string{
+		"CUAN_API_URL=" + apiURL,
+		"CUAN_AGENT_ID=" + termAgentID,
+	}
+	if ownerID != "" && s.authSvc != nil {
+		if token, err := s.authSvc.IssueEphemeralSession(ctx, ownerID, 12*time.Hour); err == nil && strings.TrimSpace(token) != "" {
+			mcpEnv["CUAN_AUTH_TOKEN"] = token
+			out = append(out, "CUAN_AUTH_TOKEN="+token)
+		}
+	}
+	if strings.TrimSpace(home) != "" {
+		cuanBin := agent.ResolveCuanMCPBinary()
+		_ = agent.EnsureHarnessMCPConfig(harness, home, cuanBin, []string{"mcp"}, mcpEnv)
+	}
+	return out
 }
 
 // projectTerminalBrainInfo returns the brain a project terminal currently serves.
@@ -2164,7 +2265,11 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				_ = agent.PrepareAntigravitySettings(profileHome, workDir)
 				_ = agent.EnsureAntigravityOnboarding(profileHome)
 			}
+			_ = agent.EnsureHarnessMCPConfig(expectedBinary, profileHome, agent.ResolveCuanMCPBinary(), []string{"mcp"}, nil)
 			runCfg.Env = agent.AntigravityProfileEnvironment(profileHome)
+		}
+		if normAgent := mcp.NormalizeSkillAgentID(agentID); normAgent != "" {
+			runCfg.Env = append(runCfg.Env, "CUAN_AGENT_ID="+normAgent)
 		}
 		runCfg.Env = append(runCfg.Env, reportEnv...)
 		if isDedicatedTerminalTask {

@@ -91,6 +91,7 @@ func (r *Registry) LoadDiskSkills() error {
 		now := time.Now()
 
 		r.mu.Lock()
+		bound := r.seedCustomSkillBindingsLocked(skillID)
 		r.skills[skillID] = &Skill{
 			ID:          skillID,
 			Name:        name,
@@ -101,15 +102,9 @@ func (r *Registry) LoadDiskSkills() error {
 			Tools:       tools,
 			Content:     content,
 			IsCustom:    true,
-			BoundAgents: []string{"agent_cuan", "agent_sm", "agent_dev", "agent_support"},
+			BoundAgents: bound,
 			CreatedAt:   now,
 			UpdatedAt:   now,
-		}
-		for _, agentID := range []string{"agent_cuan", "agent_sm", "agent_dev", "agent_support"} {
-			if r.agentSkills[agentID] == nil {
-				r.agentSkills[agentID] = make(map[string]bool)
-			}
-			r.agentSkills[agentID][skillID] = true
 		}
 		r.mu.Unlock()
 	}
@@ -490,6 +485,7 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 
 	// Companion Skill for agent prompt awareness
 	companionSkillID := "skill_" + cfg.ID
+	bound := r.seedCustomSkillBindingsLocked(companionSkillID)
 	companionSkill := &Skill{
 		ID:          companionSkillID,
 		AppID:       cfg.ID,
@@ -500,17 +496,11 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		Enabled:     status == "connected",
 		IsCustom:    true,
 		Tools:       toolNames,
-		BoundAgents: []string{"agent_cuan", "agent_sm", "agent_dev", "agent_support"},
+		BoundAgents: bound,
 		CreatedAt:   now,
 		UpdatedAt:   now,
 	}
 	r.skills[companionSkillID] = companionSkill
-	for _, agentID := range []string{"agent_cuan", "agent_sm", "agent_dev", "agent_support"} {
-		if r.agentSkills[agentID] == nil {
-			r.agentSkills[agentID] = make(map[string]bool)
-		}
-		r.agentSkills[agentID][companionSkillID] = true
-	}
 
 	return app
 }
@@ -605,6 +595,15 @@ func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App
 
 // ListRemoteMCPTools returns all tool definitions belonging to currently connected custom Remote MCP apps.
 func (r *Registry) ListRemoteMCPTools() []ToolDefinition {
+	return r.ListRemoteMCPToolsForAgent("")
+}
+
+// ListRemoteMCPToolsForAgent returns remote MCP tool definitions accessible to agentID.
+// When agentID is empty, all tools belonging to connected custom remote MCP apps with enabled
+// companion skills are returned (for Settings inspection). When agentID is non-empty, only tools
+// whose companion skill is explicitly permitted for that agent are returned.
+func (r *Registry) ListRemoteMCPToolsForAgent(agentID string) []ToolDefinition {
+	normAgent := NormalizeSkillAgentID(agentID)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -612,6 +611,9 @@ func (r *Registry) ListRemoteMCPTools() []ToolDefinition {
 	var tools []ToolDefinition
 	for _, app := range r.apps {
 		if app == nil || !app.IsCustom || app.Status != "connected" {
+			continue
+		}
+		if !r.isAppAllowedLocked(normAgent, app.ID) {
 			continue
 		}
 		for _, capName := range app.Capabilities {
@@ -630,8 +632,31 @@ func (r *Registry) ListRemoteMCPTools() []ToolDefinition {
 	return tools
 }
 
+func (r *Registry) isAppAllowedLocked(normAgent, appID string) bool {
+	skillID := "skill_" + appID
+	if sk, ok := r.skills[skillID]; ok && sk != nil && !sk.Enabled {
+		return false
+	}
+	if normAgent == "" {
+		return true
+	}
+	bindings := r.agentSkills[normAgent]
+	if bindings == nil {
+		return false
+	}
+	return bindings[skillID]
+}
+
 // IsRemoteMCPTool reports whether toolName belongs to a currently connected custom Remote MCP app.
 func (r *Registry) IsRemoteMCPTool(toolName string) bool {
+	allowed, known := r.IsRemoteMCPToolAllowedForAgent("", toolName)
+	return known && allowed
+}
+
+// IsRemoteMCPToolAllowedForAgent checks whether toolName belongs to a connected custom Remote MCP app
+// and is permitted for agentID (or globally permitted when agentID is empty).
+func (r *Registry) IsRemoteMCPToolAllowedForAgent(agentID, toolName string) (allowed bool, knownRemote bool) {
+	normAgent := NormalizeSkillAgentID(agentID)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -641,11 +666,28 @@ func (r *Registry) IsRemoteMCPTool(toolName string) bool {
 		}
 		for _, capName := range app.Capabilities {
 			if capName == toolName {
-				return true
+				return r.isAppAllowedLocked(normAgent, app.ID), true
 			}
 		}
 	}
-	return false
+	return false, false
+}
+
+// ExecuteRemoteMCPToolForAgent executes toolName only if it belongs to a connected custom Remote MCP
+// app and is permitted for agentID.
+func (r *Registry) ExecuteRemoteMCPToolForAgent(ctx context.Context, agentID, toolName string, args map[string]any) (*ToolCallResponse, error) {
+	normAgent := NormalizeSkillAgentID(agentID)
+	allowed, known := r.IsRemoteMCPToolAllowedForAgent(normAgent, toolName)
+	if !known {
+		return nil, fmt.Errorf("remote MCP tool not found or connector disconnected: %s", toolName)
+	}
+	if !allowed {
+		if normAgent == "" {
+			return nil, fmt.Errorf("%w: skill for tool %q is disabled", ErrPermissionDenied, toolName)
+		}
+		return nil, fmt.Errorf("%w: agent %q is not permitted to use %q", ErrPermissionDenied, normAgent, toolName)
+	}
+	return r.ExecuteTool(ctx, toolName, args)
 }
 
 // UnregisterRemoteMCP disconnects a remote MCP connector and unregisters its tools.

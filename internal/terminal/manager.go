@@ -307,6 +307,9 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		if homeDir != "" {
 			_ = agent.PrepareAntigravitySettings(homeDir, workDir)
 			_ = agent.EnsureAntigravityOnboarding(homeDir)
+			if requestedHarness != "" && requestedHarness != "agy" && requestedHarness != "antigravity" && requestedHarness != "gemini" {
+				_ = agent.EnsureHarnessMCPConfig(requestedHarness, homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, nil)
+			}
 		}
 		return bin, args, env
 	}
@@ -314,6 +317,16 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 	// resolveAgentArgs prepares an agent terminal that needs neither extra
 	// arguments nor a prepare step (claude, codex, grok, opencode).
 	resolveAgentArgs := func(bin string, baseArgs ...string) (string, []string, []string) {
+		var homeDir string
+		for _, e := range env {
+			if strings.HasPrefix(e, "HOME=") {
+				homeDir = strings.TrimPrefix(e, "HOME=")
+				break
+			}
+		}
+		if homeDir != "" {
+			_ = agent.EnsureHarnessMCPConfig(requestedHarness, homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, nil)
+		}
 		return bin, append([]string{}, baseArgs...), env
 	}
 
@@ -874,6 +887,16 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	commandLabel := strings.ToLower(strings.TrimSpace(cfg.Command))
 	if commandLabel == "" || commandLabel == "antigravity" {
 		commandLabel = "agy"
+	}
+	var taskHomeDir string
+	for _, e := range cfg.Env {
+		if strings.HasPrefix(e, "HOME=") {
+			taskHomeDir = strings.TrimPrefix(e, "HOME=")
+			break
+		}
+	}
+	if taskHomeDir != "" && commandLabel != "agy" {
+		_ = agent.EnsureHarnessMCPConfig(commandLabel, taskHomeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, nil)
 	}
 	var executable string
 	var ptyArgs []string

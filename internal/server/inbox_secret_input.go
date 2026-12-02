@@ -255,6 +255,8 @@ func (s *Server) processInboxSecretTarget(ctx context.Context, roomID, messageID
 			Description: strings.TrimSpace(input.Params["description"]),
 			Enabled:     true,
 		}
+		s.syncKnownAgentsToRegistry(ctx)
+		s.loadPersistedAgentSkillPermissions(ctx)
 		app, tools, err := s.mcpRegistry.RegisterRemoteMCP(ctx, cfg)
 		if err != nil {
 			return "", http.StatusBadRequest, fmt.Errorf("Gagal menghubungkan MCP server: %v", err)

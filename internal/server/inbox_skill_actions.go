@@ -133,6 +133,8 @@ func (s *Server) applyInboxSkill(ctx context.Context, q db.InboxRequest, content
 			Description: strings.TrimSpace(action.Description),
 			Enabled:     true,
 		}
+		s.syncKnownAgentsToRegistry(ctx)
+		s.loadPersistedAgentSkillPermissions(ctx)
 		app, tools, connectErr := s.mcpRegistry.RegisterRemoteMCP(ctx, cfg)
 		if connectErr != nil {
 			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal menghubungkan MCP server %s: %v", action.URL, connectErr)
@@ -150,6 +152,9 @@ func (s *Server) applyInboxSkill(ctx context.Context, q db.InboxRequest, content
 		}
 		if err := s.mcpRegistry.ToggleAgentSkill(action.AgentID, action.SkillID, enabled); err != nil {
 			return cleanText + fmt.Sprintf("\n\n⚠️ Failed to update skill %s: %v", action.SkillID, err)
+		}
+		if s.agentSkillPermRepo != nil {
+			_ = s.agentSkillPermRepo.SetAgentSkillPermission(ctx, mcp.NormalizeSkillAgentID(action.AgentID), action.SkillID, enabled)
 		}
 		status := "diaktifkan"
 		if !enabled {
