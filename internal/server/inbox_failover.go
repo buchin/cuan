@@ -210,8 +210,9 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		}
 		// A read-only attempt that produced no output did no work by contract.
 		// Fall through to the pool so another permitted brain can answer instead
-		// of stranding the room on a fast provider exit.
-		if !(safe && isRetryableProviderFailure(fail)) {
+		// of stranding the room on a fast provider exit. CommandCode inbox turns
+		// run in --permission-mode plan, so an empty fast exit is replay-safe.
+		if !((safe || normHarness == "commandcode") && isRetryableProviderFailure(fail)) {
 			return out, fail
 		}
 		if step != nil {
