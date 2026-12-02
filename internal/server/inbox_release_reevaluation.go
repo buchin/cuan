@@ -1,0 +1,207 @@
+package server
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/buchin/cuan/internal/task"
+)
+
+// A blocked task is only worth retrying by itself when its failure was the
+// platform's, not the owner's decision. The cause is derived from recorded
+// evidence (attempt status/error, saved assessment, storage diagnosis) rather
+// than from a fresh model call, so the decision is reproducible.
+type inboxRecoveryCause string
+
+const (
+	recoveryCauseNone           inboxRecoveryCause = ""
+	recoveryCausePublication    inboxRecoveryCause = "publication"
+	recoveryCauseTransport      inboxRecoveryCause = "provider_transport"
+	recoveryCauseInterruption   inboxRecoveryCause = "interruption"
+	recoveryCauseStorage        inboxRecoveryCause = "storage"
+	recoveryCauseOwnerBlocker   inboxRecoveryCause = "owner_blocker"
+	recoveryCauseOwnerCancelled inboxRecoveryCause = "owner_cancelled"
+	recoveryCauseUnclassified   inboxRecoveryCause = "unclassified"
+)
+
+// recoveryCauseEventID is the deterministic activity id that records that this
+// exact (task, cause, release) was already attempted. It is the persistent
+// replacement for the in-process watchdog cooldown, which is lost on every
+// restart — precisely when a new release lands.
+func recoveryCauseEventID(taskID string, cause inboxRecoveryCause, release string) string {
+	return "release-reeval:" + taskID + ":" + string(cause) + ":" + release
+}
+
+// classifyInboxRecoveryCause decides whether a blocked task may be retried
+// without asking the owner again. Order matters: owner decisions always win, so
+// a task the owner stopped or that a human must resolve is never re-run.
+func (s *Server) classifyInboxRecoveryCause(ctx context.Context, d *task.TaskDetailResponse) inboxRecoveryCause {
+	if d == nil || d.LatestAttempt == nil {
+		return recoveryCauseNone
+	}
+	if d.Status == task.TaskStatusDone || d.Status == task.TaskStatusCancelled || d.Status == "canceled" {
+		return recoveryCauseOwnerCancelled
+	}
+	a := d.LatestAttempt
+	if a.CancelRequested || a.CanceledAt != nil || a.Status == task.AttemptStatusCanceled {
+		return recoveryCauseOwnerCancelled
+	}
+	message := strings.ToLower(strings.TrimSpace(a.ErrorMessage))
+	// A human blocker is a decision, never a retryable platform fault.
+	if strings.HasPrefix(message, "agent reported a blocker") {
+		return recoveryCauseOwnerBlocker
+	}
+	if strings.HasPrefix(message, "the ai provider reported a usage limit") {
+		// A provider quota is not repaired by a platform release, so a release
+		// sweep must not touch it. Capacity recovery keeps its own contract.
+		return recoveryCauseNone
+	}
+	if diagnosedStorageInterruption(d, a) {
+		return recoveryCauseStorage
+	}
+	if a.Status == task.AttemptStatusInterrupted || task.TransportStoppedVerification(a) {
+		return recoveryCauseInterruption
+	}
+	if assessment, found := reviewAssessment(d, ""); found && pendingPublicationFromAssessment(assessment) {
+		return recoveryCausePublication
+	}
+	return recoveryCauseUnclassified
+}
+
+// isRetryableRecoveryCause reports the causes a release sweep may act on. These
+// are the platform's own failures: a fix in a newer release can genuinely
+// change the outcome.
+func isRetryableRecoveryCause(cause inboxRecoveryCause) bool {
+	switch cause {
+	case recoveryCausePublication, recoveryCauseTransport, recoveryCauseInterruption, recoveryCauseStorage:
+		return true
+	}
+	return false
+}
+
+// releaseReEvaluationCandidates returns blocked tasks whose recorded failure is
+// a platform fault and that have not yet been re-evaluated for the active
+// release. Bounded by max to keep a cycle cheap.
+func (s *Server) releaseReEvaluationCandidates(ctx context.Context, release string, max int) []*task.TaskItemResponse {
+	if release == "" || max <= 0 || s.taskSvc == nil {
+		return nil
+	}
+	blocked, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusBlocked})
+	if err != nil || len(blocked) == 0 {
+		return nil
+	}
+	out := make([]*task.TaskItemResponse, 0, len(blocked))
+	for _, item := range blocked {
+		if item == nil || item.ID == "" || item.SourceRoomID == "" {
+			continue
+		}
+		if len(out) >= max {
+			break
+		}
+		detail, dErr := s.taskSvc.GetTaskDetail(ctx, item.ID)
+		if dErr != nil || detail == nil || detail.LatestAttempt == nil {
+			continue
+		}
+		cause := s.classifyInboxRecoveryCause(ctx, detail)
+		if !isRetryableRecoveryCause(cause) {
+			continue
+		}
+		if s.releaseReEvaluationAttempted(ctx, detail, cause, release) {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// releaseReEvaluationAttempted reports whether this exact (task, cause, release)
+// triple was already acted on, using the recorded activity instead of an
+// in-memory map so the limit survives restarts and deployments.
+func (s *Server) releaseReEvaluationAttempted(ctx context.Context, d *task.TaskDetailResponse, cause inboxRecoveryCause, release string) bool {
+	if d == nil || release == "" {
+		return false
+	}
+	target := recoveryCauseEventID(d.ID, cause, release)
+	for _, event := range d.Activities {
+		if event == nil {
+			continue
+		}
+		if event.ID == target && event.ActivityType == "release_reevaluation" {
+			return true
+		}
+	}
+	return false
+}
+
+// recordReleaseReEvaluation writes the audit receipt. The activity is the
+// authority for the once-per-release bound, so it must be written before the
+// recovery is attempted; a crash between the two costs one retry, never a loop.
+func (s *Server) recordReleaseReEvaluation(ctx context.Context, d *task.TaskDetailResponse, cause inboxRecoveryCause, release string) {
+	if d == nil || s.taskSvc == nil || release == "" {
+		return
+	}
+	store := s.taskSvc.Store()
+	if store == nil {
+		return
+	}
+	var attemptID *string
+	if d.LatestAttempt != nil && d.LatestAttempt.ID != "" {
+		id := d.LatestAttempt.ID
+		attemptID = &id
+	}
+	_ = store.CreateActivity(ctx, &task.TaskActivity{
+		ID:           recoveryCauseEventID(d.ID, cause, release),
+		TaskID:       d.ID,
+		AttemptID:    attemptID,
+		ActivityType: "release_reevaluation",
+		Author:       "watchdog",
+		NewStatus:    "ready",
+		Message:      "Re-evaluating this blocked task because the platform release changed (" + string(cause) + " at " + release + "). Recorded once per task, cause and release.",
+		CreatedAt:    time.Now().UTC(),
+	})
+}
+
+// sweepReleaseReEvaluations is the entry point the watchdog calls. It only acts
+// when the active release is known and the task lineage is an Inbox delegation,
+// and it delegates to the recovery helpers that already exist.
+func (s *Server) sweepReleaseReEvaluations(ctx context.Context) {
+	if !s.executesInbox() {
+		return
+	}
+	release := s.activePlatformRelease()
+	if release == "" {
+		return
+	}
+	candidates := s.releaseReEvaluationCandidates(ctx, release, 5)
+	for _, item := range candidates {
+		detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+		if err != nil || detail == nil {
+			continue
+		}
+		cause := s.classifyInboxRecoveryCause(ctx, detail)
+		if !isRetryableRecoveryCause(cause) {
+			continue
+		}
+		s.recordReleaseReEvaluation(ctx, detail, cause, release)
+		switch cause {
+		case recoveryCausePublication:
+			if s.recoverPendingAutoApplyRelease(ctx, detail) {
+				continue
+			}
+		}
+		// Transport, interruption and storage all have dedicated immutable-source
+		// recovery contracts; reuse the review queue rather than inventing one.
+		s.queueInboxTaskReview(ctx, detail)
+	}
+}
+
+// activePlatformRelease is the running release identity of this process. Without
+// it there is no honest "new release" signal, so the sweep stays off instead of
+// guessing from deployment rows of unrelated projects.
+func (s *Server) activePlatformRelease() string {
+	if s.cfg == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.cfg.CommitSHA)
+}

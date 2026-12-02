@@ -72,6 +72,7 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 		s.deliverInboxTaskUpdates(ctx)
 		s.heartbeatSweepQueuedInboxRequests(ctx)
 		s.reconcileVerifiedPublicationTasks(ctx)
+		s.sweepReleaseReEvaluations(ctx)
 		s.orchestrateBlockedInboxTasks(ctx)
 		s.autoResolveCompletedConversations(ctx)
 	}
