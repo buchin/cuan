@@ -48,7 +48,9 @@ func providerLimitedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 	if a.Status != task.AttemptStatusFailed || a.CancelRequested || a.CanceledAt != nil {
 		return false
 	}
-	return strings.HasPrefix(a.ErrorMessage, "The AI provider reported a usage limit. The run was stopped;") || strings.HasPrefix(a.ErrorMessage, "The AI provider reported a location restriction. The run was stopped;")
+	return strings.HasPrefix(a.ErrorMessage, "The AI provider reported a usage limit. The run was stopped;") ||
+		strings.HasPrefix(a.ErrorMessage, "The AI provider reported a location restriction. The run was stopped;") ||
+		task.TransportStoppedVerification(a)
 }
 
 func (s *Server) recoverInterruptedInboxTask(ctx context.Context, d *task.TaskDetailResponse, origin db.InboxRequest) bool {
