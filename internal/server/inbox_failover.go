@@ -364,12 +364,24 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 					routes = filterOutAccountRoutes(routes, route.accountID)
 					continue
 				}
+				// A read-only attempt that produced no output did no work by
+				// contract. A generic provider failure (fast exit, empty response,
+				// auth hiccup) is therefore safe to replay on another permitted
+				// brain instead of stranding the room.
+				if safe && isRetryableProviderFailure(failure) && replyRetries < maxReplyRetries && len(routes) > 1 {
+					replyRetries++
+					if step != nil {
+						step("response_recovery", "This brain could not answer this read-only turn. Trying another available brain.")
+					}
+					routes = filterOutAccountRoutes(routes, route.accountID)
+					continue
+				}
 				return "", failure
 			}
 			if !safe {
 				return "", failure
 			}
-			// When failover to a backup account fails with a non-quota error,
+			// When failover to a backup account fails with a non-quota error,// When failover to a backup account fails with a non-quota error,
 			// drop remaining routes for this same account so we don't repeat
 			// the same technical issue on different models of the same profile.
 			routes = filterOutAccountRoutes(routes, route.accountID)
@@ -452,6 +464,26 @@ func isRetryableReplyFailure(failure string) bool {
 		strings.HasPrefix(failure, "The coordinator response could not be validated"),
 		strings.HasPrefix(failure, "Could not read the agent's result"),
 		strings.HasPrefix(failure, "Invalid runtime final result"):
+		return true
+	}
+	return false
+}
+
+// isRetryableProviderFailure reports a generic provider failure from a turn the
+// caller already proved safe to replay. A read-only attempt that exited without
+// output did no work, so the room should try another permitted brain rather than
+// surface a dead end.
+func isRetryableProviderFailure(failure string) bool {
+	switch {
+	case failure == "The provider could not reply. Your message is saved. Check the agent's status and refresh history. The request will not be rerun automatically.",
+		strings.HasPrefix(failure, "The provider returned an empty response"),
+		strings.HasPrefix(failure, "The provider reported a failure"),
+		strings.HasPrefix(failure, "Runtime process failed"),
+		strings.HasPrefix(failure, "The runtime stopped without a final result"),
+		strings.HasPrefix(failure, "The runtime returned no final result"),
+		strings.HasPrefix(failure, "Could not validate runtime events"),
+		strings.HasPrefix(failure, "Runtime activity size limit reached"),
+		strings.HasPrefix(failure, "Check the provider's sign-in status"):
 		return true
 	}
 	return false

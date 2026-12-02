@@ -866,7 +866,14 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 					isInboxQuotaDiagnostic(stderr.String())
 				completed := ctx.Err() == nil && !stdout.overflow &&
 					cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0
-				*retrySafe = refused || (readOnlyAttempt && completed)
+				// A read-only reply attempt that produced no output did no work by
+				// contract, so a fast process failure is safe to replay on another
+				// brain. Mutating turns stay pinned: the process may have acted
+				// before exiting.
+				emptyReadOnly := ctx.Err() == nil && !stdout.overflow && readOnlyAttempt &&
+					strings.TrimSpace(stdout.String()) == "" &&
+					!strings.Contains(strings.ToLower(stderr.String()), "timeout")
+				*retrySafe = refused || (readOnlyAttempt && completed) || emptyReadOnly
 			}()
 		}
 	}
