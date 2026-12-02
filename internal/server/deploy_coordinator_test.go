@@ -374,3 +374,127 @@ func TestApplyInboxReviewEvaluation_AutoApplyPendingReleaseForDeployScript(t *te
 		t.Fatalf("expected autoApplyAndDeployTask to be attempted, but got: %s", out)
 	}
 }
+
+func TestApplyInboxReviewEvaluation_AutoApplyPendingReleaseForUncontainedCommit(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+
+	projects := project.NewMemoryStore()
+	autoDeploy := true
+	meta, _ := json.Marshal(map[string]any{
+		"cuan_settings": project.Settings{
+			AutoDeploy:   &autoDeploy,
+			DeployBranch: "main",
+			DeployScript: "./scripts/deploy.sh",
+		},
+	})
+	p := &project.Project{ID: "proj_uncontained_test", Name: "dojo", RepoName: "dojo", DefaultBranch: "main", Metadata: meta}
+	if err := projects.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+
+	room := &cuanDB.ProjectRoom{ID: "33333333-3333-4333-8333-333333333333", ProjectID: p.ID, Title: "Test Dojo Room"}
+	if err := s.projectStudioRepo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	ownerMsg := &cuanDB.ProjectMessage{ID: "44444444-4444-4444-8444-444444444444", RoomID: room.ID, AuthorType: "user", AuthorID: "owner", Content: "Approved: fix sponsor logo"}
+	if err := s.projectStudioRepo.CreateMessage(ctx, ownerMsg); err != nil {
+		t.Fatal(err)
+	}
+
+	commit := strings.Repeat("a", 40)
+	tk, err := s.taskSvc.CreateTaskFromMessage(ctx, "owner", ownerMsg.ID, task.CreateTaskRequest{
+		SourceRoomID: room.ID,
+		ProjectID:    p.ID,
+		Title:        "Fix Sponsor Logo",
+		Instructions: "Cuan managed delegation v1.\nApproval message: " + ownerMsg.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := s.taskSvc.CreateAttempt(ctx, tk.ID, "owner", task.CreateAttemptRequest{RunnerID: "r1", AgentName: "agent_cuan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, att.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusSucceeded}); err != nil {
+		t.Fatal(err)
+	}
+	reviewStatus := task.TaskStatusReview
+	branch := "task/" + tk.ID
+	if _, err := s.taskSvc.UpdateTask(ctx, tk.ID, "runner", task.UpdateTaskRequest{Status: &reviewStatus, CommitSHA: &commit, BranchName: &branch}); err != nil {
+		t.Fatal(err)
+	}
+
+	key := "task-review:" + att.ID
+	reqID := delegationMessageID(key)
+	inputMsgID := delegationMessageID(key + ":input")
+	replyMsgID := delegationMessageID(key + ":reply")
+	reviewMsg := &cuanDB.ProjectMessage{
+		ID:         inputMsgID,
+		RoomID:     room.ID,
+		AuthorType: "system",
+		AuthorID:   "cuan_work_review",
+		Content:    "Review result for [/tasks/" + tk.ID + "]",
+	}
+	if err := s.projectStudioRepo.CreateMessage(ctx, reviewMsg); err != nil {
+		t.Fatal(err)
+	}
+
+	q := cuanDB.InboxRequest{
+		OwnerID:   "owner",
+		AgentID:   "agent_cuan",
+		RoomID:    room.ID,
+		RequestID: reqID,
+		MessageID: inputMsgID,
+		ReplyID:   replyMsgID,
+		CreatedAt: time.Now().UTC(),
+		Deadline:  time.Now().UTC().Add(10 * time.Minute),
+	}
+	raw := `{"decision":"revise","source_review":"not_checked","requested_outcome":"unfinished","remaining_work":"verification","finding":"Rilis hasil yang diperiksa belum tuntas.","explanation":"Rilis hasil yang diperiksa belum tuntas.","revision":"Publish to production"}`
+	out := s.applyInboxReviewEvaluation(ctx, q, raw)
+	t.Logf("applyInboxReviewEvaluation output: %s", out)
+	if strings.Contains(out, "Rilis hasil yang diperiksa belum tuntas") {
+		t.Fatalf("expected autoApplyAndDeployTask to be attempted, but got: %s", out)
+	}
+}
+
+func TestRecoverPendingAutoApplyRelease_SkipsAlreadyFailedAutoApply(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+
+	projects := project.NewMemoryStore()
+	autoDeploy := true
+	meta, _ := json.Marshal(map[string]any{
+		"cuan_settings": project.Settings{
+			AutoDeploy:   &autoDeploy,
+			DeployBranch: "main",
+			DeployScript: "./scripts/deploy.sh",
+		},
+	})
+	p := &project.Project{ID: "proj_recover_test", Name: "dojo", RepoName: "dojo", DefaultBranch: "main", Metadata: meta}
+	if err := projects.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+
+	blockedStatus := task.TaskStatusBlocked
+	note := "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis (merge conflict)."
+	d := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "msg_recover_skip",
+			ProjectID:    p.ID,
+			Status:       blockedStatus,
+			BranchName:   "task/msg_recover_skip",
+			CommitSHA:    strings.Repeat("b", 40),
+			CompleteNote: note,
+		},
+		LatestAttempt: &task.TaskAttempt{
+			ID:     "att_recover_skip",
+			Status: task.AttemptStatusSucceeded,
+		},
+	}
+	if s.recoverPendingAutoApplyRelease(ctx, d) {
+		t.Fatal("expected recoverPendingAutoApplyRelease to skip task with prior auto-apply failure marker")
+	}
+}

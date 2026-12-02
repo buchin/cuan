@@ -225,12 +225,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	chatSession := ""
 	chatSessionAttached := false
 	chatSessionReason := "mode_not_applicable"
-	if normHarness != "" && normHarness != "agy" && normHarness != "antigravity" {
-		// The live MCP chat session is attached through AGY's MCP config only.
-		// A different harness still gets the read-only snapshot below, so this
-		// states a real limitation instead of silently dropping all context.
-		chatSessionReason = "unsupported_harness"
-	}
+	var allowedRemoteTools map[string]bool
 	if coordinator && !regenerate && !proposalDecision && !reconcileRetry && !analysisRecovery && !directCoordinator && !formatRepair {
 		snapshotPath, cleanup, setupErr := s.prepareInboxCRMSnapshot(ctx)
 		if setupErr != nil {
@@ -239,34 +234,42 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		defer cleanup()
 		crmSnapshot = snapshotPath
 
-		// The MCP chat session is bound to AGY's MCP configuration; only that
-		// harness can consume it. Other brains use the snapshot above.
-		if normHarness != "" && normHarness != "agy" && normHarness != "antigravity" {
-			chatSessionReason = "unsupported_harness"
+		chatSessionPath, chatCleanup, chatErr := s.prepareInboxChatSession(ctx, workspace, crmSnapshot)
+		if chatErr != nil {
+			chatSessionReason = "session_prepare_failed"
+			trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
+			log.Printf("inbox chat session prepare failed room=%s request=%s err=%v", trace.RoomID, trace.RequestID, chatErr)
+			if step != nil {
+				step("chat_session", fmt.Sprintf("Authenticated chat MCP session could not be prepared (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
+			}
+		} else if chatSessionPath == "" {
+			chatSessionReason = diagnoseInboxChatSessionPrereqs(ctx, s.authSvc != nil)
+			if chatSessionReason == "" {
+				chatSessionReason = "unknown"
+			}
+			trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
+			log.Printf("inbox chat session skipped room=%s request=%s reason=%s", trace.RoomID, trace.RequestID, chatSessionReason)
+			if step != nil {
+				step("chat_session", fmt.Sprintf("Authenticated chat MCP session skipped (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
+			}
 		} else {
-			chatSessionPath, chatCleanup, chatErr := s.prepareInboxChatSession(ctx, workspace, crmSnapshot)
-			if chatErr != nil {
-				chatSessionReason = "session_prepare_failed"
-				trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
-				log.Printf("inbox chat session prepare failed room=%s request=%s err=%v", trace.RoomID, trace.RequestID, chatErr)
-				if step != nil {
-					step("chat_session", fmt.Sprintf("Authenticated chat MCP session could not be prepared (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
+			defer chatCleanup()
+			chatSession = chatSessionPath
+			chatSessionAttached = true
+			chatSessionReason = "attached"
+			if s.mcpRegistry != nil {
+				s.syncMCPRegistryState(ctx)
+				chatAgentID := "agent_cuan"
+				if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && strings.TrimSpace(trace.AgentID) != "" {
+					chatAgentID = trace.AgentID
 				}
-			} else if chatSessionPath == "" {
-				chatSessionReason = diagnoseInboxChatSessionPrereqs(ctx, s.authSvc != nil)
-				if chatSessionReason == "" {
-					chatSessionReason = "unknown"
+				remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgent(chatAgentID)
+				if len(remoteTools) > 0 {
+					allowedRemoteTools = make(map[string]bool, len(remoteTools))
+					for _, rt := range remoteTools {
+						allowedRemoteTools[rt.Name] = true
+					}
 				}
-				trace, _ := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace)
-				log.Printf("inbox chat session skipped room=%s request=%s reason=%s", trace.RoomID, trace.RequestID, chatSessionReason)
-				if step != nil {
-					step("chat_session", fmt.Sprintf("Authenticated chat MCP session skipped (%s); falling back to snapshot/public-web MCP.", chatSessionReason))
-				}
-			} else {
-				defer chatCleanup()
-				chatSession = chatSessionPath
-				chatSessionAttached = true
-				chatSessionReason = "attached"
 			}
 		}
 	}
@@ -294,13 +297,14 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		if workspace == "" {
 			guidance += "\n\n" + cuanPrompt.NoWorkspaceGuidance
 		}
+		guidance += inboxScrumMasterDirectives
 		system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + guidance + "\n\nYour display name: " + name + "\n\nContext data:\n" + prompt
 		if directCoordinator {
 			directGuidance := "DO NOT CALL ANY TOOLS (zero file/search tools)."
 			if len(attachmentPaths) > 0 {
 				directGuidance = "DO NOT CALL ANY CODE, WORKSPACE OR SEARCH TOOLS. You may ONLY inspect the supplied user attachments using read_file to directly evaluate the user's question, then finish your reply."
 			}
-			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + cuanPrompt.GetCoordinatorPromptAdditions(workspace) + "\n\nYour display name: " + name + "\n\nDirect coordinator response mode: The previous tool attempt exceeded the time budget or was interrupted during project analysis. Answer the target message directly using ONLY the supplied conversation context, recorded request outcomes, and task evidence. " + directGuidance + " For read-only website evaluations, synthesize the supplied completed public web observations and state any unavailable detail honestly; do not delegate research solely because the tool budget ended. Delegate only actual implementation or execution requested in the original scope. As Scrum Master, manage the dev team directly:\n- NEVER ask the user to provide manual screenshots, inspect runner status, copy-paste code, or manually inspect repository files. You have live runner and queue state visibility in Project Runner State & Concurrency Lock.\n- Delegate when the original scope actually requests implementation, repair or another application-managed execution. A read-only website/provider question remains chat research: report the completed observations and unavailable details rather than creating a development task for the same fetch. A tool-budget limit alone is not authority to change the user's requested workflow.\n- If the user uses affirmative triggers or reminds you of your role ('kan ente sm'), never ask '\"Gas\" ke mana?' or deflect; proactively synthesize the discussed topics into a plan with Scope & DoD and emit an approval or delegation action. Never deflect or give manual troubleshooting checklists to the user.\n- Delegate corrections and verification within an already approved mandate directly. Emit approval or prompt_choices only for a genuine new user decision beyond that mandate. An internal retry threshold is not a reason to ask for another gas. Never tell the user to manually open, create or run tasks.\n- If the user asked about git commits, commit history, or repository status, answer directly using the Recent commits or Git Working State data in the supplied context; do not claim lack of access or deflect to a task.\n- If the user reports that previously approved work or Definition of Done criteria were incomplete, missing, or not finished ('belum selesai', 'ada yang belum terpenuhi', 'tidak semua kesepakatan terpenuhi'), DO NOT emit an approval card for a new plan; directly emit a delegation action with task_id, project_id, authorization_message_id, and revision to resume/return the task to the dev runner immediately.\n- Never stop at a passive status summary when a task in this room/project is blocked, interrupted, or stalled, or when the PO sends a short follow-up ('lalu gmn', 'terus?', 'gol utama?'): diagnose the root cause from the supplied context and immediately emit a delegation (to resume/recover within the approved mandate) or an approval/prompt_choices action for the single concrete next step.\n\nContext data:\n" + prompt
+			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + cuanPrompt.GetCoordinatorPromptAdditions(workspace) + inboxScrumMasterDirectives + "\n\nYour display name: " + name + "\n\nDirect coordinator response mode: The previous tool attempt exceeded the time budget or was interrupted during project analysis. Answer the target message directly using ONLY the supplied conversation context, recorded request outcomes, and task evidence. " + directGuidance + " For read-only website evaluations, synthesize the supplied completed public web observations and state any unavailable detail honestly; do not delegate research solely because the tool budget ended. Delegate only actual implementation or execution requested in the original scope. As Scrum Master, manage the dev team directly:\n- NEVER ask the user to provide manual screenshots, inspect runner status, copy-paste code, or manually inspect repository files. You have live runner and queue state visibility in Project Runner State & Concurrency Lock.\n- Delegate when the original scope actually requests implementation, repair or another application-managed execution. A read-only website/provider question remains chat research: report the completed observations and unavailable details rather than creating a development task for the same fetch. A tool-budget limit alone is not authority to change the user's requested workflow.\n- If the user uses affirmative triggers or reminds you of your role ('kan ente sm'), never ask '\"Gas\" ke mana?' or deflect; proactively synthesize the discussed topics into a plan with Scope & DoD and emit an approval or delegation action. Never deflect or give manual troubleshooting checklists to the user.\n- Delegate corrections and verification within an already approved mandate directly. Emit approval or prompt_choices only for a genuine new user decision beyond that mandate. An internal retry threshold is not a reason to ask for another gas. Never tell the user to manually open, create or run tasks.\n- If the user asked about git commits, commit history, or repository status, answer directly using the Recent commits or Git Working State data in the supplied context; do not claim lack of access or deflect to a task.\n- If the user reports that previously approved work or Definition of Done criteria were incomplete, missing, or not finished ('belum selesai', 'ada yang belum terpenuhi', 'tidak semua kesepakatan terpenuhi'), DO NOT emit an approval card for a new plan; directly emit a delegation action with task_id, project_id, authorization_message_id, and revision to resume/return the task to the dev runner immediately.\n- Never stop at a passive status summary when a task in this room/project is blocked, interrupted, or stalled, or when the PO sends a short follow-up ('lalu gmn', 'terus?', 'gol utama?'): diagnose the root cause from the supplied context and immediately emit a delegation (to resume/recover within the approved mandate) or an approval/prompt_choices action for the single concrete next step.\n\nContext data:\n" + prompt
 		}
 		if analysisRecovery {
 			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxDeniedToolRecoverySchema + "\n\n" + cuanPrompt.GetCoordinatorPromptAdditions(workspace) + "\n\n" + inboxAnalysisRecoveryInstruction + "\n\nContext data:\n" + prompt
@@ -326,7 +330,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	}
 	if coordinator {
 		if chatSession != "" {
-			system += "\nCuan workspace MCP tools are available on cuan-inspect for this authenticated session (including list_inbox_conversations, get_inbox_messages, list_tasks, get_task, list_projects, get_project, list_contacts, get_contact, and all other Cuan MCP tools scoped to this workspace). Use them when you need live Cuan state beyond the injected snapshot; get_contact accepts current for the contact bound to this conversation. Never ask for an Owner API token or attempt to configure a global Cuan connection.\n"
+			system += "\nCuan workspace MCP tools are available on cuan-inspect for this authenticated session (including list_inbox_conversations, get_inbox_messages, list_tasks, get_task, list_projects, get_project, list_contacts, get_contact, plus any external/remote MCP connector tools permitted for this agent). Use them when you need live Cuan state or external MCP actions beyond the injected snapshot; get_contact accepts current for the contact bound to this conversation. Never ask for an Owner API token or attempt to configure a global Cuan connection.\n"
 		} else if !reconcileRetry && !directCoordinator && !formatRepair {
 			system += "\nCuan platform state is supplied by the backend in this request context. Account/workspace MCP servers are unavailable in chat. Use the supplied task/room/project evidence and validated coordinator actions; never ask for an Owner API token or attempt to configure a global Cuan connection. Missing snapshot evidence is uncertainty, not proof of absence.\n"
 		}
@@ -390,7 +394,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				}
 				step("response_contract", diagnostic)
 			}
-			if alreadyRepaired || normHarness == "commandcode" {
+			if alreadyRepaired {
 				if reconcileRetry {
 					return "", "The retry response could not be validated. Your original request is saved; no new execution was started."
 				}
@@ -412,7 +416,16 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	switch normHarness {
 	case "claude":
 		binary = "claude"
-		args = []string{"-p", "--permission-mode", "plan", "--allowedTools", "Read,Glob,Grep", "--tools", "Read,Glob,Grep", "--output-format", "text", system}
+		allowedClaudeTools := "Read,Glob,Grep"
+		if chatSession != "" {
+			allowedClaudeTools = "Read,Glob,Grep,mcp__cuan-inspect__*"
+		}
+		if len(system) > agyMaxArgPromptBytes {
+			args = []string{"-p", "--permission-mode", "plan", "--allowedTools", allowedClaudeTools, "--tools", "Read,Glob,Grep", "--output-format", "text"}
+			agyStdin = system
+		} else {
+			args = []string{"-p", "--permission-mode", "plan", "--allowedTools", allowedClaudeTools, "--tools", "Read,Glob,Grep", "--output-format", "text", system}
+		}
 	case "codex":
 		binary = "codex"
 		args = []string{"exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", system}
@@ -470,7 +483,15 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 	case "commandcode":
 		binary = "commandcode"
-		args = []string{"-p", system, "--output-format", "text", "--permission-mode", "plan", "--trust", "--no-session"}
+		if len(system) > agyMaxArgPromptBytes {
+			args = []string{"-p", "--output-format", "text", "--permission-mode", "plan", "--trust", "--no-session"}
+			agyStdin = system
+		} else {
+			args = []string{"-p", system, "--output-format", "text", "--permission-mode", "plan", "--trust", "--no-session"}
+		}
+		if chatSession != "" {
+			args = append(args, "--tools-all")
+		}
 		if model, _ := ctx.Value(inboxModelKey{}).(string); model != "" && model != "commandcode-default" && model != "default" {
 			args = append(args, "-m", model)
 		}
@@ -485,7 +506,24 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		// --model/--add-dir (verified on v1.19.6 and v2.4.3). The brain's model
 		// and endpoint come from its profile via OPENCODE_CONFIG, not argv.
 		binary = "opencode"
-		args = []string{"run", system}
+		if len(system) > agyMaxArgPromptBytes {
+			if promptFile, pfErr := os.CreateTemp("", "cuan-opencode-prompt-*.txt"); pfErr == nil {
+				_, writeErr := promptFile.WriteString(system)
+				_ = promptFile.Close()
+				if writeErr == nil {
+					promptPath := promptFile.Name()
+					defer os.Remove(promptPath)
+					args = []string{"run", "--file", promptPath, "Read and follow all instructions and context in the attached prompt file completely."}
+				} else {
+					_ = os.Remove(promptFile.Name())
+					args = []string{"run", system}
+				}
+			} else {
+				args = []string{"run", system}
+			}
+		} else {
+			args = []string{"run", system}
+		}
 	default:
 		binary = normHarness
 	}
@@ -675,6 +713,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if (binary == "agy" || binary == "antigravity" || harness == "agy" || harness == "antigravity" || harness == "") && home != "" {
 		if executionWorkspace != "" {
 			_ = agent.PrepareAntigravitySettings(home, executionWorkspace)
+		} else {
+			_ = agent.EnsureAntigravityMCPConfig(home)
 		}
 		if err := agent.PrepareAntigravityReadOnlyPermissions(home); err != nil {
 			rejectionReason = "permissions_prepare_failed"
@@ -724,6 +764,17 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			if err := agent.PrepareHarnessCustomConfig(binary, home, key, baseURL, model, 128000); err == nil {
 				profileEnv = append(profileEnv, agent.HarnessCustomEnv(binary, key, baseURL, model, home, 128000)...)
 			}
+		}
+	}
+
+	if binary != "agy" && binary != "antigravity" && chatSessionAttached && chatSession != "" {
+		overlayCleanup, overlayEnv, overlayArgs, overlayErr := prepareInboxNonAgyMCPOverlay(binary, home, chatSession, profileEnv, args)
+		if overlayErr != nil {
+			log.Printf("inbox chat MCP overlay skipped binary=%s err=%v", binary, overlayErr)
+		} else {
+			defer overlayCleanup()
+			profileEnv = overlayEnv
+			args = overlayArgs
 		}
 	}
 
@@ -797,6 +848,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			inspectionBatchFactor: getChatInspectionBatchFactor(),
 			disallowTools:         (directCoordinator && len(attachmentPaths) == 0) || formatRepair || (snapshotReview && len(attachmentPaths) == 0),
 			attachmentOnlyTools:   directCoordinator && len(attachmentPaths) > 0,
+			allowedTools:          allowedRemoteTools,
 			cancel: func() {
 				if cmd.Cancel != nil {
 					_ = cmd.Cancel()
@@ -805,6 +857,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 		if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && trace.RequestID != "" && step != nil {
 			runtime.details = newInboxToolDetailRecorder(workspace)
+			runtime.details.allowedTools = allowedRemoteTools
 		}
 		if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && trace.RequestID != "" && trace.RoomID != "" {
 			reqID := trace.RequestID
@@ -836,7 +889,15 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 					isInboxQuotaDiagnostic(stderr.String())
 				completed := ctx.Err() == nil && !stdout.overflow &&
 					cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == 0
-				*retrySafe = refused || (readOnlyAttempt && completed)
+				// A read-only reply attempt that produced no output did no work by
+				// contract, so a fast process failure is safe to replay on another
+				// brain. Mutating turns stay pinned: the process may have acted
+				// before exiting. CommandCode inbox turns always run in --permission-mode
+				// plan, so an empty fast exit is also replay-safe.
+				emptyReadOnly := ctx.Err() == nil && !stdout.overflow && (readOnlyAttempt || normHarness == "commandcode") &&
+					strings.TrimSpace(stdout.String()) == "" &&
+					!strings.Contains(strings.ToLower(stderr.String()), "timeout")
+				*retrySafe = refused || (readOnlyAttempt && completed) || emptyReadOnly
 			}()
 		}
 	}
@@ -1000,6 +1061,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		return "", failure
 	}
 	if runErr != nil {
+		log.Printf("inbox non-agy failed binary=%s err=%v stdout_len=%d stderr=%q", binary, runErr, len(stdout.String()), truncateProjectText(stderr.String(), 400))
 		return "", safeInboxProviderFailure(ctx.Err(), stdout.String()+"\n"+stderr.String())
 	}
 
@@ -1009,10 +1071,22 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	output := strings.TrimSpace(stdout.String())
 
 	if output == "" {
+		log.Printf("inbox non-agy empty binary=%s stderr=%q", binary, truncateProjectText(stderr.String(), 400))
 		return "", safeInboxProviderFailure(nil, stderr.String())
 	}
 
-	return validateReply(output)
+	validated, failMsg := validateReply(output)
+	if failMsg != "" && (coordinator || snapshotReview) && !alreadyRepaired && !directCoordinator && !regenerate && ctx.Err() == nil && len(output) <= 40000 {
+		rejectionReason = "coordinator_invalid"
+		traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
+		if step != nil {
+			step("response_recovery", "Repairing the completed reply's format without repeating investigation or applying the rejected response.")
+		}
+		repairCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
+		repairCtx = context.WithValue(repairCtx, inboxFormatRepairKey{}, output)
+		return s.executeInboxCLIWithSafety(repairCtx, name, harness, prompt+"\n\nResponse-format recovery: the previous response did not match the JSON transport contract and no application action was applied. Answer the same target message using exactly one valid schema object. Preserve existing task identity, original authorization and scope. Do not implement work or call execution tools.", home, workspace, step, retrySafe, attachmentPaths...)
+	}
+	return validated, failMsg
 }
 
 // inboxAgyResult is the native CLI's final JSON envelope. Only Status and

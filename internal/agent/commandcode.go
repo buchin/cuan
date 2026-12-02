@@ -19,7 +19,25 @@ func NewCommandCodeProvider() *CommandCodeProvider {
 func (p *CommandCodeProvider) Name() string { return "CommandCode" }
 func (p *CommandCodeProvider) Type() string { return "commandcode" }
 
-// IsCommandCodeModelVision checks if a given CommandCode model supports vision / image input.
+// commandCodeVisionFor answers from the curated catalog first and only guesses
+// from the name for an id the catalog does not list. The CLI can report a model
+// the built-in list does not carry; for everything else the curated declaration
+// is the truth, and inferring from the name contradicted it for real models
+// ("deepseek-v4-pro" and both Grok entries matched no keyword but the catalog
+// says text-only, and ids like "gemini-3.8-flash" matched a substring rather
+// than a stated capability).
+func commandCodeVisionFor(modelID string) bool {
+	norm := NormalizeModelAlias(modelID)
+	for _, m := range DefaultCommandCodeModels() {
+		if m.ID == modelID || NormalizeModelAlias(m.ID) == norm {
+			return m.SupportsVision || m.Capabilities.Vision || m.Capabilities.SupportsVision
+		}
+	}
+	return IsCommandCodeModelVision(modelID)
+}
+
+// IsCommandCodeModelVision is the name-inference fallback for an id no catalog
+// entry covers. Prefer commandCodeVisionFor, which honours the curated list.
 func IsCommandCodeModelVision(modelID string) bool {
 	m := strings.ToLower(strings.TrimSpace(modelID))
 	if m == "" || m == "commandcode-default" || m == "default" {
@@ -73,11 +91,11 @@ func (p *CommandCodeProvider) VerifyConnection(ctx context.Context, credentials 
 	// Subscription connect: no API key required; relies on CLI install and subscription
 	if trimmed == "" || trimmed == "subscription" {
 		return &ConnectionProbeResult{
-			Valid:        true,
-			Provider:     "commandcode",
-			PlanHint:     "CommandCode subscription",
-			LatencyMs:    0,
-			TestedAt:     time.Now().UTC(),
+			Valid:     true,
+			Provider:  "commandcode",
+			PlanHint:  "CommandCode subscription",
+			LatencyMs: 0,
+			TestedAt:  time.Now().UTC(),
 		}, nil
 	}
 
@@ -91,11 +109,11 @@ func (p *CommandCodeProvider) VerifyConnection(ctx context.Context, credentials 
 	}
 
 	return &ConnectionProbeResult{
-		Valid:        true,
-		Provider:     "commandcode",
-		PlanHint:     "CommandCode custom provider (BYOK)",
-		LatencyMs:    0,
-		TestedAt:     time.Now().UTC(),
+		Valid:     true,
+		Provider:  "commandcode",
+		PlanHint:  "CommandCode custom provider (BYOK)",
+		LatencyMs: 0,
+		TestedAt:  time.Now().UTC(),
 	}, nil
 }
 
@@ -277,19 +295,19 @@ func DefaultCommandCodeModels() []ModelInfo {
 // ParseCommandCodeModelsOutput parses stdout from `commandcode --list-models`.
 func ParseCommandCodeModelsOutput(output string) []ModelInfo {
 	knownDisplayNames := map[string]string{
-		"commandcode-default":                  "CommandCode Default",
-		"claude-sonnet-5-5":                    "Claude Sonnet 5.5",
-		"claude-opus-5-5":                      "Claude Opus 5.5",
-		"claude-fable-5-1":                     "Claude Fable 5.1",
-		"google/gemini-3.8-flash":              "Gemini 3.8 Flash",
+		"commandcode-default":                   "CommandCode Default",
+		"claude-sonnet-5-5":                     "Claude Sonnet 5.5",
+		"claude-opus-5-5":                       "Claude Opus 5.5",
+		"claude-fable-5-1":                      "Claude Fable 5.1",
+		"google/gemini-3.8-flash":               "Gemini 3.8 Flash",
 		"deepseek/deepseek-v4-flash-vision-exp": "DeepSeek V4 Flash Vision",
-		"deepseek/deepseek-v4-pro":             "DeepSeek V4 Pro",
-		"moonshotai/kimi-k2.7-code":            "Kimi K2.7 Code",
-		"moonshotai/kimi-k3.1-pro":             "Kimi K3.1 Pro",
-		"qwen/qwen3.8-omni-flash":              "Qwen 3.8 Omni Flash",
-		"qwen/qwen3.8-max":                     "Qwen 3.8 Max",
-		"xai/grok-4.5":                         "xAI Grok 4.5",
-		"reflection/beam:free":                 "Reflection Beam (Free)",
+		"deepseek/deepseek-v4-pro":              "DeepSeek V4 Pro",
+		"moonshotai/kimi-k2.7-code":             "Kimi K2.7 Code",
+		"moonshotai/kimi-k3.1-pro":              "Kimi K3.1 Pro",
+		"qwen/qwen3.8-omni-flash":               "Qwen 3.8 Omni Flash",
+		"qwen/qwen3.8-max":                      "Qwen 3.8 Max",
+		"xai/grok-4.5":                          "xAI Grok 4.5",
+		"reflection/beam:free":                  "Reflection Beam (Free)",
 	}
 
 	var models []ModelInfo
@@ -329,7 +347,7 @@ func ParseCommandCodeModelsOutput(output string) []ModelInfo {
 			displayName = parts[1]
 		}
 
-		supportsVision := IsCommandCodeModelVision(id)
+		supportsVision := commandCodeVisionFor(id)
 		isDefault := id == "commandcode-default" || id == "deepseek/deepseek-v4-flash"
 
 		models = append(models, ModelInfo{

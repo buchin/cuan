@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/mcp"
 	"github.com/buchin/cuan/internal/taskcli"
 )
 
@@ -42,7 +43,7 @@ func loadTaskSessionCapability() (taskcli.Capability, error) {
 	return capData, nil
 }
 
-func doTaskSessionChatRequest(ctx context.Context, capData taskcli.Capability, method, subPath string, body any) (int, []byte, error) {
+func doTaskSessionCapabilityRequest(ctx context.Context, capData taskcli.Capability, method, subPath string, body any) (int, []byte, error) {
 	var bodyReader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -51,7 +52,7 @@ func doTaskSessionChatRequest(ctx context.Context, capData taskcli.Capability, m
 		}
 		bodyReader = bytes.NewReader(data)
 	}
-	endpoint := strings.TrimRight(capData.API, "/") + "/chat" + subPath
+	endpoint := strings.TrimRight(capData.API, "/") + subPath
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bodyReader)
 	if err != nil {
 		return 0, nil, fmt.Errorf("create request: %w", err)
@@ -71,6 +72,57 @@ func doTaskSessionChatRequest(ctx context.Context, capData taskcli.Capability, m
 		return resp.StatusCode, nil, err
 	}
 	return resp.StatusCode, raw, nil
+}
+
+func doTaskSessionChatRequest(ctx context.Context, capData taskcli.Capability, method, subPath string, body any) (int, []byte, error) {
+	return doTaskSessionCapabilityRequest(ctx, capData, method, "/chat"+subPath, body)
+}
+
+func listTaskSessionRemoteMCPTools(ctx context.Context) ([]mcp.ToolDefinition, error) {
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		return nil, err
+	}
+	status, raw, err := doTaskSessionCapabilityRequest(ctx, capData, http.MethodGet, "/mcp/remote-tools", nil)
+	if err != nil {
+		return nil, fmt.Errorf("list task session remote mcp tools: %w", err)
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("list task session remote mcp tools failed (status %d): %s", status, strings.TrimSpace(string(raw)))
+	}
+	var payload struct {
+		Tools []mcp.ToolDefinition `json:"tools"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("unmarshal task session remote mcp tools: %w", err)
+	}
+	return payload.Tools, nil
+}
+
+func executeTaskSessionRemoteMCPTool(ctx context.Context, name string, args map[string]any) (*mcp.ToolCallResponse, error) {
+	capData, err := loadTaskSessionCapability()
+	if err != nil {
+		return nil, err
+	}
+	payload := map[string]any{
+		"name":      name,
+		"arguments": args,
+	}
+	status, raw, err := doTaskSessionCapabilityRequest(ctx, capData, http.MethodPost, "/mcp/remote-tools/call", payload)
+	if err != nil {
+		return nil, fmt.Errorf("execute task session remote mcp tool: %w", err)
+	}
+	if status == http.StatusNotFound {
+		return nil, errRemoteMCPToolNotFound
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("execute remote mcp tool failed (status %d): %s", status, strings.TrimSpace(string(raw)))
+	}
+	var callResp mcp.ToolCallResponse
+	if err := json.Unmarshal(raw, &callResp); err != nil {
+		return nil, fmt.Errorf("unmarshal remote mcp tool response: %w", err)
+	}
+	return &callResp, nil
 }
 
 func createTaskSessionConversation(ctx context.Context, agentID, projectID, title string) (any, error) {

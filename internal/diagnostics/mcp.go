@@ -4,8 +4,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -406,24 +410,28 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "list_inbox_conversations",
-		Description: "List customer chat conversations and project rooms in Cuan Inbox, including room ID, project ID, title, and topic.",
+		Description: "List customer chat conversations and project rooms in Cuan Inbox, including room ID, project ID, title, topic, task counts (done/failed/active), and pagination metadata.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"project_id": map[string]any{
 					"type":        "string",
-					"description": "Optional project ID filter",
+					"description": "Optional project ID or name filter",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Maximum conversations to return (default: 20)",
+					"description": "Maximum conversations to return (default: 20, max: 100)",
+				},
+				"offset": map[string]any{
+					"type":        "integer",
+					"description": "Number of conversations to skip for pagination (default: 0)",
 				},
 			},
 		},
 	},
 	{
 		Name:        "get_inbox_messages",
-		Description: "Get message history for a specific inbox room or visitor session UUID.",
+		Description: "Get message history, request failure traces, and linked task summary for a specific inbox room or visitor session UUID.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -959,6 +967,29 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 }
 
+var (
+	inboxChatAgentIDMu  sync.RWMutex
+	inboxChatAgentIDVal string
+)
+
+func setActiveInboxChatAgentID(agentID string) string {
+	inboxChatAgentIDMu.Lock()
+	defer inboxChatAgentIDMu.Unlock()
+	prev := inboxChatAgentIDVal
+	inboxChatAgentIDVal = strings.TrimSpace(agentID)
+	return prev
+}
+
+func activeMCPAgentID() string {
+	inboxChatAgentIDMu.RLock()
+	id := inboxChatAgentIDVal
+	inboxChatAgentIDMu.RUnlock()
+	if id != "" {
+		return id
+	}
+	return strings.TrimSpace(os.Getenv("CUAN_AGENT_ID"))
+}
+
 // RunMCP implements a Stdio MCP (Model Context Protocol) JSON-RPC 2.0 server.
 func RunMCP(in io.Reader, out io.Writer, errOut io.Writer) int {
 	return runMCP(in, out, errOut, handleMCPRequest)
@@ -1065,9 +1096,27 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 				filtered = append(filtered, tool)
 			}
 			tools = append(filtered, taskSessionMCPTools...)
+			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			remoteTools, err := listTaskSessionRemoteMCPTools(listCtx)
+			listCancel()
+			if err == nil && len(remoteTools) > 0 {
+				existing := make(map[string]bool, len(tools))
+				for _, t := range tools {
+					existing[t.Name] = true
+				}
+				for _, rt := range remoteTools {
+					if !existing[rt.Name] {
+						tools = append(tools, mcpToolDefinition{
+							Name:        rt.Name,
+							Description: rt.Description,
+							InputSchema: rt.InputSchema,
+						})
+					}
+				}
+			}
 		} else if client := GetCuanClient(); client != nil && client.IsConfigured() {
 			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
-			remoteTools, err := client.ListRemoteMCPTools(listCtx)
+			remoteTools, err := client.ListRemoteMCPToolsForAgent(listCtx, activeMCPAgentID())
 			listCancel()
 			if err == nil && len(remoteTools) > 0 {
 				existing := make(map[string]bool, len(tools))
@@ -1113,7 +1162,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			break
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
 		pathVal, _ := callParams.Arguments["path"].(string)
@@ -1240,7 +1289,11 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			if rawLimit, ok := callParams.Arguments["limit"].(float64); ok {
 				limit = int(rawLimit)
 			}
-			toolResult, toolErr = ListInboxConversations(ctx, projectID, limit)
+			offset := 0
+			if rawOffset, ok := callParams.Arguments["offset"].(float64); ok {
+				offset = int(rawOffset)
+			}
+			toolResult, toolErr = ListInboxConversationsWithOptions(ctx, projectID, limit, offset)
 		case "get_inbox_messages":
 			roomID, _ := callParams.Arguments["room_id"].(string)
 			limit := 30
@@ -1458,9 +1511,29 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			projectID, _ := callParams.Arguments["project_id"].(string)
 			toolResult, toolErr = GetCuanClient().RotateProjectTerminalGitToken(ctx, projectID)
 		default:
+			if boundTaskSession() {
+				callResp, callErr := executeTaskSessionRemoteMCPTool(ctx, callParams.Name, callParams.Arguments)
+				if callErr != nil {
+					if errors.Is(callErr, errRemoteMCPToolNotFound) {
+						toolErr = fmt.Errorf("Unknown tool: %s", callParams.Name)
+					} else {
+						toolErr = callErr
+					}
+					break
+				}
+				if callResp != nil {
+					resp.Result = map[string]any{
+						"content": callResp.Content,
+						"isError": callResp.IsError,
+					}
+					sendResponse(out, resp)
+					return
+				}
+				break
+			}
 			if !boundTaskSession() {
 				if client := GetCuanClient(); client != nil && client.IsConfigured() {
-					callResp, callErr := client.ExecuteRemoteMCPTool(ctx, callParams.Name, callParams.Arguments)
+					callResp, callErr := client.ExecuteRemoteMCPToolForAgent(ctx, activeMCPAgentID(), callParams.Name, callParams.Arguments)
 					if callErr == nil && callResp != nil {
 						resp.Result = map[string]any{
 							"content": callResp.Content,

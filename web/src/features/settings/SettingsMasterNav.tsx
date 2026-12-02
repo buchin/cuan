@@ -161,12 +161,12 @@ export function getSettingsNavCategories(isAccount = false, _userRole?: string):
     },
   ]
 
-  // Personal preferences & account sit at the top of Settings for quick access.
+  // Personal preferences & account sit at the bottom of Settings.
   const personalAccountCategories = getSettingsNavCategories(true).map((category) => ({
     ...category,
     items: category.items.map((item) => ({ ...item, to: item.to.replace('/account/', '/settings/') })),
   }))
-  return [...personalAccountCategories, ...categories]
+  return [...categories, ...personalAccountCategories]
 }
 
 export interface SettingsMasterNavProps {

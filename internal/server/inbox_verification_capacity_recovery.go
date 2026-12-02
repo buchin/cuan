@@ -31,6 +31,8 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 			cause, eventType, eventPrefix, policy = "php_preparation", task.ActivityVerificationPreparationRecovery, "preparation-recovery:", runtime.Policy
 		} else if d.LatestAttempt != nil && d.LatestAttempt.Status == task.AttemptStatusInterrupted {
 			cause, eventType, eventPrefix = "interrupted", task.ActivityVerificationInterruptionRecovery, "interruption-recovery:"
+		} else if task.TransportStoppedVerification(d.LatestAttempt) {
+			cause, eventType, eventPrefix = "provider_transport", task.ActivityVerificationTransportRecovery, "transport-recovery:"
 		} else {
 			return false
 		}

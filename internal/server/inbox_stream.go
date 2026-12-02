@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -278,6 +279,15 @@ func (s *Server) projectInboxTaskReviews(ctx context.Context, items []*task.Task
 		}
 		message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
 		if err != nil {
+			// A request row can outlive its message: history cleanup, a deleted
+			// message, or an id that never resolved. Failing the whole read made the
+			// room unreachable — GET /messages answered 503 "Could not read
+			// conversation tasks" and the client stayed on "Connecting…" forever, with
+			// no history and no way to see the newest turn. A missing message only
+			// means this review request has nothing to project.
+			if errors.Is(err, db.ErrMessageNotFound) || errors.Is(err, db.ErrInvalidUUID) {
+				continue
+			}
 			return err
 		}
 		if message == nil || message.RoomID != q.RoomID || message.AuthorType != "system" || message.AuthorID != "cuan_work_review" {

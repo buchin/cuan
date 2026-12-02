@@ -21,7 +21,7 @@ import (
 // atomically under the same exclusive lease used by execution.
 var modelUsageClient = &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 var modelUsageHosts = []string{"https://daily-cloudcode-pa.googleapis.com", "https://cloudcode-pa.googleapis.com"}
-var modelIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$`)
+var modelIDPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$`)
 
 type ModelUsage struct {
 	Model     string     `json:"model"`
@@ -42,12 +42,16 @@ var usageCache = map[string]struct {
 }{}
 
 func IsTextModel(id string) bool {
-	lower := strings.ToLower(strings.TrimSpace(id))
-	if !modelIDPattern.MatchString(id) {
+	trimmed := strings.TrimSpace(id)
+	lower := strings.ToLower(trimmed)
+	if !modelIDPattern.MatchString(trimmed) {
 		return false
 	}
 	if strings.Contains(lower, "image") || strings.Contains(lower, "embedding") || strings.Contains(lower, "computer-use") || strings.Contains(lower, "dall-e") || strings.Contains(lower, "whisper") || strings.Contains(lower, "tts-") {
 		return false
+	}
+	if slash := strings.IndexByte(lower, '/'); slash > 0 && slash < len(lower)-1 {
+		return true
 	}
 	knownPrefixes := []string{
 		"gemini-", "claude-", "gpt-", "o1", "o3", "deepseek", "llama", "mistral", "qwen", "grok", "mixtral", "commandcode",

@@ -17,6 +17,7 @@ type ChatContact struct {
 	ResolvedAt           *time.Time `json:"resolved_at,omitempty"`
 	OnlySystemNotices    bool       `json:"only_system_notices,omitempty"`
 	ContactID            string     `json:"contact_id,omitempty"`
+	ProjectID            string     `json:"project_id,omitempty"`
 	AgentID              string     `json:"agent_id,omitempty"`
 	AgentName            string     `json:"agent_name,omitempty"`
 	ID                   string     `json:"id"`
@@ -218,9 +219,14 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				roomID = db.GenerateDeterministicUUID("agent", a.ID)
 			}
 			tc, at, qt, dt, ft, rt, ct := getRoomTaskCounts(roomID, "contact_"+a.ID, a.ID)
+			projectID := ""
+			if rm, ok := roomsByID[roomID]; ok {
+				projectID = rm.ProjectID
+			}
 			c := ChatContact{
-				ID:      "contact_" + a.ID,
-				AgentID: a.ID, AgentName: a.Name,
+				ID:        "contact_" + a.ID,
+				ProjectID: projectID,
+				AgentID:   a.ID, AgentName: a.Name,
 				Type:           "agent",
 				Name:           a.Name,
 				Avatar:         a.Avatar,
@@ -275,7 +281,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				}
 			}
 			tc, activeCnt, queuedCnt, doneCnt, failedCnt, reviewCnt, canceledCnt := getRoomTaskCounts(room.ID, "topic_"+room.ID, room.Topic)
-			contacts = append(contacts, ChatContact{ID: "topic_" + room.ID, AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, ActorType: room.ActorType, ActorHandle: room.ActorHandle, CreatedByTaskID: room.CreatedByTaskID, UnreadCount: unread, LastMessage: attachmentPreview(last), LastMessageAt: at, UpdatedAt: at, HasMessages: true, MessageCount: 1, IsOnline: true, TaskCount: tc, ActiveTasks: activeCnt, QueuedTasks: queuedCnt, DoneTasks: doneCnt, FailedTasks: failedCnt, ReviewTasks: reviewCnt, CanceledTasks: canceledCnt})
+			contacts = append(contacts, ChatContact{ID: "topic_" + room.ID, ProjectID: room.ProjectID, AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, ActorType: room.ActorType, ActorHandle: room.ActorHandle, CreatedByTaskID: room.CreatedByTaskID, UnreadCount: unread, LastMessage: attachmentPreview(last), LastMessageAt: at, UpdatedAt: at, HasMessages: true, MessageCount: 1, IsOnline: true, TaskCount: tc, ActiveTasks: activeCnt, QueuedTasks: queuedCnt, DoneTasks: doneCnt, FailedTasks: failedCnt, ReviewTasks: reviewCnt, CanceledTasks: canceledCnt})
 		}
 	}
 
@@ -395,8 +401,13 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				}
 			}
 
+			projectID := ""
+			if rm, ok := roomsByID[sess.UUID]; ok {
+				projectID = rm.ProjectID
+			}
 			custContact := ChatContact{
 				ContactID:      contactIDs[sess.UUID],
+				ProjectID:      projectID,
 				ID:             "cust_" + sess.UUID,
 				Type:           "customer",
 				Name:           sess.Name,
@@ -452,6 +463,35 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		}
 		contacts = filtered
 	}
+	filteredProjectID := ""
+	if projectFilter := strings.TrimSpace(r.URL.Query().Get("project_id")); projectFilter != "" {
+		resolvedID := projectFilter
+		resolvedName := ""
+		if s.projectSvc != nil {
+			if p, pErr := s.projectSvc.Get(r.Context(), projectFilter); pErr == nil && p != nil {
+				resolvedID = p.ID
+				resolvedName = p.Name
+			} else if allProjects, listErr := s.projectSvc.List(r.Context()); listErr == nil {
+				for _, p := range allProjects {
+					if strings.EqualFold(p.ID, projectFilter) || strings.EqualFold(p.Name, projectFilter) {
+						resolvedID = p.ID
+						resolvedName = p.Name
+						break
+					}
+				}
+			}
+		}
+		filteredProjectID = resolvedID
+		filtered := make([]ChatContact, 0, len(contacts))
+		for _, c := range contacts {
+			if strings.EqualFold(c.ProjectID, projectFilter) ||
+				strings.EqualFold(c.ProjectID, resolvedID) ||
+				(c.ProjectID == "" && (strings.EqualFold(c.Product, projectFilter) || (resolvedName != "" && strings.EqualFold(c.Product, resolvedName)))) {
+				filtered = append(filtered, c)
+			}
+		}
+		contacts = filtered
+	}
 
 	// Shared resolution is independent from each operator's read marker.
 	for i := range contacts {
@@ -481,12 +521,20 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	// UI consumers need one representation, not a duplicate compatibility alias.
 	// Keep the legacy envelope for existing CLI/integration consumers.
 	if r.URL.Query().Get("view") == "list" {
-		respondJSON(w, http.StatusOK, map[string]any{"contacts": contacts, "total": len(contacts)})
+		payload := map[string]any{"contacts": contacts, "total": len(contacts)}
+		if filteredProjectID != "" {
+			payload["filtered_project_id"] = filteredProjectID
+		}
+		respondJSON(w, http.StatusOK, payload)
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	payload := map[string]interface{}{
 		"contacts":      contacts,
 		"conversations": contacts,
 		"total":         len(contacts),
-	})
+	}
+	if filteredProjectID != "" {
+		payload["filtered_project_id"] = filteredProjectID
+	}
+	respondJSON(w, http.StatusOK, payload)
 }

@@ -1061,20 +1061,66 @@ try{
   assert.ok(expandedStudioHeight > initialStudioHeight, 'Studio goal textarea must smoothly auto-expand when typing multiple lines')
   await page.screenshot({ path: path.join(output, `studio-expanded-${width}.png`) })
 
-  // Verify Settings page: Personal Account & Sign out at top of SettingsMasterNav, plus clean desktop/mobile layout
+  // Verify Settings page: Workspace & System at top, Personal Account & Sign out at bottom, General active on desktop
   await page.goto(new URL('/settings', origin).href, { waitUntil: 'domcontentloaded' })
   const settingsNav = page.locator('nav[aria-label="Navigasi pengaturan"], nav[aria-label="Settings navigation"]')
   await settingsNav.waitFor({ state: 'visible', timeout: 10000 })
   const settingsSignOut = settingsNav.getByTestId('settings-sign-out')
   await settingsSignOut.waitFor({ state: 'visible', timeout: 5000 })
-  const firstCategoryTitle = await settingsNav.locator('h3').first().innerText()
-  assert.ok(/AKUN|ACCOUNT/i.test(firstCategoryTitle), `First Settings category must be Personal Account, got "${firstCategoryTitle}"`)
+  const categoryTitles = await settingsNav.locator('h3').allInnerTexts()
+  assert.equal(categoryTitles.length, 4, `Settings must render 4 categories, got ${JSON.stringify(categoryTitles)}`)
+  assert.ok(/WORKSPACE\s*&\s*(SISTEM|SYSTEM)/i.test(categoryTitles[0]), `First Settings category must be Workspace & System, got "${categoryTitles[0]}"`)
+  assert.ok(/AI/i.test(categoryTitles[1]), `Second Settings category must be AI Intelligence & Memory, got "${categoryTitles[1]}"`)
+  assert.ok(/KONEKTIVITAS|CONNECTIVITY/i.test(categoryTitles[2]), `Third Settings category must be Connectivity & Relations, got "${categoryTitles[2]}"`)
+  assert.ok(/AKUN\s*PERSONAL|PERSONAL\s*ACCOUNT/i.test(categoryTitles[3]), `Last Settings category must be Personal Account, got "${categoryTitles[3]}"`)
+  const lastCategoryHasSignOut = await settingsNav.locator('> div').last().getByTestId('settings-sign-out').count()
+  assert.equal(lastCategoryHasSignOut, 1, 'Sign out button must live inside the last (Personal Account) Settings category')
+  const lastNavLinkBox = await settingsNav.locator('a').last().boundingBox()
+  const signOutBox = await settingsSignOut.boundingBox()
+  assert.ok(lastNavLinkBox && signOutBox && signOutBox.y > lastNavLinkBox.y, 'Sign out button must appear below the last Settings link')
   if (width >= 1200) {
     const desktopNav = page.locator('nav.primary-navigation')
     const activeSettings = desktopNav.locator('> .border-t .nav-action[data-nav-tone="settings"][aria-current="page"]')
     await activeSettings.waitFor({ state: 'visible', timeout: 5000 })
+    const activeSettingsItem = settingsNav.locator('a[aria-current="page"]')
+    await activeSettingsItem.waitFor({ state: 'visible', timeout: 5000 })
+    assert.equal(await activeSettingsItem.getAttribute('href'), '/settings/general', 'Desktop /settings must activate General (Umum) by default')
   }
-  await page.screenshot({ path: path.join(output, `settings-${width}.png`) })
+  await page.screenshot({ path: path.join(output, `settings-${width}.png`), fullPage: true })
+  if (width < 1200) {
+    await settingsSignOut.evaluate((el) => {
+      let scroller = el.parentElement
+      while (scroller && scroller !== document.documentElement) {
+        const oy = getComputedStyle(scroller).overflowY
+        if ((oy === 'auto' || oy === 'scroll') && scroller.scrollHeight > scroller.clientHeight) {
+          scroller.scrollTop = scroller.scrollHeight
+          break
+        }
+        scroller = scroller.parentElement
+      }
+    })
+    const bottomNavBox = await page.locator('nav.bottom-navigation').boundingBox()
+    const signOutAfterScrollBox = await settingsSignOut.boundingBox()
+    assert.ok(
+      bottomNavBox && signOutAfterScrollBox && signOutAfterScrollBox.y + signOutAfterScrollBox.height <= bottomNavBox.y + 1,
+      `Mobile Sign out button must scroll completely clear above the bottom navigation bar (signOut=${JSON.stringify(signOutAfterScrollBox)}, bottomNav=${JSON.stringify(bottomNavBox)})`,
+    )
+    await page.screenshot({ path: path.join(output, `settings-bottom-${width}.png`), fullPage: true })
+  }
+
+  // Verify standalone /account route continues to show Personal Account without regression
+  await page.goto(new URL('/account', origin).href, { waitUntil: 'domcontentloaded' })
+  await settingsNav.waitFor({ state: 'visible', timeout: 10000 })
+  await settingsSignOut.waitFor({ state: 'visible', timeout: 5000 })
+  const accountCategoryTitles = await settingsNav.locator('h3').allInnerTexts()
+  assert.equal(accountCategoryTitles.length, 1, `/account must render only 1 category, got ${JSON.stringify(accountCategoryTitles)}`)
+  assert.ok(/AKUN\s*PERSONAL|PERSONAL\s*ACCOUNT/i.test(accountCategoryTitles[0]), `/account category must be Personal Account, got "${accountCategoryTitles[0]}"`)
+  if (width >= 1200) {
+    const activeAccountItem = settingsNav.locator('a[aria-current="page"]')
+    await activeAccountItem.waitFor({ state: 'visible', timeout: 5000 })
+    assert.equal(await activeAccountItem.getAttribute('href'), '/account/profile', 'Desktop /account must activate Profile by default')
+  }
+  await page.screenshot({ path: path.join(output, `account-${width}.png`), fullPage: true })
 
   // Verify circular TypingDots & bubble-contained InboxActivity (light & dark mode)
   await page.goto(new URL('/inbox/c-agent', origin).href, { waitUntil: 'domcontentloaded' })

@@ -635,8 +635,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	decision = s.requirePublicationReview(ctx, d, decision)
 	decision = s.requireIndependentCodeReview(ctx, d, decision)
 	decision = s.requireIndependentArtifactReview(ctx, q, d, decision)
-	canAutoApplyPendingRelease := (decision.SourceReview == "pass" && decision.RemainingWork == "publication") ||
-		(decision.Decision == "revise" && (decision.RemainingWork == "publication" || decision.RemainingWork == "verification") && strings.Contains(decision.Finding, "Bukti rilis hasil pekerjaan belum lengkap"))
+	canAutoApplyPendingRelease := pendingPublicationFromAssessment(decision)
 	if canAutoApplyPendingRelease {
 		if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
 			if requests, err := store.ListInboxRequests(ctx, d.SourceRoomID); err == nil && s.recoverNativeReleaseHandoff(ctx, d, requests) {
@@ -822,8 +821,12 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				if s.queueManagerAssessment(ctx, q, d) {
 					return "Hasil kode tersimpan; sesi pemeriksaan terpisah belum dapat dimulai. Cuan menilai kendalanya sebelum melanjutkan.\n\n[View work](/tasks/" + d.ID + ")"
 				}
+				// The assessment key is exhausted: no model call is available for this
+				// attempt and evidence. Say what is stuck and what will move it instead
+				// of repeating an identical passive sentence on every owner turn.
+				return s.notifyAssessmentExhausted(ctx, q, d)
 			}
-			return "Hasil kode tersimpan; bukti untuk memulai sesi pemeriksaan terpisah belum lengkap.\n\n[View work](/tasks/" + d.ID + ")"
+			return s.notifyAssessmentExhausted(ctx, q, d)
 		}
 		if s.startReviewedLiveInspection(ctx, q, d, decision) {
 			return "Cuan memeriksa hasil pekerjaan pada versi yang sudah berjalan.\n\n[View work](/tasks/" + d.ID + ")"
@@ -1003,5 +1006,3 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 	}
 	return content
 }
-
-

@@ -10,6 +10,7 @@ import (
 const ActivityVerificationCapacityRecovery = "verification_capacity_recovery"
 const ActivityVerificationPreparationRecovery = "verification_setup_recovery"
 const ActivityVerificationInterruptionRecovery = "verification_interruption_recovery"
+const ActivityVerificationTransportRecovery = "verification_transport_recovery"
 const PHPPreparationPolicy = "locked-php-owner-cache-v1"
 
 type DependencyPreparationRuntime struct {
@@ -41,6 +42,32 @@ func QuotaStoppedVerification(a *TaskAttempt) bool {
 	return a != nil && a.Status == AttemptStatusFailed && !a.CancelRequested && a.CanceledAt == nil && a.FinishedAt != nil && a.ExitCode != nil && *a.ExitCode == 75 && strings.HasPrefix(a.ErrorMessage, "The AI provider reported a usage limit. The run was stopped;")
 }
 
+// TransportStoppedVerification reports whether an attempt failed solely due to
+// a transient provider transport or DNS error before producing a model answer.
+func TransportStoppedVerification(a *TaskAttempt) bool {
+	if a == nil || a.Status != AttemptStatusFailed || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || a.ExitCode == nil || *a.ExitCode != 1 {
+		return false
+	}
+	msg := strings.ToLower(a.ErrorMessage)
+	if !strings.Contains(msg, "stream failed:") {
+		return false
+	}
+	for _, pattern := range []string{
+		"dial tcp:",
+		"no such host",
+		"connection refused",
+		"connection reset by peer",
+		"unexpected eof",
+		"tls handshake timeout",
+		"context deadline exceeded",
+	} {
+		if strings.Contains(msg, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateVerificationCapacityRecovery shares the one-per-source identity with
 // runtime repair. It cannot chain, change source/scope or accept its failed parent.
 func ValidateVerificationCapacityRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
@@ -53,6 +80,10 @@ func ValidateVerificationPreparationRecovery(ctx context.Context, store Store, t
 
 func ValidateVerificationInterruptionRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
 	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, "interrupted")
+}
+
+func ValidateVerificationTransportRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
+	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, "provider_transport")
 }
 
 func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity, cause string) error {
@@ -108,4 +139,21 @@ func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *
 		return nil
 	}
 	return ErrInvalidTaskInput
+}
+
+// ReadOnlyScopeStoppedVerification reports whether an attempt failed solely
+// because the read-only audit could not prove its own workspace was unchanged.
+//
+// That is a runner/workspace fault, not a business revision: the agent's answer
+// may have been perfectly good. Counting it against the revision budget is what
+// permanently locked two production audits after three attempts, when a later
+// release had already fixed the underlying cause.
+func ReadOnlyScopeStoppedVerification(a *TaskAttempt) bool {
+	if a == nil || a.Status != AttemptStatusFailed {
+		return false
+	}
+	if a.CancelRequested || a.CanceledAt != nil {
+		return false
+	}
+	return strings.HasPrefix(a.ErrorMessage, "Read-only scope verification failed:")
 }

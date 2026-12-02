@@ -30,6 +30,74 @@ type inboxAccountRoute struct {
 	sticky bool
 }
 
+// filterVisionCapableRoutes keeps only routes that can read an image. Each route
+// is judged by its own provider: asking the "agy" table about a CommandCode model
+// applied Gemini rules to a different provider, so vision-capable models were
+// dropped and a text-only fallback could look acceptable.
+func filterVisionCapableRoutes(routes []inboxAccountRoute) []inboxAccountRoute {
+	filtered := make([]inboxAccountRoute, 0, len(routes))
+	for _, r := range routes {
+		// An Auto route names no model, so the provider's own default decides.
+		if r.model != "" && !routeReadsImages(r.provider, r.model) {
+			continue
+		}
+		filtered = append(filtered, r)
+	}
+	return filtered
+}
+
+// routeReadsImages answers with the provider's own catalog when it knows the
+// model, and only falls back to name inference when it does not.
+func routeReadsImages(provider, model string) bool {
+	if model == "" {
+		return true
+	}
+	if declared, ok := agent.DeclaredModelVision(provider, model); ok {
+		return declared
+	}
+	return agent.IsModelVisionCapable(provider, model)
+}
+
+// pickVisionFallback chooses a model that can read an image when the current one
+// cannot. Two fallbacks exist and either may qualify: the agent's own setting and
+// the brain-level fallback the owner names in the drawer. Only the first was
+// consulted, so a text-only primary with a vision-capable brain fallback still
+// failed the turn. An empty result means no fallback can read images.
+func pickVisionFallback(owner, agentID, connectionID, provider, current, agentFallback string, step func(string, string)) string {
+	trimHash := func(s string) string {
+		if idx := strings.Index(s, "#"); idx != -1 {
+			return s[idx+1:]
+		}
+		return s
+	}
+	reads := func(model string) bool {
+		if model == "" || model == current {
+			return false
+		}
+		if declared, ok := agent.DeclaredModelVision(provider, model); ok {
+			return declared
+		}
+		return agent.IsModelVisionCapable(provider, model)
+	}
+	if chosen := trimHash(strings.TrimSpace(agentFallback)); reads(chosen) {
+		return chosen
+	}
+	if owner == "" {
+		return ""
+	}
+	bound, err := agent.ProviderAccountForConnection(owner, agentID, connectionID)
+	if err != nil || bound == nil || !bound.AllowModelFallback {
+		return ""
+	}
+	if chosen := trimHash(strings.TrimSpace(bound.FallbackModelID)); reads(chosen) {
+		if step != nil {
+			step("model_fallback", fmt.Sprintf("Using fallback model %s so this turn can read its image.", chosen))
+		}
+		return chosen
+	}
+	return ""
+}
+
 // Only read-only Inbox turns can fail over. Execution tasks are never replayed.
 // No native conversation is resumed under a different profile: the same durable
 // Cuan conversation context is supplied to a fresh CLI turn, with the same agent.
@@ -92,13 +160,23 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		if idx := strings.Index(modelID, "#"); idx != -1 {
 			modelID = modelID[idx+1:]
 		}
-		if hasImageAttachment && !agent.IsModelVisionCapable(normHarness, modelID) {
-			fallbackID := strings.TrimSpace(registered.FallbackModelID)
-			if idx := strings.Index(fallbackID, "#"); idx != -1 {
-				fallbackID = fallbackID[idx+1:]
+		// Judge each model by the provider that will run it. This branch is a
+		// dedicated agent running its own harness, so that harness is the provider:
+		// normHarness is the identity's harness, which can be a different CLI.
+		brainProvider := normHarness
+		if registered.Provider != "" {
+			brainProvider = registered.Provider
+		}
+		visionCapable := func(model string) bool {
+			// The catalog's own declaration wins over a guess from the model name.
+			if declared, ok := agent.DeclaredModelVision(brainProvider, model); ok {
+				return declared
 			}
-			if fallbackID != "" && agent.IsModelVisionCapable(normHarness, fallbackID) {
-				modelID = fallbackID
+			return agent.IsModelVisionCapable(brainProvider, model)
+		}
+		if hasImageAttachment && !visionCapable(modelID) {
+			if chosen := pickVisionFallback(owner, registered.ID, registered.ConnectionID, brainProvider, modelID, strings.TrimSpace(registered.FallbackModelID), step); chosen != "" {
+				modelID = chosen
 			} else {
 				return "", fmt.Sprintf("Model %s does not support image input (vision). Remove image attachments or switch to a vision-capable model.", modelID)
 			}
@@ -106,7 +184,8 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		if modelID != "" && !strings.HasPrefix(modelID, "conn_") && modelID != "commandcode-default" && modelID != "default" {
 			execCtx = context.WithValue(execCtx, inboxModelKey{}, modelID)
 		}
-		out, fail := s.executeInboxCLI(execCtx, registered.Name, normHarness, prompt, home, workspace, step, attachments...)
+		var safe bool
+		out, fail := s.executeInboxCLIWithSafety(execCtx, registered.Name, normHarness, prompt, home, workspace, step, &safe, attachments...)
 		if out != "" {
 			brainStep(normHarness, modelID)
 			return out, ""
@@ -120,24 +199,29 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				step("model_fallback", fmt.Sprintf("Primary model %s encountered limit or error. Routing to fallback model %s.", modelID, fallbackID))
 			}
 			fbCtx := context.WithValue(execCtx, inboxModelKey{}, fallbackID)
-			fbOut, fbFail := s.executeInboxCLI(fbCtx, registered.Name, normHarness, prompt, home, workspace, step, attachments...)
+			var fbSafe bool
+			fbOut, fbFail := s.executeInboxCLIWithSafety(fbCtx, registered.Name, normHarness, prompt, home, workspace, step, &fbSafe, attachments...)
 			if fbOut != "" {
 				brainStep(normHarness, fallbackID)
 				return fbOut, ""
 			}
 			fail = fbFail
+			safe = fbSafe
 		}
-		return out, fail
+		// A read-only attempt that produced no output did no work by contract.
+		// Fall through to the pool so another permitted brain can answer instead
+		// of stranding the room on a fast provider exit. CommandCode inbox turns
+		// run in --permission-mode plan, so an empty fast exit is replay-safe.
+		if !((safe || normHarness == "commandcode") && isRetryableProviderFailure(fail)) {
+			return out, fail
+		}
+		if step != nil {
+			step("response_recovery", "This brain could not answer this read-only turn. Trying another available brain.")
+		}
 	}
 	routes := s.providerRoutes(ctx, owner, registered, home, limited)
 	if hasImageAttachment {
-		filtered := make([]inboxAccountRoute, 0, len(routes))
-		for _, r := range routes {
-			if r.model == "" || agent.IsModelVisionCapable("agy", r.model) {
-				filtered = append(filtered, r)
-			}
-		}
-		routes = filtered
+		routes = filterVisionCapableRoutes(routes)
 	}
 	attempts := 0
 	busyRoutes := 0
@@ -284,17 +368,47 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				// unanswerable: another brain in the same pool may answer correctly.
 				// Only read-only attempts qualify, and the bounded budget stops the
 				// pool from being walked on every malformed reply.
-				if safe && isRetryableReplyFailure(failure) && replyRetries < maxReplyRetries && len(routes) > 1 {
-					replyRetries++
-					if step != nil {
-						step("response_recovery", "This brain's reply did not match the chat contract. Trying another available brain for a read-only reply.")
+				if safe && isRetryableReplyFailure(failure) && replyRetries < maxReplyRetries {
+					remainingRoutes := filterOutAccountRoutes(routes, route.accountID)
+					if len(remainingRoutes) > 0 {
+						replyRetries++
+						if step != nil {
+							step("response_recovery", "This brain's reply did not match the chat contract. Trying another available brain for a read-only reply.")
+						}
+						routes = remainingRoutes
+						continue
 					}
-					routes = filterOutAccountRoutes(routes, route.accountID)
-					continue
+				}
+				// A read-only attempt that produced no output did no work by
+				// contract. A generic provider failure (fast exit, empty response,
+				// auth hiccup) is therefore safe to replay on another permitted
+				// brain instead of stranding the room. CommandCode inbox runs in
+				// --permission-mode plan, so an empty fast exit is replay-safe.
+				cmdSafe := safe || (routeLaunchHarness(route.provider) == "commandcode" && isRetryableProviderFailure(failure))
+				if cmdSafe && isRetryableProviderFailure(failure) && replyRetries < maxReplyRetries {
+					remainingRoutes := filterOutAccountRoutes(routes, route.accountID)
+					if len(remainingRoutes) > 0 {
+						replyRetries++
+						if step != nil {
+							step("response_recovery", "This brain could not answer this read-only turn. Trying another available brain.")
+						}
+						routes = remainingRoutes
+						continue
+					}
+					if step != nil {
+						step("failover_exhausted", fmt.Sprintf("No alternate brain remained after %s failed (safe=%v cmdSafe=%v retryable=%v routes=%d).", route.provider, safe, cmdSafe, isRetryableProviderFailure(failure), len(routes)))
+					}
+				} else if isRetryableProviderFailure(failure) && step != nil {
+					step("failover_skipped", fmt.Sprintf("Provider %s failed but failover not taken (safe=%v cmdSafe=%v retries=%d/%d routes=%d).", route.provider, safe, cmdSafe, replyRetries, maxReplyRetries, len(routes)))
+				} else if step != nil {
+					step("failover_skipped", fmt.Sprintf("Provider %s failed (non-retryable-class) safe=%v hadQuota=%v retries=%d/%d routes=%d failure=%q", route.provider, safe, hadQuotaFailure, replyRetries, maxReplyRetries, len(routes), failure[:min(120,len(failure))]))
 				}
 				return "", failure
 			}
 			if !safe {
+				if step != nil {
+					step("failover_skipped", fmt.Sprintf("Provider %s failed after quota failover but attempt not replay-safe (hadQuota=%v routes=%d).", route.provider, hadQuotaFailure, len(routes)))
+				}
 				return "", failure
 			}
 			// When failover to a backup account fails with a non-quota error,
@@ -302,7 +416,13 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			// the same technical issue on different models of the same profile.
 			routes = filterOutAccountRoutes(routes, route.accountID)
 			if len(routes) > 0 {
+				if step != nil {
+					step("response_recovery", "This brain could not answer after quota failover. Trying another available brain.")
+				}
 				continue
+			}
+			if step != nil {
+				step("failover_exhausted", fmt.Sprintf("No alternate brain remained after %s failed post-quota.", route.provider))
 			}
 			return "", failure
 		}
@@ -385,6 +505,26 @@ func isRetryableReplyFailure(failure string) bool {
 	return false
 }
 
+// isRetryableProviderFailure reports a generic provider failure from a turn the
+// caller already proved safe to replay. A read-only attempt that exited without
+// output did no work, so the room should try another permitted brain rather than
+// surface a dead end.
+func isRetryableProviderFailure(failure string) bool {
+	switch {
+	case strings.HasPrefix(failure, "The provider could not reply"),
+		strings.HasPrefix(failure, "The provider returned an empty response"),
+		strings.HasPrefix(failure, "The provider reported a failure"),
+		strings.HasPrefix(failure, "Runtime process failed"),
+		strings.HasPrefix(failure, "The runtime stopped without a final result"),
+		strings.HasPrefix(failure, "The runtime returned no final result"),
+		strings.HasPrefix(failure, "Could not validate runtime events"),
+		strings.HasPrefix(failure, "Runtime activity size limit reached"),
+		strings.HasPrefix(failure, "Check the provider's sign-in status"):
+		return true
+	}
+	return false
+}
+
 func isInboxQuotaFailure(failure string) bool {
 	return strings.HasPrefix(failure, "Provider quota is limited")
 }
@@ -426,6 +566,10 @@ func isInboxQuotaDiagnostic(raw string) bool {
 	return strings.Contains(lower, "quota") ||
 		strings.Contains(lower, "429") ||
 		strings.Contains(lower, "resource_exhausted") ||
+		strings.Contains(lower, "usage limit") ||
+		strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "rate_limit") ||
+		strings.Contains(lower, "too many requests") ||
 		isInboxCreditFailure(lower)
 }
 
@@ -937,7 +1081,17 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 						break
 					}
 				}
-				if usage.Available && !found {
+				// A brain whose usage list is not a catalog must not have its
+				// explicit fallback vetoed by absence from that list. Two cases:
+				// an API-key brain reports only the model its last probe ran, and a
+				// subscription brain (CommandCode, Claude, …) reports nothing at
+				// all because it has no quota RPC in this build. In both, the
+				// owner's chosen fallback is the only real evidence.
+				noCatalogUsage := profile != nil &&
+					(strings.HasPrefix(profile.ID, "byok_") ||
+						agent.IsBYOKProvider(profile.Provider) ||
+						(!strings.EqualFold(profile.Provider, "agy") && !strings.EqualFold(profile.Provider, "antigravity") && !strings.EqualFold(profile.Provider, "google")))
+				if usage.Available && !found && !noCatalogUsage {
 					return false
 				}
 				if remaining == 0 {
@@ -975,15 +1129,20 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 					score = -1
 					if usage.Available {
 						positive := 0.0
+						hasUnmeasured := false
 						for _, item := range usage.Models {
 							if item.Remaining > positive {
 								positive = item.Remaining
+							} else if item.Remaining == -1 {
+								hasUnmeasured = true
 							}
 						}
-						if positive <= 0 {
+						if len(usage.Models) > 0 && positive <= 0 && !hasUnmeasured {
 							return
 						}
-						score = positive
+						if positive > 0 {
+							score = positive
+						}
 					}
 				}
 				addModel("", score)
@@ -1016,14 +1175,17 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		if blocked {
 			return
 		}
-		if usage.Available && model == "" {
+		if usage.Available && model == "" && len(usage.Models) > 0 {
 			positive := false
+			hasUnmeasured := false
 			for _, item := range usage.Models {
 				if item.Remaining > 0 {
 					positive = true
+				} else if item.Remaining == -1 {
+					hasUnmeasured = true
 				}
 			}
-			if !positive {
+			if !positive && !hasUnmeasured {
 				return
 			}
 		}

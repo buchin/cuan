@@ -45,6 +45,7 @@ type inboxRuntimeStream struct {
 	toolErrorEvents                         int
 	exitSignal                              int
 	details                                 *inboxToolDetailRecorder
+	allowedTools                            map[string]bool
 	publicWebNotes                          map[int]string
 	finishPayload                           []byte
 }
@@ -63,13 +64,30 @@ func (s *inboxRuntimeStream) emit(kind, text string) {
 	s.traceCount++
 	s.step(kind, text)
 }
-func isSafeInboxTool(tool string) bool {
+func cleanInboxToolName(tool string) string {
 	clean := tool
 	if idx := strings.Index(clean, "/"); idx != -1 {
 		clean = clean[idx+1:]
 	} else if idx := strings.Index(clean, ":"); idx != -1 {
 		clean = clean[idx+1:]
 	}
+	clean = strings.TrimPrefix(clean, "mcp__cuan-inspect__")
+	return clean
+}
+
+func (s *inboxRuntimeStream) allowTool(tool string) bool {
+	if isSafeInboxTool(tool) {
+		return true
+	}
+	if s == nil || len(s.allowedTools) == 0 {
+		return false
+	}
+	clean := cleanInboxToolName(tool)
+	return s.allowedTools[clean] || s.allowedTools[tool]
+}
+
+func isSafeInboxTool(tool string) bool {
+	clean := cleanInboxToolName(tool)
 	switch clean {
 	case "read_file", "view_file", "view_file_outline", "view_code_item", "list_dir", "grep_search", "find_by_name", "finish",
 		"inspect_git_status", "inspect_git_log", "inspect_git_diff", "inspect_git_branches", "inspect_system_health", "inspect_typecheck",
@@ -266,7 +284,7 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 			s.unsafeTool = true
 		}
 		if e.Update.Type == "tool" {
-			if !isSafeInboxTool(e.Update.Tool) {
+			if !s.allowTool(e.Update.Tool) {
 				s.unsafeTool = true
 			}
 		}
@@ -323,7 +341,7 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 			duration = fmt.Sprintf(" (%.1f s)", *u.Duration)
 		}
 		if u.Type == "tool" {
-			if !isSafeInboxTool(u.Tool) {
+			if !s.allowTool(u.Tool) {
 				s.unsafeTool = true
 			}
 			if cleanTool != "finish" && u.Index != nil {
@@ -462,7 +480,11 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 				name = names[u.Tool]
 			}
 			if name == "" {
-				name = "Tool"
+				if clean := cleanInboxToolName(u.Tool); clean != "" {
+					name = "MCP · " + clean
+				} else {
+					name = "Tool"
+				}
 			}
 			kind, label := "runtime_tool_started", "started"
 			if u.State == "DONE" {

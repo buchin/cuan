@@ -112,3 +112,35 @@ func TestInfrastructureRecoveryHasIndependentFiniteLimit(t *testing.T) {
 		t.Fatal("cancellation bypassed")
 	}
 }
+
+func TestProviderTransportRecoveryRequiresTransientStreamError(t *testing.T) {
+	now := time.Now().UTC()
+	exitOne := 1
+	exitZero := 0
+	for _, tc := range []struct {
+		name string
+		err  string
+		exit *int
+		want bool
+	}{
+		{"dns_lookup", `anthropic stream failed: Post "https://proxy.example.test/messages": dial tcp: lookup proxy.example.test: no such host`, &exitOne, true},
+		{"conn_refused", `openai stream failed: Post "http://127.0.0.1:9/v1": dial tcp 127.0.0.1:9: connection refused`, &exitOne, true},
+		{"auth_error", `anthropic stream failed: HTTP 401 unauthorized`, &exitOne, false},
+		{"exit_zero", `anthropic stream failed: dial tcp: no such host`, &exitZero, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := &task.TaskDetailResponse{
+				Task: task.Task{Status: task.TaskStatusBlocked},
+				LatestAttempt: &task.TaskAttempt{
+					Status:       task.AttemptStatusFailed,
+					ExitCode:     tc.exit,
+					FinishedAt:   &now,
+					ErrorMessage: tc.err,
+				},
+			}
+			if got := providerLimitedInboxTaskCanResume(d); got != tc.want {
+				t.Fatalf("providerLimitedInboxTaskCanResume=%t want %t (err=%q)", got, tc.want, tc.err)
+			}
+		})
+	}
+}

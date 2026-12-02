@@ -24,7 +24,7 @@ type mockDrainAdapter struct {
 	mu           sync.Mutex
 }
 
-func (m *mockDrainAdapter) Name() string { return "mock_drain_agy" }
+func (m *mockDrainAdapter) Name() string             { return "mock_drain_agy" }
 func (m *mockDrainAdapter) Version() (string, error) { return "1.0.0", nil }
 func (m *mockDrainAdapter) Execute(ctx context.Context, req agent.ExecutionRequest) (*agent.ExecutionResult, error) {
 	m.mu.Lock()

@@ -47,6 +47,17 @@ func ProviderAccountModels(ctx context.Context, owner, id string) ([]ModelInfo, 
 		if strings.HasPrefix(account.ID, "byok_") || IsBYOKProvider(account.Provider) {
 			return byokAccountModels(ctx, account)
 		}
+		// A subscription brain lists its models through the provider's own
+		// catalog (its CLI, or the built-in list when the CLI is unavailable).
+		// Returning "not available" here hid CommandCode's whole catalog from the
+		// owner, so it could never name a fallback — even though those models,
+		// including the free ones, are exactly what a fallback should use.
+		if catalogue, err := DefaultCatalogCache().DiscoverModels(ctx, DefaultRegistry(), account.Provider, false); err == nil && len(catalogue) > 0 {
+			for i := range catalogue {
+				catalogue[i].Provider = account.Provider
+			}
+			return catalogue, nil
+		}
 		return nil, errors.New("Model discovery is not available for this provider yet")
 	}
 	catalog, ok := nativeAccountModelCatalog(ctx, owner, id)
@@ -134,6 +145,7 @@ func FetchRunnableAccountModelUsage(ctx context.Context, owner, id string) Accou
 	}
 	models, ok := nativeAccountModelCatalog(ctx, owner, id)
 	if !ok {
+		usage.Available = false
 		usage.Models = []ModelUsage{}
 		usage.Message = "The installed AI model catalog could not be checked. Try again when the account is idle."
 		return usage
@@ -150,6 +162,26 @@ func FetchRunnableAccountModelUsage(ctx context.Context, owner, id string) Accou
 			byID[norm] = model
 		}
 	}
+	familyRemaining := func(catalogID string) (ModelUsage, bool) {
+		lower := strings.ToLower(strings.TrimSpace(catalogID))
+		var prefix string
+		for _, suffix := range []string{"-xhigh", "-high", "-medium", "-low"} {
+			if strings.HasSuffix(lower, suffix) {
+				prefix = strings.TrimSuffix(lower, suffix) + "-"
+				break
+			}
+		}
+		if prefix == "" {
+			return ModelUsage{}, false
+		}
+		for _, model := range usage.Models {
+			mLower := strings.ToLower(strings.TrimSpace(model.Model))
+			if strings.HasPrefix(mLower, prefix) {
+				return ModelUsage{Model: catalogID, Remaining: model.Remaining, ResetAt: model.ResetAt}, true
+			}
+		}
+		return ModelUsage{}, false
+	}
 	ids := make([]string, 0, len(models))
 	for id := range models {
 		ids = append(ids, id)
@@ -162,6 +194,8 @@ func FetchRunnableAccountModelUsage(ctx context.Context, owner, id string) Accou
 	for _, id := range ids {
 		if known, ok := byID[id]; ok {
 			filtered = append(filtered, known)
+		} else if fam, ok := familyRemaining(id); ok {
+			filtered = append(filtered, fam)
 		} else {
 			filtered = append(filtered, ModelUsage{Model: id, Remaining: -1})
 		}
@@ -201,7 +235,7 @@ func nativeAccountModelCatalog(ctx context.Context, owner, id string) (map[strin
 		return nil, false
 	}
 	defer release()
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	probe, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probe, binary, "models")
 	cmd.Env = AntigravityProfileEnvironment(home)

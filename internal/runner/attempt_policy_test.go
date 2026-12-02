@@ -39,7 +39,7 @@ func TestRunnerContinuationPublicationLimitsBindClaimAndCompletion(t *testing.T)
 	if e != nil {
 		t.Fatal(e)
 	}
-	finder := &mockProjectFinder{projects: map[string]*project.ProjectResponse{"project": {ID: "project", Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`)}}}
+	finder := &mockProjectFinder{projects: map[string]*project.ProjectResponse{"project": {ID: "project", RepoURL: "https://github.com/acme/app", Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`)}}}
 	svc := NewService(NewMemoryStore(store), store, finder)
 	claim, e := svc.Claim(ctx, ClaimTaskRequest{RunnerID: "fixture-runner"}, time.Minute)
 	if e != nil || !claim.Claimed {
@@ -201,7 +201,7 @@ func TestLegacyManagedFooterPreservesDeploymentReceiptGate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			finder := &mockProjectFinder{projects: map[string]*project.ProjectResponse{"project": {ID: "project", Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`)}}}
+			finder := &mockProjectFinder{projects: map[string]*project.ProjectResponse{"project": {ID: "project", RepoURL: "https://github.com/acme/app", Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`)}}}
 			svc := NewService(NewMemoryStore(store), store, finder)
 			claim, err := svc.Claim(ctx, ClaimTaskRequest{RunnerID: "fixture"}, time.Minute)
 			if err != nil || !claim.Claimed {
@@ -258,7 +258,7 @@ func TestIndonesianStandaloneFileScopeRestrictsNativeClaim(t *testing.T) {
 	if _, err = tasks.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{RunnerID: "fixture", AgentName: "agent"}); err != nil {
 		t.Fatal(err)
 	}
-	finder := &mockProjectFinder{projects: map[string]*project.ProjectResponse{"project": {ID: "project", Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`)}}}
+	finder := &mockProjectFinder{projects: map[string]*project.ProjectResponse{"project": {ID: "project", RepoURL: "https://github.com/acme/app", Metadata: json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`)}}}
 	svc := NewService(NewMemoryStore(store), store, finder)
 	claim, err := svc.Claim(ctx, ClaimTaskRequest{RunnerID: "fixture"}, time.Minute)
 	if err != nil || !claim.Claimed {

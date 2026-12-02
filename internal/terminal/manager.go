@@ -261,6 +261,30 @@ func ProjectIDFromSessionKey(sessionKey string) string {
 	return strings.TrimPrefix(key, "project-term-")
 }
 
+func extractCuanMCPEnv(env []string) map[string]string {
+	keys := map[string]bool{
+		"CUAN_API_URL":              true,
+		"CUAN_AUTH_TOKEN":           true,
+		"CUAN_AGENT_ID":             true,
+		"CUAN_TASK_CAPABILITY_FILE": true,
+		"CUAN_TASK_CAPABILITY_JSON": true,
+		"CUAN_TASK_EXECUTABLE":      true,
+		"CUAN_TASK_ARTIFACTS_DIR":   true,
+		"CUAN_TASK_REPORT_FILE":     true,
+	}
+	out := make(map[string]string)
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && keys[k] && strings.TrimSpace(v) != "" {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // ResolveProjectTerminalExecutable determines the executable path, arguments, and environment
 // for launching an interactive agent CLI (agy, commandcode, claude) or shell in the project terminal.
 func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []string) (string, []string, []string) {
@@ -304,9 +328,15 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 				break
 			}
 		}
+		mcpEnv := extractCuanMCPEnv(env)
 		if homeDir != "" {
 			_ = agent.PrepareAntigravitySettings(homeDir, workDir)
 			_ = agent.EnsureAntigravityOnboarding(homeDir)
+			harnessForMCP := requestedHarness
+			if harnessForMCP == "" {
+				harnessForMCP = "agy"
+			}
+			_ = agent.EnsureHarnessMCPConfig(harnessForMCP, homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, mcpEnv)
 		}
 		return bin, args, env
 	}
@@ -314,6 +344,16 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 	// resolveAgentArgs prepares an agent terminal that needs neither extra
 	// arguments nor a prepare step (claude, codex, grok, opencode).
 	resolveAgentArgs := func(bin string, baseArgs ...string) (string, []string, []string) {
+		var homeDir string
+		for _, e := range env {
+			if strings.HasPrefix(e, "HOME=") {
+				homeDir = strings.TrimPrefix(e, "HOME=")
+				break
+			}
+		}
+		if homeDir != "" {
+			_ = agent.EnsureHarnessMCPConfig(requestedHarness, homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, extractCuanMCPEnv(env))
+		}
 		return bin, append([]string{}, baseArgs...), env
 	}
 
@@ -875,6 +915,17 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	if commandLabel == "" || commandLabel == "antigravity" {
 		commandLabel = "agy"
 	}
+	var taskHomeDir string
+	for _, e := range cfg.Env {
+		if strings.HasPrefix(e, "HOME=") {
+			taskHomeDir = strings.TrimPrefix(e, "HOME=")
+			break
+		}
+	}
+	mcpEnv := extractCuanMCPEnv(cfg.Env)
+	if taskHomeDir != "" && commandLabel != "agy" {
+		_ = agent.EnsureHarnessMCPConfig(commandLabel, taskHomeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, mcpEnv)
+	}
 	var executable string
 	var ptyArgs []string
 	var err error
@@ -898,6 +949,7 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 			if homeDir != "" {
 				_ = agent.PrepareAntigravitySettings(homeDir, workDir)
 				_ = agent.EnsureAntigravityOnboarding(homeDir)
+				_ = agent.EnsureHarnessMCPConfig("agy", homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, mcpEnv)
 			}
 		}
 	case "codex":

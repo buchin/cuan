@@ -457,9 +457,13 @@ func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDu
 		// a declaration the saved project setting still governs the claim, so a
 		// frozen approval snapshot is never replaced by current defaults.
 		autoDeploy := settings.IsAutoDeployEnabled() && !limits.DenyDeploy
-		if task.StagesDeclared(t.RequiredStages) {
+		declared := task.StagesDeclared(t.RequiredStages)
+		if declared {
 			autoDeploy = task.RequiresPublish(t.RequiredStages) && !limits.DenyDeploy
 		}
+		// An explicit decision is honoured; the silent default is not imposed on a
+		// project with no publication channel. See project.AutoDeployApplies.
+		autoDeploy = project.AutoDeployApplies(p.Metadata, declared || settings.AutoDeploy != nil, limits.DenyDeploy, autoDeploy, p.RepoURL, p.LocalPath)
 		resp.AutoDeploy = autoDeploy
 		resp.Environment = settings.Environment
 		resp.DeployScript = project.EffectiveDeployScript(p.Metadata, p.LocalPath)

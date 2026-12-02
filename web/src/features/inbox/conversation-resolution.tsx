@@ -1,4 +1,5 @@
-export { resolvableConversation, conversationHasUnfinishedTasks } from './conversation-resolution-policy'
+export { resolvableConversation, conversationHasUnfinishedTasks, contactUnfinishedTaskCount, resolvePrompt } from './conversation-resolution-policy'
+import { contactUnfinishedTaskCount, resolvePrompt } from './conversation-resolution-policy'
 import { useState } from 'react'
 import { CheckCircle2, Loader2, Undo2 } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
@@ -37,12 +38,8 @@ export function ConversationResolutionAction({ contact, compact = false, onChang
   const handleToggle = async () => {
     if (busy) return
     if (!contact.resolved) {
-      const taskCount = (contact.active_tasks || 0) || (contact.task_count || 0)
-      if (taskCount > 0) {
-        const confirmMessage = t('Ada {{count}} tugas dalam percakapan ini. Batalkan tugas dan tuntaskan percakapan?')
-          .replace('{{count}}', String(taskCount))
-        if (!window.confirm(confirmMessage)) return
-      }
+      const prompt = resolvePrompt(t, contactUnfinishedTaskCount(contact))
+      if (prompt && !window.confirm(prompt)) return
     }
     setBusy(true)
     setError('')

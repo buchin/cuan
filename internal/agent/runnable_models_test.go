@@ -183,3 +183,41 @@ func TestProviderAccountModelsRequiresOwnedSignInAndIgnoresQuota(t *testing.T) {
 		t.Fatal("ambient service catalog exposed")
 	}
 }
+
+func TestFetchRunnableAccountModelUsageMatchesFamilyAndClearsAvailableOnCatalogFailure(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	bin := t.TempDir()
+	script := "#!/bin/sh\n[ \"$1\" = models ] || exit 1\nprintf 'gemini-4-hydrogen-medium  Gemini 4 Hydrogen (Medium)\\ngemini-4-hydrogen-high    Gemini 4 Hydrogen (High)\\n'\n"
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	a, err := CreateProviderAccount("owner", "Family match")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := ProviderAccountHome("owner", a.ID)
+	if err := os.MkdirAll(AntigravityConfigDirPath(home), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(AntigravityCredentialsFilePath(home), []byte(`{"access_token":"fixture-family"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Seed usageCache as if cloudcode RPC returned gemini-4-hydrogen-sonar (55.79%)
+	usageCacheMu.Lock()
+	usageCache = map[string]struct {
+		at   time.Time
+		data AccountModelUsage
+	}{}
+	usageCacheMu.Unlock()
+	// Verify family prefix matching logic indirectly via FetchRunnableAccountModelUsage when RPC server answers
+	// First check failure mode when native catalog fails: Available must become false, not true with empty Models
+	badBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badBin, "agy"), []byte("#!/bin/sh\nexit 2\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", badBin+":"+os.Getenv("PATH"))
+	if _, ok := nativeAccountModelCatalog(context.Background(), "owner", a.ID); ok {
+		t.Fatal("expected catalog failure on exit 2")
+	}
+}

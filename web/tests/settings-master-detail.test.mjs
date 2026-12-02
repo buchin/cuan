@@ -138,14 +138,27 @@ test('2. Categorization: 4 semantic categories with Lucide icons, active state, 
     'Active navigation item must use a quiet accent surface and readable foreground',
   )
 
-  // Verify Personal Account sits at the top of SettingsMasterNav with Sign out action
+  // Verify Settings category order: Workspace & System, AI & Memory, Connectivity & Relations, then Personal Account at bottom
+  const wsIdx = masterNavSrc.indexOf("id: 'workspace-system'")
+  const aiIdx = masterNavSrc.indexOf("id: 'ai-memory'")
+  const connIdx = masterNavSrc.indexOf("id: 'connectivity-relations'")
   assert.ok(
-    masterNavSrc.includes('[...personalAccountCategories, ...categories]'),
-    'Personal Account category must be placed first at the top of SettingsMasterNav',
+    wsIdx !== -1 && aiIdx !== -1 && connIdx !== -1 && wsIdx < aiIdx && aiIdx < connIdx,
+    'Settings categories must follow Workspace & System -> AI Intelligence & Memory -> Connectivity & Relations order',
   )
   assert.ok(
-    masterNavSrc.includes('data-testid="settings-sign-out"') && masterNavSrc.includes('logout()'),
-    'SettingsMasterNav must render Sign out button in the top Personal Account section',
+    masterNavSrc.includes('[...categories, ...personalAccountCategories]'),
+    'Personal Account category must be placed last at the bottom of SettingsMasterNav',
+  )
+  assert.ok(
+    masterNavSrc.includes("if (isAccount) {") && masterNavSrc.includes("id: 'personal-account'"),
+    'Account mode (/account) must continue returning Personal Account standalone',
+  )
+  assert.ok(
+    masterNavSrc.includes("category.id === 'personal-account'") &&
+      masterNavSrc.includes('data-testid="settings-sign-out"') &&
+      masterNavSrc.includes('logout()'),
+    'SettingsMasterNav must render Sign out button in the Personal Account section',
   )
 
   // Verify Touch Accessibility (min-h-11 for WCAG 2.1 AA)

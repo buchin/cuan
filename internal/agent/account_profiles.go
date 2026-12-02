@@ -206,6 +206,25 @@ func (a *ProviderAccount) BYOKCredential() (apiKey, baseURL, model, providerType
 	return key, strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"), model, providerType
 }
 
+// BrainResolvesModelFallbackFromCatalog reports whether this provider can pick a
+// fallback model by itself. agy/antigravity (and a Google subscription brain)
+// report a real per-model catalog, so "switch model" is meaningful the moment it
+// is enabled. Every other provider reports no comparable catalog: a fallback
+// there exists only if the owner names it, so enabling the policy without a
+// model is a promise with nothing behind it — it would keep a quota-limited
+// brain in the pool with no other model to run.
+func BrainResolvesModelFallbackFromCatalog(id, provider string) bool {
+	if strings.HasPrefix(id, "byok_") {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "agy", "antigravity", "google", "gemini":
+		return true
+	default:
+		return false
+	}
+}
+
 // UpdateBYOKCredential edits an API-key brain's key and/or endpoint. A nil field
 // means "leave it alone", so saving a model never rewrites the credential.
 // Changing either one invalidates the old verdict: a previous key rejection must
@@ -391,6 +410,13 @@ func EnsureBYOKProviderAccount(owner, providerType, label, model string) (*Provi
 		CredentialsPresent: true,
 		State:              "verified",
 		CreatedAt:          time.Now().UTC(),
+		// A working brain should be usable without the owner hunting for a checkbox,
+		// so both policies default on — but model switching only where the provider
+		// can actually resolve a fallback by itself. On an API-key brain there is no
+		// per-model catalog, so the policy starts off until the owner names a model;
+		// enabling it earlier would promise a switch with nowhere to switch.
+		AllowFailover:      true,
+		AllowModelFallback: BrainResolvesModelFallbackFromCatalog(id, pType),
 	}
 	if label != "" {
 		a.Label = label
@@ -504,6 +530,7 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 					State:              "verified",
 					VerifiedAt:         &now,
 					AllowFailover:      true,
+					AllowModelFallback: BrainResolvesModelFallbackFromCatalog(id, pType),
 					CreatedAt:          cfg.UpdatedAt,
 				}, nil
 			}
@@ -583,8 +610,12 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 		}
 	} else {
 		// Non-Google / BYOK providers (OpenAI, Claude, DeepSeek, Groq, Ollama, etc.)
+		// A brain's own credential counts first: the per-provider store can only
+		// remember one key, so checking it alone reported every second brain of a
+		// provider as having no credentials — and marked it login_required even
+		// though its own key was sitting right there.
 		key, _ := DefaultAIProviderStore().GetDecryptedAPIKey(a.Provider)
-		a.CredentialsPresent = isBYOKProviderConfigured(a.Provider) || key != ""
+		a.CredentialsPresent = a.EncryptedAPIKey != "" || isBYOKProviderConfigured(a.Provider) || key != ""
 		if !a.CredentialsPresent {
 			a.State = "login_required"
 			a.Message = fmt.Sprintf("API key required for %s", a.Label)
@@ -1076,7 +1107,7 @@ func ProviderAccountForConnection(owner, agentID, connectionID string) (*Provide
 	return nil, ErrAccountNotFound
 }
 
-// Backup participation is an explicit owner choice. Primary account binding never changes.
+// Backup participation is a policy flag. Primary account binding never changes.
 func SetProviderAccountFailover(owner, id string, enabled bool) (*ProviderAccount, error) {
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
@@ -1084,8 +1115,16 @@ func SetProviderAccountFailover(owner, id string, enabled bool) (*ProviderAccoun
 	if err != nil {
 		return nil, err
 	}
-	if a.Legacy || (enabled && (!a.CredentialsPresent || a.AgentID == "" || a.ConnectionID == "")) {
+	if a.Legacy {
 		return nil, errors.New("Only connected private accounts can be used as backups")
+	}
+	// Whether a brain may actually serve a given agent is decided when routes are
+	// built, where the agent binding is checked against that agent. Requiring the
+	// binding here made this flag a one-way door: a brain with no persona (every
+	// API-key brain) could be switched off but never on, so an owner who turned it
+	// off could not undo it.
+	if enabled && !a.CredentialsPresent {
+		return nil, errors.New("Complete this brain's sign-in before using it as a backup")
 	}
 	a.AllowFailover = enabled
 	if err := saveProviderAccount(a); err != nil {
@@ -1135,6 +1174,13 @@ func SetProviderAccountModelFallback(owner, id string, enabled bool) (*ProviderA
 	}
 	if a.Legacy {
 		return nil, errors.New("Private account required")
+	}
+	// A provider without a per-model catalog cannot resolve a fallback on its own,
+	// so enabling the policy there requires a named model. Letting it through left
+	// brains marked "switch model" with nowhere to switch, which only kept a
+	// quota-limited brain in the pool.
+	if enabled && a.FallbackModelID == "" && !BrainResolvesModelFallbackFromCatalog(a.ID, a.Provider) {
+		return nil, errors.New("Choose a fallback model for this brain first")
 	}
 	a.AllowModelFallback = enabled
 	if err := saveProviderAccount(a); err != nil {

@@ -14,6 +14,7 @@ import (
 // context for running the full Cuan MCP server inside an isolated chat turn.
 type InboxChatSession struct {
 	OwnerID          string    `json:"owner_id"`
+	AgentID          string    `json:"agent_id,omitempty"`
 	RoomID           string    `json:"room_id"`
 	RequestID        string    `json:"request_id"`
 	ProjectID        string    `json:"project_id,omitempty"`
@@ -56,6 +57,12 @@ func RunInboxChatMCP(path string, in io.Reader, out, errOut io.Writer) int {
 		_ = os.Unsetenv(key)
 	}
 	SetCuanClientConfig(session.APIURL, session.AuthToken)
+	chatAgent := strings.TrimSpace(session.AgentID)
+	if chatAgent == "" {
+		chatAgent = "agent_cuan"
+	}
+	prevAgent := setActiveInboxChatAgentID(chatAgent)
+	defer setActiveInboxChatAgentID(prevAgent)
 
 	return runMCP(in, out, errOut, func(req jsonRPCRequest, out io.Writer) {
 		session.handle(req, out)

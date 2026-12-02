@@ -49,6 +49,12 @@ func TestParseProviderQuotaResetDuration(t *testing.T) {
 			wantSuccess: true,
 		},
 		{
+			input:       "Error: You've reached your 5-hour usage limit. Resets in 1h 42m (1:20 PM).",
+			wantDur:     1*time.Hour + 42*time.Minute,
+			wantStr:     "1h 42m",
+			wantSuccess: true,
+		},
+		{
 			input:       "Generic error without reset info",
 			wantDur:     0,
 			wantStr:     "",

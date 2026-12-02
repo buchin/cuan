@@ -50,6 +50,7 @@ func TestPTYDiagnosticsDetectsQuotaSplitAcrossFrames(t *testing.T) {
 		"capacity available for model",
 		"high traffic right now",
 		"UNAVAILABLE (code 503)",
+		"reached your 5-hour usage limit",
 	} {
 		for split := 1; split < len(signal); split++ {
 			var c ptyDiagnosticCollector

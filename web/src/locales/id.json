@@ -2394,5 +2394,20 @@
   "Endpoint": "Endpoint",
   "leave empty to keep": "biarkan kosong untuk mempertahankan",
   "Paste the key for this endpoint": "Tempel kunci untuk endpoint ini",
-  "Changing the key or endpoint marks this brain unchecked until you verify it.": "Mengubah kunci atau endpoint membuat otak ini ditandai belum diperiksa sampai Anda memverifikasinya."
+  "Changing the key or endpoint marks this brain unchecked until you verify it.": "Mengubah kunci atau endpoint membuat otak ini ditandai belum diperiksa sampai Anda memverifikasinya.",
+  "API key connection": "Koneksi kunci API",
+  "Connected with your own API key": "Terhubung dengan kunci API Anda sendiri",
+  "Coding harness agent for interactive terminal and tasks.": "Agen harness coding untuk terminal interaktif dan tugas.",
+  "Could not start terminal session for this brain. Try again.": "Tidak bisa memulai sesi terminal untuk otak ini. Coba lagi.",
+  "Starting…": "Memulai…",
+  "Cadangan & pengalihan": "Cadangan & pengalihan",
+  "Gunakan sebagai cadangan": "Gunakan sebagai cadangan",
+  "Otak ini menjawab percakapan saat otak utama kehabisan kuota.": "Otak ini menjawab percakapan saat otak utama kehabisan kuota.",
+  "Ganti model otomatis": "Ganti model otomatis",
+  "Pakai model lain di otak ini saat model pilihan kena batas.": "Pakai model lain di otak ini saat model pilihan kena batas.",
+  "Could not save this setting. Try again.": "Tidak bisa menyimpan pengaturan ini. Coba lagi.",
+  "Model cadangan": "Model cadangan",
+  "No fallback model": "Tanpa model cadangan",
+  "Used only when the preferred model is unavailable.": "Dipakai hanya saat model pilihan tidak tersedia.",
+  "Pakai model cadangan di bawah saat model pilihan kena batas. Pilih modelnya dulu.": "Pakai model cadangan di bawah saat model pilihan kena batas. Pilih modelnya dulu."
 }

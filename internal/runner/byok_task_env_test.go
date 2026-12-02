@@ -19,6 +19,8 @@ import (
 // working in chat while tasks silently used the wrong account.
 func TestBYOKClaudeBrainTaskCarriesCustomEndpoint(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CUAN_CONFIG_HOME", home)
 	binDir := t.TempDir()
 	recorded := filepath.Join(t.TempDir(), "env.txt")
 	script := "#!/bin/sh\nenv > " + recorded + "\necho done\n"
@@ -83,6 +85,8 @@ func TestBYOKClaudeBrainTaskCarriesCustomEndpoint(t *testing.T) {
 // files or report completion. The CLI must also receive the custom endpoint.
 func TestGrokBrainTaskRunsCLIWithCustomEndpoint(t *testing.T) {
 	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CUAN_CONFIG_HOME", home)
 	binDir := t.TempDir()
 	recorded := filepath.Join(t.TempDir(), "grok.txt")
 	script := "#!/bin/sh\nprintf 'ARGS:%s\\n' \"$*\" > " + recorded + "\nenv >> " + recorded + "\necho done\n"

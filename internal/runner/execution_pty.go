@@ -73,6 +73,9 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		}
 		childEnv["CUAN_BRAIN_MODEL"] = activeModel
 		childEnv["CUAN_BRAIN_PROVIDER"] = brain.Provider
+		if t != nil && strings.TrimSpace(t.AssignedAgent) != "" {
+			childEnv["CUAN_AGENT_ID"] = strings.TrimSpace(t.AssignedAgent)
+		}
 		nextPrompt := prompt
 		if len(tried) > 1 {
 			nextPrompt = "Continue the SAME approved task after an AI capacity interruption. Inspect existing files, git state, saved task reports and external effects FIRST. Preserve completed work. Reconcile uncertain operations before repeating them; do not repeat deployments, messages or other external writes without verification. Perform only unfinished original scope.\n\n" + prompt
@@ -163,6 +166,11 @@ func (r *Runner) executeWithPTY(
 
 	if model := env["CUAN_BRAIN_MODEL"]; model != "" {
 		ptyArgs = append(ptyArgs, "--model", model)
+	}
+	if homeDir := strings.TrimSpace(env["HOME"]); homeDir != "" {
+		if taskMCPEnv := extractTaskMCPEnv(env); len(taskMCPEnv) > 0 {
+			_ = agent.EnsureHarnessMCPConfig("agy", homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, taskMCPEnv)
+		}
 	}
 
 	ptyEnv := []string{
@@ -661,8 +669,40 @@ func resolveHarnessBinary(harness string) string {
 	return strings.TrimSpace(status.Path)
 }
 
+func extractTaskMCPEnv(env map[string]string) map[string]string {
+	if len(env) == 0 {
+		return nil
+	}
+	keys := []string{
+		"CUAN_TASK_CAPABILITY_FILE",
+		"CUAN_TASK_CAPABILITY_JSON",
+		"CUAN_TASK_EXECUTABLE",
+		"CUAN_TASK_ARTIFACTS_DIR",
+		"CUAN_TASK_REPORT_FILE",
+		"CUAN_AGENT_ID",
+		"CUAN_API_URL",
+		"CUAN_AUTH_TOKEN",
+	}
+	out := make(map[string]string)
+	for _, k := range keys {
+		if v := strings.TrimSpace(env[k]); v != "" {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAccount, claim ClaimTaskResponse, t *task.Task, att *task.TaskAttempt, prompt, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
 	pType := strings.ToLower(strings.TrimSpace(brain.Provider))
+	cuanMCPCmd := agent.ResolveCuanMCPBinary()
+	taskMCPEnv := extractTaskMCPEnv(env)
+	brainHome := ""
+	if env != nil {
+		brainHome = strings.TrimSpace(env["HOME"])
+	}
 	switch pType {
 	case "commandcode":
 		bin := resolveHarnessBinary("commandcode")
@@ -683,11 +723,14 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 				}
 			}
 		}
+		if brainHome != "" {
+			_ = agent.EnsureHarnessMCPConfig("commandcode", brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
+		}
 		// A detached runner has no TTY, so CommandCode must run in print mode.
 		// Without -p it refuses outright ("Interactive mode requires a TTY
 		// terminal") and the attempt is burned before doing any work. Yolo must
 		// be passed explicitly: --permission-mode yolo still blocks writes.
-		args := []string{"-p", prompt, "--output-format", "text", "--no-session", "--trust", "--yolo", "--add-dir", workingDir}
+		args := []string{"-p", prompt, "--output-format", "text", "--no-session", "--trust", "--yolo", "--tools-all", "--add-dir", workingDir}
 		if model := brain.ExecutionModelID(); model != "" && model != "commandcode-default" && model != "default" {
 			args = append(args, "-m", model)
 		}
@@ -695,11 +738,17 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 	case "claude", "anthropic":
 		if bin, err := exec.LookPath("claude"); err == nil && bin != "" {
 			prepareCustomHarnessBrainEnv("claude", brain, env)
+			if brainHome != "" {
+				_ = agent.EnsureHarnessMCPConfig(agent.HarnessClaude, brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
+			}
 			return r.executeCLIHarness(ctx, bin, []string{"--dangerously-skip-permissions", prompt}, workingDir, env, timeout, count)
 		}
 	case "codex", "openai":
 		if bin, err := exec.LookPath("codex"); err == nil && bin != "" {
 			prepareCustomHarnessBrainEnv("codex", brain, env)
+			if brainHome != "" {
+				_ = agent.EnsureHarnessMCPConfig(agent.HarnessCodex, brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
+			}
 			return r.executeCLIHarness(ctx, bin, []string{"--full-auto", prompt}, workingDir, env, timeout, count)
 		}
 	case "grok", "xai":
@@ -710,6 +759,9 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 		// detached task has nobody to answer a permission prompt.
 		if bin, err := exec.LookPath("grok"); err == nil && bin != "" {
 			prepareCustomHarnessBrainEnv("grok", brain, env)
+			if brainHome != "" {
+				_ = agent.EnsureHarnessMCPConfig(agent.HarnessGrok, brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
+			}
 			args := []string{"--prompt", prompt, "--always-approve"}
 			if model := brain.ExecutionModelID(); model != "" && model != "default" {
 				args = append(args, "-m", model)
@@ -729,6 +781,9 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 			return nil, fmt.Errorf("opencode brain %q requires the OpenCode CLI harness, but no install was detected: install the OpenCode CLI or remove this brain from task routing", strings.TrimSpace(brain.ID))
 		}
 		prepareOpenCodeBrainEnv(brain, env)
+		if brainHome != "" {
+			_ = agent.EnsureHarnessMCPConfig(agent.HarnessOpenCode, brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
+		}
 		return r.executeCLIHarness(ctx, status.Path, []string{"run", prompt}, workingDir, env, timeout, count)
 	}
 

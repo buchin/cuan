@@ -147,6 +147,7 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 		b.WriteString(facts)
 	} else {
 		b.WriteString(s.inboxActiveProjectAndTaskContext(ctx, q))
+		b.WriteString(s.inboxRemoteMCPContext(ctx, q))
 	}
 	// Reconciliation delegates external identity checks to the original task.
 	// A Cuan contact directory is neither Dojo membership nor payment evidence.
@@ -333,4 +334,68 @@ func writeTaskContextEntry(b *strings.Builder, t *task.TaskItemResponse, current
 			b.WriteString(fmt.Sprintf("    * %s\n", truncateProjectText(dod, 150)))
 		}
 	}
+}
+
+func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) string {
+	if s == nil || s.mcpRegistry == nil {
+		return ""
+	}
+	s.syncMCPRegistryState(ctx)
+	apps := s.MCPRegistry().ListApps()
+	var custom []*struct {
+		id, name, baseURL, transport, status, errMsg string
+		tools                                        []string
+	}
+	for _, app := range apps {
+		if app == nil || !app.IsCustom {
+			continue
+		}
+		custom = append(custom, &struct {
+			id, name, baseURL, transport, status, errMsg string
+			tools                                        []string
+		}{
+			id:        app.ID,
+			name:      app.Name,
+			baseURL:   app.BaseURL,
+			transport: app.Transport,
+			status:    app.Status,
+			errMsg:    app.Error,
+			tools:     app.Capabilities,
+		})
+	}
+	if len(custom) == 0 {
+		return ""
+	}
+	agentID := strings.TrimSpace(q.AgentID)
+	if agentID == "" {
+		agentID = "agent_cuan"
+	}
+	permittedSet := make(map[string]bool)
+	for _, t := range s.MCPRegistry().ListRemoteMCPToolsForAgent(agentID) {
+		permittedSet[t.Name] = true
+	}
+
+	var b strings.Builder
+	b.WriteString("\n## Connected External MCP Services\n")
+	for _, c := range custom {
+		skillID := "skill_" + c.id
+		allowedCount := 0
+		for _, toolName := range c.tools {
+			if permittedSet[toolName] {
+				allowedCount++
+			}
+		}
+		access := "enabled_for_current_agent"
+		if c.status != "connected" {
+			access = "unavailable_" + c.status
+		} else if len(c.tools) > 0 && allowedCount == 0 {
+			access = "disabled_for_current_agent"
+		}
+		b.WriteString(fmt.Sprintf("- %s (app_id: %s, skill_id: %s, status: %s, access: %s, transport: %s, url: %s, tools: %d)\n",
+			c.name, c.id, skillID, c.status, access, c.transport, c.baseURL, len(c.tools)))
+		if c.errMsg != "" {
+			b.WriteString(fmt.Sprintf("  error: %s\n", truncateProjectText(c.errMsg, 200)))
+		}
+	}
+	return b.String()
 }

@@ -362,9 +362,9 @@ func TestRunnerService_CompletionActivityIDs_LengthWithinPostgresVarcharLimit(t 
 	}
 
 	req := CompleteAttemptRequest{
-		RunnerID: "runner-01",
-		Status:   task.AttemptStatusSucceeded,
-		ExitCode: 0,
+		RunnerID:    "runner-01",
+		Status:      task.AttemptStatusSucceeded,
+		ExitCode:    0,
 		TestSummary: "Project verification: go test ./... (exit 0)",
 	}
 

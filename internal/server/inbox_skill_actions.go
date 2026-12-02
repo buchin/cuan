@@ -13,7 +13,9 @@ import (
 )
 
 type inboxSkillAction struct {
-	Action      string   `json:"action"` // "toggle", "install", "uninstall", "connect_mcp"
+	Action      string   `json:"action"` // "toggle", "install", "uninstall", "connect_mcp", "edit_mcp", "remove_mcp", "disconnect_mcp", "reconnect_mcp"
+	ID          string   `json:"id,omitempty"`
+	AppID       string   `json:"app_id,omitempty"`
 	AgentID     string   `json:"agent_id,omitempty"`
 	SkillID     string   `json:"skill_id,omitempty"`
 	Enabled     *bool    `json:"enabled,omitempty"`
@@ -23,8 +25,25 @@ type inboxSkillAction struct {
 	Category    string   `json:"category,omitempty"`
 	Content     string   `json:"content,omitempty"`
 	APIKey      string   `json:"api_key,omitempty"`
+	ClearAPIKey bool     `json:"clear_api_key,omitempty"`
 	Transport   string   `json:"transport,omitempty"`
 	BoundAgents []string `json:"bound_agents,omitempty"`
+}
+
+func (a *inboxSkillAction) mcpTarget() string {
+	for _, v := range []string{a.AppID, a.ID, a.Name, a.URL} {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func (a *inboxSkillAction) mcpExplicitID() string {
+	if t := strings.TrimSpace(a.AppID); t != "" {
+		return t
+	}
+	return strings.TrimSpace(a.ID)
 }
 
 func parseInboxSkill(content string) (string, *inboxSkillAction, error) {
@@ -63,8 +82,26 @@ func parseInboxSkill(content string) (string, *inboxSkillAction, error) {
 			return "", nil, errors.New("Skill ID is required for uninstall.")
 		}
 	case "connect_mcp":
-		if strings.TrimSpace(a.URL) == "" {
+		if strings.TrimSpace(a.URL) == "" && a.mcpExplicitID() == "" {
 			return "", nil, errors.New("MCP Server URL is required.")
+		}
+	case "edit_mcp", "update_mcp":
+		a.Action = "edit_mcp"
+		if a.mcpTarget() == "" {
+			return "", nil, errors.New("MCP connector id, name, or url is required.")
+		}
+	case "remove_mcp", "delete_mcp", "unregister_mcp":
+		a.Action = "remove_mcp"
+		if a.mcpTarget() == "" {
+			return "", nil, errors.New("MCP connector id or name is required.")
+		}
+	case "disconnect_mcp":
+		if a.mcpTarget() == "" {
+			return "", nil, errors.New("MCP connector id or name is required.")
+		}
+	case "reconnect_mcp":
+		if a.mcpTarget() == "" {
+			return "", nil, errors.New("MCP connector id or name is required.")
 		}
 	case "toggle":
 		if strings.TrimSpace(a.AgentID) == "" {
@@ -121,11 +158,18 @@ func (s *Server) applyInboxSkill(ctx context.Context, q db.InboxRequest, content
 		return cleanText + fmt.Sprintf("\n\n✓ **Skill Berhasil Dihapus:** `%s`.", action.SkillID)
 
 	case "connect_mcp":
+		targetID := action.mcpExplicitID()
+		if targetID == "" && strings.TrimSpace(action.URL) != "" {
+			if _, existingApp, findErr := s.findRemoteMCPConnector(ctx, strings.TrimSpace(action.URL)); findErr == nil && existingApp != nil {
+				targetID = existingApp.ID
+			}
+		}
 		name := strings.TrimSpace(action.Name)
-		if name == "" {
+		if name == "" && targetID == "" {
 			name = "Custom MCP Service"
 		}
 		cfg := mcp.ServerConfig{
+			ID:          targetID,
 			Name:        name,
 			BaseURL:     strings.TrimSpace(action.URL),
 			Transport:   mcp.TransportType(strings.TrimSpace(action.Transport)),
@@ -133,23 +177,82 @@ func (s *Server) applyInboxSkill(ctx context.Context, q db.InboxRequest, content
 			Description: strings.TrimSpace(action.Description),
 			Enabled:     true,
 		}
-		app, tools, connectErr := s.mcpRegistry.RegisterRemoteMCP(ctx, cfg)
+		app, tools, _, connectErr := s.upsertAndPersistRemoteMCP(ctx, cfg, action.ClearAPIKey)
 		if connectErr != nil {
 			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal menghubungkan MCP server %s: %v", action.URL, connectErr)
 		}
-		if err := s.persistRemoteMCP(ctx, cfg, app); err != nil {
-			_ = s.mcpRegistry.UnregisterRemoteMCP(ctx, app.ID)
-			return cleanText + fmt.Sprintf("\n\n⚠️ Konektor MCP **%s** (`%s`) gagal disimpan ke database: %v", app.Name, app.ID, err)
-		}
 		return cleanText + fmt.Sprintf("\n\n✓ **Konektor MCP Terhubung:** **%s** (`%s`) dengan %d tools aktif siap digunakan.", app.Name, app.ID, len(tools))
 
+	case "edit_mcp", "reconnect_mcp":
+		targetID := action.mcpExplicitID()
+		if targetID == "" {
+			_, existingApp, findErr := s.findRemoteMCPConnector(ctx, action.mcpTarget())
+			if findErr != nil {
+				return cleanText + fmt.Sprintf("\n\n⚠️ Konektor MCP tidak ditemukan: %v", findErr)
+			}
+			targetID = existingApp.ID
+		}
+		cfg := mcp.ServerConfig{
+			ID:          targetID,
+			Name:        strings.TrimSpace(action.Name),
+			BaseURL:     strings.TrimSpace(action.URL),
+			Transport:   mcp.TransportType(strings.TrimSpace(action.Transport)),
+			APIKey:      strings.TrimSpace(action.APIKey),
+			Description: strings.TrimSpace(action.Description),
+			Enabled:     true,
+		}
+		app, tools, _, editErr := s.upsertAndPersistRemoteMCP(ctx, cfg, action.ClearAPIKey)
+		if editErr != nil {
+			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal memperbarui konektor MCP `%s`: %v", targetID, editErr)
+		}
+		return cleanText + fmt.Sprintf("\n\n✓ **Konektor MCP Diperbarui:** **%s** (`%s`) aktif dengan %d tools.", app.Name, app.ID, len(tools))
+
+	case "disconnect_mcp":
+		targetID := action.mcpExplicitID()
+		if targetID == "" {
+			_, existingApp, findErr := s.findRemoteMCPConnector(ctx, action.mcpTarget())
+			if findErr != nil {
+				return cleanText + fmt.Sprintf("\n\n⚠️ Konektor MCP tidak ditemukan: %v", findErr)
+			}
+			targetID = existingApp.ID
+		} else {
+			s.syncMCPRegistryState(ctx)
+		}
+		app, disErr := s.disconnectAndPersistRemoteMCP(ctx, targetID)
+		if disErr != nil {
+			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal memutuskan konektor MCP `%s`: %v", targetID, disErr)
+		}
+		return cleanText + fmt.Sprintf("\n\n✓ **Konektor MCP Diputuskan:** **%s** (`%s`).", app.Name, app.ID)
+
+	case "remove_mcp":
+		targetID := action.mcpExplicitID()
+		if targetID == "" {
+			dbConn, existingApp, findErr := s.findRemoteMCPConnector(ctx, action.mcpTarget())
+			if findErr != nil {
+				return cleanText + fmt.Sprintf("\n\n⚠️ Konektor MCP tidak ditemukan: %v", findErr)
+			}
+			if existingApp != nil {
+				targetID = existingApp.ID
+			} else if dbConn != nil {
+				targetID = dbConn.ID
+			}
+		}
+		if _, remErr := s.removeAndDeleteRemoteMCP(ctx, targetID); remErr != nil {
+			return cleanText + fmt.Sprintf("\n\n⚠️ Gagal menghapus konektor MCP `%s`: %v", targetID, remErr)
+		}
+		return cleanText + fmt.Sprintf("\n\n✓ **Konektor MCP Dihapus:** `%s`.", targetID)
+
 	case "toggle":
+		s.syncMCPRegistryState(ctx)
 		enabled := true
 		if action.Enabled != nil {
 			enabled = *action.Enabled
 		}
 		if err := s.mcpRegistry.ToggleAgentSkill(action.AgentID, action.SkillID, enabled); err != nil {
 			return cleanText + fmt.Sprintf("\n\n⚠️ Failed to update skill %s: %v", action.SkillID, err)
+		}
+		if s.agentSkillPermRepo != nil {
+			_ = s.agentSkillPermRepo.SetAgentSkillPermission(ctx, mcp.NormalizeSkillAgentID(action.AgentID), action.SkillID, enabled)
 		}
 		status := "diaktifkan"
 		if !enabled {

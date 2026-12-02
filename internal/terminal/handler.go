@@ -90,10 +90,10 @@ func NewHandler(cfg HandlerConfig) *Handler {
 		taskResolver: cfg.TaskResolver,
 		upgrader: websocket.Upgrader{
 			HandshakeTimeout: 15 * time.Second,
-			ReadBufferSize:  4096,
-			WriteBufferSize: 4096,
-			CheckOrigin:     checkOrigin,
-			Subprotocols:    []string{"cuan-terminal"},
+			ReadBufferSize:   4096,
+			WriteBufferSize:  4096,
+			CheckOrigin:      checkOrigin,
+			Subprotocols:     []string{"cuan-terminal"},
 		},
 	}
 }
@@ -276,6 +276,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			seedMaxBytes = n
 		}
 	}
+	// A redrawing TUI needs a repaint to restore its layout, but the repaint
+	// replaces the viewport — and with only the default 32 KiB seed there was
+	// almost nothing left to scroll to. Give such a session the full retained
+	// scrollback so reloading it is still navigable.
+	if session.UsesCursorAddressing() && seedMaxBytes > 0 && seedMaxBytes < FullScrollbackSeedBytes {
+		seedMaxBytes = FullScrollbackSeedBytes
+	}
 	sub, history, err := session.SubscribeWithSeedCap(subID, clientMode, seedMaxBytes)
 	if err != nil {
 		_ = writeJSON(TerminalMessage{
@@ -297,9 +304,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Rows:    curRows,
 	})
 
-	// Send initial scrollback history if available
+	// Send initial scrollback history if available.
+	//
+	// The seed is what gives a reloaded terminal something to scroll, so it is
+	// always sent. It is a slice of the raw PTY stream, and a program that draws
+	// with absolute cursor movement cannot be rebuilt from one — the text is
+	// right but the layout is not. So the program is also asked to repaint
+	// (SIGWINCH), which restores the visible screen; the replayed lines below it
+	// keep their historical content available for scrolling.
 	if len(history) > 0 {
 		_ = writeMessage(websocket.BinaryMessage, history)
+	}
+	if len(history) > 0 || session.UsesCursorAddressing() {
+		_ = session.NudgeRepaint()
 	}
 
 	// Setup ping/pong heartbeat

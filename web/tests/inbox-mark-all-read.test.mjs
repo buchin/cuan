@@ -19,18 +19,27 @@ const policySource = fs.readFileSync(new URL('../src/features/inbox/conversation
 const policyJS = ts.transpileModule(policySource, { compilerOptions: { module: ts.ModuleKind.ESNext } }).outputText
 const { resolvableConversation, conversationHasUnfinishedTasks } = await import('data:text/javascript;base64,' + Buffer.from(policyJS).toString('base64'))
 
-test('bulk resolution includes taskless conversations and canceled work but excludes unfinished tasks', () => {
+test('bulk resolution offers every conversation that can be closed', () => {
+  // "Resolvable" now answers "can this be closed at all?" — whether it still has
+  // unfinished work is reported separately, because filtering those rooms out is
+  // what made stuck conversations unreachable from the bulk action.
   for (const [room, eligible] of [
     [{task_count: 0, has_messages: true}, true],
     [{task_count: 0, has_messages: false}, false],
     [{task_count: 1, done_tasks: 1}, true],
     [{task_count: 2, done_tasks: 1, canceled_tasks: 1}, true],
     [{task_count: 1, canceled_tasks: 1}, true],
-    [{task_count: 2, done_tasks: 1}, false],
-    [{task_count: 1, done_tasks: 1, review_tasks: 1}, false],
-    [{task_count: 1, done_tasks: 1, active_tasks: 1}, false],
-    [{task_count: 1, done_tasks: 1, failed_tasks: 1}, false],
+    [{task_count: 1, done_tasks: 1, review_tasks: 1}, true],
+    [{task_count: 1, done_tasks: 1, active_tasks: 1}, true],
+    [{task_count: 1, done_tasks: 1, failed_tasks: 1}, true],
   ]) assert.equal(resolvableConversation(room), eligible)
+  // Unfinished work is still detected, so the confirmation can report it.
+  for (const room of [
+    {task_count: 2, done_tasks: 1},
+    {task_count: 1, done_tasks: 1, review_tasks: 1},
+    {task_count: 1, done_tasks: 1, active_tasks: 1},
+    {task_count: 1, done_tasks: 1, failed_tasks: 1},
+  ]) assert.equal(conversationHasUnfinishedTasks(room), true)
   assert.equal(conversationHasUnfinishedTasks({task_count: 1, canceled_tasks: 1}), false, 'manual resolution permits canceled work')
   assert.equal(conversationHasUnfinishedTasks({task_count: 2, done_tasks: 1}), true)
 })

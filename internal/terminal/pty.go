@@ -330,6 +330,30 @@ func (p *PTYProcess) Write(buf []byte) (int, error) {
 	return f.Write(buf)
 }
 
+// NudgeRepaint asks the foreground program to redraw its screen. It delivers
+// SIGWINCH without changing the window size.
+//
+// Replaying raw PTY bytes cannot reconstruct a full-screen TUI: those programs
+// draw with cursor addressing, so replaying an arbitrary slice of their stream
+// paints the text but loses the layout — boxes and borders disappear on reload.
+// The program has to repaint, and SIGWINCH is how it is asked to.
+func (p *PTYProcess) NudgeRepaint() error {
+	p.mu.Lock()
+	cmd := p.cmd
+	closed := p.closed || p.ptyFile == nil
+	p.mu.Unlock()
+
+	if closed || cmd == nil || cmd.Process == nil {
+		return ErrPTYClosed
+	}
+	// pty.StartWithSize makes the child a session leader, so its pid is also the
+	// process group id; signal the group so the TUI (not just the shell) repaints.
+	if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGWINCH); err != nil && err != syscall.ESRCH {
+		return fmt.Errorf("pty nudge repaint: %w", err)
+	}
+	return nil
+}
+
 // SetSize updates the pseudo-terminal window dimensions and emits SIGWINCH.
 func (p *PTYProcess) SetSize(cols, rows uint16) error {
 	p.mu.Lock()

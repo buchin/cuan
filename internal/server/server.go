@@ -133,7 +133,10 @@ type Server struct {
 	taskProjectRepo             cuanDB.TaskProjectRepository
 	agentSessionStore           agent.SessionStore
 	mcpRegistry                 *mcp.Registry
+	mcpSyncMu                   sync.Mutex
+	syncedRemoteMCP             map[string]syncedRemoteMCPRecord
 	remoteMCPRepo               cuanDB.RemoteMCPConnectorRepository
+	agentSkillPermRepo          cuanDB.AgentSkillPermissionRepository
 	scheduler                   *scheduler.Scheduler
 	taskManager                 *scheduler.TaskManager
 	updater                     *updater.Service
@@ -513,16 +516,19 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 	var tpRepo cuanDB.TaskProjectRepository
 	var projDepRepo cuanDB.ProjectDeploymentRepository
 	var remoteMCPRepo cuanDB.RemoteMCPConnectorRepository
+	var agentSkillPermRepo cuanDB.AgentSkillPermissionRepository
 	if db != nil {
 		projRepo = cuanDB.NewSQLProjectRepository(db)
 		tpRepo = cuanDB.NewSQLTaskProjectRepository(db)
 		projDepRepo = cuanDB.NewSQLProjectDeploymentRepository(db)
 		remoteMCPRepo = cuanDB.NewSQLRemoteMCPConnectorRepository(db)
+		agentSkillPermRepo = cuanDB.NewSQLAgentSkillPermissionRepository(db)
 	} else {
 		projRepo = cuanDB.NewMemoryProjectRepository()
 		tpRepo = cuanDB.NewMemoryTaskProjectRepository()
 		projDepRepo = cuanDB.NewMemoryProjectDeploymentRepository()
 		remoteMCPRepo = cuanDB.NewMemoryRemoteMCPConnectorRepository()
+		agentSkillPermRepo = cuanDB.NewMemoryAgentSkillPermissionRepository()
 	}
 
 	sched := scheduler.New()
@@ -619,6 +625,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		agentSessionStore:      agent.NewMemorySessionStore(),
 		mcpRegistry:            mcp.NewRegistry(),
 		remoteMCPRepo:          remoteMCPRepo,
+		agentSkillPermRepo:     agentSkillPermRepo,
 		scheduler:              sched,
 		taskManager:            taskMgr,
 		updater:                updateSvc,
@@ -838,6 +845,8 @@ func (s *Server) routes() {
 	s.router.Post("/api/v1/task-agent/{id}/chat/conversations", s.handleTaskAgentChatCreate)
 	s.router.Get("/api/v1/task-agent/{id}/chat/conversations/{roomID}/messages", s.handleTaskAgentChatMessages)
 	s.router.Post("/api/v1/task-agent/{id}/chat/conversations/{roomID}/messages", s.handleTaskAgentChatSendMessage)
+	s.router.Get("/api/v1/task-agent/{id}/mcp/remote-tools", s.handleTaskAgentRemoteMCPTools)
+	s.router.Post("/api/v1/task-agent/{id}/mcp/remote-tools/call", s.handleTaskAgentRemoteMCPToolCall)
 	s.router.Get("/api/v1/projects/{id}/terminal/git-credentials", s.handleProjectTerminalGitCredentials)
 	s.router.With(auth.Middleware(s.authSvc)).Post("/api/v1/projects/{id}/terminal/rotate-git-token", s.handleProjectTerminalRotateGitToken)
 
@@ -854,8 +863,8 @@ func (s *Server) routes() {
 
 	s.router.Get("/api/v1/item-preferences", s.handleItemPreferences)
 	s.router.Patch("/api/v1/item-preferences", s.handleItemPreferences)
-	s.router.Get("/api/inbox/conversations", s.handleInternalListContacts)
-	s.router.Get("/api/conversations", s.handleInternalListContacts)
+	s.router.With(auth.Middleware(s.authSvc)).Get("/api/inbox/conversations", s.handleInternalListContacts)
+	s.router.With(auth.Middleware(s.authSvc)).Get("/api/conversations", s.handleInternalListContacts)
 
 	s.router.Route("/api/v1", func(r chi.Router) {
 		// Domain endpoints in v1
