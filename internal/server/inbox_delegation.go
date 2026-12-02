@@ -58,6 +58,7 @@ type inboxDelegation struct {
 	AllowPush          *bool    `json:"allow_push,omitempty"`
 	AllowDeploy        *bool    `json:"allow_deploy,omitempty"`
 	ReadOnlyRepository *bool    `json:"read_only_repository,omitempty"`
+	AllowMerge         *bool    `json:"allow_merge,omitempty"`
 }
 
 func parseInboxDelegation(content string) (string, *inboxDelegation, error) {
@@ -341,13 +342,17 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			return fail("the proposal reference does not match this owner's current saved plan")
 		}
 		*d = inboxDelegation{
-			Title:             approvedPlan.Plan.Title,
-			Description:       approvedPlan.Plan.Description,
-			ProjectID:         approvedPlan.Plan.ProjectID,
-			ProjectName:       approvedPlan.Plan.ProjectName,
-			AuthorizationID:   q.MessageID,
-			ExecutionCategory: approvedPlan.Plan.ExecutionCategory,
-			RequiredStages:    approvedPlan.Plan.RequiredStages,
+			Title:              approvedPlan.Plan.Title,
+			Description:        approvedPlan.Plan.Description,
+			ProjectID:          approvedPlan.Plan.ProjectID,
+			ProjectName:        approvedPlan.Plan.ProjectName,
+			AuthorizationID:    q.MessageID,
+			ExecutionCategory:  approvedPlan.Plan.ExecutionCategory,
+			RequiredStages:     approvedPlan.Plan.RequiredStages,
+			AllowPush:          approvedPlan.Plan.AllowPush,
+			AllowDeploy:        approvedPlan.Plan.AllowDeploy,
+			ReadOnlyRepository: approvedPlan.Plan.ReadOnlyRepository,
+			AllowMerge:         approvedPlan.Plan.AllowMerge,
 		}
 	}
 	if plan := approvedPlan; plan != nil && plan.Plan.Continuation != nil {
@@ -538,11 +543,12 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		approvalText, _ := decodeAttachmentMessage(authorization.Content)
 		historyContext := formatConversationHistoryContext(messages, d.AuthorizationID, 10)
 		contractLine := ""
-		if d.AllowPush != nil || d.AllowDeploy != nil || d.ReadOnlyRepository != nil {
+		if d.AllowPush != nil || d.AllowDeploy != nil || d.ReadOnlyRepository != nil || d.AllowMerge != nil {
 			allowPush := d.AllowPush == nil || *d.AllowPush
 			allowDeploy := d.AllowDeploy == nil || *d.AllowDeploy
 			readOnly := d.ReadOnlyRepository != nil && *d.ReadOnlyRepository
-			contractLine = "\n" + executionpolicy.FormatContract(allowPush, allowDeploy, readOnly)
+			allowMerge := d.AllowMerge != nil && *d.AllowMerge
+			contractLine = "\n" + executionpolicy.FormatContractWithMerge(allowPush, allowDeploy, readOnly, allowMerge)
 		}
 		instructions := "Cuan managed delegation v1.\n" + delegationScopeDigest(*d) + contractLine + "\n" + d.Description + "\n\nApproval message: " + d.AuthorizationID + "\nUser authorization: " + approvalText + attachmentContextWithBudget(q.OwnerID, s.inboxAttachmentIDs(ctx, q), 0) + "\nConversation: " + q.RoomID
 		if historyContext != "" {
