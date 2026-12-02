@@ -199,3 +199,76 @@ func TestSubscriptionFallbackModelProducesARoute(t *testing.T) {
 		t.Fatal("a subscription brain's chosen fallback must produce a fallback route")
 	}
 }
+
+// A real catalog entry can contain a colon ("reflection/beam:free"). Model-id
+// normalisation must leave it intact and the route must still appear, otherwise
+// the choice would be saved and then silently ignored at turn time.
+func TestSubscriptionFallbackWithColonModelIDProducesRoute(t *testing.T) {
+	s, _, _, primary, _, _, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	brain := signedInCommandCodeBrain(t, owner)
+	brain, err := agent.SetProviderAccountFallbackModel(owner, brain.ID, "reflection/beam:free")
+	if err != nil {
+		t.Fatalf("a catalog id with a colon must be accepted: %v", err)
+	}
+	if brain.FallbackModelID != "reflection/beam:free" {
+		t.Fatalf("fallback stored as %q", brain.FallbackModelID)
+	}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _, _ string) agent.AccountModelUsage {
+		return agent.AccountModelUsage{
+			Available: true,
+			Models:    []agent.ModelUsage{{Model: "deepseek/deepseek-v4.1-flash", Remaining: 100}},
+		}
+	}
+	registered := &db.Agent{
+		ID: db.AgentIDCuan, Name: db.DefaultAgentHandle, Harness: "agy", Provider: "agy",
+		Enabled: true, ModelID: "gemini-1.5-pro", Status: db.AgentStatusActive,
+	}
+	for _, r := range s.providerRoutes(context.Background(), owner, registered, "", false) {
+		if r.accountID == brain.ID && r.model == "reflection/beam:free" && r.fallback {
+			return
+		}
+	}
+	t.Fatal("the colon-named fallback model produced no fallback route")
+}
+
+// The route must also survive the lease check, which is where a saved fallback
+// was dropped in an earlier build. A colon id goes through the same gates.
+func TestSubscriptionFallbackRouteSurvivesLease(t *testing.T) {
+	s, _, _, primary, _, _, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	brain := signedInCommandCodeBrain(t, owner)
+	brain, err := agent.SetProviderAccountFallbackModel(owner, brain.ID, "reflection/beam:free")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _, _ string) agent.AccountModelUsage {
+		return agent.AccountModelUsage{
+			Available: true,
+			Models:    []agent.ModelUsage{{Model: "deepseek/deepseek-v4.1-flash", Remaining: 100}},
+		}
+	}
+	registered := &db.Agent{
+		ID: db.AgentIDCuan, Name: db.DefaultAgentHandle, Harness: "agy", Provider: "agy",
+		Enabled: true, ModelID: "gemini-1.5-pro", Status: db.AgentStatusActive,
+	}
+	var target *inboxAccountRoute
+	routes := s.providerRoutes(context.Background(), owner, registered, "", false)
+	for i := range routes {
+		if routes[i].accountID == brain.ID && routes[i].model == "reflection/beam:free" {
+			target = &routes[i]
+		}
+	}
+	if target == nil {
+		t.Fatal("fallback route missing before lease")
+	}
+	release, err := s.leaseProviderRoute(context.Background(), owner, registered, *target)
+	if err != nil {
+		t.Fatalf("the lease rejected the chosen fallback route: %v", err)
+	}
+	release()
+}
