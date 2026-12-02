@@ -2,6 +2,7 @@ package diagnostics
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/buchin/cuan/internal/taskcli"
 )
 
 func TestInboxChatMCP_ExposesAllNativeToolsAndValidSchemas(t *testing.T) {
@@ -177,5 +180,296 @@ func TestInboxChatMCP_RejectsExpiredOrInvalidSessionAndCrossWorkspaceEscape(t *t
 	}
 	if !strings.Contains(out.String(), `"isError":true`) || !strings.Contains(out.String(), "outside the authorized workspace") {
 		t.Fatalf("expected cross-workspace escape rejection, got: %s", out.String())
+	}
+}
+
+func TestInboxChatMCP_CrossRoomFilteringPaginationAndTaskBreakdown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer scoped-chat-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/chat/contacts":
+			_, _ = w.Write([]byte(`{"contacts":[
+				{"conversation_id":"room-1","name":"Room Cloke 1","project_id":"proj_cloke","type":"agent","task_count":3,"done_tasks":2,"failed_tasks":1,"active_tasks":0,"message_count":8,"has_messages":true},
+				{"conversation_id":"room-2","name":"Room Cuan 1","project_id":"proj_cuan","type":"agent","task_count":2,"done_tasks":1,"failed_tasks":0,"active_tasks":1,"message_count":5,"has_messages":true},
+				{"conversation_id":"room-3","name":"Room Cloke 2","project_id":"proj_cloke","type":"customer","task_count":1,"done_tasks":0,"failed_tasks":1,"active_tasks":0,"message_count":4,"has_messages":true}
+			]}`))
+		case "/api/v1/chat/conversations/room-1/messages":
+			_, _ = w.Write([]byte(`{
+				"room_id":"room-1",
+				"messages":[{"id":"m1","room_id":"room-1","author_type":"user","author_name":"Owner","content":"Cek deploy"}],
+				"requests":[{"request_id":"req-1","state":"failed","safe_error":"tool permission denied"}],
+				"tasks":[{"id":"task-1","project_id":"proj_cloke","source_room_id":"room-1","title":"Fix deploy","status":"done"}],
+				"task_count":3,"done_tasks":2,"failed_tasks":1,"active_tasks":0,"has_more":true
+			}`))
+		case "/api/v1/tasks":
+			_, _ = w.Write([]byte(`{"tasks":[
+				{"id":"task-1","project_id":"proj_cloke","source_room_id":"room-1","title":"Fix deploy","status":"done","priority":"high"},
+				{"id":"task-2","project_id":"proj_cuan","source_room_id":"room-2","title":"Add MCP tool","status":"doing","priority":"normal"}
+			],"total_count":2,"has_more":false}`))
+		case "/api/v1/tasks/task-1":
+			_, _ = w.Write([]byte(`{"id":"task-1","project_id":"proj_cloke","source_room_id":"room-1","title":"Fix deploy","status":"done","priority":"high"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	raw, _ := json.Marshal(InboxChatSession{
+		OwnerID:    "owner_1",
+		RoomID:     "room-1",
+		RequestID:  "req_1",
+		APIURL:     srv.URL,
+		AuthToken:  "scoped-chat-token",
+		ObservedAt: time.Now().UTC(),
+	})
+	if err := os.WriteFile(sessionPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	requests := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"project_id":"proj_cloke","limit":1,"offset":0}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"project_id":"proj_cloke","limit":1,"offset":1}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_inbox_messages","arguments":{"room_id":"room-1","limit":10}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_tasks","arguments":{"limit":10}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_task","arguments":{"task_id":"task-1"}}}`,
+	}, "\n") + "\n"
+
+	var out, errOut bytes.Buffer
+	if code := RunInboxChatMCP(sessionPath, strings.NewReader(requests), &out, &errOut); code != 0 {
+		t.Fatalf("RunInboxChatMCP failed (%d): %s", code, errOut.String())
+	}
+
+	parseToolPayload := func(line string) map[string]any {
+		t.Helper()
+		var resp jsonRPCResponse
+		if err := json.Unmarshal([]byte(line), &resp); err != nil {
+			t.Fatalf("unmarshal rpc: %v (%s)", err, line)
+		}
+		resMap := resp.Result.(map[string]any)
+		if resMap["isError"] == true {
+			t.Fatalf("unexpected tool error: %s", line)
+		}
+		text := resMap["content"].([]any)[0].(map[string]any)["text"].(string)
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(text), &payload); err != nil {
+			t.Fatalf("unmarshal payload: %v (%s)", err, text)
+		}
+		return payload
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("expected 5 responses, got %d: %s", len(lines), out.String())
+	}
+
+	// 1. Filtered & paginated conversations page 1
+	p1 := parseToolPayload(lines[0])
+	if int(p1["total_count"].(float64)) != 2 || p1["has_more"] != true || int(p1["next_offset"].(float64)) != 1 {
+		t.Fatalf("expected total_count=2 has_more=true next_offset=1, got %+v", p1)
+	}
+	conv1 := p1["conversations"].([]any)[0].(map[string]any)
+	if conv1["id"] != "room-1" || conv1["project_id"] != "proj_cloke" || int(conv1["done_tasks"].(float64)) != 2 || int(conv1["failed_tasks"].(float64)) != 1 {
+		t.Fatalf("missing project/task breakdown in conversation 1: %+v", conv1)
+	}
+
+	// 2. Page 2 of filtered conversations
+	p2 := parseToolPayload(lines[1])
+	if p2["has_more"] != false || len(p2["conversations"].([]any)) != 1 {
+		t.Fatalf("expected 1 conversation with has_more=false on page 2, got %+v", p2)
+	}
+	conv2 := p2["conversations"].([]any)[0].(map[string]any)
+	if conv2["id"] != "room-3" {
+		t.Fatalf("expected room-3 on page 2, got %+v", conv2)
+	}
+
+	// 3. get_inbox_messages preserves linked tasks, status breakdown, requests, has_more
+	msgPayload := parseToolPayload(lines[2])
+	if int(msgPayload["done_tasks"].(float64)) != 2 || int(msgPayload["failed_tasks"].(float64)) != 1 || msgPayload["has_more"] != true {
+		t.Fatalf("get_inbox_messages dropped breakdown/has_more: %+v", msgPayload)
+	}
+	tasksField, ok := msgPayload["tasks"].([]any)
+	if !ok || len(tasksField) != 1 || tasksField[0].(map[string]any)["id"] != "task-1" {
+		t.Fatalf("get_inbox_messages dropped linked tasks: %+v", msgPayload)
+	}
+
+	// 4 & 5. Compact list_tasks & get_task preserve source_room_id
+	listPayload := parseToolPayload(lines[3])
+	firstTask := listPayload["tasks"].([]any)[0].(map[string]any)
+	if firstTask["source_room_id"] != "room-1" {
+		t.Fatalf("compact list_tasks missing source_room_id: %+v", firstTask)
+	}
+	getPayload := parseToolPayload(lines[4])
+	if getPayload["source_room_id"] != "room-1" {
+		t.Fatalf("compact get_task missing source_room_id: %+v", getPayload)
+	}
+}
+
+func TestInboxChatMCP_IsolationRejectsBoundTaskSessionAndPublicWeb(t *testing.T) {
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
+
+	// 1. Public-web & CRM MCP modes reject Inbox/task tools.
+	for _, toolName := range []string{"list_inbox_conversations", "get_inbox_messages", "list_tasks", "get_task"} {
+		req := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + toolName + `","arguments":{"room_id":"r","task_id":"t"}}}` + "\n"
+		var pubOut, pubErr bytes.Buffer
+		if code := RunPublicWebMCP(strings.NewReader(req), &pubOut, &pubErr); code != 0 {
+			t.Fatalf("RunPublicWebMCP failed: %s", pubErr.String())
+		}
+		if !strings.Contains(pubOut.String(), `"code":-32601`) {
+			t.Fatalf("expected -32601 in public-web mode for %s, got: %s", toolName, pubOut.String())
+		}
+	}
+
+	// 2. Bound task session cannot read Owner Inbox rooms, cross-project Owner tasks, or host DB.
+	ownerRequests := 0
+	ownerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ownerRequests++
+		http.Error(w, "unexpected owner access", http.StatusForbidden)
+	}))
+	defer ownerSrv.Close()
+
+	dbConnects := 0
+	forbiddenDB := sql.OpenDB(forbiddenOwnerConnector{&dbConnects})
+	defer forbiddenDB.Close()
+
+	oldClient, oldDB, oldDisabled := globalCuanClient, platformDB, platformDBDisabled
+	globalCuanClient = &CuanClient{BaseURL: ownerSrv.URL, AuthToken: "ambient-owner", HTTPClient: ownerSrv.Client()}
+	platformDB = forbiddenDB
+	platformDBDisabled = false
+	t.Cleanup(func() {
+		globalCuanClient = oldClient
+		platformDB = oldDB
+		platformDBDisabled = oldDisabled
+	})
+
+	taskSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer bound-task-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/task-agent/task-ext-1":
+			_, _ = w.Write([]byte(`{"id":"task-ext-1","title":"External Project Task","status":"doing"}`))
+		case "/api/v1/task-agent/task-ext-1/chat/conversations":
+			_, _ = w.Write([]byte(`{"contacts":[{"conversation_id":"iso-room-1","name":"QA Room","created_by_task_id":"task-ext-1"}]}`))
+		case "/api/v1/task-agent/task-ext-1/chat/conversations/owner-room-secret/messages":
+			http.Error(w, `{"error":"bound task sessions can only access isolated test rooms they created; access to Owner rooms is denied"}`, http.StatusForbidden)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer taskSrv.Close()
+
+	capJSON, _ := json.Marshal(taskcli.Capability{
+		API:       taskSrv.URL + "/api/v1/task-agent/task-ext-1",
+		Token:     "bound-task-token",
+		TaskID:    "task-ext-1",
+		AttemptID: "att-1",
+	})
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", string(capJSON))
+
+	// Owner room message read is rejected with 403
+	var out, errOut bytes.Buffer
+	reqs := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"limit":10}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_inbox_messages","arguments":{"room_id":"owner-room-secret"}}}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_tasks","arguments":{"limit":10}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_task","arguments":{"task_id":"foreign-owner-task"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_task","arguments":{"task_id":"task-ext-1"}}}`,
+	}, "\n") + "\n"
+	if code := RunMCP(strings.NewReader(reqs), &out, &errOut); code != 0 {
+		t.Fatalf("RunMCP failed (%d): %s", code, errOut.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("expected 5 lines, got %d: %s", len(lines), out.String())
+	}
+	// list_inbox_conversations only returns isolated test room
+	if strings.Contains(lines[0], `"isError":true`) || !strings.Contains(lines[0], "iso-room-1") {
+		t.Fatalf("expected isolated room list, got: %s", lines[0])
+	}
+	// get_inbox_messages on Owner room returns 403
+	if !strings.Contains(lines[1], `"isError":true`) || !strings.Contains(lines[1], "403") {
+		t.Fatalf("expected 403 rejecting Owner room in bound task session, got: %s", lines[1])
+	}
+	// list_tasks blocked in bound task session
+	if !strings.Contains(lines[2], `"isError":true`) || !strings.Contains(lines[2], "bound task sessions") {
+		t.Fatalf("expected list_tasks blocked in bound task session, got: %s", lines[2])
+	}
+	// get_task on foreign task blocked in bound task session
+	if !strings.Contains(lines[3], `"isError":true`) || !strings.Contains(lines[3], "bound task sessions") {
+		t.Fatalf("expected foreign get_task blocked in bound task session, got: %s", lines[3])
+	}
+	// get_task on own bound task delegates to get_current_task capability
+	if strings.Contains(lines[4], `"isError":true`) || !strings.Contains(lines[4], "task-ext-1") {
+		t.Fatalf("expected own bound get_task to succeed via task capability, got: %s", lines[4])
+	}
+	if ownerRequests != 0 || dbConnects != 0 {
+		t.Fatalf("bound task session leaked to Owner API (%d) or host DB (%d)", ownerRequests, dbConnects)
+	}
+}
+
+func TestInboxChatMCP_ProjectNameFilterPreservesServerMatchedRooms(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer scoped-chat-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/api/v1/chat/contacts" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("project_id") {
+		case "cloke", "proj_cloke":
+			_, _ = w.Write([]byte(`{
+				"filtered_project_id": "proj_cloke",
+				"contacts": [
+					{"conversation_id":"room-cloke","name":"Cloke Room","project_id":"proj_cloke","type":"agent","task_count":3,"done_tasks":2,"failed_tasks":1,"active_tasks":0,"message_count":8,"has_messages":true}
+				]
+			}`))
+		default:
+			_, _ = w.Write([]byte(`{"contacts":[]}`))
+		}
+	}))
+	defer srv.Close()
+
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	raw, _ := json.Marshal(InboxChatSession{
+		OwnerID:    "owner_1",
+		RoomID:     "room-cloke",
+		RequestID:  "req_1",
+		APIURL:     srv.URL,
+		AuthToken:  "scoped-chat-token",
+		ObservedAt: time.Now().UTC(),
+	})
+	if err := os.WriteFile(sessionPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	requests := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"project_id":"cloke","limit":10}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"project_id":"proj_cloke","limit":10}}}`,
+	}, "\n") + "\n"
+
+	var out, errOut bytes.Buffer
+	if code := RunInboxChatMCP(sessionPath, strings.NewReader(requests), &out, &errOut); code != 0 {
+		t.Fatalf("RunInboxChatMCP failed (%d): %s", code, errOut.String())
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 responses, got %d: %s", len(lines), out.String())
+	}
+	for i, line := range lines {
+		if strings.Contains(line, `"isError":true`) || !strings.Contains(line, "room-cloke") || !strings.Contains(line, "proj_cloke") {
+			t.Fatalf("response %d failed to preserve server-matched room: %s", i+1, line)
+		}
 	}
 }

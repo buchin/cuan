@@ -450,9 +450,17 @@ func (c *CuanClient) GetConversationSnapshot(ctx context.Context, roomID string,
 	}
 
 	var data struct {
-		Messages  []map[string]any `json:"messages"`
-		Requests  []map[string]any `json:"requests"`
-		TaskCount int              `json:"task_count"`
+		Messages      []map[string]any `json:"messages"`
+		Requests      []map[string]any `json:"requests"`
+		Tasks         []map[string]any `json:"tasks"`
+		TaskCount     int              `json:"task_count"`
+		ActiveTasks   int              `json:"active_tasks"`
+		ReviewTasks   int              `json:"review_tasks"`
+		QueuedTasks   int              `json:"queued_tasks"`
+		DoneTasks     int              `json:"done_tasks"`
+		FailedTasks   int              `json:"failed_tasks"`
+		CanceledTasks int              `json:"canceled_tasks"`
+		HasMore       bool             `json:"has_more"`
 	}
 	if err := json.Unmarshal(bodyBytes, &data); err != nil {
 		return nil, fmt.Errorf("unmarshal messages: %w", err)
@@ -461,7 +469,24 @@ func (c *CuanClient) GetConversationSnapshot(ctx context.Context, roomID string,
 	if data.Messages == nil {
 		data.Messages = []map[string]any{}
 	}
-	return map[string]any{"room_id": roomID, "messages": data.Messages, "total": len(data.Messages), "requests": data.Requests, "task_count": data.TaskCount}, nil
+	res := map[string]any{
+		"room_id":        roomID,
+		"messages":       data.Messages,
+		"total":          len(data.Messages),
+		"requests":       data.Requests,
+		"task_count":     data.TaskCount,
+		"active_tasks":   data.ActiveTasks,
+		"review_tasks":   data.ReviewTasks,
+		"queued_tasks":   data.QueuedTasks,
+		"done_tasks":     data.DoneTasks,
+		"failed_tasks":   data.FailedTasks,
+		"canceled_tasks": data.CanceledTasks,
+		"has_more":       data.HasMore,
+	}
+	if data.Tasks != nil {
+		res["tasks"] = data.Tasks
+	}
+	return res, nil
 }
 
 // DeleteMessage deletes a message by its UUID via /api/v1/messages/{id}.
@@ -489,13 +514,44 @@ func (c *CuanClient) DeleteMessage(ctx context.Context, messageID string) (map[s
 	return result, nil
 }
 
+// ConversationListPage represents a paginated list of inbox conversations.
+type ConversationListPage struct {
+	Conversations []map[string]any `json:"conversations"`
+	Total         int              `json:"total"`
+	TotalCount    int              `json:"total_count"`
+	Limit         int              `json:"limit"`
+	Offset        int              `json:"offset"`
+	HasMore       bool             `json:"has_more"`
+	NextOffset    *int             `json:"next_offset,omitempty"`
+}
+
 // ListConversations returns available inbox conversations and contacts.
 func (c *CuanClient) ListConversations(ctx context.Context, projectID string, limit int) ([]map[string]any, error) {
-	if limit <= 0 || limit > 100 {
+	page, err := c.ListConversationsPage(ctx, projectID, limit, 0)
+	if err != nil {
+		return nil, err
+	}
+	return page.Conversations, nil
+}
+
+// ListConversationsPage returns a paginated list of inbox conversations with optional project filtering.
+func (c *CuanClient) ListConversationsPage(ctx context.Context, projectID string, limit, offset int) (*ConversationListPage, error) {
+	if limit <= 0 {
 		limit = 20
+	} else if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	projectID = strings.TrimSpace(projectID)
+
+	endpoint := "/api/v1/chat/contacts"
+	if projectID != "" {
+		endpoint += "?project_id=" + url.QueryEscape(projectID)
 	}
 
-	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/chat/contacts", nil)
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("list conversations: %w", err)
 	}
@@ -507,21 +563,33 @@ func (c *CuanClient) ListConversations(ctx context.Context, projectID string, li
 	}
 
 	var data struct {
-		Contacts []map[string]any `json:"contacts"`
+		Contacts          []map[string]any `json:"contacts"`
+		FilteredProjectID string           `json:"filtered_project_id"`
 	}
 	if err := json.Unmarshal(bodyBytes, &data); err != nil {
 		return nil, fmt.Errorf("unmarshal contacts: %w", err)
 	}
+	serverFilteredProject := strings.TrimSpace(data.FilteredProjectID) != ""
 
-	var res []map[string]any
+	filtered := make([]map[string]any, 0, len(data.Contacts))
 	for _, contact := range data.Contacts {
 		convID, _ := contact["conversation_id"].(string)
 		title, _ := contact["name"].(string)
 		agentID, _ := contact["agent_id"].(string)
 		lastMsg, _ := contact["last_message"].(string)
 		updatedAt, _ := contact["updated_at"].(string)
+		rowProjectID, _ := contact["project_id"].(string)
+		rowProduct, _ := contact["product"].(string)
 
-		res = append(res, map[string]any{
+		if projectID != "" && !serverFilteredProject {
+			matchesProject := strings.EqualFold(strings.TrimSpace(rowProjectID), projectID) ||
+				(strings.TrimSpace(rowProjectID) == "" && strings.EqualFold(strings.TrimSpace(rowProduct), projectID))
+			if !matchesProject {
+				continue
+			}
+		}
+
+		item := map[string]any{
 			"id":                     convID,
 			"conversation_id":        convID,
 			"title":                  title,
@@ -532,16 +600,47 @@ func (c *CuanClient) ListConversations(ctx context.Context, projectID string, li
 			"resolved_at":            contact["resolved_at"],
 			"resolution_observed_at": contact["resolution_observed_at"],
 			"has_messages":           contact["has_messages"],
-		})
-		if len(res) >= limit {
-			break
 		}
+		for _, optKey := range []string{
+			"project_id", "type", "product", "actor_type", "actor_handle", "created_by_task_id",
+			"message_count", "task_count", "active_tasks", "review_tasks", "queued_tasks",
+			"done_tasks", "failed_tasks", "canceled_tasks",
+		} {
+			if val, exists := contact[optKey]; exists && val != nil && val != "" {
+				item[optKey] = val
+			}
+		}
+		filtered = append(filtered, item)
 	}
 
-	if res == nil {
-		res = []map[string]any{}
+	totalCount := len(filtered)
+	var pageItems []map[string]any
+	if offset >= totalCount {
+		pageItems = []map[string]any{}
+	} else {
+		end := offset + limit
+		if end > totalCount {
+			end = totalCount
+		}
+		pageItems = filtered[offset:end]
 	}
-	return res, nil
+
+	hasMore := offset+len(pageItems) < totalCount
+	var nextOffset *int
+	if hasMore {
+		next := offset + len(pageItems)
+		nextOffset = &next
+	}
+
+	return &ConversationListPage{
+		Conversations: pageItems,
+		Total:         len(pageItems),
+		TotalCount:    totalCount,
+		Limit:         limit,
+		Offset:        offset,
+		HasMore:       hasMore,
+		NextOffset:    nextOffset,
+	}, nil
 }
 
 // TaskListPage represents a paginated response from the tasks API.
