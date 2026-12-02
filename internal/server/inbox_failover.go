@@ -937,13 +937,17 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 						break
 					}
 				}
-				// An API-key brain has no quota RPC: its usage list is the single
-				// model the last probe ran, never a catalog. Absence from that list
-				// says nothing about a model the owner explicitly chose, so it must
-				// not veto the route — that would make "fallback model" impossible
-				// to use on exactly the brains that need it.
-				byokBrain := profile != nil && (strings.HasPrefix(profile.ID, "byok_") || agent.IsBYOKProvider(profile.Provider))
-				if usage.Available && !found && !byokBrain {
+				// A brain whose usage list is not a catalog must not have its
+				// explicit fallback vetoed by absence from that list. Two cases:
+				// an API-key brain reports only the model its last probe ran, and a
+				// subscription brain (CommandCode, Claude, …) reports nothing at
+				// all because it has no quota RPC in this build. In both, the
+				// owner's chosen fallback is the only real evidence.
+				noCatalogUsage := profile != nil &&
+					(strings.HasPrefix(profile.ID, "byok_") ||
+						agent.IsBYOKProvider(profile.Provider) ||
+						(!strings.EqualFold(profile.Provider, "agy") && !strings.EqualFold(profile.Provider, "antigravity") && !strings.EqualFold(profile.Provider, "google")))
+				if usage.Available && !found && !noCatalogUsage {
 					return false
 				}
 				if remaining == 0 {

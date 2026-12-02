@@ -47,6 +47,17 @@ func ProviderAccountModels(ctx context.Context, owner, id string) ([]ModelInfo, 
 		if strings.HasPrefix(account.ID, "byok_") || IsBYOKProvider(account.Provider) {
 			return byokAccountModels(ctx, account)
 		}
+		// A subscription brain lists its models through the provider's own
+		// catalog (its CLI, or the built-in list when the CLI is unavailable).
+		// Returning "not available" here hid CommandCode's whole catalog from the
+		// owner, so it could never name a fallback — even though those models,
+		// including the free ones, are exactly what a fallback should use.
+		if catalogue, err := DefaultCatalogCache().DiscoverModels(ctx, DefaultRegistry(), account.Provider, false); err == nil && len(catalogue) > 0 {
+			for i := range catalogue {
+				catalogue[i].Provider = account.Provider
+			}
+			return catalogue, nil
+		}
 		return nil, errors.New("Model discovery is not available for this provider yet")
 	}
 	catalog, ok := nativeAccountModelCatalog(ctx, owner, id)

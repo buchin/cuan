@@ -416,6 +416,15 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     (!!selected.byok ||
       (!!selected.account && selected.account.id.startsWith('byok_')))
 
+  // A brain whose usage list is not a model catalog needs the owner to name a
+  // fallback explicitly: an API-key endpoint, or a subscription brain whose
+  // provider reports no per-model quota. agy is different — its usage list does
+  // describe its catalog, so a fallback can be resolved without asking.
+  const needsExplicitFallback =
+    !!selected?.account &&
+    !selected.account.legacy &&
+    !isNativeBrainAccount(selected.account.provider, selected.account.id)
+
   const openBrain = (brain: Brain) => {
     setSelected(brain)
     setModel(
@@ -994,23 +1003,22 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                       type="checkbox"
                       className="mt-0.5 h-4 w-4 rounded border-border text-primary"
                       checked={!!selected.account.allow_model_fallback}
-                      disabled={busy || !isOwner || policyBusy || (isBYOKBrain && !selected.account.fallback_model_id)}
+                      disabled={busy || !isOwner || policyBusy || (needsExplicitFallback && !selected.account.fallback_model_id)}
                       onChange={(event) => void togglePolicy('model-fallback', event.target.checked)}
                     />
                     <span className="min-w-0 text-xs leading-5">
                       <span className="block font-medium text-foreground">{t('Ganti model otomatis')}</span>
                       <span className="block text-muted-foreground">
-                        {isBYOKBrain
+                        {needsExplicitFallback
                           ? t('Pakai model cadangan di bawah saat model pilihan kena batas. Pilih modelnya dulu.')
                           : t('Pakai model lain di otak ini saat model pilihan kena batas.')}
                       </span>
                     </span>
                   </label>
-                  {isBYOKBrain && (
-                    // An API-key brain has no quota RPC, so nothing can be inferred
-                    // from a usage list: the owner names the backup model. Choosing
-                    // one out of the gateway catalog would guess, and a guess can
-                    // bill a paid model the owner did not ask for.
+                  {needsExplicitFallback && (
+                    // Nothing can be inferred from a usage list here, so the owner
+                    // names the backup model. Choosing one automatically would
+                    // guess, and a guess can bill a paid model nobody asked for.
                     <div className="pl-6">
                       <AccountModelPicker
                         account={selected.account}

@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/buchin/cuan/internal/agent"
@@ -108,5 +110,92 @@ func TestBYOKWithoutFallbackModelInventsNoRoute(t *testing.T) {
 		if r.accountID == brain.ID && r.fallback {
 			t.Fatalf("a fallback route appeared with no fallback model chosen: %+v", r)
 		}
+	}
+}
+
+// signedInCommandCodeBrain creates a CommandCode brain and writes the CLI sign-in
+// that production has, so it is a connected brain rather than one awaiting login.
+func signedInCommandCodeBrain(t *testing.T, owner string) *agent.ProviderAccount {
+	t.Helper()
+	brain, err := agent.EnsureCommandCodeAccount(owner, "CommandCode", "deepseek/deepseek-v4.1-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := agent.ProviderAccountHome(owner, brain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := agent.CommandCodeAuthFilePath(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"apiKey":"cc-fixture-key","userId":"u1"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	verified, err := agent.GetProviderAccount(owner, brain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !verified.CredentialsPresent {
+		t.Fatal("fixture sign-in was not recognised")
+	}
+	return verified
+}
+
+// A subscription brain (CommandCode) reported no model list at all: its provider
+// has no per-model quota RPC in this build, so /models answered "not available"
+// and the owner could never name a fallback — even though the catalog exists,
+// including free models that make an ideal fallback.
+func TestSubscriptionBrainListsItsCatalog(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	account := signedInCommandCodeBrain(t, "owner")
+	models, err := agent.ProviderAccountModels(context.Background(), "owner", account.ID)
+	if err != nil {
+		t.Fatalf("a subscription brain should list its catalog: %v", err)
+	}
+	if len(models) == 0 {
+		t.Fatal("empty catalog")
+	}
+	for _, m := range models {
+		if m.ID == "" {
+			t.Fatalf("model with no id: %+v", m)
+		}
+	}
+}
+
+// And its chosen fallback must reach the route list, even though usage reports
+// nothing to compare against.
+func TestSubscriptionFallbackModelProducesARoute(t *testing.T) {
+	s, _, _, primary, _, _, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	brain := signedInCommandCodeBrain(t, owner)
+	var err error
+	brain, err = agent.SetProviderAccountFallbackModel(owner, brain.ID, "deepseek/deepseek-v4.1-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	// Available with a list that names only the primary: the shape that made
+	// absence from the list look like "not allowed". With Available false the
+	// guard is skipped entirely, so the test would pass without the fix.
+	fetchInboxModelUsage = func(_ context.Context, _, _ string) agent.AccountModelUsage {
+		return agent.AccountModelUsage{
+			Available: true,
+			Models:    []agent.ModelUsage{{Model: "deepseek/deepseek-v4.1-flash", Remaining: 100}},
+		}
+	}
+	registered := &db.Agent{
+		ID: db.AgentIDCuan, Name: db.DefaultAgentHandle, Harness: "agy", Provider: "agy",
+		Enabled: true, ModelID: "gemini-1.5-pro", Status: db.AgentStatusActive,
+	}
+	var haveFallback bool
+	for _, r := range s.providerRoutes(context.Background(), owner, registered, "", false) {
+		if r.accountID == brain.ID && r.model == "deepseek/deepseek-v4.1-pro" && r.fallback {
+			haveFallback = true
+		}
+	}
+	if !haveFallback {
+		t.Fatal("a subscription brain's chosen fallback must produce a fallback route")
 	}
 }

@@ -283,6 +283,23 @@ try {
     'this used to fail with 409 for every API-key brain')
   check('Backup is on again', await failoverBox.isChecked())
 
+  // A subscription brain (CommandCode) also has no per-model quota to compare
+  // against, so it needs the same explicit fallback field.
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  await page.getByText('CC Brain', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const ccDrawer = page.locator('dialog[open]')
+  check('A subscription brain offers an explicit fallback model',
+    (await ccDrawer.locator('#brain-fallback-model').count()) === 1,
+    'CommandCode has a model catalog with free models')
+  check('A subscription brain keeps backup controls',
+    (await ccDrawer.getByRole('checkbox', { name: /Gunakan sebagai cadangan|Use as backup/ }).count()) === 1)
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  await page.getByText('OpenCode', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+
   // An API-key brain cannot infer a fallback from a usage list, so the owner names
   // one. Until they do, switching must stay unavailable rather than pretend.
   const fallbackSelect = page.locator('#brain-fallback-model')
