@@ -1,4 +1,4 @@
-import { resolvableConversation, conversationHasUnfinishedTasks, setConversationResolved } from './conversation-resolution'
+import { resolvableConversation, conversationHasUnfinishedTasks, contactUnfinishedTaskCount, resolvePrompt, setConversationResolved } from './conversation-resolution'
 import { workConversationPreview } from './conversation-work-preview'
 import { ListSearch, ListTabs, ListTab } from '../../components/layout/ListControls'
 import { IconButton } from '../../components/ui/IconButton'
@@ -287,10 +287,9 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
   }
 
   const handleResolveAction = async () => {
-    if (!contact.resolved && (contact.active_tasks || 0) > 0) {
-      const confirmMessage = t('Ada {{count}} tugas yang sedang berjalan di background. Batalkan tugas dan tuntaskan percakapan?')
-        .replace('{{count}}', String(contact.active_tasks))
-      if (!window.confirm(confirmMessage)) return
+    if (!contact.resolved) {
+      const prompt = resolvePrompt(t, contactUnfinishedTaskCount(contact))
+      if (prompt && !window.confirm(prompt)) return
     }
     await setConversationResolved(contact, !contact.resolved, { cancelUnfinished: true })
   }
@@ -592,18 +591,25 @@ export function InboxSubPanel({
   const onlineVisitorCount = contacts.filter((c) => c.type === 'customer' && c.is_online).length
 
   const [markingAll, setMarkingAll] = useState(false)
-  const resolvable = contacts.filter(contact => !contact.resolved && resolvableConversation(contact))
+  const closeable = contacts.filter(contact => !contact.resolved && resolvableConversation(contact))
+  const resolvable = closeable.filter(contact => !conversationHasUnfinishedTasks(contact))
+  const unfinished = closeable.filter(contact => conversationHasUnfinishedTasks(contact))
   const handleResolveCompleted = async () => {
-    const skipped = contacts.filter(contact => !contact.resolved && contact.has_messages !== false && conversationHasUnfinishedTasks(contact)).length
-    const confirmation = t('Resolve {{count}} conversations?').replace('{{count}}', String(resolvable.length)) +
-      (skipped ? '\n' + t('{{count}} conversations with unfinished work will remain in your inbox.').replace('{{count}}', String(skipped)) : '')
+    // A room with unfinished work is no longer filtered out of the offer: it is
+    // reported honestly and can be closed by cancelling the remainder. Leaving
+    // those rooms unreachable was the actual reason they stayed red forever.
+    const confirmation = unfinished.length
+      ? t('{{done}} percakapan siap ditutup, {{open}} masih punya pekerjaan tertahan. Tutup semuanya dan batalkan pekerjaan yang tertahan?')
+          .replace('{{done}}', String(resolvable.length))
+          .replace('{{open}}', String(unfinished.length))
+      : t('Tutup {{count}} percakapan?').replace('{{count}}', String(resolvable.length))
     if (markingAll || !window.confirm(confirmation)) return
     setMarkingAll(true)
     setResolutionError('')
     try {
       let failed = 0
-      for (let offset = 0; offset < resolvable.length; offset += 4) {
-        const results = await Promise.allSettled(resolvable.slice(offset, offset + 4).map(contact => setConversationResolved(contact, true)))
+      for (let offset = 0; offset < closeable.length; offset += 4) {
+        const results = await Promise.allSettled(closeable.slice(offset, offset + 4).map(contact => setConversationResolved(contact, true, { cancelUnfinished: true })))
         failed += results.filter(result => result.status === 'rejected').length
       }
       if (failed) setResolutionError(t('Some conversations could not be resolved. Review their latest activity.'))
