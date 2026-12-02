@@ -368,25 +368,31 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				// unanswerable: another brain in the same pool may answer correctly.
 				// Only read-only attempts qualify, and the bounded budget stops the
 				// pool from being walked on every malformed reply.
-				if safe && isRetryableReplyFailure(failure) && replyRetries < maxReplyRetries && len(routes) > 1 {
-					replyRetries++
-					if step != nil {
-						step("response_recovery", "This brain's reply did not match the chat contract. Trying another available brain for a read-only reply.")
+				if safe && isRetryableReplyFailure(failure) && replyRetries < maxReplyRetries {
+					remainingRoutes := filterOutAccountRoutes(routes, route.accountID)
+					if len(remainingRoutes) > 0 {
+						replyRetries++
+						if step != nil {
+							step("response_recovery", "This brain's reply did not match the chat contract. Trying another available brain for a read-only reply.")
+						}
+						routes = remainingRoutes
+						continue
 					}
-					routes = filterOutAccountRoutes(routes, route.accountID)
-					continue
 				}
 				// A read-only attempt that produced no output did no work by
 				// contract. A generic provider failure (fast exit, empty response,
 				// auth hiccup) is therefore safe to replay on another permitted
 				// brain instead of stranding the room.
-				if safe && isRetryableProviderFailure(failure) && replyRetries < maxReplyRetries && len(routes) > 1 {
-					replyRetries++
-					if step != nil {
-						step("response_recovery", "This brain could not answer this read-only turn. Trying another available brain.")
+				if safe && isRetryableProviderFailure(failure) && replyRetries < maxReplyRetries {
+					remainingRoutes := filterOutAccountRoutes(routes, route.accountID)
+					if len(remainingRoutes) > 0 {
+						replyRetries++
+						if step != nil {
+							step("response_recovery", "This brain could not answer this read-only turn. Trying another available brain.")
+						}
+						routes = remainingRoutes
+						continue
 					}
-					routes = filterOutAccountRoutes(routes, route.accountID)
-					continue
 				}
 				return "", failure
 			}
@@ -1105,15 +1111,20 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 					score = -1
 					if usage.Available {
 						positive := 0.0
+						hasUnmeasured := false
 						for _, item := range usage.Models {
 							if item.Remaining > positive {
 								positive = item.Remaining
+							} else if item.Remaining == -1 {
+								hasUnmeasured = true
 							}
 						}
-						if positive <= 0 {
+						if len(usage.Models) > 0 && positive <= 0 && !hasUnmeasured {
 							return
 						}
-						score = positive
+						if positive > 0 {
+							score = positive
+						}
 					}
 				}
 				addModel("", score)
@@ -1146,14 +1157,17 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		if blocked {
 			return
 		}
-		if usage.Available && model == "" {
+		if usage.Available && model == "" && len(usage.Models) > 0 {
 			positive := false
+			hasUnmeasured := false
 			for _, item := range usage.Models {
 				if item.Remaining > 0 {
 					positive = true
+				} else if item.Remaining == -1 {
+					hasUnmeasured = true
 				}
 			}
-			if !positive {
+			if !positive && !hasUnmeasured {
 				return
 			}
 		}

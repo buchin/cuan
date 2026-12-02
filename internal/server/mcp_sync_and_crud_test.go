@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/db"
@@ -313,5 +314,72 @@ func TestTerminalMCPEnvIssuedWithSevenDayTTL(t *testing.T) {
 	cfgBytes, err := os.ReadFile(filepath.Join(home, ".gemini", "antigravity-cli", "mcp_config.json"))
 	if err != nil || !strings.Contains(string(cfgBytes), token) || !strings.Contains(string(cfgBytes), "agent_cuan") {
 		t.Fatalf("expected agy mcp_config.json to carry terminal MCP env: %s", cfgBytes)
+	}
+}
+
+func TestCuanPoolRetainsAutoRoutesWithUnmeasuredCatalogModels(t *testing.T) {
+	s, _, _, agyParent, agyBackup, _, _ := setupFailoverFixture(t)
+	owner := agyParent.OwnerID
+
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, _ string) agent.AccountModelUsage {
+		// Reproduces FetchRunnableAccountModelUsage returning catalog entries with Remaining=-1
+		return agent.AccountModelUsage{
+			Available: true,
+			Models:    []agent.ModelUsage{{Model: "gemini-4-hydrogen-medium", Remaining: -1}},
+		}
+	}
+
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", Enabled: true}
+	routes := s.providerRoutes(context.Background(), owner, facade, "", false)
+	seenAccounts := map[string]bool{}
+	for _, r := range routes {
+		if r.accountID != "" {
+			seenAccounts[r.accountID] = true
+		}
+	}
+	if !seenAccounts[agyParent.ID] || !seenAccounts[agyBackup.ID] {
+		t.Fatalf("expected both unmeasured Auto agy accounts in @cuan routes, got: %+v", routes)
+	}
+}
+
+func TestInboxFailoverRetriesSingleRemainingBackupRouteOnProviderFailure(t *testing.T) {
+	s, _, _, primary, backup, _, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	cc, err := agent.EnsureCommandCodeAccount(owner, "CommandCode", "reflection/beam:free")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ccHome, err := agent.ProviderAccountHome(owner, cc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		switch id {
+		case cc.ID:
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "reflection/beam:free", Remaining: 90}}}
+		case backup.ID:
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-4-hydrogen-medium", Remaining: 0}}}
+		default:
+			return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-4-hydrogen-medium", Remaining: -1}}}
+		}
+	}
+	bin := t.TempDir()
+	ccScript := "#!/bin/sh\necho 'Error: Beam 1.0 (Free) is no longer available' >&2\nexit 1\n"
+	agyScript := "#!/bin/sh\nprintf '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"{\\\"reply\\\":\\\"Backup answered cleanly\\\",\\\"topic_title\\\":\\\"\\\",\\\"action\\\":null}\"}}\\n'\n"
+	if err := os.WriteFile(filepath.Join(bin, "commandcode"), []byte(ccScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(agyScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", Enabled: true}
+	out, failure := s.executeInboxWithFailover(context.Background(), owner, facade, "Halo", ccHome, t.TempDir(), false, nil)
+	if out != "Backup answered cleanly" || failure != "" {
+		t.Fatalf("expected failover from commandcode to single remaining backup route, got out=%q failure=%q", out, failure)
 	}
 }

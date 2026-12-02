@@ -145,6 +145,7 @@ func FetchRunnableAccountModelUsage(ctx context.Context, owner, id string) Accou
 	}
 	models, ok := nativeAccountModelCatalog(ctx, owner, id)
 	if !ok {
+		usage.Available = false
 		usage.Models = []ModelUsage{}
 		usage.Message = "The installed AI model catalog could not be checked. Try again when the account is idle."
 		return usage
@@ -161,6 +162,26 @@ func FetchRunnableAccountModelUsage(ctx context.Context, owner, id string) Accou
 			byID[norm] = model
 		}
 	}
+	familyRemaining := func(catalogID string) (ModelUsage, bool) {
+		lower := strings.ToLower(strings.TrimSpace(catalogID))
+		var prefix string
+		for _, suffix := range []string{"-xhigh", "-high", "-medium", "-low"} {
+			if strings.HasSuffix(lower, suffix) {
+				prefix = strings.TrimSuffix(lower, suffix) + "-"
+				break
+			}
+		}
+		if prefix == "" {
+			return ModelUsage{}, false
+		}
+		for _, model := range usage.Models {
+			mLower := strings.ToLower(strings.TrimSpace(model.Model))
+			if strings.HasPrefix(mLower, prefix) {
+				return ModelUsage{Model: catalogID, Remaining: model.Remaining, ResetAt: model.ResetAt}, true
+			}
+		}
+		return ModelUsage{}, false
+	}
 	ids := make([]string, 0, len(models))
 	for id := range models {
 		ids = append(ids, id)
@@ -173,6 +194,8 @@ func FetchRunnableAccountModelUsage(ctx context.Context, owner, id string) Accou
 	for _, id := range ids {
 		if known, ok := byID[id]; ok {
 			filtered = append(filtered, known)
+		} else if fam, ok := familyRemaining(id); ok {
+			filtered = append(filtered, fam)
 		} else {
 			filtered = append(filtered, ModelUsage{Model: id, Remaining: -1})
 		}
@@ -212,7 +235,7 @@ func nativeAccountModelCatalog(ctx context.Context, owner, id string) (map[strin
 		return nil, false
 	}
 	defer release()
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	probe, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probe, binary, "models")
 	cmd.Env = AntigravityProfileEnvironment(home)
