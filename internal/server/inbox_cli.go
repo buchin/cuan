@@ -479,7 +479,12 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 	case "commandcode":
 		binary = "commandcode"
-		args = []string{"-p", system, "--output-format", "text", "--permission-mode", "plan", "--trust", "--no-session"}
+		if len(system) > agyMaxArgPromptBytes {
+			args = []string{"-p", "--output-format", "text", "--permission-mode", "plan", "--trust", "--no-session"}
+			agyStdin = system
+		} else {
+			args = []string{"-p", system, "--output-format", "text", "--permission-mode", "plan", "--trust", "--no-session"}
+		}
 		if chatSession != "" {
 			args = append(args, "--tools-all")
 		}
@@ -1025,6 +1030,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		return "", failure
 	}
 	if runErr != nil {
+		log.Printf("inbox non-agy failed binary=%s err=%v stdout_len=%d stderr=%q", binary, runErr, len(stdout.String()), truncateProjectText(stderr.String(), 400))
 		return "", safeInboxProviderFailure(ctx.Err(), stdout.String()+"\n"+stderr.String())
 	}
 
@@ -1034,6 +1040,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	output := strings.TrimSpace(stdout.String())
 
 	if output == "" {
+		log.Printf("inbox non-agy empty binary=%s stderr=%q", binary, truncateProjectText(stderr.String(), 400))
 		return "", safeInboxProviderFailure(nil, stderr.String())
 	}
 
