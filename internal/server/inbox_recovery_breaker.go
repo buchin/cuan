@@ -23,9 +23,15 @@ const (
 	releaseReEvaluationActivity = "release_reevaluation"
 	// releaseReEvaluationOutcome is written after each attempt succeeds/fails.
 	releaseReEvaluationOutcome = "release_reevaluation_outcome"
-	// recoveryBreakerLimit is the number of consecutive failures after which
-	// the sweep stops retrying this cause and escalates once instead.
-	recoveryBreakerLimit = 2
+	// recoveryBreakerLimit is the number of distinct releases that may each be
+	// tried once before the sweep stops for this cause and escalates instead.
+	//
+	// Two is too aggressive for a platform that ships several releases a day and
+	// cannot tell whether a release fixed the cause: it permanently pinned a task
+	// that a later release actually repaired. Three keeps the sweep bounded while
+	// still letting a real fix land. Within one release the bound stays exactly
+	// one attempt per (task, cause), so this never becomes a loop.
+	recoveryBreakerLimit = 3
 )
 
 func recoveryOutcomeEventID(taskID string, cause inboxRecoveryCause, release, outcome string) string {

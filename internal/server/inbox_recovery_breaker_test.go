@@ -31,10 +31,11 @@ func TestReleaseReEvaluationStreakResetsOnSuccess(t *testing.T) {
 	if got := s.releaseReEvaluationStreak(detail, cause); got != 0 {
 		t.Fatalf("fresh task streak = %d, want 0", got)
 	}
-	add("relA", "failed")
-	add("relB", "failed")
-	if got := s.releaseReEvaluationStreak(detail, cause); got != 2 {
-		t.Fatalf("after two failures streak = %d, want 2", got)
+	for i := 0; i < recoveryBreakerLimit; i++ {
+		add(fmt.Sprintf("rel%d", i), "failed")
+	}
+	if got := s.releaseReEvaluationStreak(detail, cause); got != recoveryBreakerLimit {
+		t.Fatalf("after %d failures streak = %d, want %d", recoveryBreakerLimit, got, recoveryBreakerLimit)
 	}
 	if !s.recoveryBreakerOpen(detail, cause) {
 		t.Fatal("breaker must open at the limit")
@@ -177,7 +178,8 @@ func TestRecoveryStreakCountsLegacyReceipts(t *testing.T) {
 		},
 	}
 	// Pre-payload receipts: plain prose ids, no JSON.
-	for i, rel := range []string{"relA", "relB"} {
+	for i := 0; i < recoveryBreakerLimit; i++ {
+		rel := fmt.Sprintf("old-%d", i)
 		detail.Activities = append(detail.Activities, &task.TaskActivity{
 			ID:           "release-reeval-outcome-old-" + rel,
 			TaskID:       detail.ID,
@@ -188,8 +190,8 @@ func TestRecoveryStreakCountsLegacyReceipts(t *testing.T) {
 		})
 	}
 	s := &Server{}
-	if got := s.releaseReEvaluationStreak(detail, recoveryCauseInterruption); got != 2 {
-		t.Fatalf("legacy receipts must count, streak = %d, want 2", got)
+	if got := s.releaseReEvaluationStreak(detail, recoveryCauseInterruption); got != recoveryBreakerLimit {
+		t.Fatalf("legacy receipts must count, streak = %d, want %d", got, recoveryBreakerLimit)
 	}
 	if !s.recoveryBreakerOpen(detail, recoveryCauseInterruption) {
 		t.Fatal("breaker must open from legacy receipts")
