@@ -257,7 +257,14 @@ func (s *Server) handleProviderAccountFailover(w http.ResponseWriter, r *http.Re
 	}
 	profile, err = setPolicy(owner, id, *req.Enabled)
 	if err != nil {
-		respondJSONError(w, 409, "Could not update backup account settings")
+		// Surface the reason when it is actionable ("choose a fallback model
+		// first"): a generic message left the owner with a rejected toggle and no
+		// hint about what to do.
+		message := err.Error()
+		if message == "" {
+			message = "Could not update backup account settings"
+		}
+		respondJSONError(w, 409, message)
 		return
 	}
 	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(profile)})
