@@ -183,16 +183,28 @@ func (s *Server) sweepReleaseReEvaluations(ctx context.Context) {
 		if !isRetryableRecoveryCause(cause) {
 			continue
 		}
+		if s.recoveryBreakerOpen(detail, cause) {
+			s.escalateRecoveryBreaker(ctx, detail, cause)
+			continue
+		}
 		s.recordReleaseReEvaluation(ctx, detail, cause, release)
+		before := detail.Status
 		switch cause {
 		case recoveryCausePublication:
-			if s.recoverPendingAutoApplyRelease(ctx, detail) {
-				continue
-			}
+			_ = s.recoverPendingAutoApplyRelease(ctx, detail)
+		default:
+			// Transport, interruption and storage all have dedicated immutable-source
+			// recovery contracts; reuse the review queue rather than inventing one.
+			s.queueInboxTaskReview(ctx, detail)
 		}
-		// Transport, interruption and storage all have dedicated immutable-source
-		// recovery contracts; reuse the review queue rather than inventing one.
-		s.queueInboxTaskReview(ctx, detail)
+		// Record the outcome from the re-read task so a success resets the streak
+		// and a repeated failure trips the breaker on the next cycle.
+		after, rErr := s.taskSvc.GetTaskDetail(ctx, detail.ID)
+		if rErr != nil || after == nil {
+			continue
+		}
+		recovered := after.Status != before && after.Status != task.TaskStatusBlocked
+		s.recordReleaseReEvaluationOutcome(ctx, after, cause, release, recovered)
 	}
 }
 

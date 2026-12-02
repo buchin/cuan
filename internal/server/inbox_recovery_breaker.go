@@ -1,0 +1,157 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/task"
+)
+
+// Autonomous recovery is only trustworthy if repeated failure stops it. This
+// breaker counts recorded outcomes for one (task, cause) pair from the task
+// activity stream, so the verdict survives restarts and cannot be reset by a
+// deployment — the exact conditions under which a runaway loop would otherwise
+// start.
+const (
+	// releaseReEvaluationActivity is written before each attempt.
+	releaseReEvaluationActivity = "release_reevaluation"
+	// releaseReEvaluationOutcome is written after each attempt succeeds/fails.
+	releaseReEvaluationOutcome = "release_reevaluation_outcome"
+	// recoveryBreakerLimit is the number of consecutive failures after which
+	// the sweep stops retrying this cause and escalates once instead.
+	recoveryBreakerLimit = 2
+)
+
+func recoveryOutcomeEventID(taskID string, cause inboxRecoveryCause, release, outcome string) string {
+	return "release-reeval-outcome:" + taskID + ":" + string(cause) + ":" + release + ":" + outcome
+}
+
+// recordReleaseReEvaluationOutcome stores the observed result so the breaker can
+// decide without re-running anything. Failure and success are both recorded:
+// a success must clear the streak, otherwise an old failure would later trip the
+// breaker on unrelated work.
+func (s *Server) recordReleaseReEvaluationOutcome(ctx context.Context, d *task.TaskDetailResponse, cause inboxRecoveryCause, release string, ok bool) {
+	if d == nil || s.taskSvc == nil || release == "" {
+		return
+	}
+	store := s.taskSvc.Store()
+	if store == nil {
+		return
+	}
+	outcome := "failed"
+	message := "Automatic re-evaluation did not change the outcome. The recorded failure still stands."
+	if ok {
+		outcome = "succeeded"
+		message = "Automatic re-evaluation was accepted; the task left the blocked state."
+	}
+	var attemptID *string
+	if d.LatestAttempt != nil && d.LatestAttempt.ID != "" {
+		id := d.LatestAttempt.ID
+		attemptID = &id
+	}
+	_ = store.CreateActivity(ctx, &task.TaskActivity{
+		ID:           recoveryOutcomeEventID(d.ID, cause, release, outcome),
+		TaskID:       d.ID,
+		AttemptID:    attemptID,
+		ActivityType: releaseReEvaluationOutcome,
+		Author:       "watchdog",
+		NewStatus:    outcome,
+		Message:      message,
+		CreatedAt:    time.Now().UTC(),
+	})
+}
+
+// releaseReEvaluationStreak returns the number of consecutive failed
+// re-evaluations for this task and cause, newest last. A success anywhere in the
+// chain resets the count.
+func (s *Server) releaseReEvaluationStreak(d *task.TaskDetailResponse, cause inboxRecoveryCause) int {
+	if d == nil {
+		return 0
+	}
+	prefix := "release-reeval-outcome:" + d.ID + ":" + string(cause) + ":"
+	streak := 0
+	for _, event := range d.Activities {
+		if event == nil || !strings.HasPrefix(event.ID, prefix) {
+			continue
+		}
+		if event.ActivityType != releaseReEvaluationOutcome {
+			continue
+		}
+		if event.NewStatus == "succeeded" {
+			streak = 0
+			continue
+		}
+		streak++
+	}
+	return streak
+}
+
+// recoveryBreakerOpen reports whether automatic recovery must stop for this
+// task and cause. Escalation is a single owner-facing card, not a retry.
+func (s *Server) recoveryBreakerOpen(d *task.TaskDetailResponse, cause inboxRecoveryCause) bool {
+	return s.releaseReEvaluationStreak(d, cause) >= recoveryBreakerLimit
+}
+
+// escalateRecoveryBreaker posts exactly one plain-language message per
+// (task, cause) so the owner knows the system stopped, why, and what it needs.
+func (s *Server) escalateRecoveryBreaker(ctx context.Context, d *task.TaskDetailResponse, cause inboxRecoveryCause) {
+	if d == nil || s.projectStudioRepo == nil || d.SourceRoomID == "" {
+		return
+	}
+	key := "recovery-breaker:" + d.ID + ":" + string(cause)
+	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, d.SourceRoomID)
+	if err == nil {
+		for _, m := range messages {
+			if strings.Contains(m.Content, key) {
+				return // Already escalated for this cause.
+			}
+		}
+	}
+	reason := recoveryCauseOwnerMessage(cause)
+	content := fmt.Sprintf("%s\n\nCuan berhenti mencoba otomatis agar tidak mengulang kesalahan yang sama. Pekerjaan dan hasil yang sudah ada tetap tersimpan.\n\n[Lihat pekerjaan](/tasks/%s)\n\n<!-- %s -->",
+		reason, d.ID, key)
+	msg := newInternalAgentMessage(d.SourceRoomID, d.AssignedAgent, content)
+	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
+		s.publishInbox(d.SourceRoomID)
+	}
+	log.Printf("[Watchdog] recovery breaker open for task %s cause %s", d.ID, cause)
+}
+
+// recoveryCauseOwnerMessage explains, in business language, why the system
+// stopped and what the owner can do. No stack traces, no internal jargon.
+func recoveryCauseOwnerMessage(cause inboxRecoveryCause) string {
+	switch cause {
+	case recoveryCausePublication:
+		return "Hasil pekerjaan sudah lolos pemeriksaan, tetapi rilisnya belum bisa diterapkan otomatis dan dua kali percobaan belum berhasil."
+	case recoveryCauseInterruption:
+		return "Pekerjaan sempat terhenti karena gangguan sistem, dan dua kali percobaan otomatis belum berhasil."
+	case recoveryCauseStorage:
+		return "Penyimpanan server sempat penuh sehingga pekerjaan terhenti, dan percobaan otomatis belum berhasil."
+	case recoveryCauseTransport:
+		return "Koneksi ke penyedia AI sempat gagal, dan percobaan otomatis belum berhasil."
+	}
+	return "Cuan menghentikan percobaan otomatis karena kendalanya belum bisa diselesaikan sendiri."
+}
+
+// newInternalAgentMessage builds the agent-authored message used for breaker
+// escalation. Kept small so escalation never invents a new message shape.
+func newInternalAgentMessage(roomID, agentID, content string) *db.ProjectMessage {
+	if agentID == "" {
+		agentID = "agent_cuan"
+	}
+	now := time.Now().UTC()
+	return &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     roomID,
+		AuthorType: "agent",
+		AuthorID:   agentID,
+		AuthorName: "Cuan",
+		Content:    content,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+}
