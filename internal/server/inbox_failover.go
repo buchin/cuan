@@ -400,6 +400,8 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 					}
 				} else if isRetryableProviderFailure(failure) && step != nil {
 					step("failover_skipped", fmt.Sprintf("Provider %s failed but failover not taken (safe=%v cmdSafe=%v retries=%d/%d routes=%d).", route.provider, safe, cmdSafe, replyRetries, maxReplyRetries, len(routes)))
+				} else if step != nil {
+					step("failover_skipped", fmt.Sprintf("Provider %s failed (non-retryable-class) safe=%v hadQuota=%v retries=%d/%d routes=%d failure=%q", route.provider, safe, hadQuotaFailure, replyRetries, maxReplyRetries, len(routes), failure[:min(120,len(failure))]))
 				}
 				return "", failure
 			}
@@ -500,7 +502,7 @@ func isRetryableReplyFailure(failure string) bool {
 // surface a dead end.
 func isRetryableProviderFailure(failure string) bool {
 	switch {
-	case failure == "The provider could not reply. Your message is saved. Check the agent's status and refresh history. The request will not be rerun automatically.",
+	case strings.HasPrefix(failure, "The provider could not reply"),
 		strings.HasPrefix(failure, "The provider returned an empty response"),
 		strings.HasPrefix(failure, "The provider reported a failure"),
 		strings.HasPrefix(failure, "Runtime process failed"),
