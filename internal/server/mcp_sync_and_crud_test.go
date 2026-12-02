@@ -383,3 +383,30 @@ func TestInboxFailoverRetriesSingleRemainingBackupRouteOnProviderFailure(t *test
 		t.Fatalf("expected failover from commandcode to single remaining backup route, got out=%q failure=%q", out, failure)
 	}
 }
+
+func TestEvaluateIdleRunnerQueuesSkipsTasksWithQueuedAttempt(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID:     "default",
+		Title:         "Queued task with existing attempt",
+		Instructions:  "Verify idle scanner does not overwrite launch",
+		AssignedAgent: db.AgentIDCuan,
+		Status:        task.TaskStatusQueued,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := s.taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{
+		InitializeQueuedTask: true,
+		RunnerID:             "cuan-runner",
+		AgentName:            db.AgentIDCuan,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.evaluateIdleRunnerQueues(ctx)
+	if launch, lErr := s.taskSvc.LatestLaunch(ctx, created.ID); lErr == nil && launch != nil {
+		t.Fatalf("expected no spurious TaskLaunch while attempt %s is queued, got: %+v", att.ID, launch)
+	}
+}

@@ -519,6 +519,27 @@ func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, r
 		roomID = db.GenerateUUID()
 	}
 
+	if reqID == "" && detail.SourceRoomID != "" && detail.SourceMessageID != "" {
+		if reader, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
+			if requests, rErr := reader.ListInboxRequests(ctx, detail.SourceRoomID); rErr == nil {
+				for _, q := range requests {
+					if q.State == "cancelled" || q.State == "canceled" || q.State == "cancelling" {
+						continue
+					}
+					if matchMessageID(q.MessageID, detail.SourceMessageID) {
+						reqID = q.RequestID
+						if (ownerID == "" || ownerID == "owner") && q.OwnerID != "" {
+							ownerID = q.OwnerID
+						}
+						if q.RoomID != "" {
+							roomID = q.RoomID
+						}
+						break
+					}
+				}
+			}
+		}
+	}
 	if reqID == "" {
 		reqID = db.GenerateUUID()
 	}
@@ -563,6 +584,14 @@ func (s *Server) evaluateIdleRunnerQueues(ctx context.Context) {
 		if t == nil || strings.HasPrefix(t.Title, "Terminal ·") {
 			continue
 		}
+		if detail, dErr := s.taskSvc.GetTaskDetail(ctx, t.ID); dErr == nil && detail != nil && detail.LatestAttempt != nil {
+			a := detail.LatestAttempt
+			if !a.CancelRequested && a.CanceledAt == nil && (a.Status == task.AttemptStatusQueued || a.Status == task.AttemptStatusRunning) {
+				// The task already has a queued or running runner attempt; do not mint
+				// unauthenticated replacement launches on every idle poll.
+				continue
+			}
+		}
 		projID := t.ProjectID
 		if projID == "" && len(t.ProjectIDs) > 0 {
 			projID = t.ProjectIDs[0]
@@ -590,7 +619,7 @@ func (s *Server) evaluateIdleRunnerQueues(ctx context.Context) {
 			// Check if task already has an active launch ready to claim
 			hasActiveLaunch := false
 			if launch, lErr := s.taskSvc.LatestLaunch(ctx, t.ID); lErr == nil && launch != nil {
-				if launch.State == "queued" || (launch.State == "claimed" && launch.LeaseUntil != nil && launch.LeaseUntil.After(now)) {
+				if launch.State == "queued" || launch.State == "started" || (launch.State == "claimed" && launch.LeaseUntil != nil && launch.LeaseUntil.After(now)) {
 					hasActiveLaunch = true
 				}
 			}
