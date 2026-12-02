@@ -713,7 +713,13 @@ func shouldSkipDuplicateInboxReply(ctx context.Context, repo db.ProjectStudioRep
 		}
 		existing := strings.TrimSpace(m.Content)
 		if existing == trimmed {
-			if snapshotReview || taskRef != "" || (replyToMsgID != "" && m.ReplyToID != nil && *m.ReplyToID == replyToMsgID) {
+			// Same text only means the same answer when it answers the same message.
+			// A task-linked reply used to be dropped purely because an earlier
+			// identical bubble referenced the same task, so a new owner turn could
+			// finish with no reply at all. Only a snapshot review (which re-renders
+			// one saved result) or the exact same reply target may be suppressed.
+			sameTarget := replyToMsgID != "" && m.ReplyToID != nil && *m.ReplyToID == replyToMsgID
+			if snapshotReview || sameTarget {
 				return true
 			}
 		}
