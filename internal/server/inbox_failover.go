@@ -184,7 +184,8 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		if modelID != "" && !strings.HasPrefix(modelID, "conn_") && modelID != "commandcode-default" && modelID != "default" {
 			execCtx = context.WithValue(execCtx, inboxModelKey{}, modelID)
 		}
-		out, fail := s.executeInboxCLI(execCtx, registered.Name, normHarness, prompt, home, workspace, step, attachments...)
+		var safe bool
+		out, fail := s.executeInboxCLIWithSafety(execCtx, registered.Name, normHarness, prompt, home, workspace, step, &safe, attachments...)
 		if out != "" {
 			brainStep(normHarness, modelID)
 			return out, ""
@@ -198,14 +199,24 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				step("model_fallback", fmt.Sprintf("Primary model %s encountered limit or error. Routing to fallback model %s.", modelID, fallbackID))
 			}
 			fbCtx := context.WithValue(execCtx, inboxModelKey{}, fallbackID)
-			fbOut, fbFail := s.executeInboxCLI(fbCtx, registered.Name, normHarness, prompt, home, workspace, step, attachments...)
+			var fbSafe bool
+			fbOut, fbFail := s.executeInboxCLIWithSafety(fbCtx, registered.Name, normHarness, prompt, home, workspace, step, &fbSafe, attachments...)
 			if fbOut != "" {
 				brainStep(normHarness, fallbackID)
 				return fbOut, ""
 			}
 			fail = fbFail
+			safe = fbSafe
 		}
-		return out, fail
+		// A read-only attempt that produced no output did no work by contract.
+		// Fall through to the pool so another permitted brain can answer instead
+		// of stranding the room on a fast provider exit.
+		if !(safe && isRetryableProviderFailure(fail)) {
+			return out, fail
+		}
+		if step != nil {
+			step("response_recovery", "This brain could not answer this read-only turn. Trying another available brain.")
+		}
 	}
 	routes := s.providerRoutes(ctx, owner, registered, home, limited)
 	if hasImageAttachment {
