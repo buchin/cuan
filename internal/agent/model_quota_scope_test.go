@@ -133,3 +133,26 @@ echo CUAN_AUTH_OK
 		}
 	}
 }
+
+func TestRecordProviderModelQuotaSupportsSlashedProviderModels(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	acct, err := EnsureCommandCodeAccount("owner", "CommandCode", "deepseek/deepseek-v4.1-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{
+		"deepseek/deepseek-v4.1-flash",
+		"reflection/beam:free",
+		"apimurah/deepseek-v4.1-flash-1017",
+	} {
+		if !IsTextModel(model) {
+			t.Fatalf("expected IsTextModel(%q) to be true", model)
+		}
+		if err := RecordProviderModelQuotaWithDuration("owner", acct.ID, model, 2*time.Hour); err != nil {
+			t.Fatalf("RecordProviderModelQuotaWithDuration(%q) failed: %v", model, err)
+		}
+	}
+	if IsTextModel("openai/dall-e-3") || IsTextModel("google/image-gen") || IsTextModel("bad model!") {
+		t.Fatal("non-text or malformed model id unexpectedly accepted")
+	}
+}
