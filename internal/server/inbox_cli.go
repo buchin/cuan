@@ -713,6 +713,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if (binary == "agy" || binary == "antigravity" || harness == "agy" || harness == "antigravity" || harness == "") && home != "" {
 		if executionWorkspace != "" {
 			_ = agent.PrepareAntigravitySettings(home, executionWorkspace)
+		} else {
+			_ = agent.EnsureAntigravityMCPConfig(home)
 		}
 		if err := agent.PrepareAntigravityReadOnlyPermissions(home); err != nil {
 			rejectionReason = "permissions_prepare_failed"

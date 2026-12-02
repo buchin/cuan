@@ -192,6 +192,7 @@ func GetProject(ctx context.Context, projectID string) (any, error) {
 type TaskSummary struct {
 	ID           string   `json:"id"`
 	ProjectID    string   `json:"project_id"`
+	SourceRoomID string   `json:"source_room_id,omitempty"`
 	Title        string   `json:"title"`
 	Instructions string   `json:"instructions"`
 	Status       string   `json:"status"`
@@ -228,6 +229,9 @@ func ListTasks(ctx context.Context, projectID, status string, limit int) (any, e
 
 // ListTasksWithOptions lists tasks with optional project, status, pagination, and full-payload options.
 func ListTasksWithOptions(ctx context.Context, opts ListTasksOptions) (any, error) {
+	if boundTaskSession() {
+		return nil, fmt.Errorf("bound task sessions cannot list cross-project Owner tasks or access the host database; use get_current_task for the bound task")
+	}
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = 20
@@ -292,7 +296,7 @@ func ListTasksWithOptions(ctx context.Context, opts ListTasksOptions) (any, erro
 		return nil, fmt.Errorf("count tasks: %w", err)
 	}
 
-	query := "SELECT id, project_id, title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks" + whereClause
+	query := "SELECT id, project_id, COALESCE(source_room_id, ''), title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks" + whereClause
 	query += fmt.Sprintf(" ORDER BY updated_at DESC LIMIT $%d OFFSET $%d", argIdx, argIdx+1)
 	queryArgs := append(append([]any{}, args...), limit, offset)
 
@@ -307,7 +311,7 @@ func ListTasksWithOptions(ctx context.Context, opts ListTasksOptions) (any, erro
 		var t TaskSummary
 		var dodRaw []byte
 		var createdAt, updatedAt time.Time
-		if err := rows.Scan(&t.ID, &t.ProjectID, &t.Title, &t.Instructions, &t.Status, &t.Priority, &t.Summary, &t.CompleteNote, &dodRaw, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.ProjectID, &t.SourceRoomID, &t.Title, &t.Instructions, &t.Status, &t.Priority, &t.Summary, &t.CompleteNote, &dodRaw, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
 		if len(dodRaw) > 0 {
@@ -372,6 +376,13 @@ func GetTaskWithOptions(ctx context.Context, taskID string, opts GetTaskOptions)
 	if taskID == "" {
 		return nil, fmt.Errorf("task_id is required")
 	}
+	if boundTaskSession() {
+		capData, err := loadTaskSessionCapability()
+		if err != nil || strings.TrimSpace(capData.TaskID) != taskID {
+			return nil, fmt.Errorf("bound task sessions can only inspect their own bound task via get_current_task; access to cross-project Owner tasks and the host database is denied")
+		}
+		return callTaskSessionTool("get_current_task", nil)
+	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
 		result, err := client.GetTask(ctx, taskID)
 		if err != nil {
@@ -392,9 +403,9 @@ func GetTaskWithOptions(ctx context.Context, taskID string, opts GetTaskOptions)
 	var dodRaw []byte
 	var createdAt, updatedAt time.Time
 	err := db.QueryRowContext(ctx,
-		"SELECT id, project_id, title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks WHERE id = $1 LIMIT 1",
+		"SELECT id, project_id, COALESCE(source_room_id, ''), title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks WHERE id = $1 LIMIT 1",
 		taskID,
-	).Scan(&t.ID, &t.ProjectID, &t.Title, &t.Instructions, &t.Status, &t.Priority, &t.Summary, &t.CompleteNote, &dodRaw, &createdAt, &updatedAt)
+	).Scan(&t.ID, &t.ProjectID, &t.SourceRoomID, &t.Title, &t.Instructions, &t.Status, &t.Priority, &t.Summary, &t.CompleteNote, &dodRaw, &createdAt, &updatedAt)
 	if err == sql.ErrNoRows {
 		return map[string]any{
 			"error":   "task_not_found",
@@ -518,7 +529,7 @@ func compactTaskAttempt(raw map[string]any) (map[string]any, bool) {
 
 func compactTaskListItem(item map[string]any) map[string]any {
 	out := map[string]any{}
-	for _, key := range []string{"id", "project_id", "project_name", "title", "status", "priority", "assigned_agent", "review_state", "created_at", "updated_at"} {
+	for _, key := range []string{"id", "project_id", "project_name", "source_room_id", "title", "status", "priority", "execution_category", "assigned_agent", "review_state", "created_at", "updated_at"} {
 		if val, ok := item[key]; ok && val != nil && val != "" {
 			out[key] = val
 		}
@@ -543,6 +554,9 @@ func compactTaskSummaryItem(t TaskSummary) map[string]any {
 		"created_at": t.CreatedAt,
 		"updated_at": t.UpdatedAt,
 	}
+	if t.SourceRoomID != "" {
+		out["source_room_id"] = t.SourceRoomID
+	}
 	if t.Summary != "" {
 		out["summary"], _ = truncateDiagnosticText(t.Summary, compactListSummaryMaxChars)
 	}
@@ -565,6 +579,7 @@ func compactTaskDetail(result map[string]any) map[string]any {
 		case TaskSummary:
 			flat["id"] = t.ID
 			flat["project_id"] = t.ProjectID
+			flat["source_room_id"] = t.SourceRoomID
 			flat["title"] = t.Title
 			flat["instructions"] = t.Instructions
 			flat["status"] = t.Status
@@ -591,7 +606,7 @@ func compactTaskDetail(result map[string]any) map[string]any {
 	truncated := false
 
 	for _, key := range []string{
-		"id", "project_id", "project_ids", "project_name", "title",
+		"id", "project_id", "project_ids", "project_name", "source_room_id", "title",
 		"status", "priority", "execution_category", "assigned_agent",
 		"branch_name", "pr_url", "pr_number", "commit_sha",
 		"result_kind", "review_state", "review_finding", "review_action",
@@ -864,18 +879,37 @@ type InboxConversation struct {
 
 // ListInboxConversations lists customer chat sessions and project rooms.
 func ListInboxConversations(ctx context.Context, projectID string, limit int) (any, error) {
+	return ListInboxConversationsWithOptions(ctx, projectID, limit, 0)
+}
+
+// ListInboxConversationsWithOptions lists customer chat sessions and project rooms with pagination.
+func ListInboxConversationsWithOptions(ctx context.Context, projectID string, limit, offset int) (any, error) {
 	if boundTaskSession() {
 		return listTaskSessionConversations(ctx, projectID, limit)
 	}
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
+	if offset < 0 {
+		offset = 0
+	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
-		convs, err := client.ListConversations(ctx, projectID, limit)
+		page, err := client.ListConversationsPage(ctx, projectID, limit, offset)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"conversations": convs, "total": len(convs)}, nil
+		res := map[string]any{
+			"conversations": page.Conversations,
+			"total":         page.Total,
+			"total_count":   page.TotalCount,
+			"limit":         page.Limit,
+			"offset":        page.Offset,
+			"has_more":      page.HasMore,
+		}
+		if page.NextOffset != nil {
+			res["next_offset"] = *page.NextOffset
+		}
+		return res, nil
 	}
 	db := getPlatformDB()
 	if db == nil {
@@ -884,6 +918,20 @@ func ListInboxConversations(ctx context.Context, projectID string, limit int) (a
 			"total":         0,
 			"status":        "database_offline",
 		}, nil
+	}
+
+	whereClause := " WHERE 1=1"
+	args := []any{}
+	argIdx := 1
+	if projectID != "" {
+		whereClause += fmt.Sprintf(" AND (r.project_id = $%d OR r.project_id IN (SELECT id FROM projects WHERE LOWER(name) = LOWER($%d)))", argIdx, argIdx)
+		args = append(args, projectID)
+		argIdx++
+	}
+
+	var totalCount int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM project_rooms r"+whereClause, args...).Scan(&totalCount); err != nil {
+		return nil, fmt.Errorf("count inbox rooms: %w", err)
 	}
 
 	query := `
@@ -897,19 +945,11 @@ func ListInboxConversations(ctx context.Context, projectID string, limit int) (a
 			FROM tasks
 			WHERE source_room_id IS NOT NULL
 			GROUP BY source_room_id
-		) tc ON tc.source_room_id = r.id
-		WHERE 1=1`
-	args := []any{}
-	argIdx := 1
-	if projectID != "" {
-		query += fmt.Sprintf(" AND (r.project_id = $%d OR r.project_id IN (SELECT id FROM projects WHERE LOWER(name) = LOWER($%d)))", argIdx, argIdx)
-		args = append(args, projectID)
-		argIdx++
-	}
-	query += fmt.Sprintf(" ORDER BY r.updated_at DESC LIMIT $%d", argIdx)
-	args = append(args, limit)
+		) tc ON tc.source_room_id = r.id` + whereClause
+	query += fmt.Sprintf(" ORDER BY r.updated_at DESC LIMIT $%d OFFSET $%d", argIdx, argIdx+1)
+	queryArgs := append(append([]any{}, args...), limit, offset)
 
-	rows, err := db.QueryContext(ctx, query, args...)
+	rows, err := db.QueryContext(ctx, query, queryArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("query inbox rooms: %w", err)
 	}
@@ -931,10 +971,19 @@ func ListInboxConversations(ctx context.Context, projectID string, limit int) (a
 		convs = []InboxConversation{}
 	}
 
-	return map[string]any{
+	hasMore := offset+len(convs) < totalCount
+	res := map[string]any{
 		"conversations": convs,
 		"total":         len(convs),
-	}, nil
+		"total_count":   totalCount,
+		"limit":         limit,
+		"offset":        offset,
+		"has_more":      hasMore,
+	}
+	if hasMore {
+		res["next_offset"] = offset + len(convs)
+	}
+	return res, nil
 }
 
 // InboxMessage represents a single message in an inbox room.

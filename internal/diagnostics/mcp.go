@@ -410,24 +410,28 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "list_inbox_conversations",
-		Description: "List customer chat conversations and project rooms in Cuan Inbox, including room ID, project ID, title, and topic.",
+		Description: "List customer chat conversations and project rooms in Cuan Inbox, including room ID, project ID, title, topic, task counts (done/failed/active), and pagination metadata.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"project_id": map[string]any{
 					"type":        "string",
-					"description": "Optional project ID filter",
+					"description": "Optional project ID or name filter",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Maximum conversations to return (default: 20)",
+					"description": "Maximum conversations to return (default: 20, max: 100)",
+				},
+				"offset": map[string]any{
+					"type":        "integer",
+					"description": "Number of conversations to skip for pagination (default: 0)",
 				},
 			},
 		},
 	},
 	{
 		Name:        "get_inbox_messages",
-		Description: "Get message history for a specific inbox room or visitor session UUID.",
+		Description: "Get message history, request failure traces, and linked task summary for a specific inbox room or visitor session UUID.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -1285,7 +1289,11 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			if rawLimit, ok := callParams.Arguments["limit"].(float64); ok {
 				limit = int(rawLimit)
 			}
-			toolResult, toolErr = ListInboxConversations(ctx, projectID, limit)
+			offset := 0
+			if rawOffset, ok := callParams.Arguments["offset"].(float64); ok {
+				offset = int(rawOffset)
+			}
+			toolResult, toolErr = ListInboxConversationsWithOptions(ctx, projectID, limit, offset)
 		case "get_inbox_messages":
 			roomID, _ := callParams.Arguments["room_id"].(string)
 			limit := 30
