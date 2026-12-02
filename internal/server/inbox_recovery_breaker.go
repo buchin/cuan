@@ -91,6 +91,14 @@ func (s *Server) releaseReEvaluationStreak(d *task.TaskDetailResponse, cause inb
 		}
 		var receipt recoveryReceipt
 		if json.Unmarshal([]byte(firstLine(event.Message)), &receipt) != nil {
+			// An older outcome receipt (pre-payload) still proves a failed
+			// re-evaluation happened, but it cannot name its release or cause. It is
+			// counted only for the cause the attempt itself proves, otherwise the
+			// breaker would silently ignore real failures recorded before the
+			// payload existed.
+			if event.NewStatus == "failed" && legacyOutcomeCause(d) == cause {
+				events = append(events, outcome{release: "legacy:" + event.ID, ok: false, at: event.CreatedAt})
+			}
 			continue
 		}
 		if receipt.Cause != string(cause) || receipt.Release == "" {
@@ -108,6 +116,8 @@ func (s *Server) releaseReEvaluationStreak(d *task.TaskDetailResponse, cause inb
 			counted = map[string]struct{}{}
 			continue
 		}
+		// Each legacy receipt has no release identity, so it gets its own key and
+		// counts once; otherwise two old failures would collapse into one.
 		if _, seen := counted[e.release]; seen {
 			continue
 		}
@@ -115,6 +125,25 @@ func (s *Server) releaseReEvaluationStreak(d *task.TaskDetailResponse, cause inb
 		streak++
 	}
 	return streak
+}
+
+// legacyOutcomeCause derives the cause a pre-payload receipt belonged to from the
+// attempt itself, so old receipts are not silently discarded.
+func legacyOutcomeCause(d *task.TaskDetailResponse) inboxRecoveryCause {
+	if d == nil || d.LatestAttempt == nil {
+		return recoveryCauseUnclassified
+	}
+	a := d.LatestAttempt
+	if a.Status == task.AttemptStatusInterrupted || attemptIsInfraFault(a) || task.TransportStoppedVerification(a) {
+		return recoveryCauseInterruption
+	}
+	if diagnosedStorageInterruption(d, a) {
+		return recoveryCauseStorage
+	}
+	if assessment, found := reviewAssessment(d, ""); found && pendingPublicationFromAssessment(assessment) {
+		return recoveryCausePublication
+	}
+	return recoveryCauseUnclassified
 }
 
 // recoveryBreakerOpen reports whether automatic recovery must stop for this

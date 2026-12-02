@@ -159,3 +159,39 @@ func TestReleaseSweepOpensBreakerAndEscalatesOnce(t *testing.T) {
 		t.Fatalf("breaker must escalate exactly once, got %d", escalations)
 	}
 }
+
+// Production recorded two failed re-evaluations before the JSON payload existed.
+// Those receipts must still count, otherwise the breaker ignores real failures
+// and keeps retrying past its own limit.
+func TestRecoveryStreakCountsLegacyReceipts(t *testing.T) {
+	finished := time.Now().UTC()
+	code := 137
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{ID: "task_legacy"},
+		LatestAttempt: &task.TaskAttempt{
+			ID:           "att_legacy",
+			Status:       task.AttemptStatusInterrupted,
+			ExitCode:     &code,
+			ErrorMessage: "Runner heartbeat lost and lease expired; marked interrupted and recoverable without auto-rerun.",
+			FinishedAt:   &finished,
+		},
+	}
+	// Pre-payload receipts: plain prose ids, no JSON.
+	for i, rel := range []string{"relA", "relB"} {
+		detail.Activities = append(detail.Activities, &task.TaskActivity{
+			ID:           "release-reeval-outcome-old-" + rel,
+			TaskID:       detail.ID,
+			ActivityType: releaseReEvaluationOutcome,
+			NewStatus:    "failed",
+			Message:      "Automatic re-evaluation did not change the outcome. The recorded failure still stands.",
+			CreatedAt:    finished.Add(time.Duration(i) * time.Minute),
+		})
+	}
+	s := &Server{}
+	if got := s.releaseReEvaluationStreak(detail, recoveryCauseInterruption); got != 2 {
+		t.Fatalf("legacy receipts must count, streak = %d, want 2", got)
+	}
+	if !s.recoveryBreakerOpen(detail, recoveryCauseInterruption) {
+		t.Fatal("breaker must open from legacy receipts")
+	}
+}
