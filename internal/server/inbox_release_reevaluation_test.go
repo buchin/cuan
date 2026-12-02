@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -177,4 +178,77 @@ func TestReleaseReEvaluationBoundIsPersistent(t *testing.T) {
 		t.Fatal("a different cause must not be blocked by an earlier bound")
 	}
 	_ = attempt
+}
+
+// The sweep must act at most once per (task, cause, release) and stay quiet
+// afterwards, even though it runs every watchdog cycle.
+func TestReleaseSweepActsOncePerRelease(t *testing.T) {
+	s, _, _, _, _, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	s.cfg.CommitSHA = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	ownerID, err := s.authSvc.OwnerID(ctx)
+	if err != nil || ownerID == "" {
+		t.Fatalf("owner unavailable: %v", err)
+	}
+	roomID := "99999999-9999-4999-8999-999999999999"
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "default", Title: "Sweep room"}); err != nil {
+		t.Fatalf("create room: %v", err)
+	}
+	created, err := s.taskSvc.CreateTask(ctx, ownerID, task.CreateTaskRequest{
+		ProjectID:    "default",
+		Title:        "Interrupted work",
+		SourceRoomID: roomID,
+		Instructions: "Cuan managed delegation v1.\nDo the approved work.",
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	att, err := s.taskSvc.CreateAttempt(ctx, created.ID, ownerID, task.CreateAttemptRequest{})
+	if err != nil {
+		t.Fatalf("create attempt: %v", err)
+	}
+	exitCode := 137
+	finished := time.Now().UTC()
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, att.ID, "runner", task.UpdateAttemptRequest{
+		Status:       task.AttemptStatusInterrupted,
+		ExitCode:     &exitCode,
+		ErrorMessage: "Runner heartbeat lost and lease expired; marked interrupted and recoverable without auto-rerun.",
+	}); err != nil {
+		t.Fatalf("update attempt: %v", err)
+	}
+	_ = finished
+	blocked := task.TaskStatusBlocked
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{Status: &blocked}); err != nil {
+		t.Fatalf("block task: %v", err)
+	}
+
+	countReceipts := func() int {
+		detail, dErr := s.taskSvc.GetTaskDetail(ctx, created.ID)
+		if dErr != nil || detail == nil {
+			t.Fatalf("detail unavailable: %v", dErr)
+		}
+		n := 0
+		for _, event := range detail.Activities {
+			if event != nil && event.ActivityType == releaseReEvaluationActivity {
+				n++
+			}
+		}
+		return n
+	}
+
+	s.sweepReleaseReEvaluations(ctx)
+	if got := countReceipts(); got != 1 {
+		t.Fatalf("first sweep must record exactly one re-evaluation, got %d", got)
+	}
+	s.sweepReleaseReEvaluations(ctx)
+	if got := countReceipts(); got != 1 {
+		t.Fatalf("second sweep must not record another re-evaluation for the same release, got %d", got)
+	}
+
+	// A genuinely new release may act again: the fix may have landed there.
+	s.cfg.CommitSHA = "cafebabecafebabecafebabecafebabecafebabe"
+	s.sweepReleaseReEvaluations(ctx)
+	if got := countReceipts(); got != 2 {
+		t.Fatalf("a new release must be allowed one more re-evaluation, got %d", got)
+	}
 }

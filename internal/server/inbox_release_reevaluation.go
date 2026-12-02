@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -60,13 +61,25 @@ func (s *Server) classifyInboxRecoveryCause(ctx context.Context, d *task.TaskDet
 	if diagnosedStorageInterruption(d, a) {
 		return recoveryCauseStorage
 	}
-	if a.Status == task.AttemptStatusInterrupted || task.TransportStoppedVerification(a) {
+	// Reuse the runner's own infrastructure-fault classification instead of
+	// re-deriving it: 'interrupted', exit 137/143, lease expiry and heartbeat
+	// loss are all the platform's fault, not the code's.
+	if a.Status == task.AttemptStatusInterrupted || task.TransportStoppedVerification(a) || attemptIsInfraFault(a) {
 		return recoveryCauseInterruption
 	}
 	if assessment, found := reviewAssessment(d, ""); found && pendingPublicationFromAssessment(assessment) {
 		return recoveryCausePublication
 	}
 	return recoveryCauseUnclassified
+}
+
+// attemptIsInfraFault applies the runner's canonical infrastructure-fault test
+// to a saved attempt, so the sweep and the runner cannot disagree.
+func attemptIsInfraFault(a *task.TaskAttempt) bool {
+	if a == nil || a.ExitCode == nil {
+		return false
+	}
+	return runner.IsInfraFault(a.Status, a.ErrorMessage, *a.ExitCode)
 }
 
 // isRetryableRecoveryCause reports the causes a release sweep may act on. These

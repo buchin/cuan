@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sort"
 	"strings"
 	"time"
 
@@ -65,26 +66,49 @@ func (s *Server) recordReleaseReEvaluationOutcome(ctx context.Context, d *task.T
 	})
 }
 
-// releaseReEvaluationStreak returns the number of consecutive failed
-// re-evaluations for this task and cause, newest last. A success anywhere in the
-// chain resets the count.
+// releaseReEvaluationStreak counts consecutive failed re-evaluations for this
+// task and cause, oldest first, counting each release at most once. A success
+// means the task recovered, so it resets the chain — otherwise an old failure
+// would later trip the breaker on unrelated work.
 func (s *Server) releaseReEvaluationStreak(d *task.TaskDetailResponse, cause inboxRecoveryCause) int {
 	if d == nil {
 		return 0
 	}
 	prefix := "release-reeval-outcome:" + d.ID + ":" + string(cause) + ":"
-	streak := 0
+	type outcome struct {
+		release string
+		ok      bool
+		at      time.Time
+	}
+	var events []outcome
 	for _, event := range d.Activities {
-		if event == nil || !strings.HasPrefix(event.ID, prefix) {
+		if event == nil || event.ActivityType != releaseReEvaluationOutcome {
 			continue
 		}
-		if event.ActivityType != releaseReEvaluationOutcome {
+		if !strings.HasPrefix(event.ID, prefix) {
 			continue
 		}
-		if event.NewStatus == "succeeded" {
+		rest := strings.TrimPrefix(event.ID, prefix)
+		idx := strings.LastIndex(rest, ":")
+		if idx <= 0 {
+			continue
+		}
+		events = append(events, outcome{release: rest[:idx], ok: event.NewStatus == "succeeded", at: event.CreatedAt})
+	}
+	sort.SliceStable(events, func(i, j int) bool { return events[i].at.Before(events[j].at) })
+
+	streak := 0
+	counted := map[string]struct{}{}
+	for _, e := range events {
+		if e.ok {
 			streak = 0
+			counted = map[string]struct{}{}
 			continue
 		}
+		if _, seen := counted[e.release]; seen {
+			continue
+		}
+		counted[e.release] = struct{}{}
 		streak++
 	}
 	return streak

@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -12,9 +15,9 @@ import (
 func TestReleaseReEvaluationStreakResetsOnSuccess(t *testing.T) {
 	detail := &task.TaskDetailResponse{Task: task.Task{ID: "task_streak"}}
 	cause := recoveryCauseInterruption
-	add := func(outcome string) {
+	add := func(release, outcome string) {
 		detail.Activities = append(detail.Activities, &task.TaskActivity{
-			ID:           recoveryOutcomeEventID(detail.ID, cause, "relA", outcome),
+			ID:           recoveryOutcomeEventID(detail.ID, cause, release, outcome),
 			TaskID:       detail.ID,
 			ActivityType: releaseReEvaluationOutcome,
 			NewStatus:    outcome,
@@ -25,15 +28,15 @@ func TestReleaseReEvaluationStreakResetsOnSuccess(t *testing.T) {
 	if got := s.releaseReEvaluationStreak(detail, cause); got != 0 {
 		t.Fatalf("fresh task streak = %d, want 0", got)
 	}
-	add("failed")
-	add("failed")
+	add("relA", "failed")
+	add("relB", "failed")
 	if got := s.releaseReEvaluationStreak(detail, cause); got != 2 {
 		t.Fatalf("after two failures streak = %d, want 2", got)
 	}
 	if !s.recoveryBreakerOpen(detail, cause) {
 		t.Fatal("breaker must open at the limit")
 	}
-	add("succeeded")
+	add("relC", "succeeded")
 	if got := s.releaseReEvaluationStreak(detail, cause); got != 0 {
 		t.Fatalf("success must reset the streak, got %d", got)
 	}
@@ -48,7 +51,7 @@ func TestRecoveryBreakerIsPerCause(t *testing.T) {
 	detail := &task.TaskDetailResponse{Task: task.Task{ID: "task_percause"}}
 	for i := 0; i < recoveryBreakerLimit; i++ {
 		detail.Activities = append(detail.Activities, &task.TaskActivity{
-			ID:           recoveryOutcomeEventID(detail.ID, recoveryCausePublication, "relA", "failed"),
+			ID:           recoveryOutcomeEventID(detail.ID, recoveryCausePublication, "rel"+string(rune('A'+i)), "failed"),
 			TaskID:       detail.ID,
 			ActivityType: releaseReEvaluationOutcome,
 			NewStatus:    "failed",
@@ -71,4 +74,82 @@ func TestReleaseSweepIsSilentWhenNothingToDo(t *testing.T) {
 	// No cfg.CommitSHA means no honest release identity: the sweep must no-op.
 	s.cfg = nil
 	s.sweepReleaseReEvaluations(ctx)
+}
+
+// End to end: the sweep records an outcome, and after the limit it must escalate
+// once instead of re-running. This is the guard that keeps a merged fix from
+// turning into an infinite retry loop across releases.
+func TestReleaseSweepOpensBreakerAndEscalatesOnce(t *testing.T) {
+	s, _, _, _, _, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	s.cfg.CommitSHA = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+	ownerID, err := s.authSvc.OwnerID(ctx)
+	if err != nil || ownerID == "" {
+		t.Fatalf("owner unavailable: %v", err)
+	}
+	roomID := "77777777-7777-4777-8777-777777777777"
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "default", Title: "Breaker room"}); err != nil {
+		t.Fatalf("create room: %v", err)
+	}
+	created, err := s.taskSvc.CreateTask(ctx, ownerID, task.CreateTaskRequest{
+		ProjectID:    "default",
+		Title:        "Failing work",
+		SourceRoomID: roomID,
+		Instructions: "Cuan managed delegation v1.\nDo the approved work.",
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	att, err := s.taskSvc.CreateAttempt(ctx, created.ID, ownerID, task.CreateAttemptRequest{})
+	if err != nil {
+		t.Fatalf("create attempt: %v", err)
+	}
+	exitCode := 137
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, att.ID, "runner", task.UpdateAttemptRequest{
+		Status:       task.AttemptStatusInterrupted,
+		ExitCode:     &exitCode,
+		ErrorMessage: "Runner heartbeat lost and lease expired; marked interrupted and recoverable without auto-rerun.",
+	}); err != nil {
+		t.Fatalf("update attempt: %v", err)
+	}
+	blocked := task.TaskStatusBlocked
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{Status: &blocked}); err != nil {
+		t.Fatalf("block task: %v", err)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil || detail == nil {
+		t.Fatalf("detail unavailable: %v", err)
+	}
+	cause := s.classifyInboxRecoveryCause(ctx, detail)
+	if !isRetryableRecoveryCause(cause) {
+		t.Fatalf("fixture must be a retryable cause, got %q", cause)
+	}
+
+	for i := 0; i < recoveryBreakerLimit; i++ {
+		s.recordReleaseReEvaluationOutcome(ctx, detail, cause, fmt.Sprintf("release-%d", i), false)
+	}
+	// The breaker reads recorded activity, so re-read like a watchdog cycle does.
+	if detail, err = s.taskSvc.GetTaskDetail(ctx, created.ID); err != nil || detail == nil {
+		t.Fatalf("detail unavailable after outcomes: %v", err)
+	}
+	if !s.recoveryBreakerOpen(detail, cause) {
+		t.Fatalf("breaker must be open after %d failures", recoveryBreakerLimit)
+	}
+
+	// The sweep must escalate exactly once for this task+cause.
+	s.sweepReleaseReEvaluations(ctx)
+	s.sweepReleaseReEvaluations(ctx)
+	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	escalations := 0
+	for _, m := range messages {
+		if strings.Contains(m.Content, "recovery-breaker:"+created.ID+":"+string(cause)) {
+			escalations++
+		}
+	}
+	if escalations != 1 {
+		t.Fatalf("breaker must escalate exactly once, got %d", escalations)
+	}
 }
