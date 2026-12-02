@@ -263,6 +263,72 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 	guidance, _ := json.Marshal(guidanceMap)
 	fmt.Fprintf(&b, "Project guidance (does not authorize work beyond the approved task): %s\n", guidance)
 	fmt.Fprintf(&b, "Project auto_deploy setting: %v (default true; when enabled, verified production work must include live deployment in its plan, DoD, and execution)\n", settings.IsAutoDeployEnabled())
+	// Emit compact, high-signal runner state, deployment env, and recent commits BEFORE
+	// verbose backlog JSON / terminal failure logs so truncateProjectText(..., 24000)
+	// never truncates Project Runner State & Concurrency Lock or Recent commits.
+	b.WriteString(s.formatProjectRunnerLiveState(ctx, selected.ID))
+	telem := s.getServerTelemetry(ctx, selected.LocalPath)
+	rel := "development"
+	if s.cfg != nil {
+		for _, relPath := range []string{"/opt/cuan/current/release.json", filepath.Join(selected.LocalPath, "release.json")} {
+			if data, err := os.ReadFile(relPath); err == nil {
+				var rInfo struct {
+					Sha string `json:"sha"`
+				}
+				if json.Unmarshal(data, &rInfo) == nil && rInfo.Sha != "" {
+					rel = rInfo.Sha
+					break
+				}
+			}
+		}
+		dbStatus := "disconnected"
+		if telem.DatabaseStatus == "connected" {
+			dbStatus = "connected"
+		}
+		fmt.Fprintf(&b, "Live Deployment Environment: env=%s, active_release=%s, database=%s\n", s.cfg.Environment, rel, dbStatus)
+	}
+	b.WriteString(telem.Summary())
+
+	dir := selected.LocalPath
+	validDir := ""
+	var gitRead func(args ...string) string
+	if dir == "" {
+		b.WriteString("Repository not connected: the project workspace is empty. Use available backlog data and explain that a repository must be connected through Projects to inspect files. Do not claim to have read code.\n")
+	} else if absDir, absErr := filepath.Abs(dir); absErr != nil {
+		b.WriteString("Invalid workspace.\n")
+	} else if realDir, symErr := filepath.EvalSymlinks(absDir); symErr != nil {
+		b.WriteString("Workspace unavailable. Connect or sync the repository from Projects.\n")
+	} else if info, statErr := os.Stat(realDir); statErr != nil || !info.IsDir() {
+		b.WriteString("Workspace unavailable.\n")
+	} else {
+		validDir = realDir
+		fmt.Fprintf(&b, "Project workspace: %s. Read-only code & git inspection enabled. Use native read-only tools (read_file, view_file, list_dir, grep_search, find_by_name, inspect_git_status, inspect_git_log, inspect_system_health) to inspect project source code and UI components (e.g. web/src/components, layout, navbar) in this workspace. Never call run_command.\n", validDir)
+		gitRead = func(args ...string) string {
+			gitCtx, gitCancel := context.WithTimeout(ctx, 3*time.Second)
+			defer gitCancel()
+			cmd := exec.CommandContext(gitCtx, "git", append([]string{"--no-pager", "-C", validDir}, args...)...)
+			cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+			out := &boundedInboxOutput{}
+			cmd.Stdout = out
+			if cmd.Run() != nil {
+				if errors.Is(gitCtx.Err(), context.DeadlineExceeded) {
+					return "[Git read timed out due to high host activity]"
+				}
+				return "[Git is unavailable for this workspace]"
+			}
+			return truncateProjectText(out.String(), 12000)
+		}
+		integrityCtx, integrityCancel := context.WithTimeout(ctx, 4*time.Second)
+		defer integrityCancel()
+		integrity := inspectGitIntegrity(integrityCtx, validDir, rel)
+		b.WriteString(integrity.Summary())
+		b.WriteString("Recent commits (local snapshot, not fetched from GitHub):\n" + truncateProjectText(gitRead("log", "-10", "--format=%h (%an, %ar) %s"), 3000) + "\n")
+		diffstat := gitRead("show", "--stat", "--oneline", "-n", "1", "HEAD")
+		if !strings.Contains(diffstat, "Git is unavailable") && !strings.Contains(diffstat, "timed out") && strings.TrimSpace(diffstat) != "" {
+			b.WriteString("Recent changes (HEAD diffstat):\n" + truncateProjectText(diffstat, 2000) + "\n")
+		}
+	}
+
 	if s.taskSvc != nil {
 		items, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: selected.ID})
 		if err != nil {
@@ -299,20 +365,27 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 				// reports and failure transcripts into every new request. Explicit
 				// task references and this conversation retain their full context.
 				related := t.SourceRoomID == q.RoomID || strings.Contains(combinedLinksText, t.ID)
-				if related {
+				isDoing := t.Status == task.TaskStatusDoing || t.Status == "working"
+				if related || isDoing {
 					if detail, err := s.taskSvc.GetTaskDetail(ctx, t.ID); err == nil && detail.LatestAttempt != nil {
 						fields["execution_state"] = string(detail.LatestAttempt.Status)
-						fields["execution_error"] = truncateProjectText(detail.LatestAttempt.ErrorMessage, 1000)
-						if t.Status == task.TaskStatusBlocked || detail.LatestAttempt.Status == task.AttemptStatusFailed || detail.LatestAttempt.Status == task.AttemptStatusInterrupted || fields["execution_error"] != "" {
-							taskLogs = s.formatAttemptTerminalLogs(ctx, detail.LatestAttempt.ID, 50)
-							if taskLogs != "" {
-								fields["terminal_failure_logs"] = truncateProjectText(taskLogs, 3000)
+						if related {
+							fields["execution_error"] = truncateProjectText(detail.LatestAttempt.ErrorMessage, 1000)
+							if t.Status == task.TaskStatusBlocked || detail.LatestAttempt.Status == task.AttemptStatusFailed || detail.LatestAttempt.Status == task.AttemptStatusInterrupted || fields["execution_error"] != "" {
+								taskLogs = s.formatAttemptTerminalLogs(ctx, detail.LatestAttempt.ID, 50)
+								if taskLogs != "" {
+									fields["terminal_failure_logs"] = truncateProjectText(taskLogs, 3000)
+								}
 							}
+						}
+						activityLimit := 400
+						if related {
+							activityLimit = 1500
 						}
 						for i := len(detail.Activities) - 1; i >= 0; i-- {
 							act := detail.Activities[i]
 							if act != nil && strings.TrimSpace(act.Message) != "" {
-								fields["latest_activity"] = truncateProjectText(act.Message, 1500)
+								fields["latest_activity"] = truncateProjectText(act.Message, activityLimit)
 								break
 							}
 						}
@@ -349,70 +422,10 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 			}
 		}
 	}
-	b.WriteString(s.formatProjectRunnerLiveState(ctx, selected.ID))
-	telem := s.getServerTelemetry(ctx, selected.LocalPath)
-	rel := "development"
-	if s.cfg != nil {
-		for _, relPath := range []string{"/opt/cuan/current/release.json", filepath.Join(selected.LocalPath, "release.json")} {
-			if data, err := os.ReadFile(relPath); err == nil {
-				var rInfo struct {
-					Sha string `json:"sha"`
-				}
-				if json.Unmarshal(data, &rInfo) == nil && rInfo.Sha != "" {
-					rel = rInfo.Sha
-					break
-				}
-			}
-		}
-		dbStatus := "disconnected"
-		if telem.DatabaseStatus == "connected" {
-			dbStatus = "connected"
-		}
-		fmt.Fprintf(&b, "Live Deployment Environment: env=%s, active_release=%s, database=%s\n", s.cfg.Environment, rel, dbStatus)
-	}
-	b.WriteString(telem.Summary())
-	dir := selected.LocalPath
-	if dir == "" {
-		b.WriteString("Repository not connected: the project workspace is empty. Use available backlog data and explain that a repository must be connected through Projects to inspect files. Do not claim to have read code.\n")
+	if validDir == "" {
 		return "", b.String()
 	}
-	dir, err = filepath.Abs(dir)
-	if err != nil {
-		return "", b.String() + "Invalid workspace.\n"
-	}
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", b.String() + "Workspace unavailable. Connect or sync the repository from Projects.\n"
-	}
-	dir = real
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
-		return "", b.String() + "Workspace unavailable.\n"
-	}
-	fmt.Fprintf(&b, "Project workspace: %s. Read-only code & git inspection enabled. Use native read-only tools (read_file, view_file, list_dir, grep_search, find_by_name, inspect_git_status, inspect_git_log, inspect_system_health) to inspect project source code and UI components (e.g. web/src/components, layout, navbar) in this workspace. Never call run_command.\n", dir)
-	gitRead := func(args ...string) string {
-		gitCtx, gitCancel := context.WithTimeout(ctx, 3*time.Second)
-		defer gitCancel()
-		cmd := exec.CommandContext(gitCtx, "git", append([]string{"--no-pager", "-C", dir}, args...)...)
-		cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
-		out := &boundedInboxOutput{}
-		cmd.Stdout = out
-		if cmd.Run() != nil {
-			if errors.Is(gitCtx.Err(), context.DeadlineExceeded) {
-				return "[Git read timed out due to high host activity]"
-			}
-			return "[Git is unavailable for this workspace]"
-		}
-		return truncateProjectText(out.String(), 12000)
-	}
-	integrityCtx, integrityCancel := context.WithTimeout(ctx, 4*time.Second)
-	defer integrityCancel()
-	integrity := inspectGitIntegrity(integrityCtx, dir, rel)
-	b.WriteString(integrity.Summary())
-	b.WriteString("Recent commits (local snapshot, not fetched from GitHub):\n" + truncateProjectText(gitRead("log", "-10", "--format=%h (%an, %ar) %s"), 3000) + "\n")
-	diffstat := gitRead("show", "--stat", "--oneline", "-n", "1", "HEAD")
-	if !strings.Contains(diffstat, "Git is unavailable") && !strings.Contains(diffstat, "timed out") && strings.TrimSpace(diffstat) != "" {
-		b.WriteString("Recent changes (HEAD diffstat):\n" + truncateProjectText(diffstat, 2000) + "\n")
-	}
+	dir = validDir
 	if uiMap := inspectUIArchitecture(dir); uiMap != "" {
 		b.WriteString(uiMap)
 	}
@@ -522,87 +535,105 @@ func (s *Server) formatProjectRunnerLiveState(ctx context.Context, projectID str
 		b.WriteString("- Concurrency Lock Status: [LOCKED] (Active runner is executing work; strict concurrency policy permits only 1 runner per project)\n")
 	}
 
-	var activeTaskID string
-	var pid int
-	var startedAt time.Time
-	var recentOutput string
+	type activeHolder struct {
+		taskID       string
+		pid          int
+		startedAt    time.Time
+		recentOutput string
+	}
+	var holders []activeHolder
+	seenHolder := map[string]bool{}
+	var runnerTaskID string
 
 	if s.terminalManager != nil {
-		if active := s.terminalManager.GetProjectActiveRunner(projectID); active != nil {
-			activeTaskID = active.TaskID
-			pid = active.PID
-			startedAt = active.CreatedAt
-			recentOutput = active.RecentOutput
+		if active := s.terminalManager.GetProjectActiveRunner(projectID); active != nil && active.TaskID != "" {
+			runnerTaskID = active.TaskID
+			seenHolder[active.TaskID] = true
+			holders = append(holders, activeHolder{
+				taskID:       active.TaskID,
+				pid:          active.PID,
+				startedAt:    active.CreatedAt,
+				recentOutput: active.RecentOutput,
+			})
 		}
 	}
 
-	if activeTaskID == "" && s.taskSvc != nil {
+	if s.taskSvc != nil {
 		if tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: projectID}); err == nil {
 			for _, t := range tasks {
-				if task.IsDedicatedTerminalTitle(t.Title) {
+				if t == nil || t.ID == "" || seenHolder[t.ID] || task.IsDedicatedTerminalTitle(t.Title) {
 					continue
 				}
 				if t.Status == task.TaskStatusDoing || t.Status == "working" {
-					activeTaskID = t.ID
-					startedAt = t.UpdatedAt
-					break
+					seenHolder[t.ID] = true
+					holders = append(holders, activeHolder{
+						taskID:    t.ID,
+						startedAt: t.UpdatedAt,
+					})
+					continue
 				}
 				if detail, err := s.taskSvc.GetTaskDetail(ctx, t.ID); err == nil && detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusRunning {
-					activeTaskID = t.ID
+					started := t.UpdatedAt
 					if detail.LatestAttempt.StartedAt != nil {
-						startedAt = *detail.LatestAttempt.StartedAt
+						started = *detail.LatestAttempt.StartedAt
 					}
-					break
+					seenHolder[t.ID] = true
+					holders = append(holders, activeHolder{
+						taskID:    t.ID,
+						startedAt: started,
+					})
 				}
 			}
 		}
 	}
 
-	if activeTaskID != "" {
-		taskTitle := activeTaskID
-		taskAgent := "agy"
-		var liveActivity string
-		if s.taskSvc != nil {
-			if detail, err := s.taskSvc.GetTaskDetail(ctx, activeTaskID); err == nil && detail != nil {
-				taskTitle = detail.Title
-				if detail.AssignedAgent != "" {
-					taskAgent = detail.AssignedAgent
-				} else if detail.LatestAttempt != nil && detail.LatestAttempt.AgentName != "" {
-					taskAgent = detail.LatestAttempt.AgentName
-				}
-				for i := len(detail.Activities) - 1; i >= 0; i-- {
-					act := detail.Activities[i]
-					if act != nil && strings.TrimSpace(act.Message) != "" {
-						liveActivity = truncateProjectText(act.Message, 500)
-						break
+	if len(holders) > 0 {
+		for _, h := range holders {
+			taskTitle := h.taskID
+			taskAgent := "agy"
+			var liveActivity string
+			if s.taskSvc != nil {
+				if detail, err := s.taskSvc.GetTaskDetail(ctx, h.taskID); err == nil && detail != nil {
+					taskTitle = detail.Title
+					if detail.AssignedAgent != "" {
+						taskAgent = detail.AssignedAgent
+					} else if detail.LatestAttempt != nil && detail.LatestAttempt.AgentName != "" {
+						taskAgent = detail.LatestAttempt.AgentName
+					}
+					for i := len(detail.Activities) - 1; i >= 0; i-- {
+						act := detail.Activities[i]
+						if act != nil && strings.TrimSpace(act.Message) != "" {
+							liveActivity = truncateProjectText(act.Message, 500)
+							break
+						}
+					}
+					if liveActivity == "" && detail.LatestAttempt != nil {
+						liveActivity = s.formatAttemptTerminalLogs(ctx, detail.LatestAttempt.ID, 10)
 					}
 				}
-				if liveActivity == "" && detail.LatestAttempt != nil {
-					liveActivity = s.formatAttemptTerminalLogs(ctx, detail.LatestAttempt.ID, 10)
+			}
+			durationStr := "just started"
+			if !h.startedAt.IsZero() {
+				dur := time.Since(h.startedAt).Round(time.Second)
+				durationStr = dur.String()
+			}
+			pidStr := "managed supervisor"
+			if h.pid > 0 {
+				pidStr = fmt.Sprintf("PID %d", h.pid)
+			}
+			fmt.Fprintf(&b, "- Active Runner Holder: Task %q (ID: %s, Agent: %s, Runner: %s, Running for: %s)\n",
+				taskTitle, h.taskID, taskAgent, pidStr, durationStr)
+			if h.recentOutput != "" {
+				lines := strings.Split(strings.TrimSpace(h.recentOutput), "\n")
+				startIdx := len(lines) - 10
+				if startIdx < 0 {
+					startIdx = 0
 				}
+				snippet := strings.Join(lines[startIdx:], "\n")
+				b.WriteString("  Recent Terminal Output:\n" + indentLines(truncateProjectText(snippet, 1000), "  | ") + "\n")
+			} else if liveActivity != "" {
+				b.WriteString("  Latest Activity:\n" + indentLines(liveActivity, "  | ") + "\n")
 			}
-		}
-		durationStr := "just started"
-		if !startedAt.IsZero() {
-			dur := time.Since(startedAt).Round(time.Second)
-			durationStr = dur.String()
-		}
-		pidStr := "managed supervisor"
-		if pid > 0 {
-			pidStr = fmt.Sprintf("PID %d", pid)
-		}
-		fmt.Fprintf(&b, "- Active Runner Holder: Task %q (ID: %s, Agent: %s, Runner: %s, Running for: %s)\n",
-			taskTitle, activeTaskID, taskAgent, pidStr, durationStr)
-		if recentOutput != "" {
-			lines := strings.Split(strings.TrimSpace(recentOutput), "\n")
-			startIdx := len(lines) - 10
-			if startIdx < 0 {
-				startIdx = 0
-			}
-			snippet := strings.Join(lines[startIdx:], "\n")
-			b.WriteString("  Recent Terminal Output:\n" + indentLines(truncateProjectText(snippet, 1000), "  | ") + "\n")
-		} else if liveActivity != "" {
-			b.WriteString("  Latest Activity:\n" + indentLines(liveActivity, "  | ") + "\n")
 		}
 	} else if isLocked {
 		b.WriteString("- Active Runner Holder: Workspace locked by concurrent process\n")
@@ -613,7 +644,7 @@ func (s *Server) formatProjectRunnerLiveState(ctx context.Context, projectID str
 		if tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: projectID}); err == nil {
 			var qTasks []*task.TaskItemResponse
 			for _, t := range tasks {
-				if t.ID == activeTaskID {
+				if seenHolder[t.ID] || t.ID == runnerTaskID {
 					continue
 				}
 				if t.Status == task.TaskStatusQueued || t.Status == "pending" {

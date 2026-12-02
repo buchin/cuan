@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/buchin/cuan/internal/task"
 )
 
 var (
@@ -173,6 +175,39 @@ func (s *Server) resolveInternalCuanLinks(ctx context.Context, text string, curr
 				clean, _ := decodeAttachmentMessage(msg.Content)
 				clean = truncateProjectText(clean, 600)
 				fmt.Fprintf(&b, "- %s: %s\n", strings.ToUpper(msg.AuthorType), clean)
+			}
+		}
+		if s.taskSvc != nil {
+			if roomTasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: roomID}); err == nil && len(roomTasks) > 0 {
+				sort.SliceStable(roomTasks, func(i, j int) bool {
+					iActive := isActiveOrPendingTaskStatus(roomTasks[i].Status)
+					jActive := isActiveOrPendingTaskStatus(roomTasks[j].Status)
+					if iActive != jActive {
+						return iActive
+					}
+					return roomTasks[i].CreatedAt.After(roomTasks[j].CreatedAt)
+				})
+				var selected []*task.TaskItemResponse
+				for idx, rt := range roomTasks {
+					if idx < 5 || isActiveOrPendingTaskStatus(rt.Status) {
+						selected = append(selected, rt)
+					}
+				}
+				b.WriteString("Associated Tasks in Referenced Room:\n")
+				for _, rt := range selected {
+					fmt.Fprintf(&b, "- Task ID: %s | Status: %s | Title: %s\n", rt.ID, rt.Status, rt.Title)
+					if summary := strings.TrimSpace(rt.Summary); summary != "" {
+						fmt.Fprintf(&b, "  Summary: %s\n", truncateProjectText(summary, 200))
+					}
+					if note := strings.TrimSpace(rt.CompleteNote); note != "" {
+						fmt.Fprintf(&b, "  Outcome note: %s\n", truncateProjectText(note, 200))
+					}
+					for _, dod := range rt.DoDChecklist {
+						if !dod.Completed && strings.TrimSpace(dod.Text) != "" {
+							fmt.Fprintf(&b, "  Unfulfilled DoD: %s\n", truncateProjectText(dod.Text, 150))
+						}
+					}
+				}
 			}
 		}
 	}

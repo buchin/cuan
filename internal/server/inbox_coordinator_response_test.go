@@ -755,3 +755,18 @@ func TestDecodeInboxCoordinatorResponse_GeneralChatGuardsAndProactiveActions(t *
 	})
 }
 
+func TestCoordinatorProactivityPromptsDoNotForcePassiveNull(t *testing.T) {
+	if strings.Contains(inboxToolBudgetRecoveryInstruction, `Return action: null and topic_title: ""`) {
+		t.Fatalf("inboxToolBudgetRecoveryInstruction must not unconditionally force action: null")
+	}
+	if !strings.Contains(inboxToolBudgetRecoveryInstruction, "delegation, approval, or prompt_choices") {
+		t.Fatalf("inboxToolBudgetRecoveryInstruction must allow actionable recovery cards")
+	}
+	if !strings.Contains(workflow.Coordinator, "NO concrete defect, gap, or unaddressed impediment is found") {
+		t.Fatalf("coordinator.md must guard advisory action: null against discovered defects/gaps")
+	}
+	if !strings.Contains(workflow.Coordinator, "Associated Tasks in Referenced Room") && !strings.Contains(workflow.Coordinator, "its messages and its associated tasks") {
+		t.Fatalf("coordinator.md must instruct evaluating referenced room messages and associated tasks")
+	}
+}
+

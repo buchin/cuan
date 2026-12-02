@@ -845,3 +845,82 @@ func TestProjectTaskPublicationStatus_AutoDeployHeldAndPending(t *testing.T) {
 		t.Fatalf("expected live, got %q", items[2].PublicationStatus)
 	}
 }
+
+func TestHasActionableFindingsOrGaps_PartialNegativeAndExpandedInvestigation(t *testing.T) {
+	// Partial negative ("tidak ada celah" in module A) + real finding in module B must return true.
+	partial := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:        "Evaluasi sikap proaktif Cuan",
+			Summary:      "Di modul A tidak ada celah, namun di modul B ditemukan celah dan perlu diperbaiki.",
+			CompleteNote: "Rekomendasi perbaikan tersedia.",
+		},
+	}
+	if !isInvestigationTask(partial) {
+		t.Fatalf("expected 'Evaluasi ...' to be recognized as investigation task")
+	}
+	if !hasActionableFindingsOrGaps(partial) {
+		t.Fatalf("expected partial negative + real gap to return true")
+	}
+
+	// Purely clean report must still return false.
+	clean := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:        "Audit keamanan modul A",
+			Summary:      "Tidak ditemukan celah dan semua berfungsi normal.",
+			CompleteNote: "Tidak perlu perbaikan.",
+		},
+	}
+	if hasActionableFindingsOrGaps(clean) {
+		t.Fatalf("expected clean report without findings to return false")
+	}
+
+	cleanTemuan := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:        "Evaluasi alur checkout",
+			Summary:      "Tidak ada temuan dan proses berjalan tanpa kendala.",
+			CompleteNote: "Tidak perlu perbaikan.",
+		},
+	}
+	if hasActionableFindingsOrGaps(cleanTemuan) {
+		t.Fatalf("expected clean report saying 'Tidak ada temuan' and 'tanpa kendala' to return false")
+	}
+
+	partialTemuan := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:        "Evaluasi alur checkout",
+			Summary:      "Di modul A tidak ada temuan, namun di modul B ditemukan temuan bug validasi.",
+			CompleteNote: "Perlu diperbaiki.",
+		},
+	}
+	if !hasActionableFindingsOrGaps(partialTemuan) {
+		t.Fatalf("expected partial negative with real temuan in module B to return true")
+	}
+
+	// Non-investigation code task with "review" substring in object name must not be misclassified.
+	nonInv := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:             "Fix review card alignment",
+			ExecutionCategory: task.ExecutionCategoryCode,
+		},
+	}
+	if isInvestigationTask(nonInv) {
+		t.Fatalf("expected 'Fix review card alignment' not to be classified as investigation task")
+	}
+
+	// Ops investigation preserves ExecutionCategoryOps in generated proposal.
+	opsInv := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:             "Penelusuran konfigurasi webhook",
+			ExecutionCategory: task.ExecutionCategoryOps,
+			ProjectID:         "default",
+			Summary:           "Ditemukan celah konfigurasi webhook.",
+		},
+	}
+	if !isInvestigationTask(opsInv) {
+		t.Fatalf("expected 'Penelusuran ...' to be recognized as investigation task")
+	}
+	plan := generatePostInvestigationApprovalPlan(opsInv)
+	if plan.ExecutionCategory != task.ExecutionCategoryOps {
+		t.Fatalf("expected ops execution category to be preserved, got %q", plan.ExecutionCategory)
+	}
+}

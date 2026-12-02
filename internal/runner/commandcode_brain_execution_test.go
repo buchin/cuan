@@ -87,6 +87,12 @@ func TestExecuteBrainTaskFailsClosedWhenCommandCodeHarnessMissing(t *testing.T) 
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", t.TempDir())
 
+	previous := detectHarnessBinary
+	detectHarnessBinary = func(harness string) agent.HarnessBinaryStatus {
+		return agent.HarnessBinaryStatus{Name: harness, Installed: false, Source: "missing"}
+	}
+	t.Cleanup(func() { detectHarnessBinary = previous })
+
 	brain := &agent.ProviderAccount{
 		ID:       "acct_commandcode",
 		Label:    "CommandCode",

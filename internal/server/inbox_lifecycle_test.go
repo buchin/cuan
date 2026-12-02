@@ -343,15 +343,26 @@ func TestInboxLifecycleNegativeCasesAndRetainedTaskOutput(t *testing.T) {
 }
 
 func TestInboxLifecycleToolPermissionDeniedRecoversDirectly(t *testing.T) {
-	s, _, call, _ := inboxFixture(t)
+	s, _, call, home := inboxFixture(t)
+	ctx := context.Background()
+	store := project.NewMemoryStore()
+	s.projectSvc = project.NewService(store, nil, "", t.TempDir())
+	if err := store.CreateProject(ctx, &project.Project{
+		ID:            "proj_direct_ctx",
+		Name:          "Direct Context Project",
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	bin := strings.Split(os.Getenv("PATH"), ":")[0]
 	// First invocation simulates denied tool execution. Analysis recovery also simulates repeated denial.
 	// When direct response recovery runs (detected via "Direct coordinator response mode" in prompt),
-	// it answers directly without calling tools.
+	// it captures the prompt and answers directly without calling tools.
 	script := `#!/bin/sh
 printf x >> "$HOME/calls"
 case "$2" in
 *"Direct coordinator response mode"*)
+	printf '%s' "$2" > "$HOME/direct_recovery_prompt"
 	printf '%s\n' '{"event":"result","result":{"status":"SUCCESS","response":"{\"reply\":\"Direct recovered reply after permission denied.\",\"topic_title\":\"\",\"action\":null}"}}'
 	;;
 *)
@@ -373,6 +384,14 @@ esac
 		t.Fatal(err)
 	}
 	waitInboxState(t, s, accepted.Request.RoomID, id, "completed")
+	directPromptBytes, err := os.ReadFile(filepath.Join(home, "direct_recovery_prompt"))
+	if err != nil {
+		t.Fatalf("expected direct recovery prompt to be captured: %v", err)
+	}
+	directPrompt := string(directPromptBytes)
+	if !strings.Contains(directPrompt, "Registered project context") || !strings.Contains(directPrompt, "Direct Context Project") {
+		t.Fatalf("expected direct recovery prompt to include inboxProjectContext, got: %s", directPrompt)
+	}
 	messages, err := s.projectStudioRepo.ListMessagesByRoomID(context.Background(), accepted.Request.RoomID)
 	if err != nil || len(messages) < 2 {
 		t.Fatalf("expected reply message, got err=%v messages=%+v", err, messages)
@@ -477,5 +496,54 @@ func TestInboxActiveProjectAndTaskContext(t *testing.T) {
 	}
 	if !strings.Contains(out, "CLI artisan fallback php artisan pay") {
 		t.Fatalf("expected unfulfilled DoD in context, got: %s", out)
+	}
+
+	// Cross-room active doing task created earlier must not be hidden when current room
+	// already has >= 3 historical done tasks.
+	otherRoom := &db.ProjectRoom{
+		ID:        db.GenerateUUID(),
+		ProjectID: projID,
+		Title:     "Task Sebelah",
+		Topic:     "discussion",
+	}
+	if err := s.projectStudioRepo.CreateRoom(ctx, otherRoom); err != nil {
+		t.Fatalf("failed to create other room: %v", err)
+	}
+	doingTask := &task.Task{
+		ID:                "cross-room-doing-1",
+		ProjectID:         projID,
+		SourceRoomID:      otherRoom.ID,
+		Title:             "Active Cross-Room Doing Task",
+		Instructions:      "Ongoing work in another room",
+		Status:            task.TaskStatusDoing,
+		ExecutionCategory: task.ExecutionCategoryCode,
+	}
+	if err := s.taskSvc.Store().CreateTask(ctx, doingTask); err != nil {
+		t.Fatalf("failed to create doing task: %v", err)
+	}
+	for i := 0; i < 4; i++ {
+		doneTask := &task.Task{
+			ID:                db.GenerateUUID(),
+			ProjectID:         projID,
+			SourceRoomID:      room.ID,
+			Title:             "Historical Done Task",
+			Instructions:      "Completed earlier",
+			Status:            task.TaskStatusDone,
+			ExecutionCategory: task.ExecutionCategoryCode,
+		}
+		if err := s.taskSvc.Store().CreateTask(ctx, doneTask); err != nil {
+			t.Fatalf("failed to create done task %d: %v", i, err)
+		}
+	}
+
+	outWithCrossRoom := s.inboxActiveProjectAndTaskContext(ctx, q)
+	if !strings.Contains(outWithCrossRoom, "Active & Pending Tasks in Project") {
+		t.Fatalf("expected Active & Pending Tasks section, got: %s", outWithCrossRoom)
+	}
+	if !strings.Contains(outWithCrossRoom, doingTask.ID) || !strings.Contains(outWithCrossRoom, "Active Cross-Room Doing Task") {
+		t.Fatalf("expected cross-room doing task to be included despite historical room tasks, got: %s", outWithCrossRoom)
+	}
+	if !strings.Contains(outWithCrossRoom, otherRoom.ID) {
+		t.Fatalf("expected source room hint for cross-room doing task, got: %s", outWithCrossRoom)
 	}
 }

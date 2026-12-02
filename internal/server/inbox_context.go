@@ -221,65 +221,119 @@ func (s *Server) inboxActiveProjectAndTaskContext(ctx context.Context, q db.Inbo
 
 	if s.taskSvc != nil {
 		var tasks []*task.TaskItemResponse
-		seenTaskIDs := make(map[string]bool)
-		if tasksResp, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: q.RoomID}); err == nil {
-			for _, t := range tasksResp {
-				if t != nil && !seenTaskIDs[t.ID] {
-					seenTaskIDs[t.ID] = true
-					tasks = append(tasks, t)
+		seenTaskIDs := map[string]bool{}
+		addTasks := func(list []*task.TaskItemResponse) {
+			for _, t := range list {
+				if t == nil || t.ID == "" || seenTaskIDs[t.ID] {
+					continue
 				}
+				seenTaskIDs[t.ID] = true
+				tasks = append(tasks, t)
 			}
 		}
-		if len(tasks) < 8 && boundProjectID != "" {
+		if tasksResp, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: q.RoomID}); err == nil {
+			addTasks(tasksResp)
+		}
+		if boundProjectID != "" {
 			if tasksResp, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: boundProjectID}); err == nil {
-				for _, t := range tasksResp {
-					if t != nil && !seenTaskIDs[t.ID] {
-						seenTaskIDs[t.ID] = true
-						tasks = append(tasks, t)
-					}
-				}
+				addTasks(tasksResp)
 			}
 		}
 		if len(tasks) > 0 {
-			sort.SliceStable(tasks, func(i, j int) bool {
-				iOpen := tasks[i].Status != task.TaskStatusDone && tasks[i].Status != task.TaskStatusCancelled
-				jOpen := tasks[j].Status != task.TaskStatusDone && tasks[j].Status != task.TaskStatusCancelled
-				if iOpen != jOpen {
-					return iOpen
+			var activeTasks, recentTasks []*task.TaskItemResponse
+			for _, t := range tasks {
+				if isActiveOrPendingTaskStatus(t.Status) {
+					activeTasks = append(activeTasks, t)
+				} else {
+					recentTasks = append(recentTasks, t)
 				}
-				return tasks[i].CreatedAt.After(tasks[j].CreatedAt)
-			})
-			b.WriteString("\n## Recent Tasks in this Room / Project\n")
-			limit := 10
-			if len(tasks) < limit {
-				limit = len(tasks)
 			}
-			for i := 0; i < limit; i++ {
-				t := tasks[i]
-				b.WriteString(fmt.Sprintf("- Task ID: %s | Status: %s | Title: %s\n", t.ID, t.Status, t.Title))
-				if t.LatestProgress != "" {
-					b.WriteString(fmt.Sprintf("  Latest progress: %s\n", truncateProjectText(t.LatestProgress, 200)))
+			sort.SliceStable(activeTasks, func(i, j int) bool {
+				pi := activeTaskStatusPriority(activeTasks[i].Status)
+				pj := activeTaskStatusPriority(activeTasks[j].Status)
+				if pi != pj {
+					return pi < pj
 				}
-				if t.CompleteNote != "" {
-					b.WriteString(fmt.Sprintf("  Outcome note: %s\n", truncateProjectText(t.CompleteNote, 200)))
+				return activeTasks[i].UpdatedAt.After(activeTasks[j].UpdatedAt)
+			})
+			sort.SliceStable(recentTasks, func(i, j int) bool {
+				iInRoom := recentTasks[i].SourceRoomID == q.RoomID
+				jInRoom := recentTasks[j].SourceRoomID == q.RoomID
+				if iInRoom != jInRoom {
+					return iInRoom
 				}
-				var unfulfilledDoD []string
-				for _, dod := range t.DoDChecklist {
-					if !dod.Completed && strings.TrimSpace(dod.Text) != "" {
-						unfulfilledDoD = append(unfulfilledDoD, dod.Text)
-					}
+				return recentTasks[i].CreatedAt.After(recentTasks[j].CreatedAt)
+			})
+			if len(activeTasks) > 0 {
+				b.WriteString("\n## Active & Pending Tasks in Project\n")
+				for _, t := range activeTasks {
+					writeTaskContextEntry(&b, t, q.RoomID)
 				}
-				if len(unfulfilledDoD) > 0 {
-					b.WriteString("  Unfulfilled Definition of Done (DoD gaps to address):\n")
-					for _, dod := range unfulfilledDoD {
-						b.WriteString(fmt.Sprintf("    * %s\n", truncateProjectText(dod, 150)))
-					}
+			}
+			if len(recentTasks) > 0 {
+				b.WriteString("\n## Recent Tasks in this Room / Project\n")
+				limit := 3
+				if len(recentTasks) < limit {
+					limit = len(recentTasks)
+				}
+				for i := 0; i < limit; i++ {
+					writeTaskContextEntry(&b, recentTasks[i], q.RoomID)
 				}
 			}
 		}
 	}
 
 	return b.String()
+}
+
+func isActiveOrPendingTaskStatus(status string) bool {
+	switch status {
+	case task.TaskStatusDoing, "working", task.TaskStatusBlocked, task.TaskStatusReview, task.TaskStatusQueued, "pending":
+		return true
+	default:
+		return false
+	}
+}
+
+func activeTaskStatusPriority(status string) int {
+	switch status {
+	case task.TaskStatusDoing, "working":
+		return 0
+	case task.TaskStatusBlocked:
+		return 1
+	case task.TaskStatusReview:
+		return 2
+	case task.TaskStatusQueued, "pending":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func writeTaskContextEntry(b *strings.Builder, t *task.TaskItemResponse, currentRoomID string) {
+	roomHint := ""
+	if t.SourceRoomID != "" && t.SourceRoomID != currentRoomID {
+		roomHint = fmt.Sprintf(" | SourceRoom: %s", t.SourceRoomID)
+	}
+	b.WriteString(fmt.Sprintf("- Task ID: %s | Status: %s%s | Title: %s\n", t.ID, t.Status, roomHint, t.Title))
+	if t.LatestProgress != "" {
+		b.WriteString(fmt.Sprintf("  Latest progress: %s\n", truncateProjectText(t.LatestProgress, 200)))
+	}
+	if t.CompleteNote != "" {
+		b.WriteString(fmt.Sprintf("  Outcome note: %s\n", truncateProjectText(t.CompleteNote, 200)))
+	}
+	var unfulfilledDoD []string
+	for _, dod := range t.DoDChecklist {
+		if !dod.Completed && strings.TrimSpace(dod.Text) != "" {
+			unfulfilledDoD = append(unfulfilledDoD, dod.Text)
+		}
+	}
+	if len(unfulfilledDoD) > 0 {
+		b.WriteString("  Unfulfilled Definition of Done (DoD gaps to address):\n")
+		for _, dod := range unfulfilledDoD {
+			b.WriteString(fmt.Sprintf("    * %s\n", truncateProjectText(dod, 150)))
+		}
+	}
 }
 
 func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) string {

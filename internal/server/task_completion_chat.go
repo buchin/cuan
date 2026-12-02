@@ -297,40 +297,50 @@ func isInvestigationTask(d *task.TaskDetailResponse) bool {
 	if d.ExecutionCategory == task.ExecutionCategoryReadOnly || task.ScopePublicationPolicy(&d.Task).ReadOnlyRepository {
 		return true
 	}
-	lowerTitle := strings.ToLower(d.Title)
+	lowerTitle := strings.ToLower(strings.TrimSpace(d.Title))
 	return strings.Contains(lowerTitle, "analisis mandiri") ||
 		strings.Contains(lowerTitle, "sesi analisis") ||
 		strings.Contains(lowerTitle, "investigasi") ||
 		strings.Contains(lowerTitle, "audit") ||
 		strings.Contains(lowerTitle, "pemeriksaan") ||
-		strings.Contains(lowerTitle, "diagnostic")
+		strings.Contains(lowerTitle, "diagnostic") ||
+		strings.Contains(lowerTitle, "evaluasi") ||
+		strings.Contains(lowerTitle, "penelusuran") ||
+		strings.Contains(lowerTitle, "code review") ||
+		strings.Contains(lowerTitle, "ui review") ||
+		strings.HasPrefix(lowerTitle, "review:") ||
+		strings.HasPrefix(lowerTitle, "review ") ||
+		strings.HasPrefix(lowerTitle, "cek:") ||
+		strings.HasPrefix(lowerTitle, "cek ")
 }
 
 func hasActionableFindingsOrGaps(d *task.TaskDetailResponse) bool {
 	if d == nil {
 		return false
 	}
-	combined := strings.ToLower(d.Summary + "\n" + d.CompleteNote)
+	combined := strings.ToLower(strings.TrimSpace(d.Summary + "\n" + d.CompleteNote))
 	if combined == "" {
 		return false
 	}
-	// Check negative indicators first: if it explicitly states no issues/no gaps found, or all clear
+	// Strip explicit negative-only clauses before scanning positive indicators so a
+	// partial negative ("Di modul A tidak ada celah, namun di modul B ditemukan celah")
+	// does not suppress real findings, while a purely clean report ("tidak ada celah")
+	// does not trigger a false positive on the substring "celah".
 	negativeIndicators := []string{
 		"tidak ditemukan celah", "tidak ada celah",
-		"tidak ditemukan kendala", "tidak ada kendala",
-		"tidak ditemukan masalah", "tidak ada masalah",
+		"tidak ditemukan temuan", "tidak ada temuan",
+		"tidak ditemukan kendala", "tidak ada kendala", "tanpa kendala",
+		"tidak ditemukan masalah", "tidak ada masalah", "tanpa masalah",
 		"tidak ada perbaikan yang diperlukan", "tidak perlu perbaikan",
 		"semua berfungsi normal", "seluruh fungsi normal",
 		"berjalan dengan baik tanpa kendala", "berjalan normal tanpa kendala",
 		"no issues found", "no gaps found", "no defects found",
 	}
+	cleaned := combined
 	for _, neg := range negativeIndicators {
-		if strings.Contains(combined, neg) {
-			return false
-		}
+		cleaned = strings.ReplaceAll(cleaned, neg, " ")
 	}
 
-	// Check positive indicators:
 	positiveIndicators := []string{
 		"celah", "temuan", "rekomendasi perbaikan", "daftar perbaikan",
 		"perbaikan konkret", "langkah perbaikan", "langkah lanjutan",
@@ -340,7 +350,7 @@ func hasActionableFindingsOrGaps(d *task.TaskDetailResponse) bool {
 		"usulan perbaikan", "perlu diperbaiki", "harus diperbaiki",
 	}
 	for _, pos := range positiveIndicators {
-		if strings.Contains(combined, pos) {
+		if strings.Contains(cleaned, pos) {
 			return true
 		}
 	}
@@ -405,6 +415,10 @@ func derivePostInvestigationPlanTitle(rawTitle string) string {
 		"audit -",
 		"pemeriksaan:",
 		"pemeriksaan -",
+		"evaluasi:",
+		"evaluasi -",
+		"penelusuran:",
+		"penelusuran -",
 	}
 	for _, p := range prefixes {
 		if strings.HasPrefix(lower, p) {
@@ -436,12 +450,17 @@ func generatePostInvestigationApprovalPlan(d *task.TaskDetailResponse) inboxAppr
 		projectID = "default"
 	}
 
+	execCat := task.ExecutionCategoryCode
+	if d.ExecutionCategory == task.ExecutionCategoryOps {
+		execCat = task.ExecutionCategoryOps
+	}
+
 	return inboxApprovalPlan{
 		Title:             planTitle,
 		Description:       desc,
 		ProjectID:         projectID,
 		ProjectName:       projectName,
-		ExecutionCategory: task.ExecutionCategoryCode,
+		ExecutionCategory: execCat,
 		RequiredStages:    []string{"implement", "verify"},
 	}
 }
