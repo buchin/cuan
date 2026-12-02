@@ -29,11 +29,12 @@ const (
 	recoveryCauseUnclassified   inboxRecoveryCause = "unclassified"
 )
 
-// taskActivityID builds a deterministic activity id that fits the
-// VARCHAR(64) primary key on task_activities. Concatenating task, cause and
-// release overflows that column, and a rejected insert silently disables the
-// bound it was meant to record. A truncated digest keeps the id stable for the
-// same inputs without relying on its length.
+// taskActivityID builds a deterministic, bounded activity id. task_activities.id
+// was originally VARCHAR(64) and migration 000041 widened it to VARCHAR(128);
+// concatenating task, cause and release sits close to that limit and would break
+// again if any identifier grew. A truncated digest keeps the id stable for the
+// same inputs without depending on the column width, and the identifying fields
+// travel in the JSON payload instead of the primary key.
 func taskActivityID(prefix string, parts ...string) string {
 	h := sha256.New()
 	for _, part := range parts {
@@ -42,6 +43,7 @@ func taskActivityID(prefix string, parts ...string) string {
 	}
 	sum := hex.EncodeToString(h.Sum(nil))[:24]
 	id := prefix + ":" + sum
+	// Stay well inside the widened VARCHAR(128) and the original VARCHAR(64).
 	if len(id) > 64 {
 		return id[:64]
 	}
