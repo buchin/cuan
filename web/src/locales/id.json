@@ -2405,5 +2405,9 @@
   "Otak ini menjawab percakapan saat otak utama kehabisan kuota.": "Otak ini menjawab percakapan saat otak utama kehabisan kuota.",
   "Ganti model otomatis": "Ganti model otomatis",
   "Pakai model lain di otak ini saat model pilihan kena batas.": "Pakai model lain di otak ini saat model pilihan kena batas.",
-  "Could not save this setting. Try again.": "Tidak bisa menyimpan pengaturan ini. Coba lagi."
+  "Could not save this setting. Try again.": "Tidak bisa menyimpan pengaturan ini. Coba lagi.",
+  "Model cadangan": "Model cadangan",
+  "No fallback model": "Tanpa model cadangan",
+  "Used only when the preferred model is unavailable.": "Dipakai hanya saat model pilihan tidak tersedia.",
+  "Pakai model cadangan di bawah saat model pilihan kena batas. Pilih modelnya dulu.": "Pakai model cadangan di bawah saat model pilihan kena batas. Pilih modelnya dulu."
 }

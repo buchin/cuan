@@ -129,9 +129,12 @@ const server = await createServer({
               req.on('data', (chunk) => { raw += chunk })
               req.on('end', () => resolve(raw ? JSON.parse(raw) : {}))
             })
-            const state = policyState.get(id) || { failover: false, modelFallback: false }
+            const state = policyState.get(id) || { failover: false, modelFallback: false, fallbackModel: '' }
             if (kind === 'failover') state.failover = !!body.enabled
-            else state.modelFallback = !!body.enabled
+            else {
+              state.modelFallback = !!body.enabled
+              if (typeof body.model_id === 'string') state.fallbackModel = body.model_id
+            }
             policyState.set(id, state)
             policyCalls.push({ id, kind, enabled: !!body.enabled })
             const found = accounts.find((a) => a.id === id) || accounts[0]
@@ -140,6 +143,7 @@ const server = await createServer({
                 ...found,
                 allow_failover: state.failover,
                 allow_model_fallback: state.modelFallback,
+                fallback_model_id: state.fallbackModel || '',
               },
             })
           }
@@ -278,6 +282,49 @@ try {
     policyCalls.some((c) => c.kind === 'failover' && c.enabled === true),
     'this used to fail with 409 for every API-key brain')
   check('Backup is on again', await failoverBox.isChecked())
+
+  // An API-key brain cannot infer a fallback from a usage list, so the owner names
+  // one. Until they do, switching must stay unavailable rather than pretend.
+  const fallbackSelect = page.locator('#brain-fallback-model')
+  check('A BYOK brain offers an explicit fallback model', (await fallbackSelect.count()) === 1)
+  check('Model switching is locked until a fallback is chosen', await fallbackBox.isDisabled())
+
+  await fallbackSelect.selectOption('deepseek/deepseek-v4.1-flash')
+  await page.waitForFunction(
+    () => {
+      const box = document.querySelectorAll('input[type=checkbox]')[1]
+      return box && !box.disabled && box.checked
+    },
+    null,
+    { timeout: 5000 },
+  ).catch(() => {})
+  check('Choosing a fallback model saves it',
+    policyCalls.some((c) => c.kind === 'model-fallback' && c.enabled === true),
+    JSON.stringify(policyCalls.filter((c) => c.kind === 'model-fallback')))
+  check('Model switching becomes usable once a fallback exists', !(await fallbackBox.isDisabled()))
+  check('The saved fallback model is shown', (await fallbackSelect.inputValue()) === 'deepseek/deepseek-v4.1-flash')
+
+  await fallbackSelect.selectOption('')
+  await page.waitForFunction(
+    () => {
+      const box = document.querySelectorAll('input[type=checkbox]')[1]
+      return box && box.disabled
+    },
+    null,
+    { timeout: 5000 },
+  ).catch(() => {})
+  const dbg = await page.evaluate(() => {
+    const boxes = [...document.querySelectorAll('input[type=checkbox]')]
+    return {
+      count: boxes.length,
+      states: boxes.map((b) => ({ checked: b.checked, disabled: b.disabled })),
+      fallbackValue: document.querySelector('#brain-fallback-model')?.value,
+      text: document.body.innerText.includes('Model cadangan'),
+    }
+  })
+  check('Clearing the fallback disables switching again', await fallbackBox.isDisabled(), JSON.stringify(dbg))
+  await fallbackSelect.selectOption('deepseek/deepseek-v4.1-flash')
+  await page.waitForTimeout(400)
 
   await page.screenshot({ path: path.join(outputDir, 'agent-settings-byok-drawer-1440.png'), fullPage: false })
   console.log('Saved agent-settings-byok-drawer-1440.png')

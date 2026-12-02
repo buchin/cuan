@@ -127,6 +127,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const [drawerNotice, setDrawerNotice] = useState('')
   const [checking, setChecking] = useState(false)
   const [policyBusy, setPolicyBusy] = useState(false)
+  const [fallbackModelDraft, setFallbackModelDraft] = useState('')
   const [disconnectOpen, setDisconnectOpen] = useState(false)
   const [disconnectBusy, setDisconnectBusy] = useState(false)
   const [terminalLaunching, setTerminalLaunching] = useState<string | null>(null)
@@ -429,6 +430,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     // shown so the owner can correct it and see where the brain points.
     setApiKeyDraft('')
     setBaseURLDraft(brain.account?.base_url || '')
+    setFallbackModelDraft(brain.account?.fallback_model_id || '')
   }
 
   const saveName = async (event: React.FormEvent) => {
@@ -473,6 +475,36 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       // already the result and the "Save changes" button stays inert.
       setDrawerNotice(t('Changes saved.'))
     } catch (err) {
+      setDrawerError(
+        err instanceof Error && err.message
+          ? err.message
+          : t('Could not save this setting. Try again.')
+      )
+    } finally {
+      setPolicyBusy(false)
+    }
+  }
+
+  const setFallbackModel = async (value: string) => {
+    if (!selected?.account || policyBusy) return
+    const accountID = selected.account.id
+    // Choosing a model both names it and enables switching; clearing it disables
+    // switching, because a fallback with nowhere to go is a false promise.
+    setFallbackModelDraft(value)
+    setPolicyBusy(true)
+    setDrawerError('')
+    setDrawerNotice('')
+    try {
+      // Pass the value through unchanged: '' must mean "clear", not "unspecified".
+      const saved = await accountsApi.modelFallback(accountID, value !== '', value)
+      setAccounts((old) => old.map((item) => (item.id === saved.id ? saved : item)))
+      setSelected((current) =>
+        current?.account?.id === saved.id ? { ...current, account: saved } : current
+      )
+      setFallbackModelDraft(saved.fallback_model_id || '')
+      setDrawerNotice(t('Changes saved.'))
+    } catch (err) {
+      setFallbackModelDraft(selected.account.fallback_model_id || '')
       setDrawerError(
         err instanceof Error && err.message
           ? err.message
@@ -962,16 +994,36 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                       type="checkbox"
                       className="mt-0.5 h-4 w-4 rounded border-border text-primary"
                       checked={!!selected.account.allow_model_fallback}
-                      disabled={busy || !isOwner || policyBusy}
+                      disabled={busy || !isOwner || policyBusy || (isBYOKBrain && !selected.account.fallback_model_id)}
                       onChange={(event) => void togglePolicy('model-fallback', event.target.checked)}
                     />
                     <span className="min-w-0 text-xs leading-5">
                       <span className="block font-medium text-foreground">{t('Ganti model otomatis')}</span>
                       <span className="block text-muted-foreground">
-                        {t('Pakai model lain di otak ini saat model pilihan kena batas.')}
+                        {isBYOKBrain
+                          ? t('Pakai model cadangan di bawah saat model pilihan kena batas. Pilih modelnya dulu.')
+                          : t('Pakai model lain di otak ini saat model pilihan kena batas.')}
                       </span>
                     </span>
                   </label>
+                  {isBYOKBrain && (
+                    // An API-key brain has no quota RPC, so nothing can be inferred
+                    // from a usage list: the owner names the backup model. Choosing
+                    // one out of the gateway catalog would guess, and a guess can
+                    // bill a paid model the owner did not ask for.
+                    <div className="pl-6">
+                      <AccountModelPicker
+                        account={selected.account}
+                        provider={selected.byok?.id || selected.account.provider}
+                        value={fallbackModelDraft}
+                        onChange={(value) => void setFallbackModel(value)}
+                        disabled={busy || !isOwner || policyBusy}
+                        label={t('Model cadangan')}
+                        autoOption={null}
+                        clearable
+                      />
+                    </div>
+                  )}
                 </div>
               )}
               {drawerError && (
