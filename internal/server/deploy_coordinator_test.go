@@ -458,3 +458,43 @@ func TestApplyInboxReviewEvaluation_AutoApplyPendingReleaseForUncontainedCommit(
 		t.Fatalf("expected autoApplyAndDeployTask to be attempted, but got: %s", out)
 	}
 }
+
+func TestRecoverPendingAutoApplyRelease_SkipsAlreadyFailedAutoApply(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+
+	projects := project.NewMemoryStore()
+	autoDeploy := true
+	meta, _ := json.Marshal(map[string]any{
+		"cuan_settings": project.Settings{
+			AutoDeploy:   &autoDeploy,
+			DeployBranch: "main",
+			DeployScript: "./scripts/deploy.sh",
+		},
+	})
+	p := &project.Project{ID: "proj_recover_test", Name: "dojo", RepoName: "dojo", DefaultBranch: "main", Metadata: meta}
+	if err := projects.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+
+	blockedStatus := task.TaskStatusBlocked
+	note := "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis (merge conflict)."
+	d := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "msg_recover_skip",
+			ProjectID:    p.ID,
+			Status:       blockedStatus,
+			BranchName:   "task/msg_recover_skip",
+			CommitSHA:    strings.Repeat("b", 40),
+			CompleteNote: note,
+		},
+		LatestAttempt: &task.TaskAttempt{
+			ID:     "att_recover_skip",
+			Status: task.AttemptStatusSucceeded,
+		},
+	}
+	if s.recoverPendingAutoApplyRelease(ctx, d) {
+		t.Fatal("expected recoverPendingAutoApplyRelease to skip task with prior auto-apply failure marker")
+	}
+}

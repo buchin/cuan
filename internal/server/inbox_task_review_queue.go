@@ -118,6 +118,10 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	if s.recoverNativeReleaseHandoff(ctx, detail, requests) {
 		return
 	}
+	gate = "pending_auto_apply"
+	if s.recoverPendingAutoApplyRelease(ctx, detail) {
+		return
+	}
 	s.observeInboxPublicationConfiguration(ctx, detail, *origin)
 	s.diagnoseInboxStorageFailure(ctx, detail, *origin)
 	s.observeInboxGitHubConnection(ctx, detail, *origin)
@@ -355,4 +359,37 @@ func (s *Server) sendBusinessFriendlyReviewNotification(ctx context.Context, tas
 			s.publishInbox(rID)
 		}
 	}
+}
+
+func isAutoApplyPublicationGapFinding(finding string) bool {
+	return strings.Contains(finding, "Bukti rilis hasil pekerjaan belum lengkap") ||
+		strings.Contains(finding, "Rilis hasil yang diperiksa belum tuntas")
+}
+
+// recoverPendingAutoApplyRelease retries auto-apply for tasks whose saved review
+// already verified the implementation and only flagged a pending release.
+func (s *Server) recoverPendingAutoApplyRelease(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil || d.LatestAttempt.Status != task.AttemptStatusSucceeded {
+		return false
+	}
+	if d.Status == task.TaskStatusDone || d.Status == task.TaskStatusCancelled || d.Status == "canceled" {
+		return false
+	}
+	if strings.Contains(d.CompleteNote, "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis") {
+		return false
+	}
+	latest, found := reviewAssessment(d, "")
+	if !found {
+		return false
+	}
+	pendingPublication := (latest.SourceReview == "pass" && latest.RemainingWork == "publication") ||
+		(latest.Decision == "revise" && (latest.RemainingWork == "publication" || latest.RemainingWork == "verification") && isAutoApplyPublicationGapFinding(latest.Finding))
+	if !pendingPublication || s.projectSvc == nil || d.ProjectID == "" {
+		return false
+	}
+	proj, err := s.projectSvc.Get(ctx, d.ProjectID)
+	if err != nil || proj == nil || !project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+		return false
+	}
+	return s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID)
 }
