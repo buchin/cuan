@@ -349,4 +349,23 @@ func TestInboxContactsIncludeProjectIDAndEnforceOwnerAuth(t *testing.T) {
 	if payload.Contacts[0].TaskCount != 2 || payload.Contacts[0].DoneTasks != 1 || payload.Contacts[0].FailedTasks != 1 {
 		t.Fatalf("expected task breakdown (total=2 done=1 failed=1), got: %+v", payload.Contacts[0])
 	}
+
+	// Verify diagnostics.CuanClient.ListConversationsPage works identically for both project ID and project name.
+	diagClient := &diagnostics.CuanClient{
+		BaseURL:    apiSrv.URL,
+		AuthToken:  sess.AuthToken,
+		HTTPClient: apiSrv.Client(),
+	}
+	for _, filter := range []string{"proj_alpha", "Alpha"} {
+		page, err := diagClient.ListConversationsPage(ctx, filter, 10, 0)
+		if err != nil {
+			t.Fatalf("ListConversationsPage(%q) failed: %v", filter, err)
+		}
+		if page.TotalCount != 1 || len(page.Conversations) != 1 {
+			t.Fatalf("ListConversationsPage(%q) expected 1 conversation, got %d (%+v)", filter, len(page.Conversations), page.Conversations)
+		}
+		if page.Conversations[0]["id"] != roomA.ID || page.Conversations[0]["project_id"] != "proj_alpha" {
+			t.Fatalf("ListConversationsPage(%q) returned unexpected conversation: %+v", filter, page.Conversations[0])
+		}
+	}
 }

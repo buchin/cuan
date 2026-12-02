@@ -414,3 +414,62 @@ func TestInboxChatMCP_IsolationRejectsBoundTaskSessionAndPublicWeb(t *testing.T)
 		t.Fatalf("bound task session leaked to Owner API (%d) or host DB (%d)", ownerRequests, dbConnects)
 	}
 }
+
+func TestInboxChatMCP_ProjectNameFilterPreservesServerMatchedRooms(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer scoped-chat-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/api/v1/chat/contacts" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("project_id") {
+		case "cloke", "proj_cloke":
+			_, _ = w.Write([]byte(`{
+				"filtered_project_id": "proj_cloke",
+				"contacts": [
+					{"conversation_id":"room-cloke","name":"Cloke Room","project_id":"proj_cloke","type":"agent","task_count":3,"done_tasks":2,"failed_tasks":1,"active_tasks":0,"message_count":8,"has_messages":true}
+				]
+			}`))
+		default:
+			_, _ = w.Write([]byte(`{"contacts":[]}`))
+		}
+	}))
+	defer srv.Close()
+
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	raw, _ := json.Marshal(InboxChatSession{
+		OwnerID:    "owner_1",
+		RoomID:     "room-cloke",
+		RequestID:  "req_1",
+		APIURL:     srv.URL,
+		AuthToken:  "scoped-chat-token",
+		ObservedAt: time.Now().UTC(),
+	})
+	if err := os.WriteFile(sessionPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	requests := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"project_id":"cloke","limit":10}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"project_id":"proj_cloke","limit":10}}}`,
+	}, "\n") + "\n"
+
+	var out, errOut bytes.Buffer
+	if code := RunInboxChatMCP(sessionPath, strings.NewReader(requests), &out, &errOut); code != 0 {
+		t.Fatalf("RunInboxChatMCP failed (%d): %s", code, errOut.String())
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 responses, got %d: %s", len(lines), out.String())
+	}
+	for i, line := range lines {
+		if strings.Contains(line, `"isError":true`) || !strings.Contains(line, "room-cloke") || !strings.Contains(line, "proj_cloke") {
+			t.Fatalf("response %d failed to preserve server-matched room: %s", i+1, line)
+		}
+	}
+}

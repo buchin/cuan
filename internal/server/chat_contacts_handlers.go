@@ -463,6 +463,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		}
 		contacts = filtered
 	}
+	filteredProjectID := ""
 	if projectFilter := strings.TrimSpace(r.URL.Query().Get("project_id")); projectFilter != "" {
 		resolvedID := projectFilter
 		resolvedName := ""
@@ -480,6 +481,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				}
 			}
 		}
+		filteredProjectID = resolvedID
 		filtered := make([]ChatContact, 0, len(contacts))
 		for _, c := range contacts {
 			if strings.EqualFold(c.ProjectID, projectFilter) ||
@@ -519,12 +521,20 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	// UI consumers need one representation, not a duplicate compatibility alias.
 	// Keep the legacy envelope for existing CLI/integration consumers.
 	if r.URL.Query().Get("view") == "list" {
-		respondJSON(w, http.StatusOK, map[string]any{"contacts": contacts, "total": len(contacts)})
+		payload := map[string]any{"contacts": contacts, "total": len(contacts)}
+		if filteredProjectID != "" {
+			payload["filtered_project_id"] = filteredProjectID
+		}
+		respondJSON(w, http.StatusOK, payload)
 		return
 	}
-	respondJSON(w, http.StatusOK, map[string]interface{}{
+	payload := map[string]interface{}{
 		"contacts":      contacts,
 		"conversations": contacts,
 		"total":         len(contacts),
-	})
+	}
+	if filteredProjectID != "" {
+		payload["filtered_project_id"] = filteredProjectID
+	}
+	respondJSON(w, http.StatusOK, payload)
 }

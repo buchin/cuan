@@ -563,11 +563,13 @@ func (c *CuanClient) ListConversationsPage(ctx context.Context, projectID string
 	}
 
 	var data struct {
-		Contacts []map[string]any `json:"contacts"`
+		Contacts          []map[string]any `json:"contacts"`
+		FilteredProjectID string           `json:"filtered_project_id"`
 	}
 	if err := json.Unmarshal(bodyBytes, &data); err != nil {
 		return nil, fmt.Errorf("unmarshal contacts: %w", err)
 	}
+	serverFilteredProject := strings.TrimSpace(data.FilteredProjectID) != ""
 
 	filtered := make([]map[string]any, 0, len(data.Contacts))
 	for _, contact := range data.Contacts {
@@ -579,7 +581,7 @@ func (c *CuanClient) ListConversationsPage(ctx context.Context, projectID string
 		rowProjectID, _ := contact["project_id"].(string)
 		rowProduct, _ := contact["product"].(string)
 
-		if projectID != "" {
+		if projectID != "" && !serverFilteredProject {
 			matchesProject := strings.EqualFold(strings.TrimSpace(rowProjectID), projectID) ||
 				(strings.TrimSpace(rowProjectID) == "" && strings.EqualFold(strings.TrimSpace(rowProduct), projectID))
 			if !matchesProject {
