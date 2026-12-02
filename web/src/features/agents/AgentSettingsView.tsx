@@ -18,7 +18,7 @@ import { AccountUsageDetails } from './AccountUsageDetails'
 import { SlideDrawer } from '../../components/layout/SlideDrawer'
 import { GroupedSection } from '../../components/layout/GroupedSection'
 import { FormField, Input } from '../../components/ui/forms'
-import { BrandLogo } from '../../components/ui/BrandLogo'
+import { BrandLogo, isCommandCodeProvider } from '../../components/ui/BrandLogo'
 
 function isNativeBrainAccount(provider: string, id: string) {
   return (
@@ -93,8 +93,8 @@ function getProviderBadge(provider: string) {
     bgClass = 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
   } else if (p.includes('grok') || p.includes('xai')) {
     bgClass = 'bg-sky-500/10 text-sky-500'
-  } else if (p.includes('commandcode') || p.includes('cc')) {
-    bgClass = 'bg-amber-500/10 text-amber-500'
+  } else if (isCommandCodeProvider(provider)) {
+    bgClass = 'bg-zinc-900/10 text-zinc-900 dark:bg-zinc-100/10 dark:text-zinc-100'
   }
   return (
     <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${bgClass}`}>
