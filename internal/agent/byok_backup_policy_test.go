@@ -131,3 +131,33 @@ func TestModelSwitchingRequiresANamedFallback(t *testing.T) {
 		t.Fatalf("naming a model should enable switching: allow=%v model=%q", reloaded.AllowModelFallback, reloaded.FallbackModelID)
 	}
 }
+
+// The catalog declares vision per model, and that declaration is authoritative.
+// Name inference got several real models wrong: deepseek-v4-pro and the Grok
+// entries matched no keyword and were treated as text-only.
+func TestDeclaredVisionMatchesTheCatalog(t *testing.T) {
+	cases := []struct {
+		model string
+		want  bool
+	}{
+		{"deepseek/deepseek-v4.1-flash", true},
+		{"reflection/beam:free", false},
+		{"deepseek/deepseek-v4-pro", false},
+		{"xai/grok-4.5", false},
+		{"google/gemini-3.8-flash", true},
+		{"claude-sonnet-5-5", true},
+	}
+	for _, c := range cases {
+		got, ok := DeclaredModelVision("commandcode", c.model)
+		if !ok {
+			t.Fatalf("%s: the catalog should know this model", c.model)
+		}
+		if got != c.want {
+			t.Fatalf("%s: catalog says vision=%v, want %v", c.model, got, c.want)
+		}
+	}
+	// An unknown model must report "no opinion" so callers can fall back.
+	if _, ok := DeclaredModelVision("commandcode", "no-such-model"); ok {
+		t.Fatal("an unknown model should not claim a declared capability")
+	}
+}

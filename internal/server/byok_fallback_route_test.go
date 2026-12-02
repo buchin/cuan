@@ -272,3 +272,50 @@ func TestSubscriptionFallbackRouteSurvivesLease(t *testing.T) {
 	}
 	release()
 }
+
+// A turn carrying an image must never be routed to a model that cannot read it.
+// The filter asked the "agy" table about every route, so a CommandCode route was
+// judged by Gemini rules instead of its own provider's.
+func TestImageTurnKeepsOnlyVisionCapableRoutes(t *testing.T) {
+	if got := filterVisionCapableRoutes([]inboxAccountRoute{
+		{accountID: "a", provider: "commandcode", model: "deepseek/deepseek-v4.1-flash"},
+		{accountID: "a", provider: "commandcode", model: "reflection/beam:free"},
+		{accountID: "b", provider: "agy", model: "gemini-3.8-flash-medium"},
+	}); len(got) == 0 {
+		t.Fatal("every route was dropped")
+	} else {
+		var keptVision, keptText bool
+		for _, r := range got {
+			if r.model == "deepseek/deepseek-v4.1-flash" {
+				keptVision = true
+			}
+			if r.model == "reflection/beam:free" {
+				keptText = true
+			}
+		}
+		if !keptVision {
+			t.Fatal("a vision-capable CommandCode route was dropped because it was judged by the agy table")
+		}
+		if keptText {
+			t.Fatal("a text-only model was kept for an image turn")
+		}
+	}
+	// An Auto route carries no model and is left to the provider.
+	if got := filterVisionCapableRoutes([]inboxAccountRoute{{accountID: "a", provider: "commandcode", model: ""}}); len(got) != 1 {
+		t.Fatal("an Auto route should survive the vision filter")
+	}
+}
+
+// The same mistake appears when an agent's own configured model cannot read an
+// image: the fallback is checked against the account's provider, not "agy".
+func TestCommandCodeVisionFallbackUsesItsOwnProvider(t *testing.T) {
+	if agent.IsModelVisionCapable("agy", "deepseek/deepseek-v4.1-flash") {
+		t.Log("agy table happens to match; not a problem by itself")
+	}
+	if !agent.IsModelVisionCapable("commandcode", "deepseek/deepseek-v4.1-flash") {
+		t.Fatal("CommandCode deepseek-v4.1-flash should be vision-capable")
+	}
+	if agent.IsModelVisionCapable("commandcode", "reflection/beam:free") {
+		t.Fatal("reflection/beam:free is text-only")
+	}
+}

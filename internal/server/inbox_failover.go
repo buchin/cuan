@@ -30,6 +30,34 @@ type inboxAccountRoute struct {
 	sticky bool
 }
 
+// filterVisionCapableRoutes keeps only routes that can read an image. Each route
+// is judged by its own provider: asking the "agy" table about a CommandCode model
+// applied Gemini rules to a different provider, so vision-capable models were
+// dropped and a text-only fallback could look acceptable.
+func filterVisionCapableRoutes(routes []inboxAccountRoute) []inboxAccountRoute {
+	filtered := make([]inboxAccountRoute, 0, len(routes))
+	for _, r := range routes {
+		// An Auto route names no model, so the provider's own default decides.
+		if r.model != "" && !routeReadsImages(r.provider, r.model) {
+			continue
+		}
+		filtered = append(filtered, r)
+	}
+	return filtered
+}
+
+// routeReadsImages answers with the provider's own catalog when it knows the
+// model, and only falls back to name inference when it does not.
+func routeReadsImages(provider, model string) bool {
+	if model == "" {
+		return true
+	}
+	if declared, ok := agent.DeclaredModelVision(provider, model); ok {
+		return declared
+	}
+	return agent.IsModelVisionCapable(provider, model)
+}
+
 // Only read-only Inbox turns can fail over. Execution tasks are never replayed.
 // No native conversation is resumed under a different profile: the same durable
 // Cuan conversation context is supplied to a fresh CLI turn, with the same agent.
@@ -92,12 +120,26 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		if idx := strings.Index(modelID, "#"); idx != -1 {
 			modelID = modelID[idx+1:]
 		}
-		if hasImageAttachment && !agent.IsModelVisionCapable(normHarness, modelID) {
+		// Judge each model by the provider that will run it. This branch is a
+		// dedicated agent running its own harness, so that harness is the provider:
+		// normHarness is the identity's harness, which can be a different CLI.
+		brainProvider := normHarness
+		if registered.Provider != "" {
+			brainProvider = registered.Provider
+		}
+		visionCapable := func(model string) bool {
+			// The catalog's own declaration wins over a guess from the model name.
+			if declared, ok := agent.DeclaredModelVision(brainProvider, model); ok {
+				return declared
+			}
+			return agent.IsModelVisionCapable(brainProvider, model)
+		}
+		if hasImageAttachment && !visionCapable(modelID) {
 			fallbackID := strings.TrimSpace(registered.FallbackModelID)
 			if idx := strings.Index(fallbackID, "#"); idx != -1 {
 				fallbackID = fallbackID[idx+1:]
 			}
-			if fallbackID != "" && agent.IsModelVisionCapable(normHarness, fallbackID) {
+			if fallbackID != "" && visionCapable(fallbackID) {
 				modelID = fallbackID
 			} else {
 				return "", fmt.Sprintf("Model %s does not support image input (vision). Remove image attachments or switch to a vision-capable model.", modelID)
@@ -131,13 +173,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 	}
 	routes := s.providerRoutes(ctx, owner, registered, home, limited)
 	if hasImageAttachment {
-		filtered := make([]inboxAccountRoute, 0, len(routes))
-		for _, r := range routes {
-			if r.model == "" || agent.IsModelVisionCapable("agy", r.model) {
-				filtered = append(filtered, r)
-			}
-		}
-		routes = filtered
+		routes = filterVisionCapableRoutes(routes)
 	}
 	attempts := 0
 	busyRoutes := 0

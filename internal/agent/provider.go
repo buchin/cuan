@@ -37,6 +37,51 @@ type ModelInfo struct {
 	Preserved                  bool              `json:"preserved,omitempty"`
 }
 
+// DeclaredModelVision reports what the provider's own catalog says about a
+// model's image input, and whether it said anything at all. A catalog entry is
+// authoritative: guessing from the model name got several models wrong in
+// production — "deepseek-v4-pro" and both Grok entries matched nothing and were
+// treated as text-only, while a vision model named for its size could be missed
+// entirely. When the catalog has no entry, callers fall back to name inference.
+func DeclaredModelVision(provider, modelID string) (bool, bool) {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	m := strings.TrimSpace(modelID)
+	if p == "" || m == "" {
+		return false, false
+	}
+	// CommandCode keeps a curated list with explicit capability flags, which is
+	// the declaration a caller is asking for even when the live CLI is unavailable.
+	if p == ProviderCommandCode {
+		if vision, ok := curatedModelVision(DefaultCommandCodeModels(), m); ok {
+			return vision, true
+		}
+	}
+	models, err := DefaultCatalogCache().DiscoverModels(context.Background(), DefaultRegistry(), p, false)
+	if err != nil {
+		return false, false
+	}
+	normM := NormalizeModelAlias(m)
+	for _, entry := range models {
+		if entry.ID == m || NormalizeModelAlias(entry.ID) == normM {
+			vision := entry.SupportsVision || entry.Capabilities.Vision || entry.Capabilities.SupportsVision
+			return vision, true
+		}
+	}
+	return false, false
+}
+
+// curatedModelVision looks a model up in a built-in list and reports its declared
+// image-input capability.
+func curatedModelVision(models []ModelInfo, modelID string) (bool, bool) {
+	norm := NormalizeModelAlias(modelID)
+	for _, entry := range models {
+		if entry.ID == modelID || NormalizeModelAlias(entry.ID) == norm {
+			return entry.SupportsVision || entry.Capabilities.Vision || entry.Capabilities.SupportsVision, true
+		}
+	}
+	return false, false
+}
+
 // IsModelVisionCapable determines whether a provider model supports vision (image input).
 func IsModelVisionCapable(provider, modelID string) bool {
 	p := strings.ToLower(strings.TrimSpace(provider))
@@ -168,14 +213,14 @@ func DefaultRegistry() *ProviderRegistry {
 
 // MockProvider provides a fully controllable mock provider for unit tests and offline environments.
 type MockProvider struct {
-	NameVal         string
-	TypeVal         string
-	Models          []ModelInfo
-	FailNext        bool
-	FailureReason   string
-	SimulatedDelay  time.Duration
-	PlanHintVal     string
-	mu              sync.Mutex
+	NameVal        string
+	TypeVal        string
+	Models         []ModelInfo
+	FailNext       bool
+	FailureReason  string
+	SimulatedDelay time.Duration
+	PlanHintVal    string
+	mu             sync.Mutex
 }
 
 // NewMockProvider creates a new mock provider populated with standard Gemini models.
@@ -343,4 +388,3 @@ func (m *MockProvider) GenerateContent(ctx context.Context, apiKey string, model
 
 	return generateOfflineMockContent(modelID, systemInstruction, userPrompt), nil
 }
-
