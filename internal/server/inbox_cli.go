@@ -869,8 +869,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				// A read-only reply attempt that produced no output did no work by
 				// contract, so a fast process failure is safe to replay on another
 				// brain. Mutating turns stay pinned: the process may have acted
-				// before exiting.
-				emptyReadOnly := ctx.Err() == nil && !stdout.overflow && readOnlyAttempt &&
+				// before exiting. CommandCode inbox turns always run in --permission-mode
+				// plan, so an empty fast exit is also replay-safe.
+				emptyReadOnly := ctx.Err() == nil && !stdout.overflow && (readOnlyAttempt || normHarness == "commandcode") &&
 					strings.TrimSpace(stdout.String()) == "" &&
 					!strings.Contains(strings.ToLower(stderr.String()), "timeout")
 				*retrySafe = refused || (readOnlyAttempt && completed) || emptyReadOnly
