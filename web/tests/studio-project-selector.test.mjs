@@ -64,3 +64,26 @@ test('3. StudioProjectSelector and StudioView eliminate Default redundancy and f
     'StudioView must filter out archived projects from its projects state'
   )
 })
+
+test('4. StudioView and StudioProjectSelector allow unselecting all projects and keep Send enabled', () => {
+  assert.ok(
+    !studioViewSource.includes('if (next.length === 0 && projects.length > 0)'),
+    'handleToggleProject must NOT force-reselect the last project when unselecting'
+  )
+  assert.ok(
+    studioViewSource.includes('hasExplicitSelection'),
+    'StudioView must preserve explicit empty selection state when projects load'
+  )
+  assert.ok(
+    !selectorSource.includes('else if (validProjects.length > 0) {\n    pillLabel = validProjects[0].name'),
+    'StudioProjectSelector must fall back to neutral Select project label instead of validProjects[0].name when nothing is selected'
+  )
+  assert.ok(
+    selectorSource.includes("hasSelection ? 'text-foreground' : 'text-muted-foreground'"),
+    'StudioProjectSelector must show muted neutral styling when no project is selected'
+  )
+  assert.ok(
+    studioViewSource.includes('...(selectedProjectId ? { project_id: selectedProjectId } : {})'),
+    'StudioView submit must omit project_id when no project is selected'
+  )
+})
