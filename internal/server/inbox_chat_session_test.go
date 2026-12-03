@@ -127,6 +127,7 @@ func TestInboxRuntimeStream_AllowsAllNativeMCPTools(t *testing.T) {
 		"cuan-inspect/list_provider_accounts",
 		"cuan-inspect/list_team_members",
 		"cuan-inspect/get_brand_memory",
+		"cuan-inspect/merge_task_pr",
 	}
 	for _, tool := range tools {
 		if !isSafeInboxTool(tool) {

@@ -638,10 +638,10 @@ func TestHandleApplyTask_VerificationAndErrorGuards(t *testing.T) {
 	})
 
 	for _, tc := range []struct {
-		name       string
-		ghStatus   int
-		ghMsg      string
-		wantHTTP   int
+		name     string
+		ghStatus int
+		ghMsg    string
+		wantHTTP int
 	}{
 		{name: "merge conflict returns 409 without fallback", ghStatus: http.StatusConflict, ghMsg: "Merge conflict", wantHTTP: http.StatusConflict},
 		{name: "token forbidden returns 403 without fallback", ghStatus: http.StatusForbidden, ghMsg: "Resource not accessible", wantHTTP: http.StatusForbidden},
