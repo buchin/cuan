@@ -491,8 +491,9 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			cooldownUntil := watchdogTaskCooldown[detail.ID]
 			watchdogAlertMu.Unlock()
 			if time.Now().After(cooldownUntil) {
-				log.Printf("[Watchdog AI Orchestrator] Autonomously queueing review evaluation for review task %s (attempt=%s)", detail.ID, detail.LatestAttempt.Status)
-				s.queueInboxTaskReview(ctx, detail)
+				if s.queueInboxTaskReview(ctx, detail) {
+					log.Printf("[Watchdog AI Orchestrator] Autonomously queued review evaluation for review task %s (attempt=%s)", detail.ID, detail.LatestAttempt.Status)
+				}
 				watchdogAlertMu.Lock()
 				watchdogTaskCooldown[detail.ID] = time.Now().Add(2 * time.Minute)
 				watchdogAlertMu.Unlock()

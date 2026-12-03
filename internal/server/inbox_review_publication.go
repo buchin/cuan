@@ -108,10 +108,18 @@ func (s *Server) inboxReviewPublication(ctx context.Context, d *task.TaskDetailR
 	}
 	if !result.Verified && s.projectDeploymentRepo != nil {
 		if deps, err := s.projectDeploymentRepo.ListByProjectID(ctx, effectiveDetail.ProjectID, 20); err == nil {
+			seenCommits := make(map[string]bool, len(deps)+1)
+			if result.ObservedRelease != "" {
+				seenCommits[result.ObservedRelease] = true
+			}
 			for _, dep := range deps {
 				if dep == nil || dep.Status != db.DeploymentStatusSuccess || !releaseObjectID.MatchString(dep.CommitSHA) {
 					continue
 				}
+				if seenCommits[dep.CommitSHA] {
+					continue
+				}
+				seenCommits[dep.CommitSHA] = true
 				if dep.CommitSHA == effectiveDetail.CommitSHA {
 					contained := true
 					result.ObservedRelease = dep.CommitSHA

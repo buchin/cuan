@@ -15,7 +15,7 @@ import (
 
 // Queue one coordinator review per terminal attempt, including failures with no
 // final report. The synthetic input is system-authored, never user authorization.
-func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDetailResponse) {
+func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDetailResponse) bool {
 	gate := "eligibility"
 	defer func() {
 		if ctx.Value(inboxDeliveryDiagnosticKey{}) == true && detail != nil {
@@ -25,17 +25,17 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	// Accepted work is final until a fresh user instruction reopens it. A late
 	// review or repaired provider must never reject an already accepted result.
 	if detail == nil || detail.LatestAttempt == nil || detail.Status == task.TaskStatusDone || detail.Status == "cancelled" || detail.Status == "canceled" || detail.Status == task.TaskStatusQueued || detail.LatestAttempt.Status == task.AttemptStatusRunning || detail.LatestAttempt.Status == task.AttemptStatusQueued || (detail.Launch != nil && (detail.Launch.State == "queued" || detail.Launch.State == "claimed")) {
-		return
+		return false
 	}
 
 	gate = "finalization_artifacts"
 	if ok, err := s.linkFinalizationArtifacts(ctx, detail); err != nil || !ok {
-		return
+		return false
 	}
 	gate = "origin_lookup"
 	store, ok := s.projectStudioRepo.(db.InboxRequestRepository)
 	if !ok {
-		return
+		return false
 	}
 	targetRoomID := detail.SourceRoomID
 	if targetRoomID == "" {
@@ -59,11 +59,11 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 		}
 	}
 	if targetRoomID == "" {
-		return
+		return false
 	}
 	requests, err := store.ListInboxRequests(ctx, targetRoomID)
 	if err != nil {
-		return
+		return false
 	}
 	var origin *db.InboxRequest
 	for i := range requests {
@@ -108,49 +108,49 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	}
 	gate = "account_outcome_inspection"
 	if (task.IsAccountOutcome(&detail.Task) || legacyAccountPublicationMismatch(detail) || s.accountOutcomeSourceVerification(ctx, detail) != nil) && !s.accountOutcomeIndependentlyVerified(ctx, detail) && s.recoverSavedEvidence(ctx, detail, *origin) {
-		return
+		return true
 	}
 	gate = "native_release_verification"
 	if s.recoverNativeReleaseVerification(ctx, detail, requests) {
-		return
+		return true
 	}
 	gate = "native_release"
 	if s.recoverNativeReleaseHandoff(ctx, detail, requests) {
-		return
+		return true
 	}
 	gate = "pending_auto_apply"
 	if s.recoverPendingAutoApplyRelease(ctx, detail) {
-		return
+		return true
 	}
 	s.observeInboxPublicationConfiguration(ctx, detail, *origin)
 	s.diagnoseInboxStorageFailure(ctx, detail, *origin)
 	s.observeInboxGitHubConnection(ctx, detail, *origin)
 	if s.recoverReviewedPhaseHandoff(ctx, detail, requests) {
-		return
+		return true
 	}
 	if s.recoverSourceVerifier(ctx, detail, *origin) {
-		return
+		return true
 	}
 	if task.IsPublicationReconciliationOutcome(&detail.Task, detail.LatestAttempt, detail.Activities) {
 		gate = "source_verification_handoff"
 		if s.recoverManagerVerificationHandoff(ctx, detail, *origin, requests) {
-			return
+			return true
 		}
 	}
 	gate = "live_inspection"
 	if s.recoverLiveResultInspection(ctx, detail, *origin) {
-		return
+		return true
 	}
 	gate = "manager_handoff"
 	if s.recoverManagerVerificationHandoff(ctx, detail, *origin, requests) {
-		return
+		return true
 	}
 	gate = "saved_evidence"
 	if s.recoverSavedEvidence(ctx, detail, *origin) {
-		return
+		return true
 	}
 	if s.recoverInterruptedInboxTask(ctx, detail, *origin) {
-		return
+		return true
 	}
 	recoverSnapshot := s.reviewSnapshotRecoveryAuthorized(ctx, detail, *origin)
 	if recoverSnapshot && taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, detail)) >= 3 {
@@ -162,10 +162,10 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 				}
 				if saved, ok := reviewAssessment(detail, reviewed.RequestID); ok && saved == latest {
 					if _, scheduled := s.startVerificationFinalization(ctx, reviewed, detail, saved); scheduled {
-						return
+						return true
 					}
 					if _, scheduled := s.startVerificationFollowup(ctx, reviewed, detail, saved); scheduled {
-						return
+						return true
 					}
 				}
 			}
@@ -190,12 +190,12 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 			break
 		}
 		if matched.State == "queued" || matched.State == "running" || matched.State == "cancelling" {
-			return
+			return false
 		}
 		if matched.State == "completed" {
 			previous, err := s.projectStudioRepo.GetMessageByID(ctx, matched.MessageID)
 			if err != nil || previous == nil || previous.AuthorType != "system" || previous.AuthorID != "cuan_work_review" || !strings.Contains(previous.Content, "/tasks/"+detail.ID) {
-				return
+				return false
 			}
 			if recoverSnapshot && s.verifierCorrectionContext(ctx, detail) != nil && !strings.Contains(previous.Content, inboxVerifierCorrectionPolicy) {
 				key = baseKey + ":verifier-correction-v6:" + inboxReviewEvidenceDigest(detail)
@@ -203,7 +203,7 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 			} else if recoverSnapshot && legacyReviewProviderFailed(*matched) && !strings.Contains(previous.Content, inboxReviewProviderPolicy) {
 				key = baseKey + ":provider-assessment:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
-			} else if observation := s.inboxReviewPublication(ctx, detail); recoverSnapshot && observation != nil && observation.Required && !observation.Verified && !strings.Contains(previous.Content, inboxPublicationReviewPolicy) && publicationReviewNeedsRefresh(previous.Content, s.missingManagedSourceAdmission(ctx, detail)) {
+			} else if recoverSnapshot && s.needsPublicationAssessmentRefresh(ctx, detail, previous.Content) {
 				key = baseKey + ":publication-assessment:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if recoverSnapshot && isReconciliationOperation(detail) && !strings.Contains(previous.Content, inboxOperationalReviewPolicy) {
@@ -240,14 +240,22 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 				key = baseKey + ":evidence:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if recoverSnapshot && !strings.Contains(key, ":ownership-assessment:") && inboxReviewExecutionSucceeded(detail) && len(task.AcceptanceGaps(&detail.Task)) == 0 && (reviewAssessmentMissing(detail) || detail.Status == task.TaskStatusReview) {
-				if !strings.Contains(key, ":evaluation:") {
+				if !strings.Contains(key, ":evaluation:") && !strings.Contains(key, ":evaluation-v2:") && !strings.Contains(key, ":evaluation-v3:") {
 					key = baseKey + ":evaluation:" + inboxReviewEvidenceDigest(detail)
 					requestID = delegationMessageID(key)
+				} else if strings.Contains(key, ":evaluation:") && !strings.Contains(key, ":evaluation-v2:") && !strings.Contains(key, ":evaluation-v3:") {
+					idx := strings.Index(key, ":evaluation:")
+					key = key[:idx] + ":evaluation-v2:" + inboxReviewEvidenceDigest(detail)
+					requestID = delegationMessageID(key)
+				} else if strings.Contains(key, ":evaluation-v2:") && !strings.Contains(key, ":evaluation-v3:") {
+					idx := strings.Index(key, ":evaluation-v2:")
+					key = key[:idx] + ":evaluation-v3:" + inboxReviewEvidenceDigest(detail)
+					requestID = delegationMessageID(key)
 				} else {
-					return
+					return false
 				}
 			} else {
-				return
+				return false
 			}
 		} else if matched.State == "failed" && strings.Contains(matched.SafeError, "tool permission was denied") && recoverSnapshot {
 			if strings.HasSuffix(key, ":snapshot") {
@@ -257,7 +265,14 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 			}
 			requestID = delegationMessageID(key)
 		} else if (matched.State == "failed" || matched.State == "interrupted") && recoverSnapshot {
-			if strings.Contains(key, ":verifier-correction-v6:") || strings.Contains(key, ":verifier-correction-v5:") || strings.Contains(key, ":source-assessment:") || strings.Contains(key, ":reconcile:") || strings.Contains(key, ":report-provenance:") || strings.Contains(key, ":assessment:") || strings.Contains(key, ":verification-assessment:") || strings.Contains(key, ":visual-assessment:") || strings.Contains(key, ":operational-assessment:") || strings.Contains(key, ":publication-assessment:") || strings.Contains(key, ":ownership-assessment:") || strings.Contains(key, ":manager:") || strings.Contains(key, ":provider-assessment:") || strings.Contains(key, ":evidence:") || strings.Contains(key, ":evaluation:") || strings.Contains(key, ":evaluation-v2:") || strings.Contains(key, ":evaluation-v3:") {
+			if strings.Contains(key, ":provider-recovery:") {
+				if strings.HasSuffix(key, ":provider-recovery:1") && isReviewProviderOutageRecoverable(*matched, time.Now().UTC()) {
+					key = strings.TrimSuffix(key, ":provider-recovery:1") + ":provider-recovery:2"
+					requestID = delegationMessageID(key)
+				} else {
+					return false
+				}
+			} else if strings.Contains(key, ":verifier-correction-v6:") || strings.Contains(key, ":verifier-correction-v5:") || strings.Contains(key, ":source-assessment:") || strings.Contains(key, ":reconcile:") || strings.Contains(key, ":report-provenance:") || strings.Contains(key, ":assessment:") || strings.Contains(key, ":verification-assessment:") || strings.Contains(key, ":visual-assessment:") || strings.Contains(key, ":operational-assessment:") || strings.Contains(key, ":publication-assessment:") || strings.Contains(key, ":ownership-assessment:") || strings.Contains(key, ":manager:") || strings.Contains(key, ":provider-assessment:") || strings.Contains(key, ":evidence:") || strings.Contains(key, ":evaluation:") || strings.Contains(key, ":evaluation-v2:") || strings.Contains(key, ":evaluation-v3:") {
 				if strings.HasSuffix(key, ":retry") {
 					if matched.State == "interrupted" && !strings.HasSuffix(key, ":resume") && !strings.Contains(key, ":reconcile:") {
 						key += ":resume"
@@ -266,8 +281,11 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 						idx := strings.Index(key, ":evaluation-v2:")
 						key = key[:idx] + ":evaluation-v3:" + inboxReviewEvidenceDigest(detail)
 						requestID = delegationMessageID(key)
+					} else if isReviewProviderOutageRecoverable(*matched, time.Now().UTC()) {
+						key += ":provider-recovery:1"
+						requestID = delegationMessageID(key)
 					} else {
-						return
+						return false
 					}
 				} else {
 					key += ":retry"
@@ -278,12 +296,12 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 				requestID = delegationMessageID(key)
 			}
 		} else {
-			return
+			return false
 		}
 	}
 	for _, q := range requests {
 		if q.RequestID == requestID || matchInboxRequestIDOrRetry(q.RequestID, requestID) {
-			return
+			return false
 		}
 	}
 
@@ -311,7 +329,51 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 			s.publishInbox(detail.SourceRoomID)
 		}
 		s.kickInboxRoom(q.RoomID)
+		return true
 	}
+	return false
+}
+
+const reviewProviderRecoveryCooldown = 15 * time.Minute
+
+// isReviewProviderOutageRecoverable bounds delayed recovery past :retry to
+// failed review requests whose SafeError reflects a transient provider or quota
+// outage after a 15-minute cooldown, preserving strict tight-loop caps.
+func isReviewProviderOutageRecoverable(q db.InboxRequest, now time.Time) bool {
+	if q.State != "failed" || !isTransientReviewProviderError(q.SafeError) {
+		return false
+	}
+	ref := q.CreatedAt
+	if q.StartedAt != nil && q.StartedAt.After(ref) {
+		ref = *q.StartedAt
+	}
+	if n := len(q.Steps); n > 0 && q.Steps[n-1].At.After(ref) {
+		ref = q.Steps[n-1].At
+	}
+	return !ref.IsZero() && now.Sub(ref) >= reviewProviderRecoveryCooldown
+}
+
+func isTransientReviewProviderError(safeErr string) bool {
+	trimmed := strings.TrimSpace(safeErr)
+	if trimmed == "" {
+		return false
+	}
+	if isRetryableProviderFailure(trimmed) || isInboxQuotaFailure(trimmed) || strings.Contains(trimmed, inboxReviewProviderWaiting) {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	return strings.Contains(lower, "timed out") || strings.Contains(lower, "usage limit") || strings.Contains(lower, "temporarily unavailable")
+}
+
+func (s *Server) needsPublicationAssessmentRefresh(ctx context.Context, detail *task.TaskDetailResponse, previousContent string) bool {
+	if strings.Contains(previousContent, inboxPublicationReviewPolicy) {
+		return false
+	}
+	if !publicationReviewNeedsRefresh(previousContent, s.missingManagedSourceAdmission(ctx, detail)) {
+		return false
+	}
+	observation := s.inboxReviewPublication(ctx, detail)
+	return observation != nil && observation.Required && !observation.Verified
 }
 
 func (s *Server) sendBusinessFriendlyReviewNotification(ctx context.Context, taskID, title, summary, currentRoomID, sourceRoomID string, attemptNum int, gaps []string, projectName ...string) {

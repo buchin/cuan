@@ -33,6 +33,8 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 			cause, eventType, eventPrefix = "interrupted", task.ActivityVerificationInterruptionRecovery, "interruption-recovery:"
 		} else if task.TransportStoppedVerification(d.LatestAttempt) {
 			cause, eventType, eventPrefix = "provider_transport", task.ActivityVerificationTransportRecovery, "transport-recovery:"
+		} else if task.InspectionReportingFailure(d.LatestAttempt, d.Activities) {
+			cause, eventType, eventPrefix = "reporting_timeout", task.ActivityVerificationReportingRecovery, "reporting-recovery:"
 		} else {
 			return false
 		}
@@ -119,6 +121,10 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 		validationErr = task.ValidateVerificationPreparationRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
 	case "interrupted":
 		validationErr = task.ValidateVerificationInterruptionRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
+	case "provider_transport":
+		validationErr = task.ValidateVerificationTransportRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
+	case "reporting_timeout":
+		validationErr = task.ValidateVerificationReportingRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
 	}
 	if validationErr != nil {
 		return false
@@ -135,6 +141,10 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 		reason = "Preparation recovery: the previous verifier exhausted its cold Composer setup deadline before model execution. The runner now retains owner-scoped locked archives, isolates vendor/auth and reserves verification time. The failed attempt remains historical."
 	case "interrupted":
 		reason = "Interruption recovery: the previous verifier was interrupted during a server restart or lease expiration; its effects remain uncertain and its interrupted attempt remains historical."
+	case "provider_transport":
+		reason = "Transport recovery: the previous verifier hit a transient provider transport failure; its effects remain uncertain and its failure remains historical."
+	case "reporting_timeout":
+		reason = "Reporting recovery: the previous verifier observed repository scope without changes and timed out before emitting its structured inspection report; its incomplete attempt remains historical."
 	}
 	revision := previous.Revision[:start] + string(raw) + previous.Revision[start+end:] + "\n" + reason + " Inspect retained files and previous output before repeating checks. Verify only the original exact source and missing evidence. Do not change implementation, publish, perform external writes, waive original criteria or assume the failed provider performed no actions. For required visual evidence use actual application screenshots, never HTML audit mockups."
 	s.startAuthorizedLaunch(ctx, origin, d, requestID, prior.SourceRequestID, revision)

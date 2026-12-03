@@ -85,6 +85,7 @@ func (s *Server) notifyAssessmentExhausted(ctx context.Context, q db.InboxReques
 	}
 	content := message + "\n\n<!-- " + marker + " -->"
 	msg := newInternalAgentMessage(q.RoomID, q.AgentID, content)
+	msg.ID = delegationMessageID(marker)
 	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
 		s.publishInbox(q.RoomID)
 	}

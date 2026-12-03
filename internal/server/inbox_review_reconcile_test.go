@@ -361,3 +361,69 @@ func TestQueueInboxTaskReview_ChainedEvaluationV2(t *testing.T) {
 	}
 }
 
+func TestQueueInboxTaskReviewProviderOutageRecovery(t *testing.T) {
+	s, d, origin := stalledReviewFixture(t, "failed")
+	ctx := context.Background()
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+
+	baseKey := "task-review:" + d.LatestAttempt.ID
+	digest := inboxReviewEvidenceDigest(d)
+	past := time.Now().UTC().Add(-20 * time.Minute)
+	seedReq := func(key, state, safeErr string, ts time.Time) db.InboxRequest {
+		req := db.InboxRequest{
+			OwnerID:     origin.OwnerID,
+			AgentID:     origin.AgentID,
+			RoomID:      origin.RoomID,
+			RequestID:   delegationMessageID(key),
+			MessageID:   delegationMessageID(key + ":input"),
+			ReplyID:     delegationMessageID(key + ":reply"),
+			PayloadHash: delegationMessageID(key),
+			State:       "queued",
+			CreatedAt:   ts,
+			Deadline:    ts.Add(10 * time.Minute),
+		}
+		if _, _, err := repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{
+			ID:         req.MessageID,
+			RoomID:     req.RoomID,
+			AuthorType: "system",
+			AuthorID:   "cuan_work_review",
+			Content:    "Review [/tasks/" + d.ID + "]\nReview evidence digest: " + digest,
+			CreatedAt:  ts,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		req.State = state
+		req.SafeError = safeErr
+		if err := repo.FinishInboxRequest(ctx, req, nil); err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+
+	reconcileKey := baseKey + ":reconcile:" + digest
+	seedReq(reconcileKey, "failed", "The provider could not reply.", past)
+	retryKey := reconcileKey + ":retry"
+	seedReq(retryKey, "failed", "The provider could not reply.", time.Now().UTC())
+	// Within the 15-minute cooldown, repeated scans must NOT re-queue or claim true.
+	if s.queueInboxTaskReview(ctx, d) {
+		t.Fatal("expected cooldown to suppress immediate provider recovery")
+	}
+	if !isReviewProviderOutageRecoverable(db.InboxRequest{State: "failed", SafeError: "The provider could not reply.", CreatedAt: past}, time.Now().UTC()) {
+		t.Fatal("expected aged transient provider failure to be recoverable")
+	}
+
+	recovery1Key := retryKey + ":provider-recovery:1"
+	req1 := seedReq(recovery1Key, "failed", "The provider could not reply.", past)
+	if bound := s.inboxReviewedTask(ctx, req1); bound == nil || bound.ID != d.ID {
+		t.Fatalf("provider-recovery:1 failed to bind task: %+v", bound)
+	}
+	req2Key := retryKey + ":provider-recovery:2"
+	req2 := seedReq(req2Key, "failed", "The provider could not reply.", past)
+	if bound := s.inboxReviewedTask(ctx, req2); bound == nil || bound.ID != d.ID {
+		t.Fatalf("provider-recovery:2 failed to bind task: %+v", bound)
+	}
+	if s.queueInboxTaskReview(ctx, d) {
+		t.Fatal("expected exhausted provider recovery chain to stop and return false")
+	}
+}
+

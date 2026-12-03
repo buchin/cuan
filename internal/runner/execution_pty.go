@@ -865,10 +865,22 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 // the stall watchdog reads. The final buffer is still returned so completion
 // logging and the no-live-output fallback keep working.
 func (r *Runner) executeCLIHarness(ctx context.Context, attemptID, binPath string, args []string, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
+	return r.executeCLIHarnessWithIdle(ctx, attemptID, binPath, args, workingDir, env, timeout, task.ProgressIdleTimeout(), count)
+}
+
+func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPath string, args []string, workingDir string, env map[string]string, timeout, idleTimeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cmdCtx, binPath, args...)
 	cmd.Dir = workingDir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
 	var envList []string
 	for k, v := range env {
 		envList = append(envList, fmt.Sprintf("%s=%s", k, v))
@@ -876,11 +888,17 @@ func (r *Runner) executeCLIHarness(ctx context.Context, attemptID, binPath strin
 	cmd.Env = append(os.Environ(), envList...)
 
 	var (
-		output   bytes.Buffer
-		streamed int64
-		batch    []string
-		batchMu  sync.Mutex
+		output       bytes.Buffer
+		streamed     int64
+		batch        []string
+		batchMu      sync.Mutex
+		lastProgress atomic.Int64
+		stalled      atomic.Bool
 	)
+	touchProgress := func() {
+		lastProgress.Store(time.Now().UnixNano())
+	}
+	touchProgress()
 	// One flush per contiguous burst keeps the terminal live without one HTTP
 	// round-trip per line, which a chatty harness would otherwise turn into a log
 	// flood. The progress clock advances per batch for the same reason.
@@ -922,12 +940,55 @@ func (r *Runner) executeCLIHarness(ctx context.Context, attemptID, binPath strin
 		return nil, fmt.Errorf("start harness %s: %w", filepath.Base(binPath), err)
 	}
 
+	readDone := make(chan struct{})
+	watchdogDone := make(chan struct{})
+	go func() {
+		defer close(watchdogDone)
+		if idleTimeout <= 0 {
+			return
+		}
+		poll := min(idleTimeout/4, 5*time.Second)
+		if poll < 25*time.Millisecond {
+			poll = 25 * time.Millisecond
+		}
+		ticker := time.NewTicker(poll)
+		defer ticker.Stop()
+		var prevChildCPU uint64
+		var lastChildCheck time.Time
+		for {
+			select {
+			case <-readDone:
+				return
+			case <-cmdCtx.Done():
+				return
+			case <-ticker.C:
+				silent := time.Since(time.Unix(0, lastProgress.Load()))
+				if cmd.Process != nil && silent >= 15*time.Second && time.Since(lastChildCheck) >= 15*time.Second {
+					lastChildCheck = time.Now()
+					childCPU, childCount := descendantCPUTicks(cmd.Process.Pid)
+					if childCount > 0 && childCPU > prevChildCPU {
+						prevChildCPU = childCPU
+						touchProgress()
+						continue
+					}
+					prevChildCPU = childCPU
+				}
+				if silent < idleTimeout {
+					continue
+				}
+				stalled.Store(true)
+				r.streamLogLine(ctx, attemptID, "system", fmt.Sprintf("No new work output for %v; stopping this attempt so saved progress can continue on the next one.", silent.Round(time.Second)))
+				cancel()
+				return
+			}
+		}
+	}()
+
 	reader := bufio.NewReaderSize(cmdStdout, 32*1024)
 	// A slow harness that prints one line a minute must still appear live; the
 	// batch threshold alone would hold it until exit. Tick while reading.
 	flushTicker := time.NewTicker(1200 * time.Millisecond)
 	defer flushTicker.Stop()
-	readDone := make(chan struct{})
 	go func() {
 		for {
 			select {
@@ -944,6 +1005,7 @@ func (r *Runner) executeCLIHarness(ctx context.Context, attemptID, binPath strin
 	for {
 		line, err := reader.ReadString('\n')
 		if line != "" {
+			touchProgress()
 			output.WriteString(line)
 			streamLine(line)
 		}
@@ -955,6 +1017,7 @@ func (r *Runner) executeCLIHarness(ctx context.Context, attemptID, binPath strin
 		}
 	}
 	close(readDone)
+	<-watchdogDone
 	flushBatch()
 
 	waitErr := cmd.Wait()
@@ -967,6 +1030,15 @@ func (r *Runner) executeCLIHarness(ctx context.Context, attemptID, binPath strin
 		}
 	} else if readErr != nil {
 		exitCode = 1
+	}
+	if waitErr != nil && stalled.Load() {
+		return &agent.ExecutionResult{
+			Status:   "STALLED",
+			ExitCode: exitCode,
+			Stdout:   output.String(),
+			Error:    "The agent stopped producing work; saved progress is preserved for the next attempt.",
+			Duration: time.Since(start),
+		}, nil
 	}
 	status := "SUCCESS"
 	if exitCode != 0 {

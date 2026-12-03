@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/buchin/cuan/internal/db"
@@ -115,5 +116,55 @@ func TestAssessmentExhaustedMessageIsPostedOncePerAttempt(t *testing.T) {
 	}
 	if posted != 1 {
 		t.Fatalf("message must be posted once per attempt, got %d", posted)
+	}
+}
+
+func TestAssessmentExhaustedMessageDeterministicIDUnderConcurrency(t *testing.T) {
+	s, _, _, _, _, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	ownerID, err := s.authSvc.OwnerID(ctx)
+	if err != nil || ownerID == "" {
+		t.Fatalf("owner unavailable: %v", err)
+	}
+	roomID := "88888888-8888-4888-8888-888888888889"
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "default", Title: "Exhausted Concurrent"}); err != nil {
+		t.Fatalf("create room: %v", err)
+	}
+	created, err := s.taskSvc.CreateTask(ctx, ownerID, task.CreateTaskRequest{ProjectID: "default", Title: "Concurrent exhausted", SourceRoomID: roomID})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if _, err := s.taskSvc.CreateAttempt(ctx, created.ID, ownerID, task.CreateAttemptRequest{}); err != nil {
+		t.Fatalf("create attempt: %v", err)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil || detail == nil || detail.LatestAttempt == nil {
+		t.Fatalf("detail unavailable: %v", err)
+	}
+	q := db.InboxRequest{RoomID: roomID, AgentID: "agent_cuan"}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.notifyAssessmentExhausted(ctx, q, detail)
+		}()
+	}
+	wg.Wait()
+
+	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatalf("list messages: %v", err)
+	}
+	wantID := delegationMessageID(assessmentExhaustedEventID(created.ID, detail.LatestAttempt.ID))
+	posted := 0
+	for _, m := range messages {
+		if m.ID == wantID || strings.Contains(m.Content, assessmentExhaustedEventID(created.ID, detail.LatestAttempt.ID)) {
+			posted++
+		}
+	}
+	if posted != 1 {
+		t.Fatalf("concurrent notifyAssessmentExhausted posted %d bubbles, want 1", posted)
 	}
 }

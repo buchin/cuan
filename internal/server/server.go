@@ -55,6 +55,7 @@ type Server struct {
 	deployWatchLastErr          sync.Map
 	scopeAuditNext              atomic.Int64
 	inboxDeliveryDiagnosticNext atomic.Int64
+	inboxDeliveryMu             sync.Mutex
 	extensions                  *extensionSDK.Registry
 	crm                         *crmStore
 	broadcastHistory            *broadcastHistoryStore

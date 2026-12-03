@@ -129,3 +129,62 @@ func TestCLIHarnessReportsFailureWithOutput(t *testing.T) {
 		t.Fatalf("partial output must be retained: %q", result.Stdout)
 	}
 }
+
+func TestCLIHarnessStopsHungProcessAsStalled(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	binDir := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeCLI := filepath.Join(binDir, "hung-harness")
+	script := "#!/bin/sh\necho starting-work\nsleep 30\n"
+	if err := os.WriteFile(fakeCLI, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var (
+		mu   sync.Mutex
+		logs []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var payload struct {
+			Logs []struct {
+				Stream string `json:"stream"`
+				Line   string `json:"line"`
+			} `json:"logs"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&payload)
+		mu.Lock()
+		for _, l := range payload.Logs {
+			logs = append(logs, l.Stream+":"+l.Line)
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	r := NewRunner(&config.Config{RunnerID: "fixture-runner", RunnerServerURL: server.URL}, nil)
+
+	var count int64
+	start := time.Now()
+	result, err := r.executeCLIHarnessWithIdle(context.Background(), "attempt_hung", fakeCLI,
+		nil, t.TempDir(), map[string]string{"HOME": home}, 30*time.Second, 250*time.Millisecond, &count)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("executeCLIHarnessWithIdle failed: %v", err)
+	}
+	if result == nil || result.Status != "STALLED" {
+		t.Fatalf("expected STALLED result for hung CLI harness, got %+v", result)
+	}
+	if elapsed >= 5*time.Second {
+		t.Fatalf("expected hung harness to be stopped promptly, took %s", elapsed)
+	}
+	if !strings.Contains(result.Stdout, "starting-work") {
+		t.Fatalf("expected partial stdout preserved, got %q", result.Stdout)
+	}
+	mu.Lock()
+	joined := strings.Join(logs, "\n")
+	mu.Unlock()
+	if !strings.Contains(joined, "No new work output") {
+		t.Fatalf("expected system stall log line, got:\n%s", joined)
+	}
+}

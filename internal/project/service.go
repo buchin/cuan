@@ -19,12 +19,15 @@ import (
 )
 
 type Service struct {
-	accessMu     sync.RWMutex
-	sharedAccess func(context.Context) (string, error)
-	store        Store
-	gitClient    *git.Client
-	authSecret   string
-	baseDir      string
+	accessMu        sync.RWMutex
+	sharedAccess    func(context.Context) (string, error)
+	store           Store
+	gitClient       *git.Client
+	authSecret      string
+	baseDir         string
+	snapshotCacheMu sync.Mutex
+	ancestryCache   map[string]bool
+	fetchMissCache  map[string]time.Time
 }
 
 func NewService(store Store, gitClient *git.Client, authSecret, baseDir string) *Service {
@@ -35,10 +38,12 @@ func NewService(store Store, gitClient *git.Client, authSecret, baseDir string) 
 		baseDir = "data/projects"
 	}
 	return &Service{
-		store:      store,
-		gitClient:  gitClient,
-		authSecret: authSecret,
-		baseDir:    baseDir,
+		store:          store,
+		gitClient:      gitClient,
+		authSecret:     authSecret,
+		baseDir:        baseDir,
+		ancestryCache:  make(map[string]bool),
+		fetchMissCache: make(map[string]time.Time),
 	}
 }
 

@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"log"
 	"os"
@@ -130,6 +131,10 @@ func containsAnyFold(text string, needles []string) bool {
 // remote, not the local checkout: a checkout can be behind by an arbitrary
 // number of pushes.
 func gitRemoteBranchHead(ctx context.Context, repoDir, branch string) (string, error) {
+	return gitRemoteBranchHeadWithToken(ctx, repoDir, branch, "")
+}
+
+func gitRemoteBranchHeadWithToken(ctx context.Context, repoDir, branch, token string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, deployBranchWatchTimeout)
 	defer cancel()
 
@@ -137,6 +142,14 @@ func gitRemoteBranchHead(ctx context.Context, repoDir, branch string) (string, e
 	cmd := exec.CommandContext(ctx, "git", "ls-remote", "origin", ref)
 	cmd.Dir = repoDir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	if token = strings.TrimSpace(token); token != "" {
+		cmd.Env = append(
+			cmd.Env,
+			"GIT_CONFIG_COUNT=1",
+			"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
+			"GIT_CONFIG_VALUE_0=Authorization: Basic "+base64.StdEncoding.EncodeToString([]byte("x-access-token:"+token)),
+		)
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -326,7 +339,11 @@ func (s *Server) reconcileDeployBranches(ctx context.Context) {
 			continue
 		}
 
-		head, err := gitRemoteBranchHead(ctx, repoDir, branch)
+		var token string
+		if s.projectSvc != nil {
+			token, _ = s.projectSvc.RepositoryToken(ctx, proj.ID)
+		}
+		head, err := gitRemoteBranchHeadWithToken(ctx, repoDir, branch, token)
 		if err != nil {
 			s.noteDeployWatchError(proj.ID, err, time.Now().UTC())
 			continue

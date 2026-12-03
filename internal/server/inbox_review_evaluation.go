@@ -125,6 +125,8 @@ func (s *Server) inboxReviewedTask(ctx context.Context, q db.InboxRequest) *task
 			"",
 			":resume",
 			":retry",
+			":retry:provider-recovery:1",
+			":retry:provider-recovery:2",
 			":retry:resume",
 			":resume:retry",
 			":retry:resume:retry",
