@@ -253,8 +253,22 @@ func verifySourceRepository(parent context.Context, root, commit string) error {
 	return nil
 }
 func verificationDeadline(existing, started time.Time, enabled bool) time.Time {
-	if enabled && started.Add(25*time.Minute).Before(existing) {
-		return started.Add(25 * time.Minute)
+	if enabled && started.Add(verificationBudget()).Before(existing) {
+		return started.Add(verificationBudget())
 	}
 	return existing
+}
+
+// verificationBudget caps a read-only verification attempt. It was a flat 25
+// minutes, and every observed failure stopped at 24.5 minutes: successful
+// verifications averaged 8 minutes but reached 24.1, so the ceiling was below
+// what a real project check plus a browser fixture needs on a shared host.
+// CUAN_VERIFICATION_TIMEOUT raises it deliberately.
+func verificationBudget() time.Duration {
+	if value := strings.TrimSpace(os.Getenv("CUAN_VERIFICATION_TIMEOUT")); value != "" {
+		if parsed, err := time.ParseDuration(value); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return 45 * time.Minute
 }

@@ -15,8 +15,8 @@ func TestClaimDeadlineMatchesVerificationExecutionAndReaper(t *testing.T) {
 		cap            time.Duration
 	}{
 		{"ordinary", "", 0},
-		{"live", task.LiveInspectionMarker + `{}`, 25 * time.Minute},
-		{"verification", task.VerificationIntentMarker + `{}`, 25 * time.Minute},
+		{"live", task.LiveInspectionMarker + `{}`, 45 * time.Minute},
+		{"verification", task.VerificationIntentMarker + `{}`, 45 * time.Minute},
 		{"finalizer", task.VerificationIntentMarker + `{"finalize_attempt_id":"source"}`, 30 * time.Second},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
