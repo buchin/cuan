@@ -188,8 +188,9 @@ func (s *Server) handleGitHubOAuthCallback(w http.ResponseWriter, r *http.Reques
 		redirect("failed")
 		return
 	}
+	scopes, _ := api.TokenScopes(r.Context(), result.Token)
 	githubConnectionMu.Lock()
-	err = git.SaveConnection(path, s.cfg.AuthSecret, result.Token, account)
+	err = git.SaveConnectionWithScopes(path, s.cfg.AuthSecret, result.Token, account, scopes)
 	githubConnectionMu.Unlock()
 	if err != nil {
 		redirect("failed")

@@ -1,0 +1,100 @@
+package diagnostics
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestCreateGitHubIssueMCPUsesSavedConnection(t *testing.T) {
+	var calls int
+	var received map[string]string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/integrations/github/issues" || r.Header.Get("Authorization") != "Bearer owner_fixture" {
+			t.Error("wrong issue request")
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &received)
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"issue":{"number":9,"html_url":"https://github.com/kakilangit/shokirei/issues/9"},"issue_scope":"granted"}`))
+	}))
+	defer api.Close()
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: api.URL, AuthToken: "owner_fixture", HTTPClient: api.Client()}
+	t.Cleanup(func() { globalCuanClient = previous })
+
+	var out, errs bytes.Buffer
+	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_github_issue","arguments":{"owner":"kakilangit","repo":"shokirei","title":"Thanks for the app","body":"Two notes"}}}` + "\n"
+	if code := RunMCP(strings.NewReader(request), &out, &errs); code != 0 {
+		t.Fatal(code, errs.String())
+	}
+	if calls != 1 {
+		t.Fatalf("unexpected request count %d", calls)
+	}
+	if received["owner"] != "kakilangit" || received["repo"] != "shokirei" || received["title"] != "Thanks for the app" || received["body"] != "Two notes" {
+		t.Fatalf("wrong forwarded arguments %+v", received)
+	}
+	if !strings.Contains(out.String(), "issues/9") || strings.Contains(out.String()+errs.String(), "owner_fixture") {
+		t.Fatal("issue result missing or owner token leaked")
+	}
+}
+
+func TestCreateGitHubIssueMCPPermissionError(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"error":"the saved GitHub connection cannot create issues on this repository; reconnect GitHub with repo (or public_repo) scope"}`))
+	}))
+	defer api.Close()
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: api.URL, AuthToken: "owner_fixture", HTTPClient: api.Client()}
+	t.Cleanup(func() { globalCuanClient = previous })
+
+	var out, errs bytes.Buffer
+	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_github_issue","arguments":{"owner":"someone","repo":"project","title":"Hello"}}}` + "\n"
+	if code := RunMCP(strings.NewReader(request), &out, &errs); code != 0 {
+		t.Fatal(code, errs.String())
+	}
+	if !strings.Contains(out.String(), `"isError":true`) || !strings.Contains(out.String(), "cannot create issues") {
+		t.Fatal("permission failure did not surface a clear message")
+	}
+}
+
+func TestCreateGitHubIssueMCPRequiresTarget(t *testing.T) {
+	var calls int
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
+	defer api.Close()
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: api.URL, AuthToken: "owner_fixture", HTTPClient: api.Client()}
+	t.Cleanup(func() { globalCuanClient = previous })
+
+	var out, errs bytes.Buffer
+	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_github_issue","arguments":{"owner":"owner","repo":"repo"}}}` + "\n"
+	if code := RunMCP(strings.NewReader(request), &out, &errs); code != 0 {
+		t.Fatal(code, errs.String())
+	}
+	if calls != 0 || !strings.Contains(out.String(), `"isError":true`) {
+		t.Fatal("missing title should be rejected before any request")
+	}
+}
+
+func TestCreateGitHubIssueRejectedForBoundTaskSession(t *testing.T) {
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "/tmp/not-read-by-this-test")
+	var calls int
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
+	defer api.Close()
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: api.URL, AuthToken: "owner_fixture", HTTPClient: api.Client()}
+	t.Cleanup(func() { globalCuanClient = previous })
+
+	if _, err := globalCuanClient.CreateGitHubIssue(t.Context(), "owner", "repo", "title", ""); err == nil {
+		t.Fatal("bound task session created an issue as Owner")
+	}
+	if calls != 0 {
+		t.Fatal("bound task session reached the owner API")
+	}
+}

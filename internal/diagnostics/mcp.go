@@ -42,6 +42,21 @@ type mcpToolDefinition struct {
 // Registered tools available over MCP
 var nativeMCPTools = []mcpToolDefinition{
 	{Name: "get_github_connection", Description: "Read the saved Cuan GitHub connection through the Owner API or this session's exact task capability. Does not read host gh credentials, expose tokens, change sign-in or prove repository permission. No IDs or credentials are accepted.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
+	{
+		Name:        "create_github_issue",
+		Description: "Create a GitHub issue on any repository the saved Cuan GitHub connection can reach, including public repositories the owner does not administer. Uses the stored Cuan connection only; never accepts a token or host gh credentials. Confirm the exact target, title and body with the user before calling.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"owner": map[string]any{"type": "string", "description": "Repository owner or organization login"},
+				"repo":  map[string]any{"type": "string", "description": "Repository name"},
+				"title": map[string]any{"type": "string", "description": "Issue title"},
+				"body":  map[string]any{"type": "string", "description": "Optional issue body in GitHub markdown"},
+			},
+			"required":             []string{"owner", "repo", "title"},
+			"additionalProperties": false,
+		},
+	},
 	{Name: "list_provider_accounts", Description: "Read connected AI account readiness, cooldown and fallback policy through the authenticated Cuan API; no credential contents or native paths.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}},
 	{Name: "get_provider_account_usage", Description: "Read provider model capacity evidence for an owned account without changing routing policy.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"account_id": map[string]any{"type": "string"}}, "required": []string{"account_id"}}},
 	{
@@ -1090,7 +1105,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			filtered := make([]mcpToolDefinition, 0, len(nativeMCPTools))
 			for _, tool := range nativeMCPTools {
 				switch tool.Name {
-				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task":
+				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task", "create_github_issue":
 					continue
 				}
 				filtered = append(filtered, tool)
@@ -1201,6 +1216,16 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 				toolErr = fmt.Errorf("GitHub connection inspection accepts no IDs or credentials")
 			} else {
 				toolResult, toolErr = GetCuanClient().GitHubConnection(ctx)
+			}
+		case "create_github_issue":
+			owner, _ := callParams.Arguments["owner"].(string)
+			repo, _ := callParams.Arguments["repo"].(string)
+			title, _ := callParams.Arguments["title"].(string)
+			body, _ := callParams.Arguments["body"].(string)
+			if strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" || strings.TrimSpace(title) == "" {
+				toolErr = fmt.Errorf("owner, repo and title are required to create a GitHub issue")
+			} else {
+				toolResult, toolErr = GetCuanClient().CreateGitHubIssue(ctx, owner, repo, title, body)
 			}
 		case "get_provider_account_usage":
 			id, _ := callParams.Arguments["account_id"].(string)
