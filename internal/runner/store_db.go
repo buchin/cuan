@@ -216,7 +216,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 
 	canClaimCode := activeCode == 0
 	canClaimOps := activeOps == 0
-	canClaimRead := activeRead < 4
+	canClaimRead := activeRead < task.MaxObservationSlots()
 
 	if len(availableLanes) > 0 && len(availableLanes[0]) > 0 {
 		requested := make(map[string]bool)

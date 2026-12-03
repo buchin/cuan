@@ -546,7 +546,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	if !hasOps {
 		availableLanes = append(availableLanes, task.ExecutionCategoryOps)
 	}
-	if readCount < 4 {
+	if readCount < task.MaxObservationSlots() {
 		availableLanes = append(availableLanes, task.ExecutionCategoryReadOnly)
 	}
 	prefTaskID := r.preferredTaskForLanesLocked(availableLanes)

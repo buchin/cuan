@@ -160,7 +160,7 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 
 	canClaimCode := activeCodeCount == 0
 	canClaimOps := activeOpsCount == 0
-	canClaimRead := activeReadCount < 4
+	canClaimRead := activeReadCount < task.MaxObservationSlots()
 
 	// If caller specified availableLanes, filter by that
 	if len(availableLanes) > 0 && len(availableLanes[0]) > 0 {
