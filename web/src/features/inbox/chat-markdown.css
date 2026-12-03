@@ -1,4 +1,8 @@
 .chat-markdown { overflow-wrap: anywhere; }
+/* Technical details stay scannable; break only long tokens, not words. */
+.chat-technical-note .chat-markdown { overflow-wrap: break-word; }
+.chat-technical-note .chat-markdown > :first-child { margin-top: 0; }
+.chat-technical-note .chat-markdown > :last-child { margin-bottom: 0; }
 .chat-markdown > :first-child { margin-top: 0; }
 .chat-markdown > :last-child { margin-bottom: 0; }
 .chat-markdown p, .chat-markdown ul, .chat-markdown ol,

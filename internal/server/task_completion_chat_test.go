@@ -401,14 +401,14 @@ Balas "Setuju (pakai gambar)", "Setuju (text-only)", atau sertakan revisi sebelu
 	exitZero := 0
 	now := time.Now().UTC()
 	att := &task.TaskAttempt{
-		ID:        db.GenerateUUID(),
-		TaskID:    created.ID,
-		RunnerID:  "runner-01",
-		AgentName: "agent_cuan",
-		Status:    task.AttemptStatusSucceeded,
-		ExitCode:  &exitZero,
-		CreatedAt: now,
-		StartedAt: &now,
+		ID:         db.GenerateUUID(),
+		TaskID:     created.ID,
+		RunnerID:   "runner-01",
+		AgentName:  "agent_cuan",
+		Status:     task.AttemptStatusSucceeded,
+		ExitCode:   &exitZero,
+		CreatedAt:  now,
+		StartedAt:  &now,
 		FinishedAt: &now,
 	}
 	if err := taskStore.CreateAttempt(ctx, att); err != nil {
@@ -792,6 +792,47 @@ func TestPostTaskCompletionMessage_PostsAfterHeldPublicationNotice(t *testing.T)
 	last := msgs[len(msgs)-1]
 	if !strings.Contains(last.Content, "sudah aktif berjalan di produksi") {
 		t.Fatalf("expected final message to confirm live production status, got: %s", last.Content)
+	}
+}
+
+func TestFormatTaskCompletionForInbox_CollapsibleTechnicalDetails(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	d := &task.TaskDetailResponse{Task: task.Task{
+		ID:           "task-details",
+		Title:        "Audit Optimasi & Paginasi Tool cuan-inspect",
+		Summary:      "Audit read-only selesai: temuan utama sudah tersusun rapi.",
+		CompleteNote: "Verifikasi lengkap pada commit " + commit + ".",
+		CommitSHA:    commit,
+		TestSummary:  "go test ./internal/server/... (exit 0)\nnpm run typecheck (exit 0)",
+		DiffSummary:  "internal/server/task_completion_chat.go | 20 +\nweb/src/features/inbox/ChatTechnicalDetails.tsx | 60 +",
+	}}
+
+	out := formatTaskCompletionForInbox(d, false)
+	if strings.Contains(out, "### Bukti Verifikasi") {
+		t.Fatalf("completion message must not dump the raw verification heading, got:\n%s", out)
+	}
+	summaryAt := strings.Index(out, "Audit read-only selesai: temuan utama sudah tersusun rapi.")
+	fenceAt := strings.Index(out, "```cuan-details")
+	if summaryAt < 0 || fenceAt < 0 || summaryAt > fenceAt {
+		t.Fatalf("result summary must appear above the technical details fence, got:\n%s", out)
+	}
+	raw := out[fenceAt+len("```cuan-details\n"):]
+	end := strings.Index(raw, "\n```")
+	if end < 0 {
+		t.Fatalf("technical details fence must be closed, got:\n%s", out)
+	}
+	var payload chatTechnicalDetailsPayload
+	if err := json.Unmarshal([]byte(raw[:end]), &payload); err != nil {
+		t.Fatalf("technical details payload must be structured JSON: %v\n%s", err, raw[:end])
+	}
+	if payload.Commit != commit {
+		t.Fatalf("expected full commit in payload, got %q", payload.Commit)
+	}
+	if len(payload.Checks) != 2 || len(payload.Files) != 2 {
+		t.Fatalf("expected two checks and two files, got checks=%v files=%v", payload.Checks, payload.Files)
+	}
+	if !strings.Contains(payload.Note, "Verifikasi lengkap") {
+		t.Fatalf("expected verification note to stay available in the collapsed payload, got %q", payload.Note)
 	}
 }
 
