@@ -976,6 +976,21 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			rejectionReason = reason
 			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			finishTrace(true)
+			// A review that was given images may legitimately answer "I will inspect
+			// them now" instead of a verdict. Format repair is contractually
+			// tool-free, so it cannot look at those images and can only restate the
+			// missing verdict — which is what turned into a permanent "blocked".
+			// Re-run the review itself, with its images, and require the verdict.
+			if snapshotReview && len(attachmentPaths) > 0 {
+				if step != nil {
+					step("response_recovery", "The review reply carried no verdict. Re-running the review with its delivered images and requiring one schema object.")
+				}
+				redoCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
+				redoSafe := false
+				output, err := s.executeInboxCLIWithSafety(redoCtx, name, harness, prompt+"\n\nReview retry: the previous reply contained no verdict and no inspection result. Inspect the delivered images now and return exactly one JSON object for the review schema. Do not announce a future step.", home, workspace, step, &redoSafe, attachmentPaths...)
+				runtime.unsafeTool = runtime.unsafeTool || !redoSafe
+				return output, err
+			}
 			if step != nil {
 				step("response_recovery", "Repairing the completed reply's format without repeating investigation or applying the rejected response.")
 			}
@@ -1081,6 +1096,15 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if failMsg != "" && (coordinator || snapshotReview) && !alreadyRepaired && !directCoordinator && !regenerate && ctx.Err() == nil && len(output) <= 40000 {
 		rejectionReason = "coordinator_invalid"
 		traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
+		// Same rule as the runtime path: a review holding delivered images needs
+		// the images to be inspected, and format repair cannot inspect them.
+		if snapshotReview && len(attachmentPaths) > 0 {
+			if step != nil {
+				step("response_recovery", "The review reply carried no verdict. Re-running the review with its delivered images and requiring one schema object.")
+			}
+			redoCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
+			return s.executeInboxCLIWithSafety(redoCtx, name, harness, prompt+"\n\nReview retry: the previous reply contained no verdict and no inspection result. Inspect the delivered images now and return exactly one JSON object for the review schema. Do not announce a future step.", home, workspace, step, retrySafe, attachmentPaths...)
+		}
 		if step != nil {
 			step("response_recovery", "Repairing the completed reply's format without repeating investigation or applying the rejected response.")
 		}

@@ -60,7 +60,12 @@ func guardrailHelperProcess(t *testing.T) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=TestAgentGuardrailHelperProcess")
 	cmd.Env = append(os.Environ(), "CUAN_GUARDRAIL_HELPER=1")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// The guardrail kills the helper's whole process group. A new session keeps
+	// that group unambiguously private: with only Setpgid the helper could share
+	// the test binary's group on Linux, and the guardrail's kill then tore down
+	// the parent test process's subprocess plumbing. Tests that ran afterwards
+	// saw empty child output and failed on hosts where this ran first.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
