@@ -10,7 +10,7 @@ export function withoutTaskLaunchAcknowledgement(body: string, hasTask: boolean,
  * so the summary isn't repeated verbatim above the TaskCompletionCard.
  */
 export function withoutDuplicateTaskSummary(body: string, hasTask: boolean, outgoing = false) {
-  if (!hasTask || outgoing) return body
+  if (!hasTask || outgoing || body.includes('```cuan-approval')) return body
 
   const introPatterns = [
     /^Hasil pekerjaan memenuhi kriteria(?: yang disepakati)?\.?/i,
@@ -19,6 +19,7 @@ export function withoutDuplicateTaskSummary(body: string, hasTask: boolean, outg
     /^Hasil pekerjaan sudah ditinjau\.?/i,
     /^Pekerjaan ditandai selesai\.?/i,
     /^Pekerjaan telah berhasil diselesaikan(?: dan diverifikasi)?\.?/i,
+    /^Pekerjaan\s+(?:\*\*[^*\n]+\*\*\s+)?telah\s+selesai/i,
     /^The work has been completed and verified\.?/i,
     /^The result has been accepted and verified\.?/i,
     /^Work is completed\.?/i,

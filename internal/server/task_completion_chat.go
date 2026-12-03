@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -465,12 +466,42 @@ func generatePostInvestigationApprovalPlan(d *task.TaskDetailResponse) inboxAppr
 	}
 }
 
+var (
+	commitPhrase40HexRe  = regexp.MustCompile(`(?i)\s*(?:\(\s*)?(?:pada|di|at|on)?\s*commit\s+[0-9a-f]{40}(?:\s*\))?`)
+	standalone40HexRe    = regexp.MustCompile(`(?i)\b[0-9a-f]{40}\b`)
+	fileListSentenceRe   = regexp.MustCompile(`(?im)(?:^|\s)(?:file yang (?:diperiksa|diubah)|daftar file|files? (?:inspected|changed|modified)|changed files)\s*:\s*[^\n]*(?:internal/|web/|migrations/|cmd/|pkg/|docs/|scripts/|\.(?:go|tsx?|mjs|sql))[^\n]*\.?`)
+	bulletRepoFileLineRe = regexp.MustCompile(`(?im)^\s*[-*]\s+` + "`?" + `(?:internal|web|migrations|cmd|pkg|docs|scripts)/[^\n]+$`)
+	gitStatusCleanNoteRe = regexp.MustCompile(`(?i)\s*\(\s*git status bersih\s*\)`)
+	sessionArtifactRefRe = regexp.MustCompile(`(?i)\s*\(\s*(?:saved in|audit in)[^)]*session:[^)]*\)`)
+	multiSpaceRe         = regexp.MustCompile(`[ \t]{2,}`)
+	spaceBeforePunctRe   = regexp.MustCompile(`\s+([.,;:])`)
+)
+
+// sanitizeTaskChatSummary strips raw 40-character commit hashes, internal file-path
+// lists, and terminal/session noise from chat-facing completion summaries while
+// leaving full verification evidence intact on the task detail page.
+func sanitizeTaskChatSummary(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return ""
+	}
+	cleaned = commitPhrase40HexRe.ReplaceAllString(cleaned, "")
+	cleaned = standalone40HexRe.ReplaceAllString(cleaned, "")
+	cleaned = fileListSentenceRe.ReplaceAllString(cleaned, "")
+	cleaned = bulletRepoFileLineRe.ReplaceAllString(cleaned, "")
+	cleaned = gitStatusCleanNoteRe.ReplaceAllString(cleaned, "")
+	cleaned = sessionArtifactRefRe.ReplaceAllString(cleaned, "")
+	cleaned = spaceBeforePunctRe.ReplaceAllString(cleaned, "$1")
+	cleaned = multiSpaceRe.ReplaceAllString(cleaned, " ")
+	cleaned = multiNewlineRe.ReplaceAllString(cleaned, "\n\n")
+	return strings.TrimSpace(cleaned)
+}
+
 func formatPostInvestigationProposalForInbox(d *task.TaskDetailResponse) string {
 	if d == nil {
 		return ""
 	}
-	summary := strings.TrimSpace(d.Summary)
-	completeNote := strings.TrimSpace(d.CompleteNote)
+	summary := sanitizeTaskChatSummary(d.Summary)
 	title := strings.TrimSpace(d.Title)
 
 	var sb strings.Builder
@@ -483,12 +514,6 @@ func formatPostInvestigationProposalForInbox(d *task.TaskDetailResponse) string 
 	if summary != "" {
 		sb.WriteString("### Ringkasan Hasil\n")
 		sb.WriteString(summary)
-		sb.WriteString("\n\n")
-	}
-
-	if completeNote != "" && completeNote != summary {
-		sb.WriteString("### Bukti Verifikasi\n")
-		sb.WriteString(completeNote)
 		sb.WriteString("\n\n")
 	}
 
@@ -547,15 +572,12 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 		}
 	}
 	if summary != "" {
-		sb.WriteString("### Ringkasan Hasil\n")
-		sb.WriteString(summary)
-		sb.WriteString("\n\n")
-	}
-	completeNote := strings.TrimSpace(d.CompleteNote)
-	if completeNote != "" && completeNote != summary {
-		sb.WriteString("### Bukti Verifikasi\n")
-		sb.WriteString(completeNote)
-		sb.WriteString("\n\n")
+		cleanSummary := sanitizeTaskChatSummary(summary)
+		if cleanSummary != "" {
+			sb.WriteString("### Ringkasan Hasil\n")
+			sb.WriteString(cleanSummary)
+			sb.WriteString("\n\n")
+		}
 	}
 	sb.WriteString(fmt.Sprintf("[Lihat rincian pekerjaan](/tasks/%s)", d.ID))
 	return strings.TrimSpace(sb.String())

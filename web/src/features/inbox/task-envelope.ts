@@ -19,13 +19,21 @@ export interface ParsedEnvelopeResult {
 export function sanitizeJargon(text: string): string {
   if (!text) return ''
   let cleaned = text
+  cleaned = cleaned.replace(/\s*(?:\(\s*)?(?:pada|di|at|on)?\s*commit\s+[0-9a-f]{40}(?:\s*\))?/gi, '')
+  cleaned = cleaned.replace(/\b[0-9a-f]{40}\b/gi, '')
+  cleaned = cleaned.replace(/(?:^|\s)(?:file yang (?:diperiksa|diubah)|daftar file|files? (?:inspected|changed|modified)|changed files)\s*:\s*[^\n]*(?:internal\/|web\/|migrations\/|cmd\/|pkg\/|docs\/|scripts\/|\.(?:go|tsx?|mjs|sql))[^\n]*\.?/gim, '')
+  cleaned = cleaned.replace(/^\s*[-*]\s+`?(?:internal|web|migrations|cmd|pkg|docs|scripts)\/[^\n]+$/gim, '')
+  cleaned = cleaned.replace(/\s*\(\s*git status bersih\s*\)/gi, '')
+  cleaned = cleaned.replace(/\s*\(\s*(?:saved in|audit in)[^)]*session:[^)]*\)/gi, '')
   cleaned = cleaned.replace(/\b(?:runner\s+)?heartbeat\s+lost\b/gi, 'koneksi terputus')
   cleaned = cleaned.replace(/\b(?:and\s+)?lease\s+expired\b/gi, 'waktu sesi habis')
   cleaned = cleaned.replace(/\battempt\s*(?:#?\s*\d+)?\b/gi, '')
   cleaned = cleaned.replace(/\bdefinition\s+of\s+done\b/gi, '')
   cleaned = cleaned.replace(/\bdefinition-of-done\b/gi, '')
   cleaned = cleaned.replace(/\bdod\b/gi, '')
-  cleaned = cleaned.replace(/\s{2,}/g, ' ').trim()
+  cleaned = cleaned.replace(/\s+([.,;:])/g, '$1')
+  cleaned = cleaned.replace(/[ \t]{2,}/g, ' ')
+  cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim()
   return cleaned
 }
 
