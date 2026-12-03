@@ -79,7 +79,9 @@ func TestExecuteWithBrainsLeasesSubscriptionCommandCodeBrain(t *testing.T) {
 	}
 	// The argv lands on the second line; pad with spaces so a leading flag matches.
 	joined := " " + strings.Join(strings.Fields(content), " ") + " "
-	for _, required := range []string{" -p ", " --yolo ", " --output-format text "} {
+	// See commandcode_brain_execution_test.go: the event stream keeps the task
+	// terminal live instead of printing everything at exit.
+	for _, required := range []string{" -p ", " --yolo ", " --output-format json "} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("brain turn did not use the headless contract (%s missing): %s", required, content)
 		}

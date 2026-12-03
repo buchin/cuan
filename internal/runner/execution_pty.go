@@ -755,7 +755,14 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 		// Without -p it refuses outright ("Interactive mode requires a TTY
 		// terminal") and the attempt is burned before doing any work. Yolo must
 		// be passed explicitly: --permission-mode yolo still blocks writes.
-		args := []string{"-p", prompt, "--output-format", "text", "--no-session", "--trust", "--yolo", "--tools-all", "--add-dir", workingDir}
+		//
+		// The output format decides whether the task terminal shows work at all.
+		// "text" prints one blob when the run finishes, so a long attempt showed
+		// nothing until the very end and the terminal looked dead. "json" is an
+		// NDJSON event stream: text_delta as the model writes, tool events as it
+		// acts, turn boundaries, and a final result line. Verified against
+		// commandcode 1.94.0.
+		args := []string{"-p", prompt, "--output-format", "json", "--no-session", "--trust", "--yolo", "--tools-all", "--add-dir", workingDir}
 		if model := brain.ExecutionModelID(); model != "" && model != "commandcode-default" && model != "default" {
 			args = append(args, "-m", model)
 		}
@@ -910,12 +917,14 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	cmd.Env = append(os.Environ(), envList...)
 
 	var (
-		output       bytes.Buffer
-		streamed     int64
-		batch        []string
-		batchMu      sync.Mutex
-		lastProgress atomic.Int64
-		stalled      atomic.Bool
+		output        bytes.Buffer
+		assistantText strings.Builder
+		readableLog   strings.Builder
+		streamed      int64
+		batch         []string
+		batchMu       sync.Mutex
+		lastProgress  atomic.Int64
+		stalled       atomic.Bool
 	)
 	touchProgress := func() {
 		lastProgress.Store(time.Now().UnixNano())
@@ -926,7 +935,16 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	// flood. The progress clock advances per batch for the same reason.
 	flushBatch := func() {
 		batchMu.Lock()
-		pending := batch
+		// Assistant text is emitted between events, so the flush order keeps the
+		// stream readable: prose first, then the activity that followed it.
+		var pending []string
+		if assistantText.Len() > 0 {
+			if text := strings.TrimSpace(assistantText.String()); text != "" {
+				pending = append(pending, text)
+			}
+			assistantText.Reset()
+		}
+		pending = append(pending, batch...)
 		batch = nil
 		batchMu.Unlock()
 		if len(pending) == 0 {
@@ -941,7 +959,26 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 		if strings.TrimSpace(line) == "" {
 			return
 		}
+		// A harness may emit a machine event stream (CommandCode's
+		// --output-format json). Persist the readable projection, never raw JSON.
+		rendered, streamedText := renderHarnessStreamLine(line)
+		if streamedText {
+			// Assistant text usually arrives one delta per token. Persisting each
+			// delta as its own log line would flood the terminal, so accumulate
+			// them and keep the buffer truthful for the completion fallback.
+			batchMu.Lock()
+			assistantText.WriteString(rendered)
+			readableLog.WriteString(rendered)
+			batchMu.Unlock()
+			atomic.AddInt64(&streamed, 1)
+			return
+		}
+		line = rendered
+		if strings.TrimSpace(line) == "" {
+			return
+		}
 		batchMu.Lock()
+		readableLog.WriteString(line + "\n")
 		batch = append(batch, line)
 		size := len(batch)
 		batchMu.Unlock()
@@ -1047,6 +1084,13 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	flushBatch()
 
 	waitErr := cmd.Wait()
+	// A machine event stream is not a result the caller can read: return the
+	// readable projection so completion logging and the no-live-output fallback
+	// never dump raw NDJSON into the task or the report.
+	stdoutText := output.String()
+	if readable := strings.TrimSpace(readableLog.String()); readable != "" {
+		stdoutText = readable
+	}
 	exitCode := 0
 	if waitErr != nil {
 		if exitErr, ok := waitErr.(*exec.ExitError); ok {
@@ -1061,7 +1105,7 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 		return &agent.ExecutionResult{
 			Status:   "STALLED",
 			ExitCode: exitCode,
-			Stdout:   output.String(),
+			Stdout:   stdoutText,
 			Error:    "The agent stopped producing work; saved progress is preserved for the next attempt.",
 			Duration: time.Since(start),
 		}, nil
@@ -1070,7 +1114,7 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 		return &agent.ExecutionResult{
 			Status:   "FAILED",
 			ExitCode: exitCode,
-			Stdout:   output.String(),
+			Stdout:   stdoutText,
 			Error:    AgentMemoryGuardrailFailure(detail),
 			Duration: time.Since(start),
 		}, nil
@@ -1089,7 +1133,7 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	return &agent.ExecutionResult{
 		Status:   status,
 		ExitCode: exitCode,
-		Stdout:   output.String(),
+		Stdout:   stdoutText,
 		Duration: time.Since(start),
 	}, nil
 }
