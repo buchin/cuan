@@ -18,11 +18,11 @@ const extraContacts=[
   {id:'c-kisworo',conversation_id:'c-kisworo',name:'kisworo izar',type:'customer',email:'kisworo@example.test',unread_count:0,status:'offline',last_message:'Customer reply draft: Halo sob! Akses...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1,resolved:false},
   {id:'c-azizoke',conversation_id:'c-azizoke',name:'azizoke 2022-05-30 09:30:43',type:'customer',email:'azizoke@example.test',unread_count:0,status:'offline',last_message:'Email lama kenapa sob',updated_at:now,task_count:0,active_tasks:0},
   {id:'c-anon',conversation_id:'c-anon',name:'Visitor #3f8a91',type:'customer',email:'',unread_count:0,status:'offline',last_message:'Tanya produk kak',updated_at:now,task_count:0,active_tasks:0},
-  {id:'c-agent',conversation_id:'c-agent',name:'Penyederhanaan Timeline Task Chat',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Termasuk posisi judul task lain sejajar itu...',updated_at:now,task_count:1,active_tasks:1,active_substage:'Checking result'},
+  {id:'c-agent',conversation_id:'c-agent',name:'Penyederhanaan Timeline Task Chat',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',project_id:'proj-cuan',project_name:'cuan',last_message:'Termasuk posisi judul task lain sejajar itu...',updated_at:now,task_count:1,active_tasks:1,active_substage:'Checking result'},
   {id:'c-qa-isolated',conversation_id:'c-qa-isolated',name:'QA Isolated Test Room',type:'agent',agent_id:'agent_cuan',avatar:'🤖',actor_type:'task_session',actor_handle:'@qa',created_by_task_id:'work',unread_count:0,status:'online',last_message:'Halo @cuan, uji percakapan terisolasi.',updated_at:now,task_count:0,active_tasks:0},
   {id:'c-pub-held',conversation_id:'c-pub-held',name:'@cuan',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Perubahan sudah lolos pemeriksaan, tetapi proses penayangannya masih tertahan.',updated_at:now,task_count:1,active_tasks:0,review_tasks:1},
   {id:'c-review',conversation_id:'c-review',name:'Peringatan Kapasitas Server',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Hasil optimasi selesai diperiksa.',updated_at:now,task_count:1,active_tasks:0,review_tasks:1},
-  {id:'c-queued',conversation_id:'c-queued',name:'Pindahkan Tombol New Work',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'The work is queued waiting for the active project task to complete.',updated_at:now,task_count:1,queued_tasks:1,active_tasks:0},
+  {id:'c-queued',conversation_id:'c-queued',name:'Pindahkan Tombol New Work',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',project_id:'proj-cuan',project_name:'cuan',last_message:'The work is queued waiting for the active project task to complete.',updated_at:now,task_count:1,queued_tasks:1,active_tasks:0},
   {id:'c-queued-review',conversation_id:'c-queued-review',name:'Perbaiki Validasi Respons Review',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Pekerjaan masuk dalam antrean',updated_at:now,task_count:2,queued_tasks:1,review_tasks:1,active_tasks:0,active_substage:'Queued'},
   {id:'c-sys1',conversation_id:'c-sys1',name:'Rotasi Dinamis Kata Status Kerja Asisten',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',resolved:true,only_system_notices:true,last_message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
   {id:'c-sys2',conversation_id:'c-sys2',name:'Penyelarasan Desain UI Chat Reference',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',resolved:true,only_system_notices:true,last_message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
@@ -189,7 +189,7 @@ function Scene(){
   if(location.pathname.startsWith('/studio')){
     return React.createElement('div',{className:'h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background'},React.createElement(StudioView,{agentSetup:'ready',hasProject:true,firstGoal:false,onAccepted:noop}))
   }
-  const active=location.pathname.startsWith('/inbox/c-pub-held')?(contactsList.find(c=>c.id==='c-pub-held')||contact):location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):contact
+  const active=location.pathname.startsWith('/inbox/c-pub-held')?(contactsList.find(c=>c.id==='c-pub-held')||contact):location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):location.pathname.startsWith('/inbox/c-review')?(contactsList.find(c=>c.id==='c-review')||contact):contact
   return React.createElement(InboxView,{contacts:contactsList,agents,activeContact:active,initialMode:'chat'})
 }
 function AppFixture(){
@@ -201,7 +201,7 @@ createRoot(document.getElementById('root')).render(React.createElement(BrowserRo
 const webRoot=path.resolve('web')
 process.chdir(webRoot)
 const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:path.join(path.resolve(output),'vite-cache'),server:{host:'127.0.0.1',port:0},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
- if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/tasks/work/sessions/')||req.url.startsWith('/studio')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
+ if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||req.url.startsWith('/tasks/work/sessions/')||req.url.startsWith('/studio')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
 await server.listen()
@@ -1419,6 +1419,50 @@ try{
   assert.equal(pubBtnText, 'Rilis tertahan', `Expected "Rilis tertahan", got ${JSON.stringify(pubBtnText)}`)
   await page.screenshot({ path: path.join(output, `publication-held-${width}.png`) })
 
+  // Project identity: a room bound to a project names that project on the second
+  // line, before the status/preview. Unbound rooms keep their existing second line.
+  // Runs last so its navigation cannot consume the one-shot system-update toast.
+  await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
+  await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
+  {
+    if(width<1200){
+      const back=page.locator('button[aria-label="Kembali ke percakapan"], button[aria-label="Back to conversations"]').first()
+      if(await back.count()>0&&await back.isVisible()){await back.click();await page.waitForTimeout(200)}
+    }
+    const boundRow=page.locator('[data-testid="conversation-item"]:visible').filter({hasText:'Penyederhanaan Timeline Task Chat'}).first()
+    await boundRow.waitFor({state:'visible'})
+    const projectChip=boundRow.locator('[data-testid="conversation-project-name"]')
+    await projectChip.waitFor({state:'visible'})
+    assert.equal((await projectChip.innerText()).trim(),'cuan','Bound Inbox row must show the project name')
+    const secondLine=await boundRow.locator('p.line-clamp-1').first().innerText()
+    assert.ok(secondLine.startsWith('cuan · '),`Project name must lead the second line before the preview, got ${JSON.stringify(secondLine)}`)
+    const chipStyle=await projectChip.evaluate(el=>({weight:getComputedStyle(el).fontWeight,background:getComputedStyle(el).backgroundColor,radius:getComputedStyle(el).borderRadius}))
+    assert.ok(Number(chipStyle.weight)<=500,`Project name must be thin text, got weight ${chipStyle.weight}`)
+    assert.ok(['rgba(0, 0, 0, 0)','transparent'].includes(chipStyle.background),`Project name must not be a badge/pill, got ${chipStyle.background}`)
+    const rowBox=await boundRow.boundingBox()
+    assert.ok(rowBox && rowBox.x>=-1 && rowBox.x+rowBox.width<=width+1,`Bound Inbox row must fit ${width}px`)
+    await page.screenshot({path:path.join(output,`inbox-project-list-${width}.png`)})
+
+    const unboundRow=page.locator('[data-testid="conversation-item"]:visible').filter({hasText:'Peringatan Kapasitas Server'}).first()
+    await unboundRow.waitFor({state:'visible'})
+    assert.equal(await unboundRow.locator('[data-testid="conversation-project-name"]').count(),0,'Unbound Inbox row must not render a project name')
+
+    // Chat Room header: project name sits under the assistant name only when bound.
+    await page.goto(new URL('/inbox/c-agent',origin).href,{waitUntil:'domcontentloaded'})
+    const boundHeader=page.locator('[data-testid="chat-room-project-name"]')
+    await boundHeader.waitFor({state:'visible'})
+    assert.equal((await boundHeader.innerText()).trim(),'cuan','Bound Chat Room header must show the project name')
+    const headerName=page.locator('.wa-chat-header h2').first()
+    const nameBox=await headerName.boundingBox(),projectBox=await boundHeader.boundingBox()
+    assert.ok(projectBox && nameBox && projectBox.y>=nameBox.y+nameBox.height-2,'Project sub-text must sit below the assistant name')
+    assert.ok(projectBox.x>=nameBox.x-1 && projectBox.x+projectBox.width<=width+1,'Project sub-text must stay within the header')
+    await page.screenshot({path:path.join(output,`chat-room-project-header-${width}.png`)})
+
+    await page.goto(new URL('/inbox/c-review',origin).href,{waitUntil:'domcontentloaded'})
+    await page.locator('.wa-chat-header h2').first().waitFor({state:'visible'})
+    assert.equal(await page.locator('[data-testid="chat-room-project-name"]').count(),0,'Unbound Chat Room header must not render a project sub-text')
+    await page.screenshot({path:path.join(output,`chat-room-unbound-header-${width}.png`)})
+  }
   checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true})
   await context.close()
   await browser.close()

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strings"
@@ -8,7 +9,44 @@ import (
 
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 )
+
+// defaultProjectID names the catch-all project. Rooms bound to it have no
+// identity worth surfacing, so they must read as unbound.
+const defaultProjectID = "default"
+
+// projectNameMap loads every project name once per request, so list handlers
+// can resolve room bindings without an N+1 query per conversation.
+func (s *Server) projectNameMap(ctx context.Context) map[string]string {
+	names := map[string]string{}
+	if s.projectSvc == nil {
+		return names
+	}
+	list, err := s.projectSvc.ListFiltered(ctx, project.ArchivedFilterAll)
+	if err != nil {
+		return names
+	}
+	for _, p := range list {
+		if p == nil || p.ID == "" || p.ID == defaultProjectID || p.Name == "" {
+			continue
+		}
+		names[p.ID] = p.Name
+	}
+	return names
+}
+
+// boundProjectName resolves a room's project binding to its display name.
+// An empty result means the room is not bound to a meaningful project.
+func (s *Server) boundProjectName(ctx context.Context, projectID string) string {
+	if projectID == "" || projectID == defaultProjectID || s.projectSvc == nil {
+		return ""
+	}
+	if p, err := s.projectSvc.Get(ctx, projectID); err == nil && p != nil && p.Name != "" {
+		return p.Name
+	}
+	return ""
+}
 
 // ChatContact represents a contact in the direct messenger hub (agent or customer).
 type ChatContact struct {
@@ -18,6 +56,7 @@ type ChatContact struct {
 	OnlySystemNotices    bool       `json:"only_system_notices,omitempty"`
 	ContactID            string     `json:"contact_id,omitempty"`
 	ProjectID            string     `json:"project_id,omitempty"`
+	ProjectName          string     `json:"project_name,omitempty"`
 	AgentID              string     `json:"agent_id,omitempty"`
 	AgentName            string     `json:"agent_name,omitempty"`
 	ID                   string     `json:"id"`
@@ -102,6 +141,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		return count
 	}
 	contacts := make([]ChatContact, 0)
+	projectNames := s.projectNameMap(r.Context())
 
 	// Single batch load of rooms and recent messages to eliminate N+1 query storms
 	var allRooms []db.ProjectRoom
@@ -224,9 +264,10 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				projectID = rm.ProjectID
 			}
 			c := ChatContact{
-				ID:        "contact_" + a.ID,
-				ProjectID: projectID,
-				AgentID:   a.ID, AgentName: a.Name,
+				ID:          "contact_" + a.ID,
+				ProjectID:   projectID,
+				ProjectName: projectNames[projectID],
+				AgentID:     a.ID, AgentName: a.Name,
 				Type:           "agent",
 				Name:           a.Name,
 				Avatar:         a.Avatar,
@@ -281,7 +322,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				}
 			}
 			tc, activeCnt, queuedCnt, doneCnt, failedCnt, reviewCnt, canceledCnt := getRoomTaskCounts(room.ID, "topic_"+room.ID, room.Topic)
-			contacts = append(contacts, ChatContact{ID: "topic_" + room.ID, ProjectID: room.ProjectID, AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, ActorType: room.ActorType, ActorHandle: room.ActorHandle, CreatedByTaskID: room.CreatedByTaskID, UnreadCount: unread, LastMessage: attachmentPreview(last), LastMessageAt: at, UpdatedAt: at, HasMessages: true, MessageCount: 1, IsOnline: true, TaskCount: tc, ActiveTasks: activeCnt, QueuedTasks: queuedCnt, DoneTasks: doneCnt, FailedTasks: failedCnt, ReviewTasks: reviewCnt, CanceledTasks: canceledCnt})
+			contacts = append(contacts, ChatContact{ID: "topic_" + room.ID, ProjectID: room.ProjectID, ProjectName: projectNames[room.ProjectID], AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, ActorType: room.ActorType, ActorHandle: room.ActorHandle, CreatedByTaskID: room.CreatedByTaskID, UnreadCount: unread, LastMessage: attachmentPreview(last), LastMessageAt: at, UpdatedAt: at, HasMessages: true, MessageCount: 1, IsOnline: true, TaskCount: tc, ActiveTasks: activeCnt, QueuedTasks: queuedCnt, DoneTasks: doneCnt, FailedTasks: failedCnt, ReviewTasks: reviewCnt, CanceledTasks: canceledCnt})
 		}
 	}
 
@@ -408,6 +449,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			custContact := ChatContact{
 				ContactID:      contactIDs[sess.UUID],
 				ProjectID:      projectID,
+				ProjectName:    projectNames[projectID],
 				ID:             "cust_" + sess.UUID,
 				Type:           "customer",
 				Name:           sess.Name,
@@ -456,6 +498,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		filtered := make([]ChatContact, 0)
 		for _, c := range contacts {
 			if strings.Contains(strings.ToLower(c.Name+" "+c.AgentName+" "+c.Email), searchQuery) ||
+				strings.Contains(strings.ToLower(c.ProjectName), searchQuery) ||
 				strings.Contains(strings.ToLower(c.LastMessage), searchQuery) ||
 				strings.Contains(strings.ToLower(c.Product), searchQuery) {
 				filtered = append(filtered, c)

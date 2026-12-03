@@ -39,7 +39,7 @@ func TestLiveInspectionRunsFreshChecksInSnapshotWithoutPublication(t *testing.T)
 			}
 			delay := ""
 			if scenario == "verification deadline" {
-				delay = "sleep 2\n"
+				delay = "sleep 30\n"
 			}
 			if err := os.WriteFile(filepath.Join(source, "scripts", "test.sh"), []byte("#!/bin/sh\nprintf 'LIVE_MACHINE_CHECK\\n'\n"+delay+"exit "+exit+"\n"), 0700); err != nil {
 				t.Fatal(err)
@@ -152,7 +152,10 @@ func TestLiveInspectionRunsFreshChecksInSnapshotWithoutPublication(t *testing.T)
 				claim.LiveInspection.PreviousCommit = strings.Repeat("f", 40)
 			}
 			if scenario == "verification deadline" {
-				deadline := time.Now().Add(800 * time.Millisecond)
+				// Setup (lease + snapshot verification) runs before the registered
+				// check, so the deadline must outlast it on a loaded host and only
+				// expire while the check is still running.
+				deadline := time.Now().Add(6 * time.Second)
 				claim.Attempt.ExecutionDeadline = &deadline
 			}
 			if strings.HasPrefix(scenario, "native ") {
