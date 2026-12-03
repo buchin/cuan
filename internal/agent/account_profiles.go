@@ -806,6 +806,24 @@ func AntigravityProfileEnvironment(home string) []string {
 		home = ConfigHome()
 	}
 	env = append(env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_DATA_HOME="+filepath.Join(home, ".local", "share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"), "GEMINI_CLI_HOME="+home, "ANTIGRAVITY_CONFIG_DIR="+AntigravityConfigDirPath(home), "ANTIGRAVITY_TOKEN_PATH="+AntigravityCredentialsFilePath(home), "SSH_CONNECTION=127.0.0.1 22 127.0.0.1 22", "SSH_CLIENT=127.0.0.1 22 22", "SSH_TTY=/dev/pts/0", "TERM=xterm-256color", "CI=", "DBUS_SESSION_BUS_ADDRESS=", "GNOME_KEYRING_CONTROL=")
+	// HOME is the AI account profile so one brain's credential store never sees
+	// another's. That isolation is correct and stays. It also means $HOME/.ssh
+	// points at the profile, not at the machine's keys, so a task asked to sign or
+	// fetch with the owner's GitHub identity finds nothing and blocks.
+	//
+	// Point the SSH client at the real key directory and agent instead of copying
+	// keys into the profile: a copy is a second copy of a private key, and these
+	// tools only read. Paths are only exported when they actually exist, so a host
+	// without keys keeps the previous behaviour rather than inheriting a broken
+	// pointer.
+	if !legacy {
+		if sock := strings.TrimSpace(os.Getenv("SSH_AUTH_SOCK")); sock != "" {
+			env = append(env, "SSH_AUTH_SOCK="+sock)
+		}
+		if sshDir := ownerSSHDirectory(); sshDir != "" {
+			env = append(env, "GIT_SSH_COMMAND=ssh -i "+filepath.Join(sshDir, "id_ed25519")+" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new")
+		}
+	}
 	// CommandCode keeps its sign-in in <home>/.commandcode/auth.json and resolves
 	// that directory from HOME only (verified: COMMAND_CODE_HOME is ignored), so
 	// the HOME above is what isolates one account's store from the service login.
@@ -1300,4 +1318,22 @@ func UpdateProviderAccountSettings(owner, id, label, model string) (*ProviderAcc
 		return nil, err
 	}
 	return a, nil
+}
+
+// ownerSSHDirectory returns the machine's SSH directory when it actually holds a
+// usable key. It deliberately reads the real user home, not a profile home: the
+// owner's GitHub identity lives with the account that owns the host, and a bound
+// task has to use it without receiving a copy of the private key.
+func ownerSSHDirectory() string {
+	base := ConfigHome()
+	if base == "" {
+		return ""
+	}
+	dir := filepath.Join(base, ".ssh")
+	for _, name := range []string{"id_ed25519", "id_rsa"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
+			return dir
+		}
+	}
+	return ""
 }
