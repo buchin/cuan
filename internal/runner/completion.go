@@ -633,6 +633,11 @@ func uniqueRooms(rooms ...string) []string {
 // an infrastructure or technical connection issue (runner disconnected, heartbeat lost,
 // lease expired, runner killed/restarted) rather than a business task criteria failure.
 func IsInfraFault(status, errorMessage string, exitCode int) bool {
+	// A guardrail stop is a resource decision, not a lost lease. Its signal exit
+	// must not be replayed automatically as a platform interruption.
+	if strings.HasPrefix(errorMessage, AgentMemoryGuardrailPrefix) {
+		return false
+	}
 	if status == task.AttemptStatusInterrupted {
 		return true
 	}
