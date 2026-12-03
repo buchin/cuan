@@ -433,12 +433,14 @@ export function TerminalComposer({
     setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${content}` : content))
     setShowSlashPopup(false)
     setSlashQuery('')
-    setTimeout(() => {
-      if (textareaRef.current) {
-        autoResizeTextarea(textareaRef.current)
-        textareaRef.current.focus()
-      }
-    }, 0)
+    // Focus in the same tick. Deferring to a timeout made this a race: the
+    // popover button keeps focus after it closes, so a quick second action (or an
+    // automated check) could observe the composer unfocused and unusable.
+    const el = textareaRef.current
+    if (el) {
+      autoResizeTextarea(el)
+      el.focus({ preventScroll: true })
+    }
   }, [])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
