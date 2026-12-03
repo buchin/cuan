@@ -37,6 +37,7 @@ func TestCoordinatorResponseActionsUseExistingContracts(t *testing.T) {
 		{"task_draft", InboxTaskDraft{Title: "Draft calculator", Description: "Draft only", ProjectID: "default"}, "cuan-task"},
 		{"task_cancel", inboxTaskCancelAction{TaskID: "task-123", Reason: "User decided to cancel"}, "cuan-task-cancel"},
 		{"task_reopen", inboxTaskReopenAction{TaskID: "task-123", Reason: "User wants to retry"}, "cuan-task-reopen"},
+		{"room_split", inboxRoomSplitAction{Title: "Status task merah", Context: "Task queued masih tampil merah."}, "cuan-room-split"},
 		{"prompt_choices", InboxPromptChoices{Question: "Langkah selanjutnya?", Options: []InboxPromptOption{{ID: "done", Label: "Selesai (Done)", Variant: "primary"}, {ID: "revisit", Label: "Revisi Dulu", Variant: "outline"}}}, "cuan-prompt"},
 		{"schedule", inboxScheduleAction{Action: "create", Title: "Daily Routine", ScheduleType: "daily", TimeOfDay: "03:00"}, "cuan-schedule"},
 		{"project", inboxProjectAction{Action: "create", Name: "My New Project"}, "cuan-project"},
@@ -769,4 +770,3 @@ func TestCoordinatorProactivityPromptsDoNotForcePassiveNull(t *testing.T) {
 		t.Fatalf("coordinator.md must instruct evaluating referenced room messages and associated tasks")
 	}
 }
-

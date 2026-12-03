@@ -19,7 +19,7 @@ const inboxDelegationPayloadSchema = `{"type":"object","properties":{"proposal_m
 
 const inboxProposalDecisionDelegationPayloadSchema = `{"type":"object","properties":{"proposal_message_id":{"type":"string"},"authorization_message_id":{"type":"string"},"action":{"type":"string","enum":["run"]}},"required":["proposal_message_id","authorization_message_id"],"additionalProperties":false}`
 
-const inboxCoordinatorSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["approval","memory","memory_search","task_draft","task_cancel","task_reopen","task_link","prompt_choices","secret_input","customer_reply","schedule","project","skill","team","brain","brand_memory"]},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
+const inboxCoordinatorSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["approval","memory","memory_search","task_draft","task_cancel","task_reopen","task_link","room_split","prompt_choices","secret_input","customer_reply","schedule","project","skill","team","brain","brand_memory"]},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
 
 const inboxProposalDecisionSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string"},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["delegation"]},"payload":` + inboxProposalDecisionDelegationPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["approval","memory","memory_search","task_draft","task_cancel","task_reopen","task_link","prompt_choices","secret_input","customer_reply","schedule","project","skill","team","brain","brand_memory"]},"payload":{"type":"object"}},"required":["kind","payload"],"additionalProperties":false}]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
 
@@ -246,6 +246,8 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 			marker, payload = "cuan-task-reopen", &inboxTaskReopenAction{}
 		case "task_link":
 			marker, payload = "cuan-task-link", &inboxTaskLinkAction{}
+		case "room_split":
+			marker, payload = "cuan-room-split", &inboxRoomSplitAction{}
 		case "prompt_choices":
 			marker, payload = "cuan-prompt", &InboxPromptChoices{}
 		case "secret_input":
@@ -298,6 +300,10 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 			}
 		case "task_reopen":
 			if _, reopenAction, err := parseInboxTaskReopen(output); err != nil || reopenAction == nil {
+				return "", bad
+			}
+		case "room_split":
+			if _, splitAction, err := parseInboxRoomSplit(output); err != nil || splitAction == nil {
 				return "", bad
 			}
 		case "prompt_choices":
@@ -605,6 +611,8 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 					marker = "cuan-task-cancel"
 				case "task_reopen":
 					marker = "cuan-task-reopen"
+				case "room_split":
+					marker = "cuan-room-split"
 				case "prompt_choices":
 					marker = "cuan-prompt"
 				case "secret_input":
@@ -678,6 +686,11 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 					}
 					if marker == "cuan-brand-memory" {
 						if _, action, err := parseInboxBrandMemory(out); err != nil || action == nil {
+							return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+						}
+					}
+					if marker == "cuan-room-split" {
+						if _, action, err := parseInboxRoomSplit(out); err != nil || action == nil {
 							return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 						}
 					}

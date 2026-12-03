@@ -46,7 +46,7 @@ func inboxResponseDiagnostic(raw string) string {
 	}
 	if json.Unmarshal(fields["action"], &action) == nil && string(fields["action"]) != "null" {
 		switch action.Kind {
-		case "approval", "delegation", "memory", "memory_search", "task_draft", "task_cancel", "task_reopen", "task_link", "prompt_choices", "secret_input", "customer_reply", "schedule", "project", "skill", "team", "brain", "brand_memory":
+		case "approval", "delegation", "memory", "memory_search", "task_draft", "task_cancel", "task_reopen", "task_link", "room_split", "prompt_choices", "secret_input", "customer_reply", "schedule", "project", "skill", "team", "brain", "brand_memory":
 		default:
 			return "Response format: unsupported action kind."
 		}
@@ -114,6 +114,15 @@ func inboxResponseDiagnostic(raw string) string {
 			}
 			if strings.TrimSpace(payload.TaskID) == "" {
 				return "Response format: task reopen identity missing."
+			}
+		}
+		if action.Kind == "room_split" {
+			var payload inboxRoomSplitAction
+			if strictCoordinatorJSON(action.Payload, &payload) != nil {
+				return "Response format: room split payload fields or types rejected."
+			}
+			if _, _, err := parseInboxRoomSplit("```cuan-room-split\n" + string(action.Payload) + "\n```"); err != nil {
+				return "Response format: " + err.Error()
 			}
 		}
 	}
