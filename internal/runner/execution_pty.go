@@ -99,6 +99,10 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		}
 		result, runErr := func() (*agent.ExecutionResult, error) {
 			defer release()
+			harness, ok := interactiveHarnessForBrain(brain, nextPrompt, workingDir)
+			if ok {
+				return r.executeHarnessInPTY(routed, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count, harness)
+			}
 			if brain.Provider == "agy" || brain.Provider == "antigravity" || (brain.Provider == "google" && !strings.HasPrefix(brain.ID, "byok_")) {
 				return r.executeWithPTY(routed, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count)
 			}
@@ -121,6 +125,15 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
 }
 
+// ptyHarness describes the CLI an attempt should run inside a pseudo-terminal.
+// A PTY is what makes a task terminal attachable and lets the owner type into the
+// running turn, so any harness that accepts a prompt argument can use this path —
+// not only Antigravity.
+type ptyHarness struct {
+	Binary string
+	Args   []string
+}
+
 func (r *Runner) executeWithPTY(
 	ctx context.Context,
 	claim ClaimTaskResponse,
@@ -135,6 +148,25 @@ func (r *Runner) executeWithPTY(
 	if err != nil || agyBin == "" {
 		return nil, fmt.Errorf("resolve agy binary: %w", err)
 	}
+	return r.executeHarnessInPTY(ctx, claim, t, att, prompt, workingDir, env, timeoutDuration, liveStreamedCount,
+		ptyHarness{Binary: agyBin})
+}
+
+// executeHarnessInPTY runs a harness CLI inside a PTY and exposes it over the
+// terminal socket bridge. When harness.Args is empty the native Antigravity
+// argument set is used; otherwise the caller supplies the CLI arguments.
+func (r *Runner) executeHarnessInPTY(
+	ctx context.Context,
+	claim ClaimTaskResponse,
+	t *task.Task,
+	att *task.TaskAttempt,
+	prompt, workingDir string,
+	env map[string]string,
+	timeoutDuration time.Duration,
+	liveStreamedCount *int64,
+	harness ptyHarness,
+) (*agent.ExecutionResult, error) {
+	interactiveArgs := len(harness.Args) == 0
 
 	var (
 		execCtx    context.Context
@@ -153,12 +185,15 @@ func (r *Runner) executeWithPTY(
 	}
 	r.mu.Unlock()
 
-	ptyArgs := []string{
-		"--dangerously-skip-permissions",
-		"--add-dir", workingDir,
-	}
-	if !strings.HasPrefix(t.Title, "Terminal ·") && prompt != "" {
-		ptyArgs = append(ptyArgs, "--prompt-interactive", prompt)
+	ptyArgs := append([]string{}, harness.Args...)
+	if interactiveArgs {
+		ptyArgs = []string{
+			"--dangerously-skip-permissions",
+			"--add-dir", workingDir,
+		}
+		if !strings.HasPrefix(t.Title, "Terminal ·") && prompt != "" {
+			ptyArgs = append(ptyArgs, "--prompt-interactive", prompt)
+		}
 	}
 	diagnosticDir, err := os.MkdirTemp("", "cuan-provider-log-")
 	if err != nil {
@@ -169,19 +204,20 @@ func (r *Runner) executeWithPTY(
 	}
 	defer os.RemoveAll(diagnosticDir)
 	deadline, _ := execCtx.Deadline()
-	hookRoot, hookEnv, hookErr := prepareAGYReportHook(diagnosticDir, env, deadline)
-	if hookErr != nil {
-		return nil, hookErr
-	}
-	env = hookEnv
-	if hookRoot != "" {
-		ptyArgs = append(ptyArgs, "--add-dir", hookRoot)
-	}
 	diagnosticPath := filepath.Join(diagnosticDir, "provider.log")
-	ptyArgs = append(ptyArgs, "--log-file", diagnosticPath)
-
-	if model := env["CUAN_BRAIN_MODEL"]; model != "" {
-		ptyArgs = append(ptyArgs, "--model", model)
+	if interactiveArgs {
+		hookRoot, hookEnv, hookErr := prepareAGYReportHook(diagnosticDir, env, deadline)
+		if hookErr != nil {
+			return nil, hookErr
+		}
+		env = hookEnv
+		if hookRoot != "" {
+			ptyArgs = append(ptyArgs, "--add-dir", hookRoot)
+		}
+		ptyArgs = append(ptyArgs, "--log-file", diagnosticPath)
+		if model := env["CUAN_BRAIN_MODEL"]; model != "" {
+			ptyArgs = append(ptyArgs, "--model", model)
+		}
 	}
 	if homeDir := strings.TrimSpace(env["HOME"]); homeDir != "" {
 		if taskMCPEnv := extractTaskMCPEnv(env); len(taskMCPEnv) > 0 {
@@ -203,7 +239,7 @@ func (r *Runner) executeWithPTY(
 	proc, err := terminal.SpawnPTY(execCtx, terminal.PTYConfig{
 		TaskID:       t.ID,
 		WorkDir:      workingDir,
-		Shell:        agyBin,
+		Shell:        harness.Binary,
 		Args:         ptyArgs,
 		Env:          ptyEnv,
 		DelegatedEnv: project.ParseEnvironment(claim.Environment),
@@ -291,6 +327,9 @@ func (r *Runner) executeWithPTY(
 			lines, _ := probe.Feed(output)
 			if len(lines) > 0 {
 				r.streamOutputLogs(ctx, att.ID, strings.Join(lines, "\n"), "")
+				// The caller's report and completion log read Stdout; a fast run
+				// must not report an empty answer it actually produced.
+				early.Stdout = strings.Join(lines, "\n")
 			}
 		}
 		return early, nil
@@ -514,6 +553,10 @@ func (r *Runner) executeWithPTY(
 		Status:   "SUCCESS",
 		ExitCode: exitCode,
 		Duration: timeoutDuration,
+		// The terminal is the agent's transcript. Without it the caller reports an
+		// empty answer and the completion log shows nothing, even though the run
+		// produced output — the task report then looks like it did no work.
+		Stdout: sanitizeTerminalTranscript(sess.Scrollback()),
 	}
 	if detail, tripped := guardrail.Tripped(); tripped {
 		res.Status = "FAILED"
@@ -1136,4 +1179,20 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 		Stdout:   stdoutText,
 		Duration: time.Since(start),
 	}, nil
+}
+
+// sanitizeTerminalTranscript turns a raw PTY transcript into text fit for a
+// report: control sequences removed, trailing blanks trimmed. Screen-addressed
+// TUIs emit cursor movement and colour frames that are meaningless outside a
+// terminal.
+func sanitizeTerminalTranscript(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	probe := &ptyDiagnosticCollector{}
+	lines, _ := probe.Feed(raw)
+	if extra := probe.Flush(); len(extra) > 0 {
+		lines = append(lines, extra...)
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
 }

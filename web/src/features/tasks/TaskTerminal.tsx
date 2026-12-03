@@ -2091,9 +2091,14 @@ export function TaskTerminal({
           // question/answer path, so the composer stays usable — it just must not
           // pretend to be a shell prompt.
           disabled={false}
+          // A missing PTY means only that this panel cannot attach a terminal; it
+          // does not mean typing is lost. The composer delivers the message through
+          // the steering API, which the runner forwards to the agent whether it is
+          // in a PTY or in print mode. Say which one is the case instead of
+          // implying the message is discarded.
           readOnlyReason={
             !input && isTaskActive
-              ? t('This run streams logs only. Your message is delivered to the agent as a follow-up.')
+              ? t('This session has no live terminal to type into. Your message is delivered to the agent as a follow-up.')
               : undefined
           }
           className="pb-[max(0.75rem,env(safe-area-inset-bottom))]"
