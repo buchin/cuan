@@ -256,6 +256,13 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 		}
 	}
 
+	if contact.ProjectID == "" && s.projectStudioRepo != nil {
+		if rm, err := s.projectStudioRepo.GetRoomByID(r.Context(), resolved.RoomID); err == nil && rm != nil {
+			contact.ProjectID = rm.ProjectID
+		}
+	}
+	contact.ProjectName = s.boundProjectName(r.Context(), contact.ProjectID)
+
 	product := contact.Product
 	var requests []db.InboxRequest
 	if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
