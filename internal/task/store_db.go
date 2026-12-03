@@ -979,15 +979,19 @@ func (s *DBStore) IsProjectLaneActive(ctx context.Context, projectID string, lan
 	}
 
 	// 2. Lane-specific concurrency check:
-	// - Code lane: checks if another 'code' task is active (Git deployment lock)
+	// - Code lane: checks if another 'code' task is actively writing the repository
 	// - Ops lane: checks if another 'ops' task is active (Operational lock)
+	laneRule := "COALESCE(t.execution_category, 'code') = $3"
+	if normalizedLane == ExecutionCategoryCode {
+		laneRule = HoldsCodeLaneSQL("t")
+	}
 	var laneActive bool
 	query := `SELECT EXISTS (
 		SELECT 1 FROM tasks t
 		WHERE (t.project_id = $1 OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = t.id AND tp.project_id = $1))
 		  AND ($2 = '' OR t.id != $2)
 		  AND t.title NOT LIKE 'Terminal · %'
-		  AND COALESCE(t.execution_category, 'code') = $3
+		  AND ` + laneRule + `
  AND ((t.status NOT IN ('done', 'cancelled', 'failed', 'blocked', 'review', 'queued') AND (
 			  EXISTS (SELECT 1 FROM task_attempts a WHERE a.task_id = t.id AND a.status = 'running')
 			  OR EXISTS (SELECT 1 FROM task_launches l WHERE l.task_id = t.id AND l.state IN ('claimed', 'started') AND (l.lease_until IS NULL OR l.lease_until > NOW()))

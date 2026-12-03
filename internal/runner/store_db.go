@@ -195,13 +195,17 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		return nil, nil, fmt.Errorf("lock runner claim: %w", err)
 	}
 
-	// 1. Calculate active executions per lane for this runner
+	// 1. Calculate active executions per lane for this runner. A running
+	// read-only observation (verification / live inspection) borrows the task's
+	// code category but never writes the repository, so it occupies a reader
+	// slot instead of the exclusive code slot.
 	var activeCode, activeOps, activeRead int
 	err = tx.QueryRowContext(ctx, `
 		SELECT 
-			COALESCE(SUM(CASE WHEN COALESCE(t.execution_category, 'code') = 'code' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN `+task.HoldsCodeLaneSQL("t")+` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN COALESCE(t.execution_category, 'code') = 'ops' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN COALESCE(t.execution_category, 'code') = 'readonly' THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN COALESCE(t.execution_category, 'code') = 'readonly'
+				OR (COALESCE(t.execution_category, 'code') = 'code' AND `+task.TaskObservationRunningSQL("t")+`) THEN 1 ELSE 0 END), 0)
 		FROM task_attempts a
 		JOIN tasks t ON a.task_id = t.id
 		WHERE a.runner_id = $1 AND a.status = 'running'
@@ -251,9 +255,9 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
  AND ($9 OR NOT EXISTS(SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan native-release intent%'))
  AND ($11 = '' OR a.task_id = $11 OR NOT EXISTS (SELECT 1 FROM tasks pref_t WHERE pref_t.id = $11 AND COALESCE(pref_t.project_id, '') = COALESCE(t.project_id, '') AND COALESCE(pref_t.execution_category, 'code') = COALESCE(t.execution_category, 'code') AND pref_t.status NOT IN ('done', 'cancelled', 'canceled', 'failed', 'blocked') AND pref_t.updated_at > NOW() - INTERVAL '15 minutes'))
 		  AND (
-		      ($1 = true AND COALESCE(t.execution_category, 'code') = 'code')
+		      ($1 = true AND COALESCE(t.execution_category, 'code') = 'code' AND NOT ` + task.ReadOnlyAttemptSQL("a") + `)
 		      OR ($2 = true AND COALESCE(t.execution_category, 'code') = 'ops')
-		      OR ($3 = true AND COALESCE(t.execution_category, 'code') = 'readonly')
+		      OR ($3 = true AND (COALESCE(t.execution_category, 'code') = 'readonly' OR (COALESCE(t.execution_category, 'code') = 'code' AND ` + task.ReadOnlyAttemptSQL("a") + `)))
 		  )
 		  AND (
 		      COALESCE(t.project_id, '') = ''
@@ -304,7 +308,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                      JOIN tasks active_t ON active_att.task_id = active_t.id
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
 		                        AND active_att.status = 'running'
-		                        AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                        AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                  )
 		                  AND NOT EXISTS (
@@ -312,7 +316,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
 		                        AND active_t.id != t.id
 		                        AND active_t.status IN ('doing', 'working')
-		                        AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                        AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                        AND (
 		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND live_a.status = 'running')
@@ -325,7 +329,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                      WHERE active_tl.project_id = t.project_id
 		                        AND active_tl.task_id != t.id
 		                        AND active_t.status NOT IN ('done', 'cancelled', 'failed', 'blocked', 'review')
-		                        AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                        AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                        AND (
 		                            (active_tl.state = 'started' AND NOT EXISTS (
@@ -342,7 +346,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                      SELECT 1 FROM (
 		                          SELECT active_t.id FROM tasks active_t
 		                          WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
-		                            AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                            AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                            AND active_t.title NOT LIKE 'Terminal · %'
 		                            AND active_t.status NOT IN ('backlog', 'todo', 'queued', 'done', 'cancelled', 'canceled', 'failed', 'blocked')
 		                            AND active_t.updated_at > NOW() - INTERVAL '15 minutes'

@@ -136,14 +136,22 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 		if tLane == "" {
 			tLane = task.ExecutionCategoryCode
 		}
+		// A running read-only observation borrows the task's code category but
+		// never writes the repository, so it occupies a reader slot instead.
+		observationOnly := false
+		if tLane == task.ExecutionCategoryCode {
+			observationOnly = taskObservationRunning(ctx, m.taskStore, t.ID)
+		}
 		for _, a := range attempts {
 			if a.RunnerID == runnerID && a.Status == task.AttemptStatusRunning {
-				switch tLane {
-				case task.ExecutionCategoryCode:
+				switch {
+				case observationOnly:
+					activeReadCount++
+				case tLane == task.ExecutionCategoryCode:
 					activeCodeCount++
-				case task.ExecutionCategoryOps:
+				case tLane == task.ExecutionCategoryOps:
 					activeOpsCount++
-				case task.ExecutionCategoryReadOnly:
+				case tLane == task.ExecutionCategoryReadOnly:
 					activeReadCount++
 				}
 			}
@@ -263,8 +271,10 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 						break
 					}
 
-					// Git deployment lock: code tasks cannot run concurrently with other code tasks
-					if candidateLane == task.ExecutionCategoryCode && otherLane == task.ExecutionCategoryCode {
+					// Git deployment lock: code tasks cannot run concurrently with
+					// another code task that writes the repository. A read-only
+					// observation lends the lane back instead of holding it.
+					if candidateLane == task.ExecutionCategoryCode && otherLane == task.ExecutionCategoryCode && !taskObservationRunning(ctx, m.taskStore, otherTask.ID) {
 						projectBusy = true
 						break
 					}

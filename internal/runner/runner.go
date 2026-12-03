@@ -589,6 +589,14 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	if lane == "" {
 		lane = task.ExecutionCategoryCode
 	}
+	// A verification or live inspection observes an isolated snapshot and never
+	// writes the repository, so it must not hold the exclusive git deployment
+	// slot. Execution behaviour keeps using the task's category; only the
+	// concurrency slot changes.
+	slot := lane
+	if task.ObservationSlot(claimResp.Verification != nil, claimResp.LiveInspection != nil) {
+		slot = task.ExecutionCategoryReadOnly
+	}
 
 	log.Printf("[Runner %s] Claimed %s task attempt %s (Task: '%s')", r.cfg.RunnerID, lane, claimResp.Attempt.ID, claimResp.Task.Title)
 
@@ -602,7 +610,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	// - code: git deployment mutex (build/git isolated)
 	// - ops: operational mutex (non-blocking vs code)
 	// - readonly: reader pool RLock (shared concurrent readers)
-	switch lane {
+	switch slot {
 	case task.ExecutionCategoryCode:
 		r.gitDeployMu.Lock()
 	case task.ExecutionCategoryOps:
@@ -624,7 +632,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 			}
 			r.activeAttempts[claimResp.Attempt.ID] = &activeAttempt{
 				attempt:  claimResp.Attempt,
-				lane:     lane,
+				lane:     slot,
 				detached: true,
 				pid:      rec.PID,
 			}
@@ -632,7 +640,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 			r.mu.Unlock()
 
 			// Monitor detached worker in background until completion
-			go r.monitorDetachedWorker(claimResp.Attempt.ID, rec.PID, lane)
+			go r.monitorDetachedWorker(claimResp.Attempt.ID, rec.PID, slot)
 			return
 		}
 	}
@@ -645,7 +653,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	}
 	act := &activeAttempt{
 		attempt:   claimResp.Attempt,
-		lane:      lane,
+		lane:      slot,
 		cancel:    cancelFunc,
 		steerChan: steerChan,
 	}
@@ -656,9 +664,9 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	r.mu.Unlock()
 
 	// Execute attempt in background goroutine so heartbeat ticker and other lanes continue running concurrently
-	go func(claim ClaimTaskResponse, claimedLane string) {
+	go func(claim ClaimTaskResponse, claimedLane, claimedSlot string) {
 		defer func() {
-			switch claimedLane {
+			switch claimedSlot {
 			case task.ExecutionCategoryCode:
 				r.gitDeployMu.Unlock()
 			case task.ExecutionCategoryOps:
@@ -691,7 +699,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 		}()
 
 		r.runAttempt(execCtx, claim)
-	}(claimResp, lane)
+	}(claimResp, lane, slot)
 }
 
 // CancelCurrentExecution terminates all actively running attempts on this runner.
