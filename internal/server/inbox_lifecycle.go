@@ -580,7 +580,15 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 								output = s.attachReviewedTaskImages(ctx, q, output)
 							}
 							now := time.Now().UTC()
-							if shouldSkipDuplicateInboxReply(ctx, s.projectStudioRepo, q.RoomID, q.MessageID, output, snapshotReview) {
+							// Internal verification/retry transitions are orchestration
+							// state, not the owner's result. Keep them in task activity
+							// history instead of publishing a chat bubble, which would
+							// also become the Inbox preview and a push notification.
+							if snapshotReview && s.isInternalReviewTransition(ctx, q) {
+								s.recordInternalReviewTransition(ctx, q, output)
+								output = ""
+								reply = nil
+							} else if shouldSkipDuplicateInboxReply(ctx, s.projectStudioRepo, q.RoomID, q.MessageID, output, snapshotReview) {
 								reply = nil
 							} else {
 								reply = &db.ProjectMessage{ID: q.ReplyID, RoomID: q.RoomID, AuthorType: "agent", AuthorID: registered.ID, AuthorName: registered.Name, Content: output, ReplyToID: &q.MessageID, CreatedAt: now, UpdatedAt: now}
