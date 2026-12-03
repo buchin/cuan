@@ -340,7 +340,37 @@ as inputs. Check its status with `systemctl status cuan-runtime-cache-maintenanc
 and logs with `journalctl -u cuan-runtime-cache-maintenance.service`. Failure to
 reclaim space does not authorize broader deletion or bypass admission.
 
-### Recent verification dependencies during critical admission pressure
+### Safe artifacts before the 80% warning
+
+Disk telemetry warns at 80% usage, while the managed build-cache cleaners only
+start below 3 GiB available. On small hosts that leaves a wide range where the
+warning is visible but nothing is reclaimed. The 15-minute storage maintenance
+job now also releases safe artifacts on every pass, independent of the pressure
+floor, so they do not accumulate until 80%:
+
+- Ignored `node_modules` trees (`node_modules`, `web/node_modules`) in task
+  workspaces whose task is `done`, `cancelled` or `canceled` and has been idle
+  for at least 24 hours. Removal requires the task execution lease, a real
+  worktree directory, a tree that Git reports as ignored, and no tracked files
+  inside it. Source, `.git`, reports, running workspaces, project clones,
+  account data and backups are never touched.
+- Idle verification/release artifact directories older than 24 hours, keeping
+  the newest entries (see `pruneIdleStorageArtifacts`).
+
+Build caches stay pressure-gated so active builds are not slowed: they are
+only refreshed below 3 GiB with a 15-minute warmth window. A released
+dependency tree is regenerated from the lockfile on the next applicable check.
+
+### Compaction inspection timeouts
+
+`git status --ignored` and `git ls-files` walk the whole materialized worktree.
+On a cold or large snapshot (observed ~6.7 s for a 349 MB tree) they can exceed
+the short timeout used for repository metadata. Compaction now gives these
+read-only tree inspections a bounded 90-second budget. If a snapshot still
+cannot be inspected, it is counted as `inspection_timeout` and retained without
+mutation; it no longer increments `failed` and no longer fails the whole
+maintenance unit. Files, Git objects and reports remain as they were.
+
 
 The pinned two-minute cache timer also checks verification dependencies with
 `--under-storage-pressure`. The normal one-hour warm-cache age remains in force

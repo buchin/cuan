@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -110,5 +111,83 @@ func TestPruneIdleStorageArtifacts_PreservesRecentAndKeepNewest(t *testing.T) {
 	}
 	if _, err := os.Stat(convKeep); err != nil {
 		t.Fatalf("expected recent conversation kept, got %v", err)
+	}
+}
+
+func TestReleaseTaskWorkspaceDependenciesOnlyIdleIgnoredTrees(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	if err := os.MkdirAll(workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", workspace}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	run("init", "--initial-branch=main")
+	if err := os.WriteFile(filepath.Join(workspace, ".gitignore"), []byte("node_modules/\nweb/node_modules/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, "app.go"), []byte("package main"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", ".gitignore", "app.go")
+	run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+
+	old := filepath.Join(workspace, "node_modules")
+	recent := filepath.Join(workspace, "web", "node_modules")
+	for _, dir := range []string{old, recent, filepath.Join(workspace, "vendor")} {
+		if err := os.MkdirAll(filepath.Join(dir, "pkg"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "pkg", "index.js"), []byte("module"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	oldTime := now.Add(-48 * time.Hour)
+	for _, dir := range []string{old, filepath.Join(workspace, "vendor")} {
+		if err := os.Chtimes(dir, oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	removed, err := releaseTaskWorkspaceDependencies(context.Background(), workspace, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 1 {
+		t.Fatalf("expected only the idle ignored tree removed, got %d", removed)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("idle ignored node_modules should be released")
+	}
+	if _, err := os.Stat(recent); err != nil {
+		t.Fatal("recent node_modules must be kept")
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "vendor")); err != nil {
+		t.Fatal("untracked non-dependency tree must be kept")
+	}
+	if data, err := os.ReadFile(filepath.Join(workspace, "app.go")); err != nil || string(data) != "package main" {
+		t.Fatal("source must be preserved")
+	}
+
+	// A tracked file inside node_modules makes the tree non-disposable.
+	manual := filepath.Join(workspace, "node_modules")
+	if err := os.MkdirAll(manual, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(manual, "keep.txt"), []byte("tracked"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "-f", "node_modules/keep.txt")
+	_ = os.Chtimes(manual, oldTime, oldTime)
+	if removed, err = releaseTaskWorkspaceDependencies(context.Background(), workspace, now); err != nil || removed != 0 {
+		t.Fatalf("tracked dependency tree must be kept, removed=%d err=%v", removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(manual, "keep.txt")); err != nil {
+		t.Fatal("tracked file was removed")
 	}
 }
