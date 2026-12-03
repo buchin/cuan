@@ -20,7 +20,11 @@ var publicationProhibition = regexp.MustCompile(`(?i)\b(?:jangan|dilarang|tanpa|
 // An explicit subsequent imperative starts a new clause. In particular,
 // "tidak tertimpa ... lalu lanjutkan deploy" does not prohibit deployment.
 // Any prohibition before the transition is still evaluated independently.
-var publicationClauseTransition = regexp.MustCompile(`(?i)\b(?:(?:lalu|kemudian)\s+(?:lakukan|jalankan|lanjutkan)|then\s+(?:perform|execute|run|continue))\b`)
+// The connector alone marks the boundary: a scope that ends with "tanpa
+// project, ... lalu commit dan push ke branch task" describes the next step,
+// and letting the earlier "tanpa" reach across it turned an approved push into
+// a prohibition. The observed task lost its publication stage this way.
+var publicationClauseTransition = regexp.MustCompile(`(?i)\b(?:(?:lalu|kemudian|selanjutnya)\s+(?:lakukan|jalankan|lanjutkan|commit|push|deploy|selesaikan|kerjakan)|then\s+(?:perform|execute|run|continue|commit|push|deploy))\b`)
 
 // This exact native header describes a completed predecessor. It is not the
 // new attempt's scope. Keep explicit owner/attempt bans elsewhere untouched.

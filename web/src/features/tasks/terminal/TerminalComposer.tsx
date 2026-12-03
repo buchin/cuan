@@ -79,6 +79,10 @@ export type TerminalComposerProps = {
   onInterrupt: () => void
   showQuickActions?: boolean
   disabled?: boolean
+  // Set when the running attempt has no PTY to type into (log-streaming
+  // providers). The composer stays usable for steering, and says so instead of
+  // appearing to be a shell prompt that silently eats keystrokes.
+  readOnlyReason?: string
   className?: string
   composerRef?: React.Ref<TerminalComposerHandle>
 }
@@ -105,6 +109,7 @@ export function TerminalComposer({
   onInterrupt,
   showQuickActions = false,
   disabled = false,
+  readOnlyReason,
   className = '',
   composerRef,
 }: TerminalComposerProps) {
@@ -433,12 +438,14 @@ export function TerminalComposer({
     setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${content}` : content))
     setShowSlashPopup(false)
     setSlashQuery('')
-    setTimeout(() => {
-      if (textareaRef.current) {
-        autoResizeTextarea(textareaRef.current)
-        textareaRef.current.focus()
-      }
-    }, 0)
+    // Focus in the same tick. Deferring to a timeout made this a race: the
+    // popover button keeps focus after it closes, so a quick second action (or an
+    // automated check) could observe the composer unfocused and unusable.
+    const el = textareaRef.current
+    if (el) {
+      autoResizeTextarea(el)
+      el.focus({ preventScroll: true })
+    }
   }, [])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -875,6 +882,11 @@ export function TerminalComposer({
       )}
 
       {/* ── Inbox-Style Capsule Composer (Div container to prevent browser/Android autofill bars) ── */}
+      {readOnlyReason && (
+        <p role="status" data-terminal-readonly-reason className="px-2 pb-1 text-[11px] leading-tight text-muted-foreground">
+          {readOnlyReason}
+        </p>
+      )}
       <Composer role="group" aria-label="Terminal input composer" className={text.includes('\n') ? 'is-multiline' : ''}>
         {/* Attachment Picker Button (WCAG >= 44x44px touch target on mobile) */}
         <ComposerAccessory>

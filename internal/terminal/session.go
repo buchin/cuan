@@ -48,9 +48,15 @@ type Session struct {
 	onOutput      func([]byte)
 	readerDone    chan struct{}
 	// screenAddressed records that the program draws with absolute cursor
-	// movement, i.e. it is a full-screen TUI whose screen cannot be rebuilt by
-	// replaying raw bytes.
+	// movement, i.e. it replaces its viewport rather than appending to it.
 	screenAddressed bool
+	// redrawsInPlace records that the program rewrites lines it already
+	// printed, i.e. it is a TUI whose screen cannot be rebuilt by replaying raw
+	// bytes.
+	redrawsInPlace bool
+	// repaintMu serializes forced repaints so overlapping attach requests
+	// cannot interleave their width changes.
+	repaintMu sync.Mutex
 }
 
 // NewSession creates and starts a managed terminal session for a spawned PTY process.
@@ -284,9 +290,7 @@ func (s *Session) BroadcastBytes(chunk []byte) {
 		return
 	}
 	s.historyBuffer.Write(chunk)
-	if !s.screenAddressed && screenAddressed(chunk) {
-		s.screenAddressed = true
-	}
+	s.noteRedraw(chunk)
 	for _, sub := range s.subscribers {
 		select {
 		case sub.SendChan <- chunk:
@@ -295,21 +299,68 @@ func (s *Session) BroadcastBytes(chunk []byte) {
 	}
 }
 
-// UsesCursorAddressing reports whether the program on this PTY has drawn its
-// screen with absolute cursor movement (a full-screen TUI) rather than by
-// appending lines. Such a screen cannot be restored from a slice of the raw
-// stream, so a client attaching to it must let the program repaint instead.
+// noteRedraw records how the program paints. Callers hold mu.
+func (s *Session) noteRedraw(chunk []byte) {
+	if !s.screenAddressed && addressesScreen(chunk) {
+		s.screenAddressed = true
+	}
+	if !s.redrawsInPlace && redrawsInPlace(chunk) {
+		s.redrawsInPlace = true
+	}
+}
+
+// UsesCursorAddressing reports whether the program on this PTY replaces its
+// viewport with absolute cursor movement. Such a repaint discards the seed, so
+// an attaching client is given the whole retained scrollback to scroll through.
 func (s *Session) UsesCursorAddressing() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.screenAddressed
 }
 
-// screenAddressed reports whether a chunk positions the cursor absolutely or
-// switches to the alternate screen. Both are things a line-oriented shell does
-// not do, so they identify a redrawing TUI closely enough to choose the attach
-// strategy.
-func screenAddressed(chunk []byte) bool {
+// UsesInPlaceRedraw reports whether the program on this PTY rewrites lines it
+// already printed (a TUI) rather than appending new ones. Such a screen cannot
+// be restored from a slice of the raw stream, so a client attaching to it must
+// let the program repaint instead.
+func (s *Session) UsesInPlaceRedraw() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.redrawsInPlace
+}
+
+// ForceRepaint asks a redrawing program to paint its whole frame again.
+//
+// Nothing else can restore it: raw bytes cannot rebuild a rewritten screen, and
+// a SIGWINCH that keeps the window size is ignored by Ink-based TUIs (Command
+// Code compares the reported size and only repaints on a real change). A
+// one-column change and back is a genuine resize, so it does.
+func (s *Session) ForceRepaint() error {
+	s.mu.Lock()
+	closed := s.closed
+	pty := s.pty
+	s.mu.Unlock()
+	if closed {
+		return ErrSessionClosed
+	}
+	if pty == nil {
+		return ErrPTYClosed
+	}
+	s.repaintMu.Lock()
+	defer s.repaintMu.Unlock()
+	return pty.ForceRepaint()
+}
+
+// redrawsInPlace reports whether a chunk rewrites its own output: absolute
+// cursor positioning, an alternate screen switch, or the Ink/Node pattern of
+// moving the cursor up and erasing the line in place. A line-oriented shell
+// appends new lines instead, which those sequences do not appear in.
+func redrawsInPlace(chunk []byte) bool {
+	return addressesScreen(chunk) || (movesCursorUp(chunk) && erasesLine(chunk))
+}
+
+// addressesScreen reports whether a chunk positions the cursor absolutely or
+// switches to the alternate screen.
+func addressesScreen(chunk []byte) bool {
 	for i := 0; i+1 < len(chunk); i++ {
 		if chunk[i] != 0x1b || chunk[i+1] != '[' {
 			continue
@@ -332,6 +383,42 @@ func screenAddressed(chunk []byte) bool {
 			k++
 		}
 		if k < len(chunk) && chunk[k] == 'H' && k > j {
+			return true
+		}
+	}
+	return false
+}
+
+// movesCursorUp reports whether a chunk contains ESC [ {n} A with an explicit
+// row count, i.e. the program scrolled its own output back up to rewrite it.
+func movesCursorUp(chunk []byte) bool {
+	for i := 0; i+1 < len(chunk); i++ {
+		if chunk[i] != 0x1b || chunk[i+1] != '[' {
+			continue
+		}
+		j := i + 2
+		for j < len(chunk) && chunk[j] >= '0' && chunk[j] <= '9' {
+			j++
+		}
+		if j > i+2 && j < len(chunk) && chunk[j] == 'A' {
+			return true
+		}
+	}
+	return false
+}
+
+// erasesLine reports whether a chunk contains a line-erase sequence (EL), which
+// a redrawing program pairs with moving back up over the line.
+func erasesLine(chunk []byte) bool {
+	for i := 0; i+1 < len(chunk); i++ {
+		if chunk[i] != 0x1b || chunk[i+1] != '[' {
+			continue
+		}
+		k := i + 2
+		for k < len(chunk) && chunk[k] >= '0' && chunk[k] <= '2' {
+			k++
+		}
+		if k < len(chunk) && chunk[k] == 'K' {
 			return true
 		}
 	}
@@ -397,6 +484,7 @@ func (s *Session) publishOutput(chunk []byte) {
 		return
 	}
 	s.historyBuffer.Write(chunk)
+	s.noteRedraw(chunk)
 	s.lastActivity = time.Now().UTC()
 	for id, sub := range s.subscribers {
 		select {

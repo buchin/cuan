@@ -166,8 +166,13 @@ func TestCLIHarnessStopsHungProcessAsStalled(t *testing.T) {
 
 	var count int64
 	start := time.Now()
+	// The idle window starts when the process is spawned, so it also covers fork,
+	// exec and shell startup. At 250ms a loaded machine occasionally killed the
+	// fixture before it could print its first line, and the test then failed on
+	// the missing output rather than on stall detection. Give startup headroom;
+	// the bound below still proves the stall is detected promptly.
 	result, err := r.executeCLIHarnessWithIdle(context.Background(), "attempt_hung", fakeCLI,
-		nil, t.TempDir(), map[string]string{"HOME": home}, 30*time.Second, 250*time.Millisecond, &count)
+		nil, t.TempDir(), map[string]string{"HOME": home}, 30*time.Second, 2*time.Second, &count)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("executeCLIHarnessWithIdle failed: %v", err)

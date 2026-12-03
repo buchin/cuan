@@ -81,7 +81,7 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		}
 		nextPrompt := prompt
 		if len(tried) > 1 {
-			nextPrompt = "Continue the SAME approved task after an AI capacity interruption. Inspect existing files, git state, saved task reports and external effects FIRST. Preserve completed work. Reconcile uncertain operations before repeating them; do not repeat deployments, messages or other external writes without verification. Perform only unfinished original scope.\n\n" + prompt
+			nextPrompt = "Continue the SAME approved task after an AI capacity interruption. Inspect existing files, git state, saved task reports and external effects FIRST. Preserve completed work. Reconcile uncertain operations before deploying, messaging or other external writes without verification. Perform only unfinished original scope.\n\n" + prompt
 			r.streamLogLine(routed, att.ID, "system", "Continuing saved work automatically with available AI capacity.")
 		}
 		// Name the route on the task terminal before it starts. A task that later
@@ -99,6 +99,10 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		}
 		result, runErr := func() (*agent.ExecutionResult, error) {
 			defer release()
+			harness, ok := interactiveHarnessForBrain(brain, nextPrompt, workingDir)
+			if ok {
+				return r.executeHarnessInPTY(routed, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count, harness)
+			}
 			if brain.Provider == "agy" || brain.Provider == "antigravity" || (brain.Provider == "google" && !strings.HasPrefix(brain.ID, "byok_")) {
 				return r.executeWithPTY(routed, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count)
 			}
@@ -121,6 +125,15 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
 }
 
+// ptyHarness describes the CLI an attempt should run inside a pseudo-terminal.
+// A PTY is what makes a task terminal attachable and lets the owner type into the
+// running turn, so any harness that accepts a prompt argument can use this path —
+// not only Antigravity.
+type ptyHarness struct {
+	Binary string
+	Args   []string
+}
+
 func (r *Runner) executeWithPTY(
 	ctx context.Context,
 	claim ClaimTaskResponse,
@@ -135,6 +148,25 @@ func (r *Runner) executeWithPTY(
 	if err != nil || agyBin == "" {
 		return nil, fmt.Errorf("resolve agy binary: %w", err)
 	}
+	return r.executeHarnessInPTY(ctx, claim, t, att, prompt, workingDir, env, timeoutDuration, liveStreamedCount,
+		ptyHarness{Binary: agyBin})
+}
+
+// executeHarnessInPTY runs a harness CLI inside a PTY and exposes it over the
+// terminal socket bridge. When harness.Args is empty the native Antigravity
+// argument set is used; otherwise the caller supplies the CLI arguments.
+func (r *Runner) executeHarnessInPTY(
+	ctx context.Context,
+	claim ClaimTaskResponse,
+	t *task.Task,
+	att *task.TaskAttempt,
+	prompt, workingDir string,
+	env map[string]string,
+	timeoutDuration time.Duration,
+	liveStreamedCount *int64,
+	harness ptyHarness,
+) (*agent.ExecutionResult, error) {
+	interactiveArgs := len(harness.Args) == 0
 
 	var (
 		execCtx    context.Context
@@ -153,12 +185,15 @@ func (r *Runner) executeWithPTY(
 	}
 	r.mu.Unlock()
 
-	ptyArgs := []string{
-		"--dangerously-skip-permissions",
-		"--add-dir", workingDir,
-	}
-	if !strings.HasPrefix(t.Title, "Terminal ·") && prompt != "" {
-		ptyArgs = append(ptyArgs, "--prompt-interactive", prompt)
+	ptyArgs := append([]string{}, harness.Args...)
+	if interactiveArgs {
+		ptyArgs = []string{
+			"--dangerously-skip-permissions",
+			"--add-dir", workingDir,
+		}
+		if !strings.HasPrefix(t.Title, "Terminal ·") && prompt != "" {
+			ptyArgs = append(ptyArgs, "--prompt-interactive", prompt)
+		}
 	}
 	diagnosticDir, err := os.MkdirTemp("", "cuan-provider-log-")
 	if err != nil {
@@ -169,19 +204,20 @@ func (r *Runner) executeWithPTY(
 	}
 	defer os.RemoveAll(diagnosticDir)
 	deadline, _ := execCtx.Deadline()
-	hookRoot, hookEnv, hookErr := prepareAGYReportHook(diagnosticDir, env, deadline)
-	if hookErr != nil {
-		return nil, hookErr
-	}
-	env = hookEnv
-	if hookRoot != "" {
-		ptyArgs = append(ptyArgs, "--add-dir", hookRoot)
-	}
 	diagnosticPath := filepath.Join(diagnosticDir, "provider.log")
-	ptyArgs = append(ptyArgs, "--log-file", diagnosticPath)
-
-	if model := env["CUAN_BRAIN_MODEL"]; model != "" {
-		ptyArgs = append(ptyArgs, "--model", model)
+	if interactiveArgs {
+		hookRoot, hookEnv, hookErr := prepareAGYReportHook(diagnosticDir, env, deadline)
+		if hookErr != nil {
+			return nil, hookErr
+		}
+		env = hookEnv
+		if hookRoot != "" {
+			ptyArgs = append(ptyArgs, "--add-dir", hookRoot)
+		}
+		ptyArgs = append(ptyArgs, "--log-file", diagnosticPath)
+		if model := env["CUAN_BRAIN_MODEL"]; model != "" {
+			ptyArgs = append(ptyArgs, "--model", model)
+		}
 	}
 	if homeDir := strings.TrimSpace(env["HOME"]); homeDir != "" {
 		if taskMCPEnv := extractTaskMCPEnv(env); len(taskMCPEnv) > 0 {
@@ -203,7 +239,7 @@ func (r *Runner) executeWithPTY(
 	proc, err := terminal.SpawnPTY(execCtx, terminal.PTYConfig{
 		TaskID:       t.ID,
 		WorkDir:      workingDir,
-		Shell:        agyBin,
+		Shell:        harness.Binary,
 		Args:         ptyArgs,
 		Env:          ptyEnv,
 		DelegatedEnv: project.ParseEnvironment(claim.Environment),
@@ -214,6 +250,10 @@ func (r *Runner) executeWithPTY(
 		return nil, fmt.Errorf("spawn pty: %w", err)
 	}
 	defer proc.Close()
+	LowerAgentPriority(proc.PID())
+	guardrail := StartAgentMemoryGuardrail(execCtx, proc.PID(), AgentMaxRSSMB(), func(detail string) {
+		r.streamLogLine(execCtx, att.ID, "system", "Agent memory guardrail: "+detail+". Stopping this attempt to keep the shared host responsive.")
+	})
 
 	// Terminate process group promptly when execution context is canceled
 	go func() {
@@ -287,6 +327,9 @@ func (r *Runner) executeWithPTY(
 			lines, _ := probe.Feed(output)
 			if len(lines) > 0 {
 				r.streamOutputLogs(ctx, att.ID, strings.Join(lines, "\n"), "")
+				// The caller's report and completion log read Stdout; a fast run
+				// must not report an empty answer it actually produced.
+				early.Stdout = strings.Join(lines, "\n")
 			}
 		}
 		return early, nil
@@ -510,6 +553,15 @@ func (r *Runner) executeWithPTY(
 		Status:   "SUCCESS",
 		ExitCode: exitCode,
 		Duration: timeoutDuration,
+		// The terminal is the agent's transcript. Without it the caller reports an
+		// empty answer and the completion log shows nothing, even though the run
+		// produced output — the task report then looks like it did no work.
+		Stdout: sanitizeTerminalTranscript(sess.Scrollback()),
+	}
+	if detail, tripped := guardrail.Tripped(); tripped {
+		res.Status = "FAILED"
+		res.Error = AgentMemoryGuardrailFailure(detail)
+		return res, nil
 	}
 	finalState := ""
 	if reportedStop.Load() || exitCode == 0 {
@@ -746,7 +798,14 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 		// Without -p it refuses outright ("Interactive mode requires a TTY
 		// terminal") and the attempt is burned before doing any work. Yolo must
 		// be passed explicitly: --permission-mode yolo still blocks writes.
-		args := []string{"-p", prompt, "--output-format", "text", "--no-session", "--trust", "--yolo", "--tools-all", "--add-dir", workingDir}
+		//
+		// The output format decides whether the task terminal shows work at all.
+		// "text" prints one blob when the run finishes, so a long attempt showed
+		// nothing until the very end and the terminal looked dead. "json" is an
+		// NDJSON event stream: text_delta as the model writes, tool events as it
+		// acts, turn boundaries, and a final result line. Verified against
+		// commandcode 1.94.0.
+		args := []string{"-p", prompt, "--output-format", "json", "--no-session", "--trust", "--yolo", "--tools-all", "--add-dir", workingDir}
 		if model := brain.ExecutionModelID(); model != "" && model != "commandcode-default" && model != "default" {
 			args = append(args, "-m", model)
 		}
@@ -901,12 +960,14 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	cmd.Env = append(os.Environ(), envList...)
 
 	var (
-		output       bytes.Buffer
-		streamed     int64
-		batch        []string
-		batchMu      sync.Mutex
-		lastProgress atomic.Int64
-		stalled      atomic.Bool
+		output        bytes.Buffer
+		assistantText strings.Builder
+		readableLog   strings.Builder
+		streamed      int64
+		batch         []string
+		batchMu       sync.Mutex
+		lastProgress  atomic.Int64
+		stalled       atomic.Bool
 	)
 	touchProgress := func() {
 		lastProgress.Store(time.Now().UnixNano())
@@ -917,7 +978,16 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	// flood. The progress clock advances per batch for the same reason.
 	flushBatch := func() {
 		batchMu.Lock()
-		pending := batch
+		// Assistant text is emitted between events, so the flush order keeps the
+		// stream readable: prose first, then the activity that followed it.
+		var pending []string
+		if assistantText.Len() > 0 {
+			if text := strings.TrimSpace(assistantText.String()); text != "" {
+				pending = append(pending, text)
+			}
+			assistantText.Reset()
+		}
+		pending = append(pending, batch...)
 		batch = nil
 		batchMu.Unlock()
 		if len(pending) == 0 {
@@ -932,7 +1002,26 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 		if strings.TrimSpace(line) == "" {
 			return
 		}
+		// A harness may emit a machine event stream (CommandCode's
+		// --output-format json). Persist the readable projection, never raw JSON.
+		rendered, streamedText := renderHarnessStreamLine(line)
+		if streamedText {
+			// Assistant text usually arrives one delta per token. Persisting each
+			// delta as its own log line would flood the terminal, so accumulate
+			// them and keep the buffer truthful for the completion fallback.
+			batchMu.Lock()
+			assistantText.WriteString(rendered)
+			readableLog.WriteString(rendered)
+			batchMu.Unlock()
+			atomic.AddInt64(&streamed, 1)
+			return
+		}
+		line = rendered
+		if strings.TrimSpace(line) == "" {
+			return
+		}
 		batchMu.Lock()
+		readableLog.WriteString(line + "\n")
 		batch = append(batch, line)
 		size := len(batch)
 		batchMu.Unlock()
@@ -952,6 +1041,10 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start harness %s: %w", filepath.Base(binPath), err)
 	}
+	LowerAgentPriority(cmd.Process.Pid)
+	guardrail := StartAgentMemoryGuardrail(cmdCtx, cmd.Process.Pid, AgentMaxRSSMB(), func(detail string) {
+		r.streamLogLine(ctx, attemptID, "system", "Agent memory guardrail: "+detail+". Stopping this attempt to keep the shared host responsive.")
+	})
 
 	readDone := make(chan struct{})
 	watchdogDone := make(chan struct{})
@@ -1034,6 +1127,13 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	flushBatch()
 
 	waitErr := cmd.Wait()
+	// A machine event stream is not a result the caller can read: return the
+	// readable projection so completion logging and the no-live-output fallback
+	// never dump raw NDJSON into the task or the report.
+	stdoutText := output.String()
+	if readable := strings.TrimSpace(readableLog.String()); readable != "" {
+		stdoutText = readable
+	}
 	exitCode := 0
 	if waitErr != nil {
 		if exitErr, ok := waitErr.(*exec.ExitError); ok {
@@ -1048,8 +1148,17 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 		return &agent.ExecutionResult{
 			Status:   "STALLED",
 			ExitCode: exitCode,
-			Stdout:   output.String(),
+			Stdout:   stdoutText,
 			Error:    "The agent stopped producing work; saved progress is preserved for the next attempt.",
+			Duration: time.Since(start),
+		}, nil
+	}
+	if detail, tripped := guardrail.Tripped(); tripped {
+		return &agent.ExecutionResult{
+			Status:   "FAILED",
+			ExitCode: exitCode,
+			Stdout:   stdoutText,
+			Error:    AgentMemoryGuardrailFailure(detail),
 			Duration: time.Since(start),
 		}, nil
 	}
@@ -1067,7 +1176,23 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	return &agent.ExecutionResult{
 		Status:   status,
 		ExitCode: exitCode,
-		Stdout:   output.String(),
+		Stdout:   stdoutText,
 		Duration: time.Since(start),
 	}, nil
+}
+
+// sanitizeTerminalTranscript turns a raw PTY transcript into text fit for a
+// report: control sequences removed, trailing blanks trimmed. Screen-addressed
+// TUIs emit cursor movement and colour frames that are meaningless outside a
+// terminal.
+func sanitizeTerminalTranscript(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	probe := &ptyDiagnosticCollector{}
+	lines, _ := probe.Feed(raw)
+	if extra := probe.Flush(); len(extra) > 0 {
+		lines = append(lines, extra...)
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
 }

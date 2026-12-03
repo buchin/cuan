@@ -183,7 +183,12 @@ func TestProjectVerifierActivityWatchdogExtendsActiveAndStopsHung(t *testing.T) 
 		if err := os.WriteFile(script, []byte("#!/bin/sh\ni=0\nwhile [ $i -lt 5 ]; do\n  echo \"test step $i\"\n  sleep 0.05\n  i=$((i+1))\ndone\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		res := runProjectVerifierCommandWithWatchdog(context.Background(), root, nil, 120*time.Millisecond, 2*time.Second, script)
+		// The idle window opens at spawn, so it also covers fork/exec and shell
+		// startup. At 120ms a loaded machine killed the fixture before its first
+		// echo and the test failed on stall detection rather than on the contract
+		// (a working verifier must survive an idle window shorter than its work).
+		// The hung-process case below still proves the watchdog fires promptly.
+		res := runProjectVerifierCommandWithWatchdog(context.Background(), root, nil, 600*time.Millisecond, 5*time.Second, script)
 		if !res.Passed {
 			t.Fatalf("expected active verifier to pass past idle window, got: %+v", res)
 		}

@@ -135,6 +135,10 @@ export function TaskTerminal({
   const searchIndex = useRef(-1)
   const logs = useRef<TaskLog[]>([])
   const retryCount = useRef(0)
+  // How many consecutive probes found no PTY for a still-running attempt. The
+  // runner registers the terminal a few seconds into the attempt, so one probe at
+  // connect time must not be treated as "this run has no terminal".
+  const ptyAbsenceProbes = useRef(0)
   const isReconnecting = useRef(false)
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -247,12 +251,9 @@ export function TaskTerminal({
     const terminal = term.current
     if (terminalInputInvalidatesHelperTextarea(normalizedKey)) mobileInputFilter.current?.reset()
     if (ws?.readyState !== WebSocket.OPEN) {
-      // There is no live PTY to write to: the task already ended, or this is the
-      // saved-log view. Dropping the keystroke silently made the terminal look
-      // broken — the owner typed, nothing appeared, and only Enter "worked"
-      // because the composer also delivers it as a steering request. Say what
-      // happened instead of swallowing it.
-      setError(t('This session has ended. Steering is sent to the task instead of the terminal.'))
+      // No live PTY: the attempt ended, or this provider only streams logs. The
+      // composer already states that up front, so do not raise a second
+      // alarming banner for a keystroke the owner was warned about.
       return
     }
     if (!interactive.current) {
@@ -759,6 +760,9 @@ export function TaskTerminal({
     interactive.current = false
     logs.current = []
     following.current = true
+    // A fresh mount gets its own patience window for a PTY that is still being
+    // registered by the runner.
+    ptyAbsenceProbes.current = 0
     setFollow(true)
 
     const connectSocket = () => {
@@ -937,6 +941,10 @@ export function TaskTerminal({
             if (t.options.disableStdin !== !enabled) t.options.disableStdin = !enabled
             if (t.options.cursorBlink !== enabled) t.options.cursorBlink = enabled
             if (enabled) inputQueue.current.flush(inputGenerationRef.current, data => ws.send(encodeTerminalDataFrame(data)))
+            // A live PTY answered: forget the probes that found none, so a later
+            // reconnect starts its own patient window instead of inheriting an
+            // exhausted budget.
+            ptyAbsenceProbes.current = 0
             setConnection('connected')
             setNotice('')
             setError('')
@@ -1009,6 +1017,32 @@ export function TaskTerminal({
           const httpStatus = await probeTerminalAvailability()
           if (disposed || socket.current !== ws) return
           if (httpStatus === 404) {
+            // A missing PTY is not always final. The runner registers the terminal
+            // session a few seconds after the attempt starts (workspace prep and
+            // brain leasing come first), so probing once at start made the client
+            // give up forever: it fell into the log-polling view for the rest of a
+            // 60-minute run and typing stayed dead, even though the PTY existed by
+            // then. Keep watching for it while the attempt is alive, at a calm
+            // cadence, instead of concluding "no session" from a single probe.
+            const ptyWaitAttempts = ptyAbsenceProbes.current + 1
+            ptyAbsenceProbes.current = ptyWaitAttempts
+            if (ptyWaitAttempts <= 20) {
+              setConnection('streaming')
+              setNotice('')
+              setError('')
+              isReconnecting.current = false
+              retryCount.current = 0
+              if (!pollTimerRef.current) {
+                pollTimerRef.current = setTimeout(() => pollNextLogsRef.current(), 300)
+              }
+              if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
+              reconnectTimer.current = setTimeout(() => {
+                if (!disposed && isTaskActiveRef.current && socket.current === null) {
+                  connectSocket()
+                }
+              }, Math.min(3000 * ptyWaitAttempts, 15000))
+              return
+            }
             interactive.current = false
             setInput(false)
             if (term.current) term.current.options.disableStdin = true
@@ -2050,7 +2084,23 @@ export function TaskTerminal({
           onStop={handleStop}
           onClearScreen={handleClear}
           onInterrupt={handleInterrupt}
+          // A provider without a PTY (every harness except the native
+          // Antigravity one) only streams logs: there is nothing to type into.
+          // Leaving the composer active made keystrokes vanish and the terminal
+          // look broken. Steering still reaches the running attempt through the
+          // question/answer path, so the composer stays usable — it just must not
+          // pretend to be a shell prompt.
           disabled={false}
+          // A missing PTY means only that this panel cannot attach a terminal; it
+          // does not mean typing is lost. The composer delivers the message through
+          // the steering API, which the runner forwards to the agent whether it is
+          // in a PTY or in print mode. Say which one is the case instead of
+          // implying the message is discarded.
+          readOnlyReason={
+            !input && isTaskActive
+              ? t('This session has no live terminal to type into. Your message is delivered to the agent as a follow-up.')
+              : undefined
+          }
           className="pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         />
       )}
