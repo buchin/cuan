@@ -307,15 +307,21 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Send initial scrollback history if available.
 	//
 	// The seed is what gives a reloaded terminal something to scroll, so it is
-	// always sent. It is a slice of the raw PTY stream, and a program that draws
-	// with absolute cursor movement cannot be rebuilt from one — the text is
-	// right but the layout is not. So the program is also asked to repaint
-	// (SIGWINCH), which restores the visible screen; the replayed lines below it
-	// keep their historical content available for scrolling.
+	// always sent. It is a slice of the raw PTY stream, and a program that
+	// rewrites its own lines cannot be rebuilt from one — the text is right but
+	// the layout is not. So the program is also asked to repaint, which restores
+	// the visible screen; the replayed lines below it keep their historical
+	// content available for scrolling.
 	if len(history) > 0 {
 		_ = writeMessage(websocket.BinaryMessage, history)
 	}
-	if len(history) > 0 || session.UsesCursorAddressing() {
+	if session.UsesInPlaceRedraw() {
+		// A rewritten screen is unrecoverable from the replay, and a TUI that
+		// measures its size before redrawing ignores a SIGWINCH that keeps it, so
+		// the repaint has to be a real resize. Run it off the read path so the
+		// client starts receiving output immediately.
+		go func() { _ = session.ForceRepaint() }()
+	} else if len(history) > 0 {
 		_ = session.NudgeRepaint()
 	}
 
@@ -581,6 +587,12 @@ func (h *Handler) ProxySocketToWebSocket(w http.ResponseWriter, r *http.Request,
 		_, _ = unixConn.Read(seedBuf)
 		_ = unixConn.SetReadDeadline(time.Time{})
 	}
+
+	// A rewritten screen (Ink-based CLI) cannot be rebuilt from a replay, and the
+	// client may have just cleared it, so ask the program to paint it again. Sent
+	// after the drain so the repaint is never mistaken for discarded seed output.
+	repaintPayload, _ := json.Marshal(TerminalMessage{Type: "repaint"})
+	_, _ = unixConn.Write(append(repaintPayload, '\n'))
 
 	var writeMu sync.Mutex
 	writeWS := func(kind int, data []byte) error {

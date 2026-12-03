@@ -289,6 +289,12 @@ func (sb *SocketBridge) handleConnection(conn net.Conn) {
 							if msg.Cols > 0 && msg.Rows > 0 {
 								_ = sb.session.Resize(msg.Cols, msg.Rows)
 							}
+						case "repaint":
+							// A client attaching to a rewritten screen cannot rebuild it
+							// from the byte replay, so the program has to paint it again.
+							if sb.session.UsesInPlaceRedraw() {
+								go func() { _ = sb.session.ForceRepaint() }()
+							}
 						case "stdin", "input":
 							if msg.Data != "" {
 								written, writeErr := sb.session.WriteInput(subID, []byte(msg.Data))
