@@ -229,7 +229,11 @@ test('13. TerminalComposer renders Quick Reply trigger beside Mic/Send without a
   const selectFnBody = composerContent.slice(selectFnStart, selectFnEnd)
   assert.match(selectFnBody, /setText\(/, 'handleSelectQuickReply must update text')
   assert.match(selectFnBody, /autoResizeTextarea\(/, 'handleSelectQuickReply must auto-resize textarea')
-  assert.match(selectFnBody, /textareaRef\.current\.focus\(\)/, 'handleSelectQuickReply must focus textarea')
+  // Focus must happen in the same tick as the insert. Deferring it to a timeout
+  // left focus on the unmounted popover button, so the composer looked inert
+  // right after a successful insert; the real browser fixture caught that.
+  assert.match(selectFnBody, /\.focus\(/, 'handleSelectQuickReply must focus the textarea')
+  assert.doesNotMatch(selectFnBody, /setTimeout\(/, 'focus must not be deferred to a later tick')
   assert.doesNotMatch(selectFnBody, /handleSend\(|onSend\(/, 'handleSelectQuickReply must NOT auto-send')
 
   // Dedicated terminal storage separate from Inbox canned-responses API
