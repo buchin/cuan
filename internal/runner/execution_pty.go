@@ -81,7 +81,7 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		}
 		nextPrompt := prompt
 		if len(tried) > 1 {
-			nextPrompt = "Continue the SAME approved task after an AI capacity interruption. Inspect existing files, git state, saved task reports and external effects FIRST. Preserve completed work. Reconcile uncertain operations before repeating them; do not repeat deployments, messages or other external writes without verification. Perform only unfinished original scope.\n\n" + prompt
+			nextPrompt = "Continue the SAME approved task after an AI capacity interruption. Inspect existing files, git state, saved task reports and external effects FIRST. Preserve completed work. Reconcile uncertain operations before deploying, messaging or other external writes without verification. Perform only unfinished original scope.\n\n" + prompt
 			r.streamLogLine(routed, att.ID, "system", "Continuing saved work automatically with available AI capacity.")
 		}
 		// Name the route on the task terminal before it starts. A task that later
@@ -214,6 +214,10 @@ func (r *Runner) executeWithPTY(
 		return nil, fmt.Errorf("spawn pty: %w", err)
 	}
 	defer proc.Close()
+	LowerAgentPriority(proc.PID())
+	guardrail := StartAgentMemoryGuardrail(execCtx, proc.PID(), AgentMaxRSSMB(), func(detail string) {
+		r.streamLogLine(execCtx, att.ID, "system", "Agent memory guardrail: "+detail+". Stopping this attempt to keep the shared host responsive.")
+	})
 
 	// Terminate process group promptly when execution context is canceled
 	go func() {
@@ -510,6 +514,11 @@ func (r *Runner) executeWithPTY(
 		Status:   "SUCCESS",
 		ExitCode: exitCode,
 		Duration: timeoutDuration,
+	}
+	if detail, tripped := guardrail.Tripped(); tripped {
+		res.Status = "FAILED"
+		res.Error = AgentMemoryGuardrailFailure(detail)
+		return res, nil
 	}
 	finalState := ""
 	if reportedStop.Load() || exitCode == 0 {
@@ -952,6 +961,10 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start harness %s: %w", filepath.Base(binPath), err)
 	}
+	LowerAgentPriority(cmd.Process.Pid)
+	guardrail := StartAgentMemoryGuardrail(cmdCtx, cmd.Process.Pid, AgentMaxRSSMB(), func(detail string) {
+		r.streamLogLine(ctx, attemptID, "system", "Agent memory guardrail: "+detail+". Stopping this attempt to keep the shared host responsive.")
+	})
 
 	readDone := make(chan struct{})
 	watchdogDone := make(chan struct{})
@@ -1050,6 +1063,15 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 			ExitCode: exitCode,
 			Stdout:   output.String(),
 			Error:    "The agent stopped producing work; saved progress is preserved for the next attempt.",
+			Duration: time.Since(start),
+		}, nil
+	}
+	if detail, tripped := guardrail.Tripped(); tripped {
+		return &agent.ExecutionResult{
+			Status:   "FAILED",
+			ExitCode: exitCode,
+			Stdout:   output.String(),
+			Error:    AgentMemoryGuardrailFailure(detail),
 			Duration: time.Since(start),
 		}, nil
 	}
