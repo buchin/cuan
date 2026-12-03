@@ -319,19 +319,27 @@ class Gates(unittest.TestCase):
                     expected_restart_cmd = (['sudo', '-n'] if os.getuid() != 0 else []) + ['systemctl', 'restart', 'cuan-runner']
                     mock_run.assert_called_once_with(expected_restart_cmd, check=False, capture_output=True, text=True)
 
-    def test_worker_service_restart_defers_when_worker_active(self):
+    def test_worker_service_restart_runs_even_with_worker_active(self):
+        """A live worker must not defer the restart.
+
+        Attempts detach from the supervisor (systemd-run --scope / setsid), so
+        restarting it never interrupts them; the new supervisor adopts them by
+        PID. Deferring left the previous release running indefinitely: on
+        2026-12-03 the server had moved on while runner-01 stayed on stale code.
+        """
         with tempfile.TemporaryDirectory() as td:
             drain_file = Path(td) / 'cuan-drain'
             workers_dir = Path(td) / 'workers'
             workers_dir.mkdir()
-            # Write a worker record with current process PID (which is alive)
+            # A worker record whose PID is alive.
             (workers_dir / 'att_test.json').write_text(json.dumps({'pid': os.getpid()}))
             with patch.dict(os.environ, {'CUAN_DRAIN_FILE': str(drain_file), 'CUAN_WORKERS_DIR': str(workers_dir)}):
                 drain_file.touch(exist_ok=True)
-                with patch.object(a.subprocess, 'run') as mock_run:
+                with patch.object(a.subprocess, 'run', return_value=subprocess.CompletedProcess(['systemctl'], 0, '')) as mock_run:
                     a.restart_worker_service()
                     self.assertFalse(drain_file.exists())
-                    mock_run.assert_not_called()
+                    expected_restart_cmd = (['sudo', '-n'] if os.getuid() != 0 else []) + ['systemctl', 'restart', 'cuan-runner']
+                    mock_run.assert_called_once_with(expected_restart_cmd, check=False, capture_output=True, text=True)
 
 class ReleaseLock(unittest.TestCase):
     """A release colliding with another activation must wait, not fail."""
