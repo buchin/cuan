@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
@@ -146,17 +147,32 @@ func (s *Server) inboxReviewPublication(ctx context.Context, d *task.TaskDetailR
 	return result
 }
 
+var commitSubjectCache sync.Map
+
 // commitAppliesTask verifies that a deployed squash-merge commit on the project
 // repository was created specifically by Cuan One-Click Apply for taskID.
 func commitAppliesTask(ctx context.Context, repoPath, commitSHA, taskID string) bool {
 	if repoPath == "" || commitSHA == "" || taskID == "" {
 		return false
 	}
+	cacheable := releaseObjectID.MatchString(commitSHA)
+	cacheKey := repoPath + "\x00" + commitSHA
+	var subject string
+	if cacheable {
+		if cached, ok := commitSubjectCache.Load(cacheKey); ok {
+			subject = cached.(string)
+			return strings.HasPrefix(subject, fmt.Sprintf("Apply Task %s:", taskID)) ||
+				subject == fmt.Sprintf("Apply Task %s", taskID)
+		}
+	}
 	out, err := exec.CommandContext(ctx, "git", "-C", repoPath, "log", "-n", "1", "--format=%s", commitSHA).Output()
 	if err != nil {
 		return false
 	}
-	subject := strings.TrimSpace(string(out))
+	subject = strings.TrimSpace(string(out))
+	if cacheable {
+		commitSubjectCache.Store(cacheKey, subject)
+	}
 	return strings.HasPrefix(subject, fmt.Sprintf("Apply Task %s:", taskID)) ||
 		subject == fmt.Sprintf("Apply Task %s", taskID)
 }

@@ -176,7 +176,12 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	requestID := delegationMessageID(key)
 	// Reconcile terminal legacy reviews using current snapshots, with deterministic
 	// keys and a bounded retry. Never replay the original provider or user execution.
+	visited := make(map[string]bool)
 	for step := 0; step < 30; step++ {
+		if visited[requestID] {
+			return false
+		}
+		visited[requestID] = true
 		var matched *db.InboxRequest
 		for _, q := range requests {
 			if q.RequestID == requestID || matchInboxRequestIDOrRetry(q.RequestID, requestID) {

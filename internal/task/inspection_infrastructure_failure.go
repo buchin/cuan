@@ -89,7 +89,7 @@ func InspectionInfrastructureFailure(a *TaskAttempt, events []*TaskActivity) boo
 		if legacyLaunch && event.OldStatus == AttemptStatusRunning && event.NewStatus == AttemptStatusFailed && event.Author == "runner" && strings.Contains(event.Message, "[Message: "+a.ErrorMessage+"]") {
 			transition = true
 		}
-		if (setup || staleRelease) && event.OldStatus == TaskStatusDoing && event.NewStatus == TaskStatusBlocked && event.Author == a.RunnerID && strings.Contains(event.Message, "selesai dengan status 'failed' (exit code: 1,") {
+		if (setup || staleRelease) && isRunnerFailedAttemptTransition(event, a, "1") {
 			transition = true
 		}
 	}
