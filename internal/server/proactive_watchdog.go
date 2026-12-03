@@ -73,6 +73,7 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 		s.heartbeatSweepQueuedInboxRequests(ctx)
 		s.reconcileVerifiedPublicationTasks(ctx)
 		s.sweepReleaseReEvaluations(ctx)
+		s.sweepDeferredVerificationAdmissions(ctx)
 		s.orchestrateBlockedInboxTasks(ctx)
 		s.autoResolveCompletedConversations(ctx)
 	}
@@ -166,13 +167,13 @@ func (s *Server) heartbeatSweepQueuedInboxRequests(ctx context.Context) {
 }
 
 // orchestrateBlockedInboxTasks inspects tasks in status 'blocked' and 'review', and performs:
-// 1. Autonomous Self-Healing: If within attempt budget (< 5 attempts) and actionable revision
-//    is available with manager continuation allowed, queues a correction attempt immediately.
-// 2. Autonomous Publication Reconciliation: If task changes are verified on an auto_deploy project,
-//    triggers auto-apply and deploy autonomously without freezing idle.
-// 3. 1-Click Action Card (cuan-approval): If human input/decision is needed (or budget threshold reached),
-//    posts a clean, deduplicated continuation proposal card in the conversation room so the user
-//    can unblock work with a single tap (Zero Cognitive Fatigue).
+//  1. Autonomous Self-Healing: If within attempt budget (< 5 attempts) and actionable revision
+//     is available with manager continuation allowed, queues a correction attempt immediately.
+//  2. Autonomous Publication Reconciliation: If task changes are verified on an auto_deploy project,
+//     triggers auto-apply and deploy autonomously without freezing idle.
+//  3. 1-Click Action Card (cuan-approval): If human input/decision is needed (or budget threshold reached),
+//     posts a clean, deduplicated continuation proposal card in the conversation room so the user
+//     can unblock work with a single tap (Zero Cognitive Fatigue).
 func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 	if s.taskSvc == nil || s.projectStudioRepo == nil || !s.executesInbox() {
 		return
