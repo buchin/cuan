@@ -3,6 +3,7 @@ package runner
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -157,6 +158,11 @@ func TestPTYDiagnosticsShortRedrawsAcrossTransportFramesPreserveEvidence(t *test
 }
 
 func TestPTYDiagnosticsRetainsCompleteAnimatedProgressAndRealOutput(t *testing.T) {
+	// Replaying the whole animation one byte at a time can outlast the real hold
+	// window on a loaded host; that flush is correct behavior, not a regression.
+	previous := maxPTYRedrawHold
+	maxPTYRedrawHold = time.Hour
+	t.Cleanup(func() { maxPTYRedrawHold = previous })
 	full := "Analyzing workspace setup reveals repeated dependency installation"
 	input := ""
 	for cycle := 0; cycle < 100; cycle++ {

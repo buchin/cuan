@@ -151,7 +151,9 @@ func (c *ptyDiagnosticCollector) flushRedraw() string {
 // attempt att_98fa7b6c worked for 24 minutes and wrote all 14 lines at once when
 // it finished. Flush the held group once it has been superseded for this long, so
 // a long turn still produces readable, timely log lines.
-const maxPTYRedrawHold = 20 * time.Second
+// agentGuardrailInterval-style test hook: tests that replay a long animation can
+// widen the window instead of depending on how fast the host feeds bytes.
+var maxPTYRedrawHold = 20 * time.Second
 
 func (c *ptyDiagnosticCollector) keep(raw string) string {
 	clean := task.CleanTerminalStatusLine(raw)
