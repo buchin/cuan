@@ -165,3 +165,146 @@ func envTestDSN(t *testing.T) string {
 	}
 	return dsn
 }
+
+// The observation slot must also free its owner task's own implementation from
+// the project's git lane. A task whose verification is running is still listed
+// in status "doing" with its historical code category, so the deployment lock
+// kept every queued code task waiting behind a read-only attempt for hours. The
+// live case: one task's verification sat queued behind six code tasks that were
+// themselves waiting on that same verification's lane.
+func TestObservationWaitsForNoProjectCodeLanePostgres(t *testing.T) {
+	dsn := envTestDSN(t)
+	db := laneLockDB(t, dsn)
+	defer db.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	project := "lane-lock-observe"
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,repo_url) VALUES($1,'Lane fixture','')`, project); err != nil {
+		t.Fatal(err)
+	}
+	var room string
+	if err := db.QueryRowContext(ctx, `INSERT INTO project_rooms(project_id,title) VALUES($1,'Lane fixture') RETURNING id::text`, project).Scan(&room); err != nil {
+		t.Fatal(err)
+	}
+
+	ts := task.NewDBStore(db)
+
+	// The source task is still "doing" because its verification is the current
+	// stage; it must not keep holding the git lane.
+	source := &task.Task{ID: project + "-source", ProjectID: project, Title: "Implement approved fixture", Instructions: "Implement approved fixture", Status: task.TaskStatusDoing, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now, UpdatedAt: now}
+	if err := ts.CreateTask(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	verificationAttempt := source.ID + "-verify"
+	if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: verificationAttempt, TaskID: source.ID, AgentName: "agy", Status: task.AttemptStatusQueued, AttemptNumber: 2, CreatedAt: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	proof, err := json.Marshal(task.VerificationIntent{
+		IsolatedWorkspace:   true,
+		SourceAttemptID:     source.ID + "-impl",
+		SourceCommit:        "0123456789012345678901234567890123456789",
+		InstructionsHash:    task.LaunchInstructionsHash(source.Instructions),
+		OwnerID:             "owner",
+		RoomID:              room,
+		SourceRequestID:     "source-request",
+		AssessmentRequestID: "assessment-request",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,project_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,instructions_hash,revision,state,available_at,expires_at,created_at,updated_at)
+		VALUES($1,$2,$3,$4,$5,'owner',$6,'source-request','agy','hash',$7,'started',$8,$9,$8,$8)`,
+		project+"-verify-launch", source.ID, project, verificationAttempt, verificationAttempt, room, task.VerificationIntentMarker+string(proof), now.Add(time.Minute), now.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	rs := NewDBStore(db)
+	if err := rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "observer", Name: "observer", Status: StatusIdle}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, claimedTask, err := rs.ClaimNextQueuedAttempt(ctx, "observer", time.Minute, []string{task.ExecutionCategoryCode, task.ExecutionCategoryReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed == nil || claimedTask == nil {
+		t.Fatal("a queued read-only verification must not wait behind the git lane its own task holds")
+	}
+	if claimed.ID != verificationAttempt {
+		t.Fatalf("claimed %s want the verification attempt %s", claimed.ID, verificationAttempt)
+	}
+}
+
+// A read-only observation writes nothing, so it must not wait behind another
+// task's implementation. In the live case the queue held six code tasks, one of
+// them running, and a finished task's verification waited behind all of them.
+// The observation stages work from an isolated snapshot, so running one beside
+// an implementation cannot corrupt either working tree.
+func TestObservationDoesNotWaitBehindAnotherTaskPostgres(t *testing.T) {
+	dsn := envTestDSN(t)
+	db := laneLockDB(t, dsn)
+	defer db.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	project := "lane-lock-cross-task"
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,repo_url) VALUES($1,'Lane fixture','')`, project); err != nil {
+		t.Fatal(err)
+	}
+	var room string
+	if err := db.QueryRowContext(ctx, `INSERT INTO project_rooms(project_id,title) VALUES($1,'Lane fixture') RETURNING id::text`, project).Scan(&room); err != nil {
+		t.Fatal(err)
+	}
+	ts := task.NewDBStore(db)
+
+	// Another task's implementation is running and holds the git lane.
+	other := &task.Task{ID: project + "-other", ProjectID: project, Title: "Fix the terminal layout", Instructions: "Implement approved fixture", Status: task.TaskStatusDoing, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now, UpdatedAt: now}
+	if err := ts.CreateTask(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: other.ID + "-attempt", TaskID: other.ID, AgentName: "agy", RunnerID: "writer", Status: task.AttemptStatusRunning, AttemptNumber: 1, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,project_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,instructions_hash,revision,state,available_at,expires_at,created_at,updated_at,lease_until)
+		VALUES($1,$2,$3,$4,$5,'owner',$6,'req','agy','hash','',$7,$8,$9,$8,$8,$9)`,
+		other.ID+"-launch", other.ID, project, other.ID+"-attempt", other.ID+"-attempt", room, "started", now, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A different task's verification is waiting.
+	source := &task.Task{ID: project + "-done", ProjectID: project, Title: "Show project name", Instructions: "Implement approved fixture", Status: task.TaskStatusDoing, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Minute)}
+	if err := ts.CreateTask(ctx, source); err != nil {
+		t.Fatal(err)
+	}
+	verificationAttempt := source.ID + "-verify"
+	if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: verificationAttempt, TaskID: source.ID, AgentName: "agy", Status: task.AttemptStatusQueued, AttemptNumber: 2, CreatedAt: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	proof, err := json.Marshal(task.VerificationIntent{
+		IsolatedWorkspace: true, SourceAttemptID: source.ID + "-impl",
+		SourceCommit:     "0123456789012345678901234567890123456789",
+		InstructionsHash: task.LaunchInstructionsHash(source.Instructions),
+		OwnerID:          "owner", RoomID: room, SourceRequestID: "req2", AssessmentRequestID: "assess2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,project_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,instructions_hash,revision,state,available_at,expires_at,created_at,updated_at)
+		VALUES($1,$2,$3,$4,$5,'owner',$6,'req2','agy','hash',$7,'started',$8,$9,$8,$8)`,
+		source.ID+"-verify-launch", source.ID, project, verificationAttempt, verificationAttempt, room, task.VerificationIntentMarker+string(proof), now.Add(time.Minute), now.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	rs := NewDBStore(db)
+	if err := rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "observer2", Name: "observer2", Status: StatusIdle}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, _, err := rs.ClaimNextQueuedAttempt(ctx, "observer2", time.Minute, []string{task.ExecutionCategoryCode, task.ExecutionCategoryReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed == nil {
+		t.Fatal("a read-only verification must not wait behind another task's implementation")
+	}
+	if claimed.ID != verificationAttempt {
+		t.Fatalf("claimed %s want the verification attempt %s", claimed.ID, verificationAttempt)
+	}
+}
