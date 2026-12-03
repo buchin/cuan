@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -186,7 +187,48 @@ func (s *Server) inboxLinkedTasks(ctx context.Context, room string, requestSets 
 		return nil, err
 	}
 	s.projectTaskPublicationStatus(ctx, items)
+	sortInboxLinkedTasks(items)
 	return items, nil
+}
+
+func taskItemActivityTime(item *task.TaskItemResponse) time.Time {
+	latest := item.CreatedAt
+	if item.UpdatedAt.After(latest) {
+		latest = item.UpdatedAt
+	}
+	if item.CompletedAt != nil && item.CompletedAt.After(latest) {
+		latest = *item.CompletedAt
+	}
+	if item.LatestAttempt != nil {
+		for _, candidate := range []*time.Time{
+			item.LatestAttempt.FinishedAt,
+			item.LatestAttempt.StartedAt,
+			item.LatestAttempt.CanceledAt,
+		} {
+			if candidate != nil && candidate.After(latest) {
+				latest = *candidate
+			}
+		}
+		if item.LatestAttempt.CreatedAt.After(latest) {
+			latest = item.LatestAttempt.CreatedAt
+		}
+	}
+	return latest
+}
+
+func sortInboxLinkedTasks(items []*task.TaskItemResponse) {
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		aTime := taskItemActivityTime(a)
+		bTime := taskItemActivityTime(b)
+		if !aTime.Equal(bTime) {
+			return aTime.After(bTime)
+		}
+		if !a.CreatedAt.Equal(b.CreatedAt) {
+			return a.CreatedAt.After(b.CreatedAt)
+		}
+		return a.ID > b.ID
+	})
 }
 
 func (s *Server) projectTaskPublicationStatus(ctx context.Context, items []*task.TaskItemResponse) {
