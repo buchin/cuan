@@ -3,6 +3,7 @@ package runner
 import (
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/buchin/cuan/internal/task"
@@ -24,6 +25,7 @@ type ptyDiagnosticCollector struct {
 	quotaWindow string
 	redrawText  string
 	redrawRaw   string
+	redrawSince time.Time
 	progress    bool
 }
 
@@ -139,8 +141,17 @@ func (c *ptyDiagnosticCollector) Flush() []string {
 func (c *ptyDiagnosticCollector) flushRedraw() string {
 	raw := c.redrawRaw
 	c.redrawText, c.redrawRaw = "", ""
+	c.redrawSince = time.Time{}
 	return raw
 }
+
+// A redraw group is held until a different sentence appears, so only its most
+// complete version is persisted. Nothing bounded that wait: an AGY attempt that
+// animated one sentence for its whole run emitted nothing until exit — production
+// attempt att_98fa7b6c worked for 24 minutes and wrote all 14 lines at once when
+// it finished. Flush the held group once it has been superseded for this long, so
+// a long turn still produces readable, timely log lines.
+const maxPTYRedrawHold = 20 * time.Second
 
 func (c *ptyDiagnosticCollector) keep(raw string) string {
 	clean := task.CleanTerminalStatusLine(raw)
@@ -157,7 +168,14 @@ func (c *ptyDiagnosticCollector) keep(raw string) string {
 			if len(clean) >= len(c.redrawText) {
 				c.redrawText, c.redrawRaw = clean, raw
 			}
-			return ""
+			if c.redrawSince.IsZero() {
+				c.redrawSince = time.Now()
+			}
+			if time.Since(c.redrawSince) < maxPTYRedrawHold {
+				return ""
+			}
+			// The group has been animating long enough to stay useful on its own.
+			return c.flushRedraw()
 		}
 		previous := c.flushRedraw()
 		c.redrawText, c.redrawRaw = clean, raw
