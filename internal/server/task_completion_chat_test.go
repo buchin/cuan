@@ -117,8 +117,8 @@ func TestTaskCompletionChatHook_PostsClosingMessageOnTransitionToDone(t *testing
 	if !strings.Contains(closingMsg.Content, summary) {
 		t.Errorf("expected content to include summary, got %q", closingMsg.Content)
 	}
-	if !strings.Contains(closingMsg.Content, completeNote) {
-		t.Errorf("expected content to include complete note, got %q", closingMsg.Content)
+	if strings.Contains(closingMsg.Content, completeNote) || strings.Contains(closingMsg.Content, "### Bukti Verifikasi") {
+		t.Errorf("expected technical verification evidence to stay out of chat bubble, got %q", closingMsg.Content)
 	}
 	if !strings.Contains(closingMsg.Content, "/tasks/"+created.ID) {
 		t.Errorf("expected content to include task link, got %q", closingMsg.Content)
@@ -922,5 +922,53 @@ func TestHasActionableFindingsOrGaps_PartialNegativeAndExpandedInvestigation(t *
 	plan := generatePostInvestigationApprovalPlan(opsInv)
 	if plan.ExecutionCategory != task.ExecutionCategoryOps {
 		t.Fatalf("expected ops execution category to be preserved, got %q", plan.ExecutionCategory)
+	}
+}
+
+func TestFormatTaskCompletionForInbox_OmitsVerificationLogAndCommitHash(t *testing.T) {
+	d := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "task-audit-1",
+			Title:        "Sesi Analisis Mandiri: Audit Optimasi & Paginasi Tool cuan-inspect",
+			Status:       task.TaskStatusDone,
+			Summary:      "Audit read-only selesai pada commit 655455ff7f27121509b82572007486b04f773391 untuk 4 tool baca cuan-inspect. File yang diperiksa: internal/diagnostics/mcp.go, migrations/000044_chat_and_task_query_indexes.up.sql.",
+			CompleteNote: "Audit read-only dilakukan langsung pada kode sumber di commit 655455ff7f27121509b82572007486b04f773391 tanpa mengubah file repositori (git status bersih). File yang diperiksa: internal/diagnostics/mcp.go, internal/diagnostics/mcp_platform.go, migrations/000044_chat_and_task_query_indexes.up.sql.",
+		},
+	}
+
+	out := formatTaskCompletionForInbox(d, false)
+	for _, forbidden := range []string{
+		"### Bukti Verifikasi",
+		"655455ff7f27121509b82572007486b04f773391",
+		"internal/diagnostics/mcp.go",
+		"migrations/000044_chat_and_task_query_indexes.up.sql",
+		"git status bersih",
+	} {
+		if strings.Contains(out, forbidden) {
+			t.Fatalf("expected chat completion message to omit %q, got:\n%s", forbidden, out)
+		}
+	}
+	if !strings.Contains(out, "Audit read-only selesai untuk 4 tool baca cuan-inspect.") {
+		t.Fatalf("expected concise outcome summary in chat message, got:\n%s", out)
+	}
+	if !strings.Contains(out, "[Lihat rincian pekerjaan](/tasks/task-audit-1)") {
+		t.Fatalf("expected task detail link in chat message, got:\n%s", out)
+	}
+
+	unified := formatUnifiedTaskCompletionMessage(d, inboxReviewEvaluation{
+		Decision:    "pass",
+		Explanation: "Hasil audit pada commit 655455ff7f27121509b82572007486b04f773391 sudah lengkap.",
+	})
+	for _, forbidden := range []string{
+		"### Bukti Verifikasi",
+		"655455ff7f27121509b82572007486b04f773391",
+		"internal/diagnostics/mcp.go",
+	} {
+		if strings.Contains(unified, forbidden) {
+			t.Fatalf("expected unified chat completion message to omit %q, got:\n%s", forbidden, unified)
+		}
+	}
+	if !strings.Contains(unified, "[Lihat rincian pekerjaan](/tasks/task-audit-1)") {
+		t.Fatalf("expected task detail link in unified chat message, got:\n%s", unified)
 	}
 }

@@ -564,7 +564,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 		if s.isCustomerRoom(ctx, q.RoomID) {
 			return acceptedCustomerTaskResult(d, d.Summary)
 		}
-		summary := strings.TrimSpace(d.Summary)
+		summary := sanitizeTaskChatSummary(d.Summary)
 		if summary != "" {
 			return fmt.Sprintf("Pekerjaan telah selesai dan diverifikasi.\n\n%s\n\n[View work](/tasks/%s)", summary, d.ID)
 		}
@@ -781,7 +781,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 		if isDevNullShipLogTask(d.Title, d.Summary) || parseInboxApprovalPlan(d.Summary) != nil || (isPostInvestigationTaskWithGaps(d) && !s.hasExistingFollowupProposal(ctx, q.RoomID, d)) {
 			return formatTaskCompletionForInbox(d, false)
 		}
-		summary := strings.TrimSpace(d.Summary)
+		summary := sanitizeTaskChatSummary(d.Summary)
 		if summary != "" {
 			return fmt.Sprintf("Pekerjaan telah selesai dan diverifikasi.\n\n%s\n\n[View work](/tasks/%s)", summary, d.ID)
 		}
@@ -810,7 +810,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 					if s.isCustomerRoom(ctx, q.RoomID) {
 						return acceptedCustomerTaskResult(fresh, fresh.Summary)
 					}
-					summary := strings.TrimSpace(fresh.Summary)
+					summary := sanitizeTaskChatSummary(fresh.Summary)
 					if summary != "" {
 						return fmt.Sprintf("Pekerjaan telah selesai dan diverifikasi.\n\n%s\n\n[View work](/tasks/%s)", summary, fresh.ID)
 					}
@@ -848,7 +848,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 					if s.isCustomerRoom(ctx, q.RoomID) {
 						return acceptedCustomerTaskResult(fresh, fresh.Summary)
 					}
-					summary := strings.TrimSpace(fresh.Summary)
+					summary := sanitizeTaskChatSummary(fresh.Summary)
 					if summary != "" {
 						return fmt.Sprintf("Pekerjaan telah selesai dan diverifikasi.\n\n%s\n\n[View work](/tasks/%s)", summary, fresh.ID)
 					}
@@ -949,11 +949,11 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 	taskID := ""
 	if d != nil {
 		title = strings.TrimSpace(d.Title)
-		summary = strings.TrimSpace(d.Summary)
+		summary = sanitizeTaskChatSummary(d.Summary)
 		completeNote = strings.TrimSpace(d.CompleteNote)
 		taskID = d.ID
 	}
-	explanation := strings.TrimSpace(decision.Explanation)
+	explanation := sanitizeTaskChatSummary(decision.Explanation)
 
 	hasCompletionIntro := strings.Contains(explanation, "telah selesai") ||
 		strings.Contains(explanation, "sudah selesai") ||
@@ -990,12 +990,6 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 	} else if summary != "" && (explanation == summary || strings.Contains(explanation, summary)) && !strings.Contains(explanation, "Ringkasan Hasil") {
 		sb.WriteString("### Ringkasan Hasil\n")
 		sb.WriteString(summary)
-		sb.WriteString("\n\n")
-	}
-
-	if completeNote != "" && completeNote != summary && !strings.Contains(explanation, completeNote) {
-		sb.WriteString("### Bukti Verifikasi\n")
-		sb.WriteString(completeNote)
 		sb.WriteString("\n\n")
 	}
 

@@ -78,6 +78,7 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
  }),
  message('reply-out','Sudut bubble chat diperbarui dengan lengkungan yang halus.',{sender_type:'operator',author_type:'operator',author_id:'operator_user',author_name:'You',is_internal:false}),
  message('old','Hasil perlu diperiksa lagi. [View work](/tasks/work)',{work_update:{task_id:'work',kind:'progress'}}),
+ message('audit-done','Pekerjaan **Sesi Analisis Mandiri: Audit Optimasi & Paginasi Tool cuan-inspect** telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nAudit read-only selesai untuk 4 tool baca cuan-inspect (list_inbox_conversations, get_inbox_messages, list_tasks, get_task).',{author_type:'agent',is_internal:true}),
  message('room-ref','Berikut ruang chat agen terkait: [Penyederhanaan Timeline Task Chat](/inbox/c-agent)'),
   message('reply-draft','Draf email balasan untuk pelanggan sudah disiapkan.',{reply_draft:'Halo sob,\n\nKendala login sudah diperbaiki dan sistem normal kembali. Silakan dicoba login ulang.',is_internal:true}),
  message('files','Files from this work session',{work_update:{task_id:'work',attempt_id:'attempt',kind:'files'},attachments:[{id:'file',name:'report.txt',type:'text/plain',size:10,url:'/api/v1/chat/attachments/file'}]}),
@@ -858,6 +859,19 @@ try{
   await choices.scrollIntoViewIfNeeded()
   const previousScroll=await list.evaluate(el=>el.scrollTop)
   await page.screenshot({path:path.join(output,`inbox-${width}.png`)})
+  // Completion chat bubble must stay concise: no raw 40-char commit hash, no file-path list,
+  // and no technical "Bukti Verifikasi" block; those details live on the task Rincian page.
+  const completionMsg=page.locator('[data-message-id="audit-done"]')
+  await completionMsg.scrollIntoViewIfNeeded()
+  await completionMsg.waitFor({state:'visible'})
+  const completionText=await completionMsg.innerText()
+  assert.ok(!completionText.includes('Bukti Verifikasi'), 'Completion chat bubble must not include technical verification block')
+  assert.ok(!/[0-9a-f]{40}/i.test(completionText), 'Completion chat bubble must not include raw 40-char commit hash')
+  assert.ok(!completionText.includes('internal/')&&!completionText.includes('migrations/'), 'Completion chat bubble must not include file paths')
+  assert.ok(completionText.includes('Audit read-only selesai untuk 4 tool baca cuan-inspect'), 'Completion chat bubble must keep concise outcome summary')
+  assert.ok(await completionMsg.evaluate(el=>el.scrollWidth<=el.clientWidth+1), `Completion chat bubble must not overflow horizontally at ${width}px`)
+  await completionMsg.screenshot({path:path.join(output,`completion-message-${width}.png`)})
+  await list.evaluate((el,top)=>{el.scrollTop=top},previousScroll)
   if (!(await card.isVisible())) {
     await tasks.click()
     await card.waitFor({state:'visible'})
