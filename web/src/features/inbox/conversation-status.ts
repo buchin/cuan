@@ -184,14 +184,35 @@ export function resolveConversationStatus(
   }
 }
 
-/** Pick the highest-priority task matching the Inbox status order: active -> queued -> review -> failed -> first. */
+/**
+ * Pick the task that best describes this conversation right now.
+ *
+ * The inbox reports the *current* state of a conversation, and a conversation
+ * keeps every task it ever had. Two rules follow from that:
+ *
+ *  1. Recency is part of the order. The previous version walked a raw array and
+ *     fell back to `tasks[0]`, so a task from days ago described a room whose
+ *     work had already finished (live: "Needs attention" from 2 Dec while the
+ *     replacement completed on 3 Dec).
+ *  2. Anything still live outranks an old failure. A blocked task from days ago
+ *     is not the room's current state when newer work already landed — it is a
+ *     leftover that Track 1 offers to close explicitly. Reporting it as the
+ *     headline kept finished rooms red forever.
+ */
 export function pickPriorityTask(tasks: Task[]): Task | undefined {
   if (!tasks.length) return undefined
-  return (
-    tasks.find(t => workStatus(t) === 'Working') ||
-    tasks.find(t => isTaskActive(t)) ||
-    tasks.find(t => workStatus(t) === 'Ready for review') ||
-    tasks.find(t => workStatus(t) === 'Needs attention') ||
-    tasks[0]
-  )
+  const newestFirst = [...tasks].sort((a, b) => {
+    const left = a.updated_at || a.created_at || ''
+    const right = b.updated_at || b.created_at || ''
+    return right.localeCompare(left)
+  })
+  const current = newestFirst.find(t => workStatus(t) === 'Working') ||
+    newestFirst.find(t => isTaskActive(t)) ||
+    newestFirst.find(t => workStatus(t) === 'Ready for review') ||
+    newestFirst.find(t => workStatus(t) === 'Answered') ||
+    newestFirst.find(t => workStatus(t) === 'Queued')
+  if (current) return current
+  // Nothing is live: the newest task is the truthful state. If it is finished,
+  // the room is finished; an older attention item stays reachable in the history.
+  return newestFirst[0]
 }
