@@ -185,6 +185,88 @@ func TestSocketBridge_LifecycleAndStreaming(t *testing.T) {
 	}
 }
 
+func TestSocketBridge_RepaintControlRedrawsInPlaceTUI(t *testing.T) {
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "sizes")
+	ready := filepath.Join(dir, "ready")
+	script := filepath.Join(dir, "tui.sh")
+	// A program that reports only genuine size changes, like the Ink-based CLIs
+	// that ignore a SIGWINCH leaving the size as it was.
+	body := `#!/bin/sh
+last=$(stty size 2>/dev/null)
+report() { now=$(stty size 2>/dev/null); if [ -n "$now" ] && [ "$now" != "$last" ]; then echo "$now" >> "` + marker + `"; last="$now"; fi; }
+trap report WINCH
+printf '\033[2K\033[1A\033[2K\r\342\235\257 ready\n'
+: > "` + ready + `"
+i=0
+while [ $i -lt 200 ]; do sleep 0.02; i=$((i+1)); done
+`
+	if err := os.WriteFile(script, []byte(body), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	proc, err := SpawnPTY(ctx, PTYConfig{TaskID: "bridge-repaint", WorkDir: dir, Shell: script, InitialCols: 100, InitialRows: 30})
+	if err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	defer proc.Close()
+
+	sess := NewSession("sess-repaint", "bridge-repaint", proc, ModeInteractive)
+	defer sess.Close()
+	sockPath := SocketPath("bridge-repaint-repaint")
+	bridge, err := NewSocketBridge(sess, sockPath)
+	if err != nil {
+		t.Fatalf("bridge: %v", err)
+	}
+	defer bridge.Close()
+
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		if sess.UsesInPlaceRedraw() {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !sess.UsesInPlaceRedraw() {
+		t.Fatal("an Ink-style frame must be recognised as a redrawing TUI")
+	}
+
+	conn, err := net.Dial("unix", sockPath)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			if _, err := conn.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	// An attach asks for the dimensions it renders at, then for a repaint.
+	if _, err := conn.Write([]byte(`{"type":"resize","cols":100,"rows":30}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte(`{"type":"repaint"}`)); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(marker); err == nil {
+			fields := strings.Fields(string(raw))
+			if len(fields) >= 2 && fields[len(fields)-1] == "100" {
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("the repaint control message never resized the program, so a reloaded TUI would stay blank")
+}
+
 func TestSocketBridge_ConcatenatedControlFrames(t *testing.T) {
 	tmpDir := t.TempDir()
 	taskID := "task-concat-frames-test"
