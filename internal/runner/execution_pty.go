@@ -89,7 +89,13 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		// interactive PTY brain and a print-mode harness behave completely
 		// differently, and "agent 'agy'" in the start line is the runner adapter,
 		// not the provider that did the work. Provider/account/model only.
+		// Decide the path once: the label the owner reads and the path that actually
+		// runs must never disagree. They did — a CommandCode brain took the PTY path
+		// while the label still said "not an interactive terminal", because the
+		// label used the older Antigravity-only predicate.
+		harness, harnessInteractive := interactiveHarnessForBrain(brain, nextPrompt, workingDir)
 		routeLabel, interactive := describeBrainRoute(brain, activeModel)
+		interactive = interactive || harnessInteractive
 		if routeLabel != "" {
 			mode := "streaming logs; not an interactive terminal"
 			if interactive {
@@ -99,8 +105,7 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		}
 		result, runErr := func() (*agent.ExecutionResult, error) {
 			defer release()
-			harness, ok := interactiveHarnessForBrain(brain, nextPrompt, workingDir)
-			if ok {
+			if harnessInteractive {
 				return r.executeHarnessInPTY(routed, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count, harness)
 			}
 			if brain.Provider == "agy" || brain.Provider == "antigravity" || (brain.Provider == "google" && !strings.HasPrefix(brain.ID, "byok_")) {

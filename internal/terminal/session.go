@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"time"
 )
@@ -143,7 +144,32 @@ func (s *Session) Subscribe(subID string, clientMode Mode) (*Subscriber, []byte,
 
 // SubscribeWithSeedCap registers a new subscriber with a configurable history seed cap in bytes.
 // If maxBytes <= 0, DefaultAttachSeedMaxBytes is used.
+// A subscriber that falls a single chunk behind is detached permanently, because
+// a resumed viewer would replay a corrupted screen. That is the right rule for a
+// browser screen, which redraws from a full replay.
+//
+// It is the wrong rule for the runner's diagnostic logger. A redrawing TUI emits
+// thousands of small frames, so a busy host dropped every log subscriber within
+// seconds of the first turn: production attempt att_68944eb1 reported "Diagnostic
+// log viewer fell behind and detached" and then persisted nothing for the rest of
+// a working run, which is exactly the "terminal looks dead" symptom. Logs are
+// append-only text and tolerate a delay, so give that consumer far more room.
+const (
+	subscriberSendBuffer = 256
+	loggerSendBuffer     = 8192
+)
+
+// loggerBlocked reports a subscriber that must not be dropped for being briefly
+// slow: the diagnostic log writer only appends, so late delivery is still correct.
+func loggerBlocked(subID string) bool {
+	return strings.HasPrefix(subID, "logger-")
+}
+
 func (s *Session) SubscribeWithSeedCap(subID string, clientMode Mode, maxBytes int) (*Subscriber, []byte, error) {
+	buffer := subscriberSendBuffer
+	if loggerBlocked(subID) {
+		buffer = loggerSendBuffer
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -158,7 +184,7 @@ func (s *Session) SubscribeWithSeedCap(subID string, clientMode Mode, maxBytes i
 	sub := &Subscriber{
 		ID:        subID,
 		Mode:      clientMode,
-		SendChan:  make(chan []byte, 256),
+		SendChan:  make(chan []byte, buffer),
 		CloseChan: make(chan struct{}),
 	}
 
