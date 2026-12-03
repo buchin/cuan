@@ -67,12 +67,31 @@ func TestInteractiveHarnessRequiresAnInstalledCLI(t *testing.T) {
 	}
 }
 
-// A subscription brain must keep the print-mode path: it relies on the runner's
-// model-fallback loop across the account catalog, which that path drives.
-func TestSubscriptionBrainKeepsItsHeadlessPath(t *testing.T) {
+// A subscription brain takes the interactive path too: the lease already chose a
+// model this account may run, and a quota hit still fails over to the next route.
+func TestSubscriptionBrainAlsoRunsInteractively(t *testing.T) {
 	installHarnessStatus(t, true)
-	sub := &agent.ProviderAccount{ID: "acct_sub_1", Provider: agent.ProviderCommandCode, Label: "CommandCode"}
-	if _, ok := interactiveHarnessForBrain(sub, "do work", "/workspace"); ok {
-		t.Fatal("a subscription brain must keep its headless contract")
+	sub := &agent.ProviderAccount{ID: "acct_sub_1", Provider: agent.ProviderCommandCode, Label: "CommandCode", ModelID: "deepseek/deepseek-v4.1-flash"}
+	harness, ok := interactiveHarnessForBrain(sub, "do work", "/workspace")
+	if !ok {
+		t.Fatal("a subscription brain must also get a real terminal")
+	}
+	joined := " " + strings.Join(harness.Args, " ") + " "
+	if !strings.Contains(joined, " -m deepseek/deepseek-v4.1-flash ") {
+		t.Fatalf("the leased model must be pinned, else the CLI's own default runs: %q", joined)
+	}
+}
+
+// An account without a concrete model must not invent one; the CLI keeps its own
+// default, and the lease still tracks quota per route.
+func TestInteractiveHarnessOmitsTheProviderDefaultModel(t *testing.T) {
+	installHarnessStatus(t, true)
+	brain := &agent.ProviderAccount{ID: "acct_cc", Provider: agent.ProviderCommandCode, ModelID: "commandcode-default"}
+	harness, ok := interactiveHarnessForBrain(brain, "do work", "/workspace")
+	if !ok {
+		t.Fatal("commandcode must still run interactively")
+	}
+	if strings.Contains(strings.Join(harness.Args, " "), "-m commandcode-default") {
+		t.Fatal("the provider default must not be pinned explicitly")
 	}
 }

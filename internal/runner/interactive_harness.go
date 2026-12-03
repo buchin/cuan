@@ -11,14 +11,12 @@ import (
 //
 // A task terminal is only usable when the harness holds a PTY: that is what makes
 // the run attachable and lets the owner type into it. CommandCode supports this
-// (verified against 1.94.0: with no -p it accepts a prompt argument and stays
-// interactive while answering), so it runs in the PTY.
+// (verified against 1.94.0 inside a PTY, subscription and BYOK alike: it accepts a
+// prompt argument, answers, and keeps reading stdin), so it runs this way.
 //
-// Only BYOK accounts take this path. A BYOK brain carries its own endpoint, key
-// and model, so the CLI is fully configured for it. A subscription brain instead
-// relies on the runner's model-fallback loop across the account's catalog, which
-// the print-mode path drives; changing its invocation would remove that failover
-// without replacing it, so it keeps the path it has.
+// The lease already chose the model this account may run (it passes over models
+// under quota cooldown), so pinning it here is not a guess — and a quota hit still
+// returns QUOTA_LIMITED, which the caller uses to fail over to the next route.
 func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir string) (ptyHarness, bool) {
 	if brain == nil {
 		return ptyHarness{}, false
@@ -26,14 +24,14 @@ func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir
 	if strings.ToLower(strings.TrimSpace(brain.Provider)) != agent.ProviderCommandCode {
 		return ptyHarness{}, false
 	}
-	if !strings.HasPrefix(brain.ID, "byok_") {
-		return ptyHarness{}, false
-	}
 	bin := resolveHarnessBinary("commandcode")
 	if bin == "" {
 		return ptyHarness{}, false
 	}
 	args := []string{"--trust", "--yolo"}
+	if model := strings.TrimSpace(brain.ExecutionModelID()); model != "" && model != "commandcode-default" && model != "default" {
+		args = append(args, "-m", model)
+	}
 	if ws := strings.TrimSpace(workingDir); ws != "" {
 		args = append(args, "--add-dir", ws)
 	}

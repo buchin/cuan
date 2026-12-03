@@ -79,11 +79,15 @@ func TestExecuteWithBrainsLeasesSubscriptionCommandCodeBrain(t *testing.T) {
 	}
 	// The argv lands on the second line; pad with spaces so a leading flag matches.
 	joined := " " + strings.Join(strings.Fields(content), " ") + " "
-	// See commandcode_brain_execution_test.go: the event stream keeps the task
-	// terminal live instead of printing everything at exit.
-	for _, required := range []string{" -p ", " --yolo ", " --output-format json "} {
+	// A CommandCode brain runs as a real terminal now: interactive, with the leased
+	// model pinned. Print mode (-p) is what made typing impossible, so it must be
+	// absent, and the account's model must be explicit rather than left to the CLI.
+	for _, required := range []string{" --yolo ", " --trust ", " -m deepseek/deepseek-v4.1-flash "} {
 		if !strings.Contains(joined, required) {
-			t.Fatalf("brain turn did not use the headless contract (%s missing): %s", required, content)
+			t.Fatalf("brain turn lost %q: %s", required, content)
 		}
+	}
+	if strings.Contains(joined, " -p ") {
+		t.Fatalf("a task terminal must not run in print mode: %s", content)
 	}
 }
