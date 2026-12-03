@@ -84,6 +84,19 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			nextPrompt = "Continue the SAME approved task after an AI capacity interruption. Inspect existing files, git state, saved task reports and external effects FIRST. Preserve completed work. Reconcile uncertain operations before repeating them; do not repeat deployments, messages or other external writes without verification. Perform only unfinished original scope.\n\n" + prompt
 			r.streamLogLine(routed, att.ID, "system", "Continuing saved work automatically with available AI capacity.")
 		}
+		// Name the route on the task terminal before it starts. A task that later
+		// looks wrong cannot be diagnosed without knowing which brain ran it: an
+		// interactive PTY brain and a print-mode harness behave completely
+		// differently, and "agent 'agy'" in the start line is the runner adapter,
+		// not the provider that did the work. Provider/account/model only.
+		routeLabel, interactive := describeBrainRoute(brain, activeModel)
+		if routeLabel != "" {
+			mode := "streaming logs; not an interactive terminal"
+			if interactive {
+				mode = "interactive terminal"
+			}
+			r.streamLogLine(routed, att.ID, "system", fmt.Sprintf("AI route: %s (%s).", routeLabel, mode))
+		}
 		result, runErr := func() (*agent.ExecutionResult, error) {
 			defer release()
 			if brain.Provider == "agy" || brain.Provider == "antigravity" || (brain.Provider == "google" && !strings.HasPrefix(brain.ID, "byok_")) {
