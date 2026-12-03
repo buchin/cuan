@@ -629,6 +629,9 @@ func (s *Service) UpdateTask(ctx context.Context, id string, author string, req 
 	if req.SourceRoomID != nil {
 		t.SourceRoomID = strings.TrimSpace(*req.SourceRoomID)
 	}
+	if req.SourceMessageID != nil {
+		t.SourceMessageID = strings.TrimSpace(*req.SourceMessageID)
+	}
 	if req.ProjectIDs != nil {
 		t.ProjectIDs = *req.ProjectIDs
 		t.ProjectID = ""
@@ -860,6 +863,7 @@ func taskNonStatusFieldsEqual(before *Task, beforeDoD []DoDItem, beforeProjectID
 		before.Summary != after.Summary ||
 		before.CompleteNote != after.CompleteNote ||
 		before.SourceRoomID != after.SourceRoomID ||
+		before.SourceMessageID != after.SourceMessageID ||
 		before.ProjectID != after.ProjectID ||
 		before.Priority != after.Priority ||
 		before.AssignedAgent != after.AssignedAgent ||

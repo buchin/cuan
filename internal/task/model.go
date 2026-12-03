@@ -227,6 +227,7 @@ type CreateTaskRequest struct {
 type UpdateTaskRequest struct {
 	ExpectedUpdatedAt *time.Time `json:"expected_updated_at,omitempty"`
 	SourceRoomID      *string    `json:"source_room_id,omitempty"`
+	SourceMessageID   *string    `json:"source_message_id,omitempty"`
 	ProjectIDs        *[]string  `json:"project_ids,omitempty"`
 	Title             *string    `json:"title,omitempty"`
 	Summary           *string    `json:"summary,omitempty"`

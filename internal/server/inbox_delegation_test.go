@@ -683,6 +683,84 @@ func TestInboxDelegation_CrossRoomTaskDelegationAllowedForOwnerAndTeam(t *testin
 	}
 }
 
+func TestInboxDelegation_MovedTaskAnchorsAuthorizationToNewRoom(t *testing.T) {
+	runMovedTaskAnchorsAuthorization(t, false)
+}
+
+// A task that is back in the queue after a failed attempt is still unstarted
+// work: its source room was already moved, so the first execution in the new
+// room must anchor to that room's real owner authorization.
+func TestInboxDelegation_MovedQueuedTaskWithFailedAttemptAnchorsAuthorization(t *testing.T) {
+	runMovedTaskAnchorsAuthorization(t, true)
+}
+
+func runMovedTaskAnchorsAuthorization(t *testing.T, priorFailedAttempt bool) {
+	s, token, _, _ := inboxFixture(t)
+	ctx := context.Background()
+
+	projects := project.NewMemoryStore()
+	projects.CreateProject(ctx, &project.Project{ID: "p1", Name: "Project One"})
+	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+
+	owner, err := s.authSvc.ValidateToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+
+	room1ID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: room1ID, ProjectID: "p1", Title: "Room 1", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	initMsgID := db.GenerateUUID()
+	initReq := db.InboxRequest{OwnerID: owner.ID, AgentID: "agent_lifecycle", RoomID: room1ID, RequestID: db.GenerateUUID(), MessageID: initMsgID, ReplyID: db.GenerateUUID(), State: "queued", PayloadHash: "init", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	initMsg := &db.ProjectMessage{ID: initMsgID, RoomID: room1ID, AuthorType: "user", AuthorName: "Team Lead", Content: "Simpan pekerjaan", CreatedAt: now}
+	s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, initReq, initMsg)
+
+	rawInit, _ := json.Marshal(inboxDelegation{Action: "save", Title: "Saved work", Description: "Implement.\n- [ ] Done", ProjectID: "p1", AuthorizationID: initMsgID})
+	if out := s.applyInboxDelegation(ctx, initReq, "```cuan-delegate\n"+string(rawInit)+"\n```"); strings.Contains(out, "could not") {
+		t.Fatalf("failed to save task: %s", out)
+	}
+	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: "p1"})
+	if err != nil || len(tasks) == 0 {
+		t.Fatalf("saved task missing: %v", err)
+	}
+	taskID := tasks[0].ID
+	if priorFailedAttempt {
+		if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: "att_failed_move", TaskID: taskID, Status: task.AttemptStatusFailed, ErrorMessage: "provider session timed out", CreatedAt: now.Add(-30 * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Simulate room_split moving the unstarted task to a new conversation.
+	room2ID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: room2ID, ProjectID: "p1", Title: "Room 2", CreatedAt: now.Add(time.Hour), UpdatedAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.UpdateTask(ctx, taskID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &room2ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	msgID := db.GenerateUUID()
+	req := db.InboxRequest{OwnerID: owner.ID, AgentID: "agent_lifecycle", RoomID: room2ID, RequestID: db.GenerateUUID(), MessageID: msgID, ReplyID: db.GenerateUUID(), State: "queued", PayloadHash: "run", CreatedAt: now.Add(-time.Minute), Deadline: now.Add(time.Hour)}
+	msg := &db.ProjectMessage{ID: msgID, RoomID: room2ID, AuthorType: "user", AuthorName: "Team Lead", Content: "Jalankan pekerjaan ini", CreatedAt: now.Add(-2 * time.Minute)}
+	s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, req, msg)
+
+	rawRun, _ := json.Marshal(inboxDelegation{Action: "run", TaskID: taskID, AuthorizationID: msgID, Revision: "Lanjutkan pekerjaan yang dipindahkan."})
+	out := s.applyInboxDelegation(ctx, req, "```cuan-delegate\n"+string(rawRun)+"\n```")
+	if strings.Contains(out, "belongs to another scope") || strings.Contains(out, "could not start") {
+		t.Fatalf("moved task could not run in new room: %s", out)
+	}
+
+	detail, err := s.taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.SourceRoomID != room2ID || detail.SourceMessageID != msgID {
+		t.Fatalf("moved task provenance not anchored to new room: room=%s message=%s", detail.SourceRoomID, detail.SourceMessageID)
+	}
+}
+
 func TestInboxDelegation_CrossRoomRevisionWithoutAuthorizationIDUsesCurrentMessage(t *testing.T) {
 	s, token, _, _ := inboxFixture(t)
 	ctx := context.Background()
