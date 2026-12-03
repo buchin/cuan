@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/task"
@@ -159,9 +160,21 @@ func (s *Server) applyInboxRoomSplit(ctx context.Context, q db.InboxRequest, con
 		}
 	}
 
+	workStays := ""
 	if detail != nil {
-		if _, updateErr := s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &room.ID}); updateErr != nil {
-			return cleanText + fmt.Sprintf("\n\n⚠️ Percakapan baru dibuat tetapi pekerjaan gagal dipindahkan: %v\n\n[Buka percakapan baru](/inbox/%s)", updateErr, room.ID)
+		// Work that has already started is bound to the authorization, attempts
+		// and verification provenance of its original conversation. Moving its
+		// source room would silently detach that provenance, so the topic is
+		// forwarded while the live work keeps its original authorization.
+		if len(detail.Attempts) > 0 || (detail.Launch != nil && detail.Launch.State == "started") {
+			workStays = fmt.Sprintf("\n\nPekerjaan [%s](/tasks/%s) sudah berjalan dan tetap terhubung ke percakapan asal agar riwayat verifikasinya utuh. Lanjutkan topik baru di percakapan ini; pekerjaan yang sedang berjalan tidak dipindahkan.", detail.Title, detail.ID)
+		} else {
+			// A pending launch still targets the source room. Stop it so the first
+			// execution happens in this conversation under a fresh authorization.
+			_, _ = s.taskSvc.CancelLaunches(ctx, detail.ID, time.Now().UTC())
+			if _, updateErr := s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &room.ID}); updateErr != nil {
+				return cleanText + fmt.Sprintf("\n\n⚠️ Percakapan baru dibuat tetapi pekerjaan gagal dipindahkan: %v\n\n[Buka percakapan baru](/inbox/%s)", updateErr, room.ID)
+			}
 		}
 	}
 
@@ -169,5 +182,5 @@ func (s *Server) applyInboxRoomSplit(ctx context.Context, q db.InboxRequest, con
 	if q.RoomID != "" && q.RoomID != room.ID {
 		s.publishInbox(q.RoomID)
 	}
-	return cleanText + fmt.Sprintf("\n\n✓ Topik dipisahkan ke percakapan baru: [%s](/inbox/%s)", action.Title, room.ID)
+	return cleanText + fmt.Sprintf("\n\n✓ Topik dipisahkan ke percakapan baru: [%s](/inbox/%s)", action.Title, room.ID) + workStays
 }

@@ -128,6 +128,76 @@ func TestApplyInboxRoomSplitCreatesRoomAndForwardsWork(t *testing.T) {
 	}
 }
 
+func TestApplyInboxRoomSplitKeepsStartedTaskInPlace(t *testing.T) {
+	ctx := context.Background()
+	s, _ := setupTestChatServer(t)
+	s.taskSvc = task.NewService(task.NewMemoryStore(), nil)
+
+	roomID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+		ID:        roomID,
+		ProjectID: "proj_started",
+		Title:     "Percakapan asal",
+		Topic:     "agent-topic:agent_cuan",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID:       "proj_started",
+		SourceRoomID:    roomID,
+		SourceMessageID: db.GenerateUUID(),
+		Title:           "Pekerjaan berjalan",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: "att_started", TaskID: created.ID, Status: "failed", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	q := db.InboxRequest{RoomID: roomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), OwnerID: "owner_test", AgentID: "agent_cuan", CreatedAt: time.Now()}
+	reply := s.applyInboxRoomSplit(ctx, q, "```cuan-room-split\n{\"title\":\"Topik baru\",\"context\":\"Konteks.\",\"task_id\":\""+created.ID+"\"}\n```")
+	if !strings.Contains(reply, "tetap terhubung") {
+		t.Fatalf("expected started-work notice, got: %s", reply)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.SourceRoomID != roomID {
+		t.Fatalf("started task's authorization was moved: %s", detail.SourceRoomID)
+	}
+	rooms, _ := s.projectStudioRepo.ListRoomsByProjectID(ctx, "proj_started")
+	if len(rooms) != 2 {
+		t.Fatalf("expected the new topic room to still be created, got %d", len(rooms))
+	}
+}
+
+func TestUpdateTaskPersistsSourceMessageID(t *testing.T) {
+	ctx := context.Background()
+	svc := task.NewService(task.NewMemoryStore(), nil)
+	created, err := svc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID:       "proj_move",
+		SourceRoomID:    "room_one",
+		SourceMessageID: "message_one",
+		Title:           "Pindah konteks",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	room, message := "room_two", "message_two"
+	if _, err := svc.UpdateTask(ctx, created.ID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &room, SourceMessageID: &message}); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := svc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.SourceRoomID != room || detail.SourceMessageID != message {
+		t.Fatalf("source binding not persisted together: room=%s message=%s", detail.SourceRoomID, detail.SourceMessageID)
+	}
+}
+
 func TestApplyInboxRoomSplitRejectsTaskFromAnotherProject(t *testing.T) {
 	ctx := context.Background()
 	s, _ := setupTestChatServer(t)

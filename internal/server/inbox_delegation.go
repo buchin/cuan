@@ -613,6 +613,25 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 	if d.Action == "save" {
 		return wrapResult("The work is saved and has not been started.\n\n[View work](/tasks/" + t.ID + ")")
 	}
+	// A task moved to another conversation (for example by room_split or
+	// task_link) first executes here under the owner's message in this room.
+	// Anchor its source message to that real authorization so the launch,
+	// verification and review provenance all resolve in one room. Only do this
+	// when the recorded source message does not belong to this conversation.
+	if t != nil && d.TaskID != "" && authorization != nil && len(t.Attempts) == 0 && t.SourceRoomID == q.RoomID && authorization.RoomID == q.RoomID && authorization.AuthorType == "user" && authorization.ID != t.SourceMessageID {
+		sourcePresent := false
+		for i := range messages {
+			if messages[i].ID == t.SourceMessageID || matchMessageID(messages[i].ID, t.SourceMessageID) {
+				sourcePresent = true
+				break
+			}
+		}
+		if !sourcePresent {
+			if _, err := s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{SourceMessageID: &authorization.ID}); err == nil {
+				t.SourceMessageID = authorization.ID
+			}
+		}
+	}
 	s.publishInbox(q.RoomID)
 	launchID := q.RequestID
 	if d.Reconcile {
