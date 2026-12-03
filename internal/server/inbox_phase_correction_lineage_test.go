@@ -98,10 +98,17 @@ func correctedPhaseContract(t *testing.T, scenario string, databases ...*sql.DB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if authorized != (scenario == "accepted correction") {
+	// A predecessor correction retains authorization. A predecessor that ran in
+	// a different execution lane also stays authorized: the cross-phase lane is
+	// no longer the authority for a same-plan phase transition. Mutating the
+	// predecessor's own receipt still invalidates it, so the replay check stays
+	// limited to the accepted-correction scenario.
+	accepted := scenario == "accepted correction"
+	authorizedWant := accepted || scenario == "parent lane changed"
+	if authorized != authorizedWant {
 		t.Fatalf("authorization=%v for %s", authorized, scenario)
 	}
-	if scenario == "accepted correction" {
+	if accepted {
 		parent, _ = s.taskSvc.GetTaskDetail(ctx, parent.ID)
 		approval, err := s.phaseApproval(ctx, parent, q.OwnerID, q.RoomID)
 		if err != nil {

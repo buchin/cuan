@@ -45,6 +45,21 @@ func TestInboxReviewSurfacesInvalidSavedGuidanceWithoutRawSnapshot(t *testing.T)
 	}
 }
 
+func TestInboxReviewIncludesConversationOpeningGoal(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	root := &task.TaskDetailResponse{Task: task.Task{ID: "root", Instructions: "Fix the customer login so it stays signed in."}}
+	plan := &approvedInboxPlan{Plan: inboxApprovalPlan{Title: "Phase 1: helper", Description: "Phase 1: build helper | Phase 2: wire sessions"}}
+	d := &task.TaskDetailResponse{Task: task.Task{ID: "phase-two", Instructions: "Phase 2: wire the session refresh"}, LatestAttempt: &task.TaskAttempt{ID: "attempt"}}
+	raw := s.inboxReviewData(context.Background(), d, &phaseApproval{Root: root, Plan: plan, Phase: 2})
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["conversation_goal"] != "Fix the customer login so it stays signed in." {
+		t.Fatalf("review lost the conversation opening goal: %v", payload["conversation_goal"])
+	}
+}
+
 func TestInboxReviewNeverTurnsSafetyInstructionsIntoAcceptanceCriteria(t *testing.T) {
 	s, _, _, _ := inboxFixture(t)
 	instructions := "Carry out the approved operation and verify its result.\n\n" + inboxReconciliationExecutionContract

@@ -83,7 +83,12 @@ func (s *Server) phaseApproval(ctx context.Context, d *task.TaskDetailResponse, 
 		if err != nil {
 			return nil, phaseLookupError(err)
 		}
-		if parent == nil || parent.ProjectID != d.ProjectID || parent.ExecutionCategory != value.ExecutionCategory || parent.SourceRoomID != room || parent.Status != task.TaskStatusDone || parent.LatestAttempt == nil || parent.LatestAttempt.Status != task.AttemptStatusSucceeded || parent.LatestAttempt.CancelRequested || parent.LatestAttempt.CanceledAt != nil || task.LaunchInstructionsHash(parent.Instructions) != value.ParentInstructionsHash {
+		// A prerequisite phase may legitimately run in a different execution lane
+		// (e.g. an "ops" helper feeding a "code" goal). The saved receipt still
+		// pins this task's own category (checked above), so the approved plan,
+		// project, room, owner, instruction hash, predecessor acceptance and
+		// ordering checks remain the authority over cross-phase category equality.
+		if parent == nil || parent.ProjectID != d.ProjectID || parent.SourceRoomID != room || parent.Status != task.TaskStatusDone || parent.LatestAttempt == nil || parent.LatestAttempt.Status != task.AttemptStatusSucceeded || parent.LatestAttempt.CancelRequested || parent.LatestAttempt.CanceledAt != nil || task.LaunchInstructionsHash(parent.Instructions) != value.ParentInstructionsHash {
 			return nil, phaseDenied("preceding phase is not accepted")
 		}
 		if !phasePredecessorAttemptValid(parent, value.ParentAttemptID) {

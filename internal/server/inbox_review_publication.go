@@ -390,6 +390,32 @@ func (s *Server) requirePublicationReview(ctx context.Context, d *task.TaskDetai
 	return result
 }
 
+// completionPublicationUnverified is the single completion gate for an
+// auto-deploy code result. When the project can actually publish (a repository
+// or deploy script exists), the task may not become Done without a checkable
+// result identity and a verified release. Projects that cannot publish, tasks
+// that are not code, and non-auto-deploy projects keep their normal behavior.
+func (s *Server) completionPublicationUnverified(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if d == nil || s.projectSvc == nil || d.ProjectID == "" || (d.ExecutionCategory != "" && d.ExecutionCategory != task.ExecutionCategoryCode) {
+		return false
+	}
+	proj, err := s.projectSvc.Get(ctx, d.ProjectID)
+	if err != nil || proj == nil {
+		return false
+	}
+	if !project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+		return false
+	}
+	if !project.HasPublicationChannel(proj.Metadata, proj.RepoURL, proj.LocalPath) {
+		return false
+	}
+	if !releaseObjectID.MatchString(d.CommitSHA) {
+		return true
+	}
+	observation := s.inboxReviewPublication(ctx, d)
+	return observation != nil && observation.Required && !observation.Verified
+}
+
 func managedSourceAdmissionRevision(commit string) string {
 	return "Native managed source admission repair: retain the implemented source " + commit + " and its independent verification as history. The source completion disabled publication and has no native managed-source admission. Preserve the absence of historical admission, handoff and release receipts; never fabricate them or repeat implementation. In the separate private developer workspace, reconcile only this original task's retained changes with the current registered project baseline, preserving unrelated work and uncertain existing effects. Prepare a clean checked source checkpoint for the native managed release handoff and separate source verification. Native publication and final outcome checks remain mandatory under original owner restrictions."
 }
