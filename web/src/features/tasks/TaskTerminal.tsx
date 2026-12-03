@@ -135,6 +135,10 @@ export function TaskTerminal({
   const searchIndex = useRef(-1)
   const logs = useRef<TaskLog[]>([])
   const retryCount = useRef(0)
+  // How many consecutive probes found no PTY for a still-running attempt. The
+  // runner registers the terminal a few seconds into the attempt, so one probe at
+  // connect time must not be treated as "this run has no terminal".
+  const ptyAbsenceProbes = useRef(0)
   const isReconnecting = useRef(false)
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -756,6 +760,9 @@ export function TaskTerminal({
     interactive.current = false
     logs.current = []
     following.current = true
+    // A fresh mount gets its own patience window for a PTY that is still being
+    // registered by the runner.
+    ptyAbsenceProbes.current = 0
     setFollow(true)
 
     const connectSocket = () => {
@@ -934,6 +941,10 @@ export function TaskTerminal({
             if (t.options.disableStdin !== !enabled) t.options.disableStdin = !enabled
             if (t.options.cursorBlink !== enabled) t.options.cursorBlink = enabled
             if (enabled) inputQueue.current.flush(inputGenerationRef.current, data => ws.send(encodeTerminalDataFrame(data)))
+            // A live PTY answered: forget the probes that found none, so a later
+            // reconnect starts its own patient window instead of inheriting an
+            // exhausted budget.
+            ptyAbsenceProbes.current = 0
             setConnection('connected')
             setNotice('')
             setError('')
@@ -1006,6 +1017,32 @@ export function TaskTerminal({
           const httpStatus = await probeTerminalAvailability()
           if (disposed || socket.current !== ws) return
           if (httpStatus === 404) {
+            // A missing PTY is not always final. The runner registers the terminal
+            // session a few seconds after the attempt starts (workspace prep and
+            // brain leasing come first), so probing once at start made the client
+            // give up forever: it fell into the log-polling view for the rest of a
+            // 60-minute run and typing stayed dead, even though the PTY existed by
+            // then. Keep watching for it while the attempt is alive, at a calm
+            // cadence, instead of concluding "no session" from a single probe.
+            const ptyWaitAttempts = ptyAbsenceProbes.current + 1
+            ptyAbsenceProbes.current = ptyWaitAttempts
+            if (ptyWaitAttempts <= 20) {
+              setConnection('streaming')
+              setNotice('')
+              setError('')
+              isReconnecting.current = false
+              retryCount.current = 0
+              if (!pollTimerRef.current) {
+                pollTimerRef.current = setTimeout(() => pollNextLogsRef.current(), 300)
+              }
+              if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
+              reconnectTimer.current = setTimeout(() => {
+                if (!disposed && isTaskActiveRef.current && socket.current === null) {
+                  connectSocket()
+                }
+              }, Math.min(3000 * ptyWaitAttempts, 15000))
+              return
+            }
             interactive.current = false
             setInput(false)
             if (term.current) term.current.options.disableStdin = true
