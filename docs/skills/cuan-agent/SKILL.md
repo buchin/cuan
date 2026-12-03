@@ -97,7 +97,25 @@ evidence and reports promptly; the runner owns the registered regression suite.
 cuan task update <task-id> --status review --summary "Reset styling completed" --complete-note "6/6 DoD items verified"
 ```
 
-### 4. Create Task Draft
+### 4. Merge a Verified Task Pull Request
+
+```bash
+cuan task merge <task-id> [--json]
+```
+
+Merges a verified task's GitHub pull request (or task branch) into the project's
+default branch through the owner's saved GitHub connection. This is the same
+official path as the one-click Apply action (`POST /api/v1/tasks/{id}/apply`).
+
+Guards that still apply: the task must be in `review` or `done` status with its
+latest attempt `succeeded`; the approved scope must allow the merge
+(`allow_merge=true` and not read-only/deny-push). A merge conflict returns 409,
+an insufficient-permission or missing-connection error returns 403, and a missing
+PR/repository returns 404 — none of these fall back to a branch merge. Task
+execution sessions are bound workers: they cannot call this owner-level action
+and must publish through `task report` / `task push` instead.
+
+### 5. Create Task Draft
 ```bash
 cuan task create --title "OAuth Callback" --instructions "Implement GitHub OAuth handler" --priority normal
 ```
@@ -123,6 +141,7 @@ Configured in `~/.gemini/antigravity-cli/mcp_config.json`:
 - `create_inbox_conversation`: Create a room with an agent persona
 - `send_inbox_message`: Send a message and await assistant response
 - `update_task_status`: Update status, summary, and verification evidence
+- `merge_task_pr`: Merge a verified task's PR into the default branch via the connected GitHub account (same guards as `POST /api/v1/tasks/{id}/apply`)
 - `list_tasks`, `get_task`, `create_task_draft`: Task board management (`list_tasks` returns compact summaries by default with `limit`/`offset`/`has_more`/`next_offset`/`total_count` paging; `get_task` returns bounded details with `status` and `latest_attempt.status`; both accept `full: true` for uncompacted payloads)
 - `list_inbox_conversations`, `get_inbox_messages`: Conversation inspection
 - `list_projects`, `get_project`: Project repositories

@@ -573,3 +573,204 @@ func applyRequestFor(taskID string) *http.Request {
 	rctx.URLParams.Add("id", taskID)
 	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 }
+
+func TestHandleApplyTask_VerificationAndErrorGuards(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("rejects unverified status and failed attempt without calling GitHub", func(t *testing.T) {
+		var merges atomic.Int32
+		mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			merges.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer mockGH.Close()
+
+		gitClient := git.NewClient()
+		gitClient.SetAPIBaseURL(mockGH.URL)
+		cfg := &config.Config{AuthSecret: "server-test-secret-32-bytes-long"}
+		memProject := project.NewMemoryStore()
+		projectSvc := project.NewService(memProject, gitClient, cfg.AuthSecret, t.TempDir())
+		projectSvc.SetSharedRepositoryAccess(func(context.Context) (string, error) { return "saved-owner", nil })
+
+		proj := &project.Project{
+			ID: "proj_guard", Name: "Cloke", RepoOwner: "buchin", RepoName: "cloke",
+			DefaultBranch: "main", RepoURL: "https://github.com/buchin/cloke",
+			CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+		}
+		_ = memProject.CreateProject(ctx, proj)
+
+		store := task.NewMemoryStore()
+		taskSvc := task.NewService(store, nil)
+		srv := &Server{cfg: cfg, projectSvc: projectSvc, taskSvc: taskSvc}
+
+		created, err := taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+			ProjectID: proj.ID, Title: "Simple change", Instructions: "Update docs",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prNum, branch, sha, doing := 9, "task/msg_1", strings.Repeat("c", 40), task.TaskStatusDoing
+		_, _ = taskSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{
+			PRNumber: &prNum, BranchName: &branch, CommitSHA: &sha, Status: &doing,
+		})
+
+		rec := httptest.NewRecorder()
+		srv.handleApplyTask(rec, applyRequestFor(created.ID))
+		if rec.Code != http.StatusConflict || merges.Load() != 0 {
+			t.Fatalf("expected 409 and 0 merges for doing task, got %d (merges=%d): %s", rec.Code, merges.Load(), rec.Body.String())
+		}
+
+		// Move to review, but with a failed attempt
+		review := task.TaskStatusReview
+		_, _ = taskSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{Status: &review})
+		att, err := taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{AgentName: "agent"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		att.Status = task.AttemptStatusFailed
+		_ = store.UpdateAttempt(ctx, att)
+
+		rec2 := httptest.NewRecorder()
+		srv.handleApplyTask(rec2, applyRequestFor(created.ID))
+		if rec2.Code != http.StatusConflict || merges.Load() != 0 {
+			t.Fatalf("expected 409 and 0 merges for failed attempt, got %d (merges=%d): %s", rec2.Code, merges.Load(), rec2.Body.String())
+		}
+	})
+
+	for _, tc := range []struct {
+		name     string
+		ghStatus int
+		ghMsg    string
+		wantHTTP int
+	}{
+		{name: "merge conflict returns 409 without fallback", ghStatus: http.StatusConflict, ghMsg: "Merge conflict", wantHTTP: http.StatusConflict},
+		{name: "token forbidden returns 403 without fallback", ghStatus: http.StatusForbidden, ghMsg: "Resource not accessible", wantHTTP: http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.ghStatus)
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": tc.ghMsg})
+			}))
+			defer mockGH.Close()
+
+			gitClient := git.NewClient()
+			gitClient.SetAPIBaseURL(mockGH.URL)
+			cfg := &config.Config{AuthSecret: "server-test-secret-32-bytes-long"}
+			memProject := project.NewMemoryStore()
+			projectSvc := project.NewService(memProject, gitClient, cfg.AuthSecret, t.TempDir())
+			projectSvc.SetSharedRepositoryAccess(func(context.Context) (string, error) { return "saved-owner", nil })
+
+			proj := &project.Project{
+				ID: "proj_err", Name: "Cloke", DefaultBranch: "main",
+				RepoURL:   "https://github.com/buchin/cloke",
+				CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+			}
+			_ = memProject.CreateProject(ctx, proj)
+
+			store := task.NewMemoryStore()
+			taskSvc := task.NewService(store, nil)
+			srv := &Server{cfg: cfg, projectSvc: projectSvc, taskSvc: taskSvc}
+
+			created, _ := taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+				ProjectID: proj.ID, Title: "Simple change", Instructions: "Update docs",
+			})
+			prNum, branch, sha, review := 11, "task/msg_2", strings.Repeat("d", 40), task.TaskStatusReview
+			_, _ = taskSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{
+				PRNumber: &prNum, BranchName: &branch, CommitSHA: &sha, Status: &review,
+			})
+
+			rec := httptest.NewRecorder()
+			srv.handleApplyTask(rec, applyRequestFor(created.ID))
+			if rec.Code != tc.wantHTTP {
+				t.Fatalf("expected HTTP %d, got %d: %s", tc.wantHTTP, rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestAutoMergeVerifiedTask_NonAutoDeployProject(t *testing.T) {
+	ctx := context.Background()
+	var merges atomic.Int32
+	mockGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/buchin/cloke/pulls/15/merge" && r.Method == http.MethodPut {
+			merges.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sha":     "sha_merged_cloke_001",
+				"merged":  true,
+				"message": "Pull Request successfully merged",
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer mockGH.Close()
+
+	gitClient := git.NewClient()
+	gitClient.SetAPIBaseURL(mockGH.URL)
+	cfg := &config.Config{AuthSecret: "server-test-secret-32-bytes-long"}
+	memProject := project.NewMemoryStore()
+	projectSvc := project.NewService(memProject, gitClient, cfg.AuthSecret, t.TempDir())
+	projectSvc.SetSharedRepositoryAccess(func(context.Context) (string, error) { return "saved-owner", nil })
+
+	proj := &project.Project{
+		ID: "proj_cloke", Name: "Cloke", DefaultBranch: "main",
+		RepoURL:   "https://github.com/buchin/cloke",
+		Metadata:  json.RawMessage(`{"cuan_settings":{"auto_deploy":false}}`),
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}
+	_ = memProject.CreateProject(ctx, proj)
+
+	store := task.NewMemoryStore()
+	taskSvc := task.NewService(store, nil)
+	srv := &Server{cfg: cfg, projectSvc: projectSvc, taskSvc: taskSvc}
+
+	// 1. Task with allow_merge=true and succeeded attempt merges cleanly
+	created, _ := taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID:         proj.ID,
+		Title:             "Update tutorial docs",
+		ExecutionCategory: task.ExecutionCategoryCode,
+		Instructions:      "Publication policy contract: allow_push=true allow_deploy=false read_only_repository=false allow_merge=true\nUpdate docs",
+	})
+	att, _ := taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{AgentName: "agent"})
+	att.Status = task.AttemptStatusSucceeded
+	_ = store.UpdateAttempt(ctx, att)
+	prNum, branch, sha, review := 15, "task/"+created.ID, strings.Repeat("e", 40), task.TaskStatusReview
+	_, _ = taskSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{
+		PRNumber: &prNum, BranchName: &branch, CommitSHA: &sha, Status: &review,
+	})
+
+	ok, err := srv.autoMergeVerifiedTask(ctx, created.ID, proj.ID)
+	if err != nil || !ok {
+		t.Fatalf("expected autoMergeVerifiedTask to succeed, got ok=%v err=%v", ok, err)
+	}
+	if merges.Load() != 1 {
+		t.Fatalf("expected 1 merge call, got %d", merges.Load())
+	}
+	detail, _ := taskSvc.GetTaskDetail(ctx, created.ID)
+	if !strings.Contains(detail.CompleteNote, "Perubahan telah berhasil diterapkan") || strings.Contains(detail.CompleteNote, "belum dikonfirmasi") {
+		t.Fatalf("unexpected complete note: %s", detail.CompleteNote)
+	}
+
+	// 2. Task without allow_merge=true must NOT auto-merge
+	noMerge, _ := taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID:         proj.ID,
+		Title:             "Risky refactor",
+		ExecutionCategory: task.ExecutionCategoryCode,
+		Instructions:      "Publication policy contract: allow_push=true allow_deploy=false read_only_repository=false\nRefactor core",
+	})
+	att2, _ := taskSvc.CreateAttempt(ctx, noMerge.ID, "owner", task.CreateAttemptRequest{AgentName: "agent"})
+	att2.Status = task.AttemptStatusSucceeded
+	_ = store.UpdateAttempt(ctx, att2)
+	_, _ = taskSvc.UpdateTask(ctx, noMerge.ID, "runner", task.UpdateTaskRequest{
+		PRNumber: &prNum, BranchName: &branch, CommitSHA: &sha, Status: &review,
+	})
+
+	if ok, err := srv.autoMergeVerifiedTask(ctx, noMerge.ID, proj.ID); ok || err == nil {
+		t.Fatalf("expected refusal when allow_merge is not set, got ok=%v err=%v", ok, err)
+	}
+	if merges.Load() != 1 {
+		t.Fatalf("expected no additional merge call, got %d", merges.Load())
+	}
+}

@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -349,5 +350,45 @@ func TestMergePullRequest(t *testing.T) {
 	}
 	if result.SHA != "sha1234567890abcdef" {
 		t.Errorf("expected SHA 'sha1234567890abcdef', got '%s'", result.SHA)
+	}
+}
+
+func TestMergePullRequestErrorClassification(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		msg    string
+		want   error
+	}{
+		{name: "conflict 405", status: http.StatusMethodNotAllowed, msg: "Pull Request is not mergeable", want: ErrPRMergeConflict},
+		{name: "conflict 409", status: http.StatusConflict, msg: "Merge conflict", want: ErrPRMergeConflict},
+		{name: "forbidden 403", status: http.StatusForbidden, msg: "Resource not accessible by integration", want: ErrPRPermissionDenied},
+		{name: "unauthorized 401", status: http.StatusUnauthorized, msg: "Bad credentials", want: ErrPRPermissionDenied},
+		{name: "not found 404", status: http.StatusNotFound, msg: "Not Found", want: ErrPRNotFound},
+		{name: "head mismatch 422", status: http.StatusUnprocessableEntity, msg: "Head branch was modified", want: ErrPRHeadMismatch},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_ = json.NewEncoder(w).Encode(map[string]string{"message": tc.msg})
+			}))
+			defer server.Close()
+
+			client := NewClient()
+			client.SetAPIBaseURL(server.URL)
+
+			_, err := client.MergePullRequest(context.Background(), MergePullRequestRequest{
+				Owner:           "buchin",
+				Repo:            "cloke",
+				PullNumber:      12,
+				Token:           "saved-owner",
+				ExpectedHeadSHA: strings.Repeat("a", 40),
+			})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("expected errors.Is(err, %v), got: %v", tc.want, err)
+			}
+		})
 	}
 }

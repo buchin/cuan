@@ -156,10 +156,13 @@ func TestBoundTaskMCPAdvertisesInspectionWithoutOwnerWrites(t *testing.T) {
 	if code := RunMCP(strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`+"\n"), &out, &errOut); code != 0 {
 		t.Fatal(errOut.String())
 	}
-	for _, name := range []string{"send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "toggle_agent_skill", "update_project_environment"} {
+	for _, name := range []string{"send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "merge_task_pr", "toggle_agent_skill", "update_project_environment"} {
 		if strings.Contains(out.String(), `"name":"`+name+`"`) {
 			t.Fatalf("advertised owner mutation %s", name)
 		}
+	}
+	if _, err := MergeTaskPR(context.Background(), "task_123"); err == nil || !strings.Contains(err.Error(), "bound task") {
+		t.Fatalf("expected bound task session to be denied MergeTaskPR, got: %v", err)
 	}
 	for _, name := range []string{"inspect_database_query", "get_task", "inspect_git_status"} {
 		if !strings.Contains(out.String(), `"name":"`+name+`"`) {

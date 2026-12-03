@@ -73,6 +73,7 @@ type inboxApprovalPlan struct {
 	AllowPush          *bool                  `json:"allow_push,omitempty"`
 	AllowDeploy        *bool                  `json:"allow_deploy,omitempty"`
 	ReadOnlyRepository *bool                  `json:"read_only_repository,omitempty"`
+	AllowMerge         *bool                  `json:"allow_merge,omitempty"`
 	Continuation       *inboxContinuationPlan `json:"continuation,omitempty"`
 }
 type approvedInboxPlan struct {
@@ -231,7 +232,7 @@ func decodeApprovedInboxPlan(content string) *approvedInboxPlan {
 }
 
 func approvedPlanDelegation(plan *approvedInboxPlan, authorization string) string {
-	d := inboxDelegation{Title: plan.Plan.Title, Description: plan.Plan.Description, ProjectID: plan.Plan.ProjectID, ProjectName: plan.Plan.ProjectName, AuthorizationID: authorization, RequiredStages: plan.Plan.RequiredStages, AllowPush: plan.Plan.AllowPush, AllowDeploy: plan.Plan.AllowDeploy, ReadOnlyRepository: plan.Plan.ReadOnlyRepository}
+	d := inboxDelegation{Title: plan.Plan.Title, Description: plan.Plan.Description, ProjectID: plan.Plan.ProjectID, ProjectName: plan.Plan.ProjectName, AuthorizationID: authorization, RequiredStages: plan.Plan.RequiredStages, AllowPush: plan.Plan.AllowPush, AllowDeploy: plan.Plan.AllowDeploy, ReadOnlyRepository: plan.Plan.ReadOnlyRepository, AllowMerge: plan.Plan.AllowMerge}
 	if c := plan.Plan.Continuation; c != nil {
 		d = inboxDelegation{TaskID: c.TaskID, ProjectID: plan.Plan.ProjectID, Revision: c.Revision, AuthorizationID: authorization}
 	}
