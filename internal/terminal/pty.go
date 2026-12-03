@@ -270,10 +270,12 @@ func SpawnPTY(ctx context.Context, cfg PTYConfig) (*PTYProcess, error) {
 	go func() {
 		proc.waitErr = cmd.Wait()
 		proc.mu.Lock()
+		// Mark the process exited but keep the master descriptor open. The session
+		// reader must drain the output still buffered in the kernel before the
+		// descriptor is closed: closing it here raced the reader and silently lost
+		// the final output of a fast agent. The draining reader (or Kill/Close)
+		// closes the descriptor once reading has finished.
 		proc.closed = true
-		if proc.ptyFile != nil {
-			_ = proc.ptyFile.Close()
-		}
 		proc.mu.Unlock()
 		// The leader can exit while commands that ignored TERM/HUP remain in
 		// its owned group. Clean that group before publishing execution completion.
@@ -304,10 +306,12 @@ func (p *PTYProcess) ExitCode() int {
 	return -1
 }
 
-// Read reads output from the master PTY descriptor.
+// Read reads output from the master PTY descriptor. It keeps reading after the
+// process exits (p.closed) until the descriptor is actually closed, so a reader
+// can drain the last buffered output of a fast process instead of losing it.
 func (p *PTYProcess) Read(buf []byte) (int, error) {
 	p.mu.Lock()
-	if p.closed || p.ptyFile == nil {
+	if p.ptyFile == nil {
 		p.mu.Unlock()
 		return 0, ErrPTYClosed
 	}
@@ -451,14 +455,22 @@ func (p *PTYProcess) Done() <-chan struct{} {
 func (p *PTYProcess) Kill() error {
 	p.mu.Lock()
 	if p.closed {
+		// The process already exited on its own; the descriptor may still be open
+		// for the reader to drain. Close it now that this kill ends the session.
+		ptyFile := p.ptyFile
+		p.ptyFile = nil
 		p.mu.Unlock()
 		<-p.waitDone
+		if ptyFile != nil {
+			_ = ptyFile.Close()
+		}
 		return nil
 	}
 	p.closed = true
 
 	cmd := p.cmd
 	ptyFile := p.ptyFile
+	p.ptyFile = nil
 	p.mu.Unlock()
 
 	// 1. Signal process group with SIGINT and SIGTERM
