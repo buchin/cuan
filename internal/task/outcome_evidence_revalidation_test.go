@@ -105,3 +105,51 @@ func TestReportingEvidenceReviewRequiresExplicitAuthenticatedReplan(t *testing.T
 		})
 	}
 }
+
+func TestInspectionFailureRecognizesPRBackedFinishActivity(t *testing.T) {
+	start := time.Now().Add(-time.Minute)
+	finish := time.Now().Add(-time.Second)
+
+	t.Run("reporting timeout with PR finish message", func(t *testing.T) {
+		exit := 124
+		a := &TaskAttempt{
+			ID:           "att_pr_timeout",
+			TaskID:       "task_pr",
+			RunnerID:     "runner-01",
+			Status:       AttemptStatusFailed,
+			ExitCode:     &exit,
+			StartedAt:    &start,
+			FinishedAt:   &finish,
+			ErrorMessage: InspectionReportingTimeout,
+		}
+		events := []*TaskActivity{
+			{ID: "repository-observation:" + a.ID, TaskID: a.TaskID, AttemptID: &a.ID, Author: a.RunnerID, ActivityType: "repository_scope_observed", NewStatus: AttemptStatusFailed, Message: `{"baseline":"` + strings.Repeat("b", 64) + `","final":"` + strings.Repeat("b", 64) + `"}`},
+			{ID: "verification:" + a.ID, TaskID: a.TaskID, AttemptID: &a.ID, Author: a.RunnerID, ActivityType: ActivityTypeRunnerVerification, Message: `{"summary":""}`},
+			{ID: "finish:" + a.ID, TaskID: a.TaskID, AttemptID: &a.ID, Author: a.RunnerID, ActivityType: ActivityTypeAttempt, OldStatus: TaskStatusDoing, NewStatus: TaskStatusBlocked, CreatedAt: finish, Message: "Attempt att_pr_timeout selesai: failed. Branch: task/task_pr, PR: https://github.com/buchin/cuan/pull/69 (commit: abc123)."},
+		}
+		if !InspectionReportingFailure(a, events) {
+			t.Fatal("expected InspectionReportingFailure to recognize PR-backed finish activity")
+		}
+	})
+
+	t.Run("infrastructure failure with PR finish message", func(t *testing.T) {
+		exit := 1
+		a := &TaskAttempt{
+			ID:           "att_pr_infra",
+			TaskID:       "task_pr",
+			RunnerID:     "runner-01",
+			Status:       AttemptStatusFailed,
+			ExitCode:     &exit,
+			StartedAt:    &start,
+			FinishedAt:   &finish,
+			ErrorMessage: StaleInspectionReleaseMessage,
+		}
+		events := []*TaskActivity{
+			{ID: "verification:" + a.ID, TaskID: a.TaskID, AttemptID: &a.ID, Author: a.RunnerID, ActivityType: ActivityTypeRunnerVerification, Message: `{"summary":""}`},
+			{ID: "finish:" + a.ID, TaskID: a.TaskID, AttemptID: &a.ID, Author: a.RunnerID, ActivityType: ActivityTypeAttempt, OldStatus: TaskStatusDoing, NewStatus: TaskStatusBlocked, CreatedAt: finish, Message: "Attempt att_pr_infra selesai: failed. Branch: task/task_pr, PR: https://github.com/buchin/cuan/pull/70 (commit: def456)."},
+		}
+		if !InspectionInfrastructureFailure(a, events) {
+			t.Fatal("expected InspectionInfrastructureFailure to recognize PR-backed finish activity")
+		}
+	})
+}

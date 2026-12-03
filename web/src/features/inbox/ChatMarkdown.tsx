@@ -21,6 +21,7 @@ import { MermaidBlock } from '../../components/ui/MermaidBlock'
 export { MermaidBlock }
 import { TaskCard } from './TaskCard'
 import { RoomCard } from './RoomCard'
+import { ChatTechnicalDetails, parseChatTechnicalDetails } from './ChatTechnicalDetails'
 import type { Task } from '../../api/types'
 import {
   extractConversationRoomId,
@@ -46,6 +47,10 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     : null
   const text = String(element?.props.children ?? '').replace(/\n$/, '')
   const language = element?.props.className?.replace(/^language-/, '') || 'text'
+  const details = useMemo(
+    () => (language.toLowerCase() === 'cuan-details' ? parseChatTechnicalDetails(text) : null),
+    [language, text],
+  )
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const timer = useRef<ReturnType<typeof setTimeout>>()
   useEffect(() => () => clearTimeout(timer.current), [])
@@ -74,6 +79,15 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     }
     setStatus(copied ? 'copied' : 'failed')
     timer.current = setTimeout(() => setStatus('idle'), 2500)
+  }
+
+  if (details) {
+    return (
+      <ChatTechnicalDetails
+        data={details}
+        renderNote={(note) => <ChatMarkdown content={note} />}
+      />
+    )
   }
 
   const Renderer = fenceRenderer(language)

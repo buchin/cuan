@@ -166,7 +166,8 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
    approval_request_id:'plan-approve-devnull',
    plan_defer_request_id:'plan-defer-devnull',
    approval_accepted:false
- })]
+ }),
+ message('completion-details','Pekerjaan **Audit Optimasi & Paginasi Tool cuan-inspect** telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nAudit read-only selesai: temuan utama dan rekomendasi perbaikan sudah tersusun rapi.\n\n```cuan-details\n{"commit":"655455ff7f27121509b82572007486b04f773391","checks":["go test ./internal/diagnostics/... (exit 0)","npm run typecheck (exit 0)"],"files":["internal/diagnostics/mcp.go | 12 +-","internal/diagnostics/mcp_platform.go | 8 +-","migrations/000044_chat_and_task_query_indexes.up.sql | 1 +"],"note":"Audit read-only dilakukan langsung pada kode sumber di commit 655455ff7f27121509b82572007486b04f773391 tanpa mengubah file repositori (git status bersih). Laporan lengkap dilampirkan sebagai cuan-inspect-report.md."}\n```')]
 const entry=`import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {BrowserRouter,useLocation} from 'react-router-dom';
@@ -372,6 +373,43 @@ try{
   })
   await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
   await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
+  // Progressive disclosure of a completion report: result summary stays visible,
+  // technical evidence stays collapsed until opened, and nothing overflows.
+  {
+    const details=page.locator('[data-testid="chat-technical-details"]').last()
+    await details.scrollIntoViewIfNeeded()
+    await details.waitFor({state:'visible'})
+    assert.equal(await details.getAttribute('data-open'),'false','Technical details must start collapsed')
+    assert.equal(await details.locator('[data-testid="chat-technical-body"]').count(),0,'Collapsed details must not render evidence body')
+    const toggle=details.locator('[data-testid="chat-technical-toggle"]')
+    const collapsedText=await toggle.innerText()
+    assert.ok(collapsedText.includes('Detail teknis'),'Collapsed row must label the technical details')
+    assert.ok(collapsedText.includes('655455f'),'Collapsed row must show the short commit id')
+    const reportBubble=details.locator('xpath=ancestor::*[contains(@class,"chat-markdown")][1]')
+    assert.ok((await reportBubble.innerText()).includes('Audit read-only selesai'),'Result summary must stay visible above collapsed details')
+    assert.ok(await details.evaluate(el=>el.scrollWidth<=el.clientWidth+1),`Collapsed technical details must not overflow at ${width}px`)
+    await page.screenshot({path:path.join(output,`chat-technical-collapsed-${width}.png`)})
+    await toggle.click()
+    assert.equal(await details.getAttribute('data-open'),'true','Technical details must open on click')
+    const body=details.locator('[data-testid="chat-technical-body"]')
+    await body.waitFor({state:'visible'})
+    const bodyText=(await body.innerText()).toLowerCase()
+    for(const expected of ['commit','cek & tes','file','catatan verifikasi','go test ./internal/diagnostics/...','internal/diagnostics/mcp.go','migrations/000044_chat_and_task_query_indexes.up.sql','655455f']){
+      assert.ok(bodyText.includes(expected),`Expanded details must show ${JSON.stringify(expected)} at ${width}px`)
+    }
+    assert.equal(await body.locator('code').first().getAttribute('title'),'655455ff7f27121509b82572007486b04f773391','Full commit id must stay available on the short id')
+    assert.ok(await details.evaluate(el=>el.scrollWidth<=el.clientWidth+1),`Expanded technical details must not overflow at ${width}px`)
+    assert.ok(await body.evaluate(el=>{
+      for(let p=el.parentElement;p&&!p.classList.contains('inbox-message-list');p=p.parentElement){
+        if(p.style.maxHeight&&getComputedStyle(p).overflow==='hidden')return false
+      }
+      return true
+    }),`Expanded technical details must not be clipped by the bubble preview at ${width}px`)
+    await body.locator('section').last().scrollIntoViewIfNeeded()
+    await page.screenshot({path:path.join(output,`chat-technical-expanded-${width}.png`)})
+    await toggle.click()
+    assert.equal(await details.getAttribute('data-open'),'false','Technical details must close again')
+  }
   // Verify unified calm navigation styling (Things 3 & Bear Notes)
   if(width===390){
     const bottomNav = page.locator('nav.bottom-navigation')

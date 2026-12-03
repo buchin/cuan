@@ -280,3 +280,72 @@ func TestVerificationTargetFallbackToLocalWorkspaces(t *testing.T) {
 		t.Fatalf("expected snapshot HEAD to be c2 (%s), got: %s", c2, headCommit)
 	}
 }
+
+func TestPublishedCommitContainedCachesAncestryAndFetchMisses(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	cache := filepath.Join(root, "data", "projects", "proj1")
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatal(err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run(cache, "init", "--initial-branch=main")
+	if err := os.WriteFile(filepath.Join(cache, "file.txt"), []byte("c1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(cache, "add", ".")
+	run(cache, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Commit 1")
+	c1 := run(cache, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(cache, "file.txt"), []byte("c2"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(cache, "add", ".")
+	run(cache, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Commit 2")
+	c2 := run(cache, "rev-parse", "HEAD")
+
+	store := NewMemoryStore()
+	if err := store.CreateProject(ctx, &Project{
+		ID:            "proj1",
+		Name:          "Project 1",
+		RepoURL:       "https://github.com/fixture/nonexistent-remote.git",
+		LocalPath:     cache,
+		DefaultBranch: "main",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(store, nil, "fixture-key", filepath.Join(root, "data", "projects"))
+
+	contained, err := service.PublishedCommitContained(ctx, "proj1", c1, c2)
+	if err != nil || !contained {
+		t.Fatalf("expected c1 in c2 ancestry, got contained=%v err=%v", contained, err)
+	}
+	if cached, ok := service.cachedAncestry("proj1", c1, c2); !ok || !cached {
+		t.Fatalf("expected positive ancestry entry to be cached, got ok=%v cached=%v", ok, cached)
+	}
+
+	missingCommit := strings.Repeat("d", 40)
+	containedMissing, err := service.PublishedCommitContained(ctx, "proj1", missingCommit, c2)
+	if err != nil {
+		t.Fatalf("unexpected error checking missing commit: %v", err)
+	}
+	if containedMissing {
+		t.Fatal("missing commit must not be reported contained")
+	}
+	if cached, ok := service.cachedAncestry("proj1", missingCommit, c2); !ok || cached {
+		t.Fatalf("expected negative ancestry entry to be cached, got ok=%v cached=%v", ok, cached)
+	}
+
+	if _, err := service.PublishedCommitContained(ctx, "proj1", c1, missingCommit); err == nil {
+		t.Fatal("expected missing target commit fetch to fail")
+	}
+	if !service.recentFetchMiss("proj1", missingCommit) {
+		t.Fatal("expected unresolvable commit fetch miss to be cached for cooldown")
+	}
+}

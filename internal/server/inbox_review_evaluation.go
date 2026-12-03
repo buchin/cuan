@@ -125,6 +125,8 @@ func (s *Server) inboxReviewedTask(ctx context.Context, q db.InboxRequest) *task
 			"",
 			":resume",
 			":retry",
+			":retry:provider-recovery:1",
+			":retry:provider-recovery:2",
 			":retry:resume",
 			":resume:retry",
 			":retry:resume:retry",
@@ -993,9 +995,9 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 		sb.WriteString("\n\n")
 	}
 
-	if completeNote != "" && completeNote != summary && !strings.Contains(explanation, completeNote) {
-		sb.WriteString("### Bukti Verifikasi\n")
-		sb.WriteString(completeNote)
+	includeNote := completeNote != "" && !strings.Contains(explanation, completeNote)
+	if details := formatChatTechnicalDetails(d, includeNote); details != "" {
+		sb.WriteString(details)
 		sb.WriteString("\n\n")
 	}
 

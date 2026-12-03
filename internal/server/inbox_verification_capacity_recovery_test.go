@@ -284,3 +284,204 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 		t.Fatal("chained capacity recovery")
 	}
 }
+
+func TestVerificationReportingAndTransportRecovery(t *testing.T) {
+	for _, cause := range []string{"reporting_timeout", "provider_transport"} {
+		t.Run(cause, func(t *testing.T) {
+			s, d, q := stalledReviewFixture(t, "completed")
+			ctx := context.Background()
+			verificationFollowupQueueContract(t, s, d, q)
+			store := s.taskSvc.Store()
+			_ = store.DeleteTask(ctx, "busy")
+			_ = store.DeleteTask(ctx, "phase-blocker")
+			d, _ = s.taskSvc.GetTaskDetail(ctx, d.ID)
+			job, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, task.VerificationRequestID(d.ID, d.CommitSHA, d.LatestAttempt.ID)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			claimedJob, err := store.(task.LaunchStore).ClaimLaunch(ctx, time.Now(), "recovery-fixture", job.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err := s.taskSvc.CreateAttempt(ctx, d.ID, "owner", task.CreateAttemptRequest{RunnerID: "verifier", AgentName: d.AssignedAgent, RequestID: job.RequestID, OwnerAuthorized: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runnerStore := runner.NewMemoryStore(store)
+			s.runnerSvc = runner.NewService(runnerStore, store, nil)
+			s.runnerSvc.SetEventBus(runner.NewEventBus())
+			if _, err := s.runnerSvc.Heartbeat(ctx, runner.HeartbeatRequest{RunnerID: "verifier"}, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.runnerSvc.Claim(ctx, runner.ClaimTaskRequest{RunnerID: "verifier"}, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if att, err := store.GetAttempt(ctx, a.ID); err == nil && att != nil {
+				started := time.Now().UTC().Add(-10 * time.Second)
+				att.StartedAt = &started
+				_ = store.UpdateAttempt(ctx, att)
+			}
+			completion := runner.CompleteAttemptRequest{
+				RunnerID:     "verifier",
+				Status:       task.AttemptStatusFailed,
+				ExitCode:     1,
+				ErrorMessage: "model execution failed: stream failed: unexpected EOF",
+			}
+			if cause == "reporting_timeout" {
+				completion.ExitCode = 124
+				completion.ErrorMessage = task.InspectionReportingTimeout
+				completion.RepositoryVerification = &runner.RepositoryVerification{
+					Baseline: strings.Repeat("b", 64),
+					Final:    strings.Repeat("b", 64),
+				}
+			}
+			if _, err := s.runnerSvc.Complete(ctx, a.ID, completion); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.taskSvc.FinishLaunch(ctx, job.ID, claimedJob.LeaseToken, "stopped", time.Now().UTC(), ""); err != nil {
+				t.Fatal(err)
+			}
+			d, _ = s.taskSvc.GetTaskDetail(ctx, d.ID)
+			var origin db.InboxRequest
+			rows, _ := s.projectStudioRepo.(db.InboxRequestRepository).ListInboxRequests(ctx, d.SourceRoomID)
+			for _, row := range rows {
+				if row.MessageID == d.SourceMessageID {
+					origin = row
+				}
+			}
+			account, err := agent.CreateProviderAccount(origin.OwnerID, "fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			home, _ := agent.ProviderAccountHome(origin.OwnerID, account.ID)
+			if err := os.MkdirAll(agent.AntigravityConfigDirPath(home), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(agent.AntigravityCredentialsFilePath(home), []byte("fixture-only-credentials"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			metaPath := filepath.Join(agent.ConfigHome(), ".local", "share", "cuan", "accounts", account.ID, "account.json")
+			raw, _ := os.ReadFile(metaPath)
+			var meta map[string]any
+			_ = json.Unmarshal(raw, &meta)
+			meta["state"] = "verified"
+			raw, _ = json.Marshal(meta)
+			_ = os.WriteFile(metaPath, raw, 0600)
+			if err := store.CreateTask(ctx, &task.Task{ID: "capacity-busy", ProjectID: d.ProjectID, Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryCode}); err != nil {
+				t.Fatal(err)
+			}
+
+			if !s.recoverSourceVerifier(ctx, d, origin) {
+				t.Fatalf("expected recoverSourceVerifier to succeed for cause=%s", cause)
+			}
+			queued, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, task.VerificationRecoveryRequestID(d.ID, d.CommitSHA)))
+			if err != nil || queued == nil || queued.State != "queued" {
+				t.Fatalf("missing queued recovery launch for cause=%s: launch=%+v err=%v", cause, queued, err)
+			}
+			proof, err := task.VerificationIntentForLaunch(&d.Task, queued)
+			if err != nil || proof.RecoveryCause != cause || proof.RecoveryAttemptID != a.ID {
+				t.Fatalf("unexpected recovery intent for cause=%s: proof=%+v err=%v", cause, proof, err)
+			}
+			current, _ := s.taskSvc.GetTaskDetail(ctx, d.ID)
+			if cause == "provider_transport" {
+				if err := task.ValidateVerificationTransportRecovery(ctx, store, &d.Task, proof, current.Activities); err != nil {
+					t.Fatalf("ValidateVerificationTransportRecovery failed: %v", err)
+				}
+			} else {
+				if err := task.ValidateVerificationReportingRecovery(ctx, store, &d.Task, proof, current.Activities); err != nil {
+					t.Fatalf("ValidateVerificationReportingRecovery failed: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestVerificationCapacityValidationAllowsBYOKAccount(t *testing.T) {
+	ctx := context.Background()
+	store := task.NewMemoryStore()
+	now := time.Now().UTC()
+	started := now.Add(-15 * time.Second)
+	finished := now.Add(-5 * time.Second)
+	exitCode := 124
+	roomID := "88888888-8888-4888-8888-888888888890"
+	instrHash := task.LaunchInstructionsHash("")
+	verifHash := strings.Repeat("c", 64)
+	taskObj := &task.Task{ID: "task-byok", ProjectID: "proj-1", SourceRoomID: roomID, Status: task.TaskStatusBlocked}
+	if err := store.CreateTask(ctx, taskObj); err != nil {
+		t.Fatal(err)
+	}
+	baseProof := &task.VerificationIntent{
+		OwnerID:                "owner-1",
+		RoomID:                 roomID,
+		SourceRequestID:        "src-req-byok",
+		AssessmentRequestID:    "assess-req-byok",
+		SourceCommit:           strings.Repeat("a", 40),
+		SourceAttemptID:        "att-source",
+		InstructionsHash:       instrHash,
+		SourceVerificationHash: verifHash,
+	}
+	rawBaseProof, _ := json.Marshal(baseProof)
+	parentReqID := task.VerificationRequestID("task-byok", baseProof.SourceCommit, baseProof.SourceAttemptID)
+	launchID := task.LaunchID("task-byok", parentReqID)
+	if _, err := store.SaveLaunch(ctx, task.TaskLaunch{
+		ID:               launchID,
+		TaskID:           "task-byok",
+		RequestID:        parentReqID,
+		ProjectID:        "proj-1",
+		OwnerID:          "owner-1",
+		RoomID:           roomID,
+		SourceRequestID:  "src-req-byok",
+		AgentID:          "agent_cuan",
+		InstructionsHash: instrHash,
+		Revision:         task.VerificationIntentMarker + string(rawBaseProof) + "\nScope: read-only",
+		State:            "queued",
+		CreatedAt:        started.Add(-2 * time.Second),
+		AvailableAt:      started.Add(-2 * time.Second),
+		ExpiresAt:        now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ClaimLaunch(ctx, now, "byok-claim", launchID); err != nil {
+		t.Fatal(err)
+	}
+	tSvc := task.NewService(store, nil)
+	parent, err := tSvc.CreateAttempt(ctx, "task-byok", "owner-1", task.CreateAttemptRequest{
+		RunnerID:        "verifier",
+		AgentName:       "agent_cuan",
+		RequestID:       parentReqID,
+		OwnerAuthorized: true,
+	})
+	if err != nil {
+		t.Fatalf("create attempt: %v", err)
+	}
+	parent.Status = task.AttemptStatusFailed
+	parent.ExitCode = &exitCode
+	parent.ErrorMessage = task.InspectionReportingTimeout
+	parent.StartedAt = &started
+	parent.FinishedAt = &finished
+	if err := store.UpdateAttempt(ctx, parent); err != nil {
+		t.Fatal(err)
+	}
+	rawRepo, _ := json.Marshal(struct {
+		Baseline string `json:"baseline"`
+		Final    string `json:"final"`
+	}{Baseline: strings.Repeat("b", 64), Final: strings.Repeat("b", 64)})
+	rawVerif, _ := json.Marshal(task.RunnerVerificationRecord{})
+	rawReceipt, _ := json.Marshal(task.VerificationCapacity{
+		OwnerID:   "owner-1",
+		AccountID: "byok_opencode",
+		CheckedAt: finished.Add(time.Second),
+	})
+	events := []*task.TaskActivity{
+		{ID: "repository-observation:" + parent.ID, TaskID: "task-byok", AttemptID: &parent.ID, ActivityType: "repository_scope_observed", Author: "verifier", NewStatus: task.AttemptStatusFailed, Message: string(rawRepo), CreatedAt: finished},
+		{ID: "verification:" + parent.ID, TaskID: "task-byok", AttemptID: &parent.ID, ActivityType: task.ActivityTypeRunnerVerification, Author: "verifier", Message: string(rawVerif), CreatedAt: finished},
+		{ID: "attempt-transition", TaskID: "task-byok", AttemptID: &parent.ID, ActivityType: task.ActivityTypeAttempt, Author: "verifier", OldStatus: task.TaskStatusDoing, NewStatus: task.TaskStatusBlocked, Message: "selesai dengan status 'failed' (exit code: 124, durasi: 10s)", CreatedAt: finished},
+		{ID: "reporting-recovery:" + parent.ID, TaskID: "task-byok", AttemptID: &parent.ID, ActivityType: task.ActivityVerificationReportingRecovery, Author: "coordinator", NewStatus: "ready", Message: string(rawReceipt), CreatedAt: finished.Add(2 * time.Second)},
+	}
+	proof := *baseProof
+	proof.RecoveryAttemptID = parent.ID
+	proof.RecoveryCause = "reporting_timeout"
+	if err := task.ValidateVerificationReportingRecovery(ctx, store, taskObj, &proof, events); err != nil {
+		t.Fatalf("expected byok_ account receipt to validate, got: %v", err)
+	}
+}

@@ -38,12 +38,27 @@ func InspectionReportingFailure(a *TaskAttempt, events []*TaskActivity) bool {
 			}
 			emptyChecks = true
 		case ActivityTypeAttempt:
-			if e.Author == a.RunnerID && e.OldStatus == TaskStatusDoing && e.NewStatus == TaskStatusBlocked && !e.CreatedAt.Before(*a.StartedAt) && !e.CreatedAt.After(*a.FinishedAt) && strings.Contains(e.Message, "selesai dengan status 'failed' (exit code: 124,") {
+			if isRunnerFailedAttemptTransition(e, a, "124") {
 				transition = true
 			}
 		}
 	}
 	return unchanged && emptyChecks && transition
+}
+
+// isRunnerFailedAttemptTransition authenticates runner-recorded doing->blocked failure
+// transitions across both standard exit-code formatting and PR completion summaries.
+func isRunnerFailedAttemptTransition(e *TaskActivity, a *TaskAttempt, expectedExit string) bool {
+	if e == nil || a == nil || a.StartedAt == nil || a.FinishedAt == nil || e.Author != a.RunnerID || e.OldStatus != TaskStatusDoing || e.NewStatus != TaskStatusBlocked || e.CreatedAt.Before(*a.StartedAt) || e.CreatedAt.After(*a.FinishedAt) {
+		return false
+	}
+	if strings.Contains(e.Message, "selesai dengan status 'failed' (exit code: "+expectedExit+",") {
+		return true
+	}
+	// When a task already has a PR, runner completion writes "finish:"+a.ID with
+	// "Attempt <id> selesai: failed. Branch: ..., PR: ...". Callers already
+	// validate ExitCode and ErrorMessage directly on TaskAttempt.
+	return e.ID == "finish:"+a.ID && strings.Contains(e.Message, "selesai: failed.")
 }
 
 // One separate reporting recovery retains the entire native delivery lineage.

@@ -72,6 +72,9 @@ func (s *Service) VerificationPathsChanged(ctx context.Context, projectID, taskI
 }
 
 func (s *Service) fetchVerificationTarget(ctx context.Context, projectID, targetCommit string) error {
+	if s.recentFetchMiss(projectID, targetCommit) {
+		return git.ErrRepositoryDownloadUnavailable
+	}
 	registered, err := s.store.GetProject(ctx, projectID)
 	if err != nil || registered == nil || registered.LocalPath == "" || registered.RepoURL == "" {
 		return errors.New("project repository connection is unavailable")
@@ -115,6 +118,7 @@ func (s *Service) fetchVerificationTarget(ctx context.Context, projectID, target
 			}
 		}
 	}
+	s.recordFetchMiss(projectID, targetCommit)
 	return fetchErr
 }
 
@@ -128,6 +132,9 @@ func (s *Service) PublishedCommitContained(ctx context.Context, projectID, sourc
 	p, err := s.Get(ctx, projectID)
 	if err != nil || p == nil || p.IsArchived || p.LocalPath == "" || p.RepoURL == "" {
 		return false, errors.New("publication repository is unavailable")
+	}
+	if cached, ok := s.cachedAncestry(projectID, source, target); ok {
+		return cached, nil
 	}
 	contained, err := s.gitClient.CommitContained(ctx, p.LocalPath, source, target)
 	if errors.Is(err, git.ErrVerificationCommitUnavailable) {
@@ -146,5 +153,74 @@ func (s *Service) PublishedCommitContained(ctx context.Context, projectID, sourc
 	if readErr != nil || fresh == nil || fresh.IsArchived || fresh.LocalPath != p.LocalPath || fresh.RepoURL != p.RepoURL || string(fresh.Metadata) != string(p.Metadata) {
 		return false, errors.New("publication project changed during verification")
 	}
+	if err == nil {
+		s.storeAncestry(projectID, source, target, contained)
+	}
 	return contained, err
+}
+
+const verificationFetchMissTTL = 2 * time.Minute
+
+func (s *Service) cachedAncestry(projectID, source, target string) (bool, bool) {
+	if source == "" || target == "" {
+		return false, false
+	}
+	s.snapshotCacheMu.Lock()
+	defer s.snapshotCacheMu.Unlock()
+	if s.ancestryCache == nil {
+		return false, false
+	}
+	v, ok := s.ancestryCache[projectID+"\x00"+source+"\x00"+target]
+	return v, ok
+}
+
+func (s *Service) storeAncestry(projectID, source, target string, contained bool) {
+	if source == "" || target == "" {
+		return
+	}
+	s.snapshotCacheMu.Lock()
+	defer s.snapshotCacheMu.Unlock()
+	if s.ancestryCache == nil {
+		s.ancestryCache = make(map[string]bool)
+	}
+	if len(s.ancestryCache) >= 4096 {
+		s.ancestryCache = make(map[string]bool)
+	}
+	s.ancestryCache[projectID+"\x00"+source+"\x00"+target] = contained
+}
+
+func (s *Service) recentFetchMiss(projectID, commit string) bool {
+	if commit == "" {
+		return false
+	}
+	s.snapshotCacheMu.Lock()
+	defer s.snapshotCacheMu.Unlock()
+	if s.fetchMissCache == nil {
+		return false
+	}
+	key := projectID + "\x00" + commit
+	until, ok := s.fetchMissCache[key]
+	if !ok {
+		return false
+	}
+	if time.Now().After(until) {
+		delete(s.fetchMissCache, key)
+		return false
+	}
+	return true
+}
+
+func (s *Service) recordFetchMiss(projectID, commit string) {
+	if commit == "" {
+		return
+	}
+	s.snapshotCacheMu.Lock()
+	defer s.snapshotCacheMu.Unlock()
+	if s.fetchMissCache == nil {
+		s.fetchMissCache = make(map[string]time.Time)
+	}
+	if len(s.fetchMissCache) >= 1024 {
+		s.fetchMissCache = make(map[string]time.Time)
+	}
+	s.fetchMissCache[projectID+"\x00"+commit] = time.Now().Add(verificationFetchMissTTL)
 }

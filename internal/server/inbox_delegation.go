@@ -693,6 +693,12 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 	if !s.executesInbox() || s.taskSvc == nil || s.projectStudioRepo == nil {
 		return
 	}
+	// Single-flight guard: overlap between watchdog and kickInboxTaskUpdates
+	// multiplies expensive Git publication checks under load.
+	if !s.inboxDeliveryMu.TryLock() {
+		return
+	}
+	defer s.inboxDeliveryMu.Unlock()
 	started := time.Now()
 	stage, currentTask := "scope_audit", ""
 	candidates, examined := 0, 0

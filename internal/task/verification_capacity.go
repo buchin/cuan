@@ -11,6 +11,7 @@ const ActivityVerificationCapacityRecovery = "verification_capacity_recovery"
 const ActivityVerificationPreparationRecovery = "verification_setup_recovery"
 const ActivityVerificationInterruptionRecovery = "verification_interruption_recovery"
 const ActivityVerificationTransportRecovery = "verification_transport_recovery"
+const ActivityVerificationReportingRecovery = "verification_reporting_recovery"
 const PHPPreparationPolicy = "locked-php-owner-cache-v1"
 
 type DependencyPreparationRuntime struct {
@@ -86,6 +87,10 @@ func ValidateVerificationTransportRecovery(ctx context.Context, store Store, t *
 	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, "provider_transport")
 }
 
+func ValidateVerificationReportingRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
+	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, "reporting_timeout")
+}
+
 func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity, cause string) error {
 	if t == nil || proof == nil || proof.RecoveryCause != cause || proof.RecoveryAttemptID == "" || proof.RuntimeFingerprint != "" || proof.FinalizeAttemptID != "" {
 		return ErrInvalidTaskInput
@@ -103,6 +108,12 @@ func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *
 	case "interrupted":
 		eligible = parent != nil && parent.Status == AttemptStatusInterrupted
 		eventType, eventID = ActivityVerificationInterruptionRecovery, "interruption-recovery:"
+	case "provider_transport":
+		eligible = TransportStoppedVerification(parent)
+		eventType, eventID = ActivityVerificationTransportRecovery, "transport-recovery:"
+	case "reporting_timeout":
+		eligible = InspectionReportingFailure(parent, activities)
+		eventType, eventID = ActivityVerificationReportingRecovery, "reporting-recovery:"
 	}
 	if !eligible || parent.TaskID != t.ID {
 		return ErrInvalidTaskInput
@@ -130,7 +141,11 @@ func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *
 			continue
 		}
 		var receipt VerificationCapacity
-		if json.Unmarshal([]byte(event.Message), &receipt) != nil || receipt.OwnerID != proof.OwnerID || !strings.HasPrefix(receipt.AccountID, "acct_") || len(receipt.AccountID) <= 5 || receipt.CheckedAt.Before(*parent.FinishedAt) || receipt.CheckedAt.After(time.Now().UTC().Add(5*time.Second)) || event.CreatedAt.After(time.Now().UTC().Add(5*time.Second)) || event.CreatedAt.Before(receipt.CheckedAt) || event.CreatedAt.Sub(receipt.CheckedAt) > time.Minute {
+		if json.Unmarshal([]byte(event.Message), &receipt) != nil || receipt.OwnerID != proof.OwnerID {
+			continue
+		}
+		validAccountID := (strings.HasPrefix(receipt.AccountID, "acct_") || strings.HasPrefix(receipt.AccountID, "byok_")) && len(receipt.AccountID) > 5
+		if !validAccountID || receipt.CheckedAt.Before(*parent.FinishedAt) || receipt.CheckedAt.After(time.Now().UTC().Add(5*time.Second)) || event.CreatedAt.After(time.Now().UTC().Add(5*time.Second)) || event.CreatedAt.Before(receipt.CheckedAt) || event.CreatedAt.Sub(receipt.CheckedAt) > time.Minute {
 			continue
 		}
 		if (cause == "php_preparation" && receipt.PreparationPolicy != PHPPreparationPolicy) || (cause == "capacity" && receipt.PreparationPolicy != "") {

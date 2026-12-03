@@ -434,3 +434,33 @@ func TestRedactGitCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestGitRemoteBranchHeadWithTokenUsesGitHubHeaderEnv(t *testing.T) {
+	binDir := t.TempDir()
+	envOut := filepath.Join(t.TempDir(), "git-env.txt")
+	wantSHA := strings.Repeat("a", 40)
+	script := "#!/bin/sh\nenv > \"" + envOut + "\"\nprintf '%s\\trefs/heads/main\\n' '" + wantSHA + "'\n"
+	gitShim := filepath.Join(binDir, "git")
+	if err := os.WriteFile(gitShim, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	got, err := gitRemoteBranchHeadWithToken(context.Background(), t.TempDir(), "main", "ghp_secret_fixture_token")
+	if err != nil {
+		t.Fatalf("gitRemoteBranchHeadWithToken failed: %v", err)
+	}
+	if got != wantSHA {
+		t.Fatalf("got head %q, want %q", got, wantSHA)
+	}
+	captured, err := os.ReadFile(envOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envText := string(captured)
+	if !strings.Contains(envText, "GIT_CONFIG_COUNT=1") ||
+		!strings.Contains(envText, "GIT_CONFIG_KEY_0=http.https://github.com/.extraheader") ||
+		!strings.Contains(envText, "GIT_CONFIG_VALUE_0=Authorization: Basic ") {
+		t.Fatalf("expected GitHub extraheader auth env vars, got:\n%s", envText)
+	}
+}

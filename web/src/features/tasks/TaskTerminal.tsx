@@ -246,8 +246,16 @@ export function TaskTerminal({
     const ws = socket.current
     const terminal = term.current
     if (terminalInputInvalidatesHelperTextarea(normalizedKey)) mobileInputFilter.current?.reset()
-    if (!interactive.current && ws?.readyState !== WebSocket.OPEN) return
-    if (ws?.readyState === WebSocket.OPEN && !interactive.current) {
+    if (ws?.readyState !== WebSocket.OPEN) {
+      // There is no live PTY to write to: the task already ended, or this is the
+      // saved-log view. Dropping the keystroke silently made the terminal look
+      // broken — the owner typed, nothing appeared, and only Enter "worked"
+      // because the composer also delivers it as a steering request. Say what
+      // happened instead of swallowing it.
+      setError(t('This session has ended. Steering is sent to the task instead of the terminal.'))
+      return
+    }
+    if (!interactive.current) {
       if (terminal) terminal.options.disableStdin = false
       interactive.current = true
       setInput(true)
