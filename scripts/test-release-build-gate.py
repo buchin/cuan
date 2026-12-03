@@ -78,6 +78,7 @@ class ReleaseBuildGateTests(unittest.TestCase):
         for check_script in [
             "test-activate-release.py",
             "test-release-ancestry.py",
+            "test-release-target.py",
             "test-authorized-release.py",
             "test-cuan-disk-guard.py",
             "test-prune-release-artifacts.py",
