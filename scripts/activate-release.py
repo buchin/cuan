@@ -495,12 +495,19 @@ def has_active_detached_workers():
 
 
 def restart_worker_service():
-    """Auto-restart cuan-runner service when idle, preserving active in-flight worker attempts."""
+    """Restart the cuan-runner supervisor so it executes the new release.
+
+    Attempts run as detached workers (`systemd-run --scope` / `setsid`, see
+    internal/runner/detached.go), so a supervisor restart does not interrupt
+    them: the new supervisor adopts the live workers by PID and renews their
+    leases (docs/operations/deployment-integrity.md §7). Skipping the restart
+    while any worker was alive left the old release running forever — on
+    2026-12-03 the server had moved on while runner-01 stayed on stale code.
+    """
     try:
         cleanup_worker_drain()
         if has_active_detached_workers():
-            print('==> Notice: Active detached worker detected in cuan-workers; deferring cuan-runner restart to avoid interrupting in-flight tasks.')
-            return
+            print('==> Active detached worker detected; restarting supervisor anyway so it runs the new release (workers continue uninterrupted).')
         cmd = ['systemctl', 'restart', 'cuan-runner']
         if os.getuid() != 0:
             cmd = ['sudo', '-n'] + cmd
@@ -509,9 +516,9 @@ def restart_worker_service():
             print('==> Successfully restarted cuan-runner.service on new release.')
         else:
             err_msg = res.stderr.strip() if res.stderr else 'unit not found or inactive'
-            print(f'==> Notice: cuan-runner restart returned code {res.returncode}: {err_msg}')
+            print(f'WARNING: cuan-runner restart returned code {res.returncode}: {err_msg}')
     except Exception as e:
-        print(f'==> Notice: Could not restart cuan-runner: {e}')
+        print(f'WARNING: Could not restart cuan-runner: {e}')
 
 
 def supports_chat_worker(manifest):
