@@ -247,12 +247,9 @@ export function TaskTerminal({
     const terminal = term.current
     if (terminalInputInvalidatesHelperTextarea(normalizedKey)) mobileInputFilter.current?.reset()
     if (ws?.readyState !== WebSocket.OPEN) {
-      // There is no live PTY to write to: the task already ended, or this is the
-      // saved-log view. Dropping the keystroke silently made the terminal look
-      // broken — the owner typed, nothing appeared, and only Enter "worked"
-      // because the composer also delivers it as a steering request. Say what
-      // happened instead of swallowing it.
-      setError(t('This session has ended. Steering is sent to the task instead of the terminal.'))
+      // No live PTY: the attempt ended, or this provider only streams logs. The
+      // composer already states that up front, so do not raise a second
+      // alarming banner for a keystroke the owner was warned about.
       return
     }
     if (!interactive.current) {
@@ -2050,7 +2047,18 @@ export function TaskTerminal({
           onStop={handleStop}
           onClearScreen={handleClear}
           onInterrupt={handleInterrupt}
+          // A provider without a PTY (every harness except the native
+          // Antigravity one) only streams logs: there is nothing to type into.
+          // Leaving the composer active made keystrokes vanish and the terminal
+          // look broken. Steering still reaches the running attempt through the
+          // question/answer path, so the composer stays usable — it just must not
+          // pretend to be a shell prompt.
           disabled={false}
+          readOnlyReason={
+            !input && isTaskActive
+              ? t('This run streams logs only. Your message is delivered to the agent as a follow-up.')
+              : undefined
+          }
           className="pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         />
       )}
