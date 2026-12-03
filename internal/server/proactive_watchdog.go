@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
@@ -399,7 +400,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		// Guard against policy conflicts (e.g. a code task locked to ReadOnlyRepository) and identical repeated blockers.
 		policyConflict := false
 		if task.NormalizeExecutionCategory(detail.ExecutionCategory) == task.ExecutionCategoryCode {
-			if policy, pErr := s.taskPublicationPolicy(ctx, detail); pErr == nil && policy.ReadOnlyRepository {
+			if executionpolicy.FromInstructions(detail.Instructions).ReadOnlyRepository {
 				policyConflict = true
 				log.Printf("[Watchdog AI Orchestrator] Policy conflict on code task %s: ReadOnlyRepository=true; skipping autonomous retry", detail.ID)
 			}
@@ -934,10 +935,20 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 				}
 			}
 
+			autoDeployCodePending := false
+			if s.projectSvc != nil && detail.ProjectID != "" && releaseObjectID.MatchString(detail.CommitSHA) {
+				basePolicy := executionpolicy.FromInstructions(detail.Instructions)
+				if !basePolicy.DenyDeploy && !basePolicy.ReadOnlyRepository {
+					if proj, pErr := s.projectSvc.Get(ctx, detail.ProjectID); pErr == nil && proj != nil && project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+						autoDeployCodePending = true
+					}
+				}
+			}
+
 			// Autonomous reconciliation for tasks whose verification is confirmed or whose DoD is 100% satisfied
 			latestFailed := detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed
 			awaitingDeploy := strings.Contains(detail.CompleteNote, "Verifikasi deployment production belum dikonfirmasi")
-			if !isVerified && !latestFailed && !awaitingDeploy && detail.Status == task.TaskStatusReview && (obs == nil || !obs.Required) {
+			if !isVerified && !latestFailed && !awaitingDeploy && !autoDeployCodePending && detail.Status == task.TaskStatusReview && (obs == nil || !obs.Required) {
 				allDoDMet := len(detail.DoDChecklist) > 0
 				for _, item := range detail.DoDChecklist {
 					if !item.Completed {

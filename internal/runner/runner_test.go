@@ -307,6 +307,81 @@ func TestRunner_TaskAffinity_AtomicBundleRunToCompletion(t *testing.T) {
 	t.Logf("✓ Backlog attempt %s claimed immediately after preferred task reached terminal 'done'", a1.ID)
 }
 
+func TestRunner_TaskAffinityDoesNotStarveOtherLanesOrProjects(t *testing.T) {
+	taskStore := task.NewMemoryStore()
+	runnerStore := NewMemoryStore(taskStore)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Running ops task on Project B must NOT hold back queued code task on Project A or same project.
+	opsTask := &task.Task{
+		ID:                "ops_running_task",
+		ProjectID:         "proj_ops",
+		Title:             "Create coupon",
+		Status:            task.TaskStatusDoing,
+		AssignedAgent:     "agy",
+		ExecutionCategory: task.ExecutionCategoryOps,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	codeTask := &task.Task{
+		ID:                "code_queued_task",
+		ProjectID:         "proj_code",
+		Title:             "Fix frontend bug",
+		Status:            task.TaskStatusQueued,
+		AssignedAgent:     "agy",
+		ExecutionCategory: task.ExecutionCategoryCode,
+		CreatedAt:         now.Add(-time.Minute),
+		UpdatedAt:         now.Add(-time.Minute),
+	}
+	codeAttempt := &task.TaskAttempt{
+		ID:        "att_code_queued",
+		TaskID:    codeTask.ID,
+		Status:    task.AttemptStatusQueued,
+		CreatedAt: now.Add(-time.Minute),
+	}
+	_ = taskStore.CreateTask(ctx, opsTask)
+	_ = taskStore.CreateTask(ctx, codeTask)
+	_ = taskStore.CreateAttempt(ctx, codeAttempt)
+
+	// In-review code task on Project C must NOT hold back queued code task on Project A.
+	reviewCodeOtherProj := &task.Task{
+		ID:                "code_review_other_proj",
+		ProjectID:         "proj_other",
+		Title:             "Other project review",
+		Status:            task.TaskStatusReview,
+		AssignedAgent:     "agy",
+		ExecutionCategory: task.ExecutionCategoryCode,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	_ = taskStore.CreateTask(ctx, reviewCodeOtherProj)
+
+	for _, tc := range []struct {
+		name string
+		pref string
+	}{
+		{name: "active ops task on another project", pref: opsTask.ID},
+		{name: "in-review code task on another project", pref: reviewCodeOtherProj.ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claimCtx := context.WithValue(ctx, preferredTaskClaimKey{}, tc.pref)
+			claimed, claimedTask, err := runnerStore.ClaimNextQueuedAttempt(claimCtx, "runner_test", 10*time.Second, []string{task.ExecutionCategoryCode})
+			if err != nil {
+				t.Fatalf("Claim failed: %v", err)
+			}
+			if claimed == nil || claimedTask == nil || claimed.ID != codeAttempt.ID {
+				t.Fatalf("expected %s to claim %s cleanly without cross-lane/project starvation, got %+v", tc.name, codeAttempt.ID, claimed)
+			}
+			// Reset attempt back to queued for the next subtest.
+			codeAttempt.Status = task.AttemptStatusQueued
+			_ = taskStore.UpdateAttempt(ctx, codeAttempt)
+			codeTask.Status = task.TaskStatusQueued
+			_ = taskStore.UpdateTask(ctx, codeTask)
+		})
+	}
+}
+
 func TestRunner_DuplicateClaimProtection(t *testing.T) {
 	taskStore := task.NewMemoryStore()
 	runnerStore := NewMemoryStore(taskStore)

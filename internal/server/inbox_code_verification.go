@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"strings"
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/executionpolicy"
@@ -34,7 +35,8 @@ const inboxIndependentCodeReviewPolicy = "Independent code execution review: v4"
 func (s *Server) independentCodeReviewMissing(ctx context.Context, d *task.TaskDetailResponse) bool {
 	if d == nil || d.Status == task.TaskStatusDone || d.ExecutionCategory != task.ExecutionCategoryCode ||
 		executionpolicy.FromInstructions(d.Instructions).ReadOnlyRepository || task.IsAccountOutcome(&d.Task) || s.accountOutcomeIndependentlyVerified(ctx, d) ||
-		s.verificationReviewContext(ctx, d) != nil || s.liveInspectionReviewContext(ctx, d) != nil {
+		s.verificationReviewContext(ctx, d) != nil || s.liveInspectionReviewContext(ctx, d) != nil ||
+		s.hasAppliedVerifiedSourceReview(ctx, d) {
 		return false
 	}
 	if d.ProjectID == "" {
@@ -53,6 +55,38 @@ func (s *Server) independentCodeReviewMissing(ctx context.Context, d *task.TaskD
 		return false
 	}
 	return true
+}
+
+// hasAppliedVerifiedSourceReview recognizes when Cuan One-Click Auto-Apply has already
+// squash-merged a verified PR into d.CommitSHA (which legitimately differs from the
+// pre-merge PR head commit recorded on the verifier receipt).
+func (s *Server) hasAppliedVerifiedSourceReview(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if d == nil || s.taskSvc == nil || s.projectSvc == nil || d.ProjectID == "" || !releaseObjectID.MatchString(d.CommitSHA) {
+		return false
+	}
+	appliedSHA := extractAppliedCommitSHA(d.CompleteNote)
+	if appliedSHA == "" || appliedSHA != d.CommitSHA {
+		return false
+	}
+	p, err := s.projectSvc.Get(ctx, d.ProjectID)
+	if err != nil || p == nil || p.LocalPath == "" || !commitAppliesTask(ctx, p.LocalPath, d.CommitSHA, d.ID) {
+		return false
+	}
+	for _, act := range d.Activities {
+		if act == nil || act.TaskID != d.ID || !strings.HasPrefix(act.ID, "native-source-review:") || act.ActivityType != task.ActivityNativeSourceReview || act.Author != "coordinator" {
+			continue
+		}
+		var receipt task.NativeSourceReview
+		if json.Unmarshal([]byte(act.Message), &receipt) != nil || receipt.ReviewAttemptID == "" || !releaseObjectID.MatchString(receipt.SourceCommit) {
+			continue
+		}
+		sourceTask := d.Task
+		sourceTask.CommitSHA = receipt.SourceCommit
+		if verified, vErr := task.NativeSourceReviewForAttempt(ctx, s.taskSvc.Store(), &sourceTask, receipt.ReviewAttemptID); vErr == nil && verified != nil && verified.SourceCommit == receipt.SourceCommit {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) requireIndependentCodeReview(ctx context.Context, d *task.TaskDetailResponse, assessment inboxReviewEvaluation) inboxReviewEvaluation {

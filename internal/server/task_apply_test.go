@@ -427,6 +427,20 @@ func TestAutoApplyDoesNotDuplicateAppliedNote(t *testing.T) {
 	if !foundClean {
 		t.Fatalf("expected digests to include cleaned note digest %q, got: %v", cleanDigest, digests)
 	}
+
+	// Verify Watchdog live verification marker + auto-apply marker both normalize cleanly
+	bothMarkersNote := initialNote + "\n\n🚀 Perubahan telah diverifikasi aktif pada rilis live (3eb07b2c).\n\n🚀 Perubahan telah berhasil diterapkan (Commit c57825ce). Verifikasi deployment production belum dikonfirmasi."
+	_, err = svc.UpdateTask(ctx, created.ID, "system", task.UpdateTaskRequest{CompleteNote: &bothMarkersNote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err = svc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inboxReviewEvidenceDigestMatches(detail, cleanDigest) {
+		t.Fatal("expected inboxReviewEvidenceDigestMatches to normalize both live verification and applied markers")
+	}
 }
 
 // A no-deploy scope forbids the release, not the verified merge. When the

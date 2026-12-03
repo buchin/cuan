@@ -72,9 +72,37 @@ type Runner struct {
 	registry *WorkerRegistry
 	launcher *DetachedLauncher
 
-	// Task Affinity for run-to-completion active task bundles (Implementer -> Verifier)
-	preferredTaskID string
-	preferredUntil  time.Time
+	// Task Affinity for run-to-completion active task bundles (Implementer -> Verifier), isolated per lane
+	preferredByLane map[string]laneAffinity
+}
+
+type laneAffinity struct {
+	taskID string
+	until  time.Time
+}
+
+func (r *Runner) setLaneAffinityLocked(lane, taskID string) {
+	if taskID == "" {
+		return
+	}
+	lane = task.NormalizeExecutionCategory(lane)
+	if r.preferredByLane == nil {
+		r.preferredByLane = make(map[string]laneAffinity)
+	}
+	r.preferredByLane[lane] = laneAffinity{
+		taskID: taskID,
+		until:  time.Now().Add(15 * time.Minute),
+	}
+}
+
+func (r *Runner) preferredTaskForLanesLocked(availableLanes []string) string {
+	now := time.Now()
+	for _, l := range availableLanes {
+		if aff, ok := r.preferredByLane[task.NormalizeExecutionCategory(l)]; ok && aff.taskID != "" && now.Before(aff.until) {
+			return aff.taskID
+		}
+	}
+	return ""
 }
 
 func NewRunner(cfg *config.Config, adapter agent.Adapter, customHTTPClient ...*http.Client) *Runner {
@@ -521,10 +549,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	if readCount < 4 {
 		availableLanes = append(availableLanes, task.ExecutionCategoryReadOnly)
 	}
-	prefTaskID := ""
-	if r.preferredTaskID != "" && time.Now().Before(r.preferredUntil) {
-		prefTaskID = r.preferredTaskID
-	}
+	prefTaskID := r.preferredTaskForLanesLocked(availableLanes)
 	r.mu.Unlock()
 
 	if len(availableLanes) == 0 {
@@ -569,13 +594,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 
 	r.mu.Lock()
 	if claimResp.Task != nil {
-		if claimResp.Task.ID == r.preferredTaskID {
-			// Kept full affinity on active task bundle, extend window
-			r.preferredUntil = time.Now().Add(15 * time.Minute)
-		} else {
-			r.preferredTaskID = claimResp.Task.ID
-			r.preferredUntil = time.Now().Add(15 * time.Minute)
-		}
+		r.setLaneAffinityLocked(lane, claimResp.Task.ID)
 	}
 	r.mu.Unlock()
 
@@ -650,8 +669,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 
 			r.mu.Lock()
 			if claim.Task != nil {
-				r.preferredTaskID = claim.Task.ID
-				r.preferredUntil = time.Now().Add(15 * time.Minute)
+				r.setLaneAffinityLocked(claimedLane, claim.Task.ID)
 			}
 			delete(r.activeAttempts, claim.Attempt.ID)
 			if r.currentAttempt != nil && r.currentAttempt.ID == claim.Attempt.ID {

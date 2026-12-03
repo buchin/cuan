@@ -71,7 +71,7 @@ class ReleaseBuildGateTests(unittest.TestCase):
         self.maintenance_tools = subprocess.check_output([sys.executable, str(installer), '--print-tools'], text=True).splitlines()
         for name in self.maintenance_tools:
             shutil.copy(ROOT / 'scripts' / name, self.repo / 'scripts' / name)
-        for name in ('prune-release-artifacts.py', 'activate-release.py', 'verify-authorized-release.py', 'cuan-disk-guard.sh', 'setup-chat-browser-runtime.py'):
+        for name in ('prune-release-artifacts.py', 'activate-release.py', 'verify-authorized-release.py', 'cuan-disk-guard.sh', 'setup-chat-browser-runtime.py', 'test-release-target.py'):
             shutil.copy(ROOT / 'scripts' / name, self.repo / 'scripts' / name)
 
         # Stubs for preflight checks so deploy.sh preflight stage succeeds without network or host dependencies
@@ -258,7 +258,7 @@ exit 0
             "SYNC_TEST_HEAD": head_sha,
             "DOJO_TERMAPI_VPS_PASSWORD": "stub",
             "DOJO_TERMAPI_VPS_USERNAME": "stub",
-            "DOJO_TERMAPI_VPS_PUBLIC_IP": "127.0.0.1",
+            "DOJO_TERMAPI_VPS_PUBLIC_IP": "203.0.113.10",
         }
         # Clear capability variables so child script does not inherit task capability
         for cap in (
