@@ -1,9 +1,12 @@
 package runner
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -734,14 +737,14 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 		if model := brain.ExecutionModelID(); model != "" && model != "commandcode-default" && model != "default" {
 			args = append(args, "-m", model)
 		}
-		return r.executeCLIHarness(ctx, bin, args, workingDir, env, timeout, count)
+		return r.executeCLIHarness(ctx, att.ID, bin, args, workingDir, env, timeout, count)
 	case "claude", "anthropic":
 		if bin, err := exec.LookPath("claude"); err == nil && bin != "" {
 			prepareCustomHarnessBrainEnv("claude", brain, env)
 			if brainHome != "" {
 				_ = agent.EnsureHarnessMCPConfig(agent.HarnessClaude, brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
 			}
-			return r.executeCLIHarness(ctx, bin, []string{"--dangerously-skip-permissions", prompt}, workingDir, env, timeout, count)
+			return r.executeCLIHarness(ctx, att.ID, bin, []string{"--dangerously-skip-permissions", prompt}, workingDir, env, timeout, count)
 		}
 	case "codex", "openai":
 		if bin, err := exec.LookPath("codex"); err == nil && bin != "" {
@@ -749,7 +752,7 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 			if brainHome != "" {
 				_ = agent.EnsureHarnessMCPConfig(agent.HarnessCodex, brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
 			}
-			return r.executeCLIHarness(ctx, bin, []string{"--full-auto", prompt}, workingDir, env, timeout, count)
+			return r.executeCLIHarness(ctx, att.ID, bin, []string{"--full-auto", prompt}, workingDir, env, timeout, count)
 		}
 	case "grok", "xai":
 		// Grok is a real coding agent with workspace tools, so a task must run its
@@ -766,7 +769,7 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 			if model := brain.ExecutionModelID(); model != "" && model != "default" {
 				args = append(args, "-m", model)
 			}
-			return r.executeCLIHarness(ctx, bin, args, workingDir, env, timeout, count)
+			return r.executeCLIHarness(ctx, att.ID, bin, args, workingDir, env, timeout, count)
 		}
 	case agent.ProviderOpenCode:
 		// The OpenCode CLI is a real agent with workspace tools. The raw BYOK
@@ -784,7 +787,7 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 		if brainHome != "" {
 			_ = agent.EnsureHarnessMCPConfig(agent.HarnessOpenCode, brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
 		}
-		return r.executeCLIHarness(ctx, status.Path, []string{"run", prompt}, workingDir, env, timeout, count)
+		return r.executeCLIHarness(ctx, att.ID, status.Path, []string{"run", prompt}, workingDir, env, timeout, count)
 	}
 
 	// Universal BYOK Provider execution
@@ -848,7 +851,20 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 	}, nil
 }
 
-func (r *Runner) executeCLIHarness(ctx context.Context, binPath string, args []string, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
+// executeCLIHarness runs a non-PTY agent CLI (CommandCode, Claude, Codex, Grok,
+// OpenCode). These harnesses print their work to stdout as they go.
+//
+// cmd.CombinedOutput() buffered everything until the process exited. A task that
+// ran for minutes therefore showed only the runner's pre-flight lines: the
+// terminal had nothing live to attach to, keystrokes went nowhere, and steering
+// degraded to "agent adapter does not support interactive steering". Production
+// reproduced this on attempt att_3f0030a3 (5 lines of log, nothing after
+// "execution_stage started").
+//
+// Stream each line as it arrives and refresh the progress clock, which is what
+// the stall watchdog reads. The final buffer is still returned so completion
+// logging and the no-live-output fallback keep working.
+func (r *Runner) executeCLIHarness(ctx context.Context, attemptID, binPath string, args []string, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cmdCtx, binPath, args...)
@@ -858,25 +874,115 @@ func (r *Runner) executeCLIHarness(ctx context.Context, binPath string, args []s
 		envList = append(envList, fmt.Sprintf("%s=%s", k, v))
 	}
 	cmd.Env = append(os.Environ(), envList...)
+
+	var (
+		output   bytes.Buffer
+		streamed int64
+		batch    []string
+		batchMu  sync.Mutex
+	)
+	// One flush per contiguous burst keeps the terminal live without one HTTP
+	// round-trip per line, which a chatty harness would otherwise turn into a log
+	// flood. The progress clock advances per batch for the same reason.
+	flushBatch := func() {
+		batchMu.Lock()
+		pending := batch
+		batch = nil
+		batchMu.Unlock()
+		if len(pending) == 0 {
+			return
+		}
+		r.recordAttemptActivity(attemptID)
+		atomic.AddInt64(count, int64(len(pending)))
+		r.streamOutputLogs(ctx, attemptID, strings.Join(pending, "\n"), "")
+	}
+	streamLine := func(line string) {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			return
+		}
+		batchMu.Lock()
+		batch = append(batch, line)
+		size := len(batch)
+		batchMu.Unlock()
+		atomic.AddInt64(&streamed, 1)
+		if size >= 20 {
+			flushBatch()
+		}
+	}
+
 	start := time.Now()
-	out, err := cmd.CombinedOutput()
+	cmdStdout, pipeErr := cmd.StdoutPipe()
+	if pipeErr != nil {
+		return nil, fmt.Errorf("capture harness stdout: %w", pipeErr)
+	}
+	cmd.Stderr = cmd.Stdout
+
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start harness %s: %w", filepath.Base(binPath), err)
+	}
+
+	reader := bufio.NewReaderSize(cmdStdout, 32*1024)
+	// A slow harness that prints one line a minute must still appear live; the
+	// batch threshold alone would hold it until exit. Tick while reading.
+	flushTicker := time.NewTicker(1200 * time.Millisecond)
+	defer flushTicker.Stop()
+	readDone := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-readDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-flushTicker.C:
+				flushBatch()
+			}
+		}
+	}()
+	var readErr error
+	for {
+		line, err := reader.ReadString('\n')
+		if line != "" {
+			output.WriteString(line)
+			streamLine(line)
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				readErr = err
+			}
+			break
+		}
+	}
+	close(readDone)
+	flushBatch()
+
+	waitErr := cmd.Wait()
 	exitCode := 0
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
+	if waitErr != nil {
+		if exitErr, ok := waitErr.(*exec.ExitError); ok {
 			exitCode = exitErr.ExitCode()
 		} else {
 			exitCode = 1
 		}
+	} else if readErr != nil {
+		exitCode = 1
 	}
 	status := "SUCCESS"
 	if exitCode != 0 {
 		status = "FAILED"
 	}
-	atomic.AddInt64(count, 1)
+	if exitCode == 0 && readErr == nil && atomic.LoadInt64(&streamed) == 0 {
+		// Extremely small runtimes may print without a trailing newline.
+		if remainder := strings.TrimSpace(output.String()); remainder != "" {
+			streamLine(remainder)
+			flushBatch()
+		}
+	}
 	return &agent.ExecutionResult{
 		Status:   status,
 		ExitCode: exitCode,
-		Stdout:   string(out),
+		Stdout:   output.String(),
 		Duration: time.Since(start),
 	}, nil
 }

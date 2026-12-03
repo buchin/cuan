@@ -58,8 +58,8 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	gracePeriod := GetGracePeriod()
 
 	// Stream initial start log
-	r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Runner '%s' memulai eksekusi attempt %s (%s lane, attempt #%d, timeout: %v) dengan agent '%s'.",
-		r.cfg.RunnerID, att.ID, lane, att.AttemptNumber, timeoutDuration, r.adapter.Name()))
+	r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Runner '%s' memulai eksekusi attempt %s (%s lane, attempt #%d, timeout: %s) dengan agent '%s'.",
+		r.cfg.RunnerID, att.ID, lane, att.AttemptNumber, describeDuration(timeoutDuration), r.adapter.Name()))
 
 	// Prepare isolated workspace per task
 	var ws *git.TaskWorkspace
@@ -781,8 +781,8 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	// Execution cancellation must not discard its final diagnostic. Bound this
 	// separately so an unavailable log endpoint cannot spend completion's budget.
 	diagnosticCtx, cancelDiagnostic := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-	r.streamLogLine(diagnosticCtx, att.ID, "system", fmt.Sprintf("Attempt %s selesai: %s (exit: %d, durasi: %v, peak RSS: %d bytes).",
-		att.ID, compReq.Status, compReq.ExitCode, time.Since(startTime).Round(time.Millisecond), compReq.PeakRSSBytes))
+	r.streamLogLine(diagnosticCtx, att.ID, "system", fmt.Sprintf("Attempt %s selesai: %s (exit: %d, durasi: %s, peak RSS: %d bytes).",
+		att.ID, compReq.Status, compReq.ExitCode, describeDuration(time.Since(startTime)), compReq.PeakRSSBytes))
 	cancelDiagnostic()
 
 	// Cleanly release active build cache leases and persist metadata durable to disk
