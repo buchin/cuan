@@ -16,6 +16,7 @@ import (
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/executionpolicy"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/dodeval"
 )
@@ -173,7 +174,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		return deduplicateWorkLinks(clean + "\n\n" + trimmedRes)
 	}
 	fail := func(message string) string {
-		return wrapResult("I could not start the work: " + message + " No new execution was started.")
+		return "I could not start the work: " + message + " No new execution was started."
 	}
 	if db.InboxRetryNeedsReconciliation(q) {
 		if !d.Reconcile {
@@ -357,8 +358,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		}
 	}
 	if plan := approvedPlan; plan != nil && d.TaskID == "" {
-		expected := inboxDelegation{Title: plan.Plan.Title, Description: plan.Plan.Description, ProjectID: plan.Plan.ProjectID, ProjectName: plan.Plan.ProjectName}
-		if d.Action == "save" || d.Title != expected.Title || d.Description != expected.Description || d.ProjectID != expected.ProjectID || d.ProjectName != expected.ProjectName {
+		if d.Action == "save" || !s.matchesApprovedPlan(ctx, d, plan.Plan) {
 			return fail("the delegation differs from the approved plan")
 		}
 		if d.ExecutionCategory == "" && plan.Plan.ExecutionCategory != "" {
@@ -553,17 +553,27 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			instructions += "\n\n" + inboxReconciliationExecutionContract
 		}
 		dodChecklist := extractDoDFromDescription(d.Description)
-		taskTitle := d.Title
+		taskTitle := truncateRunes(strings.TrimSpace(d.Title), 200)
 		if plan := approvedPlan; plan != nil {
 			if phase, outcome, ok := approvedPhaseStart(plan.Plan); ok {
 				taskTitle = phaseTaskTitle(phase, outcome)
-				dodChecklist = []task.DoDItem{{Text: outcome}}
+				dodChecklist = []task.DoDItem{{Text: truncateRunes(strings.TrimSpace(outcome), 500)}}
 				instructions += fmt.Sprintf("\n\nActive Phase: %d\nApproved active outcome: %s\nExecute and verify ONLY this active phase. The complete approved plan above preserves context and limits; later phases are not this task's deliverables. The coordinator starts the next phase after this result is accepted.", phase, outcome)
 			}
 		}
-		if len([]rune(instructions)) > 20000 {
-			runes := []rune(instructions)
-			instructions = string(runes[:19997]) + "..."
+		maxInstructionsRunes := 20000
+		if p != nil {
+			if snapshotLen := len([]rune(project.SnapshotProjectGuidance("", p))); snapshotLen > 0 {
+				if budget := 24000 - snapshotLen - 64; budget < maxInstructionsRunes {
+					maxInstructionsRunes = budget
+				}
+				if maxInstructionsRunes < 1000 {
+					maxInstructionsRunes = 1000
+				}
+			}
+		}
+		if len([]rune(instructions)) > maxInstructionsRunes {
+			instructions = truncateRunes(instructions, maxInstructionsRunes)
 		}
 		// Lane inference must see the same final text the worker receives, not
 		// only the reconcile description; otherwise explicit artifact/read-only
@@ -641,7 +651,11 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 	if s.verifiedImplementationCorrectionAllowed(ctx, q, t, d.Revision) {
 		d.Revision += s.verifiedCorrectionExecutionContext(ctx, t)
 	}
-	return wrapResult(s.startAuthorizedLaunch(ctx, q, t, launchID, sourceRequestID, d.Revision))
+	launchResult := s.startAuthorizedLaunch(ctx, q, t, launchID, sourceRequestID, d.Revision)
+	if strings.Contains(launchResult, "No new execution was started.") || strings.Contains(launchResult, "No execution was started.") {
+		return deduplicateWorkLinks(launchResult)
+	}
+	return wrapResult(launchResult)
 
 }
 
@@ -798,13 +812,83 @@ func isDoDSectionHeader(text string) bool {
 	return dodSectionHeaderRegex.MatchString(t)
 }
 
+func normalizeDelegationText(s string) string {
+	return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+}
+
+func (s *Server) matchesApprovedPlan(ctx context.Context, d *inboxDelegation, expected inboxApprovalPlan) bool {
+	if d == nil {
+		return false
+	}
+	if normalizeDelegationText(d.Description) != normalizeDelegationText(expected.Description) {
+		return false
+	}
+	normTitle := normalizeDelegationText(d.Title)
+	titleMatches := normTitle == normalizeDelegationText(expected.Title)
+	if !titleMatches {
+		if phase, outcome, ok := approvedPhaseStart(expected); ok && normTitle == normalizeDelegationText(phaseTaskTitle(phase, outcome)) {
+			titleMatches = true
+		}
+	}
+	if !titleMatches {
+		return false
+	}
+	if !s.matchesApprovedPlanProject(ctx, d, expected) {
+		return false
+	}
+	d.Title = expected.Title
+	d.Description = expected.Description
+	d.ProjectID = expected.ProjectID
+	d.ProjectName = expected.ProjectName
+	return true
+}
+
+func (s *Server) matchesApprovedPlanProject(ctx context.Context, d *inboxDelegation, expected inboxApprovalPlan) bool {
+	gotID := strings.TrimSpace(d.ProjectID)
+	gotName := strings.TrimSpace(d.ProjectName)
+	expID := strings.TrimSpace(expected.ProjectID)
+	expName := strings.TrimSpace(expected.ProjectName)
+	if expID != "" {
+		if gotID == expID {
+			if gotName == "" || expName == "" || strings.EqualFold(gotName, expName) {
+				return true
+			}
+			if s.projectSvc != nil {
+				if p, err := s.projectSvc.Get(ctx, expID); err == nil && p != nil && (strings.EqualFold(gotName, p.Name) || strings.EqualFold(gotName, p.RepoName)) {
+					return true
+				}
+			}
+			return false
+		}
+		if gotID == "" && gotName != "" && s.projectSvc != nil {
+			if p, err := s.projectSvc.Get(ctx, expID); err == nil && p != nil && (strings.EqualFold(gotName, p.Name) || strings.EqualFold(gotName, p.RepoName)) {
+				return true
+			}
+		}
+		return false
+	}
+	if gotID == "" {
+		return strings.EqualFold(gotName, expName)
+	}
+	if expName != "" && s.projectSvc != nil {
+		if p, err := s.projectSvc.Get(ctx, gotID); err == nil && p != nil && (strings.EqualFold(expName, p.Name) || strings.EqualFold(expName, p.RepoName)) {
+			return true
+		}
+	}
+	return false
+}
+
 func extractDoDFromDescription(description string) []task.DoDItem {
 	var items []task.DoDItem
 	for _, criterion := range dodeval.ParseRequirements(description) {
 		if isDoDSectionHeader(criterion.Text) {
 			continue
 		}
-		items = append(items, task.DoDItem{Text: criterion.Text, Completed: false})
+		text := truncateRunes(strings.TrimSpace(criterion.Text), 500)
+		if text == "" {
+			continue
+		}
+		items = append(items, task.DoDItem{Text: text, Completed: false})
 		if len(items) == 25 {
 			break
 		}

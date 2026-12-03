@@ -310,7 +310,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxDeniedToolRecoverySchema + "\n\n" + cuanPrompt.GetCoordinatorPromptAdditions(workspace) + "\n\n" + inboxAnalysisRecoveryInstruction + "\n\nContext data:\n" + prompt
 		}
 		if proposalDecision && !analysisRecovery {
-			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + inboxProposalDecisionInstruction + "\n\nContext data:\n" + prompt
+			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxProposalDecisionSchema + streamingInstruction + "\n\n" + inboxProposalDecisionInstruction + "\n\nContext data:\n" + prompt
 		}
 		if reconcileRetry && !analysisRecovery {
 			system = buildInboxRetryReconcileInstruction(len(attachmentPaths) > 0) + "\n\nResponse schema:\n" + inboxRetryReconcileSchema + "\n\nContext data:\n" + prompt
@@ -470,6 +470,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			args = append(args, "--json-schema", schema)
 		} else if reconcileRetry {
 			args = append(args, "--json-schema", inboxRetryReconcileTransportSchema)
+		} else if proposalDecision && !analysisRecovery {
+			args = append(args, "--json-schema", inboxProposalDecisionSchema)
 		} else if coordinator && formatRepair {
 			args = append(args, "--json-schema", inboxCoordinatorSchema)
 		}
