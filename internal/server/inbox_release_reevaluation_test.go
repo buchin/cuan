@@ -88,6 +88,20 @@ func TestClassifyInboxRecoveryCause(t *testing.T) {
 			retryOK: true,
 		},
 		{
+			name: "project verification failure is the platform's fault",
+			detail: &task.TaskDetailResponse{
+				Task: task.Task{ID: "t5v", Status: task.TaskStatusBlocked},
+				LatestAttempt: &task.TaskAttempt{
+					ID:           "a5v",
+					Status:       task.AttemptStatusFailed,
+					ErrorMessage: "Project verification failed",
+					ExitCode:     exit(1),
+				},
+			},
+			want:    recoveryCauseVerification,
+			retryOK: true,
+		},
+		{
 			name: "provider transport failure is the platform's fault",
 			detail: &task.TaskDetailResponse{
 				Task: task.Task{ID: "t6", Status: task.TaskStatusBlocked},
