@@ -273,8 +273,18 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 
 					// Git deployment lock: code tasks cannot run concurrently with
 					// another code task that writes the repository. A read-only
-					// observation lends the lane back instead of holding it.
-					if candidateLane == task.ExecutionCategoryCode && otherLane == task.ExecutionCategoryCode && !taskObservationRunning(ctx, m.taskStore, otherTask.ID) {
+					// observation lends the lane back instead of holding it, and also
+					// never waits behind an implementation lock of its own.
+					candidateObservation := false
+					if candidateAttempts, err := m.taskStore.ListAttempts(ctx, t.ID); err == nil {
+						for _, a := range candidateAttempts {
+							if a.Status == task.AttemptStatusQueued && attemptReadOnly(ctx, m.taskStore, a.ID) {
+								candidateObservation = true
+								break
+							}
+						}
+					}
+					if !candidateObservation && candidateLane == task.ExecutionCategoryCode && otherLane == task.ExecutionCategoryCode && !taskObservationRunning(ctx, m.taskStore, otherTask.ID) {
 						projectBusy = true
 						break
 					}

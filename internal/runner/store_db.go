@@ -299,9 +299,13 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                  )
 		              )
 		          )
-		          -- Git deployment lock: if candidate is code, no other code task active in project
+		          -- Git deployment lock: a writable code execution waits for other
+		          -- writable code executions. A read-only observation writes nothing,
+		          -- so it never waits behind an implementation lock — it works from an
+		          -- isolated snapshot and cannot corrupt another task's working tree.
 		          AND (
 		              COALESCE(t.execution_category, 'code') != 'code'
+		              OR ` + task.ReadOnlyAttemptSQL("a") + `
 		              OR (
 		                  NOT EXISTS (
 		                      SELECT 1 FROM task_attempts active_att
