@@ -451,6 +451,11 @@ func (s *Server) kickTaskLaunches() {
 }
 
 // ensureTaskLaunchCandidate prepares a fully normalized TaskLaunch for a task.
+// errLaunchAuthorizationUnavailable refuses to mint a launch for an Inbox-derived
+// task when the request that authorized it cannot be found. A random request id
+// would produce a launch the executor can never authorize.
+var errLaunchAuthorizationUnavailable = errors.New("the request that authorized this Inbox task is unavailable; no launch was created")
+
 func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, reqID string, ownerID string, agentID string, revision string) (*task.TaskLaunch, error) {
 	if s.taskSvc == nil {
 		return nil, errors.New("task service unavailable")
@@ -539,6 +544,18 @@ func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, r
 				}
 			}
 		}
+	}
+	// An Inbox-derived task must be launched under the request that authorized it.
+	// Minting a random request id here produced launches that could never be
+	// authorized: the executor compares SourceRequestID against saved requests,
+	// finds nothing, and stops with "The original user authorization is
+	// unavailable or cancelled" — leaving the task blocked. Thirteen such launches
+	// were recorded on one production task before this guard.
+	//
+	// Refusing to create the launch is the honest outcome: it surfaces the missing
+	// authorization immediately instead of after a failed execution.
+	if reqID == "" && detail.SourceRoomID != "" && detail.SourceMessageID != "" {
+		return nil, errLaunchAuthorizationUnavailable
 	}
 	if reqID == "" {
 		reqID = db.GenerateUUID()
