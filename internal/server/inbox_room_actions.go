@@ -73,6 +73,58 @@ func roomSplitProject(detail *task.TaskDetailResponse, sourceProject string) (st
 	return "", false
 }
 
+// roomSplitWorkState classifies an existing task by what moving it would break.
+// Attempt history alone is not execution: a task that is back in the queue after
+// a failed or canceled attempt is idle, an admitted-but-unstarted attempt is
+// queued, a live attempt or claimed/started launch is running, and a completed
+// result is bound to the room where it was verified.
+//
+// A launch that is merely waiting for a lane is still idle: the split cancels it
+// so the first execution happens in the new conversation under a fresh owner
+// authorization.
+const (
+	roomSplitWorkIdle     = ""
+	roomSplitWorkQueued   = "queued"
+	roomSplitWorkRunning  = "running"
+	roomSplitWorkVerified = "verified"
+)
+
+func roomSplitWorkState(detail *task.TaskDetailResponse) string {
+	if detail == nil {
+		return roomSplitWorkIdle
+	}
+	if detail.Status == task.TaskStatusDoing || detail.Status == "working" {
+		return roomSplitWorkRunning
+	}
+	queued, verified := false, false
+	for _, a := range detail.Attempts {
+		if a == nil || a.CancelRequested || a.CanceledAt != nil {
+			continue
+		}
+		switch a.Status {
+		case task.AttemptStatusRunning:
+			return roomSplitWorkRunning
+		case task.AttemptStatusQueued:
+			queued = true
+		case task.AttemptStatusSucceeded:
+			verified = true
+		}
+	}
+	if detail.Launch != nil {
+		switch detail.Launch.State {
+		case "claimed", "started":
+			return roomSplitWorkRunning
+		}
+	}
+	if queued {
+		return roomSplitWorkQueued
+	}
+	if verified {
+		return roomSplitWorkVerified
+	}
+	return roomSplitWorkIdle
+}
+
 func inboxRoomSplitSeed(source *db.ProjectRoom, action *inboxRoomSplitAction, detail *task.TaskDetailResponse) string {
 	var b strings.Builder
 	b.WriteString("**Topik ini dipisahkan dari [percakapan asal](/inbox/" + source.ID + ")**")
@@ -162,19 +214,29 @@ func (s *Server) applyInboxRoomSplit(ctx context.Context, q db.InboxRequest, con
 
 	workStays := ""
 	if detail != nil {
-		// Work that has already started is bound to the authorization, attempts
-		// and verification provenance of its original conversation. Moving its
-		// source room would silently detach that provenance, so the topic is
-		// forwarded while the live work keeps its original authorization.
-		if len(detail.Attempts) > 0 || (detail.Launch != nil && detail.Launch.State == "started") {
-			workStays = fmt.Sprintf("\n\nPekerjaan [%s](/tasks/%s) sudah berjalan dan tetap terhubung ke percakapan asal agar riwayat verifikasinya utuh. Lanjutkan topik baru di percakapan ini; pekerjaan yang sedang berjalan tidak dipindahkan.", detail.Title, detail.ID)
-		} else {
+		switch roomSplitWorkState(detail) {
+		case roomSplitWorkRunning:
+			// A live attempt or started launch is bound to the authorization and
+			// verification provenance of its original conversation. Moving its
+			// source room would silently detach that provenance, so the topic is
+			// forwarded while the running work keeps its original authorization.
+			workStays = fmt.Sprintf("\n\nPekerjaan [%s](/tasks/%s) sedang berjalan dan tetap terhubung ke percakapan asal agar riwayat verifikasinya utuh. Lanjutkan topik baru di percakapan ini; pekerjaan yang sedang berjalan tidak dipindahkan.", detail.Title, detail.ID)
+		case roomSplitWorkQueued:
+			// An attempt already admitted to the execution queue still resolves
+			// against the source conversation; moving it would strand the worker.
+			workStays = fmt.Sprintf("\n\nPekerjaan [%s](/tasks/%s) sedang menunggu giliran eksekusi dan tetap terhubung ke percakapan asal. Lanjutkan topik baru di percakapan ini; pekerjaan yang sudah masuk antrean tidak dipindahkan.", detail.Title, detail.ID)
+		case roomSplitWorkVerified:
+			// A completed and verified result belongs to the conversation that
+			// produced it; its review provenance must not be re-bound.
+			workStays = fmt.Sprintf("\n\nPekerjaan [%s](/tasks/%s) sudah selesai dan terverifikasi, sehingga tetap terhubung ke percakapan asal agar riwayat verifikasinya utuh. Lanjutkan topik baru di percakapan ini.", detail.Title, detail.ID)
+		default:
 			// A pending launch still targets the source room. Stop it so the first
 			// execution happens in this conversation under a fresh authorization.
 			_, _ = s.taskSvc.CancelLaunches(ctx, detail.ID, time.Now().UTC())
 			if _, updateErr := s.taskSvc.UpdateTask(ctx, detail.ID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &room.ID}); updateErr != nil {
 				return cleanText + fmt.Sprintf("\n\n⚠️ Percakapan baru dibuat tetapi pekerjaan gagal dipindahkan: %v\n\n[Buka percakapan baru](/inbox/%s)", updateErr, room.ID)
 			}
+			workStays = fmt.Sprintf("\n\nPekerjaan [%s](/tasks/%s) belum berjalan dan ikut dipindahkan ke percakapan ini.", detail.Title, detail.ID)
 		}
 	}
 

@@ -128,7 +128,69 @@ func TestApplyInboxRoomSplitCreatesRoomAndForwardsWork(t *testing.T) {
 	}
 }
 
-func TestApplyInboxRoomSplitKeepsStartedTaskInPlace(t *testing.T) {
+func TestApplyInboxRoomSplitMovesQueuedTaskWithFailedAttempt(t *testing.T) {
+	ctx := context.Background()
+	s, _ := setupTestChatServer(t)
+	s.taskSvc = task.NewService(task.NewMemoryStore(), nil)
+
+	roomID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+		ID:        roomID,
+		ProjectID: "proj_queued",
+		Title:     "Percakapan asal",
+		Topic:     "agent-topic:agent_cuan",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID:       "proj_queued",
+		SourceRoomID:    roomID,
+		SourceMessageID: db.GenerateUUID(),
+		Title:           "Pekerjaan antre",
+		Status:          task.TaskStatusQueued,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: "att_failed", TaskID: created.ID, Status: task.AttemptStatusFailed, ErrorMessage: "provider session timed out", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	q := db.InboxRequest{RoomID: roomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), OwnerID: "owner_test", AgentID: "agent_cuan", CreatedAt: time.Now()}
+	reply := s.applyInboxRoomSplit(ctx, q, "```cuan-room-split\n{\"title\":\"Topik antre\",\"context\":\"Konteks.\",\"task_id\":\""+created.ID+"\"}\n```")
+	if strings.Contains(reply, "sedang berjalan") {
+		t.Fatalf("queued work must not be described as running: %s", reply)
+	}
+	if !strings.Contains(reply, "ikut dipindahkan") {
+		t.Fatalf("expected moved-work notice, got: %s", reply)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rooms, _ := s.projectStudioRepo.ListRoomsByProjectID(ctx, "proj_queued")
+	if len(rooms) != 2 {
+		t.Fatalf("expected the new topic room, got %d", len(rooms))
+	}
+	var newRoomID string
+	for i := range rooms {
+		if rooms[i].ID != roomID {
+			newRoomID = rooms[i].ID
+		}
+	}
+	if detail.SourceRoomID != newRoomID {
+		t.Fatalf("queued task was not moved to the new room: %s", detail.SourceRoomID)
+	}
+	if !strings.Contains(reply, "/inbox/"+newRoomID) {
+		t.Fatalf("reply does not link the new room: %s", reply)
+	}
+	originMessages, _ := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if len(originMessages) != 0 {
+		t.Fatalf("source conversation must not be polluted with forwarded content: %d", len(originMessages))
+	}
+}
+
+func TestApplyInboxRoomSplitKeepsRunningTaskInPlace(t *testing.T) {
 	ctx := context.Background()
 	s, _ := setupTestChatServer(t)
 	s.taskSvc = task.NewService(task.NewMemoryStore(), nil)
@@ -151,27 +213,78 @@ func TestApplyInboxRoomSplitKeepsStartedTaskInPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: "att_started", TaskID: created.ID, Status: "failed", CreatedAt: time.Now()}); err != nil {
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: "att_running", TaskID: created.ID, RunnerID: "runner_a", Status: task.AttemptStatusRunning, StartedAt: ptrTime(time.Now()), CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 
 	q := db.InboxRequest{RoomID: roomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), OwnerID: "owner_test", AgentID: "agent_cuan", CreatedAt: time.Now()}
 	reply := s.applyInboxRoomSplit(ctx, q, "```cuan-room-split\n{\"title\":\"Topik baru\",\"context\":\"Konteks.\",\"task_id\":\""+created.ID+"\"}\n```")
-	if !strings.Contains(reply, "tetap terhubung") {
-		t.Fatalf("expected started-work notice, got: %s", reply)
+	if !strings.Contains(reply, "sedang berjalan") || !strings.Contains(reply, "tetap terhubung") {
+		t.Fatalf("expected running-work notice, got: %s", reply)
 	}
 	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if detail.SourceRoomID != roomID {
-		t.Fatalf("started task's authorization was moved: %s", detail.SourceRoomID)
+		t.Fatalf("running task's authorization was moved: %s", detail.SourceRoomID)
 	}
 	rooms, _ := s.projectStudioRepo.ListRoomsByProjectID(ctx, "proj_started")
 	if len(rooms) != 2 {
 		t.Fatalf("expected the new topic room to still be created, got %d", len(rooms))
 	}
 }
+
+func TestApplyInboxRoomSplitKeepsVerifiedTaskInPlace(t *testing.T) {
+	ctx := context.Background()
+	s, _ := setupTestChatServer(t)
+	s.taskSvc = task.NewService(task.NewMemoryStore(), nil)
+
+	roomID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+		ID:        roomID,
+		ProjectID: "proj_verified",
+		Title:     "Percakapan asal",
+		Topic:     "agent-topic:agent_cuan",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID:       "proj_verified",
+		SourceRoomID:    roomID,
+		SourceMessageID: db.GenerateUUID(),
+		Title:           "Pekerjaan selesai",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exitZero := 0
+	finished := time.Now()
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: "att_done", TaskID: created.ID, RunnerID: "runner_a", Status: task.AttemptStatusSucceeded, ExitCode: &exitZero, FinishedAt: &finished, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	review := task.TaskStatusReview
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "owner", task.UpdateTaskRequest{Status: &review, CompleteNote: ptrString("verified result")}); err != nil {
+		t.Fatal(err)
+	}
+
+	q := db.InboxRequest{RoomID: roomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), OwnerID: "owner_test", AgentID: "agent_cuan", CreatedAt: time.Now()}
+	reply := s.applyInboxRoomSplit(ctx, q, "```cuan-room-split\n{\"title\":\"Topik baru\",\"context\":\"Konteks.\",\"task_id\":\""+created.ID+"\"}\n```")
+	if !strings.Contains(reply, "sudah selesai dan terverifikasi") {
+		t.Fatalf("expected verified-work notice, got: %s", reply)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.SourceRoomID != roomID {
+		t.Fatalf("verified task's authorization was moved: %s", detail.SourceRoomID)
+	}
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
+
+func ptrString(s string) *string { return &s }
 
 func TestUpdateTaskPersistsSourceMessageID(t *testing.T) {
 	ctx := context.Background()

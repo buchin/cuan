@@ -684,6 +684,17 @@ func TestInboxDelegation_CrossRoomTaskDelegationAllowedForOwnerAndTeam(t *testin
 }
 
 func TestInboxDelegation_MovedTaskAnchorsAuthorizationToNewRoom(t *testing.T) {
+	runMovedTaskAnchorsAuthorization(t, false)
+}
+
+// A task that is back in the queue after a failed attempt is still unstarted
+// work: its source room was already moved, so the first execution in the new
+// room must anchor to that room's real owner authorization.
+func TestInboxDelegation_MovedQueuedTaskWithFailedAttemptAnchorsAuthorization(t *testing.T) {
+	runMovedTaskAnchorsAuthorization(t, true)
+}
+
+func runMovedTaskAnchorsAuthorization(t *testing.T, priorFailedAttempt bool) {
 	s, token, _, _ := inboxFixture(t)
 	ctx := context.Background()
 
@@ -715,6 +726,11 @@ func TestInboxDelegation_MovedTaskAnchorsAuthorizationToNewRoom(t *testing.T) {
 		t.Fatalf("saved task missing: %v", err)
 	}
 	taskID := tasks[0].ID
+	if priorFailedAttempt {
+		if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: "att_failed_move", TaskID: taskID, Status: task.AttemptStatusFailed, ErrorMessage: "provider session timed out", CreatedAt: now.Add(-30 * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Simulate room_split moving the unstarted task to a new conversation.
 	room2ID := db.GenerateUUID()
