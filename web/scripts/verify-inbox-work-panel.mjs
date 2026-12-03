@@ -206,6 +206,11 @@ const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheD
 })}}]})
 await server.listen()
 const origin=server.resolvedUrls.local[0]
+// Vite transforms modules on first request. On a small, busy runner the cold
+// entry transform can exceed Playwright's 30s navigation default, which used to
+// fail the whole visual gate and burn the attempt (an esbuild deadlock followed
+// the aborted first navigation). Warm the entry before any browser starts.
+await server.transformRequest('/__work_entry.jsx').catch(()=>{})
 let browser
 const checks=[]
 try{
@@ -214,8 +219,26 @@ try{
     ? await chromium.connectOverCDP(process.env.CUAN_REMOTE_BROWSER_URL)
     : await chromium.launch({headless:true,executablePath:process.env.CUAN_CHROMIUM_EXECUTABLE,args:process.env.CUAN_BROWSER_NO_SANDBOX==='1'?['--no-sandbox']:[]})
   const context=await browser.newContext({viewport:{width,height:width===390?844:1000},hasTouch:width===390})
-  await context.addInitScript(()=>{localStorage.setItem('cuan-language','id');localStorage.setItem('cuan_token','isolated-fixture')})
+  await context.addInitScript(()=>{
+   localStorage.setItem('cuan-language','id');localStorage.setItem('cuan_token','isolated-fixture')
+   // The system-update toast auto-hides after 5500ms. On a loaded runner the
+   // assertions that run before it can take longer than that, so the toast was
+   // already gone and the check was reported as a UI failure. Capture that timer
+   // and fire it explicitly instead: visibility is then deterministic and the
+   // auto-hide is still exercised, just not raced against wall-clock latency.
+   window.__cuanToastTimers=[]
+   const nativeSetTimeout=window.setTimeout.bind(window)
+   window.setTimeout=(handler,delay,...args)=>{
+    if(delay===5500){window.__cuanToastTimers.push(handler);return -1}
+    return nativeSetTimeout(handler,delay,...args)
+   }
+   window.__cuanFlushToastTimers=()=>{const pending=window.__cuanToastTimers.splice(0);for(const handler of pending)handler()}
+  })
   const page=await context.newPage(),errors=[]
+  // A loaded runner can take longer than Playwright's 30s default just to deliver
+  // the transformed entry. Navigation is a setup step here, never the assertion;
+  // an explicit budget keeps a slow host from being reported as a UI failure.
+  page.setDefaultNavigationTimeout(Number(process.env.CUAN_FIXTURE_NAV_TIMEOUT_MS||120000))
   await page.routeWebSocket('**/api/v1/tasks/*/terminal?*', socket=>{
    socket.send(JSON.stringify({type:'connected',session_id:'fixture-session',mode:'interactive',output_ack:true}))
    socket.send(Buffer.from('Isolated terminal fixture output\r\nApplication workflow verification ready.\r\n'))
@@ -565,14 +588,15 @@ try{
   assert.equal(await page.locator('.inbox-message-list [data-card="task-card"]').count(),0)
   assert.equal(await page.locator('.inbox-message-list').getByText('Sistem baru saja diperbarui').count(), 0, 'System update notice must NOT appear as a chat bubble in conversation timeline')
   const systemToast = page.locator('[data-testid="system-update-toast"]')
-  await systemToast.waitFor({ state: 'visible', timeout: 5000 })
+  // The auto-hide timer is captured by the init script, so the toast stays until
+  // this check fires it explicitly.
+  await systemToast.waitFor({ state: 'visible', timeout: 30000 })
   assert.ok((await systemToast.innerText()).includes('Sistem baru saja diperbarui'), 'System update notice must appear as a temporary toast')
   const toastBox = await systemToast.boundingBox()
   assert.ok(toastBox && toastBox.x >= 0 && toastBox.x + toastBox.width <= width, `System toast must fit within ${width}px viewport`)
   await page.screenshot({path:path.join(output,`inbox-timeline-notice-${width}.png`)})
-  if (width === 390) {
-    await systemToast.waitFor({ state: 'hidden', timeout: 8000 })
-  }
+  await page.evaluate(()=>window.__cuanFlushToastTimers())
+  await systemToast.waitFor({ state: 'hidden', timeout: 5000 })
   const collapsedChevronBox=await tasks.locator('svg').last().boundingBox()
   await page.screenshot({path:path.join(output,`composer-tasks-collapsed-${width}.png`)})
   const initialChatScroll=await page.locator('.inbox-message-list').evaluate(el=>el.scrollTop)

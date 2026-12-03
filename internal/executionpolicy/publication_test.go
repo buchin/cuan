@@ -285,3 +285,37 @@ func TestStructuredPublicationContractOverridesTextHeuristics(t *testing.T) {
 		t.Fatalf("allow_push=true allow_deploy=false failed: %+v", gotPO)
 	}
 }
+
+// A descriptive "tanpa <noun>" earlier in the sentence must not reach across a
+// later imperative and swallow an explicitly approved push. This exact
+// continuation shipped a completed implementation that could never be
+// published: the push stage was silently forbidden, so the task cycled through
+// repeated attempts and ended blocked with an unpushed local commit.
+func TestDescriptiveTanpaDoesNotForbidLaterApprovedPush(t *testing.T) {
+	raw, err := os.ReadFile("testdata/approved_push_after_description_clause.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := FromInstructions(string(raw)); got.DenyPush || got.DenyDeploy || got.ReadOnlyRepository {
+		t.Fatalf("approved 'commit dan push ke branch task' was read as a prohibition: %+v", got)
+	}
+	for _, text := range []string{
+		"Tampilkan nama project tanpa badge di judul, lalu commit dan push ke branch task.",
+		"Header tetap rapi tanpa jarak tambahan; kemudian push ke branch task.",
+		"Keep the layout clean without extra spacing. Then push the task branch.",
+	} {
+		if got := FromInstructions(text); got.DenyPush {
+			t.Errorf("%q: descriptive limit forbade the following push: %+v", text, got)
+		}
+	}
+	// An explicit prohibition still wins, even next to a later instruction.
+	for _, text := range []string{
+		"Jangan push ke main. Lalu deploy.",
+		"Tanpa push atau deploy.",
+		"Do not push or deploy.",
+	} {
+		if got := FromInstructions(text); !got.DenyPush {
+			t.Errorf("%q: explicit prohibition lost: %+v", text, got)
+		}
+	}
+}
