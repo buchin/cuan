@@ -27,6 +27,24 @@ older dispatcher cannot participate in the new admission lock.
 Targeted verification: `python3 scripts/test-activate-release.py` and
 `go test ./internal/server -run TestInboxDeploymentGatePreservesActiveAndQueuedRequests`.
 
+### Release target resolution (local vs remote)
+
+`scripts/deploy.sh` must keep a release local when the configured target address
+belongs to the deployment host. On a native installation that address is often a
+loopback/proxy value such as `CUAN_VPS_IP=127.0.0.1`, while `hostname -I` lists
+only routable interface addresses — it never reports `127.0.0.1`. Detecting the
+host with `hostname -I | grep -qwF "$target"` therefore classified the host as
+remote, and every release pushed the payload over `sshpass` to itself with a
+password that is not the host's SSH credential: the build, tests and payload
+staging all succeeded, then the release failed with `sshpass` exit 5
+(`Permission denied, please try again.`) and the task reported
+"release process exited with code 5".
+
+The target gate now matches the configured address against every local address
+(`hostname -I`, `hostname -i`, and `ip -o -4 addr show`), so loopback and
+interface addresses resolve locally without loosening exact matching for other
+hosts. Targeted verification: `python3 scripts/test-release-target.py`.
+
 ---
 
 ## 2. Commit SHA Health Verification Contract

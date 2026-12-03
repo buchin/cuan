@@ -127,6 +127,7 @@ echo '::cuan-release-stage::checks'
 echo "==> Checking release activation safety..."
 python3 scripts/test-activate-release.py
 python3 scripts/test-release-ancestry.py
+python3 scripts/test-release-target.py
 python3 scripts/test-authorized-release.py
 python3 scripts/test-cuan-disk-guard.py
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -213,13 +214,33 @@ fi
 
 release_sha="$local_sha"
 
+# A release runs on this host when the target address belongs to it. The target
+# is often a loopback/proxy address (CUAN_VPS_IP=127.0.0.1), which `hostname -I`
+# never reports: it lists routable interface addresses only. Comparing against it
+# classified this host as remote, so the payload was pushed over sshpass to
+# itself with a password that is not the SSH credential — every release died with
+# sshpass exit 5 ("Permission denied") after a fully successful local build.
+# Match the configured address against every local address family instead.
+host_addresses_local() {
+  local target="$1" addr
+  [[ -n "$target" ]] || return 1
+  for addr in $(hostname -I 2>/dev/null || true) $(hostname -i 2>/dev/null || true); do
+    [[ "$addr" == "$target" ]] && return 0
+  done
+  if command -v ip >/dev/null 2>&1; then
+    # Loopback (127.0.0.1) and any address already assigned to an interface.
+    ip -o -4 addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -Fxq -- "$target" && return 0
+  fi
+  return 1
+}
+
 is_local=0
 if [[ "$force_local" == 1 ]]; then
   is_local=1
 elif [[ -d "/opt/cuan/releases" ]]; then
   if [[ -z "${DOJO_TERMAPI_VPS_PASSWORD:-}" ]]; then
     is_local=1
-  elif [[ -n "${DOJO_TERMAPI_VPS_PUBLIC_IP:-}" ]] && hostname -I 2>/dev/null | grep -qwF "${DOJO_TERMAPI_VPS_PUBLIC_IP}"; then
+  elif host_addresses_local "${DOJO_TERMAPI_VPS_PUBLIC_IP:-}"; then
     is_local=1
   fi
 fi
