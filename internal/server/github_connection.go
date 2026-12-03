@@ -52,11 +52,12 @@ func (s *Server) handleGitHubConnection(w http.ResponseWriter, r *http.Request) 
 			respondJSONError(w, 400, "Could not connect to GitHub. Check the token and try again.")
 			return
 		}
-		if git.SaveConnection(path, s.cfg.AuthSecret, request.Token, account) != nil {
+		scopes, _ := git.NewClient().TokenScopes(r.Context(), request.Token)
+		if git.SaveConnectionWithScopes(path, s.cfg.AuthSecret, request.Token, account, scopes) != nil {
 			respondJSONError(w, 503, "Could not save GitHub access. Try again.")
 			return
 		}
-		respondJSON(w, 200, map[string]any{"connected": true, "account": account})
+		respondJSON(w, 200, map[string]any{"connected": true, "account": account, "issue_scope": git.IssueScopeStatus(scopes)})
 	case http.MethodDelete:
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			respondJSONError(w, 503, "Could not disconnect GitHub. Try again.")
@@ -64,7 +65,7 @@ func (s *Server) handleGitHubConnection(w http.ResponseWriter, r *http.Request) 
 		}
 		respondJSON(w, 200, map[string]any{"connected": false})
 	default:
-		account, _, err := git.LoadConnection(path, s.cfg.AuthSecret)
+		account, _, scopes, err := git.LoadConnectionWithScopes(path, s.cfg.AuthSecret)
 		if os.IsNotExist(err) {
 			respondJSON(w, 200, map[string]any{"connected": false})
 			return
@@ -73,7 +74,7 @@ func (s *Server) handleGitHubConnection(w http.ResponseWriter, r *http.Request) 
 			respondJSONError(w, 503, "Saved GitHub access is unavailable. Reconnect GitHub.")
 			return
 		}
-		respondJSON(w, 200, map[string]any{"connected": true, "account": account})
+		respondJSON(w, 200, map[string]any{"connected": true, "account": account, "issue_scope": git.IssueScopeStatus(scopes)})
 	}
 }
 func (s *Server) handleGitHubRepositories(w http.ResponseWriter, r *http.Request) {

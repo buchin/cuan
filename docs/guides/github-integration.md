@@ -1,5 +1,25 @@
 # GitHub connection
 
+## Creating an issue
+
+Ask the assistant to open an issue on any repository your saved connection can
+reach, including a public repository you do not administer (for example to thank
+a maintainer or report a problem). The assistant uses the `create_github_issue`
+tool, which sends `owner`, `repo`, `title` and an optional markdown `body` to
+`POST /api/v1/integrations/github/issues`. It always uses the stored Cuan
+connection; a token or host `gh` login is never accepted. Confirm the exact
+target, title and body in the conversation before it is created.
+
+Issue readiness is recorded when the connection is saved: `get_github_connection`
+and `GET /api/v1/integrations/github` report `issue_scope` as `granted` (a
+`repo` or `public_repo` OAuth token), `missing` (an OAuth token without that
+scope) or `unknown` (a fine-grained token, which reports no scopes and is
+confirmed by the request itself). If the token cannot write issues, creation
+returns a clear message asking you to reconnect GitHub with issue permission.
+Fine-grained tokens must grant the target repository **Issues: write**; issues
+must be enabled on the repository. The tool refuses to run in a bound task
+worker session, so issue creation stays an Owner action.
+
 ## Inspecting current access
 
 Agents can read the owner's saved Cuan connection with
