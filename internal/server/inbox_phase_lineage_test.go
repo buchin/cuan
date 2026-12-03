@@ -223,8 +223,26 @@ func TestApprovedPhaseRejectsChangedAuthorization(t *testing.T) {
 	}
 }
 
-// A transient lookup must remain distinguishable from rejected consent without
-// parsing the user-facing explanation. No child may be created on either path.
+// A prerequisite phase may run in a different execution lane (for example an
+// ops helper feeding a code goal). The approved plan, project, room and order
+// remain the authority; only cross-phase execution-category equality is relaxed.
+func TestApprovedPhaseAllowsDifferentExecutionLaneWithinOnePlan(t *testing.T) {
+	s, _, parent, child, launch := phaseLineageFixture(t)
+	ctx := context.Background()
+	row, err := s.taskSvc.Store().GetTask(ctx, parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.ExecutionCategory = task.ExecutionCategoryOps
+	if err := s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	_, ok, err := s.authorizeSavedTaskLaunch(ctx, *launch, child)
+	if err != nil || !ok {
+		t.Fatalf("prerequisite phase in a different lane lost original approval: %v", err)
+	}
+}
+
 type phaseLookupFailureRepository struct {
 	db.ProjectStudioRepository
 	failure error
