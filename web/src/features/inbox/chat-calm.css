@@ -534,13 +534,14 @@
   }
 }
 
-/* Floating Scroll to Bottom Button */
+/* Floating Scroll to Bottom Button: quiet circular surface, no wireframe border */
 .wa-scroll-btn,
 .calm-scroll-btn {
   background: var(--wa-incoming);
   color: var(--wa-meta);
-  border: 1px solid color-mix(in srgb, var(--wa-meta) 25%, transparent);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.12), 0 1px 2px rgb(0 0 0 / 0.08);
+  border: 1px solid transparent;
+  border-radius: 9999px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.04);
   transition: opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1),
               transform 0.25s cubic-bezier(0.16, 1, 0.3, 1),
               background-color 0.15s ease,
@@ -549,9 +550,9 @@
 }
 .wa-scroll-btn:hover,
 .calm-scroll-btn:hover {
-  background: var(--wa-header);
+  background: oklch(var(--secondary) / 0.95);
   color: var(--wa-text);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.15);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.08);
 }
 .wa-scroll-btn:active,
 .calm-scroll-btn:active {
@@ -561,8 +562,8 @@
 .dark .calm-scroll-btn {
   background: var(--wa-incoming);
   color: var(--wa-text);
-  border: 1px solid color-mix(in srgb, var(--wa-meta) 30%, transparent);
-  box-shadow: 0 4px 12px rgb(0 0 0 / 0.35), 0 1px 3px rgb(0 0 0 / 0.2);
+  border: 1px solid transparent;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.28);
 }
 .dark .wa-scroll-btn:hover,
 .dark .calm-scroll-btn:hover {
@@ -572,7 +573,8 @@
 .calm-scroll-badge {
   background: var(--wa-send);
   color: var(--wa-send-text);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  border-radius: 9999px;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
   border: 2px solid var(--wa-bg);
   animation: wa-badge-pop 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
 }
@@ -689,6 +691,21 @@
   border-radius: 0.25rem;
   background: oklch(var(--muted));
   color: oklch(var(--foreground));
+}
+
+/* A scrolled stream dissolves into the task banner instead of hard-clipping a
+   previous bubble's rounded corner. Only present while the stream is scrolled. */
+.calm-stream-top-fade {
+  background: linear-gradient(to bottom, var(--wa-bg) 0%, oklch(var(--background) / 0.85) 45%, transparent 100%);
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+.calm-stream-top-fade[data-active="true"] { opacity: 1; }
+.dark .calm-stream-top-fade {
+  background: linear-gradient(to bottom, #141416 0%, rgb(20 20 22 / 0.86) 45%, transparent 100%);
+}
+@media (prefers-reduced-motion: reduce) {
+  .calm-stream-top-fade { transition: none; }
 }
 
 /* ComposerTasks drawer action container layout without custom pill button overrides */

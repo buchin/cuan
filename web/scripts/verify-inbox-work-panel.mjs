@@ -168,7 +168,10 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
    plan_defer_request_id:'plan-defer-devnull',
    approval_accepted:false
  }),
- message('completion-details','Pekerjaan **Audit Optimasi & Paginasi Tool cuan-inspect** telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nAudit read-only selesai: temuan utama dan rekomendasi perbaikan sudah tersusun rapi.\n\n```cuan-details\n{"commit":"655455ff7f27121509b82572007486b04f773391","checks":["go test ./internal/diagnostics/... (exit 0)","npm run typecheck (exit 0)"],"files":["internal/diagnostics/mcp.go | 12 +-","internal/diagnostics/mcp_platform.go | 8 +-","migrations/000044_chat_and_task_query_indexes.up.sql | 1 +"],"note":"Audit read-only dilakukan langsung pada kode sumber di commit 655455ff7f27121509b82572007486b04f773391 tanpa mengubah file repositori (git status bersih). Laporan lengkap dilampirkan sebagai cuan-inspect-report.md."}\n```')]
+ message('completion-details','Pekerjaan **Audit Optimasi & Paginasi Tool cuan-inspect** telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nAudit read-only selesai: temuan utama dan rekomendasi perbaikan sudah tersusun rapi.\n\n```cuan-details\n{"commit":"655455ff7f27121509b82572007486b04f773391","checks":["go test ./internal/diagnostics/... (exit 0)","npm run typecheck (exit 0)"],"files":["internal/diagnostics/mcp.go | 12 +-","internal/diagnostics/mcp_platform.go | 8 +-","migrations/000044_chat_and_task_query_indexes.up.sql | 1 +"],"note":"Audit read-only dilakukan langsung pada kode sumber di commit 655455ff7f27121509b82572007486b04f773391 tanpa mengubah file repositori (git status bersih). Laporan lengkap dilampirkan sebagai cuan-inspect-report.md."}\n```'),
+ // Faithful dense assistant report matching the reported Inbox defect: long prose
+ // with inline code pills and underlined links that used to read heavy.
+ message('dense-report','Nggak wajar, dan wajar kalau ente kesel. Pekerjaan [Tambah kemampuan buat room baru dan arahkan pekerjaan ke sana](/tasks/work) sudah jalan sejak pukul 11.54 WITA dan sempat sampai 8 kali percobaan, padahal kode fiturnya (PR #70, commit `a57b4a46`) sudah jadi dan 10 tes terarahnya lulus dalam ~4 detik.\n\nAkar macetnya ada di langkah verifikasi akhir. Pada percobaan ke-6, pengujian regresi penuh untuk paket layanan backend dijalankan sekaligus dalam satu perintah sehingga mentok batas waktu 300 detik. Lalu di percobaan ke-7 dan ke-8 (pukul 18.29–18.45), runner kehilangan heartbeat dan terhenti paksa (`exit 137`) di tengah beban CPU server yang memang sedang sangat tinggi (load average saat ini sekitar 22–35,5). Setelah terhenti dua kali itu, sistem menghentikan evaluasi otomatis dan menandai tugas `blocked`.\n\nSaat ini di proyek `cuan` ada 1 tugas yang sedang berjalan ([Tampilkan Detail Teknis Laporan Selesai Secara Rapi](/tasks/work)) dan 6 tugas lain di antrean, jadi kelanjutan tugas ini masuk mengantre di urutan berikutnya.')]
 const entry=`import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {BrowserRouter,useLocation} from 'react-router-dom';
@@ -775,6 +778,45 @@ try{
   assert.equal(Math.round(composerBox.x), Math.round(streamBox.x), `Composer must horizontally align with chat stream at width ${width}`)
   assert.equal(Math.round(composerBox.width), Math.round(streamBox.width), `Composer width must match chat stream width at width ${width}`)
 
+  // Calm chat surface: quiet inline code, softened link rule, circular scroll
+  // FAB, scrolled-stream dissolve and composer breathing room.
+  const surfaceFacts=await page.evaluate(()=>{
+    const radius=el=>parseFloat(getComputedStyle(el).borderTopLeftRadius)||0
+    const alpha=color=>{
+      if(!color)return null
+      let m=color.match(/rgba?\(([^)]+)\)/)
+      if(m){const parts=m[1].split(/[,\s/]+/).filter(Boolean).map(Number);return parts.length>=4?parts[3]:1}
+      m=color.match(/\/\s*([\d.]+)\s*\)/)
+      return m?parseFloat(m[1]):1
+    }
+    const shell=document.querySelector('.wa-input-capsule')
+    const fab=document.querySelector('[data-testid="scroll-to-bottom-button"]')
+    const fade=document.querySelector('[data-testid="chat-stream-top-fade"]')
+    const inlineCode=document.querySelector('.inbox-message-list .chat-markdown :not(pre) > code')
+    const link=document.querySelector('.inbox-message-list .chat-markdown a')
+    const banner=document.querySelector('[data-testid="task-banner"]')
+    return {
+      composerRadius: shell?radius(shell):null,
+      fabRadius: fab?radius(fab):null,
+      fabShadow: fab?getComputedStyle(fab).boxShadow:null,
+      fadePresent: Boolean(fade),
+      inlineCodePresent: Boolean(inlineCode),
+      inlineCodeAlpha: inlineCode?alpha(getComputedStyle(inlineCode).backgroundColor):null,
+      linkPresent: Boolean(link),
+      linkDecorationAlpha: link?alpha(getComputedStyle(link).textDecorationColor):null,
+      bannerBorderBottom: banner?getComputedStyle(banner).borderBottomWidth:null,
+    }
+  })
+  assert.ok(surfaceFacts.composerRadius>=18,`Composer capsule must keep a soft pill radius instead of a forced square frame at ${width}px (got ${surfaceFacts.composerRadius}px)`)
+  assert.ok(surfaceFacts.fabRadius>=16,`Scroll-to-bottom FAB must be circular instead of a square framed box at ${width}px (got ${surfaceFacts.fabRadius}px)`)
+  assert.ok(!/^rgba\(0, 0, 0, 0\)/.test(surfaceFacts.fabShadow||''),`Scroll-to-bottom FAB must keep a soft shadow at ${width}px`)
+  assert.ok(surfaceFacts.fadePresent,'Scrolled stream must expose the calm top dissolve element')
+  assert.equal(surfaceFacts.bannerBorderBottom,'0px',`Task banner must not draw a 1px hairline above the chat stream at ${width}px (got ${surfaceFacts.bannerBorderBottom})`)
+  assert.ok(surfaceFacts.inlineCodePresent,`Dense assistant message must render inline code in the stream at ${width}px`)
+  assert.ok(surfaceFacts.inlineCodeAlpha!==null && surfaceFacts.inlineCodeAlpha<0.2,`Inline code must use a quiet wash, not a solid pill at ${width}px (alpha ${surfaceFacts.inlineCodeAlpha})`)
+  assert.ok(surfaceFacts.linkPresent,`Assistant message must render inline links at ${width}px`)
+  assert.ok(surfaceFacts.linkDecorationAlpha!==null && surfaceFacts.linkDecorationAlpha<1,`Inline links must use a softened underline rule at ${width}px (alpha ${surfaceFacts.linkDecorationAlpha})`)
+
   // Verify multi-line auto-expand beyond 140px without clipping (DoD 2)
   const multilineText = 'Baris 1: Instruksi pekerjaan panjang\nBaris 2: Detail implementasi yang rapi\nBaris 3: Memastikan auto-expand mulus\nBaris 4: Tanpa visual clipping\nBaris 5: Area pengetikan tetap proporsional\nBaris 6: Nyaman dibaca dan diketik'
   await composer.fill(multilineText)
@@ -786,6 +828,16 @@ try{
   await composer.fill('Draft tetap tersimpan')
   const list=page.locator('.inbox-message-list')
   await list.evaluate(el=>{el.scrollTop=Math.max(0,el.scrollHeight-el.clientHeight-40)})
+  // Proving the calm top dissolve activates once the stream is scrolled: this is
+  // the real fix for the bubble corner that used to hard-clip under the banner.
+  await list.evaluate(el=>{el.scrollTop=Math.max(0,el.scrollHeight-el.clientHeight-220);el.dispatchEvent(new Event('scroll'))})
+  await page.waitForFunction(()=>{
+    const el=document.querySelector('[data-testid="chat-stream-top-fade"]')
+    return el?.getAttribute('data-active')==='true' && getComputedStyle(el).opacity==='1'
+  },null,{timeout:5000})
+  const fadeOpacity=await page.locator('[data-testid="chat-stream-top-fade"]').evaluate(el=>getComputedStyle(el).opacity)
+  assert.equal(fadeOpacity,'1',`Top dissolve must become visible once the stream is scrolled at ${width}px`)
+  await page.screenshot({path:path.join(output,`calm-chat-scrolled-${width}.png`)})
   const choices=page.getByTestId('prompt-choice-chips')
   await choices.scrollIntoViewIfNeeded()
   await choices.waitFor({state:'visible'})

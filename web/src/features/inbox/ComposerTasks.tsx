@@ -77,7 +77,7 @@ export function ComposerTasks({ tasks, onDetails, onTerminal, modes }: {
   const latestTask = ordered[0]
   const badgeStatus = getComposerTaskBadgeStatus(latestTask)
 
-  return <section className="composer-tasks border-b border-border/40 px-3 sm:px-6 py-0.5 transition-colors z-10 shrink-0" aria-label={t('Conversation tasks')} data-testid="task-banner" onKeyDown={event => {
+  return <section className="composer-tasks px-3 sm:px-6 py-0.5 transition-colors z-10 shrink-0" aria-label={t('Conversation tasks')} data-testid="task-banner" onKeyDown={event => {
     if (event.key === 'Escape' && open) {
       event.stopPropagation()
       setOpen(false)
