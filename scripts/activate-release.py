@@ -861,6 +861,15 @@ def main():
                         start_chat_worker(old_manifest)
                     except Exception as err:
                         print(f'==> Warning: Failed to restart prior chat worker on rollback: {err}', flush=True)
+                # A worker started for this failed attempt may never have been
+                # recorded in chat_instance (start_chat_worker raises before
+                # returning when the unit is slow to become ready). Stop every
+                # chat instance except the restored release's, pinned to its SHA
+                # whether or not the readiness probe above returned. This keeps a
+                # rolled-back deploy from leaking a second delivery-scan process
+                # without ever stopping the live release's worker.
+                if not args.no_restart and old_sha:
+                    drain_old_chat_workers(keep=SERVICE+'-chat@'+old_sha+'.service')
                 restart_worker_service()
                 raise SystemExit('Release health failed; rollback ' + ('healthy' if recovered else 'requires intervention'))
             if not args.no_restart:

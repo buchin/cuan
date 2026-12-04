@@ -310,7 +310,15 @@ func main() {
 			}
 		}
 		log.Printf("Cuan chat worker running (release=%s)", cfg.CommitSHA)
-		<-shutdown
+		// Retire automatically when a newer release becomes active. A deploy
+		// starts the new worker before the old one finishes draining; without
+		// this, superseded generations keep running their own delivery scans and
+		// saturate the host.
+		retired := server.WatchChatWorkerRetirement(ctx, cfg.CommitSHA, "/opt/cuan/current", 15*time.Second)
+		select {
+		case <-shutdown:
+		case <-retired:
+		}
 		log.Print("Chat worker draining accepted work")
 		drain, stop := context.WithTimeout(context.Background(), 7*time.Minute)
 		if err := srv.DrainInboxWorker(drain); err != nil {
