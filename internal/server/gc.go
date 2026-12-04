@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/taskprocess"
 )
 
@@ -61,6 +62,8 @@ func (s *Server) runTaskWorkspaceGC() {
 
 	s.runReleaseWorkspaceGC(filepath.Join(base, "release-workspaces"), releaseKeep)
 
+	s.runAgentWorkspaceGC(taskMaxAge)
+
 	if s.projectSvc != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
@@ -76,6 +79,70 @@ func (s *Server) runTaskWorkspaceGC() {
 				}
 			}
 		}
+	}
+}
+
+// runAgentWorkspaceGC prunes per-task isolated agent workspaces under
+// data/workspaces/<taskID>. These were never collected: task-workspaces had a
+// GC but this sibling tree did not, so it grew to many gigabytes (13G observed)
+// and, together with task-workspaces, drove the disk to 100% — which then broke
+// deploys and slowed every task. A directory is removed only when the task it
+// names is terminal (done/cancelled/canceled) and the directory is older than
+// maxAge; queued, doing, review and blocked tasks keep their workspace, and the
+// "verification" tree (shared snapshots) is skipped entirely.
+func (s *Server) runAgentWorkspaceGC(maxAge time.Duration) {
+	if s.cfg == nil || s.taskSvc == nil || s.cfg.WorkspacesDir == "" {
+		return
+	}
+	base := s.cfg.WorkspacesDir
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return
+	}
+
+	terminal := map[string]bool{}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, status := range []string{"done", "cancelled", "canceled"} {
+		items, listErr := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: status})
+		if listErr != nil {
+			// Without the full terminal set we cannot prove a workspace is
+			// disposable; skip this pass rather than guess.
+			log.Printf("[gc] agent workspace GC: list %s failed: %v", status, listErr)
+			return
+		}
+		for _, it := range items {
+			if it != nil && it.ID != "" {
+				terminal[it.ID] = true
+			}
+		}
+	}
+
+	cutoff := time.Now().Add(-maxAge)
+	pruned := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if strings.HasPrefix(name, ".") || name == "verification" {
+			continue
+		}
+		if !terminal[name] {
+			continue
+		}
+		info, statErr := e.Info()
+		if statErr != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(base, name)); err != nil {
+			log.Printf("[gc] agent workspace remove %s failed: %v", name, err)
+			continue
+		}
+		pruned++
+	}
+	if pruned > 0 {
+		log.Printf("[gc] agent workspace GC: pruned %d terminal task workspace(s)", pruned)
 	}
 }
 

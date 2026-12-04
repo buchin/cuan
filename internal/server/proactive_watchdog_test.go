@@ -982,6 +982,74 @@ func TestReconcileVerifiedPublicationTasks(t *testing.T) {
 	}
 }
 
+// A code task whose DoD is fully checked but which has NO result commit must not
+// be marked done by the watchdog on a repo-backed auto-deploy project. The old
+// DoD-only branch wrote "diverifikasi aktif pada rilis live (verified)" and set
+// status=done even with an empty CommitSHA - a fabricated deployment receipt.
+func TestProactiveWatchdogDoesNotCompleteAutoDeployCodeTaskWithoutCommit(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+
+	pStore := project.NewMemoryStore()
+	projSvc := project.NewService(pStore, nil, "", t.TempDir())
+	proj, err := projSvc.EnsureDefault(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A repo-backed project, so a code result is publish-relevant.
+	rec, err := pStore.GetProject(ctx, proj.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.RepoURL = "https://github.com/example/repo"
+	if err := pStore.UpdateProject(ctx, rec); err != nil {
+		t.Fatal(err)
+	}
+
+	codeTask := &task.Task{
+		ID:                "msg_fake_done_no_commit",
+		ProjectID:         proj.ID,
+		Title:             "Implementasi Tanpa Commit",
+		Status:            task.TaskStatusReview,
+		Priority:          task.PriorityNormal,
+		ExecutionCategory: task.ExecutionCategoryCode,
+		CommitSHA:         "",
+		Summary:           "Verifikasi independen PASS: semua kriteria tepenuhi.",
+		CompleteNote:      "Semua DoD terpenuhi.",
+		DoDChecklist: []task.DoDItem{
+			{ID: "dod_1", Text: "Fitur berfungsi", Completed: true},
+		},
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}
+	if err := taskStore.CreateTask(ctx, codeTask); err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
+	if err := taskStore.CreateAttempt(ctx, &task.TaskAttempt{
+		ID: "att_fake_done", TaskID: codeTask.ID, Status: task.AttemptStatusSucceeded,
+		ExitCode: &zero, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo, projectSvc: projSvc}
+	srv.reconcileVerifiedPublicationTasks(ctx)
+
+	updated, err := taskStore.GetTask(ctx, codeTask.ID)
+	if err != nil || updated == nil {
+		t.Fatalf("get task: %v", err)
+	}
+	if updated.Status == task.TaskStatusDone {
+		t.Fatalf("watchdog completed an auto-deploy code task with no result commit; note=%q", updated.CompleteNote)
+	}
+	if strings.Contains(updated.CompleteNote, "diverifikasi aktif pada rilis live") {
+		t.Fatalf("watchdog wrote a fabricated live-verification note without a commit: %q", updated.CompleteNote)
+	}
+}
+
 func TestProactiveWatchdogReconcileVerifiedTaskWithConclusiveReport(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()

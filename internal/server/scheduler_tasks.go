@@ -38,6 +38,18 @@ func (s *Server) executeScheduledTask(ctx context.Context, schedTask *scheduler.
 		}
 	}
 
+	// A recurring routine fires on a schedule, not when the previous run's work
+	// has been dealt with. Without this guard every day adds another task for the
+	// same routine even while an earlier one is still queued, running, awaiting
+	// review, or parked by a provider quota failure - the inbox then never
+	// drains because stale instances pile up behind the single code lane. Skip
+	// creating a duplicate instance while a prior one is still unresolved; the
+	// next scheduled tick picks the work up once it is done or cancelled.
+	if unresolved, err := s.unresolvedRoutineInstance(ctx, schedTask.Title); err == nil && unresolved != nil {
+		log.Printf("[Scheduler] Routine %q (%s) skipped: task %s is still %s", schedTask.Title, schedTask.ID, unresolved.ID, unresolved.Status)
+		return nil
+	}
+
 	targetAgent := db.AgentIDCuan
 	instructions := schedTask.Prompt
 	if isDevNullShipLogTask(schedTask.Title, schedTask.Prompt) {
@@ -93,4 +105,41 @@ func (s *Server) executeScheduledTask(ctx context.Context, schedTask *scheduler.
 
 	s.kickTaskLaunches()
 	return nil
+}
+
+// unresolvedRoutineInstance returns the most recent task created for this
+// recurring routine title that has not reached a terminal state. Recurring
+// routines (Daily Ship Log, routine maintenance) create a fresh task per run, so
+// without this check five days of a parked routine become five stacked tasks
+// competing for one code lane. A task that is queued, doing, review or blocked
+// still represents unfinished work for the routine; only done/cancelled leave
+// the routine free to create the next instance.
+func (s *Server) unresolvedRoutineInstance(ctx context.Context, title string) (*task.TaskItemResponse, error) {
+	title = strings.TrimSpace(title)
+	if title == "" || s.taskSvc == nil {
+		return nil, nil
+	}
+	open, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{
+		Status: task.TaskStatusQueued,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, status := range []string{task.TaskStatusDoing, task.TaskStatusReview, task.TaskStatusBlocked} {
+		more, listErr := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: status})
+		if listErr != nil {
+			return nil, listErr
+		}
+		open = append(open, more...)
+	}
+	var latest *task.TaskItemResponse
+	for _, item := range open {
+		if item == nil || strings.TrimSpace(item.Title) != title {
+			continue
+		}
+		if latest == nil || item.CreatedAt.After(latest.CreatedAt) {
+			latest = item
+		}
+	}
+	return latest, nil
 }

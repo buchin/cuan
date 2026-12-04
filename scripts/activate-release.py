@@ -42,9 +42,12 @@ def release_schema_count(release):
 def expected_schema_count(old, target, override=None):
     """Applied schema count required to activate target.
 
-    A rollback runs older code against a database that already has the newer
-    migrations, so the expected count is the larger of the active and target
-    releases rather than the target's alone.
+    Migrations are forward-only, so the database may legitimately hold more than
+    the target embeds: a rollback runs older code against newer migrations, and a
+    migration can be applied by a release that is no longer retained. Requiring
+    exact equality made every activation of a release that ships fewer
+    migrations than the database holds fail its health gate and roll back
+    automatically, so production never advanced.
     """
     if override is not None:
         return override
@@ -68,8 +71,15 @@ def healthy(target_sha=None):
                         return False
                     if target_sha and body.get('commit_sha') != target_sha:
                         return False
-                elif endpoint == 'readyz' and (body.get('migrations_count') != SCHEMA_COUNT or body.get('status') != 'ready' or body.get('database') != 'connected'):
-                    return False
+                elif endpoint == 'readyz':
+                    # A database may legitimately hold more migrations than the
+                    # target ships (forward-only schema, or a migration applied by
+                    # a release that is no longer retained). Requiring equality
+                    # rolled every activation back; requiring at least what the
+                    # release needs is the real invariant.
+                    required = SCHEMA_COUNT if SCHEMA_COUNT is not None else 0
+                    if body.get('migrations_count', -1) < required or body.get('status') != 'ready' or body.get('database') != 'connected':
+                        return False
         with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/tasks', timeout=3) as response:
             if response.read() != (BASE / 'current/web/dist/index.html').read_bytes():
                 return False
@@ -352,27 +362,32 @@ def assert_no_accidental_downgrade(old_dir, target_dir, base, allow_divergent=Fa
         grafts = git_dir / 'info/grafts'
         if grafts.exists() and grafts.stat().st_size:
             raise RuntimeError('Release ancestry cannot use Git grafts')
-        for sha in (old_sha, target_sha):
+
+        def available(sha):
             result = subprocess.run(['git', '--git-dir', str(git_dir), 'cat-file', '-e', sha + '^{commit}'],
                                     env=environment, capture_output=True, timeout=10)
-            if result.returncode:
-                raise RuntimeError('Release ancestry objects are unavailable; reconcile source history before activation')
+            return result.returncode == 0
 
         def is_ancestor(ancestor, descendant):
             result = subprocess.run(['git', '--git-dir', str(git_dir), 'merge-base', '--is-ancestor', ancestor, descendant],
                                     env=environment, capture_output=True, timeout=10)
             return result.returncode == 0
 
-        if is_ancestor(old_sha, target_sha):
-            return  # Forward move: the candidate contains what is live.
-        # A strict backward move is never a legitimate automatic activation.
-        # Concurrent release lanes finish in their own order, so a slower, older
-        # deployment used to overwrite a newer one minutes after it went live —
-        # production silently reverted while both deployments reported success.
-        # --allow-divergent covers disjoint task branches, not going backwards.
-        if is_ancestor(target_sha, old_sha):
-            raise RuntimeError('Regression guard: candidate is an older release than the active one; activation was not changed')
-        if not allow_divergent:
+        have_old, have_target = available(old_sha), available(target_sha)
+        if allow_divergent:
+            # An explicit operator override still covers a release whose ancestry
+            # objects are gone, which is the documented rollback case. It does not
+            # cover a *provable* backward move: concurrent release lanes finish in
+            # their own order, so a slower, older deployment used to overwrite a
+            # newer one minutes after it went live and production silently
+            # reverted while both deployments reported success.
+            if have_old and have_target and is_ancestor(target_sha, old_sha):
+                raise RuntimeError('Regression guard: candidate is an older release than the active one; activation was not changed')
+            return
+        for sha, found in ((old_sha, have_old), (target_sha, have_target)):
+            if not found:
+                raise RuntimeError('Release ancestry objects are unavailable; reconcile source history before activation')
+        if not is_ancestor(old_sha, target_sha):
             raise RuntimeError('Regression guard: candidate does not provably contain the active release; activation was not changed')
 
     pack = target_dir / 'source-commits.pack'
@@ -846,6 +861,15 @@ def main():
                         start_chat_worker(old_manifest)
                     except Exception as err:
                         print(f'==> Warning: Failed to restart prior chat worker on rollback: {err}', flush=True)
+                # A worker started for this failed attempt may never have been
+                # recorded in chat_instance (start_chat_worker raises before
+                # returning when the unit is slow to become ready). Stop every
+                # chat instance except the restored release's, pinned to its SHA
+                # whether or not the readiness probe above returned. This keeps a
+                # rolled-back deploy from leaking a second delivery-scan process
+                # without ever stopping the live release's worker.
+                if not args.no_restart and old_sha:
+                    drain_old_chat_workers(keep=SERVICE+'-chat@'+old_sha+'.service')
                 restart_worker_service()
                 raise SystemExit('Release health failed; rollback ' + ('healthy' if recovered else 'requires intervention'))
             if not args.no_restart:

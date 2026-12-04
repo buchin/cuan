@@ -189,5 +189,24 @@ class SourceCompactorTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(info.st_mode), 0o600)
             self.assertEqual(info.st_nlink, 1)
 
+    def test_tree_inspection_timeout_retains_snapshot_without_failing_unit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            snapshots, root, gate, proc = self.fixture(Path(directory))
+            real_git = compactor.cache.git
+
+            def timed_out(root_path, *arguments, timeout=10):
+                if arguments and arguments[0] == 'status':
+                    raise subprocess.TimeoutExpired(['git'], timeout)
+                return real_git(root_path, *arguments, timeout=timeout)
+
+            with mock.patch.object(compactor.cache, 'git', side_effect=timed_out):
+                report = compactor.compact(snapshots, apply=True, proc=proc)
+
+            self.assertEqual(report['failed'], 0)
+            self.assertEqual(report['compacted'], [])
+            self.assertEqual(report['retained'].get('inspection_timeout'), 1)
+            self.assertTrue((root / 'report.md').exists())
+            self.assertFalse((root / '.git/cuan-verification-cold.json').exists())
+
 if __name__ == '__main__':
     unittest.main()

@@ -16,9 +16,9 @@ import {
   Maximize2,
   Minimize2,
   ExternalLink,
-  Keyboard,
   MessageSquare,
   LoaderCircle,
+  Info,
 } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { Badge } from '../../components/ui/badge'
@@ -58,6 +58,7 @@ export function TaskTerminal({
   isPopout,
   hideStatus = false,
   reconnectNonce = 0,
+  onOpenDetail,
 }: {
   taskId: string
   attempt: TaskAttempt
@@ -69,6 +70,7 @@ export function TaskTerminal({
   isPopout?: boolean
   hideStatus?: boolean
   reconnectNonce?: number
+  onOpenDetail?: () => void
 }) {
   const { t, language } = useLanguage()
   const [searchParams] = useSearchParams()
@@ -88,6 +90,11 @@ export function TaskTerminal({
   inputQueue.current.bind(taskId)
 
   const [connection, setConnection] = useState('loading')
+  // null = not known yet. A PTY may be in watch mode until the first keystroke
+  // and is still perfectly writable, so only an affirmative "no PTY" is a reason
+  // to tell the owner their message becomes a follow-up.
+  const [ptyAttached, setPtyAttached] = useState<boolean | null>(null)
+  const [booting, setBooting] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [follow, setFollow] = useState(true)
@@ -643,8 +650,13 @@ export function TaskTerminal({
       const isTouchMobile = navigator.maxTouchPoints > 0 || (typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches)
       const isKeyboardShrunk = baseline - height > Math.max(100, baseline * 0.15)
       const isWithinTerminal = Boolean(active && terminalRoot.current?.contains(active))
+      // Only the command composer is a typing surface here. The quick-reply and
+      // slash-command search fields live inside the terminal section too, but
+      // opening their keyboard would unnecessarily shove the composer upward.
+      const isComposerInput = active instanceof HTMLTextAreaElement && active.id === 'terminal_composer_input'
       const open = isTouchMobile && (
         isTerminalHelper ||
+        isComposerInput ||
         (isKeyboardShrunk && (editing || isWithinTerminal || !active || active === document.body))
       )
 
@@ -754,6 +766,8 @@ export function TaskTerminal({
     const resizeGate = new TerminalResizeGate()
 
     setConnection('loading')
+    setPtyAttached(null)
+    setBooting(true)
     setError('')
     setNotice('')
     setInput(false)
@@ -855,6 +869,8 @@ export function TaskTerminal({
           if (typeof isReconnecting !== 'undefined') isReconnecting.current = false
           if (typeof retryCount !== 'undefined') retryCount.current = 0
           if (typeof setConnection === 'function') setConnection('connected')
+          setPtyAttached(true)
+          setBooting(false)
           const sequence = ++outputSequence
           const rawBytes = new Uint8Array(event.data)
           if (typeof writeQueueRef !== 'undefined' && writeQueueRef.current && typeof streamDecoderRef !== 'undefined' && streamDecoderRef.current) {
@@ -945,6 +961,8 @@ export function TaskTerminal({
             // reconnect starts its own patient window instead of inheriting an
             // exhausted budget.
             ptyAbsenceProbes.current = 0
+            setPtyAttached(true)
+            setBooting(false)
             setConnection('connected')
             setNotice('')
             setError('')
@@ -972,6 +990,8 @@ export function TaskTerminal({
           ) {
             if (typeof everConnected !== 'undefined') everConnected.current = true
             if (typeof setConnection === 'function') setConnection('connected')
+            setPtyAttached(true)
+            setBooting(false)
             term.current?.write(raw)
           }
         }
@@ -1045,6 +1065,7 @@ export function TaskTerminal({
             }
             interactive.current = false
             setInput(false)
+            setPtyAttached(false)
             if (term.current) term.current.options.disableStdin = true
             // Decoupled runner daemon: quiet live log stream fallback without panicky reconnect loop or banner
             setConnection('streaming')
@@ -1086,6 +1107,7 @@ export function TaskTerminal({
           // Fallback to streaming polling view only after retries exhausted
           interactive.current = false
           setInput(false)
+          setPtyAttached(false)
           if (term.current) term.current.options.disableStdin = true
           setConnection('streaming')
           setNotice(retainInput ? t('Connection paused. Reconnect to send pending input to this session.') : '')
@@ -1409,6 +1431,16 @@ export function TaskTerminal({
             // Focus xterm helper textarea synchronously with preventScroll so soft keyboard opens cleanly on single tap
             const tapDuration = Date.now() - touchStartTime
             if (tapDuration < 450) {
+              // A tap is a request to type here. xterm suppresses onData
+              // entirely while disableStdin is true, so focusing the helper
+              // textarea alone left the cursor blinking with no input ever
+              // reaching the PTY. Re-enable stdin and promote the live socket
+              // to interactive, matching the composer path.
+              if (!terminal.options.disableStdin) {
+                // already writable
+              } else if (socket.current?.readyState === WebSocket.OPEN) {
+                terminal.options.disableStdin = false
+              }
               if (terminal.textarea) {
                 terminal.textarea.setAttribute('inputmode', 'text')
                 terminal.textarea.setAttribute('enterkeyhint', 'send')
@@ -1419,6 +1451,13 @@ export function TaskTerminal({
                 }
               } else {
                 terminal.focus()
+              }
+              if (socket.current?.readyState === WebSocket.OPEN && !interactive.current) {
+                interactive.current = true
+                setInput(true)
+                try {
+                  socket.current.send(JSON.stringify({ type: 'mode', mode: 'interactive' }))
+                } catch {}
               }
               setIsMobileKeyboardActive(true)
               setTimeout(() => {
@@ -1477,6 +1516,29 @@ export function TaskTerminal({
           passive: true,
         })
 
+        // A click (mouse or trackpad) is the desktop equivalent of the mobile
+        // tap: it means "I want to type here". Re-enable stdin and promote the
+        // socket to interactive so a click in the terminal body starts echoing
+        // keystrokes instead of only the composer working.
+        const onTerminalClick = () => {
+          if (disposed || !terminal) return
+          if (terminal.options.disableStdin) terminal.options.disableStdin = false
+          // xterm only emits onData while its helper textarea has focus, so a
+          // click must move focus into the terminal first; otherwise the body
+          // looks clickable but swallows every key.
+          try {
+            terminal.focus()
+          } catch {}
+          if (socket.current?.readyState === WebSocket.OPEN && !interactive.current) {
+            interactive.current = true
+            setInput(true)
+            try {
+              socket.current.send(JSON.stringify({ type: 'mode', mode: 'interactive' }))
+            } catch {}
+          }
+        }
+        mountEl.addEventListener('click', onTerminalClick)
+
         cleanupTouch = () => {
           mountEl.removeEventListener('touchstart', onTouchStart, {
             capture: true,
@@ -1490,6 +1552,7 @@ export function TaskTerminal({
           mountEl.removeEventListener('touchcancel', onTouchEnd, {
             capture: true,
           } as EventListenerOptions)
+          mountEl.removeEventListener('click', onTerminalClick)
           cancelMomentum()
         }
 
@@ -1506,11 +1569,30 @@ export function TaskTerminal({
 
         terminal.onData((data) => {
           const ws = socket.current
-          if (!interactive.current) return
+          if (ws?.readyState !== WebSocket.OPEN) return
           if (isXtermJsAutoResponse(data)) return
+          // Typing directly in the terminal must behave like typing in the
+          // composer: if the session is still in watch mode, promote it to
+          // interactive instead of silently dropping the keystroke. Dropping
+          // here made the terminal look dead — the user tapped it, typed, and
+          // nothing appeared — while the composer (which calls sendKey and
+          // promotes the mode) worked fine. Do it once per socket handshake.
+          if (!interactive.current) {
+            interactive.current = true
+            setInput(true)
+            const active = term.current
+            if (active) active.options.disableStdin = false
+            try {
+              ws.send(JSON.stringify({ type: 'mode', mode: 'interactive' }))
+            } catch {
+              interactive.current = false
+              setInput(false)
+              return
+            }
+          }
           const payload = mobileInputFilter.current ? mobileInputFilter.current.filter(data) : data
           if (payload === null) return
-          const send = ws?.readyState === WebSocket.OPEN ? (value: string) => ws.send(encodeTerminalDataFrame(value)) : undefined
+          const send = (value: string) => ws.send(encodeTerminalDataFrame(value))
           if (!inputQueue.current.write(inputGenerationRef.current, payload, send)) {
             setError(t('Terminal input is pending. Reconnect to the same session before typing more.'))
           }
@@ -1522,6 +1604,7 @@ export function TaskTerminal({
           if (disposed) return
           if (!isTaskActiveRef.current) {
             setConnection('saved')
+            setBooting(false)
             return
           }
           // Do NOT poll or write database logs while pure PTY WebSocket is actively streaming
@@ -1533,6 +1616,7 @@ export function TaskTerminal({
             if (!attId) return
             const result = await tasksApi.logs(taskId, attId, after)
             if (disposed) return
+            setBooting(false)
             const next = result.logs || []
             const activeTerm = term.current || terminal
             if (next.length > 0 && activeTerm && socket.current?.readyState !== WebSocket.OPEN) {
@@ -1574,8 +1658,9 @@ export function TaskTerminal({
           connectSocket()
           setConnection('streaming')
         } else {
-          // Task is finished: load saved historical output from database
-          setConnection('saved')
+          // Task is finished: load saved historical output from database. Keep the
+          // calm loading indicator up until the first page of output is painted so
+          // opening a finished session never flashes an empty dark canvas.
           for (let page = 0; page < 8 && !disposed; page++) {
             const attId = attemptRef.current?.id
             if (!attId) break
@@ -1594,9 +1679,14 @@ export function TaskTerminal({
           if (!logs.current.length) {
             setNotice(t('No output was saved for this session.'))
           }
+          if (!disposed) {
+            setConnection('saved')
+            setBooting(false)
+          }
         }
       } catch (e) {
         if (!disposed) {
+          setBooting(false)
           setConnection('error')
           setError(
             e instanceof Error ? e.message : 'Could not load saved output.',
@@ -1677,9 +1767,10 @@ export function TaskTerminal({
 
   const controls = (
     <div
+      data-terminal-controls
       className={
         controlsTarget && !isFullscreen
-          ? 'flex w-full min-w-0 items-center gap-1'
+          ? 'flex min-w-0 items-center gap-1'
           : 'flex shrink-0 items-center justify-between gap-1.5 border-b border-border/40 bg-background/95 px-2.5 py-1 text-xs'
       }
     >
@@ -1751,35 +1842,14 @@ export function TaskTerminal({
           </button>
         )}
 
-        {/* Mobile Keyboard Accessory Bar Toggle */}
-        <button
-          type="button"
-          className={`${btnClass} sm:hidden ${isMobileKeyboardActive ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'}`}
-          aria-label={t('Toggle mobile keyboard')}
-          title={t('Toggle mobile keyboard accessory keys')}
-          onClick={() => {
-            const next = !isMobileKeyboardActive
-            setIsMobileKeyboardActive(next)
-            if (next && term.current?.textarea) {
-              term.current.textarea.setAttribute('inputmode', 'text')
-              term.current.textarea.setAttribute('enterkeyhint', 'send')
-              try {
-                term.current.textarea.focus({ preventScroll: true })
-              } catch {}
-            } else if (!next) {
-              term.current?.textarea?.blur()
-              term.current?.blur()
-            }
-          }}
-        >
-          <Keyboard className="h-3.5 w-3.5" />
-        </button>
-
-        {/* Toggle Composer button */}
+        {/* Mobile keeps only the essentials in the header. The keyboard appears
+            naturally when the terminal or composer is tapped, so a manual
+            toggle would only consume space. */}
+        {/* Toggle Composer button (desktop inline; mobile lives in the tools menu) */}
         {(isTaskActive || Boolean(activeSessionId || live?.session_id)) && (
           <button
             type="button"
-            className={`${btnClass} ${showComposer ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'}`}
+            className={`${btnClass} ${showComposer ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'} hidden sm:inline-flex`}
             aria-label={t('Toggle input composer')}
             title={showComposer ? (language === 'id' ? 'Sembunyikan bar input' : 'Hide composer') : (language === 'id' ? 'Tampilkan bar input' : 'Show composer')}
             onClick={() => setShowComposer((prev) => !prev)}
@@ -1788,10 +1858,10 @@ export function TaskTerminal({
           </button>
         )}
 
-        {/* Fullscreen / Maximize toggle */}
+        {/* Fullscreen / Maximize toggle (desktop inline; mobile lives in the tools menu) */}
         <button
           type="button"
-          className={`${btnClass} text-muted-foreground hover:text-foreground hover:bg-muted/40`}
+          className={`${btnClass} text-muted-foreground hover:text-foreground hover:bg-muted/40 hidden sm:inline-flex`}
           aria-label={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}
           title={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}
           onClick={() => setIsFullscreen((prev) => !prev)}
@@ -1839,6 +1909,46 @@ export function TaskTerminal({
                 }}
               >
                 <ExternalLink className="h-4 w-4" />
+              </button>
+            )}
+            {(isTaskActive || Boolean(activeSessionId || live?.session_id)) && (
+              <button
+                type="button"
+                className="icon-action sm:hidden"
+                aria-label={t('Toggle input composer')}
+                title={showComposer ? (language === 'id' ? 'Sembunyikan bar input' : 'Hide composer') : (language === 'id' ? 'Tampilkan bar input' : 'Show composer')}
+                onClick={() => {
+                  setShowComposer((prev) => !prev)
+                  if (menu.current) menu.current.open = false
+                }}
+              >
+                <MessageSquare className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-action sm:hidden"
+              aria-label={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}
+              title={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}
+              onClick={() => {
+                setIsFullscreen((prev) => !prev)
+                if (menu.current) menu.current.open = false
+              }}
+            >
+              {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            </button>
+            {onOpenDetail && (
+              <button
+                type="button"
+                className="icon-action sm:hidden"
+                aria-label={t('Detail')}
+                title={t('Detail')}
+                onClick={() => {
+                  onOpenDetail()
+                  if (menu.current) menu.current.open = false
+                }}
+              >
+                <Info className="h-4 w-4" />
               </button>
             )}
             <button
@@ -2034,6 +2144,17 @@ export function TaskTerminal({
             <span>{notice}</span>
           </div>
         )}
+        {booting && (
+          <div
+            role="status"
+            aria-label={t('Preparing terminal…')}
+            data-terminal-booting
+            className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 bg-[#141414] text-xs text-neutral-400"
+          >
+            <LoaderCircle className="h-5 w-5 animate-spin text-neutral-500" aria-hidden />
+            <span>{t('Preparing terminal…')}</span>
+          </div>
+        )}
         <div
           ref={mount}
           className="task-terminal-viewport h-full w-full overscroll-contain touch-none block"
@@ -2098,8 +2219,8 @@ export function TaskTerminal({
           // in a PTY or in print mode. Say which one is the case instead of
           // implying the message is discarded.
           readOnlyReason={
-            !input && isTaskActive
-              ? t('This session has no live terminal to type into. Your message is delivered to the agent as a follow-up.')
+            ptyAttached === false && isTaskActive
+              ? t('This session streams output only. Your message is delivered to the agent as a follow-up.')
               : undefined
           }
           className="pb-[max(0.75rem,env(safe-area-inset-bottom))]"
