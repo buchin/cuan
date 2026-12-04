@@ -308,3 +308,58 @@ func TestObservationDoesNotWaitBehindAnotherTaskPostgres(t *testing.T) {
 		t.Fatalf("claimed %s want the verification attempt %s", claimed.ID, verificationAttempt)
 	}
 }
+
+// A task parked in review (or any non-terminal status) with no live execution
+// must not hold the project's code lane. Bookkeeping activities bump the task's
+// updated_at, which used to re-arm the affinity window forever and starve every
+// queued task in the project (observed live: one review task blocked the whole
+// queue while the runner was otherwise idle).
+func TestParkedReviewTaskDoesNotStarveProjectCodeLanePostgres(t *testing.T) {
+	dsn := envTestDSN(t)
+	db := laneLockDB(t, dsn)
+	defer db.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	project := "lane-lock-review"
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,repo_url) VALUES($1,'Lane fixture','')`, project); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM projects WHERE id=$1`, project) })
+
+	ts := task.NewDBStore(db)
+
+	// A code task awaiting review: no running attempt, no live launch, but very
+	// recently touched by activity bookkeeping.
+	parked := &task.Task{ID: project + "-parked", ProjectID: project, Title: "Approved work awaiting review", Instructions: "Implement approved fixture", Status: task.TaskStatusReview, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now, UpdatedAt: now}
+	if err := ts.CreateTask(ctx, parked); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: parked.ID + "-attempt", TaskID: parked.ID, AgentName: "agy", RunnerID: "runner-01", Status: task.AttemptStatusSucceeded, AttemptNumber: 1, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	queued := &task.Task{ID: project + "-queued", ProjectID: project, Title: "Fix frontend bug", Instructions: "Implement approved fixture", Status: task.TaskStatusQueued, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now.Add(time.Minute), UpdatedAt: now.Add(time.Minute)}
+	if err := ts.CreateTask(ctx, queued); err != nil {
+		t.Fatal(err)
+	}
+	queuedAttemptID := queued.ID + "-attempt"
+	if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: queuedAttemptID, TaskID: queued.ID, AgentName: "agy", Status: task.AttemptStatusQueued, AttemptNumber: 1, CreatedAt: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+
+	rs := NewDBStore(db)
+	if err := rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "review-lane-runner", Name: "review-lane-runner", Status: StatusIdle}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, claimedTask, err := rs.ClaimNextQueuedAttempt(ctx, "review-lane-runner", time.Minute, []string{task.ExecutionCategoryCode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed == nil || claimedTask == nil {
+		t.Fatal("a task parked in review with no live execution must not block the project's queued code task")
+	}
+	if claimed.ID != queuedAttemptID {
+		t.Fatalf("claimed %s want %s", claimed.ID, queuedAttemptID)
+	}
+}

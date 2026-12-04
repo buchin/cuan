@@ -345,7 +345,14 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                            OR (active_tl.state = 'claimed' AND active_tl.lease_until > NOW())
 		                        )
 		                  )
-		                  -- Full task affinity: an active code task bundle in progress retains exclusive lock on project's code lane until terminal status
+		                  -- Full task affinity: a code task that is actually executing keeps
+		                  -- the project's code lane until it reaches a terminal status. A
+		                  -- task merely parked in review/doing with no live execution must
+		                  -- NOT hold the lane: its updated_at is bumped by bookkeeping
+		                  -- activities (phase-handoff retries, review sweeps), which
+		                  -- perpetually re-armed the 15-minute window and starved every
+		                  -- queued task in the project (observed: one review task blocked
+		                  -- the whole queue for 30+ minutes at idle).
 		                  AND NOT EXISTS (
 		                      SELECT 1 FROM (
 		                          SELECT active_t.id FROM tasks active_t
@@ -353,7 +360,10 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                            AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                            AND active_t.title NOT LIKE 'Terminal · %'
 		                            AND active_t.status NOT IN ('backlog', 'todo', 'queued', 'done', 'cancelled', 'canceled', 'failed', 'blocked')
-		                            AND active_t.updated_at > NOW() - INTERVAL '15 minutes'
+		                            AND (
+		                                EXISTS (SELECT 1 FROM task_attempts affinity_att WHERE affinity_att.task_id = active_t.id AND affinity_att.status = 'running')
+		                                OR EXISTS (SELECT 1 FROM task_launches affinity_l WHERE affinity_l.task_id = active_t.id AND affinity_l.state IN ('claimed', 'started') AND (affinity_l.lease_until IS NULL OR affinity_l.lease_until > NOW()))
+		                            )
 		                          ORDER BY 
 		                            CASE WHEN EXISTS (SELECT 1 FROM task_attempts WHERE task_id = active_t.id AND status = 'running') THEN 0 ELSE 1 END ASC,
 		                            active_t.updated_at DESC
