@@ -61,7 +61,7 @@ test('1. Splash Screen & Login: warm monochrome / deep graphite (#121214) and hi
   )
 })
 
-test('2. Inbox Room List: visual differentiation of Unread (bold + 6px micro-dot) vs Unresolved (open ring ○)', () => {
+test('2. Inbox Room List: only the title carries unread weight, with a soft round micro-dot and a calm preview', () => {
   const inboxSubPanelSrc = fs.readFileSync(inboxSubPanelPath, 'utf8')
 
   // Workflow status on left side: CheckCircle2 for resolved
@@ -78,22 +78,35 @@ test('2. Inbox Room List: visual differentiation of Unread (bold + 6px micro-dot
     'Workflow status indicator allows toggling conversation resolution'
   )
 
-  // Unread status on right side: bold text typography + 6px solid micro-dot
+  // Unread weight belongs to the conversation title alone; the preview line
+  // stays at normal weight and muted so the row reads calm.
   assert.ok(
     inboxSubPanelSrc.includes('unread > 0 ? "font-bold text-foreground"'),
     'ConversationItem must render unread contact name in font-bold text-foreground'
   )
   assert.ok(
-    inboxSubPanelSrc.includes('unread > 0 ? "font-bold text-foreground/90'),
-    'ConversationItem must render unread message snippet in bold font weight'
+    inboxSubPanelSrc.includes(
+      '<p className="text-sm line-clamp-1 leading-normal font-normal text-muted-foreground dark:text-zinc-400">',
+    ),
+    'ConversationItem preview must keep normal weight and muted tone regardless of unread state'
+  )
+  assert.ok(
+    !inboxSubPanelSrc.includes('font-bold text-foreground/90'),
+    'ConversationItem must not bold the message snippet for unread rows'
   )
   assert.ok(
     inboxSubPanelSrc.includes('data-testid="unread-micro-dot"'),
     'ConversationItem must render unread micro-dot'
   )
+  // The global radius reset squares every rounded-full element that is not
+  // exempted; the unread dot opts out so it renders as a small round dot.
   assert.ok(
-    inboxSubPanelSrc.includes('h-1.5 w-1.5 rounded-full'),
-    'Unread micro-dot must be exactly 6px (h-1.5 w-1.5 rounded-full)'
+    inboxSubPanelSrc.includes('data-unread-dot="true"'),
+    'Unread micro-dot must declare data-unread-dot so the radius reset exempts it'
+  )
+  assert.ok(
+    inboxSubPanelSrc.includes('h-1.5 w-1.5 rounded-full bg-muted-foreground/70 shrink-0'),
+    'Unread micro-dot must be a soft 6px round dot, not a solid black square'
   )
   assert.ok(
     inboxSubPanelSrc.includes('archive.markRead(id, true'),

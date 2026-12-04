@@ -61,15 +61,37 @@ export function conversationPreview(message?: string, counts?: ChatContact, t: (
     if (cleanedDraft) return `Draf balasan: ${cleanedDraft}`
   }
 
+  // A completion envelope opens with a generic sentence ("Pekerjaan telah selesai
+  // dan diverifikasi.") and closes with a task link. Match whole paragraphs, not
+  // prefixes, so the real result survives while the envelope does not. The
+  // grammar is closed to the exact forms the server emits, so a first sentence
+  // that carries information (e.g. an unmet criterion) is never dropped.
+  const completionIntro =
+    /^(?:(?:Pekerjaan|Tugas|Hasil pekerjaan)\b(?:\s+\*\*[^*]+\*\*)?\s+(?:telah|sudah)\s+(?:berhasil\s+)?(?:selesai|diselesaikan)\b(?:[\s,]*diverifikasi\b)?(?:[\s,]*dan\s+(?:seluruh\s+hasil\s+telah\s+)?diverifikasi\b)?(?:[\s,]*dan\s+kini\s+sudah\s+aktif\s+berjalan\s+di\s+produksi\b)?\.?|Hasil pekerjaan memenuhi kriteria(?: yang disepakati)?\.?|Pekerjaan ditandai selesai\.?|The work has been completed and verified\.?|Work is completed\.?)$/i
+  const resultHeading = /^#{1,6}\s*(?:Ringkasan Hasil|Result Summary)\s*:?$/i
+  const leadingResultHeading = /^#{1,6}\s*(?:Ringkasan Hasil|Result Summary)\s*:?[ \t]*\n?/i
+  const taskLinkLine = /^\[(?:View work|Lihat pekerjaan)\]\(\/tasks\/[^)]*\)$/i
+  const paragraphs = text.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean)
+  const keptParagraphs = paragraphs.filter(
+    (part) => !completionIntro.test(part) && !resultHeading.test(part) && !taskLinkLine.test(part),
+  )
+  if (keptParagraphs.length !== paragraphs.length) text = keptParagraphs.join('\n\n').trim()
+  // The result body is introduced by a "Ringkasan Hasil" heading; the heading
+  // itself carries no information, so only the summary below it should remain.
+  text = text.replace(leadingResultHeading, '').trim()
+  if (!text) return t('Completed')
+
   // Strip repetitive robotic boilerplate prefixes so user sees the actual task summary / context
   text = text
     .replace(/^Hasil pekerjaan memenuhi kriteria(?: yang disepakati)?\.?\s*/i, '')
     .replace(/^Hasil pekerjaan ini sudah diterima\.?\s*(?:Bukti dan hasil tersimpan;[^\n]*\n*)?/i, '')
     .replace(/^Pekerjaan ditandai selesai\.?\s*/i, '')
     .replace(/^Pekerjaan telah (?:berhasil )?diselesaikan(?: dan diverifikasi)?\.?\s*/i, '')
+    .replace(/^Pekerjaan telah selesai(?: dan (?:seluruh hasil telah )?diverifikasi)?\.?\s*/i, '')
     .replace(/^The work has been completed and verified\.?\s*/i, '')
     .replace(/^I could not start the work:\s*/i, '')
     .trim()
+  if (!text) return t('Completed')
   if (/^Files from this work session/i.test(text)) {
     if (substage) return t(substage) || substage
     if (reviewTasks > 0) return t('Siap ditinjau')
@@ -484,8 +506,9 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
               {unread > 0 && (
                 <span
                   data-testid="unread-micro-dot"
+                  data-unread-dot="true"
                   aria-label={t('Unread')}
-                  className="h-1.5 w-1.5 rounded-full bg-foreground shrink-0 shadow-xs"
+                  className="h-1.5 w-1.5 rounded-full bg-muted-foreground/70 shrink-0"
                 />
               )}
             </div>
@@ -498,10 +521,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
             </div>
           )}
 
-          <p className={cn(
-            "text-sm line-clamp-1 leading-normal",
-            unread > 0 ? "font-bold text-foreground/90 dark:text-zinc-200" : "font-normal text-muted-foreground dark:text-zinc-400"
-          )}>
+          <p className="text-sm line-clamp-1 leading-normal font-normal text-muted-foreground dark:text-zinc-400">
             {contact.project_name && (
               <>
                 <span

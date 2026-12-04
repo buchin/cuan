@@ -362,7 +362,47 @@ test('12. Stale queued substage never leaks into review-only conversation status
   )
 })
 
-test('13. Unified status priority follows active -> queued -> review -> failed -> done and pickPriorityTask matches', () => {
+test('14. conversationPreview surfaces the result behind the completion envelope, not its generic opener', () => {
+  const doneContact = {
+    id: 'room-envelope',
+    conversation_id: 'room-envelope',
+    name: 'Rapikan Penanda Unread dan Navigasi Bawah',
+    task_count: 1,
+    done_tasks: 1,
+    active_tasks: 0,
+    queued_tasks: 0,
+  }
+
+  // The exact completion envelope the server emits (inbox_review_evaluation.go).
+  const summary = 'Penanda belum dibaca kini titik bulat halus dan label navigasi bawah memakai Bahasa Indonesia.'
+  const envelope = `Pekerjaan telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\n${summary}\n\n[View work](/tasks/task_envelope)`
+  assert.equal(
+    conversationPreview(envelope, doneContact, tId),
+    summary,
+    'Completion envelope must surface the real summary without the opener, heading, or task link',
+  )
+
+  const noSummary = 'Pekerjaan telah selesai dan seluruh hasil telah diverifikasi.\n\n[View work](/tasks/task_envelope)'
+  assert.equal(
+    conversationPreview(noSummary, doneContact, tId),
+    'Selesai',
+    'A completion envelope with no summary falls back to a calm done label instead of the generic opener',
+  )
+
+  const liveInProd = 'Pekerjaan **Rapikan Navigasi** telah selesai, diverifikasi, dan kini sudah aktif berjalan di produksi.\n\n[View work](/tasks/task_envelope)'
+  assert.equal(conversationPreview(liveInProd, doneContact, tId), 'Selesai', 'Live release envelope must also collapse to the calm done label')
+
+  // A first sentence that carries information is work, not envelope boilerplate.
+  const unmet = 'Pekerjaan belum selesai karena satu kriteria belum terpenuhi.'
+  assert.equal(conversationPreview(unmet, doneContact, tId), unmet, 'A meaningful first sentence must never be stripped as boilerplate')
+})
+
+test('15. Locales translate the completion fallback label', () => {
+  assert.equal(tId('Completed'), 'Selesai')
+  assert.equal(tEn('Completed'), 'Completed')
+})
+
+test('16. Unified status priority follows active -> queued -> review -> failed -> done and pickPriorityTask matches', () => {
   assert.equal(
     resolveConversationStatus({ id: 'r1', task_count: 3, active_tasks: 1, queued_tasks: 1, review_tasks: 1 }).status,
     'active'
