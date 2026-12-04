@@ -54,7 +54,30 @@ func (s *Server) independentCodeReviewMissing(ctx context.Context, d *task.TaskD
 	} else if d.ProjectID == "default" {
 		return false
 	}
+	// An independent code review exists to check a source change. When the saved
+	// native comparison established that the result carries no code change, there
+	// is nothing to review, so demanding one strands the task forever with no
+	// reachable acceptance path (production: a Daily Ship Log drafting task whose
+	// pinned commit had no delta stayed blocked for days). Content-only results are
+	// accepted on their report, exactly like other non-code outcomes.
+	if taskHasNoSourceDelta(d) {
+		return false
+	}
 	return true
+}
+
+// noSourceDeltaReport is the phrase the runner writes into diff_summary when its
+// native comparison finds the task's result carries no code change. Reading the
+// recorded comparison keeps this decision independent of whether the commit is
+// fetched locally (it often is not, and an unfetchable commit must never be
+// mistaken for "no change").
+const noSourceDeltaReport = "no code changes relative to the execution baseline"
+
+func taskHasNoSourceDelta(d *task.TaskDetailResponse) bool {
+	if d == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(d.DiffSummary), noSourceDeltaReport)
 }
 
 // hasAppliedVerifiedSourceReview recognizes when Cuan One-Click Auto-Apply has already
