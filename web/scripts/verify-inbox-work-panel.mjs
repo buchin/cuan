@@ -502,6 +502,7 @@ try{
       const tabBar=inboxList.locator('[data-list-tabs]')
       const tabs=tabBar.locator('button[role="tab"]')
       assert.deepEqual(await tabs.allInnerTexts(),['Diskusi','Dikerjakan','Selesai'],'Inbox main tabs must be Diskusi, Dikerjakan, Selesai')
+      assert.equal(await tabs.nth(0).getAttribute('aria-selected'),'true','Diskusi must be the default selected tab')
       assert.ok(await tabBar.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Three workflow tabs must fit without horizontal scrolling at 390px')
       for(const tab of await tabs.all()){
         assert.ok((await tab.boundingBox()).height>=44,'Workflow tab must keep a 44px touch target')
@@ -512,9 +513,11 @@ try{
       assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Pekerjaan tertahan")').count()>=1,'Discussion must label stopped work in the preview row')
       assert.equal(await inboxList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').count(),0,'Discussion must not list queued work')
       assert.ok(await inboxList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Mobile list must display @qa actor badge on isolated task-session room')
+      await page.waitForTimeout(300)
       await page.screenshot({path:path.join(output,'inbox-mobile-tabs-discussion-390.png')})
       // Working: queued, running, review and release.
       await tabs.nth(1).click()
+      assert.equal(await tabs.nth(1).getAttribute('aria-selected'),'true','Dikerjakan must be selected after clicking it')
       await inboxList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first().waitFor({state:'visible'})
       assert.ok(await inboxList.locator('[data-avatar="true"]:has-text("WP")').count()>=1,'Working must contain the running conversation')
       assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Sedang dikerjakan")').count()>=1,'Working must show "Sedang dikerjakan" for active running task')
@@ -531,9 +534,11 @@ try{
       const mobileReviewItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Peringatan Kapasitas Server")').first()
       assert.ok(await mobileReviewItem.locator(':text("Siap ditinjau")').count()>=1,'Review-only item must show "Siap ditinjau"')
       assert.ok(await mobileReviewItem.locator('svg.lucide-eye').count()>=1,'Review-only item must show eye icon')
+      await page.waitForTimeout(300)
       await page.screenshot({path:path.join(output,'inbox-mobile-tabs-working-390.png')})
       // Done: finished work and resolved history.
       await tabs.nth(2).click()
+      assert.equal(await tabs.nth(2).getAttribute('aria-selected'),'true','Selesai must be selected after clicking it')
       const autoDoneRow=inboxList.locator('[data-testid="conversation-item"]:has-text("Hasil Pemeriksaan Terbaru")').first()
       await autoDoneRow.waitFor({state:'visible'})
       assert.equal(await autoDoneRow.locator('[data-testid="unread-micro-dot"]').count(),1,'Auto-completed conversation must stay unread until opened')
@@ -541,6 +546,7 @@ try{
       const sysNoticeItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').first()
       assert.ok(await sysNoticeItem.count()>=1,'Done must retain resolved history')
       assert.equal(await sysNoticeItem.locator('[data-testid="unread-micro-dot"]').count(),0,'System notice contact must not have unread micro dot')
+      await page.waitForTimeout(300)
       await page.screenshot({path:path.join(output,'inbox-mobile-tabs-done-390.png')})
       // A chat with no tasks becomes Done from the row status control.
       await tabs.nth(0).click()
@@ -550,7 +556,9 @@ try{
       await fahmiRow.locator('[data-testid="workflow-status-indicator"]').click()
       await resolvedRequest
       await tabs.nth(2).click()
+      assert.equal(await tabs.nth(2).getAttribute('aria-selected'),'true','Selesai must stay selected after a manual resolve')
       await inboxList.locator('[data-testid="conversation-item"]:has-text("fahmi putra")').first().waitFor({state:'visible'})
+      await page.waitForTimeout(300)
       await page.screenshot({path:path.join(output,'inbox-mobile-tabs-manual-done-390.png')})
       // Verify system lifecycle notice unread prevention:
       const bottomNav = page.locator('nav.bottom-navigation')
@@ -611,6 +619,7 @@ try{
     assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("AZ")').count()>=1,'Desktop discussion must display AZ monogram')
     assert.ok(await desktopList.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Desktop discussion must fall back to last_message for idle contact')
     assert.ok(await desktopList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Desktop sidebar must display @qa actor badge on isolated task-session room')
+    await page.waitForTimeout(300)
     await page.screenshot({path:path.join(output,`inbox-desktop-tabs-discussion-${width}.png`)})
     await desktopTabs.nth(1).click()
     await desktopList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first().waitFor({state:'visible'})
@@ -619,6 +628,7 @@ try{
     const desktopQueuedItem = desktopList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first()
     assert.ok(await desktopQueuedItem.locator('[data-testid="workflow-status-indicator"] svg.lucide-clock3').count() >= 1, 'Desktop queued item must show neutral clock icon')
     assert.equal(await desktopQueuedItem.locator('circle[stroke-dasharray="2.5 1.5"]').count(), 0, 'Desktop queued item must not show dashed amber ring')
+    await page.waitForTimeout(300)
     await page.screenshot({path:path.join(output,`inbox-desktop-tabs-working-${width}.png`)})
     await desktopTabs.nth(2).click()
     const desktopAutoDone = desktopList.locator('[data-testid="conversation-item"]:has-text("Hasil Pemeriksaan Terbaru")').first()
@@ -627,6 +637,8 @@ try{
     assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("KI")').count()>=1,'Desktop done must display KI monogram')
     const desktopSysNotice = desktopList.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').first()
     assert.equal(await desktopSysNotice.locator('[data-testid="unread-micro-dot"]').count(),0,'Desktop system notice contact must not have unread micro dot')
+    await page.waitForTimeout(300)
+    await page.screenshot({path:path.join(output,`inbox-desktop-tabs-done-${width}.png`)})
     assert.equal(await desktopNav.locator('[data-testid="inbox-unread-badge-rail"]').count(), 0, 'Desktop navigation rail must have no unread badge for system notices')
     await page.screenshot({path:path.join(output,`inbox-desktop-monogram-${width}.png`)})
   }
@@ -1487,6 +1499,11 @@ try{
       const back=page.locator('button[aria-label="Kembali ke percakapan"], button[aria-label="Back to conversations"]').first()
       if(await back.count()>0&&await back.isVisible()){await back.click();await page.waitForTimeout(200)}
     }
+    // The project-bound room runs a task, so it lives in Dikerjakan, not the
+    // default Diskusi tab. Open that workflow tab before asserting its row.
+    const projectList=page.locator('.inbox-list:visible').first()
+    await projectList.waitFor({state:'visible'})
+    await projectList.locator('[data-list-tabs] button[role="tab"]').filter({hasText:'Dikerjakan'}).first().click()
     const boundRow=page.locator('[data-testid="conversation-item"]:visible').filter({hasText:'Penyederhanaan Timeline Task Chat'}).first()
     await boundRow.waitFor({state:'visible'})
     const projectChip=boundRow.locator('[data-testid="conversation-project-name"]')
