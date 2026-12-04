@@ -517,6 +517,13 @@ try{
       assert.deepEqual(await tabs.allInnerTexts(),['Diskusi','Dikerjakan','Selesai'],'Inbox main tabs must be Diskusi, Dikerjakan, Selesai')
       assert.equal(await tabs.nth(0).getAttribute('aria-selected'),'true','Diskusi must be the default selected tab')
       assert.ok(await tabBar.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Three workflow tabs must fit without horizontal scrolling at 390px')
+      assert.equal(await tabBar.locator('select').count(),0,'Sender filter must not sit in the mobile tab row')
+      const mobileSenderFilter=inboxList.locator('select').first()
+      assert.ok(await mobileSenderFilter.count()===1,'Sender filter must stay reachable outside the tab row')
+      const mobileTabBarBox=await tabBar.boundingBox()
+      const mobileSenderBox=await mobileSenderFilter.boundingBox()
+      assert.ok(mobileTabBarBox && mobileSenderBox && mobileSenderBox.y+mobileSenderBox.height<=mobileTabBarBox.y+1,'Sender filter must render above the mobile tab row')
+      await page.screenshot({path:path.join(output,'inbox-mobile-tabbar-clean-390.png')})
       for(const tab of await tabs.all()){
         assert.ok((await tab.boundingBox()).height>=44,'Workflow tab must keep a 44px touch target')
         assert.ok(await tab.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Workflow tab label must not be clipped at 390px')
@@ -659,6 +666,8 @@ try{
     const desktopTabs = desktopList.locator('[data-list-tabs] button[role="tab"]')
     assert.deepEqual(await desktopTabs.allInnerTexts(),['Diskusi','Dikerjakan','Selesai'],'Desktop Inbox tabs must be Diskusi, Dikerjakan, Selesai')
     assert.ok(await desktopList.locator('[data-list-tabs]').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Three workflow tabs must fit on desktop without horizontal scrolling')
+    assert.equal(await desktopList.locator('[data-list-tabs] select').count(),0,'Sender filter must not sit in the desktop tab row')
+    assert.ok(await desktopList.locator('select').count()>=1,'Sender filter must stay reachable outside the desktop tab row')
     for(const tab of await desktopTabs.all()){
       assert.ok(await tab.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Workflow tab label must not be clipped on desktop')
     }
