@@ -35,7 +35,7 @@ test('1. A missing PTY is retried while the attempt is alive', () => {
 test('2. A live PTY clears the patience window', () => {
   assert.match(
     source,
-    /ptyAbsenceProbes\.current = 0\s*\n\s*setConnection\('connected'\)/,
+    /ptyAbsenceProbes\.current = 0\s*\n(?:\s*set[A-Za-z]+\([^)]*\)\s*\n)*\s*setConnection\('connected'\)/,
     'once a terminal answers, later reconnects must start a fresh window',
   )
   assert.match(

@@ -24,7 +24,7 @@ for (const name of ['onmessage', 'onerror', 'onclose']) {
     const code = ts.transpileModule(`const callback = ${callbacks.get('ws.' + name)}`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText
-    const callback = new Function('disposed', 'socket', 'ws', 'term', `${code}; return callback`)(false, socket, oldSocket, term)
+    const callback = new Function('disposed', 'socket', 'ws', 'term', 'setPtyAttached', 'setBooting', 'setConnection', 'setNotice', 'setError', 'fitTerminalRef', 'writeQueueRef', 'streamDecoderRef', 'liveIdRef', 'setAttachedSession', 'inputGeneration', 'everConnected', 'isReconnecting', 'retryCount', 'setConnectionFallback', `${code}; return callback`)(false, socket, oldSocket, term, ()=>{}, ()=>{}, ()=>{}, ()=>{}, ()=>{}, {current:()=>{}}, {current:null}, {current:{decode:b=>b,reset(){}}}, {current:''}, ()=>{}, 'gen', {current:false}, {current:false}, {current:0}, ()=>{})
     await callback({ data: JSON.stringify({type:'connected',session_id:'old'}), code:1000 })
     await callback({ data: new ArrayBuffer(8), code:1012 })
     assert.equal(socket.current, activeSocket)
@@ -37,7 +37,7 @@ test('active socket output still reaches the terminal', () => {
   const code = ts.transpileModule(`const callback = ${callbacks.get('ws.onmessage')}`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText
-  const callback = new Function('disposed','socket','ws','term','following',`let outputSequence=0;const acknowledgeOutput=false;${code}; return callback`)(false,{current:ws},ws,term,{current:false})
+  const callback = new Function('disposed','socket','ws','term','following','setPtyAttached','setBooting','setConnection','setNotice','setError','fitTerminalRef','writeQueueRef','streamDecoderRef','liveIdRef','setAttachedSession','inputGeneration','everConnected','isReconnecting','retryCount',`let outputSequence=0;const acknowledgeOutput=false;${code}; return callback`)(false,{current:ws},ws,term,{current:false},()=>{},()=>{},()=>{},()=>{},()=>{},{current:()=>{}},{current:null},{current:{decode:b=>b,reset(){}}},{current:''},()=>{},'gen',{current:false},{current:false},{current:0})
   const output = 'live output\r\n\x1b[2K{"type":"stdin","data":"valid terminal output"}\r\n日本語🙂'
   const bytes = new TextEncoder().encode(output)
   // Deliberately split inside multibyte UTF-8. Each PTY byte must survive;
@@ -54,7 +54,7 @@ test('output credit waits for xterm parsing and yields without touching pending 
   const ws={readyState:1,send:data=>sent.push(JSON.parse(data))},socket={current:null};socket.current=ws
   const term={current:{textarea:{value:'pending composition'},write(data,done){callbacksPending.push(done)}}}
   const code=ts.transpileModule(`const callback = ${callbacks.get('ws.onmessage')}`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText
-  const callback=new Function('disposed','socket','ws','term','following','setTimeout','WebSocket',`let outputSequence=0;const acknowledgeOutput=true;${code};return callback`)(false,socket,ws,term,{current:false},fn=>scheduled.push(fn),{OPEN:1})
+  const callback=new Function('disposed','socket','ws','term','following','setTimeout','WebSocket','setPtyAttached','setBooting','setConnection','setNotice','setError','fitTerminalRef','writeQueueRef','streamDecoderRef','liveIdRef','setAttachedSession','inputGeneration','everConnected','isReconnecting','retryCount',`let outputSequence=0;const acknowledgeOutput=true;${code};return callback`)(false,socket,ws,term,{current:false},fn=>scheduled.push(fn),{OPEN:1},()=>{},()=>{},()=>{},()=>{},()=>{},{current:()=>{}},{current:null},{current:{decode:b=>b,reset(){}}},{current:''},()=>{},'gen',{current:false},{current:false},{current:0})
   callback({data:new TextEncoder().encode('output').buffer})
   assert.equal(sent.length,0)
   callbacksPending.shift()()
