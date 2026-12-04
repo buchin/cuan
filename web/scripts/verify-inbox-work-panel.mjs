@@ -27,6 +27,11 @@ const extraContacts=[
   {id:'c-queued-review',conversation_id:'c-queued-review',name:'Perbaiki Validasi Respons Review',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Pekerjaan masuk dalam antrean',updated_at:now,task_count:2,queued_tasks:1,review_tasks:1,active_tasks:0,active_substage:'Queued'},
   {id:'c-blocked',conversation_id:'c-blocked',name:'Perbaiki Login Tertahan',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'The work has stopped.',updated_at:now,task_count:1,active_tasks:0,failed_tasks:1},
   {id:'c-autodone',conversation_id:'c-autodone',name:'Hasil Pemeriksaan Terbaru',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:2,status:'online',last_message:'Hasil pekerjaan sudah selesai dan diverifikasi.',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
+  // Mirrors the completion envelope the server actually sends
+  // (inbox_review_evaluation.go): a generic intro, an optional result heading,
+  // then the real summary and the task link. The Inbox list must surface the
+  // summary, not truncate to "Pekerjaan telah selesai dan…".
+  {id:'c-done-unread',conversation_id:'c-done-unread',name:'Rapikan Penanda Unread dan Navigasi Bawah',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:3,status:'online',last_message:'Pekerjaan telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nPenanda belum dibaca kini titik bulat halus dan label navigasi bawah memakai Bahasa Indonesia.\n\n[View work](/tasks/c-done-unread-task)',updated_at:new Date(Date.parse(now)-4000).toISOString(),task_count:1,active_tasks:0,done_tasks:1},
   {id:'c-sys1',conversation_id:'c-sys1',name:'Rotasi Dinamis Kata Status Kerja Asisten',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',resolved:true,only_system_notices:true,last_message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
   {id:'c-sys2',conversation_id:'c-sys2',name:'Penyelarasan Desain UI Chat Reference',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',resolved:true,only_system_notices:true,last_message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
   {id:'c-sys3',conversation_id:'c-sys3',name:'Standarisasi Warna & Ikon Status Task',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',resolved:true,only_system_notices:true,last_message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
@@ -554,6 +559,25 @@ try{
       const sysNoticeItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').first()
       assert.ok(await sysNoticeItem.count()>=1,'Done must retain resolved history')
       assert.equal(await sysNoticeItem.locator('[data-testid="unread-micro-dot"]').count(),0,'System notice contact must not have unread micro dot')
+      // Real completion envelope: the preview must show the result, not the
+      // generic "Pekerjaan telah selesai dan…" opener.
+      const envelopeRow=inboxList.locator('[data-testid="conversation-item"]:has-text("Rapikan Penanda Unread dan Navigasi Bawah")').first()
+      await envelopeRow.waitFor({state:'visible'})
+      const envelopePreview=(await envelopeRow.locator('p').last().innerText()).trim()
+      assert.ok(envelopePreview.includes('Penanda belum dibaca kini titik bulat halus'),`Completion preview must surface the real result, got ${JSON.stringify(envelopePreview)}`)
+      assert.ok(!/Pekerjaan (?:telah|sudah) selesai/.test(envelopePreview),`Completion preview must not leak the generic completion opener, got ${JSON.stringify(envelopePreview)}`)
+      assert.ok(!envelopePreview.includes('Ringkasan Hasil'),`Completion preview must not show the result heading, got ${JSON.stringify(envelopePreview)}`)
+      assert.ok(!envelopePreview.includes('View work'),`Completion preview must not show the task link, got ${JSON.stringify(envelopePreview)}`)
+      // The unread marker is a soft round dot, not a squared black block.
+      const envelopeDot=envelopeRow.locator('[data-testid="unread-micro-dot"]')
+      assert.equal(await envelopeDot.count(),1,'Completed unread conversation must show the unread dot')
+      const dotStyle=await envelopeDot.evaluate(el=>{const s=getComputedStyle(el);return{radius:parseFloat(s.borderRadius),width:el.getBoundingClientRect().width}})
+      assert.ok(dotStyle.radius>=dotStyle.width/2-0.5,`Unread dot must render round, got border-radius ${dotStyle.radius}px for ${dotStyle.width}px width`)
+      // Only the title carries unread weight; the preview line stays normal.
+      const envelopeTitleWeight=await envelopeRow.locator('span.font-bold').first().evaluate(el=>getComputedStyle(el).fontWeight)
+      const envelopePreviewWeight=await envelopeRow.locator('p').last().evaluate(el=>getComputedStyle(el).fontWeight)
+      assert.ok(Number(envelopeTitleWeight)>=600,`Unread conversation title must stay bold, got ${envelopeTitleWeight}`)
+      assert.ok(Number(envelopePreviewWeight)<600,`Unread preview line must stay normal weight, got ${envelopePreviewWeight}`)
       await page.waitForTimeout(300)
       await page.screenshot({path:path.join(output,'inbox-mobile-tabs-done-390.png')})
       // A chat with no tasks becomes Done from the row status control.
@@ -596,7 +620,22 @@ try{
     assert.equal(navItems[2].testId, 'bottom-nav-studio', 'Slot 3 must be New work (+)')
     assert.equal(navItems[3].testId, 'bottom-nav-contacts', 'Slot 4 must be Contacts')
     assert.equal(navItems[4].testId, 'bottom-nav-settings', 'Slot 5 must be Settings')
-    assert.deepEqual(navItems.map(i => i.label), ['Inbox', 'Project', 'New work', 'Kontak', 'Pengaturan'], 'Mobile bottom nav labels must be consistent in Indonesian')
+    assert.deepEqual(navItems.map(i => i.label), ['Inbox', 'Project', 'Kerja baru', 'Kontak', 'Pengaturan'], 'Mobile bottom nav labels must be consistent in Indonesian')
+    // Every label must sit on the same baseline: the plus pillar used to use a
+    // taller icon slot, which lifted its text above the other four.
+    const labelTops = await page.$$eval('.bottom-navigation > button', els =>
+      els.map(el => {
+        const label = el.querySelector('span.truncate')
+        return label ? label.getBoundingClientRect().top : null
+      })
+    )
+    const measuredTops = labelTops.filter(top => top !== null)
+    assert.equal(measuredTops.length, 5, `Every bottom nav pillar must render a text label, got ${JSON.stringify(labelTops)}`)
+    const labelSpread = Math.max(...measuredTops) - Math.min(...measuredTops)
+    assert.ok(labelSpread <= 0.5, `Bottom nav labels must share one baseline; spread was ${labelSpread}px (${JSON.stringify(measuredTops)})`)
+    // The plus pillar keeps its circular accent while matching the shared slot.
+    const accentHeight = await bottomNav.locator('[data-testid="bottom-nav-studio"] [data-action-trigger="true"]').evaluate(el => el.getBoundingClientRect().height)
+    assert.ok(accentHeight >= 24 && accentHeight <= 30, `New work accent must match the 28px icon slot, got ${accentHeight}px`)
     assert.ok(navItems[0].x < navItems[1].x, 'Inbox must be before Projects')
     assert.ok(navItems[1].x < navItems[2].x, 'Projects must be before New work (+)')
     assert.ok(navItems[2].x < navItems[3].x, 'New work (+) must be before Contacts')
@@ -645,6 +684,13 @@ try{
     assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("KI")').count()>=1,'Desktop done must display KI monogram')
     const desktopSysNotice = desktopList.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').first()
     assert.equal(await desktopSysNotice.locator('[data-testid="unread-micro-dot"]').count(),0,'Desktop system notice contact must not have unread micro dot')
+    const desktopEnvelope=desktopList.locator('[data-testid="conversation-item"]:has-text("Rapikan Penanda Unread dan Navigasi Bawah")').first()
+    await desktopEnvelope.waitFor({state:'visible'})
+    const desktopEnvelopePreview=(await desktopEnvelope.locator('p').last().innerText()).trim()
+    assert.ok(desktopEnvelopePreview.includes('Penanda belum dibaca kini titik bulat halus'),`Desktop completion preview must surface the real result, got ${JSON.stringify(desktopEnvelopePreview)}`)
+    assert.ok(!/Pekerjaan (?:telah|sudah) selesai/.test(desktopEnvelopePreview),`Desktop completion preview must not leak the generic completion opener, got ${JSON.stringify(desktopEnvelopePreview)}`)
+    const desktopDotStyle=await desktopEnvelope.locator('[data-testid="unread-micro-dot"]').evaluate(el=>{const s=getComputedStyle(el);return{radius:parseFloat(s.borderRadius),width:el.getBoundingClientRect().width}})
+    assert.ok(desktopDotStyle.radius>=desktopDotStyle.width/2-0.5,`Desktop unread dot must render round, got ${desktopDotStyle.radius}px for ${desktopDotStyle.width}px`)
     await page.waitForTimeout(300)
     await page.screenshot({path:path.join(output,`inbox-desktop-tabs-done-${width}.png`)})
     assert.equal(await desktopNav.locator('[data-testid="inbox-unread-badge-rail"]').count(), 0, 'Desktop navigation rail must have no unread badge for system notices')

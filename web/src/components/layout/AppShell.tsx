@@ -552,7 +552,7 @@ export function AppShell({
                 data-action-trigger="true"
                 data-testid="bottom-nav-studio-accent"
                 className={cn(
-                  'action-trigger-circle flex h-8 w-8 items-center justify-center rounded-full transition-colors',
+                  'action-trigger-circle flex h-7 w-7 items-center justify-center rounded-full transition-colors',
                   currentTab === 'studio'
                     ? 'bg-primary/20 text-primary shadow-xs'
                     : 'bg-primary/10 text-primary hover:bg-primary/15',

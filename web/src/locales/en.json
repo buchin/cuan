@@ -394,6 +394,7 @@
   "A task was canceled; other results are in review.": "A task was canceled; other results are in review.",
   "Remaining work completed; some tasks were canceled.": "Remaining work completed; some tasks were canceled.",
   "Work completed and verified.": "Work completed and verified.",
+  "Completed": "Completed",
   "Work canceled. Saved work is still available.": "Work canceled. Saved work is still available.",
   "Review passed. Open the conversation for details.": "Review passed. Open the conversation for details.",
   "{{count}} needs attention": "{{count}} needs attention",

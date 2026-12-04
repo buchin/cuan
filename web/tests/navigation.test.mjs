@@ -178,6 +178,6 @@ test('Mobile bottom navigation labels use t() and Indonesian translations match 
   assert.equal(idJson['Projects'], 'Project')
   assert.equal(idJson['Contacts'], 'Kontak')
   assert.equal(idJson['Settings'], 'Pengaturan')
-  assert.equal(idJson['New work'], 'New work')
+  assert.equal(idJson['New work'], 'Kerja baru')
   assert.equal(idJson['Inbox'], 'Inbox')
 })
