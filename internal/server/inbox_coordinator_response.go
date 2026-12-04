@@ -478,45 +478,124 @@ func sanitizeReplyText(text string) string {
 	return strings.TrimSpace(text)
 }
 
-// claimsTaskDelegatedWithoutAction reports whether the reply itself asserts
-// that work was handed off. It is deliberately about the assistant's own
-// statement: the caller decides whether that assertion is backed by a stored
-// task. A sentence that only asks about delegation is a question, not a claim.
-func claimsTaskDelegatedWithoutAction(reply string) bool {
-	markers := []string{
-		"ane udah lempar",
-		"ane sudah lempar",
-		"sudah ane lempar",
-		"saya sudah lempar",
-		"ane lempar",
-		"saya lempar",
-		"aku lempar",
-		"sudah dilempar",
-		"lempar ke tim",
-		"ane bikin task",
-		"ane buatkan task",
-		"saya buatkan task",
-		"saya buat task",
-		"task sudah dibuat",
-		"task sudah saya buat",
-		"task sudah ane buat",
-		"sudah ane delegasikan",
-		"sudah saya delegasikan",
-		"ane delegasikan sekarang",
-		"saya delegasikan sekarang",
-		"i've delegated this",
-		"i have delegated this",
-		"i'm creating the task now",
+// Delegation-claim vocabulary, expressed as word roots rather than full
+// sentences. Indonesian inflects a root many ways (lempar/melempar/dilempar/
+// lemparin), so a word is recognized when it contains a known root; that covers
+// inflections the application has never seen. Detection never establishes
+// execution: the caller decides backing from stored task state.
+var inboxHandoffRoots = []string{
+	"lempar", "serah", "terus", "delegasi", "delegat", "assign", "tugaskan", "alih",
+}
+
+var inboxHandoffRootsEn = []string{"hand", "handed", "handoff", "forward"}
+
+var inboxTaskCreationRoots = []string{"buat", "bikin", "create"}
+
+// inboxStartRoots only assert delegation when paired with an execution actor
+// and a completed/ongoing marker ("tim dev sudah mulai kerjakan"), so an honest
+// report about saved work stays conversation.
+var inboxStartRoots = []string{"mulai", "kerja", "garap", "jalan", "eksekusi", "tangani", "start", "work"}
+
+var inboxExecutionActors = map[string]bool{
+	"tim": true, "dev": true, "developer": true, "engineer": true, "runner": true,
+	"agent": true, "agen": true, "operasi": true, "team": true, "engineers": true,
+}
+
+// inboxClaimSkipWords mark sentences that are offers, questions, negations,
+// hypotheticals or future intentions rather than an assertion that work was
+// already handed off.
+var inboxClaimSkipWords = map[string]bool{
+	"mau": true, "apakah": true, "boleh": true, "bolehkah": true, "ingin": true,
+	"perlu": true, "kalau": true, "jika": true, "sebelum": true, "belum": true,
+	"tidak": true, "tak": true, "gagal": true, "batal": true, "nanti": true,
+	"akan": true, "semoga": true, "mohon": true, "silakan": true, "tolong": true,
+	"nggak": true, "enggak": true, "gak": true, "ga": true, "bukan": true,
+	"jangan": true, "harus": true, "sebaiknya": true, "seharusnya": true,
+	"bisa": true, "dapat": true, "mungkin": true, "misalnya": true,
+	"should": true, "would": true, "could": true, "can": true, "may": true,
+	"will": true, "if": true, "not": true, "later": true, "must": true, "need": true,
+}
+
+func inboxClaimWords(text string) []string {
+	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9')
+	})
+}
+
+func inboxWordHasRoot(word string, roots []string) bool {
+	for _, root := range roots {
+		if strings.Contains(word, root) {
+			return true
+		}
 	}
-	for _, sentence := range strings.Split(strings.ReplaceAll(reply, "\n", " "), ".") {
-		clean := strings.ToLower(strings.TrimSpace(sentence))
-		if clean == "" || strings.HasSuffix(clean, "?") {
+	return false
+}
+
+// inboxReplyClaimsDelegation reports whether the assistant reply asserts that
+// work was handed off, a task was created, or execution has started. It reads
+// the assertion grammar (verb root plus actor/object/tense) and ignores
+// questions, offers, negations and hypotheticals. It says nothing about whether
+// the work exists; stored task state decides that separately.
+func inboxReplyClaimsDelegation(reply string) bool {
+	for _, raw := range strings.FieldsFunc(strings.ReplaceAll(reply, "\n", ". "), func(r rune) bool {
+		return r == '.' || r == '!' || r == '?' || r == ';'
+	}) {
+		sentence := strings.TrimSpace(raw)
+		if sentence == "" || strings.HasSuffix(strings.TrimSpace(raw), "?") {
 			continue
 		}
-		for _, marker := range markers {
-			if strings.Contains(clean, marker) {
-				return true
+		words := inboxClaimWords(sentence)
+		if len(words) == 0 {
+			continue
+		}
+		skip := false
+		for i, w := range words {
+			if !inboxClaimSkipWords[w] {
+				continue
 			}
+			// "belum"/"tidak"/"tidak ada" anywhere means no claim; offer and
+			// question words near the start change the speech act.
+			if i < 6 || w == "belum" || w == "tidak" || w == "tak" || w == "gagal" || w == "batal" {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		handoff, creation, start, actor, task, completed, ongoing := false, false, false, false, false, false, false
+		for _, w := range words {
+			switch {
+			case inboxWordHasRoot(w, inboxHandoffRoots) || inboxWordHasRoot(w, inboxHandoffRootsEn):
+				handoff = true
+			case inboxWordHasRoot(w, inboxTaskCreationRoots):
+				creation = true
+			case inboxWordHasRoot(w, inboxStartRoots):
+				start = true
+			}
+			if inboxExecutionActors[w] {
+				actor = true
+			}
+			if w == "task" || w == "tugas" || w == "kerjaan" || w == "pekerjaan" {
+				task = true
+			}
+			if w == "sudah" || w == "udah" || w == "telah" || w == "dah" {
+				completed = true
+			}
+			if w == "sedang" || w == "sekarang" || w == "lagi" || w == "langsung" || w == "kini" {
+				ongoing = true
+			}
+		}
+		if handoff && (actor || task || completed) {
+			return true
+		}
+		if creation && task {
+			return true
+		}
+		// A start verb alone is descriptive; it claims delegation only with a
+		// completed/ongoing marker ("tim dev sudah mulai kerjakan").
+		if start && actor && (completed || ongoing) {
+			return true
 		}
 	}
 	return false
@@ -703,7 +782,7 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 				}
 			}
 
-			if isExplicitChoicePrompt(textReply) || claimsTaskDelegatedWithoutAction(textReply) {
+			if isExplicitChoicePrompt(textReply) || inboxReplyClaimsDelegation(textReply) {
 				return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 			}
 			if isConfirmationQuestion(textReply) {
@@ -734,7 +813,7 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 							if analysisRecovery {
 								return extracted, ""
 							}
-							if isExplicitChoicePrompt(extracted) || claimsTaskDelegatedWithoutAction(extracted) {
+							if isExplicitChoicePrompt(extracted) || inboxReplyClaimsDelegation(extracted) {
 								return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 							}
 							if isConfirmationQuestion(extracted) {
@@ -776,7 +855,7 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 			}
 			return textReply, ""
 		}
-		if isExplicitChoicePrompt(textReply) || claimsTaskDelegatedWithoutAction(textReply) {
+		if isExplicitChoicePrompt(textReply) || inboxReplyClaimsDelegation(textReply) {
 			return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 		}
 		if isConfirmationQuestion(textReply) {

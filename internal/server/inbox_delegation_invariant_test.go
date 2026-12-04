@@ -214,6 +214,134 @@ func TestInboxDelegationClaimBackedByStoredTaskIsDelivered(t *testing.T) {
 	}
 }
 
+// The invariant is about stored state, not the model's phrasing. A delegation
+// claim expressed with wording outside any memorized sentence must be judged by
+// the same rule: no task was stored for this turn, so the claim cannot ship.
+func TestInboxDelegationClaimParaphrasesNeverShipWithoutStoredTask(t *testing.T) {
+	for _, claim := range []string{
+		"Sudah ane serahkan ke tim dev.",
+		"Sudah ane assign ke tim dev.",
+		"Oke, sudah ane teruskan ke tim dev ya, tunggu kabar.",
+		"Aman, tim dev sudah mulai kerjakan sekarang.",
+		"Siap, ane lempar ke tim dev sekarang: cek dulu filternya.",
+	} {
+		t.Run(claim, func(t *testing.T) {
+			s, ctx, room, ownerID := inboxInvariantFixture(t)
+			q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Kerjakan sekarang sesuai rencana tadi ya")
+
+			out := s.applyInboxDelegation(ctx, q, claim)
+			if !strings.Contains(out, "could not start the work") {
+				t.Fatalf("unbacked delegation claim shipped to the owner: %q", out)
+			}
+			for _, leaked := range []string{"tim dev", "tim operasi", "serahkan", "assign", "teruskan"} {
+				if strings.Contains(strings.ToLower(out), leaked) && !strings.Contains(strings.ToLower(out), "no task was stored") {
+					t.Fatalf("claim wording %q leaked in failure reply %q", leaked, out)
+				}
+			}
+			tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: room})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(tasks) != 0 {
+				t.Fatalf("no task may exist after a rejected claim, got %d", len(tasks))
+			}
+		})
+	}
+}
+
+// A persisted plan approval is the structural authorization. When it exists but
+// no task was stored, the turn failed regardless of how the reply is worded.
+func TestInboxDelegationRecordedApprovalWithoutStoredTaskFails(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	approval, _ := json.Marshal(attachmentMessage{Text: "Approved: Inbox tab row", Approval: &approvedInboxPlan{
+		MessageID: db.GenerateUUID(),
+		Plan:      inboxApprovalPlan{Title: "Inbox tab row", Description: "Remove the Semua filter from the Inbox tab row.", ProjectID: "p1"},
+	}})
+	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, attachmentEnvelope+string(approval))
+
+	out := s.applyInboxDelegation(ctx, q, "Baik, saya mulai kerjakan sekarang.")
+	if !strings.Contains(out, "could not start the work") {
+		t.Fatalf("a recorded approval with no stored task must fail, got %q", out)
+	}
+}
+
+// Ordinary conversation must not be mistaken for a delegation claim: offers,
+// questions, negations and future intentions are not assertions of handoff.
+func TestInboxDelegationConversationIsNotTreatedAsClaim(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Rencana ini sudah oke?")
+	for _, reply := range []string{
+		"Halo! Ada yang bisa saya bantu?",
+		"Mau ane lempar ke tim dev sekarang?",
+		"Belum ane serahkan ke tim dev, nunggu konfirmasi ente.",
+		"Kalau setuju, nanti ane assign ke tim dev.",
+		"Pekerjaan sebelumnya sudah selesai dan tidak ada yang perlu dikerjakan lagi.",
+	} {
+		out := s.applyInboxDelegation(ctx, q, reply)
+		if strings.Contains(out, "could not start the work") {
+			t.Fatalf("conversation wrongly rejected: %q -> %q", reply, out)
+		}
+	}
+}
+
+// The transport-recovery path must apply the same assertion grammar, so a
+// paraphrase salvaged from an invalid envelope cannot claim delegation.
+func TestCoordinatorRecoveryRejectsUnlistedDelegationClaim(t *testing.T) {
+	for _, reply := range []string{
+		"Sudah ane serahkan ke tim dev.",
+		"Sudah ane assign ke tim dev.",
+		"Aman, tim dev sudah mulai kerjakan sekarang.",
+	} {
+		if out, failure := recoverCoordinatorReply(reply, false); out != "" || failure == "" {
+			t.Fatalf("recovery shipped unbacked claim %q: out=%q failure=%q", reply, out, failure)
+		}
+	}
+}
+
+// The claim detector is a grammar over verb roots and actors, not a set of
+// memorized sentences, so inflections and paraphrases the application has never
+// stored must still be recognized. It only signals detection; stored state still
+// decides whether the claim is real.
+func TestInboxReplyClaimsDelegationGrammar(t *testing.T) {
+	claims := []string{
+		"Siap, ane lempar ke tim dev sekarang…",
+		"Sudah ane serahkan ke tim dev.",
+		"Sudah ane assign ke tim dev.",
+		"Oke, sudah ane teruskan ke tim dev ya, tunggu kabar.",
+		"Aman, tim dev sudah mulai kerjakan sekarang.",
+		"Sudah didelegasikan ke tim developer.",
+		"Tim operasi lagi garap sekarang.",
+		"Sudah dialihkan ke tim operasi.",
+		"Task sudah dibuat, tinggal nunggu runner.",
+		"Ane buat task-nya sekarang ya.",
+		"The task has been created and the team is on it.",
+		"I've delegated this to the engineering team.",
+		"Work is handed off to the runner.",
+	}
+	for _, reply := range claims {
+		if !inboxReplyClaimsDelegation(reply) {
+			t.Errorf("paraphrased claim not detected: %q", reply)
+		}
+	}
+	conversation := []string{
+		"Halo! Ada yang bisa saya bantu?",
+		"Mau ane lempar ke tim dev sekarang?",
+		"Belum ane serahkan ke tim dev, nunggu konfirmasi ente.",
+		"Kalau setuju, nanti ane assign ke tim dev.",
+		"Pekerjaan sebelumnya sudah selesai dan tidak ada yang perlu dikerjakan lagi.",
+		"Tim dev biasanya butuh dua hari untuk tugas seperti ini.",
+		"Rencananya tim dev akan mulai besok.",
+		"Apakah task ini perlu dibuatkan sekarang?",
+		"Saya tidak bisa lempar ini ke tim dev tanpa persetujuan.",
+		"Fitur ini sedang dalam perencanaan.",
+	}
+	for _, reply := range conversation {
+		if inboxReplyClaimsDelegation(reply) {
+			t.Errorf("conversation wrongly flagged as claim: %q", reply)
+		}
+	}
+}
+
 // Asking about delegation is a question, not a claim, and must not be turned
 // into a failure response.
 func TestInboxDelegationQuestionIsNotTreatedAsClaim(t *testing.T) {

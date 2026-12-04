@@ -155,12 +155,16 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		// then provably unbacked unless stored task state confirms it. Decide
 		// from that state, never from a phrase list of owner approvals.
 		if !inboxContentCarriesAction(content) {
-			if claimsTaskDelegatedWithoutAction(content) && !s.inboxClaimBackedByStoredTask(ctx, q, content) {
+			if inboxReplyClaimsDelegation(content) && !s.inboxClaimBackedByStoredTask(ctx, q, content) {
 				log.Printf("inbox delegation claim without stored task room=%s message=%s", q.RoomID, q.MessageID)
 				return fail("no task was stored for this instruction; please send the instruction again so the work can be created")
 			}
-			if s.inboxExecutionApprovalTurn(ctx, q) && !s.inboxTurnHasStoredTask(ctx, q) {
-				log.Printf("inbox delegation approval without action room=%s message=%s", q.RoomID, q.MessageID)
+			// A recorded plan approval is a durable authorization row, not a
+			// sentence: once the owner approved it, the work must exist. If the
+			// turn produced no task, that is a failed launch, whatever the reply
+			// says. This covers replies with no claim wording at all.
+			if s.inboxTurnIsRecordedApproval(ctx, q) && !s.inboxTurnHasStoredTask(ctx, q) {
+				log.Printf("inbox delegation approval without stored task room=%s message=%s", q.RoomID, q.MessageID)
 				return fail("no task was stored for this instruction; please send the instruction again so the work can be created")
 			}
 		}
@@ -680,8 +684,9 @@ func (s *Server) inboxTurnHasStoredTask(ctx context.Context, q db.InboxRequest) 
 }
 
 // inboxClaimBackedByStoredTask decides claim backing from the task store: a
-// claim is backed when this message owns a live task, or when the reply links a
-// task that actually exists in this room. Prose alone is never evidence.
+// claim is backed when this message owns a live task, when the reply links a
+// task that actually exists in this room, or when the room already holds a live
+// task the reply can legitimately be describing. Prose alone is never evidence.
 func (s *Server) inboxClaimBackedByStoredTask(ctx context.Context, q db.InboxRequest, content string) bool {
 	if s.inboxTurnHasStoredTask(ctx, q) {
 		return true
@@ -697,40 +702,41 @@ func (s *Server) inboxClaimBackedByStoredTask(ctx context.Context, q db.InboxReq
 			return true
 		}
 	}
+	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: q.RoomID})
+	if err != nil {
+		return false
+	}
+	for _, t := range tasks {
+		if t != nil && t.Status != task.TaskStatusCancelled {
+			return true
+		}
+	}
 	return false
 }
 
-// inboxExecutionApprovalTurn reports whether this request is an explicit owner
-// instruction to execute previously discussed work. It reads only the owner's
-// stored message, never the model's reply, so the no-claim-without-task
-// invariant does not depend on guessing reply wording.
-func (s *Server) inboxExecutionApprovalTurn(ctx context.Context, q db.InboxRequest) bool {
+// inboxTurnIsRecordedApproval reports whether this request is a saved plan
+// approval: the owner message carries the application's decision envelope, or
+// the request row is the durable receipt minted for that decision. Both are
+// structured records, so the invariant never depends on how the owner phrased
+// the approval.
+func (s *Server) inboxTurnIsRecordedApproval(ctx context.Context, q db.InboxRequest) bool {
 	if s.projectStudioRepo == nil || q.MessageID == "" {
 		return false
+	}
+	if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok && q.RoomID != "" {
+		if requests, err := store.ListInboxRequests(ctx, q.RoomID); err == nil {
+			for _, request := range requests {
+				if matchMessageID(request.MessageID, q.MessageID) && strings.HasPrefix(request.RequestID, "approve-plan:") {
+					return true
+				}
+			}
+		}
 	}
 	message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
 	if err != nil || message == nil || message.RoomID != q.RoomID || message.AuthorType != "user" {
 		return false
 	}
-	if decodeInboxPlanDecision(message.Content) != nil {
-		// Button approvals carry a saved plan and have their own delegation path.
-		return false
-	}
-	text, _ := decodeAttachmentMessage(message.Content)
-	return isExecutionApprovalAffirmation(text)
-}
-
-// isExecutionApprovalAffirmation keeps pure acknowledgements ("oke", "siap",
-// "yes") as conversation while treating an unambiguous order to run work as an
-// execution approval.
-func isExecutionApprovalAffirmation(text string) bool {
-	clean := strings.ToLower(strings.TrimSpace(text))
-	clean = strings.Trim(clean, ".!?,:;")
-	switch clean {
-	case "oke", "ok", "siap", "yes", "go":
-		return false
-	}
-	return isApprovalAffirmation(clean)
+	return decodeApprovedInboxPlan(message.Content) != nil
 }
 
 // inboxContentCarriesAction reports whether the reply already carries a
