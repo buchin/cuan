@@ -164,6 +164,27 @@ func workspaceComparisonBase(ws *git.TaskWorkspace, fallback string) string {
 	return fallback
 }
 
+// retainedTaskCheckpoint returns the commit a previous attempt left on this task
+// branch, or "" when the branch holds nothing beyond the pinned project baseline.
+//
+// A retry used to be told only that "a resumed task may have older commits", so
+// it re-implemented the approved change from scratch and the earlier commit was
+// dropped (be4075e3 became unreachable while bf492263 re-landed the same
+// diffstat). Naming the exact commit lets the retry verify and publish it.
+func (r *Runner) retainedTaskCheckpoint(ctx context.Context, ws *git.TaskWorkspace) string {
+	if r.gitClient == nil || ws == nil || ws.Path == "" {
+		return ""
+	}
+	head, err := r.gitClient.GetLatestCommitSHA(ctx, ws.Path)
+	if err != nil || !git.IsCommitHash(head) {
+		return ""
+	}
+	if head == workspaceComparisonBase(ws, "") {
+		return ""
+	}
+	return head
+}
+
 func (r *Runner) detectRepoCodeChanges(ctx context.Context, ws *git.TaskWorkspace, defaultBranch string) (bool, string, error) {
 	if ws == nil || r.gitClient == nil || ws.Path == "" {
 		return false, "", nil
@@ -332,9 +353,25 @@ func (r *Runner) postExecutionGitFlow(ctx context.Context, ws *git.TaskWorkspace
 
 	// Publication uses the task capability and the owner's saved connection.
 	// Never import runner-host GitHub credentials into a Cuan user's work.
-	if claim.RepoOwner != "" && claim.RepoName != "" {
-		if err := r.publishTaskExecution(ctx, claim.TaskAgent, compReq, ws.BranchName); err != nil {
-			r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Task publication not confirmed: %v. Local commit is preserved.", err))
+	//
+	// A committed task branch that was not saved remotely is not a delivered
+	// result. Logging the failure while still reporting the attempt as succeeded
+	// hid the missing push from the coordinator, so the next attempt re-ran the
+	// whole implementation instead of resuming the retained commit. Report the
+	// exact reason and fail fast; the local commit stays available for recovery.
+	remotePublish := claim.RepoURL != "" && !git.IsLocalRepositoryURL(claim.RepoURL)
+	if compReq.CommitSHA != "" && remotePublish {
+		publishErr := error(nil)
+		switch {
+		case claim.RepoOwner == "" || claim.RepoName == "" || claim.TaskAgent == nil:
+			publishErr = fmt.Errorf("the bound task publication channel or registered project repository is unavailable")
+		default:
+			publishErr = r.publishTaskExecution(ctx, claim.TaskAgent, compReq, ws.BranchName)
+		}
+		if publishErr != nil {
+			compReq.Status = task.AttemptStatusFailed
+			compReq.ErrorMessage = fmt.Sprintf("Task branch publication was not confirmed: %v. Local commit %s on branch %s is preserved; resume publication of that commit instead of repeating the implementation.", publishErr, compReq.CommitSHA, ws.BranchName)
+			r.streamLogLine(ctx, att.ID, "system", compReq.ErrorMessage)
 		} else {
 			r.streamLogLine(ctx, att.ID, "system", "Task branch saved through the project's GitHub connection.")
 		}

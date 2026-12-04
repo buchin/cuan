@@ -27,6 +27,17 @@ type ptyDiagnosticCollector struct {
 	redrawRaw   string
 	redrawSince time.Time
 	progress    bool
+	// now is the hold clock. Content tests that replay a fixed transcript must
+	// not depend on how long the host takes to process it: on a loaded machine a
+	// long feed outlived the hold window and the same sentence was emitted twice.
+	now func() time.Time
+}
+
+func (c *ptyDiagnosticCollector) clock() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
 }
 
 // animatedStatus reports whether a cleaned line is only a provider progress
@@ -173,9 +184,9 @@ func (c *ptyDiagnosticCollector) keep(raw string) string {
 				c.redrawText, c.redrawRaw = clean, raw
 			}
 			if c.redrawSince.IsZero() {
-				c.redrawSince = time.Now()
+				c.redrawSince = c.clock()
 			}
-			if time.Since(c.redrawSince) < maxPTYRedrawHold {
+			if c.clock().Sub(c.redrawSince) < maxPTYRedrawHold {
 				return ""
 			}
 			// The group has been animating long enough to stay useful on its own.
