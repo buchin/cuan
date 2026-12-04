@@ -14,6 +14,8 @@ export interface ChatContact {
   contact_id?: string
   agent_id?: string
   agent_name?: string
+  project_id?: string
+  project_name?: string
   id: string
   type: 'agent' | 'customer'
   name: string

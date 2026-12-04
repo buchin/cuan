@@ -303,6 +303,39 @@ func (s *Server) notificationChatCandidatesMemory(ctx context.Context, owner str
 	}
 	return items, nil
 }
+
+// notificationItemsFingerprint captures the persisted, user-visible state of the
+// notification list so a no-op poll can skip the durable preferences write.
+func notificationItemsFingerprint(items []ownerNotification) string {
+	var b strings.Builder
+	for _, item := range items {
+		b.WriteString(item.ID)
+		b.WriteByte(0)
+		b.WriteString(item.Status)
+		b.WriteByte(0)
+		b.WriteString(item.Title)
+		b.WriteByte(0)
+		b.WriteString(item.Context)
+		b.WriteByte(0)
+		b.WriteString(item.Href)
+		b.WriteByte(0)
+		b.WriteString(item.Summary)
+		b.WriteByte(0)
+		if item.Read {
+			b.WriteByte('1')
+		} else {
+			b.WriteByte('0')
+		}
+		if item.Resolved {
+			b.WriteByte('1')
+		} else {
+			b.WriteByte('0')
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
 func mergeNotifications(p *ownerPreferences, items []ownerNotification, snapshots ...map[string]notificationTaskState) {
 	index := map[string]int{}
 	for i, item := range p.Items {
@@ -370,7 +403,9 @@ func (s *Server) handleNotifications(w http.ResponseWriter, r *http.Request) {
 		respondJSONError(w, 503, "Could not load notifications. Try again.")
 		return
 	}
+	before := notificationItemsFingerprint(p.Items)
 	mergeNotifications(&p, items, states)
+	changed := notificationItemsFingerprint(p.Items) != before
 	if r.Method == "PATCH" {
 		var req struct {
 			IDs []string `json:"ids"`
@@ -381,19 +416,26 @@ func (s *Server) handleNotifications(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for i := range p.Items {
-			if req.All {
+			if req.All && !p.Items[i].Read {
 				p.Items[i].Read = true
+				changed = true
 			}
 			for _, id := range req.IDs {
-				if id == p.Items[i].ID {
+				if id == p.Items[i].ID && !p.Items[i].Read {
 					p.Items[i].Read = true
+					changed = true
 				}
 			}
 		}
 	}
-	if err = writeOwnerPreferences(owner, p); err != nil {
-		respondJSONError(w, 503, "Could not save notification state. Try again.")
-		return
+	// A plain poll that produced no merge and no read-state change must not
+	// rewrite (and fsync) the preferences file: notification polling is a hot
+	// path and the durable write dominated its latency.
+	if changed {
+		if err = writeOwnerPreferences(owner, p); err != nil {
+			respondJSONError(w, 503, "Could not save notification state. Try again.")
+			return
+		}
 	}
 	respondJSON(w, 200, map[string]any{"items": p.Items})
 }

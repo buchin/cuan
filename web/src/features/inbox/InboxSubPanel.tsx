@@ -502,6 +502,17 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
             "text-sm line-clamp-1 leading-normal",
             unread > 0 ? "font-bold text-foreground/90 dark:text-zinc-200" : "font-normal text-muted-foreground dark:text-zinc-400"
           )}>
+            {contact.project_name && (
+              <>
+                <span
+                  data-testid="conversation-project-name"
+                  className="inline-block max-w-[45%] truncate align-bottom font-normal text-muted-foreground/70 dark:text-zinc-500"
+                >
+                  {contact.project_name}
+                </span>
+                <span className="font-normal text-muted-foreground/50 dark:text-zinc-600" aria-hidden="true">{' · '}</span>
+              </>
+            )}
             {conversationPreview(contact.last_message, contact, t)}
           </p>
 
@@ -658,9 +669,10 @@ export function InboxSubPanel({
       const preview = conversationPreview(c.last_message, c, t).toLowerCase()
       const matchMsg = (c.last_message || '').toLowerCase().includes(q) || preview.includes(q)
       const matchProduct = (c.product || '').toLowerCase().includes(q)
+      const matchProject = (c.project_name || '').toLowerCase().includes(q)
       const matchUrl = (c.current_url || '').toLowerCase().includes(q)
       const matchPage = (c.page_title || '').toLowerCase().includes(q)
-      return matchName || matchMsg || matchProduct || matchUrl || matchPage
+      return matchName || matchMsg || matchProduct || matchProject || matchUrl || matchPage
     }
     return true
   })

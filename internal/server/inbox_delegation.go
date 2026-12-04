@@ -668,16 +668,34 @@ func delegationMessageID(key string) string {
 // notifications; the dispatcher never restarts a terminal attempt.
 type inboxDeliveryDiagnosticKey struct{}
 
+// inboxLegacyAuditInterval bounds the historical-acceptance repair sweeps to one
+// pass per interval. They repair already-recorded task history and have
+// candidates that never converge, so running them on the 5s delivery tick
+// re-reads the same rows indefinitely and starves live delivery.
+const inboxLegacyAuditInterval = 60
+
+func (s *Server) inboxLegacyAuditDue(now int64) bool {
+	due := s.inboxLegacyAuditNext.Load()
+	if due > now {
+		return false
+	}
+	return s.inboxLegacyAuditNext.CompareAndSwap(due, now+inboxLegacyAuditInterval)
+}
+
 func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 	if !s.executesInbox() || s.taskSvc == nil || s.projectStudioRepo == nil {
 		return
 	}
 	// Single-flight guard: overlap between watchdog and kickInboxTaskUpdates
-	// multiplies expensive Git publication checks under load.
-	if !s.inboxDeliveryMu.TryLock() {
+	// multiplies expensive Git publication checks under load. The in-process
+	// mutex only covers one server; every live worker generation (including a
+	// stale one left running across deploys) otherwise runs its own copy of
+	// this scan. A database advisory lock bounds the whole cluster to one scan.
+	release, ok := s.acquireInboxDeliveryLease(ctx)
+	if !ok {
 		return
 	}
-	defer s.inboxDeliveryMu.Unlock()
+	defer release()
 	started := time.Now()
 	stage, currentTask := "scope_audit", ""
 	candidates, examined := 0, 0
@@ -695,12 +713,19 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 	s.reconcileLegacyScopeAcceptances(ctx)
 	stage = "phase_handoffs"
 	s.recoverPhaseHandoffs(ctx)
-	stage = "operational_audit"
-	s.reconcileOperationalAcceptances(ctx)
-	stage = "visual_audit"
-	s.reconcileVisualAcceptances(ctx)
-	stage = "publication_audit"
-	s.reconcileLegacyPublicationAcceptances(ctx)
+	// These re-evaluate already-recorded task history under a corrected policy,
+	// not live work. Their candidates do not converge (e.g. 184 visual-audit
+	// rows, 50 re-fetched per pass via GetTaskDetail), so running them on the 5s
+	// delivery tick re-reads the same rows forever and starves live delivery.
+	// Bound them to the same cadence the scope audit already uses.
+	if s.inboxLegacyAuditDue(time.Now().Unix()) {
+		stage = "operational_audit"
+		s.reconcileOperationalAcceptances(ctx)
+		stage = "visual_audit"
+		s.reconcileVisualAcceptances(ctx)
+		stage = "publication_audit"
+		s.reconcileLegacyPublicationAcceptances(ctx)
+	}
 	stage = "customer_replies"
 	s.queueAcceptedCustomerReplies(ctx)
 	stage = "candidate_discovery"

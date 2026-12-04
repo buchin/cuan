@@ -100,6 +100,16 @@ func (r *taskOutputRecorder) save(lines []string) {
 	logs := []task.LogRecord{}
 	for _, line := range lines {
 		line = agent.MaskSecrets(line, r.secrets)
+		// Terminals write escape frames by the thousand. Persisting them raw put
+		// OSC titles and CSI frames into the task log — production attempt
+		// att_37b62e3f still began with "\x1b]0;⌘ Command Code · …" after the
+		// runner collector was fixed, because this recorder never asked for the
+		// cleaned text at all.
+		if cleaned := strings.TrimSpace(task.CleanTerminalStatusLine(line)); cleaned != "" {
+			line = cleaned
+		} else if strings.ContainsAny(line, "\x1b\x07") {
+			continue
+		}
 		logs = append(logs, task.LogRecord{AttemptID: r.attemptID, Stream: "stdout", Line: line, LoggedAt: time.Now().UTC()})
 	}
 	if len(logs) == 0 {

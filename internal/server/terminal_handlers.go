@@ -185,7 +185,10 @@ func (s *Server) handleTaskTerminalWebSocket(w http.ResponseWriter, r *http.Requ
 			respondJSONError(w, http.StatusGone, "Terminal session has ended")
 			return
 		}
-		sessionKey := terminal.ProjectSessionKey(targetProjID)
+		// Each dedicated "Terminal ·" task drives its own PTY. Sharing one
+		// project-wide session meant two differently titled task terminals wrote
+		// to the same shell.
+		sessionKey := terminal.ProjectSessionKey(targetProjID, taskID)
 		if s.terminalManager != nil {
 			s.terminalManager.RegisterTaskAlias(taskID, sessionKey)
 		}
@@ -513,7 +516,13 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	sessionKey := terminal.ProjectSessionKey(proj.ID)
+	// A dedicated "Terminal ·" task scopes the session to itself; the plain
+	// project terminal keeps the project-wide key.
+	ownerTaskID := terminal.OwnerTaskFromSessionKey(r.URL.Query().Get("task_id"))
+	if strings.HasPrefix(ownerTaskID, "project-term-") {
+		ownerTaskID = ""
+	}
+	sessionKey := terminal.ProjectSessionKey(proj.ID, ownerTaskID)
 
 	// A project terminal is persistent and bound to the brain that started it.
 	// Opening it for a different brain must replace the session instead of
@@ -548,12 +557,12 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 
 	// 2. A detached bridge started by another brain must also be replaced.
 	keepDetachedBridge := !projectSessionNeedsReplace
-	if terminal.ProjectSocketExists(proj.ID) && !keepDetachedBridge {
+	if terminal.ProjectSocketExists(proj.ID, ownerTaskID) && !keepDetachedBridge {
 		// A bridge left by a previous brain would keep answering for the old
 		// harness, so stop it before the requested brain takes over.
 		_ = terminal.TerminateProjectWorker(proj.ID)
 	}
-	if terminal.ProjectSocketExists(proj.ID) && keepDetachedBridge {
+	if terminal.ProjectSocketExists(proj.ID, ownerTaskID) && keepDetachedBridge {
 		// Also refresh the git askpass config file for socket-bridged sessions.
 		if ownerID != "" {
 			s.projectTerminalGitEnv(r, proj.ID, ownerID)
@@ -631,10 +640,11 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 
 	// 3. Try launching detached project terminal worker with SocketBridge
 	payload := terminal.ProjectWorkerPayload{
-		ProjectID: proj.ID,
-		WorkDir:   workDir,
-		Env:       env,
-		OwnerID:   ownerID,
+		ProjectID:   proj.ID,
+		OwnerTaskID: ownerTaskID,
+		WorkDir:     workDir,
+		Env:         env,
+		OwnerID:     ownerID,
 	}
 	if selectedBrain != nil {
 		payload.AccountID = selectedBrain.ID
@@ -648,7 +658,16 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 	if s.cfg != nil {
 		runnerBin = s.cfg.RunnerBinPath
 	}
-	if _, spawnErr := terminal.SpawnDetachedProjectWorker(payload, runnerBin); spawnErr == nil && terminal.ProjectSocketExists(proj.ID) {
+	// Every project terminal runs in a detached worker, so it survives a deploy.
+	// A task-scoped terminal keeps its own socket; the plain project terminal
+	// keeps the project-wide one.
+	//
+	// The scoped socket only appears when the running runner build passes
+	// owner_task_id through, so verify it did before attaching. Without that
+	// check an older runner published the project-wide socket instead and the task
+	// silently shared another task's shell; the worker also stayed behind as an
+	// orphan writing into the checkout, so it is stopped before falling back.
+	if _, spawnErr := terminal.SpawnDetachedProjectWorker(payload, runnerBin); spawnErr == nil && terminal.ProjectSocketExists(proj.ID, ownerTaskID) {
 		q := r.URL.Query()
 		q.Set("task_id", sessionKey)
 		q.Set("attach", "1")
@@ -656,10 +675,13 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 
 		s.terminalHandler.ProxySocketToWebSocket(w, r, sessionKey, nil)
 		return
+	} else if spawnErr == nil && ownerTaskID != "" {
+		_ = terminal.TerminateTaskScopedProjectWorker(proj.ID, ownerTaskID)
 	}
 
 	// 4. Fallback to in-process terminalManager if detached spawn failed (e.g. mock test harnesses)
-	sess, err := s.terminalManager.GetOrCreateProjectSession(context.WithoutCancel(r.Context()), proj.ID, workDir, "", 80, 24, env...)
+	sessCtx := terminal.WithProjectOwnerTask(context.WithoutCancel(r.Context()), ownerTaskID)
+	sess, err := s.terminalManager.GetOrCreateProjectSession(sessCtx, proj.ID, workDir, "", 80, 24, env...)
 	if err != nil {
 		respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("failed to start project terminal: %v", err))
 		return
@@ -731,14 +753,18 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 			}
 		}
 	}
-	if sessSummary == nil && terminal.ProjectSocketExists(proj.ID) {
+	ownerTaskID := terminal.OwnerTaskFromSessionKey(r.URL.Query().Get("task_id"))
+	if strings.HasPrefix(ownerTaskID, "project-term-") {
+		ownerTaskID = ""
+	}
+	if sessSummary == nil && terminal.ProjectSocketExists(proj.ID, ownerTaskID) {
 		activeWorkDir := terminal.ReadProjectWorkerWorkDir(proj.ID)
 		if activeWorkDir == "" {
 			activeWorkDir = workDir
 		}
 		sessSummary = map[string]interface{}{
 			"active":     true,
-			"session_id": terminal.ProjectSessionKey(proj.ID),
+			"session_id": terminal.ProjectSessionKey(proj.ID, ownerTaskID),
 			"work_dir":   activeWorkDir,
 		}
 	}

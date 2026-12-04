@@ -24,7 +24,10 @@ import (
 
 // ProjectWorkerPayload contains all parameters needed to initialize a detached project terminal session.
 type ProjectWorkerPayload struct {
-	ProjectID    string   `json:"project_id"`
+	ProjectID string `json:"project_id"`
+	// OwnerTaskID scopes this worker to one dedicated "Terminal ·" task. Empty
+	// keeps the legacy project-wide shell.
+	OwnerTaskID  string   `json:"owner_task_id,omitempty"`
 	WorkDir      string   `json:"work_dir"`
 	Shell        string   `json:"shell,omitempty"`
 	Cols         uint16   `json:"cols,omitempty"`
@@ -145,14 +148,16 @@ func ReadProjectWorkerWorkDir(projectID string) string {
 	return ""
 }
 
-// ProjectSocketPath returns the standard Unix domain socket path for a project terminal session.
-func ProjectSocketPath(projectID string) string {
-	return SocketPath(ProjectSessionKey(projectID))
+// ProjectSocketPath returns the standard Unix domain socket path for a project
+// terminal session. ownerTaskID scopes it to one dedicated "Terminal ·" task.
+func ProjectSocketPath(projectID string, ownerTaskID ...string) string {
+	return SocketPath(ProjectSessionKey(projectID, ownerTaskID...))
 }
 
-// ProjectSocketExists checks whether an active Unix domain socket bridge exists for the project terminal.
-func ProjectSocketExists(projectID string) bool {
-	return SocketExists(ProjectSessionKey(projectID))
+// ProjectSocketExists checks whether an active Unix domain socket bridge exists
+// for the project terminal (optionally scoped to one owner task).
+func ProjectSocketExists(projectID string, ownerTaskID ...string) bool {
+	return SocketExists(ProjectSessionKey(projectID, ownerTaskID...))
 }
 
 // RunProjectWorker executes the project shell inside a persistent PTY and serves it via SocketBridge.
@@ -162,8 +167,8 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 		return errors.New("project id is required")
 	}
 
-	sessionKey := ProjectSessionKey(projectID)
-	sockPath := ProjectSocketPath(projectID)
+	sessionKey := ProjectSessionKey(projectID, payload.OwnerTaskID)
+	sockPath := ProjectSocketPath(projectID, payload.OwnerTaskID)
 
 	// Clean up lingering socket file from previous run if any
 	_ = os.Remove(sockPath)
@@ -239,7 +244,9 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 	// Write worker metadata/PID
 	statusDir := filepath.Join(socketDir(), "cuan-workers")
 	_ = os.MkdirAll(statusDir, 0755)
-	safeID := safeSocketNameRegex.ReplaceAllString(strings.TrimPrefix(projectID, "project-term-"), "_")
+	// Name the pid file after the session key this worker serves, so a task-scoped
+	// worker and the project-wide one never overwrite each other's record.
+	safeID := safeSocketNameRegex.ReplaceAllString(sessionKey, "_")
 	pidFile := filepath.Join(statusDir, fmt.Sprintf("project_%s.pid", safeID))
 	_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0644)
 	defer os.Remove(pidFile)
@@ -413,16 +420,16 @@ func SpawnDetachedProjectWorker(payload ProjectWorkerPayload, customBin string) 
 	}()
 
 	// Wait for socket to become active
-	sockPath := ProjectSocketPath(payload.ProjectID)
+	sockPath := ProjectSocketPath(payload.ProjectID, payload.OwnerTaskID)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if ProjectSocketExists(payload.ProjectID) {
+		if ProjectSocketExists(payload.ProjectID, payload.OwnerTaskID) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	if !ProjectSocketExists(payload.ProjectID) {
+	if !ProjectSocketExists(payload.ProjectID, payload.OwnerTaskID) {
 		log.Printf("[ProjectWorker] Notice: socket %s not yet responsive after 3s", sockPath)
 	}
 
@@ -430,13 +437,41 @@ func SpawnDetachedProjectWorker(payload ProjectWorkerPayload, customBin string) 
 }
 
 // TerminateProjectWorker terminates the detached project worker process if running and removes its socket.
+// TerminateProjectWorker stops every terminal worker serving this project: the
+// project-wide one and each task-scoped one. Callers ask to "stop this project's
+// terminal", so leaving a scoped worker behind both leaks a process into the
+// checkout and keeps a socket that a later attach would wrongly trust.
 func TerminateProjectWorker(projectID string) error {
-	rawID := strings.TrimPrefix(strings.TrimSpace(projectID), "project-term-")
-	sessionKey := ProjectSessionKey(rawID)
+	if err := terminateScopedProjectWorker(ProjectSessionKey(projectID)); err != nil {
+		return err
+	}
+	prefix := safeSocketNameRegex.ReplaceAllString(ProjectSessionKey(projectID)+"--", "_")
+	if len(prefix) > 24 {
+		prefix = prefix[:24]
+	}
+	entries, err := os.ReadDir(socketDir())
+	if err != nil {
+		return nil
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "cuan-pty-") || !strings.HasSuffix(name, ".sock") || !strings.Contains(name, prefix) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(socketDir(), name))
+	}
+	return nil
+}
+
+// terminateScopedProjectWorker stops the worker serving exactly this session key.
+func terminateScopedProjectWorker(key string) error {
+	sessionKey := strings.TrimSpace(key)
 	sockPath := SocketPath(sessionKey)
 
 	statusDir := filepath.Join(socketDir(), "cuan-workers")
-	safeID := safeSocketNameRegex.ReplaceAllString(rawID, "_")
+	// The pid record is named after the session key the worker serves, which is
+	// unique per task; a project-wide and a task-scoped worker must not share it.
+	safeID := safeSocketNameRegex.ReplaceAllString(sessionKey, "_")
 	pidFile := filepath.Join(statusDir, fmt.Sprintf("project_%s.pid", safeID))
 	payloadFile := filepath.Join(statusDir, fmt.Sprintf("project-payload-%s.json", safeID))
 	if pidData, err := os.ReadFile(pidFile); err == nil {
@@ -450,10 +485,10 @@ func TerminateProjectWorker(projectID string) error {
 				}
 				caller = fmt.Sprintf("%s:%d (%s)", filepath.Base(file), line, fnName)
 			}
-			logFile := filepath.Join(statusDir, fmt.Sprintf("project-%s.log", safeID))
+			logFile := filepath.Join(statusDir, fmt.Sprintf("%s.log", safeID))
 			if lf, lErr := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); lErr == nil {
 				_, _ = fmt.Fprintf(lf, "%s [ProjectWorker] TerminateProjectWorker(%s) pid=%d called from %s\n",
-					time.Now().Format("2006/01/02 15:04:05"), rawID, pid, caller)
+					time.Now().Format("2006/01/02 15:04:05"), sessionKey, pid, caller)
 				_ = lf.Close()
 			}
 			if pid == os.Getpid() {
@@ -471,7 +506,7 @@ func TerminateProjectWorker(projectID string) error {
 	}
 
 	_ = os.Remove(payloadFile)
-	_ = os.Remove(projectWorkerMetaPath(rawID))
+	_ = os.Remove(projectWorkerMetaPath(sessionKey))
 	_ = os.Remove(sockPath)
 	return nil
 }
@@ -495,4 +530,27 @@ func ProjectWorkerLogTail(projectID string, maxLines int) []string {
 		lines = lines[len(lines)-maxLines:]
 	}
 	return lines
+}
+
+// TerminateTaskScopedProjectWorker stops the worker serving one dedicated
+// "Terminal ·" task, without disturbing the project-wide shell. Used when a
+// runner build does not honour owner_task_id and publishes the project-wide
+// socket instead: that worker would otherwise linger as an orphan.
+func TerminateTaskScopedProjectWorker(projectID, ownerTaskID string) error {
+	if strings.TrimSpace(projectID) == "" || strings.TrimSpace(ownerTaskID) == "" {
+		return nil
+	}
+	key := ProjectSessionKey(projectID, ownerTaskID)
+	statusDir := filepath.Join(socketDir(), "cuan-workers")
+	safeID := safeSocketNameRegex.ReplaceAllString(key, "_")
+	pidFile := filepath.Join(statusDir, safeID+".pid")
+	if data, err := os.ReadFile(pidFile); err == nil {
+		if pid, perr := strconv.Atoi(strings.TrimSpace(string(data))); perr == nil && pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGTERM)
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
+		_ = os.Remove(pidFile)
+	}
+	_ = os.Remove(SocketPath(key))
+	return nil
 }

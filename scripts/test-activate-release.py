@@ -384,4 +384,123 @@ class ReleaseLock(unittest.TestCase):
                     a.release_lock_timeout()
 
 
+class ActivationDirection(unittest.TestCase):
+    """A slower, older deployment must never overwrite a newer live release."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        work = self.base / 'work'
+        work.mkdir()
+        self.env = {'PATH': os.defpath, 'GIT_CONFIG_GLOBAL': '/dev/null', 'GIT_CONFIG_NOSYSTEM': '1',
+                    'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@example.com',
+                    'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@example.com'}
+        self.run_git(work, 'init', '--quiet')
+        self.forward = self.commit(work, 'forward')
+        self.back = self.commit(work, 'later')
+        # The guard proves ancestry against the registered native cache.
+        self.repo = self.base / 'data/projects/default/.git'
+        self.repo.parent.mkdir(parents=True)
+        self.run_git(work, 'clone', '--quiet', '--bare', str(work), str(self.repo))
+
+    def run_git(self, cwd, *args):
+        return subprocess.run(['git'] + list(args), cwd=str(cwd), env=self.env,
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    def commit(self, work, name):
+        (work / name).write_text(name)
+        self.run_git(work, 'add', name)
+        self.run_git(work, 'commit', '-q', '-m', name)
+        return self.run_git(work, 'rev-parse', 'HEAD')
+
+    def release(self, name, sha):
+        directory = self.base / 'releases' / name
+        directory.mkdir(parents=True)
+        (directory / 'release.json').write_text(json.dumps({'sha': sha}))
+        return directory
+
+    def test_forward_move_is_allowed(self):
+        a.assert_no_accidental_downgrade(self.release('old', self.forward), self.release('new', self.back), self.base)
+
+    def test_backward_move_is_refused_even_with_allow_divergent(self):
+        old = self.release('old', self.back)
+        target = self.release('new', self.forward)
+        with self.assertRaises(RuntimeError) as caught:
+            a.assert_no_accidental_downgrade(old, target, self.base, True)
+        self.assertIn('older release than the active one', str(caught.exception))
+
+    def test_backward_move_is_refused_without_allow_divergent(self):
+        old = self.release('old', self.back)
+        target = self.release('new', self.forward)
+        with self.assertRaises(RuntimeError):
+            a.assert_no_accidental_downgrade(old, target, self.base, False)
+
+    def test_divergent_history_needs_the_explicit_flag(self):
+        other = Path(self.tmp.name) / 'other'
+        other.mkdir()
+        self.run_git(other, 'init', '--quiet')
+        (other / 'x').write_text('x')
+        self.run_git(other, 'add', 'x')
+        self.run_git(other, 'commit', '-q', '-m', 'x')
+        divergent = self.run_git(other, 'rev-parse', 'HEAD')
+        # Fetch the divergent commit into the inspected repository so its
+        # ancestry can be proven there.
+        self.run_git(self.repo, 'fetch', '--quiet', '--no-tags', str(other), divergent)
+        old = self.release('old', self.back)
+        target = self.release('new', divergent)
+        with self.assertRaises(RuntimeError) as caught:
+            a.assert_no_accidental_downgrade(old, target, self.base, False)
+        self.assertIn('does not provably contain', str(caught.exception))
+        a.assert_no_accidental_downgrade(old, target, self.base, True)
+
+
+class HealthSchemaGate(unittest.TestCase):
+    """The readyz gate must accept a database that is ahead of the release."""
+
+    def setUp(self):
+        # main() assigns SCHEMA_COUNT as a module global; the gate reads it the
+        # same way when driven by an activation.
+        a.SCHEMA_COUNT = 52
+        self.addCleanup(lambda: a.__dict__.pop('SCHEMA_COUNT', None))
+
+    def check(self, migrations_count):
+        bodies = {
+            'healthz': json.dumps({'status': 'healthy', 'commit_sha': None}).encode(),
+            'readyz': json.dumps({'status': 'ready', 'database': 'connected',
+                                  'migrations_count': migrations_count}).encode(),
+        }
+
+        def fake_urlopen(url, timeout=None):
+            endpoint = url.rsplit('/', 1)[-1]
+            if endpoint in bodies:
+                return Response(bodies[endpoint])
+            if endpoint == 'tasks':
+                return Response(b'x')  # Compared against the fixture's index.html.
+            raise OSError('no static asset service in this test')
+
+        with patch.object(a.urllib.request, 'urlopen', fake_urlopen):
+            with tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                (base / 'current/web/dist').mkdir(parents=True)
+                (base / 'current/web/dist/index.html').write_text('x')
+                previous_base, previous_port = a.BASE, a.PORT
+                a.BASE, a.PORT = base, 8080
+                try:
+                    a.SCHEMA_COUNT = 52
+                    return a.healthy()
+                finally:
+                    a.BASE, a.PORT = previous_base, previous_port
+
+    def test_database_ahead_of_release_is_healthy(self):
+        # 000053 was applied by a release that is no longer retained while every
+        # retained release ships 52 migrations. Equality rolled every activation
+        # back; the database having more applied migrations is the forward-only
+        # contract, not a failure.
+        self.assertTrue(self.check(53))
+
+    def test_database_behind_release_is_unhealthy(self):
+        self.assertFalse(self.check(51))
+
+
 if __name__ == '__main__': unittest.main()
