@@ -68,7 +68,7 @@ func TestExecuteBrainTaskRunsCommandCodeHarness(t *testing.T) {
 	// "json" is CommandCode's NDJSON event stream. "text" prints one blob when
 	// the run ends, so a long attempt showed nothing in the task terminal until
 	// it finished; the stream is what lets the terminal stay live.
-	for _, required := range []string{" -p ", " --yolo ", " --output-format json ", " --no-session "} {
+	for _, required := range []string{" -p ", " --yolo ", " --max-turns 1000 ", " --output-format json ", " --no-session "} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("commandcode brain lost required flag %q: %v", required, args)
 		}

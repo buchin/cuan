@@ -82,7 +82,7 @@ func TestExecuteWithBrainsLeasesSubscriptionCommandCodeBrain(t *testing.T) {
 	// A CommandCode brain runs as a real terminal now: interactive, with the leased
 	// model pinned. Print mode (-p) is what made typing impossible, so it must be
 	// absent, and the account's model must be explicit rather than left to the CLI.
-	for _, required := range []string{" --yolo ", " --trust ", " -m deepseek/deepseek-v4.1-flash "} {
+	for _, required := range []string{" --yolo ", " --trust ", " --max-turns 1000 ", " -m deepseek/deepseek-v4.1-flash "} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("brain turn lost %q: %s", required, content)
 		}

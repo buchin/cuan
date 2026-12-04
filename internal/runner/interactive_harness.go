@@ -17,6 +17,10 @@ import (
 // The lease already chose the model this account may run (it passes over models
 // under quota cooldown), so pinning it here is not a guess — and a quota hit still
 // returns QUOTA_LIMITED, which the caller uses to fail over to the next route.
+//
+// The turn budget is explicit for the same reason as print mode: the CLI's own
+// default is small, so a long task stops mid-work once it runs out of turns
+// instead of finishing.
 func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir string) (ptyHarness, bool) {
 	if brain == nil {
 		return ptyHarness{}, false
@@ -28,7 +32,7 @@ func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir
 	if bin == "" {
 		return ptyHarness{}, false
 	}
-	args := []string{"--trust", "--yolo"}
+	args := []string{"--trust", "--yolo", "--max-turns", "1000"}
 	if model := strings.TrimSpace(brain.ExecutionModelID()); model != "" && model != "commandcode-default" && model != "default" {
 		args = append(args, "-m", model)
 	}

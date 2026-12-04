@@ -31,7 +31,7 @@ func TestInteractivePTYAcceptsTypedInput(t *testing.T) {
 		TaskID:      "zz-byok",
 		WorkDir:     t.TempDir(),
 		Shell:       cli,
-		Args:        []string{"--trust", "--yolo", "finish the task"},
+		Args:        []string{"--trust", "--yolo", "--max-turns", "1000", "finish the task"},
 		Env:         []string{"HOME=" + home, "TERM=xterm-256color"},
 		InitialCols: 100,
 		InitialRows: 30,

@@ -819,7 +819,11 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 		// NDJSON event stream: text_delta as the model writes, tool events as it
 		// acts, turn boundaries, and a final result line. Verified against
 		// commandcode 1.94.0.
-		args := []string{"-p", prompt, "--output-format", "json", "--no-session", "--trust", "--yolo", "--tools-all", "--add-dir", workingDir}
+		//
+		// The turn budget has to be explicit: without --max-turns the CLI runs
+		// with its own small default and stops mid-task when a job simply needs
+		// more steps, which looks like the harness gave up rather than finished.
+		args := []string{"-p", prompt, "--output-format", "json", "--no-session", "--trust", "--yolo", "--max-turns", "1000", "--tools-all", "--add-dir", workingDir}
 		if model := brain.ExecutionModelID(); model != "" && model != "commandcode-default" && model != "default" {
 			args = append(args, "-m", model)
 		}

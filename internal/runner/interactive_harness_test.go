@@ -51,7 +51,7 @@ func TestInteractiveHarnessArgsAreInteractiveNotPrint(t *testing.T) {
 			t.Fatalf("an interactive run must not use print mode (%q): %q", forbidden, joined)
 		}
 	}
-	for _, required := range []string{" --yolo ", " --trust ", " --add-dir /workspace ", " finish the task "} {
+	for _, required := range []string{" --yolo ", " --trust ", " --max-turns 1000 ", " --add-dir /workspace ", " finish the task "} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("interactive args lost %q: %q", required, joined)
 		}
