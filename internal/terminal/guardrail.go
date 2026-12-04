@@ -39,7 +39,38 @@ func GetTerminalMaxRSSMB() int {
 	return DefaultMaxRSSMB
 }
 
-// GetProcessRSS returns the resident set size (in bytes) and command name for a given PID.
+// GetProcessStartTime returns the kernel start time (in clock ticks since boot)
+// of a process, or an error if it does not exist. Two reads that agree identify
+// the same process instance; a difference means the PID was reused by a new
+// process. Callers use this to avoid signalling a recycled PID's group.
+func GetProcessStartTime(pid int) (uint64, error) {
+	if pid <= 0 {
+		return 0, fmt.Errorf("invalid pid %d", pid)
+	}
+	if runtime.GOOS != "linux" {
+		// Without a portable identity we cannot prove reuse; report an error so
+		// callers fall back to a plain liveness check.
+		return 0, fmt.Errorf("process start time is unavailable on %s", runtime.GOOS)
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, err
+	}
+	// Fields after the parenthesised comm are space-separated; starttime is the
+	// 22nd field overall (1-indexed), i.e. index 19 after "comm) state ...".
+	stat := string(data)
+	close := strings.LastIndexByte(stat, ')')
+	if close < 0 {
+		return 0, fmt.Errorf("malformed stat for pid %d", pid)
+	}
+	rest := strings.Fields(stat[close+1:])
+	if len(rest) < 20 {
+		return 0, fmt.Errorf("malformed stat for pid %d", pid)
+	}
+	// rest[0] is state (field 3); starttime is field 22 => rest[19].
+	return strconv.ParseUint(rest[19], 10, 64)
+}
+
 func GetProcessRSS(pid int) (uint64, string, error) {
 	if pid <= 0 {
 		return 0, "", fmt.Errorf("invalid pid %d", pid)

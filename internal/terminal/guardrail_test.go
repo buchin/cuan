@@ -31,6 +31,20 @@ func (s *safeBuffer) String() string {
 	return s.buf.String()
 }
 
+func TestGetProcessStartTimeStableAndRejectsMissing(t *testing.T) {
+	first, err := GetProcessStartTime(os.Getpid())
+	if err != nil {
+		t.Fatalf("start time for self failed: %v", err)
+	}
+	second, err := GetProcessStartTime(os.Getpid())
+	if err != nil || first != second {
+		t.Fatalf("start time must be stable for one process: %d/%d err=%v", first, second, err)
+	}
+	if _, err := GetProcessStartTime(0); err == nil {
+		t.Fatal("expected an error for pid 0")
+	}
+}
+
 func TestGetTerminalMaxRSSMB(t *testing.T) {
 	// Default
 	t.Setenv("CUAN_TERMINAL_MAX_RSS_MB", "")

@@ -152,12 +152,25 @@ func stopProcessGroup(pid int) {
 	if pid <= 0 {
 		return
 	}
+	// Record this process instance's kernel start time. The delayed SIGKILL
+	// below must only fire if the same process still owns this PID: after the
+	// graceful SIGTERM the leader is often reaped within 3s, and the kernel can
+	// hand the freed PID to an unrelated process. A bare liveness check (kill 0)
+	// then succeeds on that stranger and -pid SIGKILLs its whole group, which in
+	// the test suite tore down parallel tests (the 8 MB guardrail helper killing
+	// runner.test). A different start time means the PID was reused, so we skip.
+	startTime, startErr := terminal.GetProcessStartTime(pid)
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	go func() {
 		time.Sleep(3 * time.Second)
-		if err := syscall.Kill(pid, 0); err == nil || err == syscall.EPERM {
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		if startErr == nil {
+			if current, err := terminal.GetProcessStartTime(pid); err != nil || current != startTime {
+				return
+			}
+		} else if err := syscall.Kill(pid, 0); err != nil && err != syscall.EPERM {
+			return
 		}
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
 	}()
 }
 
