@@ -266,15 +266,16 @@ func SpawnPTY(ctx context.Context, cfg PTYConfig) (*PTYProcess, error) {
 		waitDone: make(chan struct{}),
 	}
 
-	// Asynchronously wait for the process to exit to avoid zombie processes
+	// Asynchronously wait for the process to exit to avoid zombie processes.
+	//
+	// Do NOT close the master descriptor or mark the process closed here. The
+	// kernel still holds the child's final output in the PTY buffer when it
+	// reaps; closing the master fd at that instant discards bytes a reader has
+	// not drained yet, which surfaced as an intermittently empty transcript
+	// (a finished run reported as if it produced no work). Leave the descriptor
+	// open so the reader can drain it and reach EIO, then close through Close().
 	go func() {
 		proc.waitErr = cmd.Wait()
-		proc.mu.Lock()
-		proc.closed = true
-		if proc.ptyFile != nil {
-			_ = proc.ptyFile.Close()
-		}
-		proc.mu.Unlock()
 		// The leader can exit while commands that ignored TERM/HUP remain in
 		// its owned group. Clean that group before publishing execution completion.
 		terminateOwnedPTYGroup(cmd.Process.Pid)
@@ -460,6 +461,18 @@ func (p *PTYProcess) Kill() error {
 	cmd := p.cmd
 	ptyFile := p.ptyFile
 	p.mu.Unlock()
+
+	// The child already exited and the wait goroutine cleaned its owned group.
+	// Signalling now would target a reaped leader's PID, which the kernel may have
+	// recycled; only release the master descriptor.
+	select {
+	case <-p.waitDone:
+		if ptyFile != nil {
+			_ = ptyFile.Close()
+		}
+		return nil
+	default:
+	}
 
 	// 1. Signal process group with SIGINT and SIGTERM
 	if cmd != nil && cmd.Process != nil {
