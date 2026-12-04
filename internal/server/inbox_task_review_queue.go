@@ -13,8 +13,25 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
-// Queue one coordinator review per terminal attempt, including failures with no
-// final report. The synthetic input is system-authored, never user authorization.
+// inboxSingleFlight claims an in-process key and reports whether the caller owns
+// it. It exists so concurrent triggers that would otherwise render the same work
+// twice (a review for one attempt, a delivery scan, a reconcile pass) collapse to
+// a single run. Callers MUST release with inboxSingleFlightRelease.
+func (s *Server) inboxSingleFlight(key string) bool {
+	if key == "" {
+		return true
+	}
+	_, busy := s.inboxWorkers.LoadOrStore(key, true)
+	return !busy
+}
+
+// inboxSingleFlightRelease frees a key claimed by inboxSingleFlight.
+func (s *Server) inboxSingleFlightRelease(key string) {
+	if key != "" {
+		s.inboxWorkers.Delete(key)
+	}
+}
+
 func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDetailResponse) bool {
 	gate := "eligibility"
 	defer func() {
@@ -178,6 +195,19 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	if attemptIsInfraFault(detail.LatestAttempt) {
 		baseKey = "task-review:interrupted:" + inboxReviewEvidenceDigest(detail)
 	}
+
+	// Single-flight per attempt: several independent triggers (runner completion,
+	// watchdog, release sweep, verification admission) can call this at the same
+	// instant. Each read the request list before the others inserted, so the
+	// evaluation ladder (:evaluation: -> -v2 -> -v3) advanced concurrently and
+	// minted three separate reviews for one attempt and one evidence digest
+	// (observed: three requests 18.7s/20.2s/21.6s, all completed, all reaching
+	// the same dead end). One attempt renders one review at a time.
+	if !s.inboxSingleFlight("review-queue:" + detail.LatestAttempt.ID) {
+		return false
+	}
+	defer s.inboxSingleFlightRelease("review-queue:" + detail.LatestAttempt.ID)
+
 	key := baseKey
 	requestID := delegationMessageID(key)
 	// Reconcile terminal legacy reviews using current snapshots, with deterministic
