@@ -119,6 +119,11 @@ func NewManager(cfg ManagerConfig) *Manager {
 		stopChan:        make(chan struct{}),
 	}
 
+	// Restore task->session attachments persisted by a previous process. Without
+	// this a restart retired attempts that were still streaming, because the
+	// reaper uses the alias as its proof of attachment.
+	m.loadTaskAliases()
+
 	// Background sweeper for idle sessions
 	go m.idleSweeper()
 
@@ -566,11 +571,13 @@ func (m *Manager) RegisterTaskAlias(taskID, sessionKey string) {
 		return
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.taskAliases == nil {
 		m.taskAliases = make(map[string]string)
 	}
 	m.taskAliases[taskID] = sessionKey
+	m.mu.Unlock()
+	// A restart used to forget this, retiring attempts that were still live.
+	m.persistTaskAliases()
 }
 
 // TaskAlias returns the session key this task is attached to, if any. Aliases
