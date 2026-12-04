@@ -182,21 +182,44 @@ func (s *Server) pruneIdleTaskWorkspaceDependencies(ctx context.Context, now tim
 		if row.ProjectID == "" || now.Sub(row.UpdatedAt) < 24*time.Hour {
 			continue
 		}
-		p, err := s.projectSvc.TaskWorkspace(ctx, row.ProjectID, row.Instructions)
-		if err != nil || p == nil {
-			continue
+		// The runner's code lane checks out into WorkspacesDir/<taskID>; the
+		// project service may additionally retain a task-workspaces checkout.
+		// Sweep both roots, de-duplicated, so the real task checkout is reached
+		// even when its project lookup is unavailable. Standalone artifact
+		// workspaces have no .git and are skipped by the per-tree guards.
+		var dirs []string
+		seen := map[string]bool{}
+		addDir := func(dir string) {
+			if dir == "" {
+				return
+			}
+			clean := filepath.Clean(dir)
+			if seen[clean] {
+				return
+			}
+			seen[clean] = true
+			dirs = append(dirs, clean)
 		}
-		dir, ok := s.projectSvc.TaskWorkspaceDir(row.ID, p)
-		if !ok {
+		if s.cfg != nil && s.cfg.WorkspacesDir != "" && row.ID != "." && row.ID != ".." && filepath.IsLocal(row.ID) && filepath.Base(row.ID) == row.ID {
+			addDir(filepath.Join(s.cfg.WorkspacesDir, row.ID))
+		}
+		if p, pErr := s.projectSvc.TaskWorkspace(ctx, row.ProjectID, row.Instructions); pErr == nil && p != nil {
+			if dir, ok := s.projectSvc.TaskWorkspaceDir(row.ID, p); ok {
+				addDir(dir)
+			}
+		}
+		if len(dirs) == 0 {
 			continue
 		}
 		lease, err := s.terminalManager.AcquireTaskExecutionLease(row.ID)
 		if err != nil {
 			continue
 		}
-		count, _ := releaseTaskWorkspaceDependencies(ctx, dir, now)
+		for _, dir := range dirs {
+			count, _ := releaseTaskWorkspaceDependencies(ctx, dir, now)
+			removed += count
+		}
 		lease.Close()
-		removed += count
 	}
 	if removed > 0 {
 		log.Printf("[storage] released %d idle task workspace dependency tree(s)", removed)

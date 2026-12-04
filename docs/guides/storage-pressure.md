@@ -349,11 +349,16 @@ job now also releases safe artifacts on every pass, independent of the pressure
 floor, so they do not accumulate until 80%:
 
 - Ignored `node_modules` trees (`node_modules`, `web/node_modules`) in task
-  workspaces whose task is `done`, `cancelled` or `canceled` and has been idle
-  for at least 24 hours. Removal requires the task execution lease, a real
-  worktree directory, a tree that Git reports as ignored, and no tracked files
-  inside it. Source, `.git`, reports, running workspaces, project clones,
-  account data and backups are never touched.
+  checkouts whose task is `done`, `cancelled` or `canceled` and has been idle
+  for at least 24 hours. Each finished task is checked at its runner code-lane
+  checkout (`WorkspacesDir/<taskID>`) and, when the project service still holds
+  one, its isolated `task-workspaces/<sha256>` worktree. Removal requires the
+  task execution lease, a real worktree directory containing `.git`, a tree
+  that Git reports as ignored, and no tracked files inside it. Source, `.git`,
+  reports, running workspaces, project clones, account data and backups are
+  never touched. Standalone artifact workspaces have no `.git` and are skipped;
+  symlinked dependency roots (which point into a shared project clone) are
+  never removed.
 - Idle verification/release artifact directories older than 24 hours, keeping
   the newest entries (see `pruneIdleStorageArtifacts`).
 

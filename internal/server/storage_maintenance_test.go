@@ -5,12 +5,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/buchin/cuan/internal/config"
+	cuangit "github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/scheduler"
+	"github.com/buchin/cuan/internal/task"
+	"github.com/buchin/cuan/internal/terminal"
 )
 
 func TestStorageMaintenanceUsesExistingSchedulerAndCompletedEventBus(t *testing.T) {
@@ -189,5 +194,134 @@ func TestReleaseTaskWorkspaceDependenciesOnlyIdleIgnoredTrees(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(manual, "keep.txt")); err != nil {
 		t.Fatal("tracked file was removed")
+	}
+}
+
+// The runner's code lane checks out into cfg.WorkspacesDir/<taskID>, not the
+// project service's task-workspaces/<sha256> root. This exercises the real
+// layout the maintenance pass must reach: safe dependency trees from a
+// finished task are released, while running tasks, recent work, symlinked
+// dependency roots and source stay intact.
+func TestPruneIdleTaskWorkspaceDependenciesReachesRunnerWorkspaceRoot(t *testing.T) {
+	ctx := context.Background()
+	wsRoot := t.TempDir()
+	manager := terminal.NewManager(terminal.ManagerConfig{WorkspacesDir: wsRoot})
+	defer manager.CloseAll()
+
+	source := t.TempDir()
+	mustGit := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	mustGit(source, "init", "--initial-branch=main")
+	if err := os.WriteFile(filepath.Join(source, "app.go"), []byte("package main"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(source, "add", "app.go")
+	mustGit(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+
+	projects := project.NewMemoryStore()
+	p := &project.Project{ID: "project_idle_sweep", Name: "Fixture", RepoURL: "https://github.com/fixture/repo", LocalPath: source, DefaultBranch: "main", UpdatedAt: time.Now()}
+	if err := projects.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	projectSvc := project.NewService(projects, cuangit.NewClient(), "fixture-secret", t.TempDir())
+	tasks := task.NewMemoryStore()
+	now := time.Now()
+	idleAt := now.Add(-48 * time.Hour)
+
+	// A real runner code-lane checkout at the actual WorkspacesDir/<taskID> path.
+	makeRunnerWorkspace := func(taskID string) (string, string, string) {
+		dir := filepath.Join(wsRoot, taskID)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(dir, "init", "--initial-branch=main")
+		if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("node_modules/\nweb/node_modules/\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "app.go"), []byte("package main"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(dir, "add", ".gitignore", "app.go")
+		mustGit(dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "fixture")
+		nested := filepath.Join(dir, "web", "node_modules", "pkg")
+		if err := os.MkdirAll(nested, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(nested, "index.js"), []byte("module"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return dir, filepath.Join(dir, "web", "node_modules"), filepath.Join(dir, "app.go")
+	}
+
+	doneDir, doneModules, doneSource := makeRunnerWorkspace("task_done_idle")
+	for _, target := range []string{doneModules, filepath.Join(doneDir, "web")} {
+		if err := os.Chtimes(target, idleAt, idleAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recentDir, recentModules, _ := makeRunnerWorkspace("task_done_recent")
+
+	_, symlinkModules, _ := makeRunnerWorkspace("task_symlinked")
+	realTarget := t.TempDir()
+	if err := os.RemoveAll(symlinkModules); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realTarget, symlinkModules); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, item := range []*task.Task{
+		{ID: "task_done_idle", ProjectID: p.ID, Title: "Done idle", Status: "done", CreatedAt: idleAt},
+		{ID: "task_done_recent", ProjectID: p.ID, Title: "Done recent", Status: "done", CreatedAt: now.Add(-time.Hour)},
+		{ID: "task_symlinked", ProjectID: p.ID, Title: "Symlinked", Status: "cancelled", CreatedAt: idleAt},
+		// Finished and idle, but a provider execution still holds its lease.
+		{ID: "task_running", ProjectID: p.ID, Title: "Running", Status: "done", CreatedAt: idleAt},
+	} {
+		if err := tasks.CreateTask(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{cfg: &config.Config{Environment: "testing", WorkspacesDir: wsRoot}, projectSvc: projectSvc, taskSvc: task.NewService(tasks, projectSvc), terminalManager: manager}
+
+	_, runningModules, _ := makeRunnerWorkspace("task_running")
+	_ = os.Chtimes(runningModules, idleAt, idleAt)
+	lease, err := manager.AcquireTaskExecutionLease("task_running")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+
+	if removed := s.pruneIdleTaskWorkspaceDependencies(ctx, now); removed != 1 {
+		t.Fatalf("expected only the idle finished task dependency tree released, got %d", removed)
+	}
+	if _, err := os.Stat(doneModules); !os.IsNotExist(err) {
+		t.Fatal("idle finished task node_modules must be released from the runner workspace root")
+	}
+	if data, err := os.ReadFile(doneSource); err != nil || string(data) != "package main" {
+		t.Fatalf("source must be preserved: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(doneDir, ".git")); err != nil {
+		t.Fatal("git metadata must be preserved")
+	}
+	if _, err := os.Stat(recentModules); err != nil {
+		t.Fatal("recent finished task must keep its dependencies")
+	}
+	if info, err := os.Lstat(symlinkModules); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("symlinked dependency root must not be removed")
+	}
+	if _, err := os.Stat(realTarget); err != nil {
+		t.Fatal("symlinked dependency target must be preserved")
+	}
+	if _, err := os.Stat(runningModules); err != nil {
+		t.Fatal("running task dependencies must be preserved")
+	}
+	if _, err := os.Stat(recentDir); err != nil {
+		t.Fatal("recent workspace must be preserved")
 	}
 }
