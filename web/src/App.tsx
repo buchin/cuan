@@ -408,7 +408,7 @@ export function App() {
   }
 
   // Filters & Mobile
-  const [contactTab, setContactTab] = useState<ContactFilterTab>('all')
+  const [contactTab, setContactTab] = useState<ContactFilterTab>('discussion')
   const [contactSearch, setContactSearch] = useState('')
   const [selectedTaskStatus, setSelectedTaskStatus] = useState('all')
   const [isMobileChatActive, setIsMobileChatActive] = useState(false)

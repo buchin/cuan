@@ -241,7 +241,7 @@ export function InboxView({
   activeContact,
   onSelectContact,
   onContactUpdated,
-  contactTab = 'all',
+  contactTab = 'discussion',
   onContactTabChange,
   contactSearch = '',
   onContactSearchChange,
