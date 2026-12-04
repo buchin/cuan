@@ -446,6 +446,13 @@ func (s *Server) recoverPendingAutoApplyRelease(ctx context.Context, d *task.Tas
 	if strings.Contains(d.CompleteNote, "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis") {
 		return false
 	}
+	// A scope that forbids pushing can never be satisfied by auto-apply — no
+	// review or release changes that. Check it before anything else so the
+	// sweep declines immediately instead of retrying every 30s and re-blocking
+	// the task forever (production: msg_52d5fe4d skipped for hours).
+	if policy, pErr := s.taskPublicationPolicy(ctx, d); pErr == nil && policy.DenyPush {
+		return false
+	}
 	latest, found := reviewAssessment(d, "")
 	if !found {
 		return false

@@ -110,6 +110,12 @@ func (s *Server) classifyInboxRecoveryCause(ctx context.Context, d *task.TaskDet
 		return recoveryCauseInterruption
 	}
 	if assessment, found := reviewAssessment(d, ""); found && pendingPublicationFromAssessment(assessment) {
+		// Only retryable when the task may actually publish. A scope that
+		// forbids push can never be satisfied by a release, so retrying would
+		// re-queue and re-block the task forever. Treat it as owner policy.
+		if policy, err := s.taskPublicationPolicy(ctx, d); err == nil && policy.DenyPush {
+			return recoveryCauseOwnerBlocker
+		}
 		return recoveryCausePublication
 	}
 	return recoveryCauseUnclassified
