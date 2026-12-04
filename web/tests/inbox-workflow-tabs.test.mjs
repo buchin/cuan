@@ -1,0 +1,75 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const srcRoot = path.resolve(__dirname, '../src/features/inbox')
+
+// The workflow policy is the only place that decides which tab a conversation
+// lives in, so it is evaluated from source rather than restated here.
+const taskProgressModelStub = `export function taskProgressModel(p) {
+  if (!p) return null
+  const total = typeof p.total === 'number' ? Math.max(0, p.total) : 0
+  const done = Math.max(0, p.done || 0)
+  return { total, done, complete: total > 0 && done >= total, fraction: total > 0 ? done / total : 0 }
+}`
+const taskUiStub = `export function workStatus(task) {
+  if (task.status === 'done') return 'Completed'
+  const attempt = task.latest_attempt?.status || task.execution_status
+  if (attempt === 'running') return 'Working'
+  if (task.status === 'review') return 'Ready for review'
+  if (task.status === 'blocked') return 'Needs attention'
+  return 'Not started'
+}`
+const dataUrl = source =>
+  'data:text/javascript;base64,' + Buffer.from(ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText).toString('base64')
+
+const taskProgressUrl = dataUrl(taskProgressModelStub)
+const taskUiUrl = dataUrl(taskUiStub)
+
+const conversationStatusSource = fs.readFileSync(path.join(srcRoot, 'conversation-status.ts'), 'utf8')
+  .replace("'../../components/ui/TaskProgress'", `'${taskProgressUrl}'`)
+  .replace("'../tasks/task-ui'", `'${taskUiUrl}'`)
+  .replace("'./task-progress'", `'${dataUrl('export function isTaskActive(){return false}')}'`)
+  .replace("'./task-substage'", `'${dataUrl('export function getRoomActiveSubstage(){return undefined}')}'`)
+const conversationStatusUrl = dataUrl(conversationStatusSource)
+
+const workflowSource = fs.readFileSync(path.join(srcRoot, 'conversation-workflow.ts'), 'utf8')
+  .replace("'./conversation-status'", `'${conversationStatusUrl}'`)
+const { conversationWorkflowTab } = await import(dataUrl(workflowSource))
+
+test('a new chat with no running work waits in Diskusi', () => {
+  assert.equal(conversationWorkflowTab({ id: 'r', type: 'customer', name: 'Pelanggan', last_message: 'Tanya harga' }), 'discussion')
+})
+
+test('stopped work stays in Diskusi so the owner can pick it up', () => {
+  assert.equal(conversationWorkflowTab({ id: 'r', task_count: 1, failed_tasks: 1 }), 'discussion')
+})
+
+test('queued, running and review work move to Dikerjakan', () => {
+  assert.equal(conversationWorkflowTab({ id: 'q', task_count: 1, queued_tasks: 1 }), 'working')
+  assert.equal(conversationWorkflowTab({ id: 'w', task_count: 1, active_tasks: 1 }), 'working')
+  assert.equal(conversationWorkflowTab({ id: 'rv', task_count: 1, review_tasks: 1 }), 'working')
+})
+
+test('an in-flight release is Dikerjakan even before the task aggregate catches up', () => {
+  assert.equal(conversationWorkflowTab({ id: 'd', task_count: 1, active_substage: 'Deploying' }), 'working')
+  assert.equal(conversationWorkflowTab({ id: 'rd', task_count: 1, active_substage: 'Menunggu rilis' }), 'working')
+  assert.equal(conversationWorkflowTab({ id: 'rp', task_count: 1, active_substage: 'Release pending' }), 'working')
+})
+
+test('finished work and owner-closed chats land in Selesai', () => {
+  assert.equal(conversationWorkflowTab({ id: 'f', task_count: 1, done_tasks: 1 }), 'done')
+  assert.equal(conversationWorkflowTab({ id: 'c', task_count: 0, resolved: true }), 'done')
+})
+
+test('a taskless chat the owner closed stays out of the active discussions', () => {
+  const chat = { id: 'c', type: 'customer', name: 'fahmi', task_count: 0, last_message: 'Biar kami aktifkan' }
+  assert.equal(conversationWorkflowTab(chat), 'discussion')
+  assert.equal(conversationWorkflowTab({ ...chat, resolved: true }), 'done')
+})
