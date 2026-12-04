@@ -1119,8 +1119,10 @@ func TestProactiveWatchdogDrainQueuedDeploymentsHandlesStaleBuilding(t *testing.
 		t.Fatal(err)
 	}
 
-	// Create a building deployment that started 35 minutes ago (stale)
-	staleTime := time.Now().UTC().Add(-35 * time.Minute)
+	// Stale means past the activity-based idle watchdog's 50m safety bound.
+	// A 35m deployment is still within it (commit 195f4b4c replaced the old
+	// fixed 35m timeout with activity-based detection).
+	staleTime := time.Now().UTC().Add(-55 * time.Minute)
 	staleDep := &db.ProjectDeployment{
 		ID:        "dep_stale_1",
 		ProjectID: p.ID,

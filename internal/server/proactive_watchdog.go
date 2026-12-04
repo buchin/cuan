@@ -1038,20 +1038,31 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 
 				doneStatus := task.TaskStatusDone
 				note := sanitizePostPublicationCompleteNote(detail.CompleteNote)
-				displayCommit := verifiedCommit
-				if len(displayCommit) > 8 {
-					displayCommit = displayCommit[:8]
-				}
-				verifiedMarker := fmt.Sprintf("🚀 Perubahan telah diverifikasi aktif pada rilis live (%s).", displayCommit)
-				if !strings.Contains(note, "telah diverifikasi aktif pada rilis live") && !strings.Contains(note, "Perubahan telah berhasil diterapkan") {
-					if note != "" {
-						note += "\n\n"
+				// A task that published nothing (read-only/ops, no commit) is
+				// finished by its report, not by a release. Never claim a live
+				// deployment for it — the old marker printed an empty SHA
+				// ("...rilis live ().").
+				publishedCommit := releaseObjectID.MatchString(verifiedCommit)
+				if publishedCommit {
+					displayCommit := verifiedCommit
+					if len(displayCommit) > 8 {
+						displayCommit = displayCommit[:8]
 					}
-					note += verifiedMarker
+					verifiedMarker := fmt.Sprintf("🚀 Perubahan telah diverifikasi aktif pada rilis live (%s).", displayCommit)
+					if !strings.Contains(note, "telah diverifikasi aktif pada rilis live") && !strings.Contains(note, "Perubahan telah berhasil diterapkan") {
+						if note != "" {
+							note += "\n\n"
+						}
+						note += verifiedMarker
+					}
 				}
 				summary := strings.TrimSpace(detail.Summary)
 				if summary == "" {
-					summary = fmt.Sprintf("Pekerjaan '%s' telah selesai dan diverifikasi aktif pada rilis produksi.", detail.Title)
+					if publishedCommit {
+						summary = fmt.Sprintf("Pekerjaan '%s' telah selesai dan diverifikasi aktif pada rilis produksi.", detail.Title)
+					} else {
+						summary = fmt.Sprintf("Pekerjaan '%s' telah selesai dengan seluruh kriteria terpenuhi.", detail.Title)
+					}
 				}
 
 				updated, err := s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{
@@ -1074,10 +1085,29 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			}
 		}
 
-		// 2. Audit or non-code/ops tasks: Check if completed with full verification report
-		if (isInvestigationOrNonCodeText(detail.Title) || strings.Contains(strings.ToLower(detail.Title), "pemeliharaan") || strings.Contains(strings.ToLower(detail.Title), "audit") || detail.ExecutionCategory == task.ExecutionCategoryOps || detail.ExecutionCategory == task.ExecutionCategoryReadOnly) &&
-			strings.TrimSpace(detail.Summary) != "" && strings.TrimSpace(detail.CompleteNote) != "" &&
-			(strings.Contains(detail.CompleteNote, "berhasil") || strings.Contains(detail.CompleteNote, "lulus") || strings.Contains(detail.CompleteNote, "100%")) {
+		// 2. Audit / non-code / ops tasks: a read-only or ops task publishes
+		// nothing, so its completion is its report. Converge it when every DoD
+		// item is met and a report exists — not on brittle wording. The old
+		// check required the note to literally contain "berhasil", "lulus" or
+		// "100%", so a finished audit with a clean Indonesian report stayed
+		// blocked forever (production: msg_28fd0469 met 5/5 DoD, never done).
+		isNonPublishing := isInvestigationOrNonCodeText(detail.Title) ||
+			strings.Contains(strings.ToLower(detail.Title), "pemeliharaan") ||
+			strings.Contains(strings.ToLower(detail.Title), "audit") ||
+			detail.ExecutionCategory == task.ExecutionCategoryOps ||
+			detail.ExecutionCategory == task.ExecutionCategoryReadOnly
+		allDoDComplete := len(detail.DoDChecklist) > 0
+		for _, itm := range detail.DoDChecklist {
+			if !itm.Completed {
+				allDoDComplete = false
+				break
+			}
+		}
+		reportPresent := strings.TrimSpace(detail.Summary) != "" && strings.TrimSpace(detail.CompleteNote) != ""
+		wordingSaysDone := strings.Contains(detail.CompleteNote, "berhasil") ||
+			strings.Contains(detail.CompleteNote, "lulus") ||
+			strings.Contains(detail.CompleteNote, "100%")
+		if isNonPublishing && reportPresent && (allDoDComplete || wordingSaysDone) {
 			completedDoD := make([]task.DoDItem, len(detail.DoDChecklist))
 			for i, itm := range detail.DoDChecklist {
 				completedDoD[i] = task.DoDItem{
