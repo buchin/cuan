@@ -588,8 +588,6 @@ func (s *Server) handleUpdateAttempt(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, att)
 }
 
-
-
 func (s *Server) handleGetAttemptLogs(w http.ResponseWriter, r *http.Request) {
 	attemptID := chi.URLParam(r, "attemptId")
 	if _, err := s.taskSvc.AttemptForTask(r.Context(), chi.URLParam(r, "id"), attemptID); err != nil {
@@ -746,6 +744,13 @@ func (s *Server) resetDedicatedProjectTerminalOnCancel(detail *task.TaskDetailRe
 		return
 	}
 	s.markProjectTerminalStopped(projID)
+	// A dedicated "Terminal ·" task runs its own worker/socket keyed
+	// project-term-<proj>--<taskID>. ResetProjectSession only terminates the
+	// project-wide worker, so without also stopping the task-scoped one the
+	// Stop button marked the task cancelled while its PTY kept running — the
+	// shell stayed alive and typing still reached it. Stop the exact scoped
+	// worker for this task first, then fall back to the project-wide reset.
+	_ = terminal.TerminateTaskScopedProjectWorker(projID, detail.ID)
 	if s.terminalManager != nil {
 		_ = s.terminalManager.ResetProjectSession(projID)
 	} else {
@@ -830,5 +835,3 @@ func (s *Server) handleTaskSteer(w http.ResponseWriter, r *http.Request) {
 
 	respondJSON(w, http.StatusOK, resp)
 }
-
-

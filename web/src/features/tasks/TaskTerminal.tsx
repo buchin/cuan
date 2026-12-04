@@ -1409,6 +1409,16 @@ export function TaskTerminal({
             // Focus xterm helper textarea synchronously with preventScroll so soft keyboard opens cleanly on single tap
             const tapDuration = Date.now() - touchStartTime
             if (tapDuration < 450) {
+              // A tap is a request to type here. xterm suppresses onData
+              // entirely while disableStdin is true, so focusing the helper
+              // textarea alone left the cursor blinking with no input ever
+              // reaching the PTY. Re-enable stdin and promote the live socket
+              // to interactive, matching the composer path.
+              if (!terminal.options.disableStdin) {
+                // already writable
+              } else if (socket.current?.readyState === WebSocket.OPEN) {
+                terminal.options.disableStdin = false
+              }
               if (terminal.textarea) {
                 terminal.textarea.setAttribute('inputmode', 'text')
                 terminal.textarea.setAttribute('enterkeyhint', 'send')
@@ -1419,6 +1429,13 @@ export function TaskTerminal({
                 }
               } else {
                 terminal.focus()
+              }
+              if (socket.current?.readyState === WebSocket.OPEN && !interactive.current) {
+                interactive.current = true
+                setInput(true)
+                try {
+                  socket.current.send(JSON.stringify({ type: 'mode', mode: 'interactive' }))
+                } catch {}
               }
               setIsMobileKeyboardActive(true)
               setTimeout(() => {
@@ -1477,6 +1494,23 @@ export function TaskTerminal({
           passive: true,
         })
 
+        // A click (mouse or trackpad) is the desktop equivalent of the mobile
+        // tap: it means "I want to type here". Re-enable stdin and promote the
+        // socket to interactive so a click in the terminal body starts echoing
+        // keystrokes instead of only the composer working.
+        const onTerminalClick = () => {
+          if (disposed || !terminal) return
+          if (terminal.options.disableStdin) terminal.options.disableStdin = false
+          if (socket.current?.readyState === WebSocket.OPEN && !interactive.current) {
+            interactive.current = true
+            setInput(true)
+            try {
+              socket.current.send(JSON.stringify({ type: 'mode', mode: 'interactive' }))
+            } catch {}
+          }
+        }
+        mountEl.addEventListener('click', onTerminalClick)
+
         cleanupTouch = () => {
           mountEl.removeEventListener('touchstart', onTouchStart, {
             capture: true,
@@ -1490,6 +1524,7 @@ export function TaskTerminal({
           mountEl.removeEventListener('touchcancel', onTouchEnd, {
             capture: true,
           } as EventListenerOptions)
+          mountEl.removeEventListener('click', onTerminalClick)
           cancelMomentum()
         }
 
@@ -1506,11 +1541,30 @@ export function TaskTerminal({
 
         terminal.onData((data) => {
           const ws = socket.current
-          if (!interactive.current) return
+          if (ws?.readyState !== WebSocket.OPEN) return
           if (isXtermJsAutoResponse(data)) return
+          // Typing directly in the terminal must behave like typing in the
+          // composer: if the session is still in watch mode, promote it to
+          // interactive instead of silently dropping the keystroke. Dropping
+          // here made the terminal look dead — the user tapped it, typed, and
+          // nothing appeared — while the composer (which calls sendKey and
+          // promotes the mode) worked fine. Do it once per socket handshake.
+          if (!interactive.current) {
+            interactive.current = true
+            setInput(true)
+            const active = term.current
+            if (active) active.options.disableStdin = false
+            try {
+              ws.send(JSON.stringify({ type: 'mode', mode: 'interactive' }))
+            } catch {
+              interactive.current = false
+              setInput(false)
+              return
+            }
+          }
           const payload = mobileInputFilter.current ? mobileInputFilter.current.filter(data) : data
           if (payload === null) return
-          const send = ws?.readyState === WebSocket.OPEN ? (value: string) => ws.send(encodeTerminalDataFrame(value)) : undefined
+          const send = (value: string) => ws.send(encodeTerminalDataFrame(value))
           if (!inputQueue.current.write(inputGenerationRef.current, payload, send)) {
             setError(t('Terminal input is pending. Reconnect to the same session before typing more.'))
           }

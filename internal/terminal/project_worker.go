@@ -453,6 +453,34 @@ func TerminateProjectWorker(projectID string) error {
 	if err != nil {
 		return nil
 	}
+	// Actually stop each task-scoped worker, not just unlink its socket. Removing
+	// only the .sock left the worker process (and its PTY) running, so a
+	// "stopped" or "refreshed" terminal kept answering on a socket the next
+	// attach would recreate. The pid record for a scoped worker is named
+	// project_<safeID>.pid, matching the writer in startDetached.
+	statusDir := filepath.Join(socketDir(), "cuan-workers")
+	if pidEntries, perr := os.ReadDir(statusDir); perr == nil {
+		for _, pe := range pidEntries {
+			name := pe.Name()
+			if !strings.HasPrefix(name, "project_") || !strings.HasSuffix(name, ".pid") {
+				continue
+			}
+			safeID := strings.TrimSuffix(strings.TrimPrefix(name, "project_"), ".pid")
+			if !strings.Contains(safeID, prefix) {
+				continue
+			}
+			if data, rerr := os.ReadFile(filepath.Join(statusDir, name)); rerr == nil {
+				if pid, aerr := strconv.Atoi(strings.TrimSpace(string(data))); aerr == nil && pid > 0 && pid != os.Getpid() {
+					_ = syscall.Kill(-pid, syscall.SIGTERM)
+					_ = syscall.Kill(pid, syscall.SIGTERM)
+					time.Sleep(30 * time.Millisecond)
+					_ = syscall.Kill(-pid, syscall.SIGKILL)
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+			}
+			_ = os.Remove(filepath.Join(statusDir, name))
+		}
+	}
 	for _, e := range entries {
 		name := e.Name()
 		if !strings.HasPrefix(name, "cuan-pty-") || !strings.HasSuffix(name, ".sock") || !strings.Contains(name, prefix) {
@@ -541,16 +569,10 @@ func TerminateTaskScopedProjectWorker(projectID, ownerTaskID string) error {
 		return nil
 	}
 	key := ProjectSessionKey(projectID, ownerTaskID)
-	statusDir := filepath.Join(socketDir(), "cuan-workers")
-	safeID := safeSocketNameRegex.ReplaceAllString(key, "_")
-	pidFile := filepath.Join(statusDir, safeID+".pid")
-	if data, err := os.ReadFile(pidFile); err == nil {
-		if pid, perr := strconv.Atoi(strings.TrimSpace(string(data))); perr == nil && pid > 0 {
-			_ = syscall.Kill(-pid, syscall.SIGTERM)
-			_ = syscall.Kill(pid, syscall.SIGTERM)
-		}
-		_ = os.Remove(pidFile)
-	}
-	_ = os.Remove(SocketPath(key))
-	return nil
+	// The worker records its pid as project_<safeID>.pid (see the writer in
+	// startDetached), not <safeID>.pid. Reading the wrong name meant this
+	// lookup always missed, so a dedicated terminal's worker was never
+	// signalled: Stop marked the task cancelled and Refresh reconnected, but
+	// the same shell (and its still-open stdin) kept answering.
+	return terminateScopedProjectWorker(key)
 }
