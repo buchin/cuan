@@ -139,10 +139,14 @@ func (c *ptyDiagnosticCollector) Flush() []string {
 }
 
 func (c *ptyDiagnosticCollector) flushRedraw() string {
-	raw := c.redrawRaw
+	// redrawText is the cleaned sentence; redrawRaw is only kept to re-feed the
+	// spinner detector. Returning the raw bytes persisted escape sequences into
+	// the log: a production line read
+	// "\x1b]0;⌘ Command Code · …⌇" and looked like a mangled transcript.
+	text := c.redrawText
 	c.redrawText, c.redrawRaw = "", ""
 	c.redrawSince = time.Time{}
-	return raw
+	return text
 }
 
 // A redraw group is held until a different sentence appears, so only its most
@@ -219,5 +223,7 @@ func (c *ptyDiagnosticCollector) keepStatus(raw, clean string, spinner bool) str
 	} else {
 		c.lastSpinner = ""
 	}
-	return raw
+	// The cleaned line, never the raw bytes: this branch handled every ordinary
+	// transcript row, so returning raw leaked escapes into every log line.
+	return clean
 }

@@ -795,7 +795,7 @@ func agentEntitySupportsVision(a *db.Agent) bool {
 	if idx := strings.Index(modelID, "#"); idx != -1 {
 		modelID = modelID[idx+1:]
 	}
-	if agent.IsModelVisionCapable(provider, modelID) || agent.IsModelVisionCapable(harness, modelID) {
+	if agent.ModelReadsImages(provider, modelID) || agent.ModelReadsImages(harness, modelID) {
 		return true
 	}
 	fallbackID := a.FallbackModelID
@@ -803,7 +803,7 @@ func agentEntitySupportsVision(a *db.Agent) bool {
 		fallbackID = fallbackID[idx+1:]
 	}
 	if fallbackID != "" {
-		if agent.IsModelVisionCapable(provider, fallbackID) || agent.IsModelVisionCapable(harness, fallbackID) {
+		if agent.ModelReadsImages(provider, fallbackID) || agent.ModelReadsImages(harness, fallbackID) {
 			return true
 		}
 	}

@@ -276,6 +276,35 @@ type endpointModel struct {
 	ContextWindow int    `json:"context_window"`
 	ContextLength int    `json:"context_length"`
 	MaxContext    int    `json:"max_context"`
+	// Image input is a declared fact, not something to infer from a name. This
+	// gateway publishes `"supports_vision": true` for models whose vision tag its
+	// own model list shows, and the struct had no field for it, so every model
+	// came back text-only: 44 models, all vision=false.
+	SupportsVision bool `json:"supports_vision"`
+	Vision         bool `json:"vision"`
+	// Nested shapes some gateways use.
+	Capabilities struct {
+		Vision         bool `json:"vision"`
+		SupportsVision bool `json:"supports_vision"`
+	} `json:"capabilities"`
+	InputModalities []string `json:"input_modalities"`
+	Modalities      []string `json:"modalities"`
+}
+
+// readsImages reports the provider's own declaration, falling back to name
+// inference only when it declares nothing.
+func (m endpointModel) readsImages(providerID string) bool {
+	if m.SupportsVision || m.Vision || m.Capabilities.Vision || m.Capabilities.SupportsVision {
+		return true
+	}
+	for _, list := range [][]string{m.InputModalities, m.Modalities} {
+		for _, v := range list {
+			if strings.EqualFold(strings.TrimSpace(v), "image") {
+				return true
+			}
+		}
+	}
+	return IsModelVisionCapable(providerID, m.ID)
 }
 
 // parseEndpointModelList accepts the OpenAI {data:[{id}]} shape, the Anthropic
@@ -317,7 +346,7 @@ func parseEndpointModelList(body []byte, providerID string) []ModelInfo {
 		if display == "" {
 			display = id
 		}
-		vision := IsModelVisionCapable(providerID, id)
+		vision := it.readsImages(providerID)
 		models = append(models, ModelInfo{
 			ID:              id,
 			Name:            id,

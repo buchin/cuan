@@ -1537,7 +1537,7 @@ export function TaskTerminal({
             const activeTerm = term.current || terminal
             if (next.length > 0 && activeTerm && socket.current?.readyState !== WebSocket.OPEN) {
               logs.current.push(...next)
-              activeTerm.write(next.map((l) => formatLogLineForTerminal(l.line)).join('\r\n') + '\r\n')
+              activeTerm.write(next.map((l) => formatLogLineForTerminal(l.line, activeTerm.cols)).join('\r\n') + '\r\n')
               if (following.current) activeTerm.scrollToBottom()
               after = next[next.length - 1].id
             }
@@ -1584,7 +1584,8 @@ export function TaskTerminal({
             const next = result.logs || []
             logs.current.push(...next)
             if (next.length) {
-              terminal.write(next.map((l) => formatLogLineForTerminal(l.line)).join('\r\n') + '\r\n')
+              const cols = terminal.cols
+              terminal.write(next.map((l) => formatLogLineForTerminal(l.line, cols)).join('\r\n') + '\r\n')
               if (following.current) terminal.scrollToBottom()
               after = next[next.length - 1].id
             }
@@ -1678,7 +1679,7 @@ export function TaskTerminal({
     <div
       className={
         controlsTarget && !isFullscreen
-          ? 'flex items-center gap-1'
+          ? 'flex w-full min-w-0 items-center gap-1'
           : 'flex shrink-0 items-center justify-between gap-1.5 border-b border-border/40 bg-background/95 px-2.5 py-1 text-xs'
       }
     >
@@ -1804,7 +1805,7 @@ export function TaskTerminal({
       </div>
 
       {/* Details dropdown for extra tools */}
-      <details ref={menu} className="static sm:relative shrink-0">
+      <details ref={menu} className="relative shrink-0">
           <summary
             aria-label={t('Terminal tools')}
             title={t('Terminal tools')}

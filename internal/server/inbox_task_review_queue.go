@@ -171,7 +171,13 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 			}
 		}
 	}
+	// An infrastructure interruption replaces the attempt without changing the
+	// work, so keying the review lineage on that attempt's ID would mint another
+	// review of evidence already judged. Anchor it on the evidence instead.
 	baseKey := "task-review:" + detail.LatestAttempt.ID
+	if attemptIsInfraFault(detail.LatestAttempt) {
+		baseKey = "task-review:interrupted:" + inboxReviewEvidenceDigest(detail)
+	}
 	key := baseKey
 	requestID := delegationMessageID(key)
 	// Reconcile terminal legacy reviews using current snapshots, with deterministic

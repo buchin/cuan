@@ -103,6 +103,16 @@ func (s *Server) managerContinuationAllowed(ctx context.Context, q db.InboxReque
 	return true
 }
 func managerReviewKey(d *task.TaskDetailResponse) string {
+	// An infrastructure fault stops a process; it produces no new work to
+	// review. Keying the assessment on the faulting attempt's ID minted a fresh
+	// review key for evidence that had already been judged, so the coordinator
+	// re-assessed one unchanged digest repeatedly (five consecutive assessments
+	// of digest 0b3a9e07 in production) while the project's lane stayed busy.
+	// Anchor the key on the evidence itself so an unproductive interruption
+	// cannot buy another review of the same state.
+	if d != nil && attemptIsInfraFault(d.LatestAttempt) {
+		return "task-review:interrupted:" + inboxReviewEvidenceDigest(d)
+	}
 	return "task-review:" + d.LatestAttempt.ID + ":manager:" + inboxReviewEvidenceDigest(d)
 }
 func (s *Server) queueManagerAssessment(ctx context.Context, origin db.InboxRequest, d *task.TaskDetailResponse) bool {

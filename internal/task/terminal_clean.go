@@ -6,7 +6,19 @@ import (
 )
 
 var (
-	ansiEscapeRegex    = regexp.MustCompile(`\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\].*?(?:\x07|\x1b\\)|[PX^_].*?\x1b\\)`)
+	// A TUI writes more than CSI. It sets the window title with OSC and asks the
+	// terminal questions with "?"-prefixed CSI. The old pattern put that OSC
+	// branch after a single-character alternative, so it consumed only the ESC and
+	// left the payload behind — a production log line read
+	// `0;⌘ Command Code · 7ccabd1bc37…` instead of the title disappearing.
+	//
+	//	CSI:            ESC [ params intermediate final   (\x1b[?2004h, \x1b[c, \x1b[38;2;1;2;3m)
+	//	OSC:            ESC ] payload BEL | ST           (\x1b]0;title\x07)
+	//	DCS/PM/APC/SOS: ESC P|^|_|X payload ST
+	//	Charset:        ESC ( B
+	//	Two-character:  ESC =, ESC >, ESC M
+	//	Lone ESC:       anything left over
+	ansiEscapeRegex    = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[P^_X][^\x1b]*\x1b\\|[()#%][0-9A-Za-z]|[@-Z\\\-_.=<>]|\x1b)`)
 	spinnerBulletRegex = regexp.MustCompile(`^[\s\x00-\x1f\r\x08\x7f\x{2800}-\x{28ff}\x{2022}\x{25cb}\x{25cf}\x{25aa}\x{25ab}\x{25e6}\*\-\+\>\$\:\;\.\|·⋮…]+`)
 	noiseParenRegex    = regexp.MustCompile(`(?i)\(ctrl\+[a-z]\s+to\s+expand\)`)
 )

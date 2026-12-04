@@ -126,7 +126,7 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 						if time.Now().Before(p.ModelCooldowns[candidate]) || time.Now().Before(p.ModelCooldowns[normCand]) {
 							continue
 						}
-						if len(requiresVision) > 0 && requiresVision[0] && !IsModelVisionCapable(p.Provider, candidate) && !IsModelVisionCapable(p.Provider, normCand) {
+						if len(requiresVision) > 0 && requiresVision[0] && !ModelReadsImages(p.Provider, candidate) && !ModelReadsImages(p.Provider, normCand) {
 							continue
 						}
 						found = candidate
@@ -144,7 +144,9 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 			if p.Legacy || excluded[p.ID] || excluded[BrainRouteKey(p.ID, model)] || excluded[BrainRouteKey(p.ID, normModel)] || !p.CredentialsPresent || p.State == "login_required" || p.State == "unavailable" || p.State == "setup_incomplete" {
 				continue
 			}
-			if len(requiresVision) > 0 && requiresVision[0] && model != "" && !IsModelVisionCapable(p.Provider, model) && !IsModelVisionCapable(p.Provider, normModel) {
+			// Ask the same question every other path asks, so a brain is never
+			// skipped because its provider is missing from a name-inference chain.
+			if len(requiresVision) > 0 && requiresVision[0] && model != "" && !ModelReadsImages(p.Provider, model) && !ModelReadsImages(p.Provider, normModel) {
 				continue
 			}
 			if p.State == "quota_limited" && !p.AllowModelFallback && (p.QuotaRetryAt == nil || time.Now().Before(*p.QuotaRetryAt)) {

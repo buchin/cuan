@@ -396,3 +396,75 @@ func TestRecoverManagerVerificationHandoff_DoesNotLoopWithoutLaunch(t *testing.T
 		t.Fatalf("expected no extra activities on repeated recoverManagerVerificationHandoff, got %d -> %d", countFirst, len(afterSecond.Activities))
 	}
 }
+
+// A runner interruption stops a process; it produces no new work. Production
+// showed five consecutive coordinator assessments of one unchanged evidence
+// digest (0b3a9e07) because the review key was anchored on the faulting
+// attempt's ID. Each replacement attempt minted a fresh key, so the coordinator
+// re-judged identical evidence while the project's code lane stayed busy.
+func TestInfraInterruptionDoesNotBuyAnotherReviewOfSameEvidence(t *testing.T) {
+	s, d := managerFixture(t)
+	ctx := context.Background()
+
+	first := *d.LatestAttempt
+	first.ID = "attempt-interrupted-1"
+	first.Status = task.AttemptStatusFailed
+	exit := 137
+	first.ExitCode = &exit
+	first.ErrorMessage = "Runner heartbeat lost and lease expired; marked interrupted and recoverable without auto-rerun."
+	first.CreatedAt = d.LatestAttempt.CreatedAt.Add(time.Minute)
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &first); err != nil {
+		t.Fatal(err)
+	}
+	interrupted, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !attemptIsInfraFault(interrupted.LatestAttempt) {
+		t.Fatal("fixture is not an infrastructure interruption")
+	}
+	reviewKey := managerReviewKey(interrupted)
+	if !strings.HasPrefix(reviewKey, "task-review:interrupted:") {
+		t.Fatalf("interrupted attempt bought an attempt-keyed review: %s", reviewKey)
+	}
+
+	// A second interruption of the same work must reuse the same review lineage,
+	// not mint a new one.
+	second := first
+	second.ID = "attempt-interrupted-2"
+	second.CreatedAt = first.CreatedAt.Add(time.Minute)
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &second); err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := managerReviewKey(again); got != reviewKey {
+		t.Fatalf("repeated interruption minted a new review key:\n first=%s\nsecond=%s", reviewKey, got)
+	}
+}
+
+// Productive work keeps its own review lineage: a real attempt with new output
+// must still be reviewed, even for the same task.
+func TestProductiveAttemptKeepsAttemptKeyedReview(t *testing.T) {
+	s, d := managerFixture(t)
+	ctx := context.Background()
+	produced := *d.LatestAttempt
+	produced.ID = "attempt-productive"
+	produced.Status = task.AttemptStatusSucceeded
+	zero := 0
+	produced.ExitCode = &zero
+	produced.ErrorMessage = ""
+	produced.CreatedAt = d.LatestAttempt.CreatedAt.Add(time.Minute)
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &produced); err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := managerReviewKey(current); !strings.HasPrefix(got, "task-review:attempt-productive:manager:") {
+		t.Fatalf("productive attempt must keep its attempt-keyed review lineage, got %s", got)
+	}
+}

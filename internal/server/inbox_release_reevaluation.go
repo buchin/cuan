@@ -24,6 +24,7 @@ const (
 	recoveryCauseTransport      inboxRecoveryCause = "provider_transport"
 	recoveryCauseInterruption   inboxRecoveryCause = "interruption"
 	recoveryCauseStorage        inboxRecoveryCause = "storage"
+	recoveryCauseVerification   inboxRecoveryCause = "project_verification"
 	recoveryCauseOwnerBlocker   inboxRecoveryCause = "owner_blocker"
 	recoveryCauseOwnerCancelled inboxRecoveryCause = "owner_cancelled"
 	recoveryCauseUnclassified   inboxRecoveryCause = "unclassified"
@@ -94,6 +95,14 @@ func (s *Server) classifyInboxRecoveryCause(ctx context.Context, d *task.TaskDet
 	if diagnosedStorageInterruption(d, a) {
 		return recoveryCauseStorage
 	}
+	// The project verification suite is platform-owned: the runner executes the
+	// repository's own gate against the checked-out task source. A defect in that
+	// harness blocks a task whose change is fine, and only a newer release can
+	// change the outcome, so it is retryable exactly once per release like the
+	// other platform faults.
+	if strings.HasPrefix(message, "project verification failed") {
+		return recoveryCauseVerification
+	}
 	// Reuse the runner's own infrastructure-fault classification instead of
 	// re-deriving it: 'interrupted', exit 137/143, lease expiry and heartbeat
 	// loss are all the platform's fault, not the code's.
@@ -120,7 +129,7 @@ func attemptIsInfraFault(a *task.TaskAttempt) bool {
 // change the outcome.
 func isRetryableRecoveryCause(cause inboxRecoveryCause) bool {
 	switch cause {
-	case recoveryCausePublication, recoveryCauseTransport, recoveryCauseInterruption, recoveryCauseStorage:
+	case recoveryCausePublication, recoveryCauseTransport, recoveryCauseInterruption, recoveryCauseStorage, recoveryCauseVerification:
 		return true
 	}
 	return false
