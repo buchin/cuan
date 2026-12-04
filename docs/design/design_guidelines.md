@@ -683,16 +683,20 @@ cancellation, changed instructions/evidence and a newer attempt invalidate old
 ownership. User-facing copy should make the situation and required action clear,
 without naming internal policy, workflow roles, or technical prerequisites.
 
-### Conversation resolution
+### Conversation workflow tabs
 
-Inbox defaults to Unresolved. All includes resolved history; the quiet checked-circle
-filter opens Resolved. Done task progress remains distinct from explicit room
-resolution. Show Resolve in the existing header and Tasks footer, with Reopen for
-resolved rooms. Sidebar counts unresolved conversations, while read receipts remain
-independent. Bulk resolve includes conversations without tasks, reports the eligible/skipped
-counts and leaves unfinished work in the inbox.
-Resolution authorizes discarding repository working copies without a replacement
-archive; durable chat attachments, delivered results and history remain separate.
+Inbox has three tabs that follow the work itself: Diskusi (nothing running —
+new chats, approval waits, stopped work), Dikerjakan (queued, running, review,
+release), and Selesai (every task finished, or a taskless chat the owner
+closed). A chat moves between tabs automatically; task progress and explicit
+room closure both feed Selesai. Auto-completed rooms keep their unread marker
+until the owner opens them. Sender scope (All/Assistant/Customers) is a separate
+quiet control and never competes with the workflow tabs for mobile width. Keep
+Resolve in the header and row actions, with Reopen for closed rooms. Bulk
+resolve includes conversations without tasks, reports the eligible/skipped
+counts and leaves unfinished work in the inbox. Resolution authorizes discarding
+repository working copies without a replacement archive; durable chat
+attachments, delivered results and history remain separate.
 
 ### Ownership of unfinished work
 

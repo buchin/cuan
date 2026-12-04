@@ -25,6 +25,8 @@ const extraContacts=[
   {id:'c-review',conversation_id:'c-review',name:'Peringatan Kapasitas Server',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Hasil optimasi selesai diperiksa.',updated_at:now,task_count:1,active_tasks:0,review_tasks:1},
   {id:'c-queued',conversation_id:'c-queued',name:'Pindahkan Tombol New Work',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',project_id:'proj-cuan',project_name:'cuan',last_message:'The work is queued waiting for the active project task to complete.',updated_at:now,task_count:1,queued_tasks:1,active_tasks:0},
   {id:'c-queued-review',conversation_id:'c-queued-review',name:'Perbaiki Validasi Respons Review',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Pekerjaan masuk dalam antrean',updated_at:now,task_count:2,queued_tasks:1,review_tasks:1,active_tasks:0,active_substage:'Queued'},
+  {id:'c-blocked',conversation_id:'c-blocked',name:'Perbaiki Login Tertahan',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'The work has stopped.',updated_at:now,task_count:1,active_tasks:0,failed_tasks:1},
+  {id:'c-autodone',conversation_id:'c-autodone',name:'Hasil Pemeriksaan Terbaru',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:2,status:'online',last_message:'Hasil pekerjaan sudah selesai dan diverifikasi.',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
   {id:'c-sys1',conversation_id:'c-sys1',name:'Rotasi Dinamis Kata Status Kerja Asisten',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',resolved:true,only_system_notices:true,last_message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
   {id:'c-sys2',conversation_id:'c-sys2',name:'Penyelarasan Desain UI Chat Reference',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',resolved:true,only_system_notices:true,last_message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
   {id:'c-sys3',conversation_id:'c-sys3',name:'Standarisasi Warna & Ikon Status Task',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',resolved:true,only_system_notices:true,last_message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
@@ -196,7 +198,7 @@ function Scene(){
 function AppFixture(){
   const location=useLocation();
   const currentTab=location.pathname.startsWith('/studio')?'studio':'inbox';
-  return React.createElement(AppShell,{currentTab,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,selectedTab:'all',searchQuery:'',onSearchChange:noop,onTabChange:noop,onNewStudio:noop,onNewMessage:noop})},React.createElement(Scene));
+  return React.createElement(AppShell,{currentTab,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop})},React.createElement(Scene));
 }
 createRoot(document.getElementById('root')).render(React.createElement(BrowserRouter,null,React.createElement(LanguageProvider,null,React.createElement(AuthProvider,null,React.createElement(AppFixture)))));`
 const webRoot=path.resolve('web')
@@ -283,6 +285,16 @@ try{
        return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'This recommendation is no longer current. Check the latest task result before approving.'})})
      }
      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true})})
+   }
+   else if(/\/conversations\/[^/]+\/resolution$/.test(pathname)&&route.request().method()==='PATCH'){
+     let body={}
+     try{body=route.request().postDataJSON()||{}}catch{}
+     const match=pathname.match(/\/conversations\/([^/]+)\/resolution$/)
+     const conversationId=match?decodeURIComponent(match[1]):''
+     const target=contactsList.find(c=>c.id===conversationId||c.conversation_id===conversationId)
+     const resolved=Boolean(body.resolved)
+     if(target)target.resolved=resolved
+     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({id:conversationId,resolved,resolved_at:resolved?now:undefined})})
    }
    else if(/\/conversations\/[^/]+\/messages\/[^/]+\/secret$/.test(pathname)&&route.request().method()==='POST'){
      const parts=pathname.split('/')
@@ -492,45 +504,73 @@ try{
       await backBtn.click()
       await page.waitForTimeout(300)
       assert.ok(await page.locator('[data-avatar="true"]:has-text("FP")').count()>=1,'Mobile contacts must display FP monogram')
-      assert.ok(await page.locator('[data-avatar="true"]:has-text("KI")').count()>=1,'Mobile contacts must display KI monogram')
       assert.ok(await page.locator('[data-avatar="true"]:has-text("AZ")').count()>=1,'Mobile contacts must display AZ monogram')
-      assert.ok(await page.locator('[data-avatar="true"]:has-text("WP")').count()>=1,'Mobile contacts must display WP monogram')
-      assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Sedang dikerjakan")').count()>=1,'Mobile list must show "Sedang dikerjakan" for active running task')
-      assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Memeriksa hasil")').count()>=1,'Mobile list must show "Memeriksa hasil" for active substage matching task card')
-      assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Siap ditinjau")').count()>=1,'Mobile list must show "Siap ditinjau" for review task')
-      assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').count()>=1,'Mobile list must show "Menunggu antrean" for queued task')
-      const mobileQueuedItem = page.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first()
-      assert.ok(await mobileQueuedItem.locator('[data-testid="workflow-status-indicator"] svg.lucide-clock3').count() >= 1, 'Mobile queued item must show neutral clock icon')
-      assert.equal(await mobileQueuedItem.locator('circle[stroke-dasharray="2.5 1.5"]').count(), 0, 'Mobile queued item must not show dashed amber ring')
-      const mobileMixedItem = page.locator('[data-testid="conversation-item"]:has-text("Perbaiki Validasi Respons Review")').first()
-      assert.ok(await mobileMixedItem.locator(':text("Menunggu antrean")').count() >= 1, 'Mixed queued+review item must show "Menunggu antrean"')
-      assert.ok(await mobileMixedItem.locator('[data-testid="workflow-status-indicator"] svg.lucide-clock3').count() >= 1, 'Mixed queued+review item must show neutral clock icon')
-      assert.equal(await mobileMixedItem.locator('circle[stroke-dasharray="2.5 1.5"]').count(), 0, 'Mixed queued+review item must not show dashed amber ring')
-      assert.equal(await mobileMixedItem.locator('svg.lucide-eye').count(), 0, 'Mixed queued+review item must not show purple eye icon')
-      const mobileReviewItem = page.locator('[data-testid="conversation-item"]:has-text("Peringatan Kapasitas Server")').first()
-      assert.ok(await mobileReviewItem.locator(':text("Siap ditinjau")').count() >= 1, 'Review-only item must show "Siap ditinjau"')
-      assert.ok(await mobileReviewItem.locator('svg.lucide-eye').count() >= 1, 'Review-only item must show eye icon')
-      assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Mobile list must fall back to last_message for idle contact')
+      const inboxList=page.locator('.inbox-list:visible').first()
+      await inboxList.waitFor({state:'visible'})
+      const tabBar=inboxList.locator('[data-list-tabs]')
+      const tabs=tabBar.locator('button[role="tab"]')
+      assert.deepEqual(await tabs.allInnerTexts(),['Diskusi','Dikerjakan','Selesai'],'Inbox main tabs must be Diskusi, Dikerjakan, Selesai')
+      assert.equal(await tabs.nth(0).getAttribute('aria-selected'),'true','Diskusi must be the default selected tab')
+      assert.ok(await tabBar.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Three workflow tabs must fit without horizontal scrolling at 390px')
+      for(const tab of await tabs.all()){
+        assert.ok((await tab.boundingBox()).height>=44,'Workflow tab must keep a 44px touch target')
+        assert.ok(await tab.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Workflow tab label must not be clipped at 390px')
+      }
+      // Discussion is the default: idle chats, approval waits and stopped work.
+      assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Discussion must contain the idle customer chat')
+      assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Pekerjaan tertahan")').count()>=1,'Discussion must label stopped work in the preview row')
+      assert.equal(await inboxList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').count(),0,'Discussion must not list queued work')
+      assert.ok(await inboxList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Mobile list must display @qa actor badge on isolated task-session room')
+      await page.waitForTimeout(300)
+      await page.screenshot({path:path.join(output,'inbox-mobile-tabs-discussion-390.png')})
+      // Working: queued, running, review and release.
+      await tabs.nth(1).click()
+      assert.equal(await tabs.nth(1).getAttribute('aria-selected'),'true','Dikerjakan must be selected after clicking it')
+      await inboxList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first().waitFor({state:'visible'})
+      assert.ok(await inboxList.locator('[data-avatar="true"]:has-text("WP")').count()>=1,'Working must contain the running conversation')
+      assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Sedang dikerjakan")').count()>=1,'Working must show "Sedang dikerjakan" for active running task')
+      assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Memeriksa hasil")').count()>=1,'Working must show "Memeriksa hasil" for active substage matching task card')
+      assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Siap ditinjau")').count()>=1,'Working must show "Siap ditinjau" for review task')
+      const mobileQueuedItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first()
+      assert.ok(await mobileQueuedItem.locator('[data-testid="workflow-status-indicator"] svg.lucide-clock3').count()>=1,'Queued item must show neutral clock icon')
+      assert.equal(await mobileQueuedItem.locator('circle[stroke-dasharray="2.5 1.5"]').count(),0,'Queued item must not show dashed amber ring')
+      const mobileMixedItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Perbaiki Validasi Respons Review")').first()
+      assert.ok(await mobileMixedItem.locator(':text("Menunggu antrean")').count()>=1,'Mixed queued+review item must show "Menunggu antrean"')
+      assert.ok(await mobileMixedItem.locator('[data-testid="workflow-status-indicator"] svg.lucide-clock3').count()>=1,'Mixed queued+review item must show neutral clock icon')
+      assert.equal(await mobileMixedItem.locator('circle[stroke-dasharray="2.5 1.5"]').count(),0,'Mixed queued+review item must not show dashed amber ring')
+      assert.equal(await mobileMixedItem.locator('svg.lucide-eye').count(),0,'Mixed queued+review item must not show purple eye icon')
+      const mobileReviewItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Peringatan Kapasitas Server")').first()
+      assert.ok(await mobileReviewItem.locator(':text("Siap ditinjau")').count()>=1,'Review-only item must show "Siap ditinjau"')
+      assert.ok(await mobileReviewItem.locator('svg.lucide-eye').count()>=1,'Review-only item must show eye icon')
+      await page.waitForTimeout(300)
+      await page.screenshot({path:path.join(output,'inbox-mobile-tabs-working-390.png')})
+      // Done: finished work and resolved history.
+      await tabs.nth(2).click()
+      assert.equal(await tabs.nth(2).getAttribute('aria-selected'),'true','Selesai must be selected after clicking it')
+      const autoDoneRow=inboxList.locator('[data-testid="conversation-item"]:has-text("Hasil Pemeriksaan Terbaru")').first()
+      await autoDoneRow.waitFor({state:'visible'})
+      assert.equal(await autoDoneRow.locator('[data-testid="unread-micro-dot"]').count(),1,'Auto-completed conversation must stay unread until opened')
+      assert.ok(await inboxList.locator('[data-avatar="true"]:has-text("KI")').count()>=1,'Done must contain a conversation whose tasks all finished')
+      const sysNoticeItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').first()
+      assert.ok(await sysNoticeItem.count()>=1,'Done must retain resolved history')
+      assert.equal(await sysNoticeItem.locator('[data-testid="unread-micro-dot"]').count(),0,'System notice contact must not have unread micro dot')
+      await page.waitForTimeout(300)
+      await page.screenshot({path:path.join(output,'inbox-mobile-tabs-done-390.png')})
+      // A chat with no tasks becomes Done from the row status control.
+      await tabs.nth(0).click()
+      const fahmiRow=inboxList.locator('[data-testid="conversation-item"]:has-text("fahmi putra")').first()
+      await fahmiRow.waitFor({state:'visible'})
+      const resolvedRequest=page.waitForResponse(response=>response.request().method()==='PATCH'&&/\/conversations\/c-fahmi\/resolution$/.test(new URL(response.url()).pathname))
+      await fahmiRow.locator('[data-testid="workflow-status-indicator"]').click()
+      await resolvedRequest
+      await tabs.nth(2).click()
+      assert.equal(await tabs.nth(2).getAttribute('aria-selected'),'true','Selesai must stay selected after a manual resolve')
+      await inboxList.locator('[data-testid="conversation-item"]:has-text("fahmi putra")').first().waitFor({state:'visible'})
+      await page.waitForTimeout(300)
+      await page.screenshot({path:path.join(output,'inbox-mobile-tabs-manual-done-390.png')})
       // Verify system lifecycle notice unread prevention:
       const bottomNav = page.locator('nav.bottom-navigation')
       assert.equal(await bottomNav.locator('[data-testid="inbox-unread-badge-bottom"]').count(), 0, 'Mobile bottom nav must not show unread badge for system notices')
-      const unresolvedTab = page.locator('button:has-text("Belum tuntas"), button:has-text("Unresolved")').first()
-      if (await unresolvedTab.count() > 0 && await unresolvedTab.isVisible()) {
-        await unresolvedTab.click()
-        await page.waitForTimeout(200)
-        assert.equal(await page.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').count(), 0, 'Belum tuntas tab must exclude system notice conversations')
-        await page.screenshot({ path: path.join(output, 'inbox-mobile-unresolved-filtered-390.png') })
-        const allTab = page.locator('button:has-text("Semua"), button:has-text("All")').first()
-        if (await allTab.count() > 0 && await allTab.isVisible()) {
-          await allTab.click()
-          await page.waitForTimeout(200)
-        }
-      }
-      const sysNoticeItem = page.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').first()
-      if (await sysNoticeItem.count() > 0) {
-        assert.equal(await sysNoticeItem.locator('[data-testid="unread-micro-dot"]').count(), 0, 'System notice contact must not have unread micro dot')
-      }
-      assert.ok(await page.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Mobile contacts must display @qa actor badge on isolated task-session room')
       await page.screenshot({path:path.join(output,'inbox-mobile-contacts-390-light.png')})
       await page.evaluate(()=>document.documentElement.classList.add('dark'))
       await page.screenshot({path:path.join(output,'inbox-mobile-contacts-390-dark.png')})
@@ -575,17 +615,39 @@ try{
   }
   if(width>=1200){
     const desktopNav = page.locator('nav.primary-navigation')
-    assert.ok(await page.locator('[data-avatar="true"]:has-text("FP")').count()>=1,'Desktop sidebar must display FP monogram')
-    assert.ok(await page.locator('[data-avatar="true"]:has-text("KI")').count()>=1,'Desktop sidebar must display KI monogram')
-    assert.ok(await page.locator('[data-avatar="true"]:has-text("AZ")').count()>=1,'Desktop sidebar must display AZ monogram')
-    assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Sedang dikerjakan")').count()>=1,'Desktop list must show "Sedang dikerjakan" for active running task')
-    assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').count()>=1,'Desktop list must show "Menunggu antrean" for queued task')
-    const desktopQueuedItem = page.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first()
+    const desktopList = page.locator('.conversation-sidebar .inbox-list')
+    await desktopList.waitFor({state:'visible'})
+    const desktopTabs = desktopList.locator('[data-list-tabs] button[role="tab"]')
+    assert.deepEqual(await desktopTabs.allInnerTexts(),['Diskusi','Dikerjakan','Selesai'],'Desktop Inbox tabs must be Diskusi, Dikerjakan, Selesai')
+    assert.ok(await desktopList.locator('[data-list-tabs]').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Three workflow tabs must fit on desktop without horizontal scrolling')
+    for(const tab of await desktopTabs.all()){
+      assert.ok(await tab.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Workflow tab label must not be clipped on desktop')
+    }
+    assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("FP")').count()>=1,'Desktop discussion must display FP monogram')
+    assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("AZ")').count()>=1,'Desktop discussion must display AZ monogram')
+    assert.ok(await desktopList.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Desktop discussion must fall back to last_message for idle contact')
+    assert.ok(await desktopList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Desktop sidebar must display @qa actor badge on isolated task-session room')
+    await page.waitForTimeout(300)
+    await page.screenshot({path:path.join(output,`inbox-desktop-tabs-discussion-${width}.png`)})
+    await desktopTabs.nth(1).click()
+    await desktopList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first().waitFor({state:'visible'})
+    assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("WP")').count()>=1,'Desktop working must display WP monogram')
+    assert.ok(await desktopList.locator('[data-testid="conversation-item"]:has-text("Sedang dikerjakan")').count()>=1,'Desktop working must show "Sedang dikerjakan" for active running task')
+    const desktopQueuedItem = desktopList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first()
     assert.ok(await desktopQueuedItem.locator('[data-testid="workflow-status-indicator"] svg.lucide-clock3').count() >= 1, 'Desktop queued item must show neutral clock icon')
     assert.equal(await desktopQueuedItem.locator('circle[stroke-dasharray="2.5 1.5"]').count(), 0, 'Desktop queued item must not show dashed amber ring')
-    assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Desktop list must fall back to last_message for idle contact')
+    await page.waitForTimeout(300)
+    await page.screenshot({path:path.join(output,`inbox-desktop-tabs-working-${width}.png`)})
+    await desktopTabs.nth(2).click()
+    const desktopAutoDone = desktopList.locator('[data-testid="conversation-item"]:has-text("Hasil Pemeriksaan Terbaru")').first()
+    await desktopAutoDone.waitFor({state:'visible'})
+    assert.equal(await desktopAutoDone.locator('[data-testid="unread-micro-dot"]').count(),1,'Desktop auto-completed conversation must stay unread until opened')
+    assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("KI")').count()>=1,'Desktop done must display KI monogram')
+    const desktopSysNotice = desktopList.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').first()
+    assert.equal(await desktopSysNotice.locator('[data-testid="unread-micro-dot"]').count(),0,'Desktop system notice contact must not have unread micro dot')
+    await page.waitForTimeout(300)
+    await page.screenshot({path:path.join(output,`inbox-desktop-tabs-done-${width}.png`)})
     assert.equal(await desktopNav.locator('[data-testid="inbox-unread-badge-rail"]').count(), 0, 'Desktop navigation rail must have no unread badge for system notices')
-    assert.ok(await page.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Desktop sidebar must display @qa actor badge on isolated task-session room')
     await page.screenshot({path:path.join(output,`inbox-desktop-monogram-${width}.png`)})
   }
   // Tasks live in the composer disclosure, not as duplicate chat cards.
@@ -1488,6 +1550,11 @@ try{
       const back=page.locator('button[aria-label="Kembali ke percakapan"], button[aria-label="Back to conversations"]').first()
       if(await back.count()>0&&await back.isVisible()){await back.click();await page.waitForTimeout(200)}
     }
+    // The project-bound room runs a task, so it lives in Dikerjakan, not the
+    // default Diskusi tab. Open that workflow tab before asserting its row.
+    const projectList=page.locator('.inbox-list:visible').first()
+    await projectList.waitFor({state:'visible'})
+    await projectList.locator('[data-list-tabs] button[role="tab"]').filter({hasText:'Dikerjakan'}).first().click()
     const boundRow=page.locator('[data-testid="conversation-item"]:visible').filter({hasText:'Penyederhanaan Timeline Task Chat'}).first()
     await boundRow.waitFor({state:'visible'})
     const projectChip=boundRow.locator('[data-testid="conversation-project-name"]')

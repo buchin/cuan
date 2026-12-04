@@ -21,6 +21,7 @@ import { cn } from '../../lib/utils'
 import { TASK_STATUS_THEMES, workDisplayStatus } from '../tasks/task-ui'
 import { setRoomActiveSubstage } from './task-substage'
 import { resolveConversationStatus, resolveScopedSubstage, pickPriorityTask } from './conversation-status'
+import { conversationWorkflowTab, type InboxWorkflowTab } from './conversation-workflow'
 import './chat-calm.css'
 
 export function conversationPreview(message?: string, counts?: ChatContact, t: (value: string) => string = value => value) {
@@ -45,6 +46,9 @@ export function conversationPreview(message?: string, counts?: ChatContact, t: (
       return t(scopedSubstage) || scopedSubstage
     }
     return t('Siap ditinjau')
+  }
+  if (resolved.status === 'failed') {
+    return t('Pekerjaan tertahan')
   }
 
   if (!message?.trim()) return 'No messages yet.'
@@ -159,7 +163,6 @@ export interface ConversationItemProps {
   now: number
   agents?: Agent[]
   archive: ReturnType<typeof useArchivedItems>
-  showArchived: boolean
   onSelectContact: (contact: ChatContact) => void
   language?: string
 }
@@ -536,7 +539,9 @@ export function ConversationItem(props: ConversationItemProps) {
   return <MemoizedConversationItem {...props} />
 }
 
-export type ContactFilterTab = 'all' | 'agents' | 'customers'
+export type ContactFilterTab = InboxWorkflowTab
+
+type SenderFilter = 'all' | 'agents' | 'customers'
 
 interface InboxSubPanelProps {
   onNewMessage?: () => void
@@ -566,7 +571,7 @@ export function InboxSubPanel({
   onRetry,
   activeContactId,
   onSelectContact,
-  selectedTab = 'all',
+  selectedTab = 'discussion',
   onTabChange,
   searchQuery = '',
   onSearchChange,
@@ -574,8 +579,6 @@ export function InboxSubPanel({
   const location = useLocation()
   const liveChatSettings = '/settings/integrations/live-chat?returnTo=' + encodeURIComponent(location.pathname + location.search)
   const archive = useArchivedItems('conversation')
-  const [showArchived, setShowArchived] = useState(false)
-  const [unresolvedOnly, setUnresolvedOnly] = useState(true)
   const [resolutionError, setResolutionError] = useState('')
   const [, setSubstageTick] = useState(0)
   const clock = useConnectionClock(agents)
@@ -597,6 +600,9 @@ export function InboxSubPanel({
   const [internalTab, setInternalTab] = useState<ContactFilterTab>(selectedTab)
   const [internalQuery, setInternalQuery] = useState(searchQuery)
   const [customerSubFilter, setCustomerSubFilter] = useState<'chats' | 'online'>('chats')
+  // Sender is a purpose-built scope, not a fourth workflow tab. It stays out of
+  // the main bar so Diskusi/Dikerjakan/Selesai keep the full mobile width.
+  const [senderFilter, setSenderFilter] = useState<SenderFilter>('all')
 
   const activeTab = onTabChange ? selectedTab : internalTab
   const handleTabClick = (tab: ContactFilterTab) => {
@@ -611,6 +617,7 @@ export function InboxSubPanel({
   }
 
   const customerCount = contacts.filter((c) => c.type === 'customer').length
+  const agentCount = contacts.filter((c) => c.type === 'agent').length
   const activeCustomerCount = contacts.filter((c) => c.type === 'customer' && c.has_messages !== false).length
   const onlineVisitorCount = contacts.filter((c) => c.type === 'customer' && c.is_online).length
 
@@ -641,12 +648,14 @@ export function InboxSubPanel({
   }
 
   const filteredContacts = contacts.filter((c) => {
-    if (showArchived ? !c.resolved : unresolvedOnly && (c.resolved || c.only_system_notices)) return false
-    if (activeTab === 'all') {
-      if (c.type === 'customer' && c.has_messages === false) return false
-    }
-    if (activeTab === 'agents' && c.type !== 'agent') return false
-    if (activeTab === 'customers') {
+    // A room that only ever received system lifecycle notices is not work the
+    // owner has to handle. Resolved history still shows under Done.
+    if (c.only_system_notices && !c.resolved) return false
+    // Empty visitor sessions have no conversation to discuss yet.
+    if (c.type === 'customer' && c.has_messages === false && !c.resolved) return false
+    if (conversationWorkflowTab(c) !== activeTab) return false
+    if (senderFilter === 'agents' && c.type !== 'agent') return false
+    if (senderFilter === 'customers') {
       if (c.type !== 'customer') return false
       if (customerSubFilter === 'chats' && c.has_messages === false) return false
       if (customerSubFilter === 'online' && !c.is_online) return false
@@ -717,18 +726,28 @@ export function InboxSubPanel({
       {/* ── Search & Filter Toolbar ── */}
       <div className="px-4 pt-3 space-y-2 border-b border-border/40">
         <ListSearch aria-label={t('Search conversations')} placeholder={t('Search conversations…')} value={query} onChange={event=>handleQueryChange(event.target.value)} />
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-2">
         <ListTabs aria-label={t('Conversation filters')} className="min-w-0 flex-1 gap-2 border-b-0">
-          <ListTab selected={activeTab==='all'&&!showArchived&&!unresolvedOnly} onClick={()=>{setShowArchived(false);setUnresolvedOnly(false);handleTabClick('all')}}>{t('All')}</ListTab>
-          <ListTab selected={unresolvedOnly&&!showArchived} onClick={()=>{setShowArchived(false);setUnresolvedOnly(true)}}>{t('Unresolved')}</ListTab>
-          <ListTab selected={activeTab==='agents'&&!showArchived} onClick={()=>{setShowArchived(false);setUnresolvedOnly(false);handleTabClick('agents')}}>{t('Assistant')}</ListTab>
-          <ListTab selected={activeTab==='customers'&&!showArchived} onClick={()=>{setShowArchived(false);setUnresolvedOnly(false);handleTabClick('customers')}}>{t('Customers')}{onlineVisitorCount>0&&<StatusDot status="healthy" size="sm" title={onlineVisitorCount+' '+t('online')} />}</ListTab>
+          <ListTab selected={activeTab==='discussion'} onClick={()=>handleTabClick('discussion')}>{t('Diskusi')}</ListTab>
+          <ListTab selected={activeTab==='working'} onClick={()=>handleTabClick('working')}>{t('Dikerjakan')}</ListTab>
+          <ListTab selected={activeTab==='done'} onClick={()=>handleTabClick('done')}>{t('Selesai')}</ListTab>
         </ListTabs>
-          <IconButton className="ml-auto" label={t(showArchived?'Back to Inbox':'Resolved conversations')} active={showArchived} aria-pressed={showArchived} onClick={()=>setShowArchived(value=>!value)}><CheckCircle2 /></IconButton>
+          {customerCount > 0 && agentCount > 0 && (
+            <select
+              aria-label={t('Sender filter')}
+              value={senderFilter}
+              onChange={event => setSenderFilter(event.target.value as SenderFilter)}
+              className="h-11 min-h-11 max-w-[6.5rem] shrink-0 bg-transparent text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <option value="all">{t('All')}</option>
+              <option value="agents">{t('Assistant')}</option>
+              <option value="customers">{t('Customers')}</option>
+            </select>
+          )}
         </div>
 
         {/* Customer Sub-Filter (Chats vs Online Visitors) */}
-        {activeTab === 'customers' && !showArchived && (
+        {senderFilter === 'customers' && (
           <div className="flex items-center gap-1 pt-0.5">
             <button
               type="button"
@@ -777,15 +796,19 @@ export function InboxSubPanel({
         ) : filteredContacts.length === 0 ? (
           <div className="p-6 text-center text-xs text-muted-foreground">
             {t(
-              !query.trim() && !showArchived && activeTab === 'customers' && customerSubFilter === 'online'
+              query.trim()
+                ? 'No matching conversations.'
+                : senderFilter === 'customers' && customerSubFilter === 'online'
                 ? 'No active online visitors right now.'
-                : !query.trim() && !showArchived && activeTab === 'customers'
+                : senderFilter === 'customers'
                 ? 'No customer conversations yet.'
-                : showArchived && !query.trim()
-                ? 'No resolved conversations.'
-                : unresolvedOnly && !query.trim() ? 'Inbox zero. Nothing needs attention.' : 'No matching conversations.'
+                : activeTab === 'working'
+                ? 'Belum ada pekerjaan yang sedang berjalan.'
+                : activeTab === 'done'
+                ? 'Belum ada percakapan selesai.'
+                : 'Belum ada diskusi yang perlu ditangani.'
             )}
-            {!query.trim() && !showArchived && !unresolvedOnly && customerCount === 0 && activeTab !== 'agents' && (
+            {!query.trim() && customerCount === 0 && activeTab === 'discussion' && senderFilter === 'all' && (
               <div className="mt-3 space-y-2">
                 <p>{t('Add live chat to your website to receive messages here.')}</p>
                 <Link className="action-secondary inline-flex" to={liveChatSettings}>
@@ -810,7 +833,6 @@ export function InboxSubPanel({
                   now={now}
                   agents={agents}
                   archive={archive}
-                  showArchived={showArchived}
                   onSelectContact={onSelectContact}
                   language={language}
                 />
