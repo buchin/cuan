@@ -164,6 +164,27 @@ func workspaceComparisonBase(ws *git.TaskWorkspace, fallback string) string {
 	return fallback
 }
 
+// retainedTaskCheckpoint returns the commit a previous attempt left on this task
+// branch, or "" when the branch holds nothing beyond the pinned project baseline.
+//
+// A retry used to be told only that "a resumed task may have older commits", so
+// it re-implemented the approved change from scratch and the earlier commit was
+// dropped (be4075e3 became unreachable while bf492263 re-landed the same
+// diffstat). Naming the exact commit lets the retry verify and publish it.
+func (r *Runner) retainedTaskCheckpoint(ctx context.Context, ws *git.TaskWorkspace) string {
+	if r.gitClient == nil || ws == nil || ws.Path == "" {
+		return ""
+	}
+	head, err := r.gitClient.GetLatestCommitSHA(ctx, ws.Path)
+	if err != nil || !git.IsCommitHash(head) {
+		return ""
+	}
+	if head == workspaceComparisonBase(ws, "") {
+		return ""
+	}
+	return head
+}
+
 func (r *Runner) detectRepoCodeChanges(ctx context.Context, ws *git.TaskWorkspace, defaultBranch string) (bool, string, error) {
 	if ws == nil || r.gitClient == nil || ws.Path == "" {
 		return false, "", nil
