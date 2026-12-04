@@ -896,7 +896,8 @@ export function InboxView({
           const ft = count('failed_tasks', states.filter(state => ['Needs attention', 'Not running'].includes(state)).length)
 
           const activeTask = pickPriorityTask(data.tasks)
-          const substage = activeTask ? workDisplayStatus(activeTask) : undefined
+          const live = !!activeTask && ['Working', 'Ready for review', 'Answered', 'Queued'].includes(workStatus(activeTask))
+          const substage = live && activeTask ? workDisplayStatus(activeTask) : undefined
 
           const changed =
             activeContact.task_count !== total ||
@@ -1184,7 +1185,8 @@ export function InboxView({
             const ft = states.filter(state => ['Needs attention', 'Not running'].includes(state)).length
 
             const activeTask = pickPriorityTask(data.tasks)
-            const substage = activeTask ? workDisplayStatus(activeTask) : undefined
+            const live = !!activeTask && ['Working', 'Ready for review', 'Answered', 'Queued'].includes(workStatus(activeTask))
+            const substage = live && activeTask ? workDisplayStatus(activeTask) : undefined
 
             const changed =
               activeContact.task_count !== total ||

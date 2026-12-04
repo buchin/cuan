@@ -18,7 +18,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { ChatContact, chatApi } from '../../api/chat'
 import { CheckCircle2, CheckCheck, Plus, Eye, Clock3 } from 'lucide-react'
 import { cn } from '../../lib/utils'
-import { TASK_STATUS_THEMES, workDisplayStatus } from '../tasks/task-ui'
+import { TASK_STATUS_THEMES, workDisplayStatus, workStatus } from '../tasks/task-ui'
 import { setRoomActiveSubstage } from './task-substage'
 import { resolveConversationStatus, resolveScopedSubstage, pickPriorityTask } from './conversation-status'
 import { conversationWorkflowTab, type InboxWorkflowTab } from './conversation-workflow'
@@ -294,9 +294,14 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
         try {
           if (data.tasks?.length) {
             const activeTask = pickPriorityTask(data.tasks)
-            if (activeTask) {
+            const live = !!activeTask && ['Working', 'Ready for review', 'Answered', 'Queued'].includes(workStatus(activeTask))
+            if (live) {
               setRoomActiveSubstage(id, workDisplayStatus(activeTask))
+            } else {
+              setRoomActiveSubstage(id, undefined)
             }
+          } else {
+            setRoomActiveSubstage(id, undefined)
           }
           const trimmed = {
             messages: (data.messages || []).slice(-30),
