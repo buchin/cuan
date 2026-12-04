@@ -327,8 +327,8 @@ def assert_task_worktree_support(manifest, retained_environment=None):
 
 
 def assert_no_accidental_downgrade(old_dir, target_dir, base, allow_divergent=False):
-    if allow_divergent or not old_dir.exists():
-        return  # Explicit operator rollback, never an automatic fallback.
+    if not old_dir.exists():
+        return  # Nothing is live yet, so there is no direction to protect.
     if old_dir.name == 'legacy-before-s25' and not (old_dir / 'release.json').exists():
         return  # First native migration has no earlier versioned release.
     try:
@@ -357,9 +357,22 @@ def assert_no_accidental_downgrade(old_dir, target_dir, base, allow_divergent=Fa
                                     env=environment, capture_output=True, timeout=10)
             if result.returncode:
                 raise RuntimeError('Release ancestry objects are unavailable; reconcile source history before activation')
-        result = subprocess.run(['git', '--git-dir', str(git_dir), 'merge-base', '--is-ancestor', old_sha, target_sha],
-                                env=environment, capture_output=True, timeout=10)
-        if result.returncode:
+
+        def is_ancestor(ancestor, descendant):
+            result = subprocess.run(['git', '--git-dir', str(git_dir), 'merge-base', '--is-ancestor', ancestor, descendant],
+                                    env=environment, capture_output=True, timeout=10)
+            return result.returncode == 0
+
+        if is_ancestor(old_sha, target_sha):
+            return  # Forward move: the candidate contains what is live.
+        # A strict backward move is never a legitimate automatic activation.
+        # Concurrent release lanes finish in their own order, so a slower, older
+        # deployment used to overwrite a newer one minutes after it went live —
+        # production silently reverted while both deployments reported success.
+        # --allow-divergent covers disjoint task branches, not going backwards.
+        if is_ancestor(target_sha, old_sha):
+            raise RuntimeError('Regression guard: candidate is an older release than the active one; activation was not changed')
+        if not allow_divergent:
             raise RuntimeError('Regression guard: candidate does not provably contain the active release; activation was not changed')
 
     pack = target_dir / 'source-commits.pack'
