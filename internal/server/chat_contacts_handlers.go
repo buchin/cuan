@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -560,11 +561,82 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			contacts[i].UnreadCount = 1
 		}
 	}
-	sort.SliceStable(contacts, func(i, j int) bool { return contacts[i].UpdatedAt.After(contacts[j].UpdatedAt) })
+	// Tab classification + filtering (mirrors web conversationWorkflowTab, minus the
+	// release-substage override which is frontend-cached and not available here).
+	tabFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tab")))
+	classifyTab := func(c ChatContact) string {
+		if c.Resolved {
+			return "done"
+		}
+		totalTasks := c.TaskCount - c.CanceledTasks
+		if totalTasks < 0 {
+			totalTasks = 0
+		}
+		hasTasks := totalTasks > 0
+		allTasksDone := hasTasks && c.DoneTasks >= totalTasks && totalTasks > 0
+		isWorking := c.ActiveTasks > 0
+		isQueued := !isWorking && !allTasksDone && c.QueuedTasks > 0
+		hasReview := c.ReviewTasks > 0
+		hasFailed := c.FailedTasks > 0
+		isComplete := allTasksDone || (!isWorking && !isQueued && !hasReview && !hasFailed && c.OnlySystemNotices)
+		if isComplete {
+			return "done"
+		}
+		if isWorking || isQueued || hasReview {
+			return "working"
+		}
+		return "discussion"
+	}
+
+	filtered := contacts
+	if tabFilter != "" {
+		out := make([]ChatContact, 0, len(contacts))
+		for _, c := range contacts {
+			if classifyTab(c) == tabFilter {
+				out = append(out, c)
+			}
+		}
+		filtered = out
+	}
+
+	sort.SliceStable(filtered, func(i, j int) bool { return filtered[i].UpdatedAt.After(filtered[j].UpdatedAt) })
+
+	total := len(filtered)
+
+	// Pagination. Default (no limit/all=true) returns everything for backward compat.
+	allMode := r.URL.Query().Get("all") == "true"
+	limit := 0
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+			if limit > 200 {
+				limit = 200
+			}
+		}
+	}
+	offset := 0
+	if v := r.URL.Query().Get("offset"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			offset = n
+		}
+	}
+	if !allMode && limit > 0 {
+		if offset > len(filtered) {
+			offset = len(filtered)
+		}
+		end := offset + limit
+		if end > len(filtered) {
+			end = len(filtered)
+		}
+		filtered = filtered[offset:end]
+	}
+
+	contacts = filtered
+
 	// UI consumers need one representation, not a duplicate compatibility alias.
 	// Keep the legacy envelope for existing CLI/integration consumers.
 	if r.URL.Query().Get("view") == "list" {
-		payload := map[string]any{"contacts": contacts, "total": len(contacts)}
+		payload := map[string]any{"contacts": contacts, "total": total}
 		if filteredProjectID != "" {
 			payload["filtered_project_id"] = filteredProjectID
 		}

@@ -258,6 +258,10 @@ export const chatApi = {
   listContacts: async (filter?: {
     type?: string
     q?: string
+    tab?: string
+    limit?: number
+    offset?: number
+    all?: boolean
   }): Promise<ChatContact[]> => {
     const params = new URLSearchParams({ view: 'list' })
     if (filter?.type && filter.type !== 'all') {
@@ -265,6 +269,18 @@ export const chatApi = {
     }
     if (filter?.q) {
       params.set('q', filter.q)
+    }
+    if (filter?.tab) {
+      params.set('tab', filter.tab)
+    }
+    if (filter?.limit) {
+      params.set('limit', String(filter.limit))
+    }
+    if (filter?.offset) {
+      params.set('offset', String(filter.offset))
+    }
+    if (filter?.all) {
+      params.set('all', 'true')
     }
     const query = params.toString() ? `?${params.toString()}` : ''
     const res = await apiFetch<{

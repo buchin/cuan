@@ -168,6 +168,8 @@ interface InboxViewProps {
   onContactUpdated?: () => void
   contactTab?: ContactFilterTab
   onContactTabChange?: (tab: ContactFilterTab) => void
+  hasMore?: boolean
+  onLoadMore?: () => void
   contactSearch?: string
   onContactSearchChange?: (q: string) => void
   onBackToContacts?: () => void
@@ -243,6 +245,8 @@ export function InboxView({
   onContactUpdated,
   contactTab = 'discussion',
   onContactTabChange,
+  hasMore = false,
+  onLoadMore,
   contactSearch = '',
   onContactSearchChange,
   onBackToContacts,
@@ -2477,6 +2481,8 @@ export function InboxView({
           onNewMessage={handleOpenStudio}
           selectedTab={contactTab}
           onTabChange={onContactTabChange}
+          hasMore={hasMore}
+          onLoadMore={onLoadMore}
           searchQuery={contactSearch}
           onSearchChange={onContactSearchChange}
         />

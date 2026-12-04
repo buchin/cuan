@@ -296,6 +296,7 @@ export function App() {
   const [agentsError, setAgentsError] = useState(false)
   const [contactsLoading, setContactsLoading] = useState<boolean>(() => readInboxContactsCache(user?.id) === undefined)
   const [contactsError, setContactsError] = useState('')
+  const [hasMoreContacts, setHasMoreContacts] = useState(false)
 
   useLayoutEffect(() => {
     if (!user?.id) {
@@ -453,9 +454,13 @@ export function App() {
     window.dispatchEvent(new Event('cuan:tasks-changed'))
   }, [])
 
-  const refreshContacts = useCallback(async () => {
+  const contactTabRef = useRef(contactTab)
+  contactTabRef.current = contactTab
+  const refreshContacts = useCallback(async (tabOverride?: string) => {
+    const tab = tabOverride || contactTabRef.current
     try {
-      const list = await chatApi.listContacts()
+      const list = await chatApi.listContacts({ tab, limit: 50 })
+      setHasMoreContacts(list.length >= 50)
       setContacts(previous => {
         const prevMap = new Map<string, ChatContact>()
         for (const p of previous) {
@@ -488,6 +493,43 @@ export function App() {
       }
     } finally { setContactsLoading(false) }
   }, [])
+
+  const loadMoreContacts = useCallback(async () => {
+    if (!hasMoreContacts) return
+    try {
+      const list = await chatApi.listContacts({ tab: contactTab, limit: 50, offset: contactsRef.current.length })
+      if (list.length < 50) setHasMoreContacts(false)
+      setContacts(previous => {
+        const prevMap = new Map<string, ChatContact>()
+        for (const p of previous) {
+          if (p.id) prevMap.set(p.id, p)
+          if (p.conversation_id) prevMap.set(p.conversation_id, p)
+        }
+        const merged = list.map(c => {
+          const id = c.conversation_id || c.id
+          const prev = (c.id ? prevMap.get(c.id) : undefined) || (c.conversation_id ? prevMap.get(c.conversation_id) : undefined)
+          const cachedSubstage = id ? getRoomActiveSubstage(id) : undefined
+          const substage = c.active_substage || prev?.active_substage || cachedSubstage
+          const cQueued = typeof c.queued_tasks === 'number' ? c.queued_tasks : Number(c.queued_tasks) || 0
+          const prevQueued = typeof prev?.queued_tasks === 'number' ? prev.queued_tasks : Number(prev?.queued_tasks) || 0
+          const queued = cQueued > 0
+            ? cQueued
+            : (prevQueued > 0 && (c.active_tasks || 0) === 0 && (c.review_tasks || 0) === 0 && (c.task_count || 0) > (c.done_tasks || 0) + (c.canceled_tasks || 0) ? prevQueued : cQueued)
+          return { ...c, queued_tasks: queued, active_substage: substage }
+        })
+        const existingIds = new Set(previous.map(p => p.id || p.conversation_id))
+        const appended = merged.filter(c => !existingIds.has(c.id) && !existingIds.has(c.conversation_id))
+        return [...previous, ...appended]
+      })
+    } catch {}
+  }, [contactTab, hasMoreContacts])
+
+  useEffect(() => {
+    if (!isAuthenticated) return
+    setHasMoreContacts(false)
+    void refreshContacts(contactTab)
+  }, [contactTab, isAuthenticated, refreshContacts])
+
   useEffect(() => {
     const changed = (e?: Event) => {
       const custom = e as CustomEvent<{ roomId?: string; title?: string }> | undefined
@@ -1196,6 +1238,8 @@ export function App() {
             onSelectContact={handleSelectContact}
             selectedTab={contactTab}
             onTabChange={setContactTab}
+            hasMore={hasMoreContacts}
+            onLoadMore={loadMoreContacts}
             searchQuery={contactSearch}
             onSearchChange={setContactSearch}
           />
@@ -1247,6 +1291,8 @@ export function App() {
               onContactUpdated={refreshContacts}
               contactTab={contactTab}
               onContactTabChange={setContactTab}
+              hasMore={hasMoreContacts}
+              onLoadMore={loadMoreContacts}
               contactSearch={contactSearch}
               onContactSearchChange={setContactSearch}
               onBackToContacts={() => {
@@ -1292,6 +1338,8 @@ export function App() {
               onContactUpdated={refreshContacts}
               contactTab={contactTab}
               onContactTabChange={setContactTab}
+              hasMore={hasMoreContacts}
+              onLoadMore={loadMoreContacts}
               contactSearch={contactSearch}
               onContactSearchChange={setContactSearch}
               onBackToContacts={() => {

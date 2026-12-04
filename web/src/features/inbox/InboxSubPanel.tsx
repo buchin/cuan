@@ -581,6 +581,8 @@ interface InboxSubPanelProps {
   onSelectContact: (contact: ChatContact) => void
   selectedTab?: ContactFilterTab
   onTabChange?: (tab: ContactFilterTab) => void
+  hasMore?: boolean
+  onLoadMore?: () => void
   searchQuery?: string
   onSearchChange?: (q: string) => void
 }
@@ -598,6 +600,8 @@ export function InboxSubPanel({
   onSelectContact,
   selectedTab = 'discussion',
   onTabChange,
+  hasMore = false,
+  onLoadMore,
   searchQuery = '',
   onSearchChange,
 }: InboxSubPanelProps) {
@@ -843,6 +847,7 @@ export function InboxSubPanel({
             )}
           </div>
         ) : (
+          <>
           <HairlineList className="divide-y divide-border/40">
             {filteredContacts.map((contact, index) => {
               const isSelected =
@@ -864,6 +869,18 @@ export function InboxSubPanel({
               )
             })}
           </HairlineList>
+          {hasMore && onLoadMore && (
+            <div className="p-3 text-center">
+              <button
+                type="button"
+                onClick={onLoadMore}
+                className="action-secondary text-xs"
+              >
+                {t('Muat lebih banyak')}
+              </button>
+            </div>
+          )}
+          </>
         )}
       </div>
       {resolutionError && <p role="alert" className="px-4 py-2 text-xs text-destructive">{resolutionError}</p>}
