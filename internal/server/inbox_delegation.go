@@ -152,9 +152,15 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 	if d == nil {
 		// No application action was applied for this turn. An owner instruction
 		// to execute approved work must never be answered with a claim that the
-		// application did not back with a stored task. Key the invariant on the
-		// owner's stored approval message, not on guessing reply wording.
-		if s.inboxExecutionApprovalTurn(ctx, q) && !inboxContentCarriesAction(content) {
+		// application did not back with a stored task. The invariant must not
+		// depend on a fixed phrase list of approval wording: a natural execution
+		// order outside that list must be caught just the same. So trigger on
+		// either (a) an owner execution-approval turn, or (b) a reply that
+		// itself claims delegation, and only when no other application action
+		// was applied.
+		isApprovalTurn := s.inboxExecutionApprovalTurn(ctx, q)
+		isDelegationClaim := claimsTaskDelegatedWithoutAction(content)
+		if (isApprovalTurn || isDelegationClaim) && !inboxContentCarriesAction(content) {
 			log.Printf("inbox delegation approval without action room=%s message=%s", q.RoomID, q.MessageID)
 			return fail("the approval was received but no task was stored; please send the instruction again so the work can be created")
 		}
