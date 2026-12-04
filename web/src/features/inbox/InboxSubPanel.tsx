@@ -745,13 +745,8 @@ export function InboxSubPanel({
 
       {/* ── Search & Filter Toolbar ── */}
       <div className="px-4 pt-3 space-y-2 border-b border-border/40">
-        <ListSearch aria-label={t('Search conversations')} placeholder={t('Search conversations…')} value={query} onChange={event=>handleQueryChange(event.target.value)} />
         <div className="flex min-w-0 items-center gap-2">
-        <ListTabs aria-label={t('Conversation filters')} className="min-w-0 flex-1 gap-2 border-b-0">
-          <ListTab selected={activeTab==='discussion'} onClick={()=>handleTabClick('discussion')}>{t('Diskusi')}</ListTab>
-          <ListTab selected={activeTab==='working'} onClick={()=>handleTabClick('working')}>{t('Dikerjakan')}</ListTab>
-          <ListTab selected={activeTab==='done'} onClick={()=>handleTabClick('done')}>{t('Selesai')}</ListTab>
-        </ListTabs>
+          <ListSearch aria-label={t('Search conversations')} placeholder={t('Search conversations…')} value={query} onChange={event=>handleQueryChange(event.target.value)} />
           {customerCount > 0 && agentCount > 0 && (
             <select
               aria-label={t('Sender filter')}
@@ -765,6 +760,11 @@ export function InboxSubPanel({
             </select>
           )}
         </div>
+        <ListTabs aria-label={t('Conversation filters')} className="w-full gap-2 border-b-0">
+          <ListTab selected={activeTab==='discussion'} onClick={()=>handleTabClick('discussion')}>{t('Diskusi')}</ListTab>
+          <ListTab selected={activeTab==='working'} onClick={()=>handleTabClick('working')}>{t('Dikerjakan')}</ListTab>
+          <ListTab selected={activeTab==='done'} onClick={()=>handleTabClick('done')}>{t('Selesai')}</ListTab>
+        </ListTabs>
 
         {/* Customer Sub-Filter (Chats vs Online Visitors) */}
         {senderFilter === 'customers' && (

@@ -138,28 +138,32 @@ func (w *delegationResponse) Write(p []byte) (int, error) {
 
 func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, content string) string {
 	cleanText, d, err := parseInboxDelegation(content)
+	fail := func(message string) string {
+		return "I could not start the work: " + message + " No new execution was started."
+	}
 	if err != nil {
-		clean := strings.TrimSpace(content)
-		if cleanText != "" {
-			clean = strings.TrimSpace(cleanText)
-		} else {
-			const marker = "```cuan-delegate"
-			if idx := strings.Index(clean, marker); idx != -1 {
-				before := strings.TrimSpace(clean[:idx])
-				after := ""
-				tail := clean[idx+len(marker):]
-				if endIdx := strings.Index(tail, "```"); endIdx != -1 {
-					after = strings.TrimSpace(tail[endIdx+3:])
-				}
-				clean = strings.TrimSpace(before + "\n" + after)
-			}
-		}
-		if clean == "" {
-			return err.Error()
-		}
-		return clean + "\n\n*(Catatan: Rencana delegasi otomatis tidak dapat divalidasi. Anda dapat memberikan instruksi klarifikasi untuk memulai pekerjaan.)*"
+		// The reply referenced a delegation but its payload could not be
+		// validated. Returning the model's prose would keep a success claim that
+		// the application never backed with a stored task, so report the
+		// concrete failure instead of shipping the claim with a footnote.
+		log.Printf("inbox delegation payload rejected room=%s message=%s", q.RoomID, q.MessageID)
+		return fail("the delegation request could not be validated; please restate the approved scope so a task can be created")
 	}
 	if d == nil {
+		// No application action was applied for this turn. An owner instruction
+		// to execute approved work must never be answered with a claim that the
+		// application did not back with a stored task. The invariant must not
+		// depend on a fixed phrase list of approval wording: a natural execution
+		// order outside that list must be caught just the same. So trigger on
+		// either (a) an owner execution-approval turn, or (b) a reply that
+		// itself claims delegation, and only when no other application action
+		// was applied.
+		isApprovalTurn := s.inboxExecutionApprovalTurn(ctx, q)
+		isDelegationClaim := claimsTaskDelegatedWithoutAction(content)
+		if (isApprovalTurn || isDelegationClaim) && !inboxContentCarriesAction(content) {
+			log.Printf("inbox delegation approval without action room=%s message=%s", q.RoomID, q.MessageID)
+			return fail("the approval was received but no task was stored; please send the instruction again so the work can be created")
+		}
 		return deduplicateWorkLinks(content)
 	}
 	wrapResult := func(res string) string {
@@ -172,9 +176,6 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			return deduplicateWorkLinks(clean)
 		}
 		return deduplicateWorkLinks(clean + "\n\n" + trimmedRes)
-	}
-	fail := func(message string) string {
-		return "I could not start the work: " + message + " No new execution was started."
 	}
 	if db.InboxRetryNeedsReconciliation(q) {
 		if !d.Reconcile {
@@ -659,6 +660,56 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 
 }
 
+// inboxExecutionApprovalTurn reports whether this request is an explicit owner
+// instruction to execute previously discussed work. It reads only the owner's
+// stored message, never the model's reply, so the no-claim-without-task
+// invariant does not depend on guessing reply wording.
+func (s *Server) inboxExecutionApprovalTurn(ctx context.Context, q db.InboxRequest) bool {
+	if s.projectStudioRepo == nil || q.MessageID == "" {
+		return false
+	}
+	message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+	if err != nil || message == nil || message.RoomID != q.RoomID || message.AuthorType != "user" {
+		return false
+	}
+	if decodeInboxPlanDecision(message.Content) != nil {
+		// Button approvals carry a saved plan and have their own delegation path.
+		return false
+	}
+	text, _ := decodeAttachmentMessage(message.Content)
+	return isExecutionApprovalAffirmation(text)
+}
+
+// isExecutionApprovalAffirmation keeps pure acknowledgements ("oke", "siap",
+// "yes") as conversation while treating an unambiguous order to run work as an
+// execution approval.
+func isExecutionApprovalAffirmation(text string) bool {
+	clean := strings.ToLower(strings.TrimSpace(text))
+	clean = strings.Trim(clean, ".!?,:;")
+	switch clean {
+	case "oke", "ok", "siap", "yes", "go":
+		return false
+	}
+	return isApprovalAffirmation(clean)
+}
+
+// inboxContentCarriesAction reports whether the reply already carries a
+// non-delegation application action. A topic-title fence is metadata, not an
+// action, so it must not exempt a claim from the invariant.
+func inboxContentCarriesAction(content string) bool {
+	for _, marker := range []string{
+		"cuan-delegate", "cuan-approval", "cuan-memory", "cuan-search", "cuan-task",
+		"cuan-task-cancel", "cuan-task-reopen", "cuan-task-link", "cuan-prompt",
+		"cuan-secret", "cuan-customer-reply", "cuan-schedule", "cuan-project",
+		"cuan-skill", "cuan-team", "cuan-brain", "cuan-brand-memory",
+	} {
+		if strings.Contains(content, "```"+marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func delegationMessageID(key string) string {
 	h := fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
 	return h[:8] + "-" + h[8:12] + "-4" + h[13:16] + "-a" + h[17:20] + "-" + h[20:32]
@@ -1011,4 +1062,3 @@ func formatConversationHistoryContext(messages []db.ProjectMessage, authMsgID st
 	}
 	return sb.String()
 }
-
