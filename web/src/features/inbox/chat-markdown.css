@@ -17,7 +17,8 @@
 .chat-markdown li { margin: .25em 0; }
 .chat-markdown li > p { margin: .25em 0; }
 .chat-markdown li > ul, .chat-markdown li > ol { margin: .25em 0; }
-.chat-markdown a { color: oklch(var(--primary)); text-decoration: underline; text-underline-offset: 2px; }
+.chat-markdown a { color: oklch(var(--primary)); text-decoration: underline; text-decoration-color: oklch(var(--primary) / 0.32); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.chat-markdown a:hover { text-decoration-color: oklch(var(--primary) / 0.7); }
 .chat-markdown blockquote {
   position: relative;
   display: block;
@@ -48,7 +49,17 @@
 .chat-reply-body p { margin: 2px 0; font-size: inherit; line-height: inherit; }
 .chat-reply-body ul, .chat-reply-body ol { margin: 2px 0; padding-left: 1.2em; }
 .chat-reply-body li { margin: 1px 0; }
-.chat-markdown :not(pre) > code { border-radius: .25rem; padding: .1em .3em; background: oklch(var(--muted)); font-size: .9em; }
+.chat-markdown :not(pre) > code {
+  border-radius: .3125rem;
+  padding: .06em .34em;
+  background: oklch(var(--foreground) / 0.055);
+  color: inherit;
+  font-family: var(--font-mono);
+  font-size: .87em;
+  line-height: 1.5;
+  white-space: break-spaces;
+}
+.dark .chat-markdown :not(pre) > code { background: oklch(1 0 0 / 0.08); }
 .chat-markdown .chat-code, .chat-markdown .chat-table { max-width: 100%; min-width: 0; }
 .chat-markdown pre { overflow-x: auto; max-width: 100%; padding: .8rem; font-size: .85em; line-height: 1.6; white-space: pre; overflow-wrap: normal; }
 .chat-markdown .chat-table { overflow-x: auto; border: 1px solid oklch(var(--border)); border-radius: .5rem; }

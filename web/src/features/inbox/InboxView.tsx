@@ -343,6 +343,7 @@ export function InboxView({
   const hasNewMessagesRef = useRef(false)
   hasNewMessagesRef.current = hasNewMessages
   const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const [streamScrolled, setStreamScrolled] = useState(false)
   const [unreadCount, setUnreadCount] = useState(0)
   const isScrollingToBottomRef = useRef(false)
   const scrollTimeoutRef = useRef<ReturnType<typeof setTimeout>>()
@@ -1046,6 +1047,7 @@ export function InboxView({
       setShowScrollBottom(false)
       setUnreadCount(0)
       isScrollingToBottomRef.current = false
+      setStreamScrolled(false)
       if (scrollTimeoutRef.current) clearTimeout(scrollTimeoutRef.current)
       if (isDifferentConv) {
         setMessages([])
@@ -1434,6 +1436,7 @@ export function InboxView({
     const atBottom = distanceFromBottom <= BOTTOM_THRESHOLD
 
     followTail.current = atBottom
+    setStreamScrolled(el.scrollTop > 4)
 
     if (isScrollingToBottomRef.current) {
       if (atBottom) {
@@ -2667,9 +2670,16 @@ export function InboxView({
             {/* ── Main Chat Stream (WhatsApp/Telegram Style) ── */}
             <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
               <div
+                aria-hidden="true"
+                data-testid="chat-stream-top-fade"
+                data-active={streamScrolled ? 'true' : 'false'}
+                className="calm-stream-top-fade pointer-events-none absolute inset-x-0 top-0 z-10 h-6"
+              />
+              <div
                 ref={messageListRef}
                 onScroll={handleScroll}
                 onClick={handleMessageContainerClick}
+                data-stream-scrolled={streamScrolled ? 'true' : undefined}
                 className="inbox-message-list wa-conversation calm-conversation min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-3 sm:px-6 sm:py-4 space-y-2"
               >
                 <div className="calm-stream-constraint max-w-[75ch] mx-auto w-full space-y-2 pb-4">

@@ -11,7 +11,6 @@
 [data-inbox-composer].wa-composer,
 [data-inbox-composer] {
   background: transparent !important;
-  padding-top: 0;
   --composer-surface: oklch(var(--muted) / 0.45);
 }
 .dark [data-inbox-composer] {
