@@ -20,8 +20,16 @@ func TestPTYDiagnosticsReassemblesArbitraryFrames(t *testing.T) {
 			lines = append(lines, out...)
 		}
 		lines = append(lines, c.Flush()...)
-		if len(lines) != 2 || lines[0] != "\x1b[31mfatal: workspace unavailable\x1b[0m" || lines[1] != "Evidence: café verified" {
+		// Persisted lines are cleaned text. Keeping the colour codes here made the
+		// collector's own cleaning dead code: real captures leaked 11 and 35 lines
+		// still carrying OSC titles and CSI frames into the task log.
+		if len(lines) != 2 || lines[0] != "fatal: workspace unavailable" || lines[1] != "Evidence: café verified" {
 			t.Fatalf("width %d fragmented diagnostic: %q", width, lines)
+		}
+		for _, line := range lines {
+			if strings.ContainsRune(line, 0x1b) {
+				t.Fatalf("width %d persisted escape bytes: %q", width, line)
+			}
 		}
 	}
 }
