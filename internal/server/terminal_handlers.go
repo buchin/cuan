@@ -658,20 +658,25 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 	if s.cfg != nil {
 		runnerBin = s.cfg.RunnerBinPath
 	}
-	// A dedicated task terminal is owned by its task, so it runs in-process. The
-	// detached worker exists to keep a *project-wide* shell alive across tasks;
-	// spawning one per task left orphans writing into the checkout whenever a
-	// runner build ignored the owner field.
-	if ownerTaskID == "" {
-		if _, spawnErr := terminal.SpawnDetachedProjectWorker(payload, runnerBin); spawnErr == nil && terminal.ProjectSocketExists(proj.ID) {
-			q := r.URL.Query()
-			q.Set("task_id", sessionKey)
-			q.Set("attach", "1")
-			r.URL.RawQuery = q.Encode()
+	// Every project terminal runs in a detached worker, so it survives a deploy.
+	// A task-scoped terminal keeps its own socket; the plain project terminal
+	// keeps the project-wide one.
+	//
+	// The scoped socket only appears when the running runner build passes
+	// owner_task_id through, so verify it did before attaching. Without that
+	// check an older runner published the project-wide socket instead and the task
+	// silently shared another task's shell; the worker also stayed behind as an
+	// orphan writing into the checkout, so it is stopped before falling back.
+	if _, spawnErr := terminal.SpawnDetachedProjectWorker(payload, runnerBin); spawnErr == nil && terminal.ProjectSocketExists(proj.ID, ownerTaskID) {
+		q := r.URL.Query()
+		q.Set("task_id", sessionKey)
+		q.Set("attach", "1")
+		r.URL.RawQuery = q.Encode()
 
-			s.terminalHandler.ProxySocketToWebSocket(w, r, sessionKey, nil)
-			return
-		}
+		s.terminalHandler.ProxySocketToWebSocket(w, r, sessionKey, nil)
+		return
+	} else if spawnErr == nil && ownerTaskID != "" {
+		_ = terminal.TerminateTaskScopedProjectWorker(proj.ID, ownerTaskID)
 	}
 
 	// 4. Fallback to in-process terminalManager if detached spawn failed (e.g. mock test harnesses)

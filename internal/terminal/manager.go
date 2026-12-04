@@ -612,6 +612,8 @@ func (m *Manager) ResetProjectSession(projectID string) error {
 	if projectID == "" {
 		return nil
 	}
+	// Scoped task terminals are workers too; leaving them behind keeps them
+	// writing into the checkout after the session is gone.
 	_ = TerminateProjectWorker(projectID)
 	return m.CloseProjectSession(projectID)
 }
