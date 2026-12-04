@@ -478,9 +478,12 @@ func sanitizeReplyText(text string) string {
 	return strings.TrimSpace(text)
 }
 
+// claimsTaskDelegatedWithoutAction reports whether the reply itself asserts
+// that work was handed off. It is deliberately about the assistant's own
+// statement: the caller decides whether that assertion is backed by a stored
+// task. A sentence that only asks about delegation is a question, not a claim.
 func claimsTaskDelegatedWithoutAction(reply string) bool {
-	lower := strings.ToLower(reply)
-	for _, marker := range []string{
+	markers := []string{
 		"ane udah lempar",
 		"ane sudah lempar",
 		"sudah ane lempar",
@@ -488,12 +491,15 @@ func claimsTaskDelegatedWithoutAction(reply string) bool {
 		"ane lempar",
 		"saya lempar",
 		"aku lempar",
-		"lempar ke tim dev",
+		"sudah dilempar",
 		"lempar ke tim",
 		"ane bikin task",
 		"ane buatkan task",
 		"saya buatkan task",
 		"saya buat task",
+		"task sudah dibuat",
+		"task sudah saya buat",
+		"task sudah ane buat",
 		"sudah ane delegasikan",
 		"sudah saya delegasikan",
 		"ane delegasikan sekarang",
@@ -501,9 +507,16 @@ func claimsTaskDelegatedWithoutAction(reply string) bool {
 		"i've delegated this",
 		"i have delegated this",
 		"i'm creating the task now",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
+	}
+	for _, sentence := range strings.Split(strings.ReplaceAll(reply, "\n", " "), ".") {
+		clean := strings.ToLower(strings.TrimSpace(sentence))
+		if clean == "" || strings.HasSuffix(clean, "?") {
+			continue
+		}
+		for _, marker := range markers {
+			if strings.Contains(clean, marker) {
+				return true
+			}
 		}
 	}
 	return false
