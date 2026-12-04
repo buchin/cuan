@@ -154,6 +154,26 @@ func (s *Service) ExecutionWorkspace(ctx context.Context, taskID string, p *Proj
 	return destination, nil
 }
 
+// TaskWorkspaceDir returns the existing isolated worktree for a task without
+// creating, fetching or repairing anything. Callers must hold execution
+// ownership before mutating the returned directory.
+func (s *Service) TaskWorkspaceDir(taskID string, p *ProjectResponse) (string, bool) {
+	if p == nil || p.LocalPath == "" || strings.TrimSpace(taskID) == "" {
+		return "", false
+	}
+	source, err := filepath.EvalSymlinks(p.LocalPath)
+	if err != nil {
+		return "", false
+	}
+	digest := sha256.Sum256([]byte(taskID + "\x00" + source))
+	dir := filepath.Join(s.baseDir, "task-workspaces", hex.EncodeToString(digest[:]))
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", false
+	}
+	return dir, true
+}
+
 // TaskExecutionWorkspace preserves pre-isolation task bindings. Only newly
 // snapshotted tasks opt in, so an upgrade cannot abandon older pending edits.
 func (s *Service) TaskExecutionWorkspace(ctx context.Context, taskID, instructions string, p *ProjectResponse) (string, error) {

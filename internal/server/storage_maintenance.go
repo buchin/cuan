@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/scheduler"
+	"github.com/buchin/cuan/internal/task"
 )
 
 const storageMaintenanceJob = "storage_maintenance"
@@ -46,6 +48,7 @@ func (s *Server) registerStorageMaintenanceHandler(enabled bool, handler schedul
 		s.markAcceptedVerificationSnapshots(ctx)
 		workspaceCursor = s.runWorkspaceRetention(ctx, workspaceCursor, now)
 		s.pruneIdleStorageArtifacts(now)
+		s.pruneIdleTaskWorkspaceDependencies(ctx, now)
 		return handler(ctx)
 	}})
 	bus := runner.GlobalEventBus
@@ -151,4 +154,119 @@ func pruneProviderAccountArtifacts(accountsRoot string, maxAge time.Duration, ke
 		}
 	}
 	return removed
+}
+
+// pruneIdleTaskWorkspaceDependencies releases only regenerable, Git-ignored
+// dependency trees from completed or cancelled task checkouts that have been
+// idle for at least 24 hours. It runs on every scheduled maintenance pass, so
+// safe artifacts are reclaimed before the 80% warning instead of waiting for
+// the build-cache pressure floor. Source, Git metadata, reports, running
+// workspaces, projects, account data, build caches and backups are untouched.
+func (s *Server) pruneIdleTaskWorkspaceDependencies(ctx context.Context, now time.Time) int {
+	if s.taskSvc == nil || s.projectSvc == nil || s.terminalManager == nil {
+		return 0
+	}
+	rows, err := s.taskSvc.Store().ListTasks(ctx, task.TaskFilter{})
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		status := row.Status
+		if status != "done" && status != "cancelled" && status != "canceled" {
+			continue
+		}
+		if row.ProjectID == "" || now.Sub(row.UpdatedAt) < 24*time.Hour {
+			continue
+		}
+		// The runner's code lane checks out into WorkspacesDir/<taskID>; the
+		// project service may additionally retain a task-workspaces checkout.
+		// Sweep both roots, de-duplicated, so the real task checkout is reached
+		// even when its project lookup is unavailable. Standalone artifact
+		// workspaces have no .git and are skipped by the per-tree guards.
+		var dirs []string
+		seen := map[string]bool{}
+		addDir := func(dir string) {
+			if dir == "" {
+				return
+			}
+			clean := filepath.Clean(dir)
+			if seen[clean] {
+				return
+			}
+			seen[clean] = true
+			dirs = append(dirs, clean)
+		}
+		if s.cfg != nil && s.cfg.WorkspacesDir != "" && row.ID != "." && row.ID != ".." && filepath.IsLocal(row.ID) && filepath.Base(row.ID) == row.ID {
+			addDir(filepath.Join(s.cfg.WorkspacesDir, row.ID))
+		}
+		if p, pErr := s.projectSvc.TaskWorkspace(ctx, row.ProjectID, row.Instructions); pErr == nil && p != nil {
+			if dir, ok := s.projectSvc.TaskWorkspaceDir(row.ID, p); ok {
+				addDir(dir)
+			}
+		}
+		if len(dirs) == 0 {
+			continue
+		}
+		lease, err := s.terminalManager.AcquireTaskExecutionLease(row.ID)
+		if err != nil {
+			continue
+		}
+		for _, dir := range dirs {
+			count, _ := releaseTaskWorkspaceDependencies(ctx, dir, now)
+			removed += count
+		}
+		lease.Close()
+	}
+	if removed > 0 {
+		log.Printf("[storage] released %d idle task workspace dependency tree(s)", removed)
+	}
+	return removed
+}
+
+// releaseTaskWorkspaceDependencies removes only node_modules trees that are
+// Git-ignored, contain no tracked files, are not symlinks and have been idle
+// for at least 24 hours. It never removes the checkout, its Git metadata,
+// reports or any other source file.
+func releaseTaskWorkspaceDependencies(ctx context.Context, dir string, now time.Time) (int, error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return 0, err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return 0, nil
+	}
+	if _, err := os.Lstat(filepath.Join(dir, ".git")); err != nil {
+		return 0, nil
+	}
+	removed := 0
+	for _, relative := range []string{"node_modules", "web/node_modules"} {
+		modules := filepath.Join(dir, relative)
+		moduleInfo, err := os.Lstat(modules)
+		if err != nil || !moduleInfo.IsDir() || moduleInfo.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if now.Sub(moduleInfo.ModTime()) < 24*time.Hour {
+			continue
+		}
+		if !workspaceDependencyIgnored(ctx, dir, relative) {
+			continue
+		}
+		if os.RemoveAll(modules) == nil {
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+func workspaceDependencyIgnored(ctx context.Context, dir, relative string) bool {
+	ignored := exec.CommandContext(ctx, "git", "-C", dir, "check-ignore", "--quiet", "--", relative+"/")
+	if ignored.Run() != nil {
+		return false
+	}
+	tracked, err := exec.CommandContext(ctx, "git", "-C", dir, "ls-files", "-z", "--", relative).Output()
+	return err == nil && len(tracked) == 0
 }
