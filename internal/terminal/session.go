@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -539,7 +540,12 @@ func (s *Session) readPump() {
 		}
 
 		if err != nil {
-			if errors.Is(err, io.EOF) || errors.Is(err, ErrPTYClosed) || errors.Is(err, io.ErrClosedPipe) {
+			// EOF and EIO both mean the master side has no more bytes. On Linux a
+			// PTY master returns EIO once the slave is closed *and* every buffered
+			// byte has been read, so reaching it proves the transcript is fully
+			// drained; anything read above was already published. ErrPTYClosed means
+			// an explicit Close already ran. Treat all three as end-of-stream.
+			if errors.Is(err, io.EOF) || errors.Is(err, syscall.EIO) || errors.Is(err, ErrPTYClosed) || errors.Is(err, io.ErrClosedPipe) {
 				_ = s.Close()
 				return
 			}
