@@ -988,19 +988,27 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			awaitingDeploy := strings.Contains(detail.CompleteNote, "Verifikasi deployment production belum dikonfirmasi")
 			reconcilableStatus := detail.Status == task.TaskStatusReview || detail.Status == task.TaskStatusBlocked
 			if !isVerified && !latestFailed && !awaitingDeploy && !autoDeployCodePending && reconcilableStatus && (obs == nil || !obs.Required) {
-				allDoDMet := len(detail.DoDChecklist) > 0
+				// A task may carry no DoD checklist at all (42 done tasks do). For
+				// those, "every item complete" is vacuously true only when the task
+				// actually delivered a report — otherwise the gate can never pass
+				// and the task is stranded in review/blocked forever (production: a
+				// Daily Ship Log drafting task with 0 DoD items and a complete
+				// summary sat blocked for days).
+				allDoDMet := true
 				for _, item := range detail.DoDChecklist {
 					if !item.Completed {
 						allDoDMet = false
 						break
 					}
 				}
+				hasReport := strings.TrimSpace(detail.Summary) != "" && strings.TrimSpace(detail.CompleteNote) != ""
+				delivered := allDoDMet && (len(detail.DoDChecklist) > 0 || hasReport)
 				hasConclusiveVerification := strings.Contains(strings.ToLower(detail.CompleteNote), "verifikasi independen pass") ||
 					strings.Contains(strings.ToLower(detail.CompleteNote), "verifikasi independen berhasil") ||
 					strings.Contains(strings.ToLower(detail.Summary), "verifikasi independen berhasil") ||
 					strings.Contains(strings.ToLower(detail.Summary), "verifikasi independen pass")
 
-				if allDoDMet || hasConclusiveVerification {
+				if delivered || hasConclusiveVerification {
 					if detail.CommitSHA != "" {
 						isVerified = true
 						verifiedCommit = detail.CommitSHA
@@ -1096,7 +1104,10 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			strings.Contains(strings.ToLower(detail.Title), "audit") ||
 			detail.ExecutionCategory == task.ExecutionCategoryOps ||
 			detail.ExecutionCategory == task.ExecutionCategoryReadOnly
-		allDoDComplete := len(detail.DoDChecklist) > 0
+		// A task with no DoD checklist at all cannot be judged by "every item
+		// complete"; 42 tasks already reached done that way. Treat an empty
+		// checklist as satisfied and let the report requirement below decide.
+		allDoDComplete := true
 		for _, itm := range detail.DoDChecklist {
 			if !itm.Completed {
 				allDoDComplete = false
@@ -1107,7 +1118,11 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 		wordingSaysDone := strings.Contains(detail.CompleteNote, "berhasil") ||
 			strings.Contains(detail.CompleteNote, "lulus") ||
 			strings.Contains(detail.CompleteNote, "100%")
-		if isNonPublishing && reportPresent && (allDoDComplete || wordingSaysDone) {
+		// A content-result task (no source delta, nothing to publish) is finished
+		// by its report. Its title need not contain "audit"/"pemeliharaan": a
+		// Daily Ship Log draft is exactly this shape and used to stay blocked.
+		contentOnly := taskHasNoSourceDelta(detail)
+		if (isNonPublishing || contentOnly) && reportPresent && (allDoDComplete || wordingSaysDone) {
 			completedDoD := make([]task.DoDItem, len(detail.DoDChecklist))
 			for i, itm := range detail.DoDChecklist {
 				completedDoD[i] = task.DoDItem{
