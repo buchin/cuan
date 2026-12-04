@@ -96,6 +96,14 @@ func StartAgentMemoryGuardrail(ctx context.Context, pid, limitMB int, report fun
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				// Stop once the guarded process is gone. Otherwise the ticker keeps
+				// sampling a freed PID; when the kernel reuses that number for an
+				// unrelated process, the next sample can trip the limit and
+				// stopProcessGroup an innocent process group (observed as parallel
+				// runner tests being killed after the guardrail helper exited).
+				if _, _, err := terminal.GetProcessRSS(pid); err != nil {
+					return
+				}
 				total, comm := agentTreeRSS(pid)
 				if total <= limitBytes {
 					continue

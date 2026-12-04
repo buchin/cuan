@@ -78,8 +78,16 @@ func TestAgentMemoryGuardrailStopsRunawayProcess(t *testing.T) {
 	t.Cleanup(func() { agentGuardrailInterval = previous })
 
 	cmd := guardrailHelperProcess(t)
+	// Bound the guardrail's sampler to this test. With an uncancelled
+	// context.Background() the goroutine keeps sampling after the helper exits;
+	// once the kernel reuses that PID the next sample can trip on an unrelated
+	// process and stopProcessGroup it, tearing down sibling tests that run in
+	// parallel (observed as TestInteractivePTYAcceptsTypedInput failing under the
+	// full suite). Cancelling on cleanup removes the dangling sampler.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	var reported string
-	guardrail := StartAgentMemoryGuardrail(context.Background(), cmd.Process.Pid, 8, func(detail string) {
+	guardrail := StartAgentMemoryGuardrail(ctx, cmd.Process.Pid, 8, func(detail string) {
 		reported = detail
 	})
 	deadline := time.Now().Add(10 * time.Second)
