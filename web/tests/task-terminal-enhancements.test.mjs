@@ -184,11 +184,12 @@ test('6. Mobile-Safe Top Navbar Layout (< 360px): Single clean row and no button
     'Task title must truncate with min-w-0 to prevent layout blow-out'
   )
 
-  // Terminal quick action toolbar must be hidden on mobile to prevent overlapping Working badge
+  // Terminal controls mount into the single header row on every viewport.
+  // A separate, half-empty mobile toolbar row is what the owner asked to remove.
   assert.match(
     content,
-    /ref=\{setTerminalControls\}\s+className="hidden sm:flex shrink-0 items-center gap-1"/,
-    'Terminal action buttons must be hidden on mobile (hidden sm:flex)'
+    /ref=\{setTerminalControls\}\s+className="flex shrink-0 items-center gap-1"/,
+    'Terminal action buttons must mount into the header on mobile and desktop (no second row)'
   )
   assert.ok(
     !content.includes('<ReloadButton'),
@@ -437,7 +438,15 @@ test('15. Single-Tap Mobile Virtual Keyboard Focus and Non-Collapsing Composer',
   assert.match(content, /terminal\.textarea\.focus\(\{\s*preventScroll:\s*true\s*\}\)/, 'Must call preventScroll focus on touch gesture')
 
   // 3. update() must keep accessory open for terminal helper focus without premature isKeyboardShrunk collapse
-  assert.match(content, /isTouchMobile\s*&&\s*\(\s*isTerminalHelper\s*\|\|\s*\(isKeyboardShrunk/, 'Must keep terminal helper active during keyboard slide-in')
+  assert.match(content, /isTouchMobile\s*&&\s*\(\s*isTerminalHelper\s*\|\|/, 'Must keep terminal helper active during keyboard slide-in')
+  assert.ok(
+    content.includes("active.id === 'terminal_composer_input'"),
+    'Focusing the terminal or its command composer on a touch device must open the accessory keys naturally'
+  )
+  assert.ok(
+    content.includes('isKeyboardShrunk && (editing || isWithinTerminal || !active || active === document.body)'),
+    'Accessory keys must stay open while the soft keyboard shrinks the viewport'
+  )
 
   // 4. TerminalComposer must not collapse with hidden sm:flex when focused on mobile
   assert.doesNotMatch(content, /isMobileKeyboardActive\s*\?\s*['"]hidden sm:flex['"]/, 'TerminalComposer must not be hidden when mobile keyboard is active')
@@ -461,9 +470,14 @@ test('16. Anti-Duplicate Status & Mobile Toolbar Zero-Noise: hideStatus and comp
   )
 
   // 3. TaskSessionPage must pass hideStatus to TaskTerminal to eliminate duplicate Berjalan pill
-  assert.match(
-    sessionPageContent,
-    /<TaskTerminal[^>]*\bhideStatus\b[^>]*\/>/s,
+  const terminalJsxStart = sessionPageContent.indexOf('<TaskTerminal')
+  assert.ok(terminalJsxStart >= 0, 'TaskSessionPage must render TaskTerminal')
+  const terminalOpenTag = sessionPageContent.slice(
+    terminalJsxStart,
+    sessionPageContent.indexOf('/>', terminalJsxStart),
+  )
+  assert.ok(
+    /\bhideStatus\b/.test(terminalOpenTag),
     'TaskSessionPage must pass hideStatus to TaskTerminal'
   )
 
