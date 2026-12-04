@@ -247,9 +247,17 @@ try{
   // the transformed entry. Navigation is a setup step here, never the assertion;
   // an explicit budget keeps a slow host from being reported as a UI failure.
   page.setDefaultNavigationTimeout(Number(process.env.CUAN_FIXTURE_NAV_TIMEOUT_MS||120000))
+  let terminalHandshakeMode='interactive',terminalHandshakeDelayMs=0,pendingTerminalHandshake=null
   await page.routeWebSocket('**/api/v1/tasks/*/terminal?*', socket=>{
-   socket.send(JSON.stringify({type:'connected',session_id:'fixture-session',mode:'interactive',output_ack:true}))
-   socket.send(Buffer.from('Isolated terminal fixture output\r\nApplication workflow verification ready.\r\n'))
+   // The runner can attach a live PTY in watch mode; it becomes interactive on
+   // the first keystroke. Both are writable, so neither may be presented as a
+   // missing terminal. Holding the handshake also exposes the boot loader.
+   const sendHandshake=()=>{
+    socket.send(JSON.stringify({type:'connected',session_id:'fixture-session',mode:terminalHandshakeMode,output_ack:true}))
+    socket.send(Buffer.from('Isolated terminal fixture output\r\nApplication workflow verification ready.\r\n'))
+   }
+   if(terminalHandshakeDelayMs>0)pendingTerminalHandshake=sendHandshake
+   else sendHandshake()
   })
   let releaseSession,sessionLoading=true,sessionStatus='running'
   const fixtureMessages=messages.map(m=>({...m}))
@@ -1016,6 +1024,8 @@ try{
   await card.getByRole('button',{name:/terminal/i}).click()
   await panel.locator('[data-work-terminal]').waitFor({state:'visible'})
   assert.equal(await panel.locator('[data-work-timeline]').count(),0)
+  assert.equal(await panel.locator('header [data-work-terminal-controls]').count(),1,`Terminal actions must merge into the work panel header (${width}px)`)
+  assert.equal(await panel.locator('[data-work-terminal] [data-terminal-controls]').count(),0,`The work panel must not add a second terminal toolbar row (${width}px)`)
   await panel.locator('.xterm').waitFor({state:'visible'})
   const terminalBox=await panel.locator('[data-work-terminal]').boundingBox()
   assert.ok(terminalBox.height>650)
@@ -1050,7 +1060,37 @@ try{
   await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
   await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor()
   await page.screenshot({path:path.join(output,`session-running-${width}.png`)})
-  // Verify TerminalComposer Quick Reply button beside Mic/Send, popover, search, insert without auto-send, and `/` slash commands
+  // Terminal actions belong to the one header row. A second, half-empty toolbar
+  // under the header is exactly the mobile clutter the owner reported.
+  const sessionHeader=page.locator('[aria-label="Task session"] header')
+  assert.equal(await sessionHeader.locator('[data-terminal-controls]').count(),1,`Terminal controls must live in the single header (${width}px)`)
+  assert.equal(await page.locator('[aria-label="Session terminal"] [data-terminal-controls]').count(),0,`No secondary terminal toolbar row beneath the header (${width}px)`)
+  assert.equal(await page.getByRole('button',{name:/Toggle mobile keyboard/i}).count(),0,'The space-consuming manual keyboard toggle must be gone')
+  const headerControls=sessionHeader.locator('[data-terminal-controls]')
+  assert.ok(await headerControls.locator('button, summary').count()>=2,`Header must keep the essential terminal actions (${width}px)`)
+  await headerControls.locator('summary').waitFor({state:'visible'})
+  // A live PTY in watch mode is fully writable after the first keystroke. Opening
+  // the session must show a calm loader until it attaches, and the composer must
+  // never claim there is no live terminal when there is one.
+  terminalHandshakeMode='watch'
+  terminalHandshakeDelayMs=3500
+  pendingTerminalHandshake=null
+  await page.goto(new URL('/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
+  await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:15000})
+  const bootLoader=page.locator('[data-terminal-booting]')
+  await bootLoader.waitFor({state:'visible',timeout:10000})
+  assert.equal(await page.locator('[data-terminal-readonly-reason]').count(),0,`A still-attaching session must not be described as log-only (${width}px)`)
+  await page.screenshot({path:path.join(output,`session-loading-${width}.png`)})
+  for(let waited=0;typeof pendingTerminalHandshake!=='function'&&waited<15000;waited+=100)await page.waitForTimeout(100)
+  assert.equal(typeof pendingTerminalHandshake,'function','Fixture must hold the handshake so the boot state is inspected')
+  pendingTerminalHandshake()
+  await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:15000})
+  await bootLoader.waitFor({state:'detached',timeout:10000})
+  assert.equal(await page.locator('[data-terminal-readonly-reason]').count(),0,`A live watch-mode terminal must not claim there is no terminal (${width}px)`)
+  await page.screenshot({path:path.join(output,`session-watch-live-${width}.png`)})
+  terminalHandshakeMode='interactive'
+  terminalHandshakeDelayMs=0
+  pendingTerminalHandshake=null
   const qrTrigger = page.locator('[data-testid="terminal-quick-reply-trigger"]')
   await qrTrigger.waitFor({state:'visible',timeout:5000})
   const qrInput = page.locator('#terminal_composer_input')
@@ -1064,6 +1104,17 @@ try{
   assert.ok(qrInputBox.width >= 150, `Terminal input width (${qrInputBox.width}px) must stay comfortable on ${width}px`)
   assert.ok(qrInputBox.x + qrInputBox.width <= qrTriggerBox.x + 2, 'Quick reply button must be to the right of input')
   assert.ok(qrTriggerBox.x + qrTriggerBox.width <= qrSendBox.x + 2, 'Quick reply button must be immediately beside Mic/Send button without overlap')
+  if(width===390){
+    // Typing is the trigger: focusing the command composer must bring the
+    // terminal accessory keys up on its own, with no manual toolbar toggle.
+    await qrInput.click()
+    const accessory=page.locator('[role="toolbar"][aria-label="Terminal Mobile Toolbar"]')
+    await accessory.waitFor({state:'visible',timeout:5000})
+    assert.equal(await page.getByRole('button',{name:/Toggle mobile keyboard/i}).count(),0,'Accessory keys must open from typing, not a toolbar toggle')
+    await page.screenshot({path:path.join(output,`session-keyboard-${width}.png`)})
+    await qrInput.evaluate(el=>el.blur())
+    await accessory.waitFor({state:'detached',timeout:5000})
+  }
   await qrTrigger.click()
   const qrPopover = page.locator('[data-testid="terminal-quick-reply-popover"]')
   await qrPopover.waitFor({state:'visible',timeout:5000})

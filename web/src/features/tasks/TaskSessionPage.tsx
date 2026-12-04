@@ -24,6 +24,7 @@ import {
   GitBranch,
   X,
   Play,
+  LoaderCircle,
 } from 'lucide-react'
 import { tasksApi, type LiveTaskSession } from '../../api/tasks'
 import type { TaskDetail } from '../../api/types'
@@ -43,7 +44,6 @@ import { Badge } from '../../components/ui/badge'
 import { attemptLabel, taskRef, workStatus, relativeTime, workStatusBadgeClass } from './task-ui'
 import { cn } from '../../lib/utils'
 import { useLanguage } from '../../context/LanguageContext'
-import { useMediaQuery } from '../../hooks/useMediaQuery'
 
 export function TaskSessionPage({
   taskId,
@@ -55,7 +55,6 @@ export function TaskSessionPage({
   isPopout?: boolean
 }) {
   const { t, language } = useLanguage()
-  const isDesktop = useMediaQuery('(min-width: 640px)')
   const location = useLocation(),
     navigate = useNavigate()
   const [detail, setDetail] = useState<TaskDetail | null>(null),
@@ -721,7 +720,7 @@ export function TaskSessionPage({
         {/* Action and status controls: clean single row, mobile-safe (< 360px) */}
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           {statusBadge}
-          <div ref={setTerminalControls} className="hidden sm:flex shrink-0 items-center gap-1" />
+          <div ref={setTerminalControls} className="flex shrink-0 items-center gap-1" />
           <button
             type="button"
             className={cn(
@@ -772,7 +771,7 @@ export function TaskSessionPage({
           )}
           <button
             type="button"
-            className="icon-action shrink-0 text-muted-foreground hover:text-foreground"
+            className="icon-action shrink-0 text-muted-foreground hover:text-foreground hidden sm:inline-flex"
             aria-label="Detail"
             title={t('Detail')}
             onClick={() => setShowDetail(true)}
@@ -887,7 +886,18 @@ export function TaskSessionPage({
             </div>
           )}
           <div className="min-h-0 flex-1 overscroll-contain">
-            <Suspense fallback={<div className="h-full w-full bg-black/90 flex items-center justify-center text-xs font-mono text-muted-foreground">Connecting terminal...</div>}>
+            <Suspense
+              fallback={
+                <div
+                  role="status"
+                  aria-label="Preparing terminal"
+                  className="flex h-full w-full flex-col items-center justify-center gap-2.5 bg-[#141414] text-xs text-neutral-400"
+                >
+                  <LoaderCircle className="h-5 w-5 animate-spin text-neutral-500" aria-hidden />
+                  <span>{t('Preparing terminal…')}</span>
+                </div>
+              }
+            >
               <TaskTerminal
                 key={isDedicatedTerminal ? taskId : taskId}
                 reconnectNonce={terminalNonce}
@@ -895,10 +905,11 @@ export function TaskSessionPage({
                 attempt={attempt}
                 live={live}
                 onRefresh={refresh}
-                controlsTarget={isDesktop ? terminalControls : null}
+                controlsTarget={terminalControls}
                 onConnectionChange={setTerminalConnection}
                 isDedicatedTerminal={isDedicatedTerminal}
                 isPopout={isPopout}
+                onOpenDetail={() => setShowDetail(true)}
                 hideStatus
               />
             </Suspense>
