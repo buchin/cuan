@@ -306,10 +306,56 @@ func (c *Client) verifySnapshotCommitState(ctx context.Context, root, sourceComm
 		return bad
 	}
 	status, err := c.snapshotGit(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-	if err != nil || len(status) != 0 || ValidatePrivateBuildOutput(root) != nil {
+	if err != nil || ValidatePrivateBuildOutput(root) != nil {
+		return bad
+	}
+	if snapshotHasForeignChanges(status) {
 		return bad
 	}
 	return nil
+}
+
+// agentToolStateDirs are written by agent tooling (CommandCode, Gemini) inside
+// whatever working directory it runs in. They are never part of the verified
+// source, and a snapshot pinned at a commit whose .gitignore predates these
+// entries would otherwise read as "changed" forever — which permanently fails
+// every read-only audit that uses that snapshot (production: a review task
+// retried 6 times in 0.3s each because .commandcode/taste/taste.md appeared in
+// an older-commit snapshot).
+var agentToolStateDirs = []string{".commandcode/", ".agents/", ".gemini/", ".wrangler/"}
+
+// snapshotHasForeignChanges reports whether porcelain output contains any change
+// outside untracked agent-tool state. Only untracked ("??") entries under the
+// agent tool directories are ignored: a tracked .commandcode/skills file is real
+// source at that commit, so modifying or deleting it must still fail the check.
+func snapshotHasForeignChanges(porcelain []byte) bool {
+	if len(porcelain) == 0 {
+		return false
+	}
+	for _, entry := range strings.Split(string(porcelain), "\x00") {
+		if entry == "" {
+			continue
+		}
+		// Format: "XY <path>" (untracked is "?? <path>").
+		if len(entry) < 4 {
+			return true
+		}
+		status, path := entry[:2], strings.TrimPrefix(entry[3:], "./")
+		if status != "??" {
+			return true
+		}
+		ignored := false
+		for _, dir := range agentToolStateDirs {
+			if strings.HasPrefix(path, dir) {
+				ignored = true
+				break
+			}
+		}
+		if !ignored {
+			return true
+		}
+	}
+	return false
 }
 
 // VerificationPathsChanged checks literal paths and Go assertion package repairs against two immutable
