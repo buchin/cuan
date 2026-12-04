@@ -877,6 +877,35 @@ func extractNativeReleaseHandoffCommit(activities []*task.TaskActivity) string {
 	return ""
 }
 
+// codeTaskRequiresVerifiedPublication reports whether a task needs a verified,
+// live-contained commit before the watchdog may mark it done. That is the case
+// for a code task on a project with auto-deploy (or a repo-backed code project)
+// unless the task explicitly forbids deploying or was declared read-only. It is
+// evaluated from the task's policy and project settings alone - not from the
+// presence of a well-formed CommitSHA - so a task whose commit metadata is
+// missing, empty or malformed is still held in review instead of being completed
+// with a fabricated "verified live" note.
+func (s *Server) codeTaskRequiresVerifiedPublication(ctx context.Context, detail *task.TaskDetailResponse) bool {
+	if detail == nil || s.projectSvc == nil || detail.ProjectID == "" {
+		return false
+	}
+	if detail.ExecutionCategory != "" && detail.ExecutionCategory != task.ExecutionCategoryCode {
+		return false
+	}
+	basePolicy := executionpolicy.FromInstructions(detail.Instructions)
+	if basePolicy.DenyDeploy || basePolicy.ReadOnlyRepository {
+		return false
+	}
+	proj, err := s.projectSvc.Get(ctx, detail.ProjectID)
+	if err != nil || proj == nil {
+		return false
+	}
+	if project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+		return true
+	}
+	return strings.TrimSpace(proj.RepoURL) != ""
+}
+
 // reconcileVerifiedPublicationTasks scans tasks in status 'review' or 'blocked'
 // and checks if their applied or result commit is already verified and contained
 // in the running live release. If so, it autonomously transitions the task to 'done',
@@ -942,20 +971,23 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 				}
 			}
 
-			autoDeployCodePending := false
-			if s.projectSvc != nil && detail.ProjectID != "" && releaseObjectID.MatchString(detail.CommitSHA) {
-				basePolicy := executionpolicy.FromInstructions(detail.Instructions)
-				if !basePolicy.DenyDeploy && !basePolicy.ReadOnlyRepository {
-					if proj, pErr := s.projectSvc.Get(ctx, detail.ProjectID); pErr == nil && proj != nil && project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
-						autoDeployCodePending = true
-					}
-				}
-			}
+			// A code task on a publish-capable auto-deploy project is only "done"
+			// when a real commit is verified in the live release. Compute this
+			// independently of CommitSHA: an empty or malformed SHA is precisely
+			// the case where the DoD-only branch below used to fabricate a
+			// "diverifikasi aktif pada rilis live (verified)" note and mark the
+			// task done without any evidence the change shipped.
+			autoDeployCodePending := s.codeTaskRequiresVerifiedPublication(ctx, detail)
 
-			// Autonomous reconciliation for tasks whose verification is confirmed or whose DoD is 100% satisfied
+			// Autonomous reconciliation for tasks whose verification is confirmed or whose DoD is 100% satisfied.
+			// A task parked in 'blocked' after its work actually succeeded (the runner
+			// finished but publication/verification bookkeeping stalled) must converge
+			// too, or it sits in the queue forever behind the one code lane. The
+			// latestFailed/awaitingDeploy/publication guards below still apply.
 			latestFailed := detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed
 			awaitingDeploy := strings.Contains(detail.CompleteNote, "Verifikasi deployment production belum dikonfirmasi")
-			if !isVerified && !latestFailed && !awaitingDeploy && !autoDeployCodePending && detail.Status == task.TaskStatusReview && (obs == nil || !obs.Required) {
+			reconcilableStatus := detail.Status == task.TaskStatusReview || detail.Status == task.TaskStatusBlocked
+			if !isVerified && !latestFailed && !awaitingDeploy && !autoDeployCodePending && reconcilableStatus && (obs == nil || !obs.Required) {
 				allDoDMet := len(detail.DoDChecklist) > 0
 				for _, item := range detail.DoDChecklist {
 					if !item.Completed {
@@ -969,16 +1001,19 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 					strings.Contains(strings.ToLower(detail.Summary), "verifikasi independen pass")
 
 				if allDoDMet || hasConclusiveVerification {
-					isVerified = true
 					if detail.CommitSHA != "" {
+						isVerified = true
 						verifiedCommit = detail.CommitSHA
-					} else if applied := extractAppliedCommitSHA(detail.CompleteNote); applied != "" {
+					} else if applied := extractAppliedCommitSHA(detail.CompleteNote); applied != "" && releaseObjectID.MatchString(applied) {
+						isVerified = true
 						verifiedCommit = applied
 					} else if running := s.runningProjectRelease(ctx, detail); running != nil && running.Commit != "" {
+						isVerified = true
 						verifiedCommit = running.Commit
-					} else {
-						verifiedCommit = "verified"
 					}
+					// No real commit anywhere means there is no live publication
+					// evidence. Leave isVerified false so the task stays in review
+					// instead of being completed with the fabricated "verified" token.
 				}
 			}
 
