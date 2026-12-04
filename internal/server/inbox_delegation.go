@@ -150,13 +150,19 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		return fail("the delegation request could not be validated; please restate the approved scope so a task can be created")
 	}
 	if d == nil {
-		// No application action was applied for this turn. An owner instruction
-		// to execute approved work must never be answered with a claim that the
-		// application did not back with a stored task. Key the invariant on the
-		// owner's stored approval message, not on guessing reply wording.
-		if s.inboxExecutionApprovalTurn(ctx, q) && !inboxContentCarriesAction(content) {
-			log.Printf("inbox delegation approval without action room=%s message=%s", q.RoomID, q.MessageID)
-			return fail("the approval was received but no task was stored; please send the instruction again so the work can be created")
+		// No delegation action was applied for this turn, so the application
+		// stored no task from it. A reply that asserts work was handed off is
+		// then provably unbacked unless stored task state confirms it. Decide
+		// from that state, never from a phrase list of owner approvals.
+		if !inboxContentCarriesAction(content) {
+			if claimsTaskDelegatedWithoutAction(content) && !s.inboxClaimBackedByStoredTask(ctx, q, content) {
+				log.Printf("inbox delegation claim without stored task room=%s message=%s", q.RoomID, q.MessageID)
+				return fail("no task was stored for this instruction; please send the instruction again so the work can be created")
+			}
+			if s.inboxExecutionApprovalTurn(ctx, q) && !s.inboxTurnHasStoredTask(ctx, q) {
+				log.Printf("inbox delegation approval without action room=%s message=%s", q.RoomID, q.MessageID)
+				return fail("no task was stored for this instruction; please send the instruction again so the work can be created")
+			}
 		}
 		return deduplicateWorkLinks(content)
 	}
@@ -652,6 +658,46 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 	}
 	return wrapResult(launchResult)
 
+}
+
+// inboxTurnHasStoredTask reports whether a task is actually bound to this
+// owner message. It is the application's own record, so a reply claim is judged
+// against stored state rather than re-reading the owner's wording.
+func (s *Server) inboxTurnHasStoredTask(ctx context.Context, q db.InboxRequest) bool {
+	if s.taskSvc == nil || q.MessageID == "" || q.RoomID == "" {
+		return false
+	}
+	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: q.RoomID})
+	if err != nil {
+		return false
+	}
+	for _, t := range tasks {
+		if t != nil && matchMessageID(t.SourceMessageID, q.MessageID) && t.Status != task.TaskStatusCancelled {
+			return true
+		}
+	}
+	return false
+}
+
+// inboxClaimBackedByStoredTask decides claim backing from the task store: a
+// claim is backed when this message owns a live task, or when the reply links a
+// task that actually exists in this room. Prose alone is never evidence.
+func (s *Server) inboxClaimBackedByStoredTask(ctx context.Context, q db.InboxRequest, content string) bool {
+	if s.inboxTurnHasStoredTask(ctx, q) {
+		return true
+	}
+	if s.taskSvc == nil || q.RoomID == "" {
+		return false
+	}
+	for _, m := range viewWorkLinkRegex.FindAllStringSubmatch(content, -1) {
+		if len(m) < 2 || strings.TrimSpace(m[1]) == "" {
+			continue
+		}
+		if t, err := s.taskSvc.GetTaskDetail(ctx, m[1]); err == nil && t != nil && t.SourceRoomID == q.RoomID && t.Status != task.TaskStatusCancelled {
+			return true
+		}
+	}
+	return false
 }
 
 // inboxExecutionApprovalTurn reports whether this request is an explicit owner

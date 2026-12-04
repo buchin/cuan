@@ -164,3 +164,67 @@ func TestInboxDelegationBusyLaneStillRecordsQueuedTask(t *testing.T) {
 		t.Fatalf("busy lane task must be recorded as queued, got %q", tasks[0].Status)
 	}
 }
+
+// A plain execution order outside the approval phrase list must not be a hole:
+// the reply claim is rejected because no task is bound to the owner message.
+func TestInboxDelegationOrderWithoutPhraseListNeverClaimsSuccess(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Kerjakan sekarang sesuai rencana tadi ya")
+
+	out := s.applyInboxDelegation(ctx, q, "Siap, ane lempar ke tim dev sekarang…")
+	if strings.Contains(out, "lempar") {
+		t.Fatalf("delegation claim without a stored task leaked to the owner: %q", out)
+	}
+	if !strings.Contains(out, "could not start the work") {
+		t.Fatalf("expected an honest failure, got %q", out)
+	}
+	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: room})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 0 {
+		t.Fatalf("no task should exist after a rejected claim, got %d", len(tasks))
+	}
+}
+
+// The invariant is about stored state, not the owner's wording: when a task is
+// genuinely bound to the message, ordinary prose is not suppressed.
+func TestInboxDelegationClaimBackedByStoredTaskIsDelivered(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Kerjakan sekarang sesuai rencana tadi ya")
+	if _, err := s.taskSvc.CreateTaskFromMessage(ctx, ownerID, q.MessageID, task.CreateTaskRequest{
+		SourceRoomID: room,
+		ProjectID:    "p1",
+		Title:        "Backed work",
+		Instructions: "Cuan managed delegation v1.\nImplement the approved scope.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	out := s.applyInboxDelegation(ctx, q, "Siap, ane lempar ke tim dev sekarang…")
+	if !strings.Contains(out, "lempar ke tim dev") {
+		t.Fatalf("a claim backed by a stored task must still be delivered, got %q", out)
+	}
+	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: room})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 {
+		t.Fatalf("expected the existing stored task to be reused, got %d", len(tasks))
+	}
+}
+
+// Asking about delegation is a question, not a claim, and must not be turned
+// into a failure response.
+func TestInboxDelegationQuestionIsNotTreatedAsClaim(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Rencana ini sudah oke?")
+
+	out := s.applyInboxDelegation(ctx, q, "Mau ane lempar ke tim dev sekarang?")
+	if strings.Contains(out, "could not start the work") {
+		t.Fatalf("a delegation question must not become a failure, got %q", out)
+	}
+	if !strings.Contains(out, "Mau ane lempar") {
+		t.Fatalf("the question must be delivered unchanged, got %q", out)
+	}
+}
