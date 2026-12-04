@@ -870,6 +870,10 @@ export function InboxView({
             activeContact.actor_handle = data.contact.actor_handle
             updatedMeta = true
           }
+          if (activeContact.project_name !== data.contact.project_name) {
+            activeContact.project_name = data.contact.project_name
+            updatedMeta = true
+          }
           if (activeContact.created_by_task_id !== data.contact.created_by_task_id) {
             activeContact.created_by_task_id = data.contact.created_by_task_id
             updatedMeta = true
@@ -2570,6 +2574,15 @@ export function InboxView({
                       </div>
                     )}
                   </div>
+                  {activeContact.project_name && (
+                    <p
+                      data-testid="chat-room-project-name"
+                      className="truncate text-xs font-normal leading-tight text-muted-foreground"
+                      title={activeContact.project_name}
+                    >
+                      {activeContact.project_name}
+                    </p>
+                  )}
                   {activeContact.type !== 'customer' && !(activeContact.type === 'agent' && agents.some(a => a.id === 'agent_cuan')) && <ContactStatus
                     contact={activeContact}
                     agents={agents}
