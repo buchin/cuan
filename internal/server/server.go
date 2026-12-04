@@ -56,6 +56,7 @@ type Server struct {
 	scopeAuditNext              atomic.Int64
 	inboxDeliveryDiagnosticNext atomic.Int64
 	inboxLegacyAuditNext        atomic.Int64
+	inboxReconcileNext          atomic.Int64
 	extensions                  *extensionSDK.Registry
 	crm                         *crmStore
 	broadcastHistory            *broadcastHistoryStore

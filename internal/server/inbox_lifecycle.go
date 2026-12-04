@@ -91,7 +91,15 @@ func (s *Server) StartInboxDispatcher(ctx context.Context) {
 				}
 				s.kickInboxRoom(roomID)
 			}
-			s.kickInboxTaskUpdates(ctx)
+			// Chat-turn dispatch above is cheap and stays on the 5s tick. The
+			// task-history reconciliation below re-fetches every managed task
+			// (GetTaskDetail per candidate) and can take longer than the tick, so
+			// running it back-to-back pinned a worker at ~60% CPU. Real delivery
+			// is event-kicked (onRunnerAttemptCompleted, OnTaskCompleted); this
+			// periodic pass is only a safety net, so it runs on a slower cadence.
+			if s.inboxReconcileDue(time.Now().Unix()) {
+				s.kickInboxTaskUpdates(ctx)
+			}
 		}
 		scan()
 		for {
@@ -106,6 +114,21 @@ func (s *Server) StartInboxDispatcher(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// inboxReconcileInterval bounds the periodic (safety-net) delivery scan. Event
+// kicks on attempt/task completion deliver immediately; this only caps how often
+// the backstop re-reads the full managed-task history. It was previously tied to
+// the 5s dispatch tick, and because a scan can take longer than 5s it ran
+// back-to-back and pinned a worker near 60% CPU.
+const inboxReconcileInterval = 30
+
+func (s *Server) inboxReconcileDue(now int64) bool {
+	due := s.inboxReconcileNext.Load()
+	if due > now {
+		return false
+	}
+	return s.inboxReconcileNext.CompareAndSwap(due, now+inboxReconcileInterval)
 }
 
 // Historical result inspection must not hold up accepted Inbox turns. Only one

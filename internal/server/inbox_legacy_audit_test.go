@@ -27,6 +27,20 @@ func TestInboxLegacyAuditRunsAtMostOncePerInterval(t *testing.T) {
 	}
 }
 
+func TestInboxReconcileRunsAtMostOncePerInterval(t *testing.T) {
+	s := &Server{}
+	now := int64(2_000_000)
+	if !s.inboxReconcileDue(now) {
+		t.Fatal("first dispatch tick should run the safety-net reconciliation")
+	}
+	if s.inboxReconcileDue(now + 5) {
+		t.Fatal("a later tick within the interval must not re-run the full reconciliation")
+	}
+	if !s.inboxReconcileDue(now + inboxReconcileInterval) {
+		t.Fatal("reconciliation must run once the interval has elapsed")
+	}
+}
+
 func TestInboxDeliveryLeaseIsSingleFlightWithoutDatabase(t *testing.T) {
 	s := &Server{}
 	release, ok := s.acquireInboxDeliveryLease(context.Background())
