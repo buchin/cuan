@@ -351,16 +351,10 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 						isBetterCandidate = true
 					} else if !aIsPreferred && bestIsPreferred {
 						isBetterCandidate = false
-					} else {
-						aIsContinuation := a.AttemptNumber > 1
-						bestIsContinuation := oldestQueued.AttemptNumber > 1
-						if aIsContinuation && !bestIsContinuation {
-							isBetterCandidate = true
-						} else if aIsContinuation == bestIsContinuation {
-							if a.CreatedAt.Before(oldestQueued.CreatedAt) {
-								isBetterCandidate = true
-							}
-						}
+					} else if QueueOrderTime(a.CreatedAt, a.AttemptNumber).Before(QueueOrderTime(oldestQueued.CreatedAt, oldestQueued.AttemptNumber)) {
+						// A continuation gets a bounded head start, not an absolute
+						// priority, so compare the instant each attempt competes on.
+						isBetterCandidate = true
 					}
 				}
 
