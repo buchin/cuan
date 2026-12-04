@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -248,12 +249,46 @@ func (m *Manager) GetOrCreateSession(ctx context.Context, taskID string, mode Mo
 }
 
 // ProjectSessionKey returns the canonical session map key for a project terminal.
-func ProjectSessionKey(projectID string) string {
+//
+// A dedicated "Terminal ·" task passes its own task id as ownerTaskID so each such
+// task drives its own PTY. Without it, two differently titled task terminals in
+// the same project shared one session: production showed "Terminal · cuan" and
+// "Terminal · CommandCode (@cc)" both resolving to project-term-proj_4978…, so an
+// owner opened one task's panel and typed into the other's shell.
+func ProjectSessionKey(projectID string, ownerTaskID ...string) string {
 	p := strings.TrimSpace(projectID)
-	if strings.HasPrefix(p, "project-term-") {
+	if !strings.HasPrefix(p, "project-term-") {
+		p = "project-term-" + p
+	}
+	if len(ownerTaskID) == 0 {
 		return p
 	}
-	return "project-term-" + p
+	owner := safeSocketKey(strings.TrimSpace(ownerTaskID[0]))
+	if owner == "" {
+		return p
+	}
+	return p + "--" + owner
+}
+
+// OwnerTaskFromSessionKey returns the task a keyed terminal belongs to, or "" for
+// the project-wide terminal that predates per-task sessions.
+func OwnerTaskFromSessionKey(sessionKey string) string {
+	key := strings.TrimSpace(sessionKey)
+	if i := strings.Index(key, "--"); i >= 0 {
+		return key[i+2:]
+	}
+	return ""
+}
+
+// safeSocketKey keeps a task id usable inside a socket name.
+func safeSocketKey(v string) string {
+	safe := safeSocketNameRegex.ReplaceAllString(v, "_")
+	if len(safe) > 40 {
+		if h := sha256.Sum256([]byte(v)); len(h) > 0 {
+			safe = fmt.Sprintf("%s_%s", safe[:24], hex.EncodeToString(h[:4]))
+		}
+	}
+	return safe
 }
 
 // ProjectIDFromSessionKey returns the project ID a project terminal session key
@@ -458,12 +493,30 @@ func workDirForArgs(workDir string) string {
 }
 
 // GetOrCreateProjectSession retrieves an active persistent session for the project, or spawns a new one.
+// projectOwnerKey{} carries the dedicated task that scopes an in-process project
+// session. It travels in the context so the variadic env signature stays intact.
+type projectOwnerKey struct{}
+
+// WithProjectOwnerTask scopes a project session to one "Terminal ·" task.
+func WithProjectOwnerTask(ctx context.Context, taskID string) context.Context {
+	if strings.TrimSpace(taskID) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, projectOwnerKey{}, strings.TrimSpace(taskID))
+}
+
 func (m *Manager) GetOrCreateProjectSession(ctx context.Context, projectID, workDir, shell string, cols, rows uint16, env ...string) (*Session, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return nil, errors.New("project id is required")
 	}
-	key := ProjectSessionKey(projectID)
+	ownerTaskID := ""
+	if ctx != nil {
+		if v, ok := ctx.Value(projectOwnerKey{}).(string); ok {
+			ownerTaskID = v
+		}
+	}
+	key := ProjectSessionKey(projectID, ownerTaskID)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()

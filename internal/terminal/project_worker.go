@@ -24,7 +24,10 @@ import (
 
 // ProjectWorkerPayload contains all parameters needed to initialize a detached project terminal session.
 type ProjectWorkerPayload struct {
-	ProjectID    string   `json:"project_id"`
+	ProjectID string `json:"project_id"`
+	// OwnerTaskID scopes this worker to one dedicated "Terminal ·" task. Empty
+	// keeps the legacy project-wide shell.
+	OwnerTaskID  string   `json:"owner_task_id,omitempty"`
 	WorkDir      string   `json:"work_dir"`
 	Shell        string   `json:"shell,omitempty"`
 	Cols         uint16   `json:"cols,omitempty"`
@@ -145,14 +148,16 @@ func ReadProjectWorkerWorkDir(projectID string) string {
 	return ""
 }
 
-// ProjectSocketPath returns the standard Unix domain socket path for a project terminal session.
-func ProjectSocketPath(projectID string) string {
-	return SocketPath(ProjectSessionKey(projectID))
+// ProjectSocketPath returns the standard Unix domain socket path for a project
+// terminal session. ownerTaskID scopes it to one dedicated "Terminal ·" task.
+func ProjectSocketPath(projectID string, ownerTaskID ...string) string {
+	return SocketPath(ProjectSessionKey(projectID, ownerTaskID...))
 }
 
-// ProjectSocketExists checks whether an active Unix domain socket bridge exists for the project terminal.
-func ProjectSocketExists(projectID string) bool {
-	return SocketExists(ProjectSessionKey(projectID))
+// ProjectSocketExists checks whether an active Unix domain socket bridge exists
+// for the project terminal (optionally scoped to one owner task).
+func ProjectSocketExists(projectID string, ownerTaskID ...string) bool {
+	return SocketExists(ProjectSessionKey(projectID, ownerTaskID...))
 }
 
 // RunProjectWorker executes the project shell inside a persistent PTY and serves it via SocketBridge.
@@ -162,8 +167,8 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 		return errors.New("project id is required")
 	}
 
-	sessionKey := ProjectSessionKey(projectID)
-	sockPath := ProjectSocketPath(projectID)
+	sessionKey := ProjectSessionKey(projectID, payload.OwnerTaskID)
+	sockPath := ProjectSocketPath(projectID, payload.OwnerTaskID)
 
 	// Clean up lingering socket file from previous run if any
 	_ = os.Remove(sockPath)
@@ -413,16 +418,16 @@ func SpawnDetachedProjectWorker(payload ProjectWorkerPayload, customBin string) 
 	}()
 
 	// Wait for socket to become active
-	sockPath := ProjectSocketPath(payload.ProjectID)
+	sockPath := ProjectSocketPath(payload.ProjectID, payload.OwnerTaskID)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if ProjectSocketExists(payload.ProjectID) {
+		if ProjectSocketExists(payload.ProjectID, payload.OwnerTaskID) {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	if !ProjectSocketExists(payload.ProjectID) {
+	if !ProjectSocketExists(payload.ProjectID, payload.OwnerTaskID) {
 		log.Printf("[ProjectWorker] Notice: socket %s not yet responsive after 3s", sockPath)
 	}
 
