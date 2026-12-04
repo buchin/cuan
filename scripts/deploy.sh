@@ -350,7 +350,13 @@ if [[ "$is_local" == 1 ]]; then
     python3 scripts/prune-provider-go-cache.py --accounts "$HOME/.local/share/cuan/accounts" --apply
   fi
   if [[ -L /opt/cuan/current && -L /opt/cuan/previous ]]; then
-    sudo -n python3 scripts/prune-release-artifacts.py --staging "$HOME/.local/share/cuan-releases" --apply
+    # --base already covers staged upload copies under it, so passing --staging
+    # duplicated that scope. The two paths can also resolve to the same
+    # directory (the native release HOME is the service HOME), which the tool
+    # rejects as overlapping — and that rejection aborted the whole release.
+    # Pruning is housekeeping: never let it fail a deploy.
+    sudo -n python3 scripts/prune-release-artifacts.py --apply ||
+      echo "WARNING: release artifact pruning was skipped; deployment continues." >&2
   fi
   echo "==> Deploying release payload locally to /opt/cuan/releases/$release_sha..."
   sudo -n mkdir -p "/opt/cuan/releases/$release_sha"
