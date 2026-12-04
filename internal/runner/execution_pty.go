@@ -96,6 +96,15 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		harness, harnessInteractive := interactiveHarnessForBrain(brain, nextPrompt, workingDir)
 		routeLabel, interactive := describeBrainRoute(brain, activeModel)
 		interactive = interactive || harnessInteractive
+		// One line of routing fact. Whether this attempt was gated on reading
+		// images decides which brains were even candidates, and that used to be
+		// invisible: a task that mentions a screenshot got a text brain and nobody
+		// could tell whether the gate fired or the rotation simply picked it.
+		visionGate := "images not required"
+		if claim.RequiresVision {
+			visionGate = "images required"
+		}
+		r.streamLogLine(routed, att.ID, "system", fmt.Sprintf("Routing: %s; brain %s reads images: %v.", visionGate, strings.TrimSpace(brain.ID), agent.ModelReadsImages(brain.Provider, activeModel)))
 		if routeLabel != "" {
 			mode := "streaming logs; not an interactive terminal"
 			if interactive {
