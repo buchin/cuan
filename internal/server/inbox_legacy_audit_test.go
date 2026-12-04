@@ -41,6 +41,26 @@ func TestInboxReconcileRunsAtMostOncePerInterval(t *testing.T) {
 	}
 }
 
+// The proactive watchdog and the lifecycle dispatcher both run a 30s cadence at
+// different phase offsets. Sharing inboxReconcileDue means whoever claims the
+// interval first does the one full delivery scan; a second trigger in the same
+// window is a no-op instead of a redundant 7-11s scan.
+func TestWatchdogAndDispatcherShareTheReconcileThrottle(t *testing.T) {
+	s := &Server{}
+	now := int64(3_000_000)
+	if !s.inboxReconcileDue(now) {
+		t.Fatal("first trigger should own the interval")
+	}
+	// A different trigger firing shortly after (the other 30s ticker) must be
+	// suppressed by the interval the first one claimed.
+	if s.inboxReconcileDue(now + 8) {
+		t.Fatal("the second trigger in the same window must not run another full scan")
+	}
+	if !s.inboxReconcileDue(now + inboxReconcileInterval) {
+		t.Fatal("a trigger after the interval elapses must run the scan again")
+	}
+}
+
 func TestInboxDeliveryLeaseIsSingleFlightWithoutDatabase(t *testing.T) {
 	s := &Server{}
 	release, ok := s.acquireInboxDeliveryLease(context.Background())

@@ -70,7 +70,14 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 
 	// 2. Autonomous Self-Healing for Stuck/Blocked/Review Inbox Tasks & Queued Requests Sweeper (Heartbeat)
 	if s.taskSvc != nil && s.projectStudioRepo != nil && s.executesInbox() {
-		s.deliverInboxTaskUpdates(ctx)
+		// Share the lifecycle dispatcher's reconcile throttle. Both this watchdog
+		// and kickInboxTaskUpdates run on a 30s cadence at different phase
+		// offsets; without a shared gate they each ran a full 7-11s delivery scan
+		// every 30s (two per window, ~44% of a core on a two-core host). Whoever
+		// claims the interval first does the one scan the safety net needs.
+		if s.inboxReconcileDue(time.Now().Unix()) {
+			s.deliverInboxTaskUpdates(ctx)
+		}
 		s.heartbeatSweepQueuedInboxRequests(ctx)
 		s.reconcileVerifiedPublicationTasks(ctx)
 		s.sweepReleaseReEvaluations(ctx)
