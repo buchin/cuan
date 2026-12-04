@@ -34,6 +34,24 @@ type inboxAccountRoute struct {
 // is judged by its own provider: asking the "agy" table about a CommandCode model
 // applied Gemini rules to a different provider, so vision-capable models were
 // dropped and a text-only fallback could look acceptable.
+// autoRouteCooledDown reports whether a route is blocked by a recorded cooldown.
+//
+// An Auto route carries no model id, so a cooldown stored under "" means "some
+// unknown route on this brain failed once" — not evidence that every model is
+// exhausted. Treating the empty key as a blanket ban removed healthy brains from
+// the pool: three verified agy accounts sat out an inbox turn because their ""
+// cooldown ran to the next day and the room reported "no alternate brain
+// remained (routes=0)" while the owner had several brains connected. The
+// canonical automatic chooser (agent.AutomaticTextModel) never consults the
+// empty key either, so routing now matches it. A concrete model id still honours
+// its own cooldown.
+func autoRouteCooledDown(cooldowns map[string]time.Time, model string, now time.Time) bool {
+	if model == "" {
+		return false
+	}
+	return now.Before(cooldowns[model])
+}
+
 func filterVisionCapableRoutes(routes []inboxAccountRoute) []inboxAccountRoute {
 	filtered := make([]inboxAccountRoute, 0, len(routes))
 	for _, r := range routes {
@@ -401,7 +419,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				} else if isRetryableProviderFailure(failure) && step != nil {
 					step("failover_skipped", fmt.Sprintf("Provider %s failed but failover not taken (safe=%v cmdSafe=%v retries=%d/%d routes=%d).", route.provider, safe, cmdSafe, replyRetries, maxReplyRetries, len(routes)))
 				} else if step != nil {
-					step("failover_skipped", fmt.Sprintf("Provider %s failed (non-retryable-class) safe=%v hadQuota=%v retries=%d/%d routes=%d failure=%q", route.provider, safe, hadQuotaFailure, replyRetries, maxReplyRetries, len(routes), failure[:min(120,len(failure))]))
+					step("failover_skipped", fmt.Sprintf("Provider %s failed (non-retryable-class) safe=%v hadQuota=%v retries=%d/%d routes=%d failure=%q", route.provider, safe, hadQuotaFailure, replyRetries, maxReplyRetries, len(routes), failure[:min(120, len(failure))]))
 				}
 				return "", failure
 			}
@@ -1039,7 +1057,7 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		blocked := (isPrimary && limited) || (profile != nil && profile.State == "quota_limited" && !profile.AllowModelFallback && (profile.QuotaRetryAt == nil || time.Now().Before(*profile.QuotaRetryAt)))
 		addModel := func(id string, remaining float64, fallback ...bool) bool {
 			normID := agent.NormalizeModelAlias(id)
-			if profile != nil && (time.Now().Before(profile.ModelCooldowns[id]) || time.Now().Before(profile.ModelCooldowns[normID])) {
+			if profile != nil && (autoRouteCooledDown(profile.ModelCooldowns, id, time.Now()) || (id != "" && time.Now().Before(profile.ModelCooldowns[normID]))) {
 				return false
 			}
 			accountID := ""
@@ -1325,7 +1343,10 @@ func (s *Server) leaseProviderRoute(ctx context.Context, owner string, registere
 	if allowed && !isCuanFacade && route.model != "" && route.model != registered.ModelID && normRouteModel != agent.NormalizeModelAlias(registered.ModelID) && route.model != registered.FallbackModelID && normRouteModel != agent.NormalizeModelAlias(registered.FallbackModelID) && agent.IsTextModel(registered.ModelID) && !profile.AllowModelFallback {
 		allowed = false
 	}
-	if allowed && (time.Now().Before(profile.ModelCooldowns[route.model]) || time.Now().Before(profile.ModelCooldowns[normRouteModel])) {
+	// Only a concrete model can be cooled down. An Auto route ("") must not be
+	// vetoed by the "" entry, which records an unknown-route failure rather than
+	// evidence that every model on the brain is exhausted. See addModel above.
+	if allowed && route.model != "" && (time.Now().Before(profile.ModelCooldowns[route.model]) || time.Now().Before(profile.ModelCooldowns[normRouteModel])) {
 		allowed = false
 	}
 	if allowed && profile.State == "quota_limited" && !profile.AllowModelFallback && (profile.QuotaRetryAt == nil || time.Now().Before(*profile.QuotaRetryAt)) {

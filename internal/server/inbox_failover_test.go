@@ -1079,3 +1079,32 @@ func TestRouteLaunchHarness_MatchesThePoolThatHandlesTurns(t *testing.T) {
 		}
 	}
 }
+
+// An Auto route names no model, so a cooldown stored under "" records "some
+// unknown route failed once" - never evidence that every model on that brain is
+// exhausted. Treating it as a blanket ban silently removed healthy brains from
+// the pool: three verified agy accounts sat out an inbox turn because their ""
+// cooldown ran to the next day, and the room reported "no alternate brain
+// remained (routes=0)" while the owner had several brains connected.
+//
+// This pins the routing predicate directly so it cannot regress.
+func TestAutoRouteIgnoresEmptyModelCooldown(t *testing.T) {
+	now := time.Now().UTC()
+	cooldowns := map[string]time.Time{"": now.Add(12 * time.Hour)}
+	if autoRouteCooledDown(cooldowns, "", now) {
+		t.Fatal("an empty-model (Auto) route must survive the \"\" cooldown")
+	}
+	if autoRouteCooledDown(cooldowns, "gemini-test", now) {
+		t.Fatal("a concrete model without its own cooldown entry must not be reported cooled")
+	}
+	perModel := map[string]time.Time{"gemini-test": now.Add(time.Hour)}
+	if !autoRouteCooledDown(perModel, "gemini-test", now) {
+		t.Fatal("a concrete model under its own cooldown must be excluded")
+	}
+	if autoRouteCooledDown(perModel, "", now) {
+		t.Fatal("an unrelated per-model cooldown must not exclude the Auto route")
+	}
+	if autoRouteCooledDown(map[string]time.Time{"gemini-test": now.Add(-time.Hour)}, "gemini-test", now) {
+		t.Fatal("an expired cooldown must not exclude the model")
+	}
+}
