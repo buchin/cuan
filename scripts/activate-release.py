@@ -42,9 +42,12 @@ def release_schema_count(release):
 def expected_schema_count(old, target, override=None):
     """Applied schema count required to activate target.
 
-    A rollback runs older code against a database that already has the newer
-    migrations, so the expected count is the larger of the active and target
-    releases rather than the target's alone.
+    Migrations are forward-only, so the database may legitimately hold more than
+    the target embeds: a rollback runs older code against newer migrations, and a
+    migration can be applied by a release that is no longer retained. Requiring
+    exact equality made every activation of a release that ships fewer
+    migrations than the database holds fail its health gate and roll back
+    automatically, so production never advanced.
     """
     if override is not None:
         return override
@@ -68,8 +71,15 @@ def healthy(target_sha=None):
                         return False
                     if target_sha and body.get('commit_sha') != target_sha:
                         return False
-                elif endpoint == 'readyz' and (body.get('migrations_count') != SCHEMA_COUNT or body.get('status') != 'ready' or body.get('database') != 'connected'):
-                    return False
+                elif endpoint == 'readyz':
+                    # A database may legitimately hold more migrations than the
+                    # target ships (forward-only schema, or a migration applied by
+                    # a release that is no longer retained). Requiring equality
+                    # rolled every activation back; requiring at least what the
+                    # release needs is the real invariant.
+                    required = SCHEMA_COUNT if SCHEMA_COUNT is not None else 0
+                    if body.get('migrations_count', -1) < required or body.get('status') != 'ready' or body.get('database') != 'connected':
+                        return False
         with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/tasks', timeout=3) as response:
             if response.read() != (BASE / 'current/web/dist/index.html').read_bytes():
                 return False

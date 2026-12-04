@@ -455,4 +455,52 @@ class ActivationDirection(unittest.TestCase):
         a.assert_no_accidental_downgrade(old, target, self.base, True)
 
 
+class HealthSchemaGate(unittest.TestCase):
+    """The readyz gate must accept a database that is ahead of the release."""
+
+    def setUp(self):
+        # main() assigns SCHEMA_COUNT as a module global; the gate reads it the
+        # same way when driven by an activation.
+        a.SCHEMA_COUNT = 52
+        self.addCleanup(lambda: a.__dict__.pop('SCHEMA_COUNT', None))
+
+    def check(self, migrations_count):
+        bodies = {
+            'healthz': json.dumps({'status': 'healthy', 'commit_sha': None}).encode(),
+            'readyz': json.dumps({'status': 'ready', 'database': 'connected',
+                                  'migrations_count': migrations_count}).encode(),
+        }
+
+        def fake_urlopen(url, timeout=None):
+            endpoint = url.rsplit('/', 1)[-1]
+            if endpoint in bodies:
+                return Response(bodies[endpoint])
+            if endpoint == 'tasks':
+                return Response(b'x')  # Compared against the fixture's index.html.
+            raise OSError('no static asset service in this test')
+
+        with patch.object(a.urllib.request, 'urlopen', fake_urlopen):
+            with tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                (base / 'current/web/dist').mkdir(parents=True)
+                (base / 'current/web/dist/index.html').write_text('x')
+                previous_base, previous_port = a.BASE, a.PORT
+                a.BASE, a.PORT = base, 8080
+                try:
+                    a.SCHEMA_COUNT = 52
+                    return a.healthy()
+                finally:
+                    a.BASE, a.PORT = previous_base, previous_port
+
+    def test_database_ahead_of_release_is_healthy(self):
+        # 000053 was applied by a release that is no longer retained while every
+        # retained release ships 52 migrations. Equality rolled every activation
+        # back; the database having more applied migrations is the forward-only
+        # contract, not a failure.
+        self.assertTrue(self.check(53))
+
+    def test_database_behind_release_is_unhealthy(self):
+        self.assertFalse(self.check(51))
+
+
 if __name__ == '__main__': unittest.main()
