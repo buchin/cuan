@@ -352,27 +352,32 @@ def assert_no_accidental_downgrade(old_dir, target_dir, base, allow_divergent=Fa
         grafts = git_dir / 'info/grafts'
         if grafts.exists() and grafts.stat().st_size:
             raise RuntimeError('Release ancestry cannot use Git grafts')
-        for sha in (old_sha, target_sha):
+
+        def available(sha):
             result = subprocess.run(['git', '--git-dir', str(git_dir), 'cat-file', '-e', sha + '^{commit}'],
                                     env=environment, capture_output=True, timeout=10)
-            if result.returncode:
-                raise RuntimeError('Release ancestry objects are unavailable; reconcile source history before activation')
+            return result.returncode == 0
 
         def is_ancestor(ancestor, descendant):
             result = subprocess.run(['git', '--git-dir', str(git_dir), 'merge-base', '--is-ancestor', ancestor, descendant],
                                     env=environment, capture_output=True, timeout=10)
             return result.returncode == 0
 
-        if is_ancestor(old_sha, target_sha):
-            return  # Forward move: the candidate contains what is live.
-        # A strict backward move is never a legitimate automatic activation.
-        # Concurrent release lanes finish in their own order, so a slower, older
-        # deployment used to overwrite a newer one minutes after it went live —
-        # production silently reverted while both deployments reported success.
-        # --allow-divergent covers disjoint task branches, not going backwards.
-        if is_ancestor(target_sha, old_sha):
-            raise RuntimeError('Regression guard: candidate is an older release than the active one; activation was not changed')
-        if not allow_divergent:
+        have_old, have_target = available(old_sha), available(target_sha)
+        if allow_divergent:
+            # An explicit operator override still covers a release whose ancestry
+            # objects are gone, which is the documented rollback case. It does not
+            # cover a *provable* backward move: concurrent release lanes finish in
+            # their own order, so a slower, older deployment used to overwrite a
+            # newer one minutes after it went live and production silently
+            # reverted while both deployments reported success.
+            if have_old and have_target and is_ancestor(target_sha, old_sha):
+                raise RuntimeError('Regression guard: candidate is an older release than the active one; activation was not changed')
+            return
+        for sha, found in ((old_sha, have_old), (target_sha, have_target)):
+            if not found:
+                raise RuntimeError('Release ancestry objects are unavailable; reconcile source history before activation')
+        if not is_ancestor(old_sha, target_sha):
             raise RuntimeError('Regression guard: candidate does not provably contain the active release; activation was not changed')
 
     pack = target_dir / 'source-commits.pack'
