@@ -1501,6 +1501,12 @@ export function TaskTerminal({
         const onTerminalClick = () => {
           if (disposed || !terminal) return
           if (terminal.options.disableStdin) terminal.options.disableStdin = false
+          // xterm only emits onData while its helper textarea has focus, so a
+          // click must move focus into the terminal first; otherwise the body
+          // looks clickable but swallows every key.
+          try {
+            terminal.focus()
+          } catch {}
           if (socket.current?.readyState === WebSocket.OPEN && !interactive.current) {
             interactive.current = true
             setInput(true)
