@@ -46,7 +46,7 @@ func reviewAssessment(d *task.TaskDetailResponse, requestID string) (inboxReview
 	return assessment, selected != nil
 }
 func reviewAssessmentMissing(d *task.TaskDetailResponse) bool {
-	if d == nil || d.LatestAttempt == nil || d.LatestAttempt.Status != task.AttemptStatusSucceeded {
+	if d == nil || d.LatestAttempt == nil {
 		return false
 	}
 	if !inboxReportEvidenceCurrent(d) {
@@ -60,8 +60,15 @@ func reviewAssessmentMissing(d *task.TaskDetailResponse) bool {
 // exact attempt evidence. Evidence that does not come from the current attempt
 // report has no assessment scope to dedupe against, so it is never settled: the
 // review ladder must still advance it.
+//
+// Settlement is about evidence, not about the attempt outcome. A failed attempt
+// that still filed a report is judged evidence: requiring AttemptStatusSucceeded
+// here let a failed attempt with a saved assessment keep minting fresh model
+// reviews of the identical digest and instructions (production minted six
+// assessments in four minutes from one failed attempt). The report provenance
+// check below already excludes attempts that produced no report at all.
 func reviewAssessmentSettled(d *task.TaskDetailResponse) bool {
-	if d == nil || d.LatestAttempt == nil || d.LatestAttempt.Status != task.AttemptStatusSucceeded || !inboxReportEvidenceCurrent(d) {
+	if d == nil || d.LatestAttempt == nil || !inboxReportEvidenceCurrent(d) {
 		return false
 	}
 	_, found := reviewAssessment(d, "")

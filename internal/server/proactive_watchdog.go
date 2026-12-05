@@ -1015,6 +1015,12 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 		if err != nil || detail == nil || detail.Status == task.TaskStatusDone || detail.Status == "cancelled" || detail.Status == "canceled" {
 			continue
 		}
+		// A reconciler must only complete work the service can approve. Golden
+		// evidence on a task whose attempts all failed cannot be approved, and
+		// promoting it to review anyway stranded it there every cycle.
+		if !detail.Approvable() {
+			continue
+		}
 
 		// 1. Code tasks: Check if result commit, applied commit, or handoff commit is verified in live release
 		if detail.ExecutionCategory == "" || detail.ExecutionCategory == task.ExecutionCategoryCode {

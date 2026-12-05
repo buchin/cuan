@@ -1102,6 +1102,12 @@ func TestReconcileVerifiedPublicationTasksRestoresBlockedWhenApprovalRefused(t *
 	}
 
 	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	before, err := taskSvc.GetTaskDetail(ctx, audit.ID)
+	if err != nil || before == nil {
+		t.Fatalf("failed to get audit task detail before reconcile: %v", err)
+	}
+	updatedAtBefore := before.UpdatedAt
+
 	srv.reconcileVerifiedPublicationTasks(ctx)
 
 	updated, err := taskStore.GetTask(ctx, audit.ID)
@@ -1110,6 +1116,9 @@ func TestReconcileVerifiedPublicationTasksRestoresBlockedWhenApprovalRefused(t *
 	}
 	if updated.Status != task.TaskStatusBlocked {
 		t.Fatalf("a refused approval must restore the honest state, got %q", updated.Status)
+	}
+	if !updated.UpdatedAt.Equal(updatedAtBefore) {
+		t.Fatalf("a task with no approvable result must not be promoted at all (updated_at moved %s -> %s)", updatedAtBefore, updated.UpdatedAt)
 	}
 }
 

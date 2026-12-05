@@ -182,6 +182,20 @@ func ReadOnlyScopeStoppedVerification(a *TaskAttempt) bool {
 		strings.HasPrefix(a.ErrorMessage, "read-only audit snapshot could not be prepared:")
 }
 
+// ReadOnlyVerificationAttemptCompleted reports whether an attempt actually ran
+// and produced its result, failing afterwards only because the platform could
+// not prove its read-only workspace was unchanged.
+//
+// The agent's answer may be perfectly good; the failure describes the local
+// checkout, not the delivered work. For a non-publishing task whose report and
+// DoD are complete this is an approvable result. Snapshot-preparation failures
+// are deliberately excluded: no agent ran, so there is no result to approve.
+func ReadOnlyVerificationAttemptCompleted(a *TaskAttempt) bool {
+	return a != nil && a.Status == AttemptStatusFailed && !a.CancelRequested && a.CanceledAt == nil &&
+		a.ExitCode != nil && *a.ExitCode == 0 &&
+		strings.HasPrefix(a.ErrorMessage, "Read-only scope verification failed:")
+}
+
 // ReadOnlyObservationAttempt reports whether an attempt only observed an
 // isolated snapshot (typed verification or live inspection) instead of
 // producing approved work.
