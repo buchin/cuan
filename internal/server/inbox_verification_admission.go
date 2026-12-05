@@ -21,11 +21,20 @@ import (
 // though the very same review would now be schedulable.
 const verificationAdmissionDeferred = "verification_admission_deferred"
 
+// verificationAdmissionPolicy names the admission contract a deferral receipt
+// belongs to. A receipt written under an older contract is not evidence that the
+// current retry is spinning: the admission decision itself changed (a source
+// without a native verifier is now admissible to the independent verifier), so
+// those historical receipts must not consume the new bound. Versioning the
+// receipt keeps the durable bound honest without rewriting history.
+const verificationAdmissionPolicy = "settled-source-v2"
+
 // verificationAdmissionDeferredReceipt is recorded on the task so the retry is
 // bounded and auditable instead of a silent loop.
 type verificationAdmissionDeferredReceipt struct {
 	SourceAttemptID string    `json:"source_attempt_id"`
 	SourceCommit    string    `json:"source_commit"`
+	Policy          string    `json:"policy"`
 	RecordedAt      time.Time `json:"recorded_at"`
 }
 
@@ -95,7 +104,7 @@ func countVerificationAdmissionDeferrals(d *task.TaskDetailResponse) int {
 		if err := json.Unmarshal([]byte(event.Message), &receipt); err != nil {
 			continue
 		}
-		if receipt.SourceAttemptID == d.LatestAttempt.ID {
+		if receipt.SourceAttemptID == d.LatestAttempt.ID && receipt.Policy == verificationAdmissionPolicy {
 			count++
 		}
 	}
@@ -112,6 +121,7 @@ func (s *Server) recordVerificationAdmissionDeferral(ctx context.Context, d *tas
 	raw, err := json.Marshal(verificationAdmissionDeferredReceipt{
 		SourceAttemptID: attemptID,
 		SourceCommit:    d.CommitSHA,
+		Policy:          verificationAdmissionPolicy,
 		RecordedAt:      time.Now().UTC(),
 	})
 	if err != nil {

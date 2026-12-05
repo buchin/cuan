@@ -147,6 +147,22 @@ func deferredAdmissionFixture(t *testing.T, settled bool) (*Server, *task.TaskDe
 func TestDeferredVerificationAdmissionDoesNotConsumeBoundForRefusedSource(t *testing.T) {
 	s, d, _ := deferredAdmissionFixture(t, false)
 	ctx := context.Background()
+	// Production recorded three deferrals under the pre-fix contract for a source
+	// that could never be admitted. Those receipts must not keep the source
+	// blocked after the admission contract changes: only current-contract
+	// receipts bound the retry.
+	for i := 0; i < 3; i++ {
+		legacy, _ := json.Marshal(map[string]any{"source_attempt_id": d.LatestAttempt.ID, "source_commit": d.CommitSHA, "recorded_at": time.Now().UTC()})
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: taskActivityID(verificationAdmissionDeferred, d.ID, d.LatestAttempt.ID, "legacy"+string(rune('a'+i))), TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: verificationAdmissionDeferred, Author: "coordinator", NewStatus: "deferred", Message: string(legacy), CreatedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := countVerificationAdmissionDeferrals(d); got != 0 {
+		t.Fatalf("legacy receipts counted %d against the new contract", got)
+	}
+	if !s.needsVerificationAdmissionRetry(ctx, d) {
+		t.Fatal("legacy receipts exhausted the new retry bound")
+	}
 	if s.verificationAdmissionPossible(ctx, d, mustAdmissionRequests(t, s, d.SourceRoomID)) {
 		t.Fatal("unsettled source was treated as admissible")
 	}
