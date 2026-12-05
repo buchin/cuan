@@ -239,6 +239,12 @@ func taskRevisionAttemptCount(d *task.TaskDetailResponse) int {
 		if a.Status == task.AttemptStatusCanceled || a.CancelRequested || a.CanceledAt != nil {
 			continue
 		}
+		// A typed verification or live inspection observes the revision it was
+		// launched for. It is part of that revision's cycle, never a new business
+		// revision, so it must not spend the owner's correction budget.
+		if task.ReadOnlyObservationAttempt(a) {
+			continue
+		}
 		// Intentional PTY shutdown after a recorded success is a work attempt,
 		// not an infrastructure failure merely because its signal code is137.
 		if a.Status == task.AttemptStatusSucceeded {

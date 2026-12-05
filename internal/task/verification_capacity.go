@@ -163,6 +163,14 @@ func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *
 // may have been perfectly good. Counting it against the revision budget is what
 // permanently locked two production audits after three attempts, when a later
 // release had already fixed the underlying cause.
+//
+// Both typed failures come from the same read-only workspace contract:
+//   - the audit finished and then its scope check found the snapshot changed;
+//   - the private snapshot could not be prepared, so no agent ever ran.
+//
+// The second one used to be omitted, so every retry of a broken snapshot still
+// spent the owner's correction budget and production audits locked at seven
+// attempts (msg_c848687d) without a single business revision.
 func ReadOnlyScopeStoppedVerification(a *TaskAttempt) bool {
 	if a == nil || a.Status != AttemptStatusFailed {
 		return false
@@ -170,5 +178,21 @@ func ReadOnlyScopeStoppedVerification(a *TaskAttempt) bool {
 	if a.CancelRequested || a.CanceledAt != nil {
 		return false
 	}
-	return strings.HasPrefix(a.ErrorMessage, "Read-only scope verification failed:")
+	return strings.HasPrefix(a.ErrorMessage, "Read-only scope verification failed:") ||
+		strings.HasPrefix(a.ErrorMessage, "read-only audit snapshot could not be prepared:")
+}
+
+// ReadOnlyObservationAttempt reports whether an attempt only observed an
+// isolated snapshot (typed verification or live inspection) instead of
+// producing approved work.
+//
+// A verification belongs to the revision it checks. Counting it as its own
+// business revision made every correction cycle cost two budget units
+// (implementation + verification), so the third authorized correction was
+// unreachable and tasks were blocked after ~1.5 real revisions.
+func ReadOnlyObservationAttempt(a *TaskAttempt) bool {
+	if a == nil {
+		return false
+	}
+	return a.Kind == "verification" || a.Kind == "inspection"
 }

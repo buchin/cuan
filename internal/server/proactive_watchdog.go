@@ -516,6 +516,38 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		if t.Status == task.TaskStatusBlocked && latestAssessment != nil {
 			s.postContinuationActionCard(ctx, detail, assessmentRequestID, *latestAssessment)
 		}
+
+		// 3. Converge a review task that can no longer advance. The latest
+		// attempt already terminated abnormally and its review verdict for this
+		// exact evidence is saved, yet no follow-up launch was started. Leaving
+		// it in "review" claims an actor is still evaluating while the evidence
+		// can never change, so the watchdog re-examines the same dead end every
+		// cycle and the room can never resolve. Record the state the UI already
+		// reports (EffectiveStatus maps a failed attempt to blocked) so the
+		// blocked path offers one explicit decision instead of hot-looping.
+		if t.Status == task.TaskStatusReview && detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed {
+			assessedForAttempt := false
+			for i := len(detail.Activities) - 1; i >= 0; i-- {
+				act := detail.Activities[i]
+				if act == nil || act.ActivityType != reviewAssessmentActivity || act.AttemptID == nil || *act.AttemptID != detail.LatestAttempt.ID {
+					continue
+				}
+				var record reviewAssessmentRecord
+				if json.Unmarshal([]byte(act.Message), &record) == nil && record.Assessment.Decision != "" {
+					assessedForAttempt = true
+					break
+				}
+			}
+			if assessedForAttempt {
+				blocked := task.TaskStatusBlocked
+				if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &blocked}); err == nil {
+					log.Printf("[Watchdog AI Orchestrator] Converged stalled review task %s to blocked: latest attempt %s failed and its review verdict is already saved", detail.ID, detail.LatestAttempt.ID)
+				}
+				watchdogAlertMu.Lock()
+				watchdogTaskCooldown[detail.ID] = time.Now().Add(5 * time.Minute)
+				watchdogAlertMu.Unlock()
+			}
+		}
 	}
 }
 

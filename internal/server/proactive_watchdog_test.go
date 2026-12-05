@@ -912,6 +912,75 @@ func TestProactiveWatchdogReviewTaskNeverGeneratesActionCardSpam(t *testing.T) {
 	}
 }
 
+// A task whose last attempt already failed and whose verdict for that exact
+// attempt is saved can never advance by itself. Leaving it in "review" claims an
+// evaluator is still working while the evidence cannot change, so the watchdog
+// re-examines the same dead end forever. Converge it to the state the UI already
+// reports (a failed attempt renders as blocked) so the owner gets one explicit
+// decision and the room can resolve.
+func TestProactiveWatchdogConvergesStalledReviewTask(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+	now := time.Now().UTC()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_stalled_review", Title: "Stalled review room"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	req := db.InboxRequest{RequestID: "req-stalled-1", RoomID: room.ID, MessageID: "msg-stalled-1", OwnerID: "owner_stalled", AgentID: "agent_cuan", State: "completed", CreatedAt: now, PayloadHash: "hash-stalled-1"}
+	if _, _, err := repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{ID: req.MessageID, RoomID: room.ID, AuthorType: "user", Content: "Periksa satu hal ini", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	item := &task.Task{
+		ID:              "task_stalled_review",
+		ProjectID:       room.ProjectID,
+		SourceRoomID:    room.ID,
+		SourceMessageID: req.MessageID,
+		Title:           "Stalled review",
+		Instructions:    "Cuan managed delegation v1.\nPeriksa satu hal ini",
+		Status:          task.TaskStatusReview,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := taskStore.CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	attempt := &task.TaskAttempt{ID: "att_stalled_1", TaskID: item.ID, AttemptNumber: 1, Status: task.AttemptStatusFailed, CreatedAt: now}
+	if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	record := reviewAssessmentRecord{
+		RequestID:        "req-stalled-assessment",
+		InstructionsHash: task.LaunchInstructionsHash(item.Instructions),
+		Assessment: inboxReviewEvaluation{
+			Decision:      "revise",
+			Finding:       "Hambatan masih tersisa.",
+			Explanation:   "Perbaikan belum bisa dilanjutkan otomatis.",
+			RemainingWork: "implementation",
+			ManagerAction: "wait",
+			ManagerReason: "Butuh keputusan pemilik.",
+		},
+	}
+	raw, _ := json.Marshal(record)
+	if err := taskStore.CreateActivity(ctx, &task.TaskActivity{ID: "act_stalled_1", TaskID: item.ID, AttemptID: &attempt.ID, ActivityType: reviewAssessmentActivity, Author: "coordinator", Message: string(raw), CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	srv.orchestrateBlockedInboxTasks(ctx)
+
+	updated, err := taskStore.GetTask(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != task.TaskStatusBlocked {
+		t.Fatalf("stalled review task must converge to blocked, got %q", updated.Status)
+	}
+}
+
 func TestReconcileVerifiedPublicationTasks(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
