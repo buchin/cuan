@@ -133,7 +133,7 @@ test('5. Requirement 5: Mobile viewport (360-390px) & desktop responsiveness and
     'Chat header identity container must include min-w-0 to prevent text overflow on 360-390px viewports'
   )
   assert.ok(
-    inboxViewSource.includes('truncate text-base font-semibold'),
+    inboxViewSource.includes('truncate text-sm font-semibold'),
     'Contact title must use truncate for responsive overflow protection'
   )
 

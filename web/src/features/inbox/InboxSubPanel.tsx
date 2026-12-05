@@ -2,7 +2,7 @@ import { resolvableConversation, conversationHasUnfinishedTasks, contactUnfinish
 import { workConversationPreview } from './conversation-work-preview'
 import { ListSearch, ListTabs, ListTab } from '../../components/layout/ListControls'
 import { IconButton } from '../../components/ui/IconButton'
-import { PageHeader, PageHeaderBrand, PageTitle } from '../../components/layout/PageHeader'
+import { PageHeader, PageHeaderBrand } from '../../components/layout/PageHeader'
 import { HairlineList } from '../../components/layout/HairlineList'
 import { taskProgressModel } from '../../components/ui/TaskProgress'
 import { Avatar } from '../../components/ui/Avatar'
@@ -708,7 +708,7 @@ export function InboxSubPanel({
     <div className="flex flex-col h-full inbox-list text-foreground select-none">
       {/* ── Single Unified Header (matching shadcn Mail h-13) ── */}
       <PageHeader>
-        <div className="flex min-w-0 items-center gap-2"><PageHeaderBrand /><PageTitle>{t('Inbox')}</PageTitle></div>
+        <div className="flex min-w-0 items-center gap-2"><PageHeaderBrand /><h2 className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">{t('Inbox')}</h2></div>
         <div className="flex items-center gap-1">
           {onNewMessage && (
             <IconButton

@@ -303,9 +303,9 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
         aria-label={t('Contact list')}
         className={`min-h-0 min-w-0 w-full flex-col min-[1200px]:w-80 min-[1200px]:shrink-0 min-[1200px]:border-r border-border/40 ${selectedId || isBroadcast ? 'hidden min-[1200px]:flex' : 'flex'}`}
       >
-        <div className="shrink-0 border-b border-border/40 p-4">
+        <div className="shrink-0 border-b border-border/40">
           <ListCreateAction label="New contact" kind="contacts" onClick={onNewContact} />
-          <div className="space-y-3">
+          <div className="space-y-3 px-4 pb-4 pt-4 min-[1200px]:pt-0">
             <div className="flex items-center gap-2">
               <ListSearch trailing={loading ? undefined : <span role="status" aria-label={t('Contacts')}>{filtered.length}</span>} aria-label={t('Search contacts and notes')} placeholder={t('Search contacts…')} value={query} onChange={event=>setQuery(event.target.value)} />
               <IconButton
@@ -533,7 +533,7 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
         ) : selectedId ? (
           selected ? (
             <>
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/40 px-3 py-2 sm:px-5">
+              <div className="flex shrink-0 h-14 md:h-13 items-center justify-between gap-2 border-b border-border/40 px-3 sm:px-5">
                 <div className="flex min-w-0 items-center gap-2">
                   <button
                     type="button"

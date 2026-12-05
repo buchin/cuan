@@ -2557,7 +2557,7 @@ export function InboxView({
 
                 <div className="min-w-0 flex-1 flex flex-col justify-center">
                   <div className="flex min-w-0 flex-col sm:flex-row sm:items-center sm:gap-2">
-                    <h2 className="truncate text-base font-semibold leading-tight text-foreground">
+                    <h2 className="truncate text-sm font-semibold leading-tight text-foreground">
                       {contactDisplayName || activeContact.name}
                     </h2>
                     {activeContact.actor_type === 'task_session' && (

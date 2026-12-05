@@ -286,8 +286,9 @@ export function ProjectsWorkspace({
         aria-label={t('Project list')}
         className={`min-h-0 w-full min-w-0 flex-col min-[1200px]:w-80 min-[1200px]:shrink-0 min-[1200px]:border-r ${project ? 'hidden min-[1200px]:flex' : 'flex'}`}
       >
-        <div className="shrink-0 border-b border-border/40 px-4 pt-4">
+        <div className="shrink-0 border-b border-border/40">
           <ListCreateAction label="New project" kind="projects" onClick={onNewProject} />
+          <div className="px-4 pb-4 pt-4 min-[1200px]:pt-0">
           <ListSearch aria-label={t('Search projects')} placeholder={t('Search projects…')} value={query} onChange={event => setQuery(event.target.value)} />
           <ListTabs className="mt-3 border-b-0" aria-label={t('Project filters')}>
             {[false, true].map(value => (
@@ -301,6 +302,7 @@ export function ProjectsWorkspace({
               </ListTab>
             ))}
           </ListTabs>
+          </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {visible.map((item) => {
@@ -390,7 +392,7 @@ export function ProjectsWorkspace({
       >
         {project ? (
           <>
-            {!taskId && <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 sm:px-5">
+            {!taskId && <div className="flex shrink-0 h-14 md:h-13 items-center justify-between gap-2 border-b px-3 sm:px-5">
               <div className="flex min-w-0 items-center gap-2">
                 <Link
                   to="/projects"
