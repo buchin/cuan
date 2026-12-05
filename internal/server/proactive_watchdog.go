@@ -1032,6 +1032,13 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 		if detail.ExecutionCategory == "" || detail.ExecutionCategory == task.ExecutionCategoryCode {
 			handoffCommit := extractNativeReleaseHandoffCommit(detail.Activities)
 			obs := s.inboxReviewPublication(ctx, detail)
+			// A code task on a publish-capable auto-deploy project is only "done"
+			// when a real commit is verified in the live release. Compute this
+			// independently of CommitSHA: an empty or malformed SHA is precisely
+			// the case where the DoD-only branch below used to fabricate a
+			// "diverifikasi aktif pada rilis live (verified)" note and mark the
+			// task done without any evidence the change shipped.
+			autoDeployCodePending := s.codeTaskRequiresVerifiedPublication(ctx, detail)
 			isVerified := false
 			verifiedCommit := ""
 
@@ -1055,33 +1062,25 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 							}
 						}
 					}
-				} else if proj, err := s.projectSvc.Get(ctx, detail.ProjectID); err == nil && proj != nil {
-					applied := extractAppliedCommitSHA(detail.CompleteNote)
-					awaitingDeploy := strings.Contains(detail.CompleteNote, "Verifikasi deployment production belum dikonfirmasi")
-					if applied != "" && releaseObjectID.MatchString(applied) && !awaitingDeploy {
-						isVerified = true
-						verifiedCommit = applied
-					}
 				}
+				// No running release observed. An applied commit recorded in the
+				// completion note is a merge fact, not evidence that the release
+				// serving production contains it; the structured deployment
+				// evidence above (and inboxReviewPublication) is the only proof.
 			}
-
-			// A code task on a publish-capable auto-deploy project is only "done"
-			// when a real commit is verified in the live release. Compute this
-			// independently of CommitSHA: an empty or malformed SHA is precisely
-			// the case where the DoD-only branch below used to fabricate a
-			// "diverifikasi aktif pada rilis live (verified)" note and mark the
-			// task done without any evidence the change shipped.
-			autoDeployCodePending := s.codeTaskRequiresVerifiedPublication(ctx, detail)
 
 			// Autonomous reconciliation for tasks whose verification is confirmed or whose DoD is 100% satisfied.
 			// A task parked in 'blocked' after its work actually succeeded (the runner
 			// finished but publication/verification bookkeeping stalled) must converge
 			// too, or it sits in the queue forever behind the one code lane. The
-			// latestFailed/awaitingDeploy/publication guards below still apply.
+			// latestFailed/publication guards below still apply. Publication pending
+			// is decided by codeTaskRequiresVerifiedPublication, never by prose in
+			// the completion note: that text marker only exists after a merge, so
+			// treating its presence as the gate stranded honest work when the note
+			// was cleaned or written by another path.
 			latestFailed := detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed
-			awaitingDeploy := strings.Contains(detail.CompleteNote, "Verifikasi deployment production belum dikonfirmasi")
 			reconcilableStatus := detail.Status == task.TaskStatusReview || detail.Status == task.TaskStatusBlocked
-			if !isVerified && !latestFailed && !awaitingDeploy && !autoDeployCodePending && reconcilableStatus && (obs == nil || !obs.Required) {
+			if !isVerified && !latestFailed && !autoDeployCodePending && reconcilableStatus && (obs == nil || !obs.Required) {
 				// A task may carry no DoD checklist at all (42 done tasks do). For
 				// those, "every item complete" is vacuously true only when the task
 				// actually delivered a report — otherwise the gate can never pass

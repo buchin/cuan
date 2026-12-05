@@ -50,8 +50,19 @@ func (s *Server) inboxReviewPublication(ctx context.Context, d *task.TaskDetailR
 	if task.IsAccountOutcome(&effectiveDetail.Task) || (task.SupportsAccountOutcomeInspection(&effectiveDetail.Task) && s.accountOutcomeIndependentlyVerified(ctx, effectiveDetail)) {
 		return &reviewPublication{Required: false, Commit: effectiveDetail.CommitSHA, Provenance: "original_account_scope_no_source_publication"}
 	}
-	if required := task.AttemptPublicationRequired(effectiveDetail); required != nil && !*required {
-		return &reviewPublication{Required: false, Commit: effectiveDetail.CommitSHA, Provenance: "current_completion_no_publication_required"}
+	// A no-publication receipt only speaks for the attempt that produced the
+	// task's result. An attempt that exists to verify or inspect another
+	// attempt's retained source is admitted read-only, so *its* completion
+	// necessarily records publication_required=false. Reading that as the task's
+	// own publication decision silently disabled every deploy-evidence check for
+	// code work that had already been merged and published (production
+	// msg_36036dc9: the successful scope-audit recovery attempt left the task in
+	// review even though a deployment of its merge commit had succeeded). Fall
+	// through to the task-level publication rule instead.
+	if other, err := s.attemptVerifiesAnotherSource(ctx, effectiveDetail); err == nil && !other {
+		if required := task.AttemptPublicationRequired(effectiveDetail); required != nil && !*required {
+			return &reviewPublication{Required: false, Commit: effectiveDetail.CommitSHA, Provenance: "current_completion_no_publication_required"}
+		}
 	}
 	if task.StagesDeclared(effectiveDetail.RequiredStages) && !task.RequiresPublish(effectiveDetail.RequiredStages) {
 		return &reviewPublication{Required: false, Commit: effectiveDetail.CommitSHA, Provenance: "declared_stages_no_publication_required"}
@@ -145,6 +156,33 @@ func (s *Server) inboxReviewPublication(ctx context.Context, d *task.TaskDetailR
 		}
 	}
 	return result
+}
+
+// attemptVerifiesAnotherSource reports whether the detail's latest attempt was
+// launched solely to verify or inspect a different attempt's retained source.
+// Such an attempt never produces the task's result, so the read-only completion
+// decision it records cannot stand in for the task's publication stage. A
+// lookup failure also withholds that decision: a waiver needs positive proof
+// that the attempt owned the result, never an unreadable launch row.
+func (s *Server) attemptVerifiesAnotherSource(ctx context.Context, d *task.TaskDetailResponse) (bool, error) {
+	if d == nil || d.LatestAttempt == nil || s.taskSvc == nil || s.taskSvc.Store() == nil {
+		return false, nil
+	}
+	proof, err := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
+	if err != nil {
+		return false, err
+	}
+	if proof != nil && proof.SourceAttemptID != "" && proof.SourceAttemptID != d.LatestAttempt.ID {
+		return true, nil
+	}
+	inspection, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
+	if err != nil {
+		return false, err
+	}
+	if inspection != nil && inspection.SourceAttemptID != "" && inspection.SourceAttemptID != d.LatestAttempt.ID {
+		return true, nil
+	}
+	return false, nil
 }
 
 var commitSubjectCache sync.Map
