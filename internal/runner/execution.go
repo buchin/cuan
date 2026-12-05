@@ -176,7 +176,7 @@ func (r *Runner) detectRepoCodeChanges(ctx context.Context, ws *git.TaskWorkspac
 	if err != nil {
 		return false, "", fmt.Errorf("repository worktree state could not be verified: %w", err)
 	}
-	hasUncommitted := len(strings.TrimSpace(string(statusOut))) > 0
+	hasUncommitted := git.HasForeignWorktreeChanges(statusOut)
 
 	diffSummary, err := r.gitClient.GetDiffSummary(ctx, ws.Path, workspaceComparisonBase(ws, defaultBranch))
 	if err != nil {

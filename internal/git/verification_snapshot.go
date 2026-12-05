@@ -324,20 +324,26 @@ func (c *Client) verifySnapshotCommitState(ctx context.Context, root, sourceComm
 // an older-commit snapshot).
 var agentToolStateDirs = []string{".commandcode/", ".agents/", ".gemini/", ".wrangler/"}
 
-// snapshotHasForeignChanges reports whether porcelain output contains any change
+// HasForeignWorktreeChanges reports whether porcelain output contains any change
 // outside untracked agent-tool state. Only untracked ("??") entries under the
 // agent tool directories are ignored: a tracked .commandcode/skills file is real
 // source at that commit, so modifying or deleting it must still fail the check.
-func snapshotHasForeignChanges(porcelain []byte) bool {
-	if len(porcelain) == 0 {
+//
+// This is the one definition of "the worktree still has work to settle".
+// Everything that gates on a clean tree (snapshot validation, auto-deploy
+// compliance, local source identity, DoD, local merge) must use it: inconsistent
+// definitions made a platform-written .agents/ or .gemini/ config look like
+// unfinished agent work, which failed otherwise complete attempts.
+func HasForeignWorktreeChanges(porcelain []byte) bool {
+	if len(strings.TrimSpace(string(porcelain))) == 0 {
 		return false
 	}
-	for _, entry := range strings.Split(string(porcelain), "\x00") {
-		if entry == "" {
-			continue
-		}
-		// Format: "XY <path>" (untracked is "?? <path>").
-		if len(entry) < 4 {
+	// Accept both porcelain encodings: -z uses NUL separators, plain porcelain
+	// uses newlines. Entries look like "XY <path>".
+	for _, entry := range strings.FieldsFunc(string(porcelain), func(r rune) bool {
+		return r == 0 || r == '\n' || r == '\r'
+	}) {
+		if len(entry) < 3 {
 			return true
 		}
 		status, path := entry[:2], strings.TrimPrefix(entry[3:], "./")
@@ -356,6 +362,23 @@ func snapshotHasForeignChanges(porcelain []byte) bool {
 		}
 	}
 	return false
+}
+
+// WorktreeHasForeignChanges inspects a working tree with the shared definition of
+// real uncommitted work. Agent tool state is never attributable to the source.
+func (c *Client) WorktreeHasForeignChanges(ctx context.Context, dir string) (bool, error) {
+	if strings.TrimSpace(dir) == "" {
+		return false, errors.New("worktree path is unavailable")
+	}
+	out, err := exec.CommandContext(ctx, c.gitBinary, "-C", dir, "status", "--porcelain", "--untracked-files=normal").Output()
+	if err != nil {
+		return false, err
+	}
+	return HasForeignWorktreeChanges(out), nil
+}
+
+func snapshotHasForeignChanges(porcelain []byte) bool {
+	return HasForeignWorktreeChanges(porcelain)
 }
 
 // VerificationPathsChanged checks literal paths and Go assertion package repairs against two immutable

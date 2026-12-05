@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/dodeval"
 )
@@ -250,6 +251,11 @@ func (e *DoDEvaluator) checkWorkingTreeClean(ctx context.Context, workingDir str
 		}
 		// Ignore temporary runtime socket or scratch files if applicable
 		if strings.Contains(trimmed, ".cuan-tmp") || strings.Contains(trimmed, "coverage.out") {
+			continue
+		}
+		// Untracked agent tool state is not project work; a tracked change to the
+		// same path still counts because this predicate only ignores "??".
+		if !git.HasForeignWorktreeChanges([]byte(trimmed)) {
 			continue
 		}
 		dirtyLines = append(dirtyLines, trimmed)

@@ -1,14 +1,12 @@
 package runner
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -697,9 +695,9 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 
 					if requiresDeploy {
 						commit, commitErr := r.gitClient.GetLatestCommitSHA(ctx, workingDir)
-						clean, cleanErr := exec.CommandContext(ctx, "git", "-C", workingDir, "status", "--porcelain", "--untracked-files=normal").Output()
+						dirty, cleanErr := r.gitClient.WorktreeHasForeignChanges(ctx, workingDir)
 						deployed, errNote := false, "Kepatuhan auto_deploy: deployment evidence must match the committed repository state; uncommitted files are preserved for continuation"
-						if commitErr == nil && cleanErr == nil && len(bytes.TrimSpace(clean)) == 0 {
+						if commitErr == nil && cleanErr == nil && !dirty {
 							// Preserve the independently observed result identity even if
 							// publication fails. A commit is not a deployment receipt;
 							// reconciliation needs both facts kept separately.

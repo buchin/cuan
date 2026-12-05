@@ -38,7 +38,7 @@ func (c *Client) MergeLocalBranch(parent context.Context, root, base, branch, so
 		}
 	}
 	status, err := run("status", "--porcelain=v1", "--untracked-files=all")
-	if err != nil || status != "" {
+	if err != nil || HasForeignWorktreeChanges([]byte(status)) {
 		return nil, errors.New("repository has pending work or cannot be inspected; saved files were preserved")
 	}
 	head, err := run("rev-parse", "--verify", "refs/heads/"+branch+"^{commit}")
