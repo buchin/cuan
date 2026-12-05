@@ -16,7 +16,7 @@ import { agentForContact, connectionStatus } from '../agents/connection'
 import { useState, useEffect, memo } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { ChatContact, chatApi } from '../../api/chat'
-import { CheckCircle2, CheckCheck, Plus, Eye, Clock3 } from 'lucide-react'
+import { CheckCircle2, CheckCheck, Plus, Eye, Clock3, SlidersHorizontal } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { TASK_STATUS_THEMES, workDisplayStatus, workStatus } from '../tasks/task-ui'
 import { setRoomActiveSubstage } from './task-substage'
@@ -582,6 +582,9 @@ interface InboxSubPanelProps {
   hasMore?: boolean
   onLoadMore?: () => void
   tabCounts?: Record<string, number>
+  projects?: { id: string; name: string; is_archived?: boolean }[]
+  projectFilter?: string
+  onProjectFilterChange?: (id: string) => void
   searchQuery?: string
   onSearchChange?: (q: string) => void
 }
@@ -602,6 +605,9 @@ export function InboxSubPanel({
   hasMore = false,
   onLoadMore,
   tabCounts,
+  projects,
+  projectFilter = '',
+  onProjectFilterChange,
   searchQuery = '',
   onSearchChange,
 }: InboxSubPanelProps) {
@@ -742,7 +748,57 @@ export function InboxSubPanel({
       {/* ── Search & Filter Toolbar ── */}
       <div className="px-4 pt-3 space-y-2 border-b border-border/40">
         <div className="flex min-w-0 items-center gap-2">
-          <ListSearch aria-label={t('Search conversations')} placeholder={t('Search conversations…')} value={query} onChange={event=>handleQueryChange(event.target.value)} />
+          <ListSearch aria-label={t('Search conversations')} placeholder={t('Search conversations…')} value={query} onChange={event=>handleQueryChange(event.target.value)} containerClassName="flex-1" />
+          {onProjectFilterChange && (projects?.filter((p) => !p.is_archived && p.id !== 'default').length ?? 0) > 0 && (
+            <details className="relative shrink-0">
+              <summary
+                className={cn(
+                  'icon-action cursor-pointer list-none [&::-webkit-details-marker]:hidden relative',
+                  projectFilter && 'text-foreground',
+                )}
+                aria-label={t('Filter by project')}
+                title={t('Filter by project')}
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+                {projectFilter && (
+                  <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-primary" />
+                )}
+              </summary>
+              <div className="absolute right-0 top-full z-20 mt-1 max-h-80 min-w-56 overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+                <button
+                  type="button"
+                  className={cn(
+                    'flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer',
+                    !projectFilter && 'font-semibold',
+                  )}
+                  onClick={(event) => {
+                    ;(event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open')
+                    onProjectFilterChange('')
+                  }}
+                >
+                  {t('All projects')}
+                </button>
+                {projects
+                  ?.filter((p) => !p.is_archived && p.id !== 'default')
+                  .map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={cn(
+                        'flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer',
+                        projectFilter === p.id && 'font-semibold',
+                      )}
+                      onClick={(event) => {
+                        ;(event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open')
+                        onProjectFilterChange(p.id)
+                      }}
+                    >
+                      <span className="truncate">{p.name}</span>
+                    </button>
+                  ))}
+              </div>
+            </details>
+          )}
         </div>
         <ListTabs aria-label={t('Conversation filters')} className="w-full gap-2 border-b-0">
           <ListTab selected={activeTab==='discussion'} count={tabCounts?.discussion} onClick={()=>handleTabClick('discussion')}>{t('Diskusi')}</ListTab>

@@ -171,6 +171,9 @@ interface InboxViewProps {
   hasMore?: boolean
   onLoadMore?: () => void
   tabCounts?: Record<string, number>
+  projects?: { id: string; name: string }[]
+  projectFilter?: string
+  onProjectFilterChange?: (id: string) => void
   contactSearch?: string
   onContactSearchChange?: (q: string) => void
   onBackToContacts?: () => void
@@ -249,6 +252,9 @@ export function InboxView({
   hasMore = false,
   onLoadMore,
   tabCounts,
+  projects,
+  projectFilter,
+  onProjectFilterChange,
   contactSearch = '',
   onContactSearchChange,
   onBackToContacts,
@@ -2486,6 +2492,9 @@ export function InboxView({
           hasMore={hasMore}
           onLoadMore={onLoadMore}
           tabCounts={tabCounts}
+          projects={projects}
+          projectFilter={projectFilter}
+          onProjectFilterChange={onProjectFilterChange}
           searchQuery={contactSearch}
           onSearchChange={onContactSearchChange}
         />

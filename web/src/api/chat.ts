@@ -262,6 +262,7 @@ export const chatApi = {
     limit?: number
     offset?: number
     all?: boolean
+    projectId?: string
   }): Promise<{ contacts: ChatContact[]; total: number; tabCounts: Record<string, number>; unreadTotal: number }> => {
     const params = new URLSearchParams({ view: 'list' })
     if (filter?.type && filter.type !== 'all') {
@@ -272,6 +273,9 @@ export const chatApi = {
     }
     if (filter?.tab) {
       params.set('tab', filter.tab)
+    }
+    if (filter?.projectId) {
+      params.set('project_id', filter.projectId)
     }
     if (filter?.limit) {
       params.set('limit', String(filter.limit))
@@ -316,6 +320,7 @@ export const chatApi = {
     limit?: number
     offset?: number
     all?: boolean
+    projectId?: string
   }): Promise<ChatContact[]> => (await chatApi.listContactsPage(filter)).contacts,
 
   getConversation: async (

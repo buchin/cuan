@@ -297,6 +297,9 @@ export function App() {
   const [contactsError, setContactsError] = useState('')
   const [hasMoreContacts, setHasMoreContacts] = useState(false)
   const [contactTabCounts, setContactTabCounts] = useState<Record<string, number>>({})
+  const [inboxProjectFilter, setInboxProjectFilter] = useState('')
+  const inboxProjectFilterRef = useRef(inboxProjectFilter)
+  inboxProjectFilterRef.current = inboxProjectFilter
 
   useLayoutEffect(() => {
     if (!user?.id) {
@@ -442,7 +445,7 @@ export function App() {
   const refreshContacts = useCallback(async (tabOverride?: string) => {
     const tab = tabOverride || contactTabRef.current
     try {
-      const { contacts: list, tabCounts, unreadTotal } = await chatApi.listContactsPage({ tab, limit: 50 })
+      const { contacts: list, tabCounts, unreadTotal } = await chatApi.listContactsPage({ tab, limit: 50, projectId: inboxProjectFilterRef.current || undefined })
       if (tabCounts && Object.keys(tabCounts).length) setContactTabCounts(tabCounts)
       setInboxUnread(unreadTotal)
       setHasMoreContacts(list.length >= 50)
@@ -482,7 +485,7 @@ export function App() {
   const loadMoreContacts = useCallback(async () => {
     if (!hasMoreContacts) return
     try {
-      const list = await chatApi.listContacts({ tab: contactTab, limit: 50, offset: contactsRef.current.length })
+      const list = await chatApi.listContacts({ tab: contactTab, limit: 50, offset: contactsRef.current.length, projectId: inboxProjectFilter || undefined })
       if (list.length < 50) setHasMoreContacts(false)
       setContacts(previous => {
         const prevMap = new Map<string, ChatContact>()
@@ -514,6 +517,12 @@ export function App() {
     setHasMoreContacts(false)
     void refreshContacts(contactTab)
   }, [contactTab, isAuthenticated, refreshContacts])
+
+  useEffect(() => {
+    if (!isAuthenticated) return
+    setHasMoreContacts(false)
+    void refreshContacts()
+  }, [inboxProjectFilter, isAuthenticated, refreshContacts])
 
   // Marking a conversation read/archived updates the server unread total; refresh
   // it so the sidebar badge reflects the change immediately.
@@ -1237,6 +1246,9 @@ export function App() {
             hasMore={hasMoreContacts}
             onLoadMore={loadMoreContacts}
             tabCounts={contactTabCounts}
+            projects={projects}
+            projectFilter={inboxProjectFilter}
+            onProjectFilterChange={setInboxProjectFilter}
             searchQuery={contactSearch}
             onSearchChange={setContactSearch}
           />
@@ -1291,6 +1303,9 @@ export function App() {
               hasMore={hasMoreContacts}
               onLoadMore={loadMoreContacts}
               tabCounts={contactTabCounts}
+              projects={projects}
+              projectFilter={inboxProjectFilter}
+              onProjectFilterChange={setInboxProjectFilter}
               contactSearch={contactSearch}
               onContactSearchChange={setContactSearch}
               onBackToContacts={() => {
@@ -1339,6 +1354,9 @@ export function App() {
               hasMore={hasMoreContacts}
               onLoadMore={loadMoreContacts}
               tabCounts={contactTabCounts}
+              projects={projects}
+              projectFilter={inboxProjectFilter}
+              onProjectFilterChange={setInboxProjectFilter}
               contactSearch={contactSearch}
               onContactSearchChange={setContactSearch}
               onBackToContacts={() => {

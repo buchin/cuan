@@ -507,6 +507,41 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		}
 		contacts = filtered
 	}
+	// Shared resolution is independent from each operator's read marker.
+	for i := range contacts {
+		room := roomsByID[contacts[i].ConversationID]
+		contacts[i].ResolvedAt = room.ResolvedAt
+		observed := resolutionObserved[contacts[i].ConversationID]
+		if observed.IsZero() {
+			observed = contacts[i].LastMessageAt
+		}
+		contacts[i].ResolutionObservedAt = observed
+		onlySystemNotices := hasOnlySystemLifecycleNotices(allMessages[contacts[i].ConversationID])
+		hasNoUnfinishedTasks := contacts[i].ActiveTasks == 0 && contacts[i].QueuedTasks == 0 && contacts[i].ReviewTasks == 0 && contacts[i].FailedTasks == 0 && contacts[i].TaskCount == contacts[i].DoneTasks+contacts[i].CanceledTasks
+		contacts[i].OnlySystemNotices = onlySystemNotices && hasNoUnfinishedTasks
+		if onlySystemNotices && hasNoUnfinishedTasks {
+			contacts[i].Resolved = true
+			contacts[i].UnreadCount = 0
+		} else {
+			contacts[i].Resolved = room.IsResolved(observed) && hasNoUnfinishedTasks
+		}
+		if contacts[i].Resolved {
+			contacts[i].UnreadCount = 0
+		} else if preferences["conversation:"+contacts[i].ConversationID].Unread && contacts[i].UnreadCount == 0 {
+			contacts[i].UnreadCount = 1
+		}
+	}
+	// Global unread across every tab, so the sidebar badge stays stable while the
+	// active tab only loads its own page. Computed before the project filter so the
+	// badge never shrinks to a single project's unread.
+	unreadTotal := 0
+	for _, c := range contacts {
+		if c.UnreadCount > 0 {
+			unreadTotal++
+		}
+	}
+	// Project filter runs after the global unread so only the returned list and the
+	// tab counts narrow to the selected project.
 	filteredProjectID := ""
 	if projectFilter := strings.TrimSpace(r.URL.Query().Get("project_id")); projectFilter != "" {
 		resolvedID := projectFilter
@@ -535,39 +570,6 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		contacts = filtered
-	}
-
-	// Shared resolution is independent from each operator's read marker.
-	for i := range contacts {
-		room := roomsByID[contacts[i].ConversationID]
-		contacts[i].ResolvedAt = room.ResolvedAt
-		observed := resolutionObserved[contacts[i].ConversationID]
-		if observed.IsZero() {
-			observed = contacts[i].LastMessageAt
-		}
-		contacts[i].ResolutionObservedAt = observed
-		onlySystemNotices := hasOnlySystemLifecycleNotices(allMessages[contacts[i].ConversationID])
-		hasNoUnfinishedTasks := contacts[i].ActiveTasks == 0 && contacts[i].QueuedTasks == 0 && contacts[i].ReviewTasks == 0 && contacts[i].FailedTasks == 0 && contacts[i].TaskCount == contacts[i].DoneTasks+contacts[i].CanceledTasks
-		contacts[i].OnlySystemNotices = onlySystemNotices && hasNoUnfinishedTasks
-		if onlySystemNotices && hasNoUnfinishedTasks {
-			contacts[i].Resolved = true
-			contacts[i].UnreadCount = 0
-		} else {
-			contacts[i].Resolved = room.IsResolved(observed) && hasNoUnfinishedTasks
-		}
-		if contacts[i].Resolved {
-			contacts[i].UnreadCount = 0
-		} else if preferences["conversation:"+contacts[i].ConversationID].Unread && contacts[i].UnreadCount == 0 {
-			contacts[i].UnreadCount = 1
-		}
-	}
-	// Global unread across every tab, so the sidebar badge stays stable while the
-	// active tab only loads its own page.
-	unreadTotal := 0
-	for _, c := range contacts {
-		if c.UnreadCount > 0 {
-			unreadTotal++
-		}
 	}
 	// Tab classification + filtering (mirrors web conversationWorkflowTab, minus the
 	// release-substage override which is frontend-cached and not available here).
