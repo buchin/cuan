@@ -1108,3 +1108,67 @@ func TestAutoRouteIgnoresEmptyModelCooldown(t *testing.T) {
 		t.Fatal("an expired cooldown must not exclude the model")
 	}
 }
+
+// A confirmed Auto refusal is account-level evidence. The Auto route must leave
+// the pool until the provider's own reset deadline, while a lapsed deadline
+// restores it without waiting for a manual re-verify.
+func TestConfirmedAutoQuotaExcludesTheAutoRouteUntilItsReset(t *testing.T) {
+	s, _, _, primary, _, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	owner := primary.OwnerID
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", Enabled: true}
+
+	findAuto := func() bool {
+		for _, route := range s.providerRoutes(ctx, owner, facade, "", false) {
+			if route.accountID == primary.ID && route.model == "" {
+				return true
+			}
+		}
+		return false
+	}
+
+	if !findAuto() {
+		t.Fatal("fixture must offer the Auto route before any usage limit")
+	}
+	if err := agent.RecordProviderAutoRouteQuotaWithDuration(owner, primary.ID, 40*time.Hour, "40h"); err != nil {
+		t.Fatal(err)
+	}
+	if findAuto() {
+		t.Fatal("a confirmed Auto refusal must remove the Auto route until the provider's reset")
+	}
+	if err := agent.RecordProviderAutoRouteQuotaWithDuration(owner, primary.ID, 85*time.Hour, "85h"); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := agent.GetProviderAccount(owner, primary.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blocked.QuotaRetryAt == nil || time.Until(*blocked.QuotaRetryAt) < 84*time.Hour {
+		t.Fatalf("a later observation must not shorten the live reset window: %v", blocked.QuotaRetryAt)
+	}
+	if blocked.State != "quota_limited" || blocked.Message == "" {
+		t.Fatalf("account status must explain the limit, got state=%q message=%q", blocked.State, blocked.Message)
+	}
+}
+
+func TestAccountQuotaWindowFollowsTheDeadlineNotTheStickyFlag(t *testing.T) {
+	now := time.Now().UTC()
+	past := now.Add(-time.Minute)
+	future := now.Add(time.Hour)
+	cases := []struct {
+		name   string
+		acct   *agent.ProviderAccount
+		expect bool
+	}{
+		{"nil account", nil, false},
+		{"verified account", &agent.ProviderAccount{State: "verified", QuotaRetryAt: &future}, false},
+		{"live limit", &agent.ProviderAccount{State: "quota_limited", QuotaRetryAt: &future}, true},
+		{"unknown reset", &agent.ProviderAccount{State: "quota_limited", QuotaRetryAt: nil}, true},
+		{"lapsed limit", &agent.ProviderAccount{State: "quota_limited", QuotaRetryAt: &past}, false},
+	}
+	for _, tc := range cases {
+		if got := accountQuotaWindowLive(tc.acct, now); got != tc.expect {
+			t.Fatalf("%s: accountQuotaWindowLive = %v, want %v", tc.name, got, tc.expect)
+		}
+	}
+}

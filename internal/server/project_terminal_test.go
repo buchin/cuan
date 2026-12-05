@@ -512,7 +512,10 @@ func TestProjectTerminal_DedicatedTaskWebSocketAutoRoute(t *testing.T) {
 		t.Fatal("expected PROJECT_TERMINAL_AUTO_ROUTE_OK in output stream")
 	}
 
-	// Verify task detail status is doing and running
+	// Opening a terminal activates the workspace, but it is not work: an attempt
+	// is only created by an explicit launch that owns a process. Attaching used
+	// to fabricate a "running" attempt with no process behind it, so the board
+	// reported progress that never happened.
 	detail, err := srv.taskSvc.GetTaskDetail(context.Background(), createdTask.ID)
 	if err != nil {
 		t.Fatalf("GetTaskDetail failed: %v", err)
@@ -520,8 +523,11 @@ func TestProjectTerminal_DedicatedTaskWebSocketAutoRoute(t *testing.T) {
 	if detail.Status != task.TaskStatusDoing {
 		t.Fatalf("expected task status doing, got %s", detail.Status)
 	}
-	if detail.LatestAttempt == nil || detail.LatestAttempt.Status != task.AttemptStatusRunning {
-		t.Fatalf("expected attempt status running, got %v", detail.LatestAttempt)
+	if detail.LatestAttempt != nil {
+		t.Fatalf("a viewer attach must not create an attempt, got %v", detail.LatestAttempt)
+	}
+	if len(detail.Attempts) != 0 {
+		t.Fatalf("a viewer attach must not create attempts, got %d", len(detail.Attempts))
 	}
 }
 
@@ -1203,5 +1209,94 @@ func TestCancelDedicatedProjectTerminalTask_ResetsSessionAndRotatesBrain(t *test
 	rel()
 	if nextBrain.ID != acct2.ID {
 		t.Fatalf("expected rotated brain %s after stop, got %s", acct2.ID, nextBrain.ID)
+	}
+}
+
+// Reopening a dedicated terminal must never fabricate work. Every reconnect used
+// to create (or revive) a "running" attempt with no process behind it, inflating
+// the board and renewing a lease for a run that did not exist.
+func TestProjectTerminal_RepeatedAttachCreatesNoAttempts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, token := setupTestChatServer(t)
+
+	tempBase := t.TempDir()
+	srv.cfg.WorkspacesDir = tempBase
+	projSvc := project.NewService(project.NewMemoryStore(), nil, "fixture-secret", tempBase)
+	srv.projectSvc = projSvc
+
+	projID := fmt.Sprintf("proj_no_fabrication_%d", time.Now().UnixNano())
+	_ = terminal.TerminateProjectWorker(projID)
+	defer terminal.TerminateProjectWorker(projID)
+
+	if err := projSvc.Store().CreateProject(context.Background(), &project.Project{
+		ID:        projID,
+		Name:      "No Fabrication Project",
+		LocalPath: tempBase,
+	}); err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
+	}
+
+	createdTask, err := srv.taskSvc.CreateTask(context.Background(), "owner", task.CreateTaskRequest{
+		Title:        "Terminal · No Fabrication",
+		ProjectID:    projID,
+		ProjectIDs:   []string{projID},
+		Instructions: "Interactive terminal session",
+	})
+	if err != nil {
+		t.Fatalf("failed to create task: %v", err)
+	}
+
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/tasks/" + createdTask.ID + "/terminal"
+
+	openTerminal := func() {
+		headers := http.Header{}
+		headers.Set("Authorization", "Bearer "+token)
+		conn, resp, err := websocket.DefaultDialer.Dial(wsURL, headers)
+		if err != nil {
+			if resp != nil {
+				body, _ := io.ReadAll(resp.Body)
+				t.Fatalf("dial terminal failed: %v, status: %d, body: %s", err, resp.StatusCode, string(body))
+			}
+			t.Fatalf("dial terminal failed: %v", err)
+		}
+		defer conn.Close()
+
+		cmd := append([]byte{0x00}, []byte("echo 'ATTACH_WORKS'\n")...)
+		if err := conn.WriteMessage(websocket.BinaryMessage, cmd); err != nil {
+			t.Fatalf("write command failed: %v", err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+			_, payload, err := conn.ReadMessage()
+			if err != nil {
+				var netErr net.Error
+				if errors.As(err, &netErr) && netErr.Timeout() {
+					continue
+				}
+				break
+			}
+			if strings.Contains(string(payload), "ATTACH_WORKS") {
+				return
+			}
+		}
+		t.Fatal("terminal did not echo the command; the PTY must still open on attach")
+	}
+
+	openTerminal()
+	openTerminal()
+	openTerminal()
+
+	detail, err := srv.taskSvc.GetTaskDetail(context.Background(), createdTask.ID)
+	if err != nil {
+		t.Fatalf("GetTaskDetail failed: %v", err)
+	}
+	if detail.LatestAttempt != nil {
+		t.Fatalf("attach created a fabricated attempt: %v", detail.LatestAttempt)
+	}
+	if len(detail.Attempts) != 0 {
+		t.Fatalf("attach fabricated %d attempts", len(detail.Attempts))
 	}
 }

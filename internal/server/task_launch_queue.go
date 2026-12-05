@@ -796,7 +796,7 @@ func (s *Server) findHealthyTaskAgentFailover(ctx context.Context, ownerID, curr
 		}
 		if harness == "agy" || harness == "antigravity" {
 			if pa, _ := agent.ProviderAccountForConnection(ownerID, a.ID, a.ConnectionID); pa != nil {
-				if pa.State == "quota_limited" && (pa.QuotaRetryAt == nil || time.Now().Before(*pa.QuotaRetryAt)) {
+				if accountQuotaWindowLive(pa, time.Now()) {
 					continue
 				}
 				if pa.State == "login_required" || pa.State == "unavailable" {

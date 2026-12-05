@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -154,5 +155,59 @@ func TestRecordProviderModelQuotaSupportsSlashedProviderModels(t *testing.T) {
 	}
 	if IsTextModel("openai/dall-e-3") || IsTextModel("google/image-gen") || IsTextModel("bad model!") {
 		t.Fatal("non-text or malformed model id unexpectedly accepted")
+	}
+}
+
+// An Auto route names no model, so its refusal is evidence about the account's
+// own default route. The per-model "" backoff stays advisory (routing ignores it
+// by design), which is why a confirmed refusal must also move the account into
+// its real reset window. Clamping the provider's stated reset is the same waste
+// with a slower clock.
+func TestAutoRouteQuotaIsAccountEvidenceNotAModelBackoff(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	p, err := CreateProviderAccount("owner", "Auto brain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := ProviderAccountHome("owner", p.ID)
+	if err := os.MkdirAll(AntigravityConfigDirPath(home), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(AntigravityCredentialsFilePath(home), []byte(`{"access_token":"fixture-credential"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.State = "unknown"
+	if err := saveProviderAccount(p); err != nil {
+		t.Fatal(err)
+	}
+
+	// The advisory per-model call must not turn into an account block.
+	if err := RecordProviderModelQuotaWithDuration("owner", p.ID, "", 85*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	advisory, err := GetProviderAccount("owner", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if advisory.State == "quota_limited" || advisory.QuotaRetryAt != nil {
+		t.Fatalf("an empty-model backoff must stay advisory, got state=%q retry=%v", advisory.State, advisory.QuotaRetryAt)
+	}
+
+	if err := RecordProviderAutoRouteQuotaWithDuration("owner", p.ID, 85*time.Hour+37*time.Minute, "85h37m19s"); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := GetProviderAccount("owner", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blocked.State != "quota_limited" || blocked.QuotaRetryAt == nil {
+		t.Fatalf("a confirmed Auto refusal must become account state, got state=%q retry=%v", blocked.State, blocked.QuotaRetryAt)
+	}
+	remaining := time.Until(*blocked.QuotaRetryAt)
+	if remaining < 84*time.Hour || remaining > 86*time.Hour {
+		t.Fatalf("the provider's real reset was clamped: remaining=%v", remaining)
+	}
+	if !strings.Contains(blocked.Message, "85h37m19s") {
+		t.Fatalf("account message must state the real reset, got %q", blocked.Message)
 	}
 }
