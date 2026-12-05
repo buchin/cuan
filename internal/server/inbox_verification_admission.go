@@ -21,13 +21,16 @@ import (
 // though the very same review would now be schedulable.
 const verificationAdmissionDeferred = "verification_admission_deferred"
 
-// verificationAdmissionPolicy names the admission contract a deferral receipt
-// belongs to. A receipt written under an older contract is not evidence that the
-// current retry is spinning: the admission decision itself changed (a source
-// without a native verifier is now admissible to the independent verifier), so
-// those historical receipts must not consume the new bound. Versioning the
-// receipt keeps the durable bound honest without rewriting history.
-const verificationAdmissionPolicy = "settled-source-v2"
+// verificationAdmissionPolicy names the retry contract a deferral receipt
+// belongs to. A receipt is written only after the direct schedule was refused,
+// so three receipts mean three actual scheduling refusals. Earlier contracts
+// wrote a receipt before handing the task to a generic queue that could do
+// nothing (settled-source-v2: three receipts at 30s intervals, no launch) or
+// before the no-verifier source was admissible at all (no policy). Those
+// receipts are not evidence of a refused schedule, so they must not consume the
+// current bound. Versioning keeps the durable bound honest without rewriting
+// history.
+const verificationAdmissionPolicy = "settled-source-v3"
 
 // verificationAdmissionDeferredReceipt is recorded on the task so the retry is
 // bounded and auditable instead of a silent loop.
