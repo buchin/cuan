@@ -625,6 +625,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	decision = requireNativePrerequisiteReview(d, decision)
 	decision = s.enforcePassEvidenceAndScope(ctx, d, decision)
 	decision = s.rerouteCoordinatorPublicationGap(ctx, d, decision)
+	decision = s.requireVerifiableStage(ctx, d, decision)
 	if decision.Decision != "pass" && (decision.RemainingWork == "publication" || isPublicationGapText(decision.Explanation) || isPublicationGapText(decision.Finding)) {
 		decision.Finding = sanitizePublicationJargon(decision.Finding)
 		decision.Explanation = sanitizePublicationJargon(decision.Explanation)
@@ -643,6 +644,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	decision = s.requireIndependentCodeReview(ctx, d, decision)
 	decision = s.requireIndependentArtifactReview(ctx, q, d, decision)
 	decision = s.rerouteCoordinatorPublicationGap(ctx, d, decision)
+	decision = s.requireVerifiableStage(ctx, d, decision)
 	canAutoApplyPendingRelease := pendingPublicationFromAssessment(decision)
 	if canAutoApplyPendingRelease {
 		if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
