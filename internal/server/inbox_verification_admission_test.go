@@ -181,9 +181,12 @@ func TestDeferredVerificationAdmissionDoesNotConsumeBoundForRefusedSource(t *tes
 	}
 }
 
-// A genuinely admissible source still records the bounded deferral, so the
-// capacity/launch-latency retry the sweep exists for is preserved.
-func TestDeferredVerificationAdmissionRecordsOnlyAdmissibleAttempt(t *testing.T) {
+// The sweep exists to schedule the verifier the review path already admitted.
+// Recording a receipt and handing the task back to the generic review queue is
+// not enough: production showed three receipts in 30s intervals and no launch,
+// because the queue path ended at saved_evidence without ever calling the
+// verification handoff. The retry must schedule the admitted verifier directly.
+func TestDeferredVerificationAdmissionSchedulesVerifierOnRetry(t *testing.T) {
 	s, d, _ := deferredAdmissionFixture(t, true)
 	ctx := context.Background()
 	if !s.verificationAdmissionPossible(ctx, d, mustAdmissionRequests(t, s, d.SourceRoomID)) {
@@ -194,8 +197,15 @@ func TestDeferredVerificationAdmissionRecordsOnlyAdmissibleAttempt(t *testing.T)
 	if err != nil || after == nil {
 		t.Fatalf("detail unavailable after sweep: %v", err)
 	}
-	if got := countVerificationAdmissionDeferrals(after); got != 1 {
-		t.Fatalf("admissible deferred source recorded %d receipts, want 1", got)
+	intent, err := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &after.Task, after.LatestAttempt.ID)
+	if err != nil {
+		t.Fatalf("verification intent unreadable: %v", err)
+	}
+	if intent == nil {
+		t.Fatalf("the retry recorded %d deferrals but scheduled no verifier; task stays blocked", countVerificationAdmissionDeferrals(after))
+	}
+	if got := countVerificationAdmissionDeferrals(after); got != 0 {
+		t.Fatalf("a scheduled verifier still recorded %d deferral receipts", got)
 	}
 }
 

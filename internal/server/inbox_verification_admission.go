@@ -185,7 +185,8 @@ func (s *Server) sweepDeferredVerificationAdmissions(ctx context.Context) {
 		// already routed it to the manager. Recording a deferral for it burned
 		// the three-retry bound and then exhausted the assessment (production:
 		// three receipts in 60s for one source with no supported verifier).
-		if !s.verificationAdmissionPossible(ctx, detail, requests) {
+		reviewed, saved, admissible := s.verificationAdmissionCandidate(ctx, detail, requests)
+		if !admissible {
 			continue
 		}
 		// Only a retry that is actually started consumes the per-sweep budget;
@@ -194,21 +195,28 @@ func (s *Server) sweepDeferredVerificationAdmissions(ctx context.Context) {
 			return
 		}
 		examined++
+		// Schedule the admitted verifier directly. Delegating to the generic
+		// review queue is not enough: that path can end at saved_evidence without
+		// ever calling the verification handoff, leaving a source the review
+		// already admitted blocked with nothing but deferral receipts
+		// (production: three receipts at 30s intervals and no launch).
+		if _, scheduled := s.startVerificationFollowup(ctx, reviewed, detail, saved); scheduled {
+			continue
+		}
 		s.recordVerificationAdmissionDeferral(ctx, detail)
-		// queueInboxTaskReview re-runs the saved review path, which calls
-		// startVerificationFollowup with the exact saved assessment.
-		s.queueInboxTaskReview(ctx, detail)
 	}
 }
 
-// verificationAdmissionPossible reports whether a saved review of this attempt
-// could still admit a verifier. It reuses the review path's own preflight, and
-// capacity is deliberately absent from that preflight: a true result is exactly
-// the case the bounded deferral receipt exists for.
-func (s *Server) verificationAdmissionPossible(ctx context.Context, d *task.TaskDetailResponse, requests []db.InboxRequest) bool {
+// verificationAdmissionCandidate returns the completed review request and its
+// saved assessment that together authorize the independent verifier. It reuses
+// the review path's own preflight, and capacity is deliberately absent from that
+// preflight: a true result is exactly the case the bounded deferral receipt
+// exists for. Both callers read the same definition, so the sweep can never
+// spend a retry on a source the review path already refused.
+func (s *Server) verificationAdmissionCandidate(ctx context.Context, d *task.TaskDetailResponse, requests []db.InboxRequest) (db.InboxRequest, inboxReviewEvaluation, bool) {
 	latest, found := reviewAssessment(d, "")
 	if !found {
-		return false
+		return db.InboxRequest{}, inboxReviewEvaluation{}, false
 	}
 	for _, reviewed := range requests {
 		if reviewed.State != "completed" || reviewed.RoomID != d.SourceRoomID {
@@ -219,10 +227,17 @@ func (s *Server) verificationAdmissionPossible(ctx context.Context, d *task.Task
 			continue
 		}
 		if source, _, _, _ := s.verificationAdmission(ctx, reviewed, d, saved); source != nil {
-			return true
+			return reviewed, saved, true
 		}
 	}
-	return false
+	return db.InboxRequest{}, inboxReviewEvaluation{}, false
+}
+
+// verificationAdmissionPossible reports whether a saved review of this attempt
+// could still admit a verifier.
+func (s *Server) verificationAdmissionPossible(ctx context.Context, d *task.TaskDetailResponse, requests []db.InboxRequest) bool {
+	_, _, ok := s.verificationAdmissionCandidate(ctx, d, requests)
+	return ok
 }
 
 // verificationOriginRequest finds the original authorization for this task, the
