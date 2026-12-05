@@ -15,7 +15,12 @@ import (
 
 // DoDValidationRequest specifies input for autonomous DoD evaluation.
 type DoDValidationRequest struct {
-	RepositoryReadOnlyVerified bool           `json:"repository_read_only_verified,omitempty"`
+	RepositoryReadOnlyVerified bool `json:"repository_read_only_verified,omitempty"`
+	// CoordinatorOwnsPublication marks a publication criterion the exact attempt
+	// is contractually forbidden to satisfy (read-only verifier, live inspection,
+	// native release, managed-release developer). Such a criterion is graded by
+	// the native publication gate, not by this attempt's evidence.
+	CoordinatorOwnsPublication bool           `json:"coordinator_owns_publication,omitempty"`
 	Checklist                  []task.DoDItem `json:"acceptance_checklist,omitempty"`
 	TaskID                     string         `json:"task_id"`
 	AttemptID                  string         `json:"attempt_id"`
@@ -78,7 +83,7 @@ func (e *DoDEvaluator) EvaluateDoD(ctx context.Context, req DoDValidationRequest
 		Gaps:              make([]string, 0),
 	}
 
-	gaps := task.AcceptanceGaps(&task.Task{Summary: req.Summary, CompleteNote: req.CompleteNote, DoDChecklist: req.Checklist})
+	gaps := task.AcceptanceGapsFor(&task.Task{Summary: req.Summary, CompleteNote: req.CompleteNote, DoDChecklist: req.Checklist}, task.AcceptanceOwnership{CoordinatorOwnsPublication: req.CoordinatorOwnsPublication})
 	if len(gaps) > 0 {
 		res.Gaps = gaps
 		res.Action = "review"

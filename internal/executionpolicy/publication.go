@@ -141,3 +141,23 @@ func (p PublicationPolicy) Restrict(other PublicationPolicy) PublicationPolicy {
 	p.DenyDeploy = p.DenyDeploy || other.DenyDeploy || p.ReadOnlyRepository
 	return p
 }
+
+// Acceptance criteria are prose, so this classifier answers exactly one
+// question and answers it narrowly: does the criterion demand that the result
+// reach a publication destination? It never grants publication and never waives
+// a criterion; callers use it only to decide who is graded on that criterion.
+// Artifact and product nouns that merely contain the same word ("push
+// notification", "release notes", "deploy script") are excluded first so they
+// cannot be mistaken for a publication requirement.
+var publicationRequirementAction = regexp.MustCompile(`(?i)\b(?:push(?:ed|es|ing)?|mendorong|dorong|merge[sd]?|merging|menggabungkan|digabungkan|deploy(?:ed|s|ing|ment)?|release[sd]?|released|publish(?:ed|es|ing)?|terbitkan|merilis|dirilis|riliskan|pull[ -]?request)\b`)
+
+var publicationRequirementArtifact = regexp.MustCompile(`(?i)(?:push[ -]?notifications?|notifikasi\s+push|release[ -]?notes?|catatan\s+rilis|deploy(?:ment)?[ -]?(?:script|skrip|guide|panduan|docs?|documentation|dokumentasi)|skrip\s+deploy|pull[ -]?request\s+template)`)
+
+var publicationRequirementTarget = regexp.MustCompile(`(?i)\b(?:branch|remote|origin|upstream|github|gitlab|main|master|production|produksi|staging|release|rilis|pull[ -]?request|pr)\b`)
+
+// RequiresPublication reports whether acceptance text demands that the result
+// actually reach a publication destination.
+func RequiresPublication(text string) bool {
+	text = publicationRequirementArtifact.ReplaceAllString(text, " ")
+	return publicationRequirementAction.MatchString(text) && publicationRequirementTarget.MatchString(text)
+}

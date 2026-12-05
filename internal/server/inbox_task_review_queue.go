@@ -280,7 +280,7 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 			} else if recoverSnapshot && inboxReviewEvidenceChanged(detail, previous.Content) {
 				key = baseKey + ":evidence:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && !strings.Contains(key, ":ownership-assessment:") && inboxReviewExecutionSucceeded(detail) && len(task.AcceptanceGaps(&detail.Task)) == 0 && (reviewAssessmentMissing(detail) || detail.Status == task.TaskStatusReview) {
+			} else if recoverSnapshot && !strings.Contains(key, ":ownership-assessment:") && inboxReviewExecutionSucceeded(detail) && len(detailAcceptanceGaps(detail)) == 0 && (reviewAssessmentMissing(detail) || detail.Status == task.TaskStatusReview) {
 				if !strings.Contains(key, ":evaluation:") && !strings.Contains(key, ":evaluation-v2:") && !strings.Contains(key, ":evaluation-v3:") {
 					key = baseKey + ":evaluation:" + inboxReviewEvidenceDigest(detail)
 					requestID = delegationMessageID(key)

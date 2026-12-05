@@ -34,6 +34,8 @@ native_visual_verification, when present, identifies the exact pinned repository
 verification_context, when present, binds previously completed implementation checks to the exact unchanged source commit verified by the current supplemental attempt. Those checks ran in source_attempt_id, not the current verifier. Apply the original acceptance and publication requirements without waiving any; read-only verification does not prove original deployment requirements. Missing current evidence still requires revision.
 source_review is a separate source-stage verdict: not_checked, pass or revise. Use pass only when verification_context establishes an independent check of the exact source and the supplied evidence satisfies the original source behavior, scope and required local/visual checks. A developer report or exit zero alone is not independent review. Use revise for a concrete source defect or out-of-scope change; otherwise use not_checked. Source review may pass while publication or required live checks remain unfinished: retain that unfinished overall decision and every original criterion. Always include this field, including not_checked when independent source evidence is unavailable. A pending merge, integration or deployment is not by itself a source defect: assess the independently verified source separately and retain unfinished publication as remaining_work=publication when source_review=pass. If the independent verifier reports only that merge/push/deployment to main is pending (because the verifier is read-only) or that unrelated branch refs are absent in the isolated verification snapshot while all code and check criteria in the exact commit passed, set source_review=pass and remaining_work=publication (or none if no publication is required), never remaining_work=implementation or verification. This field never grants publication or task acceptance.
 
+coordinator_publication_criteria, when present, lists original checklist items that this exact attempt is contractually forbidden to satisfy: the approved scope requires publication, but this attempt is a read-only verifier, a live inspection, a native release stage, or a managed-release developer session limited to a local checkpoint. Their unfinished state is not this attempt's defect and must never become remaining_work=implementation or verification. Judge any non-publication requirement those same criteria carry and do not waive it. When every criterion this attempt is permitted to satisfy is evidenced and only coordinator publication remains, use source_review=pass with remaining_work=publication, or decision=pass when publication is already verified. The native publication gate enforces the actual push, merge and deployment; never demand this attempt perform it and never treat it as complete without the gate's evidence.
+
 native_preparation_history contains validated terminal native-stage preparation facts, with the actual terminal outcome preserved. Preparation is not successful deployment or acceptance. A later failed release/completion does not erase its earlier source/target preparation. Reconcile these facts with current publication/containment evidence before asking a restricted verifier to push or merge again. Per-session inability to publish is not proof that an earlier authorized stage never published.
 
 account_outcome_context.original_scope=existing_account_data_operation means the owner requested a change to an existing external account/entitlement, not implementation or release of source. Retained historical source/test commits are diagnostic work outside that business scope; do not demand their publication or treat them as accepted code. Evaluate the original account criteria against fresh read-only observations; worker-reported completion and passing source tests alone do not establish account success. independently_observed identifies a separate native evidence launch with unchanged repository, not a model role claim. Do not request another account activation merely to obtain proof. Unexpected prior source/publication effects remain findings to reconcile without repeating or approving them.
@@ -266,57 +268,59 @@ func (s *Server) inboxReviewData(ctx context.Context, d *task.TaskDetailResponse
 		}
 	}
 	approvedScope, approvedContinuation := s.inboxApprovedTaskScope(ctx, d)
+	ownership := s.executionAcceptanceOwnership(ctx, d)
 	raw, _ := json.Marshal(map[string]any{
-		"owner_followups":                s.inboxReviewOwnerFollowups(ctx, d),
-		"approved_phase_context":         phaseContext,
-		"approved_task_scope":            approvedScope,
-		"account_outcome_context":        s.accountOutcomeReviewContext(ctx, d),
-		"current_execution_revision":     truncateProjectText(continuation, 9000),
-		"original_scope_requirements":    originalScopeRequirements,
-		"github_connection_observation":  githubReviewObservation(d),
-		"registered_project":             s.registeredReviewProject(ctx, d),
-		"manager_context":                managerReviewContext(d),
-		"native_execution_timing":        s.inboxReviewTiming(ctx, d),
-		"saved_execution_intent":         s.managerExecutionIntent(ctx, d),
-		"running_project_release":        s.runningProjectRelease(ctx, d),
-		"publication_context":            s.inboxReviewPublication(ctx, d),
-		"native_preparation_history":     s.inboxNativePreparationHistory(ctx, d),
-		"native_release_failure":         s.inboxNativeReleaseFailure(ctx, d),
-		"live_result_context":            s.liveInspectionReviewContext(ctx, d),
-		"delivered_text":                 deliveredText,
-		"staged_outputs_recovered":       recoveredVerificationOutputs(d),
-		"delivered_images":               s.inboxReviewImages(ctx, d),
-		"native_visual_verification":     nativeVisualReviewData(d),
-		"verification_context":           s.verificationReviewContext(ctx, d),
-		"verifier_correction_context":    s.verifierCorrectionContext(ctx, d),
-		"execution_scope":                scope,
-		"repository_scope_verified":      scope.ReadOnlyRepository && scopeVerified,
-		"failed_repository_observation":  failedRepositoryObservation(d, scope.ReadOnlyRepository),
-		"failed_project_check_paths":     task.FailedCheckRevalidationPaths(d),
-		"approved_continuation":          truncateProjectText(approvedContinuation, 9000),
-		"delivered_files":                files,
-		"original_request":               project.TaskScopeInstructions(d.Instructions),
-		"saved_project_goal":             goal,
-		"saved_project_instructions":     guidance,
-		"project_guidance_error":         guidanceError,
-		"task_status":                    d.Status,
-		"execution_status":               d.LatestAttempt.Status,
-		"reported_summary":               truncateProjectText(reported.Summary, 6000),
-		"reported_verification":          truncateProjectText(reported.Verification, 6000),
-		"historical_report":              truncateProjectText(reported.HistoricalReport, 3000),
-		"historical_report_attempt_id":   reported.HistoricalAttemptID,
-		"reported_attempt_id":            reported.AttemptID,
-		"report_provenance":              reported.Provenance,
-		"historical_summary":             truncateProjectText(reported.HistoricalSummary, 3000),
-		"historical_verification":        truncateProjectText(reported.HistoricalVerification, 3000),
-		"acceptance_checklist":           checklist,
-		"execution_limitation":           truncateProjectText(d.LatestAttempt.ErrorMessage, 1000),
-		"runner_verification":            truncateProjectText(verification.Current, 6000),
-		"change_evidence":                task.AttemptChangeEvidence(d),
-		"scope_acceptance_audit":         scopeAcceptanceReviewData(d),
-		"runner_verification_attempt_id": verification.AttemptID,
-		"runner_verification_provenance": verification.Provenance,
-		"historical_runner_verification": truncateProjectText(verification.Historical, 6000),
+		"owner_followups":                  s.inboxReviewOwnerFollowups(ctx, d),
+		"approved_phase_context":           phaseContext,
+		"approved_task_scope":              approvedScope,
+		"account_outcome_context":          s.accountOutcomeReviewContext(ctx, d),
+		"current_execution_revision":       truncateProjectText(continuation, 9000),
+		"original_scope_requirements":      originalScopeRequirements,
+		"github_connection_observation":    githubReviewObservation(d),
+		"registered_project":               s.registeredReviewProject(ctx, d),
+		"manager_context":                  managerReviewContext(d),
+		"native_execution_timing":          s.inboxReviewTiming(ctx, d),
+		"saved_execution_intent":           s.managerExecutionIntent(ctx, d),
+		"running_project_release":          s.runningProjectRelease(ctx, d),
+		"publication_context":              s.inboxReviewPublication(ctx, d),
+		"native_preparation_history":       s.inboxNativePreparationHistory(ctx, d),
+		"native_release_failure":           s.inboxNativeReleaseFailure(ctx, d),
+		"live_result_context":              s.liveInspectionReviewContext(ctx, d),
+		"delivered_text":                   deliveredText,
+		"staged_outputs_recovered":         recoveredVerificationOutputs(d),
+		"delivered_images":                 s.inboxReviewImages(ctx, d),
+		"native_visual_verification":       nativeVisualReviewData(d),
+		"verification_context":             s.verificationReviewContext(ctx, d),
+		"verifier_correction_context":      s.verifierCorrectionContext(ctx, d),
+		"execution_scope":                  scope,
+		"repository_scope_verified":        scope.ReadOnlyRepository && scopeVerified,
+		"failed_repository_observation":    failedRepositoryObservation(d, scope.ReadOnlyRepository),
+		"failed_project_check_paths":       task.FailedCheckRevalidationPaths(d),
+		"approved_continuation":            truncateProjectText(approvedContinuation, 9000),
+		"delivered_files":                  files,
+		"original_request":                 project.TaskScopeInstructions(d.Instructions),
+		"saved_project_goal":               goal,
+		"saved_project_instructions":       guidance,
+		"project_guidance_error":           guidanceError,
+		"task_status":                      d.Status,
+		"execution_status":                 d.LatestAttempt.Status,
+		"reported_summary":                 truncateProjectText(reported.Summary, 6000),
+		"reported_verification":            truncateProjectText(reported.Verification, 6000),
+		"historical_report":                truncateProjectText(reported.HistoricalReport, 3000),
+		"historical_report_attempt_id":     reported.HistoricalAttemptID,
+		"reported_attempt_id":              reported.AttemptID,
+		"report_provenance":                reported.Provenance,
+		"historical_summary":               truncateProjectText(reported.HistoricalSummary, 3000),
+		"historical_verification":          truncateProjectText(reported.HistoricalVerification, 3000),
+		"acceptance_checklist":             checklist,
+		"coordinator_publication_criteria": coordinatorPublicationCriteria(d, ownership),
+		"execution_limitation":             truncateProjectText(d.LatestAttempt.ErrorMessage, 1000),
+		"runner_verification":              truncateProjectText(verification.Current, 6000),
+		"change_evidence":                  task.AttemptChangeEvidence(d),
+		"scope_acceptance_audit":           scopeAcceptanceReviewData(d),
+		"runner_verification_attempt_id":   verification.AttemptID,
+		"runner_verification_provenance":   verification.Provenance,
+		"historical_runner_verification":   truncateProjectText(verification.Historical, 6000),
 	})
 	return string(raw)
 }
@@ -543,7 +547,7 @@ func (s *Server) enforcePassEvidenceAndScope(ctx context.Context, d *task.TaskDe
 			scopeVerified = false
 		}
 	}
-	if !inboxReviewExecutionSucceeded(d) || len(task.AcceptanceGaps(&d.Task)) > 0 || scopeErr != nil || !scopeVerified {
+	if !inboxReviewExecutionSucceeded(d) || len(s.executionAcceptanceGaps(ctx, d)) > 0 || scopeErr != nil || !scopeVerified {
 		decision.Decision = "revise"
 		decision.Finding = "Bukti eksekusi atau kriteria penerimaan belum lengkap."
 		decision.RemainingWork = "implementation"
@@ -620,6 +624,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	}
 	decision = requireNativePrerequisiteReview(d, decision)
 	decision = s.enforcePassEvidenceAndScope(ctx, d, decision)
+	decision = s.rerouteCoordinatorPublicationGap(ctx, d, decision)
 	if decision.Decision != "pass" && (decision.RemainingWork == "publication" || isPublicationGapText(decision.Explanation) || isPublicationGapText(decision.Finding)) {
 		decision.Finding = sanitizePublicationJargon(decision.Finding)
 		decision.Explanation = sanitizePublicationJargon(decision.Explanation)
@@ -637,6 +642,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	decision = s.requirePublicationReview(ctx, d, decision)
 	decision = s.requireIndependentCodeReview(ctx, d, decision)
 	decision = s.requireIndependentArtifactReview(ctx, q, d, decision)
+	decision = s.rerouteCoordinatorPublicationGap(ctx, d, decision)
 	canAutoApplyPendingRelease := pendingPublicationFromAssessment(decision)
 	if canAutoApplyPendingRelease {
 		if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {

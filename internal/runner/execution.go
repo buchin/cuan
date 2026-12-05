@@ -403,8 +403,10 @@ func (r *Runner) processCompletionEventAndDoD(ctx context.Context, ws *git.TaskW
 
 	// 2. Background Autonomous DoD Evaluator validation
 	if r.dodEvaluator != nil {
+		policy := executionpolicy.FromInstructions(t.Instructions).Restrict(claim.PublicationLimits)
 		evalReq := DoDValidationRequest{
-			RepositoryReadOnlyVerified: compReq.RepositoryVerification.Unchanged() && executionpolicy.FromInstructions(t.Instructions).Restrict(claim.PublicationLimits).ReadOnlyRepository,
+			RepositoryReadOnlyVerified: compReq.RepositoryVerification.Unchanged() && policy.ReadOnlyRepository,
+			CoordinatorOwnsPublication: claim.ManagedRelease != nil || task.PublicationOwnedByCoordinator(t, policy),
 			Checklist:                  t.DoDChecklist, TaskID: t.ID,
 			AttemptID:     att.ID,
 			AttemptNumber: att.AttemptNumber,

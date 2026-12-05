@@ -19,7 +19,7 @@ var historicalDocumentationCheck = regexp.MustCompile(`^Markdown-only diff verif
 // This is a bounded evidence-recovery hint, never proof that the historical
 // verifier ran or that the deliverable is correct. No old failed run is replayed.
 func savedEvidenceRecoveryCandidate(d *task.TaskDetailResponse) bool {
-	if d == nil || (d.Status != task.TaskStatusBlocked && d.Status != task.TaskStatusReview) || d.LatestAttempt == nil || d.LatestAttempt.ID == "" || d.LatestAttempt.RunnerID == "" || len(task.AcceptanceGaps(&d.Task)) > 0 {
+	if d == nil || (d.Status != task.TaskStatusBlocked && d.Status != task.TaskStatusReview) || d.LatestAttempt == nil || d.LatestAttempt.ID == "" || d.LatestAttempt.RunnerID == "" || len(detailAcceptanceGaps(d)) > 0 {
 		return false
 	}
 	a := d.LatestAttempt
@@ -50,7 +50,7 @@ func savedEvidenceRecoveryRequestID(d *task.TaskDetailResponse) string {
 // account outcome. Resolve only that native source; never borrow an unrelated
 // historical success or turn the verifier into a new implementation worker.
 func (s *Server) accountOutcomeSourceVerification(ctx context.Context, d *task.TaskDetailResponse) *task.VerificationIntent {
-	if d == nil || !task.SupportsAccountOutcomeInspection(&d.Task) || (d.Status != task.TaskStatusReview && d.Status != task.TaskStatusBlocked) || len(task.AcceptanceGaps(&d.Task)) > 0 || inboxReportEvidence(d).Provenance != "current_attempt_report" {
+	if d == nil || !task.SupportsAccountOutcomeInspection(&d.Task) || (d.Status != task.TaskStatusReview && d.Status != task.TaskStatusBlocked) || len(detailAcceptanceGaps(d)) > 0 || inboxReportEvidence(d).Provenance != "current_attempt_report" {
 		return nil
 	}
 	source, proof := s.verifiedSupplementalSource(ctx, d)
@@ -161,11 +161,11 @@ func incorrectPublicationAuditRecovery(d *task.TaskDetailResponse) bool {
 // repair mandate. Recover only current native prerequisite failures, not tests,
 // source changes, cancellation or a worker's generic claim of completion.
 func operationalSourceCheckMismatch(d *task.TaskDetailResponse) bool {
-	return d != nil && d.Status == task.TaskStatusBlocked && (d.ExecutionCategory == task.ExecutionCategoryCode || d.ExecutionCategory == task.ExecutionCategoryReadOnly) && d.CommitSHA == "" && d.DiffSummary == "" && len(task.AcceptanceGaps(&d.Task)) == 0 && task.IsAccountOutcome(&d.Task) && nativePHPPrerequisiteFailure(d) != "" && task.AttemptChangeEvidence(d).RunnerChangeRecord == nil
+	return d != nil && d.Status == task.TaskStatusBlocked && (d.ExecutionCategory == task.ExecutionCategoryCode || d.ExecutionCategory == task.ExecutionCategoryReadOnly) && d.CommitSHA == "" && d.DiffSummary == "" && len(detailAcceptanceGaps(d)) == 0 && task.IsAccountOutcome(&d.Task) && nativePHPPrerequisiteFailure(d) != "" && task.AttemptChangeEvidence(d).RunnerChangeRecord == nil
 }
 
 func completedAccountOutcomeCandidate(d *task.TaskDetailResponse) bool {
-	if d == nil || d.LatestAttempt == nil || d.Status != task.TaskStatusReview || !task.IsAccountOutcome(&d.Task) || len(task.AcceptanceGaps(&d.Task)) > 0 || inboxReportEvidence(d).Provenance != "current_attempt_report" {
+	if d == nil || d.LatestAttempt == nil || d.Status != task.TaskStatusReview || !task.IsAccountOutcome(&d.Task) || len(detailAcceptanceGaps(d)) > 0 || inboxReportEvidence(d).Provenance != "current_attempt_report" {
 		return false
 	}
 	a := d.LatestAttempt
@@ -202,7 +202,7 @@ func (s *Server) accountOutcomeIndependentlyVerified(ctx context.Context, d *tas
 // then failed publication. Preserve that source without approving or releasing
 // it; original account criteria still need a separate read-only observation.
 func legacyAccountPublicationMismatch(d *task.TaskDetailResponse) bool {
-	if d == nil || d.LatestAttempt == nil || d.Status != task.TaskStatusBlocked || d.ExecutionCategory != task.ExecutionCategoryCode || !task.SupportsAccountOutcomeInspection(&d.Task) || len(task.AcceptanceGaps(&d.Task)) > 0 || inboxReportEvidence(d).Provenance != "current_attempt_report" {
+	if d == nil || d.LatestAttempt == nil || d.Status != task.TaskStatusBlocked || d.ExecutionCategory != task.ExecutionCategoryCode || !task.SupportsAccountOutcomeInspection(&d.Task) || len(detailAcceptanceGaps(d)) > 0 || inboxReportEvidence(d).Provenance != "current_attempt_report" {
 		return false
 	}
 	a := d.LatestAttempt

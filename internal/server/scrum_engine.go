@@ -427,7 +427,7 @@ func evaluateTaskDoDDeterministic(d *task.TaskDetailResponse) inboxReviewEvaluat
 	}
 	// Acceptance still uses the full saved checklist and report. The chat copy
 	// is a readable outcome, not another copy of the internal review document.
-	if len(task.AcceptanceGaps(&d.Task)) != 0 {
+	if len(detailAcceptanceGaps(d)) != 0 {
 		return inboxReviewEvaluation{
 			Decision:         "revise",
 			RequestedOutcome: "unfinished",

@@ -94,7 +94,7 @@ func (s *Server) planLiveResultInspection(ctx context.Context, d *task.TaskDetai
 	if (a.Status != task.AttemptStatusFailed && !unpublished) || a.CancelRequested || a.CanceledAt != nil || (a.FinishedAt == nil && !task.IsUnrecordedLocalFailure(a)) {
 		return nil, "source_not_eligible"
 	}
-	if !currentOutcome && (!releaseObjectID.MatchString(d.CommitSHA) || len(task.AcceptanceGaps(&d.Task)) > 0 || a.ExitCode == nil || *a.ExitCode != 0 || inboxReportEvidence(d).Provenance != "current_attempt_report") {
+	if !currentOutcome && (!releaseObjectID.MatchString(d.CommitSHA) || len(detailAcceptanceGaps(d)) > 0 || a.ExitCode == nil || *a.ExitCode != 0 || inboxReportEvidence(d).Provenance != "current_attempt_report") {
 		return nil, "source_acceptance_evidence_missing"
 	}
 	previous, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, a.ID)

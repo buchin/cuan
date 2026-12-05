@@ -121,7 +121,7 @@ func (s *Server) recoverPhaseHandoff(ctx context.Context, event *task.TaskActivi
 			retry()
 			return
 		}
-		if !scopeVerified || !inboxReviewExecutionSucceeded(d) || len(task.AcceptanceGaps(&d.Task)) > 0 {
+		if !scopeVerified || !inboxReviewExecutionSucceeded(d) || len(s.executionAcceptanceGaps(ctx, d)) > 0 {
 			finish("Original acceptance gates no longer pass; no phase started.")
 			return
 		}
