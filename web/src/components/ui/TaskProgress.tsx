@@ -62,7 +62,7 @@ export function TaskProgress({ className, compact = false, ...counts }: TaskProg
     <button ref={trigger} type="button" data-task-progress-trigger data-task-progress={model.mixed?'complete-with-cancellations':model.complete?'complete':'partial'}
       aria-label={label} aria-haspopup="dialog" aria-expanded={open} aria-controls={open?id:undefined}
       className={cn('inline-flex shrink-0 items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring',
-        compact ? 'h-5 w-5 rounded-full bg-background' : 'h-11 w-11 bg-transparent',
+        compact ? 'h-5 w-5 rounded-full bg-transparent' : 'h-11 w-11 bg-transparent',
         model.mixed ? 'text-muted-foreground'
         : model.complete ? 'text-[color:var(--status-success)]'
         : hasActive ? 'text-[color:var(--status-working)]'
