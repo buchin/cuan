@@ -20,6 +20,8 @@ import {
   FileText,
   Tag,
   Radio,
+  MoreHorizontal,
+  Link2,
 } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { apiFetch } from '../../api/client'
@@ -555,31 +557,33 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                       <span>{t('Open conversation')}</span>
                     </Link>
                   )}
-                  <ItemActions
-                    label={t('Contact details')}
-                    actions={[
-                      {
-                        label: 'Copy link',
-                        run: () =>
-                          copyItemLink(
-                            '/contacts?contact=' + encodeURIComponent(selected.id),
-                          ),
-                      },
-                      {
-                        label: archive.isArchived(selected.id)
-                          ? 'Restore contact'
-                          : 'Archive contact',
-                        disabled: !archive.loaded,
-                        run: () =>
-                          archive.archive(
-                            selected.id,
-                            !archive.isArchived(selected.id),
-                          ),
-                      },
-                    ]}
-                  >
-                    <span />
-                  </ItemActions>
+                  <details className="relative">
+                    <summary
+                      className="icon-action cursor-pointer list-none [&::-webkit-details-marker]:hidden"
+                      aria-label={t('Contact actions')}
+                    >
+                      <MoreHorizontal className="h-4 w-4" />
+                    </summary>
+                    <div className="absolute right-0 top-full z-20 mt-1 min-w-56 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+                      <button
+                        type="button"
+                        className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer"
+                        onClick={() => void copyItemLink('/contacts?contact=' + encodeURIComponent(selected.id))}
+                      >
+                        <Link2 className="h-4 w-4 text-muted-foreground" />
+                        {t('Copy link')}
+                      </button>
+                      <button
+                        type="button"
+                        className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer disabled:opacity-50"
+                        disabled={!archive.loaded}
+                        onClick={() => void archive.archive(selected.id, !archive.isArchived(selected.id))}
+                      >
+                        <Archive className="h-4 w-4 text-muted-foreground" />
+                        {t(archive.isArchived(selected.id) ? 'Restore contact' : 'Archive contact')}
+                      </button>
+                    </div>
+                  </details>
                 </div>
               </div>
 
