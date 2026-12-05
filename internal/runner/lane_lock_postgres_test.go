@@ -417,3 +417,104 @@ func TestExpiredRunningAttemptDoesNotHoldCodeLanePostgres(t *testing.T) {
 		t.Fatalf("claimed %s want %s", claimed.ID, queuedAttemptID)
 	}
 }
+
+// Two projects use separate workspaces and repositories, so a writable
+// execution in one must not stop a queued code task in another. The old
+// scheduler capped the code lane at one per runner across every project, so a
+// long run in one project starved the rest of the host (observed live: cloke
+// waited behind a dojo task with no shared files at all).
+func TestCodeLaneRunsDifferentProjectsInParallelPostgres(t *testing.T) {
+	dsn := envTestDSN(t)
+	db := laneLockDB(t, dsn)
+	defer db.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	busyProject := "lane-lock-busy-project"
+	queuedProject := "lane-lock-queued-project"
+
+	for _, project := range []string{busyProject, queuedProject} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,repo_url) VALUES($1,'Lane fixture','')`, project); err != nil {
+			t.Fatal(err)
+		}
+		project := project
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM projects WHERE id=$1`, project) })
+	}
+
+	ts := task.NewDBStore(db)
+
+	running := &task.Task{ID: busyProject + "-running", ProjectID: busyProject, Title: "Implement approved fixture", Instructions: "Implement approved fixture", Status: task.TaskStatusDoing, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now, UpdatedAt: now}
+	if err := ts.CreateTask(ctx, running); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: running.ID + "-attempt", TaskID: running.ID, AgentName: "agy", RunnerID: "parallel-runner", Status: task.AttemptStatusRunning, AttemptNumber: 1, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	queued := &task.Task{ID: queuedProject + "-queued", ProjectID: queuedProject, Title: "Fix frontend bug", Instructions: "Implement approved fixture", Status: task.TaskStatusQueued, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now.Add(time.Minute), UpdatedAt: now.Add(time.Minute)}
+	if err := ts.CreateTask(ctx, queued); err != nil {
+		t.Fatal(err)
+	}
+	queuedAttemptID := queued.ID + "-attempt"
+	if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: queuedAttemptID, TaskID: queued.ID, AgentName: "agy", Status: task.AttemptStatusQueued, AttemptNumber: 1, CreatedAt: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+
+	rs := NewDBStore(db)
+	if err := rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "parallel-runner", Name: "parallel-runner", Status: StatusIdle}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, claimedTask, err := rs.ClaimNextQueuedAttempt(ctx, "parallel-runner", time.Minute, []string{task.ExecutionCategoryCode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed == nil || claimedTask == nil {
+		t.Fatal("a writable code execution in another project must not block this project's queued code task")
+	}
+	if claimed.ID != queuedAttemptID {
+		t.Fatalf("claimed %s want %s", claimed.ID, queuedAttemptID)
+	}
+}
+
+// Same project, same runner: the git deployment lane still serializes two
+// writable executions so they cannot fight over one working tree.
+func TestCodeLaneStillSerializesSameProjectPostgres(t *testing.T) {
+	dsn := envTestDSN(t)
+	db := laneLockDB(t, dsn)
+	defer db.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	project := "lane-lock-same-project"
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,repo_url) VALUES($1,'Lane fixture','')`, project); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM projects WHERE id=$1`, project) })
+
+	ts := task.NewDBStore(db)
+	running := &task.Task{ID: project + "-running", ProjectID: project, Title: "Implement approved fixture", Instructions: "Implement approved fixture", Status: task.TaskStatusDoing, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now, UpdatedAt: now}
+	if err := ts.CreateTask(ctx, running); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: running.ID + "-attempt", TaskID: running.ID, AgentName: "agy", RunnerID: "same-runner", Status: task.AttemptStatusRunning, AttemptNumber: 1, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	queued := &task.Task{ID: project + "-queued", ProjectID: project, Title: "Fix frontend bug", Instructions: "Implement approved fixture", Status: task.TaskStatusQueued, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now.Add(time.Minute), UpdatedAt: now.Add(time.Minute)}
+	if err := ts.CreateTask(ctx, queued); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: queued.ID + "-attempt", TaskID: queued.ID, AgentName: "agy", Status: task.AttemptStatusQueued, AttemptNumber: 1, CreatedAt: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+
+	rs := NewDBStore(db)
+	if err := rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "same-runner", Name: "same-runner", Status: StatusIdle}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, _, err := rs.ClaimNextQueuedAttempt(ctx, "same-runner", time.Minute, []string{task.ExecutionCategoryCode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed != nil {
+		t.Fatalf("two writable executions in one project must stay serialized, claimed %s", claimed.ID)
+	}
+}

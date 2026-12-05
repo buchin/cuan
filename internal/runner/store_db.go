@@ -214,7 +214,10 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		return nil, nil, fmt.Errorf("check runner active count: %w", err)
 	}
 
-	canClaimCode := activeCode == 0
+	// Code executions are capped by host capacity, not by project identity:
+	// workspaces and repositories are isolated per task, and tasks inside one
+	// project are already serialized by the git deployment clauses below.
+	canClaimCode := activeCode < task.MaxConcurrentCode()
 	canClaimOps := activeOps == 0
 	canClaimRead := activeRead < task.MaxObservationSlots()
 

@@ -8,6 +8,11 @@ import (
 )
 
 func TestExpiredAcceptedAttemptReleasesRunnerLaneWithoutReopeningTask(t *testing.T) {
+	// Pin the cap to one so the runner has exactly one code slot: the stale
+	// attempt must occupy it, the cleanup must free it, and the queued task must
+	// then fit. With the default capacity the queued task could be claimed on the
+	// first try and the test would prove nothing about lane release.
+	t.Setenv("CUAN_MAX_CONCURRENT_CODE", "1")
 	ctx := context.Background()
 	tasks := task.NewMemoryStore()
 	store := NewMemoryStore(tasks)
