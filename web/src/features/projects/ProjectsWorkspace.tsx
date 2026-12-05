@@ -329,16 +329,18 @@ export function ProjectsWorkspace({
                     className="project-list-row flex-1 min-w-0 flex items-center gap-3 px-3 py-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
                   >
                     <ListRowContent
-                      leading={<ProjectIcon repoUrl={item.repo_url} />}
+                      leading={
+                        <span className="relative inline-flex shrink-0">
+                          <ProjectIcon repoUrl={item.repo_url} />
+                          {hasProgress && (
+                            <TaskProgress compact {...item.task_progress} className="absolute -bottom-1 -right-1" />
+                          )}
+                        </span>
+                      }
                       title={<span className="block truncate font-medium text-foreground">{item.name}</span>}
                       description={formatProjectActivity(item, language)}
                     />
                   </Link>
-                  {hasProgress && (
-                    <div className="shrink-0 pr-1">
-                      <TaskProgress {...item.task_progress} />
-                    </div>
-                  )}
                   <button
                     type="button"
                     disabled={Boolean(openingTerminalId)}
@@ -347,7 +349,7 @@ export function ProjectsWorkspace({
                       e.preventDefault()
                       void handleOpenProjectTerminal(item.id)
                     }}
-                    className={`icon-action text-muted-foreground hover:text-foreground shrink-0 transition-colors ${openingTerminalId === item.id ? 'inline-flex' : 'hidden group-hover:inline-flex group-focus-within:inline-flex'}`}
+                    className="icon-action text-muted-foreground hover:text-foreground shrink-0 inline-flex transition-colors"
                     title={t('Open terminal for this project')}
                     aria-label={t('Open terminal for this project')}
                   >

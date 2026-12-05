@@ -8,7 +8,7 @@ import { taskProgressModel, type TaskProgressCounts } from './task-progress-mode
 export { taskProgressModel } from './task-progress-model'
 
 /** Compact counts with an explicit breakdown; never an execution-time estimate. */
-export function TaskProgress({ className, ...counts }: TaskProgressCounts & { className?: string }) {
+export function TaskProgress({ className, compact = false, ...counts }: TaskProgressCounts & { className?: string; compact?: boolean }) {
   const { t, language } = useLanguage()
   const model = taskProgressModel(counts)
   const [open, setOpen] = useState(false), [pinned, setPinned] = useState(false)
@@ -61,7 +61,8 @@ export function TaskProgress({ className, ...counts }: TaskProgressCounts & { cl
   return <>
     <button ref={trigger} type="button" data-task-progress-trigger data-task-progress={model.mixed?'complete-with-cancellations':model.complete?'complete':'partial'}
       aria-label={label} aria-haspopup="dialog" aria-expanded={open} aria-controls={open?id:undefined}
-      className={cn('inline-flex h-11 w-11 shrink-0 items-center justify-center bg-transparent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring',
+      className={cn('inline-flex shrink-0 items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring',
+        compact ? 'h-5 w-5 rounded-full bg-background' : 'h-11 w-11 bg-transparent',
         model.mixed ? 'text-muted-foreground'
         : model.complete ? 'text-[color:var(--status-success)]'
         : hasActive ? 'text-[color:var(--status-working)]'
