@@ -155,9 +155,6 @@ func (s *Server) sweepDeferredVerificationAdmissions(ctx context.Context) {
 		if item == nil || item.ID == "" || item.SourceRoomID == "" {
 			continue
 		}
-		if examined >= 5 {
-			return
-		}
 		detail, dErr := s.taskSvc.GetTaskDetail(ctx, item.ID)
 		if dErr != nil || detail == nil {
 			continue
@@ -165,7 +162,6 @@ func (s *Server) sweepDeferredVerificationAdmissions(ctx context.Context) {
 		if !s.needsVerificationAdmissionRetry(ctx, detail) {
 			continue
 		}
-		examined++
 		requests, rErr := repo.ListInboxRequests(ctx, item.SourceRoomID)
 		if rErr != nil {
 			continue
@@ -173,11 +169,50 @@ func (s *Server) sweepDeferredVerificationAdmissions(ctx context.Context) {
 		if _, ok := s.verificationOriginRequest(ctx, detail, requests); !ok {
 			continue
 		}
+		// Only a genuinely admissible source can be deferred. A permanent
+		// eligibility refusal (missing source checks, unavailable authorization,
+		// incompatible intent) cannot be fixed by retrying, and the review path
+		// already routed it to the manager. Recording a deferral for it burned
+		// the three-retry bound and then exhausted the assessment (production:
+		// three receipts in 60s for one source with no supported verifier).
+		if !s.verificationAdmissionPossible(ctx, detail, requests) {
+			continue
+		}
+		// Only a retry that is actually started consumes the per-sweep budget;
+		// a permanently refused source must not crowd out other blocked tasks.
+		if examined >= 5 {
+			return
+		}
+		examined++
 		s.recordVerificationAdmissionDeferral(ctx, detail)
 		// queueInboxTaskReview re-runs the saved review path, which calls
 		// startVerificationFollowup with the exact saved assessment.
 		s.queueInboxTaskReview(ctx, detail)
 	}
+}
+
+// verificationAdmissionPossible reports whether a saved review of this attempt
+// could still admit a verifier. It reuses the review path's own preflight, and
+// capacity is deliberately absent from that preflight: a true result is exactly
+// the case the bounded deferral receipt exists for.
+func (s *Server) verificationAdmissionPossible(ctx context.Context, d *task.TaskDetailResponse, requests []db.InboxRequest) bool {
+	latest, found := reviewAssessment(d, "")
+	if !found {
+		return false
+	}
+	for _, reviewed := range requests {
+		if reviewed.State != "completed" || reviewed.RoomID != d.SourceRoomID {
+			continue
+		}
+		saved, ok := reviewAssessment(d, reviewed.RequestID)
+		if !ok || saved != latest {
+			continue
+		}
+		if source, _, _, _ := s.verificationAdmission(ctx, reviewed, d, saved); source != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // verificationOriginRequest finds the original authorization for this task, the

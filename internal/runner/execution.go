@@ -35,7 +35,7 @@ func runProjectVerification(parent context.Context, workingDir string, defaultBr
 	}
 	spec, found := detectProjectVerifier(workingDir)
 	if !found {
-		return verificationResult{Passed: true, Summary: "No supported project verifier was available; agent report evidence retained."}
+		return verificationResult{Passed: true, Summary: task.NoSupportedProjectVerifierSummary}
 	}
 	return runProjectVerifierCommand(parent, workingDir, spec.Command, spec.Args...)
 }
@@ -327,7 +327,7 @@ func (r *Runner) postExecutionGitFlow(ctx context.Context, ws *git.TaskWorkspace
 	diffSummary, _ := r.gitClient.GetDiffSummary(ctx, ws.Path, workspaceComparisonBase(ws, defaultBranch))
 	compReq.DiffSummary = diffSummary
 	if compReq.TestSummary == "" {
-		compReq.TestSummary = "No project verifier was available; agent report evidence retained."
+		compReq.TestSummary = task.NoProjectVerifierSummary
 	}
 
 	// Publication uses the task capability and the owner's saved connection.

@@ -123,3 +123,46 @@ func TestProjectChecksPassedRejectsUntrustedEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectVerificationUnavailableRequiresRunnerEvidence(t *testing.T) {
+	id := "attempt"
+	succeeded := &TaskAttempt{ID: id, TaskID: "task", RunnerID: "runner", Status: AttemptStatusSucceeded}
+	failed := &TaskAttempt{ID: id, TaskID: "task", RunnerID: "runner", Status: AttemptStatusFailed}
+	for _, c := range []struct {
+		name    string
+		attempt *TaskAttempt
+		author  string
+		summary string
+		want    bool
+		passed  bool
+		settled bool
+	}{
+		{"supported verifier unavailable", succeeded, "runner", NoSupportedProjectVerifierSummary, true, false, true},
+		{"legacy verifier unavailable", succeeded, "runner", NoProjectVerifierSummary, true, false, true},
+		{"checks passed is not unavailable", succeeded, "runner", "Project verification: test.sh --fast (exit 0)", false, true, true},
+		{"failed attempt is not settled", failed, "runner", NoSupportedProjectVerifierSummary, false, false, false},
+		{"agent prose cannot manufacture it", succeeded, "agent", NoSupportedProjectVerifierSummary, false, false, false},
+		{"missing runner identity", succeeded, "", NoSupportedProjectVerifierSummary, false, false, false},
+		{"partial text is not the contract", succeeded, "runner", "No supported project verifier was available", false, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			raw, _ := json.Marshal(RunnerVerificationRecord{Summary: c.summary})
+			d := &TaskDetailResponse{Task: Task{ID: "task"}, LatestAttempt: c.attempt, Activities: []*TaskActivity{{TaskID: "task", AttemptID: &id, ActivityType: ActivityTypeRunnerVerification, Author: c.author, Message: string(raw)}}}
+			if got := ProjectVerificationUnavailable(d); got != c.want {
+				t.Fatalf("unavailable=%v, want %v", got, c.want)
+			}
+			if got := ProjectChecksPassed(d); got != c.passed {
+				t.Fatalf("passed=%v, want %v", got, c.passed)
+			}
+			if got := ProjectChecksSettled(d); got != c.settled {
+				t.Fatalf("settled=%v, want %v", got, c.settled)
+			}
+			if got := VerificationSourceSettled(d); got != c.settled {
+				t.Fatalf("source settled=%v, want %v", got, c.settled)
+			}
+			if c.want && VerificationSourceChecksPassed(d) {
+				t.Fatal("unavailable evidence was admitted as a tested source")
+			}
+		})
+	}
+}

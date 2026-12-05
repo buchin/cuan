@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/task"
@@ -89,4 +91,103 @@ func TestDeferredVerificationAdmissionIsBounded(t *testing.T) {
 	if s.needsVerificationAdmissionRetry(ctx, after) {
 		t.Fatal("the retry must stop after three recorded deferrals")
 	}
+}
+
+// deferredAdmissionFixture prepares a blocked review that saved a
+// revise/verification assessment. The source is settled only when the runner
+// recorded a terminal native-verification outcome for the exact attempt.
+func deferredAdmissionFixture(t *testing.T, settled bool) (*Server, *task.TaskDetailResponse, db.InboxRequest) {
+	t.Helper()
+	s, d, q := stalledReviewFixture(t, "completed")
+	ctx := context.Background()
+	store := s.taskSvc.Store()
+	row, err := store.GetTask(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.ExecutionCategory = task.ExecutionCategoryCode
+	row.Status = task.TaskStatusBlocked
+	row.CommitSHA = "0123456789abcdef0123456789abcdef01234567"
+	row.Summary = "Implementation ready"
+	row.CompleteNote = "The implementation was produced in the task workspace."
+	if err = store.UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().UTC()
+	for _, event := range []struct{ id, kind, state string }{{"admission-report", "agent_report", task.TaskStatusBlocked}, {"admission-kind", "agent_result_kind", "implementation"}} {
+		if err = store.CreateActivity(ctx, &task.TaskActivity{ID: event.id, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: event.kind, NewStatus: event.state, Message: "Implementation report", CreatedAt: stamp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if settled {
+		raw, _ := json.Marshal(task.RunnerVerificationRecord{Summary: task.NoSupportedProjectVerifierSummary})
+		if err = store.CreateActivity(ctx, &task.TaskActivity{ID: "admission-native-checks", TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: task.ActivityTypeRunnerVerification, Author: d.LatestAttempt.RunnerID, Message: string(raw), CreatedAt: stamp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil || detail == nil || detail.LatestAttempt == nil {
+		t.Fatalf("detail unavailable: %v", err)
+	}
+	assessment := inboxReviewEvaluation{Decision: "revise", Finding: "Independent verification remains.", RemainingWork: "verification", Explanation: "The source needs a separate read-only verification.", Revision: "Run the project's own checks in a separate read-only session."}
+	if _, err = s.saveReviewAssessment(ctx, detail, q, assessment); err != nil {
+		t.Fatal(err)
+	}
+	detail, err = s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil || detail == nil {
+		t.Fatalf("detail unavailable after assessment: %v", err)
+	}
+	return s, detail, q
+}
+
+// A source the review path permanently refuses (no settled native verification)
+// must not burn the three-deferral bound. Production recorded three
+// verification_admission_deferred receipts in 60s and then exhausted the
+// assessment for a source that could never be admitted.
+func TestDeferredVerificationAdmissionDoesNotConsumeBoundForRefusedSource(t *testing.T) {
+	s, d, _ := deferredAdmissionFixture(t, false)
+	ctx := context.Background()
+	if s.verificationAdmissionPossible(ctx, d, mustAdmissionRequests(t, s, d.SourceRoomID)) {
+		t.Fatal("unsettled source was treated as admissible")
+	}
+	for i := 0; i < 4; i++ {
+		s.sweepDeferredVerificationAdmissions(ctx)
+	}
+	after, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil || after == nil {
+		t.Fatalf("detail unavailable after sweeps: %v", err)
+	}
+	if got := countVerificationAdmissionDeferrals(after); got != 0 {
+		t.Fatalf("permanently refused source consumed %d deferral receipts", got)
+	}
+	if after.Status != task.TaskStatusBlocked {
+		t.Fatalf("sweep changed the honest status: %s", after.Status)
+	}
+}
+
+// A genuinely admissible source still records the bounded deferral, so the
+// capacity/launch-latency retry the sweep exists for is preserved.
+func TestDeferredVerificationAdmissionRecordsOnlyAdmissibleAttempt(t *testing.T) {
+	s, d, _ := deferredAdmissionFixture(t, true)
+	ctx := context.Background()
+	if !s.verificationAdmissionPossible(ctx, d, mustAdmissionRequests(t, s, d.SourceRoomID)) {
+		t.Fatal("settled source without a verifier was not admissible")
+	}
+	s.sweepDeferredVerificationAdmissions(ctx)
+	after, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil || after == nil {
+		t.Fatalf("detail unavailable after sweep: %v", err)
+	}
+	if got := countVerificationAdmissionDeferrals(after); got != 1 {
+		t.Fatalf("admissible deferred source recorded %d receipts, want 1", got)
+	}
+}
+
+func mustAdmissionRequests(t *testing.T, s *Server, roomID string) []db.InboxRequest {
+	t.Helper()
+	requests, err := s.projectStudioRepo.(db.InboxRequestRepository).ListInboxRequests(context.Background(), roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return requests
 }

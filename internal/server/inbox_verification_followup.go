@@ -22,32 +22,36 @@ func verificationClassificationMissing(d *task.TaskDetailResponse) bool {
 	return found && assessment.RemainingWork == "" && d.LatestAttempt != nil && d.LatestAttempt.Status == task.AttemptStatusSucceeded && inboxReportEvidence(d).Provenance == "current_attempt_report"
 }
 
-// This is one supplemental read-only verification for an already tested commit,
-// not a reset or extension of the implementation correction budget.
-func (s *Server) startVerificationFollowup(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, assessment inboxReviewEvaluation) (string, bool) {
+// verificationAdmission resolves the exact implemented source one independent
+// verifier would inspect and reports a refusal reason when admission is
+// impossible. The refusal is a permanent eligibility outcome: capacity and
+// launch storage failures happen later and are retryable. Both the review path
+// and the deferred-admission sweep read this one definition, so the sweep can
+// never spend its bounded retries on a source the review path already refused.
+func (s *Server) verificationAdmission(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, assessment inboxReviewEvaluation) (*task.TaskDetailResponse, *task.VerificationIntent, *db.InboxRequest, string) {
 	// Verification may itself be an unmet original criterion. Admission is a
 	// read-only evidence run, not acceptance: the original checklist stays
 	// incomplete until the verifier supplies current observed evidence.
 	if d == nil || d.LatestAttempt == nil || q.RoomID != d.SourceRoomID || d.Status == "cancelled" || d.Status == "canceled" || d.Status == task.TaskStatusDone || d.LatestAttempt.CancelRequested || d.LatestAttempt.CanceledAt != nil || assessment.Decision != "revise" || assessment.RemainingWork != "verification" {
-		return "Source verification is not eligible for this attempt.", false
+		return nil, nil, nil, "Source verification is not eligible for this attempt."
 	}
 	// Require the exact saved assessment, never text inferred from a chat promise.
 	saved, ok := reviewAssessment(d, q.RequestID)
 	if !ok || saved != assessment || d.CommitSHA == "" {
-		return "The current source verification assessment is unavailable.", false
+		return nil, nil, nil, "The current source verification assessment is unavailable."
 	}
 	sourceDetail := d
 	live, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
 	if err != nil {
-		return "The source inspection intent could not be validated.", false
+		return nil, nil, nil, "The source inspection intent could not be validated."
 	}
 	if live != nil {
 		if live.OwnerID != q.OwnerID {
-			return "The source inspection owner does not match.", false
+			return nil, nil, nil, "The source inspection owner does not match."
 		}
 		sourceDetail = s.testedSourceAfterFailedInspection(ctx, d, live)
 		if sourceDetail == nil {
-			return "This attempt already belongs to a live-result inspection.", false
+			return nil, nil, nil, "This attempt already belongs to a live-result inspection."
 		}
 	}
 	if sourceDetail == d {
@@ -58,28 +62,31 @@ func (s *Server) startVerificationFollowup(ctx context.Context, q db.InboxReques
 		}
 	}
 	if sourceDetail.ResultKind != "implementation" {
-		return "The source is not an implemented result.", false
+		return nil, nil, nil, "The source is not an implemented result."
 	}
 	previousIntent, err := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &sourceDetail.Task, sourceDetail.LatestAttempt.ID)
 	if err != nil {
-		return "The source verification intent could not be validated.", false
+		return nil, nil, nil, "The source verification intent could not be validated."
 	}
 	var recovery *task.VerificationIntent
 	if previousIntent != nil {
 		recovery = s.verificationRuntimeRecoveryProof(ctx, q, d, previousIntent, assessment)
 		if recovery == nil {
-			return "A separate verifier recovery is not authorized.", false
+			return nil, nil, nil, "A separate verifier recovery is not authorized."
 		}
-	} else if !task.VerificationSourceChecksPassed(sourceDetail) {
-		return "Required project checks have not passed for this source.", false
+	} else if !task.VerificationSourceSettled(sourceDetail) {
+		return nil, nil, nil, "Required project checks have not passed for this source."
 	}
+	// The original owner authorization is part of eligibility, not admission
+	// latency: no retry can create it. Keep it inside this one preflight so the
+	// deferred sweep and the review path agree on what is permanently refused.
 	repository, ok := s.projectStudioRepo.(db.InboxRequestRepository)
 	if !ok {
-		return "Source verification request storage is unavailable.", false
+		return nil, nil, nil, "Source verification request storage is unavailable."
 	}
 	requests, err := repository.ListInboxRequests(ctx, d.SourceRoomID)
 	if err != nil {
-		return "The source verification authorization could not be read.", false
+		return nil, nil, nil, "The source verification authorization could not be read."
 	}
 	var origin *db.InboxRequest
 	for i := range requests {
@@ -90,7 +97,17 @@ func (s *Server) startVerificationFollowup(ctx context.Context, q db.InboxReques
 		}
 	}
 	if origin == nil {
-		return "The original source verification authorization is unavailable.", false
+		return nil, nil, nil, "The original source verification authorization is unavailable."
+	}
+	return sourceDetail, recovery, origin, ""
+}
+
+// This is one supplemental read-only verification for an already tested commit,
+// not a reset or extension of the implementation correction budget.
+func (s *Server) startVerificationFollowup(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, assessment inboxReviewEvaluation) (string, bool) {
+	sourceDetail, recovery, origin, refusal := s.verificationAdmission(ctx, q, d, assessment)
+	if sourceDetail == nil {
+		return refusal, false
 	}
 	proof := task.VerificationIntent{IsolatedWorkspace: true, SourceAttemptID: sourceDetail.LatestAttempt.ID, SourceCommit: d.CommitSHA, InstructionsHash: task.LaunchInstructionsHash(d.Instructions), OwnerID: q.OwnerID, RoomID: q.RoomID, SourceRequestID: origin.RequestID, AssessmentRequestID: q.RequestID, SourceVerificationHash: task.VerificationSummaryHash(task.AttemptVerificationEvidence(sourceDetail).Current)}
 	if recovery != nil {

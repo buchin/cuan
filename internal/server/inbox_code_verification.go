@@ -14,7 +14,7 @@ import (
 // the native source checks/identity instead of asking a model to choose a role.
 func (s *Server) inboxCodeVerificationHandoff(ctx context.Context, q db.InboxRequest) (string, bool) {
 	d := s.inboxReviewedTask(ctx, q)
-	if d == nil || d.ResultKind != "implementation" || !releaseObjectID.MatchString(d.CommitSHA) || !task.ProjectChecksPassed(d) || !inboxReviewExecutionSucceeded(d) || inboxReportEvidence(d).Provenance != "current_attempt_report" || !s.independentCodeReviewMissing(ctx, d) || db.InboxRetryNeedsReconciliation(q) || isCustomerReplyDelivery(q, d) {
+	if d == nil || d.ResultKind != "implementation" || !releaseObjectID.MatchString(d.CommitSHA) || !task.ProjectChecksSettled(d) || !inboxReviewExecutionSucceeded(d) || inboxReportEvidence(d).Provenance != "current_attempt_report" || !s.independentCodeReviewMissing(ctx, d) || db.InboxRetryNeedsReconciliation(q) || isCustomerReplyDelivery(q, d) {
 		return "", false
 	}
 	if changed, err := s.inboxReviewOwnerContextChanged(ctx, q); changed || err != nil {
@@ -129,7 +129,7 @@ func (s *Server) requireIndependentCodeReview(ctx context.Context, d *task.TaskD
 	accountMissing := d != nil && task.IsAccountOutcome(&d.Task) && !s.accountOutcomeIndependentlyVerified(ctx, d)
 	// An unclassified revision must never silently become another writable dev
 	// attempt. For a natively tested source, inspect it before deciding a fix.
-	unclassified := assessment.Decision == "revise" && assessment.RemainingWork == "" && assessment.SourceReview != "revise" && assessment.RequestedOutcome != "needs_input" && assessment.ManagerAction != "wait" && assessment.ManagerAction != "needs_owner" && d != nil && d.ResultKind == "implementation" && task.ProjectChecksPassed(d)
+	unclassified := assessment.Decision == "revise" && assessment.RemainingWork == "" && assessment.SourceReview != "revise" && assessment.RequestedOutcome != "needs_input" && assessment.ManagerAction != "wait" && assessment.ManagerAction != "needs_owner" && d != nil && d.ResultKind == "implementation" && task.ProjectChecksSettled(d)
 	if (assessment.Decision != "pass" && !unclassified) || !inboxReviewExecutionSucceeded(d) || (!accountMissing && !s.independentCodeReviewMissing(ctx, d)) {
 		return assessment
 	}
