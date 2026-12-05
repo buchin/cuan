@@ -125,6 +125,7 @@ Configured in `~/.gemini/antigravity-cli/mcp_config.json`:
 - `update_task_status`: Update status, summary, and verification evidence
 - `list_tasks`, `get_task`, `create_task_draft`: Task board management (`list_tasks` returns compact summaries by default with `limit`/`offset`/`has_more`/`next_offset`/`total_count` paging; `get_task` returns bounded details with `status` and `latest_attempt.status`; both accept `full: true` for uncompacted payloads)
 - `list_inbox_conversations`, `get_inbox_messages`: Conversation inspection
+- `search_inbox`: Read-only free-text search across rooms and messages (`q` 2–200 chars, `offset` for paging). Reuses `GET /api/v1/search` (the Universal Search `conversations` group) to match room title, contact name/email and the latest matching message, returning `room_id`, `title`, `snippet`, deep-link `url` and `has_more` instead of paging through `list_inbox_conversations` room by room
 - `list_projects`, `get_project`: Project repositories
 - `get_project_deployment_config`, `update_project_deployment_config`: Declarative project deployment configuration (auto_deploy, deploy_branch, deploy_script)
 - `inspect_git_status`, `inspect_git_log`, `inspect_git_diff`, `inspect_git_branches`: Read-only git tools
