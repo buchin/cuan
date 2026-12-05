@@ -363,3 +363,57 @@ func TestParkedReviewTaskDoesNotStarveProjectCodeLanePostgres(t *testing.T) {
 		t.Fatalf("claimed %s want %s", claimed.ID, queuedAttemptID)
 	}
 }
+
+// A dead runner leaves its attempt marked running with an expired lease. That
+// zombie attempt must not hold the project's code lane: the queued task must be
+// claimable immediately instead of waiting for the reaper to fail the attempt.
+func TestExpiredRunningAttemptDoesNotHoldCodeLanePostgres(t *testing.T) {
+	dsn := envTestDSN(t)
+	db := laneLockDB(t, dsn)
+	defer db.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	project := "lane-lock-dead-runner"
+
+	if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,repo_url) VALUES($1,'Lane fixture','')`, project); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM projects WHERE id=$1`, project) })
+
+	ts := task.NewDBStore(db)
+
+	// A code task whose runner died: attempt still marked running, but its lease
+	// already expired.
+	dead := &task.Task{ID: project + "-dead", ProjectID: project, Title: "Abandoned implementation", Instructions: "Implement approved fixture", Status: task.TaskStatusDoing, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now, UpdatedAt: now}
+	if err := ts.CreateTask(ctx, dead); err != nil {
+		t.Fatal(err)
+	}
+	expired := now.Add(-5 * time.Minute)
+	if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: dead.ID + "-attempt", TaskID: dead.ID, AgentName: "agy", RunnerID: "dead-runner", Status: task.AttemptStatusRunning, AttemptNumber: 1, LeaseExpiresAt: &expired, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	queued := &task.Task{ID: project + "-queued", ProjectID: project, Title: "Fix frontend bug", Instructions: "Implement approved fixture", Status: task.TaskStatusQueued, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now.Add(time.Minute), UpdatedAt: now.Add(time.Minute)}
+	if err := ts.CreateTask(ctx, queued); err != nil {
+		t.Fatal(err)
+	}
+	queuedAttemptID := queued.ID + "-attempt"
+	if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: queuedAttemptID, TaskID: queued.ID, AgentName: "agy", Status: task.AttemptStatusQueued, AttemptNumber: 1, CreatedAt: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+
+	rs := NewDBStore(db)
+	if err := rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "dead-lane-runner", Name: "dead-lane-runner", Status: StatusIdle}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, claimedTask, err := rs.ClaimNextQueuedAttempt(ctx, "dead-lane-runner", time.Minute, []string{task.ExecutionCategoryCode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed == nil || claimedTask == nil {
+		t.Fatal("a running attempt with an expired lease must not block the project's queued code task")
+	}
+	if claimed.ID != queuedAttemptID {
+		t.Fatalf("claimed %s want %s", claimed.ID, queuedAttemptID)
+	}
+}
