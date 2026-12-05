@@ -561,21 +561,34 @@ func isAutoApplyMergeConflict(completeNote string) bool {
 		strings.Contains(lower, "status 405")
 }
 
+// continuationPayloadPosted reports whether this exact continuation evidence is
+// already in the room. A continuation card points at one attempt and one saved
+// assessment, so dedupe is scoped to that attempt: the room renderer already
+// dismisses a plan whose AttemptID is not the current one, and such a historical
+// card must never suppress the card for the current failure. Otherwise a task
+// that fails again after an earlier card was posted can never tell the owner it
+// is blocked, and the room resolves nothing. The attempt-less external
+// notification dedupes on identical text because it carries no attempt id.
+func continuationPayloadPosted(messages []db.ProjectMessage, content, attemptID string) bool {
+	for _, m := range messages {
+		if m.AuthorType != "agent" {
+			continue
+		}
+		if content != "" && m.Content == content {
+			return true
+		}
+		if attemptID != "" && strings.Contains(m.Content, attemptID) &&
+			(strings.Contains(m.Content, "```cuan-approval") || strings.Contains(m.Content, "Tandai Tuntas")) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.TaskDetailResponse, requestID string, assessment inboxReviewEvaluation) {
-	// Deduplicate: check if an action card or notification for this attempt has already been posted to the room
 	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, detail.SourceRoomID)
 	if err != nil {
 		return
-	}
-
-	if detail.LatestAttempt != nil {
-		for _, m := range messages {
-			if (strings.Contains(m.Content, "```cuan-approval") || strings.Contains(m.Content, "Tandai Tuntas")) &&
-				(strings.Contains(m.Content, detail.LatestAttempt.ID) || strings.Contains(m.Content, detail.ID)) {
-				// Already posted an action card or notification for this attempt/task
-				return
-			}
-		}
 	}
 
 	// 1. If blocked by external work (e.g. cuan-landing without VPS deployment, GitHub PR merge needed),
@@ -591,6 +604,9 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		}
 		content := fmt.Sprintf("%s\n\nPerubahan kode telah siap di GitHub/repositori. Anda dapat menandai tugas ini selesai jika deployment dilakukan terpisah, atau memeriksa konfigurasi deployment proyek:\n\n• [Tandai Tuntas](/tasks/%s)\n• [Pengaturan Proyek](/projects/%s/settings)",
 			finding, detail.ID, detail.ProjectID)
+		if continuationPayloadPosted(messages, content, "") {
+			return
+		}
 		msg := &db.ProjectMessage{
 			ID:         db.GenerateUUID(),
 			RoomID:     detail.SourceRoomID,
@@ -637,14 +653,12 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		content = fmt.Sprintf("%s\n\n[View work](/tasks/%s)", finding, detail.ID)
 	}
 
-	for _, m := range messages {
-		if m.AuthorType != "agent" {
-			continue
-		}
-		if strings.Contains(m.Content, "/tasks/"+detail.ID) &&
-			(m.Content == content || strings.Contains(m.Content, "```cuan-approval") || strings.Contains(m.Content, "Tandai Tuntas")) {
-			return
-		}
+	attemptID := ""
+	if detail.LatestAttempt != nil {
+		attemptID = detail.LatestAttempt.ID
+	}
+	if continuationPayloadPosted(messages, content, attemptID) {
+		return
 	}
 
 	msg := &db.ProjectMessage{

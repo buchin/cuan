@@ -1503,3 +1503,129 @@ func TestSanitizePostPublicationCompleteNote(t *testing.T) {
 		t.Fatalf("expected valid verification details to be preserved, got: %q", cleaned)
 	}
 }
+
+// A task that becomes blocked again after a later failure must still get its
+// 1-click continuation card. The card is bound to the current attempt; the room
+// renderer already dismisses a plan whose AttemptID is not the latest one, so
+// treating a historical card as "owner already notified" strands the task with
+// no actionable next step.
+func TestProactiveWatchdogPostsContinuationCardForNewAttemptAfterEarlierCard(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+	now := time.Now().UTC()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_reblock", Title: "Reblock room"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	req := db.InboxRequest{RequestID: "req-reblock-1", RoomID: room.ID, MessageID: "msg-reblock-1", OwnerID: "owner_reblock", State: "completed", CreatedAt: now}
+	if _, _, err := repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{ID: req.MessageID, RoomID: room.ID, AuthorType: "user", Content: "Tolong perbaiki", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	taskItem := &task.Task{
+		ID:                "msg_reblock",
+		ProjectID:         room.ProjectID,
+		SourceRoomID:      room.ID,
+		SourceMessageID:   req.MessageID,
+		Title:             "Reblock",
+		Instructions:      "Cuan managed delegation v1.\nPerbaiki semuanya.",
+		Status:            task.TaskStatusBlocked,
+		ExecutionCategory: task.ExecutionCategoryCode,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := taskStore.CreateTask(ctx, taskItem); err != nil {
+		t.Fatal(err)
+	}
+
+	var attempts []*task.TaskAttempt
+	for i := 1; i <= 4; i++ {
+		code := 1
+		a := &task.TaskAttempt{
+			ID:            fmt.Sprintf("att_reblock_%d", i),
+			TaskID:        taskItem.ID,
+			AttemptNumber: i,
+			Status:        task.AttemptStatusFailed,
+			ExitCode:      &code,
+			ErrorMessage:  "Project verification failed",
+			CreatedAt:     now.Add(time.Duration(i) * time.Minute),
+		}
+		if err := taskStore.CreateAttempt(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		attempts = append(attempts, a)
+	}
+
+	// A card for the first attempt is stale evidence; the renderer drops it
+	// because it no longer matches the latest attempt.
+	if err := repo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     room.ID,
+		AuthorType: "agent",
+		AuthorID:   "agent_cuan",
+		Content:    "Lanjutkan perbaikan.\n\n```cuan-approval\n{\"continuation\":{\"task_id\":\"msg_reblock\",\"attempt_id\":\"att_reblock_1\",\"assessment_request_id\":\"req-old\",\"revision\":\"lama\"}}\n```\n\n[View work](/tasks/msg_reblock)",
+		CreatedAt:  now.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	assessment := reviewAssessmentRecord{
+		RequestID:        "req-reblock-current",
+		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
+		Assessment: inboxReviewEvaluation{
+			Decision:      "revise",
+			RemainingWork: "implementation",
+			Finding:       "Verifikasi gagal.",
+			Explanation:   "Perbaiki tes.",
+			Revision:      "Perbaiki tes yang gagal.",
+			ManagerAction: "replan",
+			ManagerReason: "Gagal verifikasi",
+		},
+	}
+	raw, _ := json.Marshal(assessment)
+	latest := attempts[len(attempts)-1].ID
+	if err := taskStore.CreateActivity(ctx, &task.TaskActivity{
+		ID:           "act-reblock-assessment",
+		TaskID:       taskItem.ID,
+		AttemptID:    &latest,
+		ActivityType: reviewAssessmentActivity,
+		Author:       "coordinator",
+		Message:      string(raw),
+		CreatedAt:    now.Add(10 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	srv.orchestrateBlockedInboxTasks(ctx)
+
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current *db.ProjectMessage
+	for i := range messages {
+		if messages[i].AuthorType == "agent" && strings.Contains(messages[i].Content, "```cuan-approval") && strings.Contains(messages[i].Content, latest) {
+			current = &messages[i]
+		}
+	}
+	if current == nil {
+		t.Fatalf("expected a continuation card for the current attempt %s, got %d messages", latest, len(messages))
+	}
+	if !strings.Contains(current.Content, "Perbaiki tes yang gagal.") {
+		t.Fatalf("expected the card to carry the latest revision, got: %s", current.Content)
+	}
+
+	// A repeated watchdog cycle must not repost the same card.
+	srv.orchestrateBlockedInboxTasks(ctx)
+	after, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(messages) {
+		t.Fatalf("expected one card per attempt, got %d messages before and %d after", len(messages), len(after))
+	}
+}
