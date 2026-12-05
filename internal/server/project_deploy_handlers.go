@@ -1392,10 +1392,23 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 	}
 
 	if !isBuilding {
-		go s.runProjectDeploymentPipeline(depID, proj.ID, repoDir, proj, branch, commitSHA)
+		s.startDeployPipeline(func() {
+			s.runProjectDeploymentPipeline(depID, proj.ID, repoDir, proj, branch, commitSHA)
+		})
 	}
 
 	return dep, true, nil
+}
+
+// startDeployPipeline runs one deployment pipeline. Production starts it in the
+// background so enqueue stays fast; tests inject an inline starter so the work
+// cannot outlive the fixture whose repository it operates on.
+func (s *Server) startDeployPipeline(run func()) {
+	if s.deployPipelineStarter != nil {
+		s.deployPipelineStarter(run)
+		return
+	}
+	go run()
 }
 
 // processNextQueuedDeployment claims and begins the next queued deployment job in the project's lane.
@@ -1423,7 +1436,9 @@ func (s *Server) processNextQueuedDeployment(projectID, repoDir string, proj *pr
 	}
 	_ = s.projectDeploymentRepo.Update(ctx, next)
 
-	go s.runProjectDeploymentPipeline(next.ID, projectID, repoDir, proj, next.Branch, next.CommitSHA)
+	s.startDeployPipeline(func() {
+		s.runProjectDeploymentPipeline(next.ID, projectID, repoDir, proj, next.Branch, next.CommitSHA)
+	})
 }
 
 type deployBuildOutputWriter struct {

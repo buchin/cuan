@@ -53,6 +53,8 @@ type Server struct {
 	deployCancels                 sync.Map
 	deployEnqueueLocks            sync.Map
 	deployWatchLastErr            sync.Map
+	deployWatchRetryLogged        sync.Map
+	deployPipelineStarter         func(func())
 	scopeAuditNext                atomic.Int64
 	inboxDeliveryDiagnosticNext   atomic.Int64
 	inboxLegacyAuditNext          atomic.Int64
