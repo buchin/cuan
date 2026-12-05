@@ -938,6 +938,56 @@ func (s *Server) codeTaskRequiresVerifiedPublication(ctx context.Context, detail
 	return strings.TrimSpace(proj.RepoURL) != ""
 }
 
+// reconcileTaskToDone approves a reconciled task without leaving it stranded.
+//
+// The task service only allows approval from review, so a reconciler that has
+// completion evidence promotes the task to review first. When the service
+// refuses the approval (no successful result, missing note, incomplete
+// criteria) every previous caller discarded the error and left the task in
+// review. Nothing was evaluating it, so the next cycle promoted it again and the
+// task flipped blocked <-> review every five minutes (production
+// msg_c848687d), guaranteeing neither state could ever resolve. Restore the
+// honest previous state and record the refusal instead.
+func (s *Server) reconcileTaskToDone(ctx context.Context, detail *task.TaskDetailResponse, req task.UpdateTaskRequest, reason string) (*task.Task, bool) {
+	if detail == nil || s.taskSvc == nil {
+		return nil, false
+	}
+	original := detail.Status
+	if detail.Status != task.TaskStatusReview {
+		reviewStatus := task.TaskStatusReview
+		if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{
+			Status:       &reviewStatus,
+			DoDChecklist: req.DoDChecklist,
+		}); err != nil {
+			log.Printf("[Watchdog AI Orchestrator] Could not promote task %s for completion: %v", detail.ID, err)
+			return nil, false
+		}
+		detail.Status = task.TaskStatusReview
+	}
+	doneStatus := task.TaskStatusDone
+	req.Status = &doneStatus
+	updated, err := s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", req)
+	if err == nil && updated != nil {
+		log.Printf("[Watchdog AI Orchestrator] Autonomously reconciled task %s -> DONE (%s)", detail.ID, reason)
+		detail.Task = *updated
+		return updated, true
+	}
+	if err != nil {
+		log.Printf("[Watchdog AI Orchestrator] Reconciler could not complete task %s: %v", detail.ID, err)
+	} else {
+		log.Printf("[Watchdog AI Orchestrator] Reconciler could not complete task %s: no task was returned", detail.ID)
+	}
+	if original != task.TaskStatusReview {
+		restore := original
+		if _, restoreErr := s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{Status: &restore}); restoreErr != nil {
+			log.Printf("[Watchdog AI Orchestrator] Could not restore task %s to %s: %v", detail.ID, restore, restoreErr)
+		} else {
+			detail.Status = restore
+		}
+	}
+	return nil, false
+}
+
 // reconcileVerifiedPublicationTasks scans tasks in status 'review' or 'blocked'
 // and checks if their applied or result commit is already verified and contained
 // in the running live release. If so, it autonomously transitions the task to 'done',
@@ -1067,16 +1117,6 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 						Completed: true,
 					}
 				}
-				if detail.Status != task.TaskStatusReview {
-					reviewStatus := task.TaskStatusReview
-					_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{
-						Status:       &reviewStatus,
-						DoDChecklist: &completedDoD,
-					})
-					detail.Status = task.TaskStatusReview
-				}
-
-				doneStatus := task.TaskStatusDone
 				note := sanitizePostPublicationCompleteNote(detail.CompleteNote)
 				// A task that published nothing (read-only/ops, no commit) is
 				// finished by its report, not by a release. Never claim a live
@@ -1105,16 +1145,12 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 					}
 				}
 
-				updated, err := s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{
-					Status:       &doneStatus,
+				updated, ok := s.reconcileTaskToDone(ctx, detail, task.UpdateTaskRequest{
 					Summary:      &summary,
 					CompleteNote: &note,
 					DoDChecklist: &completedDoD,
-				})
-				if err == nil && updated != nil {
-					log.Printf("[Watchdog AI Orchestrator] Autonomously reconciled verified task %s -> DONE (commit: %s)",
-						detail.ID, verifiedCommit)
-					detail.Task = *updated
+				}, "verified commit "+verifiedCommit)
+				if ok {
 					_ = s.PostTaskCompletionMessage(ctx, updated)
 					s.DispatchTaskCompletedPush(ctx, updated)
 					if detail.SourceRoomID != "" {
@@ -1164,25 +1200,14 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 					Completed: true,
 				}
 			}
-			if detail.Status != task.TaskStatusReview {
-				reviewStatus := task.TaskStatusReview
-				_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{
-					Status:       &reviewStatus,
-					DoDChecklist: &completedDoD,
-				})
-			}
-			doneStatus := task.TaskStatusDone
 			summary := strings.TrimSpace(detail.Summary)
 			note := detail.CompleteNote
-			updated, err := s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{
-				Status:       &doneStatus,
+			updated, ok := s.reconcileTaskToDone(ctx, detail, task.UpdateTaskRequest{
 				Summary:      &summary,
 				CompleteNote: &note,
 				DoDChecklist: &completedDoD,
-			})
-			if err == nil && updated != nil {
-				log.Printf("[Watchdog AI Orchestrator] Autonomously reconciled completed audit task %s -> DONE", detail.ID)
-				detail.Task = *updated
+			}, "completed audit report")
+			if ok {
 				_ = s.PostTaskCompletionMessage(ctx, updated)
 				s.DispatchTaskCompletedPush(ctx, updated)
 				if detail.SourceRoomID != "" {

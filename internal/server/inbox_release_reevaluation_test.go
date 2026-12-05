@@ -103,6 +103,34 @@ func TestClassifyInboxRecoveryCause(t *testing.T) {
 			retryOK: true,
 		},
 		{
+			name: "read-only workspace scope fault is the platform's fault",
+			detail: &task.TaskDetailResponse{
+				Task: task.Task{ID: "t5r", Status: task.TaskStatusBlocked},
+				LatestAttempt: &task.TaskAttempt{
+					ID:           "a5r",
+					Status:       task.AttemptStatusFailed,
+					ErrorMessage: "Read-only scope verification failed: repository state changed or could not be verified. Preserve existing work; do not repair unrelated tests or publish changes.",
+					ExitCode:     exit(1),
+				},
+			},
+			want:    recoveryCauseInterruption,
+			retryOK: true,
+		},
+		{
+			name: "read-only snapshot preparation fault is the platform's fault",
+			detail: &task.TaskDetailResponse{
+				Task: task.Task{ID: "t5s", Status: task.TaskStatusBlocked},
+				LatestAttempt: &task.TaskAttempt{
+					ID:           "a5s",
+					Status:       task.AttemptStatusFailed,
+					ErrorMessage: "read-only audit snapshot could not be prepared: saved verification snapshot changed or could not be verified; existing files were preserved",
+					ExitCode:     exit(1),
+				},
+			},
+			want:    recoveryCauseInterruption,
+			retryOK: true,
+		},
+		{
 			name: "provider transport failure is the platform's fault",
 			detail: &task.TaskDetailResponse{
 				Task: task.Task{ID: "t6", Status: task.TaskStatusBlocked},

@@ -106,7 +106,7 @@ func (s *Server) classifyInboxRecoveryCause(ctx context.Context, d *task.TaskDet
 	// Reuse the runner's own infrastructure-fault classification instead of
 	// re-deriving it: 'interrupted', exit 137/143, lease expiry and heartbeat
 	// loss are all the platform's fault, not the code's.
-	if a.Status == task.AttemptStatusInterrupted || task.TransportStoppedVerification(a) || attemptIsInfraFault(a) {
+	if a.Status == task.AttemptStatusInterrupted || task.TransportStoppedVerification(a) || task.ReadOnlyScopeStoppedVerification(a) || attemptIsInfraFault(a) {
 		return recoveryCauseInterruption
 	}
 	if assessment, found := reviewAssessment(d, ""); found && pendingPublicationFromAssessment(assessment) {

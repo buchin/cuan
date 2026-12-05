@@ -1055,6 +1055,64 @@ func TestReconcileVerifiedPublicationTasks(t *testing.T) {
 // be marked done by the watchdog on a repo-backed auto-deploy project. The old
 // DoD-only branch wrote "diverifikasi aktif pada rilis live (verified)" and set
 // status=done even with an empty CommitSHA - a fabricated deployment receipt.
+// A reconciler that promotes a task to review and then cannot approve it must
+// restore the honest state. The task service requires review -> done, so a task
+// whose latest attempt failed and which has no successful result can never be
+// approved; leaving it in review made the watchdog promote it again on every
+// cycle. Production msg_c848687d flipped blocked <-> review every five minutes
+// for hours.
+func TestReconcileVerifiedPublicationTasksRestoresBlockedWhenApprovalRefused(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_cuan", Title: "Audit room"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	audit := &task.Task{
+		ID:                "task_audit_refused",
+		ProjectID:         room.ProjectID,
+		SourceRoomID:      room.ID,
+		Title:             "Verifikasi dan aktivasi akses akun",
+		Status:            task.TaskStatusBlocked,
+		ExecutionCategory: task.ExecutionCategoryOps,
+		Summary:           "Akun sudah diperiksa dan hasilnya dicatat.",
+		CompleteNote:      "Pemeriksaan selesai; bukti tersimpan dan tidak ada perubahan repositori.",
+		DoDChecklist:      []task.DoDItem{{ID: "dod_1", Text: "Periksa akses akun", Completed: false}},
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := taskStore.CreateTask(ctx, audit); err != nil {
+		t.Fatal(err)
+	}
+	one := 1
+	attempt := &task.TaskAttempt{
+		ID:           "att_audit_refused",
+		TaskID:       audit.ID,
+		Status:       task.AttemptStatusFailed,
+		ExitCode:     &one,
+		ErrorMessage: "read-only audit snapshot could not be prepared: saved verification snapshot changed or could not be verified; existing files were preserved",
+		CreatedAt:    now,
+	}
+	if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	srv.reconcileVerifiedPublicationTasks(ctx)
+
+	updated, err := taskStore.GetTask(ctx, audit.ID)
+	if err != nil || updated == nil {
+		t.Fatalf("failed to get audit task: %v", err)
+	}
+	if updated.Status != task.TaskStatusBlocked {
+		t.Fatalf("a refused approval must restore the honest state, got %q", updated.Status)
+	}
+}
+
 func TestProactiveWatchdogDoesNotCompleteAutoDeployCodeTaskWithoutCommit(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
