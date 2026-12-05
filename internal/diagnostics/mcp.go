@@ -463,6 +463,24 @@ var nativeMCPTools = []mcpToolDefinition{
 		},
 	},
 	{
+		Name:        "search_inbox",
+		Description: "Search inbox rooms and messages by free text (read-only). Uses the same /api/v1/search path as Universal Search to match room title, contact name/email and the latest matching message across rooms. Returns room_id, title, snippet, deep-link url, and page metadata (query, offset, has_more). Query must be 2–200 characters.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"q": map[string]any{
+					"type":        "string",
+					"description": "Free-text search, 2–200 characters",
+				},
+				"offset": map[string]any{
+					"type":        "integer",
+					"description": "Number of results to skip for pagination (default: 0, max: 1000; page size 5)",
+				},
+			},
+			"required": []string{"q"},
+		},
+	},
+	{
 		Name:        "delete_inbox_message",
 		Description: "Delete an inbox or conversation message by its message ID (UUID).",
 		InputSchema: map[string]any{
@@ -1319,6 +1337,18 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 				offset = int(rawOffset)
 			}
 			toolResult, toolErr = ListInboxConversationsWithOptions(ctx, projectID, limit, offset)
+		case "search_inbox":
+			q, _ := callParams.Arguments["q"].(string)
+			offset := 0
+			if rawOffset, ok := callParams.Arguments["offset"].(float64); ok {
+				offset = int(rawOffset)
+			}
+			client := GetCuanClient()
+			if client == nil || !client.IsConfigured() {
+				toolErr = fmt.Errorf("Cuan connection not configured")
+			} else {
+				toolResult, toolErr = client.SearchInbox(ctx, q, offset)
+			}
 		case "get_inbox_messages":
 			roomID, _ := callParams.Arguments["room_id"].(string)
 			limit := 30

@@ -10,8 +10,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/mcp"
@@ -512,6 +514,94 @@ func (c *CuanClient) DeleteMessage(ctx context.Context, messageID string) (map[s
 		return map[string]any{"ok": true, "deleted": true, "id": messageID}, nil
 	}
 	return result, nil
+}
+
+// InboxSearchItem is one inbox room returned from the universal search
+// conversations group. HasMore mirrors the group's page boundary so a caller
+// can page without a second request.
+type InboxSearchItem struct {
+	RoomID  string `json:"room_id"`
+	Title   string `json:"title"`
+	Snippet string `json:"snippet"`
+	URL     string `json:"url"`
+	HasMore bool   `json:"has_more"`
+}
+
+// InboxSearchPage is the bounded conversations group of GET /api/v1/search.
+type InboxSearchPage struct {
+	Query   string            `json:"query"`
+	Offset  int               `json:"offset"`
+	Items   []InboxSearchItem `json:"items"`
+	HasMore bool              `json:"has_more"`
+}
+
+const (
+	minInboxSearchRunes  = 2
+	maxInboxSearchRunes  = 200
+	maxInboxSearchOffset = 1000
+)
+
+// SearchInbox reads the conversations group of the existing universal search
+// endpoint. It adds no SQL path; the server owns matching room titles, contact
+// identity and the latest matching message.
+func (c *CuanClient) SearchInbox(ctx context.Context, q string, offset int) (*InboxSearchPage, error) {
+	q = strings.TrimSpace(q)
+	if n := utf8.RuneCountInString(q); n < minInboxSearchRunes || n > maxInboxSearchRunes {
+		return nil, fmt.Errorf("search query must be %d–%d characters", minInboxSearchRunes, maxInboxSearchRunes)
+	}
+	if offset < 0 || offset > maxInboxSearchOffset {
+		return nil, fmt.Errorf("offset must be between 0 and %d", maxInboxSearchOffset)
+	}
+
+	endpoint := "/api/v1/search?q=" + url.QueryEscape(q) + "&offset=" + strconv.Itoa(offset)
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("search inbox: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("search inbox failed (status %d): %s", resp.StatusCode, string(bodyBytes))
+	}
+
+	var data struct {
+		Groups []struct {
+			Kind    string `json:"kind"`
+			Error   string `json:"error"`
+			HasMore bool   `json:"has_more"`
+			Items   []struct {
+				ID      string `json:"id"`
+				Title   string `json:"title"`
+				Snippet string `json:"snippet"`
+				URL     string `json:"url"`
+			} `json:"items"`
+		} `json:"groups"`
+	}
+	if err := json.Unmarshal(bodyBytes, &data); err != nil {
+		return nil, fmt.Errorf("unmarshal inbox search: %w", err)
+	}
+
+	page := &InboxSearchPage{Query: q, Offset: offset, Items: []InboxSearchItem{}}
+	for _, group := range data.Groups {
+		if group.Kind != "conversations" {
+			continue
+		}
+		if group.Error != "" {
+			return nil, fmt.Errorf("search inbox failed: %s", group.Error)
+		}
+		page.HasMore = group.HasMore
+		for _, item := range group.Items {
+			page.Items = append(page.Items, InboxSearchItem{
+				RoomID:  item.ID,
+				Title:   item.Title,
+				Snippet: item.Snippet,
+				URL:     item.URL,
+				HasMore: group.HasMore,
+			})
+		}
+	}
+	return page, nil
 }
 
 // ConversationListPage represents a paginated list of inbox conversations.
