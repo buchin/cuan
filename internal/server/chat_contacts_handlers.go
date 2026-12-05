@@ -561,6 +561,14 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			contacts[i].UnreadCount = 1
 		}
 	}
+	// Global unread across every tab, so the sidebar badge stays stable while the
+	// active tab only loads its own page.
+	unreadTotal := 0
+	for _, c := range contacts {
+		if c.UnreadCount > 0 {
+			unreadTotal++
+		}
+	}
 	// Tab classification + filtering (mirrors web conversationWorkflowTab, minus the
 	// release-substage override which is frontend-cached and not available here).
 	tabFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tab")))
@@ -643,7 +651,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	// UI consumers need one representation, not a duplicate compatibility alias.
 	// Keep the legacy envelope for existing CLI/integration consumers.
 	if r.URL.Query().Get("view") == "list" {
-		payload := map[string]any{"contacts": contacts, "total": total, "tab_counts": tabCounts}
+		payload := map[string]any{"contacts": contacts, "total": total, "tab_counts": tabCounts, "unread_total": unreadTotal}
 		if filteredProjectID != "" {
 			payload["filtered_project_id"] = filteredProjectID
 		}
@@ -655,6 +663,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		"conversations": contacts,
 		"total":         len(contacts),
 		"tab_counts":    tabCounts,
+		"unread_total":  unreadTotal,
 	}
 	if filteredProjectID != "" {
 		payload["filtered_project_id"] = filteredProjectID

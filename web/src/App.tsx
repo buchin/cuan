@@ -19,7 +19,6 @@ import { getRoomActiveSubstage } from './features/inbox/task-substage'
 import { readInboxContactsCache, writeInboxContactsCache } from './features/inbox/contacts-cache'
 import { Project, Task, CreateTaskRequest, ProjectType } from './api/types'
 import { useMediaQuery } from './hooks/useMediaQuery'
-import { useArchivedItems } from './hooks/useArchivedItems'
 import { Loader2 } from 'lucide-react'
 
 // Code-splitting via dynamic imports for heavy routes and dialogs
@@ -316,26 +315,9 @@ export function App() {
       setContactsLoading(true)
     }
   }, [user?.id])
-  const conversationArchive = useArchivedItems('conversation')
-  const inboxUnread = useMemo(() => {
-    return contacts.filter((contact) => {
-      if (contact.has_messages === false || contact.resolved || contact.only_system_notices) return false
-      const id = contact.conversation_id || contact.id
-      let count = conversationArchive.unreadCount(
-        id,
-        Number(contact.unread_count) || 0,
-        contact.last_message_at || contact.updated_at,
-      )
-      if (count > 0 && contact.conversation_id && contact.id && contact.conversation_id !== contact.id) {
-        count = conversationArchive.unreadCount(
-          contact.id,
-          count,
-          contact.last_message_at || contact.updated_at,
-        )
-      }
-      return count > 0
-    }).length
-  }, [contacts, conversationArchive])
+  // Global unread comes from the server (stable across tab switches); the tab
+  // page only carries its own subset, which previously made this badge flicker.
+  const [inboxUnread, setInboxUnread] = useState(0)
   useEffect(() => {
     if (rootSegment === 'team')
       navigate('/settings/team' + location.search, { replace: true })
@@ -460,8 +442,9 @@ export function App() {
   const refreshContacts = useCallback(async (tabOverride?: string) => {
     const tab = tabOverride || contactTabRef.current
     try {
-      const { contacts: list, tabCounts } = await chatApi.listContactsPage({ tab, limit: 50 })
+      const { contacts: list, tabCounts, unreadTotal } = await chatApi.listContactsPage({ tab, limit: 50 })
       if (tabCounts && Object.keys(tabCounts).length) setContactTabCounts(tabCounts)
+      setInboxUnread(unreadTotal)
       setHasMoreContacts(list.length >= 50)
       setContacts(previous => {
         const prevMap = new Map<string, ChatContact>()
@@ -531,6 +514,17 @@ export function App() {
     setHasMoreContacts(false)
     void refreshContacts(contactTab)
   }, [contactTab, isAuthenticated, refreshContacts])
+
+  // Marking a conversation read/archived updates the server unread total; refresh
+  // it so the sidebar badge reflects the change immediately.
+  useEffect(() => {
+    const onPrefs = (event: Event) => {
+      const detail = (event as CustomEvent<{ kind?: string }>).detail
+      if (detail?.kind === 'conversation') void refreshContacts()
+    }
+    window.addEventListener('cuan-item-preferences', onPrefs)
+    return () => window.removeEventListener('cuan-item-preferences', onPrefs)
+  }, [refreshContacts])
 
   useEffect(() => {
     const changed = (e?: Event) => {

@@ -262,7 +262,7 @@ export const chatApi = {
     limit?: number
     offset?: number
     all?: boolean
-  }): Promise<{ contacts: ChatContact[]; total: number; tabCounts: Record<string, number> }> => {
+  }): Promise<{ contacts: ChatContact[]; total: number; tabCounts: Record<string, number>; unreadTotal: number }> => {
     const params = new URLSearchParams({ view: 'list' })
     if (filter?.type && filter.type !== 'all') {
       params.set('type', filter.type)
@@ -289,6 +289,7 @@ export const chatApi = {
       threads?: ChatContact[]
       total?: number
       tab_counts?: Record<string, number>
+      unread_total?: number
     }>(`/api/v1/chat/contacts${query}`)
     const list = res.contacts || res.conversations || res.threads || []
     const contacts = list.map((c) => ({
@@ -305,6 +306,7 @@ export const chatApi = {
       contacts,
       total: typeof res.total === 'number' ? res.total : contacts.length,
       tabCounts: res.tab_counts || {},
+      unreadTotal: typeof res.unread_total === 'number' ? res.unread_total : 0,
     }
   },
   listContacts: async (filter?: {
