@@ -566,8 +566,6 @@ export function ConversationItem(props: ConversationItemProps) {
 
 export type ContactFilterTab = InboxWorkflowTab
 
-type SenderFilter = 'all' | 'agents' | 'customers'
-
 interface InboxSubPanelProps {
   onNewMessage?: () => void
   onNewStudio?: () => void
@@ -628,10 +626,6 @@ export function InboxSubPanel({
 
   const [internalTab, setInternalTab] = useState<ContactFilterTab>(selectedTab)
   const [internalQuery, setInternalQuery] = useState(searchQuery)
-  const [customerSubFilter, setCustomerSubFilter] = useState<'chats' | 'online'>('chats')
-  // Sender is a purpose-built scope, not a fourth workflow tab. It stays out of
-  // the main bar so Diskusi/Dikerjakan/Selesai keep the full mobile width.
-  const [senderFilter, setSenderFilter] = useState<SenderFilter>('all')
 
   const activeTab = onTabChange ? selectedTab : internalTab
   const handleTabClick = (tab: ContactFilterTab) => {
@@ -646,9 +640,6 @@ export function InboxSubPanel({
   }
 
   const customerCount = contacts.filter((c) => c.type === 'customer').length
-  const agentCount = contacts.filter((c) => c.type === 'agent').length
-  const activeCustomerCount = contacts.filter((c) => c.type === 'customer' && c.has_messages !== false).length
-  const onlineVisitorCount = contacts.filter((c) => c.type === 'customer' && c.is_online).length
 
   const [markingAll, setMarkingAll] = useState(false)
   const closeable = contacts.filter(contact => !contact.resolved && resolvableConversation(contact))
@@ -683,12 +674,6 @@ export function InboxSubPanel({
     // Empty visitor sessions have no conversation to discuss yet.
     if (c.type === 'customer' && c.has_messages === false && !c.resolved) return false
     if (conversationWorkflowTab(c) !== activeTab) return false
-    if (senderFilter === 'agents' && c.type !== 'agent') return false
-    if (senderFilter === 'customers') {
-      if (c.type !== 'customer') return false
-      if (customerSubFilter === 'chats' && c.has_messages === false) return false
-      if (customerSubFilter === 'online' && !c.is_online) return false
-    }
     if (query.trim()) {
       const q = query.toLowerCase()
       const matchName = [c.name, c.agent_name]
@@ -756,56 +741,12 @@ export function InboxSubPanel({
       <div className="px-4 pt-3 space-y-2 border-b border-border/40">
         <div className="flex min-w-0 items-center gap-2">
           <ListSearch aria-label={t('Search conversations')} placeholder={t('Search conversations…')} value={query} onChange={event=>handleQueryChange(event.target.value)} />
-          {customerCount > 0 && agentCount > 0 && (
-            <select
-              aria-label={t('Sender filter')}
-              value={senderFilter}
-              onChange={event => setSenderFilter(event.target.value as SenderFilter)}
-              className="h-11 min-h-11 max-w-[6.5rem] shrink-0 bg-transparent text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <option value="all">{t('All')}</option>
-              <option value="agents">{t('Assistant')}</option>
-              <option value="customers">{t('Customers')}</option>
-            </select>
-          )}
         </div>
         <ListTabs aria-label={t('Conversation filters')} className="w-full gap-2 border-b-0">
           <ListTab selected={activeTab==='discussion'} onClick={()=>handleTabClick('discussion')}>{t('Diskusi')}</ListTab>
           <ListTab selected={activeTab==='working'} onClick={()=>handleTabClick('working')}>{t('Dikerjakan')}</ListTab>
           <ListTab selected={activeTab==='done'} onClick={()=>handleTabClick('done')}>{t('Selesai')}</ListTab>
         </ListTabs>
-
-        {/* Customer Sub-Filter (Chats vs Online Visitors) */}
-        {senderFilter === 'customers' && (
-          <div className="flex items-center gap-1 pt-0.5">
-            <button
-              type="button"
-              onClick={() => setCustomerSubFilter('chats')}
-              className={cn(
-                'px-2 py-0.5 rounded text-xs font-medium transition-colors flex items-center gap-1',
-                customerSubFilter === 'chats'
-                  ? 'bg-secondary text-foreground font-semibold'
-                  : 'text-muted-foreground hover:text-foreground bg-transparent'
-              )}
-            >
-              <span>{t('Chats')}</span>
-              <span className="text-xs tabular-nums">({activeCustomerCount})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setCustomerSubFilter('online')}
-              className={cn(
-                'px-2 py-0.5 rounded text-xs font-medium transition-colors flex items-center gap-1',
-                customerSubFilter === 'online'
-                  ? 'bg-emerald-500/15 text-emerald-400 font-semibold'
-                  : 'text-muted-foreground hover:text-foreground bg-transparent'
-              )}
-            >
-              <span>{t('Online')}</span>
-              <span className="text-xs tabular-nums">({onlineVisitorCount})</span>
-            </button>
-          </div>
-        )}
       </div>
 
       {archive.error && <div role="alert" className="px-3 text-xs">{t(archive.error)} <button className="min-h-11 underline" onClick={() => void archive.refresh()}>{t('Try again')}</button></div>}
@@ -827,17 +768,13 @@ export function InboxSubPanel({
             {t(
               query.trim()
                 ? 'No matching conversations.'
-                : senderFilter === 'customers' && customerSubFilter === 'online'
-                ? 'No active online visitors right now.'
-                : senderFilter === 'customers'
-                ? 'No customer conversations yet.'
                 : activeTab === 'working'
                 ? 'Belum ada pekerjaan yang sedang berjalan.'
                 : activeTab === 'done'
                 ? 'Belum ada percakapan selesai.'
                 : 'Belum ada diskusi yang perlu ditangani.'
             )}
-            {!query.trim() && customerCount === 0 && activeTab === 'discussion' && senderFilter === 'all' && (
+            {!query.trim() && customerCount === 0 && activeTab === 'discussion' && (
               <div className="mt-3 space-y-2">
                 <p>{t('Add live chat to your website to receive messages here.')}</p>
                 <Link className="action-secondary inline-flex" to={liveChatSettings}>
