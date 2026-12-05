@@ -797,24 +797,51 @@ export function TaskSessionPage({
       {active || showTerminal || isDedicatedTerminal ? (
         <div className="flex min-h-0 flex-1 flex-col overscroll-contain">
           {!active && (
-            <div className="flex shrink-0 items-center justify-between border-b border-border/60 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground backdrop-blur-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="flex h-2 w-2 shrink-0 rounded-full bg-muted-foreground/50" />
-                <span className="truncate font-medium text-foreground">
-                  {isDedicatedTerminal
-                    ? isStoppedOrCancelled
-                      ? (language === 'id' ? 'Terminal proyek · Sesi dihentikan' : 'Project terminal · Session stopped')
-                      : t('Project terminal · Live with agent')
-                    : pinTerminal
-                      ? (language === 'id' ? 'Terminal disematkan · Sesi berakhir' : 'Terminal pinned · Session ended')
-                      : (language === 'id' ? 'Sesi berakhir' : 'Session ended')}
-                  {attempt?.status && !isDedicatedTerminal ? ` (${attempt.status})` : ''}
-                </span>
-                <span className="hidden sm:inline text-muted-foreground/60">·</span>
-                <span className="hidden sm:inline text-muted-foreground">{t('Terminal output saved')}</span>
+            <div className="flex shrink-0 flex-col gap-1.5 border-b border-border/60 bg-muted/40 px-3 py-2 text-xs text-muted-foreground backdrop-blur-xs sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 items-start gap-2">
+                <span className="mt-1 flex h-2 w-2 shrink-0 rounded-full bg-muted-foreground/50" />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-1.5">
+                    <span className="truncate font-medium text-foreground">
+                      {isDedicatedTerminal
+                        ? isStoppedOrCancelled
+                          ? (language === 'id' ? 'Sesi terminal dihentikan' : 'Terminal session stopped')
+                          : t('Project terminal · Live with agent')
+                        : pinTerminal
+                          ? (language === 'id' ? 'Terminal disematkan · Sesi berakhir' : 'Terminal pinned · Session ended')
+                          : (language === 'id' ? 'Sesi berakhir' : 'Session ended')}
+                      {attempt?.status && !isDedicatedTerminal ? ` (${attempt.status})` : ''}
+                    </span>
+                    <span className="text-muted-foreground/60">·</span>
+                    <span className="text-muted-foreground">
+                      {isDedicatedTerminal && isStoppedOrCancelled
+                        ? (language === 'id' ? 'Output tetap tersimpan — mulai sesi baru atau kembali ke project.' : 'Output is saved — start a new session or return to the project.')
+                        : t('Terminal output saved')}
+                    </span>
+                  </div>
+                  {isDedicatedTerminal && isStoppedOrCancelled && attempt?.error_message && (
+                    <p className="mt-0.5 line-clamp-2 break-words text-[11px] text-muted-foreground/80" title={attempt.error_message}>
+                      {attempt.error_message}
+                    </p>
+                  )}
+                </div>
               </div>
               {isDedicatedTerminal ? (
-                <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0 sm:ml-2">
+                  {isStoppedOrCancelled && (
+                    <Link
+                      to={backURL}
+                      state={backState}
+                      className="action-secondary shrink-0 text-xs py-1 px-2.5 inline-flex items-center gap-1.5"
+                    >
+                      <ArrowLeft className="h-3 w-3" />
+                      <span>
+                        {backURL.startsWith('/projects/')
+                          ? (language === 'id' ? 'Kembali ke project' : 'Back to project')
+                          : (language === 'id' ? 'Kembali' : 'Back')}
+                      </span>
+                    </Link>
+                  )}
                   {targetProjId && (
                     <button
                       type="button"
