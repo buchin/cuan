@@ -413,7 +413,16 @@ export function AppShell({
                 ))}
               </nav>
             )}
-            <PageTitle>
+            <PageTitle
+              className={
+                // The list pane already shows the same title on wide screens
+                // (ListCreateAction), so the global heading is redundant there
+                // and only kept on mobile where the pane header is hidden.
+                currentTab === 'contacts' || (currentTab === 'projects' && !contentHeader)
+                  ? 'min-[1200px]:hidden'
+                  : undefined
+              }
+            >
               {pageTitleIsContent ? pageTitle : t(pageTitle || label || '')}
             </PageTitle>
 
