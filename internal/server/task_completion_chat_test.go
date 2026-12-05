@@ -965,3 +965,111 @@ func TestHasActionableFindingsOrGaps_PartialNegativeAndExpandedInvestigation(t *
 		t.Fatalf("expected ops execution category to be preserved, got %q", plan.ExecutionCategory)
 	}
 }
+
+// A stale approval card from an earlier revise cycle is work in progress, not a
+// completed-task bubble. Treating any message that merely contains an approval
+// block as the completion message suppressed the real completion notice while
+// that card sat inside the last-ten-messages window (production msg_36036dc9
+// reached done with no completion bubble in the room).
+func TestPostTaskCompletionMessage_PostsAfterStaleApprovalCard(t *testing.T) {
+	ctx := context.Background()
+	studioRepo := db.NewMemoryProjectStudioRepository()
+	s := &Server{taskSvc: task.NewService(task.NewMemoryStore(), nil), projectStudioRepo: studioRepo}
+	s.wireTaskService(s.taskSvc)
+
+	roomID := db.GenerateUUID()
+	taskID := "task-stale-approval-card"
+	past := time.Now().UTC().Add(-4 * time.Hour)
+	staleCard := "Hasil kode belum diperiksa dalam sesi verifikasi terpisah. Untuk melanjutkan, silakan konfirmasi.\n\n" +
+		"```cuan-approval\n{\"plan\":{\"title\":\"Lanjutkan\"}}\n```\n\n[View work](/tasks/" + taskID + ")"
+	if err := studioRepo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     roomID,
+		AuthorType: "agent",
+		AuthorID:   "agent_cuan",
+		Content:    staleCard,
+		CreatedAt:  past,
+		UpdatedAt:  past,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := &task.Task{
+		ID:           taskID,
+		Title:        "Satukan perubahan",
+		Status:       task.TaskStatusDone,
+		SourceRoomID: roomID,
+		Summary:      "Perubahan sudah menyatu dan terverifikasi.",
+		CompleteNote: "🚀 Perubahan telah berhasil diterapkan (Commit " + strings.Repeat("1", 40) + ").",
+	}
+	if err := s.PostTaskCompletionMessage(ctx, done); err != nil {
+		t.Fatalf("PostTaskCompletionMessage: %v", err)
+	}
+
+	msgs, err := studioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("expected the stale approval card plus one completion bubble, got %d messages", len(msgs))
+	}
+	if !isTaskCompletionChatMessage(msgs[len(msgs)-1].Content, taskID) {
+		t.Fatalf("last message is not a task completion bubble: %s", msgs[len(msgs)-1].Content)
+	}
+
+	// The deterministic message id keeps a second call from duplicating it.
+	if err := s.PostTaskCompletionMessage(ctx, done); err != nil {
+		t.Fatalf("second PostTaskCompletionMessage: %v", err)
+	}
+	after, err := studioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 2 {
+		t.Fatalf("completion bubble must stay single, got %d messages", len(after))
+	}
+}
+
+// A genuine completion bubble written by another path still suppresses the
+// duplicate.
+func TestPostTaskCompletionMessage_RespectsExistingCompletionBubble(t *testing.T) {
+	ctx := context.Background()
+	studioRepo := db.NewMemoryProjectStudioRepository()
+	s := &Server{taskSvc: task.NewService(task.NewMemoryStore(), nil), projectStudioRepo: studioRepo}
+	s.wireTaskService(s.taskSvc)
+
+	roomID := db.GenerateUUID()
+	taskID := "task-existing-completion"
+	past := time.Now().UTC().Add(-time.Minute)
+	existing := "Pekerjaan **Satukan perubahan** telah selesai dan diverifikasi.\n\n[View work](/tasks/" + taskID + ")"
+	if err := studioRepo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     roomID,
+		AuthorType: "agent",
+		AuthorID:   "agent_cuan",
+		Content:    existing,
+		CreatedAt:  past,
+		UpdatedAt:  past,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := &task.Task{
+		ID:           taskID,
+		Title:        "Satukan perubahan",
+		Status:       task.TaskStatusDone,
+		SourceRoomID: roomID,
+		Summary:      "Perubahan sudah menyatu dan terverifikasi.",
+		CompleteNote: "Bukti.",
+	}
+	if err := s.PostTaskCompletionMessage(ctx, done); err != nil {
+		t.Fatalf("PostTaskCompletionMessage: %v", err)
+	}
+	msgs, err := studioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("existing completion bubble must suppress a duplicate, got %d messages", len(msgs))
+	}
+}

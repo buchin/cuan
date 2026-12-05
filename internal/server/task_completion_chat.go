@@ -715,6 +715,13 @@ func isTaskCompletionChatMessage(content, taskID string) bool {
 	if isHeldPublicationChatMessage(content) {
 		return false
 	}
+	// A marker has to be completion language. An approval card or reply draft
+	// that merely references the task (previously matched via "cuan-approval")
+	// is still actionable work in progress, not evidence that a completion
+	// bubble already exists: treating it as one suppressed the real completion
+	// message for the rest of the room history window (production msg_36036dc9
+	// finished with no completion bubble because a stale card from an earlier
+	// revise cycle sat in the last ten messages).
 	for _, marker := range []string{
 		"Hasil pekerjaan memenuhi kriteria",
 		"Pekerjaan ditandai selesai",
@@ -725,7 +732,6 @@ func isTaskCompletionChatMessage(content, taskID string) bool {
 		"telah selesai, diverifikasi",
 		"sudah aktif berjalan di produksi",
 		"sudah diterima",
-		"cuan-approval",
 		"Draf balasan untuk pengunjung",
 		"Customer reply draft",
 	} {
