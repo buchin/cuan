@@ -72,22 +72,21 @@ func (s *Server) validateInboxContinuation(ctx context.Context, room string, pla
 	if assessment.Decision != "revise" && assessment.Decision != "blocked" {
 		return fmt.Errorf("%w: decision neither revise nor blocked: %s", ErrInboxContinuationStale, assessment.Decision)
 	}
-	if strings.TrimSpace(c.Revision) == "" {
-		if strings.TrimSpace(assessment.Revision) != "" {
-			c.Revision = strings.TrimSpace(assessment.Revision)
-		} else if strings.TrimSpace(assessment.Explanation) != "" {
-			c.Revision = strings.TrimSpace(assessment.Explanation)
-		} else if strings.TrimSpace(assessment.Finding) != "" {
-			c.Revision = strings.TrimSpace(assessment.Finding)
-		} else {
-			return fmt.Errorf("%w: empty c.Revision", ErrInboxContinuationStale)
-		}
+	// Execution authority comes from the saved assessment's revision, never from
+	// its explanation. A blocked verdict records a question or prerequisite the
+	// owner must answer; the review contract forbids it from carrying a revision.
+	// Synthesizing one here made a plain question executable, so one tap re-ran
+	// the whole task with the question as its prompt and spent an attempt without
+	// any new information.
+	authored := strings.TrimSpace(assessment.Revision)
+	if authored == "" {
+		return fmt.Errorf("%w: saved assessment authorizes no revision (decision %s)", ErrInboxContinuationStale, assessment.Decision)
+	}
+	if strings.TrimSpace(c.Revision) != authored {
+		return fmt.Errorf("%w: revision %q does not match the authorized revision", ErrInboxContinuationStale, c.Revision)
 	}
 	if !continuationDescriptionMatches(plan, assessment) {
 		return fmt.Errorf("%w: continuationDescriptionMatches false", ErrInboxContinuationStale)
-	}
-	if assessment.Revision != "" && c.Revision != assessment.Revision {
-		return fmt.Errorf("%w: assessment.Revision %s != %s", ErrInboxContinuationStale, assessment.Revision, c.Revision)
 	}
 	return nil
 }

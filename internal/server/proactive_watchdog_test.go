@@ -186,7 +186,7 @@ func TestApproveProactiveStorageWatchdogProposalCard(t *testing.T) {
 	}
 }
 
-func TestProactiveWatchdogOrchestrateBlockedTasksActionCard(t *testing.T) {
+func TestProactiveWatchdogOrchestrateBlockedTasksOwnerQuestion(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
 	taskSvc := task.NewService(taskStore, nil)
@@ -241,12 +241,13 @@ func TestProactiveWatchdogOrchestrateBlockedTasksActionCard(t *testing.T) {
 		RequestID:        "req-1",
 		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
 		Assessment: inboxReviewEvaluation{
-			Decision:      "blocked",
-			Finding:       "Terdapat syntax error pada sw.js yang menggagalkan notifikasi push.",
-			Explanation:   "Script service worker mengalami syntax error sehingga push notification tidak berjalan.",
-			RemainingWork: "implementation",
-			ManagerAction: "needs_owner",
-			ManagerReason: "Memerlukan konfirmasi pemilik untuk melanjutkan perbaikan syntax error.",
+			Decision:         "blocked",
+			Finding:          "Terdapat syntax error pada sw.js yang menggagalkan notifikasi push.",
+			Explanation:      "Script service worker mengalami syntax error sehingga push notification tidak berjalan.",
+			RemainingWork:    "implementation",
+			ManagerAction:    "needs_owner",
+			ManagerReason:    "Memerlukan konfirmasi pemilik untuk melanjutkan perbaikan syntax error.",
+			RequestedOutcome: "needs_input",
 		},
 	}
 	rawMsg, _ := json.Marshal(assessmentRecord)
@@ -276,20 +277,21 @@ func TestProactiveWatchdogOrchestrateBlockedTasksActionCard(t *testing.T) {
 	// Run watchdog blocked task orchestration
 	srv.orchestrateBlockedInboxTasks(ctx)
 
-	// Check that a 1-click continuation action card was posted in the room
+	// A blocked verdict asks the owner a question; it must never fabricate an
+	// executable continuation from the explanation.
 	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(messages) != 2 {
-		t.Fatalf("expected 2 messages (1 user prompt + 1 action card), got %d", len(messages))
+		t.Fatalf("expected 2 messages (1 user prompt + 1 owner question), got %d", len(messages))
 	}
-	actionCardMsg := messages[len(messages)-1]
-	if !strings.Contains(actionCardMsg.Content, "```cuan-approval") {
-		t.Fatalf("expected cuan-approval card, got: %s", actionCardMsg.Content)
+	ownerQuestion := messages[len(messages)-1]
+	if strings.Contains(ownerQuestion.Content, "```cuan-approval") {
+		t.Fatalf("blocked verdict posted an executable card: %s", ownerQuestion.Content)
 	}
-	if !strings.Contains(actionCardMsg.Content, "Terdapat syntax error pada sw.js") {
-		t.Fatalf("expected finding explanation in message, got: %s", actionCardMsg.Content)
+	if !strings.Contains(ownerQuestion.Content, "Terdapat syntax error pada sw.js") {
+		t.Fatalf("expected finding in owner question, got: %s", ownerQuestion.Content)
 	}
 
 	// Verify deduplication: second run should not duplicate
@@ -1405,6 +1407,64 @@ func TestPostContinuationActionCardDeduplicatesFallbackMessage(t *testing.T) {
 	}
 	if len(messages) != 1 {
 		t.Fatalf("expected exactly 1 fallback message after repeated calls, got %d", len(messages))
+	}
+}
+
+func TestPostContinuationActionCardBlockedAsksOwnerInsteadOfExecuting(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	room := &db.ProjectRoom{
+		ID:        db.GenerateUUID(),
+		ProjectID: "proj_blocked_question",
+		Title:     "Blocked Question",
+	}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{projectStudioRepo: repo}
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "msg_blocked_question",
+			ProjectID:    "proj_blocked_question",
+			SourceRoomID: room.ID,
+			Status:       task.TaskStatusBlocked,
+		},
+		LatestAttempt: &task.TaskAttempt{
+			ID:     "att_blocked_question",
+			TaskID: "msg_blocked_question",
+			Status: task.AttemptStatusSucceeded,
+		},
+	}
+	assessment := inboxReviewEvaluation{
+		Decision:         "blocked",
+		RequestedOutcome: "needs_input",
+		RemainingWork:    "publication",
+		ManagerAction:    "needs_owner",
+		ManagerReason:    "The project has no publication target.",
+		Finding:          "Kode sudah siap, tetapi tujuan rilis belum ada.",
+		Explanation:      "Proyek ini belum punya target publikasi. Pilih hosting atau cukup terima hasil kode.",
+	}
+
+	for i := 0; i < 3; i++ {
+		srv.postContinuationActionCard(ctx, detail, "req_blocked", assessment)
+	}
+
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected exactly one owner question after repeated calls, got %d", len(messages))
+	}
+	content := messages[0].Content
+	if strings.Contains(content, "```cuan-approval") {
+		t.Fatalf("blocked verdict posted an executable continuation card: %s", content)
+	}
+	if !strings.Contains(content, "Kode sudah siap") {
+		t.Fatalf("owner question lost the finding: %s", content)
+	}
+	if !strings.Contains(content, "/projects/proj_blocked_question/settings") {
+		t.Fatalf("owner question lost the publication setup link: %s", content)
 	}
 }
 
