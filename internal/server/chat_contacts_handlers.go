@@ -588,6 +588,13 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		return "discussion"
 	}
 
+	// Counts per workflow tab in a single pass so the UI can badge tabs without
+	// issuing one request per tab.
+	tabCounts := map[string]int{"discussion": 0, "working": 0, "done": 0, "all": len(contacts)}
+	for _, c := range contacts {
+		tabCounts[classifyTab(c)]++
+	}
+
 	filtered := contacts
 	if tabFilter != "" {
 		out := make([]ChatContact, 0, len(contacts))
@@ -636,7 +643,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	// UI consumers need one representation, not a duplicate compatibility alias.
 	// Keep the legacy envelope for existing CLI/integration consumers.
 	if r.URL.Query().Get("view") == "list" {
-		payload := map[string]any{"contacts": contacts, "total": total}
+		payload := map[string]any{"contacts": contacts, "total": total, "tab_counts": tabCounts}
 		if filteredProjectID != "" {
 			payload["filtered_project_id"] = filteredProjectID
 		}
@@ -647,6 +654,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		"contacts":      contacts,
 		"conversations": contacts,
 		"total":         len(contacts),
+		"tab_counts":    tabCounts,
 	}
 	if filteredProjectID != "" {
 		payload["filtered_project_id"] = filteredProjectID

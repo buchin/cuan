@@ -255,14 +255,14 @@ export const chatApi = {
       method: 'DELETE',
     })
   },
-  listContacts: async (filter?: {
+  listContactsPage: async (filter?: {
     type?: string
     q?: string
     tab?: string
     limit?: number
     offset?: number
     all?: boolean
-  }): Promise<ChatContact[]> => {
+  }): Promise<{ contacts: ChatContact[]; total: number; tabCounts: Record<string, number> }> => {
     const params = new URLSearchParams({ view: 'list' })
     if (filter?.type && filter.type !== 'all') {
       params.set('type', filter.type)
@@ -288,9 +288,10 @@ export const chatApi = {
       conversations?: ChatContact[]
       threads?: ChatContact[]
       total?: number
+      tab_counts?: Record<string, number>
     }>(`/api/v1/chat/contacts${query}`)
     const list = res.contacts || res.conversations || res.threads || []
-    return list.map((c) => ({
+    const contacts = list.map((c) => ({
       ...c,
       task_count: typeof c.task_count === 'number' ? c.task_count : Number(c.task_count) || 0,
       active_tasks: typeof c.active_tasks === 'number' ? c.active_tasks : Number(c.active_tasks) || 0,
@@ -300,7 +301,20 @@ export const chatApi = {
       canceled_tasks: Number(c.canceled_tasks) || 0,
       failed_tasks: typeof c.failed_tasks === 'number' ? c.failed_tasks : Number(c.failed_tasks) || 0,
     }))
+    return {
+      contacts,
+      total: typeof res.total === 'number' ? res.total : contacts.length,
+      tabCounts: res.tab_counts || {},
+    }
   },
+  listContacts: async (filter?: {
+    type?: string
+    q?: string
+    tab?: string
+    limit?: number
+    offset?: number
+    all?: boolean
+  }): Promise<ChatContact[]> => (await chatApi.listContactsPage(filter)).contacts,
 
   getConversation: async (
     id: string,

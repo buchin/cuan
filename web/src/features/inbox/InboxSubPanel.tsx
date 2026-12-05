@@ -581,6 +581,7 @@ interface InboxSubPanelProps {
   onTabChange?: (tab: ContactFilterTab) => void
   hasMore?: boolean
   onLoadMore?: () => void
+  tabCounts?: Record<string, number>
   searchQuery?: string
   onSearchChange?: (q: string) => void
 }
@@ -600,6 +601,7 @@ export function InboxSubPanel({
   onTabChange,
   hasMore = false,
   onLoadMore,
+  tabCounts,
   searchQuery = '',
   onSearchChange,
 }: InboxSubPanelProps) {
@@ -743,8 +745,8 @@ export function InboxSubPanel({
           <ListSearch aria-label={t('Search conversations')} placeholder={t('Search conversations…')} value={query} onChange={event=>handleQueryChange(event.target.value)} />
         </div>
         <ListTabs aria-label={t('Conversation filters')} className="w-full gap-2 border-b-0">
-          <ListTab selected={activeTab==='discussion'} onClick={()=>handleTabClick('discussion')}>{t('Diskusi')}</ListTab>
-          <ListTab selected={activeTab==='working'} onClick={()=>handleTabClick('working')}>{t('Dikerjakan')}</ListTab>
+          <ListTab selected={activeTab==='discussion'} count={tabCounts?.discussion} onClick={()=>handleTabClick('discussion')}>{t('Diskusi')}</ListTab>
+          <ListTab selected={activeTab==='working'} count={tabCounts?.working} onClick={()=>handleTabClick('working')}>{t('Dikerjakan')}</ListTab>
           <ListTab selected={activeTab==='done'} onClick={()=>handleTabClick('done')}>{t('Selesai')}</ListTab>
         </ListTabs>
       </div>

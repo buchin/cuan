@@ -297,6 +297,7 @@ export function App() {
   const [contactsLoading, setContactsLoading] = useState<boolean>(() => readInboxContactsCache(user?.id, 'discussion') === undefined)
   const [contactsError, setContactsError] = useState('')
   const [hasMoreContacts, setHasMoreContacts] = useState(false)
+  const [contactTabCounts, setContactTabCounts] = useState<Record<string, number>>({})
 
   useLayoutEffect(() => {
     if (!user?.id) {
@@ -459,7 +460,8 @@ export function App() {
   const refreshContacts = useCallback(async (tabOverride?: string) => {
     const tab = tabOverride || contactTabRef.current
     try {
-      const list = await chatApi.listContacts({ tab, limit: 50 })
+      const { contacts: list, tabCounts } = await chatApi.listContactsPage({ tab, limit: 50 })
+      if (tabCounts && Object.keys(tabCounts).length) setContactTabCounts(tabCounts)
       setHasMoreContacts(list.length >= 50)
       setContacts(previous => {
         const prevMap = new Map<string, ChatContact>()
@@ -1240,6 +1242,7 @@ export function App() {
             onTabChange={setContactTab}
             hasMore={hasMoreContacts}
             onLoadMore={loadMoreContacts}
+            tabCounts={contactTabCounts}
             searchQuery={contactSearch}
             onSearchChange={setContactSearch}
           />
@@ -1293,6 +1296,7 @@ export function App() {
               onContactTabChange={setContactTab}
               hasMore={hasMoreContacts}
               onLoadMore={loadMoreContacts}
+              tabCounts={contactTabCounts}
               contactSearch={contactSearch}
               onContactSearchChange={setContactSearch}
               onBackToContacts={() => {
@@ -1340,6 +1344,7 @@ export function App() {
               onContactTabChange={setContactTab}
               hasMore={hasMoreContacts}
               onLoadMore={loadMoreContacts}
+              tabCounts={contactTabCounts}
               contactSearch={contactSearch}
               onContactSearchChange={setContactSearch}
               onBackToContacts={() => {

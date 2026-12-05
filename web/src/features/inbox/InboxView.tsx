@@ -170,6 +170,7 @@ interface InboxViewProps {
   onContactTabChange?: (tab: ContactFilterTab) => void
   hasMore?: boolean
   onLoadMore?: () => void
+  tabCounts?: Record<string, number>
   contactSearch?: string
   onContactSearchChange?: (q: string) => void
   onBackToContacts?: () => void
@@ -247,6 +248,7 @@ export function InboxView({
   onContactTabChange,
   hasMore = false,
   onLoadMore,
+  tabCounts,
   contactSearch = '',
   onContactSearchChange,
   onBackToContacts,
@@ -2483,6 +2485,7 @@ export function InboxView({
           onTabChange={onContactTabChange}
           hasMore={hasMore}
           onLoadMore={onLoadMore}
+          tabCounts={tabCounts}
           searchQuery={contactSearch}
           onSearchChange={onContactSearchChange}
         />
