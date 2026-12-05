@@ -288,13 +288,13 @@ export function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [projectsLoading, setProjectsLoading] = useState(true)
   const [projectsError, setProjectsError] = useState('')
-  const [contacts, setContacts] = useState<ChatContact[]>(() => readInboxContactsCache(user?.id) ?? [])
+  const [contacts, setContacts] = useState<ChatContact[]>(() => readInboxContactsCache(user?.id, 'discussion') ?? [])
   const contactsRef = useRef<ChatContact[]>(contacts)
   contactsRef.current = contacts
   const [directoryAgents, setDirectoryAgents] = useState<Agent[]>([])
   const [agentsLoaded, setAgentsLoaded] = useState(false)
   const [agentsError, setAgentsError] = useState(false)
-  const [contactsLoading, setContactsLoading] = useState<boolean>(() => readInboxContactsCache(user?.id) === undefined)
+  const [contactsLoading, setContactsLoading] = useState<boolean>(() => readInboxContactsCache(user?.id, 'discussion') === undefined)
   const [contactsError, setContactsError] = useState('')
   const [hasMoreContacts, setHasMoreContacts] = useState(false)
 
@@ -305,7 +305,7 @@ export function App() {
       setContactsError('')
       return
     }
-    const cached = readInboxContactsCache(user.id)
+    const cached = readInboxContactsCache(user.id, 'discussion')
     if (cached !== undefined) {
       setContacts(cached)
       setContactsLoading(false)
@@ -483,7 +483,7 @@ export function App() {
             active_substage: substage,
           }
         })
-        writeInboxContactsCache(userIdRef.current, merged)
+        writeInboxContactsCache(userIdRef.current, merged, tab)
         return areContactsEqual(previous, merged) ? previous : merged
       })
       setContactsError('')
@@ -572,7 +572,7 @@ export function App() {
             return c
           })
           if (changedAny) {
-            writeInboxContactsCache(userIdRef.current, next)
+            writeInboxContactsCache(userIdRef.current, next, contactTabRef.current)
             return next
           }
           return prev
