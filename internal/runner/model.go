@@ -19,6 +19,7 @@ const (
 type RunnerRuntimeEvidence struct {
 	BrowserRuntime        *task.VerificationRuntime          `json:"browser_runtime,omitempty"`
 	DependencyPreparation *task.DependencyPreparationRuntime `json:"dependency_preparation,omitempty"`
+	ScopeAudit            *task.ScopeAuditRuntime            `json:"scope_audit,omitempty"`
 }
 
 type RunnerInfo struct {
@@ -45,6 +46,7 @@ type RunnerInfo struct {
 type HeartbeatRequest struct {
 	DependencyPreparation    *task.DependencyPreparationRuntime `json:"dependency_preparation,omitempty"`
 	BrowserRuntime           *task.VerificationRuntime          `json:"browser_runtime,omitempty"`
+	ScopeAudit               *task.ScopeAuditRuntime            `json:"scope_audit,omitempty"`
 	RunnerID                 string                             `json:"runner_id"`
 	Hostname                 string                             `json:"hostname,omitempty"`
 	CurrentAttemptID         string                             `json:"current_attempt_id,omitempty"`

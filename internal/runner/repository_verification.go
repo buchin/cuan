@@ -14,6 +14,7 @@ import (
 
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/task"
 )
 
 // RepositoryVerification is runner evidence, not an agent's completion claim.
@@ -25,6 +26,29 @@ import (
 type RepositoryVerification struct {
 	Baseline string `json:"baseline"`
 	Final    string `json:"final"`
+	// Policy is the audit contract that produced these digests, so a later
+	// release can prove it is not repeating the capability that just failed.
+	Policy string `json:"policy,omitempty"`
+}
+
+// The runner advertises the read-only audit contract it actually executes. The
+// server authorizes one retry only when this is not the capability that failed,
+// so a known-broken audit is never repeated and a fixed one is reachable.
+func (r *Runner) scopeAuditEvidence() *task.ScopeAuditRuntime {
+	return &task.ScopeAuditRuntime{Policy: task.ScopeAuditPolicy, CheckedAt: time.Now().UTC()}
+}
+
+func (s *RunnerService) ScopeAuditRuntime(ctx context.Context, runnerID string) *task.ScopeAuditRuntime {
+	info, err := s.store.GetRunner(ctx, runnerID)
+	if err != nil || info == nil || info.LastHeartbeatAt.Before(time.Now().Add(-45*time.Second)) || info.LastHeartbeatAt.After(time.Now().Add(5*time.Second)) {
+		return nil
+	}
+	evidence := info.RuntimeEvidence.ScopeAudit
+	if !evidence.Fresh(time.Now()) {
+		return nil
+	}
+	copy := *evidence
+	return &copy
 }
 
 // ObserveRepositoryScope is shared by native and local terminal execution.
@@ -236,7 +260,7 @@ func verifyTaskRepository(ctx context.Context, root, branch string, policy execu
 		return result, nil
 	}
 	final, err := ObserveRepositoryScope(ctx, root)
-	evidence := &RepositoryVerification{Baseline: baseline, Final: final}
+	evidence := &RepositoryVerification{Baseline: baseline, Final: final, Policy: task.ScopeAuditPolicy}
 	if err != nil || !evidence.Unchanged() {
 		return verificationResult{Error: "Read-only scope verification failed: repository state changed or could not be verified. Preserve existing work; do not repair unrelated tests or publish changes."}, evidence
 	}

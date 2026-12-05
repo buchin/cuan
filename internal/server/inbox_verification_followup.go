@@ -54,9 +54,14 @@ func (s *Server) verificationAdmission(ctx context.Context, q db.InboxRequest, d
 			return nil, nil, nil, "This attempt already belongs to a live-result inspection."
 		}
 	}
+	var latestVerification *task.VerificationIntent
 	if sourceDetail == d {
-		if priorVerification, _ := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID); priorVerification != nil {
-			if tested := s.testedSourceAfterFailedVerification(ctx, d, priorVerification); tested != nil {
+		latestVerification, err = task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
+		if err != nil {
+			return nil, nil, nil, "The source verification intent could not be validated."
+		}
+		if latestVerification != nil {
+			if tested := s.testedSourceAfterFailedVerification(ctx, d, latestVerification); tested != nil {
 				sourceDetail = tested
 			}
 		}
@@ -73,6 +78,16 @@ func (s *Server) verificationAdmission(ctx context.Context, q db.InboxRequest, d
 		recovery = s.verificationRuntimeRecoveryProof(ctx, q, d, previousIntent, assessment)
 		if recovery == nil {
 			return nil, nil, nil, "A separate verifier recovery is not authorized."
+		}
+	} else if latestVerification != nil && task.ReadOnlyScopeStoppedVerification(d.LatestAttempt) {
+		// The newest attempt was the verifier itself, and it failed only because
+		// the platform could not prove its own read-only snapshot. A fresh launch
+		// at the original request identity collides with the stopped one, so the
+		// typed recovery is the only honest route - and it still requires an
+		// audit capability that is not the one that just failed.
+		recovery = s.verificationScopeRecoveryProof(ctx, q, d, latestVerification)
+		if recovery == nil {
+			return nil, nil, nil, "A scope-audit recovery is not authorized."
 		}
 	} else if !task.VerificationSourceSettled(sourceDetail) {
 		return nil, nil, nil, "Required project checks have not passed for this source."

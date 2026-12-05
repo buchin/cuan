@@ -123,6 +123,10 @@ func (s *RunnerService) Heartbeat(ctx context.Context, req HeartbeatRequest, lea
 		copy := *req.BrowserRuntime
 		info.RuntimeEvidence.BrowserRuntime = &copy
 	}
+	if req.ScopeAudit.Fresh(time.Now()) {
+		copy := *req.ScopeAudit
+		info.RuntimeEvidence.ScopeAudit = &copy
+	}
 	if err := s.store.RegisterOrUpdateHeartbeat(ctx, info); err != nil {
 		return nil, err
 	}

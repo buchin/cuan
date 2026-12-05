@@ -19,7 +19,7 @@ func (r *Runner) runVerificationFinalizer(ctx context.Context, claim ClaimTaskRe
 	req := CompleteAttemptRequest{RunnerID: r.cfg.RunnerID, Status: task.AttemptStatusFailed, ExitCode: 1, RoomID: claim.Task.SourceRoomID}
 	if sourceErr == nil {
 		final, err := repositoryFingerprint(ctx, root)
-		req.RepositoryVerification = &RepositoryVerification{Baseline: proof.RepositoryBaseline, Final: final}
+		req.RepositoryVerification = &RepositoryVerification{Baseline: proof.RepositoryBaseline, Final: final, Policy: task.ScopeAuditPolicy}
 		if err == nil && req.RepositoryVerification.Unchanged() {
 			req.Status = task.AttemptStatusSucceeded
 			req.ExitCode = 0

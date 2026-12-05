@@ -20,6 +20,7 @@ type VerificationIntent struct {
 	RepositoryBaseline     string `json:"repository_baseline,omitempty"`
 	RecoveryAttemptID      string `json:"recovery_attempt_id,omitempty"`
 	RecoveryCause          string `json:"recovery_cause,omitempty"`
+	ScopeAuditFingerprint  string `json:"scope_audit_fingerprint,omitempty"`
 	RuntimeFingerprint     string `json:"runtime_fingerprint,omitempty"`
 	SourceAttemptID        string `json:"source_attempt_id"`
 	SourceCommit           string `json:"source_commit"`
@@ -80,16 +81,23 @@ func VerificationIntentForLaunch(t *Task, j *TaskLaunch) (*VerificationIntent, e
 	}
 	expected := VerificationRequestID(t.ID, proof.SourceCommit)
 	bound := VerificationRequestID(t.ID, proof.SourceCommit, proof.SourceAttemptID)
-	if proof.RecoveryAttemptID != "" || proof.RuntimeFingerprint != "" || proof.RecoveryCause != "" {
+	if proof.RecoveryAttemptID != "" || proof.RuntimeFingerprint != "" || proof.ScopeAuditFingerprint != "" || proof.RecoveryCause != "" {
 		if proof.RecoveryAttemptID == "" || proof.RecoveryAttemptID == proof.SourceAttemptID {
 			return nil, ErrInvalidTaskInput
 		}
-		if proof.RecoveryCause == "capacity" || proof.RecoveryCause == "php_preparation" || proof.RecoveryCause == "interrupted" || proof.RecoveryCause == "provider_transport" || proof.RecoveryCause == "reporting_timeout" {
-			if proof.RuntimeFingerprint != "" || proof.FinalizeAttemptID != "" {
+		switch proof.RecoveryCause {
+		case "capacity", "php_preparation", "interrupted", "provider_transport", "reporting_timeout":
+			if proof.RuntimeFingerprint != "" || proof.ScopeAuditFingerprint != "" || proof.FinalizeAttemptID != "" {
 				return nil, ErrInvalidTaskInput
 			}
-		} else {
-			if proof.RecoveryCause != "" || len(proof.RuntimeFingerprint) != 64 {
+		case "scope_audit":
+			if proof.RuntimeFingerprint != "" || proof.FinalizeAttemptID != "" || !validVerificationHash(proof.ScopeAuditFingerprint) {
+				return nil, ErrInvalidTaskInput
+			}
+		default:
+			// Legacy browser-runtime recovery: no cause, bound to a runtime
+			// fingerprint, and never a scope audit capability.
+			if proof.RecoveryCause != "" || proof.ScopeAuditFingerprint != "" || len(proof.RuntimeFingerprint) != 64 {
 				return nil, ErrInvalidTaskInput
 			}
 			if _, err := hex.DecodeString(proof.RuntimeFingerprint); err != nil {
