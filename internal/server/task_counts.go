@@ -91,12 +91,15 @@ func (s *Server) readProjectTaskProgress(ctx context.Context, projectID string) 
 		}
 		if s.taskCountsTTL > 0 {
 			s.taskCountsMu.Lock()
-			if s.taskCountsCached.Projects == nil {
-				s.taskCountsCached.Projects = make(map[string]taskCounts)
-			}
-			s.taskCountsCached.Projects[projectID] = c
-			if time.Now().After(s.taskCountsExpires) {
-				s.taskCountsExpires = time.Now().Add(s.taskCountsTTL)
+			// Only augment an already-valid full snapshot. Writing a lone project
+			// entry into an expired/empty cache would make readTaskCounts serve a
+			// partial map (missing every other project and room), which the inbox
+			// then classifies as "no tasks" and floods the discussion tab.
+			if time.Now().Before(s.taskCountsExpires) {
+				if s.taskCountsCached.Projects == nil {
+					s.taskCountsCached.Projects = make(map[string]taskCounts)
+				}
+				s.taskCountsCached.Projects[projectID] = c
 			}
 			s.taskCountsMu.Unlock()
 		}
@@ -153,12 +156,13 @@ func (s *Server) readRoomTaskCounts(ctx context.Context, roomID string) (taskCou
 		}
 		if s.taskCountsTTL > 0 {
 			s.taskCountsMu.Lock()
-			if s.taskCountsCached.Rooms == nil {
-				s.taskCountsCached.Rooms = make(map[string]taskCounts)
-			}
-			s.taskCountsCached.Rooms[roomID] = c
-			if time.Now().After(s.taskCountsExpires) {
-				s.taskCountsExpires = time.Now().Add(s.taskCountsTTL)
+			// Only augment an already-valid full snapshot; a lone room entry must
+			// never turn an expired cache into a "valid" partial one.
+			if time.Now().Before(s.taskCountsExpires) {
+				if s.taskCountsCached.Rooms == nil {
+					s.taskCountsCached.Rooms = make(map[string]taskCounts)
+				}
+				s.taskCountsCached.Rooms[roomID] = c
 			}
 			s.taskCountsMu.Unlock()
 		}
