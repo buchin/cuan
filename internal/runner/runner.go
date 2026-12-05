@@ -30,6 +30,7 @@ const DefaultExecutionOutputFormat = "stream-json"
 type activeAttempt struct {
 	attempt        *task.TaskAttempt
 	lane           string
+	projectID      string
 	cancel         context.CancelFunc
 	extendDeadline func(time.Time)
 	steerFunc      func(prompt string) error
@@ -53,9 +54,9 @@ type Runner struct {
 	baseURL              string
 
 	// Multi-Lane Concurrency Mutexes (Pemisahan Mutex Runner)
-	gitDeployMu sync.Mutex   // Code lane: git operations, builds, deploys
-	opsMu       sync.Mutex   // Ops lane: non-blocking operational tasks (artisan, sync, etc.)
-	readersMu   sync.RWMutex // Readonly lane: shared reader pool
+	codeLanes map[string]*sync.Mutex // Code lane: serializes writable git work per project
+	opsMu     sync.Mutex             // Ops lane: non-blocking operational tasks (artisan, sync, etc.)
+	readersMu sync.RWMutex           // Readonly lane: shared reader pool
 
 	mu             sync.Mutex // Protects active attempts registry & backward-compatible state
 	activeAttempts map[string]*activeAttempt
@@ -79,6 +80,23 @@ type Runner struct {
 type laneAffinity struct {
 	taskID string
 	until  time.Time
+}
+
+// codeLane returns the mutex that serializes writable git work for one project.
+// Two executions of the same project still run one at a time; different projects
+// use separate workspaces and repositories, so they hold separate lanes.
+func (r *Runner) codeLane(projectID string) *sync.Mutex {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.codeLanes == nil {
+		r.codeLanes = make(map[string]*sync.Mutex)
+	}
+	lane, ok := r.codeLanes[projectID]
+	if !ok {
+		lane = &sync.Mutex{}
+		r.codeLanes[projectID] = lane
+	}
+	return lane
 }
 
 func (r *Runner) setLaneAffinityLocked(lane, taskID string) {
@@ -610,9 +628,13 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	// - code: git deployment mutex (build/git isolated)
 	// - ops: operational mutex (non-blocking vs code)
 	// - readonly: reader pool RLock (shared concurrent readers)
+	projectID := ""
+	if claimResp.Task != nil {
+		projectID = claimResp.Task.ProjectID
+	}
 	switch slot {
 	case task.ExecutionCategoryCode:
-		r.gitDeployMu.Lock()
+		r.codeLane(projectID).Lock()
 	case task.ExecutionCategoryOps:
 		r.opsMu.Lock()
 	case task.ExecutionCategoryReadOnly:
@@ -631,16 +653,17 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 				r.activeAttempts = make(map[string]*activeAttempt)
 			}
 			r.activeAttempts[claimResp.Attempt.ID] = &activeAttempt{
-				attempt:  claimResp.Attempt,
-				lane:     slot,
-				detached: true,
-				pid:      rec.PID,
+				attempt:   claimResp.Attempt,
+				lane:      slot,
+				projectID: projectID,
+				detached:  true,
+				pid:       rec.PID,
 			}
 			r.currentAttempt = claimResp.Attempt
 			r.mu.Unlock()
 
 			// Monitor detached worker in background until completion
-			go r.monitorDetachedWorker(claimResp.Attempt.ID, rec.PID, slot)
+			go r.monitorDetachedWorker(claimResp.Attempt.ID, rec.PID, slot, projectID)
 			return
 		}
 	}
@@ -654,6 +677,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	act := &activeAttempt{
 		attempt:   claimResp.Attempt,
 		lane:      slot,
+		projectID: projectID,
 		cancel:    cancelFunc,
 		steerChan: steerChan,
 	}
@@ -664,11 +688,11 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	r.mu.Unlock()
 
 	// Execute attempt in background goroutine so heartbeat ticker and other lanes continue running concurrently
-	go func(claim ClaimTaskResponse, claimedLane, claimedSlot string) {
+	go func(claim ClaimTaskResponse, claimedLane, claimedSlot, codeLaneProjectID string) {
 		defer func() {
 			switch claimedSlot {
 			case task.ExecutionCategoryCode:
-				r.gitDeployMu.Unlock()
+				r.codeLane(codeLaneProjectID).Unlock()
 			case task.ExecutionCategoryOps:
 				r.opsMu.Unlock()
 			case task.ExecutionCategoryReadOnly:
@@ -699,7 +723,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 		}()
 
 		r.runAttempt(execCtx, claim)
-	}(claimResp, lane, slot)
+	}(claimResp, lane, slot, projectID)
 }
 
 // CancelCurrentExecution terminates all actively running attempts on this runner.

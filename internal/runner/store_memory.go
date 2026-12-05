@@ -158,7 +158,7 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 		}
 	}
 
-	canClaimCode := activeCodeCount == 0
+	canClaimCode := activeCodeCount < task.MaxConcurrentCode()
 	canClaimOps := activeOpsCount == 0
 	canClaimRead := activeReadCount < task.MaxObservationSlots()
 

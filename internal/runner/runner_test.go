@@ -50,6 +50,10 @@ func TestRunner_Metrics(t *testing.T) {
 }
 
 func TestRunner_QueueAndConcurrencyLimit(t *testing.T) {
+	// The code lane is capped by host capacity. Pin the cap to one so this test
+	// keeps proving the cap is enforced at all; the default (three per core) is
+	// covered by TestMaxConcurrentCodeFollowsHostCapacity.
+	t.Setenv("CUAN_MAX_CONCURRENT_CODE", "1")
 	taskStore := task.NewMemoryStore()
 	runnerStore := NewMemoryStore(taskStore)
 	ctx := context.Background()

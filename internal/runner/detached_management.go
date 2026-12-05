@@ -44,7 +44,7 @@ func (r *Runner) registerReconciledWorker(rec *DetachedWorkerRecord) {
 	// Acquire lane lock to protect against duplicate task claim
 	switch lane {
 	case task.ExecutionCategoryCode:
-		r.gitDeployMu.Lock()
+		r.codeLane(rec.ProjectID).Lock()
 	case task.ExecutionCategoryOps:
 		r.opsMu.Lock()
 	case task.ExecutionCategoryReadOnly:
@@ -70,10 +70,10 @@ func (r *Runner) registerReconciledWorker(rec *DetachedWorkerRecord) {
 	r.mu.Unlock()
 
 	// Monitor detached worker in background until it finishes
-	go r.monitorDetachedWorker(rec.AttemptID, rec.PID, lane)
+	go r.monitorDetachedWorker(rec.AttemptID, rec.PID, lane, rec.ProjectID)
 }
 
-func (r *Runner) monitorDetachedWorker(attemptID string, pid int, lane string) {
+func (r *Runner) monitorDetachedWorker(attemptID string, pid int, lane, projectID string) {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
@@ -86,7 +86,7 @@ func (r *Runner) monitorDetachedWorker(attemptID string, pid int, lane string) {
 	// Detached worker process has exited; release lane concurrency lock and update active attempts
 	switch lane {
 	case task.ExecutionCategoryCode:
-		r.gitDeployMu.Unlock()
+		r.codeLane(projectID).Unlock()
 	case task.ExecutionCategoryOps:
 		r.opsMu.Unlock()
 	case task.ExecutionCategoryReadOnly:
