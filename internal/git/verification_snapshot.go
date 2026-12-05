@@ -324,6 +324,19 @@ func (c *Client) verifySnapshotCommitState(ctx context.Context, root, sourceComm
 // an older-commit snapshot).
 var agentToolStateDirs = []string{".commandcode/", ".agents/", ".gemini/", ".wrangler/"}
 
+// IsUntrackedAgentToolState reports whether a worktree path is state written by
+// agent tooling rather than project source. Callers must only apply this to
+// untracked paths: a tracked .commandcode/ file is real source at that commit.
+func IsUntrackedAgentToolState(path string) bool {
+	clean := strings.TrimPrefix(strings.TrimPrefix(path, "./"), "/")
+	for _, dir := range agentToolStateDirs {
+		if strings.HasPrefix(clean, dir) {
+			return true
+		}
+	}
+	return false
+}
+
 // HasForeignWorktreeChanges reports whether porcelain output contains any change
 // outside untracked agent-tool state. Only untracked ("??") entries under the
 // agent tool directories are ignored: a tracked .commandcode/skills file is real
@@ -350,14 +363,7 @@ func HasForeignWorktreeChanges(porcelain []byte) bool {
 		if status != "??" {
 			return true
 		}
-		ignored := false
-		for _, dir := range agentToolStateDirs {
-			if strings.HasPrefix(path, dir) {
-				ignored = true
-				break
-			}
-		}
-		if !ignored {
+		if !IsUntrackedAgentToolState(path) {
 			return true
 		}
 	}

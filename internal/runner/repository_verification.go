@@ -18,7 +18,10 @@ import (
 
 // RepositoryVerification is runner evidence, not an agent's completion claim.
 // Hashes cover HEAD, refs, local Git config, index/worktree differences and
-// nonignored untracked files.
+// nonignored untracked project files. Untracked agent-tool state is excluded
+// through the shared git.IsUntrackedAgentToolState definition: the harness
+// writes .commandcode/, .agents/ and .gemini/ into the very worktree it is
+// auditing, so counting those bytes made an unchanged source read as mutated.
 type RepositoryVerification struct {
 	Baseline string `json:"baseline"`
 	Final    string `json:"final"`
@@ -148,13 +151,13 @@ func repositoryFingerprint(parent context.Context, root string) (string, error) 
 			{"for-each-ref", "--format=%(refname)%00%(objectname)"},
 			{"config", "--local", "--null", "--list"},
 			{"diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"},
-			{"status", "--porcelain=v1", "-z", "--untracked-files=all"},
+			{"status", "--porcelain=v1", "-z", "--untracked-files=no"},
 		}
 	} else {
 		commandList = [][]string{
 			{"for-each-ref", "--format=%(refname)%00%(objectname)"},
 			{"config", "--local", "--null", "--list"},
-			{"status", "--porcelain=v1", "-z", "--untracked-files=all"},
+			{"status", "--porcelain=v1", "-z", "--untracked-files=no"},
 		}
 	}
 	for _, args := range commandList {
@@ -173,6 +176,11 @@ func repositoryFingerprint(parent context.Context, root string) (string, error) 
 	count := 0
 	for _, name := range strings.Split(string(untracked), "\x00") {
 		if name == "" {
+			continue
+		}
+		// The agent harness writes its own untracked state while the audit runs.
+		// It is not project work, so it cannot count as a read-only mutation.
+		if git.IsUntrackedAgentToolState(name) {
 			continue
 		}
 		count++
@@ -247,7 +255,7 @@ func verifySourceRepository(parent context.Context, root, commit string) error {
 		return fmt.Errorf("verification source commit differs from the approved implementation")
 	}
 	status, err := fingerprintGit(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-	if err != nil || len(status) != 0 {
+	if err != nil || git.HasForeignWorktreeChanges(status) {
 		return fmt.Errorf("verification requires the unchanged clean implementation workspace; saved work was preserved")
 	}
 	return nil
