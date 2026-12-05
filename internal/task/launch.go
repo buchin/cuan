@@ -58,17 +58,13 @@ type LaunchStore interface {
 func LaunchID(taskID, requestID string) string {
 	return fmt.Sprintf("launch_%x", sha256.Sum256([]byte(taskID+"\x00"+requestID)))
 }
-func sameLaunch(a, b TaskLaunch) bool {
-	return a.ID == b.ID && a.TaskID == b.TaskID && a.ProjectID == b.ProjectID && a.RequestID == b.RequestID && a.OwnerID == b.OwnerID && a.RoomID == b.RoomID && a.SourceRequestID == b.SourceRequestID && a.AgentID == b.AgentID && a.Revision == b.Revision && a.InstructionsHash == b.InstructionsHash && launchAuthority(a.PublicationAuthority) == launchAuthority(b.PublicationAuthority)
-}
 
-// launchAuthority normalizes an absent provenance marker to the empty string so
-// a legacy row (NULL) and a freshly written generated launch ("") agree.
-func launchAuthority(authority *string) string {
-	if authority == nil {
-		return ""
-	}
-	return *authority
+// sameLaunch treats publication authority as derived metadata: a row written
+// before provenance tracking must not conflict with its own re-dispatch, and an
+// unchanged revision already carries the same execution intent. The stored
+// authority of an existing row is never silently replaced by a retry.
+func sameLaunch(a, b TaskLaunch) bool {
+	return a.ID == b.ID && a.TaskID == b.TaskID && a.ProjectID == b.ProjectID && a.RequestID == b.RequestID && a.OwnerID == b.OwnerID && a.RoomID == b.RoomID && a.SourceRequestID == b.SourceRequestID && a.AgentID == b.AgentID && a.Revision == b.Revision && a.InstructionsHash == b.InstructionsHash
 }
 func normalizeLaunch(j TaskLaunch) (TaskLaunch, error) {
 	if j.CreatedAt.IsZero() || j.AvailableAt.Before(j.CreatedAt) || !j.ExpiresAt.After(j.AvailableAt) || j.ProjectID == "" || j.TaskID == "" || j.RequestID == "" || j.OwnerID == "" || j.RoomID == "" || j.SourceRequestID == "" || j.AgentID == "" || j.InstructionsHash == "" || len([]rune(j.Revision)) > ExecutionRevisionStorageLimit(j.Revision) || !j.ExpiresAt.After(j.CreatedAt) {

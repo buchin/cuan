@@ -27,10 +27,31 @@ func retryableReviewLaunchError(err error) bool {
 	return err != nil && !errors.Is(err, task.ErrRequestConflict) && !errors.Is(err, task.ErrInvalidTaskInput) && !errors.Is(err, task.ErrTaskNotFound)
 }
 
+// readOnlyLaunchScope is the system-authored envelope for verification and
+// inspection turns. Unlike coordinator or reviewer copy, this prefix is written
+// by Cuan itself and is a complete publication contract, so a launch carrying it
+// must keep its own read-only authority instead of inheriting the task scope.
+const readOnlyLaunchScope = "Scope: read-only repository. Do not push. Do not deploy.\n"
+
 func isTypedSystemLaunchRevision(revision string) bool {
-	return strings.Contains(revision, task.VerificationIntentMarker) ||
+	return strings.HasPrefix(revision, readOnlyLaunchScope) ||
+		strings.Contains(revision, task.VerificationIntentMarker) ||
 		strings.Contains(revision, task.LiveInspectionMarker) ||
 		strings.Contains(revision, task.NativeReleaseIntentMarker)
+}
+
+// publicationAuthorityFor records which text may restrict publication for a
+// new launch. Revision is execution feedback: coordinator corrections, reviewer
+// prose and owner-turn continuations are all generated copy, so they must never
+// become an owner push/deploy ban. Only a typed system envelope carries its own
+// scope. Everything else is governed by the task's approved scope alone, which
+// is why the returned authority is explicit (never nil) and empty.
+func publicationAuthorityFor(typed bool, revision string) *string {
+	authority := ""
+	if typed {
+		authority = revision
+	}
+	return &authority
 }
 
 func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t *task.TaskDetailResponse, launchID, sourceRequestID, revision string, deadline ...time.Time) string {
@@ -67,22 +88,24 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 			ownerTurn = true
 		}
 	}
-	if !ownerTurn && !isTypedSystemLaunchRevision(revision) {
-		basis, err := s.ownerContinuationLaunch(ctx, t)
+	var basis *task.TaskLaunch
+	typed := isTypedSystemLaunchRevision(revision)
+	if !ownerTurn && !typed {
+		approved, err := s.ownerContinuationLaunch(ctx, t)
 		if err != nil {
 			recordInboxReviewLaunchError(ctx, err)
 			return "The approved continuation could not be checked. No execution was started."
 		}
-		if basis != nil && basis.OwnerID == q.OwnerID {
+		if approved != nil && approved.OwnerID == q.OwnerID {
+			basis = approved
 			revision = "Binding approved continuation:\n" + basis.Revision + "\n\nAutomatic correction feedback:\n" + revision
 		}
 	}
-
 	launchAgent := q.AgentID
 	if t != nil && t.AssignedAgent != "" {
 		launchAgent = t.AssignedAgent
 	}
-	candidate := task.TaskLaunch{TaskID: t.ID, ProjectID: t.ProjectID, RequestID: launchID, OwnerID: q.OwnerID, RoomID: q.RoomID, SourceRequestID: sourceRequestID, AgentID: launchAgent, Revision: revision, InstructionsHash: task.LaunchInstructionsHash(t.Instructions), CreatedAt: now, AvailableAt: now, ExpiresAt: expires}
+	candidate := task.TaskLaunch{TaskID: t.ID, ProjectID: t.ProjectID, RequestID: launchID, OwnerID: q.OwnerID, RoomID: q.RoomID, SourceRequestID: sourceRequestID, AgentID: launchAgent, Revision: revision, InstructionsHash: task.LaunchInstructionsHash(t.Instructions), CreatedAt: now, AvailableAt: now, ExpiresAt: expires, PublicationAuthority: publicationAuthorityFor(typed, revision)}
 	nativeRelease, nativeErr := task.NativeReleaseIntentForLaunch(&t.Task, &candidate)
 	if nativeErr != nil {
 		return "The native release scope could not be validated. No execution was started."
@@ -563,19 +586,24 @@ func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, r
 	sourceReqID := reqID
 
 	now := time.Now().UTC()
+	// Launches prepared from queue/runtime state have no fresh owner turn. The
+	// persisted revision is runner or coordinator copy, never publication
+	// authority, so the task's approved scope alone governs push and deploy.
+	// A typed system envelope is the only exception: it carries its own scope.
 	candidate := &task.TaskLaunch{
-		TaskID:           taskID,
-		ProjectID:        projID,
-		RequestID:        reqID,
-		OwnerID:          ownerID,
-		RoomID:           roomID,
-		SourceRequestID:  sourceReqID,
-		AgentID:          cleanAgent,
-		Revision:         revision,
-		InstructionsHash: task.LaunchInstructionsHash(detail.Instructions),
-		CreatedAt:        now,
-		AvailableAt:      now,
-		ExpiresAt:        now.Add(24 * time.Hour),
+		TaskID:               taskID,
+		ProjectID:            projID,
+		RequestID:            reqID,
+		OwnerID:              ownerID,
+		RoomID:               roomID,
+		SourceRequestID:      sourceReqID,
+		AgentID:              cleanAgent,
+		Revision:             revision,
+		InstructionsHash:     task.LaunchInstructionsHash(detail.Instructions),
+		CreatedAt:            now,
+		AvailableAt:          now,
+		ExpiresAt:            now.Add(24 * time.Hour),
+		PublicationAuthority: publicationAuthorityFor(isTypedSystemLaunchRevision(revision), revision),
 	}
 	return candidate, nil
 }

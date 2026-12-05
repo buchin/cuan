@@ -692,6 +692,11 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				summary = decision.Explanation
 				completeNote = decision.Explanation
 			}
+			// The acceptance snapshot must be byte-for-byte the state that will be
+			// persisted as done. Sanitizing only in the update below made the saved
+			// handoff digest disagree with the finished task, so recovery reported
+			// "Accepted evidence changed" and never started the next phase.
+			completeNote = sanitizePostPublicationCompleteNote(completeNote)
 			acceptedSnapshot := *d
 			acceptedSnapshot.Summary = summary
 			acceptedSnapshot.CompleteNote = completeNote
@@ -731,7 +736,6 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 					}
 				}
 				doneStatus := task.TaskStatusDone
-				completeNote = sanitizePostPublicationCompleteNote(completeNote)
 				reviewCtx := context.WithValue(ctx, taskReviewCompletionKey{}, true)
 				if q.RoomID != "" {
 					reviewCtx = context.WithValue(reviewCtx, taskReviewRoomIDKey{}, q.RoomID)

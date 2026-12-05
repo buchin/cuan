@@ -15,6 +15,53 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
+// A project write that changes nothing about the publication connection must not
+// mint review evidence. Before this guard, the volatile project updated_at was
+// part of the observation, so every unrelated project write invalidated the saved
+// assessment and queued another identical review.
+func TestUnrelatedProjectWriteDoesNotInvalidatePublicationEvidence(t *testing.T) {
+	ctx := context.Background()
+	s, d, q := stalledReviewFixture(t, "completed")
+	projects := project.NewMemoryStore()
+	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	p := &project.Project{ID: d.ProjectID, RepoURL: "https://github.com/example/site", UpdatedAt: time.Now()}
+	if err := projects.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	requests, _ := s.projectStudioRepo.(db.InboxRequestRepository).ListInboxRequests(ctx, d.SourceRoomID)
+	var origin db.InboxRequest
+	for _, r := range requests {
+		if r.MessageID == d.SourceMessageID {
+			origin = r
+		}
+	}
+	s.observeInboxPublicationConfiguration(ctx, d, origin)
+	if publicationConfigurationObservation(d) == nil {
+		t.Fatal("missing initial connection observation")
+	}
+	// Let the initial, legitimate review settle before measuring churn.
+	s.queueInboxTaskReview(ctx, d)
+	s.queueInboxTaskReview(ctx, d)
+	digest := inboxReviewEvidenceDigest(d)
+	baseline := len(reviewRequests(t, s, q.RoomID))
+
+	// A different project row bump with an identical connection state.
+	p.UpdatedAt = p.UpdatedAt.Add(time.Hour)
+	if err := projects.UpdateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	s.observeInboxPublicationConfiguration(ctx, d, origin)
+	s.queueInboxTaskReview(ctx, d)
+	s.queueInboxTaskReview(ctx, d)
+
+	if inboxReviewEvidenceDigest(d) != digest {
+		t.Fatal("unrelated project write changed review evidence")
+	}
+	if got := len(reviewRequests(t, s, q.RoomID)); got != baseline {
+		t.Fatalf("unrelated project write queued %d review(s), want 0", got-baseline)
+	}
+}
+
 func TestPublicationConfigurationChangesWakeOneBoundReviewWithoutExecution(t *testing.T) {
 	ctx := context.Background()
 	s, d, q := stalledReviewFixture(t, "completed")

@@ -18,9 +18,8 @@ import (
 const publicationConfigurationActivity = "publication_config_observed"
 
 type publicationConfigurationRecord struct {
-	ProjectID string    `json:"project_id"`
-	State     string    `json:"state"`
-	UpdatedAt time.Time `json:"project_updated_at"`
+	ProjectID string `json:"project_id"`
+	State     string `json:"state"`
 }
 
 func (s *Server) publicationConnectionState(p *project.ProjectResponse) string {
@@ -86,7 +85,11 @@ func (s *Server) observeInboxPublicationConfiguration(ctx context.Context, d *ta
 	if err != nil || p == nil || p.IsArchived || !project.SettingsFromMetadata(p.Metadata).IsAutoDeployEnabled() {
 		return
 	}
-	record := publicationConfigurationRecord{ProjectID: p.ID, State: s.publicationConnectionState(p), UpdatedAt: p.UpdatedAt}
+	// Only the publication configuration state is review evidence. The project
+	// row's updated_at is volatile bookkeeping (every unrelated project write
+	// bumps it), so including it minted a fresh review and invalidated phase
+	// handoffs on every write even though the connection never changed.
+	record := publicationConfigurationRecord{ProjectID: p.ID, State: s.publicationConnectionState(p)}
 	raw, _ := json.Marshal(record)
 	if current := publicationConfigurationObservation(d); current != nil && current.Message == string(raw) {
 		return

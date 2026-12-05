@@ -49,12 +49,28 @@ func reviewAssessmentMissing(d *task.TaskDetailResponse) bool {
 	if d == nil || d.LatestAttempt == nil || d.LatestAttempt.Status != task.AttemptStatusSucceeded {
 		return false
 	}
-	provenance := inboxReportEvidence(d).Provenance
-	if provenance != "current_attempt_report" && provenance != "current_runner_finalization" {
+	if !inboxReportEvidenceCurrent(d) {
 		return false
 	}
 	_, found := reviewAssessment(d, "")
 	return !found
+}
+
+// reviewAssessmentSettled reports whether a saved assessment already judged this
+// exact attempt evidence. Evidence that does not come from the current attempt
+// report has no assessment scope to dedupe against, so it is never settled: the
+// review ladder must still advance it.
+func reviewAssessmentSettled(d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil || d.LatestAttempt.Status != task.AttemptStatusSucceeded || !inboxReportEvidenceCurrent(d) {
+		return false
+	}
+	_, found := reviewAssessment(d, "")
+	return found
+}
+
+func inboxReportEvidenceCurrent(d *task.TaskDetailResponse) bool {
+	provenance := inboxReportEvidence(d).Provenance
+	return provenance == "current_attempt_report" || provenance == "current_runner_finalization"
 }
 
 func (s *Server) inboxSourceOrigin(ctx context.Context, d *task.TaskDetailResponse, q db.InboxRequest) db.InboxRequest {

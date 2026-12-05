@@ -6,18 +6,22 @@ import (
 	"time"
 )
 
-const launchColumns = `id,task_id,request_id,owner_id,room_id::text,source_request_id,agent_id,revision,instructions_hash,state,available_at,expires_at,lease_token,lease_until,checks,safe_error,created_at,updated_at,project_id`
+const launchColumns = `id,task_id,request_id,owner_id,room_id::text,source_request_id,agent_id,revision,instructions_hash,state,available_at,expires_at,lease_token,lease_until,checks,safe_error,created_at,updated_at,project_id,publication_authority`
 
 type launchScanner interface{ Scan(...any) error }
 
 func scanLaunch(row launchScanner) (*TaskLaunch, error) {
 	var j TaskLaunch
-	e := row.Scan(&j.ID, &j.TaskID, &j.RequestID, &j.OwnerID, &j.RoomID, &j.SourceRequestID, &j.AgentID, &j.Revision, &j.InstructionsHash, &j.State, &j.AvailableAt, &j.ExpiresAt, &j.LeaseToken, &j.LeaseUntil, &j.Checks, &j.SafeError, &j.CreatedAt, &j.UpdatedAt, &j.ProjectID)
+	var authority sql.NullString
+	e := row.Scan(&j.ID, &j.TaskID, &j.RequestID, &j.OwnerID, &j.RoomID, &j.SourceRequestID, &j.AgentID, &j.Revision, &j.InstructionsHash, &j.State, &j.AvailableAt, &j.ExpiresAt, &j.LeaseToken, &j.LeaseUntil, &j.Checks, &j.SafeError, &j.CreatedAt, &j.UpdatedAt, &j.ProjectID, &authority)
 	if e == sql.ErrNoRows {
 		return nil, nil
 	}
 	if e != nil {
 		return nil, e
+	}
+	if authority.Valid {
+		j.PublicationAuthority = &authority.String
 	}
 	return &j, nil
 }
@@ -26,7 +30,7 @@ func (s *DBStore) SaveLaunch(ctx context.Context, j TaskLaunch) (*TaskLaunch, er
 	if e != nil {
 		return nil, e
 	}
-	_, e = s.db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,revision,instructions_hash,available_at,expires_at,created_at,updated_at,project_id) VALUES($1,$2,$3,$13,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$14) ON CONFLICT(id) DO NOTHING`, j.ID, j.TaskID, j.RequestID, j.OwnerID, j.RoomID, j.SourceRequestID, j.AgentID, j.Revision, j.InstructionsHash, j.AvailableAt, j.ExpiresAt, j.CreatedAt, attemptRequestID(j.TaskID, j.RequestID), j.ProjectID)
+	_, e = s.db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,revision,instructions_hash,available_at,expires_at,created_at,updated_at,project_id,publication_authority) VALUES($1,$2,$3,$13,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$14,$15) ON CONFLICT(id) DO NOTHING`, j.ID, j.TaskID, j.RequestID, j.OwnerID, j.RoomID, j.SourceRequestID, j.AgentID, j.Revision, j.InstructionsHash, j.AvailableAt, j.ExpiresAt, j.CreatedAt, attemptRequestID(j.TaskID, j.RequestID), j.ProjectID, j.PublicationAuthority)
 	if e != nil {
 		return nil, e
 	}

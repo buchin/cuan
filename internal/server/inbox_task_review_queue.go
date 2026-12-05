@@ -280,7 +280,13 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 			} else if recoverSnapshot && inboxReviewEvidenceChanged(detail, previous.Content) {
 				key = baseKey + ":evidence:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && !strings.Contains(key, ":ownership-assessment:") && inboxReviewExecutionSucceeded(detail) && len(detailAcceptanceGaps(detail)) == 0 && (reviewAssessmentMissing(detail) || detail.Status == task.TaskStatusReview) {
+			} else if recoverSnapshot && !strings.Contains(key, ":ownership-assessment:") && inboxReviewExecutionSucceeded(detail) && len(detailAcceptanceGaps(detail)) == 0 && !reviewAssessmentSettled(detail) {
+				// A saved assessment already judged this exact evidence digest and
+				// instructions. A task stays in review because it was not accepted,
+				// not because the evidence lacks a verdict: re-running the same review
+				// on identical evidence cannot produce different acceptance and only
+				// burns a provider turn. Production minted four assessments per digest
+				// this way at ~60s intervals. Keep the ladder for a missing verdict.
 				if !strings.Contains(key, ":evaluation:") && !strings.Contains(key, ":evaluation-v2:") && !strings.Contains(key, ":evaluation-v3:") {
 					key = baseKey + ":evaluation:" + inboxReviewEvidenceDigest(detail)
 					requestID = delegationMessageID(key)
