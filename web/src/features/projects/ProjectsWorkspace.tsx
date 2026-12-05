@@ -3,7 +3,7 @@ import { ListCreateAction } from '../../components/layout/ListCreateAction'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Folder, FolderGit2, ChevronLeft, Archive, MoreHorizontal, Sparkles, Terminal, ExternalLink, Loader2 } from 'lucide-react'
+import { Folder, FolderGit2, ChevronLeft, Archive, MoreHorizontal, Sparkles, Terminal, ExternalLink, Loader2, Plus } from 'lucide-react'
 import type { Project, Task } from '../../api/types'
 import { tasksApi } from '../../api/tasks'
 import { agentsApi } from '../../api/agents'
@@ -420,22 +420,28 @@ export function ProjectsWorkspace({
                   </span>
                 )}
               </div>
-              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <div className="flex shrink-0 items-center gap-1">
+                <Link
+                  to={`/studio?project=${encodeURIComponent(project.id)}`}
+                  className="icon-action"
+                  title={t('New work for this project')}
+                  aria-label={t('New work for this project')}
+                >
+                  <Plus className="h-4 w-4" />
+                </Link>
                 <button
                   type="button"
                   disabled={Boolean(openingTerminalId)}
                   onClick={() => void handleOpenProjectTerminal(project.id)}
-                  className="action-secondary text-xs px-2.5 py-1 inline-flex items-center gap-1.5"
+                  className="icon-action"
                   title={t('Open terminal for this project')}
+                  aria-label={t('Open terminal for this project')}
                 >
                   {openingTerminalId === project.id ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                    <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
                   ) : (
-                    <Terminal className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground transition-colors" />
+                    <Terminal className="h-4 w-4" />
                   )}
-                  <span>
-                    {openingTerminalId === project.id ? t('Opening…') : t('Terminal')}
-                  </span>
                 </button>
                 <details className="relative">
                   <summary className="icon-action cursor-pointer list-none [&::-webkit-details-marker]:hidden" aria-label={t('Project actions')}><MoreHorizontal className="h-4 w-4" /></summary>
