@@ -362,6 +362,9 @@ export function AppShell({
             currentTab === 'studio' || sessionWorkspace || contentHeader || currentTab === 'inbox' || currentTab === 'chat'
               ? 'hidden'
               : hideBottomNav && 'hidden md:flex',
+            // Contacts/Projects list panes own the title on wide screens; hide the
+            // otherwise-empty global header band there. Mobile keeps it.
+            (currentTab === 'contacts' || (currentTab === 'projects' && !contentHeader)) && 'min-[1200px]:hidden',
           )}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -413,16 +416,7 @@ export function AppShell({
                 ))}
               </nav>
             )}
-            <PageTitle
-              className={
-                // The list pane already shows the same title on wide screens
-                // (ListCreateAction), so the global heading is redundant there
-                // and only kept on mobile where the pane header is hidden.
-                currentTab === 'contacts' || (currentTab === 'projects' && !contentHeader)
-                  ? 'min-[1200px]:hidden'
-                  : undefined
-              }
-            >
+            <PageTitle>
               {pageTitleIsContent ? pageTitle : t(pageTitle || label || '')}
             </PageTitle>
 
