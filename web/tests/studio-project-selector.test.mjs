@@ -47,21 +47,24 @@ test('2. Studio integrates StudioProjectSelector and preserves explicit project 
 })
 
 test('3. StudioProjectSelector and StudioView eliminate Default redundancy and filter to active registered projects', () => {
+  // The filter rule lives in one shared helper (web/src/lib/system-project.ts);
+  // assert that both views use it instead of re-encoding its literals here.
+  // The helper's own behaviour is covered by system-project.test.mjs.
   assert.ok(
-    selectorSource.includes("p.id !== 'default'"),
-    'StudioProjectSelector must filter out neutral default placeholder'
+    selectorSource.includes('isSelectableProject'),
+    'StudioProjectSelector must filter with the shared isSelectableProject rule'
   )
   assert.ok(
-    selectorSource.includes('!p.is_archived'),
-    'StudioProjectSelector must filter out archived projects'
+    studioViewSource.includes('isSelectableProject'),
+    'StudioView must filter with the shared isSelectableProject rule'
   )
   assert.ok(
-    studioViewSource.includes("p.id !== 'default'"),
-    'StudioView must filter out neutral default placeholder from its projects state'
+    selectorSource.includes("from '../../lib/system-project'"),
+    'StudioProjectSelector must import the shared project filter'
   )
   assert.ok(
-    studioViewSource.includes('!p.is_archived'),
-    'StudioView must filter out archived projects from its projects state'
+    studioViewSource.includes("from '../../lib/system-project'"),
+    'StudioView must import the shared project filter'
   )
 })
 
