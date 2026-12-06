@@ -250,12 +250,21 @@ try{
    window.__cuanFlushToastTimers=()=>{const pending=window.__cuanToastTimers.splice(0);for(const handler of pending)handler()}
   })
   const page=await context.newPage(),errors=[]
+  let terminalSurfaces={},inboxSurfaces={}
   // A loaded runner can take longer than Playwright's 30s default just to deliver
   // the transformed entry. Navigation is a setup step here, never the assertion;
   // an explicit budget keeps a slow host from being reported as a UI failure.
   page.setDefaultNavigationTimeout(Number(process.env.CUAN_FIXTURE_NAV_TIMEOUT_MS||120000))
   let terminalHandshakeMode='interactive',terminalHandshakeDelayMs=0,pendingTerminalHandshake=null
+  // Client -> PTY keystrokes. The accessory bar's keys only prove themselves if
+  // the frame actually reaches the socket, so record MSG_DATA frames (0x00 header
+  // from encodeTerminalDataFrame) and let the tests assert the injected bytes.
+  const receivedTerminalInputs=[]
   await page.routeWebSocket('**/api/v1/tasks/*/terminal?*', socket=>{
+   socket.onMessage(message=>{
+    const buf=Buffer.isBuffer(message)?message:Buffer.from(message)
+    if(buf.length>0&&buf[0]===0x00)receivedTerminalInputs.push(buf.slice(1).toString('utf8'))
+   })
    // The runner can attach a live PTY in watch mode; it becomes interactive on
    // the first keystroke. Both are writable, so neither may be presented as a
    // missing terminal. Holding the handshake also exposes the boot loader.
@@ -517,12 +526,6 @@ try{
       assert.deepEqual(await tabs.allInnerTexts(),['Diskusi','Dikerjakan','Selesai'],'Inbox main tabs must be Diskusi, Dikerjakan, Selesai')
       assert.equal(await tabs.nth(0).getAttribute('aria-selected'),'true','Diskusi must be the default selected tab')
       assert.ok(await tabBar.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Three workflow tabs must fit without horizontal scrolling at 390px')
-      assert.equal(await tabBar.locator('select').count(),0,'Sender filter must not sit in the mobile tab row')
-      const mobileSenderFilter=inboxList.locator('select').first()
-      assert.ok(await mobileSenderFilter.count()===1,'Sender filter must stay reachable outside the tab row')
-      const mobileTabBarBox=await tabBar.boundingBox()
-      const mobileSenderBox=await mobileSenderFilter.boundingBox()
-      assert.ok(mobileTabBarBox && mobileSenderBox && mobileSenderBox.y+mobileSenderBox.height<=mobileTabBarBox.y+1,'Sender filter must render above the mobile tab row')
       await page.screenshot({path:path.join(output,'inbox-mobile-tabbar-clean-390.png')})
       for(const tab of await tabs.all()){
         assert.ok((await tab.boundingBox()).height>=44,'Workflow tab must keep a 44px touch target')
@@ -666,8 +669,6 @@ try{
     const desktopTabs = desktopList.locator('[data-list-tabs] button[role="tab"]')
     assert.deepEqual(await desktopTabs.allInnerTexts(),['Diskusi','Dikerjakan','Selesai'],'Desktop Inbox tabs must be Diskusi, Dikerjakan, Selesai')
     assert.ok(await desktopList.locator('[data-list-tabs]').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Three workflow tabs must fit on desktop without horizontal scrolling')
-    assert.equal(await desktopList.locator('[data-list-tabs] select').count(),0,'Sender filter must not sit in the desktop tab row')
-    assert.ok(await desktopList.locator('select').count()>=1,'Sender filter must stay reachable outside the desktop tab row')
     for(const tab of await desktopTabs.all()){
       assert.ok(await tab.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Workflow tab label must not be clipped on desktop')
     }
@@ -888,6 +889,20 @@ try{
   assert.equal(await sendButton.count(), 1)
   assert.equal(await whisperButton.count(), 0)
   await page.screenshot({path:path.join(output,`inbox-composer-${width}.png`)})
+
+  // The terminal composer is a dark island, but the Inbox composer must keep
+  // following the app theme exactly as before.
+  {
+    const inboxCapsule=page.locator('#compose-panel')
+    await inboxCapsule.waitFor({state:'visible'})
+    for(const theme of ['light','dark']){
+      await page.evaluate(name=>document.documentElement.classList.toggle('dark',name==='dark'),theme)
+      await page.waitForTimeout(120)
+      inboxSurfaces[theme]=await inboxCapsule.evaluate(el=>getComputedStyle(el).backgroundColor)
+    }
+    assert.notEqual(inboxSurfaces.light,inboxSurfaces.dark,`Inbox composer must keep following the app theme at ${width}px`)
+    await page.evaluate(()=>document.documentElement.classList.remove('dark'))
+  }
 
   // Verify alignment of composer container with chat stream (DoD 1)
   const streamConstraint = page.locator('.inbox-message-list .calm-stream-constraint')
@@ -1229,8 +1244,33 @@ try{
     await accessory.waitFor({state:'visible',timeout:5000})
     assert.equal(await page.getByRole('button',{name:/Toggle mobile keyboard/i}).count(),0,'Accessory keys must open from typing, not a toolbar toggle')
     await page.screenshot({path:path.join(output,`session-keyboard-${width}.png`)})
+    // The bar is only useful if its keys actually reach the PTY: press ESC and
+    // require the encoded MSG_DATA frame (0x1b) on the terminal socket.
+    const inputsBefore=(await Promise.resolve(receivedTerminalInputs.length))
+    await accessory.getByRole('button',{name:'ESC',exact:true}).click()
+    await page.waitForTimeout(200)
+    assert.ok(receivedTerminalInputs.slice(inputsBefore).includes('\x1b'),'ESC key must inject the ESC byte into the PTY')
     await qrInput.evaluate(el=>el.blur())
     await accessory.waitFor({state:'detached',timeout:5000})
+  } else {
+    // A non-touch desktop must never surface the accessory keys: not at full
+    // width, and not when the owner narrows the browser below the old mobile
+    // breakpoint. Width used to be mistaken for a touch device here.
+    const accessory=page.locator('[role="toolbar"][aria-label="Terminal Mobile Toolbar"]')
+    await qrInput.click()
+    await page.waitForTimeout(300)
+    assert.equal(await accessory.count(),0,`Accessory keys must stay hidden on a non-touch desktop (${width}px)`)
+    await page.screenshot({path:path.join(output,`session-keyboard-desktop-full-${width}.png`)})
+    await qrInput.evaluate(el=>el.blur())
+    await page.setViewportSize({width:700,height:1000})
+    await page.waitForTimeout(300)
+    await qrInput.click()
+    await page.waitForTimeout(300)
+    assert.equal(await accessory.count(),0,'A narrowed non-touch desktop window must not show accessory keys')
+    await page.screenshot({path:path.join(output,`session-keyboard-narrow-desktop-${width}.png`)})
+    await qrInput.evaluate(el=>el.blur())
+    await page.setViewportSize({width,height:1000})
+    await page.waitForTimeout(300)
   }
   await qrTrigger.click()
   const qrPopover = page.locator('[data-testid="terminal-quick-reply-popover"]')
@@ -1251,6 +1291,53 @@ try{
   await qrInput.fill('/')
   await page.getByText('Slash Commands', {exact:true}).waitFor({state:'visible',timeout:5000})
   await qrInput.fill(beforeQrText)
+  // The terminal canvas is permanently dark (bg-[#141414]) in both app themes,
+  // so its composer must resolve the dark palette too. In a light app theme the
+  // composer used to paint a bright band under the terminal.
+  {
+    const terminalComposer=page.locator('[data-terminal-composer]')
+    await terminalComposer.waitFor({state:'visible',timeout:5000})
+    const surfaces=()=>terminalComposer.evaluate(root=>{
+      const read=el=>{
+        if(!el)return null
+        const style=getComputedStyle(el)
+        return {color:style.color,background:style.backgroundColor}
+      }
+      const channels=value=>(value.match(/[\d.]+/g)||[]).slice(0,3).map(Number)
+      const luminance=value=>{
+        const c=channels(value).map(v=>{v/=255;return v<=0.03928?v/12.92:((v+0.055)/1.055)**2.4})
+        return 0.2126*c[0]+0.7152*c[1]+0.0722*c[2]
+      }
+      const rootStyle=getComputedStyle(root)
+      return {
+        root:read(root),
+        capsule:read(root.querySelector('.wa-input-capsule')),
+        input:read(root.querySelector('#terminal_composer_input')),
+        placeholder:getComputedStyle(root.querySelector('#terminal_composer_input')).getPropertyValue('--wa-meta').trim(),
+        accessory:read(root.querySelector('.wa-action-btn')),
+        send:read(root.querySelector('button.composer-send')),
+        background:rootStyle.backgroundColor,
+        rootLuminance:luminance(rootStyle.backgroundColor),
+        capsuleLuminance:luminance((root.querySelector('.wa-input-capsule')&&getComputedStyle(root.querySelector('.wa-input-capsule')).backgroundColor)||'rgb(0,0,0)'),
+        inputLuminance:luminance(getComputedStyle(root.querySelector('#terminal_composer_input')).color),
+      }
+    })
+    for(const theme of ['light','dark']){
+      await page.evaluate(name=>document.documentElement.classList.toggle('dark',name==='dark'),theme)
+      await page.waitForTimeout(150)
+      const seen=await surfaces()
+      assert.ok(seen.background==='rgb(20, 20, 20)',`Terminal composer wrapper must stay #141414 in ${theme} app theme (got ${seen.background}) at ${width}px`)
+      assert.ok(seen.rootLuminance<0.05,`Terminal composer must not paint a bright band in ${theme} app theme (luminance ${seen.rootLuminance.toFixed(3)}) at ${width}px`)
+      assert.ok(seen.capsuleLuminance>seen.rootLuminance,`Input capsule must stay a shade brighter than the terminal canvas (${theme}, ${width}px)`)
+      assert.ok(seen.capsuleLuminance<0.15,`Input capsule must stay dark, not become a light band (${theme}, ${width}px)`)
+      assert.ok(seen.inputLuminance>0.6,`Composer text must keep readable light contrast in ${theme} app theme (${width}px)`)
+      assert.ok(seen.accessory&&seen.accessory.color!=='rgb(20, 20, 20)',`Attachment icon must stay readable in ${theme} app theme (${width}px)`)
+      assert.ok(seen.send&&seen.send.color!=='rgb(20, 20, 20)',`Send/mic control must stay readable in ${theme} app theme (${width}px)`)
+      terminalSurfaces[theme]={background:seen.background,capsule:seen.capsule.background,text:seen.input.color,rootLuminance:Number(seen.rootLuminance.toFixed(4)),capsuleLuminance:Number(seen.capsuleLuminance.toFixed(4)),textLuminance:Number(seen.inputLuminance.toFixed(4))}
+      await page.screenshot({path:path.join(output,`terminal-composer-${theme}-${width}.png`)})
+    }
+    await page.evaluate(()=>document.documentElement.classList.remove('dark'))
+  }
   // Test Stop/Cancel session modal
   const cancelButton = page.locator("button[aria-label=\"Stop session\"], button[aria-label=\"Cancel session\"], button[aria-label=\"Hentikan sesi\"]")
   await cancelButton.waitFor({state: "visible", timeout: 5000})
@@ -1644,7 +1731,7 @@ try{
     assert.equal(await page.locator('[data-testid="chat-room-project-name"]').count(),0,'Unbound Chat Room header must not render a project sub-text')
     await page.screenshot({path:path.join(output,`chat-room-unbound-header-${width}.png`)})
   }
-  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true})
+  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true,terminal_composer_dark_island:terminalSurfaces,inbox_composer_app_theme:inboxSurfaces})
   await context.close()
   await browser.close()
   browser=null

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -88,6 +89,20 @@ func TestClassifyInboxRecoveryCause(t *testing.T) {
 			retryOK: true,
 		},
 		{
+			name: "progress-watchdog stall is the platform's fault",
+			detail: &task.TaskDetailResponse{
+				Task: task.Task{ID: "t5s", Status: task.TaskStatusBlocked},
+				LatestAttempt: &task.TaskAttempt{
+					ID:           "a5s",
+					Status:       task.AttemptStatusFailed,
+					ErrorMessage: task.ProgressStalledMessage,
+					ExitCode:     exit(124),
+				},
+			},
+			want:    recoveryCauseInterruption,
+			retryOK: true,
+		},
+		{
 			name: "project verification failure is the platform's fault",
 			detail: &task.TaskDetailResponse{
 				Task: task.Task{ID: "t5v", Status: task.TaskStatusBlocked},
@@ -99,6 +114,34 @@ func TestClassifyInboxRecoveryCause(t *testing.T) {
 				},
 			},
 			want:    recoveryCauseVerification,
+			retryOK: true,
+		},
+		{
+			name: "read-only workspace scope fault is the platform's fault",
+			detail: &task.TaskDetailResponse{
+				Task: task.Task{ID: "t5r", Status: task.TaskStatusBlocked},
+				LatestAttempt: &task.TaskAttempt{
+					ID:           "a5r",
+					Status:       task.AttemptStatusFailed,
+					ErrorMessage: "Read-only scope verification failed: repository state changed or could not be verified. Preserve existing work; do not repair unrelated tests or publish changes.",
+					ExitCode:     exit(1),
+				},
+			},
+			want:    recoveryCauseInterruption,
+			retryOK: true,
+		},
+		{
+			name: "read-only snapshot preparation fault is the platform's fault",
+			detail: &task.TaskDetailResponse{
+				Task: task.Task{ID: "t5s", Status: task.TaskStatusBlocked},
+				LatestAttempt: &task.TaskAttempt{
+					ID:           "a5s",
+					Status:       task.AttemptStatusFailed,
+					ErrorMessage: "read-only audit snapshot could not be prepared: saved verification snapshot changed or could not be verified; existing files were preserved",
+					ExitCode:     exit(1),
+				},
+			},
+			want:    recoveryCauseInterruption,
 			retryOK: true,
 		},
 		{
@@ -324,5 +367,93 @@ func TestReadOnlyScopeFailuresDoNotConsumeRevisionBudget(t *testing.T) {
 	}
 	if !task.ReadOnlyScopeStoppedVerification(detail.Attempts[0]) {
 		t.Fatal("the read-only scope failure must be recognised")
+	}
+}
+
+// A typed verification or live inspection observes the revision it was launched
+// for. It is part of that revision's cycle, not another business revision.
+// Counting both made every correction cost two budget units, so the third
+// authorized correction was unreachable and tasks blocked after ~1.5 real
+// revisions.
+func TestReadOnlyObservationDoesNotConsumeRevisionBudget(t *testing.T) {
+	exit := func(code int) *int { return &code }
+	finished := time.Now().UTC()
+	detail := &task.TaskDetailResponse{Task: task.Task{ID: "task_budget", Status: task.TaskStatusBlocked}}
+	add := func(kind, status, message string) *task.TaskAttempt {
+		attempt := &task.TaskAttempt{
+			ID:           fmt.Sprintf("att-%d", len(detail.Attempts)),
+			Kind:         kind,
+			Status:       status,
+			ExitCode:     exit(0),
+			FinishedAt:   &finished,
+			ErrorMessage: message,
+		}
+		detail.Attempts = append(detail.Attempts, attempt)
+		return attempt
+	}
+
+	// Two real implementation revisions, each followed by its own observation.
+	add("execution", task.AttemptStatusSucceeded, "")
+	add("verification", task.AttemptStatusSucceeded, "")
+	add("execution", task.AttemptStatusSucceeded, "")
+	add("inspection", task.AttemptStatusSucceeded, "")
+
+	if got := taskRevisionAttemptCount(detail); got != 2 {
+		t.Fatalf("read-only observations must not spend the revision budget, got %d", got)
+	}
+	if !task.ReadOnlyObservationAttempt(detail.Attempts[1]) || !task.ReadOnlyObservationAttempt(detail.Attempts[3]) {
+		t.Fatal("typed observation attempts must be recognised")
+	}
+	if task.ReadOnlyObservationAttempt(detail.Attempts[0]) {
+		t.Fatal("a real implementation attempt must never be treated as an observation")
+	}
+
+	// Attempts without typed provenance (legacy rows, plain executions) keep
+	// counting, so the bounded retry limit is not loosened for real work.
+	add("", task.AttemptStatusSucceeded, "")
+	add("execution", task.AttemptStatusFailed, "unit test failed: expected 200 OK, got 500")
+	if got := taskRevisionAttemptCount(detail); got != 4 {
+		t.Fatalf("ordinary attempts must keep consuming the budget, got %d", got)
+	}
+
+	// A failed observation is still not a business revision: the workspace or
+	// verifier failed, not the owner's approved work.
+	add("verification", task.AttemptStatusFailed, "verification command exited 3")
+	if got := taskRevisionAttemptCount(detail); got != 4 {
+		t.Fatalf("a failed read-only observation must not spend the budget, got %d", got)
+	}
+}
+
+// A private read-only snapshot that cannot be prepared never ran an agent, so it
+// produced no business revision. Every retry used to spend one budget unit and
+// production audits locked at seven attempts (msg_c848687d) without a single
+// correction attempt.
+func TestReadOnlySnapshotPreparationFaultsDoNotConsumeRevisionBudget(t *testing.T) {
+	exit := func(code int) *int { return &code }
+	finished := time.Now().UTC()
+	detail := &task.TaskDetailResponse{Task: task.Task{ID: "task_budget", Status: task.TaskStatusBlocked}}
+	for i := 0; i < 3; i++ {
+		detail.Attempts = append(detail.Attempts, &task.TaskAttempt{
+			ID:           fmt.Sprintf("snapshot-%d", i),
+			Status:       task.AttemptStatusFailed,
+			ExitCode:     exit(0),
+			FinishedAt:   &finished,
+			ErrorMessage: "read-only audit snapshot could not be prepared: saved verification snapshot changed or could not be verified; existing files were preserved",
+		})
+	}
+	detail.Attempts = append(detail.Attempts, &task.TaskAttempt{
+		ID:         "revision",
+		Kind:       "execution",
+		Status:     task.AttemptStatusSucceeded,
+		ExitCode:   exit(0),
+		FinishedAt: &finished,
+	})
+	detail.LatestAttempt = detail.Attempts[len(detail.Attempts)-1]
+
+	if got := taskRevisionAttemptCount(detail); got != 1 {
+		t.Fatalf("snapshot preparation faults must not spend the revision budget, got %d", got)
+	}
+	if !task.ReadOnlyScopeStoppedVerification(detail.Attempts[0]) {
+		t.Fatal("a snapshot preparation fault must be recognised as a read-only workspace fault")
 	}
 }

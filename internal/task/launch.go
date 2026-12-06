@@ -18,6 +18,12 @@ type TaskLaunch struct {
 	AvailableAt, ExpiresAt, CreatedAt, UpdatedAt                                time.Time
 	LeaseUntil                                                                  *time.Time
 	Checks                                                                      int
+	// PublicationAuthority is the owner-authorized publication scope for this
+	// exact launch. Revision also carries execution feedback (coordinator or
+	// reviewer prose), so it must never be read as an owner push/deploy ban.
+	// Nil means the row predates provenance tracking; readers then fall back to
+	// Revision for compatibility.
+	PublicationAuthority *string
 }
 
 var ErrLaunchLease = errors.New("launch lease is no longer owned")
@@ -52,6 +58,11 @@ type LaunchStore interface {
 func LaunchID(taskID, requestID string) string {
 	return fmt.Sprintf("launch_%x", sha256.Sum256([]byte(taskID+"\x00"+requestID)))
 }
+
+// sameLaunch treats publication authority as derived metadata: a row written
+// before provenance tracking must not conflict with its own re-dispatch, and an
+// unchanged revision already carries the same execution intent. The stored
+// authority of an existing row is never silently replaced by a retry.
 func sameLaunch(a, b TaskLaunch) bool {
 	return a.ID == b.ID && a.TaskID == b.TaskID && a.ProjectID == b.ProjectID && a.RequestID == b.RequestID && a.OwnerID == b.OwnerID && a.RoomID == b.RoomID && a.SourceRequestID == b.SourceRequestID && a.AgentID == b.AgentID && a.Revision == b.Revision && a.InstructionsHash == b.InstructionsHash
 }

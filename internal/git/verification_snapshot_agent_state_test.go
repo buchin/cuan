@@ -49,6 +49,16 @@ func TestSnapshotHasForeignChanges(t *testing.T) {
 			want:      true,
 		},
 		{
+			name:      "newline porcelain ignores untracked agent state",
+			porcelain: "?? .agents/\n?? .gemini/config/\n?? .wrangler/state/\n",
+			want:      false,
+		},
+		{
+			name:      "newline porcelain keeps a real source change",
+			porcelain: "?? .agents/\n M internal/server/inbox.go\n",
+			want:      true,
+		},
+		{
 			name:      "modified source is a real change",
 			porcelain: " M internal/server/inbox.go\x00",
 			want:      true,
@@ -125,5 +135,60 @@ func TestValidateVerificationSnapshotIgnoresUntrackedAgentState(t *testing.T) {
 	}
 	if err := c.validateVerificationSnapshot(t.Context(), root, binding); err == nil {
 		t.Fatal("a modified tracked file must still invalidate the snapshot")
+	}
+}
+
+// TestWorktreeHasForeignChangesIgnoresAgentState pins the gate every publisher
+// uses. Production: a verified attempt failed auto-deploy compliance only
+// because the agent's own harness wrote untracked .agents/, .commandcode/ and
+// .gemini/ config into the workspace; the committed source was clean.
+func TestWorktreeHasForeignChangesIgnoresAgentState(t *testing.T) {
+	root := t.TempDir()
+	run := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	run("init", "-q", ".")
+	if err := os.WriteFile(filepath.Join(root, "cloke.php"), []byte("<?php"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", ".")
+	run("commit", "-qm", "init")
+
+	c := NewClient()
+	dirty, err := c.WorktreeHasForeignChanges(t.Context(), root)
+	if err != nil || dirty {
+		t.Fatalf("clean committed tree: dirty=%v err=%v", dirty, err)
+	}
+
+	for _, dir := range []string{".agents", ".commandcode/taste", ".gemini/config"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, "state.json"), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dirty, err = c.WorktreeHasForeignChanges(t.Context(), root)
+	if err != nil {
+		t.Fatalf("inspect tree with agent state: %v", err)
+	}
+	if dirty {
+		t.Fatal("untracked agent harness state must not read as unfinished source work")
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "scratch.txt"), []byte("real work"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dirty, err = c.WorktreeHasForeignChanges(t.Context(), root)
+	if err != nil || !dirty {
+		t.Fatalf("ordinary untracked file must still read dirty: dirty=%v err=%v", dirty, err)
 	}
 }

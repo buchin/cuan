@@ -682,16 +682,8 @@ func (s *Service) UpdateTask(ctx context.Context, id string, author string, req 
 						}
 					}
 					if latest != nil && latest.Status != AttemptStatusSucceeded {
-						hasSucceeded := false
-						if attempts, err := s.store.ListAttempts(ctx, id); err == nil {
-							for _, a := range attempts {
-								if a.Status == AttemptStatusSucceeded || (a.ExitCode != nil && *a.ExitCode == 0 && a.ErrorMessage == PublicationReceiptRequiredMessage) {
-									hasSucceeded = true
-									break
-								}
-							}
-						}
-						if !hasSucceeded {
+						attempts, err := s.store.ListAttempts(ctx, id)
+						if err != nil || !hasApprovableAttempt(t, attempts) {
 							return nil, fmt.Errorf("%w: this execution has no successful result to approve", ErrInvalidTaskInput)
 						}
 					}

@@ -362,6 +362,9 @@ export function AppShell({
             currentTab === 'studio' || sessionWorkspace || contentHeader || currentTab === 'inbox' || currentTab === 'chat'
               ? 'hidden'
               : hideBottomNav && 'hidden md:flex',
+            // Contacts/Projects list panes own the title on wide screens; hide the
+            // otherwise-empty global header band there. Mobile keeps it.
+            (currentTab === 'contacts' || (currentTab === 'projects' && !contentHeader)) && 'min-[1200px]:hidden',
           )}
         >
           <div className="flex min-w-0 items-center gap-2">

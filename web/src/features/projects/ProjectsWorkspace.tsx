@@ -3,7 +3,7 @@ import { ListCreateAction } from '../../components/layout/ListCreateAction'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Folder, FolderGit2, ChevronLeft, Archive, MoreHorizontal, Sparkles, Terminal, ExternalLink, Loader2 } from 'lucide-react'
+import { Folder, FolderGit2, ChevronLeft, Archive, MoreHorizontal, Sparkles, Terminal, ExternalLink, Loader2, Plus } from 'lucide-react'
 import type { Project, Task } from '../../api/types'
 import { tasksApi } from '../../api/tasks'
 import { agentsApi } from '../../api/agents'
@@ -286,8 +286,9 @@ export function ProjectsWorkspace({
         aria-label={t('Project list')}
         className={`min-h-0 w-full min-w-0 flex-col min-[1200px]:w-80 min-[1200px]:shrink-0 min-[1200px]:border-r ${project ? 'hidden min-[1200px]:flex' : 'flex'}`}
       >
-        <div className="shrink-0 border-b border-border/40 px-4 pt-4">
+        <div className="shrink-0 border-b border-border/40">
           <ListCreateAction label="New project" kind="projects" onClick={onNewProject} />
+          <div className="px-4 pb-4 pt-4 min-[1200px]:pt-0">
           <ListSearch aria-label={t('Search projects')} placeholder={t('Search projects…')} value={query} onChange={event => setQuery(event.target.value)} />
           <ListTabs className="mt-3 border-b-0" aria-label={t('Project filters')}>
             {[false, true].map(value => (
@@ -301,6 +302,7 @@ export function ProjectsWorkspace({
               </ListTab>
             ))}
           </ListTabs>
+          </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {visible.map((item) => {
@@ -327,16 +329,18 @@ export function ProjectsWorkspace({
                     className="project-list-row flex-1 min-w-0 flex items-center gap-3 px-3 py-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-lg"
                   >
                     <ListRowContent
-                      leading={<ProjectIcon repoUrl={item.repo_url} />}
+                      leading={
+                        <span className="relative inline-flex shrink-0">
+                          <ProjectIcon repoUrl={item.repo_url} />
+                          {hasProgress && (
+                            <TaskProgress compact {...item.task_progress} className="absolute -bottom-1 -right-1" />
+                          )}
+                        </span>
+                      }
                       title={<span className="block truncate font-medium text-foreground">{item.name}</span>}
                       description={formatProjectActivity(item, language)}
                     />
                   </Link>
-                  {hasProgress && (
-                    <div className="shrink-0 pr-1">
-                      <TaskProgress {...item.task_progress} />
-                    </div>
-                  )}
                   <button
                     type="button"
                     disabled={Boolean(openingTerminalId)}
@@ -345,7 +349,7 @@ export function ProjectsWorkspace({
                       e.preventDefault()
                       void handleOpenProjectTerminal(item.id)
                     }}
-                    className={`icon-action text-muted-foreground hover:text-foreground shrink-0 transition-colors ${openingTerminalId === item.id ? 'inline-flex' : 'hidden group-hover:inline-flex group-focus-within:inline-flex'}`}
+                    className="icon-action text-muted-foreground hover:text-foreground shrink-0 inline-flex transition-colors"
                     title={t('Open terminal for this project')}
                     aria-label={t('Open terminal for this project')}
                   >
@@ -390,7 +394,7 @@ export function ProjectsWorkspace({
       >
         {project ? (
           <>
-            {!taskId && <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-2 sm:px-5">
+            {!taskId && <div className="flex shrink-0 h-14 md:h-13 items-center justify-between gap-2 border-b px-3 sm:px-5">
               <div className="flex min-w-0 items-center gap-2">
                 <Link
                   to="/projects"
@@ -420,22 +424,28 @@ export function ProjectsWorkspace({
                   </span>
                 )}
               </div>
-              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <div className="flex shrink-0 items-center gap-1">
+                <Link
+                  to={`/studio?project=${encodeURIComponent(project.id)}`}
+                  className="icon-action"
+                  title={t('New work for this project')}
+                  aria-label={t('New work for this project')}
+                >
+                  <Plus className="h-4 w-4" />
+                </Link>
                 <button
                   type="button"
                   disabled={Boolean(openingTerminalId)}
                   onClick={() => void handleOpenProjectTerminal(project.id)}
-                  className="action-secondary text-xs px-2.5 py-1 inline-flex items-center gap-1.5"
+                  className="icon-action"
                   title={t('Open terminal for this project')}
+                  aria-label={t('Open terminal for this project')}
                 >
                   {openingTerminalId === project.id ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                    <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
                   ) : (
-                    <Terminal className="h-3.5 w-3.5 text-muted-foreground hover:text-foreground transition-colors" />
+                    <Terminal className="h-4 w-4" />
                   )}
-                  <span>
-                    {openingTerminalId === project.id ? t('Opening…') : t('Terminal')}
-                  </span>
                 </button>
                 <details className="relative">
                   <summary className="icon-action cursor-pointer list-none [&::-webkit-details-marker]:hidden" aria-label={t('Project actions')}><MoreHorizontal className="h-4 w-4" /></summary>

@@ -13,37 +13,27 @@ const appShellPath = path.join(webRoot, 'src', 'components', 'layout', 'AppShell
 const enLocalePath = path.join(webRoot, 'src', 'locales', 'en.json')
 const idLocalePath = path.join(webRoot, 'src', 'locales', 'id.json')
 
-test('1. Scope & Architecture: App.tsx calculates inboxUnread from unread messages instead of unresolved conversations', () => {
+test('1. Scope & Architecture: App.tsx sources inboxUnread from the stable server total', () => {
   const appSource = fs.readFileSync(appPath, 'utf8')
 
-  // Verify App.tsx imports useArchivedItems
+  // The active tab only loads its own page, so the global badge must come from the
+  // server unread_total rather than the tab-scoped contacts list.
   assert.ok(
-    appSource.includes("import { useArchivedItems } from './hooks/useArchivedItems'"),
-    'App.tsx must import useArchivedItems hook'
+    appSource.includes('setInboxUnread(unreadTotal)'),
+    'App.tsx must store the server unread_total for the sidebar badge'
   )
-
-  // Verify App.tsx instantiates conversationArchive
   assert.ok(
-    appSource.includes("useArchivedItems('conversation')"),
-    'App.tsx must instantiate useArchivedItems for conversation kind'
+    appSource.includes('unreadTotal') && appSource.includes('listContactsPage'),
+    'App.tsx must read unreadTotal from listContactsPage'
   )
-
-  // Verify inboxUnread is computed reactively from unread messages (unreadCount > 0)
-  assert.ok(
-    appSource.includes('conversationArchive.unreadCount'),
-    'App.tsx must calculate unread state using conversationArchive.unreadCount'
-  )
-
-  // Verify App.tsx eliminated unresolved check (!contact.resolved) from inboxUnread calculation
+  // Must not derive the badge from the tab-scoped contacts slice.
   assert.ok(
     !appSource.includes('inboxUnread={contacts.filter(contact => !contact.resolved'),
-    'App.tsx must not calculate inboxUnread by filtering !contact.resolved'
+    'App.tsx must not calculate inboxUnread by filtering contacts'
   )
-
-  // Verify App.tsx passes calculated inboxUnread to AppShell
   assert.ok(
     appSource.includes('inboxUnread={inboxUnread}'),
-    'App.tsx must pass reactive inboxUnread calculation to AppShell'
+    'App.tsx must pass inboxUnread to AppShell'
   )
 })
 

@@ -2,7 +2,7 @@ import { resolvableConversation, conversationHasUnfinishedTasks, contactUnfinish
 import { workConversationPreview } from './conversation-work-preview'
 import { ListSearch, ListTabs, ListTab } from '../../components/layout/ListControls'
 import { IconButton } from '../../components/ui/IconButton'
-import { PageHeader, PageHeaderBrand, PageTitle } from '../../components/layout/PageHeader'
+import { PageHeader, PageHeaderBrand } from '../../components/layout/PageHeader'
 import { HairlineList } from '../../components/layout/HairlineList'
 import { taskProgressModel } from '../../components/ui/TaskProgress'
 import { Avatar } from '../../components/ui/Avatar'
@@ -16,9 +16,9 @@ import { agentForContact, connectionStatus } from '../agents/connection'
 import { useState, useEffect, memo } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { ChatContact, chatApi } from '../../api/chat'
-import { CheckCircle2, CheckCheck, Plus, Eye, Clock3 } from 'lucide-react'
+import { CheckCircle2, CheckCheck, Plus, Eye, Clock3, SlidersHorizontal } from 'lucide-react'
 import { cn } from '../../lib/utils'
-import { TASK_STATUS_THEMES, workDisplayStatus } from '../tasks/task-ui'
+import { TASK_STATUS_THEMES, workDisplayStatus, workStatus } from '../tasks/task-ui'
 import { setRoomActiveSubstage } from './task-substage'
 import { resolveConversationStatus, resolveScopedSubstage, pickPriorityTask } from './conversation-status'
 import { conversationWorkflowTab, type InboxWorkflowTab } from './conversation-workflow'
@@ -294,9 +294,14 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
         try {
           if (data.tasks?.length) {
             const activeTask = pickPriorityTask(data.tasks)
-            if (activeTask) {
+            const live = !!activeTask && ['Working', 'Ready for review', 'Answered', 'Queued'].includes(workStatus(activeTask))
+            if (live) {
               setRoomActiveSubstage(id, workDisplayStatus(activeTask))
+            } else {
+              setRoomActiveSubstage(id, undefined)
             }
+          } else {
+            setRoomActiveSubstage(id, undefined)
           }
           const trimmed = {
             messages: (data.messages || []).slice(-30),
@@ -561,8 +566,6 @@ export function ConversationItem(props: ConversationItemProps) {
 
 export type ContactFilterTab = InboxWorkflowTab
 
-type SenderFilter = 'all' | 'agents' | 'customers'
-
 interface InboxSubPanelProps {
   onNewMessage?: () => void
   onNewStudio?: () => void
@@ -576,6 +579,12 @@ interface InboxSubPanelProps {
   onSelectContact: (contact: ChatContact) => void
   selectedTab?: ContactFilterTab
   onTabChange?: (tab: ContactFilterTab) => void
+  hasMore?: boolean
+  onLoadMore?: () => void
+  tabCounts?: Record<string, number>
+  projects?: { id: string; name: string; is_archived?: boolean }[]
+  projectFilter?: string
+  onProjectFilterChange?: (id: string) => void
   searchQuery?: string
   onSearchChange?: (q: string) => void
 }
@@ -593,6 +602,12 @@ export function InboxSubPanel({
   onSelectContact,
   selectedTab = 'discussion',
   onTabChange,
+  hasMore = false,
+  onLoadMore,
+  tabCounts,
+  projects,
+  projectFilter = '',
+  onProjectFilterChange,
   searchQuery = '',
   onSearchChange,
 }: InboxSubPanelProps) {
@@ -619,10 +634,6 @@ export function InboxSubPanel({
 
   const [internalTab, setInternalTab] = useState<ContactFilterTab>(selectedTab)
   const [internalQuery, setInternalQuery] = useState(searchQuery)
-  const [customerSubFilter, setCustomerSubFilter] = useState<'chats' | 'online'>('chats')
-  // Sender is a purpose-built scope, not a fourth workflow tab. It stays out of
-  // the main bar so Diskusi/Dikerjakan/Selesai keep the full mobile width.
-  const [senderFilter, setSenderFilter] = useState<SenderFilter>('all')
 
   const activeTab = onTabChange ? selectedTab : internalTab
   const handleTabClick = (tab: ContactFilterTab) => {
@@ -637,9 +648,6 @@ export function InboxSubPanel({
   }
 
   const customerCount = contacts.filter((c) => c.type === 'customer').length
-  const agentCount = contacts.filter((c) => c.type === 'agent').length
-  const activeCustomerCount = contacts.filter((c) => c.type === 'customer' && c.has_messages !== false).length
-  const onlineVisitorCount = contacts.filter((c) => c.type === 'customer' && c.is_online).length
 
   const [markingAll, setMarkingAll] = useState(false)
   const closeable = contacts.filter(contact => !contact.resolved && resolvableConversation(contact))
@@ -674,12 +682,6 @@ export function InboxSubPanel({
     // Empty visitor sessions have no conversation to discuss yet.
     if (c.type === 'customer' && c.has_messages === false && !c.resolved) return false
     if (conversationWorkflowTab(c) !== activeTab) return false
-    if (senderFilter === 'agents' && c.type !== 'agent') return false
-    if (senderFilter === 'customers') {
-      if (c.type !== 'customer') return false
-      if (customerSubFilter === 'chats' && c.has_messages === false) return false
-      if (customerSubFilter === 'online' && !c.is_online) return false
-    }
     if (query.trim()) {
       const q = query.toLowerCase()
       const matchName = [c.name, c.agent_name]
@@ -714,7 +716,7 @@ export function InboxSubPanel({
     <div className="flex flex-col h-full inbox-list text-foreground select-none">
       {/* ── Single Unified Header (matching shadcn Mail h-13) ── */}
       <PageHeader>
-        <div className="flex min-w-0 items-center gap-2"><PageHeaderBrand /><PageTitle>{t('Inbox')}</PageTitle></div>
+        <div className="flex min-w-0 items-center gap-2"><PageHeaderBrand /><h2 className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">{t('Inbox')}</h2></div>
         <div className="flex items-center gap-1">
           {onNewMessage && (
             <IconButton
@@ -746,57 +748,63 @@ export function InboxSubPanel({
       {/* ── Search & Filter Toolbar ── */}
       <div className="px-4 pt-3 space-y-2 border-b border-border/40">
         <div className="flex min-w-0 items-center gap-2">
-          <ListSearch aria-label={t('Search conversations')} placeholder={t('Search conversations…')} value={query} onChange={event=>handleQueryChange(event.target.value)} />
-          {customerCount > 0 && agentCount > 0 && (
-            <select
-              aria-label={t('Sender filter')}
-              value={senderFilter}
-              onChange={event => setSenderFilter(event.target.value as SenderFilter)}
-              className="h-11 min-h-11 max-w-[6.5rem] shrink-0 bg-transparent text-xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <option value="all">{t('All')}</option>
-              <option value="agents">{t('Assistant')}</option>
-              <option value="customers">{t('Customers')}</option>
-            </select>
+          <ListSearch aria-label={t('Search conversations')} placeholder={t('Search conversations…')} value={query} onChange={event=>handleQueryChange(event.target.value)} containerClassName="flex-1" />
+          {onProjectFilterChange && (projects?.filter((p) => !p.is_archived && p.id !== 'default').length ?? 0) > 0 && (
+            <details className="relative shrink-0">
+              <summary
+                className={cn(
+                  'icon-action cursor-pointer list-none [&::-webkit-details-marker]:hidden relative',
+                  projectFilter && 'text-foreground',
+                )}
+                aria-label={t('Filter by project')}
+                title={t('Filter by project')}
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+                {projectFilter && (
+                  <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-primary" />
+                )}
+              </summary>
+              <div className="absolute right-0 top-full z-20 mt-1 max-h-80 min-w-56 overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+                <button
+                  type="button"
+                  className={cn(
+                    'flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer',
+                    !projectFilter && 'font-semibold',
+                  )}
+                  onClick={(event) => {
+                    ;(event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open')
+                    onProjectFilterChange('')
+                  }}
+                >
+                  {t('All projects')}
+                </button>
+                {projects
+                  ?.filter((p) => !p.is_archived && p.id !== 'default')
+                  .map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={cn(
+                        'flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer',
+                        projectFilter === p.id && 'font-semibold',
+                      )}
+                      onClick={(event) => {
+                        ;(event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open')
+                        onProjectFilterChange(p.id)
+                      }}
+                    >
+                      <span className="truncate">{p.name}</span>
+                    </button>
+                  ))}
+              </div>
+            </details>
           )}
         </div>
         <ListTabs aria-label={t('Conversation filters')} className="w-full gap-2 border-b-0">
-          <ListTab selected={activeTab==='discussion'} onClick={()=>handleTabClick('discussion')}>{t('Diskusi')}</ListTab>
-          <ListTab selected={activeTab==='working'} onClick={()=>handleTabClick('working')}>{t('Dikerjakan')}</ListTab>
+          <ListTab selected={activeTab==='discussion'} count={tabCounts?.discussion} onClick={()=>handleTabClick('discussion')}>{t('Diskusi')}</ListTab>
+          <ListTab selected={activeTab==='working'} count={tabCounts?.working} onClick={()=>handleTabClick('working')}>{t('Dikerjakan')}</ListTab>
           <ListTab selected={activeTab==='done'} onClick={()=>handleTabClick('done')}>{t('Selesai')}</ListTab>
         </ListTabs>
-
-        {/* Customer Sub-Filter (Chats vs Online Visitors) */}
-        {senderFilter === 'customers' && (
-          <div className="flex items-center gap-1 pt-0.5">
-            <button
-              type="button"
-              onClick={() => setCustomerSubFilter('chats')}
-              className={cn(
-                'px-2 py-0.5 rounded text-xs font-medium transition-colors flex items-center gap-1',
-                customerSubFilter === 'chats'
-                  ? 'bg-secondary text-foreground font-semibold'
-                  : 'text-muted-foreground hover:text-foreground bg-transparent'
-              )}
-            >
-              <span>{t('Chats')}</span>
-              <span className="text-xs tabular-nums">({activeCustomerCount})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setCustomerSubFilter('online')}
-              className={cn(
-                'px-2 py-0.5 rounded text-xs font-medium transition-colors flex items-center gap-1',
-                customerSubFilter === 'online'
-                  ? 'bg-emerald-500/15 text-emerald-400 font-semibold'
-                  : 'text-muted-foreground hover:text-foreground bg-transparent'
-              )}
-            >
-              <span>{t('Online')}</span>
-              <span className="text-xs tabular-nums">({onlineVisitorCount})</span>
-            </button>
-          </div>
-        )}
       </div>
 
       {archive.error && <div role="alert" className="px-3 text-xs">{t(archive.error)} <button className="min-h-11 underline" onClick={() => void archive.refresh()}>{t('Try again')}</button></div>}
@@ -818,17 +826,13 @@ export function InboxSubPanel({
             {t(
               query.trim()
                 ? 'No matching conversations.'
-                : senderFilter === 'customers' && customerSubFilter === 'online'
-                ? 'No active online visitors right now.'
-                : senderFilter === 'customers'
-                ? 'No customer conversations yet.'
                 : activeTab === 'working'
                 ? 'Belum ada pekerjaan yang sedang berjalan.'
                 : activeTab === 'done'
                 ? 'Belum ada percakapan selesai.'
                 : 'Belum ada diskusi yang perlu ditangani.'
             )}
-            {!query.trim() && customerCount === 0 && activeTab === 'discussion' && senderFilter === 'all' && (
+            {!query.trim() && customerCount === 0 && activeTab === 'discussion' && (
               <div className="mt-3 space-y-2">
                 <p>{t('Add live chat to your website to receive messages here.')}</p>
                 <Link className="action-secondary inline-flex" to={liveChatSettings}>
@@ -838,6 +842,7 @@ export function InboxSubPanel({
             )}
           </div>
         ) : (
+          <>
           <HairlineList className="divide-y divide-border/40">
             {filteredContacts.map((contact, index) => {
               const isSelected =
@@ -859,6 +864,18 @@ export function InboxSubPanel({
               )
             })}
           </HairlineList>
+          {hasMore && onLoadMore && (
+            <div className="p-3 text-center">
+              <button
+                type="button"
+                onClick={onLoadMore}
+                className="action-secondary text-xs"
+              >
+                {t('Muat lebih banyak')}
+              </button>
+            </div>
+          )}
+          </>
         )}
       </div>
       {resolutionError && <p role="alert" className="px-4 py-2 text-xs text-destructive">{resolutionError}</p>}

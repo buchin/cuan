@@ -29,6 +29,19 @@ const (
 	// deployWatchErrorLogInterval throttles per-project failures so a private
 	// repository with an expired credential cannot fill the log every cycle.
 	deployWatchErrorLogInterval = 30 * time.Minute
+
+	// maxAutomaticEnvironmentalDeployRetries bounds how many times an automatic
+	// trigger may rebuild one commit whose deployments failed for host reasons
+	// (interrupted, timed out, stalled, release lock held). Those failures say
+	// nothing about the commit, so one retry is honest. Endless retries are not:
+	// a host that never releases its lock must be repaired by a person, and a
+	// watcher that keeps rebuilding would deploy forever every interval.
+	maxAutomaticEnvironmentalDeployRetries = 3
+
+	// deployRetriesExhaustedReason is both the log line and the machine-readable
+	// decision for a commit that spent its automatic retry budget. Callers match
+	// on it to log once instead of every watch cycle.
+	deployRetriesExhaustedReason = "this commit already used its automatic retries after host failures; a person must retry it"
 )
 
 // DeployBranchWatchInterval reads CUAN_DEPLOY_BRANCH_WATCH_INTERVAL. "0", "off"
@@ -73,6 +86,12 @@ func (s *Server) lockDeployEnqueue(projectID string) func() {
 // findDeploymentForCommit returns the deployment that already covers a commit,
 // ignoring canceled ones: a canceled deployment was superseded, so that commit
 // is free to deploy again (a rollback, for example).
+//
+// An environmental failure normally does not cover the commit, because another
+// attempt is exactly what it needs. Once that commit has spent its automatic
+// retries, however, the failures are the only evidence there is and rebuilding
+// would repeat the same host problem forever. Returning the last one lets an
+// automatic trigger acknowledge the commit without creating a new deployment.
 func (s *Server) findDeploymentForCommit(ctx context.Context, projectID, commitSHA string) (*cuanDB.ProjectDeployment, error) {
 	if s.projectDeploymentRepo == nil || strings.TrimSpace(commitSHA) == "" {
 		return nil, nil
@@ -81,12 +100,18 @@ func (s *Server) findDeploymentForCommit(ctx context.Context, projectID, commitS
 	if err != nil {
 		return nil, err
 	}
+	budgetSpent := deployEnvironmentalRetriesSpent(commitSHA, deployments) >= maxAutomaticEnvironmentalDeployRetries
 	for _, d := range deployments {
 		if d == nil || d.Status == cuanDB.DeploymentStatusCanceled {
 			// Superseded work is free to run again.
 			continue
 		}
 		if deploymentFailureIsEnvironmental(d) {
+			if budgetSpent && strings.EqualFold(d.CommitSHA, commitSHA) {
+				// The automatic retry budget for this commit is gone; treat the
+				// recorded failure as its deployment so no new build starts.
+				return d, nil
+			}
 			// An interrupted attempt says nothing about the commit.
 			continue
 		}
@@ -95,6 +120,26 @@ func (s *Server) findDeploymentForCommit(ctx context.Context, projectID, commitS
 		}
 	}
 	return nil, nil
+}
+
+// deployEnvironmentalRetriesSpent counts the automatic attempts already burned
+// on one commit by host-side failures. Canceled rows are ignored: a superseded
+// deployment never ran, so it spent nothing.
+func deployEnvironmentalRetriesSpent(commitSHA string, deployments []*cuanDB.ProjectDeployment) int {
+	commitSHA = strings.TrimSpace(commitSHA)
+	if commitSHA == "" {
+		return 0
+	}
+	spent := 0
+	for _, d := range deployments {
+		if d == nil || d.Status == cuanDB.DeploymentStatusCanceled || !strings.EqualFold(d.CommitSHA, commitSHA) {
+			continue
+		}
+		if deploymentFailureIsEnvironmental(d) {
+			spent++
+		}
+	}
+	return spent
 }
 
 // deploymentFailureIsEnvironmental reports whether a failed deployment is
@@ -106,7 +151,10 @@ func deploymentFailureIsEnvironmental(d *cuanDB.ProjectDeployment) bool {
 	if d == nil || d.Status != cuanDB.DeploymentStatusFailed {
 		return false
 	}
-	evidence := []string{"interrupted", "timed out", "timeout", "stalled", "server restart", "release lock", "no output for"}
+	// evidence names conditions the host caused, not the code under test. The
+	// activation lock strings are what activate-release.py actually prints; a
+	// commit that never got the lock was not judged on its build.
+	evidence := []string{"interrupted", "timed out", "timeout", "stalled", "activation lock", "release lock", "server restart", "no output for"}
 	if containsAnyFold(d.ErrorMessage, evidence) {
 		return true
 	}
@@ -195,6 +243,8 @@ func redactGitCredentials(text string) string {
 //   - a commit whose build genuinely failed is not retried automatically,
 //     because a broken build would otherwise be rebuilt every cycle forever,
 //     while an attempt interrupted by restart, timeout or a stalled host is;
+//     those automatic retries are bounded, so a host that never recovers stops
+//     consuming the lane and asks for a person instead;
 //   - a rollback to an older commit that was deployed successfully before is
 //     deployed again, since the live release no longer matches the branch.
 func deployBranchNeedsDeployment(head string, deployments []*cuanDB.ProjectDeployment, liveSHA, lastSuccessSHA string) (bool, string) {
@@ -210,6 +260,7 @@ func deployBranchNeedsDeployment(head string, deployments []*cuanDB.ProjectDeplo
 	}
 
 	sawSuccess := false
+	environmentalFailures := 0
 	for _, d := range deployments {
 		if d == nil || !strings.EqualFold(d.CommitSHA, head) {
 			continue
@@ -219,13 +270,19 @@ func deployBranchNeedsDeployment(head string, deployments []*cuanDB.ProjectDeplo
 			return false, "a deployment for this commit is in flight"
 		case cuanDB.DeploymentStatusFailed:
 			if deploymentFailureIsEnvironmental(d) {
-				// An interrupted or stalled attempt is not a verdict on the commit.
+				// An interrupted or stalled attempt is not a verdict on the commit,
+				// but a host that keeps interrupting is: the budget makes sure a
+				// broken host stops consuming the lane instead of retrying forever.
+				environmentalFailures++
 				continue
 			}
 			return false, "this commit failed to build and is not retried automatically"
 		case cuanDB.DeploymentStatusSuccess:
 			sawSuccess = true
 		}
+	}
+	if environmentalFailures >= maxAutomaticEnvironmentalDeployRetries {
+		return false, deployRetriesExhaustedReason
 	}
 	if sawSuccess {
 		return true, "branch head rolls back to a previously deployed commit"
@@ -260,6 +317,24 @@ func (s *Server) noteDeployWatchError(projectID string, err error, now time.Time
 	}
 	s.deployWatchLastErr.Store(projectID, now)
 	log.Printf("[DeployWatch] Project %s: cannot read deploy branch head: %v", projectID, err)
+}
+
+// noteDeployRetriesExhausted tells the operator once that a commit has stopped
+// retrying automatically. Logging it every watch cycle would be the same noise
+// as the retry storm itself, so the last announced commit is remembered per
+// project; a new head or a later success naturally replaces the entry.
+func (s *Server) noteDeployRetriesExhausted(projectID, commitSHA string) {
+	if last, ok := s.deployWatchRetryLogged.Load(projectID); ok {
+		if sha, ok := last.(string); ok && sha == commitSHA {
+			return
+		}
+	}
+	s.deployWatchRetryLogged.Store(projectID, commitSHA)
+	short := commitSHA
+	if len(short) > 7 {
+		short = short[:7]
+	}
+	log.Printf("[DeployWatch] Project %s: %s already spent its %d automatic retries after host failures; a person must retry it", projectID, short, maxAutomaticEnvironmentalDeployRetries)
 }
 
 // StartDeployBranchWatch keeps deployment independent of webhook delivery.
@@ -365,6 +440,9 @@ func (s *Server) reconcileDeployBranches(ctx context.Context) {
 
 		needed, reason := deployBranchNeedsDeployment(head, deployments, liveSHA, lastSuccessSHA)
 		if !needed {
+			if reason == deployRetriesExhaustedReason {
+				s.noteDeployRetriesExhausted(proj.ID, head)
+			}
 			continue
 		}
 

@@ -168,6 +168,12 @@ interface InboxViewProps {
   onContactUpdated?: () => void
   contactTab?: ContactFilterTab
   onContactTabChange?: (tab: ContactFilterTab) => void
+  hasMore?: boolean
+  onLoadMore?: () => void
+  tabCounts?: Record<string, number>
+  projects?: { id: string; name: string }[]
+  projectFilter?: string
+  onProjectFilterChange?: (id: string) => void
   contactSearch?: string
   onContactSearchChange?: (q: string) => void
   onBackToContacts?: () => void
@@ -243,6 +249,12 @@ export function InboxView({
   onContactUpdated,
   contactTab = 'discussion',
   onContactTabChange,
+  hasMore = false,
+  onLoadMore,
+  tabCounts,
+  projects,
+  projectFilter,
+  onProjectFilterChange,
   contactSearch = '',
   onContactSearchChange,
   onBackToContacts,
@@ -896,7 +908,8 @@ export function InboxView({
           const ft = count('failed_tasks', states.filter(state => ['Needs attention', 'Not running'].includes(state)).length)
 
           const activeTask = pickPriorityTask(data.tasks)
-          const substage = activeTask ? workDisplayStatus(activeTask) : undefined
+          const live = !!activeTask && ['Working', 'Ready for review', 'Answered', 'Queued'].includes(workStatus(activeTask))
+          const substage = live && activeTask ? workDisplayStatus(activeTask) : undefined
 
           const changed =
             activeContact.task_count !== total ||
@@ -1184,7 +1197,8 @@ export function InboxView({
             const ft = states.filter(state => ['Needs attention', 'Not running'].includes(state)).length
 
             const activeTask = pickPriorityTask(data.tasks)
-            const substage = activeTask ? workDisplayStatus(activeTask) : undefined
+            const live = !!activeTask && ['Working', 'Ready for review', 'Answered', 'Queued'].includes(workStatus(activeTask))
+            const substage = live && activeTask ? workDisplayStatus(activeTask) : undefined
 
             const changed =
               activeContact.task_count !== total ||
@@ -2475,6 +2489,12 @@ export function InboxView({
           onNewMessage={handleOpenStudio}
           selectedTab={contactTab}
           onTabChange={onContactTabChange}
+          hasMore={hasMore}
+          onLoadMore={onLoadMore}
+          tabCounts={tabCounts}
+          projects={projects}
+          projectFilter={projectFilter}
+          onProjectFilterChange={onProjectFilterChange}
           searchQuery={contactSearch}
           onSearchChange={onContactSearchChange}
         />
@@ -2549,7 +2569,7 @@ export function InboxView({
 
                 <div className="min-w-0 flex-1 flex flex-col justify-center">
                   <div className="flex min-w-0 flex-col sm:flex-row sm:items-center sm:gap-2">
-                    <h2 className="truncate text-base font-semibold leading-tight text-foreground">
+                    <h2 className="truncate text-sm font-semibold leading-tight text-foreground">
                       {contactDisplayName || activeContact.name}
                     </h2>
                     {activeContact.actor_type === 'task_session' && (

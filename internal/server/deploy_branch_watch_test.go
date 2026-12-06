@@ -42,6 +42,17 @@ func deployWatchFixtureWithMetadata(t *testing.T, metadata string) (*Server, str
 	t.Helper()
 	root := t.TempDir()
 
+	// `git commit`/`fetch` may detach an automatic `gc --auto` that keeps
+	// writing into .git after the command returns. The test then fails in
+	// TempDir cleanup ("directory not empty") long after every assertion
+	// passed. Disable auto maintenance for every git process this test starts.
+	gitConfig := filepath.Join(root, "gitconfig")
+	if err := os.WriteFile(gitConfig, []byte("[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", gitConfig)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+
 	remote := filepath.Join(root, "remote.git")
 	gitRun(t, "", "init", "--bare", "-b", "main", remote)
 	gitRun(t, remote, "symbolic-ref", "HEAD", "refs/heads/main")
@@ -86,6 +97,9 @@ func deployWatchFixtureWithMetadata(t *testing.T, metadata string) (*Server, str
 		cfg:                   cfg,
 		projectSvc:            pSvc,
 		projectDeploymentRepo: cuanDB.NewMemoryProjectDeploymentRepository(),
+		// Run the pipeline inline: a background goroutine would still be writing
+		// into the fixture repository when the test removes its temp directory.
+		deployPipelineStarter: func(run func()) { run() },
 	}
 	return s, proj.ID, pusher, head
 }
@@ -127,6 +141,21 @@ func deploymentsFor(t *testing.T, s *Server, projectID string) []*cuanDB.Project
 	return deps
 }
 
+func environmentalFailureDep(sha string) *cuanDB.ProjectDeployment {
+	// The activation lock message is the real evidence production recorded, and
+	// it lives in the build step's log, not in the generic error message.
+	return &cuanDB.ProjectDeployment{
+		CommitSHA:    sha,
+		Status:       cuanDB.DeploymentStatusFailed,
+		ErrorMessage: "Build step failed",
+		Steps: []cuanDB.ProjectDeploymentStep{{
+			ID: "step-2", Name: "Compile & Build", Status: cuanDB.StepStatusFailed,
+			Summary: "Build pipeline failed",
+			Log:     "Another release holds the activation lock; waiting up to 5s for it to finish.\nERROR: the activation lock is still held after 5s; no release was switched.\n",
+		}},
+	}
+}
+
 func TestDeployBranchNeedsDeployment(t *testing.T) {
 	const head = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111"
 	const other = "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222"
@@ -134,6 +163,7 @@ func TestDeployBranchNeedsDeployment(t *testing.T) {
 	dep := func(sha, status string) *cuanDB.ProjectDeployment {
 		return &cuanDB.ProjectDeployment{CommitSHA: sha, Status: status}
 	}
+	environmentalFailure := environmentalFailureDep
 
 	for _, tc := range []struct {
 		name         string
@@ -177,6 +207,30 @@ func TestDeployBranchNeedsDeployment(t *testing.T) {
 				Status:       cuanDB.DeploymentStatusFailed,
 				ErrorMessage: "Deployment timed out or interrupted by server restart",
 			}},
+			wantNeeds: true, wantReasonIn: "no deployment",
+		},
+		{
+			name: "two host failures still retry",
+			head: head,
+			deployments: []*cuanDB.ProjectDeployment{
+				environmentalFailure(head), environmentalFailure(head),
+			},
+			wantNeeds: true, wantReasonIn: "no deployment",
+		},
+		{
+			name: "three host failures stop automatic retries",
+			head: head,
+			deployments: []*cuanDB.ProjectDeployment{
+				environmentalFailure(head), environmentalFailure(head), environmentalFailure(head),
+			},
+			wantNeeds: false, wantReasonIn: "person must retry",
+		},
+		{
+			name: "host failures on another commit do not spend this commit's budget",
+			head: head,
+			deployments: []*cuanDB.ProjectDeployment{
+				environmentalFailure(other), environmentalFailure(other), environmentalFailure(other),
+			},
 			wantNeeds: true, wantReasonIn: "no deployment",
 		},
 		{
@@ -364,6 +418,60 @@ func TestEnqueueProjectDeploymentDedupesAutomaticTriggers(t *testing.T) {
 		t.Fatalf("manual retry: %v", err)
 	} else if !created {
 		t.Fatal("a manual retry of the same commit was treated as a duplicate")
+	}
+}
+
+// A host that keeps failing (the production case was an activation lock that
+// never cleared) must not make the watcher rebuild the same commit every cycle.
+// The automatic budget is bounded; a person can still order a retry.
+func TestAutomaticDeployHonorsSpentEnvironmentalRetryBudget(t *testing.T) {
+	s, projectID, checkout, head := deployWatchFixture(t)
+	ctx := context.Background()
+	proj, _, err := s.resolveProjectDeployRepoDir(ctx, projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < maxAutomaticEnvironmentalDeployRetries; i++ {
+		dep := environmentalFailureDep(head)
+		dep.ProjectID = projectID
+		dep.Branch = "main"
+		dep.TriggerSource = cuanDB.TriggerSourceGitPush
+		dep.CreatedAt = time.Now().UTC()
+		dep.UpdatedAt = time.Now().UTC()
+		if err := s.projectDeploymentRepo.Create(ctx, dep); err != nil {
+			t.Fatalf("record host failure %d: %v", i+1, err)
+		}
+	}
+
+	deployments := deploymentsFor(t, s, projectID)
+	if spent := deployEnvironmentalRetriesSpent(head, deployments); spent != maxAutomaticEnvironmentalDeployRetries {
+		t.Fatalf("spent=%d, want %d", spent, maxAutomaticEnvironmentalDeployRetries)
+	}
+	if found, err := s.findDeploymentForCommit(ctx, projectID, head); err != nil {
+		t.Fatal(err)
+	} else if found == nil {
+		t.Fatal("a commit that spent its automatic retries must be treated as covered")
+	}
+
+	// The watcher and a duplicate webhook delivery are automatic: neither may
+	// start another build for a commit whose budget is gone.
+	for _, source := range []string{cuanDB.TriggerSourceGitPush, cuanDB.TriggerSourceWebhook} {
+		if _, created, err := s.enqueueProjectDeployment(ctx, proj, checkout, "main", head, "msg", "Deploy Watch", source); err != nil {
+			t.Fatalf("%s enqueue: %v", source, err)
+		} else if created {
+			t.Fatalf("%s rebuilt a commit whose automatic retries were already spent", source)
+		}
+	}
+	if deps := deploymentsFor(t, s, projectID); len(deps) != maxAutomaticEnvironmentalDeployRetries {
+		t.Fatalf("expected no new deployment rows, got %d", len(deps))
+	}
+
+	// A human asking again is a deliberate order and must still deploy.
+	if _, created, err := s.enqueueProjectDeployment(ctx, proj, checkout, "main", head, "retry", "Workspace User", cuanDB.TriggerSourceManual); err != nil {
+		t.Fatalf("manual retry: %v", err)
+	} else if !created {
+		t.Fatal("a manual retry after the automatic budget was spent must still be allowed")
 	}
 }
 

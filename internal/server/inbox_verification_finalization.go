@@ -71,7 +71,7 @@ func (s *Server) startVerificationFinalization(ctx context.Context, q db.InboxRe
 	}
 	id := task.VerificationFinalizeRequestID(d.ID, proof.SourceCommit)
 	raw, _ := json.Marshal(proof)
-	revision := "Scope: read-only repository. Do not push. Do not deploy.\n" + task.VerificationIntentMarker + string(raw) + "\nDeterministic saved-output finalization only. Do not run an AI adapter, project commands, install tools, prepare a workspace, change files, push or deploy. Verify the exact clean source and the saved repository fingerprint, then submit machine evidence for independent review. The prior timeout remains historical fact."
+	revision := readOnlyLaunchScope + task.VerificationIntentMarker + string(raw) + "\nDeterministic saved-output finalization only. Do not run an AI adapter, project commands, install tools, prepare a workspace, change files, push or deploy. Verify the exact clean source and the saved repository fingerprint, then submit machine evidence for independent review. The prior timeout remains historical fact."
 	previous, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, id))
 	if err != nil && !errors.Is(err, task.ErrTaskNotFound) {
 		return "", false

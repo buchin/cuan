@@ -83,6 +83,7 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 		s.sweepReleaseReEvaluations(ctx)
 		s.sweepDeferredVerificationAdmissions(ctx)
 		s.orchestrateBlockedInboxTasks(ctx)
+		s.orchestrateOwnerLaunchedInterruptions(ctx)
 		s.autoResolveCompletedConversations(ctx)
 	}
 
@@ -171,6 +172,70 @@ func (s *Server) heartbeatSweepQueuedInboxRequests(ctx context.Context) {
 				s.kickInboxRoom(roomID)
 			}
 		}
+	}
+}
+
+// orchestrateOwnerLaunchedInterruptions resumes owner-launched work (scheduled
+// routines, direct owner runs) whose attempt the platform interrupted. That work
+// has no Inbox message for the launch path to revalidate, so it never enters
+// orchestrateBlockedInboxTasks. Without this pass a stalled routine task would
+// stay blocked forever and its routine would never create the next instance.
+//
+// The resume is authorized by the launch Cuan itself recorded (same owner, room,
+// project and instruction scope); no consent is invented. An active launch or
+// attempt is never duplicated. Transient admission failures (busy lane, provider
+// capacity) are retried on the next cycle with a short per-task cooldown.
+func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
+	if s.taskSvc == nil || !s.executesInbox() {
+		return
+	}
+	blocked, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusBlocked})
+	if err != nil || len(blocked) == 0 {
+		return
+	}
+	for _, item := range blocked {
+		if item == nil || item.ID == "" || item.SourceRoomID == "" {
+			continue
+		}
+		// Inbox delegations have an owner message and are handled by the Inbox
+		// watchdog, which can revalidate it.
+		if strings.HasPrefix(item.Instructions, "Cuan managed delegation v1.\n") {
+			continue
+		}
+		watchdogAlertMu.Lock()
+		cooldown, inCooldown := watchdogTaskCooldown[item.ID]
+		watchdogAlertMu.Unlock()
+		if inCooldown && time.Now().Before(cooldown) {
+			continue
+		}
+		detail, dErr := s.taskSvc.GetTaskDetail(ctx, item.ID)
+		if dErr != nil || detail == nil || detail.LatestAttempt == nil {
+			continue
+		}
+		if !interruptedInboxTaskCanResume(detail) && !providerLimitedInboxTaskCanResume(detail) {
+			continue
+		}
+		latest := detail.LatestAttempt
+		if latest.Status == task.AttemptStatusRunning || latest.Status == task.AttemptStatusQueued || latest.CancelRequested || latest.CanceledAt != nil {
+			continue
+		}
+		launch, lErr := s.taskSvc.LatestLaunch(ctx, item.ID)
+		if lErr != nil || launch == nil || launch.OwnerID == "" {
+			continue
+		}
+		if launch.State == "queued" || launch.State == "claimed" || launch.State == "started" {
+			continue
+		}
+		origin := db.InboxRequest{OwnerID: launch.OwnerID, AgentID: detail.AssignedAgent, RoomID: detail.SourceRoomID}
+		if s.recoverInterruptedInboxTask(ctx, detail, origin) {
+			watchdogAlertMu.Lock()
+			delete(watchdogTaskCooldown, item.ID)
+			watchdogAlertMu.Unlock()
+			continue
+		}
+		watchdogAlertMu.Lock()
+		watchdogTaskCooldown[item.ID] = time.Now().Add(2 * time.Minute)
+		watchdogAlertMu.Unlock()
 	}
 }
 
@@ -381,7 +446,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		// Autonomous review queueing for interrupted review/blocked tasks BEFORE generic continuation
 		// so interrupted VerificationIntent/LiveInspection attempts hit recoverSourceVerifier/recoverInspectionVerifier
 		// instead of being hijacked by ordinary startAuthorizedLaunch (when attemptCount < 3).
-		if (t.Status == task.TaskStatusReview || t.Status == task.TaskStatusBlocked) && detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusInterrupted {
+		if (t.Status == task.TaskStatusReview || t.Status == task.TaskStatusBlocked) && detail.LatestAttempt != nil && (detail.LatestAttempt.Status == task.AttemptStatusInterrupted || task.ProgressStalledAttempt(detail.LatestAttempt)) {
 			watchdogAlertMu.Lock()
 			cooldownUntil := watchdogTaskCooldown[detail.ID]
 			watchdogAlertMu.Unlock()
@@ -516,6 +581,38 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		if t.Status == task.TaskStatusBlocked && latestAssessment != nil {
 			s.postContinuationActionCard(ctx, detail, assessmentRequestID, *latestAssessment)
 		}
+
+		// 3. Converge a review task that can no longer advance. The latest
+		// attempt already terminated abnormally and its review verdict for this
+		// exact evidence is saved, yet no follow-up launch was started. Leaving
+		// it in "review" claims an actor is still evaluating while the evidence
+		// can never change, so the watchdog re-examines the same dead end every
+		// cycle and the room can never resolve. Record the state the UI already
+		// reports (EffectiveStatus maps a failed attempt to blocked) so the
+		// blocked path offers one explicit decision instead of hot-looping.
+		if t.Status == task.TaskStatusReview && detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed {
+			assessedForAttempt := false
+			for i := len(detail.Activities) - 1; i >= 0; i-- {
+				act := detail.Activities[i]
+				if act == nil || act.ActivityType != reviewAssessmentActivity || act.AttemptID == nil || *act.AttemptID != detail.LatestAttempt.ID {
+					continue
+				}
+				var record reviewAssessmentRecord
+				if json.Unmarshal([]byte(act.Message), &record) == nil && record.Assessment.Decision != "" {
+					assessedForAttempt = true
+					break
+				}
+			}
+			if assessedForAttempt {
+				blocked := task.TaskStatusBlocked
+				if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &blocked}); err == nil {
+					log.Printf("[Watchdog AI Orchestrator] Converged stalled review task %s to blocked: latest attempt %s failed and its review verdict is already saved", detail.ID, detail.LatestAttempt.ID)
+				}
+				watchdogAlertMu.Lock()
+				watchdogTaskCooldown[detail.ID] = time.Now().Add(5 * time.Minute)
+				watchdogAlertMu.Unlock()
+			}
+		}
 	}
 }
 
@@ -529,36 +626,45 @@ func isAutoApplyMergeConflict(completeNote string) bool {
 		strings.Contains(lower, "status 405")
 }
 
+// continuationPayloadPosted reports whether this exact continuation evidence is
+// already in the room. A continuation card points at one attempt and one saved
+// assessment, so dedupe is scoped to that attempt: the room renderer already
+// dismisses a plan whose AttemptID is not the current one, and such a historical
+// card must never suppress the card for the current failure. Otherwise a task
+// that fails again after an earlier card was posted can never tell the owner it
+// is blocked, and the room resolves nothing. The attempt-less external
+// notification dedupes on identical text because it carries no attempt id.
+func continuationPayloadPosted(messages []db.ProjectMessage, content, attemptID string) bool {
+	for _, m := range messages {
+		if m.AuthorType != "agent" {
+			continue
+		}
+		if content != "" && m.Content == content {
+			return true
+		}
+		if attemptID != "" && strings.Contains(m.Content, attemptID) &&
+			(strings.Contains(m.Content, "```cuan-approval") || strings.Contains(m.Content, "Tandai Tuntas")) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.TaskDetailResponse, requestID string, assessment inboxReviewEvaluation) {
-	// Deduplicate: check if an action card or notification for this attempt has already been posted to the room
 	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, detail.SourceRoomID)
 	if err != nil {
 		return
 	}
-
+	// attemptID scopes an executable card to the exact evidence it re-runs. A
+	// question is not evidence-scoped: identical wording is one question.
+	attemptID := ""
 	if detail.LatestAttempt != nil {
-		for _, m := range messages {
-			if (strings.Contains(m.Content, "```cuan-approval") || strings.Contains(m.Content, "Tandai Tuntas")) &&
-				(strings.Contains(m.Content, detail.LatestAttempt.ID) || strings.Contains(m.Content, detail.ID)) {
-				// Already posted an action card or notification for this attempt/task
-				return
-			}
-		}
+		attemptID = detail.LatestAttempt.ID
 	}
-
-	// 1. If blocked by external work (e.g. cuan-landing without VPS deployment, GitHub PR merge needed),
-	// never fabricate a cuan-approval card because external actions cannot be performed by the local code runner.
-	// Instead, post an informative, actionable message with direct resolution links.
-	if assessment.RemainingWork == "external" {
-		finding := strings.TrimSpace(assessment.Finding)
-		if finding == "" {
-			finding = strings.TrimSpace(assessment.Explanation)
+	post := func(content, dedupeAttemptID, kind string) {
+		if continuationPayloadPosted(messages, content, dedupeAttemptID) {
+			return
 		}
-		if finding == "" {
-			finding = "Perubahan kode telah diterapkan pada repositori, namun memerlukan deployment atau tindakan eksternal."
-		}
-		content := fmt.Sprintf("%s\n\nPerubahan kode telah siap di GitHub/repositori. Anda dapat menandai tugas ini selesai jika deployment dilakukan terpisah, atau memeriksa konfigurasi deployment proyek:\n\n• [Tandai Tuntas](/tasks/%s)\n• [Pengaturan Proyek](/projects/%s/settings)",
-			finding, detail.ID, detail.ProjectID)
 		msg := &db.ProjectMessage{
 			ID:         db.GenerateUUID(),
 			RoomID:     detail.SourceRoomID,
@@ -573,22 +679,10 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 			msg.AuthorID = "agent_cuan"
 		}
 		if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
-			log.Printf("[Watchdog AI Orchestrator] Posted external blocker notification for task %s to room %s",
-				detail.ID, detail.SourceRoomID)
+			log.Printf("[Watchdog AI Orchestrator] Posted %s for task %s to room %s", kind, detail.ID, detail.SourceRoomID)
 			s.publishInbox(detail.SourceRoomID)
 		}
-		return
 	}
-
-	// 2. Internal work: build authentic continuation plan matching continuationPresentation
-	if strings.TrimSpace(assessment.Revision) == "" {
-		if strings.TrimSpace(assessment.Explanation) != "" {
-			assessment.Revision = strings.TrimSpace(assessment.Explanation)
-		} else {
-			assessment.Revision = strings.TrimSpace(assessment.Finding)
-		}
-	}
-	planBlock := continuationPlan(detail, requestID, assessment)
 
 	finding := strings.TrimSpace(assessment.Finding)
 	if finding == "" {
@@ -598,41 +692,50 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		finding = "Pekerjaan memerlukan keputusan Anda untuk melanjutkan."
 	}
 
+	// 1. If blocked by external work (e.g. cuan-landing without VPS deployment, GitHub PR merge needed),
+	// never fabricate a cuan-approval card because external actions cannot be performed by the local code runner.
+	// Instead, post an informative, actionable message with direct resolution links.
+	if assessment.RemainingWork == "external" {
+		content := fmt.Sprintf("%s\n\nPerubahan kode telah siap di GitHub/repositori. Anda dapat menandai tugas ini selesai jika deployment dilakukan terpisah, atau memeriksa konfigurasi deployment proyek:\n\n• [Tandai Tuntas](/tasks/%s)\n• [Pengaturan Proyek](/projects/%s/settings)",
+			finding, detail.ID, detail.ProjectID)
+		post(content, "", "external blocker notification")
+		return
+	}
+
+	// 2. A blocked verdict is a question, never an execution request. It records
+	// a business decision or external access only the owner can supply. Turning
+	// its explanation into a synthetic revision made the card executable: one tap
+	// re-ran the whole task with the question as its prompt and spent a full
+	// attempt without any new information (production: a demo-hosting question
+	// re-ran an hour of investigation). Ask the question and let the answer
+	// arrive as the revision of a real continuation.
+	if assessment.Decision != "revise" {
+		explanation := strings.TrimSpace(assessment.Explanation)
+		if explanation == "" || explanation == finding {
+			explanation = ""
+		}
+		content := finding
+		if explanation != "" {
+			content += "\n\n" + explanation
+		}
+		if assessment.RemainingWork == "publication" && detail.ProjectID != "" {
+			content += fmt.Sprintf("\n\nUntuk menyelesaikan bagian rilis, atur target publikasi di [Pengaturan Proyek](/projects/%s/settings) atau balas di sini dengan keputusan Anda.", detail.ProjectID)
+		}
+		content += fmt.Sprintf("\n\n[View work](/tasks/%s)", detail.ID)
+		post(content, "", "owner decision request")
+		return
+	}
+
+	// 3. Internal work with a concrete revision: build the authentic continuation
+	// plan matching continuationPresentation.
+	planBlock := continuationPlan(detail, requestID, assessment)
 	var content string
 	if planBlock != "" {
 		content = fmt.Sprintf("%s\n\nUntuk melanjutkan perbaikan, silakan konfirmasi melalui tombol di bawah:%s\n\n[View work](/tasks/%s)", finding, planBlock, detail.ID)
 	} else {
 		content = fmt.Sprintf("%s\n\n[View work](/tasks/%s)", finding, detail.ID)
 	}
-
-	for _, m := range messages {
-		if m.AuthorType != "agent" {
-			continue
-		}
-		if strings.Contains(m.Content, "/tasks/"+detail.ID) &&
-			(m.Content == content || strings.Contains(m.Content, "```cuan-approval") || strings.Contains(m.Content, "Tandai Tuntas")) {
-			return
-		}
-	}
-
-	msg := &db.ProjectMessage{
-		ID:         db.GenerateUUID(),
-		RoomID:     detail.SourceRoomID,
-		AuthorType: "agent",
-		AuthorID:   detail.AssignedAgent,
-		AuthorName: "Cuan",
-		Content:    content,
-		CreatedAt:  time.Now().UTC(),
-		UpdatedAt:  time.Now().UTC(),
-	}
-	if msg.AuthorID == "" {
-		msg.AuthorID = "agent_cuan"
-	}
-	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
-		log.Printf("[Watchdog AI Orchestrator] Posted 1-click continuation action card for task %s to room %s",
-			detail.ID, detail.SourceRoomID)
-		s.publishInbox(detail.SourceRoomID)
-	}
+	post(content, attemptID, "1-click continuation action card")
 }
 
 func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry ServerTelemetry) {
@@ -683,8 +786,15 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 		}
 	}
 
-	alertMsg := fmt.Sprintf("Halo, kapasitas penyimpanan server mulai menipis (penggunaan ruang disk mencapai %.1f%%, tersisa %s). Agar sistem tetap berjalan optimal dan terhindar dari kendala layanan, disarankan untuk menjalankan pembersihan berkala terhadap file cache dan arsip sementara.\n\n```cuan-approval\n{\"title\":\"Optimasi & Pembersihan Ruang Penyimpanan\",\"description\":\"Menjalankan pembersihan otomatis terhadap cache build compiler, artefak sementara, dan file log usang untuk memulihkan kapasitas disk server.\",\"project_id\":\"%s\",\"required_stages\":[\"implement\"]}\n```",
-		telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes), projID)
+	// Reclaiming host cache is operational work on the whole installation, not a
+	// change to whichever repository happened to own the alert room. Binding the
+	// card to that room's project made host maintenance inherit a development
+	// project's lane, checkout and progress, so cleanup competed with unrelated
+	// feature work. Host work belongs to Default: the installation-level project
+	// the app already treats as non-repository work.
+	hostProject := "default"
+	alertMsg := fmt.Sprintf("Halo, kapasitas penyimpanan server mulai menipis (penggunaan ruang disk mencapai %.1f%%, tersisa %s). Agar sistem tetap berjalan optimal dan terhindar dari kendala layanan, disarankan untuk menjalankan pembersihan berkala terhadap file cache dan arsip sementara.\n\n```cuan-approval\n{\"title\":\"Optimasi & Pembersihan Ruang Penyimpanan\",\"description\":\"Menjalankan pembersihan otomatis terhadap cache build compiler, artefak sementara, dan file log usang untuk memulihkan kapasitas disk server.\",\"project_id\":\"%s\",\"execution_category\":\"ops\",\"required_stages\":[]}\n```",
+		telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes), hostProject)
 
 	msg := &db.ProjectMessage{
 		ID:         db.GenerateUUID(),
@@ -906,6 +1016,56 @@ func (s *Server) codeTaskRequiresVerifiedPublication(ctx context.Context, detail
 	return strings.TrimSpace(proj.RepoURL) != ""
 }
 
+// reconcileTaskToDone approves a reconciled task without leaving it stranded.
+//
+// The task service only allows approval from review, so a reconciler that has
+// completion evidence promotes the task to review first. When the service
+// refuses the approval (no successful result, missing note, incomplete
+// criteria) every previous caller discarded the error and left the task in
+// review. Nothing was evaluating it, so the next cycle promoted it again and the
+// task flipped blocked <-> review every five minutes (production
+// msg_c848687d), guaranteeing neither state could ever resolve. Restore the
+// honest previous state and record the refusal instead.
+func (s *Server) reconcileTaskToDone(ctx context.Context, detail *task.TaskDetailResponse, req task.UpdateTaskRequest, reason string) (*task.Task, bool) {
+	if detail == nil || s.taskSvc == nil {
+		return nil, false
+	}
+	original := detail.Status
+	if detail.Status != task.TaskStatusReview {
+		reviewStatus := task.TaskStatusReview
+		if _, err := s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{
+			Status:       &reviewStatus,
+			DoDChecklist: req.DoDChecklist,
+		}); err != nil {
+			log.Printf("[Watchdog AI Orchestrator] Could not promote task %s for completion: %v", detail.ID, err)
+			return nil, false
+		}
+		detail.Status = task.TaskStatusReview
+	}
+	doneStatus := task.TaskStatusDone
+	req.Status = &doneStatus
+	updated, err := s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", req)
+	if err == nil && updated != nil {
+		log.Printf("[Watchdog AI Orchestrator] Autonomously reconciled task %s -> DONE (%s)", detail.ID, reason)
+		detail.Task = *updated
+		return updated, true
+	}
+	if err != nil {
+		log.Printf("[Watchdog AI Orchestrator] Reconciler could not complete task %s: %v", detail.ID, err)
+	} else {
+		log.Printf("[Watchdog AI Orchestrator] Reconciler could not complete task %s: no task was returned", detail.ID)
+	}
+	if original != task.TaskStatusReview {
+		restore := original
+		if _, restoreErr := s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{Status: &restore}); restoreErr != nil {
+			log.Printf("[Watchdog AI Orchestrator] Could not restore task %s to %s: %v", detail.ID, restore, restoreErr)
+		} else {
+			detail.Status = restore
+		}
+	}
+	return nil, false
+}
+
 // reconcileVerifiedPublicationTasks scans tasks in status 'review' or 'blocked'
 // and checks if their applied or result commit is already verified and contained
 // in the running live release. If so, it autonomously transitions the task to 'done',
@@ -933,11 +1093,24 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 		if err != nil || detail == nil || detail.Status == task.TaskStatusDone || detail.Status == "cancelled" || detail.Status == "canceled" {
 			continue
 		}
+		// A reconciler must only complete work the service can approve. Golden
+		// evidence on a task whose attempts all failed cannot be approved, and
+		// promoting it to review anyway stranded it there every cycle.
+		if !detail.Approvable() {
+			continue
+		}
 
 		// 1. Code tasks: Check if result commit, applied commit, or handoff commit is verified in live release
 		if detail.ExecutionCategory == "" || detail.ExecutionCategory == task.ExecutionCategoryCode {
 			handoffCommit := extractNativeReleaseHandoffCommit(detail.Activities)
 			obs := s.inboxReviewPublication(ctx, detail)
+			// A code task on a publish-capable auto-deploy project is only "done"
+			// when a real commit is verified in the live release. Compute this
+			// independently of CommitSHA: an empty or malformed SHA is precisely
+			// the case where the DoD-only branch below used to fabricate a
+			// "diverifikasi aktif pada rilis live (verified)" note and mark the
+			// task done without any evidence the change shipped.
+			autoDeployCodePending := s.codeTaskRequiresVerifiedPublication(ctx, detail)
 			isVerified := false
 			verifiedCommit := ""
 
@@ -961,33 +1134,25 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 							}
 						}
 					}
-				} else if proj, err := s.projectSvc.Get(ctx, detail.ProjectID); err == nil && proj != nil {
-					applied := extractAppliedCommitSHA(detail.CompleteNote)
-					awaitingDeploy := strings.Contains(detail.CompleteNote, "Verifikasi deployment production belum dikonfirmasi")
-					if applied != "" && releaseObjectID.MatchString(applied) && !awaitingDeploy {
-						isVerified = true
-						verifiedCommit = applied
-					}
 				}
+				// No running release observed. An applied commit recorded in the
+				// completion note is a merge fact, not evidence that the release
+				// serving production contains it; the structured deployment
+				// evidence above (and inboxReviewPublication) is the only proof.
 			}
-
-			// A code task on a publish-capable auto-deploy project is only "done"
-			// when a real commit is verified in the live release. Compute this
-			// independently of CommitSHA: an empty or malformed SHA is precisely
-			// the case where the DoD-only branch below used to fabricate a
-			// "diverifikasi aktif pada rilis live (verified)" note and mark the
-			// task done without any evidence the change shipped.
-			autoDeployCodePending := s.codeTaskRequiresVerifiedPublication(ctx, detail)
 
 			// Autonomous reconciliation for tasks whose verification is confirmed or whose DoD is 100% satisfied.
 			// A task parked in 'blocked' after its work actually succeeded (the runner
 			// finished but publication/verification bookkeeping stalled) must converge
 			// too, or it sits in the queue forever behind the one code lane. The
-			// latestFailed/awaitingDeploy/publication guards below still apply.
+			// latestFailed/publication guards below still apply. Publication pending
+			// is decided by codeTaskRequiresVerifiedPublication, never by prose in
+			// the completion note: that text marker only exists after a merge, so
+			// treating its presence as the gate stranded honest work when the note
+			// was cleaned or written by another path.
 			latestFailed := detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed
-			awaitingDeploy := strings.Contains(detail.CompleteNote, "Verifikasi deployment production belum dikonfirmasi")
 			reconcilableStatus := detail.Status == task.TaskStatusReview || detail.Status == task.TaskStatusBlocked
-			if !isVerified && !latestFailed && !awaitingDeploy && !autoDeployCodePending && reconcilableStatus && (obs == nil || !obs.Required) {
+			if !isVerified && !latestFailed && !autoDeployCodePending && reconcilableStatus && (obs == nil || !obs.Required) {
 				// A task may carry no DoD checklist at all (42 done tasks do). For
 				// those, "every item complete" is vacuously true only when the task
 				// actually delivered a report — otherwise the gate can never pass
@@ -1035,16 +1200,6 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 						Completed: true,
 					}
 				}
-				if detail.Status != task.TaskStatusReview {
-					reviewStatus := task.TaskStatusReview
-					_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{
-						Status:       &reviewStatus,
-						DoDChecklist: &completedDoD,
-					})
-					detail.Status = task.TaskStatusReview
-				}
-
-				doneStatus := task.TaskStatusDone
 				note := sanitizePostPublicationCompleteNote(detail.CompleteNote)
 				// A task that published nothing (read-only/ops, no commit) is
 				// finished by its report, not by a release. Never claim a live
@@ -1073,16 +1228,12 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 					}
 				}
 
-				updated, err := s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{
-					Status:       &doneStatus,
+				updated, ok := s.reconcileTaskToDone(ctx, detail, task.UpdateTaskRequest{
 					Summary:      &summary,
 					CompleteNote: &note,
 					DoDChecklist: &completedDoD,
-				})
-				if err == nil && updated != nil {
-					log.Printf("[Watchdog AI Orchestrator] Autonomously reconciled verified task %s -> DONE (commit: %s)",
-						detail.ID, verifiedCommit)
-					detail.Task = *updated
+				}, "verified commit "+verifiedCommit)
+				if ok {
 					_ = s.PostTaskCompletionMessage(ctx, updated)
 					s.DispatchTaskCompletedPush(ctx, updated)
 					if detail.SourceRoomID != "" {
@@ -1132,25 +1283,14 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 					Completed: true,
 				}
 			}
-			if detail.Status != task.TaskStatusReview {
-				reviewStatus := task.TaskStatusReview
-				_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{
-					Status:       &reviewStatus,
-					DoDChecklist: &completedDoD,
-				})
-			}
-			doneStatus := task.TaskStatusDone
 			summary := strings.TrimSpace(detail.Summary)
 			note := detail.CompleteNote
-			updated, err := s.taskSvc.UpdateTask(ctx, detail.ID, "scrum_master", task.UpdateTaskRequest{
-				Status:       &doneStatus,
+			updated, ok := s.reconcileTaskToDone(ctx, detail, task.UpdateTaskRequest{
 				Summary:      &summary,
 				CompleteNote: &note,
 				DoDChecklist: &completedDoD,
-			})
-			if err == nil && updated != nil {
-				log.Printf("[Watchdog AI Orchestrator] Autonomously reconciled completed audit task %s -> DONE", detail.ID)
-				detail.Task = *updated
+			}, "completed audit report")
+			if ok {
 				_ = s.PostTaskCompletionMessage(ctx, updated)
 				s.DispatchTaskCompletedPush(ctx, updated)
 				if detail.SourceRoomID != "" {

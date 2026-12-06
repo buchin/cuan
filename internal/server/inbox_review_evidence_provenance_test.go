@@ -82,7 +82,7 @@ func TestInboxReviewReconcilesMisattributedHistoricalReportOnlyOnce(t *testing.T
 		t.Fatal(err)
 	}
 	s.queueInboxTaskReview(ctx, d)
-	key := "task-review:" + d.LatestAttempt.ID + ":report-provenance:" + inboxReviewEvidenceDigest(d)
+	key := "task-review:" + d.LatestAttempt.ID + ":policy:" + inboxReviewPolicyBundleID() + ":" + inboxReviewEvidenceDigest(d)
 	requests := reviewRequests(t, s, old.RoomID)
 	var fresh *db.InboxRequest
 	for i := range requests {
@@ -104,6 +104,18 @@ func TestInboxReviewReconcilesMisattributedHistoricalReportOnlyOnce(t *testing.T
 	if strings.Contains(beforeHistory, d.Summary) || !strings.Contains(beforeHistory, "no_current_attempt_report") {
 		t.Fatal("queued review input mislabeled old task fields as current evidence")
 	}
+	// A completed review stores its verdict; settlement is about evidence, not
+	// about which report envelope delivered it. Save the verdict before closing
+	// the request so the anti-churn assertion exercises the settled path.
+	if _, err := s.saveReviewAssessment(ctx, d, *fresh, inboxReviewEvaluation{
+		Decision:      "revise",
+		Finding:       "The recorded result still needs a correction.",
+		Explanation:   "Keep the approved scope; correct the named gap.",
+		RemainingWork: "implementation",
+		Revision:      "Correct the named gap and report observed output.",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	fresh.State = "completed"
 	if err := s.projectStudioRepo.(db.InboxRequestRepository).FinishInboxRequest(ctx, *fresh, nil); err != nil {
 		t.Fatal(err)
@@ -112,7 +124,7 @@ func TestInboxReviewReconcilesMisattributedHistoricalReportOnlyOnce(t *testing.T
 		s.queueInboxTaskReview(ctx, d)
 	}
 	if rows := reviewRequests(t, s, old.RoomID); len(rows) != 2 {
-		t.Fatal("unchanged provenance review looped", len(rows))
+		t.Fatalf("unchanged provenance review looped %d: %+v", len(rows), rows)
 	}
 	after, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
 	if err != nil || len(after.Attempts) != 1 || after.LatestAttempt.ID != d.LatestAttempt.ID {

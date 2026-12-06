@@ -180,13 +180,20 @@ func TestVisualReviewKeepsFeatureEvidenceAfterFullNativeCaptureSet(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := delegationMessageID("task-review:" + d.LatestAttempt.ID + ":visual-assessment-v2:" + inboxReviewEvidenceDigest(d))
+	// The historical input predates the current contract, so the policy bundle
+	// migrates it exactly once. That review carries the current visual policy;
+	// the late feature artifact stays review input rather than being crowded out.
+	expected := delegationMessageID("task-review:" + d.LatestAttempt.ID + ":policy:" + inboxReviewPolicyBundleID() + ":" + inboxReviewEvidenceDigest(d))
 	found := 0
 	for _, request := range requests {
 		if request.RequestID == expected {
 			found++
 			if request.State != "queued" {
 				t.Fatal("repair not queued", request.State)
+			}
+			message, err := s.projectStudioRepo.GetMessageByID(ctx, request.MessageID)
+			if err != nil || message == nil || !strings.Contains(message.Content, inboxVisualReviewPolicy) {
+				t.Fatal("visual repair missing the current visual policy", err)
 			}
 		}
 	}

@@ -93,6 +93,27 @@ func TestProactiveWatchdogStorageAlertProposal(t *testing.T) {
 	if !strings.Contains(messages[0].Content, "Optimasi & Pembersihan Ruang Penyimpanan") {
 		t.Errorf("expected proposal title in content, got: %s", messages[0].Content)
 	}
+	// Disk reclamation is host operations, never a repository change. The card
+	// must select the ops lane directly: a plan that only implies work through
+	// required_stages is inferred as code and then holds the project's exclusive
+	// git lane, so every cleanup queues behind unrelated development.
+	plan := parseInboxApprovalPlan(messages[0].Content)
+	if plan == nil {
+		t.Fatalf("expected the storage alert card to parse as an executable plan, got: %s", messages[0].Content)
+	}
+	if plan.ExecutionCategory != task.ExecutionCategoryOps {
+		t.Fatalf("storage cleanup card must select the ops lane, got %q", plan.ExecutionCategory)
+	}
+	if len(plan.RequiredStages) != 0 {
+		t.Fatalf("storage cleanup card must not declare implementation stages, got %v", plan.RequiredStages)
+	}
+	// Host maintenance belongs to the installation-level project, never to
+	// whichever repository happened to own the alert room. Binding it to a
+	// development project made cleanup inherit that project's lane, checkout and
+	// progress, so it competed with unrelated feature work.
+	if plan.ProjectID != "default" {
+		t.Fatalf("storage cleanup card must bind to the installation-level project, got %q", plan.ProjectID)
+	}
 
 	// 3. Deduplication: second run immediately should NOT create duplicate message
 	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 94.0, DiskFreeBytes: 512 * 1024 * 1024})
@@ -184,9 +205,33 @@ func TestApproveProactiveStorageWatchdogProposalCard(t *testing.T) {
 	if w.Code != 202 && w.Code != 200 {
 		t.Fatalf("expected approval to succeed with 200/202, got %d: %s", w.Code, w.Body.String())
 	}
+
+	// The card is only useful if approving it produces host work in the
+	// installation-level project's ops lane. A task bound to the alert room's
+	// development project used to hold that project's exclusive git lane.
+	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created *task.TaskItemResponse
+	for _, item := range tasks {
+		if item != nil && strings.Contains(item.Title, "Pembersihan Ruang Penyimpanan") {
+			created = item
+			break
+		}
+	}
+	if created == nil {
+		t.Fatalf("approving the storage card created no task; tasks=%d", len(tasks))
+	}
+	if created.ProjectID != "default" {
+		t.Fatalf("storage cleanup task must bind to the installation-level project, got %q", created.ProjectID)
+	}
+	if created.ExecutionCategory != task.ExecutionCategoryOps {
+		t.Fatalf("storage cleanup task must run in the ops lane, got %q", created.ExecutionCategory)
+	}
 }
 
-func TestProactiveWatchdogOrchestrateBlockedTasksActionCard(t *testing.T) {
+func TestProactiveWatchdogOrchestrateBlockedTasksOwnerQuestion(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
 	taskSvc := task.NewService(taskStore, nil)
@@ -241,12 +286,13 @@ func TestProactiveWatchdogOrchestrateBlockedTasksActionCard(t *testing.T) {
 		RequestID:        "req-1",
 		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
 		Assessment: inboxReviewEvaluation{
-			Decision:      "blocked",
-			Finding:       "Terdapat syntax error pada sw.js yang menggagalkan notifikasi push.",
-			Explanation:   "Script service worker mengalami syntax error sehingga push notification tidak berjalan.",
-			RemainingWork: "implementation",
-			ManagerAction: "needs_owner",
-			ManagerReason: "Memerlukan konfirmasi pemilik untuk melanjutkan perbaikan syntax error.",
+			Decision:         "blocked",
+			Finding:          "Terdapat syntax error pada sw.js yang menggagalkan notifikasi push.",
+			Explanation:      "Script service worker mengalami syntax error sehingga push notification tidak berjalan.",
+			RemainingWork:    "implementation",
+			ManagerAction:    "needs_owner",
+			ManagerReason:    "Memerlukan konfirmasi pemilik untuk melanjutkan perbaikan syntax error.",
+			RequestedOutcome: "needs_input",
 		},
 	}
 	rawMsg, _ := json.Marshal(assessmentRecord)
@@ -276,20 +322,21 @@ func TestProactiveWatchdogOrchestrateBlockedTasksActionCard(t *testing.T) {
 	// Run watchdog blocked task orchestration
 	srv.orchestrateBlockedInboxTasks(ctx)
 
-	// Check that a 1-click continuation action card was posted in the room
+	// A blocked verdict asks the owner a question; it must never fabricate an
+	// executable continuation from the explanation.
 	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(messages) != 2 {
-		t.Fatalf("expected 2 messages (1 user prompt + 1 action card), got %d", len(messages))
+		t.Fatalf("expected 2 messages (1 user prompt + 1 owner question), got %d", len(messages))
 	}
-	actionCardMsg := messages[len(messages)-1]
-	if !strings.Contains(actionCardMsg.Content, "```cuan-approval") {
-		t.Fatalf("expected cuan-approval card, got: %s", actionCardMsg.Content)
+	ownerQuestion := messages[len(messages)-1]
+	if strings.Contains(ownerQuestion.Content, "```cuan-approval") {
+		t.Fatalf("blocked verdict posted an executable card: %s", ownerQuestion.Content)
 	}
-	if !strings.Contains(actionCardMsg.Content, "Terdapat syntax error pada sw.js") {
-		t.Fatalf("expected finding explanation in message, got: %s", actionCardMsg.Content)
+	if !strings.Contains(ownerQuestion.Content, "Terdapat syntax error pada sw.js") {
+		t.Fatalf("expected finding in owner question, got: %s", ownerQuestion.Content)
 	}
 
 	// Verify deduplication: second run should not duplicate
@@ -912,6 +959,75 @@ func TestProactiveWatchdogReviewTaskNeverGeneratesActionCardSpam(t *testing.T) {
 	}
 }
 
+// A task whose last attempt already failed and whose verdict for that exact
+// attempt is saved can never advance by itself. Leaving it in "review" claims an
+// evaluator is still working while the evidence cannot change, so the watchdog
+// re-examines the same dead end forever. Converge it to the state the UI already
+// reports (a failed attempt renders as blocked) so the owner gets one explicit
+// decision and the room can resolve.
+func TestProactiveWatchdogConvergesStalledReviewTask(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+	now := time.Now().UTC()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_stalled_review", Title: "Stalled review room"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	req := db.InboxRequest{RequestID: "req-stalled-1", RoomID: room.ID, MessageID: "msg-stalled-1", OwnerID: "owner_stalled", AgentID: "agent_cuan", State: "completed", CreatedAt: now, PayloadHash: "hash-stalled-1"}
+	if _, _, err := repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{ID: req.MessageID, RoomID: room.ID, AuthorType: "user", Content: "Periksa satu hal ini", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	item := &task.Task{
+		ID:              "task_stalled_review",
+		ProjectID:       room.ProjectID,
+		SourceRoomID:    room.ID,
+		SourceMessageID: req.MessageID,
+		Title:           "Stalled review",
+		Instructions:    "Cuan managed delegation v1.\nPeriksa satu hal ini",
+		Status:          task.TaskStatusReview,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := taskStore.CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	attempt := &task.TaskAttempt{ID: "att_stalled_1", TaskID: item.ID, AttemptNumber: 1, Status: task.AttemptStatusFailed, CreatedAt: now}
+	if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	record := reviewAssessmentRecord{
+		RequestID:        "req-stalled-assessment",
+		InstructionsHash: task.LaunchInstructionsHash(item.Instructions),
+		Assessment: inboxReviewEvaluation{
+			Decision:      "revise",
+			Finding:       "Hambatan masih tersisa.",
+			Explanation:   "Perbaikan belum bisa dilanjutkan otomatis.",
+			RemainingWork: "implementation",
+			ManagerAction: "wait",
+			ManagerReason: "Butuh keputusan pemilik.",
+		},
+	}
+	raw, _ := json.Marshal(record)
+	if err := taskStore.CreateActivity(ctx, &task.TaskActivity{ID: "act_stalled_1", TaskID: item.ID, AttemptID: &attempt.ID, ActivityType: reviewAssessmentActivity, Author: "coordinator", Message: string(raw), CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	srv.orchestrateBlockedInboxTasks(ctx)
+
+	updated, err := taskStore.GetTask(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Status != task.TaskStatusBlocked {
+		t.Fatalf("stalled review task must converge to blocked, got %q", updated.Status)
+	}
+}
+
 func TestReconcileVerifiedPublicationTasks(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
@@ -986,6 +1102,73 @@ func TestReconcileVerifiedPublicationTasks(t *testing.T) {
 // be marked done by the watchdog on a repo-backed auto-deploy project. The old
 // DoD-only branch wrote "diverifikasi aktif pada rilis live (verified)" and set
 // status=done even with an empty CommitSHA - a fabricated deployment receipt.
+// A reconciler that promotes a task to review and then cannot approve it must
+// restore the honest state. The task service requires review -> done, so a task
+// whose latest attempt failed and which has no successful result can never be
+// approved; leaving it in review made the watchdog promote it again on every
+// cycle. Production msg_c848687d flipped blocked <-> review every five minutes
+// for hours.
+func TestReconcileVerifiedPublicationTasksRestoresBlockedWhenApprovalRefused(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_cuan", Title: "Audit room"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	audit := &task.Task{
+		ID:                "task_audit_refused",
+		ProjectID:         room.ProjectID,
+		SourceRoomID:      room.ID,
+		Title:             "Verifikasi dan aktivasi akses akun",
+		Status:            task.TaskStatusBlocked,
+		ExecutionCategory: task.ExecutionCategoryOps,
+		Summary:           "Akun sudah diperiksa dan hasilnya dicatat.",
+		CompleteNote:      "Pemeriksaan selesai; bukti tersimpan dan tidak ada perubahan repositori.",
+		DoDChecklist:      []task.DoDItem{{ID: "dod_1", Text: "Periksa akses akun", Completed: false}},
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := taskStore.CreateTask(ctx, audit); err != nil {
+		t.Fatal(err)
+	}
+	one := 1
+	attempt := &task.TaskAttempt{
+		ID:           "att_audit_refused",
+		TaskID:       audit.ID,
+		Status:       task.AttemptStatusFailed,
+		ExitCode:     &one,
+		ErrorMessage: "read-only audit snapshot could not be prepared: saved verification snapshot changed or could not be verified; existing files were preserved",
+		CreatedAt:    now,
+	}
+	if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	before, err := taskSvc.GetTaskDetail(ctx, audit.ID)
+	if err != nil || before == nil {
+		t.Fatalf("failed to get audit task detail before reconcile: %v", err)
+	}
+	updatedAtBefore := before.UpdatedAt
+
+	srv.reconcileVerifiedPublicationTasks(ctx)
+
+	updated, err := taskStore.GetTask(ctx, audit.ID)
+	if err != nil || updated == nil {
+		t.Fatalf("failed to get audit task: %v", err)
+	}
+	if updated.Status != task.TaskStatusBlocked {
+		t.Fatalf("a refused approval must restore the honest state, got %q", updated.Status)
+	}
+	if !updated.UpdatedAt.Equal(updatedAtBefore) {
+		t.Fatalf("a task with no approvable result must not be promoted at all (updated_at moved %s -> %s)", updatedAtBefore, updated.UpdatedAt)
+	}
+}
+
 func TestProactiveWatchdogDoesNotCompleteAutoDeployCodeTaskWithoutCommit(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
@@ -1272,6 +1455,64 @@ func TestPostContinuationActionCardDeduplicatesFallbackMessage(t *testing.T) {
 	}
 }
 
+func TestPostContinuationActionCardBlockedAsksOwnerInsteadOfExecuting(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	room := &db.ProjectRoom{
+		ID:        db.GenerateUUID(),
+		ProjectID: "proj_blocked_question",
+		Title:     "Blocked Question",
+	}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{projectStudioRepo: repo}
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "msg_blocked_question",
+			ProjectID:    "proj_blocked_question",
+			SourceRoomID: room.ID,
+			Status:       task.TaskStatusBlocked,
+		},
+		LatestAttempt: &task.TaskAttempt{
+			ID:     "att_blocked_question",
+			TaskID: "msg_blocked_question",
+			Status: task.AttemptStatusSucceeded,
+		},
+	}
+	assessment := inboxReviewEvaluation{
+		Decision:         "blocked",
+		RequestedOutcome: "needs_input",
+		RemainingWork:    "publication",
+		ManagerAction:    "needs_owner",
+		ManagerReason:    "The project has no publication target.",
+		Finding:          "Kode sudah siap, tetapi tujuan rilis belum ada.",
+		Explanation:      "Proyek ini belum punya target publikasi. Pilih hosting atau cukup terima hasil kode.",
+	}
+
+	for i := 0; i < 3; i++ {
+		srv.postContinuationActionCard(ctx, detail, "req_blocked", assessment)
+	}
+
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected exactly one owner question after repeated calls, got %d", len(messages))
+	}
+	content := messages[0].Content
+	if strings.Contains(content, "```cuan-approval") {
+		t.Fatalf("blocked verdict posted an executable continuation card: %s", content)
+	}
+	if !strings.Contains(content, "Kode sudah siap") {
+		t.Fatalf("owner question lost the finding: %s", content)
+	}
+	if !strings.Contains(content, "/projects/proj_blocked_question/settings") {
+		t.Fatalf("owner question lost the publication setup link: %s", content)
+	}
+}
+
 func TestAutoApplyAndDeployTaskIdempotentFailure(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
@@ -1365,5 +1606,131 @@ func TestSanitizePostPublicationCompleteNote(t *testing.T) {
 	}
 	if !strings.Contains(cleaned, "tests passed in 2.716s.") {
 		t.Fatalf("expected valid verification details to be preserved, got: %q", cleaned)
+	}
+}
+
+// A task that becomes blocked again after a later failure must still get its
+// 1-click continuation card. The card is bound to the current attempt; the room
+// renderer already dismisses a plan whose AttemptID is not the latest one, so
+// treating a historical card as "owner already notified" strands the task with
+// no actionable next step.
+func TestProactiveWatchdogPostsContinuationCardForNewAttemptAfterEarlierCard(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+	now := time.Now().UTC()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_reblock", Title: "Reblock room"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	req := db.InboxRequest{RequestID: "req-reblock-1", RoomID: room.ID, MessageID: "msg-reblock-1", OwnerID: "owner_reblock", State: "completed", CreatedAt: now}
+	if _, _, err := repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{ID: req.MessageID, RoomID: room.ID, AuthorType: "user", Content: "Tolong perbaiki", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	taskItem := &task.Task{
+		ID:                "msg_reblock",
+		ProjectID:         room.ProjectID,
+		SourceRoomID:      room.ID,
+		SourceMessageID:   req.MessageID,
+		Title:             "Reblock",
+		Instructions:      "Cuan managed delegation v1.\nPerbaiki semuanya.",
+		Status:            task.TaskStatusBlocked,
+		ExecutionCategory: task.ExecutionCategoryCode,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := taskStore.CreateTask(ctx, taskItem); err != nil {
+		t.Fatal(err)
+	}
+
+	var attempts []*task.TaskAttempt
+	for i := 1; i <= 4; i++ {
+		code := 1
+		a := &task.TaskAttempt{
+			ID:            fmt.Sprintf("att_reblock_%d", i),
+			TaskID:        taskItem.ID,
+			AttemptNumber: i,
+			Status:        task.AttemptStatusFailed,
+			ExitCode:      &code,
+			ErrorMessage:  "Project verification failed",
+			CreatedAt:     now.Add(time.Duration(i) * time.Minute),
+		}
+		if err := taskStore.CreateAttempt(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		attempts = append(attempts, a)
+	}
+
+	// A card for the first attempt is stale evidence; the renderer drops it
+	// because it no longer matches the latest attempt.
+	if err := repo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     room.ID,
+		AuthorType: "agent",
+		AuthorID:   "agent_cuan",
+		Content:    "Lanjutkan perbaikan.\n\n```cuan-approval\n{\"continuation\":{\"task_id\":\"msg_reblock\",\"attempt_id\":\"att_reblock_1\",\"assessment_request_id\":\"req-old\",\"revision\":\"lama\"}}\n```\n\n[View work](/tasks/msg_reblock)",
+		CreatedAt:  now.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	assessment := reviewAssessmentRecord{
+		RequestID:        "req-reblock-current",
+		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
+		Assessment: inboxReviewEvaluation{
+			Decision:      "revise",
+			RemainingWork: "implementation",
+			Finding:       "Verifikasi gagal.",
+			Explanation:   "Perbaiki tes.",
+			Revision:      "Perbaiki tes yang gagal.",
+			ManagerAction: "replan",
+			ManagerReason: "Gagal verifikasi",
+		},
+	}
+	raw, _ := json.Marshal(assessment)
+	latest := attempts[len(attempts)-1].ID
+	if err := taskStore.CreateActivity(ctx, &task.TaskActivity{
+		ID:           "act-reblock-assessment",
+		TaskID:       taskItem.ID,
+		AttemptID:    &latest,
+		ActivityType: reviewAssessmentActivity,
+		Author:       "coordinator",
+		Message:      string(raw),
+		CreatedAt:    now.Add(10 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	srv.orchestrateBlockedInboxTasks(ctx)
+
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var current *db.ProjectMessage
+	for i := range messages {
+		if messages[i].AuthorType == "agent" && strings.Contains(messages[i].Content, "```cuan-approval") && strings.Contains(messages[i].Content, latest) {
+			current = &messages[i]
+		}
+	}
+	if current == nil {
+		t.Fatalf("expected a continuation card for the current attempt %s, got %d messages", latest, len(messages))
+	}
+	if !strings.Contains(current.Content, "Perbaiki tes yang gagal.") {
+		t.Fatalf("expected the card to carry the latest revision, got: %s", current.Content)
+	}
+
+	// A repeated watchdog cycle must not repost the same card.
+	srv.orchestrateBlockedInboxTasks(ctx)
+	after, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(messages) {
+		t.Fatalf("expected one card per attempt, got %d messages before and %d after", len(messages), len(after))
 	}
 }

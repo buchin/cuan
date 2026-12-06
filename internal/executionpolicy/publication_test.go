@@ -319,3 +319,31 @@ func TestDescriptiveTanpaDoesNotForbidLaterApprovedPush(t *testing.T) {
 		}
 	}
 }
+
+func TestRequiresPublicationClassifiesOnlyPublicationCriteria(t *testing.T) {
+	for _, text := range []string{
+		"Perubahan di-commit dan di-push ke branch task.",
+		"Merge the verified change into main and deploy it to production.",
+		"Hasil dirilis ke branch remote origin.",
+		"Open a pull request and merge it once verified.",
+		"Terbitkan hasil ke produksi.",
+	} {
+		if !RequiresPublication(text) {
+			t.Errorf("%q: expected a publication requirement", text)
+		}
+	}
+	// Product/artifact nouns that merely contain the same word are not
+	// publication destinations.
+	for _, text := range []string{
+		"Kirim push notification saat pesanan baru masuk.",
+		"Tulis release notes untuk versi berikutnya.",
+		"Perbarui deploy script agar memakai env baru.",
+		"Add a pull request template for contributors.",
+		"Reader should see a clean layout without extra spacing.",
+		"Login berhasil dan data tersimpan.",
+	} {
+		if RequiresPublication(text) {
+			t.Errorf("%q: misclassified a non-publication criterion", text)
+		}
+	}
+}

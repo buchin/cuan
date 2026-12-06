@@ -19,7 +19,6 @@ import { getRoomActiveSubstage } from './features/inbox/task-substage'
 import { readInboxContactsCache, writeInboxContactsCache } from './features/inbox/contacts-cache'
 import { Project, Task, CreateTaskRequest, ProjectType } from './api/types'
 import { useMediaQuery } from './hooks/useMediaQuery'
-import { useArchivedItems } from './hooks/useArchivedItems'
 import { Loader2 } from 'lucide-react'
 
 // Code-splitting via dynamic imports for heavy routes and dialogs
@@ -288,14 +287,19 @@ export function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [projectsLoading, setProjectsLoading] = useState(true)
   const [projectsError, setProjectsError] = useState('')
-  const [contacts, setContacts] = useState<ChatContact[]>(() => readInboxContactsCache(user?.id) ?? [])
+  const [contacts, setContacts] = useState<ChatContact[]>(() => readInboxContactsCache(user?.id, 'discussion') ?? [])
   const contactsRef = useRef<ChatContact[]>(contacts)
   contactsRef.current = contacts
   const [directoryAgents, setDirectoryAgents] = useState<Agent[]>([])
   const [agentsLoaded, setAgentsLoaded] = useState(false)
   const [agentsError, setAgentsError] = useState(false)
-  const [contactsLoading, setContactsLoading] = useState<boolean>(() => readInboxContactsCache(user?.id) === undefined)
+  const [contactsLoading, setContactsLoading] = useState<boolean>(() => readInboxContactsCache(user?.id, 'discussion') === undefined)
   const [contactsError, setContactsError] = useState('')
+  const [hasMoreContacts, setHasMoreContacts] = useState(false)
+  const [contactTabCounts, setContactTabCounts] = useState<Record<string, number>>({})
+  const [inboxProjectFilter, setInboxProjectFilter] = useState('')
+  const inboxProjectFilterRef = useRef(inboxProjectFilter)
+  inboxProjectFilterRef.current = inboxProjectFilter
 
   useLayoutEffect(() => {
     if (!user?.id) {
@@ -304,7 +308,7 @@ export function App() {
       setContactsError('')
       return
     }
-    const cached = readInboxContactsCache(user.id)
+    const cached = readInboxContactsCache(user.id, 'discussion')
     if (cached !== undefined) {
       setContacts(cached)
       setContactsLoading(false)
@@ -314,26 +318,9 @@ export function App() {
       setContactsLoading(true)
     }
   }, [user?.id])
-  const conversationArchive = useArchivedItems('conversation')
-  const inboxUnread = useMemo(() => {
-    return contacts.filter((contact) => {
-      if (contact.has_messages === false || contact.resolved || contact.only_system_notices) return false
-      const id = contact.conversation_id || contact.id
-      let count = conversationArchive.unreadCount(
-        id,
-        Number(contact.unread_count) || 0,
-        contact.last_message_at || contact.updated_at,
-      )
-      if (count > 0 && contact.conversation_id && contact.id && contact.conversation_id !== contact.id) {
-        count = conversationArchive.unreadCount(
-          contact.id,
-          count,
-          contact.last_message_at || contact.updated_at,
-        )
-      }
-      return count > 0
-    }).length
-  }, [contacts, conversationArchive])
+  // Global unread comes from the server (stable across tab switches); the tab
+  // page only carries its own subset, which previously made this badge flicker.
+  const [inboxUnread, setInboxUnread] = useState(0)
   useEffect(() => {
     if (rootSegment === 'team')
       navigate('/settings/team' + location.search, { replace: true })
@@ -453,9 +440,15 @@ export function App() {
     window.dispatchEvent(new Event('cuan:tasks-changed'))
   }, [])
 
-  const refreshContacts = useCallback(async () => {
+  const contactTabRef = useRef(contactTab)
+  contactTabRef.current = contactTab
+  const refreshContacts = useCallback(async (tabOverride?: string) => {
+    const tab = tabOverride || contactTabRef.current
     try {
-      const list = await chatApi.listContacts()
+      const { contacts: list, tabCounts, unreadTotal } = await chatApi.listContactsPage({ tab, limit: 50, projectId: inboxProjectFilterRef.current || undefined })
+      if (tabCounts && Object.keys(tabCounts).length) setContactTabCounts(tabCounts)
+      setInboxUnread(unreadTotal)
+      setHasMoreContacts(list.length >= 50)
       setContacts(previous => {
         const prevMap = new Map<string, ChatContact>()
         for (const p of previous) {
@@ -478,7 +471,7 @@ export function App() {
             active_substage: substage,
           }
         })
-        writeInboxContactsCache(userIdRef.current, merged)
+        writeInboxContactsCache(userIdRef.current, merged, tab)
         return areContactsEqual(previous, merged) ? previous : merged
       })
       setContactsError('')
@@ -488,6 +481,60 @@ export function App() {
       }
     } finally { setContactsLoading(false) }
   }, [])
+
+  const loadMoreContacts = useCallback(async () => {
+    if (!hasMoreContacts) return
+    try {
+      const list = await chatApi.listContacts({ tab: contactTab, limit: 50, offset: contactsRef.current.length, projectId: inboxProjectFilter || undefined })
+      if (list.length < 50) setHasMoreContacts(false)
+      setContacts(previous => {
+        const prevMap = new Map<string, ChatContact>()
+        for (const p of previous) {
+          if (p.id) prevMap.set(p.id, p)
+          if (p.conversation_id) prevMap.set(p.conversation_id, p)
+        }
+        const merged = list.map(c => {
+          const id = c.conversation_id || c.id
+          const prev = (c.id ? prevMap.get(c.id) : undefined) || (c.conversation_id ? prevMap.get(c.conversation_id) : undefined)
+          const cachedSubstage = id ? getRoomActiveSubstage(id) : undefined
+          const substage = c.active_substage || prev?.active_substage || cachedSubstage
+          const cQueued = typeof c.queued_tasks === 'number' ? c.queued_tasks : Number(c.queued_tasks) || 0
+          const prevQueued = typeof prev?.queued_tasks === 'number' ? prev.queued_tasks : Number(prev?.queued_tasks) || 0
+          const queued = cQueued > 0
+            ? cQueued
+            : (prevQueued > 0 && (c.active_tasks || 0) === 0 && (c.review_tasks || 0) === 0 && (c.task_count || 0) > (c.done_tasks || 0) + (c.canceled_tasks || 0) ? prevQueued : cQueued)
+          return { ...c, queued_tasks: queued, active_substage: substage }
+        })
+        const existingIds = new Set(previous.map(p => p.id || p.conversation_id))
+        const appended = merged.filter(c => !existingIds.has(c.id) && !existingIds.has(c.conversation_id))
+        return [...previous, ...appended]
+      })
+    } catch {}
+  }, [contactTab, hasMoreContacts])
+
+  useEffect(() => {
+    if (!isAuthenticated) return
+    setHasMoreContacts(false)
+    void refreshContacts(contactTab)
+  }, [contactTab, isAuthenticated, refreshContacts])
+
+  useEffect(() => {
+    if (!isAuthenticated) return
+    setHasMoreContacts(false)
+    void refreshContacts()
+  }, [inboxProjectFilter, isAuthenticated, refreshContacts])
+
+  // Marking a conversation read/archived updates the server unread total; refresh
+  // it so the sidebar badge reflects the change immediately.
+  useEffect(() => {
+    const onPrefs = (event: Event) => {
+      const detail = (event as CustomEvent<{ kind?: string }>).detail
+      if (detail?.kind === 'conversation') void refreshContacts()
+    }
+    window.addEventListener('cuan-item-preferences', onPrefs)
+    return () => window.removeEventListener('cuan-item-preferences', onPrefs)
+  }, [refreshContacts])
+
   useEffect(() => {
     const changed = (e?: Event) => {
       const custom = e as CustomEvent<{ roomId?: string; title?: string }> | undefined
@@ -530,7 +577,7 @@ export function App() {
             return c
           })
           if (changedAny) {
-            writeInboxContactsCache(userIdRef.current, next)
+            writeInboxContactsCache(userIdRef.current, next, contactTabRef.current)
             return next
           }
           return prev
@@ -1196,6 +1243,12 @@ export function App() {
             onSelectContact={handleSelectContact}
             selectedTab={contactTab}
             onTabChange={setContactTab}
+            hasMore={hasMoreContacts}
+            onLoadMore={loadMoreContacts}
+            tabCounts={contactTabCounts}
+            projects={projects}
+            projectFilter={inboxProjectFilter}
+            onProjectFilterChange={setInboxProjectFilter}
             searchQuery={contactSearch}
             onSearchChange={setContactSearch}
           />
@@ -1247,6 +1300,12 @@ export function App() {
               onContactUpdated={refreshContacts}
               contactTab={contactTab}
               onContactTabChange={setContactTab}
+              hasMore={hasMoreContacts}
+              onLoadMore={loadMoreContacts}
+              tabCounts={contactTabCounts}
+              projects={projects}
+              projectFilter={inboxProjectFilter}
+              onProjectFilterChange={setInboxProjectFilter}
               contactSearch={contactSearch}
               onContactSearchChange={setContactSearch}
               onBackToContacts={() => {
@@ -1292,6 +1351,12 @@ export function App() {
               onContactUpdated={refreshContacts}
               contactTab={contactTab}
               onContactTabChange={setContactTab}
+              hasMore={hasMoreContacts}
+              onLoadMore={loadMoreContacts}
+              tabCounts={contactTabCounts}
+              projects={projects}
+              projectFilter={inboxProjectFilter}
+              onProjectFilterChange={setInboxProjectFilter}
               contactSearch={contactSearch}
               onContactSearchChange={setContactSearch}
               onBackToContacts={() => {

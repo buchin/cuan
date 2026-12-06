@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"fmt"
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 	"testing"
@@ -41,6 +43,94 @@ func TestInterruptionRecoveryExcludesCancellationAndUnrelatedFailures(t *testing
 	if interruptedInboxTaskCanResume(nil) || interruptedInboxTaskCanResume(&task.TaskDetailResponse{}) {
 		t.Fatal("missing canonical attempt accepted")
 	}
+}
+
+func TestProgressStallIsResumableWithoutSpendingBudget(t *testing.T) {
+	stalled := 124
+	attempt := func(id string) *task.TaskAttempt {
+		return &task.TaskAttempt{ID: id, Status: task.AttemptStatusFailed, ExitCode: &stalled, ErrorMessage: task.ProgressStalledMessage}
+	}
+	a := attempt("a1")
+	d := &task.TaskDetailResponse{
+		Task:          task.Task{Status: task.TaskStatusBlocked},
+		LatestAttempt: a,
+		Attempts:      []*task.TaskAttempt{a},
+	}
+	if !interruptedInboxTaskCanResume(d) {
+		t.Fatal("a progress-watchdog stall must continue its saved progress")
+	}
+	if got := taskRevisionAttemptCount(d); got != 0 {
+		t.Fatalf("stall spent business revision budget: %d", got)
+	}
+	// The independent infrastructure bound still stops an endless stall loop.
+	for i := 0; i < 4; i++ {
+		next := attempt(fmt.Sprintf("s%d", i))
+		d.Attempts = append(d.Attempts, next)
+		d.LatestAttempt = next
+	}
+	if interruptedInboxTaskCanResume(d) {
+		t.Fatal("the infrastructure recovery bound was bypassed")
+	}
+}
+
+func TestOwnerLaunchedTaskResumesFromRecordedProvenance(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	s.inboxStopping.Store(true)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	stalled := 124
+	roomID := db.GenerateUUID()
+	item := &task.Task{
+		ID:                "routine-maintenance-task",
+		ProjectID:         "default",
+		SourceRoomID:      roomID,
+		AssignedAgent:     "agent_lifecycle",
+		Title:             "Pemeliharaan Rutin",
+		Instructions:      "Run the routine maintenance checks.",
+		ExecutionCategory: task.ExecutionCategoryCode,
+		Status:            task.TaskStatusBlocked,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	attempt := &task.TaskAttempt{ID: "routine-stall-attempt", TaskID: item.ID, RunnerID: "cuan-runner", AgentName: item.AssignedAgent, Status: task.AttemptStatusFailed, ExitCode: &stalled, ErrorMessage: task.ProgressStalledMessage, CreatedAt: now}
+	if err := s.taskSvc.Store().CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{TaskID: item.ID, ProjectID: item.ProjectID, RequestID: db.GenerateUUID(), SourceRequestID: db.GenerateUUID(), OwnerID: "owner_admin", RoomID: roomID, AgentID: item.AssignedAgent, InstructionsHash: task.LaunchInstructionsHash(item.Instructions), CreatedAt: now.Add(-time.Hour), AvailableAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := db.InboxRequest{OwnerID: "owner_admin", AgentID: item.AssignedAgent, RoomID: roomID}
+	if !interruptedInboxTaskCanResume(detail) || taskRevisionAttemptCount(detail) != 0 {
+		t.Fatal("a stall must be resumable without spending the correction budget")
+	}
+	if !s.inboxContinuationRecoveryAuthorized(ctx, detail, origin) {
+		t.Fatal("the recorded owner launch did not authorize the resume")
+	}
+	foreign := origin
+	foreign.OwnerID = "someone_else"
+	if s.inboxContinuationRecoveryAuthorized(ctx, detail, foreign) {
+		t.Fatal("a foreign owner inherited a resume it never authorized")
+	}
+	changed := detail.Task
+	changed.Instructions = item.Instructions + " and also rewrite billing"
+	if s.ownerLaunchedProvenance(ctx, &task.TaskDetailResponse{Task: changed}, origin) != nil {
+		t.Fatal("changed instructions were resumed as the old approved scope")
+	}
+	// Provenance authorizes continuation, but the resume must still go through a
+	// real launcher; without one it must not claim success.
+	savedTerminalManager := s.terminalManager
+	s.terminalManager = nil
+	if s.resumeOwnerLaunchedTask(ctx, detail, delegationMessageID("task-progress-recovery:"+attempt.ID), "continue", "notice") {
+		t.Fatal("resume claimed success without an execution launcher")
+	}
+	s.terminalManager = savedTerminalManager
 }
 
 func TestServerRestartInterruptionRecovery(t *testing.T) {

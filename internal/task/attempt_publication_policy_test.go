@@ -18,6 +18,64 @@ func TestReadOnlyCategoryBindsPublicationWithoutPromptKeywords(t *testing.T) {
 	}
 }
 
+func TestGeneratedCorrectionFeedbackCannotBecomePublicationAuthority(t *testing.T) {
+	item := &Task{ExecutionCategory: ExecutionCategoryCode, Instructions: "Publication policy contract: allow_push=true allow_deploy=true read_only_repository=false\nImplement and ship the verified correction."}
+	generated := ""
+	launch := &TaskLaunch{
+		Revision:             "Do not deploy. Reproduce the failing check and report evidence.",
+		PublicationAuthority: &generated,
+	}
+	if got := launchPublicationPolicy(item, launch, false); got.ReadOnlyRepository || got.DenyPush || got.DenyDeploy {
+		t.Fatalf("generated feedback poisoned approved scope: %+v", got)
+	}
+	// The same wording only restricts when it is recorded as owner authority.
+	owner := launch.Revision
+	launch.PublicationAuthority = &owner
+	if got := launchPublicationPolicy(item, launch, false); !got.DenyDeploy {
+		t.Fatalf("owner restriction was ignored: %+v", got)
+	}
+}
+
+func TestLegacyAutomaticCorrectionFeedbackReadsOnlyOwnerBinding(t *testing.T) {
+	item := &Task{ExecutionCategory: ExecutionCategoryCode, Instructions: "Publication policy contract: allow_push=true allow_deploy=true read_only_repository=false"}
+	// Rows written before provenance tracking still separate the owner-approved
+	// continuation from the generated feedback appended after it.
+	launch := &TaskLaunch{Revision: "Binding approved continuation:\nImplement, push the task branch and deploy.\n\nAutomatic correction feedback:\nDo not deploy."}
+	if got := launchPublicationPolicy(item, launch, false); got.DenyDeploy || got.DenyPush {
+		t.Fatalf("automatic correction feedback revoked owner publication: %+v", got)
+	}
+	launch.Revision = "Binding approved continuation:\nDo not push. Verify local evidence only.\n\nAutomatic correction feedback:\nImplement and deploy."
+	if got := launchPublicationPolicy(item, launch, false); !got.DenyPush {
+		t.Fatalf("owner binding was lost: %+v", got)
+	}
+}
+
+func TestPublicationAuthoritySurvivesLaunchRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	store := NewMemoryStore()
+	svc := NewService(store, nil)
+	created, err := svc.CreateTask(ctx, "owner", CreateTaskRequest{ProjectID: "project", Title: "Ship verified correction", Instructions: "Implement and deploy the verified correction."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority := ""
+	launch := TaskLaunch{TaskID: created.ID, ProjectID: "project", RequestID: "generated-correction", SourceRequestID: "owner", OwnerID: "owner", RoomID: "91000000-0000-4000-8000-000000000002", AgentID: "agent", InstructionsHash: LaunchInstructionsHash(created.Instructions), Revision: "Reproduce the failing check. Do not deploy.", PublicationAuthority: &authority, CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour)}
+	if _, err := svc.SaveLaunch(ctx, launch); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := store.LaunchForAttempt(ctx, attemptRequestID(created.ID, launch.RequestID))
+	if err != nil || stored == nil {
+		t.Fatal("missing stored launch", err)
+	}
+	if stored.PublicationAuthority == nil || *stored.PublicationAuthority != "" {
+		t.Fatalf("publication authority not preserved: %#v", stored.PublicationAuthority)
+	}
+	if got := launchPublicationPolicy(created, stored, false); got.DenyDeploy || got.DenyPush {
+		t.Fatalf("generated revision was treated as owner ban after reload: %+v", got)
+	}
+}
+
 func TestAttemptPublicationPolicyMemory(t *testing.T) {
 	attemptPublicationPolicyContract(t, NewMemoryStore(), "launch-project")
 }
@@ -51,6 +109,15 @@ func attemptPublicationPolicyContract(t *testing.T, store Store, projectID strin
 		if e != nil || !policy.DenyPush || policy.DenyDeploy != c.deploy || policy.ReadOnlyRepository != c.deploy {
 			t.Fatalf("attempt %s: %+v %v", c.id, policy, e)
 		}
+	}
+}
+
+func TestSystemReadOnlyAuthorityRestrictsWritableScope(t *testing.T) {
+	item := &Task{ExecutionCategory: ExecutionCategoryCode, Instructions: "Implement the fix, push origin/main and deploy the live release."}
+	authority := "Scope: read-only repository. Do not push. Do not deploy.\nVerify the existing result."
+	launch := &TaskLaunch{Revision: authority, PublicationAuthority: &authority}
+	if got := launchPublicationPolicy(item, launch, false); !got.ReadOnlyRepository || !got.DenyPush || !got.DenyDeploy {
+		t.Fatalf("system read-only authority was lost: %+v", got)
 	}
 }
 

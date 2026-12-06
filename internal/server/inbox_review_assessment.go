@@ -46,15 +46,62 @@ func reviewAssessment(d *task.TaskDetailResponse, requestID string) (inboxReview
 	return assessment, selected != nil
 }
 func reviewAssessmentMissing(d *task.TaskDetailResponse) bool {
-	if d == nil || d.LatestAttempt == nil || d.LatestAttempt.Status != task.AttemptStatusSucceeded {
+	if d == nil || d.LatestAttempt == nil {
 		return false
 	}
-	provenance := inboxReportEvidence(d).Provenance
-	if provenance != "current_attempt_report" && provenance != "current_runner_finalization" {
+	if !inboxReportEvidenceCurrent(d) {
 		return false
 	}
 	_, found := reviewAssessment(d, "")
 	return !found
+}
+
+// reviewAssessmentSettled reports whether a saved assessment already judged this
+// exact attempt evidence.
+//
+// Settlement is about evidence, not about the attempt outcome or which report
+// envelope delivered it. reviewAssessment only returns a record bound to the
+// current attempt, the current instructions hash and an evidence digest that
+// still matches the task, so a found record proves this evidence has a verdict.
+//
+// Requiring "current_attempt_report" provenance on top of that made the proof
+// invisible for interrupted attempts that report through agent_report: their
+// saved verdicts existed, settlement denied them, and the review ladder re-asked
+// the model about unchanged evidence. Production minted three assessments of
+// digest 3c17d3f1 for one stalled attempt that way, then recorded
+// review_assessment_exhausted and parked the task (the ladder's "missing
+// verdict" budget was spent on verdicts it already had).
+func reviewAssessmentSettled(d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil {
+		return false
+	}
+	_, found := reviewAssessment(d, "")
+	return found
+}
+
+// inboxReviewVerdictExists answers the settlement question from the durable
+// ledger before the review ladder advances. The caller's detail snapshot may
+// predate a concurrently finishing review that already saved its verdict for
+// this exact evidence, so the snapshot alone cannot prove that no verdict
+// exists. Reading the store keeps the ladder for a genuinely missing verdict
+// instead of turning a stale read into another model review.
+func (s *Server) inboxReviewVerdictExists(ctx context.Context, detail *task.TaskDetailResponse) bool {
+	if reviewAssessmentSettled(detail) {
+		return true
+	}
+	if s.taskSvc == nil || detail == nil || detail.ID == "" {
+		return false
+	}
+	fresh, err := s.taskSvc.GetTaskDetail(ctx, detail.ID)
+	if err != nil || fresh == nil {
+		return false
+	}
+	return reviewAssessmentSettled(fresh)
+}
+
+func inboxReportEvidenceCurrent(d *task.TaskDetailResponse) bool {
+	provenance := inboxReportEvidence(d).Provenance
+	return provenance == "current_attempt_report" || provenance == "current_runner_finalization"
 }
 
 func (s *Server) inboxSourceOrigin(ctx context.Context, d *task.TaskDetailResponse, q db.InboxRequest) db.InboxRequest {

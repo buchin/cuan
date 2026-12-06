@@ -28,6 +28,9 @@ func publicationScope(instructions string) string {
 		"\n## Authoritative Conversation History",
 		"\n## User attachments",
 		"\nSaved execution checkpoint:",
+		// Everything after this boundary is generated execution feedback bound to
+		// the preceding owner-approved continuation, never new publication authority.
+		"\nAutomatic correction feedback:",
 	} {
 		if i := strings.Index(instructions, marker); i >= 0 && i < cut {
 			cut = i

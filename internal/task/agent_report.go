@@ -163,7 +163,11 @@ func (s *Service) reportAgent(ctx context.Context, taskID, attemptID, author str
 		r.State = "review"
 	}
 	if r.State == "done" {
-		if gaps := AcceptanceGaps(t); len(gaps) > 0 {
+		own, err := AttemptAcceptanceOwnership(ctx, s.store, t, attemptID)
+		if err != nil {
+			return nil, err
+		}
+		if gaps := AcceptanceGapsFor(t, own); len(gaps) > 0 {
 			return bad(strings.Join(gaps, " "))
 		}
 	}

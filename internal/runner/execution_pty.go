@@ -601,7 +601,7 @@ func (r *Runner) executeHarnessInPTY(
 		// The agent stopped producing work before the ceiling was reached. Report
 		// the real cause so the retry can continue the saved progress.
 		res.Status = "STALLED"
-		res.Error = "The agent stopped producing work; saved progress is preserved for the next attempt."
+		res.Error = task.ProgressStalledMessage
 	} else if waitErr != nil && errors.Is(execCtx.Err(), context.DeadlineExceeded) {
 		res.Status = "TIMEOUT"
 		res.Error = "execution timed out"
@@ -1167,7 +1167,7 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 			Status:   "STALLED",
 			ExitCode: exitCode,
 			Stdout:   stdoutText,
-			Error:    "The agent stopped producing work; saved progress is preserved for the next attempt.",
+			Error:    task.ProgressStalledMessage,
 			Duration: time.Since(start),
 		}, nil
 	}

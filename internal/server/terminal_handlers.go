@@ -194,25 +194,16 @@ func (s *Server) handleTaskTerminalWebSocket(w http.ResponseWriter, r *http.Requ
 		}
 		if s.projectSvc != nil {
 			if proj, err := s.projectSvc.Get(r.Context(), targetProjID); err == nil && proj != nil {
+				// Opening the terminal activates the workspace, not an execution.
+				// An attempt may only be created by an explicit launch that owns a
+				// process; a viewer attach must never fabricate one. Every browser
+				// reconnect used to add a "running" attempt with no process behind
+				// it, so the board reported work that did not exist and the fake
+				// run kept its lease until the deadline.
 				doing := task.TaskStatusDoing
 				_, _ = s.taskSvc.UpdateTask(r.Context(), taskID, "runner", task.UpdateTaskRequest{Status: &doing})
-				var activeAttID string
-				if tDetail.LatestAttempt != nil && (tDetail.LatestAttempt.Status == task.AttemptStatusRunning || tDetail.LatestAttempt.Status == task.AttemptStatusQueued) {
-					activeAttID = tDetail.LatestAttempt.ID
-					if tDetail.LatestAttempt.Status != task.AttemptStatusRunning {
-						_, _ = s.taskSvc.UpdateAttemptStatus(r.Context(), tDetail.LatestAttempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning})
-					}
-				} else {
-					if att, err := s.taskSvc.CreateAttempt(r.Context(), taskID, "runner", task.CreateAttemptRequest{
-						RunnerID:  "local_terminal",
-						AgentName: tDetail.AssignedAgent,
-					}); err == nil && att != nil {
-						activeAttID = att.ID
-						_, _ = s.taskSvc.UpdateAttemptStatus(r.Context(), att.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning})
-					}
-				}
-				if activeAttID != "" {
-					_ = s.taskSvc.RenewLocalAttemptLease(r.Context(), activeAttID)
+				if tDetail != nil && tDetail.LatestAttempt != nil && tDetail.LatestAttempt.Status == task.AttemptStatusRunning && s.isTaskActiveOnHost(taskID) {
+					_ = s.taskSvc.RenewLocalAttemptLease(r.Context(), tDetail.LatestAttempt.ID)
 				}
 				q := r.URL.Query()
 				q.Set("project_id", targetProjID)
@@ -1617,7 +1608,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		}
 		if selected == nil {
 			primary, _ := agent.ProviderAccountForConnection(ownerID, registeredAgent.ID, registeredAgent.ConnectionID)
-			limited := primary != nil && primary.State == "quota_limited"
+			limited := accountQuotaWindowLive(primary, time.Now())
 			routes := s.providerRoutes(r.Context(), ownerID, registeredAgent, profileHome, limited)
 			// A route can only run on a CLI this launcher can start. A brain from
 			// another provider without one must never be handed to the identity's
@@ -1874,6 +1865,10 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				}
 				if inspectionErr != nil {
 					code, status := "inspection_unavailable", http.StatusConflict
+					if errors.Is(inspectionErr, cuangit.ErrVerificationTargetLacksSource) {
+						// No snapshot can ever contain this source/target pair.
+						code = "inspection_snapshot_unavailable"
+					}
 					if errors.Is(inspectionErr, cuangit.ErrRepositoryDownloadUnavailable) || errors.Is(inspectionErr, context.DeadlineExceeded) || errors.Is(inspectionErr, context.Canceled) {
 						code, status = "repository_preparing", http.StatusServiceUnavailable
 					}
@@ -2388,7 +2383,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 
 		// Select next available route for retry
 		primary, _ := agent.ProviderAccountForConnection(ownerID, registeredAgent.ID, registeredAgent.ConnectionID)
-		limited := primary != nil && primary.State == "quota_limited"
+		limited := accountQuotaWindowLive(primary, time.Now())
 		routes := s.providerRoutes(r.Context(), ownerID, registeredAgent, profileHome, limited)
 		var nextSelected *inboxAccountRoute
 		for i := range routes {

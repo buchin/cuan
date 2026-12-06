@@ -13,7 +13,7 @@ import (
 // grant. A later model opinion cannot turn this read-only admission into deploy
 // permission or acceptance. Cancellation and all current source checks apply.
 func (s *Server) recoverUnstartedLiveInspection(ctx context.Context, d *task.TaskDetailResponse, origin db.InboxRequest, sourceID string) bool {
-	if d.Launch == nil || d.Launch.State != "stopped" || (d.Launch.SafeError != task.InspectionPublicationPreparationError && d.Launch.SafeError != task.InspectionScopePreparationError) {
+	if d.Launch == nil || !task.IsInspectionPreparationStop(d.Launch.State, d.Launch.SafeError) {
 		return false
 	}
 	parent, err := s.taskSvc.LatestLaunch(ctx, d.ID)

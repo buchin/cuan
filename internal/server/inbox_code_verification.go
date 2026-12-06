@@ -14,7 +14,7 @@ import (
 // the native source checks/identity instead of asking a model to choose a role.
 func (s *Server) inboxCodeVerificationHandoff(ctx context.Context, q db.InboxRequest) (string, bool) {
 	d := s.inboxReviewedTask(ctx, q)
-	if d == nil || d.ResultKind != "implementation" || !releaseObjectID.MatchString(d.CommitSHA) || !task.ProjectChecksPassed(d) || !inboxReviewExecutionSucceeded(d) || inboxReportEvidence(d).Provenance != "current_attempt_report" || !s.independentCodeReviewMissing(ctx, d) || db.InboxRetryNeedsReconciliation(q) || isCustomerReplyDelivery(q, d) {
+	if d == nil || d.ResultKind != "implementation" || !releaseObjectID.MatchString(d.CommitSHA) || !task.ProjectChecksSettled(d) || !inboxReviewExecutionSucceeded(d) || inboxReportEvidence(d).Provenance != "current_attempt_report" || !s.independentCodeReviewMissing(ctx, d) || db.InboxRetryNeedsReconciliation(q) || isCustomerReplyDelivery(q, d) {
 		return "", false
 	}
 	if changed, err := s.inboxReviewOwnerContextChanged(ctx, q); changed || err != nil {
@@ -64,6 +64,73 @@ func (s *Server) independentCodeReviewMissing(ctx context.Context, d *task.TaskD
 		return false
 	}
 	return true
+}
+
+// currentAttemptSupportsVerification reports whether a separate read-only pass
+// has something from the *current* attempt to inspect. An assessment may answer
+// "verification" whenever it thinks the result is not proven yet, but that word
+// is a stage, not a permission: the canonical verifier is admitted against a
+// retained source result and refuses to start without one. Honoring
+// "verification" for an attempt that failed before producing a result sent the
+// coordinator into a launch that could never be admitted, then blocked the task
+// and re-asked the manager until its assessment budget ran out (production
+// task_294f3162024c: one stalled attempt, three assessments, task blocked, no
+// retry of the saved workspace).
+//
+// A completed result can be verified, and so can a typed verification or
+// inspection attempt, which targets an earlier source by design and must keep
+// its stage when it is retried.
+func (s *Server) currentAttemptSupportsVerification(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil {
+		return false
+	}
+	// Admission refuses every source verification without the exact implemented
+	// commit. An attempt that died before publishing one has nothing to verify,
+	// no matter what its report or the manager claimed.
+	if d.CommitSHA == "" {
+		return false
+	}
+	if s.taskSvc == nil || s.taskSvc.Store() == nil {
+		return false
+	}
+	if intent, err := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID); err == nil && intent != nil {
+		return true
+	}
+	if inspection, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID); err == nil && inspection != nil {
+		return true
+	}
+	// A retained result is verifiable even if the process failed afterwards, as
+	// long as this exact attempt recorded an implementation result.
+	return d.ResultKind == "implementation" || inboxReviewExecutionSucceeded(d)
+}
+
+// requireVerifiableStage keeps a saved "verification" decision executable. The
+// stage names work that is still outstanding; it is not permission to launch a
+// verifier. When the attempt to review produced no retained result, nothing can
+// be verified, so the honest remaining work is to continue the task itself. Its
+// saved revision stays the execution authority - a read-only task still runs
+// read-only because its policy, not this label, decides the lane.
+//
+// Left alone, the unsupported stage was honoured anyway: the coordinator tried a
+// verifier launch that admission permanently refuses, blocked the task, then
+// re-asked the manager until its assessment budget was spent (production
+// task_294f3162024c: one stalled attempt, three identical assessments, blocked
+// with no retry of the saved workspace).
+func (s *Server) requireVerifiableStage(ctx context.Context, d *task.TaskDetailResponse, decision inboxReviewEvaluation) inboxReviewEvaluation {
+	if decision.Decision != "revise" || decision.RemainingWork != "verification" {
+		return decision
+	}
+	// "verification" also names a read-only account/artifact observation whose
+	// lane is chosen elsewhere. Only the independent code verifier requires a
+	// retained implementation result, and only it can deadlock on a missing one.
+	if !s.independentCodeReviewMissing(ctx, d) {
+		return decision
+	}
+	if s.currentAttemptSupportsVerification(ctx, d) {
+		return decision
+	}
+	decision.RemainingWork = "implementation"
+	return decision
 }
 
 // noSourceDeltaReport is the phrase the runner writes into diff_summary when its
@@ -116,7 +183,7 @@ func (s *Server) requireIndependentCodeReview(ctx context.Context, d *task.TaskD
 	// A successful source review and publication observation do not fill a
 	// verifier's pending acceptance checklist. Route that gap to the existing
 	// read-only outcome inspection before saving a contradictory overall pass.
-	if assessment.Decision == "pass" && d != nil && len(task.AcceptanceGaps(&d.Task)) > 0 && inboxReportEvidence(d).Provenance == "current_attempt_report" {
+	if assessment.Decision == "pass" && d != nil && len(s.executionAcceptanceGaps(ctx, d)) > 0 && inboxReportEvidence(d).Provenance == "current_attempt_report" {
 		if source, proof := s.verifiedSupplementalSource(ctx, d); source != nil && proof != nil {
 			if published := s.inboxReviewPublication(ctx, d); published != nil && published.Verified {
 				return inboxReviewEvaluation{Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "verification", Finding: "Pembaruan sudah aktif; bukti pemeriksaan akhir belum lengkap.", Explanation: "Pembaruan sudah aktif. Cuan melengkapi pemeriksaan hasilnya sebelum menutup pekerjaan.", Revision: "Independently inspect the existing running release against every remaining original criterion and report concrete evidence. Native evidence already establishes source verification and publication; do not repeat deployment or implementation, or treat read-only verifier permissions as missing deployment. Preserve original scope, source, configuration and history. Do not mark a criterion complete without observing its requested result.", ManagerAction: "continue", ManagerReason: "Verified source is already published, but the current independent report retains incomplete original acceptance criteria."}
@@ -129,7 +196,7 @@ func (s *Server) requireIndependentCodeReview(ctx context.Context, d *task.TaskD
 	accountMissing := d != nil && task.IsAccountOutcome(&d.Task) && !s.accountOutcomeIndependentlyVerified(ctx, d)
 	// An unclassified revision must never silently become another writable dev
 	// attempt. For a natively tested source, inspect it before deciding a fix.
-	unclassified := assessment.Decision == "revise" && assessment.RemainingWork == "" && assessment.SourceReview != "revise" && assessment.RequestedOutcome != "needs_input" && assessment.ManagerAction != "wait" && assessment.ManagerAction != "needs_owner" && d != nil && d.ResultKind == "implementation" && task.ProjectChecksPassed(d)
+	unclassified := assessment.Decision == "revise" && assessment.RemainingWork == "" && assessment.SourceReview != "revise" && assessment.RequestedOutcome != "needs_input" && assessment.ManagerAction != "wait" && assessment.ManagerAction != "needs_owner" && d != nil && d.ResultKind == "implementation" && task.ProjectChecksSettled(d)
 	if (assessment.Decision != "pass" && !unclassified) || !inboxReviewExecutionSucceeded(d) || (!accountMissing && !s.independentCodeReviewMissing(ctx, d)) {
 		return assessment
 	}

@@ -3,11 +3,16 @@ import type { ChatContact } from '../../api/chat'
 export const INBOX_CONTACTS_CACHE_KEY = 'cuan_inbox_contacts_cache'
 const MAX_CACHED_CONTACTS = 200
 const MAX_LAST_MESSAGE_LENGTH = 240
+// Bump to invalidate stale snapshots (e.g. pre-pagination full-list caches that
+// carried zeroed task counts and mis-classified finished rooms as discussions).
+const CACHE_VERSION = 2
 
 export interface CachedContactsSnapshot {
   userId: string
   contacts: ChatContact[]
   cachedAt: number
+  tab?: string
+  version?: number
 }
 
 let memoryCache: CachedContactsSnapshot | null = null
@@ -56,11 +61,11 @@ export function trimContactSnapshot(contact: ChatContact): ChatContact {
   return snapshot
 }
 
-export function readInboxContactsCache(userId?: string | null): ChatContact[] | undefined {
+export function readInboxContactsCache(userId?: string | null, tab?: string): ChatContact[] | undefined {
   if (!userId) return undefined
 
   if (memoryCache) {
-    if (memoryCache.userId === userId) {
+    if (memoryCache.userId === userId && memoryCache.version === CACHE_VERSION && (tab === undefined || memoryCache.tab === tab)) {
       return memoryCache.contacts
     }
     memoryCache = null
@@ -80,10 +85,23 @@ export function readInboxContactsCache(userId?: string | null): ChatContact[] | 
       localStorage.removeItem(INBOX_CONTACTS_CACHE_KEY)
       return undefined
     }
+    if (parsed.version !== CACHE_VERSION) {
+      // Old schema (pre-pagination full-list) can carry stale/zeroed counts that
+      // mis-place finished rooms into the discussion tab.
+      localStorage.removeItem(INBOX_CONTACTS_CACHE_KEY)
+      return undefined
+    }
+    // Only reuse a snapshot recorded for the same workflow tab; otherwise the
+    // list would briefly show another tab's conversations.
+    if (tab !== undefined && parsed.tab !== tab) {
+      return undefined
+    }
     const snapshot: CachedContactsSnapshot = {
       userId: parsed.userId,
       contacts: parsed.contacts,
       cachedAt: typeof parsed.cachedAt === 'number' ? parsed.cachedAt : Date.now(),
+      tab: parsed.tab,
+      version: parsed.version,
     }
     memoryCache = snapshot
     return snapshot.contacts
@@ -95,12 +113,15 @@ export function readInboxContactsCache(userId?: string | null): ChatContact[] | 
 export function writeInboxContactsCache(
   userId: string | null | undefined,
   contacts: ChatContact[],
+  tab?: string,
 ): void {
   if (!userId || !Array.isArray(contacts)) return
   const snapshot: CachedContactsSnapshot = {
     userId,
     contacts: contacts.slice(0, MAX_CACHED_CONTACTS).map(trimContactSnapshot),
     cachedAt: Date.now(),
+    tab,
+    version: CACHE_VERSION,
   }
   memoryCache = snapshot
   try {

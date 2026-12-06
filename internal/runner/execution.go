@@ -35,7 +35,7 @@ func runProjectVerification(parent context.Context, workingDir string, defaultBr
 	}
 	spec, found := detectProjectVerifier(workingDir)
 	if !found {
-		return verificationResult{Passed: true, Summary: "No supported project verifier was available; agent report evidence retained."}
+		return verificationResult{Passed: true, Summary: task.NoSupportedProjectVerifierSummary}
 	}
 	return runProjectVerifierCommand(parent, workingDir, spec.Command, spec.Args...)
 }
@@ -176,7 +176,7 @@ func (r *Runner) detectRepoCodeChanges(ctx context.Context, ws *git.TaskWorkspac
 	if err != nil {
 		return false, "", fmt.Errorf("repository worktree state could not be verified: %w", err)
 	}
-	hasUncommitted := len(strings.TrimSpace(string(statusOut))) > 0
+	hasUncommitted := git.HasForeignWorktreeChanges(statusOut)
 
 	diffSummary, err := r.gitClient.GetDiffSummary(ctx, ws.Path, workspaceComparisonBase(ws, defaultBranch))
 	if err != nil {
@@ -327,7 +327,7 @@ func (r *Runner) postExecutionGitFlow(ctx context.Context, ws *git.TaskWorkspace
 	diffSummary, _ := r.gitClient.GetDiffSummary(ctx, ws.Path, workspaceComparisonBase(ws, defaultBranch))
 	compReq.DiffSummary = diffSummary
 	if compReq.TestSummary == "" {
-		compReq.TestSummary = "No project verifier was available; agent report evidence retained."
+		compReq.TestSummary = task.NoProjectVerifierSummary
 	}
 
 	// Publication uses the task capability and the owner's saved connection.
@@ -403,8 +403,10 @@ func (r *Runner) processCompletionEventAndDoD(ctx context.Context, ws *git.TaskW
 
 	// 2. Background Autonomous DoD Evaluator validation
 	if r.dodEvaluator != nil {
+		policy := executionpolicy.FromInstructions(t.Instructions).Restrict(claim.PublicationLimits)
 		evalReq := DoDValidationRequest{
-			RepositoryReadOnlyVerified: compReq.RepositoryVerification.Unchanged() && executionpolicy.FromInstructions(t.Instructions).Restrict(claim.PublicationLimits).ReadOnlyRepository,
+			RepositoryReadOnlyVerified: compReq.RepositoryVerification.Unchanged() && policy.ReadOnlyRepository,
+			CoordinatorOwnsPublication: claim.ManagedRelease != nil || task.PublicationOwnedByCoordinator(t, policy),
 			Checklist:                  t.DoDChecklist, TaskID: t.ID,
 			AttemptID:     att.ID,
 			AttemptNumber: att.AttemptNumber,

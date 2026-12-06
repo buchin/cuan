@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -506,6 +507,41 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		}
 		contacts = filtered
 	}
+	// Shared resolution is independent from each operator's read marker.
+	for i := range contacts {
+		room := roomsByID[contacts[i].ConversationID]
+		contacts[i].ResolvedAt = room.ResolvedAt
+		observed := resolutionObserved[contacts[i].ConversationID]
+		if observed.IsZero() {
+			observed = contacts[i].LastMessageAt
+		}
+		contacts[i].ResolutionObservedAt = observed
+		onlySystemNotices := hasOnlySystemLifecycleNotices(allMessages[contacts[i].ConversationID])
+		hasNoUnfinishedTasks := contacts[i].ActiveTasks == 0 && contacts[i].QueuedTasks == 0 && contacts[i].ReviewTasks == 0 && contacts[i].FailedTasks == 0 && contacts[i].TaskCount == contacts[i].DoneTasks+contacts[i].CanceledTasks
+		contacts[i].OnlySystemNotices = onlySystemNotices && hasNoUnfinishedTasks
+		if onlySystemNotices && hasNoUnfinishedTasks {
+			contacts[i].Resolved = true
+			contacts[i].UnreadCount = 0
+		} else {
+			contacts[i].Resolved = room.IsResolved(observed) && hasNoUnfinishedTasks
+		}
+		if contacts[i].Resolved {
+			contacts[i].UnreadCount = 0
+		} else if preferences["conversation:"+contacts[i].ConversationID].Unread && contacts[i].UnreadCount == 0 {
+			contacts[i].UnreadCount = 1
+		}
+	}
+	// Global unread across every tab, so the sidebar badge stays stable while the
+	// active tab only loads its own page. Computed before the project filter so the
+	// badge never shrinks to a single project's unread.
+	unreadTotal := 0
+	for _, c := range contacts {
+		if c.UnreadCount > 0 {
+			unreadTotal++
+		}
+	}
+	// Project filter runs after the global unread so only the returned list and the
+	// tab counts narrow to the selected project.
 	filteredProjectID := ""
 	if projectFilter := strings.TrimSpace(r.URL.Query().Get("project_id")); projectFilter != "" {
 		resolvedID := projectFilter
@@ -535,36 +571,89 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		}
 		contacts = filtered
 	}
+	// Tab classification + filtering (mirrors web conversationWorkflowTab, minus the
+	// release-substage override which is frontend-cached and not available here).
+	tabFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tab")))
+	classifyTab := func(c ChatContact) string {
+		if c.Resolved {
+			return "done"
+		}
+		totalTasks := c.TaskCount - c.CanceledTasks
+		if totalTasks < 0 {
+			totalTasks = 0
+		}
+		hasTasks := totalTasks > 0
+		allTasksDone := hasTasks && c.DoneTasks >= totalTasks && totalTasks > 0
+		isWorking := c.ActiveTasks > 0
+		isQueued := !isWorking && !allTasksDone && c.QueuedTasks > 0
+		hasReview := c.ReviewTasks > 0
+		hasFailed := c.FailedTasks > 0
+		isComplete := allTasksDone || (!isWorking && !isQueued && !hasReview && !hasFailed && c.OnlySystemNotices)
+		if isComplete {
+			return "done"
+		}
+		if isWorking || isQueued || hasReview {
+			return "working"
+		}
+		return "discussion"
+	}
 
-	// Shared resolution is independent from each operator's read marker.
-	for i := range contacts {
-		room := roomsByID[contacts[i].ConversationID]
-		contacts[i].ResolvedAt = room.ResolvedAt
-		observed := resolutionObserved[contacts[i].ConversationID]
-		if observed.IsZero() {
-			observed = contacts[i].LastMessageAt
+	// Counts per workflow tab in a single pass so the UI can badge tabs without
+	// issuing one request per tab.
+	tabCounts := map[string]int{"discussion": 0, "working": 0, "done": 0, "all": len(contacts)}
+	for _, c := range contacts {
+		tabCounts[classifyTab(c)]++
+	}
+
+	filtered := contacts
+	if tabFilter != "" {
+		out := make([]ChatContact, 0, len(contacts))
+		for _, c := range contacts {
+			if classifyTab(c) == tabFilter {
+				out = append(out, c)
+			}
 		}
-		contacts[i].ResolutionObservedAt = observed
-		onlySystemNotices := hasOnlySystemLifecycleNotices(allMessages[contacts[i].ConversationID])
-		hasNoUnfinishedTasks := contacts[i].ActiveTasks == 0 && contacts[i].QueuedTasks == 0 && contacts[i].ReviewTasks == 0 && contacts[i].FailedTasks == 0 && contacts[i].TaskCount == contacts[i].DoneTasks+contacts[i].CanceledTasks
-		contacts[i].OnlySystemNotices = onlySystemNotices && hasNoUnfinishedTasks
-		if onlySystemNotices && hasNoUnfinishedTasks {
-			contacts[i].Resolved = true
-			contacts[i].UnreadCount = 0
-		} else {
-			contacts[i].Resolved = room.IsResolved(observed) && hasNoUnfinishedTasks
-		}
-		if contacts[i].Resolved {
-			contacts[i].UnreadCount = 0
-		} else if preferences["conversation:"+contacts[i].ConversationID].Unread && contacts[i].UnreadCount == 0 {
-			contacts[i].UnreadCount = 1
+		filtered = out
+	}
+
+	sort.SliceStable(filtered, func(i, j int) bool { return filtered[i].UpdatedAt.After(filtered[j].UpdatedAt) })
+
+	total := len(filtered)
+
+	// Pagination. Default (no limit/all=true) returns everything for backward compat.
+	allMode := r.URL.Query().Get("all") == "true"
+	limit := 0
+	if v := r.URL.Query().Get("limit"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			limit = n
+			if limit > 200 {
+				limit = 200
+			}
 		}
 	}
-	sort.SliceStable(contacts, func(i, j int) bool { return contacts[i].UpdatedAt.After(contacts[j].UpdatedAt) })
+	offset := 0
+	if v := r.URL.Query().Get("offset"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			offset = n
+		}
+	}
+	if !allMode && limit > 0 {
+		if offset > len(filtered) {
+			offset = len(filtered)
+		}
+		end := offset + limit
+		if end > len(filtered) {
+			end = len(filtered)
+		}
+		filtered = filtered[offset:end]
+	}
+
+	contacts = filtered
+
 	// UI consumers need one representation, not a duplicate compatibility alias.
 	// Keep the legacy envelope for existing CLI/integration consumers.
 	if r.URL.Query().Get("view") == "list" {
-		payload := map[string]any{"contacts": contacts, "total": len(contacts)}
+		payload := map[string]any{"contacts": contacts, "total": total, "tab_counts": tabCounts, "unread_total": unreadTotal}
 		if filteredProjectID != "" {
 			payload["filtered_project_id"] = filteredProjectID
 		}
@@ -575,6 +664,8 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		"contacts":      contacts,
 		"conversations": contacts,
 		"total":         len(contacts),
+		"tab_counts":    tabCounts,
+		"unread_total":  unreadTotal,
 	}
 	if filteredProjectID != "" {
 		payload["filtered_project_id"] = filteredProjectID

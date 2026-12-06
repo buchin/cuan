@@ -161,12 +161,25 @@ test('9. Composer preserves voice affordance and atomic input delivery', () => {
   assert.match(composerContent, /onSend\(toSend \+ '\\n'\)/, 'Input and newline remain atomic')
 })
 
-test('10. TerminalComposer adaptive light mode & dark mode theme contrast', () => {
+test('10. TerminalComposer stays a dark island under the always-dark terminal canvas', () => {
   const composerContent = fs.readFileSync(path.join(rootDir, 'src/features/tasks/terminal/TerminalComposer.tsx'), 'utf8')
+  // The terminal canvas is permanently #141414. The composer must not inherit an
+  // app-theme surface, or light mode paints a bright band beneath it.
   assert.match(
     composerContent,
-    /bg-background\s+border-t\s+border-border\s+dark:bg-\[#141414\]\s+dark:border-\[#262626\]/,
-    'TerminalComposer must support light mode contrast alongside dark mode'
+    /wa-chat wa-composer dark relative shrink-0 select-none bg-\[#141414\] border-t border-\[#262626\]/,
+    'TerminalComposer must render a dark surface in both app themes'
+  )
+  assert.doesNotMatch(
+    composerContent,
+    /bg-background border-t border-border/,
+    'TerminalComposer must not fall back to the app-theme background under the dark terminal'
+  )
+  const calmContent = fs.readFileSync(path.join(rootDir, 'src/features/inbox/chat-calm.css'), 'utf8')
+  assert.match(
+    calmContent,
+    /\.wa-chat\[data-terminal-composer\]\s*\{\s*--wa-bg:\s*#141414;/,
+    'The dark island must also resolve the chat palette for its own root'
   )
 
   const attachmentDialogStart = composerContent.indexOf('Attachment Choices Dialog')

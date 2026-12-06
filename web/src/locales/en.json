@@ -988,5 +988,7 @@
   "Save & Reconnect": "Save & Reconnect",
   "Reconnect": "Reconnect",
   "Leave blank to keep existing key": "Leave blank to keep existing key",
-  "Remote MCP reconnected successfully! Tools updated.": "Remote MCP reconnected successfully! Tools updated."
+  "Remote MCP reconnected successfully! Tools updated.": "Remote MCP reconnected successfully! Tools updated.",
+  "All projects": "All projects",
+  "Filter by project": "Filter by project"
 }

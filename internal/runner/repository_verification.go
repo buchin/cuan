@@ -14,14 +14,41 @@ import (
 
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/task"
 )
 
 // RepositoryVerification is runner evidence, not an agent's completion claim.
 // Hashes cover HEAD, refs, local Git config, index/worktree differences and
-// nonignored untracked files.
+// nonignored untracked project files. Untracked agent-tool state is excluded
+// through the shared git.IsUntrackedAgentToolState definition: the harness
+// writes .commandcode/, .agents/ and .gemini/ into the very worktree it is
+// auditing, so counting those bytes made an unchanged source read as mutated.
 type RepositoryVerification struct {
 	Baseline string `json:"baseline"`
 	Final    string `json:"final"`
+	// Policy is the audit contract that produced these digests, so a later
+	// release can prove it is not repeating the capability that just failed.
+	Policy string `json:"policy,omitempty"`
+}
+
+// The runner advertises the read-only audit contract it actually executes. The
+// server authorizes one retry only when this is not the capability that failed,
+// so a known-broken audit is never repeated and a fixed one is reachable.
+func (r *Runner) scopeAuditEvidence() *task.ScopeAuditRuntime {
+	return &task.ScopeAuditRuntime{Policy: task.ScopeAuditPolicy, CheckedAt: time.Now().UTC()}
+}
+
+func (s *RunnerService) ScopeAuditRuntime(ctx context.Context, runnerID string) *task.ScopeAuditRuntime {
+	info, err := s.store.GetRunner(ctx, runnerID)
+	if err != nil || info == nil || info.LastHeartbeatAt.Before(time.Now().Add(-45*time.Second)) || info.LastHeartbeatAt.After(time.Now().Add(5*time.Second)) {
+		return nil
+	}
+	evidence := info.RuntimeEvidence.ScopeAudit
+	if !evidence.Fresh(time.Now()) {
+		return nil
+	}
+	copy := *evidence
+	return &copy
 }
 
 // ObserveRepositoryScope is shared by native and local terminal execution.
@@ -148,13 +175,13 @@ func repositoryFingerprint(parent context.Context, root string) (string, error) 
 			{"for-each-ref", "--format=%(refname)%00%(objectname)"},
 			{"config", "--local", "--null", "--list"},
 			{"diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"},
-			{"status", "--porcelain=v1", "-z", "--untracked-files=all"},
+			{"status", "--porcelain=v1", "-z", "--untracked-files=no"},
 		}
 	} else {
 		commandList = [][]string{
 			{"for-each-ref", "--format=%(refname)%00%(objectname)"},
 			{"config", "--local", "--null", "--list"},
-			{"status", "--porcelain=v1", "-z", "--untracked-files=all"},
+			{"status", "--porcelain=v1", "-z", "--untracked-files=no"},
 		}
 	}
 	for _, args := range commandList {
@@ -173,6 +200,11 @@ func repositoryFingerprint(parent context.Context, root string) (string, error) 
 	count := 0
 	for _, name := range strings.Split(string(untracked), "\x00") {
 		if name == "" {
+			continue
+		}
+		// The agent harness writes its own untracked state while the audit runs.
+		// It is not project work, so it cannot count as a read-only mutation.
+		if git.IsUntrackedAgentToolState(name) {
 			continue
 		}
 		count++
@@ -228,7 +260,7 @@ func verifyTaskRepository(ctx context.Context, root, branch string, policy execu
 		return result, nil
 	}
 	final, err := ObserveRepositoryScope(ctx, root)
-	evidence := &RepositoryVerification{Baseline: baseline, Final: final}
+	evidence := &RepositoryVerification{Baseline: baseline, Final: final, Policy: task.ScopeAuditPolicy}
 	if err != nil || !evidence.Unchanged() {
 		return verificationResult{Error: "Read-only scope verification failed: repository state changed or could not be verified. Preserve existing work; do not repair unrelated tests or publish changes."}, evidence
 	}
@@ -247,7 +279,7 @@ func verifySourceRepository(parent context.Context, root, commit string) error {
 		return fmt.Errorf("verification source commit differs from the approved implementation")
 	}
 	status, err := fingerprintGit(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-	if err != nil || len(status) != 0 {
+	if err != nil || git.HasForeignWorktreeChanges(status) {
 		return fmt.Errorf("verification requires the unchanged clean implementation workspace; saved work was preserved")
 	}
 	return nil
@@ -270,5 +302,5 @@ func verificationBudget() time.Duration {
 			return parsed
 		}
 	}
-	return 45 * time.Minute
+	return task.DefaultVerificationTimeout
 }

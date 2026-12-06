@@ -266,14 +266,18 @@ func SpawnPTY(ctx context.Context, cfg PTYConfig) (*PTYProcess, error) {
 		waitDone: make(chan struct{}),
 	}
 
-	// Asynchronously wait for the process to exit to avoid zombie processes
+	// Asynchronously wait for the process to exit to avoid zombie processes.
+	//
+	// Do not close the master descriptor here. The child's exit does not mean its
+	// output is gone: bytes already written to the PTY are only readable from the
+	// master, and the session reader drains them next. Closing the descriptor the
+	// moment cmd.Wait returns raced that reader, so a fast-exiting harness lost
+	// its whole transcript while the attempt still reported success. The read
+	// side closes on its own EOF, or in Kill for callers that never read.
 	go func() {
 		proc.waitErr = cmd.Wait()
 		proc.mu.Lock()
 		proc.closed = true
-		if proc.ptyFile != nil {
-			_ = proc.ptyFile.Close()
-		}
 		proc.mu.Unlock()
 		// The leader can exit while commands that ignored TERM/HUP remain in
 		// its owned group. Clean that group before publishing execution completion.
@@ -305,14 +309,19 @@ func (p *PTYProcess) ExitCode() int {
 }
 
 // Read reads output from the master PTY descriptor.
+//
+// A finished process still has readable output: the child wrote it before it
+// exited, and only this master descriptor can deliver it. Gating reads on the
+// process-exited flag discarded that final transcript (a fast harness lost its
+// whole answer while the attempt reported success). Only a descriptor that was
+// really closed ends the read; reaching EOF then closes the session.
 func (p *PTYProcess) Read(buf []byte) (int, error) {
 	p.mu.Lock()
-	if p.closed || p.ptyFile == nil {
-		p.mu.Unlock()
-		return 0, ErrPTYClosed
-	}
 	f := p.ptyFile
 	p.mu.Unlock()
+	if f == nil {
+		return 0, ErrPTYClosed
+	}
 
 	return f.Read(buf)
 }
@@ -450,16 +459,25 @@ func (p *PTYProcess) Done() <-chan struct{} {
 // Kill terminates the process group gracefully with SIGINT/SIGTERM, followed by SIGKILL if required.
 func (p *PTYProcess) Kill() error {
 	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		<-p.waitDone
-		return nil
-	}
+	alreadyExited := p.closed
 	p.closed = true
 
 	cmd := p.cmd
 	ptyFile := p.ptyFile
+	// The descriptor outlives the process on purpose (a finished child's output
+	// is still readable), so it must be released exactly once here. Neither the
+	// wait goroutine nor a second Kill may close it.
+	p.ptyFile = nil
 	p.mu.Unlock()
+
+	if alreadyExited {
+		// The process already reaped itself; only release the descriptor.
+		if ptyFile != nil {
+			_ = ptyFile.Close()
+		}
+		<-p.waitDone
+		return nil
+	}
 
 	// 1. Signal process group with SIGINT and SIGTERM
 	if cmd != nil && cmd.Process != nil {

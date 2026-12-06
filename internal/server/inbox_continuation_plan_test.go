@@ -200,9 +200,12 @@ func TestInboxContinuationApprovalHTTPReplaySurvivesTaskAdvance(t *testing.T) {
 	}
 }
 
-func TestInboxContinuationWatchdogExternalCardApproval(t *testing.T) {
+func TestInboxContinuationBlockedVerdictIsNotExecutable(t *testing.T) {
 	s, d, q := stalledReviewFixture(t, "completed")
 	ctx := context.Background()
+	// A blocked verdict records a question or prerequisite. The review contract
+	// forbids it from carrying a revision, so it must never authorize execution:
+	// one tap used to re-run the whole task with the question as its prompt.
 	decision := inboxReviewEvaluation{
 		Decision:         "blocked",
 		Finding:          "Hasil pekerjaan tersimpan, tetapi penerapannya di website belum bisa diverifikasi.",
@@ -211,6 +214,44 @@ func TestInboxContinuationWatchdogExternalCardApproval(t *testing.T) {
 		ManagerAction:    "wait",
 		ManagerReason:    "The registered project has no usable production verification connection.",
 		RequestedOutcome: "unfinished",
+	}
+	if _, err := s.saveReviewAssessment(ctx, d, q, decision); err != nil {
+		t.Fatal(err)
+	}
+	blocked := task.TaskStatusBlocked
+	if _, err := s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &blocked}); err != nil {
+		t.Fatal(err)
+	}
+	if plan := continuationPlan(d, q.RequestID, decision); plan != "" {
+		t.Fatalf("blocked verdict produced an executable plan: %s", plan)
+	}
+	// Even a handcrafted card cannot borrow authority the assessment never wrote.
+	crafted := &inboxApprovalPlan{
+		Title:       "Lanjutkan: Landing page",
+		Description: decision.Explanation,
+		ProjectID:   d.ProjectID,
+		Continuation: &inboxContinuationPlan{
+			RemainingWork:       "external",
+			TaskID:              d.ID,
+			AttemptID:           d.LatestAttempt.ID,
+			AssessmentRequestID: q.RequestID,
+			Revision:            "Lanjutkan perbaikan Landing page sesuai persetujuan pemilik.",
+		},
+	}
+	if err := s.validateInboxContinuation(ctx, q.RoomID, crafted); err == nil {
+		t.Fatal("blocked verdict authorized an execution it never wrote")
+	}
+}
+
+func TestInboxContinuationWatchdogCardApproval(t *testing.T) {
+	s, d, q := stalledReviewFixture(t, "completed")
+	ctx := context.Background()
+	decision := inboxReviewEvaluation{
+		Decision:      "revise",
+		Finding:       "Hasil pekerjaan tersimpan, tetapi pemeriksaan akhir belum lengkap.",
+		Explanation:   "Hasil pekerjaan tersimpan. Pemeriksaan akhir perlu dilengkapi sebelum pekerjaan dinyatakan selesai.",
+		RemainingWork: "verification",
+		Revision:      "Lanjutkan pemeriksaan akhir pada hasil yang sudah tersimpan tanpa mengulang pekerjaan.",
 	}
 	if _, err := s.saveReviewAssessment(ctx, d, q, decision); err != nil {
 		t.Fatal(err)
@@ -233,11 +274,11 @@ func TestInboxContinuationWatchdogExternalCardApproval(t *testing.T) {
 		ExecutionCategory: "code",
 		RequiredStages:    []string{"implement"},
 		Continuation: &inboxContinuationPlan{
-			RemainingWork:       "external",
+			RemainingWork:       "verification",
 			TaskID:              d.ID,
 			AttemptID:           d.LatestAttempt.ID,
 			AssessmentRequestID: q.RequestID,
-			Revision:            "Lanjutkan perbaikan Landing page sesuai persetujuan pemilik, terapkan perubahan pada repositori dan jalankan verifikasi.",
+			Revision:            decision.Revision,
 		},
 	}
 	rawPlan, _ := json.Marshal(cardPlan)

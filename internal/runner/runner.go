@@ -404,6 +404,7 @@ func (r *Runner) sendHeartbeat(ctx context.Context, hostname string) {
 	reqPayload := HeartbeatRequest{
 		BrowserRuntime:           r.browserRuntimeEvidence(ctx),
 		DependencyPreparation:    r.phpPreparationEvidence(),
+		ScopeAudit:               r.scopeAuditEvidence(),
 		RunnerID:                 r.cfg.RunnerID,
 		Hostname:                 hostname,
 		CurrentAttemptID:         primaryAttemptID,

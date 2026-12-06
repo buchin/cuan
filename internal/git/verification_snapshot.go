@@ -18,6 +18,13 @@ var literalVerificationPath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 var snapshotObjectID = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var ErrVerificationCommitUnavailable = errors.New("verification source or target commit is unavailable in the project cache")
 
+// ErrVerificationTargetLacksSource means the exact source commit is not an
+// ancestor of the target commit, so no snapshot can represent both. It is a
+// property of the requested pair, not a transient repository failure: retrying
+// the same pair can never succeed. Callers must send the owner an honest
+// diagnosis instead of treating it as infrastructure preparation to retry.
+var ErrVerificationTargetLacksSource = errors.New("verification target does not contain the task source commit")
+
 type verificationSnapshotBinding struct {
 	Source       string `json:"source"`
 	SourceCommit string `json:"source_commit"`
@@ -164,8 +171,19 @@ func (c *Client) PrepareVerificationSnapshot(ctx context.Context, source, destin
 			return "", ErrVerificationCommitUnavailable
 		}
 	}
-	if _, err := c.snapshotGit(ctx, source, "merge-base", "--is-ancestor", sourceCommit, targetCommit); err != nil {
-		return "", errors.New("verification target does not contain the task source commit")
+	_, ancestryErr := c.snapshotGit(ctx, source, "merge-base", "--is-ancestor", sourceCommit, targetCommit)
+	if ancestryErr != nil {
+		var exit *exec.ExitError
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		// Exit 1 is git's "not an ancestor" answer: no snapshot can ever hold
+		// this pair. Any other failure is a repository problem that a retry may
+		// still resolve, so it must not be reported as permanent.
+		if errors.As(ancestryErr, &exit) && exit.ExitCode() == 1 {
+			return "", ErrVerificationTargetLacksSource
+		}
+		return "", errors.New("verification snapshot ancestry could not be verified: " + ancestryErr.Error())
 	}
 	parent := filepath.Dir(destination)
 	if err := os.MkdirAll(parent, 0700); err != nil {
@@ -324,38 +342,67 @@ func (c *Client) verifySnapshotCommitState(ctx context.Context, root, sourceComm
 // an older-commit snapshot).
 var agentToolStateDirs = []string{".commandcode/", ".agents/", ".gemini/", ".wrangler/"}
 
-// snapshotHasForeignChanges reports whether porcelain output contains any change
+// IsUntrackedAgentToolState reports whether a worktree path is state written by
+// agent tooling rather than project source. Callers must only apply this to
+// untracked paths: a tracked .commandcode/ file is real source at that commit.
+func IsUntrackedAgentToolState(path string) bool {
+	clean := strings.TrimPrefix(strings.TrimPrefix(path, "./"), "/")
+	for _, dir := range agentToolStateDirs {
+		if strings.HasPrefix(clean, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasForeignWorktreeChanges reports whether porcelain output contains any change
 // outside untracked agent-tool state. Only untracked ("??") entries under the
 // agent tool directories are ignored: a tracked .commandcode/skills file is real
 // source at that commit, so modifying or deleting it must still fail the check.
-func snapshotHasForeignChanges(porcelain []byte) bool {
-	if len(porcelain) == 0 {
+//
+// This is the one definition of "the worktree still has work to settle".
+// Everything that gates on a clean tree (snapshot validation, auto-deploy
+// compliance, local source identity, DoD, local merge) must use it: inconsistent
+// definitions made a platform-written .agents/ or .gemini/ config look like
+// unfinished agent work, which failed otherwise complete attempts.
+func HasForeignWorktreeChanges(porcelain []byte) bool {
+	if len(strings.TrimSpace(string(porcelain))) == 0 {
 		return false
 	}
-	for _, entry := range strings.Split(string(porcelain), "\x00") {
-		if entry == "" {
-			continue
-		}
-		// Format: "XY <path>" (untracked is "?? <path>").
-		if len(entry) < 4 {
+	// Accept both porcelain encodings: -z uses NUL separators, plain porcelain
+	// uses newlines. Entries look like "XY <path>".
+	for _, entry := range strings.FieldsFunc(string(porcelain), func(r rune) bool {
+		return r == 0 || r == '\n' || r == '\r'
+	}) {
+		if len(entry) < 3 {
 			return true
 		}
 		status, path := entry[:2], strings.TrimPrefix(entry[3:], "./")
 		if status != "??" {
 			return true
 		}
-		ignored := false
-		for _, dir := range agentToolStateDirs {
-			if strings.HasPrefix(path, dir) {
-				ignored = true
-				break
-			}
-		}
-		if !ignored {
+		if !IsUntrackedAgentToolState(path) {
 			return true
 		}
 	}
 	return false
+}
+
+// WorktreeHasForeignChanges inspects a working tree with the shared definition of
+// real uncommitted work. Agent tool state is never attributable to the source.
+func (c *Client) WorktreeHasForeignChanges(ctx context.Context, dir string) (bool, error) {
+	if strings.TrimSpace(dir) == "" {
+		return false, errors.New("worktree path is unavailable")
+	}
+	out, err := exec.CommandContext(ctx, c.gitBinary, "-C", dir, "status", "--porcelain", "--untracked-files=normal").Output()
+	if err != nil {
+		return false, err
+	}
+	return HasForeignWorktreeChanges(out), nil
+}
+
+func snapshotHasForeignChanges(porcelain []byte) bool {
+	return HasForeignWorktreeChanges(porcelain)
 }
 
 // VerificationPathsChanged checks literal paths and Go assertion package repairs against two immutable

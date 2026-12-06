@@ -52,6 +52,18 @@ func autoRouteCooledDown(cooldowns map[string]time.Time, model string, now time.
 	return now.Before(cooldowns[model])
 }
 
+// accountQuotaWindowLive reports whether an account-level usage limit still
+// applies. The state alone is sticky: it survives the reset time until a probe
+// certifies the account again. Routing must follow the deadline, never the flag,
+// or a brain that recovered overnight stays excluded until someone re-verifies
+// it by hand.
+func accountQuotaWindowLive(a *agent.ProviderAccount, now time.Time) bool {
+	if a == nil || a.State != "quota_limited" {
+		return false
+	}
+	return a.QuotaRetryAt == nil || now.Before(*a.QuotaRetryAt)
+}
+
 func filterVisionCapableRoutes(routes []inboxAccountRoute) []inboxAccountRoute {
 	filtered := make([]inboxAccountRoute, 0, len(routes))
 	for _, r := range routes {
@@ -446,11 +458,18 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		}
 		hadQuotaFailure = true
 		if route.accountID != "" {
-			dur, _, _ := agent.ParseProviderQuotaResetDuration(failure)
-			if dur > 24*time.Hour {
-				dur = 24 * time.Hour
+			dur, reset, _ := agent.ParseProviderQuotaResetDuration(failure)
+			var coolErr error
+			if route.model == "" {
+				// The provider refused this account's own default route, which
+				// is account-level evidence. A per-model "" backoff is advisory
+				// and routing deliberately ignores it, so recording only that
+				// would relaunch the same exhausted route on the next attempt.
+				coolErr = agent.RecordProviderAutoRouteQuotaWithDuration(owner, route.accountID, dur, reset)
+			} else {
+				coolErr = agent.RecordProviderModelQuotaWithDuration(owner, route.accountID, route.model, dur)
 			}
-			if err := agent.RecordProviderModelQuotaWithDuration(owner, route.accountID, route.model, dur); err != nil {
+			if coolErr != nil {
 				return "", "The provider reached a usage limit, but its cooldown could not be saved. Your message is saved. Check the account status."
 			}
 		}
@@ -1054,7 +1073,12 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			// model that means nothing to an OpenCode account.
 			model = profile.ModelID
 		}
-		blocked := (isPrimary && limited) || (profile != nil && profile.State == "quota_limited" && !profile.AllowModelFallback && (profile.QuotaRetryAt == nil || time.Now().Before(*profile.QuotaRetryAt)))
+		quotaLive := accountQuotaWindowLive(profile, time.Now())
+		blocked := (isPrimary && limited) || (quotaLive && !profile.AllowModelFallback)
+		// The provider's default route was refused. Even when the account is
+		// allowed to fall back to a named model, Auto must not be offered again
+		// until its reset window passes; the explicit models below still are.
+		autoBlocked := quotaLive
 		addModel := func(id string, remaining float64, fallback ...bool) bool {
 			normID := agent.NormalizeModelAlias(id)
 			if profile != nil && (autoRouteCooledDown(profile.ModelCooldowns, id, time.Now()) || (id != "" && time.Now().Before(profile.ModelCooldowns[normID]))) {
@@ -1137,7 +1161,7 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		// one within its own harness; across the @cuan pool it must not beat a
 		// brain that was actually observed with room to spare.
 		if model == "" {
-			if !blocked {
+			if !blocked && !autoBlocked {
 				score := 101.0
 				if isCuanFacade && profile != nil {
 					// The pool already probed this brain, so its Auto route must
@@ -1349,8 +1373,13 @@ func (s *Server) leaseProviderRoute(ctx context.Context, owner string, registere
 	if allowed && route.model != "" && (time.Now().Before(profile.ModelCooldowns[route.model]) || time.Now().Before(profile.ModelCooldowns[normRouteModel])) {
 		allowed = false
 	}
-	if allowed && profile.State == "quota_limited" && !profile.AllowModelFallback && (profile.QuotaRetryAt == nil || time.Now().Before(*profile.QuotaRetryAt)) {
-		allowed = false
+	if allowed && accountQuotaWindowLive(profile, time.Now()) {
+		// A confirmed account-level limit blocks every route by default. When the
+		// account may fall back to a named model, that model can still serve the
+		// turn, but Auto (the provider default that was refused) must not.
+		if route.model == "" || !profile.AllowModelFallback {
+			allowed = false
+		}
 	}
 	if allowed {
 		home, e := s.inboxAccountProfileHome(ctx, owner, registered, profile)

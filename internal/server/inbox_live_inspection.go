@@ -94,7 +94,7 @@ func (s *Server) planLiveResultInspection(ctx context.Context, d *task.TaskDetai
 	if (a.Status != task.AttemptStatusFailed && !unpublished) || a.CancelRequested || a.CanceledAt != nil || (a.FinishedAt == nil && !task.IsUnrecordedLocalFailure(a)) {
 		return nil, "source_not_eligible"
 	}
-	if !currentOutcome && (!releaseObjectID.MatchString(d.CommitSHA) || len(task.AcceptanceGaps(&d.Task)) > 0 || a.ExitCode == nil || *a.ExitCode != 0 || inboxReportEvidence(d).Provenance != "current_attempt_report") {
+	if !currentOutcome && (!releaseObjectID.MatchString(d.CommitSHA) || len(detailAcceptanceGaps(d)) > 0 || a.ExitCode == nil || *a.ExitCode != 0 || inboxReportEvidence(d).Provenance != "current_attempt_report") {
 		return nil, "source_acceptance_evidence_missing"
 	}
 	previous, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, a.ID)
@@ -163,6 +163,14 @@ func (s *Server) planLiveResultInspection(ctx context.Context, d *task.TaskDetai
 	}
 	if previous != nil {
 		proof.PreviousAttemptID, proof.PreviousCommit = a.ID, previous.TargetCommit
+	}
+	// The claim-time exact-commit snapshot can only be built when the target
+	// release contains the snapshot source. Prove that immutable ancestry now:
+	// after the launch is recorded it is too late, and the claim-time refusal
+	// used to leave a permanent, owner-visible stop. The claim-time snapshot
+	// remains authoritative, and an unreadable repository fails open.
+	if contained, proven := s.inspectionTargetContainsSource(ctx, d.ProjectID, proof.SnapshotSourceCommit(), proof.TargetCommit); proven && !contained {
+		return nil, "running_release_does_not_contain_source"
 	}
 	if task.ValidateLiveInspectionSource(ctx, s.taskSvc.Store(), &d.Task, proof) != nil {
 		return nil, "source_binding_invalid"
@@ -235,10 +243,16 @@ func (s *Server) startLiveResultInspection(ctx context.Context, d *task.TaskDeta
 		}
 		return saved.State == "queued" || saved.State == "claimed" || saved.State == "started"
 	}
+	// A new inspection launch is only worth reserving when the running target
+	// can actually contain its snapshot source. This is the single admission
+	// point for every planning, capacity, verifier and preparation-recovery path.
+	if contained, proven := s.inspectionTargetContainsSource(ctx, d.ProjectID, proof.SnapshotSourceCommit(), proof.TargetCommit); proven && !contained {
+		return false
+	}
 	raw, _ := json.Marshal(proof)
-	revision := "Scope: read-only repository. Do not push. Do not deploy.\n" + task.LiveInspectionMarker + string(raw) + "\nInspect the already running result in the separate exact-commit snapshot. Do not resume or modify the old implementation workspace. Prior reports and failed tests are history, not proof of this result. Inspect the actual current implementation against every original requirement and run targeted read-only checks. The runner will independently run the fixed project verifier after your final report and verify unchanged state. Do not modify code, configuration, tests, documentation, git index or refs, install dependencies into the snapshot, publish, or repeat external effects. Use session artifacts for any required screenshots/reports. Report actual findings, original acceptance evidence and precise remaining gaps; never repair or waive missing implementation/publication. Reserve time for runner checks within this verification deadline."
+	revision := readOnlyLaunchScope + task.LiveInspectionMarker + string(raw) + "\nInspect the already running result in the separate exact-commit snapshot. Do not resume or modify the old implementation workspace. Prior reports and failed tests are history, not proof of this result. Inspect the actual current implementation against every original requirement and run targeted read-only checks. The runner will independently run the fixed project verifier after your final report and verify unchanged state. Do not modify code, configuration, tests, documentation, git index or refs, install dependencies into the snapshot, publish, or repeat external effects. Use session artifacts for any required screenshots/reports. Report actual findings, original acceptance evidence and precise remaining gaps; never repair or waive missing implementation/publication. Reserve time for runner checks within this verification deadline."
 	if currentOutcome {
-		revision = "Scope: read-only repository. Do not push. Do not deploy.\n" + task.LiveInspectionMarker + string(raw) + "\nInspect the exact currently running revision to determine whether the original requested outcome is already satisfied. Do not credit the historical attempt with this result or its publication, resume its process, alter its workspace, repeat implementation, or waive any original requirement. Reproduce the original issue and test the current behavior; inspect actual UI screenshots at original required viewports for UI work. Check every original acceptance criterion and report precise gaps. You may prepare locked dependencies and ignored verification outputs inside this private snapshot, without changing tracked files, lockfiles, index or git refs; never use shared build output symlinks. Deliver screenshots/reports using session artifacts. The runner independently runs fixed project checks and verifies unchanged source after your final report. This is current-outcome evidence, not ancestry of unknown old work or a deployment performed by this task. Do not fix code or perform external effects in this inspection."
+		revision = readOnlyLaunchScope + task.LiveInspectionMarker + string(raw) + "\nInspect the exact currently running revision to determine whether the original requested outcome is already satisfied. Do not credit the historical attempt with this result or its publication, resume its process, alter its workspace, repeat implementation, or waive any original requirement. Reproduce the original issue and test the current behavior; inspect actual UI screenshots at original required viewports for UI work. Check every original acceptance criterion and report precise gaps. You may prepare locked dependencies and ignored verification outputs inside this private snapshot, without changing tracked files, lockfiles, index or git refs; never use shared build output symlinks. Deliver screenshots/reports using session artifacts. The runner independently runs fixed project checks and verifies unchanged source after your final report. This is current-outcome evidence, not ancestry of unknown old work or a deployment performed by this task. Do not fix code or perform external effects in this inspection."
 	}
 	if currentOutcome && proof.SourceCommit != "" {
 		if proof.PreparedPublicationAttemptID != "" {
@@ -354,6 +368,21 @@ func (s *Server) liveInspectionEvidence(ctx context.Context, d *task.TaskDetailR
 func (s *Server) liveInspectionMatchesRelease(ctx context.Context, d *task.TaskDetailResponse, proof *task.LiveInspectionIntent) bool {
 	observed := s.runningProjectRelease(ctx, d)
 	return observed != nil && proof != nil && observed.Commit == proof.TargetCommit && strings.EqualFold(observed.Repository, proof.Repository)
+}
+
+// inspectionTargetContainsSource proves an exact-commit snapshot can be built.
+// The claim-time snapshot stays authoritative: an unreadable repository is not
+// proof that the ancestor is missing, so errors fail open instead of denying a
+// valid inspection.
+func (s *Server) inspectionTargetContainsSource(ctx context.Context, projectID, source, target string) (contained, proven bool) {
+	if s.projectSvc == nil || source == "" || target == "" || source == target {
+		return true, false
+	}
+	ok, err := s.projectSvc.PublishedCommitContained(ctx, projectID, source, target)
+	if err != nil {
+		return true, false
+	}
+	return ok, true
 }
 
 func (s *Server) prepareLiveInspection(ctx context.Context, d *task.TaskDetailResponse, requestID string) (string, *task.LiveInspectionIntent, error) {

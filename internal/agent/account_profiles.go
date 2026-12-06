@@ -1269,6 +1269,64 @@ func RecordProviderModelQuotaWithDuration(owner, id, model string, duration time
 	return saveProviderAccount(a)
 }
 
+// A usage limit reported on an Auto route is evidence about the account itself,
+// not about one named model: the provider refused the account's own default
+// route. The empty ModelCooldowns key stays advisory (an unknown-route failure
+// alone must never veto every model on a brain), so a confirmed Auto refusal
+// also moves the account into its real reset window. Without this the same
+// exhausted route was relaunched seconds later: three owner taps in six
+// minutes, three doomed runs, and nothing on the board said why.
+//
+// The provider's stated reset time is honored as-is. Clamping it to 24h retried
+// a confirmed multi-day exhaustion every morning, which is the same waste with
+// a slower clock.
+func RecordProviderAutoRouteQuotaWithDuration(owner, id string, duration time.Duration, resetStr string) error {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return err
+	}
+	if a.Legacy {
+		return nil
+	}
+	now := time.Now().UTC()
+	if duration <= 0 {
+		duration = 5 * time.Minute
+	}
+	retry := now.Add(duration)
+	// Only ever extend a live account-level window. A later observation from a
+	// different route must not shorten the provider's own reset deadline, and
+	// the message must keep describing the deadline that is actually enforced.
+	keptEarlier := false
+	if a.State == "quota_limited" && a.QuotaRetryAt != nil && a.QuotaRetryAt.After(retry) {
+		retry = *a.QuotaRetryAt
+		keptEarlier = true
+	}
+	if a.ModelCooldowns == nil {
+		a.ModelCooldowns = map[string]time.Time{}
+	}
+	for key, until := range a.ModelCooldowns {
+		if !now.Before(until) {
+			delete(a.ModelCooldowns, key)
+		}
+	}
+	a.ModelCooldowns[""] = retry
+	a.State = "quota_limited"
+	a.VerifiedAt = nil
+	a.LastCheckedAt = &now
+	a.QuotaRetryAt = &retry
+	if keptEarlier && a.Message != "" {
+		return saveProviderAccount(a)
+	}
+	if resetStr != "" {
+		a.Message = fmt.Sprintf("Provider usage limit reached on the default route. Resets in %s.", resetStr)
+	} else {
+		a.Message = "Provider usage limit reached on the default route. This account is cooling down before another attempt."
+	}
+	return saveProviderAccount(a)
+}
+
 // A location failure applies to the selected route, not every model on an
 // account. The empty key represents Auto/provider default. This is backoff,
 // never a claim that provider eligibility will change when the timer expires.

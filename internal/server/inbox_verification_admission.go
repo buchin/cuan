@@ -21,11 +21,23 @@ import (
 // though the very same review would now be schedulable.
 const verificationAdmissionDeferred = "verification_admission_deferred"
 
+// verificationAdmissionPolicy names the retry contract a deferral receipt
+// belongs to. A receipt is written only after the direct schedule was refused,
+// so three receipts mean three actual scheduling refusals. Earlier contracts
+// wrote a receipt before handing the task to a generic queue that could do
+// nothing (settled-source-v2: three receipts at 30s intervals, no launch) or
+// before the no-verifier source was admissible at all (no policy). Those
+// receipts are not evidence of a refused schedule, so they must not consume the
+// current bound. Versioning keeps the durable bound honest without rewriting
+// history.
+const verificationAdmissionPolicy = "settled-source-v3"
+
 // verificationAdmissionDeferredReceipt is recorded on the task so the retry is
 // bounded and auditable instead of a silent loop.
 type verificationAdmissionDeferredReceipt struct {
 	SourceAttemptID string    `json:"source_attempt_id"`
 	SourceCommit    string    `json:"source_commit"`
+	Policy          string    `json:"policy"`
 	RecordedAt      time.Time `json:"recorded_at"`
 }
 
@@ -95,7 +107,7 @@ func countVerificationAdmissionDeferrals(d *task.TaskDetailResponse) int {
 		if err := json.Unmarshal([]byte(event.Message), &receipt); err != nil {
 			continue
 		}
-		if receipt.SourceAttemptID == d.LatestAttempt.ID {
+		if receipt.SourceAttemptID == d.LatestAttempt.ID && receipt.Policy == verificationAdmissionPolicy {
 			count++
 		}
 	}
@@ -112,6 +124,7 @@ func (s *Server) recordVerificationAdmissionDeferral(ctx context.Context, d *tas
 	raw, err := json.Marshal(verificationAdmissionDeferredReceipt{
 		SourceAttemptID: attemptID,
 		SourceCommit:    d.CommitSHA,
+		Policy:          verificationAdmissionPolicy,
 		RecordedAt:      time.Now().UTC(),
 	})
 	if err != nil {
@@ -155,9 +168,6 @@ func (s *Server) sweepDeferredVerificationAdmissions(ctx context.Context) {
 		if item == nil || item.ID == "" || item.SourceRoomID == "" {
 			continue
 		}
-		if examined >= 5 {
-			return
-		}
 		detail, dErr := s.taskSvc.GetTaskDetail(ctx, item.ID)
 		if dErr != nil || detail == nil {
 			continue
@@ -165,7 +175,6 @@ func (s *Server) sweepDeferredVerificationAdmissions(ctx context.Context) {
 		if !s.needsVerificationAdmissionRetry(ctx, detail) {
 			continue
 		}
-		examined++
 		requests, rErr := repo.ListInboxRequests(ctx, item.SourceRoomID)
 		if rErr != nil {
 			continue
@@ -173,11 +182,65 @@ func (s *Server) sweepDeferredVerificationAdmissions(ctx context.Context) {
 		if _, ok := s.verificationOriginRequest(ctx, detail, requests); !ok {
 			continue
 		}
+		// Only a genuinely admissible source can be deferred. A permanent
+		// eligibility refusal (missing source checks, unavailable authorization,
+		// incompatible intent) cannot be fixed by retrying, and the review path
+		// already routed it to the manager. Recording a deferral for it burned
+		// the three-retry bound and then exhausted the assessment (production:
+		// three receipts in 60s for one source with no supported verifier).
+		reviewed, saved, admissible := s.verificationAdmissionCandidate(ctx, detail, requests)
+		if !admissible {
+			continue
+		}
+		// Only a retry that is actually started consumes the per-sweep budget;
+		// a permanently refused source must not crowd out other blocked tasks.
+		if examined >= 5 {
+			return
+		}
+		examined++
+		// Schedule the admitted verifier directly. Delegating to the generic
+		// review queue is not enough: that path can end at saved_evidence without
+		// ever calling the verification handoff, leaving a source the review
+		// already admitted blocked with nothing but deferral receipts
+		// (production: three receipts at 30s intervals and no launch).
+		if _, scheduled := s.startVerificationFollowup(ctx, reviewed, detail, saved); scheduled {
+			continue
+		}
 		s.recordVerificationAdmissionDeferral(ctx, detail)
-		// queueInboxTaskReview re-runs the saved review path, which calls
-		// startVerificationFollowup with the exact saved assessment.
-		s.queueInboxTaskReview(ctx, detail)
 	}
+}
+
+// verificationAdmissionCandidate returns the completed review request and its
+// saved assessment that together authorize the independent verifier. It reuses
+// the review path's own preflight, and capacity is deliberately absent from that
+// preflight: a true result is exactly the case the bounded deferral receipt
+// exists for. Both callers read the same definition, so the sweep can never
+// spend a retry on a source the review path already refused.
+func (s *Server) verificationAdmissionCandidate(ctx context.Context, d *task.TaskDetailResponse, requests []db.InboxRequest) (db.InboxRequest, inboxReviewEvaluation, bool) {
+	latest, found := reviewAssessment(d, "")
+	if !found {
+		return db.InboxRequest{}, inboxReviewEvaluation{}, false
+	}
+	for _, reviewed := range requests {
+		if reviewed.State != "completed" || reviewed.RoomID != d.SourceRoomID {
+			continue
+		}
+		saved, ok := reviewAssessment(d, reviewed.RequestID)
+		if !ok || saved != latest {
+			continue
+		}
+		if source, _, _, _ := s.verificationAdmission(ctx, reviewed, d, saved); source != nil {
+			return reviewed, saved, true
+		}
+	}
+	return db.InboxRequest{}, inboxReviewEvaluation{}, false
+}
+
+// verificationAdmissionPossible reports whether a saved review of this attempt
+// could still admit a verifier.
+func (s *Server) verificationAdmissionPossible(ctx context.Context, d *task.TaskDetailResponse, requests []db.InboxRequest) bool {
+	_, _, ok := s.verificationAdmissionCandidate(ctx, d, requests)
+	return ok
 }
 
 // verificationOriginRequest finds the original authorization for this task, the

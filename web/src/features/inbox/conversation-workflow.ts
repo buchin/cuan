@@ -28,8 +28,11 @@ export function conversationWorkflowTab(contact: ChatContact): InboxWorkflowTab 
   if (contact.resolved) return 'done'
   const status = resolveConversationStatus(contact)
   const stage = (contact.active_substage || '').trim().toLowerCase()
-  if (RELEASE_STAGES.has(stage)) return 'working'
+  // A finished conversation must leave "working" even when a stale release
+  // substage lingers; a genuine in-flight release (not yet complete) still
+  // stays in "working" so the owner can see it.
   if (status.isComplete) return 'done'
+  if (RELEASE_STAGES.has(stage)) return 'working'
   if (status.isWorking || status.isQueued || status.hasReview) return 'working'
   return 'discussion'
 }

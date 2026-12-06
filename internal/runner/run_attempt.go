@@ -1,14 +1,12 @@
 package runner
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -166,11 +164,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Workspace terisolasi siap di '%s' pada branch '%s'.", ws.Path, ws.BranchName))
 		}
 	} else if lane != task.ExecutionCategoryCode {
-		if claim.WorkingDir != "" {
-			workingDir = claim.WorkingDir
-		} else if t.ProjectID != "" {
-			workingDir = filepath.Join("data", "projects", t.ProjectID)
-		}
+		workingDir, err = operationalWorkingDir(r.cfg.ProjectsDir, claim, t.ProjectID)
 		// A read-only task must prove the repository did not change, but a shared
 		// operational checkout is written by other actors (dependency installs,
 		// builds, concurrent tasks). Fingerprinting that directory fails for
@@ -604,7 +598,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			// attempt continue instead of reporting a phantom timeout.
 			compReq.Status = task.AttemptStatusFailed
 			compReq.ExitCode = 124
-			compReq.ErrorMessage = "The agent stopped producing work; saved progress is preserved for the next attempt."
+			compReq.ErrorMessage = task.ProgressStalledMessage
 		} else if result.Status == "TIMEOUT" {
 			compReq.Status = task.AttemptStatusFailed
 			compReq.ExitCode = 124
@@ -697,9 +691,9 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 
 					if requiresDeploy {
 						commit, commitErr := r.gitClient.GetLatestCommitSHA(ctx, workingDir)
-						clean, cleanErr := exec.CommandContext(ctx, "git", "-C", workingDir, "status", "--porcelain", "--untracked-files=normal").Output()
+						dirty, cleanErr := r.gitClient.WorktreeHasForeignChanges(ctx, workingDir)
 						deployed, errNote := false, "Kepatuhan auto_deploy: deployment evidence must match the committed repository state; uncommitted files are preserved for continuation"
-						if commitErr == nil && cleanErr == nil && len(bytes.TrimSpace(clean)) == 0 {
+						if commitErr == nil && cleanErr == nil && !dirty {
 							// Preserve the independently observed result identity even if
 							// publication fails. A commit is not a deployment receipt;
 							// reconciliation needs both facts kept separately.

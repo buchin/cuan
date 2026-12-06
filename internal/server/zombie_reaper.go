@@ -26,11 +26,17 @@ func (s *Server) isTaskActiveOnHost(taskID string) bool {
 		return sessionProcessAlive(sess)
 	}
 	// A task attached to a decoupled project worker has no in-memory session;
-	// the alias is what proves the attach. Never infer the alias from the
-	// project session itself: the project terminal outlives each of its tasks,
-	// so that inference kept every dead "Terminal ·" attempt alive forever.
+	// the alias is what proves the attach. Only this task's own scoped socket
+	// counts: the project-wide socket belongs to other sessions and kept every
+	// dead "Terminal ·" attempt alive for as long as anyone had a shell open.
+	// A closed shell must still fall through: the task's own agent process may
+	// be alive on a different socket.
 	if key, ok := s.terminalManager.TaskAlias(taskID); ok {
-		if projectID := terminal.ProjectIDFromSessionKey(key); projectID != "" && terminal.ProjectSocketExists(projectID) {
+		if sess, exists := s.terminalManager.GetSession(key); exists && sess != nil && !sess.IsClosed() {
+			if sessionProcessAlive(sess) {
+				return true
+			}
+		} else if terminal.SocketExists(key) {
 			return true
 		}
 	}
@@ -104,9 +110,16 @@ func (s *Server) ReconcileZombies(ctx context.Context) error {
 					_ = s.taskSvc.RenewLocalAttemptLease(ctx, h.AttemptID)
 				}
 			}
-			// 2. Project terminal session or aliased tasks
+			// 2. Project terminal session or aliased tasks. A task's attempt is a
+			// process launch, so only that process keeps its lease alive. The
+			// shell it is attached to is a viewer target and outlives the run;
+			// renewing on the alias alone kept fabricated "running" attempts
+			// alive long past their deadline.
 			sessionKey := sess.TaskID()
 			for _, taskID := range s.terminalManager.AliasedTasks(sessionKey) {
+				if !s.isTaskActiveOnHost(taskID) {
+					continue
+				}
 				if a := latestMap[taskID]; a != nil && a.RunnerID == "local_terminal" && a.Status == task.AttemptStatusRunning {
 					_ = s.taskSvc.RenewLocalAttemptLease(ctx, a.ID)
 				} else if a == nil {

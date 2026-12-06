@@ -74,6 +74,9 @@ func TestInboxWorkProjectionNativeLaunchNotices(t *testing.T) {
 		{"unresolved stale", staleInspectionLaunchReason, false, false},
 		{"superseded inspection", staleInspectionLaunchReason, true, true},
 		{"publication preparation", task.InspectionPublicationPreparationError, true, true},
+		{"snapshot preparation", task.InspectionSnapshotPreparationError, true, true},
+		{"legacy snapshot preparation", task.InspectionLegacySnapshotPreparationError, true, true},
+		{"scope preparation", task.InspectionScopePreparationError, true, true},
 		{"replaced recovery", supersededRecoveryLaunchReason, true, true},
 		{"authorization failure", "The original user authorization is unavailable or cancelled.", true, false},
 	} {

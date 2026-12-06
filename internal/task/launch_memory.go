@@ -16,6 +16,10 @@ func copyLaunch(j *TaskLaunch) *TaskLaunch {
 		v := *j.LeaseUntil
 		c.LeaseUntil = &v
 	}
+	if j.PublicationAuthority != nil {
+		v := *j.PublicationAuthority
+		c.PublicationAuthority = &v
+	}
 	return &c
 }
 func (m *MemoryStore) SaveLaunch(_ context.Context, j TaskLaunch) (*TaskLaunch, error) {

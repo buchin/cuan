@@ -229,6 +229,28 @@ actual frontend was rendered and inspected at390px and1440px using isolated APIs
 with a factual missing-screenshot example; this is UI rendering evidence, not
 proof of the original task's visual acceptance.
 
+## Internal verification transitions stay out of the chat
+
+A separate-session verification notice, an additional-verification notice and a
+stuck-assessment notice are coordinator continuation, not the owner's result.
+They are classified from the saved structured assessment (never from the message
+wording) at the single reply-persistence boundary. Instead of becoming an Inbox
+chat reply, they are recorded once per request as a
+`coordinator_review_transition` task activity, so the verification/retry cycle
+stays auditable under the task's technical details while the room, its list
+preview and push notifications stay quiet.
+
+The classification deliberately preserves every owner-facing moment: a passing
+review (including its rendered-image gallery), a `needs_input`/`needs_owner`
+decision request, the initial queue notice and unclassified revisions still
+produce a normal chat reply, Inbox preview and push notification.
+
+Regression coverage drives the real `runInboxRequest` boundary for all three
+screenshot notices and asserts no agent bubble, no preview and no reply that
+would dispatch a push, while a retained activity records the cycle. A completion
+report keeps its summary and render gallery, and a genuine owner decision
+request still reaches the chat.
+
 ## Inspecting the current outcome without a historical source commit
 
 An approved managed code task that failed without producing a source commit

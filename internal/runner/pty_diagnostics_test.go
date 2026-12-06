@@ -3,8 +3,19 @@ package runner
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
+
+// frozenClock keeps a replayed transcript inside one redraw group. These
+// content tests assert which sentence survives deduplication, not how fast the
+// host processes 333 KB: a slow machine used to outlive the live-stream hold
+// and emit the same sentence twice.
+func frozenClock(c *ptyDiagnosticCollector) *ptyDiagnosticCollector {
+	fixed := time.Unix(0, 0)
+	c.now = func() time.Time { return fixed }
+	return c
+}
 
 func TestPTYDiagnosticsReassemblesArbitraryFrames(t *testing.T) {
 	input := "\x1b[31mfatal: workspace unavailable\x1b[0m\r\nEvidence: café verified\n"
@@ -150,7 +161,7 @@ func TestPTYDiagnosticsShortRedrawsAcrossTransportFramesPreserveEvidence(t *test
 	}
 	input += "⣯ Running command npm test\nERROR: test failed\nERROR: test failed\n"
 	for _, width := range []int{1, 7, 64, len(input)} {
-		var c ptyDiagnosticCollector
+		c := frozenClock(&ptyDiagnosticCollector{})
 		var lines []string
 		for at := 0; at < len(input); at += width {
 			end := min(at+width, len(input))
@@ -174,7 +185,7 @@ func TestPTYDiagnosticsRetainsCompleteAnimatedProgressAndRealOutput(t *testing.T
 	}
 	input += "Ran npm test\nERROR: rejected\nERROR: rejected\n"
 	for _, width := range []int{1, 73, len(input)} {
-		var c ptyDiagnosticCollector
+		c := frozenClock(&ptyDiagnosticCollector{})
 		var output []string
 		for at := 0; at < len(input); at += width {
 			lines, _ := c.Feed([]byte(input[at:min(at+width, len(input))]))

@@ -349,14 +349,14 @@ func (s *Server) ensureTaskCompletionDelivered(ctx context.Context, detail *task
 			}
 		}
 		content = fmt.Sprintf("Investigasi dan penanganan tugas selesai diverifikasi.\n\n**Draf balasan untuk pengunjung:**\n> %s\n\n[View work](/tasks/%s)", strings.ReplaceAll(draft, "\n", "\n> "), detail.ID)
-	} else if isDevNullShipLogTask(detail.Title, summary) || (isPostInvestigationTaskWithGaps(detail) && !hasExistingFollowupProposalInMessages(msgs, detail)) || parseInboxApprovalPlan(summary) != nil {
-		content = formatTaskCompletionForInbox(detail, len(imageIDs) > 0)
 	} else {
-		title := humanizeTaskTitle(detail.Title)
-		if title == "" {
-			title = "Pekerjaan"
-		}
-		content = fmt.Sprintf("**%s** sudah selesai dan diverifikasi.\n\n%s\n\n[View work](/tasks/%s)", title, summary, detail.ID)
+		// One closing-bubble formatter. This repair path used to hand-roll a
+		// plain "sudah selesai dan diverifikasi" bubble, so a recovered
+		// completion could not report live publication status or structured
+		// evidence and it drifted from PostTaskCompletionMessage every time
+		// that formatter grew a case (DevNull, approval plan, post-investigation
+		// proposal). Route it through the same formatter instead.
+		content = formatTaskCompletionForInboxWithOptions(detail, len(imageIDs) > 0, !hasExistingFollowupProposalInMessages(msgs, detail))
 	}
 	content = encodeAttachmentMessage(content, imageIDs)
 	authorID := "agent_cuan"
@@ -427,7 +427,7 @@ func evaluateTaskDoDDeterministic(d *task.TaskDetailResponse) inboxReviewEvaluat
 	}
 	// Acceptance still uses the full saved checklist and report. The chat copy
 	// is a readable outcome, not another copy of the internal review document.
-	if len(task.AcceptanceGaps(&d.Task)) != 0 {
+	if len(detailAcceptanceGaps(d)) != 0 {
 		return inboxReviewEvaluation{
 			Decision:         "revise",
 			RequestedOutcome: "unfinished",

@@ -2423,5 +2423,7 @@
   "Model cadangan": "Model cadangan",
   "No fallback model": "Tanpa model cadangan",
   "Used only when the preferred model is unavailable.": "Dipakai hanya saat model pilihan tidak tersedia.",
-  "Pakai model cadangan di bawah saat model pilihan kena batas. Pilih modelnya dulu.": "Pakai model cadangan di bawah saat model pilihan kena batas. Pilih modelnya dulu."
+  "Pakai model cadangan di bawah saat model pilihan kena batas. Pilih modelnya dulu.": "Pakai model cadangan di bawah saat model pilihan kena batas. Pilih modelnya dulu.",
+  "All projects": "Semua project",
+  "Filter by project": "Filter berdasarkan project"
 }

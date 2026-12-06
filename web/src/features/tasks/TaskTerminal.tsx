@@ -30,6 +30,7 @@ import { terminalGrid, TerminalResizeGate } from './terminal/terminal-geometry'
 import '@xterm/xterm/css/xterm.css'
 import './task-workspace.css'
 import { MobileTerminalKeyboard } from './terminal/MobileTerminalKeyboard'
+import { hasPrimaryTouchInput } from './terminal/mobile-keyboard'
 import { TerminalContextMenu } from './terminal/TerminalContextMenu'
 import { TerminalDisconnectBanner, TerminalPopoutBanner } from './terminal/TerminalBanners'
 import { TerminalComposer, type TerminalComposerHandle } from './terminal/TerminalComposer'
@@ -647,7 +648,7 @@ export function TaskTerminal({
       const active = document.activeElement
       const isTerminalHelper = active === term.current?.textarea
       const editing = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement || (active instanceof HTMLElement && active.isContentEditable)
-      const isTouchMobile = navigator.maxTouchPoints > 0 || (typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches)
+      const isTouchMobile = hasPrimaryTouchInput()
       const isKeyboardShrunk = baseline - height > Math.max(100, baseline * 0.15)
       const isWithinTerminal = Boolean(active && terminalRoot.current?.contains(active))
       // Only the command composer is a typing surface here. The quick-reply and

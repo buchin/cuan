@@ -18,6 +18,7 @@ import {
   AlertCircle,
   Ban,
   RefreshCw,
+  ChevronDown,
   Pin,
   PinOff,
   ExternalLink,
@@ -30,6 +31,7 @@ import { tasksApi, type LiveTaskSession } from '../../api/tasks'
 import type { TaskDetail } from '../../api/types'
 import { agentsApi } from '../../api/agents'
 import { projectsApi } from '../../api/projects'
+import { accountsApi, type ProviderAccount } from '../../api/accounts'
 import { TaskReadyPage } from './TaskReadyPage'
 const TaskTerminal = lazy(() =>
   import('./TaskTerminal').then((m) => ({
@@ -337,6 +339,8 @@ export function TaskSessionPage({
   } | null>(null)
   const [terminalNonce, setTerminalNonce] = useState(0)
   const [rotatingBrain, setRotatingBrain] = useState(false)
+  const [brainAccounts, setBrainAccounts] = useState<ProviderAccount[]>([])
+  const [brainLoading, setBrainLoading] = useState(false)
   const [upstreamLoading, setUpstreamLoading] = useState(false)
 
   const targetProjId = detail?.project_id || detail?.project_ids?.[0]
@@ -402,6 +406,18 @@ export function TaskSessionPage({
       setRotatingBrain(false)
     }
   }, [targetProjId, rotatingBrain, detail?.status, detail?.assignee_id, taskId, active, navigate, basePath, suffix, state, refresh, language])
+
+  const loadBrains = useCallback(async () => {
+    if (brainLoading) return
+    setBrainLoading(true)
+    try {
+      setBrainAccounts(await accountsApi.list())
+    } catch {
+      setBrainAccounts([])
+    } finally {
+      setBrainLoading(false)
+    }
+  }, [brainLoading])
 
   const upstreamFetchedProjRef = useRef<string>('')
   useEffect(() => {
@@ -797,34 +813,107 @@ export function TaskSessionPage({
       {active || showTerminal || isDedicatedTerminal ? (
         <div className="flex min-h-0 flex-1 flex-col overscroll-contain">
           {!active && (
-            <div className="flex shrink-0 items-center justify-between border-b border-border/60 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground backdrop-blur-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="flex h-2 w-2 shrink-0 rounded-full bg-muted-foreground/50" />
-                <span className="truncate font-medium text-foreground">
-                  {isDedicatedTerminal
-                    ? isStoppedOrCancelled
-                      ? (language === 'id' ? 'Terminal proyek · Sesi dihentikan' : 'Project terminal · Session stopped')
-                      : t('Project terminal · Live with agent')
-                    : pinTerminal
-                      ? (language === 'id' ? 'Terminal disematkan · Sesi berakhir' : 'Terminal pinned · Session ended')
-                      : (language === 'id' ? 'Sesi berakhir' : 'Session ended')}
-                  {attempt?.status && !isDedicatedTerminal ? ` (${attempt.status})` : ''}
-                </span>
-                <span className="hidden sm:inline text-muted-foreground/60">·</span>
-                <span className="hidden sm:inline text-muted-foreground">{t('Terminal output saved')}</span>
+            <div className="flex shrink-0 flex-col gap-1.5 border-b border-border/60 bg-muted/40 px-3 py-2 text-xs text-muted-foreground backdrop-blur-xs sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 items-start gap-2">
+                <span className="mt-1 flex h-2 w-2 shrink-0 rounded-full bg-muted-foreground/50" />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-1.5">
+                    <span className="truncate font-medium text-foreground">
+                      {isDedicatedTerminal
+                        ? isStoppedOrCancelled
+                          ? (language === 'id' ? 'Sesi terminal dihentikan' : 'Terminal session stopped')
+                          : t('Project terminal · Live with agent')
+                        : pinTerminal
+                          ? (language === 'id' ? 'Terminal disematkan · Sesi berakhir' : 'Terminal pinned · Session ended')
+                          : (language === 'id' ? 'Sesi berakhir' : 'Session ended')}
+                      {attempt?.status && !isDedicatedTerminal ? ` (${attempt.status})` : ''}
+                    </span>
+                    <span className="text-muted-foreground/60">·</span>
+                    <span className="text-muted-foreground">
+                      {isDedicatedTerminal && isStoppedOrCancelled
+                        ? (language === 'id' ? 'Output tetap tersimpan — mulai sesi baru atau kembali ke project.' : 'Output is saved — start a new session or return to the project.')
+                        : t('Terminal output saved')}
+                    </span>
+                  </div>
+                  {isDedicatedTerminal && isStoppedOrCancelled && attempt?.error_message && (
+                    <p className="mt-0.5 line-clamp-2 break-words text-[11px] text-muted-foreground/80" title={attempt.error_message}>
+                      {attempt.error_message}
+                    </p>
+                  )}
+                </div>
               </div>
               {isDedicatedTerminal ? (
-                <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                  {targetProjId && (
-                    <button
-                      type="button"
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0 sm:ml-2">
+                  {isStoppedOrCancelled && (
+                    <Link
+                      to={backURL}
+                      state={backState}
                       className="action-secondary shrink-0 text-xs py-1 px-2.5 inline-flex items-center gap-1.5"
-                      disabled={busy || rotatingBrain}
-                      onClick={() => void handleRotateBrain()}
                     >
-                      <RefreshCw className={cn('h-3 w-3', rotatingBrain && 'animate-spin')} />
-                      <span>{language === 'id' ? 'Ganti Brain' : 'Switch brain'}</span>
-                    </button>
+                      <ArrowLeft className="h-3 w-3" />
+                      <span>
+                        {backURL.startsWith('/projects/')
+                          ? (language === 'id' ? 'Kembali ke project' : 'Back to project')
+                          : (language === 'id' ? 'Kembali' : 'Back')}
+                      </span>
+                    </Link>
+                  )}
+                  {targetProjId && (
+                    <div className="inline-flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        className="action-secondary text-xs py-1 px-2.5 inline-flex items-center gap-1.5"
+                        disabled={busy || rotatingBrain}
+                        onClick={() => void handleRotateBrain()}
+                        title={language === 'id' ? 'Ganti ke brain sehat berikutnya' : 'Switch to the next healthy brain'}
+                      >
+                        <RefreshCw className={cn('h-3 w-3', rotatingBrain && 'animate-spin')} />
+                        <span>{language === 'id' ? 'Ganti Brain' : 'Switch brain'}</span>
+                      </button>
+                      <details
+                        className="relative"
+                        onToggle={(event) => {
+                          if ((event.currentTarget as HTMLDetailsElement).open) void loadBrains()
+                        }}
+                      >
+                        <summary
+                          className="action-secondary text-xs py-1 px-1.5 inline-flex items-center cursor-pointer list-none [&::-webkit-details-marker]:hidden"
+                          aria-label={language === 'id' ? 'Pilih brain' : 'Choose brain'}
+                          title={language === 'id' ? 'Pilih brain' : 'Choose brain'}
+                        >
+                          <ChevronDown className="h-3 w-3" />
+                        </summary>
+                        <div className="absolute right-0 top-full z-20 mt-1 min-w-60 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+                          {(() => {
+                            if (brainLoading) {
+                              return <p className="px-3 py-2 text-xs text-muted-foreground">{language === 'id' ? 'Memuat brain…' : 'Loading brains…'}</p>
+                            }
+                            const verified = brainAccounts.filter((a) => a.state === 'verified')
+                            if (!verified.length) {
+                              return <p className="px-3 py-2 text-xs text-muted-foreground">{language === 'id' ? 'Belum ada brain terverifikasi.' : 'No verified brain yet.'}</p>
+                            }
+                            return verified.map((a) => (
+                              <button
+                                key={a.id}
+                                type="button"
+                                disabled={busy || rotatingBrain}
+                                className="flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer disabled:opacity-50"
+                                onClick={(event) => {
+                                  ;(event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open')
+                                  void handleRotateBrain(a.id)
+                                }}
+                              >
+                                <span className="truncate">{a.label || a.email || a.id}</span>
+                                <span className="shrink-0 text-[11px] text-muted-foreground">
+                                  {a.provider}
+                                  {a.model_id ? ` · ${a.model_id}` : ''}
+                                </span>
+                              </button>
+                            ))
+                          })()}
+                        </div>
+                      </details>
+                    </div>
                   )}
                   <button
                     type="button"

@@ -62,6 +62,11 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 	var managedBinding *ManagedReleaseClaim
 	var managedHandoff *task.TaskActivity
 	var nativeDelivery *task.TaskActivity
+	// An attempt is only graded on acceptance evidence it is authorized to
+	// produce. A managed-release developer owns implementation and a local
+	// checkpoint; a read-only verifier owns inspection. Publication stays with
+	// the coordinator, so a publication criterion cannot requeue this attempt.
+	var acceptanceOwnership task.AcceptanceOwnership
 	status := req.Status
 	if IsInfraFault(status, req.ErrorMessage, req.ExitCode) {
 		status = task.AttemptStatusInterrupted
@@ -95,6 +100,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 		if err != nil {
 			return nil, err
 		}
+		acceptanceOwnership.CoordinatorOwnsPublication = managedBinding != nil || task.PublicationOwnedByCoordinator(current, limits)
 		activities, readErr := s.taskStore.ListActivities(ctx, att.TaskID)
 		if readErr != nil {
 			return nil, readErr
@@ -335,6 +341,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 			}
 			valReq := DoDValidationRequest{
 				RepositoryReadOnlyVerified: readOnlyVerified,
+				CoordinatorOwnsPublication: acceptanceOwnership.CoordinatorOwnsPublication,
 				Checklist:                  t.DoDChecklist, TaskID: t.ID,
 				AttemptID:     att.ID,
 				AttemptNumber: att.AttemptNumber,
@@ -349,7 +356,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 		}
 
 		if dodVal != nil && dodVal.Passed {
-			if gaps := task.AcceptanceGaps(t); len(gaps) > 0 {
+			if gaps := task.AcceptanceGapsFor(t, acceptanceOwnership); len(gaps) > 0 {
 				dodVal = &DoDValidationResult{Passed: false, Action: "review", Gaps: gaps}
 			}
 		}
@@ -382,7 +389,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 						}
 					}
 				}
-			} else if intent == nil && dodVal != nil && dodVal.Action == "auto_requeue" && dodVal.Fixable && req.AgentReportConfirmed && len(task.AcceptanceGaps(t)) == 0 && CanRequeue(att.AttemptNumber) {
+			} else if intent == nil && dodVal != nil && dodVal.Action == "auto_requeue" && dodVal.Fixable && req.AgentReportConfirmed && len(task.AcceptanceGapsFor(t, acceptanceOwnership)) == 0 && CanRequeue(att.AttemptNumber) {
 				// Ada gap fixable & attempt < 3: Requeue otomatis dengan alokasi waktu adaptif
 				t.Status = task.TaskStatusQueued
 				autoRequeued = true
@@ -425,7 +432,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 				// Inbox owns acceptance and can supply pending evidence through
 				// its separate verifier. A successful handoff awaits that review;
 				// incomplete criteria alone do not mean execution is blocked.
-				if t.SourceRoomID == "" && len(task.AcceptanceGaps(t)) > 0 {
+				if t.SourceRoomID == "" && len(task.AcceptanceGapsFor(t, acceptanceOwnership)) > 0 {
 					t.Status = task.TaskStatusBlocked
 				}
 				if s.chatNotifier != nil && t.SourceRoomID == "" {
@@ -642,6 +649,13 @@ func IsInfraFault(status, errorMessage string, exitCode int) bool {
 		return true
 	}
 	if exitCode == 137 || exitCode == 143 {
+		return true
+	}
+	// The progress watchdog stops an attempt that produced no new output and
+	// explicitly preserves its work for the next attempt. That is the platform's
+	// own resume signal, not a business failure, so it must classify as an
+	// infrastructure interruption everywhere (budget, recovery, release sweeps).
+	if exitCode == 124 && strings.TrimSpace(errorMessage) == task.ProgressStalledMessage {
 		return true
 	}
 	lower := strings.ToLower(errorMessage)

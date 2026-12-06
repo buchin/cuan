@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
 	"testing"
@@ -498,5 +499,48 @@ func TestZombieReaper_PreservesAttemptWhoseOwnExecutionHoldsLock(t *testing.T) {
 	}
 	if reapedAttempt.Status != task.AttemptStatusFailed {
 		t.Fatalf("expected attempt to be reaped after its lock was released, got '%s'", reapedAttempt.Status)
+	}
+}
+
+// The project-wide terminal socket must never prove an aliased task is alive.
+// Production kept a single project shell open while every "Terminal ·" attempt
+// on that project had its lease renewed forever: the alias branch resolved the
+// project id and then checked the unscoped socket. Only the task's own scoped
+// socket is evidence about that task.
+func TestZombieReaper_AliasedTaskNeedsItsOwnScopedSocket(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	projectID := fmt.Sprintf("proj-scoped-liveness-%d", time.Now().UnixNano())
+	taskID := "task-scoped-liveness-1"
+
+	projectSock := terminal.ProjectSocketPath(projectID)
+	_ = os.Remove(projectSock)
+	projectListener, err := net.Listen("unix", projectSock)
+	if err != nil {
+		t.Fatalf("failed to create project-wide socket: %v", err)
+	}
+	defer func() {
+		_ = projectListener.Close()
+		_ = os.Remove(projectSock)
+	}()
+
+	s.terminalManager.RegisterTaskAlias(taskID, terminal.ProjectSessionKey(projectID, taskID))
+
+	if s.isTaskActiveOnHost(taskID) {
+		t.Fatal("a project-wide terminal socket must not prove an aliased task is alive")
+	}
+
+	scopedSock := terminal.ProjectSocketPath(projectID, taskID)
+	_ = os.Remove(scopedSock)
+	scopedListener, err := net.Listen("unix", scopedSock)
+	if err != nil {
+		t.Fatalf("failed to create task-scoped socket: %v", err)
+	}
+	defer func() {
+		_ = scopedListener.Close()
+		_ = os.Remove(scopedSock)
+	}()
+
+	if !s.isTaskActiveOnHost(taskID) {
+		t.Fatal("the task's own scoped socket must prove it is alive on the host")
 	}
 }

@@ -267,7 +267,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		              SELECT 1 FROM task_attempts active_att
 		              JOIN tasks active_t ON active_att.task_id = active_t.id
 		              WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
-		                AND active_att.status = 'running'
+		                AND (active_att.status = 'running' AND (active_att.lease_expires_at IS NULL OR active_att.lease_expires_at > NOW()))
 		                AND COALESCE(active_t.execution_category, 'code') = 'code'
 		                AND active_t.title NOT LIKE 'Terminal · %'
 		                AND (
@@ -283,7 +283,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                      SELECT 1 FROM task_attempts active_att
 		                      JOIN tasks active_t ON active_att.task_id = active_t.id
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
-		                        AND active_att.status = 'running'
+		                        AND (active_att.status = 'running' AND (active_att.lease_expires_at IS NULL OR active_att.lease_expires_at > NOW()))
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                  )
 		                  AND NOT EXISTS (
@@ -293,7 +293,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                        AND active_t.status IN ('doing', 'working')
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                        AND (
-		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND live_a.status = 'running')
+		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND (live_a.status = 'running' AND (live_a.lease_expires_at IS NULL OR live_a.lease_expires_at > NOW())))
 		                            OR EXISTS (SELECT 1 FROM task_launches live_l WHERE live_l.task_id = active_t.id AND live_l.state IN ('claimed', 'started') AND (live_l.lease_until IS NULL OR live_l.lease_until > NOW()))
 		                        )
 		                  )
@@ -311,7 +311,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                      SELECT 1 FROM task_attempts active_att
 		                      JOIN tasks active_t ON active_att.task_id = active_t.id
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
-		                        AND active_att.status = 'running'
+		                        AND (active_att.status = 'running' AND (active_att.lease_expires_at IS NULL OR active_att.lease_expires_at > NOW()))
 		                        AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                  )
@@ -323,7 +323,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                        AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                        AND (
-		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND live_a.status = 'running')
+		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND (live_a.status = 'running' AND (live_a.lease_expires_at IS NULL OR live_a.lease_expires_at > NOW())))
 		                            OR EXISTS (SELECT 1 FROM task_launches live_l WHERE live_l.task_id = active_t.id AND live_l.state IN ('claimed', 'started') AND (live_l.lease_until IS NULL OR live_l.lease_until > NOW()))
 		                        )
 		                  )
@@ -361,7 +361,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                            AND active_t.title NOT LIKE 'Terminal · %'
 		                            AND active_t.status NOT IN ('backlog', 'todo', 'queued', 'done', 'cancelled', 'canceled', 'failed', 'blocked')
 		                            AND (
-		                                EXISTS (SELECT 1 FROM task_attempts affinity_att WHERE affinity_att.task_id = active_t.id AND affinity_att.status = 'running')
+		                                EXISTS (SELECT 1 FROM task_attempts affinity_att WHERE affinity_att.task_id = active_t.id AND (affinity_att.status = 'running' AND (affinity_att.lease_expires_at IS NULL OR affinity_att.lease_expires_at > NOW())))
 		                                OR EXISTS (SELECT 1 FROM task_launches affinity_l WHERE affinity_l.task_id = active_t.id AND affinity_l.state IN ('claimed', 'started') AND (affinity_l.lease_until IS NULL OR affinity_l.lease_until > NOW()))
 		                            )
 		                          ORDER BY 
@@ -381,7 +381,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                      SELECT 1 FROM task_attempts active_att
 		                      JOIN tasks active_t ON active_att.task_id = active_t.id
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
-		                        AND active_att.status = 'running'
+		                        AND (active_att.status = 'running' AND (active_att.lease_expires_at IS NULL OR active_att.lease_expires_at > NOW()))
 		                        AND COALESCE(active_t.execution_category, 'code') = 'ops'
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                  )

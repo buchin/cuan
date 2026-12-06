@@ -255,10 +255,15 @@ export const chatApi = {
       method: 'DELETE',
     })
   },
-  listContacts: async (filter?: {
+  listContactsPage: async (filter?: {
     type?: string
     q?: string
-  }): Promise<ChatContact[]> => {
+    tab?: string
+    limit?: number
+    offset?: number
+    all?: boolean
+    projectId?: string
+  }): Promise<{ contacts: ChatContact[]; total: number; tabCounts: Record<string, number>; unreadTotal: number }> => {
     const params = new URLSearchParams({ view: 'list' })
     if (filter?.type && filter.type !== 'all') {
       params.set('type', filter.type)
@@ -266,15 +271,32 @@ export const chatApi = {
     if (filter?.q) {
       params.set('q', filter.q)
     }
+    if (filter?.tab) {
+      params.set('tab', filter.tab)
+    }
+    if (filter?.projectId) {
+      params.set('project_id', filter.projectId)
+    }
+    if (filter?.limit) {
+      params.set('limit', String(filter.limit))
+    }
+    if (filter?.offset) {
+      params.set('offset', String(filter.offset))
+    }
+    if (filter?.all) {
+      params.set('all', 'true')
+    }
     const query = params.toString() ? `?${params.toString()}` : ''
     const res = await apiFetch<{
       contacts?: ChatContact[]
       conversations?: ChatContact[]
       threads?: ChatContact[]
       total?: number
+      tab_counts?: Record<string, number>
+      unread_total?: number
     }>(`/api/v1/chat/contacts${query}`)
     const list = res.contacts || res.conversations || res.threads || []
-    return list.map((c) => ({
+    const contacts = list.map((c) => ({
       ...c,
       task_count: typeof c.task_count === 'number' ? c.task_count : Number(c.task_count) || 0,
       active_tasks: typeof c.active_tasks === 'number' ? c.active_tasks : Number(c.active_tasks) || 0,
@@ -284,7 +306,22 @@ export const chatApi = {
       canceled_tasks: Number(c.canceled_tasks) || 0,
       failed_tasks: typeof c.failed_tasks === 'number' ? c.failed_tasks : Number(c.failed_tasks) || 0,
     }))
+    return {
+      contacts,
+      total: typeof res.total === 'number' ? res.total : contacts.length,
+      tabCounts: res.tab_counts || {},
+      unreadTotal: typeof res.unread_total === 'number' ? res.unread_total : 0,
+    }
   },
+  listContacts: async (filter?: {
+    type?: string
+    q?: string
+    tab?: string
+    limit?: number
+    offset?: number
+    all?: boolean
+    projectId?: string
+  }): Promise<ChatContact[]> => (await chatApi.listContactsPage(filter)).contacts,
 
   getConversation: async (
     id: string,

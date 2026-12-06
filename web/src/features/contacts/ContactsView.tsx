@@ -1,4 +1,3 @@
-import { BackAction } from '../../components/layout/DetailLayout'
 import { ListSearch, ListRowContent } from '../../components/layout/ListControls'
 import { IconButton } from '../../components/ui/IconButton'
 import { Badge } from '../../components/ui/badge'
@@ -13,6 +12,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   Archive,
+  ChevronLeft,
   SlidersHorizontal,
   Users,
   MessageSquare,
@@ -20,6 +20,8 @@ import {
   FileText,
   Tag,
   Radio,
+  MoreHorizontal,
+  Link2,
 } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { apiFetch } from '../../api/client'
@@ -137,7 +139,7 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
     [saved, setSaved] = useState(false),
     [saving, setSaving] = useState(false)
   const noteDirty = useRef(false)
-  const detailRef = useRef<HTMLElement>(null),
+  const detailRef = useRef<HTMLDivElement>(null),
     lastOpened = useRef<HTMLButtonElement | null>(null)
   const selectedIdRef = useRef(selectedId)
   selectedIdRef.current = selectedId
@@ -301,9 +303,9 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
         aria-label={t('Contact list')}
         className={`min-h-0 min-w-0 w-full flex-col min-[1200px]:w-80 min-[1200px]:shrink-0 min-[1200px]:border-r border-border/40 ${selectedId || isBroadcast ? 'hidden min-[1200px]:flex' : 'flex'}`}
       >
-        <div className="shrink-0 border-b border-border/40 p-4">
+        <div className="shrink-0 border-b border-border/40">
           <ListCreateAction label="New contact" kind="contacts" onClick={onNewContact} />
-          <div className="space-y-3">
+          <div className="space-y-3 px-4 pb-4 pt-4 min-[1200px]:pt-0">
             <div className="flex items-center gap-2">
               <ListSearch trailing={loading ? undefined : <span role="status" aria-label={t('Contacts')}>{filtered.length}</span>} aria-label={t('Search contacts and notes')} placeholder={t('Search contacts…')} value={query} onChange={event=>setQuery(event.target.value)} />
               <IconButton
@@ -517,90 +519,97 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
 
       {/* Right Detail: Serene Bear Note Pad Canvas (65-80ch Typographic Constraint, Zero Nested Cards) */}
       <div
-        className={`min-h-0 min-w-0 flex-1 overflow-y-auto p-4 md:p-6 bg-background ${
-          selectedId || isBroadcast ? '' : 'hidden min-[1200px]:block'
+        className={`min-h-0 min-w-0 flex-1 flex flex-col bg-background ${
+          selectedId || isBroadcast ? '' : 'hidden min-[1200px]:flex'
         }`}
       >
         {isBroadcast ? (
-          <BroadcastAudiencePanel
-            onClose={closeBroadcast}
-            initialTags={tag ? [tag] : []}
-          />
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+            <BroadcastAudiencePanel
+              onClose={closeBroadcast}
+              initialTags={tag ? [tag] : []}
+            />
+          </div>
         ) : selectedId ? (
-          <aside
-            ref={detailRef}
-            tabIndex={-1}
-            aria-label={t('Contact details')}
-            className="mx-auto min-w-0 w-full max-w-[75ch] outline-none space-y-6"
-          >
-            <BackAction className="min-[1200px]:hidden" disabled={saving} onClick={() => select('')}>{t('Back to contacts')}</BackAction>
+          selected ? (
+            <>
+              <div className="flex shrink-0 h-14 md:h-13 items-center justify-between gap-2 border-b border-border/40 px-3 sm:px-5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <button
+                    type="button"
+                    className="icon-action min-[1200px]:hidden"
+                    aria-label={t('Back to contacts')}
+                    disabled={saving}
+                    onClick={() => select('')}
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <Avatar name={label(selected)} avatar={selected.avatar} type={selected.type} size="sm" />
+                  <h2 className="truncate text-sm font-semibold">{label(selected)}</h2>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {!selected.is_manual && (
+                    <Link
+                      className="action-secondary text-xs px-2.5 py-1 inline-flex items-center gap-1.5"
+                      to={`/inbox/${encodeURIComponent(selected.conversation_id)}`}
+                    >
+                      <MessageSquare className="h-3.5 w-3.5" />
+                      <span>{t('Open conversation')}</span>
+                    </Link>
+                  )}
+                  <details className="relative">
+                    <summary
+                      className="icon-action cursor-pointer list-none [&::-webkit-details-marker]:hidden"
+                      aria-label={t('Contact actions')}
+                    >
+                      <MoreHorizontal className="h-4 w-4" />
+                    </summary>
+                    <div className="absolute right-0 top-full z-20 mt-1 min-w-56 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+                      <button
+                        type="button"
+                        className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer"
+                        onClick={() => void copyItemLink('/contacts?contact=' + encodeURIComponent(selected.id))}
+                      >
+                        <Link2 className="h-4 w-4 text-muted-foreground" />
+                        {t('Copy link')}
+                      </button>
+                      <button
+                        type="button"
+                        className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer disabled:opacity-50"
+                        disabled={!archive.loaded}
+                        onClick={() => void archive.archive(selected.id, !archive.isArchived(selected.id))}
+                      >
+                        <Archive className="h-4 w-4 text-muted-foreground" />
+                        {t(archive.isArchived(selected.id) ? 'Restore contact' : 'Archive contact')}
+                      </button>
+                    </div>
+                  </details>
+                </div>
+              </div>
 
-            {selected ? (
-              <article className="space-y-5">
+              <div ref={detailRef} tabIndex={-1} aria-label={t('Contact details')} className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6 outline-none">
+              <article className="mx-auto min-w-0 w-full max-w-[75ch] space-y-5">
                 {/* Bear Note Header: Serene Title & Understated Metadata */}
                 <header className="border-b border-border/40 pb-5">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <h2 className="break-words text-lg sm:text-xl font-semibold tracking-tight text-foreground font-sans">
-                        {label(selected)}
-                      </h2>
-                      {selected.email && (
-                        <p className="break-all text-sm text-muted-foreground">
-                          {selected.email}
-                        </p>
-                      )}
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <Badge
-                          variant="neutral"
-                          className="font-normal text-muted-foreground"
-                          title={t('Source')}
-                        >
-                          {t(source(selected))}
-                        </Badge>
-                        <span className="text-xs text-muted-foreground/60">·</span>
-                        <span className="text-xs text-muted-foreground">
-                          {t('Updated')} {dateLabel(selected.updated_at, language)}
-                        </span>
-                        {!selected.is_manual && (
-                          <>
-                            <span className="text-xs text-muted-foreground/60">·</span>
-                            <Link
-                              className="text-xs text-primary hover:underline inline-flex items-center gap-1"
-                              to={`/inbox/${encodeURIComponent(selected.conversation_id)}`}
-                            >
-                              <MessageSquare className="h-3 w-3" />
-                              <span>{t('Open conversation')}</span>
-                            </Link>
-                          </>
-                        )}
-                      </div>
+                  <div className="min-w-0 space-y-1.5">
+                    {selected.email && (
+                      <p className="break-all text-sm text-muted-foreground">
+                        {selected.email}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Badge
+                        variant="neutral"
+                        className="font-normal text-muted-foreground"
+                        title={t('Source')}
+                      >
+                        {t(source(selected))}
+                      </Badge>
+                      <span className="text-xs text-muted-foreground/60">·</span>
+                      <span className="text-xs text-muted-foreground">
+                        {t('Updated')} {dateLabel(selected.updated_at, language)}
+                      </span>
                     </div>
-
-                    <ItemActions
-                      label={t('Contact details')}
-                      actions={[
-                        {
-                          label: 'Copy link',
-                          run: () =>
-                            copyItemLink(
-                              '/contacts?contact=' + encodeURIComponent(selected.id),
-                            ),
-                        },
-                        {
-                          label: archive.isArchived(selected.id)
-                            ? 'Restore contact'
-                            : 'Archive contact',
-                          disabled: !archive.loaded,
-                          run: () =>
-                            archive.archive(
-                              selected.id,
-                              !archive.isArchived(selected.id),
-                            ),
-                        },
-                      ]}
-                    >
-                      <span />
-                    </ItemActions>
                   </div>
 
                   <details className="mt-3 text-xs text-muted-foreground">
@@ -738,7 +747,10 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                   </section>
                 </div>
               </article>
-            ) : (
+              </div>
+            </>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
               <div className="py-12 text-center">
                 <h2 className="text-base font-semibold">{t('Contact not found')}</h2>
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -748,8 +760,8 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                   {t('View contacts')}
                 </button>
               </div>
-            )}
-          </aside>
+            </div>
+          )
         ) : (
           <aside className="flex h-full flex-col items-center justify-center p-6 text-center text-sm text-muted-foreground max-w-[75ch] mx-auto">
             <div className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-muted/30 text-muted-foreground/60 mb-3">

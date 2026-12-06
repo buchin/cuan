@@ -208,6 +208,16 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	}
 	defer s.inboxSingleFlightRelease("review-queue:" + detail.LatestAttempt.ID)
 
+	// A completed review under the current policy bundle already judged this
+	// exact evidence. Walking the chain from a legacy base key would compare that
+	// historical prompt text against the current digest and mint another review
+	// for work that was already reviewed. Settlement is evidence-based: the
+	// bundle says a verdict exists for the current digest, the ledger proves it
+	// was stored. Only genuinely changed evidence can justify a new review.
+	if recoverSnapshot && s.reviewBundleVerdictCurrent(ctx, detail, requests) && s.inboxReviewVerdictExists(ctx, detail) {
+		return false
+	}
+
 	key := baseKey
 	requestID := delegationMessageID(key)
 	// Reconcile terminal legacy reviews using current snapshots, with deterministic
@@ -238,49 +248,30 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 			if err != nil || previous == nil || previous.AuthorType != "system" || previous.AuthorID != "cuan_work_review" || !strings.Contains(previous.Content, "/tasks/"+detail.ID) {
 				return false
 			}
-			if recoverSnapshot && s.verifierCorrectionContext(ctx, detail) != nil && !strings.Contains(previous.Content, inboxVerifierCorrectionPolicy) {
-				key = baseKey + ":verifier-correction-v6:" + inboxReviewEvidenceDigest(detail)
-				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && legacyReviewProviderFailed(*matched) && !strings.Contains(previous.Content, inboxReviewProviderPolicy) {
-				key = baseKey + ":provider-assessment:" + inboxReviewEvidenceDigest(detail)
-				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && s.needsPublicationAssessmentRefresh(ctx, detail, previous.Content) {
-				key = baseKey + ":publication-assessment:" + inboxReviewEvidenceDigest(detail)
-				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && isReconciliationOperation(detail) && !strings.Contains(previous.Content, inboxOperationalReviewPolicy) {
-				key = baseKey + ":operational-assessment:" + inboxReviewEvidenceDigest(detail)
-				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && inboxReviewNeedsProvenanceRepair(detail) && !strings.Contains(previous.Content, inboxReportProvenancePolicy) {
-				// Re-evaluate a misattributed historical report once. This does not
-				// reset execution limits or replay the previous provider process.
-				key = baseKey + ":report-provenance:" + inboxReviewEvidenceDigest(detail)
-				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && reviewAssessmentMissing(detail) && !strings.Contains(previous.Content, inboxReviewAssessmentPolicy) {
-				// Recover the discarded assessment once, not execution approval
-				// or additional correction budget. The review remains tool-free.
-				key = baseKey + ":assessment:" + inboxReviewEvidenceDigest(detail)
-				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && s.sourceReviewClassificationMissing(ctx, detail) && !strings.Contains(previous.Content, inboxSourceReviewPolicy) {
-				key = baseKey + ":source-assessment:" + inboxReviewEvidenceDigest(detail)
-				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && visualReviewNeedsRefresh(previous.Content, len(s.inboxReviewImages(ctx, detail))) {
-				key = baseKey + ":visual-assessment-v2:" + inboxReviewEvidenceDigest(detail)
-				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && verificationClassificationMissing(detail) && !strings.Contains(previous.Content, inboxVerificationReviewPolicy) {
-				key = baseKey + ":verification-assessment:" + inboxReviewEvidenceDigest(detail)
-				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && !strings.Contains(previous.Content, inboxOwnershipPolicy) {
-				key = baseKey + ":ownership-assessment:" + inboxReviewEvidenceDigest(detail)
-				requestID = delegationMessageID(key)
-			} else if !strings.Contains(previous.Content, "Review evidence digest: ") && recoverSnapshot {
-				// Historical text-only reviews did not reliably apply their decision.
-				// Evaluate the current snapshot once under the tool-free contract.
-				key = baseKey + ":reconcile:" + inboxReviewEvidenceDigest(detail)
+			if recoverSnapshot && !inboxReviewPolicyBundleCurrent(previous.Content) && !s.reviewBundleVerdictCurrent(ctx, detail, requests) {
+				// One release buys one fresh verdict for this evidence. Every
+				// policy-marker repair used to mint its own review, so an
+				// unchanged attempt could be re-judged once per missing marker.
+				key = baseKey + ":policy:" + inboxReviewPolicyBundleID() + ":" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
 			} else if recoverSnapshot && inboxReviewEvidenceChanged(detail, previous.Content) {
 				key = baseKey + ":evidence:" + inboxReviewEvidenceDigest(detail)
 				requestID = delegationMessageID(key)
-			} else if recoverSnapshot && !strings.Contains(key, ":ownership-assessment:") && inboxReviewExecutionSucceeded(detail) && len(task.AcceptanceGaps(&detail.Task)) == 0 && (reviewAssessmentMissing(detail) || detail.Status == task.TaskStatusReview) {
+			} else if recoverSnapshot && visualReviewNeedsRefresh(previous.Content, len(s.inboxReviewImages(ctx, detail))) {
+				// Attachments are evidence, not prompt policy: a late artifact
+				// delivery can change what exists without changing the digest.
+				key = baseKey + ":visual-assessment-v2:" + inboxReviewEvidenceDigest(detail)
+				requestID = delegationMessageID(key)
+			} else if recoverSnapshot && s.needsPublicationAssessmentRefresh(ctx, detail, previous.Content) {
+				key = baseKey + ":publication-assessment:" + inboxReviewEvidenceDigest(detail)
+				requestID = delegationMessageID(key)
+			} else if recoverSnapshot && !strings.Contains(key, ":policy:") && inboxReviewExecutionSucceeded(detail) && len(detailAcceptanceGaps(detail)) == 0 && !s.inboxReviewVerdictExists(ctx, detail) {
+				// A saved assessment already judged this exact evidence digest and
+				// instructions. A task stays in review because it was not accepted,
+				// not because the evidence lacks a verdict: re-running the same review
+				// on identical evidence cannot produce different acceptance and only
+				// burns a provider turn. Production minted four assessments per digest
+				// this way at ~60s intervals. Keep the ladder for a missing verdict.
 				if !strings.Contains(key, ":evaluation:") && !strings.Contains(key, ":evaluation-v2:") && !strings.Contains(key, ":evaluation-v3:") {
 					key = baseKey + ":evaluation:" + inboxReviewEvidenceDigest(detail)
 					requestID = delegationMessageID(key)
@@ -313,7 +304,7 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 				} else {
 					return false
 				}
-			} else if strings.Contains(key, ":verifier-correction-v6:") || strings.Contains(key, ":verifier-correction-v5:") || strings.Contains(key, ":source-assessment:") || strings.Contains(key, ":reconcile:") || strings.Contains(key, ":report-provenance:") || strings.Contains(key, ":assessment:") || strings.Contains(key, ":verification-assessment:") || strings.Contains(key, ":visual-assessment:") || strings.Contains(key, ":operational-assessment:") || strings.Contains(key, ":publication-assessment:") || strings.Contains(key, ":ownership-assessment:") || strings.Contains(key, ":manager:") || strings.Contains(key, ":provider-assessment:") || strings.Contains(key, ":evidence:") || strings.Contains(key, ":evaluation:") || strings.Contains(key, ":evaluation-v2:") || strings.Contains(key, ":evaluation-v3:") {
+			} else if strings.Contains(key, ":policy:") || strings.Contains(key, ":verifier-correction-v6:") || strings.Contains(key, ":verifier-correction-v5:") || strings.Contains(key, ":source-assessment:") || strings.Contains(key, ":reconcile:") || strings.Contains(key, ":report-provenance:") || strings.Contains(key, ":assessment:") || strings.Contains(key, ":verification-assessment:") || strings.Contains(key, ":visual-assessment:") || strings.Contains(key, ":operational-assessment:") || strings.Contains(key, ":publication-assessment:") || strings.Contains(key, ":ownership-assessment:") || strings.Contains(key, ":manager:") || strings.Contains(key, ":provider-assessment:") || strings.Contains(key, ":evidence:") || strings.Contains(key, ":evaluation:") || strings.Contains(key, ":evaluation-v2:") || strings.Contains(key, ":evaluation-v3:") {
 				if strings.HasSuffix(key, ":retry") {
 					if matched.State == "interrupted" && !strings.HasSuffix(key, ":resume") && !strings.Contains(key, ":reconcile:") {
 						key += ":resume"
@@ -351,16 +342,10 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	content := fmt.Sprintf("Review the result for [%s](/tasks/%s).\n\nProject: %s. Current task: %s; execution: %s.\n\nOriginal request and approved scope:\n%s\n\nReported result:\n%s\n\nVerification evidence:\n%s\n\nExecution limitation:\n%s\n\nReview the supplied task snapshot against the request without calling native tools, inspecting files or running commands. A failed attempt or missing verification is not completion. Have the task session inspect its existing workspace, perform checks and correct the concrete gap within the original approval; do not attempt that execution in Inbox. Report the outcome here in the user's language and distinguish reported evidence from checks actually observed. For a fix within approved scope emit a cuan-delegate block with a concrete revision of task_id %s; do not create duplicate work or ask the user to operate tasks. Ask for approval only for new scope. This automated result is not new user authorization.", detail.Title, detail.ID, detail.ProjectID, detail.Status, detail.LatestAttempt.Status, truncateProjectText(project.TaskScopeInstructions(detail.Instructions), 9000), truncateProjectText(reported.Summary, 6000), truncateProjectText(reported.Verification, 6000), truncateProjectText(detail.LatestAttempt.ErrorMessage, 1000), detail.ID)
 	content += fmt.Sprintf("\n\nReport provenance: %s; reported attempt: %s.\n\nHistorical task state (reference only, not current verification):\n%s\n%s\nPrior report from attempt %s:\n%s", reported.Provenance, reported.AttemptID, truncateProjectText(reported.HistoricalSummary, 3000), truncateProjectText(reported.HistoricalVerification, 3000), reported.HistoricalAttemptID, truncateProjectText(reported.HistoricalReport, 3000))
 	content += "\n\nReview evidence digest: " + inboxReviewEvidenceDigest(detail)
-	content += "\n" + inboxReportProvenancePolicy
-	content += "\n" + inboxReviewAssessmentPolicy
-	content += "\n" + inboxVerifierCorrectionPolicy
-	content += "\n" + inboxSourceReviewPolicy
-	content += "\n" + inboxVerificationReviewPolicy
-	content += "\n" + inboxVisualReviewPolicy
-	content += "\n" + inboxOperationalReviewPolicy
-	content += "\n" + inboxPublicationReviewPolicy
-	content += "\n" + inboxOwnershipPolicy
-	content += "\n" + inboxReviewProviderPolicy
+	for _, policy := range inboxReviewPolicies() {
+		content += "\n" + policy
+	}
+	content += "\n" + inboxReviewPolicyBundleMarker()
 	content += taskRecoveryContext(detail)
 	q := db.InboxRequest{OwnerID: origin.OwnerID, AgentID: origin.AgentID, RoomID: targetRoomID, RequestID: requestID, MessageID: delegationMessageID(key + ":input"), ReplyID: delegationMessageID(key + ":reply"), PayloadHash: requestID, State: "queued", CreatedAt: now, Deadline: now.Add(10 * time.Minute)}
 	message := &db.ProjectMessage{ID: q.MessageID, RoomID: q.RoomID, AuthorType: "system", AuthorID: "cuan_work_review", AuthorName: "Cuan", Content: content, CreatedAt: now, UpdatedAt: now}

@@ -14,17 +14,18 @@ func inboxReviewInstruction(snapshot string) string {
 		return inboxReviewEvaluationInstruction
 	}
 	optional := map[string]string{
-		"native_release_failure contains":           "native_release_failure",
-		"native_visual_verification, when present,": "native_visual_verification",
-		"verification_context, when present,":       "verification_context",
-		"native_preparation_history contains":       "native_preparation_history",
-		"account_outcome_context.original_scope=":   "account_outcome_context",
-		"A publication_context with required=false": "publication_context",
-		"Source and release identity:":              "publication_context",
-		"running_project_release identifies":        "running_project_release",
-		"github_connection_observation is":          "github_connection_observation",
-		"live_result_context, when present,":        "live_result_context",
-		"failed_repository_observation is":          "failed_repository_observation",
+		"native_release_failure contains":                 "native_release_failure",
+		"native_visual_verification, when present,":       "native_visual_verification",
+		"verification_context, when present,":             "verification_context",
+		"native_preparation_history contains":             "native_preparation_history",
+		"account_outcome_context.original_scope=":         "account_outcome_context",
+		"A publication_context with required=false":       "publication_context",
+		"Source and release identity:":                    "publication_context",
+		"running_project_release identifies":              "running_project_release",
+		"github_connection_observation is":                "github_connection_observation",
+		"live_result_context, when present,":              "live_result_context",
+		"failed_repository_observation is":                "failed_repository_observation",
+		"coordinator_publication_criteria, when present,": "coordinator_publication_criteria",
 	}
 	paragraphs := strings.Split(inboxReviewEvaluationInstruction, "\n\n")
 	kept := make([]string, 0, len(paragraphs))

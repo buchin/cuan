@@ -1392,10 +1392,23 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 	}
 
 	if !isBuilding {
-		go s.runProjectDeploymentPipeline(depID, proj.ID, repoDir, proj, branch, commitSHA)
+		s.startDeployPipeline(func() {
+			s.runProjectDeploymentPipeline(depID, proj.ID, repoDir, proj, branch, commitSHA)
+		})
 	}
 
 	return dep, true, nil
+}
+
+// startDeployPipeline runs one deployment pipeline. Production starts it in the
+// background so enqueue stays fast; tests inject an inline starter so the work
+// cannot outlive the fixture whose repository it operates on.
+func (s *Server) startDeployPipeline(run func()) {
+	if s.deployPipelineStarter != nil {
+		s.deployPipelineStarter(run)
+		return
+	}
+	go run()
 }
 
 // processNextQueuedDeployment claims and begins the next queued deployment job in the project's lane.
@@ -1423,7 +1436,9 @@ func (s *Server) processNextQueuedDeployment(projectID, repoDir string, proj *pr
 	}
 	_ = s.projectDeploymentRepo.Update(ctx, next)
 
-	go s.runProjectDeploymentPipeline(next.ID, projectID, repoDir, proj, next.Branch, next.CommitSHA)
+	s.startDeployPipeline(func() {
+		s.runProjectDeploymentPipeline(next.ID, projectID, repoDir, proj, next.Branch, next.CommitSHA)
+	})
 }
 
 type deployBuildOutputWriter struct {
@@ -1608,24 +1623,31 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		cleanCmd.Dir = repoDir
 		_, _ = cleanCmd.CombinedOutput()
 
-		// Update commit info from HEAD
-		revParseCmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD")
-		revParseCmd.Dir = repoDir
-		if currentHead, err := revParseCmd.Output(); err == nil {
-			actualSHA := strings.TrimSpace(string(currentHead))
-			if actualSHA != "" {
-				dep.CommitSHA = actualSHA
-				if len(actualSHA) >= 7 {
-					dep.ShortSHA = actualSHA[:7]
+		// Reflect what was actually checked out — but only after a successful
+		// checkout. A failed reset leaves the worktree on its previous commit, and
+		// adopting that HEAD as the deployment's identity hides the failure from
+		// the commit-keyed dedupe and retry budget: the watcher sees the real head
+		// with "no deployment" and enqueues it again on every pass. One credential
+		// failure produced five identical deployments in fourteen minutes that way.
+		if checkoutSuccess {
+			revParseCmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD")
+			revParseCmd.Dir = repoDir
+			if currentHead, err := revParseCmd.Output(); err == nil {
+				actualSHA := strings.TrimSpace(string(currentHead))
+				if actualSHA != "" {
+					dep.CommitSHA = actualSHA
+					if len(actualSHA) >= 7 {
+						dep.ShortSHA = actualSHA[:7]
+					}
 				}
 			}
-		}
 
-		// Get commit message
-		logCmd := exec.CommandContext(ctx, "git", "log", "-1", "--format=%s")
-		logCmd.Dir = repoDir
-		if msg, err := logCmd.Output(); err == nil && strings.TrimSpace(string(msg)) != "" {
-			dep.CommitMessage = strings.TrimSpace(string(msg))
+			// Get commit message
+			logCmd := exec.CommandContext(ctx, "git", "log", "-1", "--format=%s")
+			logCmd.Dir = repoDir
+			if msg, err := logCmd.Output(); err == nil && strings.TrimSpace(string(msg)) != "" {
+				dep.CommitMessage = strings.TrimSpace(string(msg))
+			}
 		}
 	} else if repoDir != "" {
 		checkoutLog.WriteString(fmt.Sprintf("Using existing workspace directory at %s\n", repoDir))
