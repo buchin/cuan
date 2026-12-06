@@ -77,3 +77,21 @@ func TestParseProviderQuotaResetDuration(t *testing.T) {
 		})
 	}
 }
+
+func TestQuotaBacksOffAccount(t *testing.T) {
+	cases := []struct {
+		d    time.Duration
+		want bool
+	}{
+		{0, false},
+		{5 * time.Minute, false},
+		{29 * time.Minute, false},
+		{30 * time.Minute, true},
+		{35 * time.Hour, true},
+	}
+	for _, c := range cases {
+		if got := QuotaBacksOffAccount(c.d); got != c.want {
+			t.Errorf("QuotaBacksOffAccount(%s) = %v, want %v", c.d, got, c.want)
+		}
+	}
+}
