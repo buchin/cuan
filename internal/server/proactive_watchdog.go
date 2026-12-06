@@ -786,7 +786,12 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 		}
 	}
 
-	alertMsg := fmt.Sprintf("Halo, kapasitas penyimpanan server mulai menipis (penggunaan ruang disk mencapai %.1f%%, tersisa %s). Agar sistem tetap berjalan optimal dan terhindar dari kendala layanan, disarankan untuk menjalankan pembersihan berkala terhadap file cache dan arsip sementara.\n\n```cuan-approval\n{\"title\":\"Optimasi & Pembersihan Ruang Penyimpanan\",\"description\":\"Menjalankan pembersihan otomatis terhadap cache build compiler, artefak sementara, dan file log usang untuk memulihkan kapasitas disk server.\",\"project_id\":\"%s\",\"required_stages\":[\"implement\"]}\n```",
+	// Reclaiming host cache is an operational action, not a repository change.
+	// Declaring "implement" here classified it as code work, so every storage
+	// cleanup held the project's exclusive git lane and queued behind unrelated
+	// development. An explicit ops lane keeps it off the code lane and out of a
+	// task checkout while still requiring owner approval.
+	alertMsg := fmt.Sprintf("Halo, kapasitas penyimpanan server mulai menipis (penggunaan ruang disk mencapai %.1f%%, tersisa %s). Agar sistem tetap berjalan optimal dan terhindar dari kendala layanan, disarankan untuk menjalankan pembersihan berkala terhadap file cache dan arsip sementara.\n\n```cuan-approval\n{\"title\":\"Optimasi & Pembersihan Ruang Penyimpanan\",\"description\":\"Menjalankan pembersihan otomatis terhadap cache build compiler, artefak sementara, dan file log usang untuk memulihkan kapasitas disk server.\",\"project_id\":\"%s\",\"execution_category\":\"ops\",\"required_stages\":[]}\n```",
 		telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes), projID)
 
 	msg := &db.ProjectMessage{

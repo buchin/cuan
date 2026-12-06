@@ -93,6 +93,20 @@ func TestProactiveWatchdogStorageAlertProposal(t *testing.T) {
 	if !strings.Contains(messages[0].Content, "Optimasi & Pembersihan Ruang Penyimpanan") {
 		t.Errorf("expected proposal title in content, got: %s", messages[0].Content)
 	}
+	// Disk reclamation is host operations, never a repository change. The card
+	// must select the ops lane directly: a plan that only implies work through
+	// required_stages is inferred as code and then holds the project's exclusive
+	// git lane, so every cleanup queues behind unrelated development.
+	plan := parseInboxApprovalPlan(messages[0].Content)
+	if plan == nil {
+		t.Fatalf("expected the storage alert card to parse as an executable plan, got: %s", messages[0].Content)
+	}
+	if plan.ExecutionCategory != task.ExecutionCategoryOps {
+		t.Fatalf("storage cleanup card must select the ops lane, got %q", plan.ExecutionCategory)
+	}
+	if len(plan.RequiredStages) != 0 {
+		t.Fatalf("storage cleanup card must not declare implementation stages, got %v", plan.RequiredStages)
+	}
 
 	// 3. Deduplication: second run immediately should NOT create duplicate message
 	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 94.0, DiskFreeBytes: 512 * 1024 * 1024})
