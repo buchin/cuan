@@ -1813,3 +1813,34 @@ func TestAutoResolveClosesConversationWithUnsuccessfulTask(t *testing.T) {
 		t.Fatal("a queued attempt must keep the conversation open")
 	}
 }
+
+// A room with old tasks but an unanswered owner/customer message must never be
+// auto-resolved: it would hide the message that still needs a reply.
+func TestAutoResolveKeepsUnansweredOwnerMessageWithTasks(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	taskStore := task.NewMemoryStore()
+	srv := &Server{taskSvc: task.NewService(taskStore, nil), projectStudioRepo: repo}
+
+	oldTime := time.Now().UTC().Add(-26 * time.Hour)
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_unanswered", Title: "Customer question"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	unanswered := &db.ProjectMessage{ID: db.GenerateUUID(), RoomID: room.ID, AuthorType: "user", AuthorName: "Owner", Content: "Tolong cek ini dong", CreatedAt: oldTime, UpdatedAt: oldTime}
+	if err := repo.CreateMessage(ctx, unanswered); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskStore.CreateTask(ctx, &task.Task{ID: "task_unanswered", ProjectID: "proj_unanswered", SourceRoomID: room.ID, Title: "Old task", Status: task.TaskStatusDone, CreatedAt: oldTime.Add(-time.Hour), UpdatedAt: oldTime}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.autoResolveCompletedConversations(ctx)
+	got, err := repo.GetRoomByID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ResolvedAt != nil {
+		t.Fatal("an unanswered owner message must keep the conversation open")
+	}
+}

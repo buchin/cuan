@@ -862,6 +862,15 @@ func (s *Server) autoResolveCompletedConversations(ctx context.Context) {
 			continue
 		}
 
+		// An owner or customer message that has not been answered must never
+		// be auto-resolved, whether or not the room has tasks: resolving it
+		// would hide the message that still needs a reply. This check used to
+		// exist only on the task-free path, so a room with old tasks could be
+		// closed while its last message was an unanswered customer question.
+		if latestMsg.AuthorType != "agent" && latestMsg.AuthorType != "system" {
+			continue
+		}
+
 		// Ensure there are no active, running, queued, or blocked tasks/launches/requests
 		blocker, err := s.conversationResolutionBlocker(ctx, room.ID)
 		if err != nil {
