@@ -139,6 +139,8 @@ func (s *Server) inboxReviewedTask(ctx context.Context, q db.InboxRequest) *task
 		}
 		for _, digest := range inboxReviewEvidenceDigests(d) {
 			baseSuffixes := []string{
+				":policy:" + inboxReviewPolicyBundleID() + ":" + digest,
+				":policy:" + inboxReviewPolicyBundleID() + ":" + digest + ":retry",
 				":owner-resume:" + digest,
 				":verifier-correction-v6:" + digest,
 				":verifier-correction-v6:" + digest + ":retry",

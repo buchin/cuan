@@ -108,7 +108,7 @@ func TestLegacyAssessmentRecoveryIsBoundedAndNeverExecutesWork(t *testing.T) {
 		s.queueInboxTaskReview(ctx, d)
 	}
 	reviews := reviewRequests(t, s, d.SourceRoomID)
-	expected := delegationMessageID(key + ":assessment:" + inboxReviewEvidenceDigest(d))
+	expected := delegationMessageID(key + ":policy:" + inboxReviewPolicyBundleID() + ":" + inboxReviewEvidenceDigest(d))
 	count := 0
 	for _, q := range reviews {
 		if q.RequestID == expected {
@@ -122,7 +122,7 @@ func TestLegacyAssessmentRecoveryIsBoundedAndNeverExecutesWork(t *testing.T) {
 		}
 	}
 	if count != 1 {
-		t.Fatal("assessment repair not queued exactly once", count)
+		t.Fatal("policy-contract refresh not queued exactly once", count)
 	}
 	after, _ := s.taskSvc.GetTaskDetail(ctx, d.ID)
 	if len(after.Attempts) != 1 {
@@ -218,7 +218,7 @@ func TestSettledAssessmentOfFailedAttemptDoesNotMintAnotherReview(t *testing.T) 
 	// markers, so only a genuinely new verdict could justify another review.
 	key := "task-review:" + failed.ID
 	requestID := delegationMessageID(key)
-	if _, _, err := repo.AcceptInboxRequest(ctx, db.InboxRequest{OwnerID: q.OwnerID, AgentID: q.AgentID, RoomID: q.RoomID, RequestID: requestID, MessageID: delegationMessageID(key + ":input"), ReplyID: delegationMessageID(key + ":reply"), PayloadHash: requestID, State: "queued", CreatedAt: failedAt, Deadline: failedAt.Add(time.Hour)}, &db.ProjectMessage{ID: delegationMessageID(key + ":input"), RoomID: q.RoomID, AuthorType: "system", AuthorID: "cuan_work_review", Content: inboxOwnershipPolicy + "\nReview the current result [Task](/tasks/" + current.ID + ").\nReview evidence digest: " + inboxReviewEvidenceDigest(current), CreatedAt: failedAt}); err != nil {
+	if _, _, err := repo.AcceptInboxRequest(ctx, db.InboxRequest{OwnerID: q.OwnerID, AgentID: q.AgentID, RoomID: q.RoomID, RequestID: requestID, MessageID: delegationMessageID(key + ":input"), ReplyID: delegationMessageID(key + ":reply"), PayloadHash: requestID, State: "queued", CreatedAt: failedAt, Deadline: failedAt.Add(time.Hour)}, &db.ProjectMessage{ID: delegationMessageID(key + ":input"), RoomID: q.RoomID, AuthorType: "system", AuthorID: "cuan_work_review", Content: currentReviewContent(current.ID, current), CreatedAt: failedAt}); err != nil {
 		t.Fatal(err)
 	}
 	row := db.InboxRequest{OwnerID: q.OwnerID, AgentID: q.AgentID, RoomID: q.RoomID, RequestID: requestID, MessageID: delegationMessageID(key + ":input"), ReplyID: delegationMessageID(key + ":reply"), PayloadHash: requestID, State: "completed", CreatedAt: failedAt, Deadline: failedAt.Add(time.Hour)}
@@ -233,4 +233,92 @@ func TestSettledAssessmentOfFailedAttemptDoesNotMintAnotherReview(t *testing.T) 
 	if after := len(reviewRequests(t, s, q.RoomID)); after != before {
 		t.Fatalf("identical failed-attempt evidence minted %d new reviews", after-before)
 	}
+}
+
+// A review can finish while another trigger already holds a detail snapshot
+// from before that verdict was stored. The snapshot cannot prove absence of a
+// verdict, so the ladder must consult the durable ledger instead of asking the
+// model again about identical evidence (production minted three assessments of
+// digest 3c17d3f1 for one stalled attempt this way, then exhausted the ladder).
+func TestStaleSnapshotCannotMintAnotherReviewAfterVerdictSaved(t *testing.T) {
+	s, d, q := stalledReviewFixture(t, "completed")
+	ctx := context.Background()
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+
+	// Judge a later attempt, so its review key is fresh and the fixture's older
+	// completed review cannot mask what this test exercises.
+	attemptedAt := time.Now().UTC()
+	attempt := &task.TaskAttempt{ID: "stale-latest-attempt", TaskID: d.ID, RunnerID: "fixture", AgentName: d.AssignedAgent, Status: task.AttemptStatusFailed, ExitCode: new(int), ErrorMessage: "Project verification failed", CreatedAt: attemptedAt}
+	if err := s.taskSvc.Store().CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "stale-report", TaskID: d.ID, AttemptID: &attempt.ID, ActivityType: "agent_report", Author: d.AssignedAgent, NewStatus: task.TaskStatusBlocked, Message: "Implementation completed; native project checks failed.", CreatedAt: attemptedAt}); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.ExecutionCategory = task.ExecutionCategoryReadOnly
+	if err := s.taskSvc.Store().UpdateTask(ctx, &stale.Task); err != nil {
+		t.Fatal(err)
+	}
+	stale, err = s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stale.LatestAttempt.ID != attempt.ID {
+		t.Fatalf("fixture must judge the newest attempt, got %s", stale.LatestAttempt.ID)
+	}
+	snapshot := *stale
+	snapshot.Activities = append([]*task.TaskActivity(nil), stale.Activities...)
+	if _, found := reviewAssessment(&snapshot, ""); found {
+		t.Fatal("fixture snapshot must predate the saved verdict")
+	}
+	if _, err := s.saveReviewAssessment(ctx, stale, q, inboxReviewEvaluation{
+		Decision:      "revise",
+		Finding:       "The recorded result still needs a correction.",
+		Explanation:   "Keep the approved scope; correct the named gap.",
+		RemainingWork: "implementation",
+		Revision:      "Correct the named gap and report observed output.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := reviewAssessment(&snapshot, ""); found {
+		t.Fatal("the stale snapshot must not observe the verdict saved afterwards")
+	}
+	if !s.inboxReviewVerdictExists(ctx, &snapshot) {
+		t.Fatal("the durable ledger must settle evidence that already has a verdict")
+	}
+
+	// The completed review of this evidence already ran under the current
+	// contract, so only the settlement decision could justify another review.
+	key := "task-review:" + attempt.ID
+	requestID := delegationMessageID(key)
+	if _, _, err := repo.AcceptInboxRequest(ctx, db.InboxRequest{OwnerID: q.OwnerID, AgentID: q.AgentID, RoomID: q.RoomID, RequestID: requestID, MessageID: delegationMessageID(key + ":input"), ReplyID: delegationMessageID(key + ":reply"), PayloadHash: requestID, State: "queued", CreatedAt: attemptedAt, Deadline: attemptedAt.Add(time.Hour)}, &db.ProjectMessage{ID: delegationMessageID(key + ":input"), RoomID: q.RoomID, AuthorType: "system", AuthorID: "cuan_work_review", Content: currentReviewContent(stale.ID, stale), CreatedAt: attemptedAt}); err != nil {
+		t.Fatal(err)
+	}
+	row := db.InboxRequest{OwnerID: q.OwnerID, AgentID: q.AgentID, RoomID: q.RoomID, RequestID: requestID, MessageID: delegationMessageID(key + ":input"), ReplyID: delegationMessageID(key + ":reply"), PayloadHash: requestID, State: "completed", CreatedAt: attemptedAt, Deadline: attemptedAt.Add(time.Hour)}
+	if err := repo.FinishInboxRequest(ctx, row, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	before := len(reviewRequests(t, s, q.RoomID))
+	for i := 0; i < 3; i++ {
+		s.queueInboxTaskReview(ctx, &snapshot)
+	}
+	if after := len(reviewRequests(t, s, q.RoomID)); after != before {
+		t.Fatalf("a stale snapshot minted %d duplicate review(s) after a verdict was saved", after-before)
+	}
+}
+
+// currentReviewContent mirrors what queueInboxTaskReview writes today: the
+// evidence digest plus the whole policy bundle. A review without the bundle is
+// a legacy contract and legitimately earns one refresh.
+func currentReviewContent(taskID string, d *task.TaskDetailResponse) string {
+	content := "Review the result for [Task](/tasks/" + taskID + ").\nReview evidence digest: " + inboxReviewEvidenceDigest(d) + "\n" + inboxReviewPolicyBundleMarker()
+	for _, policy := range inboxReviewPolicies() {
+		content += "\n" + policy
+	}
+	return content
 }

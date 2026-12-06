@@ -234,14 +234,15 @@ func TestReviewChainAdvancesDownCompletedDerivedReviews(t *testing.T) {
 	ctx := context.Background()
 	repo := s.projectStudioRepo.(db.InboxRequestRepository)
 
-	// Step 1: Base review is completed without ownership policy -> queues :ownership-assessment:
+	// Step 1: the base review predates the current policy bundle -> exactly one
+	// migration review is queued for this evidence.
 	s.queueInboxTaskReview(ctx, d)
 	rows := reviewRequests(t, s, old.RoomID)
 	if len(rows) != 2 {
 		t.Fatalf("expected 2 review requests, got %d", len(rows))
 	}
 
-	// Complete the derived ownership-assessment review
+	// Complete the derived migration review with its verdict.
 	var derived *db.InboxRequest
 	for i := range rows {
 		if rows[i].RequestID != old.RequestID {
@@ -251,6 +252,15 @@ func TestReviewChainAdvancesDownCompletedDerivedReviews(t *testing.T) {
 	}
 	if derived == nil {
 		t.Fatal("derived review not found")
+	}
+	if _, err := s.saveReviewAssessment(ctx, d, *derived, inboxReviewEvaluation{
+		Decision:      "revise",
+		Finding:       "The recorded result still needs a correction.",
+		Explanation:   "Keep the approved scope; correct the named gap.",
+		RemainingWork: "implementation",
+		Revision:      "Correct the named gap and report observed output.",
+	}); err != nil {
+		t.Fatal(err)
 	}
 	derived.State = "completed"
 	if err := repo.FinishInboxRequest(ctx, *derived, nil); err != nil {
@@ -264,7 +274,8 @@ func TestReviewChainAdvancesDownCompletedDerivedReviews(t *testing.T) {
 		t.Fatalf("expected still 2 review requests, got %d", len(rows2))
 	}
 
-	// Step 3: Evidence changes -> chain loop must traverse completed base & ownership reviews and queue :evidence:
+	// Step 3: Evidence changes -> the chain loop must traverse the completed base
+	// and migration reviews and queue one :evidence: review for the new digest.
 	d.CompleteNote += "; updated test evidence note"
 	s.queueInboxTaskReview(ctx, d)
 	rows3 := reviewRequests(t, s, old.RoomID)
@@ -283,8 +294,9 @@ func TestQueueInboxTaskReview_ChainedEvaluationV2(t *testing.T) {
 	if err != nil || oldMsg == nil {
 		t.Fatal("failed to get old message")
 	}
-	digest := inboxReviewEvidenceDigest(d)
-	oldMsg.Content = "Review the result for [" + d.Title + "](/tasks/" + d.ID + ").\nReview evidence digest: " + digest + "\n" + inboxOwnershipPolicy
+	// The seeded review already ran under the current policy bundle, so the
+	// ladder — not a contract migration — is what this test exercises.
+	oldMsg.Content = currentReviewContent(d.ID, d)
 	if err := s.projectStudioRepo.UpdateMessage(ctx, oldMsg); err != nil {
 		t.Fatal(err)
 	}
@@ -474,9 +486,11 @@ func TestQueueInboxTaskReviewBreaksPolicyHeaderCycle(t *testing.T) {
 		}
 	}
 
-	// Simulate historical review chain where :ownership-assessment: lacks v7 publication
-	// policy and :publication-assessment: lacks ownership policy, which previously
-	// alternated across all 30 steps on every inbox delivery scan.
+	// Simulate a historical review chain where :ownership-assessment: lacks the v7
+	// publication policy and :publication-assessment: lacks the ownership policy.
+	// Reading each marker in turn used to alternate between those two keys across
+	// all 30 steps on every delivery scan. The policy bundle migrates the chain
+	// with exactly one review and then stops.
 	ownershipKey := baseKey + ":ownership-assessment:" + digest
 	pubKey := baseKey + ":publication-assessment:" + digest
 	headerBase := "Review [/tasks/" + d.ID + "]\nReview evidence digest: " + digest + "\n" +
@@ -484,8 +498,37 @@ func TestQueueInboxTaskReviewBreaksPolicyHeaderCycle(t *testing.T) {
 	seedCompleted(ownershipKey, headerBase+"\n"+inboxOwnershipPolicy)
 	seedCompleted(pubKey, headerBase+"\n"+inboxPublicationReviewPolicy)
 
+	if !s.queueInboxTaskReview(ctx, d) {
+		t.Fatal("expected one policy-bundle migration review for the historical chain")
+	}
+	migrationKey := baseKey + ":policy:" + inboxReviewPolicyBundleID() + ":" + digest
+	var migration *db.InboxRequest
+	for _, row := range reviewRequests(t, s, origin.RoomID) {
+		if row.RequestID == delegationMessageID(migrationKey) {
+			copied := row
+			migration = &copied
+		}
+	}
+	if migration == nil || migration.State != "queued" {
+		t.Fatalf("missing bound migration review: %+v", migration)
+	}
+	if bound := s.inboxReviewedTask(ctx, *migration); bound == nil || bound.ID != d.ID {
+		t.Fatal("migration review lost canonical task binding")
+	}
+	if _, err := s.saveReviewAssessment(ctx, d, *migration, inboxReviewEvaluation{
+		Decision:      "revise",
+		Finding:       "The recorded result still needs a correction.",
+		Explanation:   "Keep the approved scope; correct the named gap.",
+		RemainingWork: "implementation",
+		Revision:      "Correct the named gap and report observed output.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	migration.State = "completed"
+	if err := repo.FinishInboxRequest(ctx, *migration, nil); err != nil {
+		t.Fatal(err)
+	}
 	if s.queueInboxTaskReview(ctx, d) {
-		t.Fatal("expected visited-key guard to break historical policy cycle")
+		t.Fatal("a completed policy migration must not queue another review")
 	}
 }
-
