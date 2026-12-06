@@ -37,6 +37,21 @@ export interface LiveTaskSession {
   agent_id: string
   started_at: string
 }
+export interface ActiveTerminalSession {
+  id: string
+  task_id: string
+  attempt_id?: string
+  session_key?: string
+  title?: string
+  project_id?: string
+  project_name?: string
+  agent_name?: string
+  status?: string
+  is_dedicated?: boolean
+  subscribers?: number
+  created_at?: string
+  last_activity?: string
+}
 export interface RunTaskResult {
   status: string
   session_id?: string
@@ -162,6 +177,12 @@ export const tasksApi = {
     history: { session_id: string; attempt_id?: string; status: string }[]
     live_session: LiveTaskSession | null
   }> => apiFetch(path(id) + '/run-agent/history'),
+  activeTerminals: async (): Promise<ActiveTerminalSession[]> => {
+    const res = await apiFetch<{ sessions?: ActiveTerminalSession[]; count?: number }>(
+      '/api/v1/terminal/sessions',
+    )
+    return Array.isArray(res.sessions) ? res.sessions : []
+  },
   logs: (
     id: string,
     attemptId: string,

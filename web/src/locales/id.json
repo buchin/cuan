@@ -2425,5 +2425,8 @@
   "Used only when the preferred model is unavailable.": "Dipakai hanya saat model pilihan tidak tersedia.",
   "Pakai model cadangan di bawah saat model pilihan kena batas. Pilih modelnya dulu.": "Pakai model cadangan di bawah saat model pilihan kena batas. Pilih modelnya dulu.",
   "All projects": "Semua project",
-  "Filter by project": "Filter berdasarkan project"
+  "Filter by project": "Filter berdasarkan project",
+  "Switch active terminal": "Pindah terminal aktif",
+  "Active terminals": "Terminal aktif",
+  "Project terminal": "Terminal project"
 }
