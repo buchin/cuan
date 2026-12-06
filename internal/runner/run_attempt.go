@@ -164,11 +164,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("Workspace terisolasi siap di '%s' pada branch '%s'.", ws.Path, ws.BranchName))
 		}
 	} else if lane != task.ExecutionCategoryCode {
-		if claim.WorkingDir != "" {
-			workingDir = claim.WorkingDir
-		} else if t.ProjectID != "" {
-			workingDir = filepath.Join("data", "projects", t.ProjectID)
-		}
+		workingDir, err = operationalWorkingDir(r.cfg.ProjectsDir, claim, t.ProjectID)
 		// A read-only task must prove the repository did not change, but a shared
 		// operational checkout is written by other actors (dependency installs,
 		// builds, concurrent tasks). Fingerprinting that directory fails for
