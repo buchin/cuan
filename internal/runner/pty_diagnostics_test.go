@@ -70,11 +70,12 @@ func TestPTYDiagnosticsDetectsQuotaSplitAcrossFrames(t *testing.T) {
 		"high traffic right now",
 		"UNAVAILABLE (code 503)",
 		"reached your 5-hour usage limit",
+		"reached your weekly usage limit",
 	} {
 		for split := 1; split < len(signal); split++ {
 			var c ptyDiagnosticCollector
 			if _, hit := c.Feed([]byte(signal[:split])); hit != "" {
-				t.Fatal("detected incomplete quota signal")
+				t.Fatalf("detected incomplete quota signal %q at split %d", signal, split)
 			}
 			if _, hit := c.Feed([]byte(signal[split:])); !strings.Contains(hit, signal) {
 				t.Fatalf("missed quota split %d for %q", split, signal)

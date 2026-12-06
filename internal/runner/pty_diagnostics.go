@@ -17,6 +17,13 @@ const maxPTYQuotaOverlap = 256
 
 var ptyCursorUp = regexp.MustCompile("\x1b\\[[0-9]*A")
 
+// quotaLimitPattern matches the many wordings providers use for a usage
+// limit: "reached your usage limit", "reached your weekly usage limit",
+// "reached your 5-hour usage limit", "You've reached your plan limit".
+// Matching the shape instead of exact sentences means a new plan name
+// ("weekly", "monthly", "daily") is still recognized.
+var quotaLimitPattern = regexp.MustCompile(`(?i)(reached|hit|exceeded)[^.\n]{0,40}(usage|quota|rate)[^.\n]{0,20}limit|usage limit reached|quota (exceeded|reached)`)
+
 // PTY transport frames are arbitrary bytes, not complete lines. This collector
 // only affects persisted diagnostic logs; terminal viewers receive original bytes.
 type ptyDiagnosticCollector struct {
@@ -97,13 +104,26 @@ func (c *ptyDiagnosticCollector) Feed(chunk []byte) ([]string, string) {
 		"capacity available for model",
 		"high traffic right now",
 		"UNAVAILABLE (code 503)",
-		"reached your 5-hour usage limit",
-		"reached your usage limit",
-		"5-hour usage limit",
 	} {
 		if strings.Contains(probe, signal) {
 			quota = probe
 			break
+		}
+	}
+	if quota == "" {
+		// The window keeps a fragment of the previous frame, so the matched
+		// substring can include leading ANSI/spinner noise. Report the
+		// sentence around the match instead of the whole window.
+		if loc := quotaLimitPattern.FindStringIndex(probe); loc != nil {
+			start := loc[0]
+			for start > 0 && probe[start-1] != '\n' && probe[start-1] != '.' {
+				start--
+			}
+			end := loc[1]
+			for end < len(probe) && probe[end] != '\n' && probe[end] != '.' {
+				end++
+			}
+			quota = strings.TrimSpace(probe[start:end])
 		}
 	}
 	var out []string
