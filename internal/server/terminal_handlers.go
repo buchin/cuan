@@ -1865,6 +1865,10 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				}
 				if inspectionErr != nil {
 					code, status := "inspection_unavailable", http.StatusConflict
+					if errors.Is(inspectionErr, cuangit.ErrVerificationTargetLacksSource) {
+						// No snapshot can ever contain this source/target pair.
+						code = "inspection_snapshot_unavailable"
+					}
 					if errors.Is(inspectionErr, cuangit.ErrRepositoryDownloadUnavailable) || errors.Is(inspectionErr, context.DeadlineExceeded) || errors.Is(inspectionErr, context.Canceled) {
 						code, status = "repository_preparing", http.StatusServiceUnavailable
 					}

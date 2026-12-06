@@ -123,7 +123,7 @@ func (s *Server) liveInspectionPlanDiagnostic(ctx context.Context, d *task.TaskD
 				switch admission.SafeError {
 				case staleInspectionLaunchReason:
 					diagnostic.ExistingAdmissionStopCode = "stale_inspection"
-				case task.InspectionPublicationPreparationError:
+				case task.InspectionPublicationPreparationError, task.InspectionSnapshotPreparationError, task.InspectionLegacySnapshotPreparationError:
 					diagnostic.ExistingAdmissionStopCode = "snapshot_preparation"
 				case task.InspectionScopePreparationError:
 					diagnostic.ExistingAdmissionStopCode = "inspection_scope"

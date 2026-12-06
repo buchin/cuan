@@ -265,6 +265,16 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	return text
 }
 
+// queuedLaunchPreparationStop maps a runner refusal that reserved no attempt
+// onto the durable preparation contract. The repository error itself is not a
+// user-facing reason; recovery re-parses, re-validates and may prepare once.
+func queuedLaunchPreparationStop(code string) (state, reason string, ok bool) {
+	if code == "inspection_snapshot_unavailable" {
+		return "stopped", task.InspectionSnapshotPreparationError, true
+	}
+	return "", "", false
+}
+
 func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch, background bool) string {
 	link := "\n\n[View work](/tasks/" + job.TaskID + ")"
 	finish := func(state, reason string) string {
@@ -444,6 +454,15 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 			}
 			json.Unmarshal(altResp.body.Bytes(), &problem)
 		}
+	}
+	if state, reason, ok := queuedLaunchPreparationStop(problem.Code); ok {
+		// The exact-commit snapshot cannot contain this source/target pair, so
+		// no attempt was reserved. Preserve the durable inspection intent under
+		// a recognized preparation failure: recovery revalidates containment,
+		// release, scope and authorization, and refuses to chain once a
+		// replacement was prepared. The raw repository error is never the
+		// user-facing reason.
+		return finish(state, reason)
 	}
 	if problem.Code == "execution_storage" || problem.Code == "provider_capacity" || problem.Code == "provider_unavailable" || problem.Code == "provider_vision_unsupported" || problem.Code == "repository_preparing" || problem.Code == "project_concurrency_busy" {
 		if job.Checks >= 10 && problem.Code != "execution_storage" && problem.Code != "provider_capacity" && problem.Code != "provider_unavailable" && problem.Code != "project_concurrency_busy" && problem.Code != "repository_preparing" {

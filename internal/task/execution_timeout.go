@@ -23,6 +23,12 @@ const (
 	DefaultMaxAdaptiveExecutionTimeout = 180 * time.Minute
 )
 
+// DefaultVerificationTimeout caps a read-only verification attempt. The runner
+// honors CUAN_VERIFICATION_TIMEOUT as an explicit override; this value is the
+// shared default so callers and tests do not invent a lower ceiling than the
+// one execution actually grants.
+const DefaultVerificationTimeout = 45 * time.Minute
+
 // DefaultProgressIdleTimeout is how long a task may run without producing new
 // output before it is treated as stalled. Wall-clock duration answers "how long
 // has this run?" but not "is it still working?", and production evidence showed

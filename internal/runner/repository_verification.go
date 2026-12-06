@@ -302,5 +302,5 @@ func verificationBudget() time.Duration {
 			return parsed
 		}
 	}
-	return 45 * time.Minute
+	return task.DefaultVerificationTimeout
 }

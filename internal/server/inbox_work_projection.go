@@ -62,7 +62,7 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 			for _, l := range refs {
 				launchMessages[delegationMessageID(l.RequestID+":notice")] = l.TaskID
 				obsolete := continuing[l.TaskID] || latest[l.TaskID].Status == task.TaskStatusDone
-				internalRecovery := l.SafeError == staleInspectionLaunchReason || l.SafeError == supersededRecoveryLaunchReason || l.SafeError == task.InspectionPublicationPreparationError
+				internalRecovery := l.SafeError == staleInspectionLaunchReason || l.SafeError == supersededRecoveryLaunchReason || task.IsInspectionPreparationStop(l.State, l.SafeError)
 				if l.State == "started" || l.State == "stopped" && internalRecovery && obsolete {
 					launchMessages[delegationMessageID("launch-outcome:"+l.ID+":"+l.State)] = l.TaskID
 				}

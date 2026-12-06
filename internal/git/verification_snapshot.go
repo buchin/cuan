@@ -18,6 +18,13 @@ var literalVerificationPath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 var snapshotObjectID = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var ErrVerificationCommitUnavailable = errors.New("verification source or target commit is unavailable in the project cache")
 
+// ErrVerificationTargetLacksSource means the exact source commit is not an
+// ancestor of the target commit, so no snapshot can represent both. It is a
+// property of the requested pair, not a transient repository failure: retrying
+// the same pair can never succeed. Callers must send the owner an honest
+// diagnosis instead of treating it as infrastructure preparation to retry.
+var ErrVerificationTargetLacksSource = errors.New("verification target does not contain the task source commit")
+
 type verificationSnapshotBinding struct {
 	Source       string `json:"source"`
 	SourceCommit string `json:"source_commit"`
@@ -164,8 +171,19 @@ func (c *Client) PrepareVerificationSnapshot(ctx context.Context, source, destin
 			return "", ErrVerificationCommitUnavailable
 		}
 	}
-	if _, err := c.snapshotGit(ctx, source, "merge-base", "--is-ancestor", sourceCommit, targetCommit); err != nil {
-		return "", errors.New("verification target does not contain the task source commit")
+	_, ancestryErr := c.snapshotGit(ctx, source, "merge-base", "--is-ancestor", sourceCommit, targetCommit)
+	if ancestryErr != nil {
+		var exit *exec.ExitError
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		// Exit 1 is git's "not an ancestor" answer: no snapshot can ever hold
+		// this pair. Any other failure is a repository problem that a retry may
+		// still resolve, so it must not be reported as permanent.
+		if errors.As(ancestryErr, &exit) && exit.ExitCode() == 1 {
+			return "", ErrVerificationTargetLacksSource
+		}
+		return "", errors.New("verification snapshot ancestry could not be verified: " + ancestryErr.Error())
 	}
 	parent := filepath.Dir(destination)
 	if err := os.MkdirAll(parent, 0700); err != nil {
