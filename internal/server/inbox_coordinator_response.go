@@ -478,37 +478,6 @@ func sanitizeReplyText(text string) string {
 	return strings.TrimSpace(text)
 }
 
-func claimsTaskDelegatedWithoutAction(reply string) bool {
-	lower := strings.ToLower(reply)
-	for _, marker := range []string{
-		"ane udah lempar",
-		"ane sudah lempar",
-		"sudah ane lempar",
-		"saya sudah lempar",
-		"ane lempar",
-		"saya lempar",
-		"aku lempar",
-		"lempar ke tim dev",
-		"lempar ke tim",
-		"ane bikin task",
-		"ane buatkan task",
-		"saya buatkan task",
-		"saya buat task",
-		"sudah ane delegasikan",
-		"sudah saya delegasikan",
-		"ane delegasikan sekarang",
-		"saya delegasikan sekarang",
-		"i've delegated this",
-		"i have delegated this",
-		"i'm creating the task now",
-	} {
-		if strings.Contains(lower, marker) {
-			return true
-		}
-	}
-	return false
-}
-
 func recoverCoordinatorReply(raw string, analysisRecovery bool) (string, string) {
 	output, failure := recoverCoordinatorReplyContent(raw, analysisRecovery)
 	// Lenient extraction is never authority to recover an application action.
