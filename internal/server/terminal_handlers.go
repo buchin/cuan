@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -271,34 +272,256 @@ func (s *Server) handleGetTerminalSessionsStatus(w http.ResponseWriter, r *http.
 		return
 	}
 
-	active := s.terminalManager.ActiveSessions()
 	type SessionSummary struct {
 		ID           string `json:"id"`
 		TaskID       string `json:"task_id"`
+		AttemptID    string `json:"attempt_id,omitempty"`
+		SessionKey   string `json:"session_key,omitempty"`
+		Title        string `json:"title,omitempty"`
+		ProjectID    string `json:"project_id,omitempty"`
+		ProjectName  string `json:"project_name,omitempty"`
+		AgentName    string `json:"agent_name,omitempty"`
+		Status       string `json:"status,omitempty"`
+		IsDedicated  bool   `json:"is_dedicated,omitempty"`
 		Subscribers  int    `json:"subscribers"`
-		CreatedAt    string `json:"created_at"`
-		LastActivity string `json:"last_activity"`
-		Cols         uint16 `json:"cols"`
-		Rows         uint16 `json:"rows"`
-		PID          int    `json:"pid"`
-		WorkDir      string `json:"work_dir"`
+		CreatedAt    string `json:"created_at,omitempty"`
+		LastActivity string `json:"last_activity,omitempty"`
+		Cols         uint16 `json:"cols,omitempty"`
+		Rows         uint16 `json:"rows,omitempty"`
+		PID          int    `json:"pid,omitempty"`
+		WorkDir      string `json:"work_dir,omitempty"`
 	}
 
-	summaries := make([]SessionSummary, len(active))
-	for i, sess := range active {
-		cols, rows := sess.PTY().GetSize()
-		summaries[i] = SessionSummary{
-			ID:           sess.ID(),
-			TaskID:       sess.TaskID(),
-			Subscribers:  sess.SubscriberCount(),
-			CreatedAt:    sess.CreatedAt().Format("2006-01-02T15:04:05Z07:00"),
-			LastActivity: sess.LastActivity().Format("2006-01-02T15:04:05Z07:00"),
-			Cols:         cols,
-			Rows:         rows,
-			PID:          sess.PTY().PID(),
-			WorkDir:      sess.PTY().WorkDir(),
+	ctx := r.Context()
+	projectNames := map[string]string{}
+	if s.projectSvc != nil {
+		if projs, err := s.projectSvc.List(ctx); err == nil {
+			for _, p := range projs {
+				if p != nil && p.ID != "" {
+					projectNames[p.ID] = p.Name
+				}
+			}
 		}
 	}
+
+	taskProjID := func(t *task.Task) string {
+		if t == nil {
+			return ""
+		}
+		if t.ProjectID != "" {
+			return t.ProjectID
+		}
+		if len(t.ProjectIDs) > 0 {
+			return t.ProjectIDs[0]
+		}
+		return ""
+	}
+
+	byTaskID := map[string]*SessionSummary{}
+	sortTimes := map[string]time.Time{}
+
+	// 1. In-memory PTY sessions managed directly by terminalManager.
+	for _, sess := range s.terminalManager.ActiveSessions() {
+		if sess == nil || sess.IsClosed() || !sessionProcessAlive(sess) {
+			continue
+		}
+		rawKey := sess.TaskID()
+		taskID := rawKey
+		sessionKey := ""
+		if aliases := s.terminalManager.AliasedTasks(rawKey); len(aliases) > 0 {
+			taskID = aliases[0]
+			sessionKey = rawKey
+		} else if owner := terminal.OwnerTaskFromSessionKey(rawKey); owner != "" {
+			taskID = owner
+			sessionKey = rawKey
+		}
+
+		var t *task.Task
+		var latest *task.TaskAttempt
+		if s.taskSvc != nil && !strings.HasPrefix(taskID, "project-term-") {
+			if found, err := s.taskSvc.Store().GetTask(ctx, taskID); err == nil && found != nil {
+				t = found
+				if t.Status == task.TaskStatusCancelled || t.Status == "canceled" || t.Status == task.TaskStatusDone {
+					continue
+				}
+				if att, err := s.taskSvc.Store().GetLatestAttempt(ctx, taskID); err == nil {
+					latest = att
+				}
+			}
+		}
+
+		var cols, rows uint16
+		var pid int
+		var workDir string
+		if pty := sess.PTY(); pty != nil {
+			cols, rows = pty.GetSize()
+			pid = pty.PID()
+			workDir = pty.WorkDir()
+		}
+
+		summary := &SessionSummary{
+			ID:           sess.ID(),
+			TaskID:       taskID,
+			SessionKey:   sessionKey,
+			Status:       "running",
+			Subscribers:  sess.SubscriberCount(),
+			CreatedAt:    sess.CreatedAt().Format(time.RFC3339),
+			LastActivity: sess.LastActivity().Format(time.RFC3339),
+			Cols:         cols,
+			Rows:         rows,
+			PID:          pid,
+			WorkDir:      workDir,
+		}
+		if t != nil {
+			summary.Title = t.Title
+			summary.ProjectID = taskProjID(t)
+			summary.ProjectName = projectNames[summary.ProjectID]
+			summary.IsDedicated = task.IsDedicatedTerminalTitle(t.Title) || (latest != nil && latest.RunnerID == "local_terminal")
+			summary.AgentName = t.AssignedAgent
+		}
+		if latest != nil {
+			summary.AttemptID = latest.ID
+			if summary.AgentName == "" {
+				summary.AgentName = latest.AgentName
+			}
+		}
+		if summary.AttemptID == "" {
+			for _, h := range s.terminalManager.GetTaskHistory(taskID) {
+				if h != nil && h.SessionID == sess.ID() && h.Status == "running" {
+					summary.AttemptID = h.AttemptID
+					if summary.AgentName == "" {
+						summary.AgentName = h.AgentName
+					}
+					break
+				}
+			}
+		}
+		if summary.ProjectID == "" && strings.HasPrefix(rawKey, "project-term-") {
+			projPart := strings.SplitN(terminal.ProjectIDFromSessionKey(rawKey), "--", 2)[0]
+			summary.ProjectID = projPart
+			summary.ProjectName = projectNames[projPart]
+			summary.IsDedicated = true
+		}
+
+		byTaskID[taskID] = summary
+		sortTimes[taskID] = sess.LastActivity()
+	}
+
+	// 2. Decoupled socket-bridged project terminals and active task runner sessions.
+	if s.taskSvc != nil {
+		if recoveryTasks, err := s.taskSvc.RecoveryTasks(ctx); err == nil && len(recoveryTasks) > 0 {
+			latestMap := s.taskSvc.LatestAttemptsMap(ctx, recoveryTasks)
+			for _, t := range recoveryTasks {
+				if t == nil || t.ID == "" {
+					continue
+				}
+				if t.Status == task.TaskStatusCancelled || t.Status == "canceled" || t.Status == task.TaskStatusDone {
+					continue
+				}
+				latest := latestMap[t.ID]
+				projID := taskProjID(t)
+				isDedicated := task.IsDedicatedTerminalTitle(t.Title) || (latest != nil && latest.RunnerID == "local_terminal")
+
+				if existing, ok := byTaskID[t.ID]; ok {
+					if existing.Title == "" {
+						existing.Title = t.Title
+					}
+					if existing.ProjectID == "" {
+						existing.ProjectID = projID
+						existing.ProjectName = projectNames[projID]
+					}
+					existing.IsDedicated = existing.IsDedicated || isDedicated
+					if existing.AttemptID == "" && latest != nil {
+						existing.AttemptID = latest.ID
+					}
+					if existing.AgentName == "" {
+						existing.AgentName = t.AssignedAgent
+						if existing.AgentName == "" && latest != nil {
+							existing.AgentName = latest.AgentName
+						}
+					}
+					continue
+				}
+
+				active := false
+				if isDedicated {
+					if latest != nil && (latest.Status == task.AttemptStatusCanceled || latest.Status == "cancelled") {
+						continue
+					}
+					active = s.isTaskActiveOnHost(t.ID) ||
+						(projID != "" && terminal.ProjectSocketExists(projID, t.ID)) ||
+						(latest != nil && latest.Status == task.AttemptStatusRunning && terminal.SocketExists(latest.ID))
+				} else if latest != nil && latest.Status == task.AttemptStatusRunning {
+					active = t.Status == task.TaskStatusDoing ||
+						s.isTaskActiveOnHost(t.ID) ||
+						terminal.SocketExists(latest.ID)
+				}
+				if !active {
+					continue
+				}
+
+				sessID := ""
+				sessionKey := ""
+				workDir := ""
+				createdAt := t.CreatedAt
+				lastActivity := t.UpdatedAt
+				if isDedicated && projID != "" {
+					sessionKey = terminal.ProjectSessionKey(projID, t.ID)
+					sessID = sessionKey
+					workDir = terminal.ReadProjectWorkerWorkDir(sessionKey)
+					if workDir == "" {
+						workDir = terminal.ReadProjectWorkerWorkDir(projID)
+					}
+				} else if latest != nil {
+					sessID = "runner-sess-" + latest.ID
+					if latest.StartedAt != nil && !latest.StartedAt.IsZero() {
+						createdAt = *latest.StartedAt
+					}
+				}
+				if lastActivity.IsZero() {
+					lastActivity = createdAt
+				}
+
+				agentName := t.AssignedAgent
+				attemptID := ""
+				if latest != nil {
+					attemptID = latest.ID
+					if agentName == "" {
+						agentName = latest.AgentName
+					}
+				}
+
+				byTaskID[t.ID] = &SessionSummary{
+					ID:           sessID,
+					TaskID:       t.ID,
+					AttemptID:    attemptID,
+					SessionKey:   sessionKey,
+					Title:        t.Title,
+					ProjectID:    projID,
+					ProjectName:  projectNames[projID],
+					AgentName:    agentName,
+					Status:       "running",
+					IsDedicated:  isDedicated,
+					CreatedAt:    createdAt.Format(time.RFC3339),
+					LastActivity: lastActivity.Format(time.RFC3339),
+					WorkDir:      workDir,
+				}
+				sortTimes[t.ID] = lastActivity
+			}
+		}
+	}
+
+	summaries := make([]SessionSummary, 0, len(byTaskID))
+	for _, summary := range byTaskID {
+		summaries = append(summaries, *summary)
+	}
+	sort.Slice(summaries, func(i, j int) bool {
+		ti, tj := sortTimes[summaries[i].TaskID], sortTimes[summaries[j].TaskID]
+		if !ti.Equal(tj) {
+			return ti.After(tj)
+		}
+		return summaries[i].TaskID < summaries[j].TaskID
+	})
 
 	respondJSON(w, http.StatusOK, map[string]interface{}{
 		"sessions": summaries,

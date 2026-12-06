@@ -17,6 +17,7 @@ import (
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/config"
 	cuanDB "github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/terminal"
 )
@@ -941,5 +942,182 @@ func TestServer_TaskTerminal_OnExit_ExitCode137_WithoutAgentReviewReady(t *testi
 	}
 	if detail.Status != task.TaskStatusBlocked {
 		t.Errorf("expected task status 'blocked', got '%s'", detail.Status)
+	}
+}
+
+func TestServer_TerminalSessionsStatus_IncludesDetachedAndMetadata(t *testing.T) {
+	srv, token := setupTestChatServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	tempBase := t.TempDir()
+	projStore := project.NewMemoryStore()
+	projSvc := project.NewService(projStore, nil, "fixture-secret", tempBase)
+	srv.projectSvc = projSvc
+
+	proj := &project.Project{
+		ID:            "proj-switcher-test",
+		Name:          "Website Utama",
+		DefaultBranch: "main",
+	}
+	if err := projSvc.Store().CreateProject(ctx, proj); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+
+	// 1. Detached dedicated project terminal (socket-bridged, not in terminalManager.ActiveSessions)
+	dedicatedTask, err := srv.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		Title:     "Terminal · Website Utama",
+		ProjectID: proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("create dedicated task: %v", err)
+	}
+	doing := task.TaskStatusDoing
+	if _, err := srv.taskSvc.UpdateTask(ctx, dedicatedTask.ID, "runner", task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatalf("update dedicated task status: %v", err)
+	}
+	dedicatedAtt, err := srv.taskSvc.CreateAttempt(ctx, dedicatedTask.ID, "owner", task.CreateAttemptRequest{
+		RunnerID:  "local_terminal",
+		AgentName: "agent_cuan",
+	})
+	if err != nil {
+		t.Fatalf("create dedicated attempt: %v", err)
+	}
+	if _, err := srv.taskSvc.UpdateAttemptStatus(ctx, dedicatedAtt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatalf("update dedicated attempt: %v", err)
+	}
+	dedSessionKey := terminal.ProjectSessionKey(proj.ID, dedicatedTask.ID)
+	srv.terminalManager.RegisterTaskAlias(dedicatedTask.ID, dedSessionKey)
+	dedProc, err := terminal.SpawnPTY(ctx, terminal.PTYConfig{
+		TaskID:  dedSessionKey,
+		WorkDir: tempBase,
+		Shell:   "/bin/sh",
+		Args:    []string{"-c", "sleep 8"},
+	})
+	if err != nil {
+		t.Fatalf("spawn dedicated pty: %v", err)
+	}
+	dedSess := terminal.NewSession("proj-sess-"+dedicatedTask.ID, dedSessionKey, dedProc, terminal.ModeInteractive)
+	defer dedSess.Close()
+	dedBridge, err := terminal.NewSocketBridge(dedSess, terminal.ProjectSocketPath(proj.ID, dedicatedTask.ID))
+	if err != nil {
+		t.Fatalf("dedicated socket bridge: %v", err)
+	}
+	defer dedBridge.Close()
+
+	// 2. Running detached task attempt (socket-bridged)
+	runningTask, err := srv.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		Title:     "Perbaiki halaman checkout",
+		ProjectID: proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("create running task: %v", err)
+	}
+	if _, err := srv.taskSvc.UpdateTask(ctx, runningTask.ID, "runner", task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatalf("update running task status: %v", err)
+	}
+	runningAtt, err := srv.taskSvc.CreateAttempt(ctx, runningTask.ID, "runner", task.CreateAttemptRequest{
+		RunnerID:  "runner-1",
+		AgentName: "@cuan",
+	})
+	if err != nil {
+		t.Fatalf("create running attempt: %v", err)
+	}
+	if _, err := srv.taskSvc.UpdateAttemptStatus(ctx, runningAtt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatalf("update running attempt: %v", err)
+	}
+	runProc, err := terminal.SpawnPTY(ctx, terminal.PTYConfig{
+		TaskID:  runningTask.ID,
+		WorkDir: tempBase,
+		Shell:   "/bin/sh",
+		Args:    []string{"-c", "sleep 8"},
+	})
+	if err != nil {
+		t.Fatalf("spawn running pty: %v", err)
+	}
+	runSess := terminal.NewSession("runner-sess-"+runningAtt.ID, runningTask.ID, runProc, terminal.ModeInteractive)
+	defer runSess.Close()
+	runBridge, err := terminal.NewSocketBridge(runSess, terminal.SocketPath(runningAtt.ID))
+	if err != nil {
+		t.Fatalf("running socket bridge: %v", err)
+	}
+	defer runBridge.Close()
+
+	// 3. Queued task and canceled task must NOT appear in active terminal sessions
+	queuedTask, err := srv.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		Title:     "Antrean berikutnya",
+		ProjectID: proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("create queued task: %v", err)
+	}
+	if _, err := srv.taskSvc.CreateAttempt(ctx, queuedTask.ID, "runner", task.CreateAttemptRequest{RunnerID: "runner-1", AgentName: "@cuan"}); err != nil {
+		t.Fatalf("create queued attempt: %v", err)
+	}
+
+	canceledTask, err := srv.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		Title:     "Terminal · Dibatalkan",
+		ProjectID: proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("create canceled task: %v", err)
+	}
+	cancelled := task.TaskStatusCancelled
+	if _, err := srv.taskSvc.UpdateTask(ctx, canceledTask.ID, "owner", task.UpdateTaskRequest{Status: &cancelled}); err != nil {
+		t.Fatalf("cancel task: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/terminal/sessions", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		Count    int `json:"count"`
+		Sessions []struct {
+			ID          string `json:"id"`
+			TaskID      string `json:"task_id"`
+			AttemptID   string `json:"attempt_id"`
+			SessionKey  string `json:"session_key"`
+			Title       string `json:"title"`
+			ProjectID   string `json:"project_id"`
+			ProjectName string `json:"project_name"`
+			AgentName   string `json:"agent_name"`
+			Status      string `json:"status"`
+			IsDedicated bool   `json:"is_dedicated"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if resp.Count != 2 || len(resp.Sessions) != 2 {
+		t.Fatalf("expected exactly 2 active terminal sessions, got count=%d sessions=%+v", resp.Count, resp.Sessions)
+	}
+
+	byTask := map[string]int{}
+	for i, s := range resp.Sessions {
+		byTask[s.TaskID] = i
+	}
+
+	dedIdx, ok := byTask[dedicatedTask.ID]
+	if !ok {
+		t.Fatalf("expected dedicated task %s in sessions, got %+v", dedicatedTask.ID, resp.Sessions)
+	}
+	ded := resp.Sessions[dedIdx]
+	if ded.Title != "Terminal · Website Utama" || !ded.IsDedicated || ded.ProjectName != "Website Utama" || ded.AttemptID != dedicatedAtt.ID || ded.Status != "running" {
+		t.Fatalf("unexpected dedicated session metadata: %+v", ded)
+	}
+
+	runIdx, ok := byTask[runningTask.ID]
+	if !ok {
+		t.Fatalf("expected running task %s in sessions, got %+v", runningTask.ID, resp.Sessions)
+	}
+	run := resp.Sessions[runIdx]
+	if run.Title != "Perbaiki halaman checkout" || run.IsDedicated || run.ProjectName != "Website Utama" || run.AttemptID != runningAtt.ID || run.Status != "running" {
+		t.Fatalf("unexpected running session metadata: %+v", run)
 	}
 }

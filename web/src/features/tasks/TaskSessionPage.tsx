@@ -27,7 +27,7 @@ import {
   Play,
   LoaderCircle,
 } from 'lucide-react'
-import { tasksApi, type LiveTaskSession } from '../../api/tasks'
+import { tasksApi, type ActiveTerminalSession, type LiveTaskSession } from '../../api/tasks'
 import type { TaskDetail } from '../../api/types'
 import { agentsApi } from '../../api/agents'
 import { projectsApi } from '../../api/projects'
@@ -42,6 +42,7 @@ import { ChatMarkdown } from '../inbox/ChatMarkdown'
 import { AttachmentFile } from '../inbox/Attachments'
 import { ActionDialog } from '../../components/dialogs/ActionDialog'
 import { StatusDot, type StatusDotVariant } from '../../components/ui/StatusDot'
+import { ActiveTerminalSwitcher, formatTerminalDisplayTitle } from './terminal/ActiveTerminalSwitcher'
 import { Badge } from '../../components/ui/badge'
 import { attemptLabel, taskRef, workStatus, relativeTime, workStatusBadgeClass } from './task-ui'
 import { cn } from '../../lib/utils'
@@ -79,7 +80,8 @@ export function TaskSessionPage({
     [acceptNote, setAcceptNote] = useState(''),
     [applying, setApplying] = useState(false),
     [applied, setApplied] = useState(false),
-    [assistantName, setAssistantName] = useState('@cuan')
+    [assistantName, setAssistantName] = useState('@cuan'),
+    [activeTerminals, setActiveTerminals] = useState<ActiveTerminalSession[]>([])
 
   useEffect(() => {
     let alive = true
@@ -174,13 +176,40 @@ export function TaskSessionPage({
       )
     }
   }, [taskId])
+  const loadActiveTerminals = useCallback(async () => {
+    try {
+      const list = await tasksApi.activeTerminals()
+      setActiveTerminals((prev) => {
+        if (
+          prev.length === list.length &&
+          prev.every(
+            (p, idx) =>
+              p.task_id === list[idx]?.task_id &&
+              p.attempt_id === list[idx]?.attempt_id &&
+              p.title === list[idx]?.title &&
+              p.project_name === list[idx]?.project_name &&
+              p.is_dedicated === list[idx]?.is_dedicated,
+          )
+        ) {
+          return prev
+        }
+        return list
+      })
+    } catch {
+      // Keep prior list on transient polling errors
+    }
+  }, [])
   useEffect(() => {
     void refresh()
+    void loadActiveTerminals()
     const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') void refresh()
+      if (document.visibilityState === 'visible') {
+        void refresh()
+        void loadActiveTerminals()
+      }
     }, 4000)
     return () => clearInterval(timer)
-  }, [refresh])
+  }, [refresh, loadActiveTerminals])
 
   useEffect(() => {
     document.documentElement.classList.add('terminal-active')
@@ -418,6 +447,30 @@ export function TaskSessionPage({
       setBrainLoading(false)
     }
   }, [brainLoading])
+
+  const handleSwitchTerminal = useCallback(
+    (target: ActiveTerminalSession) => {
+      if (!target.task_id || target.task_id === taskId) return
+      const nextParams = new URLSearchParams(location.search)
+      nextParams.delete('panel')
+      if (isPopout) {
+        nextParams.set('popout', 'true')
+      }
+      if (target.is_dedicated) {
+        nextParams.set('terminal', 'open')
+      }
+      const nextQuery = nextParams.toString()
+      const targetAttempt = target.attempt_id || 'latest'
+      const targetUrl =
+        '/tasks/' +
+        encodeURIComponent(target.task_id) +
+        '/sessions/' +
+        encodeURIComponent(targetAttempt) +
+        (nextQuery ? '?' + nextQuery : '')
+      navigate(targetUrl, { state })
+    },
+    [taskId, location.search, isPopout, navigate, state],
+  )
 
   const upstreamFetchedProjRef = useRef<string>('')
   useEffect(() => {
@@ -661,7 +714,7 @@ export function TaskSessionPage({
       className="flex h-full min-h-0 flex-col bg-background overscroll-contain"
     >
       <GitHubPrerequisite task={detail} />
-      <header className="flex h-11 sm:h-12 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3 gap-1.5 sm:gap-2 select-none">
+      <header className="relative flex h-11 sm:h-12 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3 gap-1.5 sm:gap-2 select-none">
         {/* Navigation & Task Title */}
         <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
           {!isPopout ? (
@@ -698,14 +751,15 @@ export function TaskSessionPage({
               <Terminal className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-foreground/80" />
             </span>
             <div className="flex items-center gap-1.5 min-w-0">
-              <h2
-                className="truncate text-xs sm:text-sm font-semibold text-foreground min-w-0 tracking-tight"
-                title={detail.title}
-              >
-                {detail.title.startsWith('Terminal ·')
-                  ? detail.title.replace(/^Terminal\s*·\s*/, '')
-                  : detail.title}
-              </h2>
+              <ActiveTerminalSwitcher
+                currentTaskId={taskId}
+                currentTitle={formatTerminalDisplayTitle(detail.title, taskId)}
+                currentTitleRaw={detail.title}
+                sessions={activeTerminals}
+                onSelectSession={handleSwitchTerminal}
+                onRefreshSessions={() => void loadActiveTerminals()}
+                t={t}
+              />
               {detail.branch_name && (
                 <span className="hidden xs:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-muted/80 text-muted-foreground shrink-0 max-w-[120px] truncate border border-border/40">
                   <GitBranch className="h-2.5 w-2.5 shrink-0" />

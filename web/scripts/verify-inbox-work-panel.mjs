@@ -191,8 +191,12 @@ const contact=${JSON.stringify(contact)},agents=${JSON.stringify(agents)},contac
 const noop=()=>{};
 function Scene(){
   const location=useLocation();
-  if(location.pathname.startsWith('/tasks/work/sessions/')){
-    return React.createElement(TaskSessionPage,{taskId:'work',sessionId:location.pathname.split('/')[4]||'latest'})
+  const parts=location.pathname.split('/').filter(Boolean);
+  if(parts[0]==='tasks' && parts[1] && parts[2]==='sessions'){
+    const tId=decodeURIComponent(parts[1]);
+    const sId=decodeURIComponent(parts[3]||'latest');
+    const isPopout=new URLSearchParams(location.search).get('popout')==='true';
+    return React.createElement(TaskSessionPage,{key:tId,taskId:tId,sessionId:sId,isPopout});
   }
   if(location.pathname.startsWith('/studio')){
     return React.createElement('div',{className:'h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background'},React.createElement(StudioView,{agentSetup:'ready',hasProject:true,firstGoal:false,onAccepted:noop}))
@@ -202,8 +206,14 @@ function Scene(){
 }
 function AppFixture(){
   const location=useLocation();
-  const currentTab=location.pathname.startsWith('/studio')?'studio':'inbox';
-  return React.createElement(AppShell,{currentTab,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop})},React.createElement(Scene));
+  const parts=location.pathname.split('/').filter(Boolean);
+  const isSession=parts[0]==='tasks' && Boolean(parts[1]) && parts[2]==='sessions';
+  const isPopout=new URLSearchParams(location.search).get('popout')==='true';
+  if(isPopout && isSession){
+    return React.createElement('main',{className:'h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col'},React.createElement(Scene));
+  }
+  const currentTab=location.pathname.startsWith('/studio')?'studio':isSession?'tasks':'inbox';
+  return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop})},React.createElement(Scene));
 }
 createRoot(document.getElementById('root')).render(React.createElement(BrowserRouter,null,React.createElement(LanguageProvider,null,React.createElement(AuthProvider,null,React.createElement(AppFixture)))));`
 const webRoot=path.resolve('web')
@@ -216,7 +226,7 @@ process.chdir(webRoot)
 const viteCacheDir=process.env.CUAN_VITE_CACHE_DIR||path.join(os.tmpdir(),'cuan-vite-fixture-'+createHash('sha1').update(webRoot).digest('hex').slice(0,16))
 await fs.mkdir(viteCacheDir,{recursive:true,mode:0o700})
 const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:viteCacheDir,server:{host:'127.0.0.1',port:0},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
- if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||req.url.startsWith('/tasks/work/sessions/')||req.url.startsWith('/studio')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
+ if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||req.url.startsWith('/studio')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
 await server.listen()
@@ -276,6 +286,7 @@ try{
    else sendHandshake()
   })
   let releaseSession,sessionLoading=true,sessionStatus='running'
+  let activeTerminalSessionsFixture=[]
   const fixtureMessages=messages.map(m=>({...m}))
   const fixtureCannedResponses=[
    {id:'canned-halo',shortcut:'halo',title:'Salam Pembuka',content:'Halo! Ada yang bisa kami bantu?',category:'greeting',created_at:now,updated_at:now}
@@ -412,7 +423,29 @@ try{
       ]
     }
    }
-   else if(pathname.endsWith('/run-agent/history'))data={history:[],live_session:sessionStatus==='running'?{session_id:'fixture-session',attempt_id:'attempt',agent_id:'agent_cuan',started_at:now}:null}
+   else if(pathname==='/api/v1/tasks/term-website'){
+    data={
+      id:'term-website',title:'Terminal · Website Utama',status:'doing',priority:'normal',project_id:'proj-website',project_name:'Website Utama',created_at:now,updated_at:now,
+      latest_attempt:{id:'att-website',task_id:'term-website',status:'running',agent_name:'agent_cuan',runner_id:'local_terminal',attempt_number:1,created_at:now,started_at:now},
+      attempts:[{id:'att-website',task_id:'term-website',status:'running',agent_name:'agent_cuan',runner_id:'local_terminal',attempt_number:1,created_at:now,started_at:now}],
+      activities:[]
+    }
+   }
+   else if(pathname==='/api/v1/tasks/term-backend'){
+    data={
+      id:'term-backend',title:'Perbaiki API checkout & sinkronisasi stok',status:'doing',priority:'normal',project_id:'proj-api',project_name:'Backend API',created_at:now,updated_at:now,
+      latest_attempt:{id:'att-backend',task_id:'term-backend',status:'running',agent_name:'agent_cuan',runner_id:'runner',attempt_number:1,created_at:now,started_at:now},
+      attempts:[{id:'att-backend',task_id:'term-backend',status:'running',agent_name:'agent_cuan',runner_id:'runner',attempt_number:1,created_at:now,started_at:now}],
+      activities:[]
+    }
+   }
+   else if(pathname==='/api/v1/terminal/sessions'){
+    data={sessions:activeTerminalSessionsFixture,count:activeTerminalSessionsFixture.length}
+   }
+   else if(pathname.endsWith('/run-agent/history')){
+    const liveAttemptId=pathname.includes('/term-website/')?'att-website':pathname.includes('/term-backend/')?'att-backend':'attempt'
+    data={history:[],live_session:sessionStatus==='running'?{session_id:'fixture-session',attempt_id:liveAttemptId,agent_id:'agent_cuan',started_at:now}:null}
+   }
    else if(pathname.endsWith('/logs'))data={logs:[{id:1,line:'Isolated terminal fixture output',stream:'stdout',logged_at:now}]}
    else if(pathname.includes('/agents'))data=pathname==='/api/v1/agents'?{agents}:agents[0]
    else if(pathname.includes('preferences'))data={items:{}}
@@ -1201,6 +1234,52 @@ try{
   const headerControls=sessionHeader.locator('[data-terminal-controls]')
   assert.ok(await headerControls.locator('button, summary').count()>=2,`Header must keep the essential terminal actions (${width}px)`)
   await headerControls.locator('summary').waitFor({state:'visible'})
+  // Active terminal switcher: must stay hidden when no other active terminals exist,
+  // and render cleanly in both standard and popout modes when multiple terminals are running.
+  assert.equal(await sessionHeader.locator('[data-terminal-switcher-trigger]').count(),0,`Header must stay free of switcher clutter when no other active terminals exist (${width}px)`)
+  activeTerminalSessionsFixture=[
+    {id:'sess-work',task_id:'work',attempt_id:'attempt',title:baseTask.title,project_id:'project',project_name:'Website',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+    {id:'project-term-proj-website--term-website',task_id:'term-website',attempt_id:'att-website',title:'Terminal · Website Utama',project_id:'proj-website',project_name:'Website Utama',agent_name:'agent_cuan',status:'running',is_dedicated:true},
+    {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+  ]
+  await page.goto(new URL('/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
+  const switcherTrigger=page.locator('[data-terminal-switcher-trigger]')
+  await switcherTrigger.waitFor({state:'visible',timeout:10000})
+  const [trigBox,ctrlBox]=await Promise.all([switcherTrigger.boundingBox(),headerControls.boundingBox()])
+  assert.ok(trigBox&&ctrlBox,`Switcher trigger and header controls must have bounding boxes (${width}px)`)
+  assert.ok(trigBox.x+trigBox.width<=ctrlBox.x+1,`Switcher trigger (${trigBox.x+trigBox.width}) must not overlap controls (${ctrlBox.x}) at ${width}px`)
+  await switcherTrigger.click()
+  const switcherMenu=page.locator('[data-terminal-switcher-menu]')
+  await switcherMenu.waitFor({state:'visible',timeout:5000})
+  const menuBox=await switcherMenu.boundingBox()
+  assert.ok(menuBox&&menuBox.x>=0&&menuBox.x+menuBox.width<=width,`Switcher menu must fit within ${width}px viewport (got x=${menuBox?.x}, w=${menuBox?.width})`)
+  assert.equal(await switcherMenu.locator('[data-terminal-switcher-item="work"]').getAttribute('aria-checked'),'true','Current session must be marked active in switcher')
+  assert.equal(await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').getAttribute('aria-checked'),'false','Other session must not be marked current')
+  await page.screenshot({path:path.join(output,`terminal-switcher-open-${width}.png`)})
+  await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').click()
+  await page.waitForURL('**/tasks/term-website/sessions/att-website?terminal=open',{timeout:10000})
+  await switcherTrigger.locator('h2',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:10000})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
+  await page.screenshot({path:path.join(output,`terminal-switcher-switched-${width}.png`)})
+  await switcherTrigger.click()
+  await switcherMenu.waitFor({state:'visible',timeout:5000})
+  assert.equal(await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').getAttribute('aria-checked'),'true','Switched session must become marked current')
+  await page.keyboard.press('Escape')
+  await switcherMenu.waitFor({state:'detached',timeout:5000})
+  // Popout mode switching must stay in popout mode
+  await page.goto(new URL('/tasks/work/sessions/attempt?terminal=open&popout=true',origin).href,{waitUntil:'domcontentloaded'})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
+  await switcherTrigger.waitFor({state:'visible',timeout:10000})
+  await switcherTrigger.click()
+  await switcherMenu.waitFor({state:'visible',timeout:5000})
+  await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').click()
+  await page.waitForURL('**/tasks/term-website/sessions/att-website?*popout=true*',{timeout:10000})
+  await switcherTrigger.locator('h2',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:10000})
+  await page.screenshot({path:path.join(output,`terminal-switcher-popout-${width}.png`)})
+  activeTerminalSessionsFixture=[]
+  await page.goto(new URL('/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
   // A live PTY in watch mode is fully writable after the first keystroke. Opening
   // the session must show a calm loader until it attaches, and the composer must
   // never claim there is no live terminal when there is one.

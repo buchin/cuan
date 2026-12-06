@@ -990,5 +990,8 @@
   "Leave blank to keep existing key": "Leave blank to keep existing key",
   "Remote MCP reconnected successfully! Tools updated.": "Remote MCP reconnected successfully! Tools updated.",
   "All projects": "All projects",
-  "Filter by project": "Filter by project"
+  "Filter by project": "Filter by project",
+  "Switch active terminal": "Switch active terminal",
+  "Active terminals": "Active terminals",
+  "Project terminal": "Project terminal"
 }
