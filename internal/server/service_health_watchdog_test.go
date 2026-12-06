@@ -202,3 +202,43 @@ func TestReadCgroupEventsParsesCounters(t *testing.T) {
 		t.Fatalf("unexpected events: %v", events)
 	}
 }
+
+// The health alert room is itself an Inbox conversation. It must close when
+// the host recovers, otherwise a single memory spike leaves a chat that can
+// never be done.
+func TestServiceHealthAlertRoomResolvesOnRecovery(t *testing.T) {
+	resetServiceHealthAlertForTests()
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	srv := &Server{projectStudioRepo: repo}
+
+	firing := servicePressureSnapshot{Valid: true, PSIFullAvg10: 40}
+	srv.checkServiceHealthAlert(ctx, firing, 0, nil)
+
+	rooms, err := repo.ListAllRooms(ctx)
+	if err != nil || len(rooms) != 1 {
+		t.Fatalf("expected one health room, got %d err=%v", len(rooms), err)
+	}
+	roomID := rooms[0].ID
+
+	// Host calm for longer than the resolve window: recovery message + close.
+	serviceHealthAlert.mu.Lock()
+	serviceHealthAlert.healthySince = time.Now().UTC().Add(-serviceHealthResolveAfter - time.Minute)
+	serviceHealthAlert.mu.Unlock()
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{Valid: true}, 0, nil)
+
+	room, err := repo.GetRoomByID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.ResolvedAt == nil {
+		t.Fatal("expected the health alert conversation to resolve after recovery")
+	}
+	messages, err := repo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("expected alert + recovery messages, got %d", len(messages))
+	}
+}

@@ -130,7 +130,14 @@ func (s *Server) checkServiceHealthAlert(ctx context.Context, snap servicePressu
 				st.firing = false
 				st.healthySince = time.Time{}
 				st.mu.Unlock()
-				s.postServiceHealthMessage(ctx, "Server kembali normal. Tekanan memori dan respons database sudah berada di batas aman.", false)
+				if roomID := s.postServiceHealthMessage(ctx, "Server kembali normal. Tekanan memori dan respons database sudah berada di batas aman."); roomID != "" {
+					// Close the alert conversation once the host is calm again;
+					// a new alert message reopens it.
+					now := time.Now().UTC()
+					if err := s.projectStudioRepo.SetRoomResolved(ctx, roomID, &now); err == nil {
+						s.publishInbox(roomID)
+					}
+				}
 				return
 			}
 		}
@@ -147,7 +154,7 @@ func (s *Server) checkServiceHealthAlert(ctx context.Context, snap servicePressu
 	st.lastFired = now
 	st.mu.Unlock()
 
-	s.postServiceHealthMessage(ctx, serviceHealthMessage(reason, snap), true)
+	s.postServiceHealthMessage(ctx, serviceHealthMessage(reason, snap))
 }
 
 func serviceHealthMessage(reason string, snap servicePressureSnapshot) string {
@@ -170,9 +177,9 @@ func serviceHealthMessage(reason string, snap servicePressureSnapshot) string {
 
 // postServiceHealthMessage reuses one room so repeated alerts do not clutter
 // the Inbox.
-func (s *Server) postServiceHealthMessage(ctx context.Context, content string, alerting bool) {
+func (s *Server) postServiceHealthMessage(ctx context.Context, content string) string {
 	if s.projectStudioRepo == nil || strings.TrimSpace(content) == "" {
-		return
+		return ""
 	}
 	targetRoomID := ""
 	projID := "default"
@@ -203,7 +210,7 @@ func (s *Server) postServiceHealthMessage(ctx context.Context, content string, a
 			UpdatedAt: now,
 		}
 		if err := s.projectStudioRepo.CreateRoom(ctx, room); err != nil {
-			return
+			return ""
 		}
 	}
 	msg := &db.ProjectMessage{
@@ -216,9 +223,11 @@ func (s *Server) postServiceHealthMessage(ctx context.Context, content string, a
 		CreatedAt:  time.Now().UTC(),
 		UpdatedAt:  time.Now().UTC(),
 	}
-	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
-		s.publishInbox(targetRoomID)
+	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err != nil {
+		return ""
 	}
+	s.publishInbox(targetRoomID)
+	return targetRoomID
 }
 
 // sampleServiceHealth reads host pressure and the service's own cgroup budget,

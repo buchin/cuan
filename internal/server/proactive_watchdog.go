@@ -864,8 +864,19 @@ func (s *Server) autoResolveCompletedConversations(ctx context.Context) {
 
 		// Ensure there are no active, running, queued, or blocked tasks/launches/requests
 		blocker, err := s.conversationResolutionBlocker(ctx, room.ID)
-		if err != nil || blocker != "" {
+		if err != nil {
 			continue
+		}
+		if blocker != "" {
+			// A task that ended without success (blocked, failed) is not
+			// executing and cannot finish by itself. Once the whole
+			// conversation has been quiet past the grace period it must still
+			// be able to leave the Inbox, otherwise the room is pinned there
+			// forever. Only genuinely live work may keep it open.
+			live, liveErr := s.conversationHasLiveWork(ctx, room.ID)
+			if liveErr != nil || live {
+				continue
+			}
 		}
 
 		// Check if there are tasks for this room

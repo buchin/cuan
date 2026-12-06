@@ -102,6 +102,54 @@ func (s *Server) handleConversationResolution(w http.ResponseWriter, r *http.Req
 	respondJSON(w, 200, map[string]any{"id": room.ID, "resolved": *req.Resolved, "resolved_at": at})
 }
 
+// conversationHasLiveWork reports whether anything in the conversation can
+// still produce a result: a queued/running attempt, an admitted launch, or an
+// inbox reply in flight. Tasks that ended unsuccessfully are not live work.
+// An unreadable observation counts as live so an unknown state is never
+// resolved away.
+func (s *Server) conversationHasLiveWork(ctx context.Context, id string) (bool, error) {
+	items, err := s.taskSvc.Store().ListTasks(ctx, task.TaskFilter{SourceRoomID: id})
+	if err != nil {
+		return true, err
+	}
+	for _, item := range items {
+		attempts, err := s.taskSvc.Store().ListAttempts(ctx, item.ID)
+		if err != nil {
+			return true, err
+		}
+		for _, attempt := range attempts {
+			if attempt.Status == "queued" || attempt.Status == "running" {
+				return true, nil
+			}
+		}
+	}
+	store, ok := s.taskSvc.Store().(task.InboxLaunchRefStore)
+	if !ok {
+		return true, nil
+	}
+	launches, err := store.InboxLaunchRefs(ctx, id)
+	if err != nil {
+		return true, err
+	}
+	for _, launch := range launches {
+		if launch.State == "queued" || launch.State == "claimed" || launch.State == "running" {
+			return true, nil
+		}
+	}
+	if requests, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
+		pending, err := requests.ListInboxRequests(ctx, id)
+		if err != nil {
+			return true, err
+		}
+		for _, request := range pending {
+			if request.State == "queued" || request.State == "running" || request.State == "cancelling" {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // Read all attempts and admitted launches, not just the newest projection. A
 // failed observation is never evidence that it is safe to discard workspaces.
 func (s *Server) conversationResolutionBlocker(ctx context.Context, id string) (string, error) {

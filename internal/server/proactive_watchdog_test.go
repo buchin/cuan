@@ -1746,3 +1746,70 @@ func TestProactiveWatchdogPostsContinuationCardForNewAttemptAfterEarlierCard(t *
 		t.Fatalf("expected one card per attempt, got %d messages before and %d after", len(messages), len(after))
 	}
 }
+
+// A conversation whose task ended without success used to be pinned in the
+// Inbox forever: both the auto-resolve sweep and manual resolve refused while a
+// task was not done/cancelled, yet nothing could finish that task. After the
+// grace period the room must leave the Inbox; live work still holds it.
+func TestAutoResolveClosesConversationWithUnsuccessfulTask(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+
+	oldTime := time.Now().UTC().Add(-26 * time.Hour)
+	readTime := time.Now().UTC().Add(-25 * time.Hour)
+
+	setupRoom := func(title string) string {
+		t.Helper()
+		room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_autoresolve_failed", Title: title}
+		if err := repo.CreateRoom(ctx, room); err != nil {
+			t.Fatal(err)
+		}
+		msg := &db.ProjectMessage{ID: db.GenerateUUID(), RoomID: room.ID, AuthorType: "agent", AuthorName: "Cuan", Content: "Pekerjaan berhenti dan butuh keputusan.", CreatedAt: oldTime, UpdatedAt: oldTime}
+		if err := repo.CreateMessage(ctx, msg); err != nil {
+			t.Fatal(err)
+		}
+		if err := repo.AcknowledgeMessages(ctx, room.ID, []string{msg.ID}, true); err != nil {
+			t.Fatal(err)
+		}
+		if receipts, err := repo.MessageReceipts(ctx, room.ID); err == nil {
+			if rec, ok := receipts[msg.ID]; ok && rec.ReadConfirmedAt != nil {
+				*rec.ReadConfirmedAt = readTime
+			}
+		}
+		return room.ID
+	}
+
+	// 1. Task ended blocked with no live attempt: resolves after the grace period.
+	roomID := setupRoom("Blocked old task")
+	if err := taskStore.CreateTask(ctx, &task.Task{ID: "task_blocked_old", ProjectID: "proj_autoresolve_failed", SourceRoomID: roomID, Title: "Blocked", Status: task.TaskStatusBlocked, CreatedAt: oldTime.Add(-time.Hour), UpdatedAt: oldTime}); err != nil {
+		t.Fatal(err)
+	}
+	srv.autoResolveCompletedConversations(ctx)
+	room, err := repo.GetRoomByID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.ResolvedAt == nil {
+		t.Fatal("expected a conversation whose task ended blocked to auto-resolve after the grace period")
+	}
+
+	// 2. The same blocked task with a queued attempt is live work: stays open.
+	roomLive := setupRoom("Blocked but live")
+	if err := taskStore.CreateTask(ctx, &task.Task{ID: "task_blocked_live", ProjectID: "proj_autoresolve_failed", SourceRoomID: roomLive, Title: "Blocked live", Status: task.TaskStatusBlocked, CreatedAt: oldTime, UpdatedAt: oldTime}); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskStore.CreateAttempt(ctx, &task.TaskAttempt{ID: "att_live", TaskID: "task_blocked_live", RunnerID: "fixture", Status: task.AttemptStatusQueued, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	srv.autoResolveCompletedConversations(ctx)
+	room, err = repo.GetRoomByID(ctx, roomLive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.ResolvedAt != nil {
+		t.Fatal("a queued attempt must keep the conversation open")
+	}
+}
