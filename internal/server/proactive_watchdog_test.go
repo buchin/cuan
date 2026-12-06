@@ -111,7 +111,7 @@ func TestProactiveWatchdogStorageAlertProposal(t *testing.T) {
 	// whichever repository happened to own the alert room. Binding it to a
 	// development project made cleanup inherit that project's lane, checkout and
 	// progress, so it competed with unrelated feature work.
-	if plan.ProjectID != "default" {
+	if plan.ProjectID != project.ProjectIDOps {
 		t.Fatalf("storage cleanup card must bind to the installation-level project, got %q", plan.ProjectID)
 	}
 
@@ -223,11 +223,23 @@ func TestApproveProactiveStorageWatchdogProposalCard(t *testing.T) {
 	if created == nil {
 		t.Fatalf("approving the storage card created no task; tasks=%d", len(tasks))
 	}
-	if created.ProjectID != "default" {
+	if created.ProjectID != project.ProjectIDOps {
 		t.Fatalf("storage cleanup task must bind to the installation-level project, got %q", created.ProjectID)
 	}
 	if created.ExecutionCategory != task.ExecutionCategoryOps {
 		t.Fatalf("storage cleanup task must run in the ops lane, got %q", created.ExecutionCategory)
+	}
+	// The work must target a project that actually exists, stays hidden, and is
+	// distinct from Default: Default is the owner's general work.
+	opsProject, err := s.projectSvc.Get(ctx, project.ProjectIDOps)
+	if err != nil || opsProject == nil {
+		t.Fatalf("ops project must exist for host work to run in: %v", err)
+	}
+	if !opsProject.IsArchived {
+		t.Fatal("ops project must stay hidden from project selection")
+	}
+	if opsProject.ID == project.ProjectIDDefault {
+		t.Fatal("ops must be a distinct project from default")
 	}
 }
 

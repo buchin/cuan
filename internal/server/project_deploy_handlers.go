@@ -472,7 +472,7 @@ func (s *Server) ReconcileActiveProjectDeployments(ctx context.Context) {
 
 	now := time.Now().UTC()
 	for _, p := range projects {
-		if !isCuanProject(p) || (p.IsArchived && p.ID != "default") {
+		if !isCuanProject(p) || (p.IsArchived && !project.IsSystemProjectID(p.ID)) {
 			continue
 		}
 

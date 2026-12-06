@@ -192,6 +192,9 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 	if _, err := pSvc.EnsureDefault(context.Background()); err != nil {
 		log.Print("Default project initialization unavailable")
 	}
+	if _, err := pSvc.EnsureOps(context.Background()); err != nil {
+		log.Print("Ops project initialization unavailable")
+	}
 
 	var tStore task.Store
 	if db != nil {

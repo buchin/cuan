@@ -190,7 +190,7 @@ func (s *Server) inboxActiveProjectAndTaskContext(ctx context.Context, q db.Inbo
 	}
 	var b strings.Builder
 	var boundProjectID string
-	if room.ProjectID != "" && room.ProjectID != "default" {
+	if room.ProjectID != "" && !project.IsSystemProjectID(room.ProjectID) {
 		boundProjectID = room.ProjectID
 	}
 	if boundProjectID != "" && s.projectSvc != nil {

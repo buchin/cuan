@@ -8,6 +8,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import { useLanguage } from './context/LanguageContext'
 import { reloadApp } from './lib/reload'
+import { isSelectableProject, isSystemProjectId } from './lib/system-project'
 import { AppShell, AppTab } from './components/layout/AppShell'
 import { Button } from './components/ui/button'
 import { agentsApi, type Agent } from './api/agents'
@@ -1266,10 +1267,10 @@ export function App() {
                   directoryAgents.some((a) => a.enabled !== false && a.status !== 'inactive')
                     ? 'ready' : 'needed'
                 }
-                firstGoal={!projectsLoading && !projectsError && projects.filter((p) => !p.is_archived && p.id !== 'default').every(project => project.task_progress?.total === 0)}
+                firstGoal={!projectsLoading && !projectsError && projects.filter(isSelectableProject).every(project => project.task_progress?.total === 0)}
                 hasProject={
                   projectsLoading || !!projectsError ||
-                  projects.some((p) => !p.is_archived && p.id !== 'default')
+                  projects.some(isSelectableProject)
                 }
                 onAgentConnected={() => void refreshContacts()}
                 onCreateProject={() => setIsCreateProjectOpen(true)}
@@ -1279,7 +1280,7 @@ export function App() {
                   ['codex', 'claude'].includes(a.harness || a.provider || '')
                 )}
                 autoFocus={true}
-                projects={projects.filter((p) => !p.is_archived && p.id !== 'default')}
+                projects={projects.filter(isSelectableProject)}
               />
             </div>
           )}
@@ -1326,7 +1327,7 @@ export function App() {
               firstGoal={!projectsLoading && !projectsError && projects.every(project => project.task_progress?.total === 0)}
               hasProject={
                 projectsLoading || !!projectsError ||
-                projects.some((p) => p.id !== 'default' || !!p.repo_url)
+                projects.some((p) => !isSystemProjectId(p.id) || !!p.repo_url)
               }
               onAgentConnected={() => void refreshContacts()}
               onCreateProject={() => setIsCreateProjectOpen(true)}
@@ -1377,7 +1378,7 @@ export function App() {
               firstGoal={!projectsLoading && !projectsError && projects.every(project => project.task_progress?.total === 0)}
               hasProject={
                 projectsLoading || !!projectsError ||
-                projects.some((p) => p.id !== 'default' || !!p.repo_url)
+                projects.some((p) => !isSystemProjectId(p.id) || !!p.repo_url)
               }
               onAgentConnected={() => void refreshContacts()}
               onCreateProject={() => setIsCreateProjectOpen(true)}

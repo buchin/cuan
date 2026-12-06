@@ -32,7 +32,7 @@ func (s *Server) resolveContextualProject(ctx context.Context, text string) stri
 	}
 	var active []*project.ProjectResponse
 	for _, p := range projects {
-		if !p.IsArchived && !strings.EqualFold(p.ID, "default") {
+		if !p.IsArchived && !project.IsSystemProjectID(p.ID) {
 			active = append(active, p)
 		}
 	}
@@ -168,7 +168,7 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 				}
 			}
 			if selected == nil && len(bound) == 0 {
-				if room != nil && room.ProjectID != "" && room.ProjectID != "default" {
+				if room != nil && room.ProjectID != "" && !project.IsSystemProjectID(room.ProjectID) {
 					for _, p := range active {
 						if p.ID == room.ProjectID {
 							selected = p
@@ -228,7 +228,7 @@ func (s *Server) inboxProjectContext(ctx context.Context, q db.InboxRequest) (st
 		b.WriteString("Project selection is missing or ambiguous. Active registered projects in this workspace:\n")
 		var activeProjects []*project.ProjectResponse
 		for _, p := range projects {
-			if !p.IsArchived && !strings.EqualFold(p.ID, "default") {
+			if !p.IsArchived && !project.IsSystemProjectID(p.ID) {
 				activeProjects = append(activeProjects, p)
 				repo := p.RepoURL
 				if repo == "" {

@@ -5,6 +5,7 @@ import { IconButton } from '../../components/ui/IconButton'
 import { PageHeader, PageHeaderBrand } from '../../components/layout/PageHeader'
 import { HairlineList } from '../../components/layout/HairlineList'
 import { taskProgressModel } from '../../components/ui/TaskProgress'
+import { isSelectableProject } from '../../lib/system-project'
 import { Avatar } from '../../components/ui/Avatar'
 import { StatusDot } from '../../components/ui/StatusDot'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
@@ -749,7 +750,7 @@ export function InboxSubPanel({
       <div className="px-4 pt-3 space-y-2 border-b border-border/40">
         <div className="flex min-w-0 items-center gap-2">
           <ListSearch aria-label={t('Search conversations')} placeholder={t('Search conversations…')} value={query} onChange={event=>handleQueryChange(event.target.value)} containerClassName="flex-1" />
-          {onProjectFilterChange && (projects?.filter((p) => !p.is_archived && p.id !== 'default').length ?? 0) > 0 && (
+          {onProjectFilterChange && (projects?.filter(isSelectableProject).length ?? 0) > 0 && (
             <details className="relative shrink-0">
               <summary
                 className={cn(
@@ -779,7 +780,7 @@ export function InboxSubPanel({
                   {t('All projects')}
                 </button>
                 {projects
-                  ?.filter((p) => !p.is_archived && p.id !== 'default')
+                  ?.filter(isSelectableProject)
                   .map((p) => (
                     <button
                       key={p.id}

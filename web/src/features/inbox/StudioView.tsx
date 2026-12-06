@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowRight, LoaderCircle } from 'lucide-react'
 import { apiFetch } from '../../api/client'
+import { isSelectableProject } from '../../lib/system-project'
 import { TeamView } from '../team/TeamView'
 import { agentsApi, type Agent, isModelVisionCapable } from '../../api/agents'
 import { projectsApi } from '../../api/projects'
@@ -77,14 +78,14 @@ export function StudioView({
 
   const [projects, setProjects] = useState<Project[]>(() =>
     (initialProjects || []).filter(
-      (p) => !p.is_archived && p.id !== 'default' && p.name?.toLowerCase() !== 'default'
+      isSelectableProject
     )
   )
   useEffect(() => {
     if (initialProjects && initialProjects.length > 0) {
       setProjects(
         initialProjects.filter(
-          (p) => !p.is_archived && p.id !== 'default' && p.name?.toLowerCase() !== 'default'
+          isSelectableProject
         )
       )
       return
@@ -95,7 +96,7 @@ export function StudioView({
         if (active && Array.isArray(list)) {
           setProjects(
             list.filter(
-              (p) => !p.is_archived && p.id !== 'default' && p.name?.toLowerCase() !== 'default'
+              isSelectableProject
             )
           )
         }

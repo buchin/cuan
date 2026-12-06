@@ -265,7 +265,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		}
 		var active []*project.ProjectResponse
 		for _, p := range projects {
-			if !p.IsArchived && p.ID != "default" && !strings.EqualFold(p.Name, "default") {
+			if !p.IsArchived && !project.IsSystemProjectID(p.ID) && !strings.EqualFold(p.Name, "default") {
 				active = append(active, p)
 			}
 		}

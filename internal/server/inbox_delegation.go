@@ -417,7 +417,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		if d.ProjectID == "" || d.ProjectID != t.ProjectID {
 			d.ProjectID = t.ProjectID
 		}
-	} else if roomAgentID(room.Topic) == "" && !s.isCustomerRoom(ctx, q.RoomID) && room.ProjectID != "" && room.ProjectID != "default" && room.ProjectID != d.ProjectID {
+	} else if roomAgentID(room.Topic) == "" && !s.isCustomerRoom(ctx, q.RoomID) && room.ProjectID != "" && !project.IsSystemProjectID(room.ProjectID) && !project.IsSystemProjectID(d.ProjectID) && room.ProjectID != d.ProjectID {
 		return fail("the plan belongs to another project")
 	}
 	if d.ProjectID == "" {
@@ -435,7 +435,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 					return fail("the registered projects could not be read; retry project selection before starting work")
 				}
 				for _, p := range projects {
-					if !p.IsArchived && !strings.EqualFold(p.ID, "default") {
+					if !p.IsArchived && !project.IsSystemProjectID(p.ID) {
 						if d.ProjectID != "" {
 							return fail("the project is ambiguous; select the matching registered project from the approved context before starting work")
 						}
@@ -469,7 +469,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			}
 		}
 	}
-	if err != nil || p == nil || (p.IsArchived && p.ID != "default") {
+	if err != nil || p == nil || (p.IsArchived && !project.IsSystemProjectID(p.ID)) {
 		return fail("the selected project is unavailable or archived")
 	}
 	if d.ProjectName == "" && p.Name != "" {

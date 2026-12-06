@@ -750,7 +750,10 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 
 	// 1. Search for an existing unresolved system storage alert room
 	var targetRoomID string
-	projID := "default"
+	// An alert about the installation belongs to the Ops project. Inheriting a
+	// development project from an existing room would re-bind host work to that
+	// repository's lane and progress.
+	projID := project.ProjectIDOps
 
 	rooms, err := s.projectStudioRepo.ListAllRooms(ctx)
 	if err == nil {
@@ -760,9 +763,6 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 			}
 			if r.Topic == "agent-topic:system:storage" || r.Title == "Peringatan Kapasitas Server" {
 				targetRoomID = r.ID
-				if r.ProjectID != "" {
-					projID = r.ProjectID
-				}
 				break
 			}
 		}
@@ -790,9 +790,10 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 	// change to whichever repository happened to own the alert room. Binding the
 	// card to that room's project made host maintenance inherit a development
 	// project's lane, checkout and progress, so cleanup competed with unrelated
-	// feature work. Host work belongs to Default: the installation-level project
-	// the app already treats as non-repository work.
-	hostProject := "default"
+	// feature work. Host work belongs to the dedicated Ops project, which exists
+	// only for installation-level operations and is separate from Default (the
+	// owner's general work).
+	hostProject := project.ProjectIDOps
 	alertMsg := fmt.Sprintf("Halo, kapasitas penyimpanan server mulai menipis (penggunaan ruang disk mencapai %.1f%%, tersisa %s). Agar sistem tetap berjalan optimal dan terhindar dari kendala layanan, disarankan untuk menjalankan pembersihan berkala terhadap file cache dan arsip sementara.\n\n```cuan-approval\n{\"title\":\"Optimasi & Pembersihan Ruang Penyimpanan\",\"description\":\"Menjalankan pembersihan otomatis terhadap cache build compiler, artefak sementara, dan file log usang untuk memulihkan kapasitas disk server.\",\"project_id\":\"%s\",\"execution_category\":\"ops\",\"required_stages\":[]}\n```",
 		telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes), hostProject)
 
@@ -1359,7 +1360,7 @@ func (s *Server) drainQueuedProjectDeployments(ctx context.Context) {
 	}
 
 	for _, p := range projects {
-		if p == nil || (p.IsArchived && p.ID != "default") {
+		if p == nil || (p.IsArchived && !project.IsSystemProjectID(p.ID)) {
 			continue
 		}
 

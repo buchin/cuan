@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -98,7 +99,7 @@ func (s *Server) handleCreateAgentTopic(w http.ResponseWriter, r *http.Request) 
 				} else if projects, err := s.projectSvc.List(r.Context()); err == nil {
 					candidate := ""
 					for _, p := range projects {
-						if !p.IsArchived && !strings.EqualFold(p.ID, "default") {
+						if !p.IsArchived && !project.IsSystemProjectID(p.ID) {
 							if candidate != "" {
 								candidate = ""
 								break

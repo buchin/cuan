@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { FolderGit2, ChevronDown, Check, Plus, ExternalLink, GitBranch } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { type Project } from '../../api/types'
+import { isSelectableProject } from '../../lib/system-project'
 
 export function StudioProjectSelector({
   projects,
@@ -23,7 +24,7 @@ export function StudioProjectSelector({
 
   // Normalize project list: filter out any archived, neutral default placeholder, or invalid projects
   const validProjects = projects.filter(
-    (p) => !p.is_archived && p.id !== 'default' && p.name?.toLowerCase() !== 'default'
+    isSelectableProject
   )
 
   // Close when clicking outside or pressing Escape
