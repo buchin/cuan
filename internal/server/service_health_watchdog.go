@@ -142,6 +142,10 @@ func (s *Server) checkServiceHealthAlert(ctx context.Context, snap servicePressu
 			}
 		}
 		st.mu.Unlock()
+		// Persisted state, not process memory: a room left open by an alert
+		// before a restart or deploy must still be closed once the host is
+		// calm, otherwise that conversation can never be done.
+		s.closeRecoveredHealthRoom(ctx)
 		return
 	}
 
@@ -173,6 +177,44 @@ func serviceHealthMessage(reason string, snap servicePressureSnapshot) string {
 	}
 	b.WriteString("\nPekerja agent dan build sudah dipisahkan ke cgroup tersendiri agar aplikasi tetap mendapat prioritas. Jika peringatan ini muncul berulang, eksekusi tugas sebaiknya dipindahkan ke runner kedua atau kapasitas server ditambah.")
 	return b.String()
+}
+
+// closeRecoveredHealthRoom resolves a health conversation whose alert is over.
+// It reads the room's last message instead of in-memory alert state, so a
+// restart between the alert and the recovery cannot strand the room.
+func (s *Server) closeRecoveredHealthRoom(ctx context.Context) {
+	if s.projectStudioRepo == nil {
+		return
+	}
+	rooms, err := s.projectStudioRepo.ListAllRooms(ctx)
+	if err != nil {
+		return
+	}
+	for _, room := range rooms {
+		if room.Topic != serviceHealthRoomTopic || room.ResolvedAt != nil {
+			continue
+		}
+		messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, room.ID)
+		if err != nil || len(messages) == 0 {
+			continue
+		}
+		last := messages[len(messages)-1]
+		if last.AuthorID != "agent_cuan" {
+			continue
+		}
+		if !strings.Contains(last.Content, "kembali normal") {
+			if time.Since(last.CreatedAt) < serviceHealthResolveAfter {
+				continue
+			}
+			if roomID := s.postServiceHealthMessage(ctx, "Server kembali normal. Tekanan memori dan respons database sudah berada di batas aman."); roomID == "" {
+				continue
+			}
+		}
+		now := time.Now().UTC()
+		if err := s.projectStudioRepo.SetRoomResolved(ctx, room.ID, &now); err == nil {
+			s.publishInbox(room.ID)
+		}
+	}
 }
 
 // postServiceHealthMessage reuses one room so repeated alerts do not clutter

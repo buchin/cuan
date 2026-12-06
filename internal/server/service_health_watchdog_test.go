@@ -242,3 +242,40 @@ func TestServiceHealthAlertRoomResolvesOnRecovery(t *testing.T) {
 		t.Fatalf("expected alert + recovery messages, got %d", len(messages))
 	}
 }
+
+// A room left open by an alert before a restart must still be closed: the
+// decision reads persisted messages, not in-memory state.
+func TestServiceHealthRoomClosesFromPersistedStateAfterRestart(t *testing.T) {
+	resetServiceHealthAlertForTests()
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	srv := &Server{projectStudioRepo: repo}
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "default", Title: serviceHealthRoomTitle, Topic: serviceHealthRoomTopic}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	alertAt := time.Now().UTC().Add(-serviceHealthResolveAfter - time.Minute)
+	alert := &db.ProjectMessage{ID: db.GenerateUUID(), RoomID: room.ID, AuthorType: "agent", AuthorID: "agent_cuan", AuthorName: "Cuan Watchdog", Content: "Halo, Cuan mendeteksi tekanan memori di server.", CreatedAt: alertAt, UpdatedAt: alertAt}
+	if err := repo.CreateMessage(ctx, alert); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fresh process: no alert state in memory, host calm.
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{Valid: true}, 0, nil)
+
+	got, err := repo.GetRoomByID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ResolvedAt == nil {
+		t.Fatal("expected the stale health room to resolve from persisted state")
+	}
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 || !strings.Contains(messages[1].Content, "kembali normal") {
+		t.Fatalf("expected a recovery message before resolving, got %d messages", len(messages))
+	}
+}
