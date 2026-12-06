@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/terminal"
 )
 
 // The service health watchdog turns the failure mode that made the API
@@ -244,7 +245,7 @@ func (s *Server) sampleServiceHealth(ctx context.Context) (servicePressureSnapsh
 		snap.CgroupHighEvents = events["high"]
 		snap.CgroupOOMKills = events["oom_kill"]
 	}
-	agentsDir := filepath.Join("/sys/fs/cgroup", "cuan-agents.slice")
+	agentsDir := terminal.WorkerSliceCgroupPath("cuan-agents.slice")
 	if current, ok := readCgroupUint(filepath.Join(agentsDir, "memory.current")); ok {
 		snap.AgentsCurrent = current
 	}

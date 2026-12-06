@@ -95,11 +95,11 @@ Lihat scope yang aktif:
 
 ```bash
 systemctl list-units --all 'cuan-*-*.scope'
-systemd-cgls /sys/fs/cgroup/cuan-agents.slice
-cat /sys/fs/cgroup/cuan-agents.slice/memory.current
-cat /sys/fs/cgroup/cuan-agents.slice/memory.high
-cat /sys/fs/cgroup/cuan-agents.slice/memory.max
-cat /sys/fs/cgroup/cuan-agents.slice/memory.events   # hitung throttle 'high'
+systemd-cgls /sys/fs/cgroup/cuan.slice/cuan-agents.slice
+cat /sys/fs/cgroup/cuan.slice/cuan-agents.slice/memory.current
+cat /sys/fs/cgroup/cuan.slice/cuan-agents.slice/memory.high
+cat /sys/fs/cgroup/cuan.slice/cuan-agents.slice/memory.max
+cat /sys/fs/cgroup/cuan.slice/cuan-agents.slice/memory.events   # hitung throttle 'high'
 cat /proc/pressure/memory                            # 'full avg10' > 5% berarti host tertekan
 ```
 
@@ -113,7 +113,7 @@ Cek apakah API terisolasi dengan benar:
 
 ```bash
 cat /sys/fs/cgroup/system.slice/cuan.service/memory.current   # kecil (~200 MB)
-cat /sys/fs/cgroup/cuan-agents.slice/memory.current           # beban agent
+cat /sys/fs/cgroup/cuan.slice/cuan-agents.slice/memory.current           # beban agent
 curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' http://127.0.0.1:8080/readyz
 ```
 

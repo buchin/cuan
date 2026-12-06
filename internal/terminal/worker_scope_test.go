@@ -142,8 +142,17 @@ func TestWorkerScopeUnitPrefix(t *testing.T) {
 	if got := WorkerScopeUnitPrefix(WorkerScopeKindProject); got != "cuan-project-" {
 		t.Fatalf("unexpected project prefix: %q", got)
 	}
-	if got := WorkerScopeCgroupPath("cuan-agents.slice", "cuan-task-att_1.scope"); got != "/sys/fs/cgroup/cuan-agents.slice/cuan-task-att_1.scope" {
+	if got := WorkerScopeCgroupPath("cuan-agents.slice", "cuan-task-att_1.scope"); got != "/sys/fs/cgroup/cuan.slice/cuan-agents.slice/cuan-task-att_1.scope" {
 		t.Fatalf("unexpected cgroup path: %q", got)
+	}
+	if got := WorkerSliceCgroupPath("cuan-agents.slice"); got != "/sys/fs/cgroup/cuan.slice/cuan-agents.slice" {
+		t.Fatalf("unexpected slice path: %q", got)
+	}
+	if got := WorkerSliceCgroupPath("cuan-agents-foo.slice"); got != "/sys/fs/cgroup/cuan.slice/cuan-agents.slice/cuan-agents-foo.slice" {
+		t.Fatalf("unexpected nested slice path: %q", got)
+	}
+	if got := WorkerSliceCgroupPath(""); got != "/sys/fs/cgroup" {
+		t.Fatalf("unexpected root slice path: %q", got)
 	}
 }
 

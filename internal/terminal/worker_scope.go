@@ -370,9 +370,35 @@ func workerScopeUnitPath(unit string) string {
 // Cuan process on the same host before its registry record is written.
 const DefaultWorkerScopeGrace = 2 * time.Minute
 
+// WorkerSliceCgroupPath maps a slice unit name to its cgroupfs directory.
+// systemd nests slices by the dashes in their name: cuan-agents.slice lives
+// under cuan.slice, not directly under /sys/fs/cgroup.
+func WorkerSliceCgroupPath(slice string) string {
+	name := strings.TrimSuffix(strings.TrimSpace(slice), ".slice")
+	if name == "" {
+		return "/sys/fs/cgroup"
+	}
+	parts := strings.Split(name, "-")
+	path := "/sys/fs/cgroup"
+	segment := ""
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		if segment == "" {
+			segment = part
+		} else {
+			segment += "-" + part
+		}
+		path = filepath.Join(path, segment+".slice")
+		_ = i
+	}
+	return path
+}
+
 // WorkerScopeCgroupPath returns the cgroupfs path of a scope inside slice.
 func WorkerScopeCgroupPath(slice, unit string) string {
-	return filepath.Join("/sys/fs/cgroup", slice, unit)
+	return filepath.Join(WorkerSliceCgroupPath(slice), unit)
 }
 
 // cgroupV2Available reports whether the host uses the unified cgroup hierarchy.
@@ -390,7 +416,7 @@ func ListWorkerScopes(slice, prefix string) []string {
 	if runtime.GOOS != "linux" || !cgroupV2Available() {
 		return nil
 	}
-	entries, err := os.ReadDir(filepath.Join("/sys/fs/cgroup", slice))
+	entries, err := os.ReadDir(WorkerSliceCgroupPath(slice))
 	if err != nil {
 		return nil
 	}
@@ -412,7 +438,7 @@ func ListWorkerScopes(slice, prefix string) []string {
 // directory is created with the unit, and its entry set changes rarely, so its
 // mtime is a good enough creation timestamp for the orphan grace window.
 func WorkerScopeAge(slice, unit string) (time.Duration, bool) {
-	fi, err := os.Stat(filepath.Join("/sys/fs/cgroup", slice, unit))
+	fi, err := os.Stat(WorkerScopeCgroupPath(slice, unit))
 	if err != nil {
 		return 0, false
 	}
