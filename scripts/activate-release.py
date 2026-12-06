@@ -615,6 +615,64 @@ def configure_api_release(chat_worker=False):
         'KillMode=process\n')
 
 
+AGENT_SLICE_PATH = Path('/etc/systemd/system/cuan-agents.slice')
+AGENT_SLICE_HEADER = '# Managed by Cuan release activation: agent build slice\n'
+
+
+def agent_slice_limits(ram_mb):
+    """Budget for agent/build worker cgroups.
+
+    The API server keeps its own cgroup budget; workers live here so a runaway
+    compiler cannot stall the web process. Throttling starts at 40% of RAM and
+    stops hard at 50%; swap is capped so over-budget builds fail fast instead of
+    pushing the whole host into swap thrashing.
+    """
+    if ram_mb >= 1800:
+        high_mb = int(ram_mb * 0.40)
+        max_mb = int(ram_mb * 0.50)
+    else:
+        high_mb = 400
+        max_mb = 500
+    return {'MemoryHigh': f'{high_mb}M', 'MemoryMax': f'{max_mb}M', 'MemorySwapMax': '256M', 'TasksMax': '8192'}
+
+
+def host_ram_mb(path=Path('/proc/meminfo')):
+    try:
+        for line in path.read_text().splitlines():
+            if line.startswith('MemTotal:'):
+                return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return 4096
+
+
+def configure_agent_slice(path=AGENT_SLICE_PATH, ram_mb=None):
+    """Install the worker slice on every activation so existing hosts get it.
+
+    Without this unit systemd creates an implicit slice when the first
+    transient worker scope starts, and that slice has no memory limit.
+    """
+    if ram_mb is None:
+        ram_mb = host_ram_mb()
+    limits = agent_slice_limits(ram_mb)
+    text = (
+        AGENT_SLICE_HEADER +
+        '[Unit]\nDescription=Cuan agent and build worker cgroup\nBefore=slices.target\n\n'
+        '[Slice]\n'
+        f"MemoryHigh={limits['MemoryHigh']}\n"
+        f"MemoryMax={limits['MemoryMax']}\n"
+        f"MemorySwapMax={limits['MemorySwapMax']}\n"
+        f"TasksMax={limits['TasksMax']}\n"
+    )
+    path = Path(path)
+    if path.exists() and not path.read_text().startswith(AGENT_SLICE_HEADER):
+        raise RuntimeError('An unrelated agent slice unit exists; no unit was overwritten')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text)
+    return limits
+
+
 def chat_worker_unit(base, service, user, group=''):
     if not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_-]*', user):
         raise RuntimeError('Chat worker requires an explicit service user')
@@ -819,6 +877,7 @@ def main():
         if args.no_restart and chat_worker != supports_chat_worker(old_manifest):
             raise RuntimeError('Changing Inbox process roles requires a supervised activation, not a static-only switch')
         configure_api_release(chat_worker)
+        configure_agent_slice()
         subprocess.run(['systemctl', 'daemon-reload'], check=True)
         retained_environment = database_environment()
         with drain_inbox_admission(args.no_restart, wait_active=not (chat_worker and supports_chat_worker(old_manifest))):

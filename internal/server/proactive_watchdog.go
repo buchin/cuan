@@ -68,6 +68,14 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 		s.checkProactiveStorageAlert(ctx, telemetry)
 	}
 
+	// 1b. Service Health: memory pressure, cgroup throttling and database
+	// responsiveness. This is the signal that predicted the outage, when
+	// /healthz stayed green while /readyz timed out.
+	if s.projectStudioRepo != nil {
+		snap, latency, dbErr := s.sampleServiceHealth(ctx)
+		s.checkServiceHealthAlert(ctx, snap, latency, dbErr)
+	}
+
 	// 2. Autonomous Self-Healing for Stuck/Blocked/Review Inbox Tasks & Queued Requests Sweeper (Heartbeat)
 	if s.taskSvc != nil && s.projectStudioRepo != nil && s.executesInbox() {
 		// Share the lifecycle dispatcher's reconcile throttle. Both this watchdog

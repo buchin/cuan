@@ -1,0 +1,146 @@
+# Isolasi Worker Agent & Build (cuan-agents.slice)
+
+Dokumen ini menjelaskan mengapa worker agent dipisahkan dari proses API dan
+bagaimana cara memverifikasi atau menghentikannya di host produksi.
+
+## Masalah yang diselesaikan
+
+Worker agent menjalankan proses berat: CLI agent (`agy`, `opencode`,
+`command-code`), `go test`/`go build`, `npm`, dan PHP dev server. Sebelum
+isolasi, semua proses itu adalah anak dari `cuan-server`, sehingga berada di
+cgroup `cuan.service` yang sama dengan API.
+
+Akibatnya, saat `MemoryHigh` cgroup tercapai, kernel menahan **semua** proses di
+cgroup tersebut pada setiap page fault (`mem_cgroup_handle_over_high`). API
+tetap mencatat handler `/healthz` selesai dalam puluhan mikrodetik, tetapi
+goroutine-nya baru dijadwalkan beberapa detik kemudian. `/readyz` lalu
+kehabisan budget 3 detik dan mengembalikan 503, walau query database hanya
+1 ms.
+
+Isolasi memindahkan seluruh pohon proses worker ke cgroup sendiri
+(`cuan-agents.slice`). API tetap responsif walaupun build sedang berat, dan
+seluruh pohon worker bisa dimatikan sebagai satu unit — termasuk anak yang
+memanggil `setsid()`.
+
+## Cara kerja
+
+1. `activate-release.py` menulis/menyegarkan `/etc/systemd/system/cuan-agents.slice`
+   pada setiap aktivasi rilis, jadi host lama ikut mendapatkannya. `migrate-host.py`
+   memakai rumus yang sama saat migrasi host.
+2. `cuan-server`/`cuan-runner` mendeteksi dukungan scope saat start:
+   - Linux, `systemd-run` tersedia, dan
+   - berjalan sebagai root, atau `sudo -n true` berhasil.
+3. Worker (`worker-project`, `worker-task`) dijalankan melalui:
+
+   ```text
+   sudo -n systemd-run --scope --quiet --collect \
+     --unit=cuan-<kind>-<id>.scope \
+     --slice=cuan-agents.slice \
+     --uid=<service-uid> --gid=<service-gid> \
+     --setenv=HOME=... --setenv=PATH=... \
+     -- <cuan-runner> <worker args...>
+   ```
+
+   `--uid`/`--gid` penting: `sudo` menaikkan privilege ke root, jadi scope harus
+   menurunkan kembali ke user service. Agent tidak boleh berjalan sebagai root.
+   `--setenv` meneruskan environment service (terutama `HOME` dan `PATH`) karena
+   `sudo` membersihkan environment; tanpa itu CLI agent tidak menemukan akun
+   yang sudah login maupun binary-nya. Yang diteruskan hanya allowlist aman
+   (lihat `workerScopeForwardedEnv`), supaya rahasia seperti `DATABASE_URL` dan
+   `CUAN_AUTH_SECRET` tidak bocor ke argv proses yang bisa dibaca user lain.
+4. Penghentian memakai `systemctl kill --signal=SIGKILL <unit>` sehingga seluruh
+   cgroup mati, lalu fallback ke signal process group.
+5. Watchdog `internal/runner` menghentikan worker yang melewati
+   `CUAN_WORKER_MAX_RUNTIME` (default `90m`), termasuk worker yang hidup lebih
+   lama dari attempt-nya. Jika proses launcher sudah mati tetapi scope masih
+   berisi proses, watchdog langsung mematikan pohon yatim itu.
+6. Saat supervisor start, `ReconcileStartup` membunuh scope `cuan-task-*` yang
+   tidak punya record worker hidup. Scope berumur < 2 menit dibiarkan agar tidak
+   membunuh worker yang baru saja diluncurkan proses lain.
+7. Watchdog server memantau PSI memori host, `memory.events high` cgroup
+   layanan, dan latensi database. Jika terdeteksi tekanan, Cuan memposting
+   peringatan ke room Inbox "Kesehatan Server" (dengan pesan pemulihan setelah
+   kondisi tenang).
+
+Jika scope tidak tersedia, sistem otomatis kembali ke perilaku lama (`setsid`)
+dan hanya mencatat log. Tidak ada kegagalan keras.
+
+## Konfigurasi
+
+| Variabel | Default | Keterangan |
+| --- | --- | --- |
+| `CUAN_WORKER_SCOPE` | `auto` | `off` mematikan scope dan kembali ke setsid. |
+| `CUAN_AGENTS_SLICE` | `cuan-agents.slice` | Slice induk untuk semua scope worker. |
+| `CUAN_WORKER_MEMORY_HIGH` | kosong | Batas `MemoryHigh` per scope (contoh `2500M`). |
+| `CUAN_WORKER_MEMORY_MAX` | kosong | Batas `MemoryMax` per scope. |
+| `CUAN_WORKER_MAX_RUNTIME` | `90m` | Watchdog umur maksimum satu worker. Minimum 5 menit. |
+| `CUAN_AGENT_MAX_RSS_MB` | `4096` | Guardrail RSS per pohon agent (sudah ada sebelumnya). |
+
+Batas slice dihitung dari RAM host:
+
+| RAM host | `cuan-agents.slice` `MemoryHigh` | `MemoryMax` | `MemorySwapMax` |
+| --- | --- | --- | --- |
+| ≥ 3.5 GB | 40% | 50% | 256 MB |
+| 1.8–3.5 GB | 40% | 50% | 256 MB |
+| < 1.8 GB | 400 MB | 500 MB | 256 MB |
+
+`MemoryHigh` menahan (throttle) lebih dulu; `MemoryMax` menghentikan build yang
+melewati anggaran. `MemorySwapMax` kecil supaya build yang kelebihan memori gagal
+cepat, bukan menyeret seluruh host ke swap. `cuan.service` mendapat
+`MemoryLow=512M` agar working set API tidak direbut saat host tertekan.
+
+## Operasional
+
+Lihat scope yang aktif:
+
+```bash
+systemctl list-units --all 'cuan-*-*.scope'
+systemd-cgls /sys/fs/cgroup/cuan-agents.slice
+cat /sys/fs/cgroup/cuan-agents.slice/memory.current
+cat /sys/fs/cgroup/cuan-agents.slice/memory.high
+cat /sys/fs/cgroup/cuan-agents.slice/memory.max
+cat /sys/fs/cgroup/cuan-agents.slice/memory.events   # hitung throttle 'high'
+cat /proc/pressure/memory                            # 'full avg10' > 5% berarti host tertekan
+```
+
+Hentikan satu worker beserta seluruh anaknya:
+
+```bash
+sudo systemctl kill --signal=SIGKILL cuan-task-att_xxxx.scope
+```
+
+Cek apakah API terisolasi dengan benar:
+
+```bash
+cat /sys/fs/cgroup/system.slice/cuan.service/memory.current   # kecil (~200 MB)
+cat /sys/fs/cgroup/cuan-agents.slice/memory.current           # beban agent
+curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' http://127.0.0.1:8080/readyz
+```
+
+Jika `cuan.service` masih besar dan agent muncul di dalamnya, berarti scope
+tidak aktif. Periksa `journalctl -u cuan | grep -i scope` dan pastikan
+`sudo -n systemd-run --scope --quiet true` berhasil untuk user service.
+
+## Offload ke host runner kedua (instabox)
+
+Isolasi cgroup melindungi API di host yang sama. Beban tetap lebih baik
+dipindahkan ke host terpisah:
+
+1. Di host runner, pasang binary `cuan-runner` dan CLI agent yang dipakai
+   (`agy`, `opencode`, atau `command-code`), lalu login akun agent seperti biasa.
+2. Jalankan runner yang terhubung ke server produksi:
+
+   ```bash
+   cuan-runner --server-url=https://app.cuan.work \
+     --runner-token=<token> --runner-id=instabox
+   ```
+
+   Runner mengirim heartbeat dan muncul di tabel `runners` dengan `hostname`
+   sendiri.
+3. Pastikan host runner bisa menjangkau server (HTTPS keluar) dan memiliki RAM
+   yang cukup untuk build (`go test ./internal/...` butuh ~1.5–2 GB per build).
+4. Setelah runner terdaftar, hentikan worker agent di host produksi agar tugas
+   baru diarahkan ke runner tersebut. Deploy tetap melalui lane otomatis Cuan;
+   agent tidak pernah menjalankan deploy.
+
+Host produksi sebaiknya hanya menjalankan `cuan-server`, Postgres, dan nginx.

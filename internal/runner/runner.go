@@ -641,7 +641,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 			r.mu.Unlock()
 
 			// Monitor detached worker in background until completion
-			go r.monitorDetachedWorker(claimResp.Attempt.ID, rec.PID, slot)
+			go r.monitorDetachedWorker(claimResp.Attempt.ID, rec.PID, slot, rec.StartedAt)
 			return
 		}
 	}
@@ -718,8 +718,17 @@ func (r *Runner) cancelCurrentExecution() {
 		if act.cancel != nil {
 			act.cancel()
 		}
-		if act.pid > 0 {
-			terminal.TerminateProcessGroup(act.pid)
+		pid, unit := act.pid, ""
+		if r.registry != nil && act.attempt != nil {
+			if rec, err := r.registry.Get(act.attempt.ID); err == nil && rec != nil {
+				unit = rec.ScopeUnit
+				if pid <= 0 {
+					pid = rec.PID
+				}
+			}
+		}
+		if pid > 0 || unit != "" {
+			terminal.TerminateWorkerScopeOrGroup(unit, pid)
 		}
 	}
 }
@@ -732,17 +741,28 @@ func (r *Runner) CancelSpecificAttempt(attemptID string) {
 func (r *Runner) cancelSpecificAttempt(attemptID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	unit := ""
 	if act, ok := r.activeAttempts[attemptID]; ok {
 		if act.cancel != nil {
 			act.cancel()
 		}
-		if act.pid > 0 {
-			terminal.TerminateProcessGroup(act.pid)
+		pid := act.pid
+		if r.registry != nil {
+			if rec, err := r.registry.Get(attemptID); err == nil && rec != nil {
+				unit = rec.ScopeUnit
+				if pid <= 0 {
+					pid = rec.PID
+				}
+			}
 		}
+		if pid > 0 || unit != "" {
+			terminal.TerminateWorkerScopeOrGroup(unit, pid)
+		}
+		return
 	}
 	if r.registry != nil {
-		if rec, err := r.registry.Get(attemptID); err == nil && rec != nil && rec.PID > 0 {
-			terminal.TerminateProcessGroup(rec.PID)
+		if rec, err := r.registry.Get(attemptID); err == nil && rec != nil && (rec.PID > 0 || rec.ScopeUnit != "") {
+			terminal.TerminateWorkerScopeOrGroup(rec.ScopeUnit, rec.PID)
 		}
 	}
 }

@@ -99,6 +99,37 @@ def calculate_memory_limits(total_ram_mb):
     return {
         "MemoryMax": f"{max_mb}M",
         "MemoryHigh": f"{high_mb}M",
+        # Best-effort reclaim protection: under host pressure the kernel must
+        # not evict the API server's working set just because an agent slice is
+        # larger. The API is small, so this is cheap insurance.
+        "MemoryLow": "512M" if total_ram_mb >= 1800 else "256M",
+        "TasksMax": "8192",
+    }
+
+
+def calculate_agent_slice_limits(total_ram_mb):
+    """Calculate the cgroup budget for agent and build workers.
+
+    Worker process trees (agent CLI, go test, compiler, npm) live in
+    cuan-agents.slice so they cannot consume the web application's memory
+    budget. The slice gets the larger share because builds are the heavy part
+    of the host, while the API server itself needs very little.
+
+    MemoryHigh starts throttling at 40% and MemoryMax hard-stops at 50%, so a
+    runaway build fails instead of pushing the host into swap thrashing. Swap is
+    capped tightly for the same reason: swap-ins mask an over-budget build while
+    every other process stalls on the same disk.
+    """
+    if total_ram_mb >= 1800:
+        high_mb = int(total_ram_mb * 0.40)
+        max_mb = int(total_ram_mb * 0.50)
+    else:
+        high_mb = 400
+        max_mb = 500
+    return {
+        "MemoryHigh": f"{high_mb}M",
+        "MemoryMax": f"{max_mb}M",
+        "MemorySwapMax": "256M",
         "TasksMax": "8192",
     }
 
@@ -568,6 +599,7 @@ class HostMigrator:
             f"[Service]\n"
             f"MemoryMax={limits['MemoryMax']}\n"
             f"MemoryHigh={limits['MemoryHigh']}\n"
+            f"MemoryLow={limits['MemoryLow']}\n"
             f"TasksMax={limits['TasksMax']}\n"
         )
 
@@ -577,6 +609,26 @@ class HostMigrator:
                 f"cat << 'EOF' > /etc/systemd/system/{svc}/limits.conf\n{limits_content}EOF",
                 sudo=True,
             )
+
+        # Dedicated cgroup for agent and build workers. Workers are started in
+        # transient scopes under this slice, so a runaway compile is throttled
+        # here instead of freezing the API server in cuan.service.
+        agents = calculate_agent_slice_limits(ram_mb)
+        slice_content = (
+            "[Unit]\n"
+            "Description=Cuan agent and build worker cgroup\n"
+            "Before=slices.target\n\n"
+            "[Slice]\n"
+            f"MemoryHigh={agents['MemoryHigh']}\n"
+            f"MemoryMax={agents['MemoryMax']}\n"
+            f"MemorySwapMax={agents['MemorySwapMax']}\n"
+            f"TasksMax={agents['TasksMax']}\n"
+        )
+        self.dst.run(
+            f"cat << 'EOF' > /etc/systemd/system/cuan-agents.slice\n{slice_content}EOF",
+            sudo=True,
+        )
+        log(f"Agent slice limits: MemoryHigh={agents['MemoryHigh']}, MemoryMax={agents['MemoryMax']}")
 
         self.dst.run("systemctl daemon-reload", sudo=True)
         log_success("Systemd units and auto-tuned limits.conf installed.")
