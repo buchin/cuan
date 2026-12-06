@@ -24,6 +24,7 @@ const (
 	recoveryCauseTransport      inboxRecoveryCause = "provider_transport"
 	recoveryCauseInterruption   inboxRecoveryCause = "interruption"
 	recoveryCauseStorage        inboxRecoveryCause = "storage"
+	recoveryCauseCapacity       inboxRecoveryCause = "ai_capacity"
 	recoveryCauseVerification   inboxRecoveryCause = "project_verification"
 	recoveryCauseOwnerBlocker   inboxRecoveryCause = "owner_blocker"
 	recoveryCauseOwnerCancelled inboxRecoveryCause = "owner_cancelled"
