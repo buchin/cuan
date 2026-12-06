@@ -53,3 +53,16 @@ func TestKnownProvidersKeepTheirVisionBehaviour(t *testing.T) {
 		}
 	}
 }
+
+// The free OpenCode model is served by the CLI's own provider, not the account
+// endpoint, so it must be declared with its real capability instead of being
+// guessed from its name.
+func TestOpenCodeFreeModelDeclaresVision(t *testing.T) {
+	vision, ok := curatedModelVision(DefaultBYOKModels("opencode"), "subq-savant-1.4-free")
+	if !ok {
+		t.Fatal("subq-savant-1.4-free must be declared in the opencode catalog")
+	}
+	if !vision {
+		t.Fatal("SubQ Savant reads images; the catalog must declare it")
+	}
+}

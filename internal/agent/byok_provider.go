@@ -1395,6 +1395,16 @@ func DefaultBYOKModels(providerType string) []ModelInfo {
 				IsDefault: false, SupportsVision: false,
 				Capabilities: ModelCapabilities{Vision: false, SupportsVision: false},
 			},
+			{
+				// Served by the OpenCode CLI's own provider, not the account endpoint,
+				// so it is listed here with its real capability instead of being
+				// judged by its name. Free, so it is a capacity fallback.
+				ID: "subq-savant-1.4-free", Name: "subq-savant-1.4-free", DisplayName: "OpenCode · SubQ Savant (free)",
+				Description: "Free OpenCode-hosted model; reads images and text",
+				Provider:    ProviderOpenCode, InputTokenLimit: 128000, OutputTokenLimit: 8192,
+				IsDefault: false, SupportsVision: true,
+				Capabilities: ModelCapabilities{Vision: true, SupportsVision: true},
+			},
 		}
 	case ProviderGroq:
 		return []ModelInfo{
