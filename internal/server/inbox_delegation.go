@@ -151,20 +151,21 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 	}
 	if d == nil {
 		// No delegation action was applied for this turn, so the application
-		// stored no task from it. A reply that asserts work was handed off is
-		// then provably unbacked unless stored task state confirms it. Decide
-		// from that state, never from a phrase list of owner approvals.
+		// stored no task from it. Whether that is a failure depends only on the
+		// owner's own turn: if the owner authorized execution, the work must
+		// exist, and a success-looking reply is provably unbacked unless stored
+		// task state confirms it. The assistant's wording never decides this.
 		if !inboxContentCarriesAction(content) {
-			if inboxReplyClaimsDelegation(content) && !s.inboxClaimBackedByStoredTask(ctx, q, content) {
-				log.Printf("inbox delegation claim without stored task room=%s message=%s", q.RoomID, q.MessageID)
+			if s.inboxTurnAuthorizesExecution(ctx, q) && !s.inboxTurnHasStoredTask(ctx, q) {
+				log.Printf("inbox delegation authorization without stored task room=%s message=%s", q.RoomID, q.MessageID)
 				return fail("no task was stored for this instruction; please send the instruction again so the work can be created")
 			}
-			// A recorded plan approval is a durable authorization row, not a
-			// sentence: once the owner approved it, the work must exist. If the
-			// turn produced no task, that is a failed launch, whatever the reply
-			// says. This covers replies with no claim wording at all.
-			if s.inboxTurnIsRecordedApproval(ctx, q) && !s.inboxTurnHasStoredTask(ctx, q) {
-				log.Printf("inbox delegation approval without stored task room=%s message=%s", q.RoomID, q.MessageID)
+			// Defense-in-depth for delegation jargon on turns that are not a
+			// recognizable authorization (for example a follow-up after the
+			// task already advanced). It can only ever reject an unbacked claim;
+			// stored task state still permits the reply.
+			if inboxReplyClaimsDelegation(content) && !s.inboxClaimBackedByStoredTask(ctx, q, content) {
+				log.Printf("inbox delegation claim without stored task room=%s message=%s", q.RoomID, q.MessageID)
 				return fail("no task was stored for this instruction; please send the instruction again so the work can be created")
 			}
 		}
@@ -708,6 +709,123 @@ func (s *Server) inboxClaimBackedByStoredTask(ctx context.Context, q db.InboxReq
 	}
 	for _, t := range tasks {
 		if t != nil && t.Status != task.TaskStatusCancelled {
+			return true
+		}
+	}
+	return false
+}
+
+// inboxTurnAuthorizesExecution decides, from the stored conversation record,
+// whether the owner's message for this turn authorized execution. It never reads
+// the assistant's reply. An authorization is any of:
+//   - a durable plan-decision envelope on the owner message;
+//   - an approve-plan receipt row minted by the application for that message;
+//   - a conversational approval of the immediately preceding saved proposal
+//     (the same structural resolution the runtime uses to load an approved plan);
+//   - a plain execution order (e.g. "Kerjakan sekarang", "Gas") that by itself
+//     asks for the discussed work to run;
+//   - a short affirmative ("Oke", "Setuju") directly answering an agent turn
+//     that proposed execution.
+//
+// Selecting this mode is not a grant of authority: applyInboxDelegation still
+// enforces owner, project, cancellation and launch checks. It only means a
+// non-delegation reply on such a turn must be honest about the missing task.
+func (s *Server) inboxTurnAuthorizesExecution(ctx context.Context, q db.InboxRequest) bool {
+	if s.projectStudioRepo == nil || q.MessageID == "" {
+		return false
+	}
+	if s.inboxTurnIsRecordedApproval(ctx, q) {
+		return true
+	}
+	message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+	if err != nil || message == nil || message.RoomID != q.RoomID || message.AuthorType != "user" {
+		return false
+	}
+	// A conversational approval of the preceding saved proposal is the same
+	// structural authorization the runtime resolves into a delegation (this is
+	// the exact lookup that would load the plan for this turn). Reuse it so the
+	// invariant and the happy path cannot disagree.
+	if plan, err := s.delegationPlan(ctx, message, q.OwnerID, ""); err == nil && plan != nil {
+		return true
+	}
+	if inboxTextOrdersExecution(message.Content) {
+		return true
+	}
+	return s.inboxAffirmativeAnswersProposal(ctx, q, message)
+}
+
+// inboxAffirmativeAnswersProposal covers the production shape that has no
+// approval card: the agent offers to create or start the discussed work in prose
+// and the owner answers with a short yes. Weak affirmations ("oke", "setuju")
+// only count when the immediately preceding agent turn actually proposed
+// execution, so agreeing with an analysis or an ordinary question stays
+// conversation.
+func (s *Server) inboxAffirmativeAnswersProposal(ctx context.Context, q db.InboxRequest, message *db.ProjectMessage) bool {
+	if !isApprovalAffirmation(message.Content) {
+		return false
+	}
+	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, q.RoomID)
+	if err != nil {
+		return false
+	}
+	var previous *db.ProjectMessage
+	for i := range messages {
+		m := &messages[i]
+		if m.AuthorType != "agent" || !m.CreatedAt.Before(message.CreatedAt) {
+			continue
+		}
+		if previous == nil || m.CreatedAt.After(previous.CreatedAt) || (m.CreatedAt.Equal(previous.CreatedAt) && m.ID > previous.ID) {
+			previous = m
+		}
+	}
+	if previous == nil {
+		return false
+	}
+	return parseInboxApprovalPlan(previous.Content) != nil || inboxTextProposesExecution(previous.Content)
+}
+
+// inboxTextProposesExecution reports whether an agent turn offers to create or
+// start work (as opposed to merely analysing or asking an unrelated question).
+// It gates the weak-affirmation rule so "oke" only implies authorization when
+// the preceding turn actually proposed doing the work.
+func inboxTextProposesExecution(text string) bool {
+	lower := strings.ToLower(text)
+	for _, phrase := range []string{
+		"buatkan task", "buat task", "bikin task", "buatkan tugas", "bikin tugas",
+		"lempar ke tim", "serahkan ke tim", "assign ke tim", "delegasikan",
+		"kerjakan", "jalankan", "mulai kerjakan", "mulai garap", "saya kerjakan",
+		"saya jalankan", "saya buatkan", "saya mulai", "create a task", "start working",
+		"start the work", "delegate this",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+// inboxTextOrdersExecution reports whether the owner's own message is a bare
+// directive to execute the work already discussed ("kerjakan sekarang",
+// "jalankan", "gas"). It describes the owner's intent, not the assistant's
+// claim, so it is safe to evaluate on stored input. Questions, negations and
+// planning verbs are excluded.
+func inboxTextOrdersExecution(text string) bool {
+	clean := strings.ToLower(strings.TrimSpace(text))
+	clean = strings.Trim(clean, ".!?,:;\"'")
+	if clean == "" {
+		return false
+	}
+	for _, skip := range []string{"?", "jangan", "belum", "batal", "nanti", "tidak", "tak "} {
+		if strings.Contains(clean, skip) {
+			return false
+		}
+	}
+	orders := []string{
+		"kerjakan", "kerjain", "jalankan", "eksekusi", "gas", "gass", "gaskeun",
+		"lanjutkan", "approve", "go ahead", "proceed", "do it",
+	}
+	for _, order := range orders {
+		if clean == order || strings.HasPrefix(clean, order+" ") || strings.HasPrefix(clean, order+",") {
 			return true
 		}
 	}
