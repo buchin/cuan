@@ -214,11 +214,23 @@ test('7. Conditional Virtual Keyboard & Expandable Accessory Drawer', () => {
   const keyboardContent = fs.readFileSync(keyboardPath, 'utf8')
   const terminalContent = fs.readFileSync(terminalPath, 'utf8')
 
-  // MobileTerminalKeyboard must have sm:hidden so it never takes space on desktop
-  assert.match(
+  // Appearance is driven by the primary input capability, not the window width:
+  // a narrowed desktop browser must not surface the bar, and the bar itself must
+  // not carry a width breakpoint that would hide it on a legitimate wide touchscreen.
+  assert.doesNotMatch(
     keyboardContent,
-    /className=\{`sm:hidden shrink-0/,
-    'MobileTerminalKeyboard must include sm:hidden'
+    /className=\{`sm:hidden/,
+    'MobileTerminalKeyboard must not gate its own visibility on a width breakpoint'
+  )
+  assert.match(
+    terminalContent,
+    /const isTouchMobile = hasPrimaryTouchInput\(\)/,
+    'TaskTerminal must decide accessory-key visibility from the primary touch capability'
+  )
+  assert.doesNotMatch(
+    terminalContent,
+    /isTouchMobile = [^\n]*max-width:\s*768px/,
+    'A narrowed desktop window must not be treated as a touch device'
   )
 
   // Must have expandable drawer toggle (Kbd button)
