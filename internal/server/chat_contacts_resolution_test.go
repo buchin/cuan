@@ -74,3 +74,29 @@ func TestContactsReopenResolvedRoomOnNewReply(t *testing.T) {
 		t.Fatal("a new customer reply must reopen the conversation instead of staying in Done")
 	}
 }
+
+// The contacts observer skips internal review notices when it reports
+// observed_at, but the resolver compares against every message. A room whose
+// newest messages are internal must still be resolvable, while a visible newer
+// message must still block.
+func TestAdvanceObservedPastInternalNotices(t *testing.T) {
+	roomID := db.GenerateUUID()
+	observed := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	messages := []db.ProjectMessage{
+		{ID: db.GenerateUUID(), RoomID: roomID, AuthorType: "agent", AuthorID: "agent_cuan", Content: "Pekerjaan selesai.", CreatedAt: observed},
+		{ID: db.GenerateUUID(), RoomID: roomID, AuthorType: "system", AuthorID: "cuan_work_review", Content: "Review the result for [X]", CreatedAt: observed.Add(time.Minute)},
+		{ID: db.GenerateUUID(), RoomID: roomID, AuthorType: "agent", AuthorID: "agent_cuan", Content: "CUAN_MESSAGE_V1\n{\"text\":\"Files from this work session\"}", CreatedAt: observed.Add(2 * time.Minute)},
+	}
+	got, err := advanceObservedPastInternalNotices(messages, roomID, observed)
+	if err != nil {
+		t.Fatalf("internal notices must not block resolution: %v", err)
+	}
+	if !got.Equal(observed.Add(2 * time.Minute)) {
+		t.Fatalf("observed time must advance past internal notices, got %v", got)
+	}
+
+	visible := append(append([]db.ProjectMessage{}, messages...), db.ProjectMessage{ID: db.GenerateUUID(), RoomID: roomID, AuthorType: "user", AuthorID: "customer", Content: "Masih ada masalah", CreatedAt: observed.Add(3 * time.Minute)})
+	if _, err := advanceObservedPastInternalNotices(visible, roomID, observed); err == nil {
+		t.Fatal("a visible newer message must still block resolution")
+	}
+}
