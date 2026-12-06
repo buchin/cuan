@@ -57,3 +57,15 @@ func ParseProviderQuotaResetDuration(raw string) (time.Duration, string, bool) {
 	dur := time.Duration(totalSeconds) * time.Second
 	return dur, s, true
 }
+
+// quotaAccountBackoff is the shortest limit that is treated as account-wide.
+// Shorter limits are usually one overloaded model and stay model-scoped.
+const quotaAccountBackoff = 30 * time.Minute
+
+// QuotaBacksOffAccount reports whether a usage-limit duration should bench the
+// whole AI account instead of only the model that reported it. A plan limit
+// (weekly/monthly) applies to every model of the account, so retrying the
+// fallback model just repeats the same refusal.
+func QuotaBacksOffAccount(d time.Duration) bool {
+	return d >= quotaAccountBackoff
+}
