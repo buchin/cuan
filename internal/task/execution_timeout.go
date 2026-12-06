@@ -30,6 +30,24 @@ const (
 // at the moment it died. Stall detection answers the question that matters.
 const DefaultProgressIdleTimeout = 7 * time.Minute
 
+// ProgressStalledMessage is the runner's exact stop reason when an attempt
+// produced no new output for ProgressIdleTimeout. The runner stops the process
+// but explicitly promises that its saved progress continues in the next attempt,
+// so this is a platform interruption: it must be resumable and must never spend
+// the owner's correction budget. Keeping the text in one shared constant lets the
+// recovery paths recognize that promise instead of guessing from prose.
+const ProgressStalledMessage = "The agent stopped producing work; saved progress is preserved for the next attempt."
+
+// ProgressStalledAttempt reports whether an attempt was stopped by the progress
+// watchdog. It is a narrow, typed check so an unrelated exit 124 (an adaptive
+// wall-clock timeout) is never mistaken for a resumable stall.
+func ProgressStalledAttempt(a *TaskAttempt) bool {
+	if a == nil || a.Status != AttemptStatusFailed || a.ExitCode == nil || *a.ExitCode != 124 {
+		return false
+	}
+	return strings.TrimSpace(a.ErrorMessage) == ProgressStalledMessage
+}
+
 // ProgressIdleTimeout is the longest silence tolerated before execution stops.
 func ProgressIdleTimeout() time.Duration {
 	if v := os.Getenv("CUAN_TASK_IDLE_TIMEOUT"); v != "" {

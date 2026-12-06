@@ -651,6 +651,13 @@ func IsInfraFault(status, errorMessage string, exitCode int) bool {
 	if exitCode == 137 || exitCode == 143 {
 		return true
 	}
+	// The progress watchdog stops an attempt that produced no new output and
+	// explicitly preserves its work for the next attempt. That is the platform's
+	// own resume signal, not a business failure, so it must classify as an
+	// infrastructure interruption everywhere (budget, recovery, release sweeps).
+	if exitCode == 124 && strings.TrimSpace(errorMessage) == task.ProgressStalledMessage {
+		return true
+	}
 	lower := strings.ToLower(errorMessage)
 	return strings.Contains(lower, "lease expired") ||
 		strings.Contains(lower, "heartbeat lost") ||

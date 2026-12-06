@@ -16,9 +16,9 @@ func TestClassifyAttemptFailure(t *testing.T) {
 		"Registered PHPUnit target or runtime is unavailable":                               FailurePrerequisite,
 		"locked frontend dependency preparation failed":                                     FailurePrerequisite,
 		"Project verification failed":                                                       FailureQuality,
-		"Live result inspection project checks did not pass":                                 FailureQuality,
-		"":                                                                                  FailureUnknown,
-		"something entirely new":                                                            FailureUnknown,
+		"Live result inspection project checks did not pass":                                FailureQuality,
+		"":                       FailureUnknown,
+		"something entirely new": FailureUnknown,
 	}
 	for message, want := range cases {
 		if got := ClassifyAttemptFailure(message); got != want {
@@ -70,6 +70,34 @@ func TestBusinessAttemptsIgnoresInfrastructureNoise(t *testing.T) {
 	}
 	if previous == nil || previous.ID != "a1" {
 		t.Fatalf("previous = %v, want a1", previous)
+	}
+}
+
+// The runner's progress watchdog stops the process but explicitly preserves the
+// work for the next attempt. That is a platform interruption, so it must be
+// recognised as a resumable stall and must not spend the owner's budget.
+func TestProgressStalledAttemptIsResumableInfrastructure(t *testing.T) {
+	stalled := 124
+	attempt := &TaskAttempt{ID: "a1", Status: AttemptStatusFailed, ExitCode: &stalled, ErrorMessage: ProgressStalledMessage}
+	if !ProgressStalledAttempt(attempt) {
+		t.Fatal("the progress-watchdog reason must be recognised as a stall")
+	}
+	otherTimeout := &TaskAttempt{ID: "a2", Status: AttemptStatusFailed, ExitCode: &stalled, ErrorMessage: "Execution timed out after adaptive timeout (45m0s)"}
+	if ProgressStalledAttempt(otherTimeout) {
+		t.Fatal("an adaptive wall-clock timeout is not a resumable stall")
+	}
+	succeeded := &TaskAttempt{ID: "a3", Status: AttemptStatusSucceeded, ExitCode: &stalled, ErrorMessage: ProgressStalledMessage}
+	if ProgressStalledAttempt(succeeded) {
+		t.Fatal("only a failed attempt can be a stall")
+	}
+	ok := 0
+	attempts := []*TaskAttempt{
+		attempt,
+		{ID: "a4", Status: AttemptStatusSucceeded, ExitCode: &ok, CreatedAt: timeAt(4)},
+	}
+	count, latest, _ := businessAttempts(attempts)
+	if count != 1 || latest == nil || latest.ID != "a4" {
+		t.Fatalf("stalled attempt spent budget: count=%d latest=%v", count, latest)
 	}
 }
 

@@ -602,7 +602,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			// attempt continue instead of reporting a phantom timeout.
 			compReq.Status = task.AttemptStatusFailed
 			compReq.ExitCode = 124
-			compReq.ErrorMessage = "The agent stopped producing work; saved progress is preserved for the next attempt."
+			compReq.ErrorMessage = task.ProgressStalledMessage
 		} else if result.Status == "TIMEOUT" {
 			compReq.Status = task.AttemptStatusFailed
 			compReq.ExitCode = 124

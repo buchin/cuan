@@ -89,6 +89,20 @@ func TestClassifyInboxRecoveryCause(t *testing.T) {
 			retryOK: true,
 		},
 		{
+			name: "progress-watchdog stall is the platform's fault",
+			detail: &task.TaskDetailResponse{
+				Task: task.Task{ID: "t5s", Status: task.TaskStatusBlocked},
+				LatestAttempt: &task.TaskAttempt{
+					ID:           "a5s",
+					Status:       task.AttemptStatusFailed,
+					ErrorMessage: task.ProgressStalledMessage,
+					ExitCode:     exit(124),
+				},
+			},
+			want:    recoveryCauseInterruption,
+			retryOK: true,
+		},
+		{
 			name: "project verification failure is the platform's fault",
 			detail: &task.TaskDetailResponse{
 				Task: task.Task{ID: "t5v", Status: task.TaskStatusBlocked},

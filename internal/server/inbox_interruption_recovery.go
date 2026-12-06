@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"time"
 
@@ -34,6 +35,12 @@ func interruptedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 	if a.Status == task.AttemptStatusInterrupted {
 		return taskRevisionAttemptCount(d) < 5
 	}
+	// A progress-watchdog stall is the same contract: the platform stopped the
+	// run and kept the work for the next attempt. The infrastructure-attempt
+	// bound above is the only limit, so it never spends the owner's budget.
+	if task.ProgressStalledAttempt(a) {
+		return true
+	}
 	if taskRevisionAttemptCount(d) >= 3 {
 		return false
 	}
@@ -53,6 +60,84 @@ func providerLimitedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 		task.TransportStoppedVerification(a)
 }
 
+// inboxDelegationLineage reports whether this task's authorization came from an
+// Inbox conversation. Only that lineage can be continued through the Inbox
+// launch path, because that path revalidates the owner's message.
+func inboxDelegationLineage(d *task.TaskDetailResponse) bool {
+	return d != nil && strings.HasPrefix(d.Instructions, "Cuan managed delegation v1.\n")
+}
+
+// ownerLaunchedProvenance returns the durable authorization Cuan wrote when it
+// created owner-launched work that has no Inbox message (a scheduled routine, a
+// direct owner run). The launch must name the same owner, room, project and
+// instruction scope. Anything else falls through to a fresh owner decision;
+// recovery never invents consent.
+func (s *Server) ownerLaunchedProvenance(ctx context.Context, d *task.TaskDetailResponse, origin db.InboxRequest) *task.TaskLaunch {
+	if d == nil || d.SourceMessageID != "" || d.SourceRoomID == "" || s.taskSvc == nil {
+		return nil
+	}
+	launch, err := s.taskSvc.LatestLaunch(ctx, d.ID)
+	if err != nil || launch == nil {
+		return nil
+	}
+	if launch.OwnerID == "" || launch.OwnerID != origin.OwnerID || launch.RoomID != d.SourceRoomID || launch.ProjectID != d.ProjectID || launch.InstructionsHash != task.LaunchInstructionsHash(d.Instructions) {
+		return nil
+	}
+	return launch
+}
+
+// inboxContinuationRecoveryAuthorized decides whether the platform may resume an
+// interrupted attempt from its recorded approval lineage: an Inbox delegation
+// envelope, or a recorded owner launch for work Cuan itself started.
+func (s *Server) inboxContinuationRecoveryAuthorized(ctx context.Context, d *task.TaskDetailResponse, origin db.InboxRequest) bool {
+	if inboxDelegationLineage(d) {
+		return true
+	}
+	return s.ownerLaunchedProvenance(ctx, d, origin) != nil
+}
+
+// resumeOwnerLaunchedTask continues an interrupted owner-launched attempt through
+// the same launcher that created it. The Inbox launch path cannot authorize this
+// work (there is no owner message to revalidate), so minting an Inbox launch
+// there would either invent consent or stop on "original user authorization is
+// unavailable". Dispatching through the recorded owner is the honest resume.
+func (s *Server) resumeOwnerLaunchedTask(ctx context.Context, d *task.TaskDetailResponse, requestID, revision, notice string) bool {
+	if d == nil || d.SourceRoomID == "" || requestID == "" || s.taskSvc == nil || s.terminalManager == nil {
+		return false
+	}
+	launch, err := s.taskSvc.LatestLaunch(ctx, d.ID)
+	if err != nil || launch == nil || launch.OwnerID == "" {
+		return false
+	}
+	if launch.RoomID != d.SourceRoomID || launch.ProjectID != d.ProjectID || launch.InstructionsHash != task.LaunchInstructionsHash(d.Instructions) {
+		return false
+	}
+	if launch.State == "queued" || launch.State == "claimed" || launch.State == "started" {
+		return false
+	}
+	// The launcher marks a busy lane as queued and writes a launch candidate that
+	// this lineage cannot authorize. Wait for the lane to free instead.
+	if s.isProjectLaneActive(ctx, d.ProjectID, task.NormalizeExecutionCategory(d.ExecutionCategory), d.ID) {
+		return false
+	}
+	agentID := d.AssignedAgent
+	if agentID == "" {
+		agentID = launch.AgentID
+	}
+	if agentID == "" {
+		agentID = db.AgentIDCuan
+	}
+	response := &delegationResponse{header: make(http.Header)}
+	request, _ := http.NewRequestWithContext(ctx, "POST", "http://localhost/internal-queued-launch", nil)
+	s.runTaskAgent(response, request, d.ID, runTaskAgentPayload{RequestID: requestID, AgentID: agentID, Revision: revision, RunnerID: "cuan-runner"}, launch.OwnerID)
+	if response.code != http.StatusOK && response.code != http.StatusAccepted {
+		return false
+	}
+	s.recordSystemNotice(d.SourceRoomID, delegationMessageID(requestID+":notice"), notice)
+	s.publishInbox(d.SourceRoomID)
+	return true
+}
+
 func (s *Server) recoverInterruptedInboxTask(ctx context.Context, d *task.TaskDetailResponse, origin db.InboxRequest) bool {
 	if d != nil && d.LatestAttempt != nil {
 		if proof, err := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID); err != nil || proof != nil {
@@ -62,7 +147,7 @@ func (s *Server) recoverInterruptedInboxTask(ctx context.Context, d *task.TaskDe
 			return false // Live inspections use their own exact-result recovery contract.
 		}
 	}
-	if (!interruptedInboxTaskCanResume(d) && !providerLimitedInboxTaskCanResume(d)) || origin.MessageID != d.SourceMessageID || origin.RoomID != d.SourceRoomID || !s.sameRuntimeAgent(ctx, origin.AgentID, d.AssignedAgent) || !strings.HasPrefix(d.Instructions, "Cuan managed delegation v1.\n") {
+	if (!interruptedInboxTaskCanResume(d) && !providerLimitedInboxTaskCanResume(d)) || origin.MessageID != d.SourceMessageID || origin.RoomID != d.SourceRoomID || !s.sameRuntimeAgent(ctx, origin.AgentID, d.AssignedAgent) || !s.inboxContinuationRecoveryAuthorized(ctx, d, origin) {
 		return false
 	}
 	key := "task-interruption-recovery:" + d.LatestAttempt.ID
@@ -76,12 +161,25 @@ func (s *Server) recoverInterruptedInboxTask(ctx context.Context, d *task.TaskDe
 			gap = "the provider could not save its local execution files because server storage was exhausted; preserve files and reconcile prior effects before continuing when storage admission permits"
 			notice = "Penyimpanan server sempat penuh. Pekerjaan tersimpan dan menunggu ruang tersedia untuk dilanjutkan."
 		}
+	} else if task.ProgressStalledAttempt(d.LatestAttempt) {
+		// The runner stopped the agent after progress silence and kept its work. The
+		// attempt is unfinished, not rejected, so continue the same approved scope
+		// from the saved workspace instead of spending review/assessment turns.
+		key = "task-progress-recovery:" + d.LatestAttempt.ID
+		gap = "the agent stopped producing new output and the platform preserved its saved progress; the work is unfinished, not rejected"
+		notice = "Pekerjaan sempat berhenti tanpa output baru. Progres tersimpan aman dan dilanjutkan otomatis."
 	} else if providerLimitedInboxTaskCanResume(d) {
 		key = "task-provider-recovery:" + d.LatestAttempt.ID
 		gap = "the provider stopped the previous execution because of an access limit; its failed route is cooling down"
 		notice = "Kapasitas AI sedang disesuaikan. Pekerjaan tersimpan dan akan dilanjutkan otomatis."
 	}
 	revision := "Gap: " + gap + "; completion and verification are not established. Area: this task's existing project workspace and original approved deliverables. Inspect and preserve existing files before making changes; do not rebuild in provider HOME or another workspace. Reconcile uncertain external effects before repeating them. Continue only unfinished approved work. Verify every original acceptance criterion with targeted checks and report actual evidence and user-accessible results. Finish only when the original scope and verification are complete." + taskRecoveryContext(d)
+	if !inboxDelegationLineage(d) {
+		// Owner-launched work (scheduled routine, direct owner run) has no Inbox
+		// message for the launch path to revalidate. Resume it through the very
+		// launcher that created it, from the recorded owner provenance.
+		return s.resumeOwnerLaunchedTask(ctx, d, delegationMessageID(key), revision, notice)
+	}
 	var deadline []time.Time
 	// Repair only the proven pre-attempt phase-approval failure. The rejected
 	// launch stays stopped with its original source; a deterministic successor

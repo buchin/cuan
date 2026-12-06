@@ -83,6 +83,7 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 		s.sweepReleaseReEvaluations(ctx)
 		s.sweepDeferredVerificationAdmissions(ctx)
 		s.orchestrateBlockedInboxTasks(ctx)
+		s.orchestrateOwnerLaunchedInterruptions(ctx)
 		s.autoResolveCompletedConversations(ctx)
 	}
 
@@ -171,6 +172,70 @@ func (s *Server) heartbeatSweepQueuedInboxRequests(ctx context.Context) {
 				s.kickInboxRoom(roomID)
 			}
 		}
+	}
+}
+
+// orchestrateOwnerLaunchedInterruptions resumes owner-launched work (scheduled
+// routines, direct owner runs) whose attempt the platform interrupted. That work
+// has no Inbox message for the launch path to revalidate, so it never enters
+// orchestrateBlockedInboxTasks. Without this pass a stalled routine task would
+// stay blocked forever and its routine would never create the next instance.
+//
+// The resume is authorized by the launch Cuan itself recorded (same owner, room,
+// project and instruction scope); no consent is invented. An active launch or
+// attempt is never duplicated. Transient admission failures (busy lane, provider
+// capacity) are retried on the next cycle with a short per-task cooldown.
+func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
+	if s.taskSvc == nil || !s.executesInbox() {
+		return
+	}
+	blocked, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusBlocked})
+	if err != nil || len(blocked) == 0 {
+		return
+	}
+	for _, item := range blocked {
+		if item == nil || item.ID == "" || item.SourceRoomID == "" {
+			continue
+		}
+		// Inbox delegations have an owner message and are handled by the Inbox
+		// watchdog, which can revalidate it.
+		if strings.HasPrefix(item.Instructions, "Cuan managed delegation v1.\n") {
+			continue
+		}
+		watchdogAlertMu.Lock()
+		cooldown, inCooldown := watchdogTaskCooldown[item.ID]
+		watchdogAlertMu.Unlock()
+		if inCooldown && time.Now().Before(cooldown) {
+			continue
+		}
+		detail, dErr := s.taskSvc.GetTaskDetail(ctx, item.ID)
+		if dErr != nil || detail == nil || detail.LatestAttempt == nil {
+			continue
+		}
+		if !interruptedInboxTaskCanResume(detail) && !providerLimitedInboxTaskCanResume(detail) {
+			continue
+		}
+		latest := detail.LatestAttempt
+		if latest.Status == task.AttemptStatusRunning || latest.Status == task.AttemptStatusQueued || latest.CancelRequested || latest.CanceledAt != nil {
+			continue
+		}
+		launch, lErr := s.taskSvc.LatestLaunch(ctx, item.ID)
+		if lErr != nil || launch == nil || launch.OwnerID == "" {
+			continue
+		}
+		if launch.State == "queued" || launch.State == "claimed" || launch.State == "started" {
+			continue
+		}
+		origin := db.InboxRequest{OwnerID: launch.OwnerID, AgentID: detail.AssignedAgent, RoomID: detail.SourceRoomID}
+		if s.recoverInterruptedInboxTask(ctx, detail, origin) {
+			watchdogAlertMu.Lock()
+			delete(watchdogTaskCooldown, item.ID)
+			watchdogAlertMu.Unlock()
+			continue
+		}
+		watchdogAlertMu.Lock()
+		watchdogTaskCooldown[item.ID] = time.Now().Add(2 * time.Minute)
+		watchdogAlertMu.Unlock()
 	}
 }
 
@@ -381,7 +446,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		// Autonomous review queueing for interrupted review/blocked tasks BEFORE generic continuation
 		// so interrupted VerificationIntent/LiveInspection attempts hit recoverSourceVerifier/recoverInspectionVerifier
 		// instead of being hijacked by ordinary startAuthorizedLaunch (when attemptCount < 3).
-		if (t.Status == task.TaskStatusReview || t.Status == task.TaskStatusBlocked) && detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusInterrupted {
+		if (t.Status == task.TaskStatusReview || t.Status == task.TaskStatusBlocked) && detail.LatestAttempt != nil && (detail.LatestAttempt.Status == task.AttemptStatusInterrupted || task.ProgressStalledAttempt(detail.LatestAttempt)) {
 			watchdogAlertMu.Lock()
 			cooldownUntil := watchdogTaskCooldown[detail.ID]
 			watchdogAlertMu.Unlock()
