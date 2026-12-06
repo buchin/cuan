@@ -107,6 +107,13 @@ func TestProactiveWatchdogStorageAlertProposal(t *testing.T) {
 	if len(plan.RequiredStages) != 0 {
 		t.Fatalf("storage cleanup card must not declare implementation stages, got %v", plan.RequiredStages)
 	}
+	// Host maintenance belongs to the installation-level project, never to
+	// whichever repository happened to own the alert room. Binding it to a
+	// development project made cleanup inherit that project's lane, checkout and
+	// progress, so it competed with unrelated feature work.
+	if plan.ProjectID != "default" {
+		t.Fatalf("storage cleanup card must bind to the installation-level project, got %q", plan.ProjectID)
+	}
 
 	// 3. Deduplication: second run immediately should NOT create duplicate message
 	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 94.0, DiskFreeBytes: 512 * 1024 * 1024})
@@ -197,6 +204,30 @@ func TestApproveProactiveStorageWatchdogProposalCard(t *testing.T) {
 	w := call("POST", "/api/v1/chat/conversations/"+storageRoom.ID+"/messages", body)
 	if w.Code != 202 && w.Code != 200 {
 		t.Fatalf("expected approval to succeed with 200/202, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// The card is only useful if approving it produces host work in the
+	// installation-level project's ops lane. A task bound to the alert room's
+	// development project used to hold that project's exclusive git lane.
+	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created *task.TaskItemResponse
+	for _, item := range tasks {
+		if item != nil && strings.Contains(item.Title, "Pembersihan Ruang Penyimpanan") {
+			created = item
+			break
+		}
+	}
+	if created == nil {
+		t.Fatalf("approving the storage card created no task; tasks=%d", len(tasks))
+	}
+	if created.ProjectID != "default" {
+		t.Fatalf("storage cleanup task must bind to the installation-level project, got %q", created.ProjectID)
+	}
+	if created.ExecutionCategory != task.ExecutionCategoryOps {
+		t.Fatalf("storage cleanup task must run in the ops lane, got %q", created.ExecutionCategory)
 	}
 }
 
