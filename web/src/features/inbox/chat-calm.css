@@ -31,6 +31,22 @@
   --wa-pattern: transparent;
 }
 
+/* The terminal canvas is permanently dark, so its composer is an explicit dark
+   island: it resolves the dark palette in both app themes instead of painting a
+   light band under an always-dark terminal. */
+.wa-chat[data-terminal-composer] {
+  --wa-bg: #141414;
+  --wa-header: #18181a;
+  --wa-incoming: #1b1c1f;
+  --wa-outgoing: #25272c;
+  --wa-text: #ededed;
+  --wa-meta: #8e8e93;
+  --wa-outgoing-meta: #8e8e93;
+  --wa-send: #ededed;
+  --wa-send-text: #141414;
+  --wa-pattern: transparent;
+}
+
 .dark .calm-chat {
   --wa-bg: #141416;
   --wa-header: #18181a;

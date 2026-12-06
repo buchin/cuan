@@ -641,9 +641,13 @@ export function TerminalComposer({
   }
 
   return (
+    // The terminal canvas is permanently dark, so this composer is an explicit
+    // dark island: every descendant resolves the dark palette in both app themes
+    // instead of inheriting a light surface under an always-dark terminal.
     <div
       data-attempt-id={attemptId}
-      className={`wa-chat wa-composer relative shrink-0 select-none bg-background border-t border-border dark:bg-[#141414] dark:border-[#262626] px-2.5 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-1.5 ${className}`}
+      data-terminal-composer
+      className={`wa-chat wa-composer dark relative shrink-0 select-none bg-[#141414] border-t border-[#262626] px-2.5 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-1.5 ${className}`}
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault()

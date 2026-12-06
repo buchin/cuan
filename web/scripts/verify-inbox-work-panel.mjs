@@ -250,6 +250,7 @@ try{
    window.__cuanFlushToastTimers=()=>{const pending=window.__cuanToastTimers.splice(0);for(const handler of pending)handler()}
   })
   const page=await context.newPage(),errors=[]
+  let terminalSurfaces={},inboxSurfaces={}
   // A loaded runner can take longer than Playwright's 30s default just to deliver
   // the transformed entry. Navigation is a setup step here, never the assertion;
   // an explicit budget keeps a slow host from being reported as a UI failure.
@@ -881,6 +882,20 @@ try{
   assert.equal(await whisperButton.count(), 0)
   await page.screenshot({path:path.join(output,`inbox-composer-${width}.png`)})
 
+  // The terminal composer is a dark island, but the Inbox composer must keep
+  // following the app theme exactly as before.
+  {
+    const inboxCapsule=page.locator('#compose-panel')
+    await inboxCapsule.waitFor({state:'visible'})
+    for(const theme of ['light','dark']){
+      await page.evaluate(name=>document.documentElement.classList.toggle('dark',name==='dark'),theme)
+      await page.waitForTimeout(120)
+      inboxSurfaces[theme]=await inboxCapsule.evaluate(el=>getComputedStyle(el).backgroundColor)
+    }
+    assert.notEqual(inboxSurfaces.light,inboxSurfaces.dark,`Inbox composer must keep following the app theme at ${width}px`)
+    await page.evaluate(()=>document.documentElement.classList.remove('dark'))
+  }
+
   // Verify alignment of composer container with chat stream (DoD 1)
   const streamConstraint = page.locator('.inbox-message-list .calm-stream-constraint')
   const composerConstraint = page.locator('[data-inbox-composer] .calm-stream-constraint')
@@ -1243,6 +1258,53 @@ try{
   await qrInput.fill('/')
   await page.getByText('Slash Commands', {exact:true}).waitFor({state:'visible',timeout:5000})
   await qrInput.fill(beforeQrText)
+  // The terminal canvas is permanently dark (bg-[#141414]) in both app themes,
+  // so its composer must resolve the dark palette too. In a light app theme the
+  // composer used to paint a bright band under the terminal.
+  {
+    const terminalComposer=page.locator('[data-terminal-composer]')
+    await terminalComposer.waitFor({state:'visible',timeout:5000})
+    const surfaces=()=>terminalComposer.evaluate(root=>{
+      const read=el=>{
+        if(!el)return null
+        const style=getComputedStyle(el)
+        return {color:style.color,background:style.backgroundColor}
+      }
+      const channels=value=>(value.match(/[\d.]+/g)||[]).slice(0,3).map(Number)
+      const luminance=value=>{
+        const c=channels(value).map(v=>{v/=255;return v<=0.03928?v/12.92:((v+0.055)/1.055)**2.4})
+        return 0.2126*c[0]+0.7152*c[1]+0.0722*c[2]
+      }
+      const rootStyle=getComputedStyle(root)
+      return {
+        root:read(root),
+        capsule:read(root.querySelector('.wa-input-capsule')),
+        input:read(root.querySelector('#terminal_composer_input')),
+        placeholder:getComputedStyle(root.querySelector('#terminal_composer_input')).getPropertyValue('--wa-meta').trim(),
+        accessory:read(root.querySelector('.wa-action-btn')),
+        send:read(root.querySelector('button.composer-send')),
+        background:rootStyle.backgroundColor,
+        rootLuminance:luminance(rootStyle.backgroundColor),
+        capsuleLuminance:luminance((root.querySelector('.wa-input-capsule')&&getComputedStyle(root.querySelector('.wa-input-capsule')).backgroundColor)||'rgb(0,0,0)'),
+        inputLuminance:luminance(getComputedStyle(root.querySelector('#terminal_composer_input')).color),
+      }
+    })
+    for(const theme of ['light','dark']){
+      await page.evaluate(name=>document.documentElement.classList.toggle('dark',name==='dark'),theme)
+      await page.waitForTimeout(150)
+      const seen=await surfaces()
+      assert.ok(seen.background==='rgb(20, 20, 20)',`Terminal composer wrapper must stay #141414 in ${theme} app theme (got ${seen.background}) at ${width}px`)
+      assert.ok(seen.rootLuminance<0.05,`Terminal composer must not paint a bright band in ${theme} app theme (luminance ${seen.rootLuminance.toFixed(3)}) at ${width}px`)
+      assert.ok(seen.capsuleLuminance>seen.rootLuminance,`Input capsule must stay a shade brighter than the terminal canvas (${theme}, ${width}px)`)
+      assert.ok(seen.capsuleLuminance<0.15,`Input capsule must stay dark, not become a light band (${theme}, ${width}px)`)
+      assert.ok(seen.inputLuminance>0.6,`Composer text must keep readable light contrast in ${theme} app theme (${width}px)`)
+      assert.ok(seen.accessory&&seen.accessory.color!=='rgb(20, 20, 20)',`Attachment icon must stay readable in ${theme} app theme (${width}px)`)
+      assert.ok(seen.send&&seen.send.color!=='rgb(20, 20, 20)',`Send/mic control must stay readable in ${theme} app theme (${width}px)`)
+      terminalSurfaces[theme]={background:seen.background,capsule:seen.capsule.background,text:seen.input.color,rootLuminance:Number(seen.rootLuminance.toFixed(4)),capsuleLuminance:Number(seen.capsuleLuminance.toFixed(4)),textLuminance:Number(seen.inputLuminance.toFixed(4))}
+      await page.screenshot({path:path.join(output,`terminal-composer-${theme}-${width}.png`)})
+    }
+    await page.evaluate(()=>document.documentElement.classList.remove('dark'))
+  }
   // Test Stop/Cancel session modal
   const cancelButton = page.locator("button[aria-label=\"Stop session\"], button[aria-label=\"Cancel session\"], button[aria-label=\"Hentikan sesi\"]")
   await cancelButton.waitFor({state: "visible", timeout: 5000})
@@ -1636,7 +1698,7 @@ try{
     assert.equal(await page.locator('[data-testid="chat-room-project-name"]').count(),0,'Unbound Chat Room header must not render a project sub-text')
     await page.screenshot({path:path.join(output,`chat-room-unbound-header-${width}.png`)})
   }
-  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true})
+  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true,terminal_composer_dark_island:terminalSurfaces,inbox_composer_app_theme:inboxSurfaces})
   await context.close()
   await browser.close()
   browser=null
