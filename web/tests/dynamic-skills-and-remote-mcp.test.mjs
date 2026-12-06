@@ -45,9 +45,13 @@ test('Dynamic Skills & Remote MCP: Settings UI Modals & Actions', () => {
   assert.ok(viewSrc.includes('data-testid="submit-install-skill-btn"'), 'Must have Submit Install Skill button')
   assert.ok(viewSrc.includes('data-testid="confirm-uninstall-skill-btn"'), 'Must have Confirm Uninstall Skill button')
 
-  // Custom indicators
-  assert.ok(viewSrc.includes("t('Custom MCP')"), 'Must display Custom MCP badge')
+  // Custom indicators & Progressive Disclosure SlideDrawer
+  assert.ok(viewSrc.includes("t('Custom MCP')"), 'Must display Custom MCP label in detail drawer')
   assert.ok(viewSrc.includes("t('Custom Skill')"), 'Must display Custom Skill badge')
+  assert.ok(viewSrc.includes('data-testid={`app-capabilities-btn-${app.id}`}'), 'Must render compact capabilities summary trigger on app card')
+  assert.ok(viewSrc.includes('data-testid="app-detail-drawer"'), 'Must render SlideDrawer for app & capabilities details')
+  assert.ok(viewSrc.includes('data-testid="app-detail-capabilities-list"'), 'Must render full capabilities list inside SlideDrawer')
+  assert.ok(!viewSrc.includes('app.capabilities.map('), 'Must NOT dump all capability pills directly inside main app card')
 
   // Mode switcher for Skill installer
   assert.ok(viewSrc.includes("setInstallSkillMode('url')"), 'Must support URL installation mode')
@@ -82,6 +86,10 @@ test('Dynamic Skills & Remote MCP: Indonesian Localization Completeness', () => 
     'Save & Reconnect',
     'Reconnect',
     'Leave blank to keep existing key',
+    '{count} capabilities',
+    'Connection Details',
+    'Connector Type',
+    'No capabilities listed yet.',
   ]
 
   for (const key of requiredKeys) {
