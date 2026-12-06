@@ -85,6 +85,20 @@ func (s *Server) handleConversationResolution(w http.ResponseWriter, r *http.Req
 			return
 		}
 
+		// Align the observation with the resolver's stricter message check:
+		// internal review/lifecycle notices are invisible to the owner, so they
+		// may be stepped over, but a visible newer message still blocks.
+		if req.ObservedAt != nil {
+			if messages, err := s.projectStudioRepo.ListMessagesByRoomID(r.Context(), id); err == nil {
+				advanced, aErr := advanceObservedPastInternalNotices(messages, id, *req.ObservedAt)
+				if aErr != nil {
+					respondJSONError(w, 409, "New messages arrived. Review them before resolving this conversation.")
+					return
+				}
+				req.ObservedAt = &advanced
+			}
+		}
+
 		at = req.ObservedAt
 	}
 	if err = s.projectStudioRepo.SetRoomResolved(r.Context(), room.ID, at); err != nil {
@@ -148,6 +162,32 @@ func (s *Server) conversationHasLiveWork(ctx context.Context, id string) (bool, 
 		}
 	}
 	return false, nil
+}
+
+// advanceObservedPastInternalNotices reconciles two rules that disagreed: the
+// contacts observer ignores internal review/lifecycle notices when it computes
+// resolution_observed_at, while SetRoomResolved still compares against every
+// stored message. Without this, a room whose newest messages are internal can
+// never be resolved ("Status change was not confirmed").
+//
+// It returns the newest message time when everything after observed is an
+// internal notice, and an error when an owner-visible message arrived later:
+// that one must be reviewed, not resolved away.
+func advanceObservedPastInternalNotices(messages []db.ProjectMessage, roomID string, observed time.Time) (time.Time, error) {
+	latest := observed
+	for _, m := range messages {
+		if m.RoomID != roomID || !m.CreatedAt.After(observed) {
+			continue
+		}
+		if internalInboxReviewInput(m) || isSystemLifecycleNotice(m) {
+			if m.CreatedAt.After(latest) {
+				latest = m.CreatedAt
+			}
+			continue
+		}
+		return observed, errors.New("conversation has newer messages; review them before resolving")
+	}
+	return latest, nil
 }
 
 // Read all attempts and admitted launches, not just the newest projection. A
