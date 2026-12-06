@@ -117,6 +117,20 @@ func byokAccountModels(ctx context.Context, account *ProviderAccount) ([]ModelIn
 			return nil, fmt.Errorf("%w: %s has no model catalog", ErrProviderNotFound, pType)
 		}
 	}
+	// The OpenCode CLI also serves its own provider (free hosted models) that the
+	// configured endpoint knows nothing about. Without them in this catalog the
+	// settings picker refuses the model the CLI can actually run.
+	if pType == ProviderOpenCode {
+		seen := make(map[string]bool, len(models))
+		for _, m := range models {
+			seen[m.ID] = true
+		}
+		for _, builtin := range DefaultBYOKModels(ProviderOpenCode) {
+			if !seen[builtin.ID] {
+				models = append(models, builtin)
+			}
+		}
+	}
 	for i := range models {
 		NormalizeModelInfo(&models[i], pType)
 		models[i].Provider = account.Provider
