@@ -513,6 +513,28 @@ export function App() {
     } catch {}
   }, [contactTab, hasMoreContacts])
 
+  // Inbox is a workflow board: work that finished, failed, or was resumed
+  // elsewhere changes a conversation's tab. Only the active conversation used
+  // to refresh, so a Done room stayed in Done after a customer or owner reply
+  // until the page was reloaded. Poll the list while visible and refresh as
+  // soon as the operator returns to the window.
+  useEffect(() => {
+    if (!isAuthenticated) return
+    const refreshIfVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      void refreshContacts()
+    }
+    const timer = setInterval(refreshIfVisible, 30000)
+    const onVisible = () => refreshIfVisible()
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+    }
+  }, [isAuthenticated, refreshContacts])
+
   useEffect(() => {
     if (!isAuthenticated) return
     setHasMoreContacts(false)
