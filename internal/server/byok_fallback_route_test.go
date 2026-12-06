@@ -148,6 +148,11 @@ func signedInCommandCodeBrain(t *testing.T, owner string) *agent.ProviderAccount
 // including free models that make an ideal fallback.
 func TestSubscriptionBrainListsItsCatalog(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	// An empty isolated PATH keeps this test from running the host account's real
+	// CLI. That binary would install/lookup its npm package inside the temporary
+	// HOME and leave a ~370 MB npm cache behind, so the test would depend on, and
+	// pollute, the machine it runs on. The built-in catalog is what is under test.
+	t.Setenv("PATH", t.TempDir())
 	account := signedInCommandCodeBrain(t, "owner")
 	models, err := agent.ProviderAccountModels(context.Background(), "owner", account.ID)
 	if err != nil {
