@@ -3,6 +3,21 @@
  * Provides developer-grade terminal control on mobile touch screens (Blink / Developer style).
  */
 
+/**
+ * Whether the device's *primary* input is a touchscreen.
+ *
+ * Window width is not a proxy for touch: a narrowed desktop browser still has a
+ * fine pointer and a physical keyboard, so a width breakpoint made the accessory
+ * key bar show up on desktop merely because the window got small. `pointer:
+ * coarse` reports the primary input mechanism, so it stays false on desktops
+ * (including touch-capable laptops that are driven by a mouse/trackpad) and true
+ * on phones/tablets.
+ */
+export function hasPrimaryTouchInput(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return window.matchMedia('(pointer: coarse)').matches
+}
+
 export type StickyMods = {
   ctrl: boolean
   alt: boolean

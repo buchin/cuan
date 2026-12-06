@@ -256,7 +256,15 @@ try{
   // an explicit budget keeps a slow host from being reported as a UI failure.
   page.setDefaultNavigationTimeout(Number(process.env.CUAN_FIXTURE_NAV_TIMEOUT_MS||120000))
   let terminalHandshakeMode='interactive',terminalHandshakeDelayMs=0,pendingTerminalHandshake=null
+  // Client -> PTY keystrokes. The accessory bar's keys only prove themselves if
+  // the frame actually reaches the socket, so record MSG_DATA frames (0x00 header
+  // from encodeTerminalDataFrame) and let the tests assert the injected bytes.
+  const receivedTerminalInputs=[]
   await page.routeWebSocket('**/api/v1/tasks/*/terminal?*', socket=>{
+   socket.onMessage(message=>{
+    const buf=Buffer.isBuffer(message)?message:Buffer.from(message)
+    if(buf.length>0&&buf[0]===0x00)receivedTerminalInputs.push(buf.slice(1).toString('utf8'))
+   })
    // The runner can attach a live PTY in watch mode; it becomes interactive on
    // the first keystroke. Both are writable, so neither may be presented as a
    // missing terminal. Holding the handshake also exposes the boot loader.
@@ -1236,8 +1244,33 @@ try{
     await accessory.waitFor({state:'visible',timeout:5000})
     assert.equal(await page.getByRole('button',{name:/Toggle mobile keyboard/i}).count(),0,'Accessory keys must open from typing, not a toolbar toggle')
     await page.screenshot({path:path.join(output,`session-keyboard-${width}.png`)})
+    // The bar is only useful if its keys actually reach the PTY: press ESC and
+    // require the encoded MSG_DATA frame (0x1b) on the terminal socket.
+    const inputsBefore=(await Promise.resolve(receivedTerminalInputs.length))
+    await accessory.getByRole('button',{name:'ESC',exact:true}).click()
+    await page.waitForTimeout(200)
+    assert.ok(receivedTerminalInputs.slice(inputsBefore).includes('\x1b'),'ESC key must inject the ESC byte into the PTY')
     await qrInput.evaluate(el=>el.blur())
     await accessory.waitFor({state:'detached',timeout:5000})
+  } else {
+    // A non-touch desktop must never surface the accessory keys: not at full
+    // width, and not when the owner narrows the browser below the old mobile
+    // breakpoint. Width used to be mistaken for a touch device here.
+    const accessory=page.locator('[role="toolbar"][aria-label="Terminal Mobile Toolbar"]')
+    await qrInput.click()
+    await page.waitForTimeout(300)
+    assert.equal(await accessory.count(),0,`Accessory keys must stay hidden on a non-touch desktop (${width}px)`)
+    await page.screenshot({path:path.join(output,`session-keyboard-desktop-full-${width}.png`)})
+    await qrInput.evaluate(el=>el.blur())
+    await page.setViewportSize({width:700,height:1000})
+    await page.waitForTimeout(300)
+    await qrInput.click()
+    await page.waitForTimeout(300)
+    assert.equal(await accessory.count(),0,'A narrowed non-touch desktop window must not show accessory keys')
+    await page.screenshot({path:path.join(output,`session-keyboard-narrow-desktop-${width}.png`)})
+    await qrInput.evaluate(el=>el.blur())
+    await page.setViewportSize({width,height:1000})
+    await page.waitForTimeout(300)
   }
   await qrTrigger.click()
   const qrPopover = page.locator('[data-testid="terminal-quick-reply-popover"]')
