@@ -250,6 +250,11 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 	pidFile := filepath.Join(statusDir, fmt.Sprintf("project_%s.pid", safeID))
 	_ = os.WriteFile(pidFile, []byte(strconv.Itoa(os.Getpid())), 0644)
 	defer os.Remove(pidFile)
+	if unit := strings.TrimSpace(os.Getenv("CUAN_WORKER_SCOPE_UNIT")); unit != "" {
+		scopeFile := pidFile + ".scope"
+		_ = os.WriteFile(scopeFile, []byte(unit), 0644)
+		defer os.Remove(scopeFile)
+	}
 
 	metaFile := projectWorkerMetaPath(projectID)
 	if metaBytes, mErr := json.Marshal(ProjectWorkerMeta{
@@ -398,21 +403,33 @@ func SpawnDetachedProjectWorker(payload ProjectWorkerPayload, customBin string) 
 		return nil, fmt.Errorf("open log file: %w", err)
 	}
 
-	cmd := exec.Command(binPath, "worker-project", "--payload-file="+payloadFile)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setsid: true, // Creates independent POSIX session detached from caller process tree
+	workerArgs := []string{"worker-project", "--payload-file=" + payloadFile}
+	var cmd *exec.Cmd
+	scopeUnit := ""
+	if WorkerScopeAvailability().Enabled {
+		// Contain the worker and every agent/compiler process it spawns in one
+		// transient scope so the host can cap its memory and kill the whole tree.
+		scopeUnit = NewWorkerScopeUnit(WorkerScopeKindProject, ProjectSessionKey(payload.ProjectID, payload.OwnerTaskID))
+		if scoped, scopedErr := StartWorkerInScope(scopeUnit, "", binPath, workerArgs, os.Environ(), lf, lf); scopedErr == nil {
+			cmd = scoped
+		}
 	}
-	cmd.Stdout = lf
-	cmd.Stderr = lf
-	cmd.Env = os.Environ()
+	if cmd == nil {
+		cmd = exec.Command(binPath, workerArgs...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{
+			Setsid: true, // Creates independent POSIX session detached from caller process tree
+		}
+		cmd.Stdout = lf
+		cmd.Stderr = lf
+		cmd.Env = os.Environ()
 
-	if err := cmd.Start(); err != nil {
-		_ = lf.Close()
-		_ = os.Remove(payloadFile)
-		return nil, fmt.Errorf("start detached project worker: %w", err)
+		if err := cmd.Start(); err != nil {
+			_ = lf.Close()
+			_ = os.Remove(payloadFile)
+			return nil, fmt.Errorf("start detached project worker: %w", err)
+		}
 	}
 	_ = lf.Close()
-
 	// Asynchronously reap worker process on exit
 	go func() {
 		_ = cmd.Wait()
@@ -470,6 +487,11 @@ func TerminateProjectWorker(projectID string) error {
 				continue
 			}
 			if data, rerr := os.ReadFile(filepath.Join(statusDir, name)); rerr == nil {
+				if unitData, uErr := os.ReadFile(filepath.Join(statusDir, name+".scope")); uErr == nil {
+					if unit := strings.TrimSpace(string(unitData)); unit != "" {
+						_ = KillWorkerScope(unit)
+					}
+				}
 				if pid, aerr := strconv.Atoi(strings.TrimSpace(string(data))); aerr == nil && pid > 0 && pid != os.Getpid() {
 					_ = syscall.Kill(-pid, syscall.SIGTERM)
 					_ = syscall.Kill(pid, syscall.SIGTERM)
@@ -479,6 +501,7 @@ func TerminateProjectWorker(projectID string) error {
 				}
 			}
 			_ = os.Remove(filepath.Join(statusDir, name))
+			_ = os.Remove(filepath.Join(statusDir, name+".scope"))
 		}
 	}
 	for _, e := range entries {
@@ -503,6 +526,11 @@ func terminateScopedProjectWorker(key string) error {
 	pidFile := filepath.Join(statusDir, fmt.Sprintf("project_%s.pid", safeID))
 	payloadFile := filepath.Join(statusDir, fmt.Sprintf("project-payload-%s.json", safeID))
 	if pidData, err := os.ReadFile(pidFile); err == nil {
+		if unitData, uErr := os.ReadFile(pidFile + ".scope"); uErr == nil {
+			if unit := strings.TrimSpace(string(unitData)); unit != "" {
+				_ = KillWorkerScope(unit)
+			}
+		}
 		if pid, pErr := strconv.Atoi(strings.TrimSpace(string(pidData))); pErr == nil && pid > 0 {
 			caller := "unknown"
 			if pc, file, line, ok := runtime.Caller(1); ok {
@@ -534,6 +562,7 @@ func terminateScopedProjectWorker(key string) error {
 	}
 
 	_ = os.Remove(payloadFile)
+	_ = os.Remove(pidFile + ".scope")
 	_ = os.Remove(projectWorkerMetaPath(sessionKey))
 	_ = os.Remove(sockPath)
 	return nil

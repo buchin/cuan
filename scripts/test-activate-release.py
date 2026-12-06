@@ -32,6 +32,39 @@ class Gates(unittest.TestCase):
         a.SCHEMA_COUNT = REPOSITORY_SCHEMA
         self.addCleanup(setattr, a, 'SCHEMA_COUNT', previous)
 
+    def test_agent_slice_limits_scale_with_host_ram(self):
+        limits = a.agent_slice_limits(7623)
+        self.assertEqual(limits['MemoryHigh'], '3049M')
+        self.assertEqual(limits['MemoryMax'], '3811M')
+        self.assertEqual(limits['MemorySwapMax'], '256M')
+        low = a.agent_slice_limits(2000)
+        self.assertEqual(low['MemoryHigh'], '800M')
+        self.assertEqual(low['MemoryMax'], '1000M')
+        self.assertEqual(a.agent_slice_limits(1000)['MemoryMax'], '500M')
+
+    def test_configure_agent_slice_installs_managed_unit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'cuan-agents.slice'
+            a.configure_agent_slice(path, 7623)
+            text = path.read_text()
+            self.assertTrue(text.startswith(a.AGENT_SLICE_HEADER))
+            self.assertIn('[Slice]\n', text)
+            self.assertIn('MemoryHigh=3049M', text)
+            self.assertIn('MemoryMax=3811M', text)
+            self.assertIn('MemorySwapMax=256M', text)
+            # Activation re-runs on every release; the unit must stay stable.
+            a.configure_agent_slice(path, 7623)
+            self.assertEqual(path.read_text(), text)
+
+    def test_configure_agent_slice_refuses_unmanaged_unit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'cuan-agents.slice'
+            original = '[Slice]\nMemoryMax=1G\n'
+            path.write_text(original)
+            with self.assertRaises(RuntimeError):
+                a.configure_agent_slice(path, 7623)
+            self.assertEqual(path.read_text(), original)
+
     def test_external_worker_does_not_wait_for_active_chat_during_api_switch(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'admission.lock'

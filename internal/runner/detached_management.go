@@ -5,10 +5,34 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/buchin/cuan/internal/task"
+	"github.com/buchin/cuan/internal/terminal"
 )
+
+// defaultDetachedWorkerMaxRuntime bounds a single detached worker process tree.
+// Execution deadlines exist at the attempt level, but a worker that outlives
+// its attempt keeps the whole agent/compiler tree resident on the host. The
+// watchdog is the last line of defence for that leak.
+const defaultDetachedWorkerMaxRuntime = 90 * time.Minute
+
+func detachedWorkerMaxRuntime() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("CUAN_WORKER_MAX_RUNTIME"))
+	if raw == "" {
+		return defaultDetachedWorkerMaxRuntime
+	}
+	limit, err := time.ParseDuration(raw)
+	if err != nil || limit < 5*time.Minute {
+		return defaultDetachedWorkerMaxRuntime
+	}
+	return limit
+}
+
+func workerRuntimeExceeded(startedAt, now time.Time, limit time.Duration) bool {
+	return limit > 0 && !startedAt.IsZero() && now.Sub(startedAt) > limit
+}
 
 // ReconcileStartup discovers and tracks active detached workers across supervisor restarts.
 func (r *Runner) ReconcileStartup(ctx context.Context) error {
@@ -21,16 +45,33 @@ func (r *Runner) ReconcileStartup(ctx context.Context) error {
 		return err
 	}
 
+	keepScopes := make(map[string]struct{}, len(records))
 	for _, rec := range records {
 		if r.registry.IsProcessAlive(rec.PID) {
 			log.Printf("[Runner %s] Reconciliation: Detached worker PID %d is actively executing attempt %s (Task: '%s', Lane: %s)",
 				r.cfg.RunnerID, rec.PID, rec.AttemptID, rec.TaskID, rec.Lane)
+			if rec.ScopeUnit != "" {
+				keepScopes[rec.ScopeUnit] = struct{}{}
+			}
 			r.registerReconciledWorker(rec)
 		} else {
 			log.Printf("[Runner %s] Reconciliation: Cleaning up stale worker record for dead PID %d (attempt %s)",
 				r.cfg.RunnerID, rec.PID, rec.AttemptID)
+			if rec.ScopeUnit != "" {
+				// The launcher process is gone but descendants that called
+				// setsid() may still hold memory in the scope.
+				_ = terminal.KillWorkerScope(rec.ScopeUnit)
+			}
 			_ = r.registry.Delete(rec.AttemptID)
 		}
+	}
+
+	// A scope can outlive its registry record entirely (supervisor crash, an
+	// attempt marked interrupted by the server, self-update). Kill those trees
+	// so a leaked build cannot keep the host in memory pressure forever.
+	cfg := terminal.WorkerScopeAvailability()
+	if killed := terminal.ReapOrphanWorkerScopes(cfg.Slice, terminal.WorkerScopeUnitPrefix(terminal.WorkerScopeKindTask), keepScopes, terminal.DefaultWorkerScopeGrace); len(killed) > 0 {
+		log.Printf("[Runner %s] Reconciliation: reaped %d orphan worker scope(s): %v", r.cfg.RunnerID, len(killed), killed)
 	}
 	return nil
 }
@@ -70,15 +111,44 @@ func (r *Runner) registerReconciledWorker(rec *DetachedWorkerRecord) {
 	r.mu.Unlock()
 
 	// Monitor detached worker in background until it finishes
-	go r.monitorDetachedWorker(rec.AttemptID, rec.PID, lane)
+	go r.monitorDetachedWorker(rec.AttemptID, rec.PID, lane, rec.StartedAt)
 }
 
-func (r *Runner) monitorDetachedWorker(attemptID string, pid int, lane string) {
+func (r *Runner) monitorDetachedWorker(attemptID string, pid int, lane string, startedAt time.Time) {
+	if r.registry == nil {
+		return
+	}
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 
+	maxRuntime := detachedWorkerMaxRuntime()
+	killDeadline := time.Time{}
 	for range ticker.C {
 		if !r.registry.IsProcessAlive(pid) {
+			// The launcher is gone. If the scope still exists, descendants that
+			// detached with setsid() survived the worker and are exactly the
+			// kind of leaked build that keeps the host under memory pressure.
+			if rec, err := r.registry.Get(attemptID); err == nil && rec != nil && rec.ScopeUnit != "" {
+				if terminal.WorkerScopeActive(rec.ScopeUnit) {
+					log.Printf("[Runner %s] Watchdog: worker PID %d exited but scope %s still holds processes; killing leaked tree",
+						r.cfg.RunnerID, pid, rec.ScopeUnit)
+					_ = terminal.KillWorkerScope(rec.ScopeUnit)
+				}
+			}
+			break
+		}
+		if killDeadline.IsZero() && workerRuntimeExceeded(startedAt, time.Now(), maxRuntime) {
+			unit := ""
+			if rec, err := r.registry.Get(attemptID); err == nil && rec != nil {
+				unit = rec.ScopeUnit
+			}
+			log.Printf("[Runner %s] Watchdog: detached worker PID %d for attempt %s exceeded %s (started %s); terminating scope %q",
+				r.cfg.RunnerID, pid, attemptID, maxRuntime, startedAt.UTC().Format(time.RFC3339), unit)
+			terminal.TerminateWorkerScopeOrGroup(unit, pid)
+			killDeadline = time.Now().Add(30 * time.Second)
+		}
+		if !killDeadline.IsZero() && time.Now().After(killDeadline) {
+			log.Printf("[Runner %s] Watchdog: detached worker PID %d for attempt %s still alive after kill deadline; releasing lane", r.cfg.RunnerID, pid, attemptID)
 			break
 		}
 	}
