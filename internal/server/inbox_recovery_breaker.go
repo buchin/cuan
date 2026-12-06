@@ -140,6 +140,13 @@ func legacyOutcomeCause(d *task.TaskDetailResponse) inboxRecoveryCause {
 		return recoveryCauseUnclassified
 	}
 	a := d.LatestAttempt
+	// A usage limit is a capacity fact, not a platform fault: say so instead of
+	// the generic "gangguan sistem" wording. The attempt message is Cuan's own
+	// contract text (runner run_attempt), so this does not depend on provider
+	// phrasing.
+	if strings.Contains(a.ErrorMessage, "reported a usage limit") {
+		return recoveryCauseCapacity
+	}
 	if a.Status == task.AttemptStatusInterrupted || attemptIsInfraFault(a) || task.TransportStoppedVerification(a) {
 		return recoveryCauseInterruption
 	}
@@ -193,6 +200,8 @@ func recoveryCauseOwnerMessage(cause inboxRecoveryCause) string {
 		return "Pekerjaan sempat terhenti karena gangguan sistem, dan dua kali percobaan otomatis belum berhasil."
 	case recoveryCauseStorage:
 		return "Penyimpanan server sempat penuh sehingga pekerjaan terhenti, dan percobaan otomatis belum berhasil."
+	case recoveryCauseCapacity:
+		return "Kapasitas AI sedang habis: akun yang tersedia terkena batas pemakaian, jadi pekerjaan berhenti sementara. Pekerjaan tersimpan dan bisa dilanjutkan saat kapasitas kembali."
 	case recoveryCauseTransport:
 		return "Koneksi ke penyedia AI sempat gagal, dan percobaan otomatis belum berhasil."
 	}

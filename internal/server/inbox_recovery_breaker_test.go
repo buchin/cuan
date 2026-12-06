@@ -206,3 +206,29 @@ func TestRecoveryStreakCountsLegacyReceipts(t *testing.T) {
 		t.Fatal("breaker must open from legacy receipts")
 	}
 }
+
+// A usage limit must be explained as AI capacity, not as a platform fault.
+func TestLegacyOutcomeCauseReportsCapacityForUsageLimit(t *testing.T) {
+	detail := &task.TaskDetailResponse{Task: task.Task{ID: "task_capacity"}}
+	detail.LatestAttempt = &task.TaskAttempt{
+		ID:           "att_capacity",
+		Status:       task.AttemptStatusFailed,
+		ErrorMessage: "The AI provider reported a usage limit. The run was stopped; saved work will be continued when capacity is available.",
+		ExitCode:     intPtr(75),
+	}
+	if got := legacyOutcomeCause(detail); got != recoveryCauseCapacity {
+		t.Fatalf("usage limit cause = %q, want %q", got, recoveryCauseCapacity)
+	}
+	message := recoveryCauseOwnerMessage(recoveryCauseCapacity)
+	if !strings.Contains(message, "Kapasitas AI") {
+		t.Fatalf("owner message must name the AI capacity limit: %q", message)
+	}
+
+	// An ordinary interruption keeps its own wording.
+	detail.LatestAttempt = &task.TaskAttempt{ID: "att_interrupted", Status: task.AttemptStatusInterrupted}
+	if got := legacyOutcomeCause(detail); got != recoveryCauseInterruption {
+		t.Fatalf("interruption cause = %q, want %q", got, recoveryCauseInterruption)
+	}
+}
+
+func intPtr(v int) *int { return &v }
