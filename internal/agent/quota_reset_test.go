@@ -85,8 +85,9 @@ func TestQuotaBacksOffAccount(t *testing.T) {
 	}{
 		{0, false},
 		{5 * time.Minute, false},
-		{29 * time.Minute, false},
-		{30 * time.Minute, true},
+		{2 * time.Hour, false},
+		{23 * time.Hour, false},
+		{24 * time.Hour, true},
 		{35 * time.Hour, true},
 	}
 	for _, c := range cases {

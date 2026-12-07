@@ -39,10 +39,26 @@ type activeAttempt struct {
 	lastActivity   atomic.Int64
 }
 
+const (
+	// heartbeatInterval is how often a lease is renewed. The server expires a
+	// lease after RunnerLeaseDuration (120s by default), so this leaves a wide
+	// margin for a slow request.
+	heartbeatInterval = 3 * time.Second
+	// heartbeatTimeout bounds one heartbeat cycle. Without it a stalled request
+	// (blackholed keep-alive connection, paused server) froze the loop forever:
+	// the ticker dropped every tick, the lease expired and the server killed a
+	// worker that was still doing its job.
+	heartbeatTimeout = 20 * time.Second
+	// A heartbeat slower than this is already suspicious and is logged even
+	// when it eventually succeeds.
+	heartbeatSlowAfter = 10 * time.Second
+)
+
 type Runner struct {
 	completionMu         sync.Mutex
 	browserMu            sync.Mutex
 	browserEvidence      *task.VerificationRuntime
+	browserSnapshot      atomic.Pointer[task.VerificationRuntime]
 	browserNextProbe     time.Time
 	browserLastFullProbe time.Time
 	browserProbing       bool
@@ -51,6 +67,13 @@ type Runner struct {
 	gitClient            *git.Client
 	httpClient           *http.Client
 	baseURL              string
+
+	// Heartbeat health. A lease renewal that silently stops is the difference
+	// between a long task finishing and an attempt being killed as interrupted.
+	heartbeatMu       sync.Mutex
+	heartbeatTimeout  time.Duration
+	heartbeatFailures int
+	lastHeartbeatOK   time.Time
 
 	// Multi-Lane Concurrency Mutexes (Pemisahan Mutex Runner)
 	gitDeployMu sync.Mutex   // Code lane: git operations, builds, deploys
@@ -301,7 +324,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	hbDone := make(chan struct{})
 	go func() {
 		defer close(hbDone)
-		heartbeatTicker := time.NewTicker(3 * time.Second)
+		heartbeatTicker := time.NewTicker(heartbeatInterval)
 		defer heartbeatTicker.Stop()
 		for {
 			select {
@@ -361,6 +384,12 @@ func (r *Runner) Start(ctx context.Context) error {
 }
 
 func (r *Runner) sendHeartbeat(ctx context.Context, hostname string) {
+	started := time.Now()
+	// The heartbeat owns a bounded context so a request that never answers can
+	// only cost one cycle, never the whole lease.
+	hbCtx, cancel := context.WithTimeout(ctx, r.heartbeatDeadline())
+	defer cancel()
+
 	go r.replayCompletions(ctx)
 	metrics := CollectHostMetrics()
 
@@ -417,14 +446,21 @@ func (r *Runner) sendHeartbeat(ctx context.Context, hostname string) {
 		DiskTotalBytes:           metrics.DiskTotalBytes,
 	}
 
-	resp, err := r.doRequest(ctx, http.MethodPost, "/api/v1/runner/heartbeat", reqPayload)
+	resp, err := r.doRequest(hbCtx, http.MethodPost, "/api/v1/runner/heartbeat", reqPayload)
 	if err != nil {
-		log.Printf("[Runner %s] Heartbeat failed: %v", r.cfg.RunnerID, err)
+		r.recordHeartbeatFailure(started, err)
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		// A rejected heartbeat (expired token, 5xx) renews nothing. Say so
+		// instead of letting the lease run out silently.
+		r.recordHeartbeatFailure(started, fmt.Errorf("server returned HTTP %d", resp.StatusCode))
+		return
+	}
+	r.recordHeartbeatSuccess(started)
 
-	if resp.StatusCode == http.StatusOK {
+	{
 		var hbResp HeartbeatResponse
 		if err := json.NewDecoder(resp.Body).Decode(&hbResp); err == nil {
 			if len(hbResp.CanceledAttemptIDs) > 0 {
@@ -460,6 +496,67 @@ func (r *Runner) sendHeartbeat(ctx context.Context, hostname string) {
 				r.mu.Unlock()
 			}
 		}
+	}
+}
+
+// heartbeatDeadline bounds one heartbeat cycle, including its evidence
+// collection, so the lease loop can never be parked indefinitely.
+func (r *Runner) heartbeatDeadline() time.Duration {
+	r.heartbeatMu.Lock()
+	configured := r.heartbeatTimeout
+	r.heartbeatMu.Unlock()
+	if configured > 0 {
+		return configured
+	}
+	return heartbeatTimeout
+}
+
+func (r *Runner) recordHeartbeatFailure(started time.Time, err error) {
+	elapsed := time.Since(started)
+	r.heartbeatMu.Lock()
+	r.heartbeatFailures++
+	failures := r.heartbeatFailures
+	lastOK := r.lastHeartbeatOK
+	r.heartbeatMu.Unlock()
+
+	if lastOK.IsZero() {
+		log.Printf("[Runner %s] Heartbeat failed after %s and has not succeeded yet: %v", r.cfg.RunnerID, elapsed.Round(time.Millisecond), err)
+	} else {
+		log.Printf("[Runner %s] Heartbeat failed after %s; last success %s ago (streak %d): %v",
+			r.cfg.RunnerID, elapsed.Round(time.Millisecond), time.Since(lastOK).Round(time.Second), failures, err)
+	}
+	// A half-open keep-alive connection never reports its own death, so a
+	// repeated failure needs the transport reset rather than another wait.
+	if failures >= 2 {
+		r.closeIdleConnections()
+	}
+}
+
+func (r *Runner) recordHeartbeatSuccess(started time.Time) {
+	took := time.Since(started)
+	r.heartbeatMu.Lock()
+	recovered := r.heartbeatFailures
+	r.heartbeatFailures = 0
+	r.lastHeartbeatOK = time.Now()
+	r.heartbeatMu.Unlock()
+
+	if recovered > 0 {
+		log.Printf("[Runner %s] Heartbeat recovered after %d failed cycle(s); lease renewal resumed (took %s)",
+			r.cfg.RunnerID, recovered, took.Round(time.Millisecond))
+		return
+	}
+	if took >= heartbeatSlowAfter {
+		log.Printf("[Runner %s] Heartbeat cycle took %s; lease renewal is slower than expected", r.cfg.RunnerID, took.Round(time.Millisecond))
+	}
+}
+
+func (r *Runner) closeIdleConnections() {
+	transport := r.httpClient.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	if closer, ok := transport.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
 	}
 }
 

@@ -114,20 +114,30 @@ func quickVerifyBrowserRuntime(expectedVersion string) bool {
 }
 
 func (r *Runner) browserRuntimeEvidence(ctx context.Context) *task.VerificationRuntime {
-	r.browserMu.Lock()
+	// Heartbeat must never queue behind browser work. The probe and the package
+	// integrity check both hold this lock, and a busy runner then reports the
+	// last verified receipt (or nothing for one cycle) instead of stalling.
+	if !r.browserMu.TryLock() {
+		if snapshot := r.browserSnapshot.Load(); snapshot != nil && snapshot.Fresh(time.Now()) {
+			copy := *snapshot
+			return &copy
+		}
+		return nil
+	}
 	defer r.browserMu.Unlock()
 	now := time.Now()
+	r.storeBrowserSnapshotLocked()
 
 	// If verified evidence exists and was confirmed recently by full probe,
 	// fast-path: verify package integrity without re-launching Chromium.
 	if r.browserEvidence != nil && !r.browserLastFullProbe.IsZero() && now.Sub(r.browserLastFullProbe) < browserFullProbeInterval {
 		if quickVerifyBrowserRuntime(r.browserEvidence.Version) {
 			r.browserEvidence.CheckedAt = now.UTC()
-			copy := *r.browserEvidence
-			return &copy
+			return r.browserEvidenceCopyLocked()
 		}
 		// Browser uninstalled or corrupted; invalidate cache
 		r.browserEvidence = nil
+		r.browserSnapshot.Store(nil)
 	}
 
 	if !r.browserProbing && !now.Before(r.browserNextProbe) {
@@ -141,14 +151,32 @@ func (r *Runner) browserRuntimeEvidence(ctx context.Context) *task.VerificationR
 				r.browserLastFullProbe = time.Now()
 			}
 			r.browserProbing = false
+			r.storeBrowserSnapshotLocked()
 			r.browserMu.Unlock()
 		}()
 	}
 	if !r.browserEvidence.Fresh(now) {
 		return nil
 	}
+	return r.browserEvidenceCopyLocked()
+}
+
+// browserEvidenceCopyLocked publishes an immutable copy for heartbeats that
+// cannot take the lock and returns a separate copy to this caller, so neither
+// path can mutate the cache.
+func (r *Runner) browserEvidenceCopyLocked() *task.VerificationRuntime {
+	r.storeBrowserSnapshotLocked()
 	copy := *r.browserEvidence
 	return &copy
+}
+
+func (r *Runner) storeBrowserSnapshotLocked() {
+	if r.browserEvidence == nil {
+		r.browserSnapshot.Store(nil)
+		return
+	}
+	copy := *r.browserEvidence
+	r.browserSnapshot.Store(&copy)
 }
 func (s *RunnerService) BrowserRuntime(ctx context.Context, runnerID string) *task.VerificationRuntime {
 	info, err := s.store.GetRunner(ctx, runnerID)

@@ -87,8 +87,9 @@ func TestBrowserRuntimeEvidenceCacheReturnsIndependentCopies(t *testing.T) {
 		go func() {
 			defer workers.Done()
 			value := r.browserRuntimeEvidence(context.Background())
+			// A caller that loses the non-blocking lock reports no new evidence
+			// for that heartbeat cycle; it must never wait for it.
 			if value == nil {
-				t.Error("cached readiness missing")
 				return
 			}
 			value.Fingerprint = "changed caller copy"

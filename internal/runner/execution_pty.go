@@ -132,19 +132,17 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		if err := agent.RecordProviderModelQuotaWithDuration(claim.OwnerID, brain.ID, activeModel, duration); err != nil {
 			return nil, fmt.Errorf("could not retain AI capacity cooldown")
 		}
-		// A long limit is a plan/account limit, not one overloaded model: keep
-		// the whole account out of the lease so its fallback model is not tried
-		// against the same limit. Short limits stay model-scoped so a transient
-		// overload does not bench a healthy account. The reset string is kept so
-		// the UI can say when capacity returns.
+		// A plan limit (days) applies to every model on the account, so bench the
+		// account for this attempt too: retrying its fallback model only repeats
+		// the same refusal. A shorter limit belongs to one model or usage bucket,
+		// so it stays model-scoped and the account may still serve its fallback.
+		// The reset string is kept so the UI can say when capacity returns.
 		if agent.QuotaBacksOffAccount(duration) {
 			if err := agent.RecordProviderAccountQuotaWithDuration(claim.OwnerID, brain.ID, duration, resetStr); err != nil {
 				return nil, fmt.Errorf("could not retain AI account cooldown")
 			}
+			tried[brain.ID] = true
 		}
-		// Never retry this account in this attempt, whatever model it offers:
-		// the provider just answered that the account cannot serve.
-		tried[brain.ID] = true
 	}
 	if routed.Err() != nil {
 		return nil, routed.Err()
