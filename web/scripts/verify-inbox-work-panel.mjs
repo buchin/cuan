@@ -175,6 +175,7 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
    plan_defer_request_id:'plan-defer-devnull',
    approval_accepted:false
  }),
+ message('completion-deliverables','Pekerjaan **Publish Post Update Cuan x Tebar ke 5 Akun & Catat URL** telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nSeluruh post pembaruan telah terbit dan diverifikasi pada kelima akun target:\n\n- **Threads (`@buchin.co`)**: https://www.threads.com/@buchin.co/post/Dgohg6AGlXC\n- **LinkedIn (`Mohammad Masbuchin`)**: https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/\n- **Instagram (`@buchin.co`)**: https://www.instagram.com/p/DgohhJHGjAZ/\n- **Facebook (`@waini.cx`)**: https://www.facebook.com/1781673193962518/posts/1789046699891834\n- **TikTok (`@curhat.co`)**: https://www.tiktok.com/@curhat.co/video/7716407404111400213\n\n```cuan-details\n{"checks":["tebar__get_post verified 5/5 URLs","tebar__list_posts confirmed post_id"],"note":"Post ID 01c0b43c-8f96-4967-b42c-8c6520597fa1 beserta media d27a541c-b496-4b65-8138-472409f48b71 terverifikasi."}\n```'),
  message('completion-details','Pekerjaan **Audit Optimasi & Paginasi Tool cuan-inspect** telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nAudit read-only selesai: temuan utama dan rekomendasi perbaikan sudah tersusun rapi.\n\n```cuan-details\n{"commit":"655455ff7f27121509b82572007486b04f773391","checks":["go test ./internal/diagnostics/... (exit 0)","npm run typecheck (exit 0)"],"files":["internal/diagnostics/mcp.go | 12 +-","internal/diagnostics/mcp_platform.go | 8 +-","migrations/000044_chat_and_task_query_indexes.up.sql | 1 +"],"note":"Audit read-only dilakukan langsung pada kode sumber di commit 655455ff7f27121509b82572007486b04f773391 tanpa mengubah file repositori (git status bersih). Laporan lengkap dilampirkan sebagai cuan-inspect-report.md."}\n```')]
 const entry=`import React from 'react';
 import {createRoot} from 'react-dom/client';
@@ -471,6 +472,27 @@ try{
   })
   await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
   await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
+  // Concrete user-requested deliverables (5 published URLs) must be immediately
+  // visible in the completion bubble without clipping behind "Baca selengkapnya".
+  {
+    const deliverableBubble=page.locator('[data-message-id="completion-deliverables"]').first()
+    await deliverableBubble.scrollIntoViewIfNeeded()
+    await deliverableBubble.waitFor({state:'visible'})
+    const bubbleText=await deliverableBubble.innerText()
+    for(const url of [
+      'https://www.threads.com/@buchin.co/post/Dgohg6AGlXC',
+      'https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/',
+      'https://www.instagram.com/p/DgohhJHGjAZ/',
+      'https://www.facebook.com/1781673193962518/posts/1789046699891834',
+      'https://www.tiktok.com/@curhat.co/video/7716407404111400213',
+    ]){
+      assert.ok(bubbleText.includes(url),`Completion bubble must visibly render deliverable URL ${url} at ${width}px`)
+    }
+    const readMoreCount=await deliverableBubble.locator('button:has-text("Baca selengkapnya"), button:has-text("Read more")').count()
+    assert.equal(readMoreCount,0,`5-URL completion bubble must not clip deliverables behind Read more at ${width}px`)
+    assert.ok(await deliverableBubble.evaluate(el=>el.scrollWidth<=el.clientWidth+1),`Deliverable completion bubble must not overflow horizontally at ${width}px`)
+    await page.screenshot({path:path.join(output,`completion-deliverables-${width}.png`)})
+  }
   // Progressive disclosure of a completion report: result summary stays visible,
   // technical evidence stays collapsed until opened, and nothing overflows.
   {

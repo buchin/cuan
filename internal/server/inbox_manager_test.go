@@ -183,10 +183,10 @@ func TestPublicationGuardIsIdempotentForSavedManagerDecision(t *testing.T) {
 			second := s.requirePublicationReview(ctx, d, first)
 			legacy := first
 			legacy.RemainingWork = "implementation"
-			if normalized := s.requirePublicationReview(ctx, d, legacy); normalized != first {
+			if normalized := s.requirePublicationReview(ctx, d, legacy); !normalized.Equal(first) {
 				t.Fatal("old wrapped revision bypassed verification ordering")
 			}
-			if first != second || first.Revision == decision.Revision || first.ManagerAction != "replan" {
+			if !first.Equal(second) || first.Revision == decision.Revision || first.ManagerAction != "replan" {
 				t.Fatal("publication guard changed saved continuation identity or was not exercised")
 			}
 		})

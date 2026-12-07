@@ -208,7 +208,7 @@ func (s *Server) startReviewedLiveInspection(ctx context.Context, q db.InboxRequ
 		return false
 	}
 	saved, found := reviewAssessment(d, q.RequestID)
-	if !found || saved != assessment {
+	if !found || !saved.Equal(assessment) {
 		return false
 	}
 	repository, ok := s.projectStudioRepo.(db.InboxRequestRepository)

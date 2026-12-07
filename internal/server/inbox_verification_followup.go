@@ -37,7 +37,7 @@ func (s *Server) verificationAdmission(ctx context.Context, q db.InboxRequest, d
 	}
 	// Require the exact saved assessment, never text inferred from a chat promise.
 	saved, ok := reviewAssessment(d, q.RequestID)
-	if !ok || saved != assessment || d.CommitSHA == "" {
+	if !ok || !saved.Equal(assessment) || d.CommitSHA == "" {
 		return nil, nil, nil, "The current source verification assessment is unavailable."
 	}
 	sourceDetail := d

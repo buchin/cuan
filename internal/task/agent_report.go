@@ -2,9 +2,15 @@ package task
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
+)
+
+const (
+	ActivityTypeAgentDeliverables       = "agent_deliverables"
+	ActivityTypeCoordinatorDeliverables = "coordinator_deliverables"
 )
 
 // AgentReport deliberately cannot change human instructions, assignments.
@@ -14,11 +20,116 @@ type AgentReport struct {
 	Summary      *string    `json:"summary,omitempty"`
 	CompleteNote *string    `json:"complete_note,omitempty"`
 	Checklist    *[]DoDItem `json:"dod_checklist,omitempty"`
+	Deliverables []string   `json:"deliverables,omitempty"`
 	CommitSHA    *string    `json:"commit_sha,omitempty"`
 	TestSummary  *string    `json:"test_summary,omitempty"`
 	Progress     string     `json:"progress,omitempty"`
 	State        string     `json:"state,omitempty"`
 	ResultKind   string     `json:"result_kind,omitempty"`
+}
+
+// NormalizeDeliverables trims, deduplicates, and bounds concrete user-requested
+// deliverable items so chat completion messages stay readable and safe.
+func NormalizeDeliverables(items []string) ([]string, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	totalRunes := 0
+	for _, raw := range items {
+		item := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+		if item == "" {
+			continue
+		}
+		if reportTemplatePlaceholder(item) {
+			return nil, fmt.Errorf("replace the reporting example's placeholder with actual deliverable output")
+		}
+		runes := len([]rune(item))
+		if runes > 2000 {
+			return nil, fmt.Errorf("deliverable item too long")
+		}
+		totalRunes += runes
+		if totalRunes > 12000 {
+			return nil, fmt.Errorf("deliverables too long")
+		}
+		if seen[item] {
+			continue
+		}
+		seen[item] = true
+		out = append(out, item)
+		if len(out) > 30 {
+			return nil, fmt.Errorf("too many deliverables")
+		}
+	}
+	return out, nil
+}
+
+func decodeDeliverablesActivity(message string) []string {
+	var raw []string
+	if json.Unmarshal([]byte(message), &raw) != nil {
+		return nil
+	}
+	clean, err := NormalizeDeliverables(raw)
+	if err != nil {
+		return nil
+	}
+	return clean
+}
+
+// AttemptDeliverables returns concrete deliverables reported for the latest
+// attempt, preventing stale deliverables from earlier failed attempts from leaking.
+func AttemptDeliverables(d *TaskDetailResponse) []string {
+	if d == nil || d.LatestAttempt == nil {
+		return nil
+	}
+	return latestDeliverablesByType(d.Activities, ActivityTypeAgentDeliverables, d.LatestAttempt.ID)
+}
+
+// TaskDeliverables returns verified concrete deliverables for display in chat
+// and task details, preferring coordinator-accepted items over raw worker items.
+func TaskDeliverables(d *TaskDetailResponse) []string {
+	if d == nil {
+		return nil
+	}
+	attemptID := ""
+	if d.LatestAttempt != nil {
+		attemptID = d.LatestAttempt.ID
+	}
+	if attemptID != "" {
+		if coord := latestDeliverablesByType(d.Activities, ActivityTypeCoordinatorDeliverables, attemptID); len(coord) > 0 {
+			return coord
+		}
+		if agentItems := latestDeliverablesByType(d.Activities, ActivityTypeAgentDeliverables, attemptID); len(agentItems) > 0 {
+			return agentItems
+		}
+		return nil
+	}
+	if coord := latestDeliverablesByType(d.Activities, ActivityTypeCoordinatorDeliverables, ""); len(coord) > 0 {
+		return coord
+	}
+	return latestDeliverablesByType(d.Activities, ActivityTypeAgentDeliverables, "")
+}
+
+func latestDeliverablesByType(activities []*TaskActivity, activityType, attemptID string) []string {
+	var selected *TaskActivity
+	for _, a := range activities {
+		if a == nil || a.ActivityType != activityType {
+			continue
+		}
+		if attemptID != "" {
+			if a.AttemptID == nil || *a.AttemptID != attemptID {
+				continue
+			}
+		}
+		if selected == nil || a.CreatedAt.After(selected.CreatedAt) || (a.CreatedAt.Equal(selected.CreatedAt) && a.ID > selected.ID) {
+			selected = a
+		}
+	}
+	if selected == nil {
+		return nil
+	}
+	return decodeDeliverablesActivity(selected.Message)
 }
 
 func (s *Service) RequireAgentReport(ctx context.Context, taskID, attemptID, author string) error {
@@ -39,7 +150,7 @@ func (s *Service) reportAgent(ctx context.Context, taskID, attemptID, author str
 	if r.State == "" && r.CompleteNote != nil && strings.TrimSpace(*r.CompleteNote) != "" && strings.TrimSpace(r.Progress) == "" {
 		return nil, fmt.Errorf("%w: completion evidence requires an explicit state: review, blocked or done for a final result; progress to save a checkpoint and continue", ErrInvalidTaskInput)
 	}
-	if r.Title == nil && r.Priority == nil && r.Summary == nil && r.CompleteNote == nil && r.Checklist == nil && r.CommitSHA == nil && r.TestSummary == nil && strings.TrimSpace(r.Progress) == "" && (r.State == "" || r.State == "progress") {
+	if r.Title == nil && r.Priority == nil && r.Summary == nil && r.CompleteNote == nil && r.Checklist == nil && r.CommitSHA == nil && r.TestSummary == nil && len(r.Deliverables) == 0 && strings.TrimSpace(r.Progress) == "" && (r.State == "" || r.State == "progress") {
 		return nil, fmt.Errorf("%w: send metadata, a progress checkpoint or a result", ErrInvalidTaskInput)
 	}
 	s.attemptMu.Lock()
@@ -147,6 +258,10 @@ func (s *Service) reportAgent(ctx context.Context, taskID, attemptID, author str
 	if len([]rune(r.Progress)) > 2000 {
 		return bad("progress message too long")
 	}
+	cleanDeliverables, delivErr := NormalizeDeliverables(r.Deliverables)
+	if delivErr != nil {
+		return bad(delivErr.Error())
+	}
 	if r.State == "" {
 		r.State = "progress"
 	}
@@ -198,6 +313,11 @@ func (s *Service) reportAgent(ctx context.Context, taskID, attemptID, author str
 		}
 		activities = append(activities, &TaskActivity{ID: generateID("act"), TaskID: taskID, AttemptID: &attemptID, ActivityType: "agent_result_kind", Author: author, NewStatus: kind, Message: "Result type reported by agent: " + kind, CreatedAt: stamp})
 	}
+	if len(cleanDeliverables) > 0 {
+		if encoded, err := json.Marshal(cleanDeliverables); err == nil {
+			activities = append(activities, &TaskActivity{ID: generateID("act"), TaskID: taskID, AttemptID: &attemptID, ActivityType: ActivityTypeAgentDeliverables, Author: author, NewStatus: r.State, Message: string(encoded), CreatedAt: stamp})
+		}
+	}
 	activities = append(activities, &TaskActivity{ID: generateID("act"), TaskID: taskID, AttemptID: &attemptID, ActivityType: "agent_report", Author: author, NewStatus: r.State, Message: message, CreatedAt: stamp})
 	completion, ok := s.store.(CompletionStore)
 	if !ok {
@@ -212,7 +332,7 @@ func (s *Service) reportAgent(ctx context.Context, taskID, attemptID, author str
 
 func reportTemplatePlaceholder(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "<summary>", "<concise summary of work done>", "<detailed dod verification evidence>", "<observed result>":
+	case "<summary>", "<concise summary of work done>", "<detailed dod verification evidence>", "<observed result>", "<deliverable>":
 		return true
 	}
 	return false

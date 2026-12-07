@@ -226,7 +226,7 @@ func (s *Server) verificationAdmissionCandidate(ctx context.Context, d *task.Tas
 			continue
 		}
 		saved, ok := reviewAssessment(d, reviewed.RequestID)
-		if !ok || saved != latest {
+		if !ok || !saved.Equal(latest) {
 			continue
 		}
 		if source, _, _, _ := s.verificationAdmission(ctx, reviewed, d, saved); source != nil {

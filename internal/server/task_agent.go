@@ -260,6 +260,7 @@ workspace and checkpoints; reconcile uncertain external effects before repeating
 Retry only unfinished approved work; retain verified artifacts and branch.
 For a greeting/question, put the actual useful answer in --summary, not a meta-description such as "Responded to the message". Explain in --complete-note that no files/tests were needed. Never claim unperformed work. For a blocker use --state blocked
 with summary and concrete evidence instead.
+When the user explicitly requested concrete outputs or deliverables (such as a list of published URLs, created links/IDs, or key requested answers), include every exact item in deliverables in CUAN_TASK_REPORT_FILE (or --deliverable / summary) so Inbox chat presents them directly; never summarize them away as "URLs verified" or leave them only in complete_note.
 A final report closes this session automatically after output drains.
 Human instructions are read-only. Never print the private
 capability file. Need structured metadata? task --help documents --report-file.

@@ -177,7 +177,7 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 				if reviewed.State != "completed" {
 					continue
 				}
-				if saved, ok := reviewAssessment(detail, reviewed.RequestID); ok && saved == latest {
+				if saved, ok := reviewAssessment(detail, reviewed.RequestID); ok && saved.Equal(latest) {
 					if _, scheduled := s.startVerificationFinalization(ctx, reviewed, detail, saved); scheduled {
 						return true
 					}

@@ -99,7 +99,7 @@ func TestStandaloneArtifactReviewQueuesOneReadOnlyContinuation(t *testing.T) {
 		t.Fatal("verifier result skipped final semantic review", raw)
 	}
 	pass := inboxReviewEvaluation{Decision: "pass", RequestedOutcome: "completed"}
-	if got := s.requireIndependentArtifactReview(ctx, q, current, pass); got != pass {
+	if got := s.requireIndependentArtifactReview(ctx, q, current, pass); !got.Equal(pass) {
 		t.Fatal("native verifier trapped in repeat verification", got)
 	}
 }
@@ -130,7 +130,7 @@ func TestStandaloneArtifactPassRequiresNativeVerification(t *testing.T) {
 			got := s.requireIndependentArtifactReview(context.Background(), q, d, pass)
 			switch mode {
 			case "already done", "ordinary operational work", "failed execution":
-				if got != pass {
+				if !got.Equal(pass) {
 					t.Fatal("changed unrelated or historical assessment", got)
 				}
 			case "missing file", "foreign owner":

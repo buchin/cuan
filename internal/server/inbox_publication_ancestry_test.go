@@ -107,7 +107,7 @@ func TestPublicationReviewRecognizesContainedCommitWithoutWaivingFeatureReview(t
 				if actual.RemainingWork != "implementation" || actual.Finding != repair.Finding || actual.ManagerAction != repair.ManagerAction {
 					t.Fatal("confirmed missing release sent back to another readonly audit", actual)
 				}
-				if again := s.requirePublicationReview(ctx, d, actual); again != actual {
+				if again := s.requirePublicationReview(ctx, d, actual); !again.Equal(actual) {
 					t.Fatal("publication handoff changed when rechecked")
 				}
 				repository := s.projectStudioRepo
@@ -118,7 +118,7 @@ func TestPublicationReviewRecognizesContainedCommitWithoutWaivingFeatureReview(t
 				s.projectStudioRepo = repository
 			}
 			gap := inboxReviewEvaluation{Decision: "revise", RemainingWork: "verification", Finding: "Feature evidence missing", Explanation: "Feature evidence missing", Revision: "Check feature behavior"}
-			if want && s.requirePublicationReview(ctx, d, gap) != gap {
+			if want && !s.requirePublicationReview(ctx, d, gap).Equal(gap) {
 				t.Fatal("publication changed feature review")
 			}
 			if d.CommitSHA != source || run("status", "--porcelain=v1") != before || run("for-each-ref", "--format=%(refname):%(objectname)") != refs || run("rev-parse", "HEAD") != target {
@@ -242,7 +242,7 @@ func TestCurrentNoPublicationDecisionDoesNotReviveHistoricalCommit(t *testing.T)
 					t.Fatal("native no-publication decision lost", got)
 				}
 				decision := inboxReviewEvaluation{Decision: "revise", RemainingWork: "verification", Finding: "Independent login evidence still needed"}
-				if s.requirePublicationReview(ctx, d, decision) != decision {
+				if !s.requirePublicationReview(ctx, d, decision).Equal(decision) {
 					t.Fatal("publication guard replaced original verification gap")
 				}
 			} else if !got.Required || got.Verified {

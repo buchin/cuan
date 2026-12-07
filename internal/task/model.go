@@ -198,6 +198,7 @@ type TaskDetailResponse struct {
 	RepoURL        string          `json:"repo_url,omitempty"`
 	LatestAttempt  *TaskAttempt    `json:"latest_attempt,omitempty"`
 	LatestProgress string          `json:"latest_progress,omitempty"`
+	Deliverables   []string        `json:"deliverables,omitempty"`
 	Attempts       []*TaskAttempt  `json:"attempts"`
 	Activities     []*TaskActivity `json:"activities"`
 	Attachments    []any           `json:"attachments,omitempty"`
