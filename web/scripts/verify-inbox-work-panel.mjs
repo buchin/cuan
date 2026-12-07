@@ -1832,6 +1832,101 @@ try{
     assert.equal(await page.locator('[data-testid="chat-room-project-name"]').count(),0,'Unbound Chat Room header must not render a project sub-text')
     await page.screenshot({path:path.join(output,`chat-room-unbound-header-${width}.png`)})
   }
+
+  // Inbox header active terminal shortcut: 0, 1, and many active terminals on mobile (390px) & desktop
+  {
+    activeTerminalSessionsFixture=[]
+    await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
+    await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
+    if(width<1200){
+      const back=page.locator('button[aria-label="Kembali ke percakapan"], button[aria-label="Back to conversations"]').first()
+      if(await back.count()>0&&await back.isVisible()){await back.click();await page.waitForTimeout(200)}
+    }
+    const inboxList=page.locator('.inbox-list:visible').first()
+    await inboxList.waitFor({state:'visible'})
+    const newMsgBtn=inboxList.locator('button[aria-label="Pesan baru"], button[aria-label="New message"]').first()
+    await newMsgBtn.waitFor({state:'visible'})
+
+    // Condition 0: hidden when no active terminals exist
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+    await page.waitForTimeout(150)
+    assert.equal(await inboxList.locator('[data-inbox-terminal-trigger]').count(),0,`Inbox header terminal icon must stay hidden when 0 terminals are active (${width}px)`)
+    await page.screenshot({path:path.join(output,`inbox-terminal-0-${width}.png`)})
+
+    // Condition 1: single active terminal -> icon beside + without chevron or count badge; click opens terminal directly
+    activeTerminalSessionsFixture=[
+      {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',source_room_id:'c-agent',room_name:'Penyederhanaan Timeline Task Chat',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+    ]
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+    const termTrigger=inboxList.locator('[data-inbox-terminal-trigger]')
+    await termTrigger.waitFor({state:'visible',timeout:10000})
+    assert.equal(await termTrigger.locator('[data-inbox-terminal-count]').count(),0,`Single active terminal must not show multi-count badge (${width}px)`)
+    assert.equal(await termTrigger.locator('svg[class*="chevron"]').count(),0,`Inbox terminal icon must not include a chevron (${width}px)`)
+    const [termBox,plusBox,inboxHeaderBox]=await Promise.all([
+      termTrigger.boundingBox(),
+      newMsgBtn.boundingBox(),
+      inboxList.locator('header[data-page-header]').first().boundingBox(),
+    ])
+    assert.ok(termBox&&plusBox&&inboxHeaderBox,`Header controls must have bounding boxes (${width}px)`)
+    assert.ok(termBox.height>=44&&termBox.width>=44,`Terminal trigger must satisfy 44px touch target (${width}px)`)
+    assert.ok(termBox.x+termBox.width<=plusBox.x+1,`Terminal trigger (${termBox.x+termBox.width}) must sit beside + (${plusBox.x}) without overlap (${width}px)`)
+    assert.ok(termBox.x>=inboxHeaderBox.x&&plusBox.x+plusBox.width<=inboxHeaderBox.x+inboxHeaderBox.width+1,`Header actions must fit cleanly inside Inbox header (${width}px)`)
+    await page.screenshot({path:path.join(output,`inbox-terminal-1-${width}.png`)})
+
+    await termTrigger.click()
+    const openedTerminalPanel=page.locator('[data-testid="inbox-work-panel"][data-work-view="terminal"]')
+    await openedTerminalPanel.waitFor({state:'visible',timeout:10000})
+    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Perbaiki API checkout & sinkronisasi stok'}).waitFor({state:'visible',timeout:10000})
+    await openedTerminalPanel.locator('.xterm').waitFor({state:'visible',timeout:15000})
+    await page.screenshot({path:path.join(output,`inbox-terminal-1-opened-${width}.png`)})
+    await openedTerminalPanel.locator('[data-work-back]').first().click()
+    await openedTerminalPanel.waitFor({state:'detached',timeout:10000})
+
+    // Condition Many: >1 active terminals -> compact count badge, no chevron, popover with task + room/project context
+    activeTerminalSessionsFixture=[
+      {id:'sess-work',task_id:'work',attempt_id:'attempt',title:baseTask.title,project_id:'project',project_name:'Website',source_room_id:room,room_name:'Website pelanggan',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+      {id:'project-term-proj-website--term-website',task_id:'term-website',attempt_id:'att-website',title:'Terminal · Website Utama',project_id:'proj-website',project_name:'Website Utama',agent_name:'agent_cuan',status:'running',is_dedicated:true},
+      {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+    ]
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+    const countBadge=termTrigger.locator('[data-inbox-terminal-count]')
+    await countBadge.waitFor({state:'visible',timeout:10000})
+    assert.equal((await countBadge.innerText()).trim(),'3',`Count badge must show 3 active terminals (${width}px)`)
+    assert.equal(await termTrigger.locator('svg[class*="chevron"]').count(),0,`Multi-terminal trigger must not include a chevron (${width}px)`)
+    await termTrigger.click()
+    const termMenu=inboxList.locator('[data-inbox-terminal-menu]')
+    await termMenu.waitFor({state:'visible',timeout:5000})
+    const menuBox=await termMenu.boundingBox()
+    assert.ok(menuBox&&menuBox.x>=0&&menuBox.x+menuBox.width<=width,`Terminal popover must fit inside ${width}px viewport (got x=${menuBox?.x}, w=${menuBox?.width})`)
+    assert.equal(await termMenu.locator('[role="menuitem"]').count(),3,`Popover must list all 3 active terminals (${width}px)`)
+    const workMenuItem=termMenu.locator('[data-inbox-terminal-item="work"]')
+    assert.ok((await workMenuItem.innerText()).includes('Website pelanggan · Website'),`Work item must show room & project context (${width}px)`)
+    const dedicatedMenuItem=termMenu.locator('[data-inbox-terminal-item="term-website"]')
+    assert.ok((await dedicatedMenuItem.innerText()).includes('Website Utama'),`Dedicated item must show project title (${width}px)`)
+    const backendMenuItem=termMenu.locator('[data-inbox-terminal-item="term-backend"]')
+    assert.ok((await backendMenuItem.innerText()).includes('Backend API'),`Backend item must show project context (${width}px)`)
+    await page.screenshot({path:path.join(output,`inbox-terminal-many-${width}.png`)})
+
+    await dedicatedMenuItem.click()
+    await termMenu.waitFor({state:'detached',timeout:5000})
+    await openedTerminalPanel.waitFor({state:'visible',timeout:10000})
+    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Terminal · Website Utama'}).waitFor({state:'visible',timeout:10000})
+    await openedTerminalPanel.locator('.xterm').waitFor({state:'visible',timeout:15000})
+    await page.screenshot({path:path.join(output,`inbox-terminal-many-opened-${width}.png`)})
+
+    if(width<1200){
+      await openedTerminalPanel.locator('[data-work-back]').first().click()
+      await openedTerminalPanel.waitFor({state:'detached',timeout:10000})
+    }
+    await termTrigger.click()
+    await termMenu.waitFor({state:'visible',timeout:5000})
+    await termMenu.locator('[data-inbox-terminal-item="term-backend"]').click()
+    await termMenu.waitFor({state:'detached',timeout:5000})
+    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Perbaiki API checkout & sinkronisasi stok'}).waitFor({state:'visible',timeout:10000})
+    await openedTerminalPanel.locator('[data-work-back]').first().click()
+    await openedTerminalPanel.waitFor({state:'detached',timeout:10000})
+    activeTerminalSessionsFixture=[]
+  }
   checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true,terminal_composer_dark_island:terminalSurfaces,inbox_composer_app_theme:inboxSurfaces})
   await context.close()
   await browser.close()
