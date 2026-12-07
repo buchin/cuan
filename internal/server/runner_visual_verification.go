@@ -7,8 +7,6 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/buchin/cuan/internal/executionpolicy"
-	"github.com/buchin/cuan/internal/project"
 	"image/png"
 	"net/http"
 	"path/filepath"
@@ -16,6 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buchin/cuan/internal/executionpolicy"
+	cuangit "github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/go-chi/chi/v5"
@@ -101,11 +102,25 @@ var visualCaptureProhibited = regexp.MustCompile(`(?i)\b(?:(?:(?:do not|don't|ne
 var browserAutomationProhibited = regexp.MustCompile(`(?i)\b(?:(?:do not|don't|never|jangan|dilarang)\s+(?:(?:use|run|launch|open|invoke|gunakan|menggunakan|pakai|memakai|jalankan|menjalankan|buka|membuka)\s+)?(?:(?:a|an|the|any|automated|headless|automation|otomasi|otomatisasi|alat|tool|tools)\s+)*(?:browser|playwright|puppeteer|chromium)|(?:no|without|tanpa)\s+(?:(?:otomasi|otomatisasi|headless)\s+)?(?:browser|playwright|puppeteer|chromium))\b`)
 
 func (s *Server) bindRunnerVisualRecipe(ctx context.Context, claim *runner.ClaimTaskResponse, snapshot string, revision ...string) error {
-	if !claim.RequiresVision || claim.LiveInspection == nil {
+	if claim == nil || claim.LiveInspection == nil || claim.Task == nil {
 		return nil
 	}
 	scope := project.TaskScopeInstructions(claim.Task.Instructions) + "\n" + strings.Join(revision, "\n")
 	if executionpolicy.ExcludesVisualCapture(scope) || visualCaptureProhibited.MatchString(scope) || browserAutomationProhibited.MatchString(scope) {
+		return nil
+	}
+	changedFiles, diffErr := cuangit.NewClient().ChangedFilesForInspection(ctx, snapshot, claim.LiveInspection.SourceCommit, claim.LiveInspection.TargetCommit)
+	if diffErr == nil && len(changedFiles) > 0 {
+		frontendFiles := task.FrontendUIChangedFiles(changedFiles)
+		if len(frontendFiles) == 0 {
+			// Pure backend/non-UI changes never run UI capture scripts, even when
+			// the original request included an image attachment or visual keywords.
+			return nil
+		}
+		claim.VisualChangedFiles = frontendFiles
+	} else if !hasOriginalVisualCaptureScope(claim.Task) {
+		// Without committed UI changes, an input attachment (RequiresVision) alone
+		// must not trigger scripts/verify-ui.sh unless UI verification is requested.
 		return nil
 	}
 	recipe, err := runner.VisualRecipeAt(snapshot, claim.LiveInspection.TargetCommit)
@@ -121,6 +136,8 @@ func (s *Server) bindRunnerVisualRecipe(ctx context.Context, claim *runner.Claim
 }
 
 var originalVisualScope = regexp.MustCompile(`(?i)\b(?:ui|ux|frontend|front-end|layout|typography|styling|antarmuka|tampilan|desain|visual)\b|\.(?:tsx|jsx|css)\b`)
+var inputScreenshotReference = regexp.MustCompile(`(?i)\b(?:attached|supplied|uploaded|terlampir|dilampirkan|lampiran|existing|sebelumnya)\s+(?:[a-z0-9_-]+\s+){0,2}(?:screenshots?|tangkapan layar)\b|\b(?:screenshots?|tangkapan layar)\s+(?:terlampir|yang dilampirkan|lampiran|di atas|tersebut|ini)\b`)
+var explicitScreenshotCaptureRequest = regexp.MustCompile(`(?i)\b(?:screenshots?|tangkapan layar)\b`)
 
 // Remove only explicit mutation prohibitions, not visual inspection duties.
 // The bounded list vocabulary also covers "no push, deploy, or UI changes"
@@ -132,6 +149,7 @@ var webOutputScope = regexp.MustCompile(`(?i)\b(?:halaman|page|browser|web|compo
 var ambiguousDisplayScope = regexp.MustCompile(`(?i)\btampilan\b`)
 
 func hasOriginalVisualScope(text string) bool {
+	text = executionpolicy.WithoutUserAttachmentDirective(text)
 	text = executionpolicy.WithoutVisualExclusions(text)
 	text = visualMutationProhibition.ReplaceAllString(text, "")
 	text = visualCaptureProhibited.ReplaceAllString(text, "")
@@ -142,6 +160,30 @@ func hasOriginalVisualScope(text string) bool {
 			line = ambiguousDisplayScope.ReplaceAllString(line, "")
 		}
 		if originalVisualScope.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasExplicitScreenshotCaptureRequest(text string) bool {
+	text = executionpolicy.WithoutUserAttachmentDirective(text)
+	text = executionpolicy.WithoutVisualExclusions(text)
+	text = visualCaptureProhibited.ReplaceAllString(text, "")
+	text = inputScreenshotReference.ReplaceAllString(text, "")
+	return explicitScreenshotCaptureRequest.MatchString(text)
+}
+
+func hasOriginalVisualCaptureScope(t *task.Task) bool {
+	if t == nil {
+		return false
+	}
+	scope := project.TaskScopeInstructions(t.Instructions) + "\n" + t.Title
+	if hasOriginalVisualScope(scope) || hasExplicitScreenshotCaptureRequest(scope) {
+		return true
+	}
+	for _, criterion := range t.DoDChecklist {
+		if hasOriginalVisualScope(criterion.Text) || hasExplicitScreenshotCaptureRequest(criterion.Text) {
 			return true
 		}
 	}
@@ -170,4 +212,20 @@ func (s *Server) runnerClaimRequiresVision(ctx context.Context, claim *runner.Cl
 		}
 	}
 	return s.taskRequiresVision(ctx, claim.OwnerID, detail, "", revision)
+}
+
+func (s *Server) verificationFollowupRequiresBrowserVisual(ctx context.Context, d *task.TaskDetailResponse, revision string) bool {
+	if d == nil {
+		return false
+	}
+	scope := project.TaskScopeInstructions(d.Instructions) + "\n" + revision
+	if executionpolicy.ExcludesVisualCapture(scope) || visualCaptureProhibited.MatchString(scope) || browserAutomationProhibited.MatchString(scope) {
+		return false
+	}
+	if s.projectSvc != nil && d.ProjectID != "" && d.CommitSHA != "" {
+		if files, err := s.projectSvc.ChangedFilesForCommit(ctx, d.ProjectID, d.CommitSHA); err == nil && len(files) > 0 {
+			return task.HasFrontendUIChanges(files)
+		}
+	}
+	return hasOriginalVisualCaptureScope(&d.Task) || hasOriginalVisualScope(revision) || hasExplicitScreenshotCaptureRequest(revision)
 }

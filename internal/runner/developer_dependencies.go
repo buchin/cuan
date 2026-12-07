@@ -23,6 +23,7 @@ var (
 // so that interface constraints do not falsely trigger frontend scope in backend tasks, nor block
 // legitimate frontend verification tasks that carry modification restrictions.
 func hasFrontendVerificationScope(text string) bool {
+	text = executionpolicy.WithoutUserAttachmentDirective(text)
 	text = executionpolicy.WithoutVisualExclusions(text)
 	clean := visualMutationProhibition.ReplaceAllString(text, "")
 	clean = visualCaptureProhibition.ReplaceAllString(clean, "")
@@ -33,6 +34,26 @@ func hasFrontendVerificationScope(text string) bool {
 		}
 		if visualScopeRegex.MatchString(line) {
 			return true
+		}
+	}
+	return false
+}
+
+func hasFrontendVerificationScopeForClaim(claim *ClaimTaskResponse) bool {
+	if claim == nil {
+		return false
+	}
+	if claim.VisualRecipe != nil || len(claim.VisualChangedFiles) > 0 {
+		return true
+	}
+	if claim.Task != nil {
+		if hasFrontendVerificationScope(claim.Task.Title) || hasFrontendVerificationScope(claim.Task.Instructions) {
+			return true
+		}
+		for _, item := range claim.Task.DoDChecklist {
+			if hasFrontendVerificationScope(item.Text) {
+				return true
+			}
 		}
 	}
 	return false

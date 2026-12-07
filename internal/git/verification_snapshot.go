@@ -522,3 +522,115 @@ func (c *Client) SnapshotHead(ctx context.Context, root string) (string, error) 
 	}
 	return strings.TrimSpace(string(raw)), nil
 }
+
+func parseNullSeparatedPaths(raw []byte) []string {
+	var paths []string
+	seen := map[string]bool{}
+	for _, entry := range strings.Split(string(raw), "\x00") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" || seen[entry] {
+			continue
+		}
+		seen[entry] = true
+		paths = append(paths, entry)
+	}
+	return paths
+}
+
+// ChangedFilesForInspection resolves the files changed by the inspected task
+// commit(s) inside an exact-commit snapshot without mutating git state.
+func (c *Client) ChangedFilesForInspection(parent context.Context, root, sourceCommit, targetCommit string) ([]string, error) {
+	if root == "" || !HasGitDir(root) || !snapshotObjectID.MatchString(targetCommit) {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", targetCommit+"^{commit}"); err != nil {
+		return nil, ErrVerificationCommitUnavailable
+	}
+	if !snapshotObjectID.MatchString(sourceCommit) {
+		return nil, nil
+	}
+	if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", sourceCommit+"^{commit}"); err != nil {
+		return nil, nil
+	}
+	if _, err := c.snapshotGit(ctx, root, "merge-base", "--is-ancestor", sourceCommit, targetCommit); err != nil {
+		return nil, nil
+	}
+	cur := targetCommit
+	for step := 0; step < 64; step++ {
+		raw, err := c.snapshotGit(ctx, root, "rev-list", "--parents", "-n", "1", cur)
+		if err != nil {
+			return nil, err
+		}
+		parts := strings.Fields(string(raw))
+		if len(parts) < 2 {
+			out, err := c.snapshotGit(ctx, root, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", cur)
+			if err != nil {
+				return nil, err
+			}
+			return parseNullSeparatedPaths(out), nil
+		}
+		p1 := parts[1]
+		_, ancErr := c.snapshotGit(ctx, root, "merge-base", "--is-ancestor", sourceCommit, p1)
+		if ancErr != nil {
+			var exit *exec.ExitError
+			if errors.As(ancErr, &exit) && exit.ExitCode() == 1 {
+				out, err := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", p1, cur)
+				if err != nil {
+					return nil, err
+				}
+				return parseNullSeparatedPaths(out), nil
+			}
+			return nil, ancErr
+		}
+		cur = p1
+	}
+	return nil, nil
+}
+
+// ChangedFilesForCommit returns files changed by commit relative to baseBranch
+// (if reachable in root) or its first parent.
+func (c *Client) ChangedFilesForCommit(parent context.Context, root, baseBranch, commit string) ([]string, error) {
+	if root == "" || !HasGitDir(root) || !snapshotObjectID.MatchString(commit) {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", commit+"^{commit}"); err != nil {
+		return nil, ErrVerificationCommitUnavailable
+	}
+	if baseBranch != "" && !strings.HasPrefix(baseBranch, "-") {
+		for _, ref := range []string{"refs/remotes/origin/" + baseBranch, "refs/heads/" + baseBranch} {
+			if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", ref+"^{commit}"); err != nil {
+				continue
+			}
+			if mb, err := c.snapshotGit(ctx, root, "merge-base", ref, commit); err == nil {
+				base := strings.TrimSpace(string(mb))
+				if snapshotObjectID.MatchString(base) && base != commit {
+					out, diffErr := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, commit)
+					if diffErr == nil {
+						return parseNullSeparatedPaths(out), nil
+					}
+				}
+			}
+		}
+	}
+	raw, err := c.snapshotGit(ctx, root, "rev-list", "--parents", "-n", "1", commit)
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Fields(string(raw))
+	if len(parts) < 2 {
+		out, diffErr := c.snapshotGit(ctx, root, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", commit)
+		if diffErr != nil {
+			return nil, diffErr
+		}
+		return parseNullSeparatedPaths(out), nil
+	}
+	out, diffErr := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", parts[1], commit)
+	if diffErr != nil {
+		return nil, diffErr
+	}
+	return parseNullSeparatedPaths(out), nil
+}

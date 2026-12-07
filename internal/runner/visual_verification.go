@@ -88,6 +88,11 @@ func runNativeVisualVerification(ctx context.Context, root, artifacts, baseline 
 			env = append(env, key+"="+value)
 		}
 	}
+	for _, key := range []string{"CUAN_UI_CHANGED_FILES", "CUAN_UI_AREAS"} {
+		if value := strings.TrimSpace(environment[key]); value != "" {
+			env = append(env, key+"="+value)
+		}
+	}
 	captureCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	checked := runProjectVerifierCommandEnvironment(captureCtx, root, env, filepath.Join(root, recipe.Script), destination)

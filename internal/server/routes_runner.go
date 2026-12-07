@@ -145,6 +145,9 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 					respondJSONError(w, http.StatusServiceUnavailable, "Visual verification recipe unavailable")
 					return
 				}
+				if resp.VisualRecipe != nil {
+					resp.RequiresVision = true
+				}
 
 				resp.WorkingDir, resp.Environment, resp.AutoDeploy = path, "", false
 				resp.OwnerID = resp.LiveInspection.OwnerID

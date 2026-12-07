@@ -110,6 +110,7 @@ type ClaimTaskResponse struct {
 	NativeRelease          *task.NativeReleaseIntent         `json:"native_release,omitempty"`
 	PHPUnitTargets         string                            `json:"phpunit_targets,omitempty"`
 	VisualRecipe           *task.VisualRecipe                `json:"visual_recipe,omitempty"`
+	VisualChangedFiles     []string                          `json:"visual_changed_files,omitempty"`
 	LiveInspection         *task.LiveInspectionIntent        `json:"live_inspection,omitempty"`
 	Verification           *task.VerificationIntent          `json:"verification,omitempty"`
 	PublicationLimits      executionpolicy.PublicationPolicy `json:"publication_limits"`

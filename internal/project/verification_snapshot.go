@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/buchin/cuan/internal/git"
@@ -69,6 +70,34 @@ func (s *Service) VerificationPathsChanged(ctx context.Context, projectID, taskI
 		return false, err
 	}
 	return s.gitClient.CommittedPathsChanged(ctx, p.LocalPath, source, target, paths)
+}
+
+// ChangedFilesForCommit inspects the files changed by commit in the project's
+// local repository cache (fetching the commit if needed), without mutating worktrees.
+func (s *Service) ChangedFilesForCommit(ctx context.Context, projectID, commit string) ([]string, error) {
+	if projectID == "" || commit == "" || s.gitClient == nil {
+		return nil, nil
+	}
+	p, err := s.Get(ctx, projectID)
+	if err != nil || p == nil || p.LocalPath == "" {
+		return nil, nil
+	}
+	baseBranch := p.DefaultBranch
+	settings := SettingsFromMetadata(p.Metadata)
+	if branch := strings.TrimSpace(settings.DeployBranch); branch != "" {
+		baseBranch = branch
+	}
+	files, err := s.gitClient.ChangedFilesForCommit(ctx, p.LocalPath, baseBranch, commit)
+	if !errors.Is(err, git.ErrVerificationCommitUnavailable) {
+		return files, err
+	}
+	if p.RepoURL == "" {
+		return nil, nil
+	}
+	if fetchErr := s.fetchVerificationTarget(ctx, projectID, commit); fetchErr != nil {
+		return nil, nil
+	}
+	return s.gitClient.ChangedFilesForCommit(ctx, p.LocalPath, baseBranch, commit)
 }
 
 func (s *Service) fetchVerificationTarget(ctx context.Context, projectID, targetCommit string) error {
