@@ -175,3 +175,28 @@ func containsSequence(haystack, needle []string) bool {
 	}
 	return false
 }
+
+// A worker ran the repository's own tests, the reconciler treated every scope
+// outside its empty registry as orphaned, and killed the cgroup the test was
+// running in. The server saw the worker vanish and marked the attempt
+// interrupted. Work must never reap from inside a scope.
+func TestReaperNeverRunsFromInsideAWorkerScope(t *testing.T) {
+	t.Setenv("CUAN_WORKER_SCOPE_UNIT", "cuan-task-att_self.scope")
+	if got := CurrentWorkerScope(); got != "cuan-task-att_self.scope" {
+		t.Fatalf("current worker scope = %q", got)
+	}
+	if killed := ReapOrphanWorkerScopes("cuan-agents.slice", "cuan-task-", nil, 0); len(killed) != 0 {
+		t.Fatalf("reaper ran inside its own worker scope, killed: %v", killed)
+	}
+}
+
+func TestKillWorkerScopeRefusesItsOwnScope(t *testing.T) {
+	t.Setenv("CUAN_WORKER_SCOPE_UNIT", "cuan-task-att_self.scope")
+	err := KillWorkerScope("cuan-task-att_self.scope")
+	if err == nil {
+		t.Fatal("killing the caller's own scope must be refused")
+	}
+	if !strings.Contains(err.Error(), "this process runs in") {
+		t.Fatalf("unexpected refusal: %v", err)
+	}
+}

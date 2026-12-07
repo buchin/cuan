@@ -292,6 +292,30 @@ func StartWorkerInScope(unit, dir, bin string, args []string, env []string, stdo
 	return cmd, nil
 }
 
+// CurrentWorkerScope reports the transient scope unit this process runs in, if
+// any. The launcher exports it for its worker; cgroupfs answers the same
+// question for a descendant that only inherited the environment indirectly.
+func CurrentWorkerScope() string {
+	if unit := strings.TrimSpace(os.Getenv("CUAN_WORKER_SCOPE_UNIT")); unit != "" {
+		return unit
+	}
+	raw, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		_, path, ok := strings.Cut(line, "::")
+		if !ok {
+			continue
+		}
+		unit := filepath.Base(strings.TrimSpace(path))
+		if strings.HasPrefix(unit, "cuan-") && strings.HasSuffix(unit, ".scope") {
+			return unit
+		}
+	}
+	return ""
+}
+
 // KillWorkerScope terminates every process in the transient scope. Because the
 // scope is a cgroup, agent children that detached with setsid() (go test,
 // compilers, background shells) are killed too, which a process-group signal
@@ -300,6 +324,12 @@ func KillWorkerScope(unit string) error {
 	unit = strings.TrimSpace(unit)
 	if unit == "" {
 		return fmt.Errorf("scope unit is empty")
+	}
+	if self := CurrentWorkerScope(); self != "" && self == unit {
+		// A process inside the scope is the work being protected, not its owner.
+		// Killing here terminates the attempt mid-run and looks like a lost
+		// heartbeat from the server's side.
+		return fmt.Errorf("refusing to kill the worker scope this process runs in (%s)", unit)
 	}
 	cfg := WorkerScopeAvailability()
 	command := "systemctl"
@@ -454,6 +484,14 @@ func WorkerScopeAge(slice, unit string) (time.Duration, bool) {
 // them. Scopes make them discoverable and killable as a unit.
 func ReapOrphanWorkerScopes(slice, prefix string, keep map[string]struct{}, grace time.Duration) []string {
 	if !WorkerScopeAvailability().Enabled {
+		return nil
+	}
+	// A process inside a worker scope is work, never the supervisor that owns
+	// the registry. From in here every other live scope looks orphaned, and the
+	// caller's own scope is one of them: the repo's own test suite ran the
+	// reconciler inside a worker and killed that worker's cgroup, which the
+	// server then reported as a lost heartbeat and an interrupted attempt.
+	if CurrentWorkerScope() != "" {
 		return nil
 	}
 	killed := make([]string, 0)
