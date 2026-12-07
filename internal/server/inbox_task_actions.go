@@ -111,23 +111,31 @@ func (s *Server) applyInboxTaskCancel(ctx context.Context, q db.InboxRequest, co
 	s.kickTaskLaunches()
 	_, cancelErr := s.taskSvc.CancelTask(ctx, action.TaskID, author)
 	if cancelErr != nil {
-		// Nothing is running, so there is no attempt to cancel. The task itself is
-		// still an owner decision: return it to the queue rather than blocking it.
-		backlog := task.TaskStatusBacklog
+		// Nothing is running, so there is no attempt to cancel (e.g. a blocked or
+		// backlog task without attempts). Move the task directly to cancelled.
+		cancelled := task.TaskStatusCancelled
 		note := action.Reason
 		if note == "" {
 			note = "Cancelled upon user request in chat"
 		}
 		_, updateErr := s.taskSvc.UpdateTask(ctx, action.TaskID, author, task.UpdateTaskRequest{
-			Status:       &backlog,
+			Status:       &cancelled,
 			CompleteNote: &note,
 		})
 		if updateErr != nil && !errors.Is(cancelErr, task.ErrInvalidTaskInput) && !errors.Is(cancelErr, task.ErrAttemptNotFound) {
 			return cleanText + fmt.Sprintf("\n\n⚠️ Could not cancel task %s: %v", action.TaskID, cancelErr)
 		}
+	} else if action.Reason != "" {
+		note := action.Reason
+		_, _ = s.taskSvc.UpdateTask(ctx, action.TaskID, author, task.UpdateTaskRequest{
+			CompleteNote: &note,
+		})
 	}
 
 	if detail, err := s.taskSvc.GetTaskDetail(ctx, action.TaskID); err == nil && detail != nil {
+		if s.projectStudioRepo != nil && detail.Status == task.TaskStatusCancelled {
+			_ = s.projectStudioRepo.UpdateTaskStatus(ctx, action.TaskID, task.TaskStatusCancelled)
+		}
 		if detail.SourceRoomID != "" {
 			s.publishInbox(detail.SourceRoomID)
 		}

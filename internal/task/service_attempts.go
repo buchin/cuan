@@ -336,13 +336,13 @@ func (s *Service) CancelTask(ctx context.Context, taskID string, author string) 
 
 	now := time.Now().UTC()
 	if latest.Status != AttemptStatusRunning && latest.Status != AttemptStatusQueued {
-		// Attempt is already in a terminal state (failed, canceled, etc.).
-		// Idempotently reset task state, stop launches, and record cancellation.
+		// Attempt is already in a terminal state (failed, interrupted, canceled, etc.).
+		// Idempotently cancel the task, stop launches, and record cancellation.
 		oldTaskStatus := t.Status
-		if t.Status != TaskStatusDone && t.Status != "cancelled" && t.Status != "canceled" {
-			t.Status = TaskStatusBacklog
+		if t.Status != TaskStatusDone && t.Status != TaskStatusCancelled && t.Status != "canceled" {
+			t.Status = TaskStatusCancelled
 			t.UpdatedAt = now
-			_ = s.FinishTaskLaunches(ctx, taskID, "stopped")
+			_ = s.FinishTaskLaunches(ctx, taskID, "cancelled")
 			if err := s.store.UpdateTask(ctx, t); err == nil {
 				snapshot := *t
 				transitionEvent, previousStatus = &snapshot, oldTaskStatus
@@ -358,8 +358,8 @@ func (s *Service) CancelTask(ctx context.Context, taskID string, author string) 
 			ActivityType: ActivityTypeCancelRequested,
 			Author:       author,
 			OldStatus:    oldTaskStatus,
-			NewStatus:    TaskStatusBacklog,
-			Message:      fmt.Sprintf("Cancellation requested by %s (attempt was %s). The task is back in the queue.", author, latest.Status),
+			NewStatus:    t.Status,
+			Message:      fmt.Sprintf("Cancellation requested by %s (attempt was %s). The task has been cancelled.", author, latest.Status),
 			CreatedAt:    now,
 		}
 		_ = s.store.CreateActivity(ctx, act)
