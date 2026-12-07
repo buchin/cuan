@@ -16,24 +16,50 @@ const fixtureSource = fs.readFileSync(path.join(scripts, 'verify-inbox-work-pane
 const mermaidSource = fs.readFileSync(path.join(scripts, 'mermaid-browser-checks.mjs'), 'utf8')
 
 // A backend diff never reaches the visual script, and when classification hands
-// it only UI paths every path must resolve to an owning area.
-test('frontend paths map to their own visual area', () => {
+// it only UI paths every local path must resolve to an owning area.
+test('frontend feature paths map to their own visual area', () => {
   const cases = new Map([
     ['web/src/features/inbox/InboxView.tsx', ['inbox']],
     ['web/src/features/inbox/StudioView.tsx', ['studio']],
     ['web/src/features/inbox/ChatMarkdown.tsx', ['diagrams', 'inbox']],
     ['web/src/features/tasks/TaskSessionPage.tsx', ['session']],
     ['web/src/features/settings/SettingsView.tsx', ['settings', 'account']],
-    ['web/src/components/ui/StatusDot.tsx', ['navigation']],
-    ['web/src/components/layout/AppShell.tsx', ['navigation']],
-    ['web/src/main.tsx', ['navigation']],
-    ['web/src/index.css', ['navigation']],
+    ['web/src/components/ui/MarkdownRenderer.tsx', ['diagrams', 'inbox', 'session']],
   ])
   for (const [file, expected] of cases) {
     const { areas, full } = selectVisualAreas({ changedFiles: [file] })
     assert.deepEqual(areas, expected, `${file} must select ${expected.join(', ')}`)
     assert.equal(full, false, `${file} must not select the full package`)
   }
+})
+
+// Shell, theme, context and shared primitives are rendered on every screen.
+// Narrowing them to one area would claim coverage the change does not have.
+test('global shell, theme and shared component changes select the full package', () => {
+  for (const file of [
+    'web/src/components/layout/AppShell.tsx',
+    'web/src/components/ui/StatusDot.tsx',
+    'web/src/components/ui/button.tsx',
+    'web/src/context/ThemeContext.tsx',
+    'web/src/main.tsx',
+    'web/src/App.tsx',
+    'web/src/index.css',
+    'web/index.html',
+    'web/vite.config.ts',
+    'web/tailwind.config.js',
+  ]) {
+    const { areas, full } = selectVisualAreas({ changedFiles: [file] })
+    assert.deepEqual(areas, VISUAL_AREAS, `${file} must select every area`)
+    assert.equal(full, true, `${file} must select the full package`)
+  }
+})
+
+test('a global input keeps the full package even beside local changes', () => {
+  const { areas, full } = selectVisualAreas({
+    changedFiles: ['web/src/features/inbox/InboxView.tsx', 'web/src/components/layout/AppShell.tsx'],
+  })
+  assert.deepEqual(areas, VISUAL_AREAS)
+  assert.equal(full, true)
 })
 
 test('absolute repository paths and multiple files select the union', () => {

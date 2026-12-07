@@ -557,36 +557,22 @@ func (c *Client) ChangedFilesForInspection(parent context.Context, root, sourceC
 	if _, err := c.snapshotGit(ctx, root, "merge-base", "--is-ancestor", sourceCommit, targetCommit); err != nil {
 		return nil, nil
 	}
-	cur := targetCommit
-	for step := 0; step < 64; step++ {
-		raw, err := c.snapshotGit(ctx, root, "rev-list", "--parents", "-n", "1", cur)
-		if err != nil {
-			return nil, err
-		}
-		parts := strings.Fields(string(raw))
-		if len(parts) < 2 {
-			out, err := c.snapshotGit(ctx, root, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", cur)
-			if err != nil {
-				return nil, err
-			}
-			return parseNullSeparatedPaths(out), nil
-		}
-		p1 := parts[1]
-		_, ancErr := c.snapshotGit(ctx, root, "merge-base", "--is-ancestor", sourceCommit, p1)
-		if ancErr != nil {
-			var exit *exec.ExitError
-			if errors.As(ancErr, &exit) && exit.ExitCode() == 1 {
-				out, err := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", p1, cur)
-				if err != nil {
-					return nil, err
-				}
-				return parseNullSeparatedPaths(out), nil
-			}
-			return nil, ancErr
-		}
-		cur = p1
+	// The inspection delta is exactly source..target. Walking parents from the
+	// target and diffing the last parent that still contains the source returns
+	// the source commit's own changes (one step too far), so a UI change after a
+	// backend commit would be missed while a backend change after a UI commit
+	// would still bind the visual recipe. Diffing the two commits directly is
+	// also safe when the source is a root commit: only the actual delta is
+	// emitted instead of the whole root tree, so the inspection budget is not
+	// exhausted by unrelated files.
+	if sourceCommit == targetCommit {
+		return nil, nil
 	}
-	return nil, nil
+	out, err := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", sourceCommit, targetCommit, "--")
+	if err != nil {
+		return nil, err
+	}
+	return parseNullSeparatedPaths(out), nil
 }
 
 // ChangedFilesForCommit returns files changed by commit relative to baseBranch

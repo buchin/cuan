@@ -47,3 +47,44 @@ func TestVisualVerificationBindsRecipeRunnerAndAttempt(t *testing.T) {
 		})
 	}
 }
+
+func TestIsFrontendUIChangedFileClassifiesTaskDiffs(t *testing.T) {
+	for _, example := range []struct {
+		path string
+		want bool
+	}{
+		{"web/src/features/inbox/InboxView.tsx", true},
+		{"web/src/components/layout/AppShell.tsx", true},
+		{"web/src/components/ui/button.tsx", true},
+		{"web/src/index.css", true},
+		{"web/index.html", true},
+		{"web/vite.config.ts", true},
+		{"./web/src/features/tasks/TaskSessionPage.tsx", true},
+		{"scripts/verify-ui.sh", true},
+		{"web/scripts/verify-ui.mjs", true},
+		{"resources/views/home.blade.php", true},
+		{"src/components/Button.vue", true},
+		{"internal/server/routes_runner.go", false},
+		{"internal/git/verification_snapshot.go", false},
+		{"scripts/test.sh", false},
+		{"web/package.json", false},
+		{"web/scripts/verify-inbox-work-panel.mjs", true},
+		{"docs/design/design_guidelines.md", false},
+		{"README.md", false},
+		{"", false},
+	} {
+		if got := IsFrontendUIChangedFile(example.path); got != example.want {
+			t.Errorf("IsFrontendUIChangedFile(%q)=%v want %v", example.path, got, example.want)
+		}
+	}
+	if !HasFrontendUIChanges([]string{"internal/server/routes_runner.go", "web/src/index.css"}) {
+		t.Fatal("mixed diff with a UI file was not recognized")
+	}
+	if HasFrontendUIChanges([]string{"internal/server/routes_runner.go", "docs/readme.md"}) {
+		t.Fatal("backend/documentation diff was treated as UI")
+	}
+	got := FrontendUIChangedFiles([]string{"internal/runner/gate.go", "web/src/features/inbox/InboxView.tsx", "web/src/index.css"})
+	if len(got) != 2 || got[0] != "web/src/features/inbox/InboxView.tsx" || got[1] != "web/src/index.css" {
+		t.Fatalf("UI subset lost order or purity: %v", got)
+	}
+}

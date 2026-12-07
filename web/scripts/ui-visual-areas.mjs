@@ -118,28 +118,41 @@ export function parseVisualAreas(value) {
   return VISUAL_AREAS.filter((area) => items.includes(area))
 }
 
+// Shared shell, theme and build inputs affect every screen, so no local area
+// can prove them. They always keep the established full capture package.
+const GLOBAL_VISUAL_FILES = new Set([
+  'web/src/main.tsx',
+  'web/src/app.tsx',
+  'web/src/index.css',
+  'web/index.html',
+])
+
+export function isGlobalVisualInput(value) {
+  const path = repositoryPathForVisualSelection(value)
+  if (!path) return false
+  const lower = path.toLowerCase()
+  if (GLOBAL_VISUAL_FILES.has(lower)) return true
+  if (/^web\/(vite|tailwind|postcss)\.config\./.test(lower)) return true
+  if (lower.startsWith('web/src/context/') || lower.startsWith('web/src/components/layout/')) return true
+  // Shared primitives render across the whole application. Only chat markdown
+  // and diagram components have a bounded surface (inbox/session), so those
+  // keep a narrow selection instead.
+  if (lower.startsWith('web/src/components/ui/')) {
+    const base = lower.slice(lower.lastIndexOf('/') + 1)
+    return !/markdown|mermaid/.test(base)
+  }
+  return false
+}
+
 function changedFileAreas(value) {
   const path = repositoryPathForVisualSelection(value)
   if (!path) return []
   const lower = path.toLowerCase()
   const base = lower.slice(lower.lastIndexOf('/') + 1)
 
-  // Shared shell, theme and build inputs affect every screen. Never pretend a
-  // local area is enough when the change can reach the whole application.
-  if (
-    lower === 'web/src/main.tsx' ||
-    lower === 'web/src/app.tsx' ||
-    lower === 'web/src/index.css' ||
-    lower === 'web/index.html' ||
-    /^web\/(vite|tailwind|postcss)\.config\./.test(lower) ||
-    lower.startsWith('web/src/context/') ||
-    lower.startsWith('web/src/components/layout/')
-  ) {
-    return ['navigation']
-  }
-  if (lower.startsWith('web/src/components/ui/')) {
-    if (/markdown|mermaid/.test(base)) return ['diagrams', 'inbox']
-    return ['navigation']
+  if (isGlobalVisualInput(path)) return [...VISUAL_AREAS]
+  if (lower.startsWith('web/src/components/ui/') && /markdown|mermaid/.test(base)) {
+    return ['diagrams', 'inbox', 'session']
   }
   if (lower.startsWith('web/src/features/inbox/')) {
     if (/studio/.test(base)) return ['studio']
@@ -168,6 +181,9 @@ export function selectVisualAreas({ requested, changedFiles }) {
   if (explicit) return { areas: explicit, full: explicit.length === VISUAL_AREAS.length }
   const files = changedFilesList(changedFiles)
   if (files.length === 0) return { areas: [...VISUAL_AREAS], full: true }
+  // A global input can reach every screen, so a narrow selection would claim
+  // coverage the change does not have. Keep the established full package.
+  if (files.some(isGlobalVisualInput)) return { areas: [...VISUAL_AREAS], full: true }
   const selected = new Set()
   for (const file of files) {
     for (const area of changedFileAreas(file)) selected.add(area)
@@ -177,7 +193,8 @@ export function selectVisualAreas({ requested, changedFiles }) {
     // package rather than silently skipping visual verification.
     return { areas: [...VISUAL_AREAS], full: true }
   }
-  return { areas: VISUAL_AREAS.filter((area) => selected.has(area)), full: false }
+  const areas = VISUAL_AREAS.filter((area) => selected.has(area))
+  return { areas, full: areas.length === VISUAL_AREAS.length }
 }
 
 export function captureNamesForAreas(areas) {
