@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"os"
 	"testing"
 	"time"
 )
@@ -94,5 +95,42 @@ func TestQuotaBacksOffAccount(t *testing.T) {
 		if got := QuotaBacksOffAccount(c.d); got != c.want {
 			t.Errorf("QuotaBacksOffAccount(%s) = %v, want %v", c.d, got, c.want)
 		}
+	}
+}
+
+func TestEarliestHealthyBrainRetryAtRespectsCooldown(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	owner := "quota-owner"
+	acct, err := CreateProviderAccount(owner, "commandcode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := ProviderAccountHome(owner, acct.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(AntigravityConfigDirPath(home), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(AntigravityCredentialsFilePath(home), []byte(`{"access_token":"fixture-only-not-a-real-token"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	acct.State = "ready"
+	if err := saveProviderAccount(acct); err != nil {
+		t.Fatal(err)
+	}
+	if _, healthy := EarliestHealthyBrainRetryAt(owner); !healthy {
+		t.Fatal("expected uncooled account to be immediately healthy")
+	}
+	if err := RecordProviderAccountQuotaWithDuration(owner, acct.ID, 35*time.Hour, "1d 11h"); err != nil {
+		t.Fatal(err)
+	}
+	retryAt, healthy := EarliestHealthyBrainRetryAt(owner)
+	if healthy {
+		t.Fatal("expected quota_limited account without fallback to report unhealthy")
+	}
+	if time.Until(retryAt) < 34*time.Hour {
+		t.Fatalf("expected retryAt ~35h ahead, got %v", time.Until(retryAt))
 	}
 }

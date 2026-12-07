@@ -112,15 +112,16 @@ func (c *ptyDiagnosticCollector) Feed(chunk []byte) ([]string, string) {
 	}
 	if quota == "" {
 		// The window keeps a fragment of the previous frame, so the matched
-		// substring can include leading ANSI/spinner noise. Report the
-		// sentence around the match instead of the whole window.
+		// substring can include leading ANSI/spinner noise. Keep the whole line
+		// around the match (including "Resets in ..." after a period) so reset
+		// durations are preserved for cooldown scheduling.
 		if loc := quotaLimitPattern.FindStringIndex(probe); loc != nil {
 			start := loc[0]
-			for start > 0 && probe[start-1] != '\n' && probe[start-1] != '.' {
+			for start > 0 && probe[start-1] != '\n' && loc[0]-start < 256 {
 				start--
 			}
 			end := loc[1]
-			for end < len(probe) && probe[end] != '\n' && probe[end] != '.' {
+			for end < len(probe) && probe[end] != '\n' && end-loc[1] < 256 {
 				end++
 			}
 			quota = strings.TrimSpace(probe[start:end])

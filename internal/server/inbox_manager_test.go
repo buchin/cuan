@@ -468,3 +468,44 @@ func TestProductiveAttemptKeepsAttemptKeyedReview(t *testing.T) {
 		t.Fatalf("productive attempt must keep its attempt-keyed review lineage, got %s", got)
 	}
 }
+
+func TestQuotaStopReusesEvidenceKeyedReview(t *testing.T) {
+	s, d := managerFixture(t)
+	ctx := context.Background()
+
+	first := *d.LatestAttempt
+	first.ID = "attempt-quota-1"
+	first.Status = task.AttemptStatusFailed
+	exit := 75
+	first.ExitCode = &exit
+	first.ErrorMessage = "The AI provider reported a usage limit. The run was stopped; saved work will be continued when capacity is available."
+	first.CreatedAt = d.LatestAttempt.CreatedAt.Add(time.Minute)
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &first); err != nil {
+		t.Fatal(err)
+	}
+	limited, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !quotaStoppedAttempt(limited.LatestAttempt) {
+		t.Fatal("expected quotaStoppedAttempt to recognize exit 75 usage limit")
+	}
+	reviewKey := managerReviewKey(limited)
+	if !strings.HasPrefix(reviewKey, "task-review:interrupted:") {
+		t.Fatalf("quota stop bought an attempt-keyed review: %s", reviewKey)
+	}
+
+	second := first
+	second.ID = "attempt-quota-2"
+	second.CreatedAt = first.CreatedAt.Add(time.Minute)
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &second); err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := managerReviewKey(again); got != reviewKey {
+		t.Fatalf("repeated quota stop minted a new review key:\n first=%s\nsecond=%s", reviewKey, got)
+	}
+}

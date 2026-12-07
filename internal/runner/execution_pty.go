@@ -126,8 +126,8 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			return result, runErr
 		}
 		duration, resetStr, _ := agent.ParseProviderQuotaResetDuration(result.Error)
-		if duration > 24*time.Hour {
-			duration = 24 * time.Hour
+		if duration > 7*24*time.Hour {
+			duration = 7 * 24 * time.Hour
 		}
 		if err := agent.RecordProviderModelQuotaWithDuration(claim.OwnerID, brain.ID, activeModel, duration); err != nil {
 			return nil, fmt.Errorf("could not retain AI capacity cooldown")
@@ -636,10 +636,16 @@ func (r *Runner) executeHarnessInPTY(
 		res.ExitCode = 75
 		res.Error = "Provider quota is limited."
 		logMu.Lock()
-		if quotaReset != "" {
-			res.Error += " Resets in " + quotaReset + "."
-		}
+		resetMsg := quotaReset
 		logMu.Unlock()
+		if resetMsg == "" && res.Stdout != "" {
+			if _, reset, ok := agent.ParseProviderQuotaResetDuration(res.Stdout); ok {
+				resetMsg = reset
+			}
+		}
+		if resetMsg != "" {
+			res.Error += " Resets in " + resetMsg + "."
+		}
 	}
 	if res.Status == "FAILED" && ctx.Err() == nil && providerStorageExhausted(diagnosticPath, env["HOME"]) {
 		res.Status = "INTERRUPTED"

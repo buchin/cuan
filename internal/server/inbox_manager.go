@@ -102,15 +102,22 @@ func (s *Server) managerContinuationAllowed(ctx context.Context, q db.InboxReque
 	}
 	return true
 }
+func quotaStoppedAttempt(a *task.TaskAttempt) bool {
+	return a != nil && a.Status == task.AttemptStatusFailed && !a.CancelRequested && a.CanceledAt == nil &&
+		a.ExitCode != nil && *a.ExitCode == 75 &&
+		strings.HasPrefix(a.ErrorMessage, "The AI provider reported a usage limit.")
+}
+
 func managerReviewKey(d *task.TaskDetailResponse) string {
-	// An infrastructure fault stops a process; it produces no new work to
-	// review. Keying the assessment on the faulting attempt's ID minted a fresh
-	// review key for evidence that had already been judged, so the coordinator
+	// An infrastructure fault or capacity stop produces no new work to review.
+	// Keying the assessment on the faulting attempt's ID minted a fresh review
+	// key for evidence that had already been judged, so the coordinator
 	// re-assessed one unchanged digest repeatedly (five consecutive assessments
-	// of digest 0b3a9e07 in production) while the project's lane stayed busy.
-	// Anchor the key on the evidence itself so an unproductive interruption
-	// cannot buy another review of the same state.
-	if d != nil && attemptIsInfraFault(d.LatestAttempt) {
+	// of digest 0b3a9e07 in production, and 14 consecutive quota reviews on
+	// msg_a22354d1) while the project's lane stayed busy. Anchor the key on the
+	// evidence itself so an unproductive interruption cannot buy another review
+	// of the same state.
+	if d != nil && (attemptIsInfraFault(d.LatestAttempt) || quotaStoppedAttempt(d.LatestAttempt)) {
 		return "task-review:interrupted:" + inboxReviewEvidenceDigest(d)
 	}
 	return "task-review:" + d.LatestAttempt.ID + ":manager:" + inboxReviewEvidenceDigest(d)

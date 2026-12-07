@@ -217,3 +217,11 @@ func TestPTYDiagnosticsFlushesDistinctAnimatedStatementsAndQuota(t *testing.T) {
 		t.Fatal("quota diagnostic lost on final flush")
 	}
 }
+
+func TestPTYDiagnosticsPreservesQuotaResetAcrossPeriod(t *testing.T) {
+	var c ptyDiagnosticCollector
+	_, quota := c.Feed([]byte("◼ You've reached your weekly usage limit. Resets in 1d 11h (Tue 11:18 AM).\n"))
+	if !strings.Contains(quota, "Resets in 1d 11h") {
+		t.Fatalf("expected reset window to survive period in quota message, got %q", quota)
+	}
+}

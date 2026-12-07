@@ -208,3 +208,52 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 // BrainRouteKey keeps a failed model from suppressing another permitted model
 // on the same account. Account-only exclusions remain supported for callers.
 func BrainRouteKey(account, model string) string { return account + "\x00" + model }
+
+// EarliestHealthyBrainRetryAt reports whether any capable brain route is
+// immediately available for owner, or the earliest known cooldown reset time.
+func EarliestHealthyBrainRetryAt(owner string, requiresVision ...bool) (time.Time, bool) {
+	now := time.Now().UTC()
+	if owner == "" {
+		return now.Add(5 * time.Minute), false
+	}
+	profiles, err := ListProviderAccounts(owner)
+	if err != nil || len(profiles) == 0 {
+		return now.Add(5 * time.Minute), false
+	}
+	needVision := len(requiresVision) > 0 && requiresVision[0]
+	var earliest time.Time
+	for _, p := range profiles {
+		if p == nil || p.Legacy || p.Provider == "" || !p.CredentialsPresent || p.State == "login_required" || p.State == "unavailable" || p.State == "setup_incomplete" {
+			continue
+		}
+		model := p.ModelID
+		normModel := NormalizeModelAlias(model)
+		if needVision && model != "" && !ModelReadsImages(p.Provider, model) && !ModelReadsImages(p.Provider, normModel) {
+			continue
+		}
+		accountBlocked := p.State == "quota_limited" && !p.AllowModelFallback && (p.QuotaRetryAt == nil || now.Before(*p.QuotaRetryAt))
+		modelBlocked := now.Before(p.ModelCooldowns[model]) || now.Before(p.ModelCooldowns[normModel])
+		if !accountBlocked && !modelBlocked {
+			return now, true
+		}
+		var candidate time.Time
+		if accountBlocked && p.QuotaRetryAt != nil {
+			candidate = p.QuotaRetryAt.UTC()
+		}
+		for _, m := range []string{model, normModel} {
+			if m == "" {
+				continue
+			}
+			if until := p.ModelCooldowns[m]; until.After(now) && (candidate.IsZero() || until.After(candidate)) {
+				candidate = until.UTC()
+			}
+		}
+		if candidate.After(now) && (earliest.IsZero() || candidate.Before(earliest)) {
+			earliest = candidate
+		}
+	}
+	if earliest.IsZero() {
+		return now.Add(5 * time.Minute), false
+	}
+	return earliest, false
+}

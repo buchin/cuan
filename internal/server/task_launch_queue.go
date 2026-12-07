@@ -54,6 +54,13 @@ func publicationAuthorityFor(typed bool, revision string) *string {
 	return &authority
 }
 
+func earlierTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
 func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t *task.TaskDetailResponse, launchID, sourceRequestID, revision string, deadline ...time.Time) string {
 	// System-generated phase turns are execution context, never fresh consent.
 	// All continuation paths (capacity, interruption, inspection and review) must
@@ -73,7 +80,14 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 		}
 	}
 	now := time.Now().UTC()
-	expires := now.Add(24 * time.Hour)
+	availableAt := now
+	if t != nil && quotaStoppedAttempt(t.LatestAttempt) && !isTypedSystemLaunchRevision(revision) {
+		needsVision := s.taskRequiresVision(ctx, q.OwnerID, t, "", revision)
+		if earliest, healthy := agent.EarliestHealthyBrainRetryAt(q.OwnerID, needsVision); !healthy && earliest.After(now) {
+			availableAt = earlierTime(earliest, now.Add(15*time.Minute))
+		}
+	}
+	expires := availableAt.Add(24 * time.Hour)
 	if len(deadline) > 0 && deadline[0].Before(expires) {
 		expires = deadline[0]
 	}
@@ -105,7 +119,7 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 	if t != nil && t.AssignedAgent != "" {
 		launchAgent = t.AssignedAgent
 	}
-	candidate := task.TaskLaunch{TaskID: t.ID, ProjectID: t.ProjectID, RequestID: launchID, OwnerID: q.OwnerID, RoomID: q.RoomID, SourceRequestID: sourceRequestID, AgentID: launchAgent, Revision: revision, InstructionsHash: task.LaunchInstructionsHash(t.Instructions), CreatedAt: now, AvailableAt: now, ExpiresAt: expires, PublicationAuthority: publicationAuthorityFor(typed, revision)}
+	candidate := task.TaskLaunch{TaskID: t.ID, ProjectID: t.ProjectID, RequestID: launchID, OwnerID: q.OwnerID, RoomID: q.RoomID, SourceRequestID: sourceRequestID, AgentID: launchAgent, Revision: revision, InstructionsHash: task.LaunchInstructionsHash(t.Instructions), CreatedAt: now, AvailableAt: availableAt, ExpiresAt: expires, PublicationAuthority: publicationAuthorityFor(typed, revision)}
 	nativeRelease, nativeErr := task.NativeReleaseIntentForLaunch(&t.Task, &candidate)
 	if nativeErr != nil {
 		return "The native release scope could not be validated. No execution was started."
@@ -219,7 +233,17 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 			return "This request already has a recorded execution. No replacement was started." + link
 		}
 	}
-	if e := s.taskSvc.FinishLaunch(save, job.ID, job.LeaseToken, state, time.Now().UTC().Add(30*time.Second), reason); e != nil {
+	nextAvailable := time.Now().UTC().Add(30 * time.Second)
+	if state == "queued" && job.OwnerID != "" && (strings.Contains(strings.ToLower(reason), "capacity") || strings.Contains(strings.ToLower(reason), "usage limit") || strings.Contains(strings.ToLower(reason), "all allowed")) {
+		now := time.Now().UTC()
+		if earliest, healthy := agent.EarliestHealthyBrainRetryAt(job.OwnerID); !healthy && earliest.After(now) {
+			nextAvailable = earlierTime(earliest, now.Add(15*time.Minute))
+			if nextAvailable.Before(now.Add(time.Minute)) {
+				nextAvailable = now.Add(time.Minute)
+			}
+		}
+	}
+	if e := s.taskSvc.FinishLaunch(save, job.ID, job.LeaseToken, state, nextAvailable, reason); e != nil {
 		return "The launch status is being reconciled. I have not started a replacement." + link
 	}
 	job.SafeError = reason
