@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -17,11 +18,18 @@ import (
 	"github.com/buchin/cuan/internal/git"
 )
 
-const outputLimit = 12000
+const (
+	outputLimit         = 12000
+	failureSummaryLimit = 4000
+)
 
 type outputTail struct {
-	mu   sync.Mutex
-	data []byte
+	mu             sync.Mutex
+	data           []byte
+	lineBuf        []byte
+	failures       []byte
+	contextRemain  int
+	failuresCapped bool
 }
 
 func (b *outputTail) Write(p []byte) (int, error) {
@@ -36,7 +44,82 @@ func (b *outputTail) Write(p []byte) (int, error) {
 		}
 		b.data = append(b.data, p...)
 	}
+	b.scanFailureLines(p)
 	return n, nil
+}
+
+func (b *outputTail) scanFailureLines(p []byte) {
+	for _, ch := range p {
+		if ch == '\n' {
+			b.recordLineIfFailure(string(b.lineBuf))
+			b.lineBuf = b.lineBuf[:0]
+			continue
+		}
+		if len(b.lineBuf) < 2048 {
+			b.lineBuf = append(b.lineBuf, ch)
+		}
+	}
+}
+
+func (b *outputTail) recordLineIfFailure(line string) {
+	if b.failuresCapped {
+		return
+	}
+	trimmed := strings.TrimSpace(line)
+	if isFailureDiagnosticLine(trimmed) {
+		b.contextRemain = 5
+		b.appendFailureLine(line)
+		return
+	}
+	if b.contextRemain > 0 {
+		if strings.HasPrefix(trimmed, "ok ") || strings.HasPrefix(trimmed, "# Subtest:") || strings.HasPrefix(trimmed, "=== RUN") {
+			b.contextRemain = 0
+			return
+		}
+		b.contextRemain--
+		b.appendFailureLine(line)
+	}
+}
+
+func (b *outputTail) appendFailureLine(line string) {
+	needed := len(line) + 1
+	if len(b.failures)+needed > failureSummaryLimit {
+		b.failuresCapped = true
+		return
+	}
+	b.failures = append(b.failures, line...)
+	b.failures = append(b.failures, '\n')
+}
+
+func (b *outputTail) formattedOutput() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.lineBuf) > 0 {
+		b.recordLineIfFailure(string(b.lineBuf))
+		b.lineBuf = b.lineBuf[:0]
+	}
+	tail := string(b.data)
+	failures := strings.TrimSpace(string(b.failures))
+	if failures == "" || strings.Contains(tail, failures) {
+		return tail
+	}
+	return "=== Failing lines ===\n" + failures + "\n\n=== Output tail ===\n" + tail
+}
+
+func isFailureDiagnosticLine(trimmed string) bool {
+	if trimmed == "" {
+		return false
+	}
+	return strings.HasPrefix(trimmed, "not ok ") ||
+		strings.HasPrefix(trimmed, "--- FAIL:") ||
+		strings.HasPrefix(trimmed, "FAIL\t") ||
+		trimmed == "FAIL" ||
+		strings.HasPrefix(trimmed, "panic:") ||
+		strings.HasPrefix(trimmed, "fatal error:") ||
+		strings.Contains(trimmed, "AssertionError") ||
+		strings.Contains(trimmed, "ERR_ASSERTION") ||
+		strings.HasPrefix(trimmed, "Error:") ||
+		strings.HasPrefix(trimmed, "npm ERR!")
 }
 
 type Result struct {
@@ -128,7 +211,7 @@ func RunWithProgress(parent context.Context, p *Plan, environment []string, obse
 	if cmd.ProcessState != nil {
 		result.ExitCode = cmd.ProcessState.ExitCode()
 	}
-	result.output = string(output.data)
+	result.output = output.formattedOutput()
 	if err != nil {
 		if result.ExitCode > 0 {
 			result.Error = fmt.Sprintf("release process exited with code %d", result.ExitCode)
