@@ -37,9 +37,16 @@ func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest)
 	}
 	workspace := ""
 	if !reconcile {
-		var projectContext string
-		workspace, projectContext = s.inboxProjectContext(ctx, q)
-		prompt = truncateProjectContextPreservingCritical(projectContext, 24000) + "\n\n" + s.inboxCoordinatorTopicContext(ctx, q) + prompt
+		if s.inboxProposalDecision(ctx, q) {
+			// Proposal decision turns only authorize, clarify, or reject the
+			// already-saved proposal in the conversation; skip the 24KB
+			// repository catalog, UI architecture, and host telemetry dump.
+			prompt = s.inboxCoordinatorTopicContext(ctx, q) + prompt
+		} else {
+			var projectContext string
+			workspace, projectContext = s.inboxProjectContext(ctx, q)
+			prompt = truncateProjectContextPreservingCritical(projectContext, 24000) + "\n\n" + s.inboxCoordinatorTopicContext(ctx, q) + prompt
+		}
 	}
 	return inboxTurnContext{Prompt: prompt, Workspace: workspace}, nil
 }
