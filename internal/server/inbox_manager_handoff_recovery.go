@@ -65,7 +65,7 @@ func (s *Server) recoverManagerVerificationHandoff(ctx context.Context, d *task.
 			continue
 		}
 		saved, found := reviewAssessment(d, q.RequestID)
-		if !found || saved != decision {
+		if !found || !saved.Equal(decision) {
 			continue
 		}
 		if inspectedSource {

@@ -118,6 +118,9 @@ func inboxReviewEvidenceDigestForPublicationPolicy(d *task.TaskDetailResponse, p
 			}
 		}
 	}
+	if deliverables := task.AttemptDeliverables(d); len(deliverables) > 0 {
+		parts = append(parts, deliverables)
+	}
 	raw, _ := json.Marshal(parts)
 	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }

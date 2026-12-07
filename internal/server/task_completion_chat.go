@@ -485,6 +485,14 @@ func formatPostInvestigationProposalForInbox(d *task.TaskDetailResponse) string 
 		sb.WriteString("\n\n")
 	}
 
+	if deliverablesBlock := formatTaskCompletionDeliverables(task.TaskDeliverables(d), sb.String()); deliverablesBlock != "" {
+		if summary == "" && !strings.Contains(sb.String(), "### Ringkasan Hasil") {
+			sb.WriteString("### Ringkasan Hasil\n")
+		}
+		sb.WriteString(deliverablesBlock)
+		sb.WriteString("\n\n")
+	}
+
 	if details := formatChatTechnicalDetails(d, true); details != "" {
 		sb.WriteString(details)
 		sb.WriteString("\n\n")
@@ -553,6 +561,90 @@ func formatChatTechnicalDetails(d *task.TaskDetailResponse, includeNote bool) st
 	return "```cuan-details\n" + string(raw) + "\n```"
 }
 
+// formatTaskCompletionDeliverables formats user-requested concrete outputs
+// (e.g. published URLs, created links/IDs, key answers) into a clean bulleted
+// list for the closing chat bubble, omitting items already present in visible text.
+func formatTaskCompletionDeliverables(deliverables []string, existingVisibleText string) string {
+	if len(deliverables) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(deliverables))
+	seen := make(map[string]bool, len(deliverables))
+	for _, raw := range deliverables {
+		item := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+		if item == "" {
+			continue
+		}
+		core := trimDeliverableBulletPrefix(item)
+		if core == "" || seen[core] {
+			continue
+		}
+		seen[core] = true
+		if deliverableAlreadyVisible(core, existingVisibleText) {
+			continue
+		}
+		if hasExplicitListPrefix(item) {
+			lines = append(lines, item)
+		} else {
+			lines = append(lines, "- "+core)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func trimDeliverableBulletPrefix(item string) string {
+	trimmed := strings.TrimSpace(item)
+	for _, prefix := range []string{"- ", "* ", "• "} {
+		if strings.HasPrefix(trimmed, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+		}
+	}
+	return trimmed
+}
+
+func hasExplicitListPrefix(item string) bool {
+	trimmed := strings.TrimSpace(item)
+	if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
+		return true
+	}
+	i := 0
+	for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+		i++
+	}
+	return i > 0 && i+1 < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') && trimmed[i+1] == ' '
+}
+
+func deliverableAlreadyVisible(core, existingVisibleText string) bool {
+	if strings.TrimSpace(existingVisibleText) == "" {
+		return false
+	}
+	if strings.Contains(existingVisibleText, core) {
+		return true
+	}
+	urls := extractDeliverableURLs(core)
+	if len(urls) == 0 {
+		return false
+	}
+	for _, u := range urls {
+		if !strings.Contains(existingVisibleText, u) {
+			return false
+		}
+	}
+	return true
+}
+
+func extractDeliverableURLs(text string) []string {
+	fields := strings.Fields(text)
+	var urls []string
+	for _, field := range fields {
+		cleaned := strings.Trim(field, `"'()[]<>.,;:`)
+		if strings.HasPrefix(cleaned, "https://") || strings.HasPrefix(cleaned, "http://") {
+			urls = append(urls, cleaned)
+		}
+	}
+	return urls
+}
+
 func formatTaskCompletionForInbox(d *task.TaskDetailResponse, hasImages bool) string {
 	return formatTaskCompletionForInboxWithOptions(d, hasImages, true)
 }
@@ -596,6 +688,13 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 	if summary != "" {
 		sb.WriteString("### Ringkasan Hasil\n")
 		sb.WriteString(summary)
+		sb.WriteString("\n\n")
+	}
+	if deliverablesBlock := formatTaskCompletionDeliverables(task.TaskDeliverables(d), sb.String()); deliverablesBlock != "" {
+		if summary == "" {
+			sb.WriteString("### Ringkasan Hasil\n")
+		}
+		sb.WriteString(deliverablesBlock)
 		sb.WriteString("\n\n")
 	}
 	if details := formatChatTechnicalDetails(d, true); details != "" {

@@ -1073,3 +1073,163 @@ func TestPostTaskCompletionMessage_RespectsExistingCompletionBubble(t *testing.T
 		t.Fatalf("existing completion bubble must suppress a duplicate, got %d messages", len(msgs))
 	}
 }
+
+func TestFormatTaskCompletionDeliverables_SurfacesConcreteOutputsWithoutDuplicates(t *testing.T) {
+	urls := []string{
+		"**Threads (`@buchin.co`)**: https://www.threads.com/@buchin.co/post/Dgohg6AGlXC",
+		"**LinkedIn (`Mohammad Masbuchin`)**: https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/",
+		"**Instagram (`@buchin.co`)**: https://www.instagram.com/p/DgohhJHGjAZ/",
+		"**Facebook (`@waini.cx`)**: https://www.facebook.com/1781673193962518/posts/1789046699891834",
+		"**TikTok (`@curhat.co`)**: https://www.tiktok.com/@curhat.co/video/7716407404111400213",
+	}
+
+	// Case 1: Narrative summary + structured deliverables -> all 5 URLs rendered cleanly above cuan-details.
+	attemptID := "att-publish-1"
+	encodedDeliverables, _ := json.Marshal(urls)
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:                "msg_19ad53d1-34dc-48cf-b9a7-16494cdee921",
+			Title:             "Publish Post Update Cuan x Tebar ke 5 Akun & Catat URL",
+			ExecutionCategory: task.ExecutionCategoryOps,
+			Summary:           "Seluruh post pembaruan telah terbit dan kelima URL permanen telah diverifikasi.",
+			CompleteNote:      "Post ID 01c0b43c-8f96-4967-b42c-8c6520597fa1 diverifikasi via tebar__get_post dan tebar__list_posts.",
+		},
+		LatestAttempt: &task.TaskAttempt{ID: attemptID, Status: task.AttemptStatusSucceeded},
+		Activities: []*task.TaskActivity{
+			{
+				ID:           "act-deliv-1",
+				TaskID:       "msg_19ad53d1-34dc-48cf-b9a7-16494cdee921",
+				AttemptID:    &attemptID,
+				ActivityType: task.ActivityTypeAgentDeliverables,
+				Author:       "agent_cuan",
+				Message:      string(encodedDeliverables),
+				CreatedAt:    time.Now().UTC(),
+			},
+		},
+	}
+
+	out := formatUnifiedTaskCompletionMessage(detail, inboxReviewEvaluation{
+		Decision:     "pass",
+		Finding:      "Seluruh post pembaruan telah terbit pada kelima akun target.",
+		Explanation:  "Seluruh post pembaruan telah terbit pada kelima akun target.",
+		Deliverables: urls,
+	})
+	for _, u := range []string{
+		"https://www.threads.com/@buchin.co/post/Dgohg6AGlXC",
+		"https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/",
+		"https://www.instagram.com/p/DgohhJHGjAZ/",
+		"https://www.facebook.com/1781673193962518/posts/1789046699891834",
+		"https://www.tiktok.com/@curhat.co/video/7716407404111400213",
+	} {
+		if strings.Count(out, u) != 1 {
+			t.Fatalf("expected URL %s exactly once in completion message, got %d:\n%s", u, strings.Count(out, u), out)
+		}
+	}
+	detailsAt := strings.Index(out, "```cuan-details")
+	firstURLAt := strings.Index(out, "https://www.threads.com")
+	if detailsAt < 0 || firstURLAt < 0 || firstURLAt > detailsAt {
+		t.Fatalf("deliverables must appear above collapsed technical details, got:\n%s", out)
+	}
+	if !strings.Contains(out, "[Lihat rincian pekerjaan](/tasks/msg_19ad53d1-34dc-48cf-b9a7-16494cdee921)") {
+		t.Fatalf("expected task details link, got:\n%s", out)
+	}
+
+	// Case 2: If explanation already lists the URLs, deliverables must NOT duplicate them.
+	outAlreadyVisible := formatUnifiedTaskCompletionMessage(detail, inboxReviewEvaluation{
+		Decision:     "pass",
+		Explanation:  "Post terbit:\n- **Threads**: https://www.threads.com/@buchin.co/post/Dgohg6AGlXC\n- **LinkedIn**: https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/\n- **Instagram**: https://www.instagram.com/p/DgohhJHGjAZ/\n- **Facebook**: https://www.facebook.com/1781673193962518/posts/1789046699891834\n- **TikTok**: https://www.tiktok.com/@curhat.co/video/7716407404111400213",
+		Deliverables: urls,
+	})
+	if count := strings.Count(outAlreadyVisible, "https://www.threads.com/@buchin.co/post/Dgohg6AGlXC"); count != 1 {
+		t.Fatalf("expected no duplicate URL when already in explanation, got %d:\n%s", count, outAlreadyVisible)
+	}
+
+	// Case 3: PostTaskCompletionMessage / formatTaskCompletionForInbox renders agent_deliverables cleanly.
+	outInbox := formatTaskCompletionForInbox(detail, false)
+	for _, u := range urls {
+		if !strings.Contains(outInbox, u) {
+			t.Fatalf("expected formatTaskCompletionForInbox to include deliverable %q, got:\n%s", u, outInbox)
+		}
+	}
+
+	// Case 4: Ordinary task without deliverables stays concise with no extra headings or bullet lists.
+	ordinary := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "task-ordinary",
+			Title:        "Perbaiki spacing tombol kirim",
+			Summary:      "Jarak tombol kirim pada tampilan mobile sudah dirapikan.",
+			CompleteNote: "Lolos cek visual 390px dan 1440px.",
+		},
+	}
+	outOrdinary := formatUnifiedTaskCompletionMessage(ordinary, inboxReviewEvaluation{
+		Decision:    "pass",
+		Explanation: "Jarak tombol kirim pada tampilan mobile sudah dirapikan.",
+	})
+	if strings.Contains(outOrdinary, "\n- ") {
+		t.Fatalf("ordinary task without deliverables must stay concise without bullet lists, got:\n%s", outOrdinary)
+	}
+}
+
+func TestApplyInboxReviewEvaluation_PersistsDeliverablesAndIncludesInChat(t *testing.T) {
+	s, d, q := stalledReviewFixture(t, "queued")
+	ctx := context.Background()
+	s.inboxStopping.Store(false)
+	s.wireTaskService(s.taskSvc)
+
+	d.ExecutionCategory = task.ExecutionCategoryOps
+	d.Summary = "Seluruh post berhasil diterbitkan dan diverifikasi."
+	d.CompleteNote = "Terverifikasi via tebar__get_post."
+	if err := s.taskSvc.Store().UpdateTask(ctx, &d.Task); err != nil {
+		t.Fatal(err)
+	}
+	finished := time.Now().UTC()
+	d.LatestAttempt.FinishedAt = &finished
+	if err := s.taskSvc.Store().UpdateAttempt(ctx, d.LatestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		ID:           "act-report-ops",
+		TaskID:       d.ID,
+		AttemptID:    &d.LatestAttempt.ID,
+		ActivityType: "agent_report",
+		Author:       d.AssignedAgent,
+		NewStatus:    task.TaskStatusReview,
+		Message:      d.Summary + "\n" + d.CompleteNote,
+		CreatedAt:    finished,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	evalPayload, _ := json.Marshal(map[string]any{
+		"visual_inspection":  "",
+		"decision":           "pass",
+		"source_review":      "not_checked",
+		"requested_outcome":  "completed",
+		"finding":            "Post pembaruan telah terbit pada seluruh akun target.",
+		"deliverables": []string{
+			"**Threads (`@buchin.co`)**: https://www.threads.com/@buchin.co/post/Dgohg6AGlXC",
+			"**LinkedIn (`Mohammad Masbuchin`)**: https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/",
+		},
+		"remaining_work": "none",
+		"explanation":    "Post pembaruan telah terbit pada seluruh akun target.",
+		"revision":       "",
+	})
+
+	out := s.applyInboxReviewEvaluation(ctx, q, string(evalPayload))
+	if !strings.Contains(out, "https://www.threads.com/@buchin.co/post/Dgohg6AGlXC") || !strings.Contains(out, "https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/") {
+		t.Fatalf("expected applyInboxReviewEvaluation output to include concrete deliverables, got:\n%s", out)
+	}
+
+	// Subsequent done-path formatting must also retain persisted coordinator_deliverables.
+	after, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != task.TaskStatusDone || len(after.Deliverables) != 2 {
+		t.Fatalf("expected done task with 2 persisted deliverables, got status=%s deliverables=%v", after.Status, after.Deliverables)
+	}
+	doneFallback := s.applyInboxReviewEvaluation(ctx, q, string(evalPayload))
+	if !strings.Contains(doneFallback, "https://www.threads.com/@buchin.co/post/Dgohg6AGlXC") {
+		t.Fatalf("expected done-path formatter to surface persisted deliverables, got:\n%s", doneFallback)
+	}
+}

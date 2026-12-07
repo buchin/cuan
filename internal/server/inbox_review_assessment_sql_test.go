@@ -20,7 +20,7 @@ func TestReviewAssessmentPostgres(t *testing.T) {
 		}
 		second := inboxReviewEvaluation{Decision: "pass", Explanation: "Different answer", Finding: "Everything passed."}
 		replay, err := s.saveReviewAssessment(ctx, current, q, second)
-		if err != nil || replay != first {
+		if err != nil || !replay.Equal(first) {
 			t.Fatal("SQL retry replaced durable assessment", replay, err)
 		}
 		var count int

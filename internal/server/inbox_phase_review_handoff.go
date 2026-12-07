@@ -30,7 +30,7 @@ func (s *Server) recoverReviewedPhaseHandoff(ctx context.Context, d *task.TaskDe
 			continue
 		}
 		saved, ok := reviewAssessment(d, q.RequestID)
-		if !ok || saved != assessment {
+		if !ok || !saved.Equal(assessment) {
 			continue
 		}
 		if _, err := s.phaseApproval(ctx, d, q.OwnerID, q.RoomID); err != nil {

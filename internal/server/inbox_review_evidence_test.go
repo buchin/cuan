@@ -22,7 +22,7 @@ func TestPublicationPolicyOnlyUpgradeRetainsUnchangedAssessment(t *testing.T) {
 	if inboxReviewEvidenceChanged(item, snapshot) {
 		t.Fatal("unchanged work was sent for review because only the policy label changed")
 	}
-	if got, found := reviewAssessment(item, "saved-review"); !found || got != record.Assessment {
+	if got, found := reviewAssessment(item, "saved-review"); !found || !got.Equal(record.Assessment) {
 		t.Fatal("unchanged saved assessment was discarded")
 	}
 	item.CompleteNote += "; new independently observed failure"

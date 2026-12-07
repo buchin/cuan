@@ -424,7 +424,7 @@ func (s *Service) GetTaskDetail(ctx context.Context, id string) (*TaskDetailResp
 	}
 
 	executionReview := s.executionReviewState(ctx, t, latestAttempt)
-	return &TaskDetailResponse{
+	resp := &TaskDetailResponse{
 		CompletedAt:          completionTime(t, activities),
 		ExecutionReviewState: executionReview,
 		ReviewState:          executionReview,
@@ -438,7 +438,9 @@ func (s *Service) GetTaskDetail(ctx context.Context, id string) (*TaskDetailResp
 		LatestProgress:       latestProgress,
 		Attempts:             attempts,
 		Activities:           activities,
-	}, nil
+	}
+	resp.Deliverables = TaskDeliverables(resp)
+	return resp, nil
 }
 
 func (s *Service) ListTasks(ctx context.Context, filter TaskFilter) ([]*TaskItemResponse, error) {

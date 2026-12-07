@@ -28,9 +28,9 @@ func Run(args []string, out, errOut io.Writer) int {
 		return runStopHook(os.Stdin, out)
 	}
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
-		fmt.Fprintln(out, "Usage: cuan-server task get | report-template | push | report [--title TEXT] [--priority low|normal|high|urgent] [--summary TEXT] [--complete-note TEXT] [--progress TEXT] [--state progress|review|blocked|done] [--result-kind answer|implementation] [--report-file FILE] [--dod-item TEXT --dod-evidence TEXT ...] [--artifact RELATIVE_PATH ...]\nUses CUAN_TASK_CAPABILITY_FILE or CUAN_TASK_CAPABILITY_JSON; reports affect only the current task/session. Human instructions cannot be changed. Done requests verified implementation completion; it does not bypass independent review. Review requires summary and verification evidence; workflow changes after process exit.")
+		fmt.Fprintln(out, "Usage: cuan-server task get | report-template | push | report [--title TEXT] [--priority low|normal|high|urgent] [--summary TEXT] [--deliverable TEXT ...] [--complete-note TEXT] [--progress TEXT] [--state progress|review|blocked|done] [--result-kind answer|implementation] [--report-file FILE] [--dod-item TEXT --dod-evidence TEXT ...] [--artifact RELATIVE_PATH ...]\nUses CUAN_TASK_CAPABILITY_FILE or CUAN_TASK_CAPABILITY_JSON; reports affect only the current task/session. Human instructions cannot be changed. Done requests verified implementation completion; it does not bypass independent review. Review requires summary and verification evidence; workflow changes after process exit.")
 		fmt.Fprintln(out, `Optional --report-file JSON example:
-{"state":"review","summary":"Actual result","complete_note":"Verification and limitations","dod_checklist":[{"text":"Verified requirement","completed":true,"evidence":"Observed output or check result"}],"commit_sha":"optional commit","test_summary":"Actual checks"}
+{"state":"review","summary":"Actual result","deliverables":["optional concrete output item requested by user"],"complete_note":"Verification and limitations","dod_checklist":[{"text":"Verified requirement","completed":true,"evidence":"Observed output or check result"}],"commit_sha":"optional commit","test_summary":"Actual checks"}
 Use task report-template for current criterion IDs/text/order, or task get when more task context is needed. If the task has saved criteria, review/done require every original criterion with unchanged ID, text and order and current observed evidence. Use completed:false with a factual gap for unmet criteria, or state blocked for a blocker. Correct rejected reports within the same attempt. Only tasks without a saved checklist may use --state review --summary TEXT --complete-note TEXT alone. Final results require an explicit state; progress checkpoints do not finish the session.`)
 		fmt.Fprintln(out, "For read-only verification, write output under CUAN_TASK_ARTIFACTS_DIR and use --artifact session:PATH. Ordinary artifact paths remain relative to WORKSPACE_DIR. Both sources share the eight-file and 25 MB limits.")
 		fmt.Fprintln(out, "Use task report-template to print a review JSON template with current original criteria and empty evidence. Fill actual findings before task report --report-file FILE; generating a template does not submit or accept work.")
@@ -58,6 +58,8 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	file := fs.String("report-file", "", "Structured JSON report file (never human instructions)")
 	var artifacts []string
 	fs.Func("artifact", "Output file relative to WORKSPACE_DIR, or session:PATH under CUAN_TASK_ARTIFACTS_DIR, to deliver privately in Inbox (repeatable)", func(path string) error { artifacts = append(artifacts, path); return nil })
+	var deliverables []string
+	fs.Func("deliverable", "Concrete user-requested output item (e.g. published URL, ID, or key answer) to display in Inbox chat (repeatable)", func(item string) error { deliverables = append(deliverables, item); return nil })
 	var dodItems, dodEvidence []string
 	fs.Func("dod-item", "Original acceptance criterion text, unchanged (repeatable; pair with --dod-evidence)", func(item string) error { dodItems = append(dodItems, item); return nil })
 	fs.Func("dod-evidence", "Observed result for the corresponding --dod-item (repeatable)", func(value string) error { dodEvidence = append(dodEvidence, value); return nil })
@@ -75,8 +77,8 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		fmt.Fprintln(errOut, "task report-template does not accept report flags; fill the printed JSON with actual findings")
 		return 2
 	}
-	if command != "report" && len(artifacts) > 0 {
-		fmt.Fprintln(errOut, "Only task report accepts artifacts")
+	if command != "report" && (len(artifacts) > 0 || len(deliverables) > 0) {
+		fmt.Fprintln(errOut, "Only task report accepts artifacts or deliverables")
 		return 2
 	}
 	var raw []byte
@@ -158,6 +160,17 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 				}
 				data["dod_checklist"] = items
 			}
+		}
+		if len(deliverables) > 0 {
+			existingDeliverables := []string{}
+			if rawList, ok := data["deliverables"].([]any); ok {
+				for _, v := range rawList {
+					if s, ok := v.(string); ok {
+						existingDeliverables = append(existingDeliverables, s)
+					}
+				}
+			}
+			data["deliverables"] = append(existingDeliverables, deliverables...)
 		}
 		if len(artifacts) > 0 {
 			data["artifacts"] = artifacts

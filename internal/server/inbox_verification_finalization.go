@@ -22,7 +22,7 @@ func (s *Server) startVerificationFinalization(ctx context.Context, q db.InboxRe
 		return "", false
 	}
 	saved, found := reviewAssessment(d, q.RequestID)
-	if !found || saved != assessment {
+	if !found || !saved.Equal(assessment) {
 		return "", false
 	}
 	parent, err := task.ValidateVerificationSource(ctx, s.taskSvc.Store(), &d.Task, a.ID)

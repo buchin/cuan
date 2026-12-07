@@ -39,7 +39,8 @@ func PrepareReportTemplate(raw []byte, capability Capability) ([]byte, error) {
 	return json.MarshalIndent(struct {
 		State        string      `json:"state"`
 		Summary      string      `json:"summary"`
+		Deliverables []string    `json:"deliverables"`
 		CompleteNote string      `json:"complete_note"`
 		Criteria     []criterion `json:"dod_checklist"`
-	}{State: "review", Criteria: items}, "", "  ")
+	}{State: "review", Deliverables: []string{}, Criteria: items}, "", "  ")
 }
