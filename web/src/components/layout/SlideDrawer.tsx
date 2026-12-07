@@ -3,6 +3,7 @@ import { X } from "lucide-react"
 import { cn } from "../../lib/utils"
 import { trapDialogFocus } from "../../lib/dialog"
 import { SurfaceHeader } from './SurfaceHeader'
+import { IconButton } from '../ui/IconButton'
 
 export interface SlideDrawerProps {
   isOpen: boolean
@@ -59,6 +60,12 @@ export function SlideDrawer({
         } catch {
           dialog.setAttribute("open", "")
         }
+        // Keep initial dialog focus on the drawer container (not the close
+        // button) unless a child explicitly requests autofocus, so opening
+        // a drawer never draws a focus box around the X button.
+        if (!dialog.querySelector("[autofocus]")) {
+          dialog.focus()
+        }
       }
     } else {
       if (dialog.open) {
@@ -80,6 +87,7 @@ export function SlideDrawer({
   return (
     <dialog
       ref={dialogRef}
+      tabIndex={-1}
       aria-modal="true"
       data-slide-drawer
       data-testid={dataTestId}
@@ -109,16 +117,14 @@ export function SlideDrawer({
       {/* Drawer Header */}
       <SurfaceHeader title={title} description={description} badge={badge} size={headerSize} actions={<>
           {headerActions}
-          <button
-            type="button"
+          <IconButton
+            label="Close drawer"
             onClick={onClose}
-            aria-label="Close drawer"
             data-testid={dataTestId === "composer-tasks-drawer" ? "composer-tasks-collapse" : dataTestId ? `${dataTestId}-close` : "slide-drawer-close"}
             data-drawer-close
-            className="rounded-md p-2 text-muted-foreground hover:bg-muted/60 hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring min-h-11 min-w-11 flex items-center justify-center"
           >
             <X className="h-4 w-4" />
-          </button>
+          </IconButton>
       </>} />
 
       {/* Drawer Body (Scroller) */}

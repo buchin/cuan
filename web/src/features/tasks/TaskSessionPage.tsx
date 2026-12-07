@@ -716,9 +716,9 @@ export function TaskSessionPage({
       className="flex h-full min-h-0 flex-col bg-background overscroll-contain"
     >
       <GitHubPrerequisite task={detail} />
-      <header className="relative flex h-11 sm:h-12 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3 gap-1.5 sm:gap-2 select-none">
+      <header className="relative flex h-10 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3 gap-1 select-none">
         {/* Navigation & Task Title */}
-        <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1">
           {!isPopout ? (
             <Link
               to={backURL}
@@ -748,10 +748,8 @@ export function TaskSessionPage({
               <X className="h-4 w-4" />
             </button>
           )}
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
-            <span className="flex h-5 w-5 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded bg-muted/60 text-muted-foreground">
-              <Terminal className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-foreground/80" />
-            </span>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <div className="flex items-center gap-1.5 min-w-0">
               <ActiveTerminalSwitcher
                 currentTaskId={taskId}
