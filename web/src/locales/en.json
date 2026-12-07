@@ -993,5 +993,11 @@
   "Filter by project": "Filter by project",
   "Switch active terminal": "Switch active terminal",
   "Active terminals": "Active terminals",
-  "Project terminal": "Project terminal"
+  "Project terminal": "Project terminal",
+  "{count} capabilities": "{count} capabilities",
+  "Connection Details": "Connection Details",
+  "Connector Type": "Connector Type",
+  "Status": "Status",
+  "No capabilities listed yet.": "No capabilities listed yet.",
+  "1-click integrations with your business services.": "1-click integrations with your business services."
 }
