@@ -790,7 +790,6 @@ export function TaskSessionPage({
         {/* Action and status controls: clean single row, mobile-safe (< 360px) */}
         <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
           {statusBadge}
-          <div ref={setTerminalControls} className="flex shrink-0 items-center gap-1" />
           <button
             type="button"
             className={cn(
@@ -828,7 +827,7 @@ export function TaskSessionPage({
           {active && (
             <button
               type="button"
-              className="icon-action shrink-0 text-rose-500 hover:bg-rose-500/15 hover:text-rose-400 active:bg-rose-600 active:text-white transition-colors"
+              className="icon-action shrink-0 text-muted-foreground hover:text-foreground transition-colors"
               aria-label={t('Stop session')}
               title={t('Stop session')}
               onClick={() => {
@@ -836,7 +835,7 @@ export function TaskSessionPage({
                 setCancel(true)
               }}
             >
-              <Square className="h-4 w-4 fill-current" />
+              <Square className="h-4 w-4" />
             </button>
           )}
           <button
@@ -848,6 +847,7 @@ export function TaskSessionPage({
           >
             <Info className="h-4 w-4" />
           </button>
+          <div ref={setTerminalControls} className="flex shrink-0 items-center gap-1" />
         </div>
       </header>
       {(error || runtimeError) && (
