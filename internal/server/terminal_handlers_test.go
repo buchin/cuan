@@ -1005,10 +1005,20 @@ func TestServer_TerminalSessionsStatus_IncludesDetachedAndMetadata(t *testing.T)
 	}
 	defer dedBridge.Close()
 
-	// 2. Running detached task attempt (socket-bridged)
-	runningTask, err := srv.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
-		Title:     "Perbaiki halaman checkout",
+	// 2. Running detached task attempt (socket-bridged) linked to an Inbox room
+	room := &cuanDB.ProjectRoom{
+		ID:        cuanDB.GenerateUUID(),
 		ProjectID: proj.ID,
+		Title:     "Checkout Support",
+		Topic:     "agent-topic:support",
+	}
+	if err := srv.projectStudioRepo.CreateRoom(ctx, room); err != nil {
+		t.Fatalf("create room: %v", err)
+	}
+	runningTask, err := srv.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		Title:        "Perbaiki halaman checkout",
+		ProjectID:    proj.ID,
+		SourceRoomID: room.ID,
 	})
 	if err != nil {
 		t.Fatalf("create running task: %v", err)
@@ -1078,16 +1088,18 @@ func TestServer_TerminalSessionsStatus_IncludesDetachedAndMetadata(t *testing.T)
 	var resp struct {
 		Count    int `json:"count"`
 		Sessions []struct {
-			ID          string `json:"id"`
-			TaskID      string `json:"task_id"`
-			AttemptID   string `json:"attempt_id"`
-			SessionKey  string `json:"session_key"`
-			Title       string `json:"title"`
-			ProjectID   string `json:"project_id"`
-			ProjectName string `json:"project_name"`
-			AgentName   string `json:"agent_name"`
-			Status      string `json:"status"`
-			IsDedicated bool   `json:"is_dedicated"`
+			ID           string `json:"id"`
+			TaskID       string `json:"task_id"`
+			AttemptID    string `json:"attempt_id"`
+			SessionKey   string `json:"session_key"`
+			Title        string `json:"title"`
+			ProjectID    string `json:"project_id"`
+			ProjectName  string `json:"project_name"`
+			SourceRoomID string `json:"source_room_id"`
+			RoomName     string `json:"room_name"`
+			AgentName    string `json:"agent_name"`
+			Status       string `json:"status"`
+			IsDedicated  bool   `json:"is_dedicated"`
 		} `json:"sessions"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
@@ -1117,7 +1129,7 @@ func TestServer_TerminalSessionsStatus_IncludesDetachedAndMetadata(t *testing.T)
 		t.Fatalf("expected running task %s in sessions, got %+v", runningTask.ID, resp.Sessions)
 	}
 	run := resp.Sessions[runIdx]
-	if run.Title != "Perbaiki halaman checkout" || run.IsDedicated || run.ProjectName != "Website Utama" || run.AttemptID != runningAtt.ID || run.Status != "running" {
+	if run.Title != "Perbaiki halaman checkout" || run.IsDedicated || run.ProjectName != "Website Utama" || run.SourceRoomID != room.ID || run.RoomName != "Checkout Support" || run.AttemptID != runningAtt.ID || run.Status != "running" {
 		t.Fatalf("unexpected running session metadata: %+v", run)
 	}
 }

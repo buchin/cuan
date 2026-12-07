@@ -15,14 +15,17 @@ import { useLanguage } from '../../context/LanguageContext'
 import type { Agent } from '../../api/agents'
 import { agentForContact, connectionStatus } from '../agents/connection'
 import { useState, useEffect, memo } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ChatContact, chatApi } from '../../api/chat'
+import type { ActiveTerminalSession } from '../../api/tasks'
 import { CheckCircle2, CheckCheck, Plus, Eye, Clock3, SlidersHorizontal } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { TASK_STATUS_THEMES, workDisplayStatus, workStatus } from '../tasks/task-ui'
+import { useActiveTerminals } from '../tasks/terminal/useActiveTerminals'
 import { setRoomActiveSubstage } from './task-substage'
 import { resolveConversationStatus, resolveScopedSubstage, pickPriorityTask } from './conversation-status'
 import { conversationWorkflowTab, type InboxWorkflowTab } from './conversation-workflow'
+import { InboxTerminalShortcut } from './InboxTerminalShortcut'
 import './chat-calm.css'
 
 export function conversationPreview(message?: string, counts?: ChatContact, t: (value: string) => string = value => value) {
@@ -613,6 +616,27 @@ export function InboxSubPanel({
   onSearchChange,
 }: InboxSubPanelProps) {
   const location = useLocation()
+  const navigate = useNavigate()
+  const { sessions: activeTerminals, refresh: refreshTerminals } = useActiveTerminals()
+  const searchParams = new URLSearchParams(location.search)
+  const activeWorkTaskId = searchParams.get('work_view') === 'terminal' ? searchParams.get('work') || '' : ''
+  const handleSelectTerminal = (session: ActiveTerminalSession) => {
+    const query = new URLSearchParams(location.search)
+    const alreadyOpen = query.has('work')
+    query.set('work', session.task_id)
+    query.set('work_view', 'terminal')
+    const stateObj = (location.state as Record<string, unknown> | null) || null
+    navigate(
+      { pathname: location.pathname, search: query.toString() },
+      {
+        replace: alreadyOpen,
+        state: {
+          ...stateObj,
+          inboxWorkEntry: alreadyOpen ? stateObj?.inboxWorkEntry : true,
+        },
+      },
+    )
+  }
   const liveChatSettings = '/settings/integrations/live-chat?returnTo=' + encodeURIComponent(location.pathname + location.search)
   const archive = useArchivedItems('conversation')
   const [resolutionError, setResolutionError] = useState('')
@@ -716,9 +740,17 @@ export function InboxSubPanel({
   return (
     <div className="flex flex-col h-full inbox-list text-foreground select-none">
       {/* ── Single Unified Header (matching shadcn Mail h-13) ── */}
-      <PageHeader>
+      <PageHeader className="relative">
         <div className="flex min-w-0 items-center gap-2"><PageHeaderBrand /><h2 className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">{t('Inbox')}</h2></div>
         <div className="flex items-center gap-1">
+          <InboxTerminalShortcut
+            sessions={activeTerminals}
+            contacts={contacts}
+            activeWorkTaskId={activeWorkTaskId}
+            onSelectSession={handleSelectTerminal}
+            onRefreshSessions={() => void refreshTerminals()}
+            t={t}
+          />
           {onNewMessage && (
             <IconButton
               type="button"

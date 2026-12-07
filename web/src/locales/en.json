@@ -992,6 +992,7 @@
   "All projects": "All projects",
   "Filter by project": "Filter by project",
   "Switch active terminal": "Switch active terminal",
+  "Open active terminal": "Open active terminal",
   "Active terminals": "Active terminals",
   "Project terminal": "Project terminal",
   "{count} capabilities": "{count} capabilities",

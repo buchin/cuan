@@ -45,6 +45,8 @@ export interface ActiveTerminalSession {
   title?: string
   project_id?: string
   project_name?: string
+  source_room_id?: string
+  room_name?: string
   agent_name?: string
   status?: string
   is_dedicated?: boolean

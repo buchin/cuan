@@ -280,6 +280,8 @@ func (s *Server) handleGetTerminalSessionsStatus(w http.ResponseWriter, r *http.
 		Title        string `json:"title,omitempty"`
 		ProjectID    string `json:"project_id,omitempty"`
 		ProjectName  string `json:"project_name,omitempty"`
+		SourceRoomID string `json:"source_room_id,omitempty"`
+		RoomName     string `json:"room_name,omitempty"`
 		AgentName    string `json:"agent_name,omitempty"`
 		Status       string `json:"status,omitempty"`
 		IsDedicated  bool   `json:"is_dedicated,omitempty"`
@@ -302,6 +304,25 @@ func (s *Server) handleGetTerminalSessionsStatus(w http.ResponseWriter, r *http.
 				}
 			}
 		}
+	}
+
+	roomNames := map[string]string{}
+	resolveRoomName := func(roomID string) string {
+		roomID = strings.TrimSpace(roomID)
+		if roomID == "" {
+			return ""
+		}
+		if name, ok := roomNames[roomID]; ok {
+			return name
+		}
+		name := ""
+		if s.projectStudioRepo != nil {
+			if rm, err := s.projectStudioRepo.GetRoomByID(ctx, roomID); err == nil && rm != nil {
+				name = strings.TrimSpace(rm.Title)
+			}
+		}
+		roomNames[roomID] = name
+		return name
 	}
 
 	taskProjID := func(t *task.Task) string {
@@ -376,6 +397,8 @@ func (s *Server) handleGetTerminalSessionsStatus(w http.ResponseWriter, r *http.
 			summary.Title = t.Title
 			summary.ProjectID = taskProjID(t)
 			summary.ProjectName = projectNames[summary.ProjectID]
+			summary.SourceRoomID = strings.TrimSpace(t.SourceRoomID)
+			summary.RoomName = resolveRoomName(t.SourceRoomID)
 			summary.IsDedicated = task.IsDedicatedTerminalTitle(t.Title) || (latest != nil && latest.RunnerID == "local_terminal")
 			summary.AgentName = t.AssignedAgent
 		}
@@ -429,6 +452,10 @@ func (s *Server) handleGetTerminalSessionsStatus(w http.ResponseWriter, r *http.
 					if existing.ProjectID == "" {
 						existing.ProjectID = projID
 						existing.ProjectName = projectNames[projID]
+					}
+					if existing.SourceRoomID == "" && strings.TrimSpace(t.SourceRoomID) != "" {
+						existing.SourceRoomID = strings.TrimSpace(t.SourceRoomID)
+						existing.RoomName = resolveRoomName(t.SourceRoomID)
 					}
 					existing.IsDedicated = existing.IsDedicated || isDedicated
 					if existing.AttemptID == "" && latest != nil {
@@ -499,6 +526,8 @@ func (s *Server) handleGetTerminalSessionsStatus(w http.ResponseWriter, r *http.
 					Title:        t.Title,
 					ProjectID:    projID,
 					ProjectName:  projectNames[projID],
+					SourceRoomID: strings.TrimSpace(t.SourceRoomID),
+					RoomName:     resolveRoomName(t.SourceRoomID),
 					AgentName:    agentName,
 					Status:       "running",
 					IsDedicated:  isDedicated,

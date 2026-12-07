@@ -17,10 +17,24 @@ export function formatTerminalSecondaryMeta(
   session: ActiveTerminalSession,
   displayTitle: string,
   t: (key: string) => string,
+  options?: { roomName?: string },
 ): string {
+  const titleKey = displayTitle.trim().toLowerCase()
+  const roomName = (options?.roomName ?? '').trim()
   const projectName = (session.project_name || '').trim()
-  if (projectName && projectName.toLowerCase() !== displayTitle.toLowerCase()) {
-    return projectName
+  const parts: string[] = []
+  if (roomName && roomName.toLowerCase() !== titleKey) {
+    parts.push(roomName)
+  }
+  if (
+    projectName &&
+    projectName.toLowerCase() !== titleKey &&
+    projectName.toLowerCase() !== roomName.toLowerCase()
+  ) {
+    parts.push(projectName)
+  }
+  if (parts.length > 0) {
+    return parts.join(' · ')
   }
   if (session.is_dedicated) {
     return t('Project terminal')
