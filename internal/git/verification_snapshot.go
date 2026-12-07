@@ -340,7 +340,7 @@ func (c *Client) verifySnapshotCommitState(ctx context.Context, root, sourceComm
 // every read-only audit that uses that snapshot (production: a review task
 // retried 6 times in 0.3s each because .commandcode/taste/taste.md appeared in
 // an older-commit snapshot).
-var agentToolStateDirs = []string{".commandcode/", ".agents/", ".gemini/", ".wrangler/"}
+var agentToolStateDirs = []string{".commandcode/", ".agents/", ".gemini/", ".opencode/", ".wrangler/"}
 
 // IsUntrackedAgentToolState reports whether a worktree path is state written by
 // agent tooling rather than project source. Callers must only apply this to

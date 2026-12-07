@@ -210,35 +210,35 @@ func repositoryFingerprint(parent context.Context, root string) (string, error) 
 		count++
 		clean := filepath.Clean(name)
 		if count > 4096 || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("untracked verification boundary exceeded")
+			return "", fmt.Errorf("untracked verification boundary exceeded (%d: %s)", count, clean)
 		}
 		path := filepath.Join(root, clean)
 		info, err := os.Lstat(path)
 		if err != nil {
-			return "", fmt.Errorf("untracked state unavailable")
+			return "", fmt.Errorf("untracked state unavailable (%s): %w", clean, err)
 		}
 		fmt.Fprintf(digest, "%d:%s:%d:", len(name), name, info.Mode())
 		if info.Mode()&os.ModeSymlink != 0 {
 			target, err := os.Readlink(path)
 			if err != nil {
-				return "", fmt.Errorf("symlink state unavailable")
+				return "", fmt.Errorf("symlink state unavailable (%s): %w", clean, err)
 			}
 			fmt.Fprintf(digest, "%d:%s", len(target), target)
 			continue
 		}
 		total += info.Size()
 		if !info.Mode().IsRegular() || info.Size() > 32<<20 || total > 64<<20 {
-			return "", fmt.Errorf("untracked verification budget exceeded")
+			return "", fmt.Errorf("untracked verification budget exceeded (%s: size=%d total=%d)", clean, info.Size(), total)
 		}
 		f, err := os.Open(path)
 		if err != nil {
-			return "", fmt.Errorf("untracked file unavailable")
+			return "", fmt.Errorf("untracked file unavailable (%s): %w", clean, err)
 		}
 		fmt.Fprintf(digest, "%d:", info.Size())
 		n, copyErr := io.Copy(digest, io.LimitReader(f, info.Size()+1))
 		f.Close()
 		if copyErr != nil || n != info.Size() || ctx.Err() != nil {
-			return "", fmt.Errorf("untracked file changed during verification")
+			return "", fmt.Errorf("untracked file changed during verification (%s)", clean)
 		}
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
@@ -262,6 +262,9 @@ func verifyTaskRepository(ctx context.Context, root, branch string, policy execu
 	final, err := ObserveRepositoryScope(ctx, root)
 	evidence := &RepositoryVerification{Baseline: baseline, Final: final, Policy: task.ScopeAuditPolicy}
 	if err != nil || !evidence.Unchanged() {
+		if err != nil {
+			return verificationResult{Error: fmt.Sprintf("Read-only scope verification failed (%v): repository state changed or could not be verified. Preserve existing work; do not repair unrelated tests or publish changes.", err)}, evidence
+		}
 		return verificationResult{Error: "Read-only scope verification failed: repository state changed or could not be verified. Preserve existing work; do not repair unrelated tests or publish changes."}, evidence
 	}
 	return verificationResult{Passed: true, Summary: "Read-only repository scope verified against the runner baseline: HEAD, tracked/index changes and nonignored untracked files unchanged. Project implementation tests are outside this audit; task report evidence still requires acceptance."}, evidence
