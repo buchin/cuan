@@ -21,6 +21,7 @@ import (
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/terminal"
@@ -1299,4 +1300,100 @@ func TestProjectTerminal_RepeatedAttachCreatesNoAttempts(t *testing.T) {
 	if len(detail.Attempts) != 0 {
 		t.Fatalf("attach fabricated %d attempts", len(detail.Attempts))
 	}
+}
+
+func TestBrainTerminal_ArchivedPersonaFallsBackToPublicAssistant(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, token := setupTestChatServer(t)
+	owner, err := srv.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	_ = os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\nsleep 1\n"), 0700)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	projID := "proj_archived_persona_term"
+	if err := srv.projectSvc.Store().CreateProject(context.Background(), &project.Project{
+		ID:        projID,
+		Name:      "cuan",
+		LocalPath: t.TempDir(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.agentRepo.GetAgentByID(context.Background(), db.AgentIDCuan); err != nil {
+		if err := srv.agentRepo.CreateAgent(context.Background(), &db.Agent{
+			ID:       db.AgentIDCuan,
+			Name:     "@cuan",
+			Harness:  "agy",
+			Provider: "agy",
+			Enabled:  true,
+			Status:   db.AgentStatusActive,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archivedAgent := &db.Agent{
+		ID:           "agent_tim5",
+		Name:         "@tim5",
+		Harness:      "agy",
+		Provider:     "agy",
+		ConnectionID: "conn_profile_tim5",
+		Enabled:      false,
+		Status:       db.AgentStatusArchived,
+	}
+	if err := srv.agentRepo.CreateAgent(context.Background(), archivedAgent); err != nil {
+		t.Fatal(err)
+	}
+
+	acct, err := agent.CreateProviderAccount(owner.ID, "@tim5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := agent.ProviderAccountHome(owner.ID, acct.ID)
+	_ = os.MkdirAll(agent.AntigravityConfigDirPath(home), 0700)
+	_ = os.WriteFile(agent.AntigravityCredentialsFilePath(home), []byte(`{"access_token":"fixture-valid-test-token"}`), 0600)
+	acctPath := filepath.Join(agent.ConfigHome(), ".local", "share", "cuan", "accounts", acct.ID, "account.json")
+	rawAcct, _ := os.ReadFile(acctPath)
+	var meta map[string]any
+	_ = json.Unmarshal(rawAcct, &meta)
+	meta["credentials_present"] = true
+	meta["state"] = "verified"
+	meta["agent_id"] = "agent_tim5"
+	meta["connection_id"] = "conn_profile_tim5"
+	updatedAcct, _ := json.Marshal(meta)
+	_ = os.WriteFile(acctPath, updatedAcct, 0600)
+
+	createdTask, err := srv.taskSvc.CreateTask(context.Background(), owner.ID, task.CreateTaskRequest{
+		Title:        "Terminal · @tim5",
+		ProjectID:    projID,
+		ProjectIDs:   []string{projID},
+		Instructions:  "Interactive terminal session to test and evaluate AI brain: @tim5.",
+		AssignedAgent: "agent_tim5",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	bodyBytes, _ := json.Marshal(map[string]any{
+		"request_id": "81000000-0000-4000-8000-000000000001",
+		"agent_id":   "agent_tim5",
+		"account_id": acct.ID,
+		"runner_id":  "local_terminal",
+	})
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/tasks/"+createdTask.ID+"/run-agent", bytes.NewReader(bodyBytes))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK for archived persona brain terminal, got %d: %s", resp.StatusCode, string(respBody))
+	}
+	_ = srv.terminalManager.CloseSession(createdTask.ID)
 }

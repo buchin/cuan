@@ -47,3 +47,76 @@ func ReconcileSelectedModelQuota(owner, id string, usage AccountModelUsage) (*Pr
 	}
 	return a, nil
 }
+
+// ReconcileQuotaLimitedFromUsage clears a stale account-level quota_limited
+// state when fresh provider usage proves capacity has returned. For an explicit
+// selected model it delegates to ReconcileSelectedModelQuota (preserving any
+// historical Auto cooldown). For an Auto (empty ModelID) account, it reconciles
+// only when fresh usage is available, has at least one text model with positive
+// remaining quota, and reports zero exhausted text models.
+func ReconcileQuotaLimitedFromUsage(owner, id string, usage AccountModelUsage) (*ProviderAccount, error) {
+	accountProfileMu.Lock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		accountProfileMu.Unlock()
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if a.ModelID != "" && a.QuotaRetryAt != nil && now.Before(*a.QuotaRetryAt) {
+		accountProfileMu.Unlock()
+		return ReconcileSelectedModelQuota(owner, id, usage)
+	}
+	if a.Legacy || !a.CredentialsPresent || a.State != "quota_limited" ||
+		!usage.Available || usage.CheckedAt.IsZero() ||
+		(a.LastCheckedAt != nil && !usage.CheckedAt.After(*a.LastCheckedAt)) ||
+		now.Sub(usage.CheckedAt) > time.Minute || usage.CheckedAt.After(now.Add(5*time.Second)) {
+		accountProfileMu.Unlock()
+		return a, nil
+	}
+	if a.ModelID != "" {
+		if now.Before(a.ModelCooldowns[a.ModelID]) {
+			accountProfileMu.Unlock()
+			return a, nil
+		}
+		available := false
+		for _, model := range usage.Models {
+			if (model.Model == a.ModelID || NormalizeModelAlias(model.Model) == NormalizeModelAlias(a.ModelID)) && model.Remaining > 0 {
+				available = true
+				break
+			}
+		}
+		if !available {
+			accountProfileMu.Unlock()
+			return a, nil
+		}
+	} else {
+		positive := 0
+		exhausted := 0
+		for _, model := range usage.Models {
+			if !IsTextModel(model.Model) {
+				continue
+			}
+			if model.Remaining > 0 {
+				positive++
+			} else if model.Remaining == 0 {
+				exhausted++
+			}
+		}
+		if positive == 0 || exhausted > 0 {
+			accountProfileMu.Unlock()
+			return a, nil
+		}
+		delete(a.ModelCooldowns, "")
+	}
+	a.State = "unknown"
+	a.QuotaRetryAt = nil
+	a.VerifiedAt = nil
+	a.LastCheckedAt = &usage.CheckedAt
+	a.Message = "Provider quota is available. Connection readiness has not been rechecked."
+	if err := saveProviderAccount(a); err != nil {
+		accountProfileMu.Unlock()
+		return nil, err
+	}
+	accountProfileMu.Unlock()
+	return a, nil
+}

@@ -758,6 +758,12 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 	includedFlags := make([]bool, len(runnable))
 	for i, p := range runnable {
 		usage := usages[i]
+		if p.State == "quota_limited" && usage.Available {
+			if reconciled, recErr := agent.ReconcileQuotaLimitedFromUsage(owner, p.ID, usage); recErr == nil && reconciled != nil && reconciled.State != "quota_limited" {
+				p = reconciled
+				runnable[i] = reconciled
+			}
+		}
 		measured := false
 		hasRoom := false
 		unmeasured := false
@@ -1059,6 +1065,13 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		}()
 	}
 	probes.Wait()
+	for i := range candidates {
+		if candidates[i].profile != nil && candidates[i].profile.State == "quota_limited" && usages[i].Available {
+			if reconciled, recErr := agent.ReconcileQuotaLimitedFromUsage(owner, candidates[i].profile.ID, usages[i]); recErr == nil && reconciled != nil {
+				candidates[i].profile = reconciled
+			}
+		}
+	}
 	routes := []inboxAccountRoute{}
 	add := func(profile *agent.ProviderAccount, profileHome string, isPrimary bool, usage agent.AccountModelUsage) {
 		model := registered.ModelID
@@ -1439,7 +1452,8 @@ func (s *Server) inboxAccountProfileHome(ctx context.Context, owner string, regi
 		cleanID := strings.TrimPrefix(profile.AgentID, "@")
 		bound, err = s.agentRepo.GetAgentByID(ctx, "agent_"+cleanID)
 	}
-	if err != nil || bound == nil || !(bound.Enabled || bound.Status == db.AgentStatusActive || bound.Status == "") || (bound.ConnectionID != "" && bound.ConnectionID != profile.ConnectionID) {
+	boundRunnable := bound != nil && (bound.Enabled || bound.Status == db.AgentStatusActive || bound.Status == "" || (isFacade && bound.Status == db.AgentStatusArchived))
+	if err != nil || !boundRunnable || (bound.ConnectionID != "" && bound.ConnectionID != profile.ConnectionID) {
 		return "", errors.New("Account binding is not runnable")
 	}
 	boundHarness := db.NormalizeHarness(bound.Harness, bound.Provider)

@@ -59,6 +59,12 @@ const accounts = [
     credentials_present: true, state: 'verified', model_id: 'gemini-3.8-flash-medium',
   },
   {
+    id: 'acct_tim5', label: '@tim5', provider: 'agy', legacy: false,
+    credentials_present: true, state: 'quota_limited',
+    message: 'Provider usage limit reached on the default route. Resets in 71h37m22s.',
+    agent_id: 'agent_tim5', connection_id: 'conn_profile_tim5',
+  },
+  {
     id: 'acct_cc', label: 'CC Brain', provider: 'commandcode', legacy: false,
     credentials_present: true, state: 'verified', model_id: 'deepseek/deepseek-v4.1-flash',
     agent_id: 'agent_livecc', connection_id: 'conn_livecc',
@@ -80,8 +86,10 @@ const policyCalls = []
 
 const agents = [
   { id: 'agent_cuan', name: '@cuan', provider: 'agy', harness: 'agy', status: 'active' },
+  { id: 'agent_tim5', name: '@tim5', provider: 'agy', harness: 'agy', status: 'archived', enabled: false },
   { id: 'agent_livecc', name: 'CommandCode Agent', provider: 'commandcode', harness: 'commandcode', connection_id: 'conn_livecc', status: 'active', model_id: 'deepseek/deepseek-v4.1-flash' },
 ]
+const terminalLaunches = []
 
 const server = await createServer({
   root: webRoot,
@@ -113,11 +121,23 @@ const server = await createServer({
             ] })
           }
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/usage')) {
+            const id = url.split('/')[4]
+            if (id === 'acct_tim5') {
+              return json({
+                available: true,
+                checked_at: new Date().toISOString(),
+                models: [{ model: 'gemini-4-hydrogen-sonar', remaining_percent: 100 }],
+              })
+            }
             return json({ available: true, checked_at: new Date().toISOString(), models: [{ model: 'gemini-3.8-flash-medium', remaining_percent: 82 }] })
           }
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/verify')) {
             const id = url.split('/')[4]
             const found = accounts.find((a) => a.id === id) || accounts[0]
+            if (id === 'acct_tim5') {
+              found.state = 'verified'
+              found.message = 'Provider connection verified'
+            }
             return json({ account: found })
           }
           if (url.match(/\/provider-accounts\/[^/]+\/(failover|model-fallback)$/)) {
@@ -150,6 +170,29 @@ const server = await createServer({
           if (url.startsWith('/api/v1/provider-accounts')) return json({ accounts: accounts.map((a) => ({ ...a, ...(policyState.get(a.id) ? { allow_failover: policyState.get(a.id).failover, allow_model_fallback: policyState.get(a.id).modelFallback } : {}) })) })
           if (url.startsWith('/api/v1/ai/providers')) return json({ status: 'success', providers: [] })
           if (url.startsWith('/api/v1/agents')) return json({ status: 'success', agents, count: agents.length })
+          if (url.startsWith('/api/v1/projects')) {
+            return json({ status: 'success', projects: [{ id: 'proj_cuan', name: 'cuan', is_archived: false }] })
+          }
+          if (url.startsWith('/api/v1/tasks') && req.method === 'GET') {
+            return json({ tasks: [], total: 0 })
+          }
+          if (url === '/api/v1/tasks' && req.method === 'POST') {
+            const body = await new Promise((resolve) => {
+              let raw = ''
+              req.on('data', (chunk) => { raw += chunk })
+              req.on('end', () => resolve(raw ? JSON.parse(raw) : {}))
+            })
+            return json({ id: 'task_tim5_term', title: body.title, status: 'backlog', assignee_id: body.assignee_id }, 201)
+          }
+          if (url.match(/^\/api\/v1\/tasks\/[^/]+\/run-agent$/) && req.method === 'POST') {
+            const body = await new Promise((resolve) => {
+              let raw = ''
+              req.on('data', (chunk) => { raw += chunk })
+              req.on('end', () => resolve(raw ? JSON.parse(raw) : {}))
+            })
+            terminalLaunches.push(body)
+            return json({ status: 'running', attempt: { id: 'att_tim5_live', status: 'running' } })
+          }
           if (url === '/' || url.startsWith('/?')) {
             res.setHeader('Content-Type', 'text/html')
             res.end(
@@ -345,6 +388,26 @@ try {
 
   await page.screenshot({ path: path.join(outputDir, 'agent-settings-byok-drawer-1440.png'), fullPage: false })
   console.log('Saved agent-settings-byok-drawer-1440.png')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+
+  // A quota_limited agy brain whose usage reports 100% capacity must recover
+  // and launch its terminal through an active agent instead of its archived persona.
+  await page.waitForFunction(
+    () => document.body.innerText.includes('100% tersisa') || document.body.innerText.includes('100% remaining'),
+    null,
+    { timeout: 5000 },
+  ).catch(() => {})
+  const recoveredText = await page.locator('body').innerText()
+  check('Quota-limited agy brain with 100% usage recovers to 100% remaining',
+    recoveredText.includes('100% tersisa') || recoveredText.includes('100% remaining'))
+  await page.getByRole('button', { name: /Uji coba terminal: @tim5/i }).click()
+  await page.waitForFunction(() => window.location.pathname.includes('/sessions/att_tim5_live'), null, { timeout: 5000 }).catch(() => {})
+  check('Terminal launch for archived-persona agy brain uses active agent_cuan',
+    terminalLaunches.some((l) => l.agent_id === 'agent_cuan' && l.account_id === 'acct_tim5'),
+    JSON.stringify(terminalLaunches))
+  check('Terminal launch produces no red alert banner',
+    (await page.locator('[role="alert"]').count()) === 0)
   await dctx.close()
 
   // Mobile 390

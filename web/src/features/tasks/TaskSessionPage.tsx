@@ -327,9 +327,11 @@ export function TaskSessionPage({
       if (stored) payload = JSON.parse(stored)
     } catch {}
     if (!payload || !payload.runner_id) {
+      const requestedAccountId = searchParams.get('account_id') || undefined
       payload = {
         request_id: crypto.randomUUID(),
         agent_id: detail.assignee_id || 'agent_cuan',
+        ...(requestedAccountId ? { account_id: requestedAccountId } : {}),
         runner_id: 'local_terminal',
       }
     }
@@ -984,9 +986,11 @@ export function TaskSessionPage({
                         ) {
                           await tasksApi.updateStatus(taskId, 'todo')
                         }
+                        const requestedAccountId = searchParams.get('account_id') || activeBrain?.account_id || undefined
                         const request = {
                           request_id: crypto.randomUUID(),
                           agent_id: detail?.assignee_id || 'default',
+                          ...(requestedAccountId ? { account_id: requestedAccountId } : {}),
                           runner_id: 'local_terminal',
                         }
                         const runRes = await tasksApi.runAgent(taskId, request)

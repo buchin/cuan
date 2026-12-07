@@ -280,7 +280,9 @@ func (s *Server) handleProviderAccountUsage(w http.ResponseWriter, r *http.Reque
 		respondJSONError(w, 404, "Account not found")
 		return
 	}
-	respondJSON(w, 200, agent.FetchAccountModelUsage(r.Context(), owner, id))
+	usage := fetchSettingsModelUsage(r.Context(), owner, id)
+	_, _ = agent.ReconcileQuotaLimitedFromUsage(owner, id, usage)
+	respondJSON(w, 200, usage)
 }
 
 func (s *Server) handleProviderAccountModels(w http.ResponseWriter, r *http.Request) {

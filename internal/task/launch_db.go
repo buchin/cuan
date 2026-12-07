@@ -244,7 +244,7 @@ func (s *DBStore) ReconcileOrphanLaunches(ctx context.Context, now time.Time) er
 	}
 	// 3. Auto-cancel abandoned interactive terminal tasks queued or blocked for > 5 minutes
 	staleCutoff := now.Add(-5 * time.Minute)
-	if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET status = 'cancelled', updated_at = $1 WHERE status IN ('queued', 'blocked', 'backlog') AND title LIKE 'Terminal · %' AND (created_at < $2 OR updated_at < $2)`, now, staleCutoff); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET status = 'cancelled', updated_at = $1 WHERE status IN ('queued', 'blocked', 'backlog') AND title LIKE 'Terminal · %' AND updated_at < $2`, now, staleCutoff); err != nil {
 		return err
 	}
 	// 4. Mark launches for cancelled tasks as stopped

@@ -162,17 +162,32 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         )
       } catch {}
 
-      let assignedAgentId = brain.account?.agent_id || brain.cliAgent?.id
+      let assignedAgentId: string | undefined
+      const candidateAgentId = brain.account?.agent_id || brain.cliAgent?.id
+      if (candidateAgentId) {
+        const matched = agents.find((a) => a.id === candidateAgentId)
+        if (
+          matched &&
+          matched.enabled !== false &&
+          matched.status !== 'archived' &&
+          matched.status !== 'inactive'
+        ) {
+          assignedAgentId = matched.id
+        }
+      }
       if (!assignedAgentId) {
         const p = brain.provider.toLowerCase()
         const matchingCli = agents.find(
           (a) =>
-            a.harness === brain.provider ||
-            a.provider === brain.provider ||
-            (p.includes('claude') && (a.harness === 'claude' || a.provider === 'claude')) ||
-            (p.includes('codex') && (a.harness === 'codex' || a.provider === 'codex')) ||
-            (p.includes('grok') && (a.harness === 'grok' || a.provider === 'grok')) ||
-            (p.includes('commandcode') && (a.harness === 'commandcode' || a.provider === 'commandcode'))
+            a.enabled !== false &&
+            a.status !== 'archived' &&
+            a.status !== 'inactive' &&
+            (a.harness === brain.provider ||
+              a.provider === brain.provider ||
+              (p.includes('claude') && (a.harness === 'claude' || a.provider === 'claude')) ||
+              (p.includes('codex') && (a.harness === 'codex' || a.provider === 'codex')) ||
+              (p.includes('grok') && (a.harness === 'grok' || a.provider === 'grok')) ||
+              (p.includes('commandcode') && (a.harness === 'commandcode' || a.provider === 'commandcode')))
         )
         if (matchingCli) {
           assignedAgentId = matchingCli.id
@@ -180,7 +195,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
           assignedAgentId = primary?.id || 'agent_cuan'
         }
       }
-      const accountId = brain.account?.id || (brain.id.startsWith('byok_') ? '' : brain.id)
+      const accountId = brain.account?.id || ''
 
       if (!targetTask) {
         targetTask = await tasksApi.create({
@@ -212,14 +227,23 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         localStorage.setItem('cuan-task-launch:' + targetTask.id, JSON.stringify(launchPayload))
       } catch {}
 
-      let targetSessionId = 'latest'
-      try {
-        const runRes = await tasksApi.runAgent(targetTask.id, launchPayload)
-        if (runRes.attempt?.id) {
-          targetSessionId = runRes.attempt.id
+      let targetSessionId = targetTask.latest_attempt?.id || 'latest'
+      const isAlreadyRunning = targetTask.latest_attempt?.status === 'running'
+      if (!isAlreadyRunning) {
+        try {
+          const runRes = await tasksApi.runAgent(targetTask.id, launchPayload)
+          if (runRes.attempt?.id) {
+            targetSessionId = runRes.attempt.id
+          }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : ''
+          if (/active (process|session)/i.test(msg)) {
+            console.warn('Active terminal session fallback:', e)
+          } else {
+            setError(msg || t('Could not start terminal session for this brain. Try again.'))
+            return
+          }
         }
-      } catch (e) {
-        console.warn('Direct runAgent attempt fallback to session route:', e)
       }
 
       const accountParam = accountId ? `&account_id=${encodeURIComponent(accountId)}` : ''
@@ -294,6 +318,37 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
             }
           }
         )
+      }
+      // Reconcile quota-limited native brains whose provider quota has already reset
+      const quotaLimitedNative = (accountList || []).filter(
+        (a) =>
+          !a.legacy &&
+          a.credentials_present &&
+          a.state === 'quota_limited' &&
+          isNativeBrainAccount(a.provider, a.id)
+      )
+      if (quotaLimitedNative.length > 0) {
+        void Promise.allSettled(
+          quotaLimitedNative.map(async (a) => {
+            const usage = await accountsApi.usage(a.id)
+            if (!usage?.available || !Array.isArray(usage.models)) return null
+            const selected = a.model_id
+            const hasCapacity = selected
+              ? usage.models.some((m) => m.model === selected && m.remaining_percent > 0)
+              : usage.models.some((m) => m.remaining_percent > 0) &&
+                !usage.models.some((m) => m.remaining_percent === 0)
+            if (!hasCapacity) return null
+            return accountsApi.verify(a.id)
+          })
+        ).then((results) => {
+          const recovered: Record<string, (typeof accountList)[number]> = {}
+          results.forEach((r, i) => {
+            if (r.status === 'fulfilled' && r.value) recovered[quotaLimitedNative[i].id] = r.value
+          })
+          if (Object.keys(recovered).length > 0) {
+            setAccounts((old) => old.map((a) => recovered[a.id] ?? a))
+          }
+        })
       }
     } catch {
       setError(t('Could not load assistant settings. Try again.'))

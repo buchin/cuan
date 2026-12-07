@@ -1740,8 +1740,16 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		return
 	}
 	if !registeredAgent.Enabled {
-		respondJSONError(w, http.StatusConflict, "Agent is disabled")
-		return
+		if registeredAgent.Status == db.AgentStatusArchived && (isDedicatedTerminalTask || payload.AccountID != "") && s.agentRepo != nil {
+			if cuanAgent, cErr := s.agentRepo.GetAgentByID(r.Context(), db.AgentIDCuan); cErr == nil && cuanAgent != nil && cuanAgent.Enabled {
+				registeredAgent = cuanAgent
+				agentID = cuanAgent.ID
+			}
+		}
+		if !registeredAgent.Enabled {
+			respondJSONError(w, http.StatusConflict, "Agent is disabled")
+			return
+		}
 	}
 	profileHome, err := s.ownedAgentProfileHome(r.Context(), ownerID, registeredAgent)
 	if err != nil {
@@ -1827,6 +1835,12 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 	} else if expectedBinary == "agy" {
 		if payload.AccountID != "" {
 			if targetAcct, aErr := agent.GetProviderAccount(ownerID, payload.AccountID); aErr == nil && targetAcct != nil && targetAcct.CredentialsPresent {
+				if targetAcct.State == "quota_limited" && !strings.HasPrefix(targetAcct.ID, "byok_") && !agent.IsBYOKProvider(targetAcct.Provider) && !strings.EqualFold(targetAcct.Provider, agent.ProviderCommandCode) {
+					usage := agent.FetchAccountModelUsage(r.Context(), ownerID, targetAcct.ID)
+					if reconciled, recErr := agent.ReconcileQuotaLimitedFromUsage(ownerID, targetAcct.ID, usage); recErr == nil && reconciled != nil {
+						targetAcct = reconciled
+					}
+				}
 				if targetHome, hErr := agent.ProviderAccountHome(ownerID, targetAcct.ID); hErr == nil {
 					targetModel := targetAcct.ModelID
 					// A brain set to Auto (or pinned to an id its CLI no longer
@@ -1854,6 +1868,21 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 							provider:  targetAcct.Provider,
 							primary:   true,
 						}
+					} else if isDedicatedTerminalTask {
+						msg := "This AI brain is currently unavailable for a terminal session."
+						code := "provider_unavailable"
+						switch {
+						case errors.Is(lErr, agent.ErrAccountBusy):
+							msg = "This AI brain is currently busy in another session. Try again when it finishes."
+							code = "provider_capacity"
+						case accountQuotaWindowLive(targetAcct, time.Now()):
+							msg = "This AI brain is currently waiting for capacity to reset."
+							code = "provider_capacity"
+						case targetAcct.State == "login_required" || targetAcct.State == "unavailable" || targetAcct.State == "setup_incomplete":
+							msg = "Reconnect or check this AI brain before opening its terminal."
+						}
+						respondJSON(w, http.StatusConflict, map[string]string{"error": msg, "code": code})
+						return
 					}
 				}
 			}

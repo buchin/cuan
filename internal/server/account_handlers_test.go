@@ -481,3 +481,79 @@ func TestS26LegacyPinCheckSurvivesRosterReload(t *testing.T) {
 		t.Fatal("status check changed credential")
 	}
 }
+
+func TestUsageEndpointReconcilesQuotaLimitedAutoAccount(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s, token := setupTestChatServer(t)
+	member, err := s.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := agent.CreateProviderAccount(member.ID, "@tim5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := agent.ProviderAccountHome(member.ID, p.ID)
+	if err = os.MkdirAll(agent.AntigravityConfigDirPath(home), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(agent.AntigravityCredentialsFilePath(home), []byte(`{"access_token":"fixture-private-credential"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = agent.BindProviderAccount(member.ID, p.ID, "agent_tim5", "conn_profile_tim5"); err != nil {
+		// CredentialsPresent may still be false from CreateProviderAccount; verify via account file if needed.
+		_ = err
+	}
+	// Mark credentials present and record a 72h Auto quota limit.
+	p, err = agent.GetProviderAccount(member.ID, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.CredentialsPresent = true
+	p.State = "verified"
+	// Save via RecordProviderAutoRouteQuotaWithDuration after marking credentials present via UpdateProviderAccountSettings or Verify.
+	if _, err = agent.UpdateProviderAccountSettings(member.ID, p.ID, p.Label, ""); err != nil {
+		t.Fatal(err)
+	}
+	// Use SetProviderAccountFailover or write credentials check via BindProviderAccount won't set CredentialsPresent; set via account.json fixture.
+	acctPath := filepath.Join(agent.ConfigHome(), ".local", "share", "cuan", "accounts", p.ID, "account.json")
+	rawAcct, _ := os.ReadFile(acctPath)
+	var meta map[string]any
+	_ = json.Unmarshal(rawAcct, &meta)
+	meta["credentials_present"] = true
+	meta["state"] = "verified"
+	updatedAcct, _ := json.Marshal(meta)
+	if err = os.WriteFile(acctPath, updatedAcct, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = agent.RecordProviderAutoRouteQuotaWithDuration(member.ID, p.ID, 72*time.Hour, "72h"); err != nil {
+		t.Fatal(err)
+	}
+
+	oldFetch := fetchSettingsModelUsage
+	t.Cleanup(func() { fetchSettingsModelUsage = oldFetch })
+	fetchSettingsModelUsage = func(ctx context.Context, owner, id string) agent.AccountModelUsage {
+		return agent.AccountModelUsage{
+			Available: true,
+			CheckedAt: time.Now().UTC().Add(time.Second),
+			Models: []agent.ModelUsage{
+				{Model: "gemini-4-hydrogen-sonar", Remaining: 100},
+			},
+		}
+	}
+
+	r := httptest.NewRequest("GET", "/api/v1/provider-accounts/"+p.ID+"/usage", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.Router().ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("usage returned %d: %s", w.Code, w.Body.String())
+	}
+	actual, err := agent.GetProviderAccount(member.ID, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if actual.State != "unknown" || actual.QuotaRetryAt != nil {
+		t.Fatalf("expected /usage to reconcile stale quota_limited account, got state=%q retry=%v", actual.State, actual.QuotaRetryAt)
+	}
+}
