@@ -43,14 +43,16 @@ test('2. Button component uses 0px square corners (rounded-none) and borders on 
   assert.ok(!linkLine.includes('border'), 'Button link variant must stay borderless at rest')
 })
 
-test('3. IconButton and .icon-action stay borderless at rest with 0px corners and contrast-only hover/active states; .action-primary/secondary have 0px + border', () => {
+test('3. IconButton and .icon-action stay borderless at rest with 0px corners and contrast+bold stroke hover/active/focus states; .action-primary/secondary have 0px + border', () => {
   assert.ok(iconButtonSrc.includes('rounded-none'), 'IconButton must use rounded-none')
   assert.ok(!/\bborder\b/.test(iconButtonSrc), 'IconButton must stay borderless at rest')
   assert.ok(!iconButtonSrc.includes('hover:bg-') && !iconButtonSrc.includes('bg-muted'), 'IconButton must not render gray background box on hover or active')
   assert.ok(iconButtonSrc.includes('text-muted-foreground') && iconButtonSrc.includes('hover:text-foreground') && iconButtonSrc.includes('active:text-foreground') && iconButtonSrc.includes('focus-visible:text-foreground'), 'IconButton must transition from muted-foreground at rest to foreground on hover/active/focus')
+  assert.ok(iconButtonSrc.includes('[&:enabled:hover_svg]:stroke-[2.6]') && iconButtonSrc.includes('[&:enabled:active_svg]:stroke-[2.6]') && iconButtonSrc.includes('[&:enabled:focus-visible_svg]:stroke-[2.6]'), 'IconButton must increase icon stroke weight on hover, active, and focus-visible')
   assert.ok(iconButtonSrc.includes('focus-visible:ring-2'), 'IconButton must preserve clear keyboard focus indicator')
 
   const iconActionRule = indexCss.match(/\.icon-action\s*\{[^}]+\}/)?.[0] || ''
+  const iconActionHoverRule = indexCss.match(/\.icon-action:not\(:disabled\):hover svg[\s\S]*?\}/)?.[0] || ''
   const actionPrimaryRule = indexCss.match(/\.action-primary\s*\{[^}]+\}/)?.[0] || ''
   const actionSecondaryRule = indexCss.match(/\.action-secondary\s*\{[^}]+\}/)?.[0] || ''
 
@@ -58,6 +60,7 @@ test('3. IconButton and .icon-action stay borderless at rest with 0px corners an
   assert.ok(!iconActionRule.includes('border'), '.icon-action must stay borderless at rest')
   assert.ok(!iconActionRule.includes('hover:bg-'), '.icon-action must not render background box on hover')
   assert.ok(iconActionRule.includes('text-muted-foreground') && iconActionRule.includes('hover:text-foreground') && iconActionRule.includes('active:text-foreground') && iconActionRule.includes('focus-visible:text-foreground'), '.icon-action must transition from muted-foreground to foreground on hover/active/focus')
+  assert.ok(iconActionHoverRule.includes('stroke-width: 2.6'), '.icon-action must increase SVG stroke-width on hover/active/focus-visible')
   assert.ok(actionPrimaryRule.includes('rounded-none') && actionPrimaryRule.includes('border '), '.action-primary must use rounded-none and border')
   assert.ok(actionSecondaryRule.includes('rounded-none') && actionSecondaryRule.includes('border '), '.action-secondary must use rounded-none and border')
 })
