@@ -161,44 +161,59 @@ test('6. Mobile-Safe Top Navbar Layout (< 360px): Single clean row and no button
     rootDir,
     'src/features/tasks/TaskSessionPage.tsx',
   )
+  const headerPath = path.join(
+    rootDir,
+    'src/features/tasks/terminal/TerminalSessionHeader.tsx',
+  )
+  const switcherPath = path.join(
+    rootDir,
+    'src/features/tasks/terminal/ActiveTerminalSwitcher.tsx',
+  )
   assert.ok(fs.existsSync(sessionPagePath), 'TaskSessionPage.tsx must exist')
   const content = fs.readFileSync(sessionPagePath, 'utf8')
+  const headerContent = fs.readFileSync(headerPath, 'utf8')
+  const switcherContent = fs.readFileSync(switcherPath, 'utf8')
 
-  // Header must be a single responsive row, not stacked rows
+  // Header must be a single compact responsive row, not stacked rows
+  assert.ok(
+    content.includes('<TerminalSessionHeader'),
+    'TaskSessionPage must render shared TerminalSessionHeader'
+  )
   assert.match(
-    content,
-    /<header className="flex h-11 sm:h-12 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3/,
-    'Header must be single unified row (h-11 sm:h-12)'
+    headerContent,
+    /<header className="relative flex h-10 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3/,
+    'Header must be single unified compact row (h-10)'
   )
 
   // Secondary Row on Mobile must be eliminated to prevent vertical waste and collision
   assert.ok(
-    !content.includes('Secondary Row on Mobile'),
+    !content.includes('Secondary Row on Mobile') && !headerContent.includes('Secondary Row on Mobile'),
     'Secondary row on mobile must be eliminated'
   )
 
   // Title must have min-w-0 and truncate
   assert.match(
-    content,
-    /<h2[^>]*truncate[^>]*>/,
+    switcherContent,
+    /<h2[\s\S]*?truncate[\s\S]*?>/,
     'Task title must truncate with min-w-0 to prevent layout blow-out'
   )
 
   // Terminal controls mount into the single header row on every viewport.
   // A separate, half-empty mobile toolbar row is what the owner asked to remove.
-  assert.match(
-    content,
-    /ref=\{setTerminalControls\}\s+className="flex shrink-0 items-center gap-1"/,
+  assert.ok(
+    content.includes('controlsRef={setTerminalControls}') &&
+      headerContent.includes('ref={controlsRef}') &&
+      headerContent.includes('className="flex shrink-0 items-center gap-1"'),
     'Terminal action buttons must mount into the header on mobile and desktop (no second row)'
   )
   assert.ok(
-    !content.includes('<ReloadButton'),
+    !content.includes('<ReloadButton') && !headerContent.includes('<ReloadButton'),
     'Reload button eliminated from terminal navbar to prevent header clutter'
   )
 
   // Working badge and info button must be present in clean right container
-  assert.match(content, /\{statusBadge\}/, 'Status badge must be rendered')
-  assert.match(content, /aria-label="Detail"/, 'Detail/Info button must be rendered')
+  assert.match(headerContent, /\{statusBadge\}/, 'Status badge must be rendered')
+  assert.match(headerContent, /aria-label="Detail"/, 'Detail/Info button must be rendered')
 })
 
 test('7. Conditional Virtual Keyboard & Expandable Accessory Drawer', () => {
@@ -260,7 +275,7 @@ test('7. Conditional Virtual Keyboard & Expandable Accessory Drawer', () => {
   )
   assert.match(
     terminalContent,
-    /\{isMobileKeyboardActive && \(\s*<MobileTerminalKeyboard/,
+    /\{isMobileKeyboardActive && isTaskActive && \(\s*<MobileTerminalKeyboard/,
     'MobileTerminalKeyboard must only render when active'
   )
 
