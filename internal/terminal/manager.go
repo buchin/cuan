@@ -325,6 +325,34 @@ func extractCuanMCPEnv(env []string) map[string]string {
 	return out
 }
 
+// findHarnessBinary locates an installed agent CLI without trusting PATH alone.
+// A server started by systemd does not inherit the owner's shell PATH, so an
+// installed harness outside /usr/bin was reported as "not installed" even though
+// it works when the owner runs it. Every launcher must ask this same question, or
+// one code path works while another insists the CLI is missing.
+func findHarnessBinary(name string, extraPaths ...string) string {
+	if p, err := exec.LookPath(name); err == nil && p != "" && agent.IsRealAgentCLI(p) {
+		return p
+	}
+	candidates := append(extraPaths,
+		"/usr/local/bin/"+name,
+		"/usr/bin/"+name,
+		"/home/ubuntu/.local/bin/"+name,
+		"/home/ubuntu/.opencode/bin/"+name,
+		"/home/dev/.local/bin/"+name,
+	)
+	if h, err := os.UserHomeDir(); err == nil && h != "" {
+		// The official OpenCode installer places the CLI in ~/.opencode/bin.
+		candidates = append([]string{filepath.Join(h, ".opencode", "bin", name), filepath.Join(h, ".local", "bin", name)}, candidates...)
+	}
+	for _, cand := range candidates {
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && agent.IsRealAgentCLI(cand) {
+			return cand
+		}
+	}
+	return ""
+}
+
 // ResolveProjectTerminalExecutable determines the executable path, arguments, and environment
 // for launching an interactive agent CLI (agy, commandcode, claude) or shell in the project terminal.
 func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []string) (string, []string, []string) {
@@ -397,28 +425,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		return bin, append([]string{}, baseArgs...), env
 	}
 
-	findBinary := func(name string, extraPaths ...string) string {
-		if p, err := exec.LookPath(name); err == nil && p != "" && agent.IsRealAgentCLI(p) {
-			return p
-		}
-		candidates := append(extraPaths,
-			"/usr/local/bin/"+name,
-			"/usr/bin/"+name,
-			"/home/ubuntu/.local/bin/"+name,
-			"/home/ubuntu/.opencode/bin/"+name,
-			"/home/dev/.local/bin/"+name,
-		)
-		if h, err := os.UserHomeDir(); err == nil && h != "" {
-			// The official OpenCode installer places the CLI in ~/.opencode/bin.
-			candidates = append([]string{filepath.Join(h, ".opencode", "bin", name), filepath.Join(h, ".local", "bin", name)}, candidates...)
-		}
-		for _, cand := range candidates {
-			if fi, err := os.Stat(cand); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && agent.IsRealAgentCLI(cand) {
-				return cand
-			}
-		}
-		return ""
-	}
+	findBinary := findHarnessBinary
 
 	// 1. If explicit harness requested, try it first
 	switch requestedHarness {
@@ -994,6 +1001,14 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	switch commandLabel {
 	case "agy", "claude":
 		executable, err = exec.LookPath(commandLabel)
+		if commandLabel == "claude" && (err != nil || executable == "") {
+			// Claude Code installs to ~/.local/bin, which a systemd server does
+			// not have on PATH.
+			executable = findHarnessBinary("claude")
+			if executable != "" {
+				err = nil
+			}
+		}
 		ptyArgs = []string{cfg.Prompt}
 		if commandLabel == "agy" {
 			// Task execution is explicitly authorized by Start/Create. Keep the
@@ -1015,13 +1030,21 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 			}
 		}
 	case "codex":
-		executable, err = exec.LookPath("codex")
+		executable = findHarnessBinary("codex")
+		if executable == "" {
+			err = fmt.Errorf("task harness codex is not installed")
+		}
 		ptyArgs = []string{"--full-auto", cfg.Prompt}
 	case "opencode":
 		// OpenCode v2 runs one message with `opencode run <message>` from the
 		// workspace, and rejects --add-dir/--model. A chat turn is a message, not
 		// a new interactive TUI, so it must use the run subcommand.
-		if p, lookErr := exec.LookPath("opencode"); lookErr == nil && agent.IsRealAgentCLI(p) {
+		//
+		// The official installer places the CLI in ~/.opencode/bin, which is not on
+		// a server's PATH. Asking LookPath alone made every OpenCode task fail at
+		// launch with "harness not installed" while the same CLI ran fine in chat.
+		// Resolve the binary the same way every other launcher does.
+		if p := findHarnessBinary("opencode"); p != "" {
 			executable, err = p, nil
 		} else {
 			executable, err = "", fmt.Errorf("task harness opencode is not installed")
@@ -1032,19 +1055,9 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 			ptyArgs = []string{}
 		}
 	case "commandcode":
-		executable, err = exec.LookPath("commandcode")
-		if err != nil || executable == "" {
-			for _, candidate := range []string{
-				"/home/dev/.local/bin/commandcode",
-				"/home/ubuntu/.local/bin/commandcode",
-				"/usr/local/bin/commandcode",
-			} {
-				if _, e := os.Stat(candidate); e == nil {
-					executable = candidate
-					err = nil
-					break
-				}
-			}
+		executable = findHarnessBinary("commandcode")
+		if executable == "" {
+			err = fmt.Errorf("task harness commandcode is not installed")
 		}
 		ptyArgs = []string{"--yolo", "--add-dir", workDir}
 		if cfg.Prompt != "" {
