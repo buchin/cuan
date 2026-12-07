@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDependencyReuseLockfileWarmAndInvalidation(t *testing.T) {
@@ -565,5 +566,31 @@ func TestPrepareInspectionDependenciesReusesSharedWarmNodeModulesAcrossWorkspace
 	}
 	if _, err := os.Stat(filepath.Join(ws2, "node_modules", "example", "index.js")); err != nil {
 		t.Fatalf("expected seeded dependency file in second workspace: %v", err)
+	}
+}
+
+func TestPruneWarmNodeModuleSnapshotsBoundsDiskUsage(t *testing.T) {
+	warmBase := t.TempDir()
+	now := time.Now()
+	for idx, name := range []string{"fp-oldest", "fp-middle", "fp-newest"} {
+		dir := filepath.Join(warmBase, name, "node_modules")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		ts := now.Add(time.Duration(idx) * time.Minute)
+		if err := os.Chtimes(filepath.Join(warmBase, name), ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pruneWarmNodeModuleSnapshots(warmBase, "fp-newest", 2)
+
+	if _, err := os.Stat(filepath.Join(warmBase, "fp-oldest")); !os.IsNotExist(err) {
+		t.Fatalf("expected oldest warm snapshot to be pruned, stat err=%v", err)
+	}
+	for _, kept := range []string{"fp-middle", "fp-newest"} {
+		if _, err := os.Stat(filepath.Join(warmBase, kept)); err != nil {
+			t.Fatalf("expected %s to be retained: %v", kept, err)
+		}
 	}
 }
