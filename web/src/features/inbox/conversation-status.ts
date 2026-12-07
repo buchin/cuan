@@ -123,7 +123,8 @@ export function resolveConversationStatus(
     ? Math.max(0, contact.task_count - (contact.canceled_tasks || 0))
     : (progModel?.total ?? 0)
   const hasTasks = totalTasks > 0 || !!progModel
-  const allTasksDone = hasTasks && (progModel ? progModel.complete : doneTasks >= totalTasks)
+  const hasFollowupActivity = Boolean(contact?.has_followup_activity)
+  const allTasksDone = hasTasks && !hasFollowupActivity && (progModel ? progModel.complete : doneTasks >= totalTasks)
 
   const roomId = contact?.conversation_id || contact?.id
   const cachedSubstage = roomId ? getRoomActiveSubstage(roomId) : undefined
@@ -144,7 +145,7 @@ export function resolveConversationStatus(
   )
   const hasReview = reviewTasks > 0
   const hasFailed = failedTasks > 0
-  const isComplete = isResolved || allTasksDone || (!isWorking && !isQueued && !hasReview && !hasFailed && isCompletionNotice)
+  const isComplete = isResolved || allTasksDone || (!hasFollowupActivity && !isWorking && !isQueued && !hasReview && !hasFailed && isCompletionNotice)
 
   let status: ConversationStatusKey = 'none'
   if (isComplete) {

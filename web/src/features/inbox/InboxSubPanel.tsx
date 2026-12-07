@@ -4,7 +4,6 @@ import { ListSearch, ListTabs, ListTab } from '../../components/layout/ListContr
 import { IconButton } from '../../components/ui/IconButton'
 import { PageHeader, PageHeaderBrand } from '../../components/layout/PageHeader'
 import { HairlineList } from '../../components/layout/HairlineList'
-import { taskProgressModel } from '../../components/ui/TaskProgress'
 import { isSelectableProject } from '../../lib/system-project'
 import { Avatar } from '../../components/ui/Avatar'
 import { StatusDot } from '../../components/ui/StatusDot'
@@ -213,10 +212,6 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
   const resolvedStatus = resolveConversationStatus(contact)
   const {
     status: convStatus,
-    activeTasks,
-    queuedTasks,
-    reviewTasks,
-    failedTasks,
     doneTasks,
     totalTasks,
     hasTasks,
@@ -227,18 +222,8 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
     hasFailed,
     fraction,
   } = resolvedStatus
-  const progress = {
-    total: contact.task_count === undefined ? undefined : contact.task_count - (contact.canceled_tasks || 0),
-    done: doneTasks,
-    canceled: contact.canceled_tasks,
-    active: activeTasks,
-    queued: queuedTasks,
-    review: reviewTasks,
-    blocked: failedTasks,
-  }
-  const progModel = taskProgressModel(progress)
-  const allTasksDone = hasTasks && (progModel ? progModel.complete : doneTasks >= totalTasks)
-  const isComplete = isResolved || allTasksDone || resolvedStatus.isComplete
+  const allTasksDone = resolvedStatus.allTasksDone
+  const isComplete = resolvedStatus.isComplete
   const pieX = 8 + 4.5 * Math.sin(fraction * Math.PI * 2)
   const pieY = 8 - 4.5 * Math.cos(fraction * Math.PI * 2)
 

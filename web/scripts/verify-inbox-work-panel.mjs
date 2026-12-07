@@ -27,6 +27,7 @@ const extraContacts=[
   {id:'c-queued-review',conversation_id:'c-queued-review',name:'Perbaiki Validasi Respons Review',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Pekerjaan masuk dalam antrean',updated_at:now,task_count:2,queued_tasks:1,review_tasks:1,active_tasks:0,active_substage:'Queued'},
   {id:'c-blocked',conversation_id:'c-blocked',name:'Perbaiki Login Tertahan',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'The work has stopped.',updated_at:now,task_count:1,active_tasks:0,failed_tasks:1},
   {id:'c-autodone',conversation_id:'c-autodone',name:'Hasil Pemeriksaan Terbaru',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:2,status:'online',last_message:'Hasil pekerjaan sudah selesai dan diverifikasi.',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
+  {id:'c-done-reopened',conversation_id:'c-done-reopened',name:'Kontras Ikon Hover Navbar',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Ikonnya masih kurang kontras saat hover',updated_at:now,task_count:1,active_tasks:0,done_tasks:1,has_followup_activity:true},
   // Mirrors the completion envelope the server actually sends
   // (inbox_review_evaluation.go): a generic intro, an optional result heading,
   // then the real summary and the task link. The Inbox list must surface the
@@ -630,6 +631,7 @@ try{
       assert.equal(await tabs.nth(2).getAttribute('aria-selected'),'true','Selesai must be selected after clicking it')
       const autoDoneRow=inboxList.locator('[data-testid="conversation-item"]:has-text("Hasil Pemeriksaan Terbaru")').first()
       await autoDoneRow.waitFor({state:'visible'})
+      assert.equal(await inboxList.locator('[data-testid="conversation-item"]:has-text("Kontras Ikon Hover Navbar")').count(),0,'Completed conversation with post-completion feedback must not stay in Selesai')
       assert.equal(await autoDoneRow.locator('[data-testid="unread-micro-dot"]').count(),1,'Auto-completed conversation must stay unread until opened')
       assert.ok(await inboxList.locator('[data-avatar="true"]:has-text("KI")').count()>=1,'Done must contain a conversation whose tasks all finished')
       const sysNoticeItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').first()
@@ -658,6 +660,7 @@ try{
       await page.screenshot({path:path.join(output,'inbox-mobile-tabs-done-390.png')})
       // A chat with no tasks becomes Done from the row status control.
       await tabs.nth(0).click()
+      await inboxList.locator('[data-testid="conversation-item"]:has-text("Kontras Ikon Hover Navbar")').first().waitFor({state:'visible'})
       const fahmiRow=inboxList.locator('[data-testid="conversation-item"]:has-text("fahmi putra")').first()
       await fahmiRow.waitFor({state:'visible'})
       const resolvedRequest=page.waitForResponse(response=>response.request().method()==='PATCH'&&/\/conversations\/c-fahmi\/resolution$/.test(new URL(response.url()).pathname))
@@ -741,6 +744,7 @@ try{
     assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("FP")').count()>=1,'Desktop discussion must display FP monogram')
     assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("AZ")').count()>=1,'Desktop discussion must display AZ monogram')
     assert.ok(await desktopList.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Desktop discussion must fall back to last_message for idle contact')
+    assert.ok(await desktopList.locator('[data-testid="conversation-item"]:has-text("Kontras Ikon Hover Navbar")').count()>=1,'Desktop discussion must show reopened completed conversation with post-completion feedback')
     assert.ok(await desktopList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Desktop sidebar must display @qa actor badge on isolated task-session room')
     await page.waitForTimeout(300)
     await page.screenshot({path:path.join(output,`inbox-desktop-tabs-discussion-${width}.png`)})
@@ -756,6 +760,7 @@ try{
     await desktopTabs.nth(2).click()
     const desktopAutoDone = desktopList.locator('[data-testid="conversation-item"]:has-text("Hasil Pemeriksaan Terbaru")').first()
     await desktopAutoDone.waitFor({state:'visible'})
+    assert.equal(await desktopList.locator('[data-testid="conversation-item"]:has-text("Kontras Ikon Hover Navbar")').count(),0,'Desktop Selesai must not retain completed conversation with post-completion feedback')
     assert.equal(await desktopAutoDone.locator('[data-testid="unread-micro-dot"]').count(),1,'Desktop auto-completed conversation must stay unread until opened')
     assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("KI")').count()>=1,'Desktop done must display KI monogram')
     const desktopSysNotice = desktopList.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').first()

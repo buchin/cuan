@@ -12,7 +12,7 @@ import { InternalVisibility } from '../../components/ui/InternalVisibility'
 import { workStatus, workDisplayStatus, taskExecutionActive } from '../tasks/task-ui'
 import { TaskStatusIcon } from './ComposerTasks'
 import { setRoomActiveSubstage } from './task-substage'
-import { pickPriorityTask } from './conversation-status'
+import { pickPriorityTask, resolveConversationStatus } from './conversation-status'
 import { startsMessageGroup } from './message-group'
 import { PageHeader, PageTitle } from '../../components/layout/PageHeader'
 import { IconButton } from '../../components/ui/IconButton'
@@ -1599,14 +1599,22 @@ export function InboxView({
         setRetryCount(0)
         await loadConversation(convId)
       }
-      if (isResolved) {
-        setLocalResolved(false)
+      const wasComplete = isResolved || resolveConversationStatus(activeContact).isComplete
+      if (wasComplete || (activeContact?.done_tasks || 0) > 0) {
+        if (isResolved) setLocalResolved(false)
         if (activeContact) {
           activeContact.resolved = false
           activeContact.resolved_at = undefined
+          if ((activeContact.task_count || 0) > 0 && (activeContact.done_tasks || 0) > 0) {
+            activeContact.has_followup_activity = true
+          }
         }
       }
-      onContactUpdated?.()
+      if (wasComplete && contactTab === 'done' && onContactTabChange) {
+        onContactTabChange('discussion')
+      } else {
+        onContactUpdated?.()
+      }
     } catch (err: unknown) {
       const isStaleContinuation =
         (err instanceof ApiError && err.status === 409) ||

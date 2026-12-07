@@ -54,6 +54,7 @@ type ChatContact struct {
 	ResolutionObservedAt time.Time  `json:"resolution_observed_at"`
 	Resolved             bool       `json:"resolved"`
 	ResolvedAt           *time.Time `json:"resolved_at,omitempty"`
+	HasFollowupActivity  bool       `json:"has_followup_activity,omitempty"`
 	OnlySystemNotices    bool       `json:"only_system_notices,omitempty"`
 	ContactID            string     `json:"contact_id,omitempty"`
 	ProjectID            string     `json:"project_id,omitempty"`
@@ -184,14 +185,19 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			}
 		}
 	}
-	getRoomTaskCounts := func(ids ...string) (int, int, int, int, int, int, int) {
+	getRoomTaskSummary := func(ids ...string) taskCounts {
 		for _, id := range ids {
 			if c, ok := counts.Rooms[id]; ok {
-				return c.Total, c.Active, c.Queued, c.Done, c.Failed, c.Review, c.Canceled
+				return c
 			}
 		}
-		return 0, 0, 0, 0, 0, 0, 0
+		return taskCounts{}
 	}
+	getRoomTaskCounts := func(ids ...string) (int, int, int, int, int, int, int) {
+		c := getRoomTaskSummary(ids...)
+		return c.Total, c.Active, c.Queued, c.Done, c.Failed, c.Review, c.Canceled
+	}
+	latestTaskUpdatedAtByRoom := map[string]time.Time{}
 
 	var activeAgentsByID map[string]*db.Agent
 	var cuanAgent *db.Agent
@@ -260,6 +266,9 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				roomID = db.GenerateDeterministicUUID("agent", a.ID)
 			}
 			tc, at, qt, dt, ft, rt, ct := getRoomTaskCounts(roomID, "contact_"+a.ID, a.ID)
+			if summary := getRoomTaskSummary(roomID, "contact_"+a.ID, a.ID); !summary.LatestUpdatedAt.IsZero() {
+				latestTaskUpdatedAtByRoom[roomID] = summary.LatestUpdatedAt
+			}
 			projectID := ""
 			if rm, ok := roomsByID[roomID]; ok {
 				projectID = rm.ProjectID
@@ -323,6 +332,9 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 				}
 			}
 			tc, activeCnt, queuedCnt, doneCnt, failedCnt, reviewCnt, canceledCnt := getRoomTaskCounts(room.ID, "topic_"+room.ID, room.Topic)
+			if summary := getRoomTaskSummary(room.ID, "topic_"+room.ID, room.Topic); !summary.LatestUpdatedAt.IsZero() {
+				latestTaskUpdatedAtByRoom[room.ID] = summary.LatestUpdatedAt
+			}
 			contacts = append(contacts, ChatContact{ID: "topic_" + room.ID, ProjectID: room.ProjectID, ProjectName: projectNames[room.ProjectID], AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, ActorType: room.ActorType, ActorHandle: room.ActorHandle, CreatedByTaskID: room.CreatedByTaskID, UnreadCount: unread, LastMessage: attachmentPreview(last), LastMessageAt: at, UpdatedAt: at, HasMessages: true, MessageCount: 1, IsOnline: true, TaskCount: tc, ActiveTasks: activeCnt, QueuedTasks: queuedCnt, DoneTasks: doneCnt, FailedTasks: failedCnt, ReviewTasks: reviewCnt, CanceledTasks: canceledCnt})
 		}
 	}
@@ -405,6 +417,9 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			globalChatManager.RUnlock()
 
 			tc, at, qt, dt, ft, rt, ct := getRoomTaskCounts(sess.UUID, "cust_"+sess.UUID)
+			if summary := getRoomTaskSummary(sess.UUID, "cust_"+sess.UUID); !summary.LatestUpdatedAt.IsZero() {
+				latestTaskUpdatedAtByRoom[sess.UUID] = summary.LatestUpdatedAt
+			}
 			if !hasMessages && (tc > 0 || len(allMessages[sess.UUID]) >= 5) {
 				hasMessages = true
 			}
@@ -525,6 +540,9 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		} else {
 			contacts[i].Resolved = room.IsResolved(observed) && hasNoUnfinishedTasks
 		}
+		if !contacts[i].Resolved && hasNoUnfinishedTasks && contacts[i].DoneTasks > 0 {
+			contacts[i].HasFollowupActivity = hasPostTaskFollowupActivity(allMessages[contacts[i].ConversationID], latestTaskUpdatedAtByRoom[contacts[i].ConversationID])
+		}
 		if contacts[i].Resolved {
 			contacts[i].UnreadCount = 0
 		} else if preferences["conversation:"+contacts[i].ConversationID].Unread && contacts[i].UnreadCount == 0 {
@@ -583,7 +601,7 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			totalTasks = 0
 		}
 		hasTasks := totalTasks > 0
-		allTasksDone := hasTasks && c.DoneTasks >= totalTasks && totalTasks > 0
+		allTasksDone := hasTasks && c.DoneTasks >= totalTasks && totalTasks > 0 && !c.HasFollowupActivity
 		isWorking := c.ActiveTasks > 0
 		isQueued := !isWorking && !allTasksDone && c.QueuedTasks > 0
 		hasReview := c.ReviewTasks > 0
@@ -671,4 +689,28 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 		payload["filtered_project_id"] = filteredProjectID
 	}
 	respondJSON(w, http.StatusOK, payload)
+}
+
+// hasPostTaskFollowupActivity reports whether a room with completed tasks has
+// newer user/customer messages or an unexecuted cuan-approval proposal after
+// the latest task update, so follow-up feedback reopens a Done conversation.
+func hasPostTaskFollowupActivity(messages []db.ProjectMessage, latestTaskUpdatedAt time.Time) bool {
+	if latestTaskUpdatedAt.IsZero() {
+		return false
+	}
+	for _, m := range messages {
+		if internalInboxReviewInput(m) || isSystemLifecycleNotice(m) {
+			continue
+		}
+		if !m.CreatedAt.After(latestTaskUpdatedAt) {
+			continue
+		}
+		if m.AuthorType != "agent" && m.AuthorType != "system" {
+			return true
+		}
+		if strings.Contains(m.Content, "```cuan-approval") {
+			return true
+		}
+	}
+	return false
 }

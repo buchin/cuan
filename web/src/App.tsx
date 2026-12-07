@@ -203,7 +203,8 @@ function isContactEqual(a: ChatContact, b: ChatContact): boolean {
       a.canceled_tasks === b.canceled_tasks &&
       a.failed_tasks === b.failed_tasks &&
       a.active_substage === b.active_substage &&
-      a.resolved === b.resolved)
+      a.resolved === b.resolved &&
+      Boolean(a.has_followup_activity) === Boolean(b.has_followup_activity))
   )
 }
 
@@ -694,6 +695,17 @@ export function App() {
           c.name.toLowerCase() === subParam.toLowerCase(),
       )
       if (found) return found
+      if (
+        activeContact &&
+        (activeContact.conversation_id === subParam ||
+          activeContact.id === subParam ||
+          activeContact.id === 'contact_' + subParam ||
+          activeContact.id === 'topic_' + subParam ||
+          activeContact.id === 'cust_' + subParam ||
+          activeContact.name.toLowerCase() === subParam.toLowerCase())
+      ) {
+        return activeContact
+      }
       // Fallback placeholder contact derived from subParam so deep-links directly render chat and load messages
       return {
         id: subParam,
@@ -710,7 +722,7 @@ export function App() {
     return wide && rootSegment === 'inbox'
       ? contacts.find((c) => c.id === activeContact?.id) || contacts[0]
       : undefined
-  }, [subParam, rootSegment, contacts, wide, activeContact?.id])
+  }, [subParam, rootSegment, contacts, wide, activeContact])
 
   // Listen for service worker notification click navigation events
   useEffect(() => {

@@ -1844,3 +1844,43 @@ func TestAutoResolveKeepsUnansweredOwnerMessageWithTasks(t *testing.T) {
 		t.Fatal("an unanswered owner message must keep the conversation open")
 	}
 }
+
+// A room with old completed tasks that is waiting on an unapproved follow-up
+// cuan-approval proposal must not be auto-resolved.
+func TestAutoResolveKeepsPendingFollowupProposalWithTasks(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	taskStore := task.NewMemoryStore()
+	srv := &Server{taskSvc: task.NewService(taskStore, nil), projectStudioRepo: repo}
+
+	oldTime := time.Now().UTC().Add(-26 * time.Hour)
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_proposal", Title: "Followup proposal"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	proposal := &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     room.ID,
+		AuthorType: "agent",
+		AuthorID:   "agent_cuan",
+		AuthorName: "@cuan",
+		Content:    "Usulan lanjutan:\n```cuan-approval\n{\"title\":\"Tebalkan ikon hover\",\"description\":\"Pertebal stroke ikon.\",\"project_id\":\"default\"}\n```",
+		CreatedAt:  oldTime,
+		UpdatedAt:  oldTime,
+	}
+	if err := repo.CreateMessage(ctx, proposal); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskStore.CreateTask(ctx, &task.Task{ID: "task_proposal_old", ProjectID: "proj_proposal", SourceRoomID: room.ID, Title: "Old task", Status: task.TaskStatusDone, CreatedAt: oldTime.Add(-time.Hour), UpdatedAt: oldTime}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.autoResolveCompletedConversations(ctx)
+	got, err := repo.GetRoomByID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ResolvedAt != nil {
+		t.Fatal("a pending cuan-approval proposal must keep the conversation open")
+	}
+}
