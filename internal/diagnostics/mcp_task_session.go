@@ -26,6 +26,7 @@ func taskSessionReportSchema() map[string]any {
 	properties["state"] = map[string]any{"type": "string", "enum": []string{"progress", "review", "blocked", "done"}}
 	properties["result_kind"] = map[string]any{"type": "string", "enum": []string{"answer", "implementation"}}
 	properties["artifacts"] = map[string]any{"type": "array", "maxItems": 8, "items": map[string]any{"type": "string"}}
+	properties["deliverables"] = map[string]any{"type": "array", "maxItems": 30, "items": map[string]any{"type": "string"}}
 	properties["dod_checklist"] = map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}, "completed": map[string]any{"type": "boolean"}, "evidence": map[string]any{"type": "string"}}, "additionalProperties": false}}
 	return map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
 }
@@ -44,6 +45,7 @@ type taskSessionReport struct {
 	State        string   `json:"state"`
 	ResultKind   string   `json:"result_kind"`
 	Artifacts    []string `json:"artifacts"`
+	Deliverables []string `json:"deliverables"`
 	Checklist    []struct {
 		ID        string `json:"id"`
 		Text      string `json:"text"`
@@ -86,6 +88,9 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 		}
 		if len(report.Artifacts) > 8 {
 			return nil, errors.New("at most eight workspace-relative artifacts may be attached")
+		}
+		if len(report.Deliverables) > 30 {
+			return nil, errors.New("at most thirty deliverables may be listed")
 		}
 		// Reuse the CLI transport, validation and redirect policy. The private file
 		// holds only this report, never the session capability, and is always removed.

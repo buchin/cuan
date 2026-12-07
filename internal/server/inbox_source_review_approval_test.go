@@ -102,7 +102,7 @@ func TestNativeSourceReviewRequiresBoundIndependentEvidence(t *testing.T) {
 		must(s.projectSvc.Store().UpdateProject(ctx, p))
 		t.Cleanup(func() { p.Metadata = oldMetadata; _ = s.projectSvc.Store().UpdateProject(ctx, p) })
 		correction := inboxReviewEvaluation{Decision: "revise", SourceReview: "revise", RequestedOutcome: "unfinished", RemainingWork: "implementation", Finding: "Independent counterexample reproduces incorrect warm reuse", Revision: "Repair manifest invalidation and retain the ignored-output guard", ManagerAction: "continue", ManagerReason: "Independent verifier reproduced source defects"}
-		if got := s.requirePublicationReview(ctx, d, correction); got != correction {
+		if got := s.requirePublicationReview(ctx, d, correction); !got.Equal(correction) {
 			t.Fatalf("source defect diverted into publication inspection: %+v", got)
 		}
 		unbound := *d
@@ -110,7 +110,7 @@ func TestNativeSourceReviewRequiresBoundIndependentEvidence(t *testing.T) {
 		if source, _ := s.verifiedSupplementalSource(ctx, &unbound); source != nil {
 			t.Fatal("changed scope retained verifier proof")
 		}
-		if got := s.requirePublicationReview(ctx, &unbound, correction); got == correction {
+		if got := s.requirePublicationReview(ctx, &unbound, correction); got.Equal(correction) {
 			t.Fatal("unbound model source verdict bypassed publication reconciliation")
 		}
 	})
@@ -222,7 +222,7 @@ func TestNativeSourceReviewRequiresBoundIndependentEvidence(t *testing.T) {
 		if normalized.RemainingWork != "implementation" || !strings.HasPrefix(normalized.Revision, "Native publication reconciliation: native source integration finding:") {
 			t.Fatalf("PM implementation decision fell back to repeated verification: %+v", normalized)
 		}
-		if twice := s.requirePublicationReview(ctx, d, normalized); twice != normalized {
+		if twice := s.requirePublicationReview(ctx, d, normalized); !twice.Equal(normalized) {
 			t.Fatal("native normalization changed the saved correction on reapplication")
 		}
 		// Publication observation may persist new native connection evidence.

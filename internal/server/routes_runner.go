@@ -140,6 +140,9 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 					respondJSONError(w, http.StatusServiceUnavailable, "Inspection snapshot could not be verified")
 					return
 				}
+				if resp.Task != nil && resp.Task.ProjectID == "" {
+					resp.Task.ProjectID = detail.ProjectID
+				}
 				if recipeErr := s.bindRunnerVisualRecipe(r.Context(), resp, path, claimRevision); recipeErr != nil {
 					_, _ = s.runnerSvc.Complete(r.Context(), resp.Attempt.ID, runner.CompleteAttemptRequest{RunnerID: req.RunnerID, Status: task.AttemptStatusFailed, ExitCode: 1, ErrorMessage: "Registered visual recipe could not be bound; no model execution was started"})
 					respondJSONError(w, http.StatusServiceUnavailable, "Visual verification recipe unavailable")

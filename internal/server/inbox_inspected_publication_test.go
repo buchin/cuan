@@ -98,7 +98,7 @@ func TestInspectedUnpublishedSourceReturnsPublicationToDeveloper(t *testing.T) {
 			if diagnostic == nil || diagnostic.Code != "separate_developer_reconciliation_required" || !diagnostic.SourceCorrectionAllowed || diagnostic.SourceContained == nil || *diagnostic.SourceContained {
 				t.Fatal("missing native inspection handoff diagnostic", diagnostic)
 			}
-			if again := s.requirePublicationReview(ctx, d, got); again != got {
+			if again := s.requirePublicationReview(ctx, d, got); !again.Equal(got) {
 				t.Fatal("publication normalization changed its saved continuation")
 			}
 			// Exercise the persisted review and actual separate developer launch.

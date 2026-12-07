@@ -437,3 +437,18 @@ test('16. Unified status priority follows active -> queued -> review -> failed -
   ])
   assert.equal(pickedQueued?.id, 't-queued')
 })
+
+test('17. conversationPreview strips Indonesian task details link from completion message', () => {
+  const doneContact = {
+    id: 'room-links',
+    conversation_id: 'room-links',
+    name: 'Publish Post Update Cuan x Tebar',
+    task_count: 1,
+    done_tasks: 1,
+  }
+  const msg = 'Pekerjaan **Publish Post** telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nSemua 5 URL post berhasil diterbitkan.\n\n[Lihat rincian pekerjaan](/tasks/task_123)'
+  assert.equal(
+    conversationPreview(msg, doneContact, tId),
+    'Semua 5 URL post berhasil diterbitkan.',
+  )
+})

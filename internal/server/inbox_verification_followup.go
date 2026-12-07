@@ -37,7 +37,7 @@ func (s *Server) verificationAdmission(ctx context.Context, q db.InboxRequest, d
 	}
 	// Require the exact saved assessment, never text inferred from a chat promise.
 	saved, ok := reviewAssessment(d, q.RequestID)
-	if !ok || saved != assessment || d.CommitSHA == "" {
+	if !ok || !saved.Equal(assessment) || d.CommitSHA == "" {
 		return nil, nil, nil, "The current source verification assessment is unavailable."
 	}
 	sourceDetail := d
@@ -129,8 +129,7 @@ func (s *Server) startVerificationFollowup(ctx context.Context, q db.InboxReques
 		proof = *recovery
 	}
 	visualEvidence := "Use CUAN_TASK_ARTIFACTS_DIR for verification output and attach session:PATH artifacts when required."
-	gap := strings.ToLower(assessment.Revision)
-	if s.verificationFollowupRequiresBrowserVisual(ctx, d, assessment.Revision) || strings.Contains(gap, "screenshot") || strings.Contains(gap, "visual inspection") || strings.Contains(gap, "tangkapan layar") {
+	if s.verificationFollowupRequiresBrowserVisual(ctx, d, assessment.Revision) {
 		visualEvidence = "Use CUAN_TASK_ARTIFACTS_DIR for output and attach session:mobile.png, session:desktop.png and the actual inspection report. Use the installed native browser tool. Never use generated images, image-generation tools or HTML mockups as application screenshot evidence."
 	}
 	raw, _ := json.Marshal(proof)

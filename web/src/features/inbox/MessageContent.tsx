@@ -107,6 +107,9 @@ export const MessageContent = memo(function MessageContent({
     effectiveBody.startsWith('Pekerjaan sedang menunggu untuk dimulai.')
 
   const shouldRenderBody = effectiveBody && !(isBoilerplateLaunch && hasTaskAction)
+  const isStructuredCompletionBody =
+    effectiveBody.includes('```cuan-details') ||
+    /(?:^|\n)#{1,6}\s*(?:Ringkasan Hasil|Result Summary)\b/i.test(effectiveBody)
 
   return (
     <>
@@ -136,6 +139,7 @@ export const MessageContent = memo(function MessageContent({
           >
             <CollapsibleChatText
               content={effectiveBody}
+              maxLines={isStructuredCompletionBody ? 36 : undefined}
               hideTaskCard={shouldHideTaskCard}
               onTaskClick={onTaskClick}
               isCustomerRoom={isCustomerRoom}

@@ -537,46 +537,50 @@ func parseNullSeparatedPaths(raw []byte) []string {
 	return paths
 }
 
-// ChangedFilesForInspection resolves the files changed by the inspected task
-// commit(s) inside an exact-commit snapshot without mutating git state.
+func (c *Client) commitOwnChangedFiles(ctx context.Context, root, commit string) ([]string, error) {
+	raw, err := c.snapshotGit(ctx, root, "rev-list", "--parents", "-n", "1", commit)
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Fields(string(raw))
+	args := []string{"diff-tree", "--root", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames", "-r", "--name-only", "-z"}
+	if len(parts) > 2 {
+		// Merge commits produce empty output in diff-tree unless -m is passed.
+		args = append(args, "-m")
+	}
+	args = append(args, commit)
+	out, diffErr := c.snapshotGit(ctx, root, args...)
+	if diffErr != nil {
+		return nil, diffErr
+	}
+	return parseNullSeparatedPaths(out), nil
+}
+
+// ChangedFilesForInspection returns the file paths changed by the inspected
+// task commit (sourceCommit) itself inside an exact-commit snapshot without
+// mutating git state. Inspecting sourceCommit directly keeps the delta
+// accurate across fast-forward releases (sourceCommit == targetCommit) and
+// merge releases (targetCommit moved ahead), instead of diffing source..target.
 func (c *Client) ChangedFilesForInspection(parent context.Context, root, sourceCommit, targetCommit string) ([]string, error) {
-	if root == "" || !HasGitDir(root) || !snapshotObjectID.MatchString(targetCommit) {
-		return nil, nil
+	if root == "" || !HasGitDir(root) || !snapshotObjectID.MatchString(sourceCommit) || !snapshotObjectID.MatchString(targetCommit) {
+		return nil, ErrVerificationCommitUnavailable
 	}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", targetCommit+"^{commit}"); err != nil {
 		return nil, ErrVerificationCommitUnavailable
 	}
-	if !snapshotObjectID.MatchString(sourceCommit) {
-		return nil, nil
-	}
 	if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", sourceCommit+"^{commit}"); err != nil {
-		return nil, nil
+		return nil, ErrVerificationCommitUnavailable
 	}
 	if _, err := c.snapshotGit(ctx, root, "merge-base", "--is-ancestor", sourceCommit, targetCommit); err != nil {
-		return nil, nil
-	}
-	// The inspection delta is exactly source..target. Walking parents from the
-	// target and diffing the last parent that still contains the source returns
-	// the source commit's own changes (one step too far), so a UI change after a
-	// backend commit would be missed while a backend change after a UI commit
-	// would still bind the visual recipe. Diffing the two commits directly is
-	// also safe when the source is a root commit: only the actual delta is
-	// emitted instead of the whole root tree, so the inspection budget is not
-	// exhausted by unrelated files.
-	if sourceCommit == targetCommit {
-		return nil, nil
-	}
-	out, err := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", sourceCommit, targetCommit, "--")
-	if err != nil {
 		return nil, err
 	}
-	return parseNullSeparatedPaths(out), nil
+	return c.commitOwnChangedFiles(ctx, root, sourceCommit)
 }
 
 // ChangedFilesForCommit returns files changed by commit relative to baseBranch
-// (if reachable in root) or its first parent.
+// (if commit is not yet contained on baseBranch) or commit's own parent delta.
 func (c *Client) ChangedFilesForCommit(parent context.Context, root, baseBranch, commit string) ([]string, error) {
 	if root == "" || !HasGitDir(root) || !snapshotObjectID.MatchString(commit) {
 		return nil, nil
@@ -587,36 +591,33 @@ func (c *Client) ChangedFilesForCommit(parent context.Context, root, baseBranch,
 		return nil, ErrVerificationCommitUnavailable
 	}
 	if baseBranch != "" && !strings.HasPrefix(baseBranch, "-") {
-		for _, ref := range []string{"refs/remotes/origin/" + baseBranch, "refs/heads/" + baseBranch} {
+		refs := []string{"refs/remotes/origin/" + baseBranch, "refs/heads/" + baseBranch}
+		alreadyOnBase := false
+		for _, ref := range refs {
 			if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", ref+"^{commit}"); err != nil {
 				continue
 			}
-			if mb, err := c.snapshotGit(ctx, root, "merge-base", ref, commit); err == nil {
-				base := strings.TrimSpace(string(mb))
-				if snapshotObjectID.MatchString(base) && base != commit {
-					out, diffErr := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, commit)
-					if diffErr == nil {
-						return parseNullSeparatedPaths(out), nil
+			if _, err := c.snapshotGit(ctx, root, "merge-base", "--is-ancestor", commit, ref); err == nil {
+				alreadyOnBase = true
+				break
+			}
+		}
+		if !alreadyOnBase {
+			for _, ref := range refs {
+				if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", ref+"^{commit}"); err != nil {
+					continue
+				}
+				if mb, err := c.snapshotGit(ctx, root, "merge-base", ref, commit); err == nil {
+					base := strings.TrimSpace(string(mb))
+					if snapshotObjectID.MatchString(base) && base != commit {
+						out, diffErr := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, commit)
+						if diffErr == nil {
+							return parseNullSeparatedPaths(out), nil
+						}
 					}
 				}
 			}
 		}
 	}
-	raw, err := c.snapshotGit(ctx, root, "rev-list", "--parents", "-n", "1", commit)
-	if err != nil {
-		return nil, err
-	}
-	parts := strings.Fields(string(raw))
-	if len(parts) < 2 {
-		out, diffErr := c.snapshotGit(ctx, root, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-z", commit)
-		if diffErr != nil {
-			return nil, diffErr
-		}
-		return parseNullSeparatedPaths(out), nil
-	}
-	out, diffErr := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", parts[1], commit)
-	if diffErr != nil {
-		return nil, diffErr
-	}
-	return parseNullSeparatedPaths(out), nil
+	return c.commitOwnChangedFiles(ctx, root, commit)
 }

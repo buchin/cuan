@@ -74,11 +74,11 @@ func TestTaskSessionMCPUsesOnlyBoundCapability(t *testing.T) {
 			if item["id"] != "criterion" || item["completed"] != false || item["evidence"] != "" {
 				t.Fatal("template inherited success", template)
 			}
-			report := map[string]any{"state": "review", "summary": "Actual result", "complete_note": "Observed checks", "artifacts": []string{"output.md"}, "dod_checklist": []any{map[string]any{"id": "criterion", "text": "Original criterion", "completed": true, "evidence": "Observed output"}}}
+			report := map[string]any{"state": "review", "summary": "Actual result", "complete_note": "Observed checks", "deliverables": []string{"Threads: https://threads.com/p/1"}, "artifacts": []string{"output.md"}, "dod_checklist": []any{map[string]any{"id": "criterion", "text": "Original criterion", "completed": true, "evidence": "Observed output"}}}
 			if _, err := callTaskSessionTool("report_current_task", report); err != nil {
 				t.Fatal(err)
 			}
-			if payload["state"] != "review" || payload["summary"] != "Actual result" || payload["dod_checklist"] == nil || payload["artifacts"] == nil {
+			if payload["state"] != "review" || payload["summary"] != "Actual result" || payload["dod_checklist"] == nil || payload["artifacts"] == nil || payload["deliverables"] == nil {
 				t.Fatalf("report lost evidence: %+v", payload)
 			}
 			if _, err := callTaskSessionTool("push_current_task", nil); err != nil {

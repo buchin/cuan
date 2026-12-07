@@ -105,70 +105,54 @@ func VisualVerificationForAttempt(activities []*TaskActivity, taskID, attemptID,
 	return nil
 }
 
-// IsFrontendUIChangedFile classifies whether a repository path touches frontend/UI
-// code or visual verification tooling, excluding documentation and backend files.
-func IsFrontendUIChangedFile(path string) bool {
-	clean := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(path)), "./")
-	if clean == "" {
+// IsFrontendUIChangedFile reports whether a changed file can affect the rendered
+// product UI and therefore requires browser-visual verification. It is a narrow,
+// deterministic classifier over repo paths (not task text). Backend/Go, docs,
+// tests, and workflow-only changes stay out; web UI source and its build/runtime
+// config stay in.
+func IsFrontendUIChangedFile(name string) bool {
+	name = strings.TrimSpace(strings.ReplaceAll(name, "\\", "/"))
+	name = strings.TrimPrefix(name, "./")
+	if name == "" || strings.HasPrefix(name, "../") || filepath.IsAbs(name) {
 		return false
 	}
-	lower := strings.ToLower(clean)
-	if strings.HasSuffix(lower, ".md") || strings.HasSuffix(lower, ".txt") {
+	switch name {
+	case "web/package.json", "web/package-lock.json", "web/pnpm-lock.yaml", "web/yarn.lock",
+		"web/index.html", "web/vite.config.ts", "web/vite.config.js", "web/tailwind.config.js", "web/tailwind.config.ts",
+		"web/postcss.config.js", "web/postcss.config.cjs", "web/tsconfig.json", "web/tsconfig.app.json":
+		return true
+	}
+	if !strings.HasPrefix(name, "web/") {
 		return false
 	}
-	if clean == VisualVerificationScript {
+	// Tests/fixtures/scripts under web do not render product UI by themselves.
+	if strings.Contains(name, "/tests/") || strings.Contains(name, "/__tests__/") || strings.Contains(name, "/scripts/") || strings.Contains(name, "/fixtures/") {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".ts", ".tsx", ".js", ".jsx", ".css", ".scss", ".sass", ".less", ".html", ".svg":
 		return true
+	default:
+		return false
 	}
-	for _, prefix := range []string{
-		"web/src/",
-		"web/scripts/",
-		"web/public/",
-		"frontend/src/",
-		"frontend/app/",
-		"frontend/pages/",
-		"frontend/components/",
-		"client/src/",
-		"resources/views/",
-		"resources/js/",
-		"resources/css/",
-		"src/components/",
-		"src/pages/",
-		"src/views/",
-		"app/views/",
-	} {
-		if strings.HasPrefix(lower, prefix) {
-			return true
+}
+
+// FrontendUIChangedFiles returns the deduplicated subset of paths that touch frontend/UI.
+func FrontendUIChangedFiles(paths []string) []string {
+	out := make([]string, 0, len(paths))
+	seen := map[string]bool{}
+	for _, name := range paths {
+		name = strings.TrimPrefix(strings.TrimSpace(strings.ReplaceAll(name, "\\", "/")), "./")
+		if name == "" || seen[name] || !IsFrontendUIChangedFile(name) {
+			continue
 		}
+		seen[name] = true
+		out = append(out, name)
 	}
-	switch lower {
-	case "web/index.html", "web/vite.config.ts", "web/tailwind.config.js", "web/tailwind.config.ts":
-		return true
-	}
-	for _, ext := range []string{".tsx", ".jsx", ".css", ".scss", ".sass", ".less", ".html", ".htm", ".vue", ".svelte", ".astro", ".blade.php", ".ejs", ".hbs", ".pug", ".twig"} {
-		if strings.HasSuffix(lower, ext) {
-			return true
-		}
-	}
-	return false
+	return out
 }
 
 // HasFrontendUIChanges reports whether any changed repository path touches frontend/UI.
 func HasFrontendUIChanges(paths []string) bool {
-	for _, p := range paths {
-		if IsFrontendUIChangedFile(p) {
-			return true
-		}
-	}
-	return false
-}
-
-// FrontendUIChangedFiles returns the subset of paths that touch frontend/UI.
-func FrontendUIChangedFiles(paths []string) []string {
-	var out []string
-	for _, p := range paths {
-		if IsFrontendUIChangedFile(p) {
-			out = append(out, filepath.ToSlash(strings.TrimSpace(p)))
-		}
-	}
-	return out
+	return len(FrontendUIChangedFiles(paths)) > 0
 }

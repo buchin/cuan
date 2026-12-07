@@ -197,7 +197,7 @@ func TestPublicationContextDistinguishesMissingConnectionFromFailedObservation(t
 			if missingPublicationConnection(want) && !observed.Verified && (decision.Decision != "blocked" || decision.ManagerAction != "wait" || !strings.Contains(decision.ManagerReason, missingPublicationConnectionGuidance)) {
 				t.Fatal("specific prerequisite lost")
 			}
-			if s.requirePublicationReview(ctx, d, decision) != decision {
+			if !s.requirePublicationReview(ctx, d, decision).Equal(decision) {
 				t.Fatal("guard duplicated revision")
 			}
 		})

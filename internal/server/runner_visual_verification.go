@@ -109,18 +109,19 @@ func (s *Server) bindRunnerVisualRecipe(ctx context.Context, claim *runner.Claim
 	if executionpolicy.ExcludesVisualCapture(scope) || visualCaptureProhibited.MatchString(scope) || browserAutomationProhibited.MatchString(scope) {
 		return nil
 	}
-	changedFiles, diffErr := cuangit.NewClient().ChangedFilesForInspection(ctx, snapshot, claim.LiveInspection.SourceCommit, claim.LiveInspection.TargetCommit)
-	if diffErr == nil && len(changedFiles) > 0 {
-		frontendFiles := task.FrontendUIChangedFiles(changedFiles)
+	// A screenshot attachment / visual keyword means the model may need to READ
+	// an image (RequiresVision). It must NOT by itself force browser-capture
+	// verification for a backend-only task. Bind the capture recipe only when the
+	// inspected source commit actually changes frontend UI files. When no commit
+	// delta is available (e.g. un-committed source or synthetic test fixture),
+	// fall back to original UI capture scope rather than input attachments.
+	if changed, ok := s.inspectionChangedFiles(ctx, claim, snapshot); ok {
+		frontendFiles := task.FrontendUIChangedFiles(changed)
 		if len(frontendFiles) == 0 {
-			// Pure backend/non-UI changes never run UI capture scripts, even when
-			// the original request included an image attachment or visual keywords.
 			return nil
 		}
 		claim.VisualChangedFiles = frontendFiles
 	} else if !hasOriginalVisualCaptureScope(claim.Task) {
-		// Without committed UI changes, an input attachment (RequiresVision) alone
-		// must not trigger scripts/verify-ui.sh unless UI verification is requested.
 		return nil
 	}
 	recipe, err := runner.VisualRecipeAt(snapshot, claim.LiveInspection.TargetCommit)
@@ -133,6 +134,31 @@ func (s *Server) bindRunnerVisualRecipe(ctx context.Context, claim *runner.Claim
 		claim.VisualRecipe = recipe
 	}
 	return err
+}
+
+func (s *Server) inspectionChangedFiles(ctx context.Context, claim *runner.ClaimTaskResponse, snapshot string) ([]string, bool) {
+	if claim == nil || claim.LiveInspection == nil {
+		return nil, false
+	}
+	source := strings.TrimSpace(claim.LiveInspection.SourceCommit)
+	if source == "" {
+		return nil, false
+	}
+	if strings.TrimSpace(snapshot) != "" {
+		if changed, err := cuangit.NewClient().ChangedFilesForInspection(ctx, snapshot, source, claim.LiveInspection.TargetCommit); err == nil && len(changed) > 0 {
+			return changed, true
+		}
+	}
+	// CurrentOutcomeInspection prepares a bounded depth-2 snapshot from
+	// SnapshotSourceCommit() (TargetCommit/PreviousCommit), which omits SourceCommit
+	// when TargetCommit moved ahead or SourceCommit lives on an unmerged branch.
+	// Resolve SourceCommit's own delta from the project repository cache.
+	if s.projectSvc != nil && claim.Task != nil && strings.TrimSpace(claim.Task.ProjectID) != "" {
+		if changed, err := s.projectSvc.ChangedFilesForCommit(ctx, claim.Task.ProjectID, source); err == nil && len(changed) > 0 {
+			return changed, true
+		}
+	}
+	return nil, false
 }
 
 var originalVisualScope = regexp.MustCompile(`(?i)\b(?:ui|ux|frontend|front-end|layout|typography|styling|antarmuka|tampilan|desain|visual)\b|\.(?:tsx|jsx|css)\b`)
