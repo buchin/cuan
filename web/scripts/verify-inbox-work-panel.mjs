@@ -389,7 +389,7 @@ try{
    }
    else if(pathname==='/api/v1/tasks/work'){
     if(page.url().includes('/sessions/')&&sessionLoading){sessionLoading=false;await new Promise(resolve=>{releaseSession=resolve})}
-    data=sessionStatus==='running'?fixtureTask:{...fixtureTask,status:'review',latest_attempt:{...attempt,status:'succeeded',finished_at:now},attempts:[{...attempt,status:'succeeded',finished_at:now}]}
+    data=workTaskOverride?{...fixtureTask,...workTaskOverride,attempts:[{...attempt,...(workTaskOverride.latest_attempt||{})}]}:(sessionStatus==='running'?fixtureTask:{...fixtureTask,status:'review',latest_attempt:{...attempt,status:'succeeded',finished_at:now},attempts:[{...attempt,status:'succeeded',finished_at:now}]})
    }
    else if(pathname==='/api/v1/tasks/task-review'){
     data={
@@ -1247,6 +1247,36 @@ try{
   })
   await page.waitForTimeout(600)
   await page.screenshot({path:path.join(output,`terminal-dropped-${width}.png`)})
+  // Verify completed task terminal: blurred backdrop + centered summary modal + no reconnect banner or composer
+  sessionStatus='succeeded'
+  workTaskOverride={
+    ...baseTask,
+    status:'done',
+    summary:'Perubahan berhasil diterapkan dan semua pengujian terkait lulus bersih.',
+    completed_at:now,
+    latest_attempt:{...attempt,status:'succeeded',finished_at:now},
+  }
+  const completionModal=panel.getByTestId('terminal-completion-modal')
+  await completionModal.waitFor({state:'visible',timeout:9000})
+  assert.equal(await panel.locator('[data-terminal-blurred="true"]').count(),1,`Completed terminal output must be blurred behind modal (${width}px)`)
+  assert.ok((await panel.getByTestId('terminal-completion-summary').textContent())?.includes('Perubahan berhasil diterapkan'),`Completion modal must show clean summary (${width}px)`)
+  assert.equal(await panel.getByText('Menyambungkan ulang',{exact:false}).count(),0,`Reconnect banner must not appear when session ended (${width}px)`)
+  assert.equal(await panel.getByPlaceholder('Ketik perintah atau input...').count(),0,`Terminal composer must be hidden when session ended (${width}px)`)
+  await page.screenshot({path:path.join(output,`terminal-completed-${width}.png`)})
+  await panel.getByTestId('terminal-completion-view-logs').click()
+  await completionModal.waitFor({state:'detached',timeout:5000})
+  assert.equal(await panel.locator('[data-terminal-blurred="true"]').count(),0,`Terminal output must unblur when viewing logs (${width}px)`)
+  await panel.getByTestId('terminal-reopen-summary').waitFor({state:'visible',timeout:5000})
+  assert.equal(await panel.getByText('Menyambungkan ulang',{exact:false}).count(),0,`Reconnect banner must stay hidden in log view (${width}px)`)
+  assert.equal(await panel.getByPlaceholder('Ketik perintah atau input...').count(),0,`Terminal composer must stay hidden in log view (${width}px)`)
+  await page.waitForTimeout(250)
+  await page.screenshot({path:path.join(output,`terminal-completed-logs-${width}.png`)})
+  await panel.getByTestId('terminal-reopen-summary').click()
+  await completionModal.waitFor({state:'visible',timeout:5000})
+  await panel.getByTestId('terminal-completion-back').click()
+  await panel.waitFor({state:'detached',timeout:5000})
+  workTaskOverride=null
+  sessionStatus='running'
   // Exercise the actual session component across the state transition which
   // exposes conditional hook errors. No Owner credentials or backend writes.
   await page.goto(new URL('/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
