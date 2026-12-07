@@ -10,19 +10,30 @@ import (
 	"time"
 )
 
+// InboxChatRemoteConnector summarizes a connected external MCP connector
+// permitted for the current chat agent so MCP initialize instructions can
+// advertise connector ownership to lazy-MCP clients without network overhead.
+type InboxChatRemoteConnector struct {
+	AppID   string   `json:"app_id"`
+	AppName string   `json:"app_name"`
+	SkillID string   `json:"skill_id,omitempty"`
+	Tools   []string `json:"tools,omitempty"`
+}
+
 // InboxChatSession holds per-turn, owner-authenticated and workspace-scoped
 // context for running the full Cuan MCP server inside an isolated chat turn.
 type InboxChatSession struct {
-	OwnerID          string    `json:"owner_id"`
-	AgentID          string    `json:"agent_id,omitempty"`
-	RoomID           string    `json:"room_id"`
-	RequestID        string    `json:"request_id"`
-	ProjectID        string    `json:"project_id,omitempty"`
-	Workspace        string    `json:"workspace,omitempty"`
-	CurrentContactID string    `json:"current_contact_id,omitempty"`
-	APIURL           string    `json:"api_url"`
-	AuthToken        string    `json:"auth_token"`
-	ObservedAt       time.Time `json:"observed_at"`
+	OwnerID          string                     `json:"owner_id"`
+	AgentID          string                     `json:"agent_id,omitempty"`
+	RoomID           string                     `json:"room_id"`
+	RequestID        string                     `json:"request_id"`
+	ProjectID        string                     `json:"project_id,omitempty"`
+	Workspace        string                     `json:"workspace,omitempty"`
+	CurrentContactID string                     `json:"current_contact_id,omitempty"`
+	RemoteConnectors []InboxChatRemoteConnector `json:"remote_connectors,omitempty"`
+	APIURL           string                     `json:"api_url"`
+	AuthToken        string                     `json:"auth_token"`
+	ObservedAt       time.Time                  `json:"observed_at"`
 }
 
 // RunInboxChatMCP runs the full Cuan MCP toolset pinned to a per-turn
@@ -69,7 +80,66 @@ func RunInboxChatMCP(path string, in io.Reader, out, errOut io.Writer) int {
 	})
 }
 
+func buildInboxChatMCPInstructions(connectors []InboxChatRemoteConnector) string {
+	if len(connectors) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Connected external MCP connectors available on cuan-inspect for this agent:\n")
+	for _, c := range connectors {
+		if strings.TrimSpace(c.AppName) == "" && strings.TrimSpace(c.AppID) == "" {
+			continue
+		}
+		b.WriteString("- ")
+		if c.AppName != "" {
+			b.WriteString(c.AppName)
+		} else {
+			b.WriteString(c.AppID)
+		}
+		if c.AppID != "" {
+			b.WriteString(" (app_id: " + c.AppID)
+			if c.SkillID != "" {
+				b.WriteString(", skill_id: " + c.SkillID)
+			}
+			b.WriteString(")")
+		}
+		if len(c.Tools) > 0 {
+			limit := len(c.Tools)
+			if limit > 60 {
+				limit = 60
+			}
+			b.WriteString(": " + strings.Join(c.Tools[:limit], ", "))
+			if len(c.Tools) > limit {
+				b.WriteString(fmt.Sprintf(", ... (+%d more)", len(c.Tools)-limit))
+			}
+		}
+		b.WriteByte('\n')
+	}
+	b.WriteString("Load and invoke these cuan-inspect tools directly when requested for the corresponding external connector.")
+	return b.String()
+}
+
 func (session InboxChatSession) handle(req jsonRPCRequest, out io.Writer) {
+	if req.Method == "initialize" && len(session.RemoteConnectors) > 0 {
+		if instructions := buildInboxChatMCPInstructions(session.RemoteConnectors); instructions != "" {
+			sendResponse(out, jsonRPCResponse{
+				JSONRPC: "2.0",
+				ID:      req.ID,
+				Result: map[string]any{
+					"protocolVersion": "2024-11-05",
+					"capabilities": map[string]any{
+						"tools": map[string]any{},
+					},
+					"serverInfo": map[string]any{
+						"name":    "cuan-platform-mcp",
+						"version": "1.1.0",
+					},
+					"instructions": instructions,
+				},
+			})
+			return
+		}
+	}
 	if req.Method != "tools/call" {
 		handleMCPRequest(req, out)
 		return

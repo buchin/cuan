@@ -372,21 +372,19 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 	if agentID == "" {
 		agentID = "agent_cuan"
 	}
-	permittedSet := make(map[string]bool)
-	for _, t := range s.MCPRegistry().ListRemoteMCPToolsForAgent(agentID) {
-		permittedSet[t.Name] = true
+	remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgent(agentID)
+	toolsByApp := make(map[string][]mcp.ToolDefinition)
+	for _, t := range remoteTools {
+		toolsByApp[t.AppID] = append(toolsByApp[t.AppID], t)
 	}
 
 	var b strings.Builder
 	b.WriteString("\n## Connected External MCP Services\n")
+	remainingToolBudget := 8000
 	for _, c := range custom {
 		skillID := "skill_" + c.id
-		allowedCount := 0
-		for _, toolName := range c.tools {
-			if permittedSet[toolName] {
-				allowedCount++
-			}
-		}
+		permittedTools := toolsByApp[c.id]
+		allowedCount := len(permittedTools)
 		access := "enabled_for_current_agent"
 		if c.status != "connected" {
 			access = "unavailable_" + c.status
@@ -395,6 +393,37 @@ func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) s
 		}
 		b.WriteString(fmt.Sprintf("- %s (app_id: %s, skill_id: %s, status: %s, access: %s, transport: %s, url: %s, tools: %d)\n",
 			c.name, c.id, skillID, c.status, access, c.transport, c.baseURL, len(c.tools)))
+		if access == "enabled_for_current_agent" && len(permittedTools) > 0 && remainingToolBudget > 0 {
+			perAppBudget := 3500
+			if remainingToolBudget < perAppBudget {
+				perAppBudget = remainingToolBudget
+			}
+			var toolLabels []string
+			used := 0
+			omitted := 0
+			for i, t := range permittedTools {
+				label := t.Name
+				if t.RemoteName != "" && t.RemoteName != t.Name {
+					label = t.Name + " (" + t.RemoteName + ")"
+				}
+				addedLen := len(label)
+				if i > 0 {
+					addedLen += 2
+				}
+				if used+addedLen > perAppBudget && len(toolLabels) > 0 {
+					omitted = len(permittedTools) - i
+					break
+				}
+				toolLabels = append(toolLabels, label)
+				used += addedLen
+			}
+			remainingToolBudget -= used
+			line := "  cuan-inspect tools: " + strings.Join(toolLabels, ", ")
+			if omitted > 0 {
+				line += fmt.Sprintf(", ... (+%d more on cuan-inspect)", omitted)
+			}
+			b.WriteString(line + "\n")
+		}
 		if c.errMsg != "" {
 			b.WriteString(fmt.Sprintf("  error: %s\n", truncateProjectText(c.errMsg, 200)))
 		}

@@ -59,6 +59,9 @@ type ToolDefinition struct {
 	Name        string                 `json:"name"`
 	Description string                 `json:"description"`
 	InputSchema map[string]interface{} `json:"input_schema,omitempty"`
+	AppID       string                 `json:"app_id,omitempty"`
+	AppName     string                 `json:"app_name,omitempty"`
+	RemoteName  string                 `json:"remote_name,omitempty"`
 }
 
 // ToolCallRequest is the payload sent to execute a remote tool.

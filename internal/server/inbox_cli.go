@@ -265,9 +265,12 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				}
 				remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgent(chatAgentID)
 				if len(remoteTools) > 0 {
-					allowedRemoteTools = make(map[string]bool, len(remoteTools))
+					allowedRemoteTools = make(map[string]bool, len(remoteTools)*2)
 					for _, rt := range remoteTools {
 						allowedRemoteTools[rt.Name] = true
+						if rt.RemoteName != "" {
+							allowedRemoteTools[rt.RemoteName] = true
+						}
 					}
 				}
 			}
@@ -330,7 +333,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	}
 	if coordinator {
 		if chatSession != "" {
-			system += "\nCuan workspace MCP tools are available on cuan-inspect for this authenticated session (including list_inbox_conversations, get_inbox_messages, list_tasks, get_task, list_projects, get_project, list_contacts, get_contact, plus any external/remote MCP connector tools permitted for this agent). Use them when you need live Cuan state or external MCP actions beyond the injected snapshot; get_contact accepts current for the contact bound to this conversation. Never ask for an Owner API token or attempt to configure a global Cuan connection.\n"
+			system += "\nCuan workspace MCP tools are available on cuan-inspect for this authenticated session (including list_inbox_conversations, get_inbox_messages, list_tasks, get_task, list_projects, get_project, list_contacts, get_contact, plus all permitted external/remote MCP connector tools listed under Connected External MCP Services, e.g. <connector>__<tool>). Use them directly via cuan-inspect when you need live Cuan state or external MCP actions beyond the injected snapshot; get_contact accepts current for the contact bound to this conversation. Never claim a connected & enabled external MCP tool is unavailable without checking cuan-inspect, and never ask for an Owner API token or attempt to configure a global Cuan connection.\n"
 		} else if !reconcileRetry && !directCoordinator && !formatRepair {
 			system += "\nCuan platform state is supplied by the backend in this request context. Account/workspace MCP servers are unavailable in chat. Use the supplied task/room/project evidence and validated coordinator actions; never ask for an Owner API token or attempt to configure a global Cuan connection. Missing snapshot evidence is uncertainty, not proof of absence.\n"
 		}

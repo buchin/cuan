@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -306,5 +307,135 @@ func TestRegisterRemoteMCP_UniqueIDAndActiveTools(t *testing.T) {
 	}
 	if tools := reg.ListRemoteMCPTools(); len(tools) != 0 {
 		t.Fatalf("expected 0 active remote tools after disconnect, got %+v", tools)
+	}
+}
+
+func TestRemoteMCP_ConnectorIdentityNamespacingAndCollisionIsolation(t *testing.T) {
+	ctx := context.Background()
+	var srv1Calls, srv2Calls []string
+	newConnectorSrv := func(calls *[]string, tag string, toolDefs []ToolDefinition) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/mcp/tools" && r.Method == http.MethodGet {
+				_ = json.NewEncoder(w).Encode(map[string]any{"tools": toolDefs})
+				return
+			}
+			if r.URL.Path == "/mcp/tools/call" && r.Method == http.MethodPost {
+				var req struct {
+					Name string `json:"name"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				*calls = append(*calls, req.Name)
+				_ = json.NewEncoder(w).Encode(ToolCallResponse{
+					Content: []ToolContent{{Type: "text", Text: tag + ":" + req.Name}},
+				})
+				return
+			}
+			http.NotFound(w, r)
+		}))
+	}
+
+	tebarSrv := newConnectorSrv(&srv1Calls, "tebar", []ToolDefinition{
+		{Name: "list_accounts", Description: "List social accounts"},
+		{Name: "create_post", Description: "Publish a social post"},
+		{Name: "list_apps", Description: "List connector apps"},
+		{Name: "tebar_ping", Description: "Ping Tebar"},
+	})
+	defer tebarSrv.Close()
+
+	bufferSrv := newConnectorSrv(&srv2Calls, "buffer", []ToolDefinition{
+		{Name: "list_accounts", Description: "List Buffer accounts"},
+		{Name: "create_post", Description: "Publish Buffer post"},
+	})
+	defer bufferSrv.Close()
+
+	reg := NewRegistry()
+	reg.SetAllowPrivateRemoteMCP(true)
+
+	if _, _, err := reg.RegisterRemoteMCP(ctx, ServerConfig{
+		ID:        "tebar-http",
+		Name:      "Tebar",
+		BaseURL:   tebarSrv.URL,
+		Transport: TransportHTTP,
+	}); err != nil {
+		t.Fatalf("RegisterRemoteMCP(tebar-http) failed: %v", err)
+	}
+	if _, _, err := reg.RegisterRemoteMCP(ctx, ServerConfig{
+		ID:        "buffer-http",
+		Name:      "Buffer",
+		BaseURL:   bufferSrv.URL,
+		Transport: TransportHTTP,
+	}); err != nil {
+		t.Fatalf("RegisterRemoteMCP(buffer-http) failed: %v", err)
+	}
+
+	tools := reg.ListRemoteMCPToolsForAgent("agent_cuan")
+	byName := make(map[string]ToolDefinition, len(tools))
+	for _, tool := range tools {
+		byName[tool.Name] = tool
+	}
+
+	for _, want := range []string{"tebar__list_accounts", "tebar__create_post", "tebar__list_apps", "tebar_ping", "buffer__list_accounts", "buffer__create_post"} {
+		if _, ok := byName[want]; !ok {
+			t.Fatalf("expected exposed remote tool %q, got %+v", want, tools)
+		}
+	}
+	if got := byName["tebar__create_post"]; got.AppID != "tebar-http" || got.AppName != "Tebar" || got.RemoteName != "create_post" || !strings.Contains(got.Description, "[Tebar (tebar-http)") {
+		t.Fatalf("unexpected attribution metadata for tebar__create_post: %+v", got)
+	}
+	if got := byName["tebar_ping"]; got.AppID != "tebar-http" || got.RemoteName != "tebar_ping" || !strings.Contains(got.Description, "[Tebar (tebar-http)]") {
+		t.Fatalf("unexpected attribution metadata for tebar_ping: %+v", got)
+	}
+
+	// Built-in list_apps must NOT be clobbered by Tebar's remote list_apps.
+	builtInAppsResp, err := reg.ExecuteTool(ctx, "list_apps", map[string]any{})
+	if err != nil || len(builtInAppsResp.Content) == 0 || !strings.Contains(builtInAppsResp.Content[0].Text, "google_sheets") {
+		t.Fatalf("built-in list_apps clobbered by remote connector: resp=%+v err=%v", builtInAppsResp, err)
+	}
+
+	// Qualified execution routes cleanly to the right connector using raw tool name.
+	tebarResp, err := reg.ExecuteRemoteMCPToolForAgent(ctx, "agent_cuan", "tebar__create_post", map[string]any{"text": "hi"})
+	if err != nil || len(tebarResp.Content) == 0 || tebarResp.Content[0].Text != "tebar:create_post" {
+		t.Fatalf("tebar__create_post failed: resp=%+v err=%v", tebarResp, err)
+	}
+	bufferResp, err := reg.ExecuteRemoteMCPToolForAgent(ctx, "agent_cuan", "buffer__create_post", map[string]any{"text": "hi"})
+	if err != nil || len(bufferResp.Content) == 0 || bufferResp.Content[0].Text != "buffer:create_post" {
+		t.Fatalf("buffer__create_post failed: resp=%+v err=%v", bufferResp, err)
+	}
+	remoteAppsResp, err := reg.ExecuteRemoteMCPToolForAgent(ctx, "agent_cuan", "tebar__list_apps", map[string]any{})
+	if err != nil || len(remoteAppsResp.Content) == 0 || remoteAppsResp.Content[0].Text != "tebar:list_apps" {
+		t.Fatalf("tebar__list_apps failed: resp=%+v err=%v", remoteAppsResp, err)
+	}
+
+	// Ambiguous raw name across two connected connectors must fail clearly with qualified candidates.
+	if _, err := reg.ExecuteRemoteMCPToolForAgent(ctx, "agent_cuan", "create_post", map[string]any{}); err == nil || !strings.Contains(err.Error(), "tebar__create_post") || !strings.Contains(err.Error(), "buffer__create_post") {
+		t.Fatalf("expected ambiguity error with qualified names, got: %v", err)
+	}
+
+	// Unregistering Buffer makes raw create_post unambiguous and keeps built-in list_apps intact.
+	if err := reg.UnregisterRemoteMCP(ctx, "buffer-http"); err != nil {
+		t.Fatalf("UnregisterRemoteMCP(buffer-http) failed: %v", err)
+	}
+	rawResp, err := reg.ExecuteRemoteMCPToolForAgent(ctx, "agent_cuan", "create_post", map[string]any{})
+	if err != nil || len(rawResp.Content) == 0 || rawResp.Content[0].Text != "tebar:create_post" {
+		t.Fatalf("expected unambiguous raw create_post to execute on Tebar: resp=%+v err=%v", rawResp, err)
+	}
+
+	// Permission denial applies to both qualified and raw names.
+	if err := reg.ToggleAgentSkill("agent_cc", "skill_tebar-http", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tebar__create_post", "create_post"} {
+		if _, err := reg.ExecuteRemoteMCPToolForAgent(ctx, "agent_cc", name, map[string]any{}); !errors.Is(err, ErrPermissionDenied) {
+			t.Fatalf("expected ErrPermissionDenied for agent_cc calling %q, got: %v", name, err)
+		}
+	}
+
+	// Unregistering Tebar must not delete built-in list_apps.
+	if err := reg.UnregisterRemoteMCP(ctx, "tebar-http"); err != nil {
+		t.Fatalf("UnregisterRemoteMCP(tebar-http) failed: %v", err)
+	}
+	builtInAfter, err := reg.ExecuteTool(ctx, "list_apps", map[string]any{})
+	if err != nil || !strings.Contains(builtInAfter.Content[0].Text, "google_sheets") {
+		t.Fatalf("built-in list_apps removed after UnregisterRemoteMCP: resp=%+v err=%v", builtInAfter, err)
 	}
 }
