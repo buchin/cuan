@@ -104,3 +104,50 @@ func VisualVerificationForAttempt(activities []*TaskActivity, taskID, attemptID,
 	}
 	return nil
 }
+
+// IsFrontendUIChangedFile reports whether a changed file can affect the rendered
+// product UI and therefore requires browser-visual verification. It is a narrow,
+// deterministic classifier over repo paths (not task text). Backend/Go, docs,
+// tests, and workflow-only changes stay out; web UI source and its build/runtime
+// config stay in. When in doubt callers should fall back to the existing binding.
+func IsFrontendUIChangedFile(name string) bool {
+	name = strings.TrimSpace(strings.ReplaceAll(name, "\\", "/"))
+	name = strings.TrimPrefix(name, "./")
+	if name == "" || strings.HasPrefix(name, "../") || filepath.IsAbs(name) {
+		return false
+	}
+	switch name {
+	case "web/package.json", "web/package-lock.json", "web/pnpm-lock.yaml", "web/yarn.lock",
+		"web/index.html", "web/vite.config.ts", "web/vite.config.js", "web/tailwind.config.js", "web/tailwind.config.ts",
+		"web/postcss.config.js", "web/postcss.config.cjs", "web/tsconfig.json", "web/tsconfig.app.json":
+		return true
+	}
+	if !strings.HasPrefix(name, "web/") {
+		return false
+	}
+	// Tests/fixtures/scripts under web do not render product UI by themselves.
+	if strings.Contains(name, "/tests/") || strings.Contains(name, "/__tests__/") || strings.Contains(name, "/scripts/") || strings.Contains(name, "/fixtures/") {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".ts", ".tsx", ".js", ".jsx", ".css", ".scss", ".sass", ".less", ".html", ".svg":
+		return true
+	default:
+		return false
+	}
+}
+
+func FrontendUIChangedFiles(paths []string) []string {
+	out := make([]string, 0, len(paths))
+	seen := map[string]bool{}
+	for _, name := range paths {
+		name = strings.TrimSpace(strings.ReplaceAll(name, "\\", "/"))
+		if name == "" || seen[name] || !IsFrontendUIChangedFile(name) {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
