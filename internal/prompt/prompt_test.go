@@ -75,8 +75,8 @@ func TestBuildRunnerPrompt(t *testing.T) {
 	if !strings.Contains(result, "=== MANDATORY REPOSITORY GUIDANCE (AGENTS.md) ===") {
 		t.Errorf("expected result to contain AGENTS.md banner")
 	}
-	if !strings.Contains(result, "=== AGENTIC SCRUM RULES FOR DEVELOPMENT TEAM (§1–§13) ===") {
-		t.Errorf("expected result to contain Scrum Rules banner")
+	if strings.Contains(result, "=== AGENTIC SCRUM RULES FOR DEVELOPMENT TEAM (§1–§13) ===") {
+		t.Errorf("did not expect runner prompt to inject coordinator Scrum Rules banner")
 	}
 
 	// Test idempotency: calling again should not duplicate banner

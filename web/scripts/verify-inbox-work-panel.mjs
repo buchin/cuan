@@ -294,6 +294,34 @@ try{
   ]
   page.on('pageerror',error=>errors.push(error.stack || error.message))
   page.on('console',message=>{if(message.type()==='error')console.log(message.text())})
+  const conversationSnapshotFor=(reqId,activeRequests=[])=>{
+   if(reqId==='c-qa-isolated'){
+    return {messages:[
+     message('qa-msg-1','Halo @cuan, uji percakapan terisolasi.',{room_id:'c-qa-isolated',sender_type:'visitor',author_type:'user',author_id:'task_qa:work',author_name:'@qa',actor_type:'task_session',actor_handle:'@qa',source_task_id:'work',is_internal:false}),
+     message('qa-reply-1','Halo @qa, room uji terisolasi aktif dan siap diuji.',{room_id:'c-qa-isolated',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
+    ],tasks:[],requests:[]}
+   }
+   if(reqId==='c-pub-held'){
+    return {messages:[
+     message('pub-held-approved','Approved: Perbaiki Akses Skema MCP cuan-inspect & Diagnostik Sesi Inbox Chat',{room_id:'c-pub-held',sender_type:'operator',author_type:'user',author_id:'operator_user',author_name:'You',is_internal:false}),
+     message('pub-held-reply','Perbaikan akses skema MCP cuan-inspect pada mode sandbox serta pencatatan diagnostik sesi inbox chat sudah lolos pemeriksaan kode dan pengujian, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi.',{room_id:'c-pub-held',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
+    ],tasks:[{
+     id:'task-pub-held',
+     title:'Perbaiki Akses Skema MCP cuan-inspect & Diagnostik Sesi Inbox Chat',
+     status:'review',
+     publication_status:'held',
+     priority:'normal',
+     project_id:'project',
+     project_name:'cuan',
+     source_room_id:'c-pub-held',
+     source_message_id:'pub-held-approved',
+     created_at:now,
+     updated_at:now,
+     summary:'Perbaikan lolos uji, menunggu penayangan ke produksi.'
+    }],requests:[]}
+   }
+   return {messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,requests:activeRequests}
+  }
   await page.route('**/api/**',async route=>{
    const pathname=new URL(route.request().url()).pathname
    if(!pathname.startsWith('/api/'))return route.continue()
@@ -356,32 +384,8 @@ try{
      const reqId=match?match[1]:null
      const matchedContact=reqId?(contactsList.find(c=>c.id===reqId||c.conversation_id===reqId)||contact):contact
      const activeRequests=reqId==='c-agent'?[{request_id:'req-typing-dots',message_id:'source',agent_id:'agent_cuan',state:'running',created_at:now,started_at:now,steps:[]}]:[]
-     if(reqId==='c-qa-isolated'){
-       data={messages:[
-         message('qa-msg-1','Halo @cuan, uji percakapan terisolasi.',{room_id:'c-qa-isolated',sender_type:'visitor',author_type:'user',author_id:'task_qa:work',author_name:'@qa',actor_type:'task_session',actor_handle:'@qa',source_task_id:'work',is_internal:false}),
-         message('qa-reply-1','Halo @qa, room uji terisolasi aktif dan siap diuji.',{room_id:'c-qa-isolated',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
-       ],tasks:[],contact:matchedContact,requests:[]}
-     }else if(reqId==='c-pub-held'){
-       data={messages:[
-         message('pub-held-approved','Approved: Perbaiki Akses Skema MCP cuan-inspect & Diagnostik Sesi Inbox Chat',{room_id:'c-pub-held',sender_type:'operator',author_type:'user',author_id:'operator_user',author_name:'You',is_internal:false}),
-         message('pub-held-reply','Perbaikan akses skema MCP cuan-inspect pada mode sandbox serta pencatatan diagnostik sesi inbox chat sudah lolos pemeriksaan kode dan pengujian, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi.',{room_id:'c-pub-held',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
-       ],tasks:[{
-         id:'task-pub-held',
-         title:'Perbaiki Akses Skema MCP cuan-inspect & Diagnostik Sesi Inbox Chat',
-         status:'review',
-         publication_status:'held',
-         priority:'normal',
-         project_id:'project',
-         project_name:'cuan',
-         source_room_id:'c-pub-held',
-         source_message_id:'pub-held-approved',
-         created_at:now,
-         updated_at:now,
-         summary:'Perbaikan lolos uji, menunggu penayangan ke produksi.'
-       }],contact:matchedContact,requests:[]}
-     }else{
-       data={messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,contact:matchedContact,requests:activeRequests}
-     }
+     const convSnap=conversationSnapshotFor(reqId,activeRequests)
+     data={messages:convSnap.messages,tasks:convSnap.tasks,contact:matchedContact,requests:convSnap.requests}
    }
    else if(pathname==='/api/v1/tasks/work'){
     if(page.url().includes('/sessions/')&&sessionLoading){sessionLoading=false;await new Promise(resolve=>{releaseSession=resolve})}
@@ -465,7 +469,8 @@ try{
     const sseMatch=pathname.match(/\/conversations\/([^/]+)\//)
     const sseConvId=sseMatch?sseMatch[1]:null
     const sseRequests=sseConvId==='c-agent'?[{request_id:'req-typing-dots',message_id:'source',agent_id:'agent_cuan',state:'running',created_at:now,started_at:now,steps:[]}]:[]
-    const snap={messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,requests:sseRequests,system_notices:[{id:'system-notice-1',message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',created_at:now}]}
+    const convSnap=conversationSnapshotFor(sseConvId,sseRequests)
+    const snap={messages:convSnap.messages,tasks:convSnap.tasks,requests:convSnap.requests,system_notices:[{id:'system-notice-1',message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',created_at:now}]}
     return route.fulfill({status:200,contentType:'text/event-stream',body:`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`})
    }
    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)})

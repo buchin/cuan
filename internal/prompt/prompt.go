@@ -89,14 +89,12 @@ func GetCoordinatorPromptAdditions(dirs ...string) string {
 	return GetReviewPromptAdditions(dirs...)
 }
 
-// GetRunnerPromptAdditions formats the combined AGENTS.md guidance and Scrum Rules
-// specifically structured for the Runner Agent (acting as Development Team).
+// GetRunnerPromptAdditions formats the repository AGENTS.md guidance and
+// autonomous ownership contract for the Runner Agent without coordinator Scrum rules.
 func GetRunnerPromptAdditions(dirs ...string) string {
 	var sb strings.Builder
 	sb.WriteString("\n\n=== MANDATORY REPOSITORY GUIDANCE (AGENTS.md) ===\n")
 	sb.WriteString(GetAgentsGuidance(dirs...))
-	sb.WriteString("\n\n=== AGENTIC SCRUM RULES FOR DEVELOPMENT TEAM (§1–§13) ===\n")
-	sb.WriteString(GetScrumRules())
 	sb.WriteString("\n\n" + AutonomousOwnership)
 	return sb.String()
 }

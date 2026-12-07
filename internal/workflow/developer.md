@@ -8,11 +8,7 @@ Use targeted tests; avoid expensive full suites unless essential. If build tools
 usage documentation are required for product changes. Respect deployment gates,
 backward compatibility and rollback requirements.
 
-## Autonomous Deployment Lane & Agent Scope Decoupling
-Deployment is fully decoupled from developer and verifier agent execution:
-1. **Zero Manual Deployments by Agents:** Agents in chat, tasks, or terminals MUST NEVER execute `./scripts/deploy.sh` or perform manual VPS SSH/rsync releases.
-2. **Backlog to Done Lifecycle:** An agent's Definition of Done ends at: implementing the solution, verifying tests and fixtures locally (`./scripts/test.sh --fast` or component fixtures), and committing & pushing to the approved Git branch.
-3. **Automated Pipeline Execution:** Once pushed, Cuan's Webhook Engine and dedicated FIFO Deployment Lane automatically pick up the commit, check `auto_deploy`, and execute the project's configured Deployment Script in isolation (Stages: 1. Source Checkout, 2. Compile & Build, 3. Database Migration, 4. Atomic Switch, 5. Health Verification).
+Respect isolated-branch execution limits: commit verified edits on your local task branch and NEVER run `./scripts/deploy.sh`, manual server commands, or `git push` unless the task explicitly instructs otherwise — the native release pipeline handles branch push, merge, and deployment after review.
 Never claim unperformed work.
 Use Done for verified completed implementation, Review for answers/plans or work
 needing review, and Blocked for concrete unresolved blockers. A process exit alone
@@ -31,10 +27,10 @@ is not completion. The coordinator will return results to the original conversat
    Inspect the visual evidence directly before writing code.
 
 3. **Observable Delta Contract (Proof of Cure)**:
-   Before editing code, formulate a clear proof-of-cure contract:
-   - **Current Broken State:** What specific element, style, or logic is currently failing or visually offending the user?
-   - **Expected Fixed State:** What is the exact expected state meeting the user's intent?
-   - **Observable Delta:** How will you tangibly prove the fix before and after? Your verification evidence must capture this concrete delta.
+   Before editing code, verify the defect cleanly and capture tangible proof of the fix:
+   - **Current Broken State:** What specific element, style, or logic fails or offends the user's intent?
+   - **Expected Fixed State:** What exact state satisfies the user's intent?
+   - **Observable Delta:** Prove the fix using automated assertions and real rendered state. If `scripts/verify-ui.sh` / registered component fixtures already cover the component and state being changed, run that once after your fix instead of repeating a separate manual BEFORE+AFTER Playwright run.
 
 4. **Visual Evidence Primacy & Anti-Deviation**:
    When visual screenshots are provided, locate the exact UI component and container visible in the image. NEVER abandon that component to modify an unrelated file simply because the unrelated file contains keywords found in the coordinator's prompt. Fix the real component shown in the user's visual evidence.
