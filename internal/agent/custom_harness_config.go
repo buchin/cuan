@@ -228,6 +228,66 @@ func OpenCodeConfigPath(homeDir string) string {
 	return filepath.Join(strings.TrimSpace(homeDir), ".config", "opencode", "opencode.json")
 }
 
+// openCodeCLIConfigEnv is the variable OpenCode deep-merges over its cli.json,
+// which owns terminal UI preferences such as tabs. Provider settings live in
+// opencode.json; a top-level "tabs" key there is ignored.
+const openCodeCLIConfigEnv = "OPENCODE_CLI_CONFIG_CONTENT"
+
+// OpenCodeSingleSessionEnv turns off OpenCode's session tab strip for the one
+// process Cuan is about to launch.
+//
+// Cuan's terminal pane is a single conversation and Cuan is already the outer
+// session manager. OpenCode enables tabs by default unless it detects an
+// embedded harness, so every Cuan launch restored the sessions persisted under
+// the project directory in tabs.json and the strip grew on each relaunch. A
+// process-scoped override fixes the launch path without changing what a user
+// sees when they run the CLI by hand, and session history stays reachable
+// through OpenCode's own session picker.
+func OpenCodeSingleSessionEnv(env []string) []string {
+	existing := ""
+	for _, entry := range env {
+		if name, value, ok := strings.Cut(entry, "="); ok && name == openCodeCLIConfigEnv {
+			existing = value
+		}
+	}
+
+	cfg := map[string]any{}
+	if strings.TrimSpace(existing) != "" {
+		parsed := map[string]any{}
+		if err := json.Unmarshal([]byte(existing), &parsed); err != nil {
+			// The value belongs to the user; replacing something we cannot parse
+			// would silently drop their settings. OpenCode reports the error.
+			return env
+		}
+		if parsed != nil {
+			cfg = parsed
+		}
+	}
+
+	tabs, _ := cfg["tabs"].(map[string]any)
+	if tabs == nil {
+		tabs = map[string]any{}
+	}
+	// "mode" is canonical; a leftover "enabled" would contradict it.
+	delete(tabs, "enabled")
+	tabs["mode"] = "off"
+	cfg["tabs"] = tabs
+
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return env
+	}
+
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		if name, _, ok := strings.Cut(entry, "="); ok && name == openCodeCLIConfigEnv {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return append(out, openCodeCLIConfigEnv+"="+string(raw))
+}
+
 // EnsureOpenCodeCustomConfig writes OpenCode's JSON config so the CLI talks to
 // the user's own OpenAI-compatible endpoint instead of a hardcoded provider.
 // XDG_CONFIG_HOME is redirected by AntigravityProfileEnvironment, so the file

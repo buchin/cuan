@@ -420,6 +420,17 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		return ""
 	}
 
+	// resolveOpenCodeArgs launches the CLI in single-session mode: Cuan's pane is
+	// one conversation, so OpenCode must not restore its own per-directory tabs.
+	resolveOpenCodeArgs := func(bin string) (string, []string, []string) {
+		var positional []string
+		if workDir != "" {
+			positional = append(positional, workDir)
+		}
+		env = agent.OpenCodeSingleSessionEnv(env)
+		return resolveAgentArgs(bin, positional...)
+	}
+
 	// 1. If explicit harness requested, try it first
 	switch requestedHarness {
 	case "claude", "anthropic":
@@ -438,12 +449,8 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		// OpenCode v2 takes an optional positional directory and rejects
 		// --add-dir/--model, so the workspace is passed positionally and the
 		// model is fixed by the generated opencode.json at launch.
-		var positional []string
-		if workDir != "" {
-			positional = append(positional, workDir)
-		}
 		if bin := findBinary("opencode"); bin != "" {
-			return resolveAgentArgs(bin, positional...)
+			return resolveOpenCodeArgs(bin)
 		}
 	case "commandcode":
 		if bin := findBinary("commandcode"); bin != "" {
@@ -460,11 +467,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		return resolveHomeAndArgs(agyBin, []string{"--dangerously-skip-permissions"}, true, true)
 	}
 	if bin := findBinary("opencode"); bin != "" {
-		var positional []string
-		if workDir != "" {
-			positional = append(positional, workDir)
-		}
-		return resolveAgentArgs(bin, positional...)
+		return resolveOpenCodeArgs(bin)
 	}
 	if bin := findBinary("commandcode"); bin != "" {
 		return resolveHomeAndArgs(bin, []string{"--yolo"}, true, true)

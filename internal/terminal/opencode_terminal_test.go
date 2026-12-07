@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -96,5 +97,39 @@ func TestResolveProjectTerminalExecutableDefaultsToAgY(t *testing.T) {
 	}
 	if args[0] != "--dangerously-skip-permissions" {
 		t.Fatalf("default harness is no longer agy: %v", args)
+	}
+}
+
+// Every Cuan launch used to restore OpenCode's own tab strip for the project
+// directory, so old sessions piled up as tabs in a pane Cuan already manages.
+// The launch must carry a single-session CLI override.
+func TestResolveProjectTerminalExecutableOpenCodeDisablesSessionTabs(t *testing.T) {
+	bin := t.TempDir()
+	writeFakeCLI(t, bin, "opencode")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	_, _, env := ResolveProjectTerminalExecutable(t.TempDir(), "", []string{
+		"CUAN_AGENT_HARNESS=opencode",
+	})
+
+	value := ""
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "OPENCODE_CLI_CONFIG_CONTENT=") {
+			value = strings.TrimPrefix(entry, "OPENCODE_CLI_CONFIG_CONTENT=")
+		}
+	}
+	if value == "" {
+		t.Fatalf("opencode launch did not carry %s, so it would restore its tab strip: %v", "OPENCODE_CLI_CONFIG_CONTENT", env)
+	}
+	var cfg struct {
+		Tabs struct {
+			Mode string `json:"mode"`
+		} `json:"tabs"`
+	}
+	if err := json.Unmarshal([]byte(value), &cfg); err != nil {
+		t.Fatalf("override is not valid JSON %q: %v", value, err)
+	}
+	if cfg.Tabs.Mode != "off" {
+		t.Fatalf("tabs.mode = %q, want off", cfg.Tabs.Mode)
 	}
 }
