@@ -1075,31 +1075,7 @@ func CancelLegacyAntigravityAuthSession(id string) bool {
 
 // BindProviderAccount makes the private CLI profile exclusive to one agent/connection.
 func BindProviderAccount(owner, id, agentID, connectionID string) error {
-	accountProfileMu.Lock()
-	defer accountProfileMu.Unlock()
-	a, err := GetProviderAccount(owner, id)
-	if err != nil {
-		return err
-	}
-	if a.Legacy {
-		return errors.New("Complete agent sign-in first")
-	}
-	// A CommandCode brain is created before its CLI sign-in finishes: the connect
-	// call binds the brain, then the browser login writes the credential into its
-	// HOME. Requiring the credential here refused the binding and the signed-in
-	// brain never reached the pool. Every other brain still proves its sign-in.
-	if !a.CredentialsPresent && !strings.EqualFold(a.Provider, ProviderCommandCode) {
-		return errors.New("Complete agent sign-in first")
-	}
-	if agentID == "" || !strings.HasPrefix(connectionID, "conn_profile_") {
-		return errors.New("Invalid agent connection")
-	}
-	if a.ConnectionID != "" && (a.ConnectionID != connectionID || a.AgentID != agentID) {
-		return errors.New("This connection is already used by another agent")
-	}
-	a.AgentID = agentID
-	a.ConnectionID = connectionID
-	return saveProviderAccount(a)
+	return bindProviderAccountConnection(owner, id, agentID, connectionID, "")
 }
 func UnbindProviderAccount(owner, id, agentID, connectionID string) {
 	accountProfileMu.Lock()

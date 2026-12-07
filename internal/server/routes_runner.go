@@ -101,9 +101,23 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		// its own runtime contract.
 		if assigned := strings.TrimSpace(resp.Task.AssignedAgent); assigned != "" {
 			if a, err := s.agentRepo.GetAgentByID(r.Context(), assigned); err == nil && a != nil {
-				resp.AssignedHarness = db.NormalizeHarness(a.Harness, a.Provider)
+				// The public @cuan identity is explicitly a pool and must span
+				// the owner's connected brains, so it pins no harness. A
+				// dedicated agent does: its task must never be executed by
+				// another harness just because that brain happened to be free.
+				if a.ID != db.AgentIDCuan {
+					resp.AssignedHarness = assignedHarnessFor(a)
+				}
 				if acc, _ := agent.ProviderAccountForConnection(resp.OwnerID, a.ID, a.ConnectionID); acc != nil {
 					resp.AssignedAccountID = acc.ID
+				} else if a.ID != db.AgentIDCuan {
+					// An account materialised after the connection was created
+					// (for example a saved OpenCode API key) is still unbound.
+					// Resolve it here so the claim carries a real brain instead
+					// of silently leasing an unrelated one.
+					if bound, bindErr := agent.EnsureAgentBrainBinding(resp.OwnerID, a.ID, a.ConnectionID, resp.AssignedHarness); bindErr == nil && bound != nil {
+						resp.AssignedAccountID = bound.ID
+					}
 				}
 			}
 		}
@@ -446,4 +460,24 @@ func (s *Server) handleReconcileLeases(w http.ResponseWriter, r *http.Request) {
 		"interrupted_count": len(interrupted),
 		"attempts":          interrupted,
 	})
+}
+
+// assignedHarnessFor answers which CLI must run this agent's tasks. The brain
+// routing table is the single source of truth: a provider alias like "xai" must
+// resolve to the "grok" harness, because putting the raw alias in the claim
+// filtered out every usable brain and reported capacity full.
+func assignedHarnessFor(a *db.Agent) string {
+	if a == nil {
+		return ""
+	}
+	for _, name := range []string{a.Harness, a.Provider} {
+		if h := agent.HarnessForProvider(name); h != "" {
+			return h
+		}
+	}
+	if strings.TrimSpace(a.Harness) == "" && strings.TrimSpace(a.Provider) == "" {
+		// No runtime recorded: do not invent an Antigravity pin.
+		return ""
+	}
+	return db.NormalizeHarness(a.Harness, a.Provider)
 }

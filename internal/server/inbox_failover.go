@@ -653,21 +653,7 @@ func brainHandlesTurnItself(provider string) bool {
 // named provider means this launcher has no harness for that brain, and the
 // route must never be handed to another CLI that does not own its credentials.
 func routeLaunchHarness(provider string) string {
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "agy", "antigravity", "google", "gemini", "cuan":
-		return "agy"
-	case "anthropic", "claude":
-		return "claude"
-	case "openai", "codex":
-		return "codex"
-	case "grok", "xai":
-		return "grok"
-	case "opencode":
-		return agent.HarnessOpenCode
-	case "commandcode", "command_code":
-		return "commandcode"
-	}
-	return ""
+	return agent.HarnessForProvider(provider)
 }
 
 // poolRunnable reports whether a brain can serve a turn at all. A quota-limited

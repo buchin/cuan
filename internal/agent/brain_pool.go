@@ -24,6 +24,38 @@ func LeaseHealthyBrainForTask(owner string, excluded map[string]bool, requiresVi
 	return leaseHealthyBrain(owner, excluded, TryLeaseProviderAccountForTask, requiresVision...)
 }
 
+// LeaseHealthyBrainForTaskOnHarness leases only brains the given CLI harness can
+// run. A task assigned to an agent has a runtime contract: when its own brain is
+// cooling down, another account of the same harness is a valid fallback, while a
+// brain from a different harness is not. Without this filter the only options
+// were "run on the wrong harness" or "report capacity full", and the runner
+// chose the wrong harness silently.
+func LeaseHealthyBrainForTaskOnHarness(owner, harness string, excluded map[string]bool, requiresVision ...bool) (string, *ProviderAccount, func(), error) {
+	want := strings.ToLower(strings.TrimSpace(harness))
+	if want == "" {
+		return LeaseHealthyBrainForTask(owner, excluded, requiresVision...)
+	}
+	if owner == "" {
+		return "", nil, nil, ErrBrainCapacity
+	}
+	all, err := ListProviderAccounts(owner)
+	if err != nil {
+		return "", nil, nil, ErrBrainCapacity
+	}
+	profiles := make([]*ProviderAccount, 0, len(all))
+	for _, p := range all {
+		if HarnessForProvider(p.Provider) == want {
+			profiles = append(profiles, p)
+		}
+	}
+	sort.Slice(profiles, func(i, j int) bool { return profiles[i].ID < profiles[j].ID })
+	if len(profiles) == 0 {
+		return "", nil, nil, ErrBrainCapacity
+	}
+	start := int(brainCursor.Add(1)-1) % len(profiles)
+	return leaseHealthyBrainWithStart(owner, profiles, start, excluded, TryLeaseProviderAccountForTask, requiresVision...)
+}
+
 // LeaseSpecificBrain leases a specific provider account if it exists and is healthy.
 func LeaseSpecificBrain(owner, accountID string) (string, *ProviderAccount, func(), error) {
 	if owner == "" || accountID == "" {

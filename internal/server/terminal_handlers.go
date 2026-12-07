@@ -1749,6 +1749,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 	payload.Binary = expectedBinary
 	selectedModel := ""
 	selectedAccountID := ""
+	selectedBaseURL := ""
 	var selected *inboxAccountRoute
 	routeNote := ""
 	routeRelease := func() {}
@@ -1778,6 +1779,31 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 							}
 						}
 						break
+					}
+				}
+			}
+		}
+	}
+	// A dedicated CLI agent runs on the brain bound to it, inside that brain's
+	// private HOME. Falling through to the service profile let an OpenCode task
+	// run on the host's ambient sign-in (or with an empty config path), ignoring
+	// the brain the owner connected. The binding is the source of truth; this
+	// launch path must read it just like the runner's claim does.
+	if ownerID != "" && registeredAgent.ID != db.AgentIDCuan && selected == nil {
+		switch expectedBinary {
+		case "claude", "codex", "grok", agent.HarnessOpenCode:
+			if brain, bErr := agent.ProviderAccountForConnection(ownerID, registeredAgent.ID, registeredAgent.ConnectionID); bErr == nil && brain != nil && !brain.Legacy && brain.CredentialsPresent {
+				if home, hErr := agent.ProviderAccountHome(ownerID, brain.ID); hErr == nil && home != "" {
+					profileHome = home
+					selectedModel = brain.ExecutionModelID()
+					selectedAccountID = brain.ID
+					selectedBaseURL = brain.BaseURL
+					selected = &inboxAccountRoute{
+						accountID: brain.ID,
+						home:      home,
+						model:     selectedModel,
+						provider:  brain.Provider,
+						primary:   true,
 					}
 				}
 			}
@@ -1972,6 +1998,23 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 					if k, err := s.AIProviderStore().GetDecryptedAPIKey("xai"); err == nil && k != "" {
 						harnessCustomKey = k
 					}
+				}
+			}
+		}
+		// The selected brain's own key/endpoint wins over the per-provider store:
+		// a provider may own several brains, and only one can live in the store.
+		if selectedAccountID != "" {
+			if brain, bErr := agent.GetProviderAccount(ownerID, selectedAccountID); bErr == nil && brain != nil {
+				if brain.EncryptedAPIKey != "" {
+					if key, dErr := agent.DecryptCredential(brain.EncryptedAPIKey); dErr == nil && key != "" {
+						harnessCustomKey = key
+						if expectedBinary == "commandcode" {
+							commandCodeKey = key
+						}
+					}
+				}
+				if strings.TrimSpace(brain.BaseURL) != "" {
+					selectedBaseURL = brain.BaseURL
 				}
 			}
 		}
@@ -2327,6 +2370,9 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			harnessModel := selectedModel
 			if harnessModel == "" || harnessModel == "default" {
 				harnessModel = cfg.DefaultModel
+			}
+			if strings.TrimSpace(selectedBaseURL) != "" {
+				baseURL = selectedBaseURL
 			}
 			customEnv := agent.HarnessCustomEnv(expectedBinary, harnessCustomKey, baseURL, harnessModel, profileHome, 128000)
 			reportEnv = append(reportEnv, customEnv...)

@@ -1247,6 +1247,15 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		}
 		if isCLIHarness && existing.ConnectionID != "" {
 			if conn, err := s.agentRepo.GetConnectionByID(r.Context(), existing.ConnectionID); err == nil && conn.UserID == ownerID {
+				// Reconnecting is also the repair path the UI points owners to when
+				// an agent has no bound brain. Bind (or rebind) before touching the
+				// connection so a conflict cannot leave a half-updated agent.
+				if profile != nil {
+					if err := agent.BindProviderAccountForHarness(ownerID, profile.ID, existing.ID, existing.ConnectionID, provider); err != nil {
+						respondJSONError(w, http.StatusConflict, err.Error())
+						return
+					}
+				}
 				if encryptedToken != "" {
 					conn.CredentialsEncrypted = encryptedToken
 					conn.PlanHint = planHint
@@ -1259,6 +1268,12 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 				}
 				existing.UpdatedAt = time.Now().UTC()
 				_ = s.agentRepo.UpdateAgent(r.Context(), existing)
+				if profile == nil {
+					// The owner may have saved an API key after the original connect.
+					// Its brain exists but is unbound; repairing it here is what makes
+					// "reconnect the agent" actually fix an incomplete connection.
+					_, _ = agent.EnsureAgentBrainBinding(ownerID, existing.ID, existing.ConnectionID, provider)
+				}
 				rooms, _ := s.projectStudioRepo.ListAllRooms(r.Context())
 				roomID := ""
 				for _, room := range rooms {
@@ -1374,6 +1389,16 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	committed = true
+	// A subscription connect does not create a brain of its own, but the owner
+	// may already have saved an API key for this harness. That brain record
+	// exists and is usable; it was only never bound to this agent. Resolve it
+	// now so the first task can run on the agent's own runtime instead of
+	// failing closed later. ErrBrainBindingIncomplete is a real state at
+	// connect time (the CLI signed in outside a brain), reported in the UI as
+	// "Connection incomplete" and retried when the claim is made.
+	if isCLIHarness && profile == nil {
+		_, _ = agent.EnsureAgentBrainBinding(ownerID, agentID, connID, provider)
+	}
 	dto := agentEntity.ToDTO()
 	if isCLIHarness {
 		if encryptedToken != "" {

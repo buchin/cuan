@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +29,41 @@ func TestClaimCarriesAssignedBrain(t *testing.T) {
 	}
 	if round.AssignedHarness != "commandcode" {
 		t.Fatalf("assigned harness did not survive the claim payload: %q", round.AssignedHarness)
+	}
+}
+
+// A claim that names a runtime but no brain must fail closed with an actionable
+// message. Before this the runner leased any healthy brain, so the task silently
+// executed on another harness with a different account and model family.
+func TestUnboundAssignedHarnessFailsClosed(t *testing.T) {
+	reason := unboundAssignedHarnessReason(ClaimTaskResponse{
+		OwnerID:         "owner-1",
+		AssignedHarness: "opencode",
+	}, "agent_opencode")
+	if reason == "" {
+		t.Fatal("opencode claim without a brain must not be executable")
+	}
+	if !strings.Contains(reason, "opencode") || !strings.Contains(reason, "Settings") {
+		t.Fatalf("reason must name the runtime and the repair path, got %q", reason)
+	}
+}
+
+// A bound brain on the assigned runtime is executable.
+func TestBoundAssignedHarnessRuns(t *testing.T) {
+	reason := unboundAssignedHarnessReason(ClaimTaskResponse{
+		OwnerID:           "owner-1",
+		AssignedHarness:   "opencode",
+		AssignedAccountID: "byok_opencode",
+	}, "agent_opencode")
+	if reason != "" {
+		t.Fatalf("a bound brain must run, got %q", reason)
+	}
+}
+
+// The pool identity pins no runtime and must keep the old pool behaviour.
+func TestUnassignedClaimKeepsPoolBehaviour(t *testing.T) {
+	if reason := unboundAssignedHarnessReason(ClaimTaskResponse{OwnerID: "owner-1"}, "agent_cuan"); reason != "" {
+		t.Fatalf("an unassigned claim must lease from the pool, got %q", reason)
 	}
 }
 

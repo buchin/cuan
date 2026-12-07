@@ -42,6 +42,14 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	}
 	r.mu.Unlock()
 	tried := map[string]bool{}
+	// A dedicated agent is bound to a runtime, not to "whatever brain is free".
+	// When the claim names a harness but no bound brain, the honest answer is that
+	// the agent's connection is incomplete — leasing another harness is how an
+	// OpenCode agent silently ran on the Antigravity brain.
+	assignedHarness := strings.TrimSpace(claim.AssignedHarness)
+	if reason := unboundAssignedHarnessReason(claim, strings.TrimSpace(t.AssignedAgent)); reason != "" {
+		return &agent.ExecutionResult{Status: "FAILED", ExitCode: 1, Error: reason}, nil
+	}
 	for len(tried) < 16 && routed.Err() == nil {
 		// Honour the task's assigned brain. Leasing "any healthy brain" made a
 		// task assigned to a CommandCode agent run on an unrelated provider's
@@ -52,11 +60,24 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		var err error
 		if claim.AssignedAccountID != "" {
 			home, brain, release, err = agent.LeaseSpecificBrain(claim.OwnerID, claim.AssignedAccountID)
+			if err == nil && brain != nil && assignedHarness != "" && agent.HarnessForProvider(brain.Provider) != assignedHarness {
+				// The account stopped belonging to the assigned runtime. Running
+				// it anyway would report work done by a different harness.
+				release()
+				release, brain = nil, nil
+			}
 		}
-		if brain == nil {
+		if brain == nil && assignedHarness != "" {
+			// Stay on the assigned runtime even when its own account is cooling
+			// down. Another harness is never an acceptable fallback.
+			home, brain, release, err = agent.LeaseHealthyBrainForTaskOnHarness(claim.OwnerID, assignedHarness, tried, claim.RequiresVision)
+		} else if brain == nil {
 			home, brain, release, err = agent.LeaseHealthyBrainForTask(claim.OwnerID, tried, claim.RequiresVision)
 		}
-		if err != nil {
+		if err != nil || brain == nil {
+			if release != nil {
+				release()
+			}
 			return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
 		}
 		activeModel := brain.ExecutionModelID()
