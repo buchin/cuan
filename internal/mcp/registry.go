@@ -58,9 +58,11 @@ type Registry struct {
 	agentSkills           map[string]map[string]bool // agentID -> skillID -> enabled
 	knownAgents           map[string]bool
 	tools                 map[string]ToolDefinition
+	builtInTools          map[string]bool
 	handlers              map[string]ToolHandler
 	skillsDir             string
 	remoteClients         map[string]*Client
+	remoteTools           map[string]map[string]ToolDefinition // appID -> rawToolName -> ToolDefinition
 	allowPrivateRemoteMCP bool
 }
 
@@ -96,9 +98,11 @@ func NewRegistry() *Registry {
 		agentSkills:   make(map[string]map[string]bool),
 		knownAgents:   known,
 		tools:         make(map[string]ToolDefinition),
+		builtInTools:  make(map[string]bool),
 		handlers:      make(map[string]ToolHandler),
 		skillsDir:     ".agents/skills",
 		remoteClients: make(map[string]*Client),
+		remoteTools:   make(map[string]map[string]ToolDefinition),
 	}
 
 	// 1. Register Built-in Apps
@@ -300,6 +304,10 @@ func NewRegistry() *Registry {
 			}, nil
 		},
 	)
+
+	for name := range r.tools {
+		r.builtInTools[name] = true
+	}
 
 	return r
 }

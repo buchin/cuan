@@ -670,32 +670,18 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 
 	s.syncMCPRegistryState(r.Context())
 	reg := s.MCPRegistry()
-	var resp *mcp.ToolCallResponse
-	var err error
-	if agentID != "" {
-		resp, err = reg.ExecuteRemoteMCPToolForAgent(r.Context(), agentID, toolName, req.Arguments)
-		if err != nil {
-			if errors.Is(err, mcp.ErrPermissionDenied) {
-				respondJSONError(w, http.StatusForbidden, err.Error())
-				return
-			}
-			if strings.Contains(err.Error(), "not found") {
-				respondJSONError(w, http.StatusNotFound, err.Error())
-				return
-			}
-			respondJSONError(w, http.StatusBadGateway, err.Error())
+	resp, err := reg.ExecuteRemoteMCPToolForAgent(r.Context(), agentID, toolName, req.Arguments)
+	if err != nil {
+		if errors.Is(err, mcp.ErrPermissionDenied) {
+			respondJSONError(w, http.StatusForbidden, err.Error())
 			return
 		}
-	} else {
-		if !reg.IsRemoteMCPTool(toolName) {
-			respondJSONError(w, http.StatusNotFound, "remote MCP tool not found or connector disconnected: "+toolName)
+		if strings.Contains(err.Error(), "not found") {
+			respondJSONError(w, http.StatusNotFound, err.Error())
 			return
 		}
-		resp, err = reg.ExecuteTool(r.Context(), toolName, req.Arguments)
-		if err != nil {
-			respondJSONError(w, http.StatusBadGateway, err.Error())
-			return
-		}
+		respondJSONError(w, http.StatusBadGateway, err.Error())
+		return
 	}
 	respondJSON(w, http.StatusOK, resp)
 }

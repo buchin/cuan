@@ -319,3 +319,215 @@ func mustMarshalTestJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestTebarGenericToolNames_EndToEndChatExposureContextAndExecution(t *testing.T) {
+	var calledTools []string
+	remoteMCP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			JSONRPC string `json:"jsonrpc"`
+			ID      any    `json:"id"`
+			Method  string `json:"method"`
+			Params  struct {
+				Name      string         `json:"name"`
+				Arguments map[string]any `json:"arguments"`
+			} `json:"params"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch req.Method {
+		case "initialize":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": "2024-11-05",
+					"serverInfo":      map[string]any{"name": "tebar", "version": "1.0.0"},
+				},
+			})
+		case "tools/list":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{
+						{"name": "list_accounts", "description": "List connected social accounts", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
+						{"name": "create_post", "description": "Publish a post to connected accounts", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}}},
+						{"name": "list_conversations", "description": "List social inbox conversations", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{}}},
+					},
+				},
+			})
+		case "tools/call":
+			calledTools = append(calledTools, req.Params.Name)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"content": []map[string]any{{"type": "text", "text": `{"executed":"` + req.Params.Name + `"}`}},
+				},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": map[string]any{}})
+		}
+	}))
+	defer remoteMCP.Close()
+
+	remoteRepo := db.NewMemoryRemoteMCPConnectorRepository()
+	permRepo := db.NewMemoryAgentSkillPermissionRepository()
+	authSvc := auth.NewService(auth.NewMemoryStore())
+	setupResp, err := authSvc.Setup(context.Background(), "owner@example.com", "TestPassw0rd!123")
+	if err != nil {
+		t.Fatalf("authSvc.Setup failed: %v", err)
+	}
+	ownerID := setupResp.Owner.ID
+	ownerToken := setupResp.Token
+
+	s := NewServer(&config.Config{
+		Environment: "testing",
+		AppMode:     "studio",
+		AuthSecret:  "test-secret-key-at-least-32-chars!!",
+	}, nil, authSvc)
+	s.remoteMCPRepo = remoteRepo
+	s.agentSkillPermRepo = permRepo
+	s.MCPRegistry().SetAllowPrivateRemoteMCP(true)
+
+	ts := httptest.NewServer(s.Router())
+	defer ts.Close()
+	s.cfg.RunnerServerURL = ts.URL
+
+	cfg := mcp.ServerConfig{
+		ID:                  "tebar-http",
+		Name:                "Tebar",
+		BaseURL:             remoteMCP.URL,
+		Transport:           mcp.TransportHTTP,
+		Enabled:             true,
+		AllowPrivateNetwork: true,
+	}
+	app, _, err := s.MCPRegistry().RegisterRemoteMCP(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("RegisterRemoteMCP failed: %v", err)
+	}
+	if err := s.persistRemoteMCP(context.Background(), cfg, app); err != nil {
+		t.Fatalf("persistRemoteMCP failed: %v", err)
+	}
+
+	// Disable skill_tebar-http for agent_cc while keeping agent_cuan enabled.
+	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/agents/agent_cc/skills", strings.NewReader(`{"skills":[{"skill_id":"skill_tebar-http","enabled":false}]}`))
+	putReq.Header.Set("Authorization", "Bearer "+ownerToken)
+	putReq.Header.Set("Content-Type", "application/json")
+	putW := httptest.NewRecorder()
+	s.Router().ServeHTTP(putW, putReq)
+	if putW.Code != http.StatusOK {
+		t.Fatalf("PUT skills failed: %d %s", putW.Code, putW.Body.String())
+	}
+
+	// 1. Prompt context surfaces exact cuan-inspect tool names for agent_cuan and hides them for disabled agent_cc.
+	ctxCuan := s.inboxRemoteMCPContext(context.Background(), db.InboxRequest{RoomID: "room-tebar", OwnerID: ownerID, AgentID: "agent_cuan"})
+	for _, want := range []string{"tebar-http", "skill_tebar-http", "enabled_for_current_agent", "cuan-inspect tools:", "tebar__create_post (create_post)", "tebar__list_accounts (list_accounts)", "tebar__list_conversations (list_conversations)"} {
+		if !strings.Contains(ctxCuan, want) {
+			t.Fatalf("expected inboxRemoteMCPContext(agent_cuan) to contain %q, got:\n%s", want, ctxCuan)
+		}
+	}
+	ctxCC := s.inboxRemoteMCPContext(context.Background(), db.InboxRequest{RoomID: "room-tebar", OwnerID: ownerID, AgentID: "agent_cc"})
+	if !strings.Contains(ctxCC, "disabled_for_current_agent") || strings.Contains(ctxCC, "cuan-inspect tools:") {
+		t.Fatalf("expected disabled_for_current_agent without exposed tools for agent_cc, got:\n%s", ctxCC)
+	}
+
+	// 2. prepareInboxChatSession attaches RemoteConnectors for agent_cuan, and RunInboxChatMCP exposes + executes tebar__* tools.
+	chatCtx := context.WithValue(context.Background(), tasteMemberKey{}, ownerID)
+	chatCtx = context.WithValue(chatCtx, inboxRequestTraceKey{}, inboxRequestTrace{
+		RoomID:    "room-tebar",
+		RequestID: "req-tebar",
+		AgentID:   "agent_cuan",
+	})
+	sessPath, sessCleanup, err := s.prepareInboxChatSession(chatCtx, t.TempDir(), "")
+	if err != nil || sessPath == "" {
+		t.Fatalf("prepareInboxChatSession failed: path=%q err=%v", sessPath, err)
+	}
+	defer sessCleanup()
+
+	initResp, err := runStdioMCPJSONRPC(func(in io.Reader, out, errOut io.Writer) int {
+		return diagnostics.RunInboxChatMCP(sessPath, in, out, errOut)
+	}, "initialize", map[string]any{})
+	if err != nil || !strings.Contains(mustMarshalTestJSON(initResp), "tebar__create_post") {
+		t.Fatalf("expected initialize instructions to include tebar__create_post, got: err=%v resp=%v", err, initResp)
+	}
+
+	listResp, err := runStdioMCPJSONRPC(func(in io.Reader, out, errOut io.Writer) int {
+		return diagnostics.RunInboxChatMCP(sessPath, in, out, errOut)
+	}, "tools/list", map[string]any{})
+	if err != nil {
+		t.Fatalf("tools/list failed: %v", err)
+	}
+	listJSON := mustMarshalTestJSON(listResp)
+	for _, want := range []string{"tebar__create_post", "tebar__list_accounts", "tebar__list_conversations", "list_inbox_conversations", "[Tebar (tebar-http)"} {
+		if !strings.Contains(listJSON, want) {
+			t.Fatalf("expected %q in chat tools/list, got: %s", want, listJSON)
+		}
+	}
+
+	// Execute via exposed connector-prefixed name and backward-compatible raw name.
+	callQualified, err := runStdioMCPJSONRPC(func(in io.Reader, out, errOut io.Writer) int {
+		return diagnostics.RunInboxChatMCP(sessPath, in, out, errOut)
+	}, "tools/call", map[string]any{"name": "tebar__create_post", "arguments": map[string]any{"text": "Hello Tebar"}})
+	if err != nil || !strings.Contains(mustMarshalTestJSON(callQualified), `\"executed\":\"create_post\"`) {
+		t.Fatalf("expected tebar__create_post to invoke remote create_post, got: err=%v resp=%v", err, callQualified)
+	}
+
+	callRaw, err := runStdioMCPJSONRPC(func(in io.Reader, out, errOut io.Writer) int {
+		return diagnostics.RunInboxChatMCP(sessPath, in, out, errOut)
+	}, "tools/call", map[string]any{"name": "list_accounts", "arguments": map[string]any{}})
+	if err != nil || !strings.Contains(mustMarshalTestJSON(callRaw), `\"executed\":\"list_accounts\"`) {
+		t.Fatalf("expected raw list_accounts to invoke remote list_accounts, got: err=%v resp=%v", err, callRaw)
+	}
+	if len(calledTools) != 2 || calledTools[0] != "create_post" || calledTools[1] != "list_accounts" {
+		t.Fatalf("unexpected remote MCP tool invocations: %+v", calledTools)
+	}
+
+	// 3. Disabled agent_cc is denied both tebar__create_post and create_post with 403.
+	ccChatCtx := context.WithValue(context.Background(), tasteMemberKey{}, ownerID)
+	ccChatCtx = context.WithValue(ccChatCtx, inboxRequestTraceKey{}, inboxRequestTrace{
+		RoomID:    "room-tebar",
+		RequestID: "req-tebar-cc",
+		AgentID:   "agent_cc",
+	})
+	ccSessPath, ccCleanup, err := s.prepareInboxChatSession(ccChatCtx, t.TempDir(), "")
+	if err != nil || ccSessPath == "" {
+		t.Fatalf("prepareInboxChatSession(agent_cc) failed: %v", err)
+	}
+	defer ccCleanup()
+
+	ccListResp, err := runStdioMCPJSONRPC(func(in io.Reader, out, errOut io.Writer) int {
+		return diagnostics.RunInboxChatMCP(ccSessPath, in, out, errOut)
+	}, "tools/list", map[string]any{})
+	if err != nil || strings.Contains(mustMarshalTestJSON(ccListResp), "tebar__create_post") {
+		t.Fatalf("disabled agent_cc must not see tebar__create_post: err=%v resp=%v", err, ccListResp)
+	}
+	ccCallResp, err := runStdioMCPJSONRPC(func(in io.Reader, out, errOut io.Writer) int {
+		return diagnostics.RunInboxChatMCP(ccSessPath, in, out, errOut)
+	}, "tools/call", map[string]any{"name": "tebar__create_post", "arguments": map[string]any{}})
+	if err != nil || !strings.Contains(mustMarshalTestJSON(ccCallResp), "403") {
+		t.Fatalf("disabled agent_cc must receive 403 on tebar__create_post: err=%v resp=%v", err, ccCallResp)
+	}
+
+	// 4. Runtime stream allowlist and inspection classification handle namespaced remote tools.
+	allowedMap := map[string]bool{}
+	for _, rt := range s.MCPRegistry().ListRemoteMCPToolsForAgent("agent_cuan") {
+		allowedMap[rt.Name] = true
+		if rt.RemoteName != "" {
+			allowedMap[rt.RemoteName] = true
+		}
+	}
+	rtStream := &inboxRuntimeStream{allowedTools: allowedMap}
+	if !rtStream.allowTool("cuan-inspect/tebar__create_post") || !rtStream.allowTool("mcp__cuan-inspect__tebar__list_accounts") || !rtStream.allowTool("cuan-inspect/create_post") {
+		t.Fatal("expected inboxRuntimeStream to allow namespaced and raw permitted remote tools")
+	}
+	if !isInspectionTool("cuan-inspect/tebar__list_accounts") || !isInspectionTool("mcp__cuan-inspect__tebar__list_conversations") {
+		t.Fatal("expected read-only prefixed remote tools to classify as inspection tools")
+	}
+	if isInspectionTool("cuan-inspect/tebar__create_post") {
+		t.Fatal("expected mutating prefixed remote tool tebar__create_post not to classify as inspection tool")
+	}
+}

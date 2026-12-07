@@ -121,11 +121,9 @@ func isAttachmentReadTool(tool string) bool {
 }
 
 func isInspectionTool(tool string) bool {
-	clean := tool
-	if idx := strings.Index(clean, "/"); idx != -1 {
-		clean = clean[idx+1:]
-	} else if idx := strings.Index(clean, ":"); idx != -1 {
-		clean = clean[idx+1:]
+	clean := cleanInboxToolName(tool)
+	if _, suffix, ok := strings.Cut(clean, "__"); ok && suffix != "" {
+		clean = suffix
 	}
 	switch clean {
 	case "read_file", "view_file", "view_file_outline", "view_code_item",

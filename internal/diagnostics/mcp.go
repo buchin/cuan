@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/buchin/cuan/internal/mcp"
 )
 
 type jsonRPCRequest struct {
@@ -1005,6 +1007,54 @@ func activeMCPAgentID() string {
 	return strings.TrimSpace(os.Getenv("CUAN_AGENT_ID"))
 }
 
+func appendRemoteMCPTools(tools []mcpToolDefinition, remoteTools []mcp.ToolDefinition) []mcpToolDefinition {
+	existing := make(map[string]bool, len(tools))
+	for _, t := range tools {
+		existing[t.Name] = true
+	}
+	for _, rt := range remoteTools {
+		name := strings.TrimSpace(rt.Name)
+		if name == "" {
+			continue
+		}
+		if existing[name] {
+			prefix := mcp.ConnectorToolPrefix(rt.AppName, rt.AppID)
+			if prefix == "" {
+				continue
+			}
+			candidate := prefix + "__" + name
+			if existing[candidate] {
+				continue
+			}
+			name = candidate
+		}
+		existing[name] = true
+		schema := rt.InputSchema
+		if schema == nil {
+			schema = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		desc := strings.TrimSpace(rt.Description)
+		if rt.AppName != "" && !strings.HasPrefix(desc, "["+rt.AppName) {
+			tag := "[" + rt.AppName
+			if rt.AppID != "" {
+				tag += " (" + rt.AppID + ")"
+			}
+			tag += "]"
+			if desc != "" {
+				desc = tag + " " + desc
+			} else {
+				desc = tag
+			}
+		}
+		tools = append(tools, mcpToolDefinition{
+			Name:        name,
+			Description: desc,
+			InputSchema: schema,
+		})
+	}
+	return tools
+}
+
 // RunMCP implements a Stdio MCP (Model Context Protocol) JSON-RPC 2.0 server.
 func RunMCP(in io.Reader, out io.Writer, errOut io.Writer) int {
 	return runMCP(in, out, errOut, handleMCPRequest)
@@ -1115,44 +1165,14 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			remoteTools, err := listTaskSessionRemoteMCPTools(listCtx)
 			listCancel()
 			if err == nil && len(remoteTools) > 0 {
-				existing := make(map[string]bool, len(tools))
-				for _, t := range tools {
-					existing[t.Name] = true
-				}
-				for _, rt := range remoteTools {
-					if !existing[rt.Name] {
-						tools = append(tools, mcpToolDefinition{
-							Name:        rt.Name,
-							Description: rt.Description,
-							InputSchema: rt.InputSchema,
-						})
-					}
-				}
+				tools = appendRemoteMCPTools(tools, remoteTools)
 			}
 		} else if client := GetCuanClient(); client != nil && client.IsConfigured() {
 			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
 			remoteTools, err := client.ListRemoteMCPToolsForAgent(listCtx, activeMCPAgentID())
 			listCancel()
 			if err == nil && len(remoteTools) > 0 {
-				existing := make(map[string]bool, len(tools))
-				for _, t := range tools {
-					existing[t.Name] = true
-				}
-				for _, rt := range remoteTools {
-					if rt.Name == "" || existing[rt.Name] {
-						continue
-					}
-					existing[rt.Name] = true
-					schema := rt.InputSchema
-					if schema == nil {
-						schema = map[string]any{"type": "object", "properties": map[string]any{}}
-					}
-					tools = append(tools, mcpToolDefinition{
-						Name:        rt.Name,
-						Description: rt.Description,
-						InputSchema: schema,
-					})
-				}
+				tools = appendRemoteMCPTools(tools, remoteTools)
 			}
 		}
 		resp.Result = map[string]any{"tools": tools}
@@ -1567,7 +1587,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 						sendResponse(out, resp)
 						return
 					}
-					if callErr != nil && callErr != errRemoteMCPToolNotFound {
+					if callErr != nil && !errors.Is(callErr, errRemoteMCPToolNotFound) {
 						resp.Result = map[string]any{
 							"content": []map[string]any{
 								{

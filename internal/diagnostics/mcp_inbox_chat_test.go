@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buchin/cuan/internal/mcp"
 	"github.com/buchin/cuan/internal/taskcli"
 )
 
@@ -471,5 +472,139 @@ func TestInboxChatMCP_ProjectNameFilterPreservesServerMatchedRooms(t *testing.T)
 		if strings.Contains(line, `"isError":true`) || !strings.Contains(line, "room-cloke") || !strings.Contains(line, "proj_cloke") {
 			t.Fatalf("response %d failed to preserve server-matched room: %s", i+1, line)
 		}
+	}
+}
+
+func TestInboxChatMCP_ExposesRemoteConnectorIdentityAndExecutesBothQualifiedAndRaw(t *testing.T) {
+	var called []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer scoped-chat-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mcp/remote-tools":
+			if got := r.URL.Query().Get("agent_id"); got != "agent_cuan" {
+				t.Fatalf("expected agent_id=agent_cuan, got %q", got)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status": "success",
+				"tools": []mcp.ToolDefinition{
+					{
+						Name:        "tebar__list_accounts",
+						Description: "[Tebar (tebar-http) · remote tool: list_accounts] List connected social accounts",
+						InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
+						AppID:       "tebar-http",
+						AppName:     "Tebar",
+						RemoteName:  "list_accounts",
+					},
+					{
+						Name:        "tebar__create_post",
+						Description: "[Tebar (tebar-http) · remote tool: create_post] Publish a post",
+						InputSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}},
+						AppID:       "tebar-http",
+						AppName:     "Tebar",
+						RemoteName:  "create_post",
+					},
+					{
+						Name:        "list_apps",
+						Description: "List apps in remote connector",
+						AppID:       "tebar-http",
+						AppName:     "Tebar",
+						RemoteName:  "list_apps",
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/mcp/remote-tools/call":
+			var req struct {
+				Name      string         `json:"name"`
+				AgentID   string         `json:"agent_id"`
+				Arguments map[string]any `json:"arguments"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			called = append(called, req.AgentID+":"+req.Name)
+			_ = json.NewEncoder(w).Encode(mcp.ToolCallResponse{
+				Content: []mcp.ToolContent{{Type: "text", Text: "ok:" + req.Name}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	raw, _ := json.Marshal(InboxChatSession{
+		OwnerID:   "owner_1",
+		AgentID:   "agent_cuan",
+		RoomID:    "room_1",
+		RequestID: "req_1",
+		RemoteConnectors: []InboxChatRemoteConnector{
+			{
+				AppID:   "tebar-http",
+				AppName: "Tebar",
+				SkillID: "skill_tebar-http",
+				Tools:   []string{"tebar__list_accounts", "tebar__create_post"},
+			},
+		},
+		APIURL:     srv.URL,
+		AuthToken:  "scoped-chat-token",
+		ObservedAt: time.Now().UTC(),
+	})
+	if err := os.WriteFile(sessionPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	requests := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`,
+		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"tebar__create_post","arguments":{"text":"hello"}}}`,
+		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create_post","arguments":{"text":"hello-raw"}}}`,
+	}, "\n") + "\n"
+
+	var out, errOut bytes.Buffer
+	if code := RunInboxChatMCP(sessionPath, strings.NewReader(requests), &out, &errOut); code != 0 {
+		t.Fatalf("RunInboxChatMCP failed (%d): %s", code, errOut.String())
+	}
+
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 responses, got %d: %s", len(lines), out.String())
+	}
+
+	if !strings.Contains(lines[0], `"instructions"`) || !strings.Contains(lines[0], "tebar__create_post") || !strings.Contains(lines[0], "tebar-http") {
+		t.Fatalf("expected initialize instructions to advertise Tebar connector tools, got: %s", lines[0])
+	}
+
+	var listResp struct {
+		Result struct {
+			Tools []mcpToolDefinition `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &listResp); err != nil {
+		t.Fatalf("invalid tools/list JSON: %v", err)
+	}
+	found := map[string]mcpToolDefinition{}
+	for _, tool := range listResp.Result.Tools {
+		found[tool.Name] = tool
+	}
+	for _, expected := range []string{"tebar__list_accounts", "tebar__create_post", "tebar__list_apps"} {
+		tool, ok := found[expected]
+		if !ok {
+			t.Fatalf("missing expected remote tool %q in tools/list", expected)
+		}
+		if !strings.Contains(tool.Description, "[Tebar (tebar-http)") {
+			t.Fatalf("expected connector attribution in %q description, got: %q", expected, tool.Description)
+		}
+		if typ, _ := tool.InputSchema["type"].(string); typ != "object" {
+			t.Fatalf("expected object schema for %q, got: %+v", expected, tool.InputSchema)
+		}
+	}
+
+	if !strings.Contains(lines[2], "ok:tebar__create_post") || !strings.Contains(lines[3], "ok:create_post") {
+		t.Fatalf("expected both qualified and raw tool calls to succeed, got:\n%s\n%s", lines[2], lines[3])
+	}
+	if len(called) != 2 || called[0] != "agent_cuan:tebar__create_post" || called[1] != "agent_cuan:create_post" {
+		t.Fatalf("unexpected remote calls: %+v", called)
 	}
 }
