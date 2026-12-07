@@ -77,14 +77,31 @@ if [[ "$MODE" == "all" && -d "$ROOT_DIR/.git" ]]; then
 fi
 
 if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
-  echo "==> Testing Go packages (config, auth, db, task, runner)..."
   if [[ "$FAST_MODE" == "true" ]]; then
+    FAST_PKGS=(./internal/config ./internal/auth ./internal/db ./internal/task ./internal/runner ./pkg/extensions)
+    if [[ -n "${CHANGED_FILES:-}" ]] && ! printf '%s\n' "$CHANGED_FILES" | grep -qE '^(go\.mod|go\.sum)$'; then
+      CHANGED_GO_PKGS=()
+      while IFS= read -r pkg; do
+        [[ -n "$pkg" ]] && CHANGED_GO_PKGS+=("$pkg")
+      done < <(
+        printf '%s\n' "$CHANGED_FILES" \
+          | grep -E '^(internal|pkg)/.*\.go$' \
+          | grep -Ev '^internal/server/' \
+          | xargs -r -n1 dirname \
+          | awk 'NF && !seen[$0]++ { print "./" $0 }'
+      )
+      if [[ ${#CHANGED_GO_PKGS[@]} -gt 0 ]]; then
+        FAST_PKGS=("${CHANGED_GO_PKGS[@]}")
+      fi
+    fi
+    echo "==> Testing Go packages (${FAST_PKGS[*]})..."
     # Stable module-relative debug paths let identical task/verifier checkouts
     # reuse compiled packages instead of keying them by workspace directory.
     # -short selects the fast cases. The timeout bounds the whole package,
     # including its many native process fixtures on constrained workers.
-    go -C "$ROOT_DIR" test -trimpath -short -timeout 180s ./internal/config ./internal/auth ./internal/db ./internal/task ./internal/runner ./pkg/extensions
+    go -C "$ROOT_DIR" test -trimpath -short -timeout 180s "${FAST_PKGS[@]}"
   else
+    echo "==> Testing Go packages (full suite)..."
     GO_VERBOSE_FLAG=()
     if [[ "$VERBOSE" == "true" ]]; then
       GO_VERBOSE_FLAG=("-v")

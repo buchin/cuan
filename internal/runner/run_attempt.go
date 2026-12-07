@@ -108,7 +108,13 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 					defer lease.Close()
 					if verificationFrontendDependenciesRequired(&claim, workingDir) {
 						seedWarmDependencies(sourceDir, workingDir)
-						if prepErr := prepareInspectionDependencies(ctx, workingDir); prepErr != nil {
+						var verifCache []string
+						if r.cfg.WorkspacesDir != "" {
+							if npmEnv, npmErr := managedNPMBuildEnvironment(workingDir, filepath.Join(filepath.Dir(filepath.Clean(r.cfg.WorkspacesDir)), "npm-build-runtime"), claim.OwnerID); npmErr == nil && npmEnv["NPM_CONFIG_CACHE"] != "" {
+								verifCache = []string{npmEnv["NPM_CONFIG_CACHE"]}
+							}
+						}
+						if prepErr := prepareInspectionDependencies(ctx, workingDir, verifCache...); prepErr != nil {
 							err = prepErr
 						} else if r.gitClient != nil {
 							err = r.gitClient.VerifySnapshotCommit(ctx, workingDir, claim.Verification.SourceCommit, claim.Verification.SourceCommit)

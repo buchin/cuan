@@ -515,3 +515,55 @@ func TestWarmMustValidateChangedManifest(t *testing.T) {
 		t.Fatalf("FAIL: expected invalidation because package.json dependencies changed relative to lockfile/fingerprint, but got nil")
 	}
 }
+
+func TestPrepareInspectionDependenciesReusesSharedWarmNodeModulesAcrossWorkspaces(t *testing.T) {
+	bin := t.TempDir()
+	callsFile := filepath.Join(bin, "calls.txt")
+	fakeNPM := filepath.Join(bin, "npm")
+	script := "#!/bin/sh\necho x >> " + callsFile + "\nmkdir -p node_modules/example\necho 'ok' > node_modules/example/index.js\n"
+	if err := os.WriteFile(fakeNPM, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	cacheBase := t.TempDir()
+	managedCache := filepath.Join(cacheBase, "npm-cache")
+
+	initWorkspace := func() string {
+		ws := t.TempDir()
+		if out, err := exec.Command("git", "init", ws).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".gitignore"), []byte("node_modules/\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "package.json"), []byte(`{"name":"fixture","version":"1.0.0"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "package-lock.json"), []byte(`{"name":"fixture","version":"1.0.0","lockfileVersion":3,"packages":{"node_modules/example":{"resolved":"https://registry.npmjs.org/example/-/example-1.0.0.tgz"}}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return ws
+	}
+
+	ws1 := initWorkspace()
+	if err := prepareInspectionDependencies(context.Background(), ws1, managedCache); err != nil {
+		t.Fatalf("first workspace prepare failed: %v", err)
+	}
+
+	ws2 := initWorkspace()
+	if err := prepareInspectionDependencies(context.Background(), ws2, managedCache); err != nil {
+		t.Fatalf("second workspace prepare failed: %v", err)
+	}
+
+	data, err := os.ReadFile(callsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := len(strings.Fields(string(data))); calls != 1 {
+		t.Fatalf("expected second fresh workspace to reuse shared warm node_modules without running npm ci, got %d npm calls", calls)
+	}
+	if _, err := os.Stat(filepath.Join(ws2, "node_modules", "example", "index.js")); err != nil {
+		t.Fatalf("expected seeded dependency file in second workspace: %v", err)
+	}
+}

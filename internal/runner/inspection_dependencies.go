@@ -92,6 +92,16 @@ func prepareInspectionDependencies(parent context.Context, root string, managedC
 				continue
 			}
 		}
+		var warmRoot string
+		if len(managedCache) > 0 && managedCache[0] != "" {
+			warmBase := filepath.Join(filepath.Dir(filepath.Clean(managedCache[0])), "warm-node-modules")
+			warmRoot = filepath.Join(warmBase, lockFingerprint)
+			if checkLockfileWarm(warmRoot, "node_modules", lockFingerprint) {
+				if seedErr := seedWarmDirectory(filepath.Join(warmRoot, "node_modules"), filepath.Join(directory, "node_modules"), lockFingerprint); seedErr == nil {
+					continue
+				}
+			}
+		}
 		privateHome, err := os.MkdirTemp("", "cuan-verification-npm-")
 		if err != nil {
 			return fmt.Errorf("prepare private dependency environment: %w", err)
@@ -115,6 +125,9 @@ func prepareInspectionDependencies(parent context.Context, root string, managedC
 		}
 		if recErr := recordLockfileFingerprint(directory, "node_modules", lockFingerprint); recErr != nil {
 			return fmt.Errorf("record dependency fingerprint: %w", recErr)
+		}
+		if warmRoot != "" && !checkLockfileWarm(warmRoot, "node_modules", lockFingerprint) {
+			_ = seedWarmDirectory(filepath.Join(directory, "node_modules"), filepath.Join(warmRoot, "node_modules"), lockFingerprint)
 		}
 	}
 	return nil
