@@ -81,6 +81,9 @@ const policyCalls = []
 const agents = [
   { id: 'agent_cuan', name: '@cuan', provider: 'agy', harness: 'agy', status: 'active' },
   { id: 'agent_livecc', name: 'CommandCode Agent', provider: 'commandcode', harness: 'commandcode', connection_id: 'conn_livecc', status: 'active', model_id: 'deepseek/deepseek-v4.1-flash' },
+  // A CLI agent whose account was never bound to it. It must be listed as
+  // incomplete instead of borrowing the agent's "active" status.
+  { id: 'agent_opencode', name: 'OpenCode Runtime', provider: 'opencode', harness: 'opencode', connection_id: 'conn_opencode', status: 'active' },
 ]
 
 const server = await createServer({
@@ -149,6 +152,9 @@ const server = await createServer({
           }
           if (url.startsWith('/api/v1/provider-accounts')) return json({ accounts: accounts.map((a) => ({ ...a, ...(policyState.get(a.id) ? { allow_failover: policyState.get(a.id).failover, allow_model_fallback: policyState.get(a.id).modelFallback } : {}) })) })
           if (url.startsWith('/api/v1/ai/providers')) return json({ status: 'success', providers: [] })
+          // The CLI itself is signed in; the problem is that no brain is bound.
+          // "Check connection" must say so instead of reporting "verified".
+          if (url.startsWith('/api/v1/agents/auth-status')) return json({ authenticated: true, verified: true })
           if (url.startsWith('/api/v1/agents')) return json({ status: 'success', agents, count: agents.length })
           if (url === '/' || url.startsWith('/?')) {
             res.setHeader('Content-Type', 'text/html')
@@ -207,6 +213,31 @@ try {
   const agyRows = await page.getByText('Primary Google', { exact: true }).count()
   check('Exactly one CommandCode brain row renders', ccRows === 1, `cc=${ccRows}`)
   check('Exactly one agy brain row renders', agyRows === 1, `agy=${agyRows}`)
+
+  // An agent whose connection is signed in but has no bound brain must not look
+  // ready. This is the production OpenCode state that silently failed at launch.
+  check('An unbound CLI agent is listed', bodyText.includes('OpenCode Runtime'))
+  check('An unbound CLI agent is not shown as connected',
+    bodyText.includes('OpenCode · Koneksi belum lengkap'),
+    bodyText.split('\n').filter((l) => l.includes('OpenCode')).join(' | '))
+
+  await page.getByText('OpenCode Runtime', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const unboundText = await page.locator('body').innerText()
+  check('Unbound CLI drawer explains the missing brain',
+    /belum ada otak AI yang terikat/i.test(unboundText))
+  check('Unbound CLI drawer keeps the incomplete status',
+    unboundText.includes('Koneksi belum lengkap'))
+  await page.getByRole('button', { name: /Check connection|Periksa koneksi/ }).first().click()
+  await page.waitForTimeout(600)
+  const afterCheck = await page.locator('body').innerText()
+  check('Checking an unbound CLI does not report a verified brain',
+    /Sesi CLI aktif\. Hubungkan ulang agen untuk mengikat otaknya\./.test(afterCheck) &&
+      !afterCheck.includes('Koneksi terverifikasi.'))
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-unbound-drawer-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-unbound-drawer-1440.png')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
 
   await page.screenshot({ path: path.join(outputDir, 'agent-settings-1440.png'), fullPage: false })
   console.log('Saved agent-settings-1440.png')

@@ -306,10 +306,13 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     void load()
   }, [load])
 
-  // Registered CLI agents (Claude Code, Codex, Grok, CommandCode). A harness
-  // that is already bound to a brain account is shown from that account (which
-  // owns the model picker and quota), so hide it here to avoid listing the same
-  // brain twice.
+  // Registered CLI agents (Claude Code, Codex, Grok, CommandCode, OpenCode). A
+  // harness that is already bound to a brain account is shown from that account
+  // (which owns the model picker and quota), so hide it here to avoid listing the
+  // same brain twice. A row that remains here has no bound brain: Cuan cannot
+  // lease it, so its state must say so instead of borrowing the agent's "active"
+  // status. Showing "Connected" for an unbound runtime is what hid the fact that
+  // an OpenCode task had no brain to run on.
   const boundConnectionIDs = new Set(
     accounts
       .filter((account) => !account.legacy && account.connection_id)
@@ -323,10 +326,12 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         a.harness === 'codex' ||
         a.harness === 'grok' ||
         a.harness === 'commandcode' ||
+        a.harness === 'opencode' ||
         a.provider === 'claude' ||
         a.provider === 'codex' ||
         a.provider === 'grok' ||
-        a.provider === 'commandcode')
+        a.provider === 'commandcode' ||
+        a.provider === 'opencode')
   )
 
   const brains: Brain[] = [
@@ -358,12 +363,15 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
           ? 'xAI · Grok CLI'
           : p === 'commandcode'
           ? 'CommandCode'
+          : p === 'opencode'
+          ? 'OpenCode'
           : p
       return {
         id: 'agent_' + agent.id,
         label: agent.name,
         provider: providerLabel,
-        state: agent.status === 'active' ? 'verified' : agent.status || 'configured',
+        // This row only exists because no brain account is bound to it.
+        state: 'binding_incomplete',
         cliAgent: agent,
       }
     }),
@@ -405,6 +413,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
           quota_limited: 'Waiting for capacity',
           login_required: 'Sign-in required',
           unavailable: 'Connection needs attention',
+          binding_incomplete: 'Connection incomplete',
           unknown: 'Not checked',
           configured: 'Configured',
         } as Record<string, string>
@@ -596,11 +605,18 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       } else if (selected.cliAgent) {
         const harness = selected.cliAgent.harness || selected.cliAgent.provider || ''
         const result = await agentsApi.authStatus(harness)
-        setDrawerNotice(
-          result.authenticated || result.verified
-            ? t('Connection verified.')
-            : t('Connection needs attention')
-        )
+        const signedIn = result.authenticated || result.verified
+        if (selected.state === 'binding_incomplete') {
+          // Signing in does not bind a brain. Saying "verified" here is what made
+          // an unbound OpenCode agent look ready while every task failed at launch.
+          setDrawerNotice(
+            signedIn
+              ? t('CLI sign-in is active. Reconnect the agent to bind its brain.')
+              : t('Connection needs attention')
+          )
+        } else {
+          setDrawerNotice(signedIn ? t('Connection verified.') : t('Connection needs attention'))
+        }
       } else if (selected.byok) {
         const result = await aiProvidersApi.test({
           provider: selected.byok.id,
@@ -885,6 +901,13 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   <p className="text-xs leading-5 text-muted-foreground">
                     {t('Coding harness agent for interactive terminal and tasks.')}
                   </p>
+                  {selected.state === 'binding_incomplete' && (
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {t(
+                        'The CLI is connected, but no AI brain is bound to this agent yet. Reconnect the agent to bind its brain before assigning tasks.'
+                      )}
+                    </p>
+                  )}
                 </div>
               )}
               {/* The account message often restates the status ("Provider
