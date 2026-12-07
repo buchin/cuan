@@ -912,6 +912,7 @@ func TestAutoRouteAttributionNamesBalancedTier(t *testing.T) {
 		t.Fatalf("unexpected auto default %q", got)
 	}
 	// Simulate the agy catalog this build actually sees.
+	t.Cleanup(func() { agent.DefaultCatalogCache().Invalidate("agy") })
 	agent.DefaultCatalogCache().Set("agy", []agent.ModelInfo{
 		{ID: "gemini-4-hydrogen-high", DisplayName: "Gemini 4 Hydrogen (High)"},
 		{ID: "gemini-4-hydrogen-low", DisplayName: "Gemini 4 Hydrogen (Low)"},
@@ -922,6 +923,7 @@ func TestAutoRouteAttributionNamesBalancedTier(t *testing.T) {
 		t.Fatalf("auto default = %q, want the balanced tier", got)
 	}
 	// An untiered catalog keeps the brand: there is no model to name.
+	t.Cleanup(func() { agent.DefaultCatalogCache().Invalidate("agy") })
 	agent.DefaultCatalogCache().Set("agy", []agent.ModelInfo{{ID: "solo-model", DisplayName: "Solo"}})
 	if got := autoDefaultModel("agy"); got != "" {
 		t.Fatalf("untiered catalog should not invent a model, got %q", got)
