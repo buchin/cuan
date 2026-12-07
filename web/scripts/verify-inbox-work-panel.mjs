@@ -575,6 +575,12 @@ try{
   if(width===390){
     const backBtn=page.locator('button[aria-label="Kembali ke percakapan"], button[aria-label="Back to conversations"]').first()
     if(await backBtn.count()>0 && await backBtn.isVisible()){
+      const backRest=await backBtn.evaluate(el=>{const s=getComputedStyle(el);return{bg:s.backgroundColor,color:s.color}})
+      assert.equal(backRest.bg,'rgba(0, 0, 0, 0)','Chat chevron back button must have transparent background at rest')
+      await backBtn.hover()
+      await page.waitForTimeout(160)
+      const backHover=await backBtn.evaluate(el=>{const s=getComputedStyle(el);return{bg:s.backgroundColor,color:s.color}})
+      assert.equal(backHover.bg,'rgba(0, 0, 0, 0)','Chat chevron back button must not show gray background on hover')
       await backBtn.click()
       await page.waitForTimeout(300)
       assert.ok(await page.locator('[data-avatar="true"]:has-text("FP")').count()>=1,'Mobile contacts must display FP monogram')
@@ -1898,6 +1904,21 @@ try{
     await countBadge.waitFor({state:'visible',timeout:10000})
     assert.equal((await countBadge.innerText()).trim(),'3',`Count badge must show 3 active terminals (${width}px)`)
     assert.equal(await termTrigger.locator('svg[class*="chevron"]').count(),0,`Multi-terminal trigger must not include a chevron (${width}px)`)
+    const headerPlusBtn=inboxList.locator('header button[aria-label="New message"], header button[aria-label="Pesan baru"]').first()
+    if(await headerPlusBtn.count()>0){
+      const plusRest=await headerPlusBtn.evaluate(el=>{const s=getComputedStyle(el);return{bg:s.backgroundColor,color:s.color,text:el.innerText.trim()}})
+      assert.equal(plusRest.text,'',`Header IconButton must stay icon-only without label (${width}px)`)
+      assert.equal(plusRest.bg,'rgba(0, 0, 0, 0)',`Header IconButton must have transparent background at rest (${width}px)`)
+      await headerPlusBtn.hover()
+      await page.waitForTimeout(180)
+      const plusHover=await headerPlusBtn.evaluate(el=>{const s=getComputedStyle(el);return{bg:s.backgroundColor,color:s.color}})
+      assert.equal(plusHover.bg,'rgba(0, 0, 0, 0)',`Header IconButton must not show gray background on hover (${width}px)`)
+      if(width>=1200){
+        assert.notEqual(plusHover.color,plusRest.color,`Header IconButton contrast must increase on hover (${width}px)`)
+      }
+      await inboxList.locator('header').screenshot({path:path.join(output,`inbox-header-hover-${width}.png`)})
+      await page.mouse.move(0,0)
+    }
     await termTrigger.click()
     const termMenu=inboxList.locator('[data-inbox-terminal-menu]')
     await termMenu.waitFor({state:'visible',timeout:5000})
