@@ -104,6 +104,21 @@ func (s *Server) executeInboxCLI(ctx context.Context, name, harness, prompt, hom
 	return s.executeInboxCLIWithSafety(ctx, name, harness, prompt, home, workspace, step, nil, attachmentPaths...)
 }
 
+// inboxTurnReadsImages answers whether the model selected for this turn can read
+// the attached images. It must use the same catalog-aware predicate as route
+// selection (filterVisionCapableRoutes): routeReadsImages keeps a model the
+// provider catalog declares vision-capable, while name inference alone cannot
+// know that. Production failed every image-carrying review turn because routing
+// kept opencode/subq-savant-1.4-free (declared by its catalog with image input)
+// and this guard rejected it from its name. An empty model is Auto: the provider
+// chooses, so it is not rejected before it runs.
+func inboxTurnReadsImages(provider, model string) bool {
+	if model == "" {
+		return true
+	}
+	return agent.ModelReadsImages(provider, model)
+}
+
 func getChatToolBudget() int {
 	if v := os.Getenv("CUAN_CHAT_TOOL_BUDGET"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -145,7 +160,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			if binary == "" {
 				binary = "agy"
 			}
-			if !agent.IsModelVisionCapable(binary, model) {
+			if !inboxTurnReadsImages(binary, model) {
 				return "", fmt.Sprintf("Model %s does not support image input (vision). Remove image attachments or switch to a vision-capable model.", model)
 			}
 		}

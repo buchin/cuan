@@ -388,6 +388,13 @@ func isTransientReviewProviderError(safeErr string) bool {
 		return true
 	}
 	lower := strings.ToLower(trimmed)
+	// A route that cannot read the evidence is a brain-selection problem, not a
+	// verdict on the work: another route or a later release can serve the same
+	// review. Treat it as recoverable so a stranded review is re-queued instead
+	// of leaving the task in "review" forever.
+	if strings.Contains(lower, "does not support image input") {
+		return true
+	}
 	return strings.Contains(lower, "timed out") || strings.Contains(lower, "usage limit") || strings.Contains(lower, "temporarily unavailable")
 }
 
