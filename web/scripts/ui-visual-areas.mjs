@@ -1,0 +1,219 @@
+// Maps the UI area a task actually changed to the visual scenarios that prove
+// it. One module so the trigger, the orchestrator (verify-ui.mjs) and the
+// manifest stay on the same contract. Backend-only changes never reach here.
+export const VISUAL_AREAS = [
+  'diagrams',
+  'inbox',
+  'session',
+  'studio',
+  'settings',
+  'account',
+  'navigation',
+]
+
+// Established full package: global layout/navigation work keeps exactly the
+// coverage it had before area selection existed.
+const FULL_CAPTURE_NAMES = [
+  'mermaid-390-light.png',
+  'mermaid-1440-light.png',
+  'mermaid-viewer-390-light.png',
+  'mermaid-invalid-390.png',
+  'inbox-390.png',
+  'inbox-1440.png',
+  'session-running-390.png',
+  'session-running-1440.png',
+  'cancel-modal-390.png',
+  'cancel-modal-1440.png',
+  'customer-reply-card-390.png',
+  'customer-reply-card-1440.png',
+  'customer-reply-sent-390.png',
+  'customer-reply-sent-1440.png',
+  'composer-tasks-expanded-390.png',
+  'composer-tasks-expanded-1440.png',
+  'room-card-390.png',
+  'room-card-1440.png',
+  'desktop-navigation-active-inbox.png',
+  'desktop-navigation-active-studio.png',
+  'desktop-navigation-hover.png',
+  'mobile-navigation-active-inbox.png',
+  'mobile-navigation-active-studio.png',
+  'mobile-navigation-hover.png',
+  'mobile-390-bottom-nav-symmetrical.png',
+]
+
+// Curated evidence per area. Every list must stay at or below the native
+// receipt budget of 32 captures, including when areas are combined.
+const AREA_CAPTURES = {
+  diagrams: [
+    'mermaid-390-light.png',
+    'mermaid-1440-light.png',
+    'mermaid-viewer-390-light.png',
+    'mermaid-invalid-390.png',
+  ],
+  inbox: [
+    'inbox-390.png',
+    'inbox-1440.png',
+    'customer-reply-card-390.png',
+    'customer-reply-card-1440.png',
+    'customer-reply-sent-390.png',
+    'customer-reply-sent-1440.png',
+    'composer-tasks-expanded-390.png',
+    'composer-tasks-expanded-1440.png',
+    'room-card-390.png',
+    'room-card-1440.png',
+  ],
+  session: [
+    'session-running-390.png',
+    'session-running-1440.png',
+    'cancel-modal-390.png',
+    'cancel-modal-1440.png',
+  ],
+  studio: ['studio-390.png', 'studio-1440.png', 'studio-expanded-390.png', 'studio-expanded-1440.png'],
+  // settings-bottom is only captured below 1200px; the desktop capture covers
+  // the same page at full height.
+  settings: ['settings-390.png', 'settings-1440.png', 'settings-bottom-390.png'],
+  account: ['account-390.png', 'account-1440.png'],
+  navigation: [
+    'desktop-navigation-active-inbox.png',
+    'desktop-navigation-active-studio.png',
+    'desktop-navigation-hover.png',
+    'mobile-navigation-active-inbox.png',
+    'mobile-navigation-active-studio.png',
+    'mobile-navigation-hover.png',
+    'mobile-390-bottom-nav-symmetrical.png',
+  ],
+}
+
+const FULL_SENTINELS = new Set(['all', 'full', '*'])
+
+export function normalizeRepositoryPath(value) {
+  return String(value || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .replace(/^\/+/, '')
+}
+
+// Absolute and repository-relative paths both reduce to a repository path.
+export function repositoryPathForVisualSelection(value) {
+  const path = normalizeRepositoryPath(value)
+  const web = path.indexOf('web/')
+  return web >= 0 ? path.slice(web) : path
+}
+
+export function parseVisualAreas(value) {
+  if (value == null) return null
+  const items = String(value)
+    .split(/[\s,;]+/)
+    .map((item) => item.trim().toLowerCase())
+    .filter(Boolean)
+  if (items.length === 0) return null
+  if (items.some((item) => FULL_SENTINELS.has(item))) return [...VISUAL_AREAS]
+  const unknown = items.filter((item) => !VISUAL_AREAS.includes(item))
+  if (unknown.length > 0) {
+    throw new Error(
+      `Unknown visual area: ${unknown.join(', ')}. Expected one of ${VISUAL_AREAS.join(', ')} or all.`,
+    )
+  }
+  return VISUAL_AREAS.filter((area) => items.includes(area))
+}
+
+// Shared shell, theme and build inputs affect every screen, so no local area
+// can prove them. They always keep the established full capture package.
+const GLOBAL_VISUAL_FILES = new Set([
+  'web/src/main.tsx',
+  'web/src/app.tsx',
+  'web/src/index.css',
+  'web/index.html',
+])
+
+export function isGlobalVisualInput(value) {
+  const path = repositoryPathForVisualSelection(value)
+  if (!path) return false
+  const lower = path.toLowerCase()
+  if (GLOBAL_VISUAL_FILES.has(lower)) return true
+  if (/^web\/(vite|tailwind|postcss)\.config\./.test(lower)) return true
+  if (lower.startsWith('web/src/context/') || lower.startsWith('web/src/components/layout/')) return true
+  // Shared primitives render across the whole application. Only chat markdown
+  // and diagram components have a bounded surface (inbox/session), so those
+  // keep a narrow selection instead.
+  if (lower.startsWith('web/src/components/ui/')) {
+    const base = lower.slice(lower.lastIndexOf('/') + 1)
+    return !/markdown|mermaid/.test(base)
+  }
+  return false
+}
+
+function changedFileAreas(value) {
+  const path = repositoryPathForVisualSelection(value)
+  if (!path) return []
+  const lower = path.toLowerCase()
+  const base = lower.slice(lower.lastIndexOf('/') + 1)
+
+  if (isGlobalVisualInput(path)) return [...VISUAL_AREAS]
+  if (lower.startsWith('web/src/components/ui/') && /markdown|mermaid/.test(base)) {
+    return ['diagrams', 'inbox', 'session']
+  }
+  if (lower.startsWith('web/src/features/inbox/')) {
+    if (/studio/.test(base)) return ['studio']
+    if (/markdown|mermaid/.test(base)) return ['inbox', 'diagrams']
+    return ['inbox']
+  }
+  if (lower.startsWith('web/src/features/tasks/')) return ['session']
+  if (lower.startsWith('web/src/features/settings/')) return ['settings', 'account']
+  if (lower.startsWith('web/src/features/')) return ['navigation']
+  if (lower.startsWith('web/src/')) return ['navigation']
+  return []
+}
+
+function changedFilesList(value) {
+  if (Array.isArray(value)) return value
+  return String(value || '')
+    .split(/[\s,;]+/)
+    .filter(Boolean)
+}
+
+// Requested areas win; otherwise derive them from the changed files. No
+// changed-file information means a manual/full run, which keeps the complete
+// package.
+export function selectVisualAreas({ requested, changedFiles }) {
+  const explicit = parseVisualAreas(requested)
+  if (explicit) return { areas: explicit, full: explicit.length === VISUAL_AREAS.length }
+  const files = changedFilesList(changedFiles)
+  if (files.length === 0) return { areas: [...VISUAL_AREAS], full: true }
+  // A global input can reach every screen, so a narrow selection would claim
+  // coverage the change does not have. Keep the established full package.
+  if (files.some(isGlobalVisualInput)) return { areas: [...VISUAL_AREAS], full: true }
+  const selected = new Set()
+  for (const file of files) {
+    for (const area of changedFileAreas(file)) selected.add(area)
+  }
+  if (selected.size === 0) {
+    // A UI-classified file that no scenario owns still deserves the complete
+    // package rather than silently skipping visual verification.
+    return { areas: [...VISUAL_AREAS], full: true }
+  }
+  const areas = VISUAL_AREAS.filter((area) => selected.has(area))
+  return { areas, full: areas.length === VISUAL_AREAS.length }
+}
+
+export function captureNamesForAreas(areas) {
+  if (!areas || areas.length === VISUAL_AREAS.length) return [...FULL_CAPTURE_NAMES]
+  const names = []
+  for (const area of areas) {
+    for (const name of AREA_CAPTURES[area] || []) {
+      if (!names.includes(name)) names.push(name)
+    }
+  }
+  return names
+}
+
+// Workflow captures are produced by the real-component fixture; mermaid
+// captures come from the diagram browser check.
+export function workflowCaptureNamesForAreas(areas) {
+  return captureNamesForAreas(areas).filter((name) => !name.startsWith('mermaid-'))
+}
+
+export function mermaidCaptureNamesForAreas(areas) {
+  return captureNamesForAreas(areas).filter((name) => name.startsWith('mermaid-'))
+}

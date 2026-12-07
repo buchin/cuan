@@ -1,11 +1,11 @@
 package git
 
 import (
-	"strings"
 	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -110,8 +110,7 @@ func TestChangedFilesForInspection_UsesInspectedCommitDelta(t *testing.T) {
 	runGit(t, dir, "checkout", "--detach", b)
 	runGit(t, dir, "branch", "-f", "mainline", b)
 	runGit(t, dir, "checkout", "mainline")
-	other := commitFile(t, dir, "internal/other.go", "package other\n", "dev commit")
-	_ = other
+	_ = commitFile(t, dir, "internal/other.go", "package other\n", "dev commit")
 	runGit(t, dir, "merge", "--no-ff", "-m", "merge release", c)
 	merge := stringsTrim(runGit(t, dir, "rev-parse", "HEAD"))
 	at(merge)
@@ -138,6 +137,57 @@ func TestChangedFilesForInspection_RootCommit(t *testing.T) {
 	}
 	if !contains(files, "web/src/App.tsx") {
 		t.Fatalf("root commit delta missing: %v", files)
+	}
+}
+
+func TestChangedFilesForInspection_MergeCommitAndEmptySource(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main")
+	runGit(t, dir, "config", "user.email", "t@t")
+	runGit(t, dir, "config", "user.name", "t")
+	base := commitFile(t, dir, "README.md", "base\n", "base")
+
+	runGit(t, dir, "checkout", "-b", "task", base)
+	_ = commitFile(t, dir, "web/src/features/inbox/InboxView.tsx", "export default 1\n", "ui")
+
+	runGit(t, dir, "checkout", "main")
+	_ = commitFile(t, dir, "internal/server/routes.go", "package server\n", "backend")
+
+	runGit(t, dir, "checkout", "task")
+	runGit(t, dir, "merge", "--no-ff", "-m", "reconcile main", "main")
+	mergeCommit := stringsTrim(runGit(t, dir, "rev-parse", "HEAD"))
+
+	client := NewClient()
+	files, err := client.ChangedFilesForInspection(context.Background(), dir, mergeCommit, mergeCommit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(files, "web/src/features/inbox/InboxView.tsx") {
+		t.Fatalf("merge commit source lost UI file: %v", files)
+	}
+
+	if _, err := client.ChangedFilesForInspection(context.Background(), dir, "", mergeCommit); err == nil {
+		t.Fatal("empty sourceCommit must not silently inspect targetCommit")
+	}
+}
+
+func TestChangedFilesForCommit_StaleOriginBaseBranch(t *testing.T) {
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main")
+	runGit(t, dir, "config", "user.email", "t@t")
+	runGit(t, dir, "config", "user.name", "t")
+	base := commitFile(t, dir, "README.md", "base\n", "base")
+	runGit(t, dir, "update-ref", "refs/remotes/origin/main", base)
+
+	_ = commitFile(t, dir, "web/src/features/inbox/InboxView.tsx", "export default 1\n", "earlier ui")
+	backend := commitFile(t, dir, "internal/runner/gate.go", "package runner\n", "later backend on main")
+
+	files, err := NewClient().ChangedFilesForCommit(context.Background(), dir, "main", backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(files, "internal/runner/gate.go") || contains(files, "web/src/features/inbox/InboxView.tsx") {
+		t.Fatalf("stale origin/main leaked earlier UI commit: %v", files)
 	}
 }
 

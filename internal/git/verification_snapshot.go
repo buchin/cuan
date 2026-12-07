@@ -446,63 +446,6 @@ func (c *Client) CommitContained(parent context.Context, root, source, target st
 
 // CommittedPathsChanged reads immutable objects without requiring or changing
 // the project cache's working tree, index, HEAD or refs. It creates no snapshot.
-
-// ChangedFilesForInspection returns the file paths changed by the inspected
-// commit itself (target^!target), bounded to the same inspection budget as the
-// snapshot. It answers "what did this task change?" — stable across FF releases
-// (source==target), merge releases (target moved ahead), and snapshot depth —
-// rather than diffing source..target, which drifts to unrelated commits or
-// collapses to empty when source==target.
-// A root commit is diffed against the empty tree. source is accepted for caller
-// context but the inspected commit's own delta is authoritative.
-func (c *Client) ChangedFilesForInspection(parent context.Context, root, sourceCommit, targetCommit string) ([]string, error) {
-	if !snapshotObjectID.MatchString(targetCommit) || (sourceCommit != "" && !snapshotObjectID.MatchString(sourceCommit)) {
-		return nil, errors.New("review source identity unavailable")
-	}
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-	defer cancel()
-	if err := c.verifySnapshotCommitState(ctx, root, snapshotSourceCommit(sourceCommit, targetCommit), targetCommit); err != nil {
-		return nil, err
-	}
-	// Diff the inspected commit itself. This is independent of the release
-	// target shape (FF/merge/diverged) and never returns another commit's files.
-	inspected := sourceCommit
-	if inspected == "" {
-		inspected = targetCommit
-	}
-	args := []string{"diff-tree", "--root", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames", "-r", "--name-only", "-z", inspected}
-	output, err := c.snapshotGit(ctx, root, args...)
-	if err != nil {
-		return nil, err
-	}
-	return parseNULSeparatedPaths(output), nil
-}
-
-func snapshotSourceCommit(sourceCommit, targetCommit string) string {
-	if sourceCommit != "" {
-		return sourceCommit
-	}
-	return targetCommit
-}
-
-func parseNULSeparatedPaths(output []byte) []string {
-	if len(output) == 0 {
-		return nil
-	}
-	raw := strings.Split(string(output), "\x00")
-	paths := make([]string, 0, len(raw))
-	seen := map[string]bool{}
-	for _, name := range raw {
-		name = strings.TrimSpace(name)
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		paths = append(paths, name)
-	}
-	return paths
-}
-
 func (c *Client) CommittedPathsChanged(parent context.Context, root, source, target string, paths []string) (bool, error) {
 	if !snapshotObjectID.MatchString(source) || !snapshotObjectID.MatchString(target) || len(paths) == 0 || len(paths) > 16 {
 		return false, errors.New("review source identity unavailable")
@@ -578,4 +521,103 @@ func (c *Client) SnapshotHead(ctx context.Context, root string) (string, error) 
 		return "", err
 	}
 	return strings.TrimSpace(string(raw)), nil
+}
+
+func parseNullSeparatedPaths(raw []byte) []string {
+	var paths []string
+	seen := map[string]bool{}
+	for _, entry := range strings.Split(string(raw), "\x00") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" || seen[entry] {
+			continue
+		}
+		seen[entry] = true
+		paths = append(paths, entry)
+	}
+	return paths
+}
+
+func (c *Client) commitOwnChangedFiles(ctx context.Context, root, commit string) ([]string, error) {
+	raw, err := c.snapshotGit(ctx, root, "rev-list", "--parents", "-n", "1", commit)
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Fields(string(raw))
+	args := []string{"diff-tree", "--root", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames", "-r", "--name-only", "-z"}
+	if len(parts) > 2 {
+		// Merge commits produce empty output in diff-tree unless -m is passed.
+		args = append(args, "-m")
+	}
+	args = append(args, commit)
+	out, diffErr := c.snapshotGit(ctx, root, args...)
+	if diffErr != nil {
+		return nil, diffErr
+	}
+	return parseNullSeparatedPaths(out), nil
+}
+
+// ChangedFilesForInspection returns the file paths changed by the inspected
+// task commit (sourceCommit) itself inside an exact-commit snapshot without
+// mutating git state. Inspecting sourceCommit directly keeps the delta
+// accurate across fast-forward releases (sourceCommit == targetCommit) and
+// merge releases (targetCommit moved ahead), instead of diffing source..target.
+func (c *Client) ChangedFilesForInspection(parent context.Context, root, sourceCommit, targetCommit string) ([]string, error) {
+	if root == "" || !HasGitDir(root) || !snapshotObjectID.MatchString(sourceCommit) || !snapshotObjectID.MatchString(targetCommit) {
+		return nil, ErrVerificationCommitUnavailable
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", targetCommit+"^{commit}"); err != nil {
+		return nil, ErrVerificationCommitUnavailable
+	}
+	if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", sourceCommit+"^{commit}"); err != nil {
+		return nil, ErrVerificationCommitUnavailable
+	}
+	if _, err := c.snapshotGit(ctx, root, "merge-base", "--is-ancestor", sourceCommit, targetCommit); err != nil {
+		return nil, err
+	}
+	return c.commitOwnChangedFiles(ctx, root, sourceCommit)
+}
+
+// ChangedFilesForCommit returns files changed by commit relative to baseBranch
+// (if commit is not yet contained on baseBranch) or commit's own parent delta.
+func (c *Client) ChangedFilesForCommit(parent context.Context, root, baseBranch, commit string) ([]string, error) {
+	if root == "" || !HasGitDir(root) || !snapshotObjectID.MatchString(commit) {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", commit+"^{commit}"); err != nil {
+		return nil, ErrVerificationCommitUnavailable
+	}
+	if baseBranch != "" && !strings.HasPrefix(baseBranch, "-") {
+		refs := []string{"refs/remotes/origin/" + baseBranch, "refs/heads/" + baseBranch}
+		alreadyOnBase := false
+		for _, ref := range refs {
+			if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", ref+"^{commit}"); err != nil {
+				continue
+			}
+			if _, err := c.snapshotGit(ctx, root, "merge-base", "--is-ancestor", commit, ref); err == nil {
+				alreadyOnBase = true
+				break
+			}
+		}
+		if !alreadyOnBase {
+			for _, ref := range refs {
+				if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", ref+"^{commit}"); err != nil {
+					continue
+				}
+				if mb, err := c.snapshotGit(ctx, root, "merge-base", ref, commit); err == nil {
+					base := strings.TrimSpace(string(mb))
+					if snapshotObjectID.MatchString(base) && base != commit {
+						out, diffErr := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, commit)
+						if diffErr == nil {
+							return parseNullSeparatedPaths(out), nil
+						}
+					}
+				}
+			}
+		}
+	}
+	return c.commitOwnChangedFiles(ctx, root, commit)
 }

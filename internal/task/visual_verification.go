@@ -109,7 +109,7 @@ func VisualVerificationForAttempt(activities []*TaskActivity, taskID, attemptID,
 // product UI and therefore requires browser-visual verification. It is a narrow,
 // deterministic classifier over repo paths (not task text). Backend/Go, docs,
 // tests, and workflow-only changes stay out; web UI source and its build/runtime
-// config stay in. When in doubt callers should fall back to the existing binding.
+// config stay in.
 func IsFrontendUIChangedFile(name string) bool {
 	name = strings.TrimSpace(strings.ReplaceAll(name, "\\", "/"))
 	name = strings.TrimPrefix(name, "./")
@@ -137,11 +137,12 @@ func IsFrontendUIChangedFile(name string) bool {
 	}
 }
 
+// FrontendUIChangedFiles returns the deduplicated subset of paths that touch frontend/UI.
 func FrontendUIChangedFiles(paths []string) []string {
 	out := make([]string, 0, len(paths))
 	seen := map[string]bool{}
 	for _, name := range paths {
-		name = strings.TrimSpace(strings.ReplaceAll(name, "\\", "/"))
+		name = strings.TrimPrefix(strings.TrimSpace(strings.ReplaceAll(name, "\\", "/")), "./")
 		if name == "" || seen[name] || !IsFrontendUIChangedFile(name) {
 			continue
 		}
@@ -151,3 +152,7 @@ func FrontendUIChangedFiles(paths []string) []string {
 	return out
 }
 
+// HasFrontendUIChanges reports whether any changed repository path touches frontend/UI.
+func HasFrontendUIChanges(paths []string) bool {
+	return len(FrontendUIChangedFiles(paths)) > 0
+}

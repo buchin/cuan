@@ -392,7 +392,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			verificationRuntimeFingerprint = evidence.Fingerprint
 		}
 	}
-	if err == nil && claim.LiveInspection != nil && ((claim.LiveInspection.Purpose == task.CurrentOutcomeInspection && claim.RequiresVision) || claim.VisualRecipe != nil) {
+	if err == nil && claim.LiveInspection != nil && ((claim.LiveInspection.Purpose == task.CurrentOutcomeInspection && claim.RequiresVision && hasFrontendVerificationScopeForClaim(&claim)) || claim.VisualRecipe != nil) {
 		base := r.cfg.WorkspacesDir
 		if base == "" {
 			base = filepath.Join("data", "workspaces")
@@ -423,6 +423,15 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		if claim.LiveInspection == nil || claim.TaskAgent == nil || claim.VisualRecipe.SourceCommit != claim.LiveInspection.TargetCommit {
 			err = fmt.Errorf("native visual recipe is not bound to this inspection")
 		} else {
+			changedUI := claim.VisualChangedFiles
+			if len(changedUI) == 0 && r.gitClient != nil && claim.LiveInspection.SourceCommit != "" {
+				if files, diffErr := r.gitClient.ChangedFilesForInspection(ctx, workingDir, claim.LiveInspection.SourceCommit, claim.LiveInspection.TargetCommit); diffErr == nil && len(files) > 0 {
+					changedUI = task.FrontendUIChangedFiles(files)
+				}
+			}
+			if len(changedUI) > 0 {
+				env["CUAN_UI_CHANGED_FILES"] = strings.Join(changedUI, ",")
+			}
 			r.streamLogLine(ctx, att.ID, "system", "Running registered visual checks against the exact inspection source.")
 			visualReceipt, err = runNativeVisualVerification(ctx, workingDir, claim.TaskAgent.ArtifactsDir, readOnlyBaseline, claim.VisualRecipe, env)
 			if err == nil {
