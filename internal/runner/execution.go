@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -37,7 +38,16 @@ func runProjectVerification(parent context.Context, workingDir string, defaultBr
 	if !found {
 		return verificationResult{Passed: true, Summary: task.NoSupportedProjectVerifierSummary}
 	}
-	return runProjectVerifierCommand(parent, workingDir, spec.Command, spec.Args...)
+	env := projectVerifierBuildEnvironment(parent)
+	if len(defaultBranch) > 0 {
+		if base := resolveWorkspaceComparisonCommit(parent, workingDir, defaultBranch[0]); base != "" {
+			if env == nil {
+				env = os.Environ()
+			}
+			env = append(append([]string(nil), env...), "CUAN_TEST_BASE_COMMIT="+base)
+		}
+	}
+	return runProjectVerifierCommandEnvironment(parent, workingDir, env, spec.Command, spec.Args...)
 }
 
 const ReportStateInactiveConflict = "attempt_inactive_conflict"

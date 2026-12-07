@@ -12,13 +12,12 @@ import (
 	cuangit "github.com/buchin/cuan/internal/git"
 )
 
-// Only proven Markdown-only diffs take this path. Unknown git state or mixed
-// code changes fall back to project verification; task acceptance still applies.
-func verifyDocumentationChanges(ctx context.Context, root, branch string) *verificationResult {
+// resolveWorkspaceComparisonCommit resolves the base commit for comparing task
+// workspace changes against the project's default/base branch or commit.
+func resolveWorkspaceComparisonCommit(ctx context.Context, root, branch string) string {
 	if root == "" || branch == "" {
-		return nil
+		return ""
 	}
-	base := ""
 	refs := []string{"refs/remotes/origin/" + branch, "refs/heads/" + branch}
 	if strings.HasPrefix(branch, "refs/") || cuangit.IsCommitHash(branch) {
 		refs = []string{branch}
@@ -27,10 +26,16 @@ func verifyDocumentationChanges(ctx context.Context, root, branch string) *verif
 		cmd := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
 		cmd.Dir = root
 		if output, err := cmd.Output(); err == nil {
-			base = strings.TrimSpace(string(output))
-			break
+			return strings.TrimSpace(string(output))
 		}
 	}
+	return ""
+}
+
+// Only proven Markdown-only diffs take this path. Unknown git state or mixed
+// code changes fall back to project verification; task acceptance still applies.
+func verifyDocumentationChanges(ctx context.Context, root, branch string) *verificationResult {
+	base := resolveWorkspaceComparisonCommit(ctx, root, branch)
 	if base == "" {
 		return nil
 	}

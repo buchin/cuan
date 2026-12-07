@@ -37,13 +37,42 @@ done
 echo "==> Running Cuan verification tests..."
 
 if [[ "$MODE" == "all" && -d "$ROOT_DIR/.git" ]]; then
-  # Smart change detection: if only frontend files changed relative to HEAD, avoid heavy Go backend test runs
-  CHANGED_BACKEND=$(git -C "$ROOT_DIR" diff --name-only HEAD 2>/dev/null | grep -E '^(internal/|pkg/|cmd/|migrations/|go\.(mod|sum))' || true)
-  CHANGED_UNTRACKED_BACKEND=$(git -C "$ROOT_DIR" status --porcelain 2>/dev/null | grep -E '^\?\? (internal/|pkg/|cmd/|migrations/|go\.(mod|sum))' || true)
-  CHANGED_FRONTEND=$(git -C "$ROOT_DIR" diff --name-only HEAD 2>/dev/null | grep -E '^web/' || true)
-  if [[ -n "$CHANGED_FRONTEND" && -z "$CHANGED_BACKEND" && -z "$CHANGED_UNTRACKED_BACKEND" ]]; then
-    echo "==> Change detection: only web/ changed, skipping Go backend test suites."
-    MODE="frontend"
+  # Smart change detection: if only frontend files (web/ and optional docs) changed,
+  # skip heavy Go backend test runs. Handles both uncommitted edits and committed task branches.
+  DIRTY_FILES=$( { git -C "$ROOT_DIR" diff --name-only HEAD 2>/dev/null || true; git -C "$ROOT_DIR" ls-files --others --exclude-standard 2>/dev/null || true; } | awk 'NF && !seen[$0]++' )
+  CHANGED_FILES="$DIRTY_FILES"
+  if [[ -z "$CHANGED_FILES" ]]; then
+    HEAD_SHA=$(git -C "$ROOT_DIR" rev-parse --verify HEAD 2>/dev/null || true)
+    BASE_COMMIT=""
+    if [[ -n "${CUAN_TEST_BASE_COMMIT:-}" ]]; then
+      BASE_COMMIT=$(git -C "$ROOT_DIR" rev-parse --verify --end-of-options "${CUAN_TEST_BASE_COMMIT}^{commit}" 2>/dev/null || true)
+    fi
+    if [[ -z "$BASE_COMMIT" ]]; then
+      for ref in "origin/${CUAN_DEPLOY_BRANCH:-dev}" "origin/dev" "origin/main" "dev" "main"; do
+        candidate=$(git -C "$ROOT_DIR" merge-base HEAD "$ref" 2>/dev/null || true)
+        if [[ -n "$candidate" && "$candidate" != "$HEAD_SHA" ]]; then
+          BASE_COMMIT="$candidate"
+          break
+        fi
+      done
+    fi
+    if [[ -z "$BASE_COMMIT" ]]; then
+      CUR_BRANCH=$(git -C "$ROOT_DIR" symbolic-ref --short HEAD 2>/dev/null || true)
+      if [[ "$CUR_BRANCH" != "dev" && "$CUR_BRANCH" != "main" ]]; then
+        BASE_COMMIT=$(git -C "$ROOT_DIR" rev-parse --verify HEAD~1 2>/dev/null || true)
+      fi
+    fi
+    if [[ -n "$BASE_COMMIT" && -n "$HEAD_SHA" && "$BASE_COMMIT" != "$HEAD_SHA" ]]; then
+      CHANGED_FILES=$(git -C "$ROOT_DIR" diff --name-only "$BASE_COMMIT" HEAD 2>/dev/null || true)
+    fi
+  fi
+  if [[ -n "$CHANGED_FILES" ]]; then
+    CHANGED_FRONTEND=$(printf '%s\n' "$CHANGED_FILES" | grep -E '^web/' || true)
+    CHANGED_NON_FRONTEND=$(printf '%s\n' "$CHANGED_FILES" | grep -Ev '^(web/|docs/.*\.md$|[^/]+\.md$)' || true)
+    if [[ -n "$CHANGED_FRONTEND" && -z "$CHANGED_NON_FRONTEND" ]]; then
+      echo "==> Change detection: only web/ changed, skipping Go backend test suites."
+      MODE="frontend"
+    fi
   fi
 fi
 
