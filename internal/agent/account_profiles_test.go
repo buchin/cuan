@@ -72,8 +72,9 @@ func TestS26ProfileEnvironmentDoesNotInheritSecrets(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret-aws")
 	t.Setenv("ANTIGRAVITY_TOKEN_PATH", "/other/account")
 	t.Setenv("HOME", "/original/service")
+	t.Setenv("CI", "true")
 	env := strings.Join(AntigravityProfileEnvironment("/isolated/profile"), "\n")
-	for _, bad := range []string{"secret-google", "secret-aws", "/other/account", "HOME=/original/service"} {
+	for _, bad := range []string{"secret-google", "secret-aws", "/other/account", "HOME=/original/service", "CI="} {
 		if strings.Contains(env, bad) {
 			t.Fatalf("inherited %q", bad)
 		}

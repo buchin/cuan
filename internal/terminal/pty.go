@@ -150,6 +150,10 @@ func SanitizeEnvironment(customEnv []string, taskID, workDir string) []string {
 			continue
 		}
 		k, v := parts[0], parts[1]
+		if k == "CI" && v == "" {
+			delete(safeVars, k)
+			continue
+		}
 		if !IsSensitiveKey(k) {
 			safeVars[k] = v
 		}
