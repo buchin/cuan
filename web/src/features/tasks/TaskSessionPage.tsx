@@ -1049,6 +1049,7 @@ export function TaskSessionPage({
                 key={isDedicatedTerminal ? taskId : taskId}
                 reconnectNonce={terminalNonce}
                 taskId={taskId}
+                task={detail}
                 attempt={attempt}
                 live={live}
                 onRefresh={refresh}
@@ -1057,6 +1058,7 @@ export function TaskSessionPage({
                 isDedicatedTerminal={isDedicatedTerminal}
                 isPopout={isPopout}
                 onOpenDetail={() => setShowDetail(true)}
+                onBack={isPopout ? () => window.close() : () => navigate(backURL, { state: backState })}
                 hideStatus
               />
             </Suspense>

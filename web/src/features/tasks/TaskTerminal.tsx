@@ -24,7 +24,7 @@ import { useLanguage } from '../../context/LanguageContext'
 import { Badge } from '../../components/ui/badge'
 import { getAuthToken } from '../../api/client'
 import { tasksApi, type LiveTaskSession, type TaskLog } from '../../api/tasks'
-import type { TaskAttempt } from '../../api/types'
+import type { TaskAttempt, TaskDetail } from '../../api/types'
 import type { Terminal } from '@xterm/xterm'
 import { terminalGrid, TerminalResizeGate } from './terminal/terminal-geometry'
 import '@xterm/xterm/css/xterm.css'
@@ -33,6 +33,7 @@ import { MobileTerminalKeyboard } from './terminal/MobileTerminalKeyboard'
 import { hasPrimaryTouchInput } from './terminal/mobile-keyboard'
 import { TerminalContextMenu } from './terminal/TerminalContextMenu'
 import { TerminalDisconnectBanner, TerminalPopoutBanner } from './terminal/TerminalBanners'
+import { TerminalCompletionModal } from './terminal/TerminalCompletionModal'
 import { TerminalComposer, type TerminalComposerHandle } from './terminal/TerminalComposer'
 import { formatLogLineForTerminal } from './terminal/ndjsonFormatter'
 import { FilePreviewModal } from '../../components/dialogs/FilePreviewModal'
@@ -50,6 +51,7 @@ import { TerminalStreamDecoder } from './terminal/stream-decoder'
 
 export function TaskTerminal({
   taskId,
+  task,
   attempt,
   live,
   onRefresh,
@@ -60,8 +62,10 @@ export function TaskTerminal({
   hideStatus = false,
   reconnectNonce = 0,
   onOpenDetail,
+  onBack,
 }: {
   taskId: string
+  task?: TaskDetail | null
   attempt: TaskAttempt
   live: LiveTaskSession | null
   onRefresh: () => void
@@ -72,6 +76,7 @@ export function TaskTerminal({
   hideStatus?: boolean
   reconnectNonce?: number
   onOpenDetail?: () => void
+  onBack?: () => void
 }) {
   const { t, language } = useLanguage()
   const [searchParams] = useSearchParams()
@@ -155,14 +160,51 @@ export function TaskTerminal({
   const heartbeatTimer = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const isDedicated = Boolean(isDedicatedTerminal)
+  const isTaskTerminalStatusDone =
+    !isDedicated &&
+    Boolean(task?.status && ['done', 'cancelled', 'canceled'].includes(task.status as string))
   const isCancelledOrFinished = isDedicated
     ? Boolean(attempt?.status === 'canceled')
-    : Boolean(attempt && ['canceled', 'failed', 'succeeded', 'interrupted'].includes(attempt.status))
+    : isTaskTerminalStatusDone ||
+      Boolean(attempt && ['canceled', 'failed', 'succeeded', 'interrupted'].includes(attempt.status))
   const isTaskActive = isDedicated
     ? !isCancelledOrFinished
     : !isCancelledOrFinished && ['running', 'queued'].includes(attempt?.status || '')
   const isTaskActiveRef = useRef(isTaskActive)
   isTaskActiveRef.current = isTaskActive
+
+  const [dismissedCompletionForKey, setDismissedCompletionForKey] = useState<string | null>(null)
+  const completionKey = `${taskId}:${attempt?.id || ''}`
+  const showCompletionModal =
+    !isDedicated &&
+    isCancelledOrFinished &&
+    dismissedCompletionForKey !== completionKey
+
+  useEffect(() => {
+    if (isTaskActive || isDedicated) return
+    if (reconnectNoticeTimer.current) {
+      clearTimeout(reconnectNoticeTimer.current)
+      reconnectNoticeTimer.current = null
+    }
+    if (reconnectTimer.current) {
+      clearTimeout(reconnectTimer.current)
+      reconnectTimer.current = null
+    }
+    isReconnecting.current = false
+    interactive.current = false
+    setInput(false)
+    setIsMobileKeyboardActive(false)
+    setAttachedSession((prev) => (prev.id ? { generation: taskId, id: '' } : prev))
+    setNotice((prev) =>
+      prev === t('Reconnecting. Unsent input will wait for this terminal session.') ||
+      prev === t('Connection paused. Reconnect to send pending input to this session.')
+        ? ''
+        : prev,
+    )
+    if (term.current) {
+      term.current.options.disableStdin = true
+    }
+  }, [isTaskActive, isDedicated, taskId, t])
 
   const isLive =
     !!live &&
@@ -1027,7 +1069,7 @@ export function TaskTerminal({
           // only appears if reconnect actually takes a noticeable amount of time.
           if (reconnectNoticeTimer.current) clearTimeout(reconnectNoticeTimer.current)
           reconnectNoticeTimer.current = setTimeout(() => {
-            if (!disposed) {
+            if (!disposed && isTaskActiveRef.current) {
               setNotice(t('Reconnecting. Unsent input will wait for this terminal session.'))
             }
           }, 900)
@@ -1757,6 +1799,7 @@ export function TaskTerminal({
   // When runner daemon executes decoupled, xterm gracefully consumes the live log stream without disruption.
   const showDisconnectBanner =
     !isTaskActive &&
+    !isCancelledOrFinished &&
     (connection === 'disconnected' || connection === 'connecting') &&
     retryCount.current > 0 &&
     !logs.current.length
@@ -1847,7 +1890,7 @@ export function TaskTerminal({
             naturally when the terminal or composer is tapped, so a manual
             toggle would only consume space. */}
         {/* Toggle Composer button (desktop inline; mobile lives in the tools menu) */}
-        {(isTaskActive || Boolean(activeSessionId || live?.session_id)) && (
+        {(isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
           <button
             type="button"
             className={`${btnClass} ${showComposer ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'} hidden sm:inline-flex`}
@@ -1912,7 +1955,7 @@ export function TaskTerminal({
                 <ExternalLink className="h-4 w-4" />
               </button>
             )}
-            {(isTaskActive || Boolean(activeSessionId || live?.session_id)) && (
+            {(isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
               <button
                 type="button"
                 className="icon-action sm:hidden"
@@ -2136,7 +2179,7 @@ export function TaskTerminal({
           </div>
         )}
 
-        {notice && !uploadingFiles && (
+        {notice && !uploadingFiles && !showCompletionModal && (
           <div
             role="status"
             className="pointer-events-none absolute top-3 right-3 z-30 inline-flex items-center gap-1.5 rounded-full border border-neutral-700 bg-neutral-900/90 px-3 py-1 text-xs text-neutral-300 backdrop-blur-md shadow-md transition-all animate-in fade-in"
@@ -2145,7 +2188,28 @@ export function TaskTerminal({
             <span>{notice}</span>
           </div>
         )}
-        {booting && (
+        {!isDedicated && isCancelledOrFinished && !showCompletionModal && (
+          <button
+            type="button"
+            data-testid="terminal-reopen-summary"
+            onClick={() => setDismissedCompletionForKey(null)}
+            className="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-neutral-700/80 bg-neutral-900/90 px-3 py-1.5 text-xs font-medium text-neutral-200 backdrop-blur-md shadow-md hover:bg-neutral-800 transition-colors cursor-pointer"
+          >
+            <Info className="h-3.5 w-3.5 text-emerald-400" aria-hidden />
+            <span>{language === 'id' ? 'Ringkasan' : 'Summary'}</span>
+          </button>
+        )}
+        {showCompletionModal && (
+          <TerminalCompletionModal
+            task={task}
+            attempt={attempt}
+            language={language}
+            onBack={onBack}
+            onViewLogs={() => setDismissedCompletionForKey(completionKey)}
+            onOpenDetail={onOpenDetail}
+          />
+        )}
+        {booting && !showCompletionModal && (
           <div
             role="status"
             aria-label={t('Preparing terminal…')}
@@ -2158,7 +2222,10 @@ export function TaskTerminal({
         )}
         <div
           ref={mount}
-          className="task-terminal-viewport h-full w-full overscroll-contain touch-none block"
+          data-terminal-blurred={showCompletionModal ? 'true' : undefined}
+          className={`task-terminal-viewport h-full w-full overscroll-contain touch-none block transition-all duration-200 ${
+            showCompletionModal ? 'blur-[4px] opacity-55 pointer-events-none select-none' : ''
+          }`}
         />
       </div>
 
@@ -2197,7 +2264,7 @@ export function TaskTerminal({
       )}
 
       {/* Universal Modern Terminal Composer Capsule (Desktop & Mobile) - Toggleable & Default Hidden */}
-      {showComposer && (isTaskActive || Boolean(activeSessionId || live?.session_id)) && (
+      {showComposer && (isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
         <TerminalComposer
           composerRef={composerRef}
           taskId={taskId}
@@ -2229,7 +2296,7 @@ export function TaskTerminal({
       )}
 
       {/* Mobile Accessory Keyboard Bar (Blink & Developer style) */}
-      {isMobileKeyboardActive && (
+      {isMobileKeyboardActive && isTaskActive && (
         <MobileTerminalKeyboard
           onInject={sendKey}
           onCopy={handleCopy}
