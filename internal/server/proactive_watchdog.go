@@ -908,6 +908,10 @@ func (s *Server) autoResolveCompletedConversations(ctx context.Context) {
 			if !allTasksOld {
 				continue
 			}
+			// Do not auto-resolve if a recent message or unapproved proposal is waiting.
+			if latestMsg.CreatedAt.After(cutoff) || strings.Contains(latestMsg.Content, "```cuan-approval") {
+				continue
+			}
 		} else {
 			// Fast path for non-task chats: check 24h cutoff
 			if latestMsg.CreatedAt.After(cutoff) {

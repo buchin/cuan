@@ -73,3 +73,10 @@ test('a taskless chat the owner closed stays out of the active discussions', () 
   assert.equal(conversationWorkflowTab(chat), 'discussion')
   assert.equal(conversationWorkflowTab({ ...chat, resolved: true }), 'done')
 })
+
+test('a completed conversation with new user feedback or pending proposal reopens to Diskusi', () => {
+  const doneChat = { id: 'r-done', type: 'agent', name: 'Navbar', task_count: 1, done_tasks: 1, last_message: 'Pekerjaan telah selesai dan diverifikasi.' }
+  assert.equal(conversationWorkflowTab(doneChat), 'done')
+  assert.equal(conversationWorkflowTab({ ...doneChat, has_followup_activity: true }), 'discussion')
+  assert.equal(conversationWorkflowTab({ ...doneChat, has_followup_activity: true, resolved: true }), 'done')
+})

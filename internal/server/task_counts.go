@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"time"
 
@@ -12,7 +13,10 @@ import (
 
 // taskCounts is a lightweight read model. Total includes canceled work for existing
 // counters; completion progress uses Total-Canceled, and only accepted done work.
-type taskCounts struct{ Total, Active, Queued, Done, Failed, Review, Canceled int }
+type taskCounts struct {
+	Total, Active, Queued, Done, Failed, Review, Canceled int
+	LatestUpdatedAt                                       time.Time
+}
 type scopedTaskCounts struct{ Rooms, Projects map[string]taskCounts }
 
 func (s *Server) invalidateTaskCounts() {
@@ -148,11 +152,15 @@ func (s *Server) readRoomTaskCounts(ctx context.Context, roomID string) (taskCou
 
 	if s.db != nil {
 		var c taskCounts
+		var latestUpdatedAt sql.NullTime
 		err := s.db.QueryRowContext(ctx, singleRoomTaskCountsSQL, roomID).Scan(
-			&c.Total, &c.Active, &c.Queued, &c.Done, &c.Failed, &c.Review, &c.Canceled,
+			&c.Total, &c.Active, &c.Queued, &c.Done, &c.Failed, &c.Review, &c.Canceled, &latestUpdatedAt,
 		)
 		if err != nil {
 			return taskCounts{}, err
+		}
+		if latestUpdatedAt.Valid {
+			c.LatestUpdatedAt = latestUpdatedAt.Time
 		}
 		if s.taskCountsTTL > 0 {
 			s.taskCountsMu.Lock()
@@ -197,13 +205,14 @@ latest_launches AS (
 ),
 canonical AS (
  SELECT t.id,
- ` + task.EffectiveStatusSQL + ` AS status
+ ` + task.EffectiveStatusSQL + ` AS status,
+ t.updated_at
  FROM tasks t
  JOIN room_task_ids rti ON rti.id = t.id
  LEFT JOIN latest_attempts a ON a.task_id = t.id
  LEFT JOIN latest_launches l ON l.task_id = t.id
  UNION ALL
- SELECT p.id::text, lower(btrim(p.status)) FROM project_tasks p
+ SELECT p.id::text, lower(btrim(p.status)), p.updated_at FROM project_tasks p
  WHERE p.room_id::text = $1 AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = p.id::text)
 )
 SELECT COUNT(*),
@@ -212,7 +221,8 @@ SELECT COUNT(*),
  COUNT(*) FILTER (WHERE status = 'done'),
  COUNT(*) FILTER (WHERE status IN ('blocked','failed')),
  COUNT(*) FILTER (WHERE status = 'review'),
- COUNT(*) FILTER (WHERE status IN ('canceled','cancelled'))
+ COUNT(*) FILTER (WHERE status IN ('canceled','cancelled')),
+ MAX(updated_at)
 FROM canonical`
 
 const singleProjectTaskCountsSQL = `
@@ -274,19 +284,20 @@ latest_launches AS (
 ),
 canonical AS (
  SELECT t.id, t.project_id, t.source_room_id::text AS room_id,
- ` + task.EffectiveStatusSQL + ` AS status
+ ` + task.EffectiveStatusSQL + ` AS status,
+ t.updated_at
  FROM tasks t
  LEFT JOIN latest_attempts a ON a.task_id = t.id
  LEFT JOIN latest_launches l ON l.task_id = t.id
  UNION ALL
- SELECT p.id::text, p.project_id, p.room_id::text, lower(btrim(p.status)) FROM project_tasks p
+ SELECT p.id::text, p.project_id, p.room_id::text, lower(btrim(p.status)), p.updated_at FROM project_tasks p
  WHERE NOT EXISTS (SELECT 1 FROM tasks t WHERE t.id = p.id::text)
 ), scopes AS (
- SELECT 'room' AS scope, room_id AS scope_id, id, status FROM canonical WHERE COALESCE(room_id,'') <> ''
+ SELECT 'room' AS scope, room_id AS scope_id, id, status, updated_at FROM canonical WHERE COALESCE(room_id,'') <> ''
  UNION
- SELECT 'project', project_id, id, status FROM canonical WHERE COALESCE(project_id,'') <> ''
+ SELECT 'project', project_id, id, status, updated_at FROM canonical WHERE COALESCE(project_id,'') <> ''
  UNION
- SELECT 'project', p.project_id, c.id, c.status FROM canonical c JOIN task_projects p ON p.task_id = c.id
+ SELECT 'project', p.project_id, c.id, c.status, c.updated_at FROM canonical c JOIN task_projects p ON p.task_id = c.id
 )
 SELECT scope, scope_id, COUNT(*),
  COUNT(*) FILTER (WHERE status IN ('doing','in_progress','running','working')),
@@ -294,7 +305,8 @@ SELECT scope, scope_id, COUNT(*),
  COUNT(*) FILTER (WHERE status = 'done'),
  COUNT(*) FILTER (WHERE status IN ('blocked','failed')),
  COUNT(*) FILTER (WHERE status = 'review'),
- COUNT(*) FILTER (WHERE status IN ('canceled','cancelled'))
+ COUNT(*) FILTER (WHERE status IN ('canceled','cancelled')),
+ MAX(updated_at)
 FROM scopes GROUP BY scope, scope_id`
 
 func (s *Server) queryTaskCounts(ctx context.Context) (scopedTaskCounts, error) {
@@ -308,8 +320,12 @@ func (s *Server) queryTaskCounts(ctx context.Context) (scopedTaskCounts, error) 
 		for rows.Next() {
 			var scope, id string
 			var count taskCounts
-			if err := rows.Scan(&scope, &id, &count.Total, &count.Active, &count.Queued, &count.Done, &count.Failed, &count.Review, &count.Canceled); err != nil {
+			var latestUpdatedAt sql.NullTime
+			if err := rows.Scan(&scope, &id, &count.Total, &count.Active, &count.Queued, &count.Done, &count.Failed, &count.Review, &count.Canceled, &latestUpdatedAt); err != nil {
 				return result, err
+			}
+			if latestUpdatedAt.Valid {
+				count.LatestUpdatedAt = latestUpdatedAt.Time
 			}
 			if scope == "room" {
 				result.Rooms[id] = count
@@ -323,6 +339,7 @@ func (s *Server) queryTaskCounts(ctx context.Context) (scopedTaskCounts, error) 
 	type item struct {
 		room, status string
 		projects     []string
+		updatedAt    time.Time
 	}
 	items := map[string]item{}
 	if s.projectStudioRepo != nil {
@@ -335,7 +352,7 @@ func (s *Server) queryTaskCounts(ctx context.Context) (scopedTaskCounts, error) 
 			if t.RoomID != nil {
 				room = *t.RoomID
 			}
-			items[t.ID] = item{room, t.Status, append(append([]string{}, t.ProjectIDs...), t.ProjectID)}
+			items[t.ID] = item{room, t.Status, append(append([]string{}, t.ProjectIDs...), t.ProjectID), t.UpdatedAt}
 		}
 	}
 	if s.taskSvc != nil {
@@ -372,17 +389,17 @@ func (s *Server) queryTaskCounts(ctx context.Context) (scopedTaskCounts, error) 
 			if launch != nil {
 				launchState = launch.State
 			}
-			items[t.ID] = item{t.SourceRoomID, taskCountStatus(t.Status, attemptStatus, launchState), append(append([]string{}, t.ProjectIDs...), t.ProjectID)}
+			items[t.ID] = item{t.SourceRoomID, taskCountStatus(t.Status, attemptStatus, launchState), append(append([]string{}, t.ProjectIDs...), t.ProjectID), t.UpdatedAt}
 		}
 	}
 	for _, t := range items {
 		if t.room != "" {
-			result.Rooms[t.room] = addTaskCount(result.Rooms[t.room], t.status)
+			result.Rooms[t.room] = addTaskCount(result.Rooms[t.room], t.status, t.updatedAt)
 		}
 		seen := map[string]bool{}
 		for _, id := range t.projects {
 			if id != "" && !seen[id] {
-				result.Projects[id] = addTaskCount(result.Projects[id], t.status)
+				result.Projects[id] = addTaskCount(result.Projects[id], t.status, t.updatedAt)
 				seen[id] = true
 			}
 		}
@@ -390,8 +407,11 @@ func (s *Server) queryTaskCounts(ctx context.Context) (scopedTaskCounts, error) 
 	return result, nil
 }
 
-func addTaskCount(c taskCounts, status string) taskCounts {
+func addTaskCount(c taskCounts, status string, updatedAt time.Time) taskCounts {
 	c.Total++
+	if updatedAt.After(c.LatestUpdatedAt) {
+		c.LatestUpdatedAt = updatedAt
+	}
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "done":
 		c.Done++
