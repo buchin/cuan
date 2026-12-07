@@ -1,6 +1,7 @@
 package server
 
 import (
+	"github.com/buchin/cuan/internal/git"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -108,6 +109,15 @@ func (s *Server) bindRunnerVisualRecipe(ctx context.Context, claim *runner.Claim
 	if executionpolicy.ExcludesVisualCapture(scope) || visualCaptureProhibited.MatchString(scope) || browserAutomationProhibited.MatchString(scope) {
 		return nil
 	}
+	// A screenshot attachment / visual keyword means the model may need to READ
+	// an image (RequiresVision). It must NOT by itself force browser-capture
+	// verification for a backend-only task. Bind the capture recipe only when the
+	// inspected source commit actually changes frontend UI files. When the delta
+	// cannot be determined (no snapshot/git client), fall back to the previous
+	// behaviour so real UI work is never silently under-verified.
+	if !s.inspectionDeltaNeedsVisualCapture(ctx, claim, snapshot) {
+		return nil
+	}
 	recipe, err := runner.VisualRecipeAt(snapshot, claim.LiveInspection.TargetCommit)
 	if err != nil || recipe == nil {
 		return err
@@ -119,6 +129,79 @@ func (s *Server) bindRunnerVisualRecipe(ctx context.Context, claim *runner.Claim
 	}
 	return err
 }
+
+// inspectionDeltaNeedsVisualCapture gates browser-capture binding on actual
+// frontend/UI changes in the inspected commit. Returns true (bind) when the
+// delta shows frontend UI changes, or when the delta cannot be established
+// (missing repo context / git error) so an existing UI task is not weakened.
+// Returns false only for a proven non-UI delta.
+func (s *Server) inspectionDeltaNeedsVisualCapture(ctx context.Context, claim *runner.ClaimTaskResponse, snapshot string) bool {
+	changed, ok := s.inspectionChangedFiles(ctx, claim, snapshot)
+	if !ok {
+		return true
+	}
+	return len(task.FrontendUIChangedFiles(changed)) > 0
+}
+
+func (s *Server) inspectionChangedFiles(ctx context.Context, claim *runner.ClaimTaskResponse, snapshot string) ([]string, bool) {
+	if claim == nil || claim.LiveInspection == nil || strings.TrimSpace(snapshot) == "" {
+		return nil, false
+	}
+	// The inspected commit's own delta is authoritative (stable across FF/merge).
+	changed, err := git.NewClient().ChangedFilesForInspection(ctx, snapshot, claim.LiveInspection.SourceCommit, claim.LiveInspection.TargetCommit)
+	if err != nil {
+		return nil, false
+	}
+	return changed, true
+}
+
+func (s *Server) verificationFollowupRequiresBrowserVisual(ctx context.Context, ownerID string, d *task.TaskDetailResponse, assessment inboxReviewEvaluation) bool {
+	if !s.taskRequiresVision(ctx, ownerID, d, "", assessment.Revision) {
+		return false
+	}
+	// If the task explicitly asks for visual/browser inspection in scope, keep it.
+	if d != nil {
+		if hasOriginalVisualScope(project.TaskScopeInstructions(d.Instructions) + "\n" + d.Title) {
+			return true
+		}
+		for _, criterion := range d.DoDChecklist {
+			if hasOriginalVisualScope(criterion.Text) {
+				return true
+			}
+		}
+	}
+	// For an inspection of an exact source commit, require browser visual only when
+	// the source commit itself changed frontend UI files. This prevents backend-only
+	// tasks (even with screenshot attachments in the request) from being forced
+	// through browser capture, while keeping real UI changes verified.
+	commit := ""
+	if d != nil {
+		commit = d.CommitSHA
+	}
+	changed, ok := s.sourceCommitChangedFiles(ctx, d, commit)
+	if !ok {
+		// Can't prove it's non-UI; preserve prior behavior.
+		return true
+	}
+	return len(task.FrontendUIChangedFiles(changed)) > 0
+}
+
+func (s *Server) sourceCommitChangedFiles(ctx context.Context, d *task.TaskDetailResponse, commit string) ([]string, bool) {
+	if d == nil || (len(commit) != 40 && len(commit) != 64) || s.projectSvc == nil || strings.TrimSpace(d.ProjectID) == "" {
+		return nil, false
+	}
+	proj, err := s.projectSvc.Store().GetProject(ctx, d.ProjectID)
+	if err != nil || proj == nil || strings.TrimSpace(proj.LocalPath) == "" {
+		return nil, false
+	}
+	// Inspect the commit's own delta; stable regardless of target/release shape.
+	changed, err := git.NewClient().ChangedFilesForInspection(ctx, proj.LocalPath, "", commit)
+	if err != nil {
+		return nil, false
+	}
+	return changed, true
+}
+
 
 var originalVisualScope = regexp.MustCompile(`(?i)\b(?:ui|ux|frontend|front-end|layout|typography|styling|antarmuka|tampilan|desain|visual)\b|\.(?:tsx|jsx|css)\b`)
 

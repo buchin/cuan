@@ -446,6 +446,63 @@ func (c *Client) CommitContained(parent context.Context, root, source, target st
 
 // CommittedPathsChanged reads immutable objects without requiring or changing
 // the project cache's working tree, index, HEAD or refs. It creates no snapshot.
+
+// ChangedFilesForInspection returns the file paths changed by the inspected
+// commit itself (target^!target), bounded to the same inspection budget as the
+// snapshot. It answers "what did this task change?" — stable across FF releases
+// (source==target), merge releases (target moved ahead), and snapshot depth —
+// rather than diffing source..target, which drifts to unrelated commits or
+// collapses to empty when source==target.
+// A root commit is diffed against the empty tree. source is accepted for caller
+// context but the inspected commit's own delta is authoritative.
+func (c *Client) ChangedFilesForInspection(parent context.Context, root, sourceCommit, targetCommit string) ([]string, error) {
+	if !snapshotObjectID.MatchString(targetCommit) || (sourceCommit != "" && !snapshotObjectID.MatchString(sourceCommit)) {
+		return nil, errors.New("review source identity unavailable")
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	if err := c.verifySnapshotCommitState(ctx, root, snapshotSourceCommit(sourceCommit, targetCommit), targetCommit); err != nil {
+		return nil, err
+	}
+	// Diff the inspected commit itself. This is independent of the release
+	// target shape (FF/merge/diverged) and never returns another commit's files.
+	inspected := sourceCommit
+	if inspected == "" {
+		inspected = targetCommit
+	}
+	args := []string{"diff-tree", "--root", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames", "-r", "--name-only", "-z", inspected}
+	output, err := c.snapshotGit(ctx, root, args...)
+	if err != nil {
+		return nil, err
+	}
+	return parseNULSeparatedPaths(output), nil
+}
+
+func snapshotSourceCommit(sourceCommit, targetCommit string) string {
+	if sourceCommit != "" {
+		return sourceCommit
+	}
+	return targetCommit
+}
+
+func parseNULSeparatedPaths(output []byte) []string {
+	if len(output) == 0 {
+		return nil
+	}
+	raw := strings.Split(string(output), "\x00")
+	paths := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for _, name := range raw {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		paths = append(paths, name)
+	}
+	return paths
+}
+
 func (c *Client) CommittedPathsChanged(parent context.Context, root, source, target string, paths []string) (bool, error) {
 	if !snapshotObjectID.MatchString(source) || !snapshotObjectID.MatchString(target) || len(paths) == 0 || len(paths) > 16 {
 		return false, errors.New("review source identity unavailable")

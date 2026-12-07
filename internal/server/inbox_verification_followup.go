@@ -130,7 +130,7 @@ func (s *Server) startVerificationFollowup(ctx context.Context, q db.InboxReques
 	}
 	visualEvidence := "Use CUAN_TASK_ARTIFACTS_DIR for verification output and attach session:PATH artifacts when required."
 	gap := strings.ToLower(assessment.Revision)
-	if s.taskRequiresVision(ctx, q.OwnerID, d, "", assessment.Revision) || strings.Contains(gap, "screenshot") || strings.Contains(gap, "visual inspection") || strings.Contains(gap, "tangkapan layar") {
+	if s.verificationFollowupRequiresBrowserVisual(ctx, q.OwnerID, d, assessment) || strings.Contains(gap, "screenshot") || strings.Contains(gap, "visual inspection") || strings.Contains(gap, "tangkapan layar") {
 		visualEvidence = "Use CUAN_TASK_ARTIFACTS_DIR for output and attach session:mobile.png, session:desktop.png and the actual inspection report. Use the installed native browser tool. Never use generated images, image-generation tools or HTML mockups as application screenshot evidence."
 	}
 	raw, _ := json.Marshal(proof)
