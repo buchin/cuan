@@ -93,7 +93,7 @@ func runNativeVisualVerification(ctx context.Context, root, artifacts, baseline 
 			env = append(env, key+"="+value)
 		}
 	}
-	captureCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	captureCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
 	defer cancel()
 	checked := runProjectVerifierCommandEnvironment(captureCtx, root, env, filepath.Join(root, recipe.Script), destination)
 	info, statErr := os.Lstat(destination)

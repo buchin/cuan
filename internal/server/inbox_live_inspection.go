@@ -267,6 +267,9 @@ func (s *Server) startLiveResultInspection(ctx context.Context, d *task.TaskDeta
 	if proof.Purpose == task.NativeReleaseInspection {
 		if proof.SourceVerifierAttemptID != "" {
 			revision += "\nAuthenticated source evidence: source " + proof.SourceCommit + " has been independently verified by native-authenticated source review (" + proof.SourceVerifierAttemptID + "). Validated source evidence with matching lineage can be reused: do not re-investigate identical source diffs or duplicate passing caller regression suites already verified on that source. The native runner automatically executes registered project checks after your final report; do not repeat registered runner suites. Focus verification on deployed runtime behavior, acceptance gaps, and requirements that could not be verified on source alone. Every original acceptance criterion must still be independently evaluated and reported. If source has changed, merge changed relevant behavior, receipt is missing/invalid/canceled/foreign, or an original requirement specifies live runtime verification, execute the required check."
+			if proof.SourceCommit != "" && proof.SourceCommit == proof.TargetCommit {
+				revision += " This release is an exact fast-forward of the already-verified source commit (zero merge diff); if the runner's native visual checks (when bound above) and deployment verification already passed, inspect those results and submit your report directly without re-running builds, test suites, or manual browser captures."
+			}
 		} else {
 			revision += "\nFull audit required: native-authenticated source review evidence is unavailable or invalid for this inspection. Inspect the implementation source, run necessary verification checks, and verify all original requirements and runtime behaviors."
 		}
