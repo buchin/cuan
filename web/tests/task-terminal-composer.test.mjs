@@ -133,23 +133,28 @@ test('8. Pin Terminal Toggle & Auto-Close Prevention in TaskSessionPage', () => 
     rootDir,
     'src/features/tasks/TaskSessionPage.tsx',
   )
+  const headerPath = path.join(
+    rootDir,
+    'src/features/tasks/terminal/TerminalSessionHeader.tsx',
+  )
   const content = fs.readFileSync(sessionPagePath, 'utf8')
+  const headerContent = fs.readFileSync(headerPath, 'utf8')
 
-  // Must import Pin and PinOff
-  assert.match(content, /import\s*\{[^}]*\bPin\b[^}]*\}\s*from\s*'lucide-react'/, 'Must import Pin from lucide-react')
-  assert.match(content, /import\s*\{[^}]*\bPinOff\b[^}]*\}\s*from\s*'lucide-react'/, 'Must import PinOff from lucide-react')
+  // Must import Pin and PinOff in shared TerminalSessionHeader
+  assert.match(headerContent, /import\s*\{[^}]*\bPin\b[^}]*\}\s*from\s*'lucide-react'/, 'Must import Pin from lucide-react')
+  assert.match(headerContent, /import\s*\{[^}]*\bPinOff\b[^}]*\}\s*from\s*'lucide-react'/, 'Must import PinOff from lucide-react')
 
-  // Must have pinTerminal state persisted via localStorage
+  // Must have pinTerminal state without global storage leak
   assert.doesNotMatch(content, /cuan_terminal_pin/, 'A terminal pin must never leak into another task through global storage')
   assert.match(content, /pinTerminal,\s*setPinTerminal/, 'Must manage pinTerminal state')
 
   // Auto-close prevention when task completes
   assert.match(content, /prevActiveRef\.current\s*&&\s*!active\s*&&\s*pinTerminal/, 'Must keep terminal open when task transitions to completed if pinned')
 
-  // Pin toggle button in navbar
-  assert.match(content, /handleTogglePin/, 'Must provide handleTogglePin toggle handler')
-  assert.match(content, /<PinOff\b/, 'Must render PinOff icon when unpinned')
-  assert.match(content, /<Pin\b/, 'Must render Pin icon when pinned')
+  // Pin toggle button wired to shared header
+  assert.match(content, /onTogglePin=\{handleTogglePin\}/, 'Must pass handleTogglePin toggle handler to TerminalSessionHeader')
+  assert.match(headerContent, /<PinOff\b/, 'Must render PinOff icon when unpinned')
+  assert.match(headerContent, /<Pin\b/, 'Must render Pin icon when pinned')
 
   // Pinned notification banner
   assert.match(content, /Terminal pinned · Session ended/, 'Must render pinned banner with status and saved output')

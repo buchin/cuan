@@ -3131,7 +3131,16 @@ export function InboxView({
         )}
       </div>
 
-      {peekTask && <InboxWorkPanel key={peekTask.id + ':' + peekTab} task={peekTask} view={peekTab} onBack={closeWorkPanel} />}
+      {peekTask && (
+        <InboxWorkPanel
+          key={peekTask.id + ':' + peekTab}
+          task={peekTask}
+          view={peekTab}
+          onBack={closeWorkPanel}
+          onSelectTerminal={(session) => handleOpenTaskDrawer(session.task_id, 'terminal')}
+          onOpenDetails={() => handleOpenTaskDrawer(peekTask, 'details')}
+        />
+      )}
 
       {escalatingMessage && (
         <Suspense fallback={null}>

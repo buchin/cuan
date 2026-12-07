@@ -1966,7 +1966,7 @@ try{
     await dedicatedMenuItem.click()
     await termMenu.waitFor({state:'detached',timeout:5000})
     await openedTerminalPanel.waitFor({state:'visible',timeout:10000})
-    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Terminal · Website Utama'}).waitFor({state:'visible',timeout:10000})
+    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:10000})
     await openedTerminalPanel.locator('.xterm').waitFor({state:'visible',timeout:15000})
     await page.screenshot({path:path.join(output,`inbox-terminal-many-opened-${width}.png`)})
 

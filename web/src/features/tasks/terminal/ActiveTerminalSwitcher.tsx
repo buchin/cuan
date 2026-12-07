@@ -50,6 +50,7 @@ export function ActiveTerminalSwitcher({
   onSelectSession,
   onRefreshSessions,
   t,
+  titleDataWorkAttr = false,
 }: {
   currentTaskId: string
   currentTitle: string
@@ -58,6 +59,7 @@ export function ActiveTerminalSwitcher({
   onSelectSession: (session: ActiveTerminalSession) => void
   onRefreshSessions?: () => void
   t: (key: string) => string
+  titleDataWorkAttr?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -95,6 +97,7 @@ export function ActiveTerminalSwitcher({
   if (!hasOtherActiveTerminals && !open) {
     return (
       <h2
+        {...(titleDataWorkAttr ? { 'data-work-title': '' } : {})}
         className="truncate text-xs sm:text-sm font-semibold text-foreground min-w-0 tracking-tight"
         title={currentTitleRaw || currentTitle}
       >
@@ -127,6 +130,7 @@ export function ActiveTerminalSwitcher({
         )}
       >
         <h2
+          {...(titleDataWorkAttr ? { 'data-work-title': '' } : {})}
           className="truncate text-xs sm:text-sm font-semibold text-foreground min-w-0 tracking-tight"
           title={currentTitleRaw || currentTitle}
         >
