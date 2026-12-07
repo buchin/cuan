@@ -13,4 +13,35 @@ if [ -n "${2:-}" ]; then
   export CUAN_UI_AREAS="$2"
 fi
 
+# When neither CUAN_UI_AREAS nor CUAN_UI_CHANGED_FILES is supplied (e.g. an
+# implementer running verify-ui.sh directly on a task branch), derive changed
+# files from git so unaffected heavy checks like check-mermaid.mjs are skipped.
+if [ -z "${CUAN_UI_AREAS:-}" ] && [ -z "${CUAN_UI_CHANGED_FILES:-}" ] && [ -d "$repository_root/.git" ]; then
+  changed_files=$({ git -C "$repository_root" diff --name-only HEAD 2>/dev/null || true; git -C "$repository_root" ls-files --others --exclude-standard 2>/dev/null || true; } | awk 'NF && !seen[$0]++')
+  if [ -z "$changed_files" ]; then
+    head_sha=$(git -C "$repository_root" rev-parse --verify HEAD 2>/dev/null || true)
+    base_commit=""
+    for ref in "origin/${CUAN_DEPLOY_BRANCH:-dev}" "origin/dev" "origin/main" "dev" "main"; do
+      candidate=$(git -C "$repository_root" merge-base HEAD "$ref" 2>/dev/null || true)
+      if [ -n "$candidate" ] && [ "$candidate" != "$head_sha" ]; then
+        base_commit="$candidate"
+        break
+      fi
+    done
+    if [ -z "$base_commit" ]; then
+      cur_branch=$(git -C "$repository_root" symbolic-ref --short HEAD 2>/dev/null || true)
+      if [ "$cur_branch" != "dev" ] && [ "$cur_branch" != "main" ]; then
+        base_commit=$(git -C "$repository_root" rev-parse --verify HEAD~1 2>/dev/null || true)
+      fi
+    fi
+    if [ -n "$base_commit" ] && [ -n "$head_sha" ] && [ "$base_commit" != "$head_sha" ]; then
+      changed_files=$(git -C "$repository_root" diff --name-only "$base_commit" HEAD 2>/dev/null || true)
+    fi
+  fi
+  if [ -n "$changed_files" ]; then
+    export CUAN_UI_CHANGED_FILES
+    CUAN_UI_CHANGED_FILES=$(printf '%s\n' "$changed_files" | paste -sd, -)
+  fi
+fi
+
 node "$repository_root/web/scripts/verify-ui.mjs" "${1:?Provide a private output directory}"
