@@ -66,3 +66,21 @@ func TestEnsureOpenCodeCustomConfigSelectsUserProvider(t *testing.T) {
 		t.Fatalf("OpenCodeConfigPath disagrees with the written file: %v", err)
 	}
 }
+
+func TestEnsureOpenCodeCustomConfigUsesBuiltInProviderForHostedFreeModel(t *testing.T) {
+	home := t.TempDir()
+	if err := EnsureOpenCodeCustomConfig(home, "fixture-key", "https://router.example.com/v1", "subq-savant-1.4-free", 128000); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(OpenCodeConfigPath(home))
+	if err != nil {
+		t.Fatalf("config not written: %v", err)
+	}
+	cfg := string(raw)
+	if !strings.Contains(cfg, `"model": "opencode/subq-savant-1.4-free"`) {
+		t.Fatalf("hosted free model must route via opencode/ provider, got: %s", cfg)
+	}
+	if strings.Contains(cfg, `"cuan/subq-savant-1.4-free"`) {
+		t.Fatalf("hosted free model must not route via custom cuan/ endpoint, got: %s", cfg)
+	}
+}

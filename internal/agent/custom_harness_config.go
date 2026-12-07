@@ -228,6 +228,13 @@ func OpenCodeConfigPath(homeDir string) string {
 	return filepath.Join(strings.TrimSpace(homeDir), ".config", "opencode", "opencode.json")
 }
 
+// isOpenCodeHostedModel reports whether model is served by OpenCode CLI's own
+// built-in "opencode" provider rather than the user's custom "cuan" endpoint.
+func isOpenCodeHostedModel(model string) bool {
+	m := strings.TrimSpace(model)
+	return strings.HasPrefix(m, "opencode/") || m == "subq-savant-1.4-free"
+}
+
 // EnsureOpenCodeCustomConfig writes OpenCode's JSON config so the CLI talks to
 // the user's own OpenAI-compatible endpoint instead of a hardcoded provider.
 // XDG_CONFIG_HOME is redirected by AntigravityProfileEnvironment, so the file
@@ -238,9 +245,6 @@ func EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, model string, contextW
 		return nil
 	}
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if baseURL == "" {
-		return nil
-	}
 	if model == "" || model == "default" {
 		model = "deepseek-flash"
 	}
@@ -253,29 +257,40 @@ func EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, model string, contextW
 	if raw, err := os.ReadFile(cfgPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
 		_ = json.Unmarshal(raw, &obj)
 	}
-	providers, _ := obj["provider"].(map[string]any)
-	if providers == nil {
-		providers = map[string]any{}
-	}
-	providers["cuan"] = map[string]any{
-		"npm":  "@ai-sdk/openai-compatible",
-		"name": "Cuan Endpoint",
-		"options": map[string]any{
-			"baseURL": baseURL,
-			"apiKey":  apiKey,
-		},
-		"models": map[string]any{
-			model: map[string]any{
-				"name": model,
-				"limit": map[string]any{
-					"context": contextWindow,
-					"output":  8192,
+	if isOpenCodeHostedModel(model) {
+		if strings.HasPrefix(model, "opencode/") {
+			obj["model"] = model
+		} else {
+			obj["model"] = "opencode/" + model
+		}
+	} else {
+		if baseURL == "" {
+			return nil
+		}
+		providers, _ := obj["provider"].(map[string]any)
+		if providers == nil {
+			providers = map[string]any{}
+		}
+		providers["cuan"] = map[string]any{
+			"npm":  "@ai-sdk/openai-compatible",
+			"name": "Cuan Endpoint",
+			"options": map[string]any{
+				"baseURL": baseURL,
+				"apiKey":  apiKey,
+			},
+			"models": map[string]any{
+				model: map[string]any{
+					"name": model,
+					"limit": map[string]any{
+						"context": contextWindow,
+						"output":  8192,
+					},
 				},
 			},
-		},
+		}
+		obj["provider"] = providers
+		obj["model"] = "cuan/" + model
 	}
-	obj["provider"] = providers
-	obj["model"] = "cuan/" + model
 
 	data, err := json.MarshalIndent(obj, "", "  ")
 	if err != nil {
