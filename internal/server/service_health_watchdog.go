@@ -27,13 +27,20 @@ const (
 	serviceHealthRoomTopic = "agent-topic:system:health"
 	serviceHealthRoomTitle = "Kesehatan Server"
 
-	serviceHealthCooldown      = 15 * time.Minute
-	serviceHealthResolveAfter  = 10 * time.Minute
-	serviceHealthPSIFullFire   = 5.0  // percent of wall time fully stalled
-	serviceHealthPSISomeFire   = 25.0 // percent of wall time partly stalled
-	serviceHealthCgroupHighPct = 95.0 // percent of MemoryHigh consumed
-	serviceHealthHighEventFire = 100  // cgroup throttle events between samples
-	serviceHealthDBLatencyFire = 2 * time.Second
+	serviceHealthRecoveryMessage = "Server kembali normal. Tekanan memori dan respons database sudah berada di batas aman."
+	serviceHealthClusterLockKey  = "cuan:service-health-alert"
+
+	serviceHealthCooldown       = 15 * time.Minute
+	serviceHealthResolveAfter   = 10 * time.Minute
+	serviceHealthPSIFullFire    = 5.0  // percent of wall time fully stalled
+	serviceHealthPSIFullClear   = 2.0  // hysteresis clear threshold
+	serviceHealthPSISomeFire    = 25.0 // percent of wall time partly stalled
+	serviceHealthPSISomeClear   = 15.0 // hysteresis clear threshold
+	serviceHealthCgroupHighPct  = 95.0 // percent of MemoryHigh consumed
+	serviceHealthCgroupClearPct = 85.0 // hysteresis clear threshold
+	serviceHealthHighEventFire  = 100  // cgroup throttle events between samples
+	serviceHealthDBLatencyFire  = 2 * time.Second
+	serviceHealthDBLatencyClear = 1 * time.Second
 )
 
 // servicePressureSnapshot is one sample of the signals that predicted the
@@ -103,6 +110,37 @@ func evaluateServiceHealth(prev, cur servicePressureSnapshot, dbLatency time.Dur
 	return true, strings.Join(signals, "; ")
 }
 
+// isServiceHealthCalmForRecovery applies hysteresis so metrics hovering just
+// below the fire threshold do not flap between alert and recovery.
+func isServiceHealthCalmForRecovery(prev, cur servicePressureSnapshot, dbLatency time.Duration, dbErr error) bool {
+	if dbErr != nil || dbLatency >= serviceHealthDBLatencyClear {
+		return false
+	}
+	if !cur.Valid {
+		return true
+	}
+	if cur.PSIFullAvg10 >= serviceHealthPSIFullClear || cur.PSISomeAvg10 >= serviceHealthPSISomeClear {
+		return false
+	}
+	if cur.CgroupHighLimit > 0 && float64(cur.CgroupCurrent)*100 >= float64(cur.CgroupHighLimit)*serviceHealthCgroupClearPct {
+		return false
+	}
+	if cur.AgentsMaxLimit > 0 && float64(cur.AgentsCurrent)*100 >= float64(cur.AgentsMaxLimit)*serviceHealthCgroupClearPct {
+		return false
+	}
+	if prev.Valid && cur.CgroupHighEvents > prev.CgroupHighEvents && cur.CgroupHighEvents-prev.CgroupHighEvents >= serviceHealthHighEventFire {
+		return false
+	}
+	if prev.Valid && cur.CgroupOOMKills > prev.CgroupOOMKills {
+		return false
+	}
+	return true
+}
+
+func isServiceHealthRecoveryMessage(content string) bool {
+	return strings.Contains(content, "kembali normal")
+}
+
 // checkServiceHealthAlert posts one alert into the dedicated health room and a
 // recovery note once the host has been calm for a while.
 func (s *Server) checkServiceHealthAlert(ctx context.Context, snap servicePressureSnapshot, dbLatency time.Duration, dbErr error) {
@@ -118,11 +156,19 @@ func (s *Server) checkServiceHealthAlert(ctx context.Context, snap servicePressu
 
 	st := &serviceHealthAlert
 	st.mu.Lock()
-	fire, reason := evaluateServiceHealth(st.prev, snap, dbLatency, dbErr)
+	prev := st.prev
+	fire, reason := evaluateServiceHealth(prev, snap, dbLatency, dbErr)
+	calm := !fire && isServiceHealthCalmForRecovery(prev, snap, dbLatency, dbErr)
 	st.prev = snap
 
 	if !fire {
 		if st.firing {
+			if !calm {
+				// Hysteresis band: not bad enough to re-alert, not calm enough to recover.
+				st.healthySince = time.Time{}
+				st.mu.Unlock()
+				return
+			}
 			if st.healthySince.IsZero() {
 				st.healthySince = now
 			}
@@ -130,22 +176,19 @@ func (s *Server) checkServiceHealthAlert(ctx context.Context, snap servicePressu
 				st.firing = false
 				st.healthySince = time.Time{}
 				st.mu.Unlock()
-				if roomID := s.postServiceHealthMessage(ctx, "Server kembali normal. Tekanan memori dan respons database sudah berada di batas aman."); roomID != "" {
-					// Close the alert conversation once the host is calm again;
-					// a new alert message reopens it.
-					now := time.Now().UTC()
-					if err := s.projectStudioRepo.SetRoomResolved(ctx, roomID, &now); err == nil {
-						s.publishInbox(roomID)
-					}
-				}
+				s.resolveServiceHealthRooms(ctx, false)
 				return
 			}
+			st.mu.Unlock()
+			return
 		}
 		st.mu.Unlock()
-		// Persisted state, not process memory: a room left open by an alert
-		// before a restart or deploy must still be closed once the host is
-		// calm, otherwise that conversation can never be done.
-		s.closeRecoveredHealthRoom(ctx)
+		if calm {
+			// Persisted state, not process memory: a room left open by an alert
+			// before a restart or deploy must still be closed once the host is
+			// calm, otherwise that conversation can never be done.
+			s.resolveServiceHealthRooms(ctx, true)
+		}
 		return
 	}
 
@@ -158,7 +201,13 @@ func (s *Server) checkServiceHealthAlert(ctx context.Context, snap servicePressu
 	st.lastFired = now
 	st.mu.Unlock()
 
-	s.postServiceHealthMessage(ctx, serviceHealthMessage(reason, snap))
+	if syncedAt := s.postServiceHealthAlert(ctx, serviceHealthMessage(reason, snap), now); !syncedAt.IsZero() {
+		st.mu.Lock()
+		if syncedAt.After(st.lastFired) || st.lastFired.Equal(now) {
+			st.lastFired = syncedAt
+		}
+		st.mu.Unlock()
+	}
 }
 
 func serviceHealthMessage(reason string, snap servicePressureSnapshot) string {
@@ -179,21 +228,96 @@ func serviceHealthMessage(reason string, snap servicePressureSnapshot) string {
 	return b.String()
 }
 
-// closeRecoveredHealthRoom resolves a health conversation whose alert is over.
-// It reads the room's last message instead of in-memory alert state, so a
-// restart between the alert and the recovery cannot strand the room.
-func (s *Server) closeRecoveredHealthRoom(ctx context.Context) {
+var serviceHealthFallbackMu sync.Mutex
+
+// acquireServiceHealthLease serializes health room mutations across server and
+// chat-worker processes sharing the same database so concurrent cycles cannot
+// post duplicate alerts or recovery notes.
+func (s *Server) acquireServiceHealthLease(ctx context.Context) (func(), bool) {
+	if s.db != nil {
+		conn, err := s.db.Conn(ctx)
+		if err == nil {
+			var locked bool
+			if queryErr := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1,0))`, serviceHealthClusterLockKey).Scan(&locked); queryErr == nil {
+				if !locked {
+					_ = conn.Close()
+					return nil, false
+				}
+				return func() {
+					unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					_, _ = conn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,0))`, serviceHealthClusterLockKey)
+					_ = conn.Close()
+				}, true
+			}
+			_ = conn.Close()
+		}
+	}
+	if !serviceHealthFallbackMu.TryLock() {
+		return nil, false
+	}
+	return serviceHealthFallbackMu.Unlock, true
+}
+
+func (s *Server) findServiceHealthRooms(ctx context.Context) (unresolved []db.ProjectRoom, resolved []db.ProjectRoom, err error) {
+	rooms, err := s.projectStudioRepo.ListAllRooms(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, r := range rooms {
+		if s.isCustomerRoom(ctx, r.ID) {
+			continue
+		}
+		if r.Topic != serviceHealthRoomTopic && r.Title != serviceHealthRoomTitle {
+			continue
+		}
+		if r.ResolvedAt == nil {
+			unresolved = append(unresolved, r)
+		} else {
+			resolved = append(resolved, r)
+		}
+	}
+	return unresolved, resolved, nil
+}
+
+func (s *Server) postMessageToHealthRoom(ctx context.Context, roomID, content string) bool {
+	now := time.Now().UTC()
+	msg := &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     roomID,
+		AuthorType: "agent",
+		AuthorID:   "agent_cuan",
+		AuthorName: "Cuan Watchdog",
+		Content:    content,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err != nil {
+		return false
+	}
+	s.publishInbox(roomID)
+	return true
+}
+
+// resolveServiceHealthRooms closes open health conversations whose alert is
+// over. It reads persisted room state rather than in-memory alert state alone,
+// so multiple processes or restarts cannot emit duplicate recovery notes or
+// create standalone recovery rooms.
+func (s *Server) resolveServiceHealthRooms(ctx context.Context, requireElapsedFromMessage bool) {
 	if s.projectStudioRepo == nil {
 		return
 	}
-	rooms, err := s.projectStudioRepo.ListAllRooms(ctx)
-	if err != nil {
+	release, ok := s.acquireServiceHealthLease(ctx)
+	if !ok {
 		return
 	}
-	for _, room := range rooms {
-		if room.Topic != serviceHealthRoomTopic || room.ResolvedAt != nil {
-			continue
-		}
+	defer release()
+
+	unresolved, _, err := s.findServiceHealthRooms(ctx)
+	if err != nil || len(unresolved) == 0 {
+		return
+	}
+	for _, room := range unresolved {
 		messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, room.ID)
 		if err != nil || len(messages) == 0 {
 			continue
@@ -202,74 +326,73 @@ func (s *Server) closeRecoveredHealthRoom(ctx context.Context) {
 		if last.AuthorID != "agent_cuan" {
 			continue
 		}
-		if !strings.Contains(last.Content, "kembali normal") {
-			if time.Since(last.CreatedAt) < serviceHealthResolveAfter {
+		if !isServiceHealthRecoveryMessage(last.Content) {
+			if requireElapsedFromMessage && time.Since(last.CreatedAt) < serviceHealthResolveAfter {
 				continue
 			}
-			if roomID := s.postServiceHealthMessage(ctx, "Server kembali normal. Tekanan memori dan respons database sudah berada di batas aman."); roomID == "" {
+			if !s.postMessageToHealthRoom(ctx, room.ID, serviceHealthRecoveryMessage) {
 				continue
 			}
 		}
-		now := time.Now().UTC()
-		if err := s.projectStudioRepo.SetRoomResolved(ctx, room.ID, &now); err == nil {
+		resolveAt := time.Now().UTC()
+		if err := s.projectStudioRepo.SetRoomResolved(ctx, room.ID, &resolveAt); err == nil {
 			s.publishInbox(room.ID)
 		}
 	}
 }
 
-// postServiceHealthMessage reuses one room so repeated alerts do not clutter
-// the Inbox.
-func (s *Server) postServiceHealthMessage(ctx context.Context, content string) string {
+// postServiceHealthAlert reuses the canonical health room (reopening it if
+// previously resolved) and enforces persisted cooldown across processes.
+func (s *Server) postServiceHealthAlert(ctx context.Context, content string, now time.Time) time.Time {
 	if s.projectStudioRepo == nil || strings.TrimSpace(content) == "" {
-		return ""
+		return time.Time{}
 	}
-	targetRoomID := ""
-	projID := "default"
-	rooms, err := s.projectStudioRepo.ListAllRooms(ctx)
+	release, ok := s.acquireServiceHealthLease(ctx)
+	if !ok {
+		return time.Time{}
+	}
+	defer release()
+
+	unresolved, resolved, err := s.findServiceHealthRooms(ctx)
 	if err == nil {
-		for _, r := range rooms {
-			if r.ResolvedAt != nil || s.isCustomerRoom(ctx, r.ID) {
-				continue
-			}
-			if r.Topic == serviceHealthRoomTopic || r.Title == serviceHealthRoomTitle {
-				targetRoomID = r.ID
-				if r.ProjectID != "" {
-					projID = r.ProjectID
+		for _, r := range unresolved {
+			messages, msgErr := s.projectStudioRepo.ListMessagesByRoomID(ctx, r.ID)
+			if msgErr == nil && len(messages) > 0 {
+				last := messages[len(messages)-1]
+				if last.AuthorID == "agent_cuan" && !isServiceHealthRecoveryMessage(last.Content) && now.Sub(last.CreatedAt) < serviceHealthCooldown {
+					return last.CreatedAt
 				}
-				break
 			}
 		}
 	}
+
+	targetRoomID := ""
+	if len(unresolved) > 0 {
+		targetRoomID = unresolved[0].ID
+	} else if len(resolved) > 0 {
+		targetRoomID = resolved[0].ID
+		if err := s.projectStudioRepo.SetRoomResolved(ctx, targetRoomID, nil); err != nil {
+			targetRoomID = ""
+		}
+	}
 	if targetRoomID == "" {
-		now := time.Now().UTC()
 		targetRoomID = db.GenerateUUID()
 		room := &db.ProjectRoom{
 			ID:        targetRoomID,
-			ProjectID: projID,
+			ProjectID: "default",
 			Title:     serviceHealthRoomTitle,
 			Topic:     serviceHealthRoomTopic,
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
 		if err := s.projectStudioRepo.CreateRoom(ctx, room); err != nil {
-			return ""
+			return time.Time{}
 		}
 	}
-	msg := &db.ProjectMessage{
-		ID:         db.GenerateUUID(),
-		RoomID:     targetRoomID,
-		AuthorType: "agent",
-		AuthorID:   "agent_cuan",
-		AuthorName: "Cuan Watchdog",
-		Content:    content,
-		CreatedAt:  time.Now().UTC(),
-		UpdatedAt:  time.Now().UTC(),
+	if !s.postMessageToHealthRoom(ctx, targetRoomID, content) {
+		return time.Time{}
 	}
-	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err != nil {
-		return ""
-	}
-	s.publishInbox(targetRoomID)
-	return targetRoomID
+	return now
 }
 
 // sampleServiceHealth reads host pressure and the service's own cgroup budget,

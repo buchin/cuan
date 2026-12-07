@@ -279,3 +279,181 @@ func TestServiceHealthRoomClosesFromPersistedStateAfterRestart(t *testing.T) {
 		t.Fatalf("expected a recovery message before resolving, got %d messages", len(messages))
 	}
 }
+
+func TestServiceHealthRecoveryDedupAcrossProcesses(t *testing.T) {
+	resetServiceHealthAlertForTests()
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	srv := &Server{projectStudioRepo: repo}
+
+	// Process A fires and resolves the health room.
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{Valid: true, PSIFullAvg10: 40}, 0, nil)
+	serviceHealthAlert.mu.Lock()
+	serviceHealthAlert.healthySince = time.Now().UTC().Add(-serviceHealthResolveAfter - time.Minute)
+	serviceHealthAlert.mu.Unlock()
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{Valid: true}, 0, nil)
+
+	// Process B still has stale in-memory firing=true and elapsed healthySince.
+	serviceHealthAlert.mu.Lock()
+	serviceHealthAlert.firing = true
+	serviceHealthAlert.healthySince = time.Now().UTC().Add(-serviceHealthResolveAfter - time.Minute)
+	serviceHealthAlert.mu.Unlock()
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{Valid: true}, 0, nil)
+
+	rooms, err := repo.ListAllRooms(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rooms) != 1 {
+		t.Fatalf("expected exactly 1 health room (no standalone recovery room), got %d", len(rooms))
+	}
+	messages, err := repo.ListMessagesByRoomID(ctx, rooms[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("expected 2 messages (1 alert + 1 recovery), got %d", len(messages))
+	}
+}
+
+func TestServiceHealthRecoveryDoesNotCreateRoomWithoutOpenAlert(t *testing.T) {
+	resetServiceHealthAlertForTests()
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	srv := &Server{projectStudioRepo: repo}
+
+	serviceHealthAlert.mu.Lock()
+	serviceHealthAlert.firing = true
+	serviceHealthAlert.healthySince = time.Now().UTC().Add(-serviceHealthResolveAfter - time.Minute)
+	serviceHealthAlert.mu.Unlock()
+
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{Valid: true}, 0, nil)
+
+	rooms, err := repo.ListAllRooms(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rooms) != 0 {
+		t.Fatalf("expected no room created for recovery without open alert, got %d", len(rooms))
+	}
+}
+
+func TestServiceHealthHysteresisPreventsFlapping(t *testing.T) {
+	resetServiceHealthAlertForTests()
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	srv := &Server{projectStudioRepo: repo}
+
+	limit := uint64(1000 * 1024 * 1024)
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{
+		Valid:           true,
+		CgroupHighLimit: limit,
+		CgroupCurrent:   960 * 1024 * 1024, // 96% >= 95% fire
+	}, 0, nil)
+
+	// Drop to 90% (below 95% fire, above 85% clear): must stay in hysteresis band.
+	serviceHealthAlert.mu.Lock()
+	serviceHealthAlert.healthySince = time.Now().UTC().Add(-serviceHealthResolveAfter - time.Minute)
+	serviceHealthAlert.mu.Unlock()
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{
+		Valid:           true,
+		CgroupHighLimit: limit,
+		CgroupCurrent:   900 * 1024 * 1024, // 90%
+	}, 0, nil)
+
+	if !serviceHealthAlert.firing {
+		t.Fatal("expected alert to remain firing in hysteresis band (90% >= 85% clear)")
+	}
+	rooms, _ := repo.ListAllRooms(ctx)
+	if len(rooms) != 1 || rooms[0].ResolvedAt != nil {
+		t.Fatalf("expected room to stay unresolved in hysteresis band")
+	}
+
+	// Drop to 80% (< 85% clear) and wait resolve window: now recover.
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{
+		Valid:           true,
+		CgroupHighLimit: limit,
+		CgroupCurrent:   800 * 1024 * 1024, // 80%
+	}, 0, nil)
+	serviceHealthAlert.mu.Lock()
+	serviceHealthAlert.healthySince = time.Now().UTC().Add(-serviceHealthResolveAfter - time.Minute)
+	serviceHealthAlert.mu.Unlock()
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{
+		Valid:           true,
+		CgroupHighLimit: limit,
+		CgroupCurrent:   800 * 1024 * 1024,
+	}, 0, nil)
+
+	if serviceHealthAlert.firing {
+		t.Fatal("expected alert to resolve after dropping below hysteresis clear threshold")
+	}
+	rooms, _ = repo.ListAllRooms(ctx)
+	if len(rooms) != 1 || rooms[0].ResolvedAt == nil {
+		t.Fatalf("expected single resolved room after genuine recovery")
+	}
+}
+
+func TestServiceHealthReusesSingleRoomAcrossIncidents(t *testing.T) {
+	resetServiceHealthAlertForTests()
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	srv := &Server{projectStudioRepo: repo}
+
+	// Incident 1 + recovery.
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{Valid: true, PSIFullAvg10: 40}, 0, nil)
+	serviceHealthAlert.mu.Lock()
+	serviceHealthAlert.healthySince = time.Now().UTC().Add(-serviceHealthResolveAfter - time.Minute)
+	serviceHealthAlert.mu.Unlock()
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{Valid: true}, 0, nil)
+
+	// Incident 2.
+	srv.checkServiceHealthAlert(ctx, servicePressureSnapshot{Valid: true, PSIFullAvg10: 35}, 0, nil)
+
+	rooms, err := repo.ListAllRooms(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rooms) != 1 {
+		t.Fatalf("expected single health room reused across incidents, got %d", len(rooms))
+	}
+	if rooms[0].ResolvedAt != nil {
+		t.Fatal("expected health room to reopen on new alert")
+	}
+	messages, err := repo.ListMessagesByRoomID(ctx, rooms[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 3 {
+		t.Fatalf("expected 3 messages (alert, recovery, alert), got %d", len(messages))
+	}
+}
+
+func TestServiceHealthAlertCooldownAcrossProcesses(t *testing.T) {
+	resetServiceHealthAlertForTests()
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	srv := &Server{projectStudioRepo: repo}
+
+	// Process A fires an alert.
+	snap := servicePressureSnapshot{Valid: true, PSIFullAvg10: 40}
+	srv.checkServiceHealthAlert(ctx, snap, 0, nil)
+
+	// Process B starts fresh (empty in-memory state) and sees the same pressure.
+	resetServiceHealthAlertForTests()
+	srv.checkServiceHealthAlert(ctx, snap, 0, nil)
+
+	rooms, err := repo.ListAllRooms(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rooms) != 1 {
+		t.Fatalf("expected 1 room, got %d", len(rooms))
+	}
+	messages, err := repo.ListMessagesByRoomID(ctx, rooms[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected persisted cooldown to suppress duplicate alert across processes, got %d messages", len(messages))
+	}
+}
