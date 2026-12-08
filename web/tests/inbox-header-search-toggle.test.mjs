@@ -50,9 +50,11 @@ test('3. Search and filter toolbar is collapsed by default and toggled by top-ri
   )
   assert.ok(
     subPanelSource.includes('aria-expanded={searchOpen}') &&
+    subPanelSource.includes('aria-pressed={searchOpen}') &&
     subPanelSource.includes('aria-controls="inbox-search-toolbar"') &&
+    subPanelSource.includes("searchOpen && 'rounded-md bg-muted'") &&
     subPanelSource.includes('<Search className="h-4 w-4" />'),
-    'InboxSubPanel must render a Search toggle button in the top-right navbar',
+    'InboxSubPanel must render a Search toggle button with clear active state in the top-right navbar',
   )
   assert.ok(
     subPanelSource.includes('{searchOpen && (') &&
@@ -61,8 +63,13 @@ test('3. Search and filter toolbar is collapsed by default and toggled by top-ri
   )
   assert.ok(
     subPanelSource.includes('searchInputRef.current?.focus()') &&
-    subPanelSource.includes("label={t('Close')}"),
-    'InboxSubPanel must auto-focus search input and provide a close button',
+    !subPanelSource.includes("label={t('Close')}"),
+    'InboxSubPanel must auto-focus search input and omit redundant outer Close button',
+  )
+  assert.ok(
+    subPanelSource.includes("aria-label={t('Clear search')}") &&
+    subPanelSource.includes("event.key === 'Escape'"),
+    'InboxSubPanel must provide an in-input clear button when text is entered and support Escape to close',
   )
   assert.ok(
     subPanelSource.includes('hasActiveSearchOrFilter') &&
