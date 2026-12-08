@@ -364,9 +364,14 @@ try {
     await searchToggle.waitFor({ state: 'visible', timeout: 5000 })
     assert.equal(await searchToggle.getAttribute('aria-expanded'), 'false', 'search must be collapsed initially')
     assert.equal(await page.locator('#contacts-search-toolbar').count(), 0, 'search toolbar must not render when collapsed')
+    assert.equal(await page.locator('button[aria-controls="contact-filters"]').count(), 0, 'filter button must be hidden when search is collapsed')
 
+    // Verify top header has Search, Broadcast, and New Contact controls without permanent count or duplicate header
+    assert.equal(await page.locator('header[data-page-header]:visible').count(), 1, 'must render exactly one visible PageHeader')
+    await page.locator('header[data-page-header] button[aria-label="Broadcast"]').waitFor({ state: 'visible', timeout: 5000 })
+    await page.locator('header[data-page-header] button[aria-label="Kontak baru"]').waitFor({ state: 'visible', timeout: 5000 })
     const countStatus = page.locator('[role="status"][aria-label="Kontak"]')
-    assert.equal((await countStatus.textContent())?.trim(), '3', 'initial contact count must be 3')
+    assert.equal(await countStatus.count(), 0, 'contact count must NOT be rendered in default collapsed state')
 
     const collapsedScreenshotPath = path.join(
       outputDir,
@@ -382,13 +387,17 @@ try {
     await searchToolbar.waitFor({ state: 'visible', timeout: 5000 })
     const searchInput = searchToolbar.locator('input[type="search"]')
     await searchInput.waitFor({ state: 'visible', timeout: 5000 })
+    const filtersToggle = searchToolbar.locator('button[aria-controls="contact-filters"]')
+    await filtersToggle.waitFor({ state: 'visible', timeout: 5000 })
 
-    // Verify full-row input width (not squeezed by filter/archive/broadcast buttons)
+    // Verify generous input width even with Filter icon beside it (320px desktop sidebar / 390px mobile)
     const inputBox = await searchInput.boundingBox()
-    assert.ok(inputBox && inputBox.width >= 200, `search input must have generous width, got ${inputBox?.width}`)
+    const minInputWidth = isMobile ? 220 : 160
+    assert.ok(inputBox && inputBox.width >= minInputWidth, `search input must have generous width, got ${inputBox?.width}`)
 
-    // Clear button must not appear when input is empty
+    // Clear button must not appear when input is empty, and count must stay hidden when query/filter are empty
     assert.equal(await searchToolbar.getByRole('button', { name: 'Hapus pencarian' }).count(), 0, 'clear button must stay hidden when query is empty')
+    assert.equal(await countStatus.count(), 0, 'contact count must remain hidden when query and filters are empty')
 
     const searchOpenScreenshotPath = path.join(
       outputDir,
@@ -397,17 +406,18 @@ try {
     await page.screenshot({ path: searchOpenScreenshotPath, fullPage: false })
     console.log(`Saved screenshot: ${searchOpenScreenshotPath}`)
 
-    // Type query and verify clear button + filtered count
+    // Type query and verify clear button + filtered count + active indicator dot
     await searchInput.fill('Alice')
     await page.waitForFunction(() => document.querySelector('[role="status"][aria-label="Kontak"]')?.textContent?.trim() === '1')
     const clearBtn = searchToolbar.getByRole('button', { name: 'Hapus pencarian' })
     await clearBtn.waitFor({ state: 'visible', timeout: 5000 })
 
-    // Close via Escape while preserving query and count
+    // Close via Escape while preserving query, count, and active dot on Search icon
     await searchInput.press('Escape')
     await searchToolbar.waitFor({ state: 'detached', timeout: 5000 })
     assert.equal(await searchToggle.getAttribute('aria-expanded'), 'false', 'Escape must collapse search toolbar')
     assert.equal((await countStatus.textContent())?.trim(), '1', 'filtered count must persist after closing search')
+    assert.equal(await searchToggle.locator('span.bg-primary').count(), 1, 'Search icon must show active dot when query persists')
 
     // Re-open via toggle, verify query persisted, then clear via X button
     await searchToggle.click()
@@ -415,13 +425,24 @@ try {
     assert.equal(await searchInput.inputValue(), 'Alice', 'query must persist across close/re-open')
     await searchToolbar.getByRole('button', { name: 'Hapus pencarian' }).click()
     assert.equal(await searchInput.inputValue(), '', 'clear button must empty query')
-    await page.waitForFunction(() => document.querySelector('[role="status"][aria-label="Kontak"]')?.textContent?.trim() === '3')
+    await page.waitForFunction(() => !document.querySelector('[role="status"][aria-label="Kontak"]'))
 
-    // Combine search with tag filter
-    const filtersToggle = page.locator('button[aria-controls="contact-filters"]')
+    // Combine search with tag filter & verify Archive option inside Filter menu
     await filtersToggle.click()
     const tagSelect = page.locator('#contact-filters select[aria-label="Filter berdasarkan tag"]')
     await tagSelect.waitFor({ state: 'visible', timeout: 5000 })
+    const archiveToggle = page.locator('#contact-filters').getByRole('button', { name: 'Kontak diarsipkan' })
+    await archiveToggle.waitFor({ state: 'visible', timeout: 5000 })
+    assert.equal(await archiveToggle.getAttribute('aria-pressed'), 'false', 'archive filter must start inactive')
+
+    // Toggle archive filter on and back off
+    await archiveToggle.click()
+    assert.equal(await archiveToggle.getAttribute('aria-pressed'), 'true', 'archive filter must toggle active')
+    await page.waitForFunction(() => document.querySelector('[role="status"][aria-label="Kontak"]')?.textContent?.trim() === '0')
+    assert.equal(await searchToggle.locator('span.bg-primary').count(), 1, 'Search icon must show active dot when archive filter is active')
+    await archiveToggle.click()
+    assert.equal(await archiveToggle.getAttribute('aria-pressed'), 'false', 'archive filter must toggle inactive')
+
     await tagSelect.selectOption('backer')
     await page.waitForFunction(() => document.querySelector('[role="status"][aria-label="Kontak"]')?.textContent?.trim() === '2')
     await searchInput.fill('Alice')
@@ -429,10 +450,12 @@ try {
     await searchToggle.click()
     await searchToolbar.waitFor({ state: 'detached', timeout: 5000 })
     assert.equal((await countStatus.textContent())?.trim(), '1', 'combined tag + query count must persist when search closes')
+    assert.equal(await searchToggle.locator('span.bg-primary').count(), 1, 'Search icon must show active dot when tag filter + query are active')
 
-    // Reset filters before broadcast flow
+    // Re-open search and reset filters before broadcast flow
+    await searchToggle.click()
     await page.locator('#contact-filters').getByRole('button', { name: 'Hapus filter' }).click()
-    await page.waitForFunction(() => document.querySelector('[role="status"][aria-label="Kontak"]')?.textContent?.trim() === '3')
+    await page.waitForFunction(() => !document.querySelector('[role="status"][aria-label="Kontak"]'))
 
     // Navigate to /contacts?view=broadcast to open the broadcast panel
     await page.goto(new URL('/contacts?view=broadcast', origin).href, {

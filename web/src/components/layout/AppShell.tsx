@@ -369,12 +369,12 @@ export function AppShell({
       <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <PageHeader
           className={cn(
-            currentTab === 'studio' || sessionWorkspace || contentHeader || currentTab === 'inbox' || currentTab === 'chat'
+            currentTab === 'studio' || sessionWorkspace || contentHeader || currentTab === 'inbox' || currentTab === 'chat' || currentTab === 'contacts'
               ? 'hidden'
               : hideBottomNav && 'hidden md:flex',
-            // Contacts list panes own the title on wide screens; hide the
+            // Projects list panes own the title on wide screens; hide the
             // otherwise-empty global header band there. Mobile keeps it.
-            (currentTab === 'contacts' || (currentTab === 'projects' && !contentHeader)) && 'min-[1200px]:hidden',
+            (currentTab === 'projects' && !contentHeader) && 'min-[1200px]:hidden',
           )}
         >
           <div className="flex min-w-0 items-center gap-2">
