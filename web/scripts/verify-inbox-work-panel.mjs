@@ -749,9 +749,16 @@ try{
     assert.equal(measuredTops.length, 5, `Every bottom nav pillar must render a text label, got ${JSON.stringify(labelTops)}`)
     const labelSpread = Math.max(...measuredTops) - Math.min(...measuredTops)
     assert.ok(labelSpread <= 0.5, `Bottom nav labels must share one baseline; spread was ${labelSpread}px (${JSON.stringify(measuredTops)})`)
-    // The plus pillar keeps its circular accent while matching the shared slot.
-    const accentHeight = await bottomNav.locator('[data-testid="bottom-nav-studio"] [data-action-trigger="true"]').evaluate(el => el.getBoundingClientRect().height)
-    assert.ok(accentHeight >= 24 && accentHeight <= 30, `New work accent must match the 28px icon slot, got ${accentHeight}px`)
+    // The plus pillar keeps a larger high-contrast circular trigger (36-40px) flush inside the bar.
+    const studioAccent = bottomNav.locator('[data-testid="bottom-nav-studio"] [data-action-trigger="true"]')
+    await studioAccent.waitFor({ state: 'visible' })
+    const accentBox = await studioAccent.boundingBox()
+    const navBox = await bottomNav.boundingBox()
+    assert.ok(accentBox && accentBox.width >= 36 && accentBox.width <= 40, `Studio circle accent width should be between 36px and 40px, got ${accentBox?.width}`)
+    assert.ok(accentBox && accentBox.height >= 36 && accentBox.height <= 40, `Studio circle accent height should be between 36px and 40px, got ${accentBox?.height}`)
+    assert.ok(navBox && accentBox.y >= navBox.y && accentBox.y + accentBox.height <= navBox.y + navBox.height, `Studio circle must stay flush inside bottom nav (accent: ${JSON.stringify(accentBox)}, nav: ${JSON.stringify(navBox)})`)
+    const borderRadius = await studioAccent.evaluate(el => window.getComputedStyle(el).borderRadius)
+    assert.ok(borderRadius.includes('9999px') || parseInt(borderRadius) >= 18, `Studio accent must be circular, got ${borderRadius}`)
     assert.ok(navItems[0].x < navItems[1].x, 'Inbox must be before Projects')
     assert.ok(navItems[1].x < navItems[2].x, 'Projects must be before New work (+)')
     assert.ok(navItems[2].x < navItems[3].x, 'New work (+) must be before Contacts')
@@ -759,13 +766,6 @@ try{
     for (const item of navItems) {
       assert.ok(item.height >= 56, `Touch target height must be >= 56px (min-h-14), got ${item.height}`)
     }
-    const studioAccent = bottomNav.locator('[data-testid="bottom-nav-studio"] [data-action-trigger="true"]')
-    await studioAccent.waitFor({ state: 'visible' })
-    const accentBox = await studioAccent.boundingBox()
-    assert.ok(accentBox && accentBox.width >= 28 && accentBox.width <= 36, `Studio circle accent width should be between 28px and 36px, got ${accentBox?.width}`)
-    assert.ok(accentBox && accentBox.height >= 28 && accentBox.height <= 36, `Studio circle accent height should be between 28px and 36px, got ${accentBox?.height}`)
-    const borderRadius = await studioAccent.evaluate(el => window.getComputedStyle(el).borderRadius)
-    assert.ok(borderRadius.includes('9999px') || parseInt(borderRadius) >= 14, `Studio accent must be circular, got ${borderRadius}`)
     await page.screenshot({ path: path.join(output, 'mobile-390-bottom-nav-symmetrical.png') })
   }
   if(width>=1200){
