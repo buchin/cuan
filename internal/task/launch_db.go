@@ -271,6 +271,20 @@ func (s *DBStore) FinishTaskLaunches(ctx context.Context, taskID string, finalSt
 	_, err := s.db.ExecContext(ctx, `UPDATE task_launches SET state=$2, lease_token='', lease_until=NULL, updated_at=NOW() WHERE task_id=$1 AND state IN ('queued', 'claimed', 'started')`, taskID, finalState)
 	return err
 }
+func (s *DBStore) StopActiveLaunches(ctx context.Context, taskID string, finalState string) error {
+	if !validLaunchFinish(finalState) && finalState != "cancelled" {
+		finalState = "stopped"
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE task_launches SET state=$2, lease_token='', lease_until=NULL, updated_at=NOW() WHERE task_id=$1 AND state IN ('claimed', 'started')`, taskID, finalState)
+	return err
+}
+func (s *DBStore) SupersedeStaleQueuedLaunches(ctx context.Context, taskID string, currentHash string) error {
+	if currentHash == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped', safe_error='The saved task scope has changed; superseded by updated instructions.', lease_token='', lease_until=NULL, updated_at=NOW() WHERE task_id=$1 AND state='queued' AND instructions_hash <> $2`, taskID, currentHash)
+	return err
+}
 func (s *DBStore) FinishLaunch(ctx context.Context, id, token, state string, next time.Time, safeError string) error {
 	if !validLaunchFinish(state) {
 		return ErrInvalidTaskInput

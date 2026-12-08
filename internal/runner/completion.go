@@ -610,6 +610,93 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 	return att, nil
 }
 
+// FailRejectedCompletion cleanly settles an active running/queued attempt when
+// runner completion is rejected due to a changed execution context (e.g. stale
+// instructions hash on 409 Conflict) so the attempt does not remain stuck
+// until lease expiry and any pending valid queued launch can start immediately.
+func (s *RunnerService) FailRejectedCompletion(ctx context.Context, attemptID string, req CompleteAttemptRequest, reason string) (bool, error) {
+	if s == nil || s.taskStore == nil {
+		return false, nil
+	}
+	att, err := s.taskStore.GetAttempt(ctx, attemptID)
+	if err != nil {
+		return false, err
+	}
+	if att.RunnerID != req.RunnerID {
+		return false, nil
+	}
+	if att.Status != task.AttemptStatusRunning && att.Status != task.AttemptStatusQueued {
+		return false, nil
+	}
+	latest, err := s.taskStore.GetLatestAttempt(ctx, att.TaskID)
+	if err != nil {
+		return false, err
+	}
+	if latest == nil || latest.ID != att.ID {
+		return false, nil
+	}
+	t, err := s.taskStore.GetTask(ctx, att.TaskID)
+	if err != nil {
+		return false, err
+	}
+	completionStore, ok := s.taskStore.(task.CompletionStore)
+	if !ok {
+		return false, fmt.Errorf("atomic execution completion unavailable")
+	}
+
+	now := time.Now().UTC()
+	expectedUpdatedAt := t.UpdatedAt
+	msg := strings.TrimSpace(reason)
+	if msg == "" {
+		msg = "Execution context changed before completion acceptance."
+	}
+	att.Status = task.AttemptStatusInterrupted
+	att.FinishedAt = &now
+	att.InterruptedAt = &now
+	att.ExitCode = &req.ExitCode
+	att.ErrorMessage = msg
+
+	ls, hasLaunchStore := s.taskStore.(task.LaunchStore)
+	hasValidQueuedLaunch := false
+	if hasLaunchStore {
+		if latestLaunch, lErr := ls.LatestLaunch(ctx, t.ID); lErr == nil && latestLaunch != nil && latestLaunch.State == "queued" && latestLaunch.InstructionsHash == task.LaunchInstructionsHash(t.Instructions) {
+			hasValidQueuedLaunch = true
+		}
+	}
+	if t.Status != task.TaskStatusDone && t.Status != "cancelled" && t.Status != "canceled" && t.Status != "failed" {
+		if hasValidQueuedLaunch {
+			t.Status = task.TaskStatusQueued
+		} else {
+			t.Status = task.TaskStatusBlocked
+		}
+		t.UpdatedAt = now
+	}
+
+	act := &task.TaskActivity{
+		ID:           generateRandomID("act"),
+		TaskID:       t.ID,
+		AttemptID:    &att.ID,
+		ActivityType: task.ActivityTypeInterrupted,
+		Author:       "system",
+		OldStatus:    task.AttemptStatusRunning,
+		NewStatus:    task.AttemptStatusInterrupted,
+		Message:      fmt.Sprintf("Attempt %s interrupted cleanly on stale completion rejection (%s); task moved to '%s'.", att.ID, msg, t.Status),
+		CreatedAt:    now,
+	}
+	if err := completionStore.CompleteExecution(ctx, att, t, nil, expectedUpdatedAt, req.RunnerID, true, act); err != nil {
+		return false, err
+	}
+	if hasLaunchStore {
+		_ = ls.StopActiveLaunches(ctx, t.ID, "stopped")
+	}
+	if assignments, ok := s.store.(interface {
+		ReleaseAssignment(context.Context, string, string) error
+	}); ok {
+		_ = assignments.ReleaseAssignment(ctx, req.RunnerID, att.ID)
+	}
+	return true, nil
+}
+
 func isInvestigationOrNonCode(texts ...string) bool {
 	combined := strings.ToLower(strings.Join(texts, " "))
 	for _, term := range []string{

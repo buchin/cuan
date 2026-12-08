@@ -343,13 +343,16 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			return fail("the proposal reference does not match this owner's current saved plan")
 		}
 		*d = inboxDelegation{
-			Title:             approvedPlan.Plan.Title,
-			Description:       approvedPlan.Plan.Description,
-			ProjectID:         approvedPlan.Plan.ProjectID,
-			ProjectName:       approvedPlan.Plan.ProjectName,
-			AuthorizationID:   q.MessageID,
-			ExecutionCategory: approvedPlan.Plan.ExecutionCategory,
-			RequiredStages:    approvedPlan.Plan.RequiredStages,
+			Title:              approvedPlan.Plan.Title,
+			Description:        approvedPlan.Plan.Description,
+			ProjectID:          approvedPlan.Plan.ProjectID,
+			ProjectName:        approvedPlan.Plan.ProjectName,
+			AuthorizationID:    q.MessageID,
+			ExecutionCategory:  approvedPlan.Plan.ExecutionCategory,
+			RequiredStages:     approvedPlan.Plan.RequiredStages,
+			AllowPush:          approvedPlan.Plan.AllowPush,
+			AllowDeploy:        approvedPlan.Plan.AllowDeploy,
+			ReadOnlyRepository: approvedPlan.Plan.ReadOnlyRepository,
 		}
 	}
 	if plan := approvedPlan; plan != nil && plan.Plan.Continuation != nil {
@@ -367,6 +370,18 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		}
 		if len(d.RequiredStages) == 0 && len(plan.Plan.RequiredStages) > 0 {
 			d.RequiredStages = append([]string{}, plan.Plan.RequiredStages...)
+		}
+		if d.AllowPush == nil && plan.Plan.AllowPush != nil {
+			v := *plan.Plan.AllowPush
+			d.AllowPush = &v
+		}
+		if d.AllowDeploy == nil && plan.Plan.AllowDeploy != nil {
+			v := *plan.Plan.AllowDeploy
+			d.AllowDeploy = &v
+		}
+		if d.ReadOnlyRepository == nil && plan.Plan.ReadOnlyRepository != nil {
+			v := *plan.Plan.ReadOnlyRepository
+			d.ReadOnlyRepository = &v
 		}
 	}
 	if d.Reconcile {
@@ -530,6 +545,42 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			review := task.TaskStatusReview
 			if _, err = s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{Status: &review}); err != nil {
 				return fail("the task could not be returned for correction")
+			}
+		}
+		if currentUserTurn && authenticatedCurrentTurn && (d.AllowPush != nil || d.AllowDeploy != nil || d.ReadOnlyRepository != nil || d.RequiredStages != nil) {
+			if invalid := task.InvalidStages(d.RequiredStages); len(invalid) > 0 {
+				return fail("the requested stages are invalid")
+			}
+			var pubReq task.UpdateTaskRequest
+			if d.AllowPush != nil || d.AllowDeploy != nil || d.ReadOnlyRepository != nil {
+				curPolicy := executionpolicy.FromInstructions(t.Instructions)
+				allowPush := !curPolicy.DenyPush
+				if d.AllowPush != nil {
+					allowPush = *d.AllowPush
+				}
+				allowDeploy := !curPolicy.DenyDeploy
+				if d.AllowDeploy != nil {
+					allowDeploy = *d.AllowDeploy
+				}
+				readOnly := curPolicy.ReadOnlyRepository
+				if d.ReadOnlyRepository != nil {
+					readOnly = *d.ReadOnlyRepository
+				}
+				updatedInstructions := executionpolicy.UpsertContract(t.Instructions, allowPush, allowDeploy, readOnly)
+				pubReq.Instructions = &updatedInstructions
+			}
+			if d.RequiredStages != nil {
+				normalized := task.NormalizeStages(d.RequiredStages)
+				pubReq.RequiredStages = &normalized
+			}
+			if _, upErr := s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", pubReq); upErr != nil {
+				return fail("the task publication policy could not be updated")
+			}
+			if refreshed, getErr := s.taskSvc.GetTaskDetail(ctx, t.ID); getErr == nil && refreshed != nil {
+				t = refreshed
+				if pubReq.Instructions != nil {
+					_ = s.taskSvc.SupersedeStaleQueuedLaunches(ctx, t.ID, task.LaunchInstructionsHash(t.Instructions))
+				}
 			}
 		}
 		// Revision feedback belongs to the launch/checkpoint, not approved criteria.

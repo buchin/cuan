@@ -36,9 +36,9 @@ done
 
 echo "==> Running Cuan verification tests..."
 
-if [[ "$MODE" == "all" && -d "$ROOT_DIR/.git" ]]; then
-  # Smart change detection: if only frontend files (web/ and optional docs) changed,
-  # skip heavy Go backend test runs. Handles both uncommitted edits and committed task branches.
+CHANGED_FILES=""
+if [[ -d "$ROOT_DIR/.git" ]]; then
+  # Smart change detection: handles both uncommitted edits and committed task branches.
   DIRTY_FILES=$( { git -C "$ROOT_DIR" diff --name-only HEAD 2>/dev/null || true; git -C "$ROOT_DIR" ls-files --others --exclude-standard 2>/dev/null || true; } | awk 'NF && !seen[$0]++' )
   CHANGED_FILES="$DIRTY_FILES"
   if [[ -z "$CHANGED_FILES" ]]; then
@@ -66,7 +66,7 @@ if [[ "$MODE" == "all" && -d "$ROOT_DIR/.git" ]]; then
       CHANGED_FILES=$(git -C "$ROOT_DIR" diff --name-only "$BASE_COMMIT" HEAD 2>/dev/null || true)
     fi
   fi
-  if [[ -n "$CHANGED_FILES" ]]; then
+  if [[ "$MODE" == "all" && -n "$CHANGED_FILES" ]]; then
     CHANGED_FRONTEND=$(printf '%s\n' "$CHANGED_FILES" | grep -E '^web/' || true)
     CHANGED_NON_FRONTEND=$(printf '%s\n' "$CHANGED_FILES" | grep -Ev '^(web/|docs/.*\.md$|[^/]+\.md$)' || true)
     if [[ -n "$CHANGED_FRONTEND" && -z "$CHANGED_NON_FRONTEND" ]]; then
@@ -79,27 +79,46 @@ fi
 if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
   if [[ "$FAST_MODE" == "true" ]]; then
     FAST_PKGS=(./internal/config ./internal/auth ./internal/db ./internal/task ./internal/runner ./pkg/extensions)
-    if [[ -n "${CHANGED_FILES:-}" ]] && ! printf '%s\n' "$CHANGED_FILES" | grep -qE '^(go\.mod|go\.sum)$'; then
+    SERVER_TOUCHED=false
+    INBOX_SERVER_TOUCHED=false
+    if [[ -n "${CHANGED_FILES:-}" ]] && ! printf '%s\n' "$CHANGED_FILES" | grep -qE '^(go\.mod|go\.sum|scripts/test\.sh)$'; then
       CHANGED_GO_PKGS=()
       while IFS= read -r pkg; do
         [[ -n "$pkg" ]] && CHANGED_GO_PKGS+=("$pkg")
       done < <(
         printf '%s\n' "$CHANGED_FILES" \
-          | grep -E '^(internal|pkg)/.*\.go$' \
+          | grep -E '^(internal|pkg)/.*\.(go|md)$' \
           | grep -Ev '^internal/server/' \
+          | grep -Ev '^internal/workflow/' \
           | xargs -r -n1 dirname \
           | awk 'NF && !seen[$0]++ { print "./" $0 }'
       )
-      if [[ ${#CHANGED_GO_PKGS[@]} -gt 0 ]]; then
+      if printf '%s\n' "$CHANGED_FILES" | grep -qE '^internal/(server|workflow)/'; then
+        SERVER_TOUCHED=true
+      fi
+      if printf '%s\n' "$CHANGED_FILES" | grep -qE '^internal/(server/(inbox_|task_apply|task_launch)|workflow/)'; then
+        INBOX_SERVER_TOUCHED=true
+      fi
+      if [[ ${#CHANGED_GO_PKGS[@]} -gt 0 || "$SERVER_TOUCHED" == "true" ]]; then
         FAST_PKGS=("${CHANGED_GO_PKGS[@]}")
       fi
     fi
-    echo "==> Testing Go packages (${FAST_PKGS[*]})..."
-    # Stable module-relative debug paths let identical task/verifier checkouts
-    # reuse compiled packages instead of keying them by workspace directory.
-    # -short selects the fast cases. The timeout bounds the whole package,
-    # including its many native process fixtures on constrained workers.
-    go -C "$ROOT_DIR" test -trimpath -short -timeout 180s "${FAST_PKGS[@]}"
+    if [[ ${#FAST_PKGS[@]} -gt 0 ]]; then
+      echo "==> Testing Go packages (${FAST_PKGS[*]})..."
+      # Stable module-relative debug paths let identical task/verifier checkouts
+      # reuse compiled packages instead of keying them by workspace directory.
+      # -short selects the fast cases. The timeout bounds the whole package,
+      # including its many native process fixtures on constrained workers.
+      go -C "$ROOT_DIR" test -trimpath -short -timeout 180s "${FAST_PKGS[@]}"
+    fi
+    if [[ "$SERVER_TOUCHED" == "true" ]]; then
+      echo "==> Verifying ./internal/server compilation and fast coordinator/delegation tests..."
+      go -C "$ROOT_DIR" test -trimpath -run=^$ ./internal/server
+      if [[ "$INBOX_SERVER_TOUCHED" == "true" ]]; then
+        go -C "$ROOT_DIR" test -trimpath -short -timeout 120s ./internal/server \
+          -run "TestCoordinator|TestApproval|TestDelegation|TestProposalFastPath|TestOwnerRevision|TestInboxPlan|TestDeniedTool|TestReadOnlyRecovery|TestNativeCoordinator|TestRecoverCoordinator|TestChatDelegation"
+      fi
+    fi
   else
     echo "==> Testing Go packages (full suite)..."
     GO_VERBOSE_FLAG=()

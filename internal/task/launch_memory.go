@@ -219,6 +219,41 @@ func (m *MemoryStore) FinishTaskLaunches(_ context.Context, taskID string, final
 	}
 	return nil
 }
+func (m *MemoryStore) StopActiveLaunches(_ context.Context, taskID string, finalState string) error {
+	if !validLaunchFinish(finalState) && finalState != "cancelled" {
+		finalState = "stopped"
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	for _, j := range m.launches {
+		if j.TaskID == taskID && (j.State == "claimed" || j.State == "started") {
+			j.State = finalState
+			j.LeaseToken = ""
+			j.LeaseUntil = nil
+			j.UpdatedAt = now
+		}
+	}
+	return nil
+}
+func (m *MemoryStore) SupersedeStaleQueuedLaunches(_ context.Context, taskID string, currentHash string) error {
+	if currentHash == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	for _, j := range m.launches {
+		if j.TaskID == taskID && j.State == "queued" && j.InstructionsHash != currentHash {
+			j.State = "stopped"
+			j.SafeError = "The saved task scope has changed; superseded by updated instructions."
+			j.LeaseToken = ""
+			j.LeaseUntil = nil
+			j.UpdatedAt = now
+		}
+	}
+	return nil
+}
 
 func (m *MemoryStore) CancelLaunches(_ context.Context, taskID string, now time.Time) (int64, error) {
 	m.mu.Lock()

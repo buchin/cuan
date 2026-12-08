@@ -591,6 +591,10 @@ func (s *Service) UpdateTask(ctx context.Context, id string, author string, req 
 	before := *t
 	beforeDoD := append([]DoDItem(nil), t.DoDChecklist...)
 	beforeProjectIDs := append([]string(nil), t.ProjectIDs...)
+	var beforeRequiredStages []string
+	if t.RequiredStages != nil {
+		beforeRequiredStages = append([]string{}, t.RequiredStages...)
+	}
 
 	if req.Title != nil {
 		title := strings.TrimSpace(*req.Title)
@@ -705,6 +709,12 @@ func (s *Service) UpdateTask(ctx context.Context, id string, author string, req 
 			t.ExecutionCategory = scopeConstrainedCategory(t.Title, t.Instructions, cat)
 		}
 	}
+	if req.RequiredStages != nil {
+		if invalid := InvalidStages(*req.RequiredStages); len(invalid) > 0 {
+			return nil, fmt.Errorf("%w: invalid required stages: %s", ErrInvalidTaskInput, strings.Join(invalid, ", "))
+		}
+		t.RequiredStages = NormalizeStages(*req.RequiredStages)
+	}
 	if req.BranchName != nil {
 		t.BranchName = strings.TrimSpace(*req.BranchName)
 	}
@@ -724,7 +734,7 @@ func (s *Service) UpdateTask(ctx context.Context, id string, author string, req 
 		t.TestSummary = strings.TrimSpace(*req.TestSummary)
 	}
 
-	if !statusChanged && taskNonStatusFieldsEqual(&before, beforeDoD, beforeProjectIDs, t) {
+	if !statusChanged && taskNonStatusFieldsEqual(&before, beforeDoD, beforeProjectIDs, beforeRequiredStages, t) {
 		return t, nil
 	}
 
@@ -845,7 +855,7 @@ func taskCreationHash(req CreateTaskRequest) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func taskNonStatusFieldsEqual(before *Task, beforeDoD []DoDItem, beforeProjectIDs []string, after *Task) bool {
+func taskNonStatusFieldsEqual(before *Task, beforeDoD []DoDItem, beforeProjectIDs, beforeRequiredStages []string, after *Task) bool {
 	if before == nil || after == nil {
 		return false
 	}
@@ -879,6 +889,14 @@ func taskNonStatusFieldsEqual(before *Task, beforeDoD []DoDItem, beforeProjectID
 	}
 	for i := range beforeProjectIDs {
 		if beforeProjectIDs[i] != after.ProjectIDs[i] {
+			return false
+		}
+	}
+	if (beforeRequiredStages == nil) != (after.RequiredStages == nil) || len(beforeRequiredStages) != len(after.RequiredStages) {
+		return false
+	}
+	for i := range beforeRequiredStages {
+		if beforeRequiredStages[i] != after.RequiredStages[i] {
 			return false
 		}
 	}

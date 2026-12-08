@@ -24,16 +24,21 @@ var ptyCursorUp = regexp.MustCompile("\x1b\\[[0-9]*A")
 // ("weekly", "monthly", "daily") is still recognized.
 var quotaLimitPattern = regexp.MustCompile(`(?i)(reached|hit|exceeded)[^.\n]{0,40}(usage|quota|rate)[^.\n]{0,20}limit|usage limit reached|quota (exceeded|reached)`)
 
+// tuiMetricSpinnerPattern matches compact TUI status spinner lines where
+// "esc to interrupt" is omitted at narrower widths, leaving "<verb>…  83.2k".
+var tuiMetricSpinnerPattern = regexp.MustCompile(`^([a-z][a-z-]{2,32})(?:\.\.\.|…)\s+(?:\d+m\s*)?(?:\d+s|\d+(?:\.\d+)?[km])(?:\s|$)`)
+
 // PTY transport frames are arbitrary bytes, not complete lines. This collector
 // only affects persisted diagnostic logs; terminal viewers receive original bytes.
 type ptyDiagnosticCollector struct {
-	pending     string
-	lastSpinner string
-	quotaWindow string
-	redrawText  string
-	redrawRaw   string
-	redrawSince time.Time
-	progress    bool
+	pending        string
+	lastSpinner    string
+	recentSpinners map[string]time.Time
+	quotaWindow    string
+	redrawText    string
+	redrawRaw     string
+	redrawSince   time.Time
+	progress      bool
 	// now is the hold clock. Content tests that replay a fixed transcript must
 	// not depend on how long the host takes to process it: on a loaded machine a
 	// long feed outlived the hold window and the same sentence was emitted twice.
@@ -68,6 +73,73 @@ func animatedStatus(clean string) bool {
 // only animation frames. Callers use it to tell a working agent from a stuck one.
 func (c *ptyDiagnosticCollector) Progressed() bool { return c.progress }
 
+// isTUIBoxRule reports whether clean is a horizontal/box divider line (e.g. "────...")
+// emitted by TUI chrome redraws rather than meaningful command or agent output.
+func isTUIBoxRule(clean string) bool {
+	if clean == "" {
+		return false
+	}
+	ruleCount := 0
+	for _, r := range clean {
+		switch r {
+		case '─', '═', '━', '│', '╭', '╮', '╰', '╯', '┌', '┐', '└', '┘', '-', '=', '_', '~', '*', ' ':
+			if r != ' ' {
+				ruleCount++
+			}
+		default:
+			return false
+		}
+	}
+	return ruleCount >= 4
+}
+
+// isStaticTUIChrome reports whether clean is static interactive TUI prompt/footer
+// chrome that repeats on every frame without conveying work progress.
+func isStaticTUIChrome(clean string) bool {
+	if clean == "" {
+		return false
+	}
+	lower := strings.ToLower(strings.TrimSpace(clean))
+	if lower == "❯" || lower == "»" || lower == "└" {
+		return true
+	}
+	trimmed := strings.TrimSpace(strings.TrimLeft(lower, "❯»>└ "))
+	switch trimmed {
+	case "ask your question...", "ask your question…",
+		"permission bypass on [shift+tab]",
+		"processing…", "processing...":
+		return true
+	}
+	return strings.HasPrefix(trimmed, "? for shortcuts")
+}
+
+// tuiSpinnerKey recognizes non-braille CLI TUI status animations (such as
+// "⌘ Aligning… esc to interrupt • 8m 43s • ↓ 38.1k" and "✻ Thinking… (7 lines)")
+// so they are deduplicated instead of flooding logs or faking progress.
+func tuiSpinnerKey(clean string) (string, bool) {
+	lower := strings.ToLower(strings.TrimSpace(clean))
+	if lower == "" {
+		return "", false
+	}
+	if idx := strings.Index(lower, "esc to interrupt"); idx >= 0 {
+		prefix := strings.TrimSpace(lower[:idx])
+		prefix = strings.TrimLeft(prefix, "⌘◇☆✧✻✳✶●○•⣷⣯⣟⡿⢿⣻⣽⣾ ")
+		prefix = strings.TrimRight(prefix, ". …")
+		if prefix == "" {
+			prefix = "spinner"
+		}
+		return "tui:" + prefix, true
+	}
+	trimmed := strings.TrimLeft(lower, "⌘◇☆✧✻✳✶●○•⣷⣯⣟⡿⢿⣻⣽⣾ ")
+	if strings.HasPrefix(trimmed, "thinking…") || strings.HasPrefix(trimmed, "thinking...") {
+		return "tui:thinking", true
+	}
+	if match := tuiMetricSpinnerPattern.FindStringSubmatch(trimmed); len(match) == 2 {
+		return "tui:" + match[1], true
+	}
+	return "", false
+}
+
 // noteProgress records work output. keep() may return several diagnostic lines
 // concatenated, so each one is classified separately.
 func (c *ptyDiagnosticCollector) noteProgress(line string) {
@@ -75,13 +147,19 @@ func (c *ptyDiagnosticCollector) noteProgress(line string) {
 		return
 	}
 	for _, part := range strings.Split(line, "\n") {
-		if strings.TrimSpace(part) == "" {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
 			continue
 		}
-		if !animatedStatus(task.CleanTerminalStatusLine(part)) {
-			c.progress = true
-			return
+		cleaned := task.CleanTerminalStatusLine(trimmed)
+		if cleaned == "" || isTUIBoxRule(cleaned) || isStaticTUIChrome(cleaned) || animatedStatus(cleaned) {
+			continue
 		}
+		if _, isSpinner := tuiSpinnerKey(cleaned); isSpinner {
+			continue
+		}
+		c.progress = true
+		return
 	}
 }
 
@@ -191,8 +269,23 @@ const maxPTYRedrawHold = 20 * time.Second
 
 func (c *ptyDiagnosticCollector) keep(raw string) string {
 	clean := task.CleanTerminalStatusLine(raw)
-	if clean == "" {
+	if clean == "" || isTUIBoxRule(clean) || isStaticTUIChrome(clean) {
 		return ""
+	}
+	if key, isTUISpinner := tuiSpinnerKey(clean); isTUISpinner {
+		previous := c.flushRedraw()
+		now := c.clock()
+		if c.recentSpinners == nil {
+			c.recentSpinners = make(map[string]time.Time)
+		}
+		if lastAt, ok := c.recentSpinners[key]; ok && now.Sub(lastAt) < maxPTYRedrawHold {
+			return previous
+		}
+		c.recentSpinners[key] = now
+		if previous != "" {
+			return previous + "\n" + clean
+		}
+		return clean
 	}
 	spinner := strings.IndexFunc(raw, func(r rune) bool { return r >= 0x2800 && r <= 0x28ff }) >= 0
 	// AGY animates arbitrary progress sentences with cursor-up redraws, not

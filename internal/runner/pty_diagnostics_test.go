@@ -179,7 +179,9 @@ func TestPTYDiagnosticsShortRedrawsAcrossTransportFramesPreserveEvidence(t *test
 func TestPTYDiagnosticsRetainsCompleteAnimatedProgressAndRealOutput(t *testing.T) {
 	full := "Analyzing workspace setup reveals repeated dependency installation"
 	input := ""
-	for cycle := 0; cycle < 100; cycle++ {
+	// 6 cycles (~19 KB) already exceeds maxPTYDiagnosticFragment (16 KiB) while
+	// keeping 1-byte chunk replay fast instead of repeating 500k regex scans.
+	for cycle := 0; cycle < 6; cycle++ {
 		for length := 1; length <= len(full); length++ {
 			input += "\x1b[3A⣷ \x1b[94m" + full[:length] + "\x1b[m\r"
 		}
@@ -223,5 +225,46 @@ func TestPTYDiagnosticsPreservesQuotaResetAcrossPeriod(t *testing.T) {
 	_, quota := c.Feed([]byte("◼ You've reached your weekly usage limit. Resets in 1d 11h (Tue 11:18 AM).\n"))
 	if !strings.Contains(quota, "Resets in 1d 11h") {
 		t.Fatalf("expected reset window to survive period in quota message, got %q", quota)
+	}
+}
+
+func TestPTYDiagnosticsFiltersTUIChromeAndDoesNotFakeProgress(t *testing.T) {
+	now := time.Unix(100, 0)
+	c := &ptyDiagnosticCollector{now: func() time.Time { return now }}
+	var lines []string
+	// Simulate 50 rapid TUI screen repaints (~20ms each) during an idle spinner.
+	for i := 0; i < 50; i++ {
+		now = now.Add(20 * time.Millisecond)
+		frame := strings.Join([]string{
+			"────────────────────────────────────────────────────────────────────────────────",
+			"❯ Ask your question...",
+			"────────────────────────────────────────────────────────────────────────────────",
+			"» permission bypass on [shift+tab]",
+			"? for shortcuts · taste on",
+			"└  Processing…",
+			"⌘ Aligning…  esc to interrupt • 8m 43s • ↓ 38.1k",
+			"◇ Hocuspocusing…  87.5k",
+			"Philosophizing…  83.2k",
+			"✻Thinking… (28 lines) [ctrl+o to expan]",
+		}, "\n") + "\n"
+		out, _ := c.Feed([]byte(frame))
+		if c.Progressed() {
+			t.Fatalf("TUI chrome/spinner redraw falsely signaled real work progress on iteration %d", i)
+		}
+		lines = append(lines, out...)
+	}
+	// 50 rapid repaints (~1s) must collapse to at most 4 status lines (Aligning + Hocuspocusing + Philosophizing + Thinking), zero chrome.
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 collapsed spinner lines without TUI chrome, got %d: %q", len(lines), lines)
+	}
+	// Real work output must still emit and set Progressed() = true.
+	out, _ := c.Feed([]byte("All four criteria verified independently.\n"))
+	if !c.Progressed() {
+		t.Fatal("real work output did not signal progress")
+	}
+	lines = append(lines, out...)
+	lines = append(lines, c.Flush()...)
+	if len(lines) != 5 || lines[4] != "All four criteria verified independently." {
+		t.Fatalf("unexpected diagnostic lines: %q", lines)
 	}
 }

@@ -174,6 +174,9 @@ func (m *MemoryStore) UpdateTask(ctx context.Context, t *Task) error {
 
 	cp := *t
 	cp.DoDChecklist = append([]DoDItem{}, t.DoDChecklist...)
+	if t.RequiredStages != nil {
+		cp.RequiredStages = append([]string{}, t.RequiredStages...)
+	}
 	cp.CreatedAt = existing.CreatedAt
 	cp.UpdatedAt = time.Now().UTC()
 
