@@ -51,7 +51,10 @@ func (s *Server) InitScrumEngine(ctx context.Context) {
 
 // onRunnerAttemptCompleted is called when cuan-runner reports an attempt finished via HTTP POST.
 func (s *Server) onRunnerAttemptCompleted(ctx context.Context, att *task.TaskAttempt) {
-	if att == nil || att.TaskID == "" || s.disableBackgroundInboxUpdates.Load() {
+	// Same contract as the event-bus subscriber above: this path also defers the
+	// review into a detached goroutine, so it must not start Inbox work once the
+	// worker is draining.
+	if att == nil || att.TaskID == "" || s.disableBackgroundInboxUpdates.Load() || s.inboxStopping.Load() {
 		return
 	}
 	s.requestStorageMaintenance()
