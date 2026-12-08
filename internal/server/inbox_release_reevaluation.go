@@ -313,12 +313,14 @@ func (s *Server) activePlatformRelease() string {
 }
 
 // hasReleaseReEvaluationSinceAttempt reports whether a release_reevaluation for
-// verification fixes was recorded after latest was created, permitting one new
-// continuation attempt even if prior attempts hit an identical blocker.
+// verification fixes and a subsequent fresh review assessment were recorded after
+// latest was created, permitting one new continuation attempt without burning
+// an extra code turn before the release-scoped review finishes.
 func hasReleaseReEvaluationSinceAttempt(d *task.TaskDetailResponse, release string, latest *task.TaskAttempt) bool {
 	if d == nil || release == "" || latest == nil || latest.CreatedAt.IsZero() {
 		return false
 	}
+	var reevalAt time.Time
 	for _, event := range d.Activities {
 		if event == nil || event.ActivityType != "release_reevaluation" || !event.CreatedAt.After(latest.CreatedAt) {
 			continue
@@ -327,7 +329,15 @@ func hasReleaseReEvaluationSinceAttempt(d *task.TaskDetailResponse, release stri
 		if json.Unmarshal([]byte(event.Message), &receipt) != nil {
 			continue
 		}
-		if receipt.Release == release && receipt.Cause == string(recoveryCauseVerification) {
+		if receipt.Release == release && receipt.Cause == string(recoveryCauseVerification) && event.CreatedAt.After(reevalAt) {
+			reevalAt = event.CreatedAt
+		}
+	}
+	if reevalAt.IsZero() {
+		return false
+	}
+	for _, event := range d.Activities {
+		if event != nil && event.ActivityType == reviewAssessmentActivity && event.Author == "coordinator" && event.CreatedAt.After(reevalAt) {
 			return true
 		}
 	}

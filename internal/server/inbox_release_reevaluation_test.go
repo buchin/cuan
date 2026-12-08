@@ -606,8 +606,26 @@ func TestReleaseSweepRecoversExhaustedAndValidationFailedTasksOncePerRelease(t *
 		if err != nil {
 			t.Fatalf("detail after relA: %v", err)
 		}
+		if hasReleaseReEvaluationSinceAttempt(dAfterA, relA, dAfterA.LatestAttempt) {
+			t.Fatal("must not bypass identicalBlocker before fresh post-release assessment arrives")
+		}
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+			ID:           "coord-fresh-relA",
+			TaskID:       d.ID,
+			AttemptID:    &att.ID,
+			ActivityType: reviewAssessmentActivity,
+			Author:       "coordinator",
+			Message:      "{}",
+			CreatedAt:    time.Now().UTC().Add(time.Second),
+		}); err != nil {
+			t.Fatalf("seed fresh assessment: %v", err)
+		}
+		dAfterA, err = s.taskSvc.GetTaskDetail(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("detail after fresh assessment: %v", err)
+		}
 		if !hasReleaseReEvaluationSinceAttempt(dAfterA, relA, dAfterA.LatestAttempt) {
-			t.Fatal("expected hasReleaseReEvaluationSinceAttempt=true after relA verification sweep")
+			t.Fatal("expected hasReleaseReEvaluationSinceAttempt=true after relA verification sweep and fresh assessment")
 		}
 		// Second sweep on relA must do nothing.
 		s.sweepReleaseReEvaluations(ctx)

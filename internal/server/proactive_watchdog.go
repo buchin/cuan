@@ -1148,6 +1148,15 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 
 		// 1. Code tasks: Check if result commit, applied commit, or handoff commit is verified in live release
 		if detail.ExecutionCategory == "" || detail.ExecutionCategory == task.ExecutionCategoryCode {
+			// Never autonomously mark a code task done while its latest attempt
+			// failed or its latest review assessment explicitly asked for
+			// non-publication revision (e.g. failed live-inspection project checks).
+			if detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed {
+				continue
+			}
+			if latest, ok := reviewAssessment(detail, ""); ok && (latest.Decision == "revise" || latest.Decision == "blocked") && latest.RemainingWork != "" && latest.RemainingWork != "publication" {
+				continue
+			}
 			handoffCommit := extractNativeReleaseHandoffCommit(detail.Activities)
 			obs := s.inboxReviewPublication(ctx, detail)
 			// A code task on a publish-capable auto-deploy project is only "done"
