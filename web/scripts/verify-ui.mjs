@@ -101,7 +101,12 @@ try {
     fileURLToPath(new URL('./verify-inbox-work-panel.mjs', import.meta.url)),
     workflowDirectory,
   ], { cwd: fileURLToPath(new URL('../..', import.meta.url)), stdio: 'inherit',
-       env: { ...process.env, CUAN_WORKFLOW_NATIVE: '1', NODE_OPTIONS: '--max-old-space-size=384' } })
+       env: {
+         ...process.env,
+         CUAN_WORKFLOW_NATIVE: '1',
+         NODE_OPTIONS: '--max-old-space-size=384',
+         ...(areas.length < VISUAL_AREAS.length ? { CUAN_UI_WANTED_CAPTURES: workflowCaptures.join(',') } : {}),
+       } })
   if (workflow.error || workflow.status !== 0)
     throw new Error('Application workflow verification failed; diagrams alone do not establish UI coverage', {cause: workflow.error})
   for (const name of workflowCaptures) {
