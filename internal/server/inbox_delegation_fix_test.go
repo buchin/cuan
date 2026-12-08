@@ -322,3 +322,200 @@ func TestDelegationFailureSuppressesPrematureQueueingClaim(t *testing.T) {
 		t.Fatalf("failure reply still contains premature queueing claim: %s", out)
 	}
 }
+
+func TestProposalFastPathPreservesPublicationPolicy(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	projects := project.NewMemoryStore()
+	if err := projects.CreateProject(ctx, &project.Project{ID: "proj_cuan", Name: "Cuan"}); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "").RoomID
+
+	now := time.Now().UTC()
+	proposalReq := db.InboxRequest{
+		OwnerID:   "owner",
+		AgentID:   "agent_lifecycle",
+		RoomID:    room,
+		RequestID: db.GenerateUUID(),
+		MessageID: db.GenerateUUID(),
+		ReplyID:   db.GenerateUUID(),
+		State:     "completed",
+		CreatedAt: now.Add(-time.Minute),
+		Deadline:  now.Add(time.Hour),
+	}
+	if _, _, err := s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, proposalReq, &db.ProjectMessage{
+		ID:         proposalReq.MessageID,
+		RoomID:     room,
+		AuthorID:   "owner",
+		AuthorType: "user",
+		Content:    "Audit halaman projects tanpa ubah kode",
+		CreatedAt:  proposalReq.CreatedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	allowFalse := false
+	readOnlyTrue := true
+	plan := inboxApprovalPlan{
+		Title:              "Audit halaman Projects",
+		Description:        "Audit read-only tanpa mengubah kode.",
+		ProjectID:          "proj_cuan",
+		ExecutionCategory:  "readonly",
+		RequiredStages:     []string{},
+		AllowPush:          &allowFalse,
+		AllowDeploy:        &allowFalse,
+		ReadOnlyRepository: &readOnlyTrue,
+	}
+	planJSON, _ := json.Marshal(plan)
+	if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         proposalReq.ReplyID,
+		RoomID:     room,
+		AuthorID:   "agent_lifecycle",
+		AuthorType: "agent",
+		Content:    "```cuan-approval\n" + string(planJSON) + "\n```",
+		CreatedAt:  now.Add(-time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	approveReq := db.InboxRequest{
+		OwnerID:   "owner",
+		AgentID:   "agent_lifecycle",
+		RoomID:    room,
+		RequestID: db.GenerateUUID(),
+		MessageID: db.GenerateUUID(),
+		ReplyID:   db.GenerateUUID(),
+		State:     "completed",
+		CreatedAt: now,
+		Deadline:  now.Add(time.Hour),
+	}
+	if _, _, err := s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, approveReq, &db.ProjectMessage{
+		ID:         approveReq.MessageID,
+		RoomID:     room,
+		AuthorID:   "owner",
+		AuthorType: "user",
+		Content:    "gas",
+		CreatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, _ := json.Marshal(inboxDelegation{
+		ProposalID:      proposalReq.ReplyID,
+		AuthorizationID: approveReq.MessageID,
+	})
+	out := s.applyInboxDelegation(ctx, approveReq, "Siap.\n\n```cuan-delegate\n"+string(raw)+"\n```")
+	if strings.Contains(out, "I could not start the work") {
+		t.Fatalf("unexpected delegation error: %s", out)
+	}
+	created, err := s.taskSvc.GetTaskDetail(ctx, "msg_"+approveReq.MessageID)
+	if err != nil || created == nil {
+		t.Fatalf("expected task to be saved, err=%v out=%s", err, out)
+	}
+	if !strings.Contains(created.Instructions, "Publication policy contract: allow_push=false allow_deploy=false read_only_repository=true") {
+		t.Fatalf("proposal fast path lost publication contract: %s", created.Instructions)
+	}
+}
+
+func TestOwnerRevisionUpdatesPublicationPolicyAndRequiredStages(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	projects := project.NewMemoryStore()
+	if err := projects.CreateProject(ctx, &project.Project{ID: "proj_cuan", Name: "Cuan"}); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "").RoomID
+
+	now := time.Now().UTC()
+	origReq := db.InboxRequest{
+		OwnerID:   "owner",
+		AgentID:   "agent_lifecycle",
+		RoomID:    room,
+		RequestID: db.GenerateUUID(),
+		MessageID: db.GenerateUUID(),
+		ReplyID:   db.GenerateUUID(),
+		State:     "completed",
+		CreatedAt: now.Add(-time.Minute),
+		Deadline:  now.Add(time.Hour),
+	}
+	if _, _, err := s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, origReq, &db.ProjectMessage{
+		ID:         origReq.MessageID,
+		RoomID:     room,
+		AuthorID:   "owner",
+		AuthorType: "user",
+		Content:    "Perbaiki form pencarian",
+		CreatedAt:  origReq.CreatedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	taskID := "msg_" + origReq.MessageID
+	if err := s.taskSvc.Store().CreateTask(ctx, &task.Task{
+		ID:                taskID,
+		SourceRoomID:      room,
+		SourceMessageID:   origReq.MessageID,
+		ProjectID:         "proj_cuan",
+		Title:             "Sederhanakan pencarian Projects",
+		Instructions:      "Cuan managed delegation v1.\nApproved scope digest: digest123\nPublication policy contract: allow_push=false allow_deploy=false read_only_repository=false\nFix search form.",
+		Status:            task.TaskStatusReview,
+		ExecutionCategory: task.ExecutionCategoryCode,
+		RequiredStages:    []string{task.StageImplement, task.StageVerify},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	revReq := db.InboxRequest{
+		OwnerID:   "owner",
+		AgentID:   "agent_lifecycle",
+		RoomID:    room,
+		RequestID: db.GenerateUUID(),
+		MessageID: db.GenerateUUID(),
+		ReplyID:   db.GenerateUUID(),
+		State:     "completed",
+		CreatedAt: now,
+		Deadline:  now.Add(time.Hour),
+	}
+	if _, _, err := s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, revReq, &db.ProjectMessage{
+		ID:         revReq.MessageID,
+		RoomID:     room,
+		AuthorID:   "owner",
+		AuthorType: "user",
+		Content:    "kok allow_push=false dan allow_deploy=false? push dan deploy sekarang",
+		CreatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	allowTrue := true
+	readOnlyFalse := false
+	raw, _ := json.Marshal(inboxDelegation{
+		TaskID:             taskID,
+		ProjectID:          "proj_cuan",
+		AuthorizationID:    revReq.MessageID,
+		Revision:           "Lanjutkan merge dan publish ke live.",
+		RequiredStages:     []string{task.StageImplement, task.StageVerify, task.StagePublish},
+		AllowPush:          &allowTrue,
+		AllowDeploy:        &allowTrue,
+		ReadOnlyRepository: &readOnlyFalse,
+	})
+	out := s.applyInboxDelegation(ctx, revReq, "Izin push dan deploy diaktifkan.\n\n```cuan-delegate\n"+string(raw)+"\n```")
+	if strings.Contains(out, "I could not start the work") {
+		t.Fatalf("unexpected revision delegation error: %s", out)
+	}
+
+	updated, err := s.taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil || updated == nil {
+		t.Fatalf("failed to reload task: %v", err)
+	}
+	if !strings.Contains(updated.Instructions, "Publication policy contract: allow_push=true allow_deploy=true read_only_repository=false") {
+		t.Fatalf("expected updated publication contract in task instructions, got: %s", updated.Instructions)
+	}
+	if strings.Contains(updated.Instructions, "allow_push=false") || strings.Contains(updated.Instructions, "allow_deploy=false") {
+		t.Fatalf("stale false publication contract remained: %s", updated.Instructions)
+	}
+	if !task.RequiresPublish(updated.RequiredStages) {
+		t.Fatalf("expected publish stage in RequiredStages, got: %v", updated.RequiredStages)
+	}
+}

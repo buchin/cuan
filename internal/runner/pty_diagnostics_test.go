@@ -179,7 +179,9 @@ func TestPTYDiagnosticsShortRedrawsAcrossTransportFramesPreserveEvidence(t *test
 func TestPTYDiagnosticsRetainsCompleteAnimatedProgressAndRealOutput(t *testing.T) {
 	full := "Analyzing workspace setup reveals repeated dependency installation"
 	input := ""
-	for cycle := 0; cycle < 100; cycle++ {
+	// 6 cycles (~19 KB) already exceeds maxPTYDiagnosticFragment (16 KiB) while
+	// keeping 1-byte chunk replay fast instead of repeating 500k regex scans.
+	for cycle := 0; cycle < 6; cycle++ {
 		for length := 1; length <= len(full); length++ {
 			input += "\x1b[3A⣷ \x1b[94m" + full[:length] + "\x1b[m\r"
 		}
