@@ -134,6 +134,17 @@ if [[ "$MODE" == "all" || "$MODE" == "frontend" ]]; then
   if [[ ! -d "$ROOT_DIR/web/node_modules/typescript" ]]; then
     echo "==> Frontend dependencies not installed in web/node_modules, skipping frontend validation."
   elif [[ "$FAST_MODE" == "true" ]]; then
+    # Several frontend tests assert against the compiled bundle (they read
+    # web/dist/assets and dist/index.html). In fast mode the suite used to run
+    # before anything was built, so a clean checkout reported 4 artifact
+    # failures ("ENOENT ... dist/assets", "Build dist/index.html must exist
+    # after build") for a perfectly good change. The live-result inspection runs
+    # in a fresh snapshot with no dist/, so that verdict reached production:
+    # msg_c7809d93 attempt 4 was judged "project checks did not pass" and the
+    # task re-opened implementation twice for CSS that was already correct.
+    # Build first so the assertions see the bundle they describe.
+    echo "==> Building frontend bundle required by the unit suite..."
+    (cd "$ROOT_DIR/web" && npm run build)
     echo "==> Running frontend TypeScript & unit tests in web..."
     (cd "$ROOT_DIR/web" && npm test)
     echo "✓ Frontend TypeScript & unit tests passed."
