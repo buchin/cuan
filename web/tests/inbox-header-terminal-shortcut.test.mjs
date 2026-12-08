@@ -92,14 +92,14 @@ test('InboxTerminalShortcut hides at 0 terminals, omits chevrons, shows compact 
   )
 })
 
-test('InboxSubPanel places InboxTerminalShortcut beside + and navigates to Inbox terminal panel', () => {
+test('InboxSubPanel places InboxTerminalShortcut beside Search toggle and navigates to Inbox terminal panel', () => {
   const headerStart = subPanelSource.indexOf('<PageHeader')
   const headerEnd = subPanelSource.indexOf('</PageHeader>', headerStart)
   assert.ok(headerStart !== -1 && headerEnd !== -1, 'InboxSubPanel must render PageHeader')
   const headerBlock = subPanelSource.slice(headerStart, headerEnd)
   const shortcutIdx = headerBlock.indexOf('<InboxTerminalShortcut')
-  const newMessageIdx = headerBlock.indexOf('onClick={onNewMessage}')
-  assert.ok(shortcutIdx !== -1 && newMessageIdx !== -1 && shortcutIdx < newMessageIdx, 'InboxTerminalShortcut must sit beside + in Inbox header')
+  const searchToggleIdx = headerBlock.indexOf('aria-controls="inbox-search-toolbar"')
+  assert.ok(shortcutIdx !== -1 && searchToggleIdx !== -1 && shortcutIdx < searchToggleIdx, 'InboxTerminalShortcut must sit beside Search toggle in Inbox header')
   assert.ok(
     subPanelSource.includes("query.set('work', session.task_id)") &&
       subPanelSource.includes("query.set('work_view', 'terminal')"),
