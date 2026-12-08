@@ -1807,14 +1807,14 @@ export function TaskTerminal({
   const isInline = !controlsTarget || isFullscreen
   const btnClass = isInline
     ? 'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors'
-    : 'icon-action'
+    : 'icon-action h-8 w-8 rounded-md'
 
   const controls = (
     <div
       data-terminal-controls
       className={
         controlsTarget && !isFullscreen
-          ? 'flex min-w-0 items-center gap-1'
+          ? 'flex min-w-0 items-center gap-0.5'
           : 'flex shrink-0 items-center justify-between gap-1.5 border-b border-border/40 bg-background/95 px-2.5 py-1 text-xs'
       }
     >
@@ -1872,7 +1872,7 @@ export function TaskTerminal({
       )}
 
       {/* Action Toolbar: Clean Calm Design without redundant header clutter */}
-      <div className="flex items-center gap-1 ml-auto">
+      <div className="flex items-center gap-0.5 ml-auto">
         {/* Detach / Popout Window */}
         {!isPopoutMode && (
           <button

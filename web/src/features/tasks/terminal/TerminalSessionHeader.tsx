@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { Bot, GitBranch, Info, Pin, PinOff, RefreshCw, Square, Terminal } from 'lucide-react'
+import { Bot, GitBranch, Info, Pin, PinOff, RefreshCw, Square } from 'lucide-react'
 import type { ActiveTerminalSession } from '../../../api/tasks'
 import { cn } from '../../../lib/utils'
 import { ActiveTerminalSwitcher, formatTerminalDisplayTitle } from './ActiveTerminalSwitcher'
@@ -72,63 +72,60 @@ export function TerminalSessionHeader({
       <div className="flex min-w-0 flex-1 items-center gap-0.5 sm:gap-1">
         {leading}
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-          <div className="flex items-center gap-1.5 min-w-0">
-            <ActiveTerminalSwitcher
-              currentTaskId={taskId}
-              currentTitle={formatTerminalDisplayTitle(title, taskId)}
-              currentTitleRaw={title}
-              sessions={activeTerminals}
-              onSelectSession={onSelectTerminal}
-              onRefreshSessions={onRefreshTerminals}
-              titleDataWorkAttr={titleDataWorkAttr}
-              t={t}
-            />
-            {branchName && (
-              <span className="hidden xs:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-muted/80 text-muted-foreground shrink-0 max-w-[120px] truncate border border-border/40">
-                <GitBranch className="h-2.5 w-2.5 shrink-0" />
-                <span className="truncate">{branchName}</span>
-              </span>
-            )}
-            {assistantName && (
+          <ActiveTerminalSwitcher
+            currentTaskId={taskId}
+            currentTitle={formatTerminalDisplayTitle(title, taskId)}
+            currentTitleRaw={title}
+            sessions={activeTerminals}
+            onSelectSession={onSelectTerminal}
+            onRefreshSessions={onRefreshTerminals}
+            titleDataWorkAttr={titleDataWorkAttr}
+            t={t}
+          />
+          {branchName && (
+            <span className="hidden xs:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-muted/80 text-muted-foreground shrink-0 max-w-[120px] truncate border border-border/40">
+              <GitBranch className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">{branchName}</span>
+            </span>
+          )}
+          {assistantName && (
+            <span
+              className="hidden xs:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary shrink-0 border border-primary/20 max-w-[110px] truncate"
+              title={`Agent: ${assistantName}`}
+            >
+              <Bot className="h-2.5 w-2.5 shrink-0" />
+              <span className="truncate">{assistantName}</span>
+            </span>
+          )}
+          {isDedicatedTerminal &&
+            !isStoppedOrCancelled &&
+            activeBrain &&
+            (activeBrain.account_label || activeBrain.model_id) && (
               <span
-                className="hidden xs:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary shrink-0 border border-primary/20 max-w-[110px] truncate"
-                title={`Agent: ${assistantName}`}
+                className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted/80 text-muted-foreground shrink-0 max-w-[160px] truncate border border-border/40"
+                title={[activeBrain.account_label, activeBrain.model_id]
+                  .filter(Boolean)
+                  .join(' · ')}
               >
-                <Bot className="h-2.5 w-2.5 shrink-0" />
-                <span className="truncate">{assistantName}</span>
+                <span className="truncate">
+                  {activeBrain.account_label || activeBrain.model_id}
+                </span>
               </span>
             )}
-            {isDedicatedTerminal &&
-              !isStoppedOrCancelled &&
-              activeBrain &&
-              (activeBrain.account_label || activeBrain.model_id) && (
-                <span
-                  className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted/80 text-muted-foreground shrink-0 max-w-[160px] truncate border border-border/40"
-                  title={[activeBrain.account_label, activeBrain.model_id]
-                    .filter(Boolean)
-                    .join(' · ')}
-                >
-                  <span className="truncate">
-                    {activeBrain.account_label || activeBrain.model_id}
-                  </span>
-                </span>
-              )}
-          </div>
         </div>
       </div>
 
       {/* Action and status controls: clean single row, mobile-safe (< 360px) */}
-      <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+      <div className="flex shrink-0 items-center gap-0.5">
         {statusBadge}
         {onTogglePin && (
           <button
             type="button"
             className={cn(
-              'icon-action shrink-0 transition-colors hidden sm:inline-flex',
+              'icon-action h-8 w-8 rounded-md shrink-0 transition-colors hidden sm:inline-flex',
               pinTerminal
                 ? 'text-emerald-500 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20'
-                : 'text-muted-foreground hover:text-foreground',
+                : 'text-muted-foreground hover:text-foreground hover:bg-muted/40',
             )}
             aria-label={pinTerminal ? t('Terminal pinned (Active)') : t('Pin terminal')}
             title={
@@ -148,7 +145,7 @@ export function TerminalSessionHeader({
         {canRotateBrain && onRotateBrain && (
           <button
             type="button"
-            className="icon-action shrink-0 text-muted-foreground hover:text-foreground transition-colors"
+            className="icon-action h-8 w-8 rounded-md shrink-0 text-muted-foreground hover:text-foreground hover:bg-muted/40 transition-colors"
             aria-label={language === 'id' ? 'Ganti brain' : 'Switch brain'}
             title={
               language === 'id'
@@ -164,7 +161,7 @@ export function TerminalSessionHeader({
         {active && onStopSession && (
           <button
             type="button"
-            className="icon-action shrink-0 text-muted-foreground hover:text-foreground transition-colors"
+            className="icon-action h-8 w-8 rounded-md shrink-0 text-muted-foreground hover:text-foreground hover:bg-muted/40 transition-colors"
             aria-label={t('Stop session')}
             title={t('Stop session')}
             onClick={onStopSession}
@@ -175,7 +172,7 @@ export function TerminalSessionHeader({
         {onOpenDetail && (
           <button
             type="button"
-            className="icon-action shrink-0 text-muted-foreground hover:text-foreground hidden sm:inline-flex"
+            className="icon-action h-8 w-8 rounded-md shrink-0 text-muted-foreground hover:text-foreground hover:bg-muted/40 hidden sm:inline-flex"
             aria-label="Detail"
             title={t('Detail')}
             onClick={onOpenDetail}
@@ -186,7 +183,7 @@ export function TerminalSessionHeader({
         <div
           ref={controlsRef}
           data-work-terminal-controls
-          className="flex shrink-0 items-center gap-1"
+          className="flex shrink-0 items-center gap-0.5"
         />
         {trailing}
       </div>

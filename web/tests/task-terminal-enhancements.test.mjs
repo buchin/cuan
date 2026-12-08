@@ -203,7 +203,8 @@ test('6. Mobile-Safe Top Navbar Layout (< 360px): Single clean row and no button
   assert.ok(
     content.includes('controlsRef={setTerminalControls}') &&
       headerContent.includes('ref={controlsRef}') &&
-      headerContent.includes('className="flex shrink-0 items-center gap-1"'),
+      (headerContent.includes('className="flex shrink-0 items-center gap-0.5"') ||
+        headerContent.includes('className="flex shrink-0 items-center gap-1"')),
     'Terminal action buttons must mount into the header on mobile and desktop (no second row)'
   )
   assert.ok(

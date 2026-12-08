@@ -555,6 +555,7 @@ export function TaskSessionPage({
   const {
     status,
     isStoppedOrCancelled,
+    showStatusBadge,
     statusLabel,
     dotVariant,
     badgeClassName,
@@ -574,6 +575,7 @@ export function TaskSessionPage({
       dotVariant={dotVariant}
       badgeClassName={badgeClassName}
       terminalConnection={terminalConnection}
+      visible={showStatusBadge}
     />
   )
 

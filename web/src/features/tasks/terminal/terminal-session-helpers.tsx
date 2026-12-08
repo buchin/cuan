@@ -158,6 +158,11 @@ export function computeTerminalSessionStatus({
         : 'bg-muted/80 text-muted-foreground'
     : workStatusBadgeClass(status)
 
+  const isNormalRunning = isDedicatedTerminal
+    ? !isStoppedOrCancelled && isConnected
+    : !isStoppedOrCancelled && !answer && latest && isWorking
+  const showStatusBadge = !isNormalRunning
+
   return {
     isTerminalSessionCancelled,
     active,
@@ -166,6 +171,7 @@ export function computeTerminalSessionStatus({
     isConnected,
     isConnecting,
     isStoppedOrCancelled,
+    showStatusBadge,
     statusLabel,
     dotVariant,
     badgeClassName,
@@ -177,14 +183,18 @@ export function TerminalStatusBadge({
   dotVariant,
   badgeClassName,
   terminalConnection,
+  visible = true,
 }: {
   statusLabel: string
   dotVariant: StatusDotVariant
   badgeClassName: string
   terminalConnection?: string
+  visible?: boolean
 }) {
+  if (!visible) return null
   return (
     <Badge
+      data-terminal-status-badge
       className={cn(
         'shrink-0 gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-0.5 text-[11px] sm:text-xs font-semibold',
         badgeClassName,
