@@ -207,6 +207,73 @@ func TestVisualReviewKeepsFeatureEvidenceAfterFullNativeCaptureSet(t *testing.T)
 
 }
 
+// The completion funnel and the visual acceptance audit must agree about a task
+// whose delivered screenshots have not been inspected. Closing the task first
+// made the audit reopen it and the funnel close it again seconds later:
+// production flipped tasks between done and review 25 times, and every cycle
+// created another verification attempt that held the project's code lane.
+func TestCompletionFunnelDefersToUninspectedVisualEvidence(t *testing.T) {
+	s, d, q := stalledReviewFixture(t, "completed")
+	publishReviewFixtureImage(t, s, d)
+	ctx := context.Background()
+
+	// Give the task a satisfiable non-publishing report so the funnel would
+	// otherwise converge it without any visual evidence at all.
+	row, err := s.taskSvc.Store().GetTask(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.ExecutionCategory = task.ExecutionCategoryOps
+	row.Title = "Audit hasil pencarian Inbox"
+	row.Summary = "Perubahan selesai dan terverifikasi."
+	row.CompleteNote = "Semua kriteria terpenuhi."
+	row.DoDChecklist = []task.DoDItem{{ID: "dod_1", Text: "Fitur berfungsi", Completed: true}}
+	if err = s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.inboxReviewImages(ctx, detail)) == 0 {
+		t.Fatal("fixture delivered no review images")
+	}
+	if !s.visualAcceptancePending(ctx, detail) {
+		t.Fatal("uninspected delivered evidence did not block completion")
+	}
+	attempts := len(detail.Attempts)
+
+	// The funnel sees an approvable, reported task. The pending visual review is
+	// the only thing holding it back.
+	s.reconcileVerifiedPublicationTasks(ctx)
+	current, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Status == task.TaskStatusDone {
+		t.Fatal("completion funnel accepted work before its images were inspected")
+	}
+	if len(current.Attempts) != attempts {
+		t.Fatal("deferring completion started another attempt")
+	}
+
+	// Once a review records the actual inspection, the gate releases without
+	// replaying any work.
+	if _, err = s.saveReviewAssessment(ctx, detail, q, inboxReviewEvaluation{Decision: "pass", Finding: "Gambar diperiksa.", Explanation: "Gambar diperiksa.", VisualInspection: "Memeriksa gambar aplikasi 390px yang dikirim.", RemainingWork: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	inspected, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.visualAcceptancePending(ctx, inspected) {
+		t.Fatal("inspected evidence still blocked completion")
+	}
+	if len(inspected.Attempts) != attempts {
+		t.Fatal("releasing the gate replayed work")
+	}
+}
+
 func TestVisualReviewRefreshOnlyForAffectedInputs(t *testing.T) {
 	for _, tt := range []struct {
 		previous string

@@ -134,6 +134,23 @@ func (s *Server) requireVisualReview(ctx context.Context, d *task.TaskDetailResp
 	return decision
 }
 
+// visualAcceptancePending reports whether the latest attempt delivered review
+// images that no saved review has actually inspected yet.
+//
+// The completion funnel must respect the same gate requireVisualReview enforces.
+// Without it the funnel closes a task before its review reads the images; the
+// acceptance audit then reopens the exact same task and the funnel closes it
+// again seconds later. Production flipped tasks between done and review 25 times
+// that way, and every cycle minted another verification attempt that held the
+// project's exclusive code lane, starving every queued task behind it.
+func (s *Server) visualAcceptancePending(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil || len(s.inboxReviewImages(ctx, d)) == 0 {
+		return false
+	}
+	assessment, found := reviewAssessment(d, "")
+	return !found || strings.TrimSpace(assessment.VisualInspection) == ""
+}
+
 // Recheck only accepted supplemental verifier attempts affected by the old
 // text-only policy. Cancellation, new attempts and ordinary accepted history
 // are untouched. This does not start an execution or reset any correction limit.

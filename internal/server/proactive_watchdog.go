@@ -1132,6 +1132,14 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 		if !detail.Approvable() {
 			continue
 		}
+		// Delivered screenshots are acceptance evidence the review still has to
+		// read. Closing the task first only lets reconcileVisualAcceptances
+		// reopen the exact same task, so both sides flip it forever and each
+		// cycle holds the project's code lane. The visual gate owns this decision
+		// until the images have actually been inspected.
+		if s.visualAcceptancePending(ctx, detail) {
+			continue
+		}
 
 		// 1. Code tasks: Check if result commit, applied commit, or handoff commit is verified in live release
 		if detail.ExecutionCategory == "" || detail.ExecutionCategory == task.ExecutionCategoryCode {
