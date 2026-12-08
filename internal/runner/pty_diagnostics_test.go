@@ -243,7 +243,9 @@ func TestPTYDiagnosticsFiltersTUIChromeAndDoesNotFakeProgress(t *testing.T) {
 			"? for shortcuts · taste on",
 			"└  Processing…",
 			"⌘ Aligning…  esc to interrupt • 8m 43s • ↓ 38.1k",
-			"✻ Thinking… (7 lines) [ctrl+o to expand]",
+			"◇ Hocuspocusing…  87.5k",
+			"Philosophizing…  83.2k",
+			"✻Thinking… (28 lines) [ctrl+o to expan]",
 		}, "\n") + "\n"
 		out, _ := c.Feed([]byte(frame))
 		if c.Progressed() {
@@ -251,9 +253,9 @@ func TestPTYDiagnosticsFiltersTUIChromeAndDoesNotFakeProgress(t *testing.T) {
 		}
 		lines = append(lines, out...)
 	}
-	// 50 rapid repaints (~1s) must collapse to at most 2 status lines (Aligning + Thinking), zero chrome.
-	if len(lines) != 2 {
-		t.Fatalf("expected 2 collapsed spinner lines without TUI chrome, got %d: %q", len(lines), lines)
+	// 50 rapid repaints (~1s) must collapse to at most 4 status lines (Aligning + Hocuspocusing + Philosophizing + Thinking), zero chrome.
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 collapsed spinner lines without TUI chrome, got %d: %q", len(lines), lines)
 	}
 	// Real work output must still emit and set Progressed() = true.
 	out, _ := c.Feed([]byte("All four criteria verified independently.\n"))
@@ -262,7 +264,7 @@ func TestPTYDiagnosticsFiltersTUIChromeAndDoesNotFakeProgress(t *testing.T) {
 	}
 	lines = append(lines, out...)
 	lines = append(lines, c.Flush()...)
-	if len(lines) != 3 || lines[2] != "All four criteria verified independently." {
+	if len(lines) != 5 || lines[4] != "All four criteria verified independently." {
 		t.Fatalf("unexpected diagnostic lines: %q", lines)
 	}
 }

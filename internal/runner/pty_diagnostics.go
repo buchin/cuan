@@ -24,6 +24,10 @@ var ptyCursorUp = regexp.MustCompile("\x1b\\[[0-9]*A")
 // ("weekly", "monthly", "daily") is still recognized.
 var quotaLimitPattern = regexp.MustCompile(`(?i)(reached|hit|exceeded)[^.\n]{0,40}(usage|quota|rate)[^.\n]{0,20}limit|usage limit reached|quota (exceeded|reached)`)
 
+// tuiMetricSpinnerPattern matches compact TUI status spinner lines where
+// "esc to interrupt" is omitted at narrower widths, leaving "<verb>…  83.2k".
+var tuiMetricSpinnerPattern = regexp.MustCompile(`^([a-z][a-z-]{2,32})(?:\.\.\.|…)\s+(?:\d+m\s*)?(?:\d+s|\d+(?:\.\d+)?[km])(?:\s|$)`)
+
 // PTY transport frames are arbitrary bytes, not complete lines. This collector
 // only affects persisted diagnostic logs; terminal viewers receive original bytes.
 type ptyDiagnosticCollector struct {
@@ -126,9 +130,12 @@ func tuiSpinnerKey(clean string) (string, bool) {
 		}
 		return "tui:" + prefix, true
 	}
-	trimmed := strings.TrimLeft(lower, "⌘◇☆✧✻✳✶●○• ")
+	trimmed := strings.TrimLeft(lower, "⌘◇☆✧✻✳✶●○•⣷⣯⣟⡿⢿⣻⣽⣾ ")
 	if strings.HasPrefix(trimmed, "thinking…") || strings.HasPrefix(trimmed, "thinking...") {
 		return "tui:thinking", true
+	}
+	if match := tuiMetricSpinnerPattern.FindStringSubmatch(trimmed); len(match) == 2 {
+		return "tui:" + match[1], true
 	}
 	return "", false
 }
