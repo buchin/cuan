@@ -560,7 +560,7 @@ export function AppShell({
                 navigate('studio')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-end gap-1 pb-1.5 text-xs transition-colors',
+                'group flex min-h-14 min-w-0 flex-1 flex-col items-center justify-end gap-1 pb-1.5 text-xs transition-colors',
                 currentTab === 'studio'
                   ? 'font-semibold text-primary'
                   : 'text-muted-foreground hover:text-foreground',
@@ -570,10 +570,10 @@ export function AppShell({
                 data-action-trigger="true"
                 data-testid="bottom-nav-studio-accent"
                 className={cn(
-                  'action-trigger-circle flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-xs transition-colors',
+                  'action-trigger-circle flex h-9 w-9 items-center justify-center rounded-full transition-colors',
                   currentTab === 'studio'
-                    ? 'ring-2 ring-primary/25'
-                    : 'hover:bg-primary/90',
+                    ? 'bg-primary text-primary-foreground shadow-xs ring-2 ring-primary/25'
+                    : 'bg-foreground/[0.07] text-inherit group-hover:bg-foreground/[0.12] group-focus-visible:bg-foreground/[0.12]',
                 )}
               >
                 <Plus aria-hidden="true" className="h-5 w-5 text-inherit" strokeWidth={2.25} />

@@ -784,6 +784,50 @@ try{
     assert.ok(navBox && accentBox.y >= navBox.y && accentBox.y + accentBox.height <= navBox.y + navBox.height, `Studio circle must stay flush inside bottom nav (accent: ${JSON.stringify(accentBox)}, nav: ${JSON.stringify(navBox)})`)
     const borderRadius = await studioAccent.evaluate(el => window.getComputedStyle(el).borderRadius)
     assert.ok(borderRadius.includes('9999px') || parseInt(borderRadius) >= 18, `Studio accent must be circular, got ${borderRadius}`)
+    // Inactive (+) button must follow sibling tab muted colors and use a subtle neutral circle (not solid primary).
+    const studioButton = bottomNav.locator('[data-testid="bottom-nav-studio"]')
+    const contactsButton = bottomNav.locator('[data-testid="bottom-nav-contacts"]')
+    const restColors = await page.evaluate(() => {
+      const studio = document.querySelector('[data-testid="bottom-nav-studio"]')
+      const studioSvg = studio?.querySelector('svg')
+      const studioCircle = studio?.querySelector('[data-action-trigger="true"]')
+      const contacts = document.querySelector('[data-testid="bottom-nav-contacts"]')
+      const contactsSvg = contacts?.querySelector('svg')
+      return {
+        studioColor: studio ? getComputedStyle(studio).color : null,
+        contactsColor: contacts ? getComputedStyle(contacts).color : null,
+        studioSvgColor: studioSvg ? getComputedStyle(studioSvg).color : null,
+        contactsSvgColor: contactsSvg ? getComputedStyle(contactsSvg).color : null,
+        studioSvgOpacity: studioSvg ? getComputedStyle(studioSvg).opacity : null,
+        contactsSvgOpacity: contactsSvg ? getComputedStyle(contactsSvg).opacity : null,
+        circleBg: studioCircle ? getComputedStyle(studioCircle).backgroundColor : null,
+      }
+    })
+    assert.equal(restColors.studioColor, restColors.contactsColor, 'Inactive New work (+) button color must match inactive sibling tab')
+    assert.equal(restColors.studioSvgColor, restColors.contactsSvgColor, 'Inactive (+) icon color must match inactive sibling tab icon')
+    assert.equal(restColors.studioSvgOpacity, restColors.contactsSvgOpacity, 'Inactive (+) icon opacity must match inactive sibling tab icon')
+    assert.ok(restColors.circleBg && restColors.circleBg !== 'rgba(0, 0, 0, 0)' && restColors.circleBg !== 'transparent', `Inactive (+) circle must have subtle neutral background, got ${restColors.circleBg}`)
+    await contactsButton.hover()
+    await page.waitForTimeout(250)
+    const contactsHoverColor = await contactsButton.evaluate(el => getComputedStyle(el).color)
+    await studioButton.hover()
+    await page.waitForTimeout(250)
+    const studioHoverColors = await page.evaluate(() => {
+      const studio = document.querySelector('[data-testid="bottom-nav-studio"]')
+      const studioSvg = studio?.querySelector('svg')
+      const studioCircle = studio?.querySelector('[data-action-trigger="true"]')
+      return {
+        studioColor: studio ? getComputedStyle(studio).color : null,
+        studioSvgColor: studioSvg ? getComputedStyle(studioSvg).color : null,
+        studioSvgOpacity: studioSvg ? getComputedStyle(studioSvg).opacity : null,
+        circleBg: studioCircle ? getComputedStyle(studioCircle).backgroundColor : null,
+      }
+    })
+    assert.equal(studioHoverColors.studioColor, contactsHoverColor, 'Hovered New work (+) button color must match hovered sibling tab')
+    assert.equal(studioHoverColors.studioSvgColor, contactsHoverColor, 'Hovered (+) icon color must match hovered sibling tab foreground')
+    assert.equal(studioHoverColors.studioSvgOpacity, '1', 'Hovered (+) icon opacity must be 1')
+    assert.notEqual(studioHoverColors.circleBg, restColors.circleBg, 'Hovered (+) circle background must subtly intensify from rest state')
+    await page.mouse.move(0, 0)
     assert.ok(navItems[0].x < navItems[1].x, 'Inbox must be before Projects')
     assert.ok(navItems[1].x < navItems[2].x, 'Projects must be before New work (+)')
     assert.ok(navItems[2].x < navItems[3].x, 'New work (+) must be before Contacts')
@@ -1615,6 +1659,17 @@ try{
     await bottomNav.waitFor({ state: 'visible' })
     const activeBottomStudio = bottomNav.locator('[data-testid="bottom-nav-studio"][aria-current="page"]')
     await activeBottomStudio.waitFor({ state: 'visible' })
+    const activeAccentColors = await activeBottomStudio.evaluate(el => {
+      const circle = el.querySelector('[data-action-trigger="true"]')
+      const svg = circle?.querySelector('svg')
+      return {
+        btnColor: getComputedStyle(el).color,
+        circleBg: circle ? getComputedStyle(circle).backgroundColor : null,
+        svgColor: svg ? getComputedStyle(svg).color : null,
+      }
+    })
+    assert.ok(activeAccentColors.circleBg && activeAccentColors.circleBg !== 'rgba(0, 0, 0, 0)' && activeAccentColors.circleBg !== 'transparent' && !activeAccentColors.circleBg.includes('/'), `Active (+) circle must use opaque solid primary background, got ${activeAccentColors.circleBg}`)
+    assert.notEqual(activeAccentColors.svgColor, activeAccentColors.btnColor, 'Active (+) icon must contrast with solid primary circle')
     await bottomNav.screenshot({ path: path.join(output, 'mobile-navigation-active-studio.png') })
   }
   if(width>=1200){
