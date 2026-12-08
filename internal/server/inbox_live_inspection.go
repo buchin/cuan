@@ -91,7 +91,16 @@ func (s *Server) planLiveResultInspection(ctx context.Context, d *task.TaskDetai
 			return nil, "managed_source_timeout_requires_completion"
 		}
 	}
-	if (a.Status != task.AttemptStatusFailed && !unpublished) || a.CancelRequested || a.CanceledAt != nil || (a.FinishedAt == nil && !task.IsUnrecordedLocalFailure(a)) {
+	// A succeeded attempt is not otherwise a source for a fresh inspection: it
+	// already ran one and its report is the work under review. The exception is a
+	// stale inspection. The receipt proved a release that no longer runs, so the
+	// evidence behind it is gone while the work itself was never rejected. Without
+	// this the task had no reachable path: the review asks for verification, the
+	// planner answers "source_not_eligible", and the assessment key is spent for
+	// the same digest (production msg_db31b89b, inspected c24bafb1 while the
+	// release had moved to c94e61aa).
+	staleInspection := a.Status == task.AttemptStatusSucceeded && s.liveInspectionObservedStaleRelease(ctx, d)
+	if (a.Status != task.AttemptStatusFailed && !unpublished && !staleInspection) || a.CancelRequested || a.CanceledAt != nil || (a.FinishedAt == nil && !task.IsUnrecordedLocalFailure(a)) {
 		return nil, "source_not_eligible"
 	}
 	if !currentOutcome && (!releaseObjectID.MatchString(d.CommitSHA) || len(detailAcceptanceGaps(d)) > 0 || a.ExitCode == nil || *a.ExitCode != 0 || inboxReportEvidence(d).Provenance != "current_attempt_report") {
@@ -103,17 +112,22 @@ func (s *Server) planLiveResultInspection(ctx context.Context, d *task.TaskDetai
 	}
 	sourceAttempt := a.ID
 	if currentOutcome {
-		if previous != nil {
+		if previous != nil && !staleInspection {
 			return nil, "source_is_already_an_inspection"
 		}
 	} else if previous != nil {
-		if previous.Purpose != "" {
+		if staleInspection {
+			// The saved inspection proved a release that no longer runs. Re-inspect
+			// the same source against the current release; the source itself was
+			// never rejected and must not be re-implemented.
+			sourceAttempt = previous.SourceAttemptID
+		} else if previous.Purpose != "" {
 			return nil, "inspection_purpose_not_recoverable"
-		}
-		if previous.PreviousAttemptID != "" || a.ErrorMessage != "Live result inspection project checks did not pass" {
+		} else if previous.PreviousAttemptID != "" || a.ErrorMessage != "Live result inspection project checks did not pass" {
 			return nil, "inspection_recovery_not_eligible"
+		} else {
+			sourceAttempt = previous.SourceAttemptID
 		}
-		sourceAttempt = previous.SourceAttemptID
 	} else if a.ErrorMessage != "Project verification failed" || d.ResultKind != "implementation" {
 		return nil, "source_not_project_check_failure"
 	}
@@ -371,6 +385,52 @@ func (s *Server) liveInspectionEvidence(ctx context.Context, d *task.TaskDetailR
 func (s *Server) liveInspectionMatchesRelease(ctx context.Context, d *task.TaskDetailResponse, proof *task.LiveInspectionIntent) bool {
 	observed := s.runningProjectRelease(ctx, d)
 	return observed != nil && proof != nil && observed.Commit == proof.TargetCommit && strings.EqualFold(observed.Repository, proof.Repository)
+}
+
+// liveInspectionTargetCommit reports the release commit that the current
+// attempt's saved live-inspection receipt observed, or "" when the attempt has
+// no such receipt. It is a pure read of the attempt's own activities.
+func liveInspectionTargetCommit(d *task.TaskDetailResponse) string {
+	if d == nil || d.LatestAttempt == nil || d.LatestAttempt.RunnerID == "" {
+		return ""
+	}
+	target := ""
+	for _, a := range d.Activities {
+		if a == nil || a.TaskID != d.ID || a.AttemptID == nil || *a.AttemptID != d.LatestAttempt.ID {
+			continue
+		}
+		if a.ActivityType != task.ActivityLiveInspection || a.Author != d.LatestAttempt.RunnerID {
+			continue
+		}
+		var receipt task.LiveInspectionReceipt
+		if json.Unmarshal([]byte(a.Message), &receipt) == nil && receipt.TargetCommit != "" {
+			target = receipt.TargetCommit
+		}
+	}
+	return target
+}
+
+// liveInspectionIsStale reports whether the current attempt's inspection
+// observed a different release than the one now running. A stale receipt is not
+// a failed inspection — the work was verified against a revision that has since
+// been superseded — so it must stay recoverable: the caller may re-inspect the
+// same source against the new release without repeating implementation.
+func liveInspectionIsStale(d *task.TaskDetailResponse, runningCommit string) bool {
+	inspected := liveInspectionTargetCommit(d)
+	return inspected != "" && runningCommit != "" && !strings.EqualFold(inspected, runningCommit)
+}
+
+// liveInspectionObservedStaleRelease resolves the running release and reports
+// whether this attempt's own inspection receipt no longer applies to it.
+func (s *Server) liveInspectionObservedStaleRelease(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if liveInspectionTargetCommit(d) == "" {
+		return false
+	}
+	running := s.runningProjectRelease(ctx, d)
+	if running == nil || running.Commit == "" {
+		return false
+	}
+	return liveInspectionIsStale(d, running.Commit)
 }
 
 // inspectionTargetContainsSource proves an exact-commit snapshot can be built.
