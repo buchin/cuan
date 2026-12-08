@@ -128,6 +128,12 @@ Sistem desain Cuan berakar pada prinsip **Calm Software**, yang diilhami oleh du
   - Hirarki informasi berurutan secara tipografis tanpa kotak pemisah tebal.
   - Penawaran atau langkah berikutnya (seperti ajakan Founding Sponsor atau instruksi lanjutan) dipisahkan oleh satu *hairline divider* (`border-t border-border/40 pt-3`) dengan tombol aksi sekunder yang bersahaja (`action-secondary`), bukan tombol berteriak yang bersaing dengan pesan sukses.
 
+### 2.15. Standar Interaksi Ikon & Navigasi Tunggal (Navbar, Toolbar, & Menu Bawah)
+- **Aturan Utama:** Seluruh tombol ikon (`IconButton`, `.icon-action`) di navbar atas, toolbar, dan menu utama bawah mengikuti satu standar interaksi warna yang seragam:
+  - **Diam (Rest):** `text-muted-foreground` dengan latar belakang transparan (`bg-transparent`) dan tanpa border kotak.
+  - **Hover / Focus-visible:** Transisi warna halus ke `text-foreground`, tetap tanpa kotak latar abu-abu dan **tanpa mengubah ketebalan garis (`stroke-width`)** menjadi bold.
+  - **Aktif:** `text-foreground` (untuk kontrol ikon) atau `text-primary` (untuk tab navigasi aktif).
+
 ---
 
 ## 3. Arsitektur Pelapisan Informasi & Primitives
