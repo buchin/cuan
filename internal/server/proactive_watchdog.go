@@ -1145,10 +1145,12 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			// task done without any evidence the change shipped.
 			autoDeployCodePending := s.codeTaskRequiresVerifiedPublication(ctx, detail)
 			isVerified := false
+			actuallyPublishedInLive := false
 			verifiedCommit := ""
 
 			if obs != nil && obs.Verified && obs.Provenance != "verified_current_project_snapshot" && (obs.ResultCommitContained == nil || *obs.ResultCommitContained) {
 				isVerified = true
+				actuallyPublishedInLive = true
 				verifiedCommit = obs.Commit
 			} else if s.projectSvc != nil && detail.ProjectID != "" {
 				if running := s.runningProjectRelease(ctx, detail); running != nil && running.Commit != "" {
@@ -1157,11 +1159,13 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 						if cand != "" && releaseObjectID.MatchString(cand) {
 							if cand == running.Commit {
 								isVerified = true
+								actuallyPublishedInLive = true
 								verifiedCommit = cand
 								break
 							}
 							if contained, err := s.projectSvc.PublishedCommitContained(ctx, detail.ProjectID, cand, running.Commit); err == nil && contained {
 								isVerified = true
+								actuallyPublishedInLive = true
 								verifiedCommit = cand
 								break
 							}
@@ -1238,7 +1242,7 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 				// finished by its report, not by a release. Never claim a live
 				// deployment for it — the old marker printed an empty SHA
 				// ("...rilis live ().").
-				publishedCommit := releaseObjectID.MatchString(verifiedCommit)
+				publishedCommit := actuallyPublishedInLive && releaseObjectID.MatchString(verifiedCommit)
 				if publishedCommit {
 					displayCommit := verifiedCommit
 					if len(displayCommit) > 8 {

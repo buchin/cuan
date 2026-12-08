@@ -11,6 +11,12 @@ const {chromium}=require(process.env.CUAN_BROWSER_MODULE||path.join(os.homedir()
 const output=process.argv[2]
 if(!output)throw Error('Supply a new private evidence directory')
 await fs.mkdir(output,{recursive:true,mode:0o700})
+const wantedCaptures=process.env.CUAN_UI_WANTED_CAPTURES?new Set(process.env.CUAN_UI_WANTED_CAPTURES.split(',').map(s=>s.trim()).filter(Boolean)):null
+function shouldCapture(filePath){
+  if(!wantedCaptures||!filePath)return true
+  const name=path.basename(filePath)
+  return name.startsWith('failed-')||wantedCaptures.has(name)
+}
 const devnullPreviewPng=await fs.readFile(path.resolve('screenshots/s70-desktop-inbox-mail.png'))
 const now='2026-11-06T05:00:00Z',room='work-fixture'
 const contact={id:room,conversation_id:room,name:'Website pelanggan',type:'customer',email:'customer@example.test',unread_count:0,status:'online',last_message:'The work is queued waiting for the active project task to complete. [View work](/tasks/work)',updated_at:now,task_count:5,active_tasks:1}
@@ -264,6 +270,8 @@ try{
    window.__cuanFlushToastTimers=()=>{const pending=window.__cuanToastTimers.splice(0);for(const handler of pending)handler()}
   })
   const page=await context.newPage(),errors=[]
+  const rawPageScreenshot=page.screenshot.bind(page)
+  page.screenshot=(options={})=>(shouldCapture(options.path)?rawPageScreenshot(options):Promise.resolve(Buffer.alloc(0)))
   let terminalSurfaces={},inboxSurfaces={}
   // A loaded runner can take longer than Playwright's 30s default just to deliver
   // the transformed entry. Navigation is a setup step here, never the assertion;
