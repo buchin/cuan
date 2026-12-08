@@ -71,6 +71,10 @@ const AREA_CAPTURES = {
     'inbox-terminal-many-1440.png',
     'inbox-terminal-many-opened-390.png',
     'inbox-terminal-many-opened-1440.png',
+    'inbox-search-open-empty-390.png',
+    'inbox-search-open-empty-1440.png',
+    'inbox-search-open-typed-390.png',
+    'inbox-search-open-typed-1440.png',
   ],
   session: [
     'session-running-390.png',

@@ -197,7 +197,7 @@ import {StudioView} from '/src/features/inbox/StudioView.tsx';
 import '/src/index.css';
 const contact=${JSON.stringify(contact)},agents=${JSON.stringify(agents)},contactsList=${JSON.stringify(contactsList)};
 const noop=()=>{};
-function Scene(){
+function Scene({projects,projectFilter,onProjectFilterChange}){
   const location=useLocation();
   const parts=location.pathname.split('/').filter(Boolean);
   if(parts[0]==='tasks' && parts[1] && parts[2]==='sessions'){
@@ -210,20 +210,20 @@ function Scene(){
     return React.createElement('div',{className:'h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background'},React.createElement(StudioView,{agentSetup:'ready',hasProject:true,firstGoal:false,onAccepted:noop}))
   }
   const active=location.pathname.startsWith('/inbox/c-pub-held')?(contactsList.find(c=>c.id==='c-pub-held')||contact):location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):location.pathname.startsWith('/inbox/c-review')?(contactsList.find(c=>c.id==='c-review')||contact):contact
-  return React.createElement(InboxView,{contacts:contactsList,agents,activeContact:active,initialMode:'chat'})
+  return React.createElement(InboxView,{contacts:contactsList,agents,activeContact:active,initialMode:'chat',projects,projectFilter,onProjectFilterChange})
 }
 function AppFixture(){
   const location=useLocation();
   const parts=location.pathname.split('/').filter(Boolean);
   const isSession=parts[0]==='tasks' && Boolean(parts[1]) && parts[2]==='sessions';
   const isPopout=new URLSearchParams(location.search).get('popout')==='true';
-  if(isPopout && isSession){
-    return React.createElement('main',{className:'h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col'},React.createElement(Scene));
-  }
-  const currentTab=location.pathname.startsWith('/studio')?'studio':isSession?'tasks':'inbox';
   const [inboxProjectFilter,setInboxProjectFilter]=React.useState('');
   const inboxProjectsFixture=[{id:'project',name:'Website'}];
-  return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene));
+  if(isPopout && isSession){
+    return React.createElement('main',{className:'h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col'},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
+  }
+  const currentTab=location.pathname.startsWith('/studio')?'studio':isSession?'tasks':'inbox';
+  return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
 }
 createRoot(document.getElementById('root')).render(React.createElement(BrowserRouter,null,React.createElement(LanguageProvider,null,React.createElement(AuthProvider,null,React.createElement(AppFixture)))));`
 const webRoot=path.resolve('web')
@@ -2084,6 +2084,7 @@ try{
     const searchOpenBg=await searchToggleBtn.evaluate(el=>getComputedStyle(el).backgroundColor)
     assert.notEqual(searchOpenColor,searchRestColor,`Header Search button must show distinct active color when open (${width}px)`)
     assert.notEqual(searchOpenBg,searchRestBg,`Header Search button must show distinct active background when open (${width}px)`)
+    assert.equal(await searchToolbar.locator('summary[aria-label="Filter by project"], summary[aria-label="Filter berdasarkan project"]').count(),1,`Search toolbar must render project filter trigger (${width}px)`)
     assert.equal(await searchToolbar.locator('button[aria-label="Close"], button[aria-label="Tutup"]').count(),0,`Search toolbar must not render a redundant outer Close button (${width}px)`)
     assert.equal(await searchToolbar.locator('button[aria-label="Clear search"], button[aria-label="Hapus pencarian"]').count(),0,`In-input Clear button must be hidden when query is empty (${width}px)`)
     await page.screenshot({path:path.join(output,`inbox-search-open-empty-${width}.png`)})
