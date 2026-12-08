@@ -201,13 +201,13 @@ func (s *Server) requireIndependentCodeReview(ctx context.Context, d *task.TaskD
 		return assessment
 	}
 	if accountMissing {
-		return inboxReviewEvaluation{Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "verification", Finding: "Hasil akses pelanggan belum diperiksa secara independen.", Explanation: "Akses yang dilaporkan masih perlu diperiksa sebelum dinyatakan selesai.", Revision: "Independently observe the existing account and entitlement using authorized read-only project tools. Preserve all prior effects; do not grant, activate, revoke or update access again. Verify every original criterion and report factual evidence. Do not change source, run unrelated implementation tests or publish.", ManagerAction: "continue", ManagerReason: "Independent read-only account outcome evidence is still required."}
+		return inboxReviewEvaluation{Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "verification", Finding: "Hasil akses pelanggan belum diperiksa secara independen.", Explanation: "Akses yang dilaporkan masih perlu diperiksa sebelum dinyatakan selesai.", Revision: "Independently observe the existing account and entitlement using authorized read-only project tools. Preserve all prior effects; do not grant, activate, revoke or update access again. Verify every original criterion and report factual evidence. Do not change source, run unrelated implementation tests or publish.", ManagerAction: "continue", ManagerReason: "Melanjutkan ke sesi pemeriksaan independen atas akses pelanggan sebelum dinyatakan selesai."}
 	}
 	return inboxReviewEvaluation{
 		Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "verification",
 		Finding:       "Hasil kode belum diperiksa dalam sesi verifikasi terpisah.",
 		Explanation:   "Hasil kode belum diperiksa dalam sesi verifikasi terpisah.",
 		Revision:      "Verify the exact implemented commit in a separate read-only session against every original requirement and saved project instruction. Inspect the actual code and run relevant checks independently; worker claims and previous test output alone are not acceptance. Preserve repository, configuration, refs, commits and production. Report observed evidence and any concrete implementation gap without changing scope.",
-		ManagerAction: "continue", ManagerReason: "Independent execution evidence for the implemented commit is still missing.",
+		ManagerAction: "continue", ManagerReason: "Melanjutkan ke sesi pemeriksaan independen untuk memastikan hasil perubahan.",
 	}
 }
