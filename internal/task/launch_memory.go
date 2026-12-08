@@ -321,18 +321,75 @@ func (m *MemoryStore) ReconcileOrphanLaunches(_ context.Context, now time.Time) 
 			}
 			j.UpdatedAt = now
 		}
-		// Auto-cancel abandoned interactive terminal tasks queued or blocked > 5 min
-		if t != nil && (t.Status == TaskStatusQueued || t.Status == TaskStatusBlocked || t.Status == TaskStatusBacklog) && strings.HasPrefix(t.Title, "Terminal · ") && (t.CreatedAt.Before(now.Add(-5*time.Minute)) || t.UpdatedAt.Before(now.Add(-5*time.Minute))) {
-			t.Status = "cancelled"
-			t.UpdatedAt = now
-			if j.State == "queued" || j.State == "claimed" || j.State == "started" {
-				j.State = "stopped"
-				j.SafeError = "Interactive terminal session expired while waiting in queue."
-				j.UpdatedAt = now
-				j.LeaseToken = ""
-				j.LeaseUntil = nil
+		// Auto-cancel abandoned interactive terminal tasks. A terminal task in
+		// 'doing' used to escape both this rule and the zombie heal below, so an
+		// abandoned session stayed in 'doing' indefinitely. Reap it only when
+		// nothing can still be running it.
+		if t != nil && strings.HasPrefix(t.Title, "Terminal · ") {
+			stale := t.CreatedAt.Before(now.Add(-5*time.Minute)) || t.UpdatedAt.Before(now.Add(-5*time.Minute))
+			queuedStatus := t.Status == TaskStatusQueued || t.Status == TaskStatusBlocked || t.Status == TaskStatusBacklog
+			orphanDoing := t.Status == TaskStatusDoing || t.Status == "working"
+			if orphanDoing {
+				for _, a := range m.attempts {
+					if a.TaskID == t.ID && (a.Status == AttemptStatusQueued || a.Status == AttemptStatusRunning) {
+						orphanDoing = false
+						break
+					}
+				}
+			}
+			if orphanDoing && j.LeaseUntil != nil && j.LeaseUntil.After(now) && (j.State == "claimed" || j.State == "started") {
+				orphanDoing = false
+			}
+			if stale && (queuedStatus || orphanDoing) {
+				t.Status = "cancelled"
+				t.UpdatedAt = now
+				if j.State == "queued" || j.State == "claimed" || j.State == "started" {
+					j.State = "stopped"
+					j.SafeError = "Interactive terminal session expired while waiting in queue."
+					j.UpdatedAt = now
+					j.LeaseToken = ""
+					j.LeaseUntil = nil
+				}
 			}
 		}
+	}
+	// Reap abandoned interactive terminal tasks whose launch is already gone or
+	// stopped. The loop above only visits tasks that still have a launch row, so a
+	// terminal task left behind without one would never be seen. The Postgres
+	// reconciler drives this straight off the tasks table; keep both stores
+	// equivalent.
+	for _, t := range m.tasks {
+		if t == nil || !strings.HasPrefix(t.Title, "Terminal · ") {
+			continue
+		}
+		if t.Status != TaskStatusQueued && t.Status != TaskStatusBlocked && t.Status != TaskStatusBacklog && t.Status != TaskStatusDoing && t.Status != "working" {
+			continue
+		}
+		if !t.CreatedAt.Before(now.Add(-5*time.Minute)) && !t.UpdatedAt.Before(now.Add(-5*time.Minute)) {
+			continue
+		}
+		if t.Status == TaskStatusDoing || t.Status == "working" {
+			alive := false
+			for _, a := range m.attempts {
+				if a.TaskID == t.ID && (a.Status == AttemptStatusQueued || a.Status == AttemptStatusRunning) {
+					alive = true
+					break
+				}
+			}
+			if !alive {
+				for _, l := range m.launches {
+					if l.TaskID == t.ID && (l.State == "claimed" || l.State == "started") && l.LeaseUntil != nil && l.LeaseUntil.After(now) {
+						alive = true
+						break
+					}
+				}
+			}
+			if alive {
+				continue
+			}
+		}
+		t.Status = "cancelled"
+		t.UpdatedAt = now
 	}
 	// Reconcile zombie tasks in 'doing' status without any active running attempt or active launch lease
 	zombieCutoff := now.Add(-2 * time.Minute)
