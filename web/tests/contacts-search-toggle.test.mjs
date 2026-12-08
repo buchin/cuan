@@ -22,9 +22,20 @@ test('1. Contacts search is collapsed by default and toggled by a Search icon bu
     'ContactsView must render a Search toggle button with clear active styling',
   )
   assert.ok(
-    contactsSource.includes('hasActiveSearch') &&
-      contactsSource.includes('active={searchOpen || hasActiveSearch}'),
-    'ContactsView must show an active indicator when search is open or query is non-empty',
+    contactsSource.includes('hasActiveSearchOrFilter') &&
+      contactsSource.includes('active={searchOpen || hasActiveSearchOrFilter}'),
+    'ContactsView must show an active indicator when search is open or query/filter/archive is active',
+  )
+  assert.ok(
+    contactsSource.includes('<PageHeader className="relative">') &&
+      contactsSource.includes('<PageTitle>{t(\'Contacts\')}</PageTitle>'),
+    'ContactsView must render controls in unified PageHeader',
+  )
+  assert.ok(
+    contactsSource.includes('{!loading && hasActiveSearchOrFilter && (') &&
+      contactsSource.includes('aria-controls="contact-filters"') &&
+      contactsSource.includes("t('Archived contacts')"),
+    'ContactsView must only show contact count when search/filter/archive is active and place Archive inside Filter menu',
   )
 })
 
@@ -48,5 +59,11 @@ test('2. Contacts search renders in a dedicated full-row container when open and
   assert.ok(
     contactsSource.includes("aria-label={t('Search contacts and notes')}"),
     'ContactsView must preserve the Search contacts and notes aria-label',
+  )
+  assert.ok(
+    contactsSource.includes('{!loading && hasActiveSearchOrFilter && (') &&
+      contactsSource.includes('aria-controls="contact-filters"') &&
+      contactsSource.includes("t('Archived contacts')"),
+    'ContactsView must only show contact count when search/filter/archive is active and place Archive inside Filter menu',
   )
 })

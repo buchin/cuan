@@ -1256,7 +1256,11 @@ export function App() {
                   ),
               }
         }
-        contentHeader={currentTab === 'projects' && (!subParam || !!headerProject)}
+        contentHeader={
+          (currentTab === 'projects' && (!subParam || !!headerProject)) ||
+          currentTab === 'contacts' ||
+          ((currentTab === 'settings' || currentTab === 'account') && subParam === 'contacts')
+        }
         projectWorkspace={currentTab === 'projects' && !isProjectTaskSession}
         sessionWorkspace={isTerminalSession}
         hideBottomNav={
