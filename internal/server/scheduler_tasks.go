@@ -114,6 +114,17 @@ func (s *Server) executeScheduledTask(ctx context.Context, schedTask *scheduler.
 // competing for one code lane. A task that is queued, doing, review or blocked
 // still represents unfinished work for the routine; only done/cancelled leave
 // the routine free to create the next instance.
+//
+// A blocked instance bound to no room does not represent unfinished work, it
+// represents abandoned work. Every recovery path that can act on a blocked task
+// is scoped to its inbox room - the watchdog orchestrator, interruption
+// recovery and the inspection planner all skip SourceRoomID == "" - so nothing
+// will ever re-examine a roomless blocked instance and the owner has no room in
+// which to be asked about it. Counting it as unresolved stopped the routine on
+// every tick with no way out: production routine sch_43b4a3eccc3e8d30 parked
+// this way on 2026-12-07 after its attempt lost its lease before a room was
+// attached, and never ran again. Room-bound blocked work is still genuine
+// unfinished work and keeps suppressing a duplicate instance.
 func (s *Server) unresolvedRoutineInstance(ctx context.Context, title string) (*task.TaskItemResponse, error) {
 	title = strings.TrimSpace(title)
 	if title == "" || s.taskSvc == nil {
@@ -135,6 +146,9 @@ func (s *Server) unresolvedRoutineInstance(ctx context.Context, title string) (*
 	var latest *task.TaskItemResponse
 	for _, item := range open {
 		if item == nil || strings.TrimSpace(item.Title) != title {
+			continue
+		}
+		if item.Status == task.TaskStatusBlocked && strings.TrimSpace(item.SourceRoomID) == "" {
 			continue
 		}
 		if latest == nil || item.CreatedAt.After(latest.CreatedAt) {
