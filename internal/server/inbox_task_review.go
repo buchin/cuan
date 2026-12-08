@@ -7,6 +7,7 @@ import (
 )
 
 type inboxTaskReviewKey struct{}
+type inboxTaskReviewDetailKey struct{}
 
 // Result review uses the canonical task snapshot rather than replaying an entire
 // conversation, which may contain obsolete agent actions or false completion.

@@ -32,14 +32,8 @@ func nativeCheckDiagnostic(summary string) string {
 
 // Only a native, current developer completion can establish a source-test gap.
 // Inspection failures retain their separate read-only recovery boundaries.
-func nativeProjectCheckFailure(d *task.TaskDetailResponse) string {
-	if d == nil || d.LatestAttempt == nil || d.ExecutionCategory != task.ExecutionCategoryCode || d.Status == task.TaskStatusDone || d.Status == "cancelled" || d.Status == "canceled" {
-		return ""
-	}
+func failedRunnerCheckSummary(d *task.TaskDetailResponse) string {
 	a := d.LatestAttempt
-	if a.Status != task.AttemptStatusFailed || a.ErrorMessage != "Project verification failed" || a.ExitCode == nil || *a.ExitCode != 0 || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || a.RunnerID == "" || inboxReportEvidence(d).Provenance != "current_attempt_report" {
-		return ""
-	}
 	for _, e := range d.Activities {
 		if e == nil || e.ID != "verification:"+a.ID || e.TaskID != d.ID || e.AttemptID == nil || *e.AttemptID != a.ID || e.Author != a.RunnerID || e.ActivityType != task.ActivityTypeRunnerVerification || e.CreatedAt.Before(*a.FinishedAt) {
 			continue
@@ -50,6 +44,28 @@ func nativeProjectCheckFailure(d *task.TaskDetailResponse) string {
 		}
 	}
 	return ""
+}
+
+func nativeProjectCheckFailure(d *task.TaskDetailResponse) string {
+	if d == nil || d.LatestAttempt == nil || d.ExecutionCategory != task.ExecutionCategoryCode || d.Status == task.TaskStatusDone || d.Status == "cancelled" || d.Status == "canceled" {
+		return ""
+	}
+	a := d.LatestAttempt
+	if a.Status != task.AttemptStatusFailed || a.ErrorMessage != "Project verification failed" || a.ExitCode == nil || *a.ExitCode != 0 || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || a.RunnerID == "" || inboxReportEvidence(d).Provenance != "current_attempt_report" {
+		return ""
+	}
+	return failedRunnerCheckSummary(d)
+}
+
+func nativeInspectionCheckFailure(d *task.TaskDetailResponse) string {
+	if d == nil || d.LatestAttempt == nil || d.Status == task.TaskStatusDone || d.Status == "cancelled" || d.Status == "canceled" {
+		return ""
+	}
+	a := d.LatestAttempt
+	if a.Status != task.AttemptStatusFailed || a.ErrorMessage != "Live result inspection project checks did not pass" || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || a.RunnerID == "" {
+		return ""
+	}
+	return failedRunnerCheckSummary(d)
 }
 
 // A completed worker report cannot override failed native checks. Restrict this
@@ -67,7 +83,9 @@ func nativeProjectCheckFailure(d *task.TaskDetailResponse) string {
 // rather than on evidence. Reclassify the source verdict here, before validation,
 // so a correct review is not discarded for a shape this pipeline knows is valid.
 func normalizeNativeCheckSourceVerdict(d *task.TaskDetailResponse, decision inboxReviewEvaluation) inboxReviewEvaluation {
-	if nativeProjectCheckFailure(d) == "" {
+	projectFailure := nativeProjectCheckFailure(d) != ""
+	inspectionFailure := nativeInspectionCheckFailure(d) != ""
+	if !projectFailure && !inspectionFailure {
 		return decision
 	}
 	if decision.SourceReview != "pass" || decision.Decision == "pass" {
@@ -81,7 +99,11 @@ func normalizeNativeCheckSourceVerdict(d *task.TaskDetailResponse, decision inbo
 	// existing feasibility gates decide what happens next.
 	decision.SourceReview = "not_checked"
 	if strings.TrimSpace(decision.RemainingWork) == "" {
-		decision.RemainingWork = "implementation"
+		if inspectionFailure && !projectFailure {
+			decision.RemainingWork = "verification"
+		} else {
+			decision.RemainingWork = "implementation"
+		}
 	}
 	return decision
 }

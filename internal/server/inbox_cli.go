@@ -17,6 +17,7 @@ import (
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
 	cuanPrompt "github.com/buchin/cuan/internal/prompt"
+	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/taskprocess"
 )
 
@@ -375,7 +376,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	defer func() { finishTrace(failureResult != "") }()
 	validateReply := func(reply string) (string, string) {
 		if snapshotReview {
-			decision, err := parseInboxReviewEvaluation(reply)
+			reviewedTask, _ := ctx.Value(inboxTaskReviewDetailKey{}).(*task.TaskDetailResponse)
+			decision, err := parseInboxReviewEvaluationFor(reviewedTask, reply)
 			if err != nil && (formatRepair || alreadyRepaired) {
 				trimmed := strings.TrimSpace(reply)
 				if !strings.HasPrefix(trimmed, "{") {

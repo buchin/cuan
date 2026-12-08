@@ -33,6 +33,17 @@ func (s *Server) inboxSingleFlightRelease(key string) {
 }
 
 func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDetailResponse) bool {
+	return s.queueInboxTaskReviewWithRelease(ctx, detail, "")
+}
+
+func advanceReviewKeyForRelease(key, baseKey string, detail *task.TaskDetailResponse, release string) (string, bool) {
+	if release == "" || strings.Contains(key, ":release:"+release) {
+		return "", false
+	}
+	return baseKey + ":release:" + release + ":" + inboxReviewEvidenceDigest(detail), true
+}
+
+func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *task.TaskDetailResponse, release string) bool {
 	gate := "eligibility"
 	defer func() {
 		if ctx.Value(inboxDeliveryDiagnosticKey{}) == true && detail != nil {
@@ -203,18 +214,14 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	// minted three separate reviews for one attempt and one evidence digest
 	// (observed: three requests 18.7s/20.2s/21.6s, all completed, all reaching
 	// the same dead end). One attempt renders one review at a time.
+	gate = "single_flight"
 	if !s.inboxSingleFlight("review-queue:" + detail.LatestAttempt.ID) {
 		return false
 	}
 	defer s.inboxSingleFlightRelease("review-queue:" + detail.LatestAttempt.ID)
 
-	// A completed review under the current policy bundle already judged this
-	// exact evidence. Walking the chain from a legacy base key would compare that
-	// historical prompt text against the current digest and mint another review
-	// for work that was already reviewed. Settlement is evidence-based: the
-	// bundle says a verdict exists for the current digest, the ledger proves it
-	// was stored. Only genuinely changed evidence can justify a new review.
-	if recoverSnapshot && s.reviewBundleVerdictCurrent(ctx, detail, requests) && s.inboxReviewVerdictExists(ctx, detail) {
+	gate = "verdict_current"
+	if release == "" && recoverSnapshot && s.reviewBundleVerdictCurrent(ctx, detail, requests) && s.inboxReviewVerdictExists(ctx, detail) {
 		return false
 	}
 
@@ -222,6 +229,7 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	requestID := delegationMessageID(key)
 	// Reconcile terminal legacy reviews using current snapshots, with deterministic
 	// keys and a bounded retry. Never replay the original provider or user execution.
+	gate = "review_chain"
 	visited := make(map[string]bool)
 	for step := 0; step < 30; step++ {
 		if visited[requestID] {
@@ -286,20 +294,33 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 				} else {
 					return false
 				}
+			} else if nextKey, ok := advanceReviewKeyForRelease(key, baseKey, detail, release); ok {
+				key = nextKey
+				requestID = delegationMessageID(key)
 			} else {
 				return false
 			}
-		} else if matched.State == "failed" && strings.Contains(matched.SafeError, "tool permission was denied") && recoverSnapshot {
-			if strings.HasSuffix(key, ":snapshot") {
-				key += ":evaluation"
-			} else {
-				key += ":snapshot"
-			}
-			requestID = delegationMessageID(key)
 		} else if (matched.State == "failed" || matched.State == "interrupted") && recoverSnapshot {
-			if strings.Contains(key, ":provider-recovery:") {
+			if strings.Contains(key, ":release:") {
+				if nextKey, ok := advanceReviewKeyForRelease(key, baseKey, detail, release); ok {
+					key = nextKey
+					requestID = delegationMessageID(key)
+				} else {
+					return false
+				}
+			} else if matched.State == "failed" && strings.Contains(matched.SafeError, "tool permission was denied") {
+				if strings.HasSuffix(key, ":snapshot") {
+					key += ":evaluation"
+				} else {
+					key += ":snapshot"
+				}
+				requestID = delegationMessageID(key)
+			} else if strings.Contains(key, ":provider-recovery:") {
 				if strings.HasSuffix(key, ":provider-recovery:1") && isReviewProviderOutageRecoverable(*matched, time.Now().UTC()) {
 					key = strings.TrimSuffix(key, ":provider-recovery:1") + ":provider-recovery:2"
+					requestID = delegationMessageID(key)
+				} else if nextKey, ok := advanceReviewKeyForRelease(key, baseKey, detail, release); ok {
+					key = nextKey
 					requestID = delegationMessageID(key)
 				} else {
 					return false
@@ -316,6 +337,9 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 					} else if isReviewProviderOutageRecoverable(*matched, time.Now().UTC()) {
 						key += ":provider-recovery:1"
 						requestID = delegationMessageID(key)
+					} else if nextKey, ok := advanceReviewKeyForRelease(key, baseKey, detail, release); ok {
+						key = nextKey
+						requestID = delegationMessageID(key)
 					} else {
 						return false
 					}
@@ -331,6 +355,7 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 			return false
 		}
 	}
+	gate = "duplicate_request"
 	for _, q := range requests {
 		if q.RequestID == requestID || matchInboxRequestIDOrRetry(q.RequestID, requestID) {
 			return false
@@ -349,7 +374,9 @@ func (s *Server) queueInboxTaskReview(ctx context.Context, detail *task.TaskDeta
 	content += taskRecoveryContext(detail)
 	q := db.InboxRequest{OwnerID: origin.OwnerID, AgentID: origin.AgentID, RoomID: targetRoomID, RequestID: requestID, MessageID: delegationMessageID(key + ":input"), ReplyID: delegationMessageID(key + ":reply"), PayloadHash: requestID, State: "queued", CreatedAt: now, Deadline: now.Add(10 * time.Minute)}
 	message := &db.ProjectMessage{ID: q.MessageID, RoomID: q.RoomID, AuthorType: "system", AuthorID: "cuan_work_review", AuthorName: "Cuan", Content: content, CreatedAt: now, UpdatedAt: now}
+	gate = "accept_request"
 	if _, fresh, err := store.AcceptInboxRequest(ctx, q, message); err == nil && fresh {
+		gate = "queued"
 		s.publishInbox(q.RoomID)
 		if targetRoomID != detail.SourceRoomID && detail.SourceRoomID != "" {
 			s.publishInbox(detail.SourceRoomID)

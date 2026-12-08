@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,5 +132,48 @@ func verifyChangedNativeCheckRecipe(t *testing.T, s *Server, current *task.TaskD
 	must(err)
 	if final.Status != task.TaskStatusDone || final.CommitSHA != current.CommitSHA {
 		t.Fatal("corrected check handoff failed original acceptance or changed source")
+	}
+}
+
+func TestNativeCheckRecipeReviewAcceptsFailedLiveInspectionScriptCheck(t *testing.T) {
+	now := time.Now().UTC()
+	start, finish := now.Add(-time.Minute), now.Add(-time.Second)
+	zero := 0
+	item := &task.Task{ID: "work-failed-script", Instructions: "Cuan managed delegation v1.\nApproved task"}
+	a := &task.TaskAttempt{
+		ID:           "att-check-fail",
+		TaskID:       item.ID,
+		RunnerID:     "native-runner",
+		Status:       task.AttemptStatusFailed,
+		ExitCode:     &zero,
+		StartedAt:    &start,
+		FinishedAt:   &finish,
+		ErrorMessage: "Live result inspection project checks did not pass",
+	}
+	raw, _ := json.Marshal(task.RunnerVerificationRecord{Summary: "Project verification: test.sh --fast (exit 1)\n# fail 4"})
+	scope, _ := json.Marshal(map[string]string{"baseline": strings.Repeat("a", 64), "final": strings.Repeat("a", 64)})
+	reviewRaw, _ := json.Marshal(map[string]any{
+		"request_id":        "rev-script-replan",
+		"instructions_hash": task.LaunchInstructionsHash(item.Instructions),
+		"evidence_digest":   strings.Repeat("b", 64),
+		"assessment": map[string]any{
+			"decision":          "revise",
+			"requested_outcome": "unfinished",
+			"manager_action":    "replan",
+			"manager_reason":    "scripts/test.sh fixed on newer release; revalidate.",
+			"remaining_work":    "verification",
+			"revision":          "Verify original outcome against fixed scripts/test.sh",
+		},
+	})
+	events := []*task.TaskActivity{
+		{ID: "verification:" + a.ID, TaskID: item.ID, AttemptID: &a.ID, Author: a.RunnerID, ActivityType: task.ActivityTypeRunnerVerification, Message: string(raw)},
+		{ID: "repository-observation:" + a.ID, TaskID: item.ID, AttemptID: &a.ID, Author: a.RunnerID, ActivityType: "repository_scope_observed", NewStatus: task.AttemptStatusFailed, Message: string(scope)},
+		{ID: "report", TaskID: item.ID, AttemptID: &a.ID, ActivityType: "agent_report", NewStatus: task.TaskStatusReview},
+		{ID: "kind", TaskID: item.ID, AttemptID: &a.ID, ActivityType: "agent_result_kind", NewStatus: "implementation"},
+		{ID: "review", TaskID: item.ID, AttemptID: &a.ID, Author: "coordinator", ActivityType: "coordinator_review_assessment", CreatedAt: now, Message: string(reviewRaw)},
+	}
+	got, paths := task.NativeCheckRecipeReview(item, a, events, "")
+	if got != "rev-script-replan" || len(paths) != 1 || paths[0] != "scripts/test.sh" {
+		t.Fatalf("expected failed test.sh --fast live inspection to yield scripts/test.sh replan, got %q %v", got, paths)
 	}
 }

@@ -587,3 +587,110 @@ func applyRequestFor(taskID string) *http.Request {
 	rctx.URLParams.Add("id", taskID)
 	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 }
+
+type nativeInspLaunchStore struct {
+	task.Store
+	attemptID string
+	launch    *task.TaskLaunch
+}
+
+func (s *nativeInspLaunchStore) LaunchForAttempt(ctx context.Context, attemptID string) (*task.TaskLaunch, error) {
+	if attemptID == s.attemptID {
+		return s.launch, nil
+	}
+	if reader, ok := s.Store.(task.AttemptLaunchStore); ok {
+		return reader.LaunchForAttempt(ctx, attemptID)
+	}
+	return nil, nil
+}
+
+func TestAutoApplySkipsNativeReleaseInspectionAttempt(t *testing.T) {
+	srv, taskSvc, taskID, merges := newNoDeployApplyFixture(t, true)
+	ctx := context.Background()
+
+	allowDeploy := "Publication policy contract: allow_push=true allow_deploy=true read_only_repository=false\nDeployable task."
+	if _, err := taskSvc.UpdateTask(ctx, taskID, "owner", task.UpdateTaskRequest{Instructions: &allowDeploy}); err != nil {
+		t.Fatal(err)
+	}
+
+	sourceCommit := strings.Repeat("b", 40)
+	targetCommit := strings.Repeat("c", 40)
+	srcAttempt, err := taskSvc.CreateAttempt(ctx, taskID, "owner", task.CreateAttemptRequest{RunnerID: "runner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	zero := 0
+	if _, err := taskSvc.UpdateAttemptStatus(ctx, srcAttempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusSucceeded, ExitCode: &zero}); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Task.SourceRoomID = "room-1"
+	if err := taskSvc.Store().UpdateTask(ctx, &d.Task); err != nil {
+		t.Fatal(err)
+	}
+	proof := task.LiveInspectionIntent{
+		Purpose:          task.NativeReleaseInspection,
+		SourceAttemptID:  srcAttempt.ID,
+		SourceCommit:     sourceCommit,
+		TargetCommit:     targetCommit,
+		Repository:       "buchin/cuan",
+		OwnerID:          "owner",
+		RoomID:           "room-1",
+		SourceRequestID:  "req-1",
+		InstructionsHash: task.LaunchInstructionsHash(d.Instructions),
+		ObservedAt:       now.Add(-2 * time.Minute),
+	}
+	proofRaw, _ := json.Marshal(proof)
+	reqID := proof.RequestID(taskID)
+	now = time.Now().UTC().Add(-time.Minute)
+	inspLaunch := &task.TaskLaunch{
+		ID:               task.LaunchID(taskID, reqID),
+		TaskID:           taskID,
+		ProjectID:        d.ProjectID,
+		RequestID:        reqID,
+		OwnerID:          "owner",
+		RoomID:           "room-1",
+		SourceRequestID:  "req-1",
+		AgentID:          "agent",
+		InstructionsHash: proof.InstructionsHash,
+		Revision:         "Scope: read-only repository. Do not push. Do not deploy.\n" + task.LiveInspectionMarker + string(proofRaw),
+		State:            "succeeded",
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
+	}
+	attID := "att_native_insp"
+	if err := taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{
+		ID:        attID,
+		TaskID:    taskID,
+		AgentName: "agent",
+		RunnerID:  "runner",
+		Status:    task.AttemptStatusSucceeded,
+		ExitCode:  &zero,
+		CreatedAt: time.Now().UTC().Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv.taskSvc = task.NewService(&nativeInspLaunchStore{
+		Store:     taskSvc.Store(),
+		attemptID: attID,
+		launch:    inspLaunch,
+	}, nil)
+	td, _ := srv.taskSvc.GetTaskDetail(ctx, taskID)
+	liveProof, liveErr := task.LiveInspectionForAttempt(ctx, srv.taskSvc.Store(), &td.Task, td.LatestAttempt.ID)
+	if liveErr != nil || liveProof == nil || liveProof.Purpose != task.NativeReleaseInspection {
+		t.Fatalf("fixture did not wire NativeReleaseInspection: proof=%v err=%v", liveProof, liveErr)
+	}
+
+	if srv.autoApplyAndDeployTask(ctx, taskID, d.ProjectID) {
+		t.Fatal("autoApplyAndDeployTask must not re-apply a NativeReleaseInspection attempt")
+	}
+	if merges.Load() != 0 {
+		t.Fatalf("expected 0 PR merges when LatestAttempt is NativeReleaseInspection, got %d", merges.Load())
+	}
+}

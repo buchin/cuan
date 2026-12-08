@@ -101,7 +101,9 @@ func (s *Server) classifyInboxRecoveryCause(ctx context.Context, d *task.TaskDet
 	// harness blocks a task whose change is fine, and only a newer release can
 	// change the outcome, so it is retryable exactly once per release like the
 	// other platform faults.
-	if strings.HasPrefix(message, "project verification failed") {
+	if strings.HasPrefix(message, "project verification failed") ||
+		strings.HasPrefix(message, "live result inspection project checks did not pass") ||
+		strings.HasPrefix(message, "project verifier could not start") {
 		return recoveryCauseVerification
 	}
 	// Reuse the runner's own infrastructure-fault classification instead of
@@ -109,6 +111,19 @@ func (s *Server) classifyInboxRecoveryCause(ctx context.Context, d *task.TaskDet
 	// loss are all the platform's fault, not the code's.
 	if a.Status == task.AttemptStatusInterrupted || task.TransportStoppedVerification(a) || task.ReadOnlyScopeStoppedVerification(a) || attemptIsInfraFault(a) {
 		return recoveryCauseInterruption
+	}
+	// A succeeded live inspection whose inspected target commit has since been
+	// superseded by a newer live release was invalidated by platform progress,
+	// not rejected for defects. Classify it as verification recovery so a new
+	// release re-checks it once instead of falling into publication or
+	// unclassified limbo.
+	if a.Status == task.AttemptStatusSucceeded && s.taskSvc != nil {
+		if intent, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, a.ID); err == nil && intent != nil &&
+			(intent.Purpose == task.NativeReleaseInspection || intent.Purpose == task.CurrentOutcomeInspection) {
+			if observed := s.runningProjectRelease(ctx, d); observed != nil && observed.Commit != "" && intent.TargetCommit != observed.Commit {
+				return recoveryCauseVerification
+			}
+		}
 	}
 	if assessment, found := reviewAssessment(d, ""); found && pendingPublicationFromAssessment(assessment) {
 		// Only retryable when the task may actually publish. A scope that
@@ -267,10 +282,14 @@ func (s *Server) sweepReleaseReEvaluations(ctx context.Context) {
 		switch cause {
 		case recoveryCausePublication:
 			_ = s.recoverPendingAutoApplyRelease(ctx, detail)
+		case recoveryCauseVerification:
+			if !s.recoverLiveResultInspectionFromRoom(ctx, detail, "") {
+				s.queueInboxTaskReviewWithRelease(ctx, detail, release)
+			}
 		default:
 			// Transport, interruption and storage all have dedicated immutable-source
 			// recovery contracts; reuse the review queue rather than inventing one.
-			s.queueInboxTaskReview(ctx, detail)
+			s.queueInboxTaskReviewWithRelease(ctx, detail, release)
 		}
 		// Record the outcome from the re-read task so a success resets the streak
 		// and a repeated failure trips the breaker on the next cycle.
@@ -291,4 +310,26 @@ func (s *Server) activePlatformRelease() string {
 		return ""
 	}
 	return strings.TrimSpace(s.cfg.CommitSHA)
+}
+
+// hasReleaseReEvaluationSinceAttempt reports whether a release_reevaluation for
+// verification fixes was recorded after latest was created, permitting one new
+// continuation attempt even if prior attempts hit an identical blocker.
+func hasReleaseReEvaluationSinceAttempt(d *task.TaskDetailResponse, release string, latest *task.TaskAttempt) bool {
+	if d == nil || release == "" || latest == nil || latest.CreatedAt.IsZero() {
+		return false
+	}
+	for _, event := range d.Activities {
+		if event == nil || event.ActivityType != "release_reevaluation" || !event.CreatedAt.After(latest.CreatedAt) {
+			continue
+		}
+		var receipt recoveryReceipt
+		if json.Unmarshal([]byte(event.Message), &receipt) != nil {
+			continue
+		}
+		if receipt.Release == release && receipt.Cause == string(recoveryCauseVerification) {
+			return true
+		}
+	}
+	return false
 }

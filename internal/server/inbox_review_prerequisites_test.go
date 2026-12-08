@@ -183,3 +183,53 @@ func TestPrerequisitePolicyRefreshesOnlyAffectedReviewDigest(t *testing.T) {
 		t.Fatal("unaffected failure gained a policy replay")
 	}
 }
+
+func TestNativeInspectionCheckFailureNormalizesSourceVerdict(t *testing.T) {
+	s, d, _ := stalledReviewFixture(t, "completed")
+	ctx := context.Background()
+	now := time.Now().UTC()
+	zero := 0
+	attempt := *d.LatestAttempt
+	attempt.ID = "att-live-check-failed"
+	attempt.Status = task.AttemptStatusFailed
+	attempt.RunnerID = "fixture-runner"
+	attempt.ExitCode = &zero
+	attempt.ErrorMessage = "Live result inspection project checks did not pass"
+	attempt.CreatedAt = now
+	attempt.FinishedAt = &now
+	d.LatestAttempt = &attempt
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &attempt); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(task.RunnerVerificationRecord{Summary: "Project verification: test.sh --fast (exit 1)\n# fail 4"})
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		ID:           "verification:" + attempt.ID,
+		TaskID:       d.ID,
+		AttemptID:    &attempt.ID,
+		ActivityType: task.ActivityTypeRunnerVerification,
+		Author:       attempt.RunnerID,
+		Message:      string(raw),
+		CreatedAt:    now.Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nativeInspectionCheckFailure(fresh) == "" {
+		t.Fatal("fixture did not detect failed live inspection project checks")
+	}
+
+	reply := `{"decision":"revise","source_review":"pass","finding":"Live inspection verified features, but test.sh failed.","remaining_work":"verification","explanation":"UI OK but test.sh failed.","revision":"Fix scripts/test.sh or re-run checks.","visual_inspection":""}`
+	if _, err := parseInboxReviewEvaluation(reply); err == nil {
+		t.Fatal("without task state the contradictory shape should still be rejected")
+	}
+	decision, err := parseInboxReviewEvaluationFor(fresh, reply)
+	if err != nil {
+		t.Fatalf("failed live inspection project check was rejected by validator: %v", err)
+	}
+	if decision.SourceReview != "not_checked" || decision.Decision != "revise" || decision.RemainingWork != "verification" {
+		t.Fatalf("expected source verdict normalized with verification remaining, got %+v", decision)
+	}
+}

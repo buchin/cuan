@@ -8,15 +8,42 @@ import (
 	"time"
 )
 
-// NativeCheckRecipeReview identifies a saved PM replan after an authenticated
-// aborted registered-script check. A deployment alone is not corrective evidence:
-// admission and the runner independently require this exact recipe to have changed.
-func NativeCheckRecipeReview(t *Task, previous *TaskAttempt, events []*TaskActivity, requestID string) (string, []string) {
-	if t == nil || previous == nil || !inspectionProjectVerificationDeadlineFailure(previous, events) {
-		return "", nil
+func nativeCheckRecipeCandidate(t *Task, previous *TaskAttempt, events []*TaskActivity) bool {
+	if t == nil || previous == nil {
+		return false
 	}
 	checks := AttemptVerificationEvidence(&TaskDetailResponse{Task: *t, LatestAttempt: previous, Activities: events})
-	if checks.Author != previous.RunnerID || !strings.HasPrefix(checks.Current, "Project verification: test.sh --fast (exit -1)\n") {
+	if checks.Author != previous.RunnerID {
+		return false
+	}
+	if inspectionProjectVerificationDeadlineFailure(previous, events) {
+		return strings.HasPrefix(checks.Current, "Project verification: test.sh --fast (exit -1)\n")
+	}
+	if previous.Status != AttemptStatusFailed || previous.ExitCode == nil || *previous.ExitCode != 0 || previous.ErrorMessage != "Live result inspection project checks did not pass" || previous.RunnerID == "" || previous.StartedAt == nil || previous.FinishedAt == nil || previous.FinishedAt.Before(*previous.StartedAt) || previous.CancelRequested || previous.CanceledAt != nil || !liveImplementationFinalReport(events, t.ID, previous.ID) {
+		return false
+	}
+	if !strings.HasPrefix(checks.Current, "Project verification: test.sh --fast (exit 1)\n") {
+		return false
+	}
+	for _, event := range events {
+		if event == nil || event.TaskID != t.ID || event.AttemptID == nil || *event.AttemptID != previous.ID || event.ID != "repository-observation:"+previous.ID {
+			continue
+		}
+		var observed struct {
+			Baseline string `json:"baseline"`
+			Final    string `json:"final"`
+		}
+		return event.Author == previous.RunnerID && event.ActivityType == "repository_scope_observed" && event.NewStatus == AttemptStatusFailed && json.Unmarshal([]byte(event.Message), &observed) == nil && validVerificationHash(observed.Baseline) && observed.Final == observed.Baseline
+	}
+	return false
+}
+
+// NativeCheckRecipeReview identifies a saved PM replan after an authenticated
+// failed or aborted registered-script check. A deployment alone is not corrective
+// evidence: admission and the runner independently require this exact recipe to
+// have changed.
+func NativeCheckRecipeReview(t *Task, previous *TaskAttempt, events []*TaskActivity, requestID string) (string, []string) {
+	if !nativeCheckRecipeCandidate(t, previous, events) {
 		return "", nil
 	}
 	var latest *TaskActivity

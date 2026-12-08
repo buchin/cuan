@@ -87,6 +87,33 @@ func TestDetectProjectVerifier(t *testing.T) {
 		}
 	})
 
+	t.Run("prefers executable .venv or venv pytest over global pytest", func(t *testing.T) {
+		for _, venv := range []string{".venv", "venv"} {
+			dir := t.TempDir()
+			_ = os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte("[tool.pytest]\n"), 0644)
+			binDir := filepath.Join(dir, venv, "bin")
+			_ = os.MkdirAll(binDir, 0755)
+			pytestPath := filepath.Join(binDir, "pytest")
+			_ = os.WriteFile(pytestPath, []byte("#!/bin/sh\nexit 0\n"), 0755)
+
+			spec, ok := detectProjectVerifier(dir)
+			if !ok || spec.Kind != "python-pytest" || spec.Command != pytestPath || !reflect.DeepEqual(spec.Args, []string{"-q"}) {
+				t.Fatalf("unexpected Python %s spec: %+v", venv, spec)
+			}
+		}
+
+		// Non-executable pytest in .venv must fall back to global pytest.
+		dir := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dir, "requirements.txt"), []byte("pytest\n"), 0644)
+		binDir := filepath.Join(dir, ".venv", "bin")
+		_ = os.MkdirAll(binDir, 0755)
+		_ = os.WriteFile(filepath.Join(binDir, "pytest"), []byte("not-executable\n"), 0644)
+		spec, ok := detectProjectVerifier(dir)
+		if !ok || spec.Kind != "python-pytest" || spec.Command != "pytest" {
+			t.Fatalf("expected fallback to global pytest for non-executable .venv pytest, got %+v", spec)
+		}
+	})
+
 	t.Run("detects Rust project via Cargo.toml", func(t *testing.T) {
 		dir := t.TempDir()
 		_ = os.WriteFile(filepath.Join(dir, "Cargo.toml"), []byte("[package]\nname = \"foo\"\n"), 0644)
