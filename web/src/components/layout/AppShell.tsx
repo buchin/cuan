@@ -481,7 +481,7 @@ export function AppShell({
         <>
           <nav
             aria-label={t('Bottom navigation')}
-            className="bottom-navigation fixed bottom-0 left-0 right-0 z-30 flex items-center border-t border-border bg-sidebar md:hidden"
+            className="bottom-navigation fixed bottom-0 left-0 right-0 z-30 flex items-stretch border-t border-border bg-sidebar md:hidden"
           >
             {/* Pillar 1: Inbox */}
             <button
@@ -496,7 +496,7 @@ export function AppShell({
                 navigate('inbox')
               }}
               className={cn(
-                'group flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                'group flex min-h-14 min-w-0 flex-1 flex-col items-center justify-end gap-1 pb-1.5 text-xs transition-colors',
                 isTabActive('inbox')
                   ? 'font-semibold text-primary'
                   : 'text-muted-foreground hover:text-foreground',
@@ -535,7 +535,7 @@ export function AppShell({
                 navigate('projects')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-end gap-1 pb-1.5 text-xs transition-colors',
                 isTabActive('projects')
                   ? 'font-semibold text-primary'
                   : 'text-muted-foreground hover:text-foreground',
@@ -560,7 +560,7 @@ export function AppShell({
                 navigate('studio')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-end gap-1 pb-1.5 text-xs transition-colors',
                 currentTab === 'studio'
                   ? 'font-semibold text-primary'
                   : 'text-muted-foreground hover:text-foreground',
@@ -570,13 +570,13 @@ export function AppShell({
                 data-action-trigger="true"
                 data-testid="bottom-nav-studio-accent"
                 className={cn(
-                  'action-trigger-circle flex h-7 w-7 items-center justify-center rounded-full transition-colors',
+                  'action-trigger-circle flex h-9 w-9 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-xs transition-colors',
                   currentTab === 'studio'
-                    ? 'bg-primary/20 text-primary shadow-xs'
-                    : 'bg-primary/10 text-primary hover:bg-primary/15',
+                    ? 'ring-2 ring-primary/25'
+                    : 'hover:bg-primary/90',
                 )}
               >
-                <Plus aria-hidden="true" className="h-4.5 w-4.5 text-inherit" />
+                <Plus aria-hidden="true" className="h-5 w-5 text-inherit" strokeWidth={2.25} />
               </span>
               <span className="truncate max-w-full px-0.5">{t('New work')}</span>
             </button>
@@ -594,7 +594,7 @@ export function AppShell({
                 navigate('contacts')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-end gap-1 pb-1.5 text-xs transition-colors',
                 isTabActive('contacts')
                   ? 'font-semibold text-primary'
                   : 'text-muted-foreground hover:text-foreground',
@@ -619,7 +619,7 @@ export function AppShell({
                 navigate('settings')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-end gap-1 pb-1.5 text-xs transition-colors',
                 isTabActive('settings')
                   ? 'font-semibold text-primary'
                   : 'text-muted-foreground hover:text-foreground',

@@ -242,11 +242,11 @@ body:has(.task-terminal-container),
   width: 340px;
 }
 .bottom-navigation {
-  min-height: calc(56px + env(safe-area-inset-bottom));
+  min-height: calc(64px + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom);
 }
 .mobile-content-bottom {
-  padding-bottom: calc(56px + env(safe-area-inset-bottom));
+  padding-bottom: calc(64px + env(safe-area-inset-bottom));
 }
 @media (min-width: 768px) {
   .mobile-content-bottom {
@@ -555,7 +555,7 @@ body:has(.task-terminal-container),
 .bottom-navigation [data-nav-tone][aria-current="page"] svg { color: var(--nav-active); opacity: 1; }
 .bottom-navigation [data-nav-tone]:not([aria-current="page"]):hover { color: oklch(var(--foreground)); }
 .bottom-navigation [data-nav-tone]:not([aria-current="page"]):hover svg { color: oklch(var(--foreground)); opacity: 1; }
-.bottom-navigation [data-action-trigger] { color: oklch(var(--primary)); }
+.bottom-navigation [data-action-trigger] { color: oklch(var(--primary-foreground)); }
 .bottom-navigation [data-action-trigger] svg { color: inherit !important; opacity: 1 !important; }
 
 /* Navigation color identifies the current page; unread badges stay independent. */
