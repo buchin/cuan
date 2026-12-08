@@ -555,8 +555,9 @@ body:has(.task-terminal-container),
 .bottom-navigation [data-nav-tone][aria-current="page"] svg { color: var(--nav-active); opacity: 1; }
 .bottom-navigation [data-nav-tone]:not([aria-current="page"]):hover { color: oklch(var(--foreground)); }
 .bottom-navigation [data-nav-tone]:not([aria-current="page"]):hover svg { color: oklch(var(--foreground)); opacity: 1; }
-.bottom-navigation [data-action-trigger] { color: oklch(var(--primary-foreground)); }
-.bottom-navigation [data-action-trigger] svg { color: inherit !important; opacity: 1 !important; }
+.bottom-navigation [data-nav-tone]:not([aria-current="page"]) [data-action-trigger] { color: inherit; }
+.bottom-navigation [data-nav-tone][aria-current="page"] [data-action-trigger] { color: oklch(var(--primary-foreground)); }
+.bottom-navigation [data-nav-tone][aria-current="page"] [data-action-trigger] svg { color: inherit; opacity: 1; }
 
 /* Navigation color identifies the current page; unread badges stay independent. */
 .nav-action[data-nav-tone]:not([aria-current="page"]) { color: oklch(var(--muted-foreground)); }
