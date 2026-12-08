@@ -753,7 +753,7 @@ export function InboxSubPanel({
             aria-controls="inbox-search-toolbar"
             onClick={() => setSearchOpen((open) => !open)}
             label={t('Search conversations')}
-            className="relative"
+            className={cn('relative', searchOpen && 'rounded-md bg-muted')}
           >
             <Search className="h-4 w-4" />
             {hasActiveSearchOrFilter && (
