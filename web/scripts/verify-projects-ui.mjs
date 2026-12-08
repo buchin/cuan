@@ -101,6 +101,8 @@ function AppFixture() {
   return React.createElement(AppShell, {
     currentTab: 'projects',
     onSelectTab: noop,
+    contentHeader: true,
+    projectWorkspace: true,
   }, React.createElement(ProjectsWorkspace, {
     projects,
     loading: false,
