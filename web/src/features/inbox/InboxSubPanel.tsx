@@ -749,6 +749,7 @@ export function InboxSubPanel({
             type="button"
             active={searchOpen || hasActiveSearchOrFilter}
             aria-expanded={searchOpen}
+            aria-pressed={searchOpen}
             aria-controls="inbox-search-toolbar"
             onClick={() => setSearchOpen((open) => !open)}
             label={t('Search conversations')}
@@ -791,6 +792,21 @@ export function InboxSubPanel({
                   setSearchOpen(false)
                 }
               }}
+              className="[&::-webkit-search-cancel-button]:hidden"
+              trailing={query ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleQueryChange('')
+                    searchInputRef.current?.focus()
+                  }}
+                  aria-label={t('Clear search')}
+                  title={t('Clear search')}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              ) : undefined}
               containerClassName="flex-1"
             />
             {onProjectFilterChange && (projects?.filter(isSelectableProject).length ?? 0) > 0 && (
@@ -843,13 +859,6 @@ export function InboxSubPanel({
                 </div>
               </details>
             )}
-            <IconButton
-              type="button"
-              onClick={() => setSearchOpen(false)}
-              label={t('Close')}
-            >
-              <X className="h-4 w-4" />
-            </IconButton>
           </div>
         )}
         <ListTabs aria-label={t('Conversation filters')} className={cn('w-full gap-2 border-b-0', searchOpen && 'mt-2')}>
