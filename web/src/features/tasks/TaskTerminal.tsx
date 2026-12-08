@@ -26,7 +26,7 @@ import { getAuthToken } from '../../api/client'
 import { tasksApi, type LiveTaskSession, type TaskLog } from '../../api/tasks'
 import type { TaskAttempt, TaskDetail } from '../../api/types'
 import type { Terminal } from '@xterm/xterm'
-import { terminalGrid, TerminalResizeGate } from './terminal/terminal-geometry'
+import { terminalGrid, terminalGutter, TerminalResizeGate } from './terminal/terminal-geometry'
 import '@xterm/xterm/css/xterm.css'
 import './task-workspace.css'
 import { MobileTerminalKeyboard } from './terminal/MobileTerminalKeyboard'
@@ -1361,27 +1361,72 @@ export function TaskTerminal({
 
         // Match Fural's single measured-cell path. Mixing fit() with a
         // second manual resize alternates the PTY grid and triggers TUI redraws.
+        //
+        // One coalescing timer owns the PTY report. It is never cancelled
+        // outright: a burst of observer notifications (a mobile keyboard opening,
+        // a panel settling after paint) used to clear a pending resize and then
+        // re-run the fit, which saw the grid already matched and skipped the send.
+        // The PTY then stayed at its provisional size while xterm drew at the new
+        // one, so the TUI's frame was wider than the screen: each status redraw
+        // wrapped and left a stale '*Thinking…' line, and the right edge was
+        // clipped. Re-arming against the latest grid makes the report converge.
+        const flushGrid = () => {
+          const ws = socket.current
+          if (disposed || ws?.readyState !== WebSocket.OPEN || !terminal) return
+          resizeGate.send(ws, { cols: terminal.cols, rows: terminal.rows }, grid =>
+            ws.send(JSON.stringify({ type: 'resize', ...grid })),
+          )
+        }
+        const scheduleGridReport = () => {
+          if (ptyResizeTimer) clearTimeout(ptyResizeTimer)
+          ptyResizeTimer = setTimeout(flushGrid, 120)
+        }
         const fitTerminal = () => {
           if (disposed || !terminal || !mount.current?.clientWidth || !mount.current?.clientHeight) return
           try {
             const cell = (terminal as any)._core?._renderService?.dimensions?.css?.cell
-            const measured = cell ? terminalGrid(mount.current.clientWidth, mount.current.clientHeight, cell.width, cell.height) : null
+            // xterm lays its canvas inside the scrollable element, and a platform
+            // that renders a space-taking scrollbar shrinks that content box.
+            // Dividing the outer container width assumed the full width was
+            // drawable, so the PTY was told about one or two columns that then sat
+            // under the scrollbar. Measure the box the canvas is laid out in.
+            const canvasBox = mount.current.querySelector<HTMLElement>(
+              '.xterm-scrollable-element, .xterm-screen',
+            )
+            // xterm 6 also overlays a vertical scrollbar lane on the right edge of
+            // the canvas. It takes no layout space, so offset/client widths cannot
+            // reveal it; mirroring FitAddon's reservation is the only way the last
+            // columns stay drawable. The lane is display:none on mobile, where it
+            // must reserve nothing.
+            const scroller = mount.current.querySelector<HTMLElement>('.xterm-scrollable-element')
+            const lane = scroller?.querySelector<HTMLElement>('.scrollbar.vertical')
+            const overlayScrollbar = lane
+              ? getComputedStyle(lane).display === 'none'
+                ? 0
+                : lane.getBoundingClientRect().width || 0
+              : scroller
+                ? 0
+                : (terminal.options.scrollback ?? 0) > 0
+                  ? terminal.options.overviewRuler?.width || 14
+                  : 0
+            const style = terminal.element ? window.getComputedStyle(terminal.element) : null
+            const gutter = terminalGutter(mount.current, canvasBox, {
+              left: parseFloat(style?.paddingLeft || '0') || 0,
+              right: parseFloat(style?.paddingRight || '0') || 0,
+            }, overlayScrollbar)
+            const measured = cell
+              ? terminalGrid(mount.current.clientWidth, mount.current.clientHeight, cell.width, cell.height, gutter)
+              : null
             const next = measured || fit.proposeDimensions()
             if (!next || next.cols < 2 || next.rows < 1) return
             if (terminal.cols !== next.cols || terminal.rows !== next.rows) {
               terminal.resize(next.cols, next.rows)
-              if (ptyResizeTimer) clearTimeout(ptyResizeTimer)
-              ptyResizeTimer = setTimeout(() => {
-                const ws = socket.current
-                if (disposed || ws?.readyState !== WebSocket.OPEN || !terminal) return
-                resizeGate.send(ws, { cols: terminal.cols, rows: terminal.rows }, grid => ws.send(JSON.stringify({ type: 'resize', ...grid })))
-              }, 120)
+              scheduleGridReport()
             }
           } catch {}
         }
         const scheduleFit = () => {
           if (fitTimer) clearTimeout(fitTimer)
-          if (ptyResizeTimer) clearTimeout(ptyResizeTimer)
           fitTimer = setTimeout(fitTerminal, 100)
         }
         fitTerminalRef.current = scheduleFit

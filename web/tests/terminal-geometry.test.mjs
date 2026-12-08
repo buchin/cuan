@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import ts from 'typescript'
 const source = fs.readFileSync(new URL('../src/features/tasks/terminal/terminal-geometry.ts', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, {compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText
-const {terminalGrid,TerminalResizeGate} = await import('data:text/javascript;base64,'+Buffer.from(compiled).toString('base64'))
+const {terminalGrid,terminalGutter,TerminalResizeGate} = await import('data:text/javascript;base64,'+Buffer.from(compiled).toString('base64'))
 
 test('fractional mobile widths never allocate a cell outside the container',()=>{
   for(const width of [337.1,337.8,338.2,338.7]){
@@ -32,4 +32,21 @@ test('failed sends do not suppress the next resize attempt',()=>{
   let sent=0
   gate.send(socket,{cols:45,rows:28},()=>sent++)
   assert.equal(sent,1)
+})
+test('gutter reserves the overlaid scrollbar lane and layout padding once',()=>{
+  const rect={offsetWidth:378,clientWidth:378}
+  assert.equal(terminalGutter({clientWidth:378},rect,{left:0,right:0},14),14)
+  assert.equal(terminalGutter({clientWidth:378},rect,{left:0,right:0},0),0)
+  assert.equal(terminalGutter({clientWidth:378},{offsetWidth:392,clientWidth:378},{left:0,right:0},0),14,'classic layout scrollbar')
+  assert.equal(terminalGutter({clientWidth:378},rect,{left:8,right:8},14),30)
+  assert.equal(terminalGutter(null,rect,{left:8,right:8},14),0)
+})
+test('the last columns stay drawable beside the overlaid scrollbar',()=>{
+  const width=378,cell=7
+  const focused=terminalGutter({clientWidth:width},{offsetWidth:width,clientWidth:width},null,0)
+  const wide=terminalGutter({clientWidth:width},{offsetWidth:width,clientWidth:width},null,14)
+  assert.equal(terminalGrid(width,300,cell,15,focused).cols,54)
+  const cols=terminalGrid(width,300,cell,15,wide).cols
+  assert.equal(cols,52)
+  assert.ok(cols*cell+wide<=width,'reported columns plus the scrollbar lane must fit the container')
 })

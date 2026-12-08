@@ -235,7 +235,12 @@ process.chdir(webRoot)
 // source and invalidated by Vite per module when files change.
 const viteCacheDir=process.env.CUAN_VITE_CACHE_DIR||path.join(os.tmpdir(),'cuan-vite-fixture-'+createHash('sha1').update(webRoot).digest('hex').slice(0,16))
 await fs.mkdir(viteCacheDir,{recursive:true,mode:0o700})
-const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:viteCacheDir,server:{host:'127.0.0.1',port:0},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
+// node_modules may be a symlink to a shared install outside this checkout. Vite
+// denies those real paths by default, which silently dropped the real mono font
+// and made every measured cell width a fallback guess. Allow the resolved
+// directory so the terminal is laid out with the same fonts production uses.
+const fsAllowDirs=[webRoot,await fs.realpath(path.join(webRoot,'node_modules')).catch(()=>path.join(webRoot,'node_modules'))]
+const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:viteCacheDir,server:{host:'127.0.0.1',port:0,fs:{allow:fsAllowDirs},},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
  if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||req.url.startsWith('/studio')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
@@ -282,17 +287,37 @@ try{
   // the frame actually reaches the socket, so record MSG_DATA frames (0x00 header
   // from encodeTerminalDataFrame) and let the tests assert the injected bytes.
   const receivedTerminalInputs=[]
+  // The grid the client actually reported to the PTY. A terminal that asks for
+  // more columns than the render surface can show draws its right edge past the
+  // panel, so the last characters are clipped and a redrawing TUI leaves stale
+  // status lines behind. Record the negotiated size so the render geometry can
+  // be compared against it instead of trusting the DOM alone.
+  const receivedTerminalGrids=[]
+  const receivedTerminalResizes=[]
   await page.routeWebSocket('**/api/v1/tasks/*/terminal?*', socket=>{
+   try{
+    const url=new URL(socket.url())
+    receivedTerminalGrids.push({cols:Number(url.searchParams.get('cols')),rows:Number(url.searchParams.get('rows'))})
+   }catch{}
    socket.onMessage(message=>{
     const buf=Buffer.isBuffer(message)?message:Buffer.from(message)
     if(buf.length>0&&buf[0]===0x00)receivedTerminalInputs.push(buf.slice(1).toString('utf8'))
+    if(buf.length>0&&buf[0]===0x7b){
+     try{const frame=JSON.parse(buf.toString('utf8'));if(frame.type==='resize')receivedTerminalResizes.push({cols:frame.cols,rows:frame.rows})}catch{}
+    }
    })
    // The runner can attach a live PTY in watch mode; it becomes interactive on
    // the first keystroke. Both are writable, so neither may be presented as a
    // missing terminal. Holding the handshake also exposes the boot loader.
    const sendHandshake=()=>{
     socket.send(JSON.stringify({type:'connected',session_id:'fixture-session',mode:terminalHandshakeMode,output_ack:true}))
-    socket.send(Buffer.from('Isolated terminal fixture output\r\nApplication workflow verification ready.\r\n'))
+    // A TUI paints a separator and a status line across the full negotiated
+    // width. Drawing a rule exactly `cols` characters wide makes the right edge
+    // observable: if the grid is wider than the drawable canvas, the rule's tail
+    // disappears under the scrollbar (the clipped `[ctrl+o to expan]` report).
+    const cols=receivedTerminalGrids.at(-1)?.cols
+    const rule='\u2500'.repeat(Number.isFinite(cols)&&cols>=2?cols:80)
+    socket.send(Buffer.from('Isolated terminal fixture output\r\nApplication workflow verification ready.\r\n'+rule+'\r\n*Thinking\u2026 (85 lines) [ctrl+o to expand]\r\n'+rule+'\r\n'))
    }
    if(terminalHandshakeDelayMs>0)pendingTerminalHandshake=sendHandshake
    else sendHandshake()
@@ -1379,6 +1404,30 @@ try{
   await rendered
   await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
   await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor()
+  // The PTY grid must fit the drawable surface. xterm 6 overlays its vertical
+  // scrollbar lane on the canvas's right edge without shrinking the layout box,
+  // so a grid computed from the raw container width hides the last columns under
+  // the scrollbar: separators lose their right edge, `[ctrl+o to expand]` is
+  // clipped, and a TUI that redraws its status in place leaves stale lines while
+  // it re-wraps. Assert the real canvas plus that lane stays inside the mount.
+  const terminalFit=await page.locator('.task-terminal-container').evaluate(el=>{
+    const mount=el.querySelector('.task-terminal-viewport')
+    const screen=el.querySelector('.xterm-screen')
+    const lane=el.querySelector('.xterm-scrollable-element > .scrollbar.vertical')
+    const mountBox=mount.getBoundingClientRect(),screenBox=screen.getBoundingClientRect()
+    const laneWidth=lane&&getComputedStyle(lane).display!=='none'?lane.getBoundingClientRect().width:0
+    return {
+      mountWidth:mountBox.width,screenWidth:screenBox.width,laneWidth,
+      mountOverflow:mount.scrollWidth-mount.clientWidth,
+      rootOverflow:el.scrollWidth-el.clientWidth,
+    }
+  })
+  assert.ok(terminalFit.screenWidth+terminalFit.laneWidth<=terminalFit.mountWidth+0.5,
+    `Terminal canvas plus its scrollbar lane must fit the mount (screen=${terminalFit.screenWidth}, lane=${terminalFit.laneWidth}, mount=${terminalFit.mountWidth}) at ${width}px`)
+  assert.ok(terminalFit.mountOverflow<=1&&terminalFit.rootOverflow<=1,
+    `Terminal must not overflow horizontally (mount=${terminalFit.mountOverflow}, root=${terminalFit.rootOverflow}) at ${width}px`)
+  console.log('TERMINAL_FIT',width,JSON.stringify({...terminalFit,reportedCols:receivedTerminalGrids.map(g=>g.cols),resizedCols:receivedTerminalResizes.map(g=>g.cols)}))
+
   await page.screenshot({path:path.join(output,`session-running-${width}.png`)})
   // Terminal actions belong to the one header row. A second, half-empty toolbar
   // under the header is exactly the mobile clutter the owner reported.
