@@ -115,9 +115,9 @@ if [[ "$MODE" == "all" || "$MODE" == "frontend" ]]; then
   if [[ ! -d "$ROOT_DIR/web/node_modules/typescript" ]]; then
     echo "==> Frontend dependencies not installed in web/node_modules, skipping frontend validation."
   elif [[ "$FAST_MODE" == "true" ]]; then
-    echo "==> Validating TypeScript types in web..."
-    (cd "$ROOT_DIR/web" && npx --no-install tsc --noEmit)
-    echo "✓ TypeScript check passed."
+    echo "==> Running frontend TypeScript & unit tests in web..."
+    (cd "$ROOT_DIR/web" && npm test)
+    echo "✓ Frontend TypeScript & unit tests passed."
   else
     echo "==> Validating React Vite frontend build..."
     (cd "$ROOT_DIR/web" && npm run build)
