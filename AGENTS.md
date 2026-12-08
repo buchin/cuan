@@ -19,8 +19,10 @@ and its real-component fixtures in `web/scripts/verify-inbox-work-panel.mjs`.
 Use the inspected source checkout and isolated fixture data; do not borrow an
 Owner login. Check which components and behaviors the fixture actually covers.
 Extend the relevant fixture for missing task-specific behavior rather than
-recreating application HTML. A read-only verifier can use a temporary fixture
-outside the checkout; keep the inspected source unchanged.
+recreating application HTML: developers changing protected UI or Inbox/Work Panel
+interactions MUST update `web/scripts/verify-inbox-work-panel.mjs` in the same
+commit. A read-only verifier should only fall back to a temporary fixture
+outside the checkout if coverage is still missing; keep the inspected source unchanged.
 Before capturing, assert that the requested screen, control and state are
 visible, then inspect the resulting images. A successful navigation or HTTP200
 to a landing/login page is not evidence of protected Inbox behavior. Report
