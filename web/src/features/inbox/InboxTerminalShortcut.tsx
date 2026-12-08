@@ -95,6 +95,7 @@ export function InboxTerminalShortcut({
         type="button"
         data-testid="inbox-terminal-shortcut"
         data-inbox-terminal-trigger
+        className="group"
         active={open || (isSingle && activeWorkTaskId === sessions[0].task_id)}
         label={triggerLabel}
         title={triggerLabel}
@@ -119,7 +120,11 @@ export function InboxTerminalShortcut({
             <span
               data-inbox-terminal-count
               aria-hidden="true"
-              className="notification-count absolute -right-2 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] font-bold leading-none tabular-nums text-primary-foreground"
+              className={`notification-count absolute -right-2 -top-1.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 font-mono text-[10px] font-bold leading-none tabular-nums text-background transition-colors ${
+                open || (isSingle && activeWorkTaskId === sessions[0].task_id)
+                  ? 'bg-foreground'
+                  : 'bg-muted-foreground group-hover:bg-foreground group-active:bg-foreground group-focus-visible:bg-foreground'
+              }`}
             >
               {sessions.length > 99 ? '99+' : sessions.length}
             </span>

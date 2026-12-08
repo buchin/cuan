@@ -242,7 +242,7 @@ export function AppShell({
         aria-current={active ? 'page' : undefined}
         onClick={() => navigate(id)}
         className={cn(
-          'nav-action transition-colors',
+          'group nav-action transition-colors',
           active
             ? 'bg-sidebar-accent text-primary font-semibold'
             : 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground',
@@ -258,7 +258,12 @@ export function AppShell({
             <span
               data-testid="inbox-unread-badge-rail"
               aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
-              className="absolute -right-2 -top-1.5 notification-count min-w-4 rounded-full bg-primary px-1 text-[9px] font-bold font-mono leading-4 text-primary-foreground"
+              className={cn(
+                'absolute -right-2 -top-1.5 notification-count min-w-4 rounded-full px-1 text-[9px] font-bold font-mono leading-4 transition-colors',
+                active
+                  ? 'bg-primary text-primary-foreground'
+                  : 'bg-muted-foreground text-background group-hover:bg-foreground group-focus-visible:bg-foreground',
+              )}
             >
               {effectiveInboxUnread > 99 ? '99+' : effectiveInboxUnread}
             </span>
@@ -269,7 +274,12 @@ export function AppShell({
           <span
             data-testid="inbox-unread-badge-rail"
             aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
-            className="notification-count ml-auto self-center inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold font-mono leading-none tabular-nums text-primary-foreground"
+            className={cn(
+              'notification-count ml-auto self-center inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-bold font-mono leading-none tabular-nums transition-colors',
+              active
+                ? 'bg-primary text-primary-foreground'
+                : 'bg-muted-foreground text-background group-hover:bg-foreground group-focus-visible:bg-foreground',
+            )}
           >
             {effectiveInboxUnread > 99 ? '99+' : effectiveInboxUnread}
           </span>
@@ -486,7 +496,7 @@ export function AppShell({
                 navigate('inbox')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                'group flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
                 isTabActive('inbox')
                   ? 'font-semibold text-primary'
                   : 'text-muted-foreground hover:text-foreground',
@@ -498,7 +508,12 @@ export function AppShell({
                   <span
                     data-testid="inbox-unread-badge-bottom"
                     aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
-                    className="absolute -right-3 -top-2 notification-count min-w-4 rounded-full bg-primary px-1 text-[10px] font-bold font-mono leading-4 text-primary-foreground"
+                    className={cn(
+                      'absolute -right-3 -top-2 notification-count min-w-4 rounded-full px-1 text-[10px] font-bold font-mono leading-4 transition-colors',
+                      isTabActive('inbox')
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-muted-foreground text-background group-hover:bg-foreground group-focus-visible:bg-foreground',
+                    )}
                   >
                     {effectiveInboxUnread > 99 ? '99+' : effectiveInboxUnread}
                   </span>
