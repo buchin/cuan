@@ -33,7 +33,14 @@ func (s *Server) InitScrumEngine(ctx context.Context) {
 	}
 	if bus != nil {
 		bus.SubscribeCompleted(func(evtCtx context.Context, evt runner.AttemptCompletedEvent) error {
-			if s.disableBackgroundInboxUpdates.Load() {
+			// The bus dispatches completed events in detached goroutines
+			// (events.go Publish), so this callback can outlive the request that
+			// produced it. A draining worker must not begin new Inbox work: the
+			// same stop signal already gates the delivery scan, the launch
+			// drain, the watchdog and every other background entry point. Without
+			// it a late completion could start a review for a worker that is
+			// already shutting down.
+			if s.disableBackgroundInboxUpdates.Load() || s.inboxStopping.Load() {
 				return nil
 			}
 			s.handleRunnerAttemptCompleted(evtCtx, evt.TaskID, evt.AttemptID, evt.Status, evt.ExitCode, evt.Summary, evt.CompleteNote, evt.ErrorMessage, evt.SourceRoomID)
