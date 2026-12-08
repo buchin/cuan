@@ -221,11 +221,59 @@ try {
       assert.ok(!classAttr.includes('bg-muted'), `Icon at row ${i} must not have heavy "bg-muted"`)
     }
 
-    // Capture screenshot
+    // Capture default collapsed screenshot
     const screenshotName = width === 390 ? 'projects-mobile-390.png' : 'projects-desktop-1440.png'
     const screenshotPath = path.join(output, screenshotName)
     await page.screenshot({ path: screenshotPath })
     console.log(`Saved screenshot: ${screenshotPath}`)
+
+    // 5. Verify collapsible search toggle, inner clear button, and Esc close behavior
+    const searchToggle = page.locator('aside[aria-label="Daftar project"] button[aria-controls="projects-search-toolbar"]')
+    assert.equal(await searchToggle.count(), 1, 'Projects header must render Search toggle button')
+    assert.equal(await searchToggle.getAttribute('aria-expanded'), 'false', 'Search must be collapsed by default')
+    assert.equal(await page.locator('#projects-search-toolbar').count(), 0, 'Search toolbar must not be rendered when collapsed')
+
+    // Open search via header toggle
+    await searchToggle.click()
+    assert.equal(await searchToggle.getAttribute('aria-expanded'), 'true', 'Search toggle must set aria-expanded=true when open')
+    const searchInput = page.locator('#projects-search-toolbar input')
+    await searchInput.waitFor({ state: 'visible' })
+    assert.equal(await page.locator('#projects-search-toolbar button').count(), 0, 'Must not render redundant outer close or clear button when input is empty')
+
+    // Type query -> filters rows and shows inner clear button
+    await searchInput.fill('dojo')
+    assert.equal(await page.locator('[data-project-row]').count(), 1, 'Typing "dojo" must filter to 1 project')
+    const innerClearBtn = page.locator('#projects-search-toolbar [data-list-search] button')
+    assert.equal(await innerClearBtn.count(), 1, 'Inner clear button must appear inside input when text is entered')
+
+    // Capture search-open screenshot
+    const searchOpenName = width === 390 ? 'projects-search-open-mobile-390.png' : 'projects-search-open-desktop-1440.png'
+    const searchOpenPath = path.join(output, searchOpenName)
+    await page.screenshot({ path: searchOpenPath })
+    console.log(`Saved screenshot: ${searchOpenPath}`)
+
+    // Clear query via inner clear button -> restores all 7 rows and hides clear button
+    await innerClearBtn.click()
+    assert.equal(await searchInput.inputValue(), '', 'Inner clear button must clear search input')
+    assert.equal(await page.locator('[data-project-row]').count(), 7, 'Clearing search must restore all 7 projects')
+    assert.equal(await innerClearBtn.count(), 0, 'Inner clear button must hide when input is empty')
+
+    // Type query again and press Escape -> closes toolbar, keeps consistent filtered list, keeps active dot indicator
+    await searchInput.fill('dojo')
+    assert.equal(await page.locator('[data-project-row]').count(), 1, 'Typing "dojo" again must filter to 1 project')
+    await searchInput.press('Escape')
+    assert.equal(await searchToggle.getAttribute('aria-expanded'), 'false', 'Pressing Escape must close search toolbar')
+    assert.equal(await page.locator('#projects-search-toolbar').count(), 0, 'Search toolbar must unmount after Escape')
+    assert.equal(await page.locator('[data-project-row]').count(), 1, 'Filtered list must remain consistent when search bar is closed')
+    assert.equal(await searchToggle.locator('span.bg-primary').count(), 1, 'Search toggle must keep active dot indicator when filter is active')
+
+    // Reopen and clear, then close via toggle button
+    await searchToggle.click()
+    await page.locator('#projects-search-toolbar [data-list-search] button').click()
+    await searchToggle.click()
+    assert.equal(await searchToggle.getAttribute('aria-expanded'), 'false', 'Clicking search toggle must close search toolbar')
+    assert.equal(await page.locator('[data-project-row]').count(), 7, 'All 7 projects restored after clearing and closing')
+    assert.equal(await searchToggle.locator('span.bg-primary').count(), 0, 'Active dot indicator must disappear when query is empty')
 
     await context.close()
     await browser.close()
