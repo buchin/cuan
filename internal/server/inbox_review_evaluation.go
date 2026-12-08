@@ -123,6 +123,32 @@ func matchInboxRequestIDOrRetry(actual string, targets ...string) bool {
 	return false
 }
 
+func (s *Server) inboxTaskReleaseCandidates(d *task.TaskDetailResponse) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(rel string) {
+		rel = strings.TrimSpace(rel)
+		if rel == "" || seen[rel] {
+			return
+		}
+		seen[rel] = true
+		out = append(out, rel)
+	}
+	add(s.activePlatformRelease())
+	if d != nil {
+		for _, event := range d.Activities {
+			if event == nil || event.ActivityType != releaseReEvaluationActivity {
+				continue
+			}
+			var receipt recoveryReceipt
+			if json.Unmarshal([]byte(event.Message), &receipt) == nil {
+				add(receipt.Release)
+			}
+		}
+	}
+	return out
+}
+
 // Bind every decision to a current application-generated review and its actual
 // attempt. Model text never supplies task IDs, project IDs or authorization.
 func (s *Server) inboxReviewedTask(ctx context.Context, q db.InboxRequest) *task.TaskDetailResponse {
@@ -155,6 +181,7 @@ func (s *Server) inboxReviewedTask(ctx context.Context, q db.InboxRequest) *task
 			":retry:resume:retry:resume:retry",
 			":resume:retry:resume:retry:resume",
 		}
+		releases := s.inboxTaskReleaseCandidates(d)
 		for _, digest := range inboxReviewEvidenceDigests(d) {
 			baseSuffixes := []string{
 				":policy:" + inboxReviewPolicyBundleID() + ":" + digest,
@@ -201,6 +228,12 @@ func (s *Server) inboxReviewedTask(ctx context.Context, q db.InboxRequest) *task
 				":publication-assessment:" + digest + ":retry",
 				":operational-assessment:" + digest,
 				":operational-assessment:" + digest + ":retry",
+			}
+			for _, rel := range releases {
+				baseSuffixes = append(baseSuffixes,
+					":release:"+rel+":"+digest,
+					":release:"+rel+":"+digest+":retry",
+				)
 			}
 			evalSuffixes := []string{
 				"",
@@ -920,6 +953,11 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			}
 			if outcome, scheduled := s.startVerificationFollowup(ctx, q, d, decision); scheduled {
 				return outcome
+			}
+			if reqRepo, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
+				if requests, rErr := reqRepo.ListInboxRequests(ctx, d.SourceRoomID); rErr == nil && s.recoverNativeReleaseVerification(ctx, d, requests) {
+					return "Cuan menjadwalkan pemeriksaan ulang pada rilis berjalan.\n\n[View work](/tasks/" + d.ID + ")"
+				}
 			}
 			review := task.TaskStatusBlocked
 			_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &review})

@@ -726,5 +726,8 @@ func TestReleaseSweepRecoversExhaustedAndValidationFailedTasksOncePerRelease(t *
 		if len(reqs) != 6 {
 			t.Fatalf("expected 6th request after relB sweep, got %d", len(reqs))
 		}
+		if resolved := s.inboxReviewedTask(ctx, reqs[len(reqs)-1]); resolved == nil || resolved.ID != created.ID {
+			t.Fatalf("expected inboxReviewedTask to resolve release-scoped review request %s -> task %s, got %v", reqs[len(reqs)-1].RequestID, created.ID, resolved)
+		}
 	})
 }
