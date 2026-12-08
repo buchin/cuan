@@ -377,6 +377,11 @@ func (s *Server) handleRunnerComplete(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, task.ErrRequestConflict) || errors.Is(err, task.ErrInvalidTaskInput) {
+			if s.runnerSvc != nil {
+				if settled, settleErr := s.runnerSvc.FailRejectedCompletion(r.Context(), attemptID, req, err.Error()); settleErr == nil && settled && s.taskSvc != nil {
+					s.kickTaskLaunches()
+				}
+			}
 			respondJSONError(w, http.StatusConflict, "The execution context changed. Saved work was preserved; completion was not accepted.")
 			return
 		}
@@ -394,7 +399,12 @@ func (s *Server) handleRunnerComplete(w http.ResponseWriter, r *http.Request) {
 			// terminal session (att.TaskID / att.ID) is closed above.
 		}
 		if s.taskSvc != nil {
-			_ = s.taskSvc.FinishTaskLaunches(r.Context(), att.TaskID, "stopped")
+			t, tErr := s.taskSvc.GetTaskDetail(r.Context(), att.TaskID)
+			if tErr == nil && t != nil && (t.Status == task.TaskStatusDone || t.Status == "cancelled" || t.Status == "canceled" || t.Status == "failed") {
+				_ = s.taskSvc.FinishTaskLaunches(r.Context(), att.TaskID, "stopped")
+			} else {
+				_ = s.taskSvc.StopActiveLaunches(r.Context(), att.TaskID, "stopped")
+			}
 			s.kickTaskLaunches()
 		}
 	}

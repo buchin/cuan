@@ -528,7 +528,13 @@ func (m *MemoryStore) MarkInterruptedLeases(ctx context.Context) ([]*task.TaskAt
 				a.ErrorMessage = "Runner heartbeat lost and lease expired; marked interrupted and recoverable without auto-rerun."
 
 				expected := t.UpdatedAt
-				t.Status = task.TaskStatusBlocked
+				nextStatus := task.TaskStatusBlocked
+				if ls, ok := m.taskStore.(task.LaunchStore); ok {
+					if latestLaunch, lErr := ls.LatestLaunch(ctx, t.ID); lErr == nil && latestLaunch != nil && latestLaunch.State == "queued" && latestLaunch.InstructionsHash == task.LaunchInstructionsHash(t.Instructions) {
+						nextStatus = task.TaskStatusQueued
+					}
+				}
+				t.Status = nextStatus
 				t.UpdatedAt = now
 				completion, ok := m.taskStore.(task.CompletionStore)
 				if !ok {
@@ -539,7 +545,7 @@ func (m *MemoryStore) MarkInterruptedLeases(ctx context.Context) ([]*task.TaskAt
 				}
 
 				if ls, ok := m.taskStore.(task.LaunchStore); ok {
-					_ = ls.FinishTaskLaunches(ctx, t.ID, "stopped")
+					_ = ls.StopActiveLaunches(ctx, t.ID, "stopped")
 				}
 
 				// Update runner

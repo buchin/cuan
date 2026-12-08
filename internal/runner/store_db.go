@@ -720,14 +720,18 @@ func (s *DBStore) MarkInterruptedLeases(ctx context.Context) ([]*task.TaskAttemp
 			continue
 		}
 		expected := t.UpdatedAt
-		t.Status = task.TaskStatusBlocked
+		nextStatus := task.TaskStatusBlocked
+		if latestLaunch, lErr := tasks.LatestLaunch(ctx, a.TaskID); lErr == nil && latestLaunch != nil && latestLaunch.State == "queued" && latestLaunch.InstructionsHash == task.LaunchInstructionsHash(t.Instructions) {
+			nextStatus = task.TaskStatusQueued
+		}
+		t.Status = nextStatus
 		t.UpdatedAt = now
 		if err = tasks.CompleteExecution(ctx, a, t, nil, expected, a.RunnerID, false); err != nil {
 			continue
 		}
 
-		// Clean up any remaining task launches
-		_, _ = s.db.ExecContext(ctx, "UPDATE task_launches SET state = 'stopped', safe_error = 'Attempt interrupted (lease expired).', lease_token = '', lease_until = NULL, updated_at = $2 WHERE task_id = $1 AND state IN ('queued', 'claimed', 'started')", a.TaskID, now)
+		// Clean up only active launch leases; preserve newer queued launches (e.g. owner revisions).
+		_ = tasks.StopActiveLaunches(ctx, a.TaskID, "stopped")
 
 		// Set runner to offline
 		_, _ = s.db.ExecContext(ctx, "UPDATE runners SET status = 'offline', current_attempt_id = NULL, current_task_id = NULL, updated_at = $2 WHERE id = $1 AND current_attempt_id=$3", a.RunnerID, now, a.ID)
@@ -741,7 +745,7 @@ func (s *DBStore) MarkInterruptedLeases(ctx context.Context) ([]*task.TaskAttemp
 				$1, $2, $3, $4, $5, $6, $7, $8, $9
 			)
 		`, actID, a.TaskID, a.ID, task.ActivityTypeInterrupted, "system", task.AttemptStatusRunning, task.AttemptStatusInterrupted,
-			fmt.Sprintf("Attempt %s interrupted (lease expired). Task is blocked; saved work can be continued explicitly.", a.ID), now)
+			fmt.Sprintf("Attempt %s interrupted (lease expired). Task is in status '%s'.", a.ID, t.Status), now)
 	}
 
 	return expired, nil

@@ -365,6 +365,7 @@ func (r *Runner) executeHarnessInPTY(
 	var quotaReset string
 	var diagnostics ptyDiagnosticCollector
 	var logMu sync.Mutex
+	var pendingLogLines []string
 	// Progress watchdog: the attempt stops when the agent stops producing work,
 	// not when a fixed wall-clock guess expires. The execution deadline remains a
 	// hard ceiling so a genuinely runaway process still ends.
@@ -375,39 +376,57 @@ func (r *Runner) executeHarnessInPTY(
 		r.recordAttemptActivity(att.ID)
 	}
 	var stalled atomic.Bool
-	persistLines := func(logCtx context.Context, lines []string) {
-		if len(lines) == 0 {
+	flushPendingLogs := func(logCtx context.Context) {
+		logMu.Lock()
+		if len(pendingLogLines) == 0 {
+			logMu.Unlock()
 			return
 		}
-		atomic.AddInt64(liveStreamedCount, int64(len(lines)))
-		// One request per output batch instead of one per terminal redraw.
-		r.streamOutputLogs(logCtx, att.ID, strings.Join(lines, "\n"), "")
+		batch := pendingLogLines
+		pendingLogLines = nil
+		logMu.Unlock()
+		atomic.AddInt64(liveStreamedCount, int64(len(batch)))
+		// One batched request per flush interval instead of one HTTP POST per terminal frame.
+		r.streamOutputLogs(logCtx, att.ID, strings.Join(batch, "\n"), "")
 	}
 	consumeOutput := func(chunk []byte) {
 		logMu.Lock()
-		defer logMu.Unlock()
 		lines, quota := diagnostics.Feed(chunk)
-		if diagnostics.Progressed() {
+		progressed := diagnostics.Progressed()
+		if len(lines) > 0 {
+			pendingLogLines = append(pendingLogLines, lines...)
+		}
+		shouldFlush := len(pendingLogLines) >= 32
+		logMu.Unlock()
+		if progressed {
 			lastProgressActivity()
 		}
 		if quota != "" && !quotaHit.Swap(true) {
 			if _, reset, ok := agent.ParseProviderQuotaResetDuration(quota); ok {
 				quotaReset = reset
 			}
+			flushPendingLogs(ctx)
 			r.streamLogLine(ctx, att.ID, "system", "AI capacity limit detected. Preserving work before selecting another available route.")
 			cancelExec()
 			_ = sess.Close()
+			return
 		}
-		persistLines(ctx, lines)
+		if shouldFlush {
+			flushPendingLogs(ctx)
+		}
 	}
 	defer func() {
 		logMu.Lock()
-		defer logMu.Unlock()
+		flushed := diagnostics.Flush()
+		if len(flushed) > 0 {
+			pendingLogLines = append(pendingLogLines, flushed...)
+		}
+		logMu.Unlock()
 		// The execution deadline must stop the agent, not discard its final
 		// diagnostic fragment. This separate budget grants no execution time.
 		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		persistLines(flushCtx, diagnostics.Flush())
+		flushPendingLogs(flushCtx)
 	}()
 	// Stop a stalled attempt early instead of waiting for the wall-clock ceiling.
 	// A working agent keeps refreshing progress, so silence is the real signal.
@@ -465,6 +484,8 @@ func (r *Runner) executeHarnessInPTY(
 	loggerDone := make(chan struct{})
 	go func() {
 		defer close(loggerDone)
+		flushTicker := time.NewTicker(500 * time.Millisecond)
+		defer flushTicker.Stop()
 		for {
 			select {
 			case <-logSub.CloseChan:
@@ -476,13 +497,18 @@ func (r *Runner) executeHarnessInPTY(
 					case chunk := <-logSub.SendChan:
 						consumeOutput(chunk)
 					default:
+						flushPendingLogs(ctx)
 						return
 					}
 				}
 			case <-execCtx.Done():
+				flushPendingLogs(context.WithoutCancel(ctx))
 				return
+			case <-flushTicker.C:
+				flushPendingLogs(ctx)
 			case chunk, ok := <-logSub.SendChan:
 				if !ok {
+					flushPendingLogs(ctx)
 					return
 				}
 				consumeOutput(chunk)

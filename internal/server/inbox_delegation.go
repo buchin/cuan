@@ -578,6 +578,9 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			}
 			if refreshed, getErr := s.taskSvc.GetTaskDetail(ctx, t.ID); getErr == nil && refreshed != nil {
 				t = refreshed
+				if pubReq.Instructions != nil {
+					_ = s.taskSvc.SupersedeStaleQueuedLaunches(ctx, t.ID, task.LaunchInstructionsHash(t.Instructions))
+				}
 			}
 		}
 		// Revision feedback belongs to the launch/checkpoint, not approved criteria.

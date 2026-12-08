@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1178,5 +1179,139 @@ func TestZombieTaskDoesNotBlockNextQueuedTask(t *testing.T) {
 	}
 	if !activeLive {
 		t.Fatalf("expected IsProjectLaneActive to return true when running attempt exists, got false")
+	}
+}
+
+func TestStopActiveLaunchesPreservesQueuedRevision(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	svc := NewService(store, nil)
+	now := time.Now().UTC()
+
+	created, err := svc.CreateTask(ctx, "user", CreateTaskRequest{
+		Title:        "Preserve newer queued launch",
+		ProjectIDs:   []string{"proj_1"},
+		Instructions: "initial scope",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activeLaunch, err := svc.SaveLaunch(ctx, TaskLaunch{
+		ID:               "launch_active",
+		TaskID:           created.ID,
+		ProjectID:        "proj_1",
+		RequestID:        "req_active",
+		OwnerID:          "owner",
+		RoomID:           "room",
+		SourceRequestID:  "src_1",
+		AgentID:          "agent_cuan",
+		InstructionsHash: LaunchInstructionsHash("initial scope"),
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := svc.ClaimLaunch(ctx, now, "worker-1", activeLaunch.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim active: %v, %v", claimed, err)
+	}
+	if err := svc.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "started", now, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	queuedLaunch, err := svc.SaveLaunch(ctx, TaskLaunch{
+		ID:               "launch_queued_rev",
+		TaskID:           created.ID,
+		ProjectID:        "proj_1",
+		RequestID:        "req_queued",
+		OwnerID:          "owner",
+		RoomID:           "room",
+		SourceRequestID:  "src_2",
+		AgentID:          "agent_cuan",
+		InstructionsHash: LaunchInstructionsHash("revised scope"),
+		CreatedAt:        now.Add(time.Second),
+		AvailableAt:      now.Add(time.Second),
+		ExpiresAt:        now.Add(2 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.StopActiveLaunches(ctx, created.ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+
+	gotActive, err := svc.GetLaunch(ctx, activeLaunch.ID)
+	if err != nil || gotActive.State != "stopped" {
+		t.Fatalf("expected active launch stopped, got %+v (%v)", gotActive, err)
+	}
+	gotQueued, err := svc.GetLaunch(ctx, queuedLaunch.ID)
+	if err != nil || gotQueued.State != "queued" {
+		t.Fatalf("expected newer queued launch preserved, got %+v (%v)", gotQueued, err)
+	}
+}
+
+func TestSupersedeStaleQueuedLaunchesStopsMismatchedHashOnly(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	svc := NewService(store, nil)
+	now := time.Now().UTC()
+
+	created, err := svc.CreateTask(ctx, "user", CreateTaskRequest{
+		Title:        "Supersede outdated queued launches",
+		ProjectIDs:   []string{"proj_1"},
+		Instructions: "revised scope",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := svc.SaveLaunch(ctx, TaskLaunch{
+		ID:               "launch_stale",
+		TaskID:           created.ID,
+		ProjectID:        "proj_1",
+		RequestID:        "req_stale",
+		OwnerID:          "owner",
+		RoomID:           "room",
+		SourceRequestID:  "src_1",
+		AgentID:          "agent_cuan",
+		InstructionsHash: LaunchInstructionsHash("old scope"),
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := svc.SaveLaunch(ctx, TaskLaunch{
+		ID:               "launch_fresh",
+		TaskID:           created.ID,
+		ProjectID:        "proj_1",
+		RequestID:        "req_fresh",
+		OwnerID:          "owner",
+		RoomID:           "room",
+		SourceRequestID:  "src_2",
+		AgentID:          "agent_cuan",
+		InstructionsHash: LaunchInstructionsHash("revised scope"),
+		CreatedAt:        now.Add(time.Second),
+		AvailableAt:      now.Add(time.Second),
+		ExpiresAt:        now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.SupersedeStaleQueuedLaunches(ctx, created.ID, LaunchInstructionsHash("revised scope")); err != nil {
+		t.Fatal(err)
+	}
+
+	gotStale, err := svc.GetLaunch(ctx, stale.ID)
+	if err != nil || gotStale.State != "stopped" || !strings.Contains(gotStale.SafeError, "scope has changed") {
+		t.Fatalf("expected stale launch stopped with non-recoverable scope reason, got %+v (%v)", gotStale, err)
+	}
+	gotFresh, err := svc.GetLaunch(ctx, fresh.ID)
+	if err != nil || gotFresh.State != "queued" {
+		t.Fatalf("expected matching queued launch preserved, got %+v (%v)", gotFresh, err)
 	}
 }

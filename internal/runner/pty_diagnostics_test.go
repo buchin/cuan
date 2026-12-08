@@ -227,3 +227,42 @@ func TestPTYDiagnosticsPreservesQuotaResetAcrossPeriod(t *testing.T) {
 		t.Fatalf("expected reset window to survive period in quota message, got %q", quota)
 	}
 }
+
+func TestPTYDiagnosticsFiltersTUIChromeAndDoesNotFakeProgress(t *testing.T) {
+	now := time.Unix(100, 0)
+	c := &ptyDiagnosticCollector{now: func() time.Time { return now }}
+	var lines []string
+	// Simulate 50 rapid TUI screen repaints (~20ms each) during an idle spinner.
+	for i := 0; i < 50; i++ {
+		now = now.Add(20 * time.Millisecond)
+		frame := strings.Join([]string{
+			"────────────────────────────────────────────────────────────────────────────────",
+			"❯ Ask your question...",
+			"────────────────────────────────────────────────────────────────────────────────",
+			"» permission bypass on [shift+tab]",
+			"? for shortcuts · taste on",
+			"└  Processing…",
+			"⌘ Aligning…  esc to interrupt • 8m 43s • ↓ 38.1k",
+			"✻ Thinking… (7 lines) [ctrl+o to expand]",
+		}, "\n") + "\n"
+		out, _ := c.Feed([]byte(frame))
+		if c.Progressed() {
+			t.Fatalf("TUI chrome/spinner redraw falsely signaled real work progress on iteration %d", i)
+		}
+		lines = append(lines, out...)
+	}
+	// 50 rapid repaints (~1s) must collapse to at most 2 status lines (Aligning + Thinking), zero chrome.
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 collapsed spinner lines without TUI chrome, got %d: %q", len(lines), lines)
+	}
+	// Real work output must still emit and set Progressed() = true.
+	out, _ := c.Feed([]byte("All four criteria verified independently.\n"))
+	if !c.Progressed() {
+		t.Fatal("real work output did not signal progress")
+	}
+	lines = append(lines, out...)
+	lines = append(lines, c.Flush()...)
+	if len(lines) != 3 || lines[2] != "All four criteria verified independently." {
+		t.Fatalf("unexpected diagnostic lines: %q", lines)
+	}
+}
