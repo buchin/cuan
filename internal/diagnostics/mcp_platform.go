@@ -296,7 +296,11 @@ func ListTasksWithOptions(ctx context.Context, opts ListTasksOptions) (any, erro
 		return nil, fmt.Errorf("count tasks: %w", err)
 	}
 
-	query := "SELECT id, project_id, COALESCE(source_room_id, ''), title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks" + whereClause
+	// source_room_id is a uuid column. COALESCE against a text literal makes
+	// Postgres parse '' as a uuid and fails with 22P02, which broke list_tasks
+	// and get_task outright for every Cuan CLI and MCP read. Cast the column
+	// first so the fallback stays text.
+	query := "SELECT id, project_id, COALESCE(source_room_id::text, ''), title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks" + whereClause
 	query += fmt.Sprintf(" ORDER BY updated_at DESC LIMIT $%d OFFSET $%d", argIdx, argIdx+1)
 	queryArgs := append(append([]any{}, args...), limit, offset)
 
@@ -403,7 +407,7 @@ func GetTaskWithOptions(ctx context.Context, taskID string, opts GetTaskOptions)
 	var dodRaw []byte
 	var createdAt, updatedAt time.Time
 	err := db.QueryRowContext(ctx,
-		"SELECT id, project_id, COALESCE(source_room_id, ''), title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks WHERE id = $1 LIMIT 1",
+		"SELECT id, project_id, COALESCE(source_room_id::text, ''), title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks WHERE id = $1 LIMIT 1",
 		taskID,
 	).Scan(&t.ID, &t.ProjectID, &t.SourceRoomID, &t.Title, &t.Instructions, &t.Status, &t.Priority, &t.Summary, &t.CompleteNote, &dodRaw, &createdAt, &updatedAt)
 	if err == sql.ErrNoRows {
