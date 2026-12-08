@@ -1,9 +1,11 @@
 import { ListSearch, ListTabs, ListTab, ListRowContent } from '../../components/layout/ListControls'
-import { ListCreateAction } from '../../components/layout/ListCreateAction'
+import { PageHeader, PageHeaderBrand, PageTitle } from '../../components/layout/PageHeader'
+import { IconButton } from '../../components/ui/IconButton'
+import { cn } from '../../lib/utils'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { Folder, FolderGit2, ChevronLeft, Archive, MoreHorizontal, Sparkles, Terminal, ExternalLink, Loader2, Plus } from 'lucide-react'
+import { Folder, FolderGit2, ChevronLeft, Archive, MoreHorizontal, Sparkles, Terminal, ExternalLink, Loader2, Plus, Search, X } from 'lucide-react'
 import type { Project, Task } from '../../api/types'
 import { tasksApi } from '../../api/tasks'
 import { agentsApi } from '../../api/agents'
@@ -67,6 +69,14 @@ export function ProjectsWorkspace({
   const deploymentsView = pathSegments[2] === 'deployments'
   const activityView = pathSegments[2] === 'tasks' || pathSegments[2] === 'activity'
   const [query, setQuery] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const hasActiveSearch = Boolean(query.trim())
+  useEffect(() => {
+    if (!searchOpen) return
+    const frameId = window.requestAnimationFrame(() => searchInputRef.current?.focus())
+    return () => window.cancelAnimationFrame(frameId)
+  }, [searchOpen])
   const [archived, setArchived] = useState(!!project?.is_archived)
   useEffect(() => {
     setArchived(!!project?.is_archived)
@@ -286,11 +296,74 @@ export function ProjectsWorkspace({
         aria-label={t('Project list')}
         className={`min-h-0 w-full min-w-0 flex-col min-[1200px]:w-80 min-[1200px]:shrink-0 min-[1200px]:border-r ${project ? 'hidden min-[1200px]:flex' : 'flex'}`}
       >
-        <div className="shrink-0 border-b border-border/40">
-          <ListCreateAction label="New project" kind="projects" onClick={onNewProject} />
-          <div className="px-4 pb-4 pt-4 min-[1200px]:pt-0">
-          <ListSearch aria-label={t('Search projects')} placeholder={t('Search projects…')} value={query} onChange={event => setQuery(event.target.value)} />
-          <ListTabs className="mt-3 border-b-0" aria-label={t('Project filters')}>
+        <PageHeader className="relative">
+          <div className="flex min-w-0 items-center gap-2">
+            <PageHeaderBrand />
+            <PageTitle>{t('Projects')}</PageTitle>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <IconButton
+              type="button"
+              active={searchOpen || hasActiveSearch}
+              aria-expanded={searchOpen}
+              aria-controls="projects-search-toolbar"
+              onClick={() => setSearchOpen((open) => !open)}
+              label={t('Search projects')}
+              className={cn('relative rounded-md', searchOpen && 'bg-accent text-foreground')}
+            >
+              <Search className="h-4 w-4" />
+              {hasActiveSearch && (
+                <span aria-hidden="true" className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-primary" />
+              )}
+            </IconButton>
+            {onNewProject && (
+              <IconButton
+                type="button"
+                onClick={onNewProject}
+                label={t('New project')}
+                title={t('New project')}
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+              </IconButton>
+            )}
+          </div>
+        </PageHeader>
+        <div className="shrink-0 border-b border-border/40 px-4">
+          {searchOpen && (
+            <div id="projects-search-toolbar" className="flex min-w-0 items-center gap-2 pt-3">
+              <ListSearch
+                ref={searchInputRef}
+                aria-label={t('Search projects')}
+                placeholder={t('Search projects…')}
+                value={query}
+                onChange={event => setQuery(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    setSearchOpen(false)
+                  }
+                }}
+                className="[&::-webkit-search-cancel-button]:hidden"
+                trailing={
+                  query ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuery('')
+                        searchInputRef.current?.focus()
+                      }}
+                      aria-label={t('Clear search')}
+                      title={t('Clear search')}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  ) : undefined
+                }
+              />
+            </div>
+          )}
+          <ListTabs className={cn('w-full border-b-0', searchOpen && 'mt-2')} aria-label={t('Project filters')}>
             {[false, true].map(value => (
               <ListTab
                 key={String(value)}
@@ -302,7 +375,6 @@ export function ProjectsWorkspace({
               </ListTab>
             ))}
           </ListTabs>
-          </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {visible.map((item) => {
