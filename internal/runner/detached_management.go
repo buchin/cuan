@@ -228,6 +228,24 @@ func (r *Runner) RunDetachedAttempt(ctx context.Context, claim ClaimTaskResponse
 		}
 	}()
 
+	// This process owns the attempt, so it also owns the lease. Relying on the
+	// supervisor to renew it made the attempt depend on an adoption that had to
+	// win a race against the lease window after every deploy; losing that race
+	// marked a working attempt "heartbeat lost". The local registry heartbeat
+	// above only helps the next supervisor find us - it renews nothing on the
+	// server. Renew the lease here, and honour a cancellation directive directly
+	// since no supervisor goroutine is relaying it.
+	stopSelfLease := r.startOwnLeaseKeepAliveWithSignal(ctx, attID, func(string) {
+		if r.registry != nil {
+			if rec, err := r.registry.Get(attID); err == nil && rec != nil {
+				terminal.TerminateWorkerScopeOrGroup(rec.ScopeUnit, rec.PID)
+			}
+		}
+	})
+	if stopSelfLease != nil {
+		defer stopSelfLease()
+	}
+
 	r.runAttempt(ctx, claim)
 	return nil
 }
