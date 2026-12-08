@@ -16,6 +16,7 @@ import {
   SlidersHorizontal,
   Users,
   MessageSquare,
+  Search,
   X,
   FileText,
   Tag,
@@ -23,6 +24,7 @@ import {
   MoreHorizontal,
   Link2,
 } from 'lucide-react'
+import { cn } from '../../lib/utils'
 import { useLanguage } from '../../context/LanguageContext'
 import { apiFetch } from '../../api/client'
 import { Input, Select } from '../../components/ui/forms'
@@ -54,6 +56,8 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
   const [showArchived, setShowArchived] = useState(false)
   const label = (c: Contact) => c.name || c.email || t('Anonymous visitor')
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const [contacts, setContacts] = useState<Contact[]>([])
   const [loading, setLoading] = useState(true),
     [error, setError] = useState('')
@@ -156,6 +160,12 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
       archive.isArchived(c.id) === showArchived && (!tag || c.tags.includes(tag)) && (!product || source(c) === product),
   )
   const filteredActive = !!(query.trim() || tag || product)
+  const hasActiveSearch = Boolean(query.trim())
+  useEffect(() => {
+    if (!searchOpen) return
+    const frameId = window.requestAnimationFrame(() => searchInputRef.current?.focus())
+    return () => window.cancelAnimationFrame(frameId)
+  }, [searchOpen])
   const draft = selected ? drafts[selected.id] || selected.tags : []
   const dirty =
     !!selected &&
@@ -305,46 +315,111 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
       >
         <div className="shrink-0 border-b border-border/40">
           <ListCreateAction label="New contact" kind="contacts" onClick={onNewContact} />
-          <div className="space-y-3 px-4 pb-4 pt-4 min-[1200px]:pt-0">
-            <div className="flex items-center gap-2">
-              <ListSearch trailing={loading ? undefined : <span role="status" aria-label={t('Contacts')}>{filtered.length}</span>} aria-label={t('Search contacts and notes')} placeholder={t('Search contacts…')} value={query} onChange={event=>setQuery(event.target.value)} />
-              <IconButton
-                type="button"
-                className="relative"
-                label={t('Filters')}
-                aria-expanded={filtersOpen}
-                aria-controls="contact-filters"
-                onClick={() => setFiltersOpen(!filtersOpen)}
-              >
-                <SlidersHorizontal className="h-4 w-4" />
-                {(tag || product) && (
+          <div className="space-y-3 px-4 pb-3 pt-2 min-[1200px]:pt-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                {!loading && (
                   <span
-                    aria-hidden="true"
-                    className="absolute right-1 top-1 h-2 w-2 rounded-full bg-primary"
-                  />
+                    role="status"
+                    aria-label={t('Contacts')}
+                    className="text-xs font-medium tabular-nums text-muted-foreground"
+                  >
+                    {filtered.length}
+                  </span>
                 )}
-              </IconButton>
-              <IconButton
-                type="button"
-                active={showArchived}
-                label={t(showArchived ? 'Active contacts' : 'Archived contacts')}
-                title={t(showArchived ? 'Active contacts' : 'Archived contacts')}
-                aria-pressed={showArchived}
-                onClick={() => setShowArchived((value) => !value)}
-              >
-                <Archive className="h-4 w-4" aria-hidden="true" />
-              </IconButton>
-              <IconButton
-                type="button"
-                active={isBroadcast}
-                label={t('Broadcast')}
-                title={t('Broadcast')}
-                aria-pressed={isBroadcast}
-                onClick={toggleBroadcast}
-              >
-                <Radio className="h-4 w-4" />
-              </IconButton>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                <IconButton
+                  type="button"
+                  active={searchOpen || hasActiveSearch}
+                  aria-expanded={searchOpen}
+                  aria-pressed={searchOpen}
+                  aria-controls="contacts-search-toolbar"
+                  onClick={() => setSearchOpen((open) => !open)}
+                  label={t('Search contacts')}
+                  className={cn('relative rounded-md', searchOpen && 'bg-muted')}
+                >
+                  <Search className="h-4 w-4" />
+                  {hasActiveSearch && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-primary"
+                    />
+                  )}
+                </IconButton>
+                <IconButton
+                  type="button"
+                  className="relative"
+                  label={t('Filters')}
+                  aria-expanded={filtersOpen}
+                  aria-controls="contact-filters"
+                  onClick={() => setFiltersOpen(!filtersOpen)}
+                >
+                  <SlidersHorizontal className="h-4 w-4" />
+                  {(tag || product) && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute right-1 top-1 h-2 w-2 rounded-full bg-primary"
+                    />
+                  )}
+                </IconButton>
+                <IconButton
+                  type="button"
+                  active={showArchived}
+                  label={t(showArchived ? 'Active contacts' : 'Archived contacts')}
+                  title={t(showArchived ? 'Active contacts' : 'Archived contacts')}
+                  aria-pressed={showArchived}
+                  onClick={() => setShowArchived((value) => !value)}
+                >
+                  <Archive className="h-4 w-4" aria-hidden="true" />
+                </IconButton>
+                <IconButton
+                  type="button"
+                  active={isBroadcast}
+                  label={t('Broadcast')}
+                  title={t('Broadcast')}
+                  aria-pressed={isBroadcast}
+                  onClick={toggleBroadcast}
+                >
+                  <Radio className="h-4 w-4" />
+                </IconButton>
+              </div>
             </div>
+
+            {searchOpen && (
+              <div id="contacts-search-toolbar" className="flex min-w-0 items-center gap-2">
+                <ListSearch
+                  ref={searchInputRef}
+                  aria-label={t('Search contacts and notes')}
+                  placeholder={t('Search contacts…')}
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault()
+                      setSearchOpen(false)
+                    }
+                  }}
+                  className="[&::-webkit-search-cancel-button]:hidden"
+                  trailing={
+                    query ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuery('')
+                          searchInputRef.current?.focus()
+                        }}
+                        aria-label={t('Clear search')}
+                        title={t('Clear search')}
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    ) : undefined
+                  }
+                />
+              </div>
+            )}
 
             {(tag || product) && !filtersOpen && (
               <button
