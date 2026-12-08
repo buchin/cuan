@@ -118,6 +118,18 @@ if [[ "$MODE" == "all" || "$MODE" == "frontend" ]]; then
     echo "==> Running frontend TypeScript & unit tests in web..."
     (cd "$ROOT_DIR/web" && npm test)
     echo "✓ Frontend TypeScript & unit tests passed."
+    if [[ -x "$ROOT_DIR/scripts/verify-ui.sh" ]] && [[ -n "${CHANGED_FILES:-}" ]] && printf '%s\n' "$CHANGED_FILES" | grep -qE '^web/src/' && git -C "$ROOT_DIR" symbolic-ref --quiet HEAD >/dev/null 2>&1; then
+      if [[ -n "${CUAN_BROWSER_MODULE:-}" || -d "$ROOT_DIR/web/node_modules/playwright" || -d "/home/ubuntu/.local/node_modules/playwright" || -d "/home/ubuntu/.local/lib/node_modules/playwright" ]]; then
+        echo "==> Running UI visual & Playwright regression checks for changed web/src files..."
+        UI_TMP_OUT=$(mktemp -d)
+        if ! CUAN_UI_CHANGED_FILES=$(printf '%s\n' "$CHANGED_FILES" | paste -sd, -) "$ROOT_DIR/scripts/verify-ui.sh" "$UI_TMP_OUT"; then
+          rm -rf "$UI_TMP_OUT"
+          exit 1
+        fi
+        rm -rf "$UI_TMP_OUT"
+        echo "✓ UI regression checks passed."
+      fi
+    fi
   else
     echo "==> Validating React Vite frontend build..."
     (cd "$ROOT_DIR/web" && npm run build)
