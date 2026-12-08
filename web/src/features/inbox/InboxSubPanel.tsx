@@ -2,7 +2,7 @@ import { resolvableConversation, conversationHasUnfinishedTasks, contactUnfinish
 import { workConversationPreview } from './conversation-work-preview'
 import { ListSearch, ListTabs, ListTab } from '../../components/layout/ListControls'
 import { IconButton } from '../../components/ui/IconButton'
-import { PageHeader, PageHeaderBrand } from '../../components/layout/PageHeader'
+import { PageHeader, PageHeaderBrand, PageTitle } from '../../components/layout/PageHeader'
 import { HairlineList } from '../../components/layout/HairlineList'
 import { isSelectableProject } from '../../lib/system-project'
 import { Avatar } from '../../components/ui/Avatar'
@@ -13,11 +13,11 @@ import { useConnectionClock } from '../agents/useConnectionClock'
 import { useLanguage } from '../../context/LanguageContext'
 import type { Agent } from '../../api/agents'
 import { agentForContact, connectionStatus } from '../agents/connection'
-import { useState, useEffect, memo } from 'react'
+import { useState, useEffect, useRef, memo } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ChatContact, chatApi } from '../../api/chat'
 import type { ActiveTerminalSession } from '../../api/tasks'
-import { CheckCircle2, CheckCheck, Plus, Eye, Clock3, SlidersHorizontal } from 'lucide-react'
+import { CheckCircle2, CheckCheck, Search, X, Eye, Clock3, SlidersHorizontal } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { TASK_STATUS_THEMES, workDisplayStatus, workStatus } from '../tasks/task-ui'
 import { useActiveTerminals } from '../tasks/terminal/useActiveTerminals'
@@ -644,6 +644,8 @@ export function InboxSubPanel({
 
   const [internalTab, setInternalTab] = useState<ContactFilterTab>(selectedTab)
   const [internalQuery, setInternalQuery] = useState(searchQuery)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement>(null)
 
   const activeTab = onTabChange ? selectedTab : internalTab
   const handleTabClick = (tab: ContactFilterTab) => {
@@ -656,6 +658,13 @@ export function InboxSubPanel({
     if (onSearchChange) onSearchChange(val)
     else setInternalQuery(val)
   }
+  const hasActiveSearchOrFilter = Boolean(query.trim() || projectFilter)
+
+  useEffect(() => {
+    if (!searchOpen) return
+    const frameId = window.requestAnimationFrame(() => searchInputRef.current?.focus())
+    return () => window.cancelAnimationFrame(frameId)
+  }, [searchOpen])
 
   const customerCount = contacts.filter((c) => c.type === 'customer').length
 
@@ -726,7 +735,7 @@ export function InboxSubPanel({
     <div className="flex flex-col h-full inbox-list text-foreground select-none">
       {/* ── Single Unified Header (matching shadcn Mail h-13) ── */}
       <PageHeader className="relative">
-        <div className="flex min-w-0 items-center gap-2"><PageHeaderBrand /><h2 className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">{t('Inbox')}</h2></div>
+        <div className="flex min-w-0 items-center gap-2"><PageHeaderBrand /><PageTitle>{t('Inbox')}</PageTitle></div>
         <div className="flex items-center gap-1">
           <InboxTerminalShortcut
             sessions={activeTerminals}
@@ -736,17 +745,20 @@ export function InboxSubPanel({
             onRefreshSessions={() => void refreshTerminals()}
             t={t}
           />
-          {onNewMessage && (
-            <IconButton
-              type="button"
-              onClick={onNewMessage}
-              label={t('New message')}
-              title={t('New message')}
-
-            >
-              <Plus className="h-4 w-4" />
-            </IconButton>
-          )}
+          <IconButton
+            type="button"
+            active={searchOpen || hasActiveSearchOrFilter}
+            aria-expanded={searchOpen}
+            aria-controls="inbox-search-toolbar"
+            onClick={() => setSearchOpen((open) => !open)}
+            label={t('Search conversations')}
+            className="relative"
+          >
+            <Search className="h-4 w-4" />
+            {hasActiveSearchOrFilter && (
+              <span aria-hidden="true" className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-primary" />
+            )}
+          </IconButton>
           {resolvable.length > 0 && (
             <IconButton
               type="button"
@@ -763,62 +775,84 @@ export function InboxSubPanel({
         </div>
       </PageHeader>
 
-      {/* ── Search & Filter Toolbar ── */}
-      <div className="px-4 pt-3 space-y-2 border-b border-border/40">
-        <div className="flex min-w-0 items-center gap-2">
-          <ListSearch aria-label={t('Search conversations')} placeholder={t('Search conversations…')} value={query} onChange={event=>handleQueryChange(event.target.value)} containerClassName="flex-1" />
-          {onProjectFilterChange && (projects?.filter(isSelectableProject).length ?? 0) > 0 && (
-            <details className="relative shrink-0">
-              <summary
-                className={cn(
-                  'icon-action cursor-pointer list-none [&::-webkit-details-marker]:hidden relative',
-                  projectFilter && 'text-foreground',
-                )}
-                aria-label={t('Filter by project')}
-                title={t('Filter by project')}
-              >
-                <SlidersHorizontal className="h-4 w-4" />
-                {projectFilter && (
-                  <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-primary" />
-                )}
-              </summary>
-              <div className="absolute right-0 top-full z-20 mt-1 max-h-80 min-w-56 overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
-                <button
-                  type="button"
+      {/* ── Search & Filter Toolbar (collapsible) + Tabs ── */}
+      <div className="px-4 border-b border-border/40">
+        {searchOpen && (
+          <div id="inbox-search-toolbar" className="flex min-w-0 items-center gap-2 pt-3">
+            <ListSearch
+              ref={searchInputRef}
+              aria-label={t('Search conversations')}
+              placeholder={t('Search conversations…')}
+              value={query}
+              onChange={event => handleQueryChange(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  setSearchOpen(false)
+                }
+              }}
+              containerClassName="flex-1"
+            />
+            {onProjectFilterChange && (projects?.filter(isSelectableProject).length ?? 0) > 0 && (
+              <details className="relative shrink-0">
+                <summary
                   className={cn(
-                    'flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer',
-                    !projectFilter && 'font-semibold',
+                    'icon-action cursor-pointer list-none [&::-webkit-details-marker]:hidden relative',
+                    projectFilter && 'text-foreground',
                   )}
-                  onClick={(event) => {
-                    ;(event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open')
-                    onProjectFilterChange('')
-                  }}
+                  aria-label={t('Filter by project')}
+                  title={t('Filter by project')}
                 >
-                  {t('All projects')}
-                </button>
-                {projects
-                  ?.filter(isSelectableProject)
-                  .map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={cn(
-                        'flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer',
-                        projectFilter === p.id && 'font-semibold',
-                      )}
-                      onClick={(event) => {
-                        ;(event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open')
-                        onProjectFilterChange(p.id)
-                      }}
-                    >
-                      <span className="truncate">{p.name}</span>
-                    </button>
-                  ))}
-              </div>
-            </details>
-          )}
-        </div>
-        <ListTabs aria-label={t('Conversation filters')} className="w-full gap-2 border-b-0">
+                  <SlidersHorizontal className="h-4 w-4" />
+                  {projectFilter && (
+                    <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-primary" />
+                  )}
+                </summary>
+                <div className="absolute right-0 top-full z-20 mt-1 max-h-80 min-w-56 overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+                  <button
+                    type="button"
+                    className={cn(
+                      'flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer',
+                      !projectFilter && 'font-semibold',
+                    )}
+                    onClick={(event) => {
+                      ;(event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open')
+                      onProjectFilterChange('')
+                    }}
+                  >
+                    {t('All projects')}
+                  </button>
+                  {projects
+                    ?.filter(isSelectableProject)
+                    .map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={cn(
+                          'flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer',
+                          projectFilter === p.id && 'font-semibold',
+                        )}
+                        onClick={(event) => {
+                          ;(event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open')
+                          onProjectFilterChange(p.id)
+                        }}
+                      >
+                        <span className="truncate">{p.name}</span>
+                      </button>
+                    ))}
+                </div>
+              </details>
+            )}
+            <IconButton
+              type="button"
+              onClick={() => setSearchOpen(false)}
+              label={t('Close')}
+            >
+              <X className="h-4 w-4" />
+            </IconButton>
+          </div>
+        )}
+        <ListTabs aria-label={t('Conversation filters')} className={cn('w-full gap-2 border-b-0', searchOpen && 'mt-2')}>
           <ListTab selected={activeTab==='discussion'} count={tabCounts?.discussion} onClick={()=>handleTabClick('discussion')}>{t('Diskusi')}</ListTab>
           <ListTab selected={activeTab==='working'} count={tabCounts?.working} onClick={()=>handleTabClick('working')}>{t('Dikerjakan')}</ListTab>
           <ListTab selected={activeTab==='done'} onClick={()=>handleTabClick('done')}>{t('Selesai')}</ListTab>

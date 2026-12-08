@@ -1917,8 +1917,8 @@ try{
     }
     const inboxList=page.locator('.inbox-list:visible').first()
     await inboxList.waitFor({state:'visible'})
-    const newMsgBtn=inboxList.locator('button[aria-label="Pesan baru"], button[aria-label="New message"]').first()
-    await newMsgBtn.waitFor({state:'visible'})
+    const searchToggleBtn=inboxList.locator('header button[aria-controls="inbox-search-toolbar"]').first()
+    await searchToggleBtn.waitFor({state:'visible'})
 
     // Condition 0: hidden when no active terminals exist
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
@@ -1926,7 +1926,7 @@ try{
     assert.equal(await inboxList.locator('[data-inbox-terminal-trigger]').count(),0,`Inbox header terminal icon must stay hidden when 0 terminals are active (${width}px)`)
     await page.screenshot({path:path.join(output,`inbox-terminal-0-${width}.png`)})
 
-    // Condition 1: single active terminal -> icon beside + without chevron or count badge; click opens terminal directly
+    // Condition 1: single active terminal -> icon beside Search toggle without chevron or count badge; click opens terminal directly
     activeTerminalSessionsFixture=[
       {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',source_room_id:'c-agent',room_name:'Penyederhanaan Timeline Task Chat',agent_name:'agent_cuan',status:'running',is_dedicated:false},
     ]
@@ -1935,15 +1935,15 @@ try{
     await termTrigger.waitFor({state:'visible',timeout:10000})
     assert.equal(await termTrigger.locator('[data-inbox-terminal-count]').count(),0,`Single active terminal must not show multi-count badge (${width}px)`)
     assert.equal(await termTrigger.locator('svg[class*="chevron"]').count(),0,`Inbox terminal icon must not include a chevron (${width}px)`)
-    const [termBox,plusBox,inboxHeaderBox]=await Promise.all([
+    const [termBox,searchBox,inboxHeaderBox]=await Promise.all([
       termTrigger.boundingBox(),
-      newMsgBtn.boundingBox(),
+      searchToggleBtn.boundingBox(),
       inboxList.locator('header[data-page-header]').first().boundingBox(),
     ])
-    assert.ok(termBox&&plusBox&&inboxHeaderBox,`Header controls must have bounding boxes (${width}px)`)
+    assert.ok(termBox&&searchBox&&inboxHeaderBox,`Header controls must have bounding boxes (${width}px)`)
     assert.ok(termBox.height>=44&&termBox.width>=44,`Terminal trigger must satisfy 44px touch target (${width}px)`)
-    assert.ok(termBox.x+termBox.width<=plusBox.x+1,`Terminal trigger (${termBox.x+termBox.width}) must sit beside + (${plusBox.x}) without overlap (${width}px)`)
-    assert.ok(termBox.x>=inboxHeaderBox.x&&plusBox.x+plusBox.width<=inboxHeaderBox.x+inboxHeaderBox.width+1,`Header actions must fit cleanly inside Inbox header (${width}px)`)
+    assert.ok(termBox.x+termBox.width<=searchBox.x+1,`Terminal trigger (${termBox.x+termBox.width}) must sit beside Search toggle (${searchBox.x}) without overlap (${width}px)`)
+    assert.ok(termBox.x>=inboxHeaderBox.x&&searchBox.x+searchBox.width<=inboxHeaderBox.x+inboxHeaderBox.width+1,`Header actions must fit cleanly inside Inbox header (${width}px)`)
     await page.screenshot({path:path.join(output,`inbox-terminal-1-${width}.png`)})
 
     await termTrigger.click()
@@ -1966,38 +1966,38 @@ try{
     await countBadge.waitFor({state:'visible',timeout:10000})
     assert.equal((await countBadge.innerText()).trim(),'3',`Count badge must show 3 active terminals (${width}px)`)
     assert.equal(await termTrigger.locator('svg[class*="chevron"]').count(),0,`Multi-terminal trigger must not include a chevron (${width}px)`)
-    const headerPlusBtn=inboxList.locator('header button[aria-label="New message"], header button[aria-label="Pesan baru"]').first()
+    const headerSearchBtn=inboxList.locator('header button[aria-controls="inbox-search-toolbar"]').first()
     const termRest=await termTrigger.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');const r=el.getBoundingClientRect();return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',x:r.x,width:r.width}})
-    if(await headerPlusBtn.count()>0){
-      const plusRest=await headerPlusBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');const r=el.getBoundingClientRect();return{bg:s.backgroundColor,color:s.color,text:el.innerText.trim(),strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',x:r.x,width:r.width}})
-      assert.equal(plusRest.text,'',`Header IconButton must stay icon-only without label (${width}px)`)
-      assert.equal(plusRest.bg,'rgba(0, 0, 0, 0)',`Header IconButton must have transparent background at rest (${width}px)`)
+    if(await headerSearchBtn.count()>0){
+      const searchRest=await headerSearchBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');const r=el.getBoundingClientRect();return{bg:s.backgroundColor,color:s.color,text:el.innerText.trim(),strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',x:r.x,width:r.width}})
+      assert.equal(searchRest.text,'',`Header IconButton must stay icon-only without label (${width}px)`)
+      assert.equal(searchRest.bg,'rgba(0, 0, 0, 0)',`Header IconButton must have transparent background at rest (${width}px)`)
       assert.equal(termRest.bg,'rgba(0, 0, 0, 0)',`Terminal IconButton must have transparent background at rest (${width}px)`)
-      await headerPlusBtn.hover()
+      await headerSearchBtn.hover()
       await page.waitForTimeout(180)
-      const plusHover=await headerPlusBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');const r=el.getBoundingClientRect();return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',x:r.x,width:r.width}})
-      const termDuringPlusHover=await termTrigger.evaluate(el=>{const r=el.getBoundingClientRect();return{x:r.x,width:r.width}})
-      assert.equal(plusHover.bg,'rgba(0, 0, 0, 0)',`Header IconButton must not show gray background on hover (${width}px)`)
-      assert.equal(plusHover.strokeWidth,plusRest.strokeWidth,`Header IconButton stroke-width must stay uniform on hover (${width}px: rest=${plusRest.strokeWidth}, hover=${plusHover.strokeWidth})`)
-      assert.equal(plusHover.x,plusRest.x,`Header IconButton must not shift horizontally on hover (${width}px)`)
-      assert.equal(plusHover.width,plusRest.width,`Header IconButton width must not change on hover (${width}px)`)
-      assert.equal(termDuringPlusHover.x,termRest.x,`Sibling terminal icon must not shift when + is hovered (${width}px)`)
+      const searchHover=await headerSearchBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');const r=el.getBoundingClientRect();return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',x:r.x,width:r.width}})
+      const termDuringSearchHover=await termTrigger.evaluate(el=>{const r=el.getBoundingClientRect();return{x:r.x,width:r.width}})
+      assert.equal(searchHover.bg,'rgba(0, 0, 0, 0)',`Header IconButton must not show gray background on hover (${width}px)`)
+      assert.equal(searchHover.strokeWidth,searchRest.strokeWidth,`Header IconButton stroke-width must stay uniform on hover (${width}px: rest=${searchRest.strokeWidth}, hover=${searchHover.strokeWidth})`)
+      assert.equal(searchHover.x,searchRest.x,`Header IconButton must not shift horizontally on hover (${width}px)`)
+      assert.equal(searchHover.width,searchRest.width,`Header IconButton width must not change on hover (${width}px)`)
+      assert.equal(termDuringSearchHover.x,termRest.x,`Sibling terminal icon must not shift when Search toggle is hovered (${width}px)`)
       if(width>=1200){
-        assert.notEqual(plusHover.color,plusRest.color,`Header IconButton contrast must increase on hover (${width}px)`)
+        assert.notEqual(searchHover.color,searchRest.color,`Header IconButton contrast must increase on hover (${width}px)`)
       }
       await inboxList.locator('header').screenshot({path:path.join(output,`inbox-header-hover-${width}.png`)})
       await page.mouse.move(0,0)
 
-      // Keyboard focus-visible: Tab from terminal trigger to + button
+      // Keyboard focus-visible: Tab from terminal trigger to Search toggle button
       await termTrigger.focus()
       await page.keyboard.press('Tab')
       await page.waitForTimeout(180)
-      const plusFocus=await headerPlusBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');return{isFocused:document.activeElement===el,focusVisible:el.matches(':focus-visible'),bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',boxShadow:s.boxShadow,outlineStyle:s.outlineStyle}})
-      assert.ok(plusFocus.isFocused&&plusFocus.focusVisible,`Tab must place keyboard focus-visible on header + IconButton (${width}px)`)
-      assert.equal(plusFocus.bg,'rgba(0, 0, 0, 0)',`Focused IconButton must not show gray background (${width}px)`)
-      assert.equal(plusFocus.strokeWidth,plusRest.strokeWidth,`Focused IconButton stroke-width must stay uniform (${width}px: rest=${plusRest.strokeWidth}, focus=${plusFocus.strokeWidth})`)
-      assert.notEqual(plusFocus.color,plusRest.color,`Focused IconButton contrast must increase (${width}px)`)
-      assert.ok(plusFocus.boxShadow!=='none'||plusFocus.outlineStyle!=='none',`Focused IconButton must display visible focus ring (${width}px)`)
+      const searchFocus=await headerSearchBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');return{isFocused:document.activeElement===el,focusVisible:el.matches(':focus-visible'),bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',boxShadow:s.boxShadow,outlineStyle:s.outlineStyle}})
+      assert.ok(searchFocus.isFocused&&searchFocus.focusVisible,`Tab must place keyboard focus-visible on header Search IconButton (${width}px)`)
+      assert.equal(searchFocus.bg,'rgba(0, 0, 0, 0)',`Focused IconButton must not show gray background (${width}px)`)
+      assert.equal(searchFocus.strokeWidth,searchRest.strokeWidth,`Focused IconButton stroke-width must stay uniform (${width}px: rest=${searchRest.strokeWidth}, focus=${searchFocus.strokeWidth})`)
+      assert.notEqual(searchFocus.color,searchRest.color,`Focused IconButton contrast must increase (${width}px)`)
+      assert.ok(searchFocus.boxShadow!=='none'||searchFocus.outlineStyle!=='none',`Focused IconButton must display visible focus ring (${width}px)`)
       await inboxList.locator('header').screenshot({path:path.join(output,`inbox-header-focus-${width}.png`)})
       await page.evaluate(()=>document.activeElement instanceof HTMLElement&&document.activeElement.blur())
 
@@ -2005,12 +2005,12 @@ try{
       await page.mouse.move(0,0)
       await page.waitForTimeout(250) // let the 150ms stroke transition settle back to rest
       await page.evaluate(()=>document.documentElement.classList.add('dark'))
-      const darkRest=await headerPlusBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:''}})
+      const darkRest=await headerSearchBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:''}})
       assert.equal(darkRest.bg,'rgba(0, 0, 0, 0)',`Dark mode IconButton must have transparent background at rest (${width}px)`)
       assert.ok(parseFloat(darkRest.strokeWidth)<2.6,`Dark mode IconButton stroke-width must stay at rest weight (${width}px: rest=${darkRest.strokeWidth})`)
-      await headerPlusBtn.hover()
+      await headerSearchBtn.hover()
       await page.waitForTimeout(250)
-      const darkHover=await headerPlusBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:''}})
+      const darkHover=await headerSearchBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:''}})
       assert.equal(darkHover.bg,'rgba(0, 0, 0, 0)',`Dark mode IconButton must not show gray background on hover (${width}px)`)
       assert.equal(darkHover.strokeWidth,darkRest.strokeWidth,`Dark mode IconButton stroke-width must stay uniform on hover (${width}px)`)
       if(width>=1200){

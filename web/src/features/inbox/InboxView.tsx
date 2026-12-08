@@ -3248,7 +3248,7 @@ export function InboxView({
           role="status"
           aria-live="polite"
           data-testid="system-update-toast"
-          className="fixed inset-x-4 top-14 md:inset-x-auto md:top-5 md:left-1/2 md:-translate-x-1/2 z-50 mx-auto max-w-md md:w-max flex items-center gap-2.5 pl-3.5 pr-2 py-2.5 rounded-2xl bg-popover/95 backdrop-blur border border-border/50 shadow-md text-xs text-popover-foreground transition-all animate-in fade-in slide-in-from-top-2"
+          className="fixed inset-x-4 bottom-20 md:bottom-auto md:inset-x-auto md:top-5 md:left-1/2 md:-translate-x-1/2 z-50 mx-auto max-w-md md:w-max flex items-center gap-2.5 pl-3.5 pr-2 py-2.5 rounded-2xl bg-popover/95 backdrop-blur border border-border/50 shadow-md text-xs text-popover-foreground transition-all animate-in fade-in slide-in-from-bottom-2 md:slide-in-from-top-2"
         >
           <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
           <span className="flex-1 font-normal text-foreground/90 leading-snug">
