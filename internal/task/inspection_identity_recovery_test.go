@@ -149,3 +149,117 @@ func TestInspectionIdentityCurrentOutcome(t *testing.T) {
 		t.Fatal("interruption was erased")
 	}
 }
+
+func TestReconcileInspectionIdentityRestoresOverwrittenCommitSHA(t *testing.T) {
+	ctx := context.Background()
+	store, item, source, intent, launch := nativeReleaseFixture(t)
+	svc := NewService(store, nil)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved, err := svc.SaveLaunch(ctx, launch)
+	must(err)
+	_, err = svc.ClaimLaunch(ctx, time.Now(), "dispatcher", saved.ID)
+	must(err)
+	att, err := svc.CreateAttempt(ctx, item.ID, "owner", CreateAttemptRequest{
+		RunnerID:              "native",
+		AgentName:             launch.AgentID,
+		RequestID:             launch.RequestID,
+		ExpectedPredecessorID: intent.SourceReviewAttemptID,
+	})
+	must(err)
+	time.Sleep(time.Millisecond)
+	now := time.Now().UTC()
+	started := att.CreatedAt
+	tick := now.Sub(started) / 10
+	finished := started.Add(8 * tick)
+	zero := 0
+	att.RunnerID = "native"
+	att.Status = AttemptStatusSucceeded
+	att.StartedAt = &started
+	att.FinishedAt = &finished
+	att.ExitCode = &zero
+	must(store.UpdateAttempt(ctx, att))
+	must(svc.FinishLaunch(ctx, saved.ID, "dispatcher", "stopped", finished, ""))
+	target := strings.Repeat("c", 40)
+	prep := NativeReleasePreparation{Version: 1, TaskID: item.ID, AttemptID: att.ID, SourceCommit: intent.SourceCommit, TargetCommit: target, InstructionsHash: intent.InstructionsHash, Repository: intent.Repository, TargetBranch: intent.TargetBranch, ManifestHash: intent.ManifestHash}
+	delivery := NativeReleaseDelivery{Version: 1, TaskID: item.ID, AttemptID: att.ID, SourceAttemptID: source.ID, SourceCommit: intent.SourceCommit, TargetCommit: target, InstructionsHash: intent.InstructionsHash, Repository: intent.Repository, TargetBranch: intent.TargetBranch, ManifestHash: intent.ManifestHash, ProcessStartedAt: started.Add(3 * tick), ProcessFinishedAt: started.Add(4 * tick)}
+	rawPrep, _ := json.Marshal(prep)
+	rawLive, _ := json.Marshal(DeploymentReceipt{Version: 1, TaskID: item.ID, AttemptID: att.ID, CommitSHA: target, ReleaseSHA: target, Environment: "production", Health: "healthy"})
+	rawDelivery, _ := json.Marshal(delivery)
+	for _, ev := range []*TaskActivity{
+		{ID: "native-release-preparation:" + att.ID, TaskID: item.ID, AttemptID: &att.ID, Author: "cuan-native-release", ActivityType: ActivityNativeReleasePreparation, Message: string(rawPrep), CreatedAt: started.Add(2 * tick)},
+		{ID: DeploymentReceiptID(item.ID, att.ID, target), TaskID: item.ID, AttemptID: &att.ID, Author: "cuan-deploy", ActivityType: "deployment_verified", Message: string(rawLive), CreatedAt: started.Add(6 * tick)},
+		{ID: "native-release-delivery:" + att.ID, TaskID: item.ID, AttemptID: &att.ID, Author: att.RunnerID, ActivityType: "native_release_delivery", Message: string(rawDelivery), CreatedAt: finished},
+	} {
+		must(store.CreateActivity(ctx, ev))
+	}
+
+	proof := LiveInspectionIntent{
+		Purpose:                 NativeReleaseInspection,
+		SourceVerifierAttemptID: intent.SourceReviewAttemptID,
+		SourceAttemptID:         att.ID,
+		SourceCommit:            intent.SourceCommit,
+		TargetCommit:            target,
+		Repository:              intent.Repository,
+		OwnerID:                 intent.OwnerID,
+		RoomID:                  intent.RoomID,
+		SourceRequestID:         intent.SourceRequestID,
+		InstructionsHash:        intent.InstructionsHash,
+		ObservedAt:              now,
+	}
+	rawProof, _ := json.Marshal(proof)
+	j := TaskLaunch{
+		TaskID:           item.ID,
+		ProjectID:        item.ProjectID,
+		RequestID:        proof.RequestID(item.ID),
+		OwnerID:          intent.OwnerID,
+		RoomID:           intent.RoomID,
+		SourceRequestID:  intent.SourceRequestID,
+		AgentID:          item.AssignedAgent,
+		InstructionsHash: intent.InstructionsHash,
+		Revision:         "Scope: read-only repository. Do not push. Do not deploy.\n" + LiveInspectionMarker + string(rawProof),
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
+	}
+	savedInsp, err := svc.SaveLaunch(ctx, j)
+	must(err)
+	_, err = svc.ClaimLaunch(ctx, time.Now(), "dispatcher", savedInsp.ID)
+	must(err)
+	verifier, err := svc.CreateAttempt(ctx, item.ID, intent.OwnerID, CreateAttemptRequest{
+		RunnerID:              "verifier",
+		AgentName:             item.AssignedAgent,
+		RequestID:             j.RequestID,
+		ExpectedPredecessorID: att.ID,
+	})
+	must(err)
+	vStart := verifier.CreatedAt
+	vFinish := vStart.Add(time.Millisecond)
+	verifier.Status = AttemptStatusSucceeded
+	verifier.StartedAt = &vStart
+	verifier.FinishedAt = &vFinish
+	verifier.ExitCode = &zero
+	must(store.UpdateAttempt(ctx, verifier))
+
+	must(svc.FinishLaunch(ctx, savedInsp.ID, "dispatcher", "stopped", vFinish, ""))
+	// Simulate autoApplyAndDeployTask overwriting CommitSHA & CompleteNote after
+	// NativeReleaseInspection already bound the immutable source commit.
+	overwrittenSHA := strings.Repeat("d", 40)
+	current := store.tasks[item.ID]
+	current.Status = TaskStatusBlocked
+	current.CommitSHA = overwrittenSHA
+	current.CompleteNote = "Perubahan telah berhasil diterapkan (Commit " + overwrittenSHA + ")."
+	must(store.UpdateTask(ctx, current))
+
+	changed, err := svc.ReconcileInspectionIdentity(ctx, item.ID)
+	if err != nil || !changed {
+		t.Fatalf("expected overwritten CommitSHA to be restored, changed=%v err=%v", changed, err)
+	}
+	if store.tasks[item.ID].CommitSHA != intent.SourceCommit {
+		t.Fatalf("expected CommitSHA %s, got %s", intent.SourceCommit, store.tasks[item.ID].CommitSHA)
+	}
+}

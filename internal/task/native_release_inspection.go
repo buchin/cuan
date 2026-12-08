@@ -59,11 +59,12 @@ func validateNativeReleaseInspectionSource(ctx context.Context, store Store, t *
 	return nil
 }
 
-// A stale target or authenticated incomplete native check permits one new
-// read-only observation. It grants no acceptance credit or publication authority.
+// A stale target, stale succeeded receipt, or authenticated incomplete native
+// check permits one new read-only observation. It grants no acceptance credit
+// or publication authority.
 func validateNativeInspectionVerifierRecovery(ctx context.Context, store Store, t *Task, proof *LiveInspectionIntent) error {
 	a, err := store.GetAttempt(ctx, proof.VerifierRecoveryAttemptID)
-	if err != nil || a == nil || a.TaskID != t.ID || a.Status != AttemptStatusFailed || a.ExitCode == nil || a.RunnerID == "" || a.StartedAt == nil || a.FinishedAt == nil || a.FinishedAt.Before(*a.StartedAt) || a.CancelRequested || a.CanceledAt != nil || proof.ObservedAt.Before(*a.FinishedAt) || !fullObjectID(proof.TargetCommit) {
+	if err != nil || a == nil || a.TaskID != t.ID || a.ExitCode == nil || a.RunnerID == "" || a.StartedAt == nil || a.FinishedAt == nil || a.FinishedAt.Before(*a.StartedAt) || a.CancelRequested || a.CanceledAt != nil || proof.ObservedAt.Before(*a.FinishedAt) || !fullObjectID(proof.TargetCommit) {
 		return ErrInvalidTaskInput
 	}
 	previous, err := LiveInspectionForAttempt(ctx, store, t, a.ID)
@@ -74,8 +75,10 @@ func validateNativeInspectionVerifierRecovery(ctx context.Context, store Store, 
 	if err != nil {
 		return err
 	}
-	infrastructure := InspectionInfrastructureFailure(a, events)
-	if !infrastructure && (*a.ExitCode != 1 || a.ErrorMessage != StaleInspectionReleaseMessage || previous.TargetCommit == proof.TargetCommit) {
+	infrastructure := a.Status == AttemptStatusFailed && InspectionInfrastructureFailure(a, events)
+	staleSucceeded := a.Status == AttemptStatusSucceeded && *a.ExitCode == 0 && a.ErrorMessage == "" && previous.TargetCommit != proof.TargetCommit
+	staleClaim := a.Status == AttemptStatusFailed && *a.ExitCode == 1 && a.ErrorMessage == StaleInspectionReleaseMessage && previous.TargetCommit != proof.TargetCommit
+	if !infrastructure && !staleSucceeded && !staleClaim {
 		return ErrInvalidTaskInput
 	}
 	expected := *proof
@@ -88,6 +91,20 @@ func validateNativeInspectionVerifierRecovery(ctx context.Context, store Store, 
 	}
 	if infrastructure {
 		return nil
+	}
+	if staleSucceeded {
+		// A succeeded inspection that was superseded by a newer release must
+		// carry its own live-result receipt for the older target commit.
+		for _, event := range events {
+			if event == nil || event.ID != "live-result:"+a.ID || event.TaskID != t.ID || event.AttemptID == nil || *event.AttemptID != a.ID || event.ActivityType != ActivityLiveInspection || event.Author != a.RunnerID {
+				continue
+			}
+			var receipt LiveInspectionReceipt
+			if json.Unmarshal([]byte(event.Message), &receipt) == nil && receipt.TargetCommit == previous.TargetCommit {
+				return nil
+			}
+		}
+		return ErrInvalidTaskInput
 	}
 	for _, event := range events {
 		if event == nil || event.TaskID != t.ID || event.AttemptID == nil || *event.AttemptID != a.ID {

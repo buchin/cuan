@@ -549,6 +549,68 @@ func TestReconcileStaleQueuedTerminalTasks(t *testing.T) {
 	}
 }
 
+// An interactive terminal task that reached 'doing' and then lost its execution
+// was never reaped: the zombie heal excludes terminal titles and the stale
+// terminal rule only covered queued/blocked/backlog. Four such rows sat in
+// 'doing' for 8 to 187 hours in production with no running attempt and no active
+// launch. Reap the orphan, but never a session that is still alive.
+func TestReconcileOrphanedDoingTerminalTask(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		running     bool
+		wantStatus  string
+		description string
+	}{
+		{"orphan doing is reaped", false, "cancelled", "abandoned session left in doing"},
+		{"live session is preserved", true, TaskStatusDoing, "attempt still running"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := NewMemoryStore()
+			svc := NewService(store, nil)
+			now := time.Now().UTC()
+
+			created, err := svc.CreateTask(ctx, "user", CreateTaskRequest{
+				Title:        "Terminal · cuan",
+				ProjectIDs:   []string{"p_terminal"},
+				Instructions: "Interactive terminal session",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			doing := TaskStatusDoing
+			if _, err = svc.UpdateTask(ctx, created.ID, "user", UpdateTaskRequest{Status: &doing}); err != nil {
+				t.Fatal(err)
+			}
+			attemptStatus := AttemptStatusInterrupted
+			if tc.running {
+				attemptStatus = AttemptStatusRunning
+			}
+			if err = store.CreateAttempt(ctx, &TaskAttempt{ID: "att-" + tc.name, TaskID: created.ID, Status: attemptStatus, CreatedAt: now.Add(-3 * time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+
+			store.mu.Lock()
+			if tk := store.tasks[created.ID]; tk != nil {
+				tk.CreatedAt = now.Add(-3 * time.Hour)
+				tk.UpdatedAt = now.Add(-3 * time.Hour)
+			}
+			store.mu.Unlock()
+
+			if err := svc.ReconcileOrphanLaunches(ctx, now); err != nil {
+				t.Fatalf("ReconcileOrphanLaunches failed: %v", err)
+			}
+			after, err := svc.GetTaskDetail(ctx, created.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Status != tc.wantStatus {
+				t.Fatalf("%s: expected status %q, got %q", tc.description, tc.wantStatus, after.Status)
+			}
+		})
+	}
+}
+
 func TestBlockedTerminalTaskAutoCancelled(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryStore()

@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -456,4 +458,294 @@ func TestReadOnlySnapshotPreparationFaultsDoNotConsumeRevisionBudget(t *testing.
 	if !task.ReadOnlyScopeStoppedVerification(detail.Attempts[0]) {
 		t.Fatal("a snapshot preparation fault must be recognised as a read-only workspace fault")
 	}
+}
+
+func TestReleaseSweepRecoversExhaustedAndValidationFailedTasksOncePerRelease(t *testing.T) {
+	t.Run("exhausted verifier startup failure retries once per release", func(t *testing.T) {
+		s, _, _, _, _, _, _ := setupFailoverFixture(t)
+		ctx := context.Background()
+		relA := strings.Repeat("a", 40)
+		relB := strings.Repeat("b", 40)
+		s.cfg.CommitSHA = relA
+
+		ownerID, err := s.authSvc.OwnerID(ctx)
+		if err != nil || ownerID == "" {
+			t.Fatalf("owner unavailable: %v", err)
+		}
+		roomID := "88888888-8888-4888-8888-888888888881"
+		if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "default", Title: "Release retry room"}); err != nil {
+			t.Fatalf("create room: %v", err)
+		}
+		originMsgID := db.GenerateUUID()
+		created, err := s.taskSvc.CreateTask(ctx, ownerID, task.CreateTaskRequest{
+			ProjectID:       "default",
+			Title:           "Python verifier fix",
+			SourceRoomID:    roomID,
+			SourceMessageID: originMsgID,
+			Instructions:    "Cuan managed delegation v1.\nRun python tests and report.",
+		})
+		if err != nil {
+			t.Fatalf("create task: %v", err)
+		}
+		att, err := s.taskSvc.CreateAttempt(ctx, created.ID, ownerID, task.CreateAttemptRequest{RunnerID: "runner"})
+		if err != nil {
+			t.Fatalf("create attempt: %v", err)
+		}
+		neg := -1
+		if _, err := s.taskSvc.UpdateAttemptStatus(ctx, att.ID, "runner", task.UpdateAttemptRequest{
+			Status:       task.AttemptStatusFailed,
+			ExitCode:     &neg,
+			ErrorMessage: "Project verifier could not start",
+		}); err != nil {
+			t.Fatalf("update attempt: %v", err)
+		}
+		blocked := task.TaskStatusBlocked
+		if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{Status: &blocked}); err != nil {
+			t.Fatalf("block task: %v", err)
+		}
+		d, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("detail: %v", err)
+		}
+		// Seed a prior-release completed review request & assessment + exhausted marker so
+		// plain queueInboxTaskReview sees a current completed verdict and stays quiet.
+		repo := s.projectStudioRepo.(db.InboxRequestRepository)
+		if _, _, err := repo.AcceptInboxRequest(ctx, db.InboxRequest{
+			OwnerID:   ownerID,
+			AgentID:   db.AgentIDCuan,
+			RoomID:    roomID,
+			RequestID: "origin-req-exhausted",
+			MessageID: originMsgID,
+			ReplyID:   "origin-reply-exhausted",
+			State:     "completed",
+		}, &db.ProjectMessage{
+			ID:         originMsgID,
+			RoomID:     roomID,
+			AuthorType: "user",
+			AuthorID:   ownerID,
+			Content:    "Run python tests",
+		}); err != nil {
+			t.Fatalf("seed origin request: %v", err)
+		}
+		baseKey := "task-review:" + att.ID
+		oldReqID := delegationMessageID(baseKey)
+		oldMsg := &db.ProjectMessage{
+			ID:         delegationMessageID(baseKey + ":input"),
+			RoomID:     roomID,
+			AuthorType: "system",
+			AuthorID:   "cuan_work_review",
+			AuthorName: "Cuan",
+			Content:    "Review for /tasks/" + d.ID + "\n\nReview evidence digest: " + inboxReviewEvidenceDigest(d) + "\n" + inboxReviewPolicyBundleMarker(),
+		}
+		if _, _, err := repo.AcceptInboxRequest(ctx, db.InboxRequest{
+			OwnerID:     ownerID,
+			RoomID:      roomID,
+			RequestID:   oldReqID,
+			MessageID:   oldMsg.ID,
+			ReplyID:     delegationMessageID(baseKey + ":reply"),
+			State:       "completed",
+		}, oldMsg); err != nil {
+			t.Fatalf("seed completed review request: %v", err)
+		}
+		assessmentRaw, _ := json.Marshal(map[string]any{
+			"request_id":        oldReqID,
+			"instructions_hash": task.LaunchInstructionsHash(d.Instructions),
+			"evidence_digest":   inboxReviewEvidenceDigest(d),
+			"assessment": map[string]any{
+				"decision":       "revise",
+				"manager_action": "continue",
+				"remaining_work": "verification",
+				"revision":       "Retry verification",
+			},
+		})
+		for _, act := range []*task.TaskActivity{
+			{
+				ID:           "coord-old-rev",
+				TaskID:       d.ID,
+				AttemptID:    &att.ID,
+				ActivityType: "coordinator_review_assessment",
+				Author:       "coordinator",
+				Message:      string(assessmentRaw),
+				CreatedAt:    time.Now().UTC(),
+			},
+			{
+				ID:           assessmentExhaustedEventID(d.ID, att.ID),
+				TaskID:       d.ID,
+				AttemptID:    &att.ID,
+				ActivityType: assessmentExhaustedActivity,
+				Author:       "coordinator",
+				NewStatus:    "exhausted",
+				Message:      "parked on old release",
+				CreatedAt:    time.Now().UTC(),
+			},
+		} {
+			if err := s.taskSvc.Store().CreateActivity(ctx, act); err != nil {
+				t.Fatalf("seed activity: %v", err)
+			}
+		}
+
+		// Plain review queueing without release context must stay paused.
+		dFresh, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("refresh detail: %v", err)
+		}
+		if s.queueInboxTaskReview(ctx, dFresh) {
+			t.Fatal("expected plain queueInboxTaskReview to stay quiet when verdict is exhausted")
+		}
+
+		// Watchdog release sweep on relA queues one review & unlocks blocker bypass once.
+		s.sweepReleaseReEvaluations(ctx)
+		reqs, err := repo.ListInboxRequests(ctx, roomID)
+		if err != nil {
+			t.Fatalf("list requests: %v", err)
+		}
+		if len(reqs) != 3 {
+			t.Fatalf("expected 1 new release-driven review request on relA (total 3), got %d", len(reqs))
+		}
+		dAfterA, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("detail after relA: %v", err)
+		}
+		if hasReleaseReEvaluationSinceAttempt(dAfterA, relA, dAfterA.LatestAttempt) {
+			t.Fatal("must not bypass identicalBlocker before fresh post-release assessment arrives")
+		}
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+			ID:           "coord-fresh-relA",
+			TaskID:       d.ID,
+			AttemptID:    &att.ID,
+			ActivityType: reviewAssessmentActivity,
+			Author:       "coordinator",
+			Message:      "{}",
+			CreatedAt:    time.Now().UTC().Add(time.Second),
+		}); err != nil {
+			t.Fatalf("seed fresh assessment: %v", err)
+		}
+		dAfterA, err = s.taskSvc.GetTaskDetail(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("detail after fresh assessment: %v", err)
+		}
+		if !hasReleaseReEvaluationSinceAttempt(dAfterA, relA, dAfterA.LatestAttempt) {
+			t.Fatal("expected hasReleaseReEvaluationSinceAttempt=true after relA verification sweep and fresh assessment")
+		}
+		// Second sweep on relA must do nothing.
+		s.sweepReleaseReEvaluations(ctx)
+		reqs, _ = repo.ListInboxRequests(ctx, roomID)
+		if len(reqs) != 3 {
+			t.Fatalf("second sweep on relA must not queue another review, got %d", len(reqs))
+		}
+		// New release relB queues one more review.
+		s.cfg.CommitSHA = relB
+		s.sweepReleaseReEvaluations(ctx)
+		reqs, _ = repo.ListInboxRequests(ctx, roomID)
+		if len(reqs) != 4 {
+			t.Fatalf("expected 4th review request on relB, got %d", len(reqs))
+		}
+	})
+
+	t.Run("validation-failed live inspection checks retry once per release", func(t *testing.T) {
+		s, _, _, _, _, _, _ := setupFailoverFixture(t)
+		ctx := context.Background()
+		relA := strings.Repeat("c", 40)
+		relB := strings.Repeat("d", 40)
+		s.cfg.CommitSHA = relA
+
+		ownerID, err := s.authSvc.OwnerID(ctx)
+		if err != nil || ownerID == "" {
+			t.Fatalf("owner unavailable: %v", err)
+		}
+		roomID := "88888888-8888-4888-8888-888888888882"
+		if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "default", Title: "Validation retry room"}); err != nil {
+			t.Fatalf("create room: %v", err)
+		}
+		originMsgID := db.GenerateUUID()
+		created, err := s.taskSvc.CreateTask(ctx, ownerID, task.CreateTaskRequest{
+			ProjectID:       "default",
+			Title:           "Live check failure",
+			SourceRoomID:    roomID,
+			SourceMessageID: originMsgID,
+			Instructions:    "Cuan managed delegation v1.\nVerify deployed UI and test suite.",
+		})
+		if err != nil {
+			t.Fatalf("create task: %v", err)
+		}
+		att, err := s.taskSvc.CreateAttempt(ctx, created.ID, ownerID, task.CreateAttemptRequest{RunnerID: "runner"})
+		if err != nil {
+			t.Fatalf("create attempt: %v", err)
+		}
+		zero := 0
+		if _, err := s.taskSvc.UpdateAttemptStatus(ctx, att.ID, "runner", task.UpdateAttemptRequest{
+			Status:       task.AttemptStatusFailed,
+			ExitCode:     &zero,
+			ErrorMessage: "Live result inspection project checks did not pass",
+		}); err != nil {
+			t.Fatalf("update attempt: %v", err)
+		}
+		blocked := task.TaskStatusBlocked
+		if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "runner", task.UpdateTaskRequest{Status: &blocked}); err != nil {
+			t.Fatalf("block task: %v", err)
+		}
+		d, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("detail: %v", err)
+		}
+		repo := s.projectStudioRepo.(db.InboxRequestRepository)
+		if _, _, err := repo.AcceptInboxRequest(ctx, db.InboxRequest{
+			OwnerID:   ownerID,
+			AgentID:   db.AgentIDCuan,
+			RoomID:    roomID,
+			RequestID: "origin-req-validation",
+			MessageID: originMsgID,
+			ReplyID:   "origin-reply-validation",
+			State:     "completed",
+		}, &db.ProjectMessage{
+			ID:         originMsgID,
+			RoomID:     roomID,
+			AuthorType: "user",
+			AuthorID:   ownerID,
+			Content:    "Verify deployed UI and test suite",
+		}); err != nil {
+			t.Fatalf("seed origin request: %v", err)
+		}
+		// Seed baseKey, :reconcile:<digest>, and :retry in failed state from validation bug.
+		baseKey := "task-review:" + d.LatestAttempt.ID
+		evalKey := baseKey + ":reconcile:" + inboxReviewEvidenceDigest(d)
+		for _, key := range []string{baseKey, evalKey, evalKey + ":retry"} {
+			reqID := delegationMessageID(key)
+			msg := &db.ProjectMessage{ID: delegationMessageID(key + ":input"), RoomID: roomID, AuthorType: "system", AuthorID: "cuan_work_review", AuthorName: "Cuan", Content: "Review for /tasks/" + d.ID + "\n" + inboxReviewPolicyBundleMarker()}
+			q := db.InboxRequest{OwnerID: ownerID, RoomID: roomID, RequestID: reqID, MessageID: msg.ID, ReplyID: delegationMessageID(key + ":reply"), State: "failed", SafeError: "The task review response could not be validated. Saved evidence remains unaccepted."}
+			if _, _, err := repo.AcceptInboxRequest(ctx, q, msg); err != nil {
+				t.Fatalf("seed request %s: %v", key, err)
+			}
+		}
+
+		// Plain queueInboxTaskReview cannot proceed past exhausted :retry without release context.
+		if s.queueInboxTaskReview(ctx, d) {
+			t.Fatal("plain queueInboxTaskReview should stay stopped at failed :retry")
+		}
+		// Release sweep on relA advances once to :release:<relA>.
+		s.sweepReleaseReEvaluations(ctx)
+		reqs, err := repo.ListInboxRequests(ctx, roomID)
+		if err != nil {
+			t.Fatalf("list requests: %v", err)
+		}
+		if len(reqs) != 5 {
+			t.Fatalf("expected 5 requests after relA sweep (4 old + 1 relA), got %d", len(reqs))
+		}
+		// Repeated sweep on relA does nothing.
+		s.sweepReleaseReEvaluations(ctx)
+		reqs, _ = repo.ListInboxRequests(ctx, roomID)
+		if len(reqs) != 5 {
+			t.Fatalf("expected still 5 requests on repeated relA sweep, got %d", len(reqs))
+		}
+		// Moving to relB queues once more.
+		s.cfg.CommitSHA = relB
+		s.sweepReleaseReEvaluations(ctx)
+		reqs, _ = repo.ListInboxRequests(ctx, roomID)
+		if len(reqs) != 6 {
+			t.Fatalf("expected 6th request after relB sweep, got %d", len(reqs))
+		}
+		if resolved := s.inboxReviewedTask(ctx, reqs[len(reqs)-1]); resolved == nil || resolved.ID != created.ID {
+			t.Fatalf("expected inboxReviewedTask to resolve release-scoped review request %s -> task %s, got %v", reqs[len(reqs)-1].RequestID, created.ID, resolved)
+		}
+	})
 }

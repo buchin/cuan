@@ -242,9 +242,33 @@ func (s *DBStore) ReconcileOrphanLaunches(ctx context.Context, now time.Time) er
 	`, now, zombieCutoff); err != nil {
 		return err
 	}
-	// 3. Auto-cancel abandoned interactive terminal tasks queued or blocked for > 5 minutes
+	// 3. Auto-cancel abandoned interactive terminal tasks.
+	//
+	// An interactive terminal task is abandoned once its session is gone: the
+	// user closed the tab, the PTY died, or the process was interrupted. Rules 2b
+	// and this one each excluded it for good reasons — 2b must not "heal" a
+	// terminal task into review/blocked because its completion is the session
+	// ending, not a report — but together they left a hole: a terminal task that
+	// had reached 'doing' and then lost its execution was never reaped. Four such
+	// rows sat in 'doing' for 8 to 187 hours with no running attempt and no active
+	// launch, and because they also hold the code lane check's attention they
+	// distort queue accounting.
+	//
+	// The guard is decisive: a terminal task is reaped only when nothing can
+	// still be running it. A task whose attempt is genuinely alive keeps its
+	// status; a blank 'updated_at' can never satisfy the cutoff.
 	staleCutoff := now.Add(-5 * time.Minute)
-	if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET status = 'cancelled', updated_at = $1 WHERE status IN ('queued', 'blocked', 'backlog') AND title LIKE 'Terminal · %' AND updated_at < $2`, now, staleCutoff); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE tasks t SET status = 'cancelled', updated_at = $1
+		WHERE t.title LIKE 'Terminal · %'
+		  AND (
+			t.status IN ('queued', 'blocked', 'backlog')
+			OR (
+				t.status IN ('doing', 'working')
+				AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.task_id = t.id AND a.status IN ('queued', 'running'))
+				AND NOT EXISTS (SELECT 1 FROM task_launches l WHERE l.task_id = t.id AND l.state IN ('queued', 'claimed', 'started') AND (l.lease_until IS NULL OR l.lease_until > $1))
+			)
+		  )
+		  AND LEAST(COALESCE(t.updated_at, t.created_at), t.created_at) < $2`, now, staleCutoff); err != nil {
 		return err
 	}
 	// 4. Mark launches for cancelled tasks as stopped

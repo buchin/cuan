@@ -402,17 +402,21 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 
 		// 1. Autonomous publication reconciliation:
 		// When code is verified but uncontained in running release on an auto_deploy project,
-		// trigger auto-deploy autonomously.
-		if latestAssessment != nil &&
-			(latestAssessment.RemainingWork == "publication" || latestAssessment.RemainingWork == "none" || strings.HasPrefix(latestAssessment.Revision, "Native publication reconciliation:")) &&
-			(latestAssessment.SourceReview == "pass" || latestAssessment.Decision == "pass" || strings.HasPrefix(latestAssessment.Revision, "Native publication reconciliation:")) &&
+		// trigger auto-deploy autonomously. Never hijack an already-published native release
+		// or live-inspection stage using an older attempt's publication assessment.
+		if currentAssessment, hasCurrent := reviewAssessment(detail, ""); hasCurrent &&
+			detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusSucceeded &&
+			(currentAssessment.RemainingWork == "publication" || currentAssessment.RemainingWork == "none" || strings.HasPrefix(currentAssessment.Revision, "Native publication reconciliation:")) &&
+			(currentAssessment.SourceReview == "pass" || currentAssessment.Decision == "pass" || strings.HasPrefix(currentAssessment.Revision, "Native publication reconciliation:")) &&
 			!strings.Contains(detail.CompleteNote, "⚠️ Auto-apply tidak dapat menggabungkan perubahan secara otomatis") &&
 			s.projectSvc != nil && detail.ProjectID != "" {
-			if proj, err := s.projectSvc.Get(ctx, detail.ProjectID); err == nil && proj != nil {
-				if project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
-					if s.autoApplyAndDeployTask(ctx, detail.ID, detail.ProjectID) {
-						log.Printf("[Watchdog AI Orchestrator] Autonomously triggered auto-deploy for verified publication task %s", detail.ID)
-						continue
+			if obs := s.inboxReviewPublication(ctx, detail); obs == nil || !obs.Verified {
+				if proj, err := s.projectSvc.Get(ctx, detail.ProjectID); err == nil && proj != nil {
+					if project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+						if s.autoApplyAndDeployTask(ctx, detail.ID, detail.ProjectID) {
+							log.Printf("[Watchdog AI Orchestrator] Autonomously triggered auto-deploy for verified publication task %s", detail.ID)
+							continue
+						}
 					}
 				}
 			}
@@ -509,7 +513,8 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				}
 			}
 		}
-		if !policyConflict && (!identicalBlocker || retryAutoDeployScript) && latestAssessment != nil && (attemptCount < 3 || retryAutoDeployScript) &&
+		retryReleaseVerification := hasReleaseReEvaluationSinceAttempt(detail, s.activePlatformRelease(), detail.LatestAttempt)
+		if !policyConflict && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && latestAssessment != nil && (attemptCount < 3 || retryAutoDeployScript) &&
 			latestAssessment.RemainingWork != "external" &&
 			(!strings.HasPrefix(latestAssessment.Revision, "Native publication reconciliation:") || retryAutoDeployScript) &&
 			(latestAssessment.ManagerAction == "continue" || latestAssessment.ManagerAction == "replan") &&
@@ -1143,6 +1148,15 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 
 		// 1. Code tasks: Check if result commit, applied commit, or handoff commit is verified in live release
 		if detail.ExecutionCategory == "" || detail.ExecutionCategory == task.ExecutionCategoryCode {
+			// Never autonomously mark a code task done while its latest attempt
+			// failed or its latest review assessment explicitly asked for
+			// non-publication revision (e.g. failed live-inspection project checks).
+			if detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed {
+				continue
+			}
+			if latest, ok := reviewAssessment(detail, ""); ok && (latest.Decision == "revise" || latest.Decision == "blocked") && latest.RemainingWork != "" && latest.RemainingWork != "publication" {
+				continue
+			}
 			handoffCommit := extractNativeReleaseHandoffCommit(detail.Activities)
 			obs := s.inboxReviewPublication(ctx, detail)
 			// A code task on a publish-capable auto-deploy project is only "done"

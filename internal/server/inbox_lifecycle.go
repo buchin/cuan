@@ -460,7 +460,11 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							}
 							if snapshot := prompt; snapshotReview {
 								inferenceCtx = context.WithValue(ctx, inboxTaskReviewKey{}, true)
-								if isCustomerReplyDelivery(q, s.inboxReviewedTask(ctx, q)) {
+								reviewedTask := s.inboxReviewedTask(ctx, q)
+								if reviewedTask != nil {
+									inferenceCtx = context.WithValue(inferenceCtx, inboxTaskReviewDetailKey{}, reviewedTask)
+								}
+								if isCustomerReplyDelivery(q, reviewedTask) {
 									inferenceCtx = context.WithValue(inferenceCtx, inboxCustomerReplyKey{}, true)
 								}
 								snapshotReview = true

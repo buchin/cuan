@@ -123,6 +123,32 @@ func matchInboxRequestIDOrRetry(actual string, targets ...string) bool {
 	return false
 }
 
+func (s *Server) inboxTaskReleaseCandidates(d *task.TaskDetailResponse) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(rel string) {
+		rel = strings.TrimSpace(rel)
+		if rel == "" || seen[rel] {
+			return
+		}
+		seen[rel] = true
+		out = append(out, rel)
+	}
+	add(s.activePlatformRelease())
+	if d != nil {
+		for _, event := range d.Activities {
+			if event == nil || event.ActivityType != releaseReEvaluationActivity {
+				continue
+			}
+			var receipt recoveryReceipt
+			if json.Unmarshal([]byte(event.Message), &receipt) == nil {
+				add(receipt.Release)
+			}
+		}
+	}
+	return out
+}
+
 // Bind every decision to a current application-generated review and its actual
 // attempt. Model text never supplies task IDs, project IDs or authorization.
 func (s *Server) inboxReviewedTask(ctx context.Context, q db.InboxRequest) *task.TaskDetailResponse {
@@ -155,6 +181,7 @@ func (s *Server) inboxReviewedTask(ctx context.Context, q db.InboxRequest) *task
 			":retry:resume:retry:resume:retry",
 			":resume:retry:resume:retry:resume",
 		}
+		releases := s.inboxTaskReleaseCandidates(d)
 		for _, digest := range inboxReviewEvidenceDigests(d) {
 			baseSuffixes := []string{
 				":policy:" + inboxReviewPolicyBundleID() + ":" + digest,
@@ -201,6 +228,12 @@ func (s *Server) inboxReviewedTask(ctx context.Context, q db.InboxRequest) *task
 				":publication-assessment:" + digest + ":retry",
 				":operational-assessment:" + digest,
 				":operational-assessment:" + digest + ":retry",
+			}
+			for _, rel := range releases {
+				baseSuffixes = append(baseSuffixes,
+					":release:"+rel+":"+digest,
+					":release:"+rel+":"+digest+":retry",
+				)
 			}
 			evalSuffixes := []string{
 				"",
@@ -370,6 +403,22 @@ func stripReviewJSONFences(raw string) (string, bool) {
 }
 
 func parseInboxReviewEvaluation(raw string) (inboxReviewEvaluation, error) {
+	return parseInboxReviewEvaluationFor(nil, raw)
+}
+
+// parseInboxReviewEvaluationFor validates a review against the task's actual
+// native-check state.
+//
+// A reviewer that saw a verified source and failing native checks answers
+// "source_review: pass, decision: revise". That combination is honest but
+// self-contradictory to the contract, which reserves a non-pass decision under a
+// passed source for pending publication. The pipeline already knows the correct
+// interpretation (the source verdict must drop to not_checked) and applies it
+// later — but validation ran first and discarded the whole review, so three
+// consecutive attempts on msg_c7809d93 failed with
+// "source pass with unfinished outcome requires publication classification"
+// instead of acting on real evidence. Normalize before validating.
+func parseInboxReviewEvaluationFor(d *task.TaskDetailResponse, raw string) (inboxReviewEvaluation, error) {
 	bad := errors.New("invalid task review decision")
 	var result inboxReviewEvaluation
 	var ok bool
@@ -461,6 +510,7 @@ func parseInboxReviewEvaluation(raw string) (inboxReviewEvaluation, error) {
 	if result.SourceReview != "" && result.SourceReview != "not_checked" && result.SourceReview != "pass" && result.SourceReview != "revise" {
 		return result, bad
 	}
+	result = normalizeNativeCheckSourceVerdict(d, result)
 	if result.SourceReview == "pass" && result.Decision != "pass" && result.RemainingWork != "publication" {
 		return result, bad
 	}
@@ -631,7 +681,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			return "Pesan terbaru sedang diselaraskan dengan hasil pekerjaan sebelum review diterapkan."
 		}
 	}
-	decision, err := parseInboxReviewEvaluation(raw)
+	decision, err := parseInboxReviewEvaluationFor(d, raw)
 	structuredValid := err == nil
 	if isCustomerReplyDelivery(q, d) {
 		if err != nil {
@@ -903,6 +953,11 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			}
 			if outcome, scheduled := s.startVerificationFollowup(ctx, q, d, decision); scheduled {
 				return outcome
+			}
+			if reqRepo, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
+				if requests, rErr := reqRepo.ListInboxRequests(ctx, d.SourceRoomID); rErr == nil && s.recoverNativeReleaseVerification(ctx, d, requests) {
+					return "Cuan menjadwalkan pemeriksaan ulang pada rilis berjalan.\n\n[View work](/tasks/" + d.ID + ")"
+				}
 			}
 			review := task.TaskStatusBlocked
 			_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &review})
