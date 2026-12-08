@@ -3,8 +3,15 @@
 set -euo pipefail
 repository_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-if [ -z "${CUAN_BROWSER_MODULE:-}" ] && [ -d "/home/ubuntu/.local/lib/node_modules/playwright" ]; then
-  export CUAN_BROWSER_MODULE="/home/ubuntu/.local/lib/node_modules/playwright"
+if [ -z "${CUAN_BROWSER_MODULE:-}" ]; then
+  if [ -d "/home/ubuntu/.local/lib/node_modules/playwright" ]; then
+    export CUAN_BROWSER_MODULE="/home/ubuntu/.local/lib/node_modules/playwright"
+  elif [ -d "/home/ubuntu/.local/node_modules/playwright" ]; then
+    export CUAN_BROWSER_MODULE="/home/ubuntu/.local/node_modules/playwright"
+  fi
+fi
+if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ] && [ -d "/home/ubuntu/.cache/ms-playwright" ]; then
+  export PLAYWRIGHT_BROWSERS_PATH="/home/ubuntu/.cache/ms-playwright"
 fi
 
 # Optional area selection for manual runs. The runner selects the area itself
