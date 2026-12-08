@@ -2,6 +2,7 @@ package executionpolicy
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -283,6 +284,28 @@ func TestStructuredPublicationContractOverridesTextHeuristics(t *testing.T) {
 	gotPO := FromInstructions(pushOnly)
 	if gotPO.ReadOnlyRepository || gotPO.DenyPush || !gotPO.DenyDeploy {
 		t.Fatalf("allow_push=true allow_deploy=false failed: %+v", gotPO)
+	}
+}
+
+func TestUpsertContractUpdatesOrInsertsManagedContract(t *testing.T) {
+	initial := "Cuan managed delegation v1.\nApproved scope digest: abc123\n" +
+		FormatContract(false, false, false) +
+		"\nFix Inbox search toggle\n\nProject guidance snapshot:\n```cuan-project-context\nauto_deploy=true\n```"
+	updated := UpsertContract(initial, true, true, false)
+	if !strings.Contains(updated, "Approved scope digest: abc123\n") {
+		t.Fatalf("lost scope digest: %s", updated)
+	}
+	if strings.Contains(updated, "allow_push=false") || strings.Contains(updated, "allow_deploy=false") {
+		t.Fatalf("old contract remained: %s", updated)
+	}
+	if got := FromInstructions(updated); got.DenyPush || got.DenyDeploy || got.ReadOnlyRepository {
+		t.Fatalf("expected updated policy to allow push and deploy, got %+v", got)
+	}
+
+	withoutContract := "Cuan managed delegation v1.\nApproved scope digest: abc123\nFix Inbox search toggle"
+	inserted := UpsertContract(withoutContract, true, true, false)
+	if got := FromInstructions(inserted); got.DenyPush || got.DenyDeploy || got.ReadOnlyRepository {
+		t.Fatalf("expected inserted policy to allow push and deploy, got %+v", got)
 	}
 }
 

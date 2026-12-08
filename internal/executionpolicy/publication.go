@@ -3,6 +3,7 @@ package executionpolicy
 import (
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 // PublicationPolicy can only restrict project defaults, never grant publication
@@ -80,6 +81,31 @@ func FormatContract(allowPush, allowDeploy, readOnly bool) string {
 		allowPush, allowDeploy = false, false
 	}
 	return fmt.Sprintf("Publication policy contract: allow_push=%t allow_deploy=%t read_only_repository=%t", allowPush, allowDeploy, readOnly)
+}
+
+// UpsertContract replaces an existing structured publication policy contract
+// line in instructions, or inserts it into the managed delegation header when
+// absent, so authorized owner revisions can update publication limits cleanly.
+func UpsertContract(instructions string, allowPush, allowDeploy, readOnly bool) string {
+	line := FormatContract(allowPush, allowDeploy, readOnly)
+	if publicationContractLine.MatchString(instructions) {
+		return publicationContractLine.ReplaceAllString(instructions, line)
+	}
+	const managedPrefix = "Cuan managed delegation v1.\n"
+	if strings.HasPrefix(instructions, managedPrefix) {
+		rest := strings.TrimPrefix(instructions, managedPrefix)
+		if strings.HasPrefix(rest, "Approved scope digest: ") {
+			if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+				return managedPrefix + rest[:nl+1] + line + rest[nl:]
+			}
+			return managedPrefix + rest + "\n" + line
+		}
+		return managedPrefix + line + "\n" + rest
+	}
+	if strings.TrimSpace(instructions) == "" {
+		return line
+	}
+	return line + "\n" + instructions
 }
 
 func FromInstructions(instructions string) PublicationPolicy {

@@ -237,6 +237,7 @@ type UpdateTaskRequest struct {
 	Status            *string    `json:"status,omitempty"`
 	Priority          *string    `json:"priority,omitempty"`
 	ExecutionCategory *string    `json:"execution_category,omitempty"`
+	RequiredStages    *[]string  `json:"required_stages,omitempty"`
 	AssignedAgent     *string    `json:"assigned_agent,omitempty"`
 	BranchName        *string    `json:"branch_name,omitempty"`
 	PRURL             *string    `json:"pr_url,omitempty"`
