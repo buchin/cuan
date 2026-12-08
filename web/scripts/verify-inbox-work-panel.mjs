@@ -1266,6 +1266,11 @@ try{
   assert.equal(await panel.locator('[data-work-timeline]').count(),0)
   assert.equal(await panel.locator('header [data-work-terminal-controls]').count(),1,`Terminal actions must merge into the work panel header (${width}px)`)
   assert.equal(await panel.locator('[data-work-terminal] [data-terminal-controls]').count(),0,`The work panel must not add a second terminal toolbar row (${width}px)`)
+  assert.equal(await panel.locator('header svg.lucide-terminal').count(),0,`Inbox terminal header must not render decorative terminal icon (${width}px)`)
+  assert.equal(await panel.locator('header [data-terminal-status-badge]').count(),0,`Inbox terminal header must hide Berjalan/Live badge while running normally (${width}px)`)
+  await panel.locator('header [data-work-terminal-controls] summary').waitFor({state:'visible'})
+  const inboxHeaderActionBoxes=await panel.locator('header [data-work-terminal-controls] [data-terminal-controls] > div > button, header [data-work-terminal-controls] [data-terminal-controls] > details > summary').evaluateAll(els=>els.filter(el=>el.getBoundingClientRect().width>0).map(el=>el.getBoundingClientRect().width))
+  assert.ok(inboxHeaderActionBoxes.length>=1&&inboxHeaderActionBoxes.every(w=>w<=36),`Inbox terminal right-side header buttons must be compact (<=36px, got ${JSON.stringify(inboxHeaderActionBoxes)}) (${width}px)`)
   await panel.locator('.xterm').waitFor({state:'visible'})
   const terminalBox=await panel.locator('[data-work-terminal]').boundingBox()
   assert.ok(terminalBox.height>650)
@@ -1312,6 +1317,7 @@ try{
   assert.equal(await panel.getByText('Menyambungkan ulang',{exact:false}).count(),0,`Reconnect banner must stay hidden in log view (${width}px)`)
   assert.equal(await panel.getByPlaceholder('Ketik perintah atau input...').count(),0,`Terminal composer must stay hidden in log view (${width}px)`)
   await page.waitForTimeout(250)
+  assert.equal(await panel.locator('header [data-terminal-status-badge]').count(),1,`Terminal header must show stopped/completed status badge when modal is dismissed (${width}px)`)
   await page.screenshot({path:path.join(output,`terminal-completed-logs-${width}.png`)})
   await panel.getByTestId('terminal-reopen-summary').click()
   await completionModal.waitFor({state:'visible',timeout:5000})
@@ -1333,12 +1339,16 @@ try{
   // Terminal actions belong to the one header row. A second, half-empty toolbar
   // under the header is exactly the mobile clutter the owner reported.
   const sessionHeader=page.locator('[aria-label="Task session"] header')
+  assert.equal(await sessionHeader.locator('svg.lucide-terminal').count(),0,`Full session header must not render decorative terminal icon (${width}px)`)
+  assert.equal(await sessionHeader.locator('[data-terminal-status-badge]').count(),0,`Full session header must hide Berjalan/Live badge while running normally (${width}px)`)
   assert.equal(await sessionHeader.locator('[data-terminal-controls]').count(),1,`Terminal controls must live in the single header (${width}px)`)
   assert.equal(await page.locator('[aria-label="Session terminal"] [data-terminal-controls]').count(),0,`No secondary terminal toolbar row beneath the header (${width}px)`)
   assert.equal(await page.getByRole('button',{name:/Toggle mobile keyboard/i}).count(),0,'The space-consuming manual keyboard toggle must be gone')
   const headerControls=sessionHeader.locator('[data-terminal-controls]')
   assert.ok(await headerControls.locator('button, summary').count()>=2,`Header must keep the essential terminal actions (${width}px)`)
   await headerControls.locator('summary').waitFor({state:'visible'})
+  const sessionHeaderActionBoxes=await sessionHeader.locator('[data-terminal-controls] > div > button, [data-terminal-controls] > details > summary').evaluateAll(els=>els.filter(el=>el.getBoundingClientRect().width>0).map(el=>el.getBoundingClientRect().width))
+  assert.ok(sessionHeaderActionBoxes.length>=1&&sessionHeaderActionBoxes.every(w=>w<=36),`Session header right-side buttons must be compact (<=36px, got ${JSON.stringify(sessionHeaderActionBoxes)}) (${width}px)`)
   // Active terminal switcher: must stay hidden when no other active terminals exist,
   // and render cleanly in both standard and popout modes when multiple terminals are running.
   assert.equal(await sessionHeader.locator('[data-terminal-switcher-trigger]').count(),0,`Header must stay free of switcher clutter when no other active terminals exist (${width}px)`)

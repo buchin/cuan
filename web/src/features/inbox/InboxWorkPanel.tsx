@@ -131,6 +131,7 @@ export function InboxWorkPanel({
   const {
     active,
     isStoppedOrCancelled,
+    showStatusBadge,
     statusLabel,
     dotVariant,
     badgeClassName,
@@ -240,7 +241,7 @@ export function InboxWorkPanel({
                   type="button"
                   data-work-back
                   onClick={onBack}
-                  className="icon-action shrink-0 text-muted-foreground hover:text-foreground cursor-pointer"
+                  className="icon-action h-8 w-8 rounded-md shrink-0 text-muted-foreground hover:text-foreground hover:bg-muted/40 cursor-pointer"
                   aria-label={id ? 'Tutup detail' : 'Close details'}
                   title={id ? 'Tutup detail' : 'Close details'}
                 >
@@ -255,6 +256,7 @@ export function InboxWorkPanel({
                   dotVariant={dotVariant}
                   badgeClassName={badgeClassName}
                   terminalConnection={terminalConnection}
+                  visible={showStatusBadge}
                 />
               ) : null
             }
