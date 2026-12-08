@@ -11,6 +11,55 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
+// A reviewer that verified the source but saw failing native checks answers
+// source_review=pass with decision=revise. The contract reserves that shape for
+// pending publication, so validation discarded the whole review and three
+// consecutive attempts failed on the format rule instead of acting on the real
+// check failure. Parse must normalise the source verdict first.
+func TestParseReviewAcceptsVerifiedSourceWithFailedNativeChecks(t *testing.T) {
+	s, d, _ := stalledReviewFixture(t, "completed")
+	ctx := context.Background()
+	now := time.Now().UTC()
+	current := *d.LatestAttempt
+	current.ID = "native-check-failed-attempt"
+	current.Status = task.AttemptStatusFailed
+	current.RunnerID = "fixture-runner"
+	current.ExitCode = new(int)
+	current.FinishedAt = &now
+	current.CreatedAt = now
+	current.ErrorMessage = "Project verification failed"
+	d.LatestAttempt = &current
+	if err := s.taskSvc.Store().CreateAttempt(ctx, &current); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(task.RunnerVerificationRecord{Summary: "Project verification: test.sh --fast (exit 1)\n# fail 4"})
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "verification:" + current.ID, TaskID: d.ID, AttemptID: &current.ID, ActivityType: task.ActivityTypeRunnerVerification, Author: current.RunnerID, Message: string(raw), CreatedAt: now.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "native-check-report", TaskID: d.ID, AttemptID: &current.ID, ActivityType: "agent_report", NewStatus: task.TaskStatusReview, Message: "Source verified; native project checks failed.", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nativeProjectCheckFailure(fresh) == "" {
+		t.Fatal("fixture did not establish a failed native check")
+	}
+
+	reply := `{"decision":"revise","source_review":"pass","finding":"Source verified; checks failed.","remaining_work":"implementation","explanation":"Source is correct but the project checks fail.","revision":"Fix the failing checks.","visual_inspection":""}`
+	if _, err := parseInboxReviewEvaluation(reply); err == nil {
+		t.Fatal("without task state the contradictory shape should still be rejected")
+	}
+	decision, err := parseInboxReviewEvaluationFor(fresh, reply)
+	if err != nil {
+		t.Fatalf("verified source with failed native checks was rejected: %v", err)
+	}
+	if decision.SourceReview != "not_checked" || decision.Decision != "revise" {
+		t.Fatalf("expected source verdict normalised with revise preserved, got %+v", decision)
+	}
+}
+
 func prerequisiteReviewFixture(t *testing.T) (*Server, *task.TaskDetailResponse) {
 	t.Helper()
 	s, d, _ := stalledReviewFixture(t, "completed")

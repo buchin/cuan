@@ -55,6 +55,37 @@ func nativeProjectCheckFailure(d *task.TaskDetailResponse) string {
 // A completed worker report cannot override failed native checks. Restrict this
 // classification to this exact runner completion; prose and historical reports
 // cannot manufacture either a failure or another continuation.
+//
+// The review contract refuses "source pass with a non-pass decision" unless the
+// remaining work is publication, because a passed source normally means the work
+// is done. A failed native project check is the one legitimate exception: the
+// source really was verified, and the checks really did fail, so revise/blocked
+// is the honest verdict. The model emits exactly that and the transport then
+// rejects it, which produced three consecutive
+// "source pass with unfinished outcome requires publication classification"
+// failures for task msg_c7809d93 and left real work blocked on a format rule
+// rather than on evidence. Reclassify the source verdict here, before validation,
+// so a correct review is not discarded for a shape this pipeline knows is valid.
+func normalizeNativeCheckSourceVerdict(d *task.TaskDetailResponse, decision inboxReviewEvaluation) inboxReviewEvaluation {
+	if nativeProjectCheckFailure(d) == "" {
+		return decision
+	}
+	if decision.SourceReview != "pass" || decision.Decision == "pass" {
+		return decision
+	}
+	if strings.TrimSpace(decision.RemainingWork) == "publication" {
+		return decision
+	}
+	// The source was verified but its checks failed; the remaining work is that
+	// failure, not publication. Record the honest source state and let the
+	// existing feasibility gates decide what happens next.
+	decision.SourceReview = "not_checked"
+	if strings.TrimSpace(decision.RemainingWork) == "" {
+		decision.RemainingWork = "implementation"
+	}
+	return decision
+}
+
 func nativePHPPrerequisiteFailure(d *task.TaskDetailResponse) string {
 	if d == nil || d.LatestAttempt == nil || d.Status == task.TaskStatusDone || d.Status == "cancelled" || d.Status == "canceled" {
 		return ""

@@ -370,6 +370,22 @@ func stripReviewJSONFences(raw string) (string, bool) {
 }
 
 func parseInboxReviewEvaluation(raw string) (inboxReviewEvaluation, error) {
+	return parseInboxReviewEvaluationFor(nil, raw)
+}
+
+// parseInboxReviewEvaluationFor validates a review against the task's actual
+// native-check state.
+//
+// A reviewer that saw a verified source and failing native checks answers
+// "source_review: pass, decision: revise". That combination is honest but
+// self-contradictory to the contract, which reserves a non-pass decision under a
+// passed source for pending publication. The pipeline already knows the correct
+// interpretation (the source verdict must drop to not_checked) and applies it
+// later — but validation ran first and discarded the whole review, so three
+// consecutive attempts on msg_c7809d93 failed with
+// "source pass with unfinished outcome requires publication classification"
+// instead of acting on real evidence. Normalize before validating.
+func parseInboxReviewEvaluationFor(d *task.TaskDetailResponse, raw string) (inboxReviewEvaluation, error) {
 	bad := errors.New("invalid task review decision")
 	var result inboxReviewEvaluation
 	var ok bool
@@ -461,6 +477,7 @@ func parseInboxReviewEvaluation(raw string) (inboxReviewEvaluation, error) {
 	if result.SourceReview != "" && result.SourceReview != "not_checked" && result.SourceReview != "pass" && result.SourceReview != "revise" {
 		return result, bad
 	}
+	result = normalizeNativeCheckSourceVerdict(d, result)
 	if result.SourceReview == "pass" && result.Decision != "pass" && result.RemainingWork != "publication" {
 		return result, bad
 	}
@@ -631,7 +648,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			return "Pesan terbaru sedang diselaraskan dengan hasil pekerjaan sebelum review diterapkan."
 		}
 	}
-	decision, err := parseInboxReviewEvaluation(raw)
+	decision, err := parseInboxReviewEvaluationFor(d, raw)
 	structuredValid := err == nil
 	if isCustomerReplyDelivery(q, d) {
 		if err != nil {
