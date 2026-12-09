@@ -187,6 +187,14 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	regenerate, _ := ctx.Value(inboxRegenerateReplyKey{}).(bool)
 	directCoordinator = directCoordinator || reconcileRetry || regenerate || proposalDecision
 	toolFreeReview := snapshotReview && len(attachmentPaths) == 0
+	// A CommandCode review runs in plan mode with no durable session. Telling it
+	// to inspect image files made the turn end without a final message, so its
+	// review is text-only: the delivered report already carries the observed
+	// visual evidence. Keep the schema in the prompt instead.
+	if snapshotReview && normHarness == "commandcode" {
+		attachmentPaths = nil
+		toolFreeReview = true
+	}
 	coordinator := !snapshotReview && !answerOnly
 	analysisRecovery, _ := ctx.Value(inboxAnalysisRecoveryKey{}).(bool)
 	alreadyRepaired, _ := ctx.Value(inboxSchemaRetryKey{}).(bool)
@@ -538,10 +546,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		} else {
 			args = []string{"-p", system, "--output-format", "text", "--permission-mode", "plan", "--trust", "--no-session"}
 		}
-		if chatSession != "" || ((snapshotReview || directCoordinator) && len(attachmentPaths) > 0) {
-			// A review of delivered images needs a file tool. Plan mode still
-			// prevents writes; the attachment directory below is the only added
-			// context.
+		if chatSession != "" {
 			args = append(args, "--tools-all")
 		}
 		if model, _ := ctx.Value(inboxModelKey{}).(string); model != "" && model != "commandcode-default" && model != "default" {
