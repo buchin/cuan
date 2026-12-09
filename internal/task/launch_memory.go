@@ -76,20 +76,7 @@ func (m *MemoryStore) ClaimLaunch(_ context.Context, now time.Time, token string
 				}
 			}
 		}
-		// ReconcileStartupLaunches marks a launch "started" as soon as an attempt
-		// row exists, even while that attempt is still queued and no worker holds
-		// the lease. That pair could never be claimed, and the orphan rules skip
-		// it because the attempt is queued, so a server restart stranded queued
-		// work (production msg_7b524f2f and msg_d3f0a51c, 10-18 minutes). A queued
-		// attempt with no lease is exactly work nobody has begun, so it is
-		// claimable again.
-		startedButNeverBegan := false
-		if j.State == "started" && j.LeaseUntil == nil {
-			if a := m.attempts[attemptRequestID(j.TaskID, j.RequestID)]; a != nil && a.TaskID == j.TaskID && a.Status == AttemptStatusQueued && !a.CancelRequested && a.CanceledAt == nil {
-				startedButNeverBegan = true
-			}
-		}
-		if j.State == "queued" && !j.AvailableAt.After(now) || j.State == "claimed" && j.LeaseUntil != nil && !j.LeaseUntil.After(now) || startedButNeverBegan {
+		if j.State == "queued" && !j.AvailableAt.After(now) || j.State == "claimed" && j.LeaseUntil != nil && !j.LeaseUntil.After(now) {
 			projID := j.ProjectID
 			if projID == "" {
 				if t := m.tasks[j.TaskID]; t != nil {
