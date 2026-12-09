@@ -99,7 +99,11 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
       if printf '%s\n' "$CHANGED_FILES" | grep -qE '^internal/(server/(inbox_|task_apply|task_launch)|workflow/)'; then
         INBOX_SERVER_TOUCHED=true
       fi
-      if [[ ${#CHANGED_GO_PKGS[@]} -gt 0 || "$SERVER_TOUCHED" == "true" ]]; then
+      # Expanding an empty array under `set -u` aborts on bash < 4.4 (macOS
+      # ships 3.2), so a server-only diff -- whose CHANGED_GO_PKGS is empty by
+      # construction -- must keep the default FAST_PKGS instead of replacing
+      # them with nothing.
+      if [[ ${#CHANGED_GO_PKGS[@]} -gt 0 ]]; then
         FAST_PKGS=("${CHANGED_GO_PKGS[@]}")
       fi
     fi
