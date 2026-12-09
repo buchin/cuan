@@ -73,6 +73,9 @@ func TestSupplementalVerifierUsesPrivateExactCommitWorkspace(t *testing.T) {
 		if !strings.Contains(req.Prompt, "Role: independent verifier.") || strings.Contains(req.Prompt, "Role: developer.") {
 			t.Fatal("native verifier received developer role")
 		}
+		if !strings.Contains(req.Prompt, "instead of rebuilding the snapshot solely because the containing merge commit SHA differs") {
+			t.Fatal("verifier missing exact-commit evidence reuse guidance")
+		}
 		if req.WorkingDir == source {
 			t.Fatal("verifier shares developer checkout")
 		}
