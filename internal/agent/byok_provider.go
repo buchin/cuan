@@ -289,6 +289,14 @@ type endpointModel struct {
 	} `json:"capabilities"`
 	InputModalities []string `json:"input_modalities"`
 	Modalities      []string `json:"modalities"`
+	// OpenRouter nests the same declaration under architecture:
+	// {"architecture":{"modality":"text+image->text","input_modalities":["text","image"]}}.
+	// Without this block the router model "openrouter/free" reads as text-only
+	// here even though the provider accepts images for it.
+	Architecture struct {
+		Modality        string   `json:"modality"`
+		InputModalities []string `json:"input_modalities"`
+	} `json:"architecture"`
 }
 
 // readsImages reports the provider's own declaration, falling back to name
@@ -297,8 +305,16 @@ func (m endpointModel) readsImages(providerID string) bool {
 	if m.SupportsVision || m.Vision || m.Capabilities.Vision || m.Capabilities.SupportsVision {
 		return true
 	}
-	for _, list := range [][]string{m.InputModalities, m.Modalities} {
+	for _, list := range [][]string{m.InputModalities, m.Modalities, m.Architecture.InputModalities} {
 		for _, v := range list {
+			if strings.EqualFold(strings.TrimSpace(v), "image") {
+				return true
+			}
+		}
+	}
+	// "text+image->text" declares image input without a modalities list.
+	if in, _, found := strings.Cut(m.Architecture.Modality, "->"); found {
+		for _, v := range strings.Split(in, "+") {
 			if strings.EqualFold(strings.TrimSpace(v), "image") {
 				return true
 			}

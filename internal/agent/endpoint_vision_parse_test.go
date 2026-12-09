@@ -18,7 +18,9 @@ func TestParseEndpointModelListHonoursDeclaredVision(t *testing.T) {
 		{"id":"apimurah/deepseek-v4.1-flash-nvfp4","mode":"chat"},
 		{"id":"vendor/vision-model","supports_vision":false,"vision":true},
 		{"id":"vendor/cap-nested","capabilities":{"vision":true}},
-		{"id":"vendor/modality","input_modalities":["text","image"]}
+		{"id":"vendor/modality","input_modalities":["text","image"]},
+		{"id":"openrouter/free","architecture":{"modality":"text+image->text","input_modalities":["text","image"]}},
+		{"id":"vendor/text-only","architecture":{"modality":"text->text","input_modalities":["text"]}}
 	]}`)
 	got := map[string]bool{}
 	for _, m := range parseEndpointModelList(body, ProviderOpenCode) {
@@ -31,6 +33,8 @@ func TestParseEndpointModelListHonoursDeclaredVision(t *testing.T) {
 		"vendor/vision-model":                true,  // alternate key
 		"vendor/cap-nested":                  true,  // nested capability block
 		"vendor/modality":                    true,  // modality list
+		"openrouter/free":                    true,  // OpenRouter architecture block
+		"vendor/text-only":                   false, // architecture declares text only
 	} {
 		if seen, ok := got[id]; !ok {
 			t.Fatalf("%s was not parsed", id)
