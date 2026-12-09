@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 )
 
@@ -475,6 +476,32 @@ func WorkerScopeAge(slice, unit string) (time.Duration, bool) {
 	return time.Since(fi.ModTime()), true
 }
 
+// HostScopeReapingAllowed reports whether this process may kill worker scopes
+// that no registry record claims.
+//
+// Only the host's production supervisor owns the agent slice. Two callers are
+// never that owner. A process already inside a worker scope is work, not the
+// supervisor: from in there every other live scope looks orphaned, and the
+// repo's own test suite once killed the very worker it ran in, which the server
+// reported as a lost heartbeat and an interrupted attempt. A test binary is not
+// the supervisor either, and that case is not covered by the scope check: a
+// `go test` started from a plain shell has an empty current scope, so the
+// reconciler listed every live cuan-task-* scope on the host, treated each as an
+// orphan (its keep set only holds the test's own records) and killed live
+// production workers.
+func HostScopeReapingAllowed() bool {
+	return scopeReapingAllowed(CurrentWorkerScope(), testing.Testing())
+}
+
+// scopeReapingAllowed is the policy itself, split out so it can be asserted
+// without depending on which cgroup or binary the test happens to run in.
+func scopeReapingAllowed(currentScope string, testBinary bool) bool {
+	if strings.TrimSpace(currentScope) != "" {
+		return false
+	}
+	return !testBinary
+}
+
 // ReapOrphanWorkerScopes kills scopes under slice that no live worker owns.
 //
 // A registry record can disappear while its process tree keeps running: the
@@ -491,7 +518,7 @@ func ReapOrphanWorkerScopes(slice, prefix string, keep map[string]struct{}, grac
 	// caller's own scope is one of them: the repo's own test suite ran the
 	// reconciler inside a worker and killed that worker's cgroup, which the
 	// server then reported as a lost heartbeat and an interrupted attempt.
-	if CurrentWorkerScope() != "" {
+	if !HostScopeReapingAllowed() {
 		return nil
 	}
 	killed := make([]string, 0)
