@@ -52,6 +52,7 @@ type Server struct {
 	broadcastUnsubscribes         sync.Map
 	deployCancels                 sync.Map
 	deployEnqueueLocks            sync.Map
+	reviewAssessmentLocks         sync.Map
 	deployWatchLastErr            sync.Map
 	deployWatchRetryLogged        sync.Map
 	deployPipelineStarter         func(func())

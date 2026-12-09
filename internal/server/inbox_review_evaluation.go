@@ -725,12 +725,28 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 		decision.Explanation = sanitizePublicationJargon(decision.Explanation)
 	}
 	if d.Status != task.TaskStatusDone {
-		decision, err = s.saveReviewAssessment(ctx, d, q, decision)
+		var duplicate bool
+		decision, duplicate, err = s.saveReviewAssessmentDeduped(ctx, d, q, decision)
 		if err != nil {
 			if retry, ok := ctx.Value(inboxHandoffPersistenceKey{}).(*bool); ok {
 				*retry = true
 			}
 			return "Keputusan review belum tersimpan. Status dan hasil pekerjaan belum diubah.\n\n[View work](/tasks/" + d.ID + ")"
+		}
+		if duplicate {
+			// Another in-flight review already stored this exact verdict for
+			// the same evidence and is applying its effects. Re-applying here
+			// flapped the task status and duplicated the revision comment in
+			// production; answer from the stored verdict without side effects.
+			// The durable assessment plus watchdog recovery re-drive the
+			// release handoff if the first application was interrupted.
+			if pendingPublicationFromAssessment(decision) {
+				return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](/tasks/" + d.ID + ")"
+			}
+			if text := strings.TrimSpace(decision.Explanation); text != "" {
+				return deduplicateWorkLinks(text + "\n\n[View work](/tasks/" + d.ID + ")")
+			}
+			return "Hasil pekerjaan sedang ditinjau ulang oleh tim. Konteks dan bukti pekerjaan tersimpan aman.\n\n[View work](/tasks/" + d.ID + ")"
 		}
 	}
 	decision = s.requireVisualReview(ctx, d, decision)

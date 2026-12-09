@@ -59,6 +59,84 @@ func TestReviewAssessmentPreservesRejectedGapAtCorrectionLimit(t *testing.T) {
 	}
 }
 
+// Two review requests can be in flight for the same attempt at once (the
+// finishing ladder step and a watchdog reconcile). Production showed both
+// saving a revise verdict for identical evidence 22s apart; each save then
+// re-applied its effects, flapping the task review->queued->review and
+// emitting the revision comment twice. Settlement dedupes minting, but saves
+// deduped only per RequestID, so a second request with a snapshot predating
+// the first save stored and applied the same verdict again. An identical
+// verdict (same attempt, same evidence digest, same verdict fields) from a
+// different request must be reported as a duplicate instead of stored, while
+// a genuinely different verdict on the same evidence is still stored.
+func TestSaveReviewAssessmentDedupesIdenticalVerdictAcrossRequests(t *testing.T) {
+	s, d, origin := stalledReviewFixture(t, "completed")
+	ctx := context.Background()
+	assessment := inboxReviewEvaluation{
+		Decision:         "revise",
+		RequestedOutcome: "unfinished",
+		RemainingWork:    "verification",
+		Finding:          publicationGapIncomplete,
+		Explanation:      publicationGapIncomplete,
+		Revision:         "Gap: the original project's required production publication is not verified for this exact result commit.",
+	}
+
+	// Snapshot taken before any save, as a concurrently finishing second
+	// review would hold.
+	stale := *d
+	stale.Activities = append([]*task.TaskActivity(nil), d.Activities...)
+
+	q1 := origin
+	if _, duplicate, err := s.saveReviewAssessmentDeduped(ctx, d, q1, assessment); err != nil || duplicate {
+		t.Fatalf("first save: duplicate=%v err=%v", duplicate, err)
+	}
+
+	q2 := origin
+	q2.RequestID = db.GenerateUUID()
+	saved2, duplicate, err := s.saveReviewAssessmentDeduped(ctx, &stale, q2, assessment)
+	if err != nil || !duplicate {
+		t.Fatalf("identical verdict from second request must dedupe: duplicate=%v saved=%+v err=%v", duplicate, saved2, err)
+	}
+	if saved2.Decision != assessment.Decision || saved2.Explanation != assessment.Explanation {
+		t.Fatalf("duplicate save must return the stored verdict, got %+v", saved2)
+	}
+
+	fresh, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	countAssessments := func(detail *task.TaskDetailResponse) int {
+		n := 0
+		for _, a := range detail.Activities {
+			if a.ActivityType == reviewAssessmentActivity {
+				n++
+			}
+		}
+		return n
+	}
+	if got := countAssessments(fresh); got != 1 {
+		t.Fatalf("stored assessments = %d, want 1", got)
+	}
+
+	// A different verdict on the same evidence is real new information and
+	// must still be stored.
+	other := assessment
+	other.Decision, other.RequestedOutcome, other.RemainingWork = "pass", "completed", "none"
+	other.Finding, other.Explanation, other.Revision = "accepted", "accepted", ""
+	q3 := origin
+	q3.RequestID = db.GenerateUUID()
+	if _, duplicate, err := s.saveReviewAssessmentDeduped(ctx, fresh, q3, other); err != nil || duplicate {
+		t.Fatalf("different verdict must be stored: duplicate=%v err=%v", duplicate, err)
+	}
+	after, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := countAssessments(after); got != 2 {
+		t.Fatalf("stored assessments after different verdict = %d, want 2", got)
+	}
+}
+
 type assessmentFailureStore struct{ task.Store }
 
 func (s assessmentFailureStore) CreateActivity(ctx context.Context, a *task.TaskActivity) error {
