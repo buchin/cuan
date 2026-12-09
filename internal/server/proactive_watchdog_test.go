@@ -1884,3 +1884,27 @@ func TestAutoResolveKeepsPendingFollowupProposalWithTasks(t *testing.T) {
 		t.Fatal("a pending cuan-approval proposal must keep the conversation open")
 	}
 }
+
+// A native release lane can lose the host-wide activation lock to the webhook
+// deploy of the same commit. That failure is bookkeeping, not a code defect, so
+// the reconciled source may still be completed from live containment. Every
+// other failed attempt must keep blocking autonomous completion.
+func TestNativeReleaseLaneFailureClassification(t *testing.T) {
+	releaseFailure := &task.TaskAttempt{
+		Status:       task.AttemptStatusFailed,
+		ErrorMessage: "Native release process did not finish successfully: release process exited with code 1; current release must be reconciled before retrying",
+	}
+	if !nativeReleaseLaneFailure(releaseFailure) {
+		t.Fatal("native release lane failure was not recognised")
+	}
+	for _, attempt := range []*task.TaskAttempt{
+		nil,
+		{Status: task.AttemptStatusSucceeded, ErrorMessage: releaseFailure.ErrorMessage},
+		{Status: task.AttemptStatusFailed, ErrorMessage: "project verification failed: go test ./..."},
+		{Status: task.AttemptStatusFailed, ErrorMessage: "Agent reported a blocker"},
+	} {
+		if nativeReleaseLaneFailure(attempt) {
+			t.Fatalf("unrelated attempt admitted live-containment completion: %+v", attempt)
+		}
+	}
+}

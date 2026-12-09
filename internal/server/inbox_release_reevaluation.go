@@ -146,6 +146,18 @@ func attemptIsInfraFault(a *task.TaskAttempt) bool {
 	return runner.IsInfraFault(a.Status, a.ErrorMessage, *a.ExitCode)
 }
 
+// nativeReleaseLaneFailure reports whether the latest attempt failed only in the
+// native release lane. The exact reviewed source can already be live because the
+// webhook auto-deploy lane won the host-wide activation lock for the same
+// commit; that is bookkeeping, not a defect in the code, so live containment may
+// still complete the task.
+func nativeReleaseLaneFailure(a *task.TaskAttempt) bool {
+	if a == nil || a.Status != task.AttemptStatusFailed {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(a.ErrorMessage), "Native release process did not finish successfully")
+}
+
 // isRetryableRecoveryCause reports the causes a release sweep may act on. These
 // are the platform's own failures: a fix in a newer release can genuinely
 // change the outcome.

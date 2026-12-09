@@ -1151,7 +1151,12 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 			// Never autonomously mark a code task done while its latest attempt
 			// failed or its latest review assessment explicitly asked for
 			// non-publication revision (e.g. failed live-inspection project checks).
-			if detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed {
+			// The one exception is a native release lane that failed after the
+			// reviewed source was already published by the concurrent webhook
+			// lane: that is a bookkeeping loss on the activation lock, not
+			// evidence about the code. The live-containment check below still has
+			// to prove the exact commit shipped before anything is completed.
+			if detail.LatestAttempt != nil && detail.LatestAttempt.Status == task.AttemptStatusFailed && !nativeReleaseLaneFailure(detail.LatestAttempt) {
 				continue
 			}
 			if latest, ok := reviewAssessment(detail, ""); ok && (latest.Decision == "revise" || latest.Decision == "blocked") && latest.RemainingWork != "" && latest.RemainingWork != "publication" {
