@@ -36,6 +36,7 @@ All changes and bug fixes MUST address the root cause, never tambal sulam:
 3. **Authentic Verification:** Verify against actual runtime behavior and authentic test cases, ensuring user intent is truly satisfied.
 
 ## Verification & Test Efficiency
+- **No GitHub CI — verify locally, always:** This repository does not use GitHub Actions. `.github/workflows/ci.yml` cannot run because the GitHub account is billing-locked, so a red or missing check on a pull request says nothing about the change. Never create a PR to wait for CI, never block on `gh pr checks`, and never report a CI failure as evidence of a broken change. Commit and push to the approved branch, and state the exact local commands and results (`./scripts/test.sh`, `--fast`, `--backend-only`, `--frontend-only`) in the completion note. Open a pull request only when the Owner explicitly asks for one.
 - **Smart Test Selection:** When changes touch only frontend files (`web/`), skip heavy backend Go test suites. Run `./scripts/test.sh --fast` or frontend validation directly.
 - **Fixture Authenticity:** Verification fixtures must reflect actual usage scenarios: both customer conversations (with reply mode tabs) AND direct bot/agent conversations (without mode tabs). Ensure no artificial dead zones or visual gaps are created when tabs are hidden.
 
