@@ -64,14 +64,21 @@ func accountQuotaWindowLive(a *agent.ProviderAccount, now time.Time) bool {
 	return a.QuotaRetryAt == nil || now.Before(*a.QuotaRetryAt)
 }
 
-func filterVisionCapableRoutes(routes []inboxAccountRoute) []inboxAccountRoute {
+func filterVisionCapableRoutes(ctx context.Context, owner string, routes []inboxAccountRoute) []inboxAccountRoute {
 	filtered := make([]inboxAccountRoute, 0, len(routes))
 	for _, r := range routes {
 		// An Auto route names no model, so the provider's own default decides.
-		if r.model != "" && !routeReadsImages(r.provider, r.model) {
+		if r.model == "" {
+			filtered = append(filtered, r)
 			continue
 		}
-		filtered = append(filtered, r)
+		// AccountModelReadsImages falls back to a BYOK brain's own endpoint
+		// catalog when the generic catalog cannot name the model, so a
+		// gateway/router id declaring image input there ("openrouter/free")
+		// survives instead of stranding the turn on a false capacity wait.
+		if routeReadsImages(r.provider, r.model) || agent.AccountModelReadsImages(ctx, owner, r.accountID, r.provider, r.model) {
+			filtered = append(filtered, r)
+		}
 	}
 	return filtered
 }
@@ -251,7 +258,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 	}
 	routes := s.providerRoutes(ctx, owner, registered, home, limited)
 	if hasImageAttachment {
-		routes = filterVisionCapableRoutes(routes)
+		routes = filterVisionCapableRoutes(ctx, owner, routes)
 	}
 	attempts := 0
 	busyRoutes := 0

@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -322,7 +325,7 @@ func TestImageTurnUsesTheBrainFallbackWhenTheAgentHasNone(t *testing.T) {
 // The filter asked the "agy" table about every route, so a CommandCode route was
 // judged by Gemini rules instead of its own provider's.
 func TestImageTurnKeepsOnlyVisionCapableRoutes(t *testing.T) {
-	if got := filterVisionCapableRoutes([]inboxAccountRoute{
+	if got := filterVisionCapableRoutes(context.Background(), "", []inboxAccountRoute{
 		{accountID: "a", provider: "commandcode", model: "deepseek/deepseek-v4.1-flash"},
 		{accountID: "a", provider: "commandcode", model: "reflection/beam:free"},
 		{accountID: "b", provider: "agy", model: "gemini-3.8-flash-medium"},
@@ -346,8 +349,52 @@ func TestImageTurnKeepsOnlyVisionCapableRoutes(t *testing.T) {
 		}
 	}
 	// An Auto route carries no model and is left to the provider.
-	if got := filterVisionCapableRoutes([]inboxAccountRoute{{accountID: "a", provider: "commandcode", model: ""}}); len(got) != 1 {
+	if got := filterVisionCapableRoutes(context.Background(), "", []inboxAccountRoute{{accountID: "a", provider: "commandcode", model: ""}}); len(got) != 1 {
 		t.Fatal("an Auto route should survive the vision filter")
+	}
+}
+
+// A BYOK route whose model the generic catalog cannot name ("openrouter/free"
+// declares vision only in its endpoint's architecture block) must be judged by
+// its own endpoint catalog. Judged generically it reads text-only, the image
+// turn drops the only verified brain, and the room strands on a misleading
+// "AI capacity is temporarily full" while that brain sits idle.
+func TestImageTurnKeepsBYOKRouteDeclaredVisionByItsEndpoint(t *testing.T) {
+	_, _, _, primary, _, _, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{"id": "openrouter/free", "architecture": map[string]any{"modality": "text+image->text", "input_modalities": []string{"text", "image"}}},
+				{"id": "textonly/router", "architecture": map[string]any{"modality": "text->text", "input_modalities": []string{"text"}}},
+			},
+		})
+	}))
+	defer endpoint.Close()
+	enc, err := agent.EncryptCredential("fixture-router-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.DefaultAIProviderStore().SaveConfig(agent.AIProviderConfig{
+		ID: agent.ProviderOpenCode, Mode: "byok", EncryptedAPIKey: enc,
+		BaseURL: endpoint.URL + "/v1", DefaultModel: "openrouter/free", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	brain, err := agent.EnsureBYOKProviderAccount(owner, agent.ProviderOpenCode, "OpenCode", "openrouter/free")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := filterVisionCapableRoutes(context.Background(), owner, []inboxAccountRoute{
+		{accountID: brain.ID, provider: "opencode", model: "openrouter/free"},
+		{accountID: brain.ID, provider: "opencode", model: "textonly/router"},
+	})
+	if len(got) != 1 || got[0].model != "openrouter/free" {
+		t.Fatalf("endpoint-declared vision route must survive the image filter: %+v", got)
 	}
 }
 

@@ -1,6 +1,9 @@
 package server
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // The review turn attaches screenshot evidence, so its image guard must answer
 // with the same catalog-aware predicate the failover route used. Production ran
@@ -17,7 +20,7 @@ func TestInboxTurnReadsImagesUsesDeclaredCatalogVision(t *testing.T) {
 		{"opencode", "", true, "an Auto route names no model; the provider decides"},
 		{"opencode", "deepseek-v4-flash", false, "text-only catalog entry must still be rejected"},
 	} {
-		if got := inboxTurnReadsImages(item.provider, item.model); got != item.want {
+		if got := inboxTurnReadsImages(context.Background(), item.provider, item.model); got != item.want {
 			t.Fatalf("inboxTurnReadsImages(%q,%q)=%t want %t: %s", item.provider, item.model, got, item.want, item.why)
 		}
 	}

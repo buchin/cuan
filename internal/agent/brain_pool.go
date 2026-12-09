@@ -126,7 +126,7 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 						if time.Now().Before(p.ModelCooldowns[candidate]) || time.Now().Before(p.ModelCooldowns[normCand]) {
 							continue
 						}
-						if len(requiresVision) > 0 && requiresVision[0] && !ModelReadsImages(p.Provider, candidate) && !ModelReadsImages(p.Provider, normCand) {
+						if len(requiresVision) > 0 && requiresVision[0] && !AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, candidate) && !AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normCand) {
 							continue
 						}
 						found = candidate
@@ -146,7 +146,7 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 			}
 			// Ask the same question every other path asks, so a brain is never
 			// skipped because its provider is missing from a name-inference chain.
-			if len(requiresVision) > 0 && requiresVision[0] && model != "" && !ModelReadsImages(p.Provider, model) && !ModelReadsImages(p.Provider, normModel) {
+			if len(requiresVision) > 0 && requiresVision[0] && model != "" && !AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, model) && !AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normModel) {
 				continue
 			}
 			if p.State == "quota_limited" && !p.AllowModelFallback && (p.QuotaRetryAt == nil || time.Now().Before(*p.QuotaRetryAt)) {
@@ -228,7 +228,7 @@ func EarliestHealthyBrainRetryAt(owner string, requiresVision ...bool) (time.Tim
 		}
 		model := p.ModelID
 		normModel := NormalizeModelAlias(model)
-		if needVision && model != "" && !ModelReadsImages(p.Provider, model) && !ModelReadsImages(p.Provider, normModel) {
+		if needVision && model != "" && !AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, model) && !AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normModel) {
 			continue
 		}
 		accountBlocked := p.State == "quota_limited" && !p.AllowModelFallback && (p.QuotaRetryAt == nil || now.Before(*p.QuotaRetryAt))

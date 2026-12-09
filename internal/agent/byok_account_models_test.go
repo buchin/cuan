@@ -157,6 +157,49 @@ func TestBYOKAccountKeepsSavedModelAfterRestart(t *testing.T) {
 	}
 }
 
+// The generic catalog cannot name a router id, so the endpoint's own
+// declaration must decide. Without it an image turn skips this brain entirely
+// and reports a capacity wait while the brain is verified and idle.
+func TestAccountModelReadsImagesUsesEndpointCatalog(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{"id": "openrouter/free", "architecture": map[string]any{"modality": "text+image->text", "input_modalities": []string{"text", "image"}}},
+				{"id": "textonly/router", "architecture": map[string]any{"modality": "text->text", "input_modalities": []string{"text"}}},
+			},
+		})
+	}))
+	defer endpoint.Close()
+	enc, err := EncryptCredential("fixture-router-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := DefaultAIProviderStore().SaveConfig(AIProviderConfig{
+		ID: ProviderOpenCode, Mode: "byok", EncryptedAPIKey: enc,
+		BaseURL: endpoint.URL + "/v1", DefaultModel: "openrouter/free", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	account, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "OpenCode", "openrouter/free")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !AccountModelReadsImages(context.Background(), "owner", account.ID, "opencode", "openrouter/free") {
+		t.Fatal("endpoint-declared image input must be honoured")
+	}
+	if AccountModelReadsImages(context.Background(), "owner", account.ID, "opencode", "textonly/router") {
+		t.Fatal("a text-only endpoint model must not be assumed to read images")
+	}
+	if AccountModelReadsImages(context.Background(), "", account.ID, "opencode", "openrouter/free") {
+		t.Fatal("without an owner the account catalog must not be consulted")
+	}
+}
+
 func TestParseEndpointModelListShapes(t *testing.T) {
 	openai := []byte(`{"data":[{"id":"deepseek-flash","context_length":128000}]}`)
 	anthropic := []byte(`{"data":[{"id":"claude-x","display_name":"Claude X"}]}`)

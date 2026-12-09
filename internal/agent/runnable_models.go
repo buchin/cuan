@@ -86,6 +86,68 @@ func ProviderAccountModels(ctx context.Context, owner, id string) ([]ModelInfo, 
 	return models, nil
 }
 
+var accountVisionCache = struct {
+	sync.Mutex
+	entries map[string]accountVisionEntry
+}{entries: map[string]accountVisionEntry{}}
+
+type accountVisionEntry struct {
+	at     time.Time
+	vision bool
+}
+
+// AccountModelReadsImages answers the vision question for one concrete
+// account. The generic provider catalog is asked first; when it cannot name
+// the model — gateway and router ids such as "openrouter/free" declare image
+// input only in their own endpoint's model list — an API-key brain's endpoint
+// catalog is authoritative. Without this fallback every image-carrying turn
+// skipped the BYOK brain while reporting that no capacity existed.
+func AccountModelReadsImages(ctx context.Context, owner, accountID, provider, modelID string) bool {
+	if modelID == "" {
+		return true
+	}
+	if ModelReadsImages(provider, modelID) {
+		return true
+	}
+	if owner == "" || accountID == "" {
+		return false
+	}
+	account, err := GetProviderAccount(owner, accountID)
+	if err != nil || account.Legacy || !account.CredentialsPresent {
+		return false
+	}
+	if !strings.HasPrefix(account.ID, "byok_") && !IsBYOKProvider(account.Provider) {
+		return false
+	}
+	norm := NormalizeModelAlias(modelID)
+	key := owner + "\x00" + account.ID + "\x00" + norm
+	accountVisionCache.Lock()
+	if entry, ok := accountVisionCache.entries[key]; ok && time.Since(entry.at) < 5*time.Minute {
+		accountVisionCache.Unlock()
+		return entry.vision
+	}
+	accountVisionCache.Unlock()
+	fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	models, err := ProviderAccountModels(fetchCtx, owner, account.ID)
+	if err != nil {
+		return false
+	}
+	for _, m := range models {
+		if m.ID == modelID || NormalizeModelAlias(m.ID) == norm {
+			vision := m.SupportsVision || m.Capabilities.Vision || m.Capabilities.SupportsVision
+			accountVisionCache.Lock()
+			if len(accountVisionCache.entries) >= 128 {
+				accountVisionCache.entries = map[string]accountVisionEntry{}
+			}
+			accountVisionCache.entries[key] = accountVisionEntry{at: time.Now(), vision: vision}
+			accountVisionCache.Unlock()
+			return vision
+		}
+	}
+	return false
+}
+
 // IsBYOKProvider reports whether a provider is backed by a user API key stored
 // in the AI provider store instead of a CLI/Google sign-in profile.
 func IsBYOKProvider(provider string) bool {

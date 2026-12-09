@@ -113,11 +113,13 @@ func (s *Server) executeInboxCLI(ctx context.Context, name, harness, prompt, hom
 // kept opencode/subq-savant-1.4-free (declared by its catalog with image input)
 // and this guard rejected it from its name. An empty model is Auto: the provider
 // chooses, so it is not rejected before it runs.
-func inboxTurnReadsImages(provider, model string) bool {
+func inboxTurnReadsImages(ctx context.Context, provider, model string) bool {
 	if model == "" {
 		return true
 	}
-	return agent.ModelReadsImages(provider, model)
+	owner, _ := ctx.Value(tasteMemberKey{}).(string)
+	accountID, _ := ctx.Value(inboxProviderAccountTraceKey{}).(string)
+	return agent.AccountModelReadsImages(ctx, owner, accountID, provider, model)
 }
 
 func getChatToolBudget() int {
@@ -161,7 +163,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			if binary == "" {
 				binary = "agy"
 			}
-			if !inboxTurnReadsImages(binary, model) {
+			if !inboxTurnReadsImages(ctx, binary, model) {
 				return "", fmt.Sprintf("Model %s does not support image input (vision). Remove image attachments or switch to a vision-capable model.", model)
 			}
 		}
