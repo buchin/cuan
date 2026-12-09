@@ -61,6 +61,36 @@ gemini-4-hydrogen-low	Gemini 4 Hydrogen (Low)
 	}
 }
 
+// Free catalog ids follow the providers' naming conventions; a fallback that
+// must run while every subscription is limited has to find them without
+// walking a hundred paid ids first.
+func TestIsFreeModelID(t *testing.T) {
+	for _, id := range []string{
+		"reflection/beam:free",
+		"stealth/crux-alpha:free",
+		"meta-llama/llama-3.1-8b-instruct:free",
+		"openrouter/free",
+		"some-model-free",
+		"  REFLECTION/BEAM:FREE  ",
+	} {
+		if !IsFreeModelID(id) {
+			t.Fatalf("%q should be recognised as a free model", id)
+		}
+	}
+	for _, id := range []string{
+		"",
+		"deepseek/deepseek-v4-flash",
+		"gemini-3.8-flash-medium",
+		"freedom-1",
+		"freeform-model",
+		"openrouter/free-answer",
+	} {
+		if IsFreeModelID(id) {
+			t.Fatalf("%q must not be treated as a free model", id)
+		}
+	}
+}
+
 // A retired id must be recognised wherever a model could be pinned, so callers
 // choose Auto instead of handing the CLI an id its release dropped.
 func TestIsRetiredModelID(t *testing.T) {
