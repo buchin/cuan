@@ -301,6 +301,18 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 				return false
 			}
 		} else if (matched.State == "failed" || matched.State == "interrupted") && recoverSnapshot {
+			// A generic provider failure already ran the full account failover
+			// chain inside that request. Advancing the ladder immediately at the
+			// early steps (:reconcile:, then :retry:) re-ran the identical chain
+			// against the same down providers roughly a minute later (observed
+			// in production: three failed requests, each with two
+			// account_failover steps). Pace every provider-failed step by the
+			// same recovery cooldown the :provider-recovery: step already used;
+			// rescans mint the next step once it lapses. Non-provider failures
+			// (permission toggles, interruptions) keep their immediate path.
+			if matched.State == "failed" && isTransientReviewProviderError(matched.SafeError) && !isReviewProviderOutageRecoverable(*matched, time.Now().UTC()) {
+				return false
+			}
 			if strings.Contains(key, ":release:") {
 				if nextKey, ok := advanceReviewKeyForRelease(key, baseKey, detail, release); ok {
 					key = nextKey

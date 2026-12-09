@@ -439,6 +439,59 @@ func TestQueueInboxTaskReviewProviderOutageRecovery(t *testing.T) {
 	}
 }
 
+// A generic provider failure already ran the full account failover chain inside
+// the failed request. The ladder used to advance immediately at the early steps
+// (:reconcile:, then :retry:) although only the :provider-recovery: step honored
+// the 15-minute cooldown, so production minted three failed requests a minute
+// apart, each re-running failover against the same down providers. Every
+// provider-failed ladder step must wait out the same recovery cooldown before
+// the next step is minted; watchdog rescans mint it once the cooldown lapses.
+func TestQueueInboxTaskReviewDefersRemintAfterFreshProviderFailure(t *testing.T) {
+	s, d, origin := stalledReviewFixture(t, "failed")
+	ctx := context.Background()
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+
+	baseKey := "task-review:" + d.LatestAttempt.ID
+	digest := inboxReviewEvidenceDigest(d)
+	reconcileKey := baseKey + ":reconcile:" + digest
+	now := time.Now().UTC()
+	req := db.InboxRequest{
+		OwnerID:     origin.OwnerID,
+		AgentID:     origin.AgentID,
+		RoomID:      origin.RoomID,
+		RequestID:   delegationMessageID(reconcileKey),
+		MessageID:   delegationMessageID(reconcileKey + ":input"),
+		ReplyID:     delegationMessageID(reconcileKey + ":reply"),
+		PayloadHash: delegationMessageID(reconcileKey),
+		State:       "queued",
+		CreatedAt:   now,
+		Deadline:    now.Add(10 * time.Minute),
+	}
+	if _, _, err := repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{
+		ID:         req.MessageID,
+		RoomID:     req.RoomID,
+		AuthorType: "system",
+		AuthorID:   "cuan_work_review",
+		Content:    "Review [/tasks/" + d.ID + "]\nReview evidence digest: " + digest,
+		CreatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req.State = "failed"
+	req.SafeError = "The provider could not reply."
+	if err := repo.FinishInboxRequest(ctx, req, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	before := len(reviewRequests(t, s, origin.RoomID))
+	if s.queueInboxTaskReview(ctx, d) {
+		t.Fatal("fresh generic provider failure must not mint the next review step immediately")
+	}
+	if got := len(reviewRequests(t, s, origin.RoomID)); got != before {
+		t.Fatalf("review request count grew %d -> %d during provider cooldown", before, got)
+	}
+}
+
 func TestQueueInboxTaskReviewBreaksPolicyHeaderCycle(t *testing.T) {
 	s, d, origin := stalledReviewFixture(t, "completed", task.AttemptStatusFailed)
 	ctx := context.Background()
