@@ -2319,12 +2319,12 @@ export function TaskTerminal({
           onStop={handleStop}
           onClearScreen={handleClear}
           onInterrupt={handleInterrupt}
-          // A provider without a PTY (every harness except the native
-          // Antigravity one) only streams logs: there is nothing to type into.
-          // Leaving the composer active made keystrokes vanish and the terminal
-          // look broken. Steering still reaches the running attempt through the
-          // question/answer path, so the composer stays usable — it just must not
-          // pretend to be a shell prompt.
+          // A harness without a PTY only streams logs: there is nothing to type
+          // into. Leaving the composer active made keystrokes vanish and the
+          // terminal look broken. Steering still reaches the running attempt
+          // through the question/answer path, so the composer stays usable —
+          // it just must not pretend to be a shell prompt. PTY-backed harnesses
+          // (Antigravity, CommandCode, OpenCode) attach for real.
           disabled={false}
           // A missing PTY means only that this panel cannot attach a terminal; it
           // does not mean typing is lost. The composer delivers the message through

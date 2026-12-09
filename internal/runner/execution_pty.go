@@ -94,6 +94,20 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		// while the label still said "not an interactive terminal", because the
 		// label used the older Antigravity-only predicate.
 		harness, harnessInteractive := interactiveHarnessForBrain(brain, nextPrompt, workingDir)
+		if harnessInteractive && brain.Provider == agent.ProviderOpenCode {
+			// The interactive TUI has no --model flag, so the generated brain
+			// config is the only thing pinning provider, endpoint and model.
+			// Prepare it (and the task MCP tools) here, on the same terms the
+			// print-mode path in executeBrainTask always did, or the terminal
+			// would silently run whatever model the brain HOME defaults to.
+			if strings.TrimSpace(childEnv["HOME"]) == "" && strings.TrimSpace(home) != "" {
+				childEnv["HOME"] = home
+			}
+			prepareOpenCodeBrainEnv(brain, childEnv)
+			if brainHome := strings.TrimSpace(childEnv["HOME"]); brainHome != "" {
+				_ = agent.EnsureHarnessMCPConfig(agent.HarnessOpenCode, brainHome, agent.ResolveCuanMCPBinary(), []string{"mcp"}, extractTaskMCPEnv(childEnv))
+			}
+		}
 		routeLabel, interactive := describeBrainRoute(brain, activeModel)
 		interactive = interactive || harnessInteractive
 		// One line of routing fact. Whether this attempt was gated on reading
