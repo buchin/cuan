@@ -1065,6 +1065,12 @@ func formatConversationHistoryContext(messages []db.ProjectMessage, authMsgID st
 	}
 	var collected []turnItem
 	usedRunes := 0
+	// Identical long system/coordinator lines are the same information repeated
+	// (review-ladder inputs embed the full scope per step). Keeping every copy
+	// burns the 6000-rune budget on duplicates and crowds out unique turns, so
+	// only the newest copy of an exact long line is kept. Short repeats are
+	// genuine conversational turns and are never deduped.
+	seenLongLines := make(map[string]bool)
 
 	for i := endIdx; i >= startIdx; i-- {
 		m := messages[i]
@@ -1092,6 +1098,13 @@ func formatConversationHistoryContext(messages []db.ProjectMessage, authMsgID st
 			continue
 		}
 		truncated := truncateRunes(text, maxAllowed)
+		if (m.AuthorType == "system" || m.AuthorType == "agent") && len([]rune(truncated)) >= 200 {
+			key := author + "\x00" + truncated
+			if seenLongLines[key] {
+				continue
+			}
+			seenLongLines[key] = true
+		}
 		line := fmt.Sprintf("- **%s**: %s\n", author, truncated)
 		lineRunes := len([]rune(line))
 
