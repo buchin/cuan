@@ -23,23 +23,31 @@ func interruptedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 	if a.CancelRequested || a.CanceledAt != nil {
 		return false
 	}
-	if d.CommitSHA != "" && len(d.CommitSHA) >= 7 && !storageFailure {
-		return false
-	}
 	if taskInfrastructureAttemptCount(d) >= 5 {
 		return false
 	}
 	if storageFailure {
 		return taskRevisionAttemptCount(d) < 3
 	}
-	if a.Status == task.AttemptStatusInterrupted {
-		return taskRevisionAttemptCount(d) < 5
-	}
 	// A progress-watchdog stall is the same contract: the platform stopped the
 	// run and kept the work for the next attempt. The infrastructure-attempt
 	// bound above is the only limit, so it never spends the owner's budget.
+	// This check must precede the historical-commit guard below: the latest
+	// attempt never finished, so any task-level commit belongs to an earlier
+	// succeeded attempt and is the baseline the saved workspace continues
+	// from, not evidence this attempt completed.
 	if task.ProgressStalledAttempt(a) {
 		return true
+	}
+	// An interrupted attempt likewise produced no commit; the task-level
+	// commit is historical. Resuming it spends no business budget (interrupted
+	// attempts are excluded from taskRevisionAttemptCount), bounded by the
+	// revision count and the infrastructure bound above.
+	if a.Status == task.AttemptStatusInterrupted {
+		return taskRevisionAttemptCount(d) < 5
+	}
+	if d.CommitSHA != "" && len(d.CommitSHA) >= 7 {
+		return false
 	}
 	if taskRevisionAttemptCount(d) >= 3 {
 		return false
@@ -153,7 +161,17 @@ func (s *Server) recoverInterruptedInboxTask(ctx context.Context, d *task.TaskDe
 	key := "task-interruption-recovery:" + d.LatestAttempt.ID
 	gap := "the previous execution was interrupted (exit 137)"
 	notice := "Pekerjaan sebelumnya sempat terhenti. Konteks dan pekerjaan yang disetujui tersimpan aman."
-	if d.LatestAttempt != nil && (d.LatestAttempt.Status == task.AttemptStatusInterrupted || diagnosedStorageInterruption(d, d.LatestAttempt)) {
+	// A watchdog stall may be recorded as interrupted (PTY kill path) or
+	// failed, so the progress-stall contract must be matched before the
+	// generic interrupted/server-restart branch below.
+	if task.ProgressStalledAttempt(d.LatestAttempt) {
+		// The runner stopped the agent after progress silence and kept its work. The
+		// attempt is unfinished, not rejected, so continue the same approved scope
+		// from the saved workspace instead of spending review/assessment turns.
+		key = "task-progress-recovery:" + d.LatestAttempt.ID
+		gap = "the agent stopped producing new output and the platform preserved its saved progress; the work is unfinished, not rejected"
+		notice = "Pekerjaan sempat berhenti tanpa output baru. Progres tersimpan aman dan dilanjutkan otomatis."
+	} else if d.LatestAttempt != nil && (d.LatestAttempt.Status == task.AttemptStatusInterrupted || diagnosedStorageInterruption(d, d.LatestAttempt)) {
 		gap = "the previous execution was interrupted during server restart or system update; working tree and files are preserved"
 		notice = "Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis..."
 		if d.LatestAttempt.ErrorMessage == runner.StorageInterruptionMessage || diagnosedStorageInterruption(d, d.LatestAttempt) {
@@ -161,13 +179,6 @@ func (s *Server) recoverInterruptedInboxTask(ctx context.Context, d *task.TaskDe
 			gap = "the provider could not save its local execution files because server storage was exhausted; preserve files and reconcile prior effects before continuing when storage admission permits"
 			notice = "Penyimpanan server sempat penuh. Pekerjaan tersimpan dan menunggu ruang tersedia untuk dilanjutkan."
 		}
-	} else if task.ProgressStalledAttempt(d.LatestAttempt) {
-		// The runner stopped the agent after progress silence and kept its work. The
-		// attempt is unfinished, not rejected, so continue the same approved scope
-		// from the saved workspace instead of spending review/assessment turns.
-		key = "task-progress-recovery:" + d.LatestAttempt.ID
-		gap = "the agent stopped producing new output and the platform preserved its saved progress; the work is unfinished, not rejected"
-		notice = "Pekerjaan sempat berhenti tanpa output baru. Progres tersimpan aman dan dilanjutkan otomatis."
 	} else if providerLimitedInboxTaskCanResume(d) {
 		key = "task-provider-recovery:" + d.LatestAttempt.ID
 		gap = "the provider stopped the previous execution because of an access limit; its failed route is cooling down"

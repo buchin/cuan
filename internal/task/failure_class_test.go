@@ -88,7 +88,17 @@ func TestProgressStalledAttemptIsResumableInfrastructure(t *testing.T) {
 	}
 	succeeded := &TaskAttempt{ID: "a3", Status: AttemptStatusSucceeded, ExitCode: &stalled, ErrorMessage: ProgressStalledMessage}
 	if ProgressStalledAttempt(succeeded) {
-		t.Fatal("only a failed attempt can be a stall")
+		t.Fatal("only an unfinished attempt can be a stall")
+	}
+	// The PTY runner's kill path records the same watchdog stop as interrupted
+	// rather than failed; it is the same unfinished stall, not a restart.
+	interrupted := &TaskAttempt{ID: "a5", Status: AttemptStatusInterrupted, ExitCode: &stalled, ErrorMessage: ProgressStalledMessage}
+	if !ProgressStalledAttempt(interrupted) {
+		t.Fatal("an interrupted watchdog stall must be recognised as a stall")
+	}
+	running := &TaskAttempt{ID: "a6", Status: AttemptStatusRunning, ExitCode: &stalled, ErrorMessage: ProgressStalledMessage}
+	if ProgressStalledAttempt(running) {
+		t.Fatal("a running attempt cannot be a stall")
 	}
 	ok := 0
 	attempts := []*TaskAttempt{

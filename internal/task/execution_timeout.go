@@ -46,9 +46,12 @@ const ProgressStalledMessage = "The agent stopped producing work; saved progress
 
 // ProgressStalledAttempt reports whether an attempt was stopped by the progress
 // watchdog. It is a narrow, typed check so an unrelated exit 124 (an adaptive
-// wall-clock timeout) is never mistaken for a resumable stall.
+// wall-clock timeout) is never mistaken for a resumable stall. The watchdog's
+// termination is recorded as failed on some paths and interrupted on others
+// (the PTY runner's kill path), so both unfinished terminal states count; a
+// succeeded, running, queued or canceled attempt is never a stall.
 func ProgressStalledAttempt(a *TaskAttempt) bool {
-	if a == nil || a.Status != AttemptStatusFailed || a.ExitCode == nil || *a.ExitCode != 124 {
+	if a == nil || (a.Status != AttemptStatusFailed && a.Status != AttemptStatusInterrupted) || a.ExitCode == nil || *a.ExitCode != 124 {
 		return false
 	}
 	return strings.TrimSpace(a.ErrorMessage) == ProgressStalledMessage
