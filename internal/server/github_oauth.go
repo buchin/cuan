@@ -107,7 +107,10 @@ func (s *Server) handleGitHubOAuth(w http.ResponseWriter, r *http.Request) {
 	githubOAuthFlows.flows[oauthHash(state)] = githubOAuthFlow{Owner: owner, ReturnTo: githubTaskReturn(body.ReturnTo), CookieHash: oauthHash(cookie), Expires: time.Now().Add(10 * time.Minute)}
 	githubOAuthFlows.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: "cuan_github_oauth", Value: cookie, Path: "/api/v1/integrations/github/oauth", HttpOnly: true, Secure: strings.HasPrefix(callback, "https://"), SameSite: http.SameSiteLaxMode, MaxAge: 600})
-	values := url.Values{"client_id": {client}, "redirect_uri": {callback}, "state": {state}, "scope": {"repo"}}
+	// `repo` alone cannot update .github/workflows files; GitHub OAuth App
+	// tokens also need the `workflow` scope, otherwise publishing any task that
+	// touches CI is rejected after a full implementation and verification run.
+	values := url.Values{"client_id": {client}, "redirect_uri": {callback}, "state": {state}, "scope": {"repo workflow"}}
 	respondJSON(w, 200, map[string]string{"authorize_url": "https://github.com/login/oauth/authorize?" + values.Encode()})
 }
 func (s *Server) handleGitHubOAuthCallback(w http.ResponseWriter, r *http.Request) {

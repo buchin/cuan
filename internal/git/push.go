@@ -107,6 +107,11 @@ func (c *Client) PushCommitToBranch(ctx context.Context, path, repoURL, branch, 
 // secrets. Stable categories let the coordinator choose a concrete recovery.
 var ErrRemoteBranchDiverged = errors.New("GitHub push was not confirmed: remote branch has diverged; compare existing commits and preserve both histories; do not force push. Local commits are preserved")
 
+// ErrWorkflowScopeRequired is a terminal authorization outcome, not a transient
+// push failure: GitHub OAuth App tokens can never update .github/workflows
+// files without the workflow scope, so retrying the same push cannot succeed.
+var ErrWorkflowScopeRequired = errors.New("GitHub rejected the push: the saved connection lacks the `workflow` scope required to add or update .github/workflows files; reconnect GitHub with workflow access, or keep workflow files out of this task. Local commits are preserved")
+
 func classifyPushFailure(ctx context.Context, output []byte) error {
 	text := strings.ToLower(string(output))
 	reason := "unknown remote outcome; inspect the remote branch before retrying"
@@ -115,6 +120,8 @@ func classifyPushFailure(ctx context.Context, output []byte) error {
 		reason = "request interrupted; inspect the remote branch before retrying"
 	case strings.Contains(text, "non-fast-forward"), strings.Contains(text, "fetch first"):
 		return ErrRemoteBranchDiverged
+	case strings.Contains(text, "without `workflow` scope"), strings.Contains(text, "workflow scope"):
+		return ErrWorkflowScopeRequired
 	case strings.Contains(text, "protected branch"), strings.Contains(text, "repository rule"), strings.Contains(text, "gh013"), strings.Contains(text, "gh006"):
 		reason = "repository policy rejected the update; inspect the registered repository rules"
 	case strings.Contains(text, "authentication failed"), strings.Contains(text, "permission to"), strings.Contains(text, "could not read username"), strings.Contains(text, "repository not found"), strings.Contains(text, "returned error: 403"), strings.Contains(text, "returned error: 401"):

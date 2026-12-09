@@ -1,10 +1,8 @@
 package git
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"os/exec"
 	"strings"
 )
@@ -78,14 +76,11 @@ func (c *Client) PushExecutionSource(ctx context.Context, path, repoURL, branch,
 	args = append(args, "--", c.repoURL(owner, repo), source+":"+ref)
 	command := exec.CommandContext(ctx, c.gitBinary, args...)
 	command.Env = repositoryEnvironment(token)
-	var errBuf bytes.Buffer
-	command.Stderr = &errBuf
-	if err := command.Run(); err != nil {
-		errMsg := strings.TrimSpace(errBuf.String())
-		if errMsg != "" {
-			return "", fmt.Errorf("exact source push not confirmed: %w (output: %s)", err, errMsg)
-		}
-		return "", errors.New("exact source push not confirmed; reconcile remote state before retrying")
+	// --porcelain writes the rejection reason to stdout, while the surrounding
+	// hints go to stderr. Capturing only stderr loses the actual cause and turns
+	// an actionable authorization failure into an opaque retry loop.
+	if output, err := command.CombinedOutput(); err != nil {
+		return "", classifyPushFailure(ctx, output)
 	}
 	return source, nil
 }

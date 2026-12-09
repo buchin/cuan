@@ -36,11 +36,15 @@ func TestPushFailurePreservesRecoveryCategoryWithoutRemoteSecrets(t *testing.T) 
 		{"GH013: Repository rule violations", "repository policy rejected"},
 		{"fatal: Authentication failed", "repository access was rejected"},
 		{"fatal: Could not resolve host", "remote connection failed"},
+		{"refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope", "workflow"},
 		{"unexpected remote response", "unknown remote outcome"},
 	} {
 		err := classifyPushFailure(context.Background(), []byte(test.output+" https://SECRET_TOKEN@github.com/private/repo"))
 		if errors.Is(err, ErrRemoteBranchDiverged) != strings.Contains(test.output, "non-fast-forward") {
 			t.Fatal("unrelated push failure admitted divergence reconciliation", err)
+		}
+		if errors.Is(err, ErrWorkflowScopeRequired) != strings.Contains(test.output, "workflow` scope") {
+			t.Fatal("workflow scope rejection was not classified as terminal", err)
 		}
 		if !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "SECRET_TOKEN") || strings.Contains(err.Error(), "private/repo") {
 			t.Fatal("missing recovery category or exposed remote output", err)

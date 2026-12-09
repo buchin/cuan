@@ -29,6 +29,9 @@ func (r *Runner) requestNativeReleasePreparation(ctx context.Context, claim Clai
 			if response.StatusCode == http.StatusConflict && failure.Code == "source_merge_conflict" {
 				return nil, task.NativeReleaseMergeConflictMessage
 			}
+			if response.StatusCode == http.StatusConflict && failure.Code == "source_workflow_scope" {
+				return nil, task.NativeReleaseWorkflowScopeMessage
+			}
 			stage := strings.TrimPrefix(failure.Code, "native_preparation_")
 			switch stage {
 			case "publication_config", "source_preparation", "canonical_preparation", "runtime_paths", "runtime_permissions", "npm_config", "ssh_runtime", "context_changed", "remote_target", "authorization", "saved_preparation", "source_workspace", "project_context", "source_lease", "source_identity", "release_manifest", "runtime", "source_push", "merge", "release_workspace":
