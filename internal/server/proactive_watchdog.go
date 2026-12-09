@@ -97,7 +97,7 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 
 	// 3. Ensure queue launches are drained and orphan launches reconciled
 	if s.taskSvc != nil {
-		_ = s.taskSvc.ReconcileOrphanLaunches(ctx, time.Now().UTC())
+		_ = s.taskSvc.ReconcileOrphanLaunches(ctx, time.Now().UTC(), s.isTaskActiveOnHost)
 	}
 	s.evaluateIdleRunnerQueues(ctx)
 	s.kickTaskLaunches()

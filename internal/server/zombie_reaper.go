@@ -93,7 +93,7 @@ func (s *Server) ReconcileZombies(ctx context.Context) error {
 		if err := s.taskSvc.ReconcileZombieAttemptTasks(ctx, recoveryTasks, timeout, s.isTaskActiveOnHost); err != nil {
 			log.Printf("[ZombieReaper] ReconcileZombieAttempts error: %v", err)
 		}
-		if err := s.taskSvc.ReconcileOrphanLaunches(ctx, time.Now().UTC()); err != nil {
+		if err := s.taskSvc.ReconcileOrphanLaunches(ctx, time.Now().UTC(), s.isTaskActiveOnHost); err != nil {
 			log.Printf("[ZombieReaper] ReconcileOrphanLaunches error: %v", err)
 		}
 	}

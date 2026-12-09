@@ -168,7 +168,7 @@ func (s *DBStore) ClaimLaunch(ctx context.Context, now time.Time, token string, 
 		FOR UPDATE SKIP LOCKED LIMIT 1
 	) UPDATE task_launches SET state='claimed',lease_token=$2,lease_until=$1::timestamptz+INTERVAL '1 minute',checks=checks+1,updated_at=$1 WHERE id=(SELECT id FROM candidate) RETURNING `+launchColumns, now, token, id))
 }
-func (s *DBStore) ReconcileOrphanLaunches(ctx context.Context, now time.Time) error {
+func (s *DBStore) ReconcileOrphanLaunches(ctx context.Context, now time.Time, terminalActive ...func(string) bool) error {
 	// A launch response can be lost/deferred after reserving its exact attempt.
 	// Once that attempt is terminal, keeping the launch queued suppresses result
 	// review and authorized recovery forever. Close only that original intent;
@@ -257,8 +257,49 @@ func (s *DBStore) ReconcileOrphanLaunches(ctx context.Context, now time.Time) er
 	// The guard is decisive: a terminal task is reaped only when nothing can
 	// still be running it. A task whose attempt is genuinely alive keeps its
 	// status; a blank 'updated_at' can never satisfy the cutoff.
+	//
+	// The cutoff is last activity, not creation. `LEAST(updated_at, created_at)`
+	// always evaluates to created_at, so any terminal task older than five
+	// minutes was treated as abandoned regardless of fresh activity: a terminal
+	// whose agent attempt merely ended (quota, interruption, restart) was
+	// cancelled seconds later while its PTY was still alive, and the UI then
+	// reported "terminal session stopped" for a session the owner could keep
+	// using. Only a socket-less candidate is actually abandoned, which the
+	// caller decides through terminalActive because liveness lives outside SQL.
 	staleCutoff := now.Add(-5 * time.Minute)
-	if _, err := s.db.ExecContext(ctx, `UPDATE tasks t SET status = 'cancelled', updated_at = $1
+	candidates, e := s.abandonedTerminalTaskIDs(ctx, now, staleCutoff)
+	if e != nil {
+		return e
+	}
+	if len(candidates) > 0 {
+		activeCheck := func(string) bool { return false }
+		if len(terminalActive) > 0 && terminalActive[0] != nil {
+			activeCheck = terminalActive[0]
+		}
+		abandoned := make([]string, 0, len(candidates))
+		for _, id := range candidates {
+			if !activeCheck(id) {
+				abandoned = append(abandoned, id)
+			}
+		}
+		if len(abandoned) > 0 {
+			if _, e := s.db.ExecContext(ctx, `UPDATE tasks SET status='cancelled', updated_at=$1 WHERE id = ANY($2::text[]) AND status NOT IN ('done','cancelled','canceled')`, now, abandoned); e != nil {
+				return e
+			}
+		}
+	}
+	// 4. Mark launches for cancelled tasks as stopped
+	_, err := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped',safe_error='Task was cancelled.',lease_token='',lease_until=NULL,updated_at=$1 WHERE state IN ('queued','claimed','started') AND task_id IN (SELECT id FROM tasks WHERE status = 'cancelled')`, now)
+	return err
+}
+
+// abandonedTerminalTaskIDs returns interactive terminal tasks that no live
+// attempt or active launch is driving and whose last activity predates the
+// cutoff. Callers filter the result against PTY liveness; this query only knows
+// the database.
+func (s *DBStore) abandonedTerminalTaskIDs(ctx context.Context, now, cutoff time.Time) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id
+		FROM tasks t
 		WHERE t.title LIKE 'Terminal · %'
 		  AND (
 			t.status IN ('queued', 'blocked', 'backlog')
@@ -268,13 +309,22 @@ func (s *DBStore) ReconcileOrphanLaunches(ctx context.Context, now time.Time) er
 				AND NOT EXISTS (SELECT 1 FROM task_launches l WHERE l.task_id = t.id AND l.state IN ('queued', 'claimed', 'started') AND (l.lease_until IS NULL OR l.lease_until > $1))
 			)
 		  )
-		  AND LEAST(COALESCE(t.updated_at, t.created_at), t.created_at) < $2`, now, staleCutoff); err != nil {
-		return err
+		  AND COALESCE(t.updated_at, t.created_at) < $2`, now, cutoff)
+	if err != nil {
+		return nil, err
 	}
-	// 4. Mark launches for cancelled tasks as stopped
-	_, err := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped',safe_error='Task was cancelled.',lease_token='',lease_until=NULL,updated_at=$1 WHERE state IN ('queued','claimed','started') AND task_id IN (SELECT id FROM tasks WHERE status = 'cancelled')`, now)
-	return err
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
+
 func (s *DBStore) ReconcileStartupLaunches(ctx context.Context, now time.Time) error {
 	// A recorded detached execution survives API restart. Its admission receipt
 	// must not be requeued or reported as a failed execution.
