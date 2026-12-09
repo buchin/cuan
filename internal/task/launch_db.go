@@ -92,7 +92,18 @@ func (s *DBStore) ClaimLaunch(ctx context.Context, now time.Time, token string, 
 		JOIN tasks cand_task ON cand_task.id = tl.task_id
 		WHERE ($3='' OR tl.id=$3)
 		  AND tl.expires_at>$1
-		  AND ((tl.state='queued' AND tl.available_at<=$1) OR (tl.state='claimed' AND tl.lease_until<=$1))
+		  AND ((tl.state='queued' AND tl.available_at<=$1)
+		       OR (tl.state='claimed' AND tl.lease_until<=$1)
+		       -- ReconcileStartupLaunches marks a launch "started" as soon as an
+		       -- attempt row exists, even while that attempt is still queued and no
+		       -- worker holds the lease. That pair could never be claimed, and the
+		       -- orphan rules skip it because the attempt is queued, so a server
+		       -- restart stranded queued work (production msg_7b524f2f and
+		       -- msg_d3f0a51c, 10-18 minutes). A queued attempt with no lease is
+		       -- exactly work nobody has begun, so it is claimable again.
+		       OR (tl.state='started' AND tl.lease_until IS NULL AND EXISTS (
+		            SELECT 1 FROM task_attempts la WHERE la.id=tl.attempt_id AND la.task_id=tl.task_id
+		              AND la.status='queued' AND NOT COALESCE(la.cancel_requested,false) AND la.canceled_at IS NULL)))
 		  AND cand_task.status NOT IN ('done', 'cancelled', 'failed', 'blocked')
  AND NOT (`+WorkflowHandoffBlocksSQL("cand_task")+`)
 		  -- 1. Migration barrier: Active migration blocks all candidate tasks
