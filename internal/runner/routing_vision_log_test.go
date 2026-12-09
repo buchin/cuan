@@ -45,14 +45,20 @@ func TestRoutingLogStatesTheVisionGateAndTheBrain(t *testing.T) {
 }
 
 // The same predicate must decide the label and the candidate filter; otherwise the
-// log can contradict what actually ran.
+// log can contradict what actually ran. The lease asks AccountModelReadsImages,
+// which itself asks the generic ModelReadsImages predicate first and only then
+// falls back to the BYOK account's own endpoint catalog for gateway/router ids.
 func TestRoutingUsesTheSamePredicateAsTheLease(t *testing.T) {
 	pool := readRunnerSource(t, "internal/agent/brain_pool.go")
 	if strings.Contains(pool, "requiresVision[0] && model != \"\" && !IsModelVisionCapable") {
-		t.Fatal("the lease still filters with name inference only; it must ask ModelReadsImages")
+		t.Fatal("the lease still filters with name inference only; it must ask the vision predicate")
 	}
-	if !strings.Contains(pool, "ModelReadsImages(p.Provider, model)") {
-		t.Fatal("the lease must filter candidates through ModelReadsImages")
+	if !strings.Contains(pool, "AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, model)") {
+		t.Fatal("the lease must filter candidates through AccountModelReadsImages")
+	}
+	runnable := readRunnerSource(t, "internal/agent/runnable_models.go")
+	if !strings.Contains(runnable, "if ModelReadsImages(provider, modelID) {") {
+		t.Fatal("AccountModelReadsImages must delegate to the generic ModelReadsImages predicate the routing label uses")
 	}
 	_ = agent.ProviderOpenCode
 }

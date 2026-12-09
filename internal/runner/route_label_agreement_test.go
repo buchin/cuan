@@ -22,6 +22,7 @@ func TestRouteLabelAgreesWithTheExecutedPath(t *testing.T) {
 	}{
 		{"commandcode subscription", &agent.ProviderAccount{ID: "acct_cc", Provider: agent.ProviderCommandCode, ModelID: "deepseek/v4"}, true},
 		{"commandcode byok", &agent.ProviderAccount{ID: "byok_cc", Provider: agent.ProviderCommandCode}, true},
+		{"opencode byok", &agent.ProviderAccount{ID: "byok_opencode", Provider: agent.ProviderOpenCode, ModelID: "openrouter/free"}, true},
 		{"agy native", &agent.ProviderAccount{ID: "acct_agy", Provider: "agy"}, true},
 		{"claude harness", &agent.ProviderAccount{ID: "acct_claude", Provider: "claude"}, false},
 		{"codex harness", &agent.ProviderAccount{ID: "acct_codex", Provider: "codex"}, false},

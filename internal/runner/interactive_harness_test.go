@@ -22,13 +22,14 @@ func installHarnessStatus(t *testing.T, installed bool) {
 	t.Cleanup(func() { detectHarnessBinary = previous })
 }
 
-// A task terminal is only usable when the harness holds a PTY. CommandCode can run
-// that way; every other harness still needs print mode, and pretending otherwise
-// would leave the composer dead again.
-func TestInteractiveHarnessOnlyForCommandCode(t *testing.T) {
+// A task terminal is only usable when the harness holds a PTY. CommandCode and
+// OpenCode can run that way (both verified inside a PTY: prompt accepted, session
+// stays alive, stdin keeps working); every other harness still needs print mode,
+// and pretending otherwise would leave the composer dead again.
+func TestInteractiveHarnessOnlyForPtyCapableProviders(t *testing.T) {
 	installHarnessStatus(t, true)
 	dir := t.TempDir()
-	for _, provider := range []string{"claude", "codex", "grok", "opencode", "agy"} {
+	for _, provider := range []string{"claude", "codex", "grok", "agy"} {
 		brain := &agent.ProviderAccount{ID: "byok_" + provider + "_1", Provider: provider}
 		if _, ok := interactiveHarnessForBrain(brain, "do work", dir); ok {
 			t.Fatalf("%s must keep its print-mode path", provider)
@@ -58,12 +59,42 @@ func TestInteractiveHarnessArgsAreInteractiveNotPrint(t *testing.T) {
 	}
 }
 
+// An OpenCode brain must run in the TUI, not `opencode run`: the print-mode
+// one-shot is exactly what left the task terminal as a log stream the owner
+// could not type into. The model is pinned by the generated brain config (the
+// TUI root command has no --model flag), and --auto keeps a background task
+// from blocking on a permission dialog nobody is watching.
+func TestOpenCodeBrainRunsInteractively(t *testing.T) {
+	installHarnessStatus(t, true)
+	brain := &agent.ProviderAccount{ID: "byok_opencode", Provider: agent.ProviderOpenCode, Label: "OpenCode", ModelID: "openrouter/free"}
+	harness, ok := interactiveHarnessForBrain(brain, "finish the task", "/workspace")
+	if !ok {
+		t.Fatal("opencode must be able to run as an interactive terminal")
+	}
+	joined := " " + strings.Join(harness.Args, " ") + " "
+	for _, forbidden := range []string{" run ", " -p ", " --print ", " --output-format "} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("an interactive opencode run must not use print mode (%q): %q", forbidden, joined)
+		}
+	}
+	for _, required := range []string{" --auto ", " --prompt finish the task "} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("interactive opencode args lost %q: %q", required, joined)
+		}
+	}
+	if last := harness.Args[len(harness.Args)-1]; last != "/workspace" {
+		t.Fatalf("the working directory must be the TUI's project argument, got args %q", harness.Args)
+	}
+}
+
 // A missing harness must fall back, not spawn an empty path.
 func TestInteractiveHarnessRequiresAnInstalledCLI(t *testing.T) {
 	installHarnessStatus(t, false)
-	brain := &agent.ProviderAccount{ID: "byok_commandcode_1", Provider: agent.ProviderCommandCode}
-	if _, ok := interactiveHarnessForBrain(brain, "do work", "/workspace"); ok {
-		t.Fatal("a missing commandcode CLI must not claim an interactive terminal")
+	for _, provider := range []string{agent.ProviderCommandCode, agent.ProviderOpenCode} {
+		brain := &agent.ProviderAccount{ID: "byok_" + provider + "_1", Provider: provider}
+		if _, ok := interactiveHarnessForBrain(brain, "do work", "/workspace"); ok {
+			t.Fatalf("a missing %s CLI must not claim an interactive terminal", provider)
+		}
 	}
 }
 

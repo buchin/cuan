@@ -575,6 +575,34 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							q.SafeError = failure
 						} else {
 							if !snapshotReview {
+								if !db.InboxRetryNeedsReconciliation(q) && ctx.Err() == nil && inboxNeedsDelegationRepair(output) && s.inboxReviewedTask(ctx, q) == nil {
+									step("delegation_recovery", "The reply said work had started but carried no delegation action. Repairing it directly instead of asking you to resend the instruction.")
+									repairTimeout := 120 * time.Second
+									if v := os.Getenv("INBOX_DIRECT_RECOVERY_TIMEOUT"); v != "" {
+										if d, err := time.ParseDuration(v); err == nil && d > 0 {
+											repairTimeout = d
+										}
+									}
+									repairCtx, repairCancel := context.WithTimeout(ctx, repairTimeout)
+									repairCtx = context.WithValue(repairCtx, inboxCoordinatorDirectKey{}, true)
+									repairCtx = context.WithValue(repairCtx, inboxSchemaRetryKey{}, true)
+									repairInstruction := "\n\nDelegation-claim recovery: your previous reply said execution had already started, but it carried no delegation action, no task was stored, and the application rejected that claim instead of showing it. Answer the same owner message again with exactly one valid schema object. If the owner actually instructed or approved execution for this work in this conversation, return action kind \"delegation\" with a complete payload: title, description limited to the approved scope discussed, project_id or project_name, and authorization_message_id \"" + q.MessageID + "\". If the owner did not approve execution, remove the claim and answer normally with no action. Never claim work started unless a delegation action is present."
+									if label, selected := s.inboxSelectedPromptChoice(ctx, q); selected {
+										safeLabel := strings.ReplaceAll(strings.ReplaceAll(label, "\"", ""), "\n", " ")
+										repairInstruction = "\n\nApproved prompt-choice recovery: the owner selected the prompt option \"" + safeLabel + "\" from your immediately preceding message. That selection is the owner's execution approval for that option, limited to the scope discussed in this conversation. Your previous reply said execution had started but carried no delegation action, so no task was stored and the application rejected the claim. Answer the same owner message again with exactly one valid schema object whose action is kind \"delegation\" with a complete payload: concise title, description limited to the selected option and the discussed constraints and acceptance criteria, project_id or project_name, and authorization_message_id \"" + q.MessageID + "\". Do not expand scope beyond the selected option. Never claim work started unless the delegation action is present."
+									}
+									attachments := s.inboxAttachmentPaths(ctx, q)
+									if recOutput, _ := s.executeInboxWithFailover(repairCtx, q.OwnerID, registered, prompt+repairInstruction, home, workspace, false, step, attachments...); recOutput != "" {
+										output = recOutput
+										failure = ""
+										if clean, suggestion := extractTopicTitle(output); suggestion != "" {
+											output, topicTitle = clean, suggestion
+										} else {
+											output = clean
+										}
+									}
+									repairCancel()
+								}
 								if strings.Contains(output, "```cuan-memory") {
 									output = s.applyInboxContactMemory(ctx, q, output)
 								} else if strings.Contains(output, "```cuan-task-cancel") {
