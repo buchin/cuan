@@ -482,7 +482,7 @@ func TestS26LegacyPinCheckSurvivesRosterReload(t *testing.T) {
 	}
 }
 
-func TestUsageEndpointReconcilesQuotaLimitedAutoAccount(t *testing.T) {
+func TestUsageEndpointPreservesLiveProviderRefusal(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s, token := setupTestChatServer(t)
 	member, err := s.authSvc.ValidateToken(context.Background(), token)
@@ -553,7 +553,10 @@ func TestUsageEndpointReconcilesQuotaLimitedAutoAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if actual.State != "unknown" || actual.QuotaRetryAt != nil {
-		t.Fatalf("expected /usage to reconcile stale quota_limited account, got state=%q retry=%v", actual.State, actual.QuotaRetryAt)
+	// Reading usage must not clear a provider refusal that still carries a
+	// future reset deadline: the per-model percentages are a different quota
+	// dimension and can read 100% while inference returns 429.
+	if actual.State != "quota_limited" || actual.QuotaRetryAt == nil {
+		t.Fatalf("usage cleared a live provider refusal, got state=%q retry=%v", actual.State, actual.QuotaRetryAt)
 	}
 }

@@ -577,7 +577,11 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			cooldownUntil := watchdogTaskCooldown[detail.ID]
 			watchdogAlertMu.Unlock()
 			if time.Now().After(cooldownUntil) {
-				if s.queueInboxTaskReview(ctx, detail) {
+				// Pass the active release so an exhausted review ladder can mint
+				// exactly one fresh verdict per release. A platform fix (provider
+				// routing, prompt contract) can make an unchanged review succeed,
+				// and without the release key the ladder stayed dead forever.
+				if s.queueInboxTaskReviewWithRelease(ctx, detail, s.activePlatformRelease()) {
 					log.Printf("[Watchdog AI Orchestrator] Autonomously queued review evaluation for review task %s (attempt=%s)", detail.ID, detail.LatestAttempt.Status)
 				}
 				watchdogAlertMu.Lock()

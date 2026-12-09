@@ -2,6 +2,17 @@ package agent
 
 import "time"
 
+// liveProviderRefusal reports an explicit account-level quota refusal whose
+// provider reset deadline has not passed. Per-model usage percentages can still
+// read 100% because they describe a different quota dimension (observed:
+// Antigravity reports 100% for every model while real inference returns
+// "Individual quota reached"). Only a real inference (verify) or the stated
+// deadline may clear it; otherwise the pool re-admits an account that fails
+// every turn.
+func liveProviderRefusal(a *ProviderAccount, now time.Time) bool {
+	return a != nil && a.State == "quota_limited" && a.QuotaRetryAt != nil && now.Before(*a.QuotaRetryAt)
+}
+
 // ReconcileSelectedModelQuota applies fresh provider capacity evidence to an
 // older, unscoped account cooldown. It does not certify login or runnable models.
 func ReconcileSelectedModelQuota(owner, id string, usage AccountModelUsage) (*ProviderAccount, error) {
@@ -65,6 +76,14 @@ func ReconcileQuotaLimitedFromUsage(owner, id string, usage AccountModelUsage) (
 	if a.ModelID != "" && a.QuotaRetryAt != nil && now.Before(*a.QuotaRetryAt) {
 		accountProfileMu.Unlock()
 		return ReconcileSelectedModelQuota(owner, id, usage)
+	}
+	// An Auto account's refusal is account-level: the provider rejected its own
+	// default route with an explicit reset deadline. Per-model usage can still
+	// read 100% because it measures another quota dimension, so it must not
+	// re-admit an account that real inference fails on until the deadline.
+	if a.ModelID == "" && liveProviderRefusal(a, now) {
+		accountProfileMu.Unlock()
+		return a, nil
 	}
 	if a.Legacy || !a.CredentialsPresent || a.State != "quota_limited" ||
 		!usage.Available || usage.CheckedAt.IsZero() ||

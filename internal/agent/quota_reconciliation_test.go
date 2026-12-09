@@ -159,7 +159,10 @@ func TestReconcileQuotaLimitedFromUsageClearsAutoQuotaWhenProviderHasCapacity(t 
 		t.Fatalf("partial exhaustion unexpectedly cleared auto quota: %+v %v", kept, err)
 	}
 
-	// Full positive capacity across reported text models reconciles the stale quota_limited state.
+	// Full positive capacity across reported text models must NOT clear a live
+	// provider refusal. The per-model meter is a different quota dimension and
+	// reads 100% while real inference still returns "Individual quota reached";
+	// trusting it re-admitted an account that failed every turn.
 	recoveredUsage := AccountModelUsage{
 		Available: true,
 		CheckedAt: time.Now().UTC().Add(2 * time.Second),
@@ -168,12 +171,40 @@ func TestReconcileQuotaLimitedFromUsageClearsAutoQuotaWhenProviderHasCapacity(t 
 			{Model: "gemini-4-hydrogen-sonar", Remaining: 100},
 		},
 	}
-	actual, err := ReconcileQuotaLimitedFromUsage("owner", a.ID, recoveredUsage)
+	kept, err = ReconcileQuotaLimitedFromUsage("owner", a.ID, recoveredUsage)
+	if err != nil || kept.State != "quota_limited" || kept.QuotaRetryAt == nil {
+		t.Fatalf("live provider refusal was cleared from usage alone: %+v %v", kept, err)
+	}
+
+	// Once the provider's own deadline has passed, fresh capacity evidence may
+	// reconcile the account so it can be leased again.
+	current, err := GetProviderAccount("owner", a.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if actual.State != "unknown" || actual.QuotaRetryAt != nil || !actual.ModelCooldowns[""].IsZero() {
-		t.Fatalf("expected auto quota_limited to reconcile, got %+v", actual)
+	past := time.Now().UTC().Add(-time.Minute)
+	current.QuotaRetryAt = &past
+	if current.ModelCooldowns == nil {
+		current.ModelCooldowns = map[string]time.Time{}
+	}
+	current.ModelCooldowns[""] = past
+	if err = saveProviderAccount(current); err != nil {
+		t.Fatal(err)
+	}
+	expiredUsage := AccountModelUsage{
+		Available: true,
+		CheckedAt: time.Now().UTC().Add(3 * time.Second),
+		Models: []ModelUsage{
+			{Model: "gemini-2.5-flash", Remaining: 100},
+			{Model: "gemini-4-hydrogen-sonar", Remaining: 100},
+		},
+	}
+	actual, err := ReconcileQuotaLimitedFromUsage("owner", a.ID, expiredUsage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if actual.State == "quota_limited" {
+		t.Fatalf("expired provider refusal did not reconcile, got %+v", actual)
 	}
 	_, selected, release, err := LeaseHealthyBrainForTask("owner", nil)
 	if err != nil || selected == nil || selected.ID != a.ID {
