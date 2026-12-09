@@ -1208,7 +1208,7 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 			flushBatch()
 		}
 	}
-	if status == "FAILED" && cmdCtx.Err() == nil && quotaLimitPattern.MatchString(stdoutText) {
+	if status == "FAILED" && cmdCtx.Err() == nil && agent.IsQuotaRefusal(stdoutText) {
 		// A non-PTY harness reports a usage limit as an ordinary non-zero exit
 		// with the reason on the stream (CommandCode exits 5 with a 429
 		// "reached your 5-hour usage limit" run_error). Treating that as a plain
