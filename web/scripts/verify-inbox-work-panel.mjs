@@ -115,6 +115,18 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
      {id:'doc-1',name:'spesifikasi.pdf',type:'application/pdf',size:45000,url:'/api/v1/chat/attachments/doc-1'},
    ]
  }),
+ // Mixed raster + SVG gallery whose third item fails to load: navigation
+ // must pass through the SVG and stay usable on (and out of) the error item.
+ message('gallery-mixed-svg','Galeri campuran raster, vektor, dan gambar yang gagal dimuat:',{
+   author_type:'agent',
+   is_internal:false,
+   attachments:[
+     {id:'mix-1',name:'mix-1.png',type:'image/png',size:24000,url:'/api/v1/chat/attachments/mix-1'},
+     {id:'mix-art',name:'mix-art.svg',type:'image/svg+xml',size:1200,url:'/api/v1/chat/attachments/mix-art'},
+     {id:'mix-broken',name:'mix-broken.png',type:'image/png',size:24000,url:'/api/v1/chat/attachments/mix-broken'},
+     {id:'mix-4',name:'mix-4.png',type:'image/png',size:24000,url:'/api/v1/chat/attachments/mix-4'},
+   ]
+ }),
  message('proposal-pending','Siap, ane susun proposal untuk Riwayat & Log Pengiriman (Phase 3).\n\nDi fase ini, setiap sesi broadcast yang dikirim akan otomatis tercatat di menu Kontak—lengkap dengan waktu pengiriman, subjek pesan, jumlah penerima sukses, dan rincian error jika ada email yang gagal terkirim. Tampilannya dirancang minimalis dan rapi mengikuti standar Things 3 / Bear Notes agar mudah dipantau tanpa menambah beban visual.\n\nDetail rencana dan kriteria tuntasnya sudah ane cantumkan pada kartu persetujuan berikut. Silakan dikonfirmasi jika cakupannya sudah sesuai.',{
    author_type:'agent',
    is_internal:true,
@@ -371,6 +383,15 @@ try{
    if(!pathname.startsWith('/api/'))return route.continue()
    let data={}
    if(pathname.endsWith('/auth/status'))data={setup_required:false}
+   else if(pathname==='/api/v1/chat/attachments/mix-art'){
+     return route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#f4f4f5"/><rect x="40" y="40" width="300" height="120" rx="12" fill="#0f766e"/><text x="60" y="112" font-family="sans-serif" font-size="28" fill="#ffffff">Diagram SVG</text><circle cx="520" cy="230" r="70" fill="#f59e0b"/></svg>'})
+   }
+   else if(pathname==='/api/v1/chat/attachments/mix-broken'){
+     return route.fulfill({status:500,contentType:'text/plain',body:'preview unavailable'})
+   }
+   else if(pathname==='/api/v1/chat/attachments/mix-1'||pathname==='/api/v1/chat/attachments/mix-4'){
+     return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
+   }
    else if(pathname==='/api/v1/chat/attachments/devnull-img'||/\/chat\/attachments\/(img-|desain-)/.test(pathname)){
      return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
    }
@@ -1249,7 +1270,7 @@ try{
   const gallery = page.locator('[data-testid="attachment-gallery"]')
   await gallery.first().waitFor({state:'visible',timeout:10000})
   assert.ok(await gallery.count() >= 2, 'AttachmentGallery must be rendered for multi-image messages')
-  assert.equal(await page.locator('[data-testid="attachment-gallery"][data-image-count="4"]').count(), 1, '4-image gallery must be rendered in 2x2 grid')
+  assert.equal(await page.locator('[data-testid="attachment-gallery"][data-image-count="4"]:has(button[aria-label*="preview-1.png"])').count(), 1, '4-image gallery must be rendered in 2x2 grid')
   assert.equal(await page.locator('[data-testid="attachment-gallery"][data-image-count="2"]').count(), 1, '2-image gallery must be rendered in 2-column grid')
 
   // Verify non-image document alongside gallery
@@ -1262,7 +1283,7 @@ try{
 
   // Gallery grid must be calm and responsive: no fixed 320px cap or
   // per-count mosaic heights, consistent 4/3 cells, no scale-on-hover.
-  const gallery4 = page.locator('[data-testid="attachment-gallery"][data-image-count="4"]')
+  const gallery4 = page.locator('[data-testid="attachment-gallery"][data-image-count="4"]:has(button[aria-label*="preview-1.png"])')
   assert.equal(await gallery4.evaluate(el=>getComputedStyle(el).maxWidth),'none','Gallery grid must follow bubble width without a 320px cap')
   const firstCellBox = await gallery4.locator('button').first().boundingBox()
   assert.ok(firstCellBox,'Gallery cell must be measurable')
@@ -1394,6 +1415,85 @@ try{
   const closeBtn = previewDialog.locator('button[aria-label="Tutup"], button[aria-label="Close"]').first()
   await closeBtn.click()
   await previewDialog.waitFor({state:'hidden'})
+
+  // Mixed raster + SVG gallery whose third item fails to load: navigation
+  // must pass through the SVG by button, keyboard and swipe without
+  // stranding, and the error item must keep prev/next/close/counter usable.
+  const mixedSvgGallery = page.locator('[data-testid="attachment-gallery"]:has(button[aria-label*="mix-art.svg"])')
+  assert.equal(await mixedSvgGallery.getAttribute('data-image-count'),'4','Mixed raster+SVG gallery must render all four images')
+  const mixFirstCell = mixedSvgGallery.locator('button').first()
+  await mixFirstCell.scrollIntoViewIfNeeded()
+  await mixFirstCell.click()
+  await previewDialog.waitFor({state:'visible',timeout:5000})
+  const mixCounter = previewDialog.getByTestId('gallery-counter')
+  const mixPrev = previewDialog.getByTestId('gallery-prev')
+  const mixNext = previewDialog.getByTestId('gallery-next')
+  const mixClose = previewDialog.locator('button[aria-label="Tutup"], button[aria-label="Close"]').first()
+  const assertMixControlsUsable = async(label)=>{
+    await mixPrev.waitFor({state:'visible',timeout:5000})
+    await mixNext.waitFor({state:'visible',timeout:5000})
+    await mixClose.waitFor({state:'visible',timeout:5000})
+    const prevBox = await mixPrev.boundingBox()
+    const nextBox = await mixNext.boundingBox()
+    const closeBox = await mixClose.boundingBox()
+    assert.ok(prevBox&&prevBox.width>=44&&prevBox.height>=44,`Previous must stay >=44px ${label}`)
+    assert.ok(nextBox&&nextBox.width>=44&&nextBox.height>=44,`Next must stay >=44px ${label}`)
+    assert.ok(closeBox&&closeBox.width>=44&&closeBox.height>=44,`Close must stay >=44px ${label}`)
+  }
+  await mixCounter.filter({hasText:'1 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('img[alt="mix-1.png"]').waitFor({state:'visible',timeout:5000})
+  assert.ok(await previewDialog.locator('span[title="mix-1.png"]').count()>=1,'Active file title must name the first mixed image')
+
+  // Button navigation onto the SVG: controls, counter and title follow.
+  await mixNext.click()
+  await mixCounter.filter({hasText:'2 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('img[alt="mix-art.svg"]').waitFor({state:'visible',timeout:5000})
+  assert.ok(await previewDialog.locator('span[title="mix-art.svg"]').count()>=1,'Active file title must follow navigation onto the SVG')
+  await assertMixControlsUsable('on the SVG gallery item')
+  await page.screenshot({path:path.join(output,`inbox-gallery-mixed-svg-2of4-${width}.png`)})
+
+  // Zoom the SVG by tapping it, then ArrowRight onto the broken image:
+  // the counter/title move, the error is shown, controls stay tappable,
+  // and the zoom reset is observable once a good image is reached again.
+  await previewDialog.locator('img[alt="mix-art.svg"]').click()
+  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()!=='Fit'&&b.textContent.trim().includes('%')},null,{timeout:5000})
+  await page.keyboard.press('ArrowRight')
+  await mixCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:5000})
+  assert.ok(await previewDialog.locator('span[title="mix-broken.png"]').count()>=1,'Active file title must follow navigation onto the broken image')
+  await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:5000})
+  await assertMixControlsUsable('in the error state')
+  await page.screenshot({path:path.join(output,`inbox-gallery-error-3of4-${width}.png`)})
+
+  // Next from the error item reaches the last good image, at Fit zoom.
+  await mixNext.click()
+  await mixCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('img[alt="mix-4.png"]').waitFor({state:'visible',timeout:5000})
+  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()==='Fit'},null,{timeout:5000})
+  assert.equal(await previewDialog.count(), 1, 'Preview must stay open after leaving the error item')
+
+  // Previous button back onto the error item, then ArrowLeft back to SVG.
+  await mixPrev.click()
+  await mixCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:5000})
+  await assertMixControlsUsable('after returning to the error item')
+  await page.keyboard.press('ArrowLeft')
+  await mixCounter.filter({hasText:'2 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('img[alt="mix-art.svg"]').waitFor({state:'visible',timeout:5000})
+
+  // Swipe at Fit from the SVG onto the error item, then swipe out of it.
+  await swipeLeftOnStage()
+  await mixCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:5000})
+  await swipeLeftOnStage()
+  await mixCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('img[alt="mix-4.png"]').waitFor({state:'visible',timeout:5000})
+  await page.screenshot({path:path.join(output,`inbox-gallery-mixed-svg-end-${width}.png`)})
+
+  // Escape still closes after traversing SVG and error items, and the
+  // lightbox gestures still must not quote the underlying message.
+  await page.keyboard.press('Escape')
+  await previewDialog.waitFor({state:'hidden',timeout:5000})
+  assert.equal(await composer.inputValue(),'Draft tetap tersimpan','Mixed-gallery gestures must not quote the underlying message into the composer')
 
   // Frame the actual choices with the work preview in native Inbox captures.
   await choices.scrollIntoViewIfNeeded()

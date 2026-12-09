@@ -31,7 +31,11 @@ export const accept = '.png,.jpg,.jpeg,.gif,.pdf,.txt,.md,.csv'
 export const docAccept = '.pdf,.txt,.md,.csv'
 
 export function isImageAttachment(a: { name: string; type?: string }): boolean {
-  return /\.(png|jpe?g|gif|webp)$/i.test(a.name) || Boolean(a.type?.startsWith('image/'))
+  // One definition of "image" everywhere: the preview modal treats every
+  // isImageFile (raster and SVG alike) as a gallery item, so the gallery
+  // must classify attachments with the same predicate or an SVG with an
+  // empty MIME type would fall out of the gallery as a document.
+  return isImageFile(a.name, a.type)
 }
 
 export function useAttachments(storageKey: string, options?: { disableImages?: boolean }) {

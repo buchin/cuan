@@ -123,8 +123,27 @@ test('6. FilePreviewModal gallery navigation: buttons, counter, keys, swipe at F
     'Swipe must only navigate at Fit zoom; zoomed-in gestures pan instead'
   )
   assert.ok(
-    filePreviewModalSrc.includes('isImg && !isSvg && galleryTotal > 1'),
-    'Gallery navigation must stay opt-in for raster images with siblings only'
+    filePreviewModalSrc.includes('isImg && galleryTotal > 1'),
+    'Gallery navigation must stay opt-in for image previews handed sibling images'
+  )
+  assert.ok(
+    !filePreviewModalSrc.includes('!isSvg && galleryTotal'),
+    'SVG gallery items must stay navigable instead of stranding the gallery'
+  )
+  assert.ok(
+    filePreviewModalSrc.includes('const galleryControls = isGalleryNavEnabled') &&
+    (filePreviewModalSrc.match(/\{galleryControls\}/g) || []).length >= 3,
+    'Prev/next chrome must render in the raster, SVG-visual and raw-SVG stages'
+  )
+  assert.ok(
+    filePreviewModalSrc.includes('(!error || isGalleryNavEnabled)') &&
+    filePreviewModalSrc.includes('error && !isGalleryNavEnabled && errorPreview'),
+    'Gallery stage (with controls) must stay mounted in the error state instead of unmounting with the error box'
+  )
+  assert.ok(
+    filePreviewModalSrc.includes('onTouchStart={handleGalleryTouchStart}') &&
+    filePreviewModalSrc.includes('onTouchEnd={handleGalleryTouchEnd}'),
+    'Raster and SVG stages must share the same swipe handling'
   )
 })
 
