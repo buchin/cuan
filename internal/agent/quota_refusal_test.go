@@ -16,6 +16,13 @@ func TestIsQuotaRefusalMatchesProviderWordings(t *testing.T) {
 		"429 Too Many Requests",
 		"You have exceeded your token limit",
 		"RESOURCE_EXHAUSTED: Quota exceeded for quota metric",
+		// Prepaid-balance wording (CommandCode): the TUI answers in one second,
+		// then idles at the prompt until the progress watchdog kills it.
+		"⚠ Insufficient credits for Command Code.",
+		"POST /alpha/generate → 400 error: You have insufficient credits to make this request. Please purchase more credits to continue.",
+		"Insufficient credits  esc to interrupt • 1s • ↓ 0",
+		"credit balance exhausted",
+		"out of credits, please top up",
 	}
 	for _, raw := range refusals {
 		if !IsQuotaRefusal(raw) {
