@@ -78,15 +78,19 @@ func (s *Server) handleDeployCoordinatorSuccess(ctx context.Context, job DeployJ
 				isCuan = isCuanProject(proj)
 			}
 		}
+		depID := fmt.Sprintf("dep_%s", job.CommitSHA[:16])
+		// A Cuan project's release lane owns the deployment row and emits when it
+		// reconciles the active release; the deterministic ID makes both paths
+		// share one event instead of notifying twice.
+		recorded := isCuan
 		if !isCuan {
 			branch := job.Branch
 			if branch == "" {
 				branch = "main"
 			}
-			depID := fmt.Sprintf("dep_%s", job.CommitSHA[:16])
 			existing, _ := s.projectDeploymentRepo.GetByID(ctx, depID)
 			if existing == nil {
-				_ = s.projectDeploymentRepo.Create(ctx, &db.ProjectDeployment{
+				recorded = s.projectDeploymentRepo.Create(ctx, &db.ProjectDeployment{
 					ID:          depID,
 					ProjectID:   job.ProjectID,
 					CommitSHA:   job.CommitSHA,
@@ -97,13 +101,16 @@ func (s *Server) handleDeployCoordinatorSuccess(ctx context.Context, job DeployJ
 					CompletedAt: &now,
 					CreatedAt:   now,
 					UpdatedAt:   now,
-				})
+				}) == nil
 			} else {
 				existing.Status = db.DeploymentStatusSuccess
 				existing.CompletedAt = &now
 				existing.UpdatedAt = now
-				_ = s.projectDeploymentRepo.Update(ctx, existing)
+				recorded = s.projectDeploymentRepo.Update(ctx, existing) == nil
 			}
+		}
+		if recorded {
+			s.publishDeploymentExtensionEvent(ctx, job.ProjectID, depID, db.DeploymentStatusSuccess)
 		}
 	}
 
@@ -195,8 +202,9 @@ func (s *Server) handleDeployCoordinatorFailure(ctx context.Context, job DeployJ
 		}
 		depID := fmt.Sprintf("dep_%s", job.CommitSHA[:16])
 		existing, _ := s.projectDeploymentRepo.GetByID(ctx, depID)
+		recorded := false
 		if existing == nil {
-			_ = s.projectDeploymentRepo.Create(ctx, &db.ProjectDeployment{
+			recorded = s.projectDeploymentRepo.Create(ctx, &db.ProjectDeployment{
 				ID:          depID,
 				ProjectID:   job.ProjectID,
 				CommitSHA:   job.CommitSHA,
@@ -207,12 +215,15 @@ func (s *Server) handleDeployCoordinatorFailure(ctx context.Context, job DeployJ
 				CompletedAt: &now,
 				CreatedAt:   now,
 				UpdatedAt:   now,
-			})
+			}) == nil
 		} else {
 			existing.Status = db.DeploymentStatusFailed
 			existing.CompletedAt = &now
 			existing.UpdatedAt = now
-			_ = s.projectDeploymentRepo.Update(ctx, existing)
+			recorded = s.projectDeploymentRepo.Update(ctx, existing) == nil
+		}
+		if recorded {
+			s.publishDeploymentExtensionEvent(ctx, job.ProjectID, depID, db.DeploymentStatusFailed)
 		}
 	}
 	if job.TaskID == "" || s.taskSvc == nil || deployErr == nil {
