@@ -469,7 +469,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 					_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &queued})
 				} else {
 					log.Printf("[Watchdog AI Orchestrator] Autonomously queueing interrupted %s task %s (attempt=%s)", t.Status, detail.ID, detail.LatestAttempt.ID)
-					s.queueInboxTaskReview(ctx, detail)
+					s.queueInboxTaskReviewWithRelease(ctx, detail, s.activePlatformRelease())
 				}
 				watchdogAlertMu.Lock()
 				watchdogTaskCooldown[detail.ID] = time.Now().Add(2 * time.Minute)
