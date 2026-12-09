@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
@@ -196,6 +197,47 @@ func TestInitialQueueNoticeIsNotAnInternalTransition(t *testing.T) {
 	s, _, q := transitionReviewFixture(t)
 	if s.isInternalReviewTransition(context.Background(), q) {
 		t.Fatal("initial queue notice was misclassified as internal")
+	}
+}
+
+// Production defect: applying a revise verdict launches the next attempt
+// immediately, so by the time the lifecycle classifies the outgoing reply the
+// latest attempt has already advanced past the attempt the saved assessment
+// belongs to. Classification must follow the review request that produced the
+// reply, not the now-current latest attempt.
+func TestInternalReviewTransitionAfterNextAttemptLaunched(t *testing.T) {
+	s, d, q := transitionReviewFixture(t)
+	ctx := context.Background()
+	raw, _ := json.Marshal(inboxReviewEvaluation{Decision: "revise", Finding: "Hasil kode belum diperiksa dalam sesi verifikasi terpisah.", Explanation: "Cuan menyiapkan verifikasi tambahan pada hasil yang sama.", RemainingWork: "verification", Revision: "Inspect the retained evidence in a separate read-only session.", ManagerAction: "continue", ManagerReason: "An in-scope check remains."})
+	_ = s.applyInboxReviewEvaluation(ctx, q, string(raw))
+	next := &task.TaskAttempt{ID: "next-attempt-after-verdict", TaskID: d.ID, RunnerID: "fixture", AgentName: q.AgentID, Status: task.AttemptStatusQueued, CreatedAt: time.Now().UTC().Add(time.Hour)}
+	if err := s.taskSvc.Store().CreateAttempt(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil || current.LatestAttempt == nil || current.LatestAttempt.ID != next.ID {
+		t.Fatalf("fixture did not advance the latest attempt: %v %+v", err, current.LatestAttempt)
+	}
+	if !s.isInternalReviewTransition(ctx, q) {
+		t.Fatal("internal transition leaked once the next attempt became latest")
+	}
+}
+
+// A duplicate review request for a superseded attempt can no longer bind to
+// the current attempt; applying it yields only the generic "being reviewed"
+// fallback. That fallback is orchestration noise, not a user-facing outcome,
+// and must never become a chat bubble.
+func TestStaleReviewRequestIsInternalTransition(t *testing.T) {
+	s, d, q := transitionReviewFixture(t)
+	ctx := context.Background()
+	next := &task.TaskAttempt{ID: "next-attempt-after-verdict", TaskID: d.ID, RunnerID: "fixture", AgentName: q.AgentID, Status: task.AttemptStatusQueued, CreatedAt: time.Now().UTC().Add(time.Hour)}
+	if err := s.taskSvc.Store().CreateAttempt(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	stale := q
+	stale.RequestID = "stale-superseded-review-request"
+	if !s.isInternalReviewTransition(ctx, stale) {
+		t.Fatal("stale review fallback was misclassified as a user-facing outcome")
 	}
 }
 
