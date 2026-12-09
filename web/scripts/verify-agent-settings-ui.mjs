@@ -62,6 +62,7 @@ const accounts = [
     id: 'acct_tim5', label: '@tim5', provider: 'agy', legacy: false,
     credentials_present: true, state: 'quota_limited',
     message: 'Provider usage limit reached on the default route. Resets in 71h37m22s.',
+    quota_retry_at: '2026-12-12T00:13:50Z',
     agent_id: 'agent_tim5', connection_id: 'conn_profile_tim5',
   },
   {
@@ -135,8 +136,11 @@ const server = await createServer({
             const id = url.split('/')[4]
             const found = accounts.find((a) => a.id === id) || accounts[0]
             if (id === 'acct_tim5') {
-              found.state = 'verified'
-              found.message = 'Provider connection verified'
+              // A real Antigravity probe returns 429 while its per-model meter
+              // still reads 100%. Verification must not fabricate recovery.
+              found.state = 'quota_limited'
+              found.message = 'Provider usage limit reached on the default route. Resets in 71h37m22s.'
+              found.quota_retry_at = '2026-12-12T00:13:50Z'
             }
             return json({ account: found })
           }
@@ -391,16 +395,21 @@ try {
   await page.keyboard.press('Escape')
   await page.waitForTimeout(400)
 
-  // A quota_limited agy brain whose usage reports 100% capacity must recover
-  // and launch its terminal through an active agent instead of its archived persona.
-  await page.waitForFunction(
-    () => document.body.innerText.includes('100% tersisa') || document.body.innerText.includes('100% remaining'),
-    null,
-    { timeout: 5000 },
-  ).catch(() => {})
-  const recoveredText = await page.locator('body').innerText()
-  check('Quota-limited agy brain with 100% usage recovers to 100% remaining',
-    recoveredText.includes('100% tersisa') || recoveredText.includes('100% remaining'))
+  // The provider can report 100% model quota while still refusing inference
+  // with an account-level 429. The drawer must show both, with the refusal
+  // stated plainly instead of leaving only a 100% meter that reads available.
+  await page.getByText('@tim5', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const quotaDrawerText = await page.locator('body').innerText()
+  check('Quota-limited agy brain still shows its provider-reported 100%',
+    quotaDrawerText.includes('100% tersisa') || quotaDrawerText.includes('100% remaining'))
+  check('A quota-limited brain explains the refusal beside the meters',
+    quotaDrawerText.includes('Penyedia sedang menolak permintaan untuk akun ini.') &&
+    quotaDrawerText.includes('bukan ketersediaan saat ini'))
+  await page.screenshot({ path: path.join(outputDir, 'agent-usage-quota-limited-1440.png'), fullPage: false })
+  console.log('Saved agent-usage-quota-limited-1440.png')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
   await page.getByRole('button', { name: /Uji coba terminal: @tim5/i }).click()
   await page.waitForFunction(() => window.location.pathname.includes('/sessions/att_tim5_live'), null, { timeout: 5000 }).catch(() => {})
   check('Terminal launch for archived-persona agy brain uses active agent_cuan',

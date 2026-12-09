@@ -36,6 +36,10 @@ export function AccountUsageDetails({ account }: { account: ProviderAccount }) {
 
   const rows = usage?.models || []
   const unavailable = failed || !usage?.available || !rows.length
+  const refusedUntil = account.state === 'quota_limited' && account.quota_retry_at
+    ? new Date(account.quota_retry_at)
+    : null
+  const refused = account.state === 'quota_limited'
 
   return (
     <section aria-label={t('Usage')} className="space-y-3">
@@ -50,6 +54,16 @@ export function AccountUsageDetails({ account }: { account: ProviderAccount }) {
           {t(loading ? 'Checking…' : 'Refresh usage')}
         </button>
       </div>
+
+      {refused && (
+        <p role="status" className="text-xs leading-5 text-muted-foreground">
+          {t('The provider is refusing requests for this account.')}
+          {refusedUntil && Number.isFinite(refusedUntil.getTime())
+            ? ` ${t('Next capacity check')}: ${refusedUntil.toLocaleString()}.`
+            : ''}{' '}
+          {t('The model quota below is not current availability.')}
+        </p>
+      )}
 
       {loading ? (
         <p role="status" className="text-xs text-muted-foreground">{t('Checking usage…')}</p>

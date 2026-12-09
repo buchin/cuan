@@ -839,6 +839,8 @@
   "Refresh model catalog from provider": "Refresh model catalog from provider",
   "Refreshing...": "Refreshing...",
   "Resets": "Resets",
+  "The provider is refusing requests for this account.": "The provider is refusing requests for this account.",
+  "The model quota below is not current availability.": "The model quota below is not current availability.",
   "Salin Tautan Undangan": "Copy Invite Link",
   "Selesai": "Done",
   "Diskusi": "Discussion",

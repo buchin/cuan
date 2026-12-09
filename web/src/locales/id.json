@@ -1882,6 +1882,8 @@
   "Usage is unavailable. Remaining quota is unknown.": "Data kuota belum tersedia. Sisa kuota belum diketahui.",
   "Unknown": "Belum diketahui",
   "Provider-reported quota. Available quota does not guarantee a successful connection.": "Kuota berdasarkan laporan penyedia. Sisa kuota belum menjamin koneksi berhasil.",
+  "The provider is refusing requests for this account.": "Penyedia sedang menolak permintaan untuk akun ini.",
+  "The model quota below is not current availability.": "Kuota model di bawah bukan ketersediaan saat ini.",
   "Reconnecting. Unsent input will wait for this terminal session.": "Menyambungkan ulang. Input yang belum terkirim menunggu sesi terminal ini.",
   "Terminal session unavailable. Reconnect before entering more input.": "Sesi terminal belum tersedia. Sambungkan ulang sebelum mengetik lagi.",
   "Connection paused. Reconnect to send pending input to this session.": "Koneksi terjeda. Sambungkan ulang untuk mengirim input tertunda ke sesi ini.",
