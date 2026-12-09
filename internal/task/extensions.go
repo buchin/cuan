@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	sdk "github.com/buchin/cuan/pkg/extensions"
 	"log"
 	"time"
@@ -16,10 +17,15 @@ func (s *Service) extensionEvent(ctx context.Context, kind string, t *Task) {
 	if s.extensions == nil || t == nil {
 		return
 	}
+	data, err := json.Marshal(sdk.TaskPayload{TaskID: t.ID, ProjectID: t.ProjectID, Status: t.Status, Title: t.Title})
+	if err != nil {
+		log.Printf("extension task event payload failed type=%s: %v", kind, err)
+		return
+	}
 	sum := sha256.Sum256([]byte(kind + ":" + t.ID + ":" + t.UpdatedAt.Format(time.RFC3339Nano)))
 	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 500*time.Millisecond)
 	defer cancel()
-	event := sdk.Event{ID: hex.EncodeToString(sum[:]), Type: kind, Version: 1, Scope: sdk.Scope{ProjectID: t.ProjectID, ResourceID: t.ID}, At: t.UpdatedAt}
+	event := sdk.Event{ID: hex.EncodeToString(sum[:]), Type: kind, Version: sdk.EventPayloadVersion, Scope: sdk.Scope{ProjectID: t.ProjectID, ResourceID: t.ID}, At: t.UpdatedAt, Data: data}
 	if failures := s.extensions.Publish(bounded, event); len(failures) > 0 {
 		log.Printf("extension task event delivery incomplete type=%s failures=%d", kind, len(failures))
 	}

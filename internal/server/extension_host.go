@@ -12,8 +12,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/buchin/cuan/extensions/notify"
 	cuanDB "github.com/buchin/cuan/internal/db"
-	"github.com/buchin/cuan/internal/extensionnotify"
+	hostExtensions "github.com/buchin/cuan/internal/extensions"
+	"github.com/buchin/cuan/internal/observability"
 	sdk "github.com/buchin/cuan/pkg/extensions"
 	"github.com/go-chi/chi/v5"
 )
@@ -35,7 +37,7 @@ func (s *Server) SetExtensionRegistry(registry *sdk.Registry) {
 // per-project toggle, so opting in from project Settings is authoritative for
 // runtime delivery without a separate installation-wide flag.
 func (s *Server) extensionScopeActive(ctx context.Context, id string, scope sdk.Scope) bool {
-	if id != extensionnotify.ExtensionID {
+	if id != notify.ExtensionID {
 		return false
 	}
 	return s.extensionEventsEnabled(ctx, scope.ProjectID)
@@ -48,9 +50,15 @@ func (s *Server) bootstrapExtensions(ctx context.Context) {
 	if s.extensions == nil {
 		return
 	}
-	if err := s.extensions.Register(extensionnotify.New(s.obsAlertDispatcher, s.extensionEventsEnabled)); err != nil {
-		log.Printf("extension registration failed id=%s: %v", extensionnotify.ExtensionID, err)
-		return
+	packages := hostExtensions.Packages(hostExtensions.Host{
+		Deliver:       s.deliverExtensionAlert,
+		EventsEnabled: s.extensionEventsEnabled,
+	})
+	for _, plugin := range packages {
+		if err := s.extensions.Register(plugin); err != nil {
+			log.Printf("extension registration failed id=%s: %v", plugin.Manifest.ID, err)
+			continue
+		}
 	}
 	states, err := s.extensionStates(ctx)
 	if err != nil {
@@ -67,6 +75,29 @@ func (s *Server) bootstrapExtensions(ctx context.Context) {
 	}
 }
 
+// deliverExtensionAlert adapts the plugin-owned Alert to the host's existing
+// channel dispatcher. The extension never imports host packages.
+func (s *Server) deliverExtensionAlert(ctx context.Context, projectID string, alert notify.Alert) error {
+	if s.obsAlertDispatcher == nil {
+		return errors.New("notification dispatcher unavailable")
+	}
+	status := observability.AlertStatusResolved
+	if alert.Status == notify.AlertStatusFiring {
+		status = observability.AlertStatusFiring
+	}
+	return s.obsAlertDispatcher.DispatchToProject(ctx, projectID, &observability.AlertEvent{
+		IncidentID: alert.IncidentID,
+		ProjectID:  alert.ProjectID,
+		TargetType: alert.TargetType,
+		TargetID:   alert.TargetID,
+		Title:      alert.Title,
+		Message:    alert.Message,
+		Status:     status,
+		Timestamp:  alert.Timestamp,
+		Data:       alert.Data,
+	})
+}
+
 // extensionEventsEnabled resolves the per-project delivery toggle, falling back
 // to the installation-wide extension state when no project override exists.
 func (s *Server) extensionEventsEnabled(ctx context.Context, projectID string) bool {
@@ -74,7 +105,7 @@ func (s *Server) extensionEventsEnabled(ctx context.Context, projectID string) b
 		return false
 	}
 	if s.extensionStateRepo != nil {
-		state, err := s.extensionStateRepo.GetExtensionState(ctx, extensionnotify.ExtensionID, projectID)
+		state, err := s.extensionStateRepo.GetExtensionState(ctx, notify.ExtensionID, projectID)
 		if err == nil {
 			return state.Enabled
 		}
@@ -82,7 +113,7 @@ func (s *Server) extensionEventsEnabled(ctx context.Context, projectID string) b
 			log.Printf("extension state read failed project=%s: %v", projectID, err)
 		}
 	}
-	return s.extensions.Enabled(extensionnotify.ExtensionID)
+	return s.extensions.Enabled(notify.ExtensionID)
 }
 
 func (s *Server) extensionStates(ctx context.Context) ([]cuanDB.ExtensionState, error) {
@@ -103,6 +134,11 @@ func (s *Server) publishDeploymentExtensionEvent(ctx context.Context, projectID,
 	if status != cuanDB.DeploymentStatusSuccess {
 		kind = "deployment.failed"
 	}
+	data, err := json.Marshal(sdk.DeploymentPayload{DeploymentID: deploymentID, ProjectID: projectID, Status: status})
+	if err != nil {
+		log.Printf("extension deployment event payload failed deployment=%s: %v", deploymentID, err)
+		return
+	}
 	sum := sha256.Sum256([]byte(kind + ":" + projectID + ":" + deploymentID))
 	eventID := hex.EncodeToString(sum[:])
 	if _, loaded := s.deploymentEventsPublished.LoadOrStore(eventID, true); loaded {
@@ -111,10 +147,10 @@ func (s *Server) publishDeploymentExtensionEvent(ctx context.Context, projectID,
 	event := sdk.Event{
 		ID:      eventID,
 		Type:    kind,
-		Version: 1,
+		Version: sdk.EventPayloadVersion,
 		Scope:   sdk.Scope{ProjectID: projectID, ResourceID: deploymentID},
 		At:      time.Now().UTC(),
-		Data:    json.RawMessage(`{"status":"` + status + `"}`),
+		Data:    data,
 	}
 	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 500*time.Millisecond)
 	defer cancel()

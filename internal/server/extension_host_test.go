@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buchin/cuan/extensions/notify"
 	"github.com/buchin/cuan/internal/config"
 	cuanDB "github.com/buchin/cuan/internal/db"
-	"github.com/buchin/cuan/internal/extensionnotify"
 	"github.com/buchin/cuan/internal/observability"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
@@ -72,11 +72,22 @@ func TestDeploymentEventEmittedExactlyOnce(t *testing.T) {
 	if got[0].Type != "deployment.succeeded" || got[0].Scope.ProjectID != "proj_1" || got[0].Scope.ResourceID != "dep_1" {
 		t.Fatalf("unexpected event: %+v", got[0])
 	}
-	var data map[string]string
-	_ = json.Unmarshal(got[0].Data, &data)
-	if data["status"] != cuanDB.DeploymentStatusSuccess {
-		t.Fatalf("event payload lost status: %s", got[0].Data)
+	payload, err := got[0].Deployment()
+	if err != nil || payload.DeploymentID != "dep_1" || payload.Status != cuanDB.DeploymentStatusSuccess {
+		t.Fatalf("typed deployment payload lost status: %+v err=%v", payload, err)
 	}
+}
+
+func TestBootstrapRegistersBuildPackages(t *testing.T) {
+	registry := sdk.New()
+	s := &Server{extensions: registry}
+	s.bootstrapExtensions(context.Background())
+	for _, status := range registry.List() {
+		if status.Manifest.ID == notify.ExtensionID {
+			return
+		}
+	}
+	t.Fatalf("%s missing from bootstrap registration: %+v", notify.ExtensionID, registry.List())
 }
 
 func TestDeploymentFailureEmitsFailedEvent(t *testing.T) {
@@ -161,10 +172,10 @@ func TestProjectToggleDrivesRuntimeDelivery(t *testing.T) {
 
 	// Persist the project toggle exactly as the Settings handler does; do not
 	// touch the registry's installation-wide Enable/Disable state.
-	if err := srv.extensionStateRepo.UpsertExtensionState(ctx, &cuanDB.ExtensionState{ExtensionID: extensionnotify.ExtensionID, ProjectID: "proj_e2e", Enabled: true}); err != nil {
+	if err := srv.extensionStateRepo.UpsertExtensionState(ctx, &cuanDB.ExtensionState{ExtensionID: notify.ExtensionID, ProjectID: "proj_e2e", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	if srv.extensions.Enabled(extensionnotify.ExtensionID) {
+	if srv.extensions.Enabled(notify.ExtensionID) {
 		t.Fatal("installation-wide extension flag must stay off; project opt-in must not enable it")
 	}
 
@@ -247,7 +258,7 @@ func TestAutoDeployOutcomeNotifiesOnceWithValidSignature(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.extensionStateRepo.UpsertExtensionState(ctx, &cuanDB.ExtensionState{ExtensionID: extensionnotify.ExtensionID, ProjectID: "proj_auto", Enabled: true}); err != nil {
+	if err := srv.extensionStateRepo.UpsertExtensionState(ctx, &cuanDB.ExtensionState{ExtensionID: notify.ExtensionID, ProjectID: "proj_auto", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	deps := cuanDB.NewMemoryProjectDeploymentRepository()

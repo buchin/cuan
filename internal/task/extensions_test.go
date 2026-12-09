@@ -38,8 +38,12 @@ func TestTaskExtensionsAfterPersistenceAndFailureIsolation(t *testing.T) {
 	for _, kind := range []string{"task.created", "task.blocked"} {
 		select {
 		case event := <-events:
-			if event.Type != kind || event.ID == "" || len(event.Data) != 0 {
-				t.Fatal("event envelope", event)
+			payload, err := event.Task()
+			if event.Type != kind || event.ID == "" || event.Version != sdk.EventPayloadVersion || err != nil || payload.TaskID != work.ID {
+				t.Fatalf("event envelope: %+v err=%v", event, err)
+			}
+			if kind == "task.blocked" && payload.Status != "blocked" {
+				t.Fatalf("event payload status: %+v", payload)
 			}
 		case <-time.After(time.Second):
 			t.Fatal("missing event", kind)

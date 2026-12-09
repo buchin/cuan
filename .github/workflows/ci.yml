@@ -62,6 +62,9 @@ jobs:
             go build -trimpath -ldflags "$LDFLAGS" -o "dist-bin/cuan-$component" "./cmd/$component"
           done
 
+      - name: Test extension SDK and external example
+        run: go test ./pkg/extensions ./extensions/... ./examples/... ./internal/extensions
+
       - name: Upload Linux binaries artifact
         uses: actions/upload-artifact@v4
         with:
