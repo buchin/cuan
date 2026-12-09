@@ -230,10 +230,30 @@ func PrepareHarnessCustomConfig(harness, homeDir, apiKey, baseURL, modelID strin
 // the second brain overwrite the first.
 const OpenCodeCustomProviderID = "cuan"
 
-// OpenCodeCustomProviderIDFor normalizes a brain label into a provider id the
-// OpenCode config accepts. Labels are free-form ("@pin5", "Kiro Router"), so
-// everything outside letters, digits, dash and underscore collapses to a dash.
-func OpenCodeCustomProviderIDFor(label string) string {
+// openCodeBuiltInProviderIDs are provider ids the OpenCode CLI ships itself.
+// Registering a custom endpoint under one of these ids does not override the
+// built-in provider: the CLI merges the entry into the built-in catalog and
+// keeps routing to the built-in endpoint. A brain labelled "OpenCode" whose
+// model is "openrouter/free" therefore failed upstream as unavailable, even
+// though the identical model works under any non-reserved id. Verified against
+// the installed CLI (2.4.3): `opencode models` lists these prefixes itself.
+var openCodeBuiltInProviderIDs = map[string]bool{
+	"opencode":   true,
+	"openai":     true,
+	"anthropic":  true,
+	"openrouter": true,
+	"google":     true,
+	"xai":        true,
+	"groq":       true,
+	"mistral":    true,
+	"deepseek":   true,
+	"cohere":     true,
+}
+
+// normalizeOpenCodeProviderID reduces a brain label to the raw id it spells.
+// Callers that rewrite an existing config need the raw form to recognize a
+// stale entry written under it before OpenCodeCustomProviderIDFor prefixed it.
+func normalizeOpenCodeProviderID(label string) string {
 	var b strings.Builder
 	lastDash := false
 	for _, r := range strings.ToLower(strings.TrimSpace(label)) {
@@ -251,6 +271,20 @@ func OpenCodeCustomProviderIDFor(label string) string {
 	id := strings.Trim(b.String(), "-")
 	if id == "" {
 		return OpenCodeCustomProviderID
+	}
+	return id
+}
+
+// OpenCodeCustomProviderIDFor normalizes a brain label into a provider id the
+// OpenCode config accepts. Labels are free-form ("@pin5", "Kiro Router"), so
+// everything outside letters, digits, dash and underscore collapses to a dash.
+// A label that normalizes to a built-in provider id ("OpenCode", "OpenRouter")
+// is prefixed rather than used verbatim, so the custom entry can never be
+// merged into the CLI's own catalog entry for that provider.
+func OpenCodeCustomProviderIDFor(label string) string {
+	id := normalizeOpenCodeProviderID(label)
+	if openCodeBuiltInProviderIDs[id] {
+		return "cuan-" + id
 	}
 	return id
 }
@@ -274,10 +308,18 @@ func isOpenCodeHostedModel(model string) bool {
 // XDG_CONFIG_HOME is redirected by AntigravityProfileEnvironment, so the file
 // must live under homeDir, never under the service's own config directory.
 //
-// The provider map is written under "providers" and the model is qualified with
-// the same id: OpenCode v2 (verified against 2.4.3) reads "providers" and a
-// "<provider>/<model>" reference, so a singular "provider" key plus an
-// unqualified model left the brain on the CLI's built-in default.
+// The file must use the config-file encoding the CLI actually reads
+// (Config.ProviderEncoded): "package" for the provider package and "settings"
+// for baseURL/apiKey, with the model qualified as "<provider>/<model>". The
+// internal decoded shape ("npm" plus "options") is rejected by the installed
+// CLI 2.4.3 with "Unsupported package", and a singular "provider" key plus an
+// unqualified model left the brain on the CLI's built-in default. Both were
+// verified by running the binary, not just by matching the published schema:
+// the encoded shape reaches the endpoint (a dummy key is refused there),
+// while the decoded shape never leaves provider resolution. A model id may
+// itself contain a slash (OpenRouter ids such as "openrouter/free"); the
+// reference still splits at the first slash, so the provider id must come
+// first and must not be a built-in id (see OpenCodeCustomProviderIDFor).
 func EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, model string, contextWindow int, customProviderID string) error {
 	homeDir = strings.TrimSpace(homeDir)
 	if homeDir == "" {
@@ -311,13 +353,30 @@ func EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, model string, contextW
 		if providers == nil {
 			providers = map[string]any{}
 		}
+		// An earlier writer registered this brain under the raw label even
+		// when that id is built into the CLI. That stale entry merges into
+		// the built-in catalog and keeps haunting the model list, so drop
+		// it — but only the decoded shape this writer used to emit ("npm"
+		// key), never a user's own hand-written entry.
+		if rawID := normalizeOpenCodeProviderID(customProviderID); rawID != providerID {
+			if legacy, ok := providers[rawID].(map[string]any); ok {
+				if _, stale := legacy["npm"]; stale {
+					delete(providers, rawID)
+				}
+			}
+		}
+		settings := map[string]any{"baseURL": baseURL}
+		if strings.TrimSpace(apiKey) != "" {
+			settings["apiKey"] = apiKey
+		}
 		providers[providerID] = map[string]any{
-			"npm":  "@ai-sdk/openai-compatible",
-			"name": providerID,
-			"options": map[string]any{
-				"baseURL": baseURL,
-				"apiKey":  apiKey,
-			},
+			"name":     providerID,
+			"package":  "@opencode/ai/providers/openai-compatible",
+			"settings": settings,
+			// The key also arrives as OPENAI_API_KEY via HarnessCustomEnv
+			// on every launch path; naming the variable here keeps the
+			// config self-describing, matching hand-written configs.
+			"env": []string{"OPENAI_API_KEY"},
 			"models": map[string]any{
 				model: map[string]any{
 					"name": model,

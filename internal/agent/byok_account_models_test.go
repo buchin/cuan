@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -196,11 +195,12 @@ func TestOpenCodeCustomConfigPointsAtEndpoint(t *testing.T) {
 	var cfg struct {
 		Model    string `json:"model"`
 		Provider map[string]struct {
-			NPM     string `json:"npm"`
-			Options struct {
+			Package  string   `json:"package"`
+			Env      []string `json:"env"`
+			Settings struct {
 				BaseURL string `json:"baseURL"`
 				APIKey  string `json:"apiKey"`
-			} `json:"options"`
+			} `json:"settings"`
 		} `json:"providers"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
@@ -210,13 +210,18 @@ func TestOpenCodeCustomConfigPointsAtEndpoint(t *testing.T) {
 	if !ok {
 		t.Fatalf("kiro provider missing: %s", raw)
 	}
-	if kiro.Options.BaseURL != "https://router.example.com/v1" || kiro.Options.APIKey != "secret-key" {
-		t.Fatalf("endpoint not applied: %+v", kiro.Options)
+	if kiro.Settings.BaseURL != "https://router.example.com/v1" || kiro.Settings.APIKey != "secret-key" {
+		t.Fatalf("endpoint not applied: %+v", kiro.Settings)
 	}
 	if cfg.Model != "kiro/deepseek-flash" {
 		t.Fatalf("default model not applied: %q", cfg.Model)
 	}
-	if strings.Contains(kiro.NPM, "@opencode/") {
-		t.Fatalf("unexpected npm package: %q", kiro.NPM)
+	// The config file encoding is what the installed CLI reads; the decoded
+	// "npm" shape fails provider resolution there ("Unsupported package").
+	if kiro.Package != "@opencode/ai/providers/openai-compatible" {
+		t.Fatalf("config must name the CLI's openai-compatible package, got %q", kiro.Package)
+	}
+	if len(kiro.Env) != 1 || kiro.Env[0] != "OPENAI_API_KEY" {
+		t.Fatalf("key must also be discoverable from the environment, got %v", kiro.Env)
 	}
 }
