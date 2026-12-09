@@ -24,12 +24,13 @@ var version = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-
 var pointName = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,100}$`)
 
 type Manifest struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Version      string   `json:"version"`
-	APIVersion   int      `json:"api_version"`
-	Capabilities []string `json:"capabilities"`
-	Projects     []string `json:"projects,omitempty"`
+	ID           string        `json:"id"`
+	Name         string        `json:"name"`
+	Version      string        `json:"version"`
+	APIVersion   int           `json:"api_version"`
+	Capabilities []string      `json:"capabilities"`
+	Projects     []string      `json:"projects,omitempty"`
+	Config       []ConfigField `json:"config,omitempty"`
 }
 type Scope struct {
 	OwnerID    string `json:"owner_id,omitempty"`
@@ -132,6 +133,12 @@ func New() *Registry {
 func copyManifest(m Manifest) Manifest {
 	m.Capabilities = append([]string{}, m.Capabilities...)
 	m.Projects = append([]string{}, m.Projects...)
+	fields := make([]ConfigField, len(m.Config))
+	for i, field := range m.Config {
+		field.Options = append([]string{}, field.Options...)
+		fields[i] = field
+	}
+	m.Config = fields
 	return m
 }
 func (m Manifest) has(cap string) bool {

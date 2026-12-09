@@ -22,7 +22,11 @@ Start with explicit extension boundaries:
 
 Recommend validating the contracts with one real integration before building a marketplace or loading arbitrary plugin code. Extensions need declared capabilities, compatible API versions, secret references, health/error isolation and clean disable/uninstall behavior. Connector failure must not make the whole Inbox unavailable. For the user, expose outcomes such as “Connect Telegram” or “Enable Kanban”; the agent can assist with setup, while external authorization/consent remains explicit.
 
-No plugin SDK, marketplace, third-party search provider, Kanban view or WhatsApp/Telegram connector was implemented in the universal-search release.
+A build-time extension SDK now exists in `pkg/extensions` with a single
+registration file and a runnable external example; see
+[Building an extension](../extensions/authoring.md). There is still no
+marketplace, runtime plugin loading, third-party search provider, Kanban view or
+WhatsApp/Telegram connector.
 
 ## Terminology and extension points
 

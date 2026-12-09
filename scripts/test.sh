@@ -78,7 +78,7 @@ fi
 
 if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
   if [[ "$FAST_MODE" == "true" ]]; then
-    FAST_PKGS=(./internal/config ./internal/auth ./internal/db ./internal/task ./internal/runner ./pkg/extensions)
+    FAST_PKGS=(./internal/config ./internal/auth ./internal/db ./internal/task ./internal/runner ./pkg/extensions ./extensions/... ./examples/...)
     SERVER_TOUCHED=false
     INBOX_SERVER_TOUCHED=false
     if [[ -n "${CHANGED_FILES:-}" ]] && ! printf '%s\n' "$CHANGED_FILES" | grep -qE '^(go\.mod|go\.sum|scripts/test\.sh)$'; then
@@ -87,7 +87,7 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
         [[ -n "$pkg" ]] && CHANGED_GO_PKGS+=("$pkg")
       done < <(
         printf '%s\n' "$CHANGED_FILES" \
-          | grep -E '^(internal|pkg)/.*\.(go|md)$' \
+          | grep -E '^(internal|pkg|extensions|examples)/.*\.(go|md)$' \
           | grep -Ev '^internal/server/' \
           | grep -Ev '^internal/workflow/' \
           | xargs -r -n1 dirname \
@@ -125,7 +125,7 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
     if [[ "$VERBOSE" == "true" ]]; then
       GO_VERBOSE_FLAG=("-v")
     fi
-    go -C "$ROOT_DIR" test -trimpath "${GO_VERBOSE_FLAG[@]}" -timeout 600s ./internal/... ./pkg/...
+    go -C "$ROOT_DIR" test -trimpath "${GO_VERBOSE_FLAG[@]}" -timeout 600s ./internal/... ./pkg/... ./extensions/... ./examples/...
   fi
   echo "✓ Go tests passed successfully."
 fi
