@@ -232,6 +232,9 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	}
 	prompt += "\nTask context boundary: use the bound task get capability for original criteria, saved reports and prior attempt context. Prior reports are claims to reconcile, not checks performed by this attempt. Do not recover context or credentials by searching AI account profiles, provider conversation/session files, the Cuan host database or unrelated application configuration. Use only the registered project connection and task-provided environment for approved access; report a precise missing context/access prerequisite if those are unavailable.\n"
 	prompt += policy.Prompt()
+	if claim.Verification == nil && claim.LiveInspection == nil && !policy.ReadOnlyRepository {
+		prompt += "\nBefore submitting your final report, run the same registered project verification the runner will run after this session ends (for example `./scripts/test.sh` when present, or the project's registered test command) in this workspace. Fix failures caused by your changes or by in-scope configuration. If a check still fails for a pre-existing reason outside your scope, include the exact command and its output in your report and do not claim it passed; never suppress, skip or bypass a failing check to make the tree look green.\n"
+	}
 
 	// Prepare workspace settings & MCP tool configurations for runner session
 	home, _ := os.UserHomeDir()
@@ -489,42 +492,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 		r.logAgentStage(agentCtx, att.ID, agentStageStarted, false, nil, nil)
 	}
 	if err == nil {
-		// Execute with Brain Cluster if using official runner adapter
-		if _, isAGY := r.adapter.(*agent.AGYAdapter); isAGY {
-			result, err = r.executeWithBrains(agentCtx, claim, t, att, prompt, workingDir, env, timeoutDuration, &liveStreamedCount)
-		}
-
-		// Fallback to standard adapter execution (used by mock adapters in test suite)
-		if result == nil && err == nil {
-			req := agent.ExecutionRequest{
-				TaskID:       t.ID,
-				Prompt:       prompt,
-				WorkingDir:   workingDir,
-				Env:          env,
-				Timeout:      timeoutDuration,
-				OutputFormat: "stream-json",
-				OnLog: func(stream, line string) {
-					atomic.AddInt64(&liveStreamedCount, 1)
-					r.recordAttemptActivity(att.ID)
-					r.streamLogLine(ctx, att.ID, stream, line)
-				},
-				RegisterSteer: func(steerFn func(prompt string) error) {
-					r.mu.Lock()
-					if act, ok := r.activeAttempts[att.ID]; ok {
-						act.steerFunc = steerFn
-					}
-					r.mu.Unlock()
-				},
-			}
-
-			r.mu.Lock()
-			if act, ok := r.activeAttempts[att.ID]; ok {
-				req.SteerChan = act.steerChan
-			}
-			r.mu.Unlock()
-
-			result, err = r.adapter.Execute(agentCtx, req)
-		}
+		result, err = r.executeAgentSession(ctx, agentCtx, claim, t, att, prompt, workingDir, env, timeoutDuration, &liveStreamedCount)
 	}
 	var executionTiming task.ExecutionTiming
 	if !agentStageStarted.IsZero() {
@@ -665,6 +633,53 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 				}
 				checkElapsed := time.Since(verificationStarted).Milliseconds()
 				executionTiming.ProjectChecksElapsedMS = &checkElapsed
+				if !verification.Passed {
+					if remaining, ok := nativeVerificationRepairRemaining(ctx, agentCtx, claim, policy, workingDir); ok {
+						r.streamLogLine(ctx, att.ID, "system", "Project verification failed; starting one in-attempt repair round with the exact failure output.")
+						env["CUAN_TASK_TIMEOUT"] = remaining.String()
+						repairStarted := time.Now()
+						r.logAgentStage(agentCtx, att.ID, repairStarted, false, nil, nil)
+						repairResult, repairErr := r.executeAgentSession(ctx, agentCtx, claim, t, att, nativeVerificationRepairPrompt(prompt, verification), workingDir, env, remaining, &liveStreamedCount)
+						record := r.logAgentStage(agentCtx, att.ID, repairStarted, true, repairResult, repairErr)
+						if executionTiming.AgentElapsedMS != nil {
+							*executionTiming.AgentElapsedMS += record.ElapsedMS
+						}
+						repairAccepted := repairErr == nil && repairResult != nil && ctx.Err() == nil && agentCtx.Err() == nil
+						if repairAccepted {
+							switch repairResult.Status {
+							case "QUOTA_LIMITED", "TIMEOUT", "CANCELED", "INTERRUPTED", "STALLED", "BLOCKED":
+								repairAccepted = false
+							}
+						}
+						if repairAccepted && (repairResult.ExitCode != 0 || repairResult.Status == "FAILED") && !r.confirmAgentReport(ctx, claim) {
+							repairAccepted = false
+						}
+						if repairAccepted {
+							reportState := r.finalAgentReportState(ctx, claim)
+							compReq.AgentReportConfirmed = reportState == task.TaskStatusReview || reportState == task.TaskStatusDone
+							if repairResult.Status == "BLOCKED" || reportState == task.TaskStatusBlocked || !compReq.AgentReportConfirmed {
+								repairAccepted = false
+							}
+						}
+						if repairAccepted {
+							if repairResult.PeakRSSBytes > compReq.PeakRSSBytes {
+								compReq.PeakRSSBytes = repairResult.PeakRSSBytes
+							}
+							recheckStarted := time.Now()
+							verification, evidence = verifyTaskRepository(verificationCtx, workingDir, workspaceComparisonBase(ws, claim.DefaultBranch), policy, readOnlyBaseline, claim.PHPUnitTargets)
+							compReq.RepositoryVerification = evidence
+							compReq.TestSummary = verification.Summary
+							if verification.Passed && claim.LiveInspection != nil {
+								verification, compReq.RepositoryVerification = verifyLiveInspectionChecks(verificationCtx, workingDir, claim.PHPUnitTargets, policy, readOnlyBaseline)
+								compReq.TestSummary = verification.Summary
+							}
+							checkElapsed += time.Since(recheckStarted).Milliseconds()
+							*executionTiming.ProjectChecksElapsedMS = checkElapsed
+						} else {
+							r.streamLogLine(ctx, att.ID, "system", "In-attempt repair did not produce a confirmed report; retaining the original verification failure.")
+						}
+					}
+				}
 				verificationState := "passed"
 				if !verification.Passed {
 					verificationState = "failed"
@@ -823,4 +838,92 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			log.Printf("[Runner %s] Post-execution GC: pruned %d stale workspace(s)", r.cfg.RunnerID, pruned)
 		}
 	}
+}
+
+// executeAgentSession runs one model session through the brain cluster when
+// the AGY adapter is in use, falling back to the standard adapter otherwise.
+// It is shared by the initial session and the single in-attempt repair round
+// so both paths stream logs, register steering and respect the same contexts.
+func (r *Runner) executeAgentSession(ctx context.Context, agentCtx context.Context, claim ClaimTaskResponse, t *task.Task, att *task.TaskAttempt, prompt, workingDir string, env map[string]string, timeout time.Duration, liveStreamedCount *int64) (*agent.ExecutionResult, error) {
+	var result *agent.ExecutionResult
+	var err error
+	if _, isAGY := r.adapter.(*agent.AGYAdapter); isAGY {
+		result, err = r.executeWithBrains(agentCtx, claim, t, att, prompt, workingDir, env, timeout, liveStreamedCount)
+	}
+	if result == nil && err == nil {
+		req := agent.ExecutionRequest{
+			TaskID:       t.ID,
+			Prompt:       prompt,
+			WorkingDir:   workingDir,
+			Env:          env,
+			Timeout:      timeout,
+			OutputFormat: "stream-json",
+			OnLog: func(stream, line string) {
+				atomic.AddInt64(liveStreamedCount, 1)
+				r.recordAttemptActivity(att.ID)
+				r.streamLogLine(ctx, att.ID, stream, line)
+			},
+			RegisterSteer: func(steerFn func(prompt string) error) {
+				r.mu.Lock()
+				if act, ok := r.activeAttempts[att.ID]; ok {
+					act.steerFunc = steerFn
+				}
+				r.mu.Unlock()
+			},
+		}
+
+		r.mu.Lock()
+		if act, ok := r.activeAttempts[att.ID]; ok {
+			req.SteerChan = act.steerChan
+		}
+		r.mu.Unlock()
+
+		result, err = r.adapter.Execute(agentCtx, req)
+	}
+	return result, err
+}
+
+// nativeVerificationRepairRemaining reports whether one bounded repair round
+// may run inside this attempt after the registered project checks failed.
+// Verifier/inspection attempts and read-only or expired sessions never
+// qualify: the repair round reuses the developer workspace and deadline, so
+// it can only save the coordinator correction cycle when a writable
+// developer session still has time left.
+func nativeVerificationRepairRemaining(ctx context.Context, agentCtx context.Context, claim ClaimTaskResponse, policy executionpolicy.PublicationPolicy, workingDir string) (time.Duration, bool) {
+	if ctx.Err() != nil || agentCtx.Err() != nil {
+		return 0, false
+	}
+	if policy.ReadOnlyRepository || claim.Verification != nil || claim.LiveInspection != nil || workingDir == "" {
+		return 0, false
+	}
+	deadline, ok := agentCtx.Deadline()
+	if !ok {
+		deadline, ok = ctx.Deadline()
+	}
+	if !ok {
+		return 0, false
+	}
+	remaining := time.Until(deadline)
+	if remaining < 5*time.Second {
+		return 0, false
+	}
+	return remaining, true
+}
+
+func truncatedVerificationEvidence(summary string) string {
+	const maxRunes = 12000
+	runes := []rune(summary)
+	if len(runes) <= maxRunes {
+		return summary
+	}
+	head := 3000
+	tail := maxRunes - head
+	return string(runes[:head]) + "\n... [native verification output truncated; tail preserved] ...\n" + string(runes[len(runes)-tail:])
+}
+
+// nativeVerificationRepairPrompt builds the single bounded repair round: the
+// same developer session context plus the exact registered-check failure, so
+// the fix happens inside this attempt instead of a fresh coordinator cycle.
+func nativeVerificationRepairPrompt(originalPrompt string, verification verificationResult) string {
+	return "Role: developer (same-attempt native-check repair round). The registered project verification failed after your previous session in this same attempt. Fix only the failures below that your changes or in-scope configuration caused; do not expand scope, suppress or bypass checks, or claim a pass you did not observe. Re-run the same registered verification before your final report, keep the local checkpoint clean when the original scope permits it, and submit a fresh factual report with task report --state review. If a failure is pre-existing and outside the approved scope, make no unrelated change and report the exact command and output honestly.\n\nOriginal task prompt:\n" + originalPrompt + "\n\n=== Native verification failure ===\n" + verification.Error + "\n" + truncatedVerificationEvidence(verification.Summary) + "\n"
 }

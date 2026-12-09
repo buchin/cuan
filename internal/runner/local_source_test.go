@@ -19,6 +19,7 @@ import (
 
 type failedCheckSourceAdapter struct {
 	t      *testing.T
+	calls  int
 	commit string
 	path   string
 }
@@ -26,11 +27,12 @@ type failedCheckSourceAdapter struct {
 func (a *failedCheckSourceAdapter) Name() string             { return "source-fixture" }
 func (a *failedCheckSourceAdapter) Version() (string, error) { return "1", nil }
 func (a *failedCheckSourceAdapter) Execute(ctx context.Context, req agent.ExecutionRequest) (*agent.ExecutionResult, error) {
+	a.calls++
 	if err := os.WriteFile(filepath.Join(req.WorkingDir, "feature.go"), []byte("package feature\n"), 0600); err != nil {
 		a.t.Fatal(err)
 	}
 	for _, args := range [][]string{{"add", "feature.go"}, {"-c", "user.name=Fixture Human", "-c", "user.email=human@example.invalid", "commit", "-m", "Observed checkpoint"}} {
-		if out, err := exec.CommandContext(ctx, "git", append([]string{"-C", req.WorkingDir}, args...)...).CombinedOutput(); err != nil {
+		if out, err := exec.CommandContext(ctx, "git", append([]string{"-C", req.WorkingDir}, args...)...).CombinedOutput(); err != nil && !strings.Contains(string(out), "nothing to commit") {
 			a.t.Fatalf("checkpoint: %v %s", err, out)
 		}
 	}
@@ -74,6 +76,9 @@ func TestFailedNativeChecksRetainActualDeveloperCheckpoint(t *testing.T) {
 	a := &failedCheckSourceAdapter{t: t}
 	r := NewRunner(&config.Config{RunnerID: "fixture", RunnerServerURL: api.URL, WorkspacesDir: filepath.Join(t.TempDir(), "workspaces")}, a, api.Client())
 	r.runAttempt(context.Background(), ClaimTaskResponse{Claimed: true, OwnerID: "owner", WorkingDir: root, DefaultBranch: "dev", AutoDeploy: true, Task: &task.Task{ID: "source", ProjectID: "project", BranchName: "source-checkpoint", Title: "Implement approved feature", Instructions: "Implement the approved source correction", ExecutionCategory: task.ExecutionCategoryCode}, Attempt: &task.TaskAttempt{ID: "source-attempt", TaskID: "source", AttemptNumber: 1}, TaskAgent: &TaskAgentCapability{API: api.URL + "/report", Token: "fixture"}})
+	if a.calls != 2 {
+		t.Fatalf("native failure should get exactly one in-attempt repair round, calls=%d completion=%+v", a.calls, completion)
+	}
 	if completion.Status != task.AttemptStatusFailed || completion.ErrorMessage != "Project verification failed" || !strings.Contains(completion.TestSummary, "project verifier reached") {
 		t.Fatalf("native failure lost: %+v", completion)
 	}
