@@ -514,7 +514,17 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			}
 		}
 		retryReleaseVerification := hasReleaseReEvaluationSinceAttempt(detail, s.activePlatformRelease(), detail.LatestAttempt)
-		if !policyConflict && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && latestAssessment != nil && (attemptCount < 3 || retryAutoDeployScript) &&
+		// A verification attempt is read-only observation, so it never spends the
+		// owner's correction budget. When the fresh review of that verification
+		// asks for a concrete revision, refusing it because the historical attempt
+		// count is high strands a finished review and leaves the task blocked
+		// forever. The assessment is bound to the latest attempt, so this path
+		// fires once per review rather than opening an unbounded loop.
+		verificationRevision := latestAssessment != nil &&
+			task.ReadOnlyObservationAttempt(detail.LatestAttempt) &&
+			latestAssessment.Decision == "revise" &&
+			strings.TrimSpace(latestAssessment.Revision) != ""
+		if !policyConflict && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && latestAssessment != nil && (attemptCount < 3 || retryAutoDeployScript || verificationRevision) &&
 			latestAssessment.RemainingWork != "external" &&
 			(!strings.HasPrefix(latestAssessment.Revision, "Native publication reconciliation:") || retryAutoDeployScript) &&
 			(latestAssessment.ManagerAction == "continue" || latestAssessment.ManagerAction == "replan") &&
