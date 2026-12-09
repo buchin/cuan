@@ -75,10 +75,21 @@ type Plugin struct {
 	Search     SearchProvider
 	Connectors map[string]Connector
 	Actions    map[string]Action
+	// Configure validates typed host configuration. The host calls it at
+	// registration and again when it reapplies persisted state. A rejected
+	// config disables only this extension; startup continues.
+	Configure func(json.RawMessage) error
 }
 type Status struct {
 	Manifest Manifest `json:"manifest"`
 	Enabled  bool     `json:"enabled"`
+	Error    string   `json:"error,omitempty"`
+}
+
+// PersistedState is the host-owned lifecycle state for one extension.
+type PersistedState struct {
+	Enabled bool            `json:"enabled"`
+	Config  json.RawMessage `json:"config,omitempty"`
 }
 type SearchResult struct {
 	ID    string
@@ -90,16 +101,25 @@ type EventSink interface { // Optional durable delivery adapter; append must be 
 	Append(context.Context, Event) error
 }
 type Registry struct {
-	mu      sync.RWMutex
-	plugins map[string]Plugin
-	enabled map[string]bool
-	slots   chan struct{}
-	timeout time.Duration
-	sink    EventSink
+	mu        sync.RWMutex
+	plugins   map[string]Plugin
+	enabled   map[string]bool
+	config    map[string]json.RawMessage
+	configErr map[string]string
+	slots     chan struct{}
+	timeout   time.Duration
+	sink      EventSink
 }
 
 func New() *Registry {
-	return &Registry{plugins: map[string]Plugin{}, enabled: map[string]bool{}, slots: make(chan struct{}, 8), timeout: 500 * time.Millisecond}
+	return &Registry{
+		plugins:   map[string]Plugin{},
+		enabled:   map[string]bool{},
+		config:    map[string]json.RawMessage{},
+		configErr: map[string]string{},
+		slots:     make(chan struct{}, 8),
+		timeout:   500 * time.Millisecond,
+	}
 }
 func copyManifest(m Manifest) Manifest {
 	m.Capabilities = append([]string{}, m.Capabilities...)
@@ -220,16 +240,97 @@ func (r *Registry) Register(plugin Plugin) error {
 	}
 	r.plugins[m.ID] = plugin
 	r.enabled[m.ID] = false
+	delete(r.config, m.ID)
+	delete(r.configErr, m.ID)
 	return nil
 }
 
-// Enable/Disable are bootstrap/host lifecycle operations. This registry stores no
-// installation state on disk; the host must reapply its configuration on restart.
+// Configure validates and stores typed configuration for one extension. The
+// plugin's Configure hook is the typed contract; an invalid config disables
+// only this extension and is recorded in its status.
+func (r *Registry) Configure(id string, config json.RawMessage) error {
+	if len(config) > 0 && !validPayload(config) {
+		return r.configFailure(id, errors.New("invalid extension config"))
+	}
+	r.mu.Lock()
+	plugin, ok := r.plugins[id]
+	r.mu.Unlock()
+	if !ok {
+		return ErrUnavailable
+	}
+	if plugin.Configure != nil {
+		if err := callConfigure(plugin.Configure, clone(config)); err != nil {
+			return r.configFailure(id, err)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.config[id] = clone(config)
+	delete(r.configErr, id)
+	return nil
+}
+
+// Validate runs the typed config hook without storing state.
+func (r *Registry) Validate(id string, config json.RawMessage) error {
+	if len(config) > 0 && !validPayload(config) {
+		return errors.New("invalid extension config")
+	}
+	r.mu.RLock()
+	plugin, ok := r.plugins[id]
+	r.mu.RUnlock()
+	if !ok {
+		return ErrUnavailable
+	}
+	if plugin.Configure != nil {
+		return callConfigure(plugin.Configure, clone(config))
+	}
+	return nil
+}
+func callConfigure(fn func(json.RawMessage) error, config json.RawMessage) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = ErrCallback
+		}
+	}()
+	if err := fn(config); err != nil {
+		return err
+	}
+	return nil
+}
+func (r *Registry) configFailure(id string, err error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.plugins[id]; !ok {
+		return ErrUnavailable
+	}
+	r.enabled[id] = false
+	r.configErr[id] = err.Error()
+	return err
+}
+
+// Apply reapplies persisted host state after registration. It is the only
+// supported restart path; invalid state never aborts bootstrap.
+func (r *Registry) Apply(id string, state PersistedState) error {
+	if err := r.Configure(id, state.Config); err != nil {
+		return err
+	}
+	if !state.Enabled {
+		r.Disable(id)
+		return nil
+	}
+	return r.Enable(id)
+}
+
+// Enable/Disable are host lifecycle operations. Persisting the new state is the
+// host's responsibility; call Apply during bootstrap to restore it.
 func (r *Registry) Enable(id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, ok := r.plugins[id]; !ok {
 		return ErrUnavailable
+	}
+	if r.configErr[id] != "" {
+		return errors.New("extension configuration is invalid")
 	}
 	r.enabled[id] = true
 	return nil
@@ -239,14 +340,21 @@ func (r *Registry) Unregister(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.enabled, id)
+	delete(r.config, id)
+	delete(r.configErr, id)
 	delete(r.plugins, id)
+}
+func (r *Registry) Enabled(id string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.enabled[id]
 }
 func (r *Registry) List() []Status {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	out := []Status{}
 	for id, p := range r.plugins {
-		out = append(out, Status{Manifest: copyManifest(p.Manifest), Enabled: r.enabled[id]})
+		out = append(out, Status{Manifest: copyManifest(p.Manifest), Enabled: r.enabled[id], Error: r.configErr[id]})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Manifest.ID < out[j].Manifest.ID })
 	return out

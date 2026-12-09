@@ -55,11 +55,13 @@ type Server struct {
 	deployWatchLastErr            sync.Map
 	deployWatchRetryLogged        sync.Map
 	deployPipelineStarter         func(func())
+	deploymentEventsPublished     sync.Map
 	scopeAuditNext                atomic.Int64
 	inboxDeliveryDiagnosticNext   atomic.Int64
 	inboxLegacyAuditNext          atomic.Int64
 	inboxReconcileNext            atomic.Int64
 	extensions                    *extensionSDK.Registry
+	extensionStateRepo            cuanDB.ExtensionStateRepository
 	crm                           *crmStore
 	broadcastHistory              *broadcastHistoryStore
 	canned                        *cannedStore
@@ -303,6 +305,12 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		obsRepo = cuanDB.NewSQLObservabilityRepository(db)
 	} else {
 		obsRepo = cuanDB.NewMemoryObservabilityRepository()
+	}
+	var extensionStateRepo cuanDB.ExtensionStateRepository
+	if db != nil {
+		extensionStateRepo = cuanDB.NewSQLExtensionStateRepository(db)
+	} else {
+		extensionStateRepo = cuanDB.NewMemoryExtensionStateRepository()
 	}
 	obsHealthPoller := observability.NewHealthPoller(obsRepo)
 	defaultSSHRunner := observability.NewDefaultSSHRunner(vault, sshMgr)
@@ -575,6 +583,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 	s = &Server{
 		instanceID:             cuanDB.GenerateUUID(),
 		extensions:             extensionSDK.New(),
+		extensionStateRepo:     extensionStateRepo,
 		crm:                    &crmStore{contacts: make(map[string]CRMContact)},
 		broadcastHistory:       &broadcastHistoryStore{logs: make(map[string][]CRMBroadcastLog)},
 		canned:                 newCannedStore(),
@@ -756,6 +765,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 	s.routes()
 	s.setupStaticRoutes()
 	s.SetExtensionRegistry(s.extensions)
+	s.bootstrapExtensions(context.Background())
 	if cfg != nil && cfg.SkillsDir != "" {
 		s.mcpRegistry.SetSkillsDir(cfg.SkillsDir)
 	}

@@ -194,6 +194,8 @@ import {InboxView} from '/src/features/inbox/InboxView.tsx';
 import {TaskSessionPage} from '/src/features/tasks/TaskSessionPage.tsx';
 import {InboxSubPanel} from '/src/features/inbox/InboxSubPanel.tsx';
 import {StudioView} from '/src/features/inbox/StudioView.tsx';
+import {SettingsView} from '/src/features/settings/SettingsView.tsx';
+import {ThemeProvider} from '/src/context/ThemeContext.tsx';
 import '/src/index.css';
 const contact=${JSON.stringify(contact)},agents=${JSON.stringify(agents)},contactsList=${JSON.stringify(contactsList)};
 const noop=()=>{};
@@ -205,6 +207,12 @@ function Scene({projects,projectFilter,onProjectFilterChange}){
     const sId=decodeURIComponent(parts[3]||'latest');
     const isPopout=new URLSearchParams(location.search).get('popout')==='true';
     return React.createElement(TaskSessionPage,{key:tId,taskId:tId,sessionId:sId,isPopout});
+  }
+  if(parts[0]==='projects' && parts[1]==='project' && parts[2]==='settings'){
+    const fixtureProject={id:'project',name:'Website',repo_url:'https://github.com/acme/website.git',default_branch:'main',is_archived:false,
+      metadata:{cuan_settings:{goal:'Situs utama',instructions:'',deploy_branch:'main',deploy_script:'',auto_deploy:false,environment:''}},
+      updated_at:'2026-01-01T00:00:00Z'};
+    return React.createElement('div',{className:'h-full flex-1 overflow-y-auto bg-background px-3 py-6 sm:px-6'},React.createElement(ThemeProvider,null,React.createElement(SettingsView,{activeProject:fixtureProject,embeddedProject:true})))
   }
   if(location.pathname.startsWith('/studio')){
     return React.createElement('div',{className:'h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background'},React.createElement(StudioView,{agentSetup:'ready',hasProject:true,firstGoal:false,onAccepted:noop}))
@@ -241,7 +249,7 @@ await fs.mkdir(viteCacheDir,{recursive:true,mode:0o700})
 // directory so the terminal is laid out with the same fonts production uses.
 const fsAllowDirs=[webRoot,await fs.realpath(path.join(webRoot,'node_modules')).catch(()=>path.join(webRoot,'node_modules'))]
 const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:viteCacheDir,server:{host:'127.0.0.1',port:0,fs:{allow:fsAllowDirs},},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
- if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||req.url.startsWith('/studio')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
+ if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
 await server.listen()
@@ -491,6 +499,30 @@ try{
    else if(pathname.includes('/agents'))data=pathname==='/api/v1/agents'?{agents}:agents[0]
    else if(pathname.includes('preferences'))data={items:{}}
    else if(pathname.includes('/chat/attachments/'))return route.fulfill({status:200,contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64')})
+   else if(pathname==='/api/v1/projects/project'){
+    data={id:'project',name:'Website',repo_url:'https://github.com/acme/website.git',default_branch:'main',is_archived:false,
+      metadata:{cuan_settings:{goal:'Situs utama',instructions:'',deploy_branch:'main',deploy_script:'',auto_deploy:false,environment:''}},
+      updated_at:'2026-01-01T00:00:00Z'}
+   }
+   else if(pathname==='/api/projects/project/alert-channels'){
+    data={channels:[{id:'alc_fixture',project_id:'project',type:'telegram',name:'Telegram',is_active:true,
+      masked_config:{bot_token:'1234***89',chat_id:'-100123'},created_at:now,updated_at:now}],count:1}
+   }
+   else if(pathname==='/api/v1/extensions'){
+    data={api_version:1,installation:'trusted build-time extensions',extensions:[
+      {manifest:{id:'cuan.notify',name:'Notifikasi task & deploy',version:'1.0.0',api_version:1,capabilities:[]},enabled:true,error:''}
+    ]}
+   }
+   else if(/^\/api\/(v1\/)?extensions\/cuan\.notify$/.test(pathname)&&route.request().method()==='PUT'){
+    let body={}
+    try{body=route.request().postDataJSON()||{}}catch{}
+    data={extension_id:'cuan.notify',project_id:body.project_id||'',enabled:Boolean(body.enabled)}
+   }
+   else if(/^\/api\/(v1\/)?projects\/project\/alert-channels$/.test(pathname)&&route.request().method()==='POST'){
+    return route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({id:'alc_new',project_id:'project',type:'webhook',name:'Webhook',is_active:true,masked_config:{webhook_url:'https://hooks.example.test/***'}})})
+   }
+   else if(/^\/api\/(v1\/)?alert-channels\/[^/]+\/test$/.test(pathname))return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,message:'test alert sent successfully'})})
+   else if(/^\/api\/(v1\/)?alert-channels\/[^/]+$/.test(pathname)&&route.request().method()==='DELETE')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true})})
    else if(pathname.endsWith('/projects'))data={projects:[]}
    else if(pathname.endsWith('/canned-responses')){
     const q=(new URL(route.request().url()).searchParams.get('q')||'').trim().toLowerCase()
@@ -1733,6 +1765,35 @@ try{
     )
     await page.screenshot({ path: path.join(output, `settings-bottom-${width}.png`), fullPage: true })
   }
+
+  // Verify project notification settings: channel list, event toggle, and test action
+  await page.evaluate(()=>document.documentElement.classList.remove('dark'))
+  await page.goto(new URL('/projects/project/settings', origin).href, { waitUntil: 'domcontentloaded' })
+  const notifyCard = page.getByTestId('notification-channels')
+  await notifyCard.waitFor({ state: 'visible', timeout: 10000 })
+  await notifyCard.locator('h2').filter({ hasText: /Notifikasi|Notifications/ }).waitFor({ state: 'visible', timeout: 5000 })
+  const notifyToggle = page.getByTestId('notify-events-toggle')
+  await notifyToggle.waitFor({ state: 'visible', timeout: 5000 })
+  assert.equal(await notifyToggle.isChecked(), true, 'Task & deploy event toggle must reflect the persisted enabled state')
+  const notifyRows = page.getByTestId('notification-channel-list').locator('li')
+  await notifyRows.first().waitFor({ state: 'visible', timeout: 5000 })
+  assert.equal(await notifyRows.count(), 1, 'Fixture channel must render as one row')
+  assert.ok((await notifyRows.first().innerText()).includes('Telegram'), 'Channel row must name the selected channel')
+  const notifyTest = notifyRows.first().getByRole('button', { name: /^(Test|Tes)$/ })
+  await notifyTest.waitFor({ state: 'visible', timeout: 5000 })
+  await notifyCard.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: path.join(output, `settings-notify-light-${width}.png`) })
+  const notifyCardBox = await notifyCard.boundingBox()
+  assert.ok(notifyCardBox && notifyCardBox.height > 80, 'Notification section must occupy visible space, not collapse')
+  await page.evaluate(()=>document.documentElement.classList.add('dark'))
+  await page.waitForTimeout(120)
+  await notifyCard.locator('h2').filter({ hasText: /Notifikasi|Notifications/ }).waitFor({ state: 'visible', timeout: 5000 })
+  await page.screenshot({ path: path.join(output, `settings-notify-dark-${width}.png`) })
+  await page.getByTestId('notify-events-toggle').click()
+  assert.equal(await page.getByTestId('notify-events-toggle').isChecked(), false, 'Toggle must switch off event delivery')
+  await page.getByTestId('notify-events-toggle').click()
+  assert.equal(await page.getByTestId('notify-events-toggle').isChecked(), true, 'Toggle must restore event delivery')
+  await page.evaluate(()=>document.documentElement.classList.remove('dark'))
 
   // Verify standalone /account route continues to show Personal Account without regression
   await page.goto(new URL('/account', origin).href, { waitUntil: 'domcontentloaded' })

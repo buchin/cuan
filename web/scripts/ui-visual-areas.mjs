@@ -85,7 +85,15 @@ const AREA_CAPTURES = {
   studio: ['studio-390.png', 'studio-1440.png', 'studio-expanded-390.png', 'studio-expanded-1440.png'],
   // settings-bottom is only captured below 1200px; the desktop capture covers
   // the same page at full height.
-  settings: ['settings-390.png', 'settings-1440.png', 'settings-bottom-390.png'],
+  settings: [
+    'settings-390.png',
+    'settings-1440.png',
+    'settings-bottom-390.png',
+    'settings-notify-light-390.png',
+    'settings-notify-dark-390.png',
+    'settings-notify-light-1440.png',
+    'settings-notify-dark-1440.png',
+  ],
   account: ['account-390.png', 'account-1440.png'],
   navigation: [
     'desktop-navigation-active-inbox.png',
