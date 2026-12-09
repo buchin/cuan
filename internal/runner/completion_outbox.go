@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -369,4 +370,58 @@ func archiveCompletion(root *os.Root, name, archive, attempt string) error {
 		}
 	}
 	return nil
+}
+
+// Completion history is diagnostic, never authoritative: the server already owns
+// the terminal attempt state, and a pending record is dropped only once it has
+// been acknowledged or rejected. Nothing removed those archives afterwards, so
+// one lock file and one archived record accumulated per attempt forever
+// (production: 3.1k files older than a week, 220 older than a month).
+const completionHistoryRetention = 7 * 24 * time.Hour
+
+// pruneCompletionHistory deletes resolved history and abandoned lock files older
+// than maxAge. Pending records in the outbox root are never touched - they are
+// the only files that still carry an undelivered result.
+func (r *Runner) pruneCompletionHistory(maxAge time.Duration) {
+	if maxAge <= 0 {
+		maxAge = completionHistoryRetention
+	}
+	root, err := r.openCompletionOutbox()
+	if err != nil {
+		return
+	}
+	defer root.Close()
+
+	now := time.Now()
+	removed := 0
+	for _, dir := range []string{"acknowledged", "rejected", "locks", "temporary"} {
+		entries, readErr := readCompletionDirEntries(root, dir)
+		if readErr != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			info, infoErr := entry.Info()
+			if infoErr != nil || now.Sub(info.ModTime()) < maxAge {
+				continue
+			}
+			if root.Remove(dir+"/"+entry.Name()) == nil {
+				removed++
+			}
+		}
+	}
+	if removed > 0 {
+		log.Printf("[Runner %s] Pruned %d completion history file(s) older than %s", r.cfg.RunnerID, removed, maxAge)
+	}
+}
+
+func readCompletionDirEntries(root *os.Root, dir string) ([]os.DirEntry, error) {
+	d, err := root.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	return d.ReadDir(-1)
 }

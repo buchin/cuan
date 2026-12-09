@@ -316,6 +316,10 @@ func (r *Runner) Start(ctx context.Context) error {
 	if err := r.ReconcileStartup(ctx); err != nil {
 		log.Printf("[Runner %s] Startup worker reconciliation note: %v", r.cfg.RunnerID, err)
 	}
+	// The supervisor restart is the natural moment to age out resolved completion
+	// history; it runs before any claim, costs one directory walk, and no pending
+	// record can be touched.
+	r.pruneCompletionHistory(0)
 
 	// Immediate initial heartbeat (reports reconciled workers to renew leases)
 	r.sendHeartbeat(ctx, hostname)
