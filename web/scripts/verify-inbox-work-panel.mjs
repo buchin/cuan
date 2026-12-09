@@ -371,7 +371,7 @@ try{
    if(!pathname.startsWith('/api/'))return route.continue()
    let data={}
    if(pathname.endsWith('/auth/status'))data={setup_required:false}
-   else if(pathname==='/api/v1/chat/attachments/devnull-img'){
+   else if(pathname==='/api/v1/chat/attachments/devnull-img'||/\/chat\/attachments\/(img-|desain-)/.test(pathname)){
      return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
    }
    else if(pathname.endsWith('/auth/me'))data={user:{id:'owner',email:'owner@example.test',name:'Owner',role:'owner'}}
@@ -1260,15 +1260,137 @@ try{
   await mixedGallery.scrollIntoViewIfNeeded()
   await page.screenshot({path:path.join(output,`inbox-gallery-mixed-${width}.png`)})
 
-  // Verify tap/click on image cell opens FilePreviewModal
-  const galleryCell = page.locator('[data-testid="attachment-gallery"] button').first()
+  // Gallery grid must be calm and responsive: no fixed 320px cap or
+  // per-count mosaic heights, consistent 4/3 cells, no scale-on-hover.
+  const gallery4 = page.locator('[data-testid="attachment-gallery"][data-image-count="4"]')
+  assert.equal(await gallery4.evaluate(el=>getComputedStyle(el).maxWidth),'none','Gallery grid must follow bubble width without a 320px cap')
+  const firstCellBox = await gallery4.locator('button').first().boundingBox()
+  assert.ok(firstCellBox,'Gallery cell must be measurable')
+  assert.ok(Math.abs(firstCellBox.width/firstCellBox.height-4/3)<0.05,`Gallery cells must keep a consistent 4/3 ratio (got ${firstCellBox.width/firstCellBox.height})`)
+  const cellImgClass = await gallery4.locator('button img').first().getAttribute('class')
+  assert.ok(!String(cellImgClass).includes('scale-105'),'Gallery thumbnails must not scale on hover')
+
+  // Click the SECOND cell of the 4-image gallery: the lightbox must open
+  // directly on that image, with counter and 44px prev/next controls.
+  const galleryCell = gallery4.locator('button').nth(1)
   await galleryCell.scrollIntoViewIfNeeded()
   await page.screenshot({path:path.join(output,`inbox-gallery-grid-${width}.png`)})
   await galleryCell.click()
   const previewDialog = page.locator('dialog[open]')
   await previewDialog.waitFor({state:'visible',timeout:5000})
   assert.equal(await previewDialog.count(), 1, 'Clicking gallery cell must open FilePreviewModal')
+  const galleryCounter = previewDialog.getByTestId('gallery-counter')
+  const galleryPrev = previewDialog.getByTestId('gallery-prev')
+  const galleryNext = previewDialog.getByTestId('gallery-next')
+  await galleryCounter.filter({hasText:'2 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('img[alt="preview-2.png"]').waitFor({state:'visible',timeout:5000})
+  assert.equal(await galleryCounter.getAttribute('aria-live'),'polite','Gallery counter must be announced to assistive tech')
+  assert.equal(await galleryPrev.getAttribute('aria-label'),'Gambar sebelumnya','Previous button must carry an accessible label')
+  assert.equal(await galleryNext.getAttribute('aria-label'),'Gambar berikutnya','Next button must carry an accessible label')
+  const prevBox = await galleryPrev.boundingBox()
+  assert.ok(prevBox&&prevBox.width>=44&&prevBox.height>=44,'Previous image button must meet the 44px touch target')
+  const nextBox = await galleryNext.boundingBox()
+  assert.ok(nextBox&&nextBox.width>=44&&nextBox.height>=44,'Next image button must meet the 44px touch target')
   await page.screenshot({path:path.join(output,`inbox-gallery-preview-modal-${width}.png`)})
+  await page.screenshot({path:path.join(output,`inbox-gallery-lightbox-2of4-${width}.png`)})
+
+  // Next button navigates without closing the preview.
+  await galleryNext.click()
+  await galleryCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:5000})
+  assert.equal(await previewDialog.count(), 1, 'Preview must stay open while navigating the gallery')
+
+  // ArrowRight reaches the last image and is clamped there (no wrap).
+  await page.keyboard.press('ArrowRight')
+  await galleryCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('img[alt="preview-4.png"]').waitFor({state:'visible',timeout:5000})
+  assert.equal(await galleryNext.getAttribute('aria-disabled'),'true','Next must be clearly bounded at the last image')
+  await page.screenshot({path:path.join(output,`inbox-gallery-lightbox-end-${width}.png`)})
+  await page.keyboard.press('ArrowRight')
+  await page.waitForTimeout(200)
+  assert.equal((await galleryCounter.innerText()).trim(),'4 / 4','ArrowRight at the last image must stay clamped without closing')
+  assert.equal(await previewDialog.count(), 1, 'Preview must stay open at the gallery end')
+
+  // Zoom in, then navigate with ArrowLeft: zoom must reset to Fit.
+  const zoomInBtn = previewDialog.getByRole('button',{name:/Perbesar|Zoom in/i}).first()
+  await zoomInBtn.click()
+  const fitBtn = previewDialog.locator('button[title="Fit to screen"], button[title="Sesuaikan Layar"]').first()
+  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()!=='Fit'&&b.textContent.trim().includes('%')},null,{timeout:5000})
+  await page.keyboard.press('ArrowLeft')
+  await galleryCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:5000})
+  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()==='Fit'},null,{timeout:5000})
+
+  // Real horizontal touch swipe at Fit zoom navigates; at zoom > Fit the
+  // same gesture is for panning and must not change the image.
+  const swipeLeftOnStage = async()=>{
+    const stageBox = await previewDialog.getByTestId('gallery-image-stage').boundingBox()
+    assert.ok(stageBox,'Gallery stage must be measurable for swipe')
+    const cdp = await page.context().newCDPSession(page)
+    const swipeY = stageBox.y+stageBox.height/2
+    const swipeX1 = stageBox.x+stageBox.width*0.72
+    const swipeX2 = stageBox.x+stageBox.width*0.28
+    try{
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:swipeX1,y:swipeY,id:11}]})
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:(swipeX1+swipeX2)/2,y:swipeY,id:11}]})
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+    }finally{await cdp.detach().catch(()=>{})}
+  }
+  await swipeLeftOnStage()
+  await galleryCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('img[alt="preview-4.png"]').waitFor({state:'visible',timeout:5000})
+  await page.keyboard.press('ArrowLeft')
+  await galleryCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:5000})
+  await zoomInBtn.waitFor({state:'visible',timeout:5000})
+  await page.screenshot({path:path.join(output,`inbox-gallery-lightbox-3of4-${width}.png`)})
+  // Reach zoom > Fit with a real touch tap on the zoom-in button (the
+  // mobile gesture this scenario is about). A Playwright mouse click here
+  // lands after scrollIntoViewIfNeeded shifts the dialog, which can hit
+  // the neighbouring Fit button instead; the tap uses the button's fresh
+  // centre with no intervening scroll.
+  const zoomBtnRect = await zoomInBtn.boundingBox()
+  assert.ok(zoomBtnRect,'Zoom in button must be measurable for touch tap')
+  const tapCdp = await page.context().newCDPSession(page)
+  try{
+    const tapX = zoomBtnRect.x+zoomBtnRect.width/2
+    const tapY = zoomBtnRect.y+zoomBtnRect.height/2
+    await tapCdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:tapX,y:tapY,id:21}]})
+    await tapCdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+  }finally{await tapCdp.detach().catch(()=>{})}
+  try{
+    await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim().includes('%')},null,{timeout:5000})
+  }catch(error){
+    const dialogButtons = await previewDialog.locator('button').evaluateAll(els=>els.map(el=>({title:el.getAttribute('title'),label:el.getAttribute('aria-label'),testid:el.getAttribute('data-testid'),text:el.textContent.trim(),disabled:el.disabled})))
+    const activeInfo = await page.evaluate(()=>({title:document.activeElement?.getAttribute?.('title'),label:document.activeElement?.getAttribute?.('aria-label'),testid:document.activeElement?.getAttribute?.('data-testid')}))
+    console.log(JSON.stringify({zoomButtonsOnTimeout:dialogButtons,activeElementOnTimeout:activeInfo}))
+    await page.screenshot({path:path.join(output,`failed-gallery-zoom-${width}.png`)})
+    throw error
+  }
+  await page.screenshot({path:path.join(output,`inbox-gallery-lightbox-zoomed-${width}.png`)})
+  await swipeLeftOnStage()
+  await page.waitForTimeout(300)
+  assert.equal((await galleryCounter.innerText()).trim(),'3 / 4','Swipe while zoomed in must pan, not change the image')
+  await fitBtn.click()
+
+  // Escape still closes the preview after gallery navigation.
+  await page.keyboard.press('Escape')
+  await previewDialog.waitFor({state:'hidden',timeout:5000})
+  // Swiping/tapping inside the lightbox must not trigger the message's
+  // swipe-to-quote gesture behind the modal.
+  assert.equal(await composer.inputValue(),'Draft tetap tersimpan','Lightbox gestures must not quote the underlying message into the composer')
+
+  // Single-image preview from a non-gallery caller keeps the original
+  // behaviour: it opens without any gallery navigation controls.
+  const singlePreviewBtn = page.locator('.inbox-message-list button[aria-label*="s70-desktop-inbox-mail.png"]').first()
+  await singlePreviewBtn.scrollIntoViewIfNeeded()
+  await singlePreviewBtn.click()
+  await previewDialog.waitFor({state:'visible',timeout:5000})
+  assert.equal(await previewDialog.count(), 1, 'Single image preview must still open')
+  assert.equal(await previewDialog.getByTestId('gallery-counter').count(), 0, 'Single image preview must not show gallery navigation')
+  assert.equal(await previewDialog.getByTestId('gallery-next').count(), 0, 'Single image preview must not show gallery next control')
+  await previewDialog.locator('img[alt="s70-desktop-inbox-mail.png"]').waitFor({state:'visible',timeout:5000})
+  await page.screenshot({path:path.join(output,`inbox-gallery-single-preview-${width}.png`)})
   const closeBtn = previewDialog.locator('button[aria-label="Tutup"], button[aria-label="Close"]').first()
   await closeBtn.click()
   await previewDialog.waitFor({state:'hidden'})
