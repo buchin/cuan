@@ -164,3 +164,67 @@ func TestInboxDelegationBusyLaneStillRecordsQueuedTask(t *testing.T) {
 		t.Fatalf("busy lane task must be recorded as queued, got %q", tasks[0].Status)
 	}
 }
+
+// Selecting a prompt-choice chip sends the option label verbatim as the owner
+// message. That exact match against the stored choice card must be recognized
+// deterministically so the lifecycle can repair a claim-without-action reply
+// instead of telling the owner to resend an approval already given.
+func TestInboxSelectedPromptChoiceMatchesStoredChipLabel(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	choices := InboxPromptChoices{
+		Question:   "Mau yang mana?",
+		Options:    []InboxPromptOption{{ID: "hapus", Label: "Hapus seluruh section Ekosistem", Variant: "primary"}, {ID: "biarkan", Label: "Biarkan saja"}},
+		AllowOther: true,
+	}
+	raw, _ := json.Marshal(choices)
+	seedAgent := func(content string) {
+		t.Helper()
+		if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
+			ID:         db.GenerateUUID(),
+			RoomID:     room,
+			AuthorID:   "agent_lifecycle",
+			AuthorType: "agent",
+			Content:    content,
+			CreatedAt:  time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedAgent("Section itu duplikat dengan logo di hero. Mau yang mana?\n```cuan-prompt\n" + string(raw) + "\n```")
+
+	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Hapus seluruh section Ekosistem")
+	label, selected := s.inboxSelectedPromptChoice(ctx, q)
+	if !selected || label != "Hapus seluruh section Ekosistem" {
+		t.Fatalf("chip selection not recognized: label=%q selected=%v", label, selected)
+	}
+
+	other := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "oke")
+	if _, selected := s.inboxSelectedPromptChoice(ctx, other); selected {
+		t.Fatal("ordinary acknowledgement misread as a chip selection")
+	}
+
+	// Once a plain agent reply intervenes, the older card no longer counts.
+	seedAgent("Siap, ane catat.")
+	stale := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Hapus seluruh section Ekosistem")
+	if _, selected := s.inboxSelectedPromptChoice(ctx, stale); selected {
+		t.Fatal("stale choice card recognized after an intervening agent reply")
+	}
+}
+
+// A claim without any application action is exactly the shape the lifecycle
+// repair must intercept before the invariant turns it into a resend request.
+func TestInboxNeedsDelegationRepair(t *testing.T) {
+	if !inboxNeedsDelegationRepair("Siap, ane lempar ke tim dev sekarang, task-nya langsung masuk antrean.") {
+		t.Fatal("delegation claim without an action must need repair")
+	}
+	withAction := "Siap.\n```cuan-delegate\n{\"title\":\"x\"}\n```"
+	if inboxNeedsDelegationRepair(withAction) {
+		t.Fatal("reply carrying a delegation action must not need repair")
+	}
+	if inboxNeedsDelegationRepair("Section itu bisa dihapus karena logonya sudah ada di hero.") {
+		t.Fatal("ordinary discussion must not need repair")
+	}
+	if inboxNeedsDelegationRepair("") {
+		t.Fatal("empty reply must not need repair")
+	}
+}

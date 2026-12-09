@@ -711,6 +711,21 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 
 }
 
+// inboxNeedsDelegationRepair reports whether a coordinator reply asserts that
+// execution already started while carrying no application action at all. The
+// strict schema path accepts action:null with such a claim, so the
+// no-claim-without-task invariant in applyInboxDelegation would otherwise be
+// the first place it surfaces — as a user-visible failure asking the owner to
+// resend an instruction they already gave. The lifecycle repairs this once
+// with full conversation context before that invariant runs; the invariant
+// remains the last-resort guard if the repair still produces no action.
+func inboxNeedsDelegationRepair(output string) bool {
+	if strings.TrimSpace(output) == "" || inboxContentCarriesAction(output) {
+		return false
+	}
+	return claimsTaskDelegatedWithoutAction(output)
+}
+
 // inboxExecutionApprovalTurn reports whether this request is an explicit owner
 // instruction to execute previously discussed work. It reads only the owner's
 // stored message, never the model's reply, so the no-claim-without-task
