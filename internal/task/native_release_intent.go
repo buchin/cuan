@@ -15,6 +15,7 @@ const NativeReleaseIntentMarker = "Cuan native-release intent v1: "
 const ActivityNativeReleaseHandoff = "native_release_handoff"
 const NativeReleasePreparationUnavailableMessage = "Native release workspace preparation is unavailable; no model or release execution was started"
 const NativeReleaseMergeConflictMessage = "Native release source has confirmed merge conflicts with the current release branch. Reconcile the approved source against the latest branch in a developer session, preserve unrelated work and release gates, rerun required checks and independent source review, then publish only the new reviewed source. The release script was not started."
+const NativeReleaseWorkflowScopeMessage = "GitHub rejected the source push because the saved GitHub connection lacks the `workflow` scope required to add or update .github/workflows files. Reconnect GitHub with workflow access, then publish only the reviewed source. The release script was not started and local commits are preserved."
 
 // NativeReleaseHandoff is produced by completion validation, never by agent
 // reports. It records unfinished publication, not a successful deployment.

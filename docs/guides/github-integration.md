@@ -216,9 +216,12 @@ Register the OAuth App under GitHub Settings → Developer settings → OAuth Ap
 Use the public Cuan origin as Homepage URL and the exact callback above. Restart
 the Cuan service after configuring its protected environment. Ordinary users then
 click Connect GitHub and review GitHub's permission page, without copying tokens.
-The OAuth App requests GitHub's `repo` scope, which includes private repository
-access; it is not the repository-selective GitHub App installation flow. Fine-
-grained manual tokens remain an Advanced option for narrower repository grants.
+The OAuth App requests GitHub's `repo` and `workflow` scopes. `repo` includes
+private repository access; `workflow` is required to publish any reviewed change
+under `.github/workflows/` (GitHub rejects such pushes from OAuth App tokens
+without it). This is not the repository-selective GitHub App installation flow.
+Fine-grained manual tokens remain an Advanced option for narrower repository
+grants and must also carry workflow permission if a task edits CI files.
 
 Authorization is owner/browser-bound, expires after ten minutes and is consumed
 once. Service restart expires an in-flight authorization; retry connection without

@@ -13,7 +13,7 @@ import (
 )
 
 func TestNativePreparationTransportRetainsOnlyKnownFailureCodes(t *testing.T) {
-	for _, code := range []string{"native_preparation_source_push", "native_preparation_runtime", "source_merge_conflict", "authorization", "native_preparation_private-secret"} {
+	for _, code := range []string{"native_preparation_source_push", "native_preparation_runtime", "source_merge_conflict", "source_workflow_scope", "authorization", "native_preparation_private-secret"} {
 		t.Run(code, func(t *testing.T) {
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusConflict)
@@ -29,6 +29,10 @@ func TestNativePreparationTransportRetainsOnlyKnownFailureCodes(t *testing.T) {
 			case "source_merge_conflict":
 				if failure != task.NativeReleaseMergeConflictMessage {
 					t.Fatal("existing merge classification changed")
+				}
+			case "source_workflow_scope":
+				if failure != task.NativeReleaseWorkflowScopeMessage {
+					t.Fatal("terminal workflow scope rejection lost its actionable message", failure)
 				}
 			case "native_preparation_runtime", "native_preparation_source_push":
 				if !strings.Contains(failure, strings.TrimPrefix(code, "native_preparation_")) {
