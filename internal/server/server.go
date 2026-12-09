@@ -784,7 +784,7 @@ func (s *Server) reconcileStartupState(ctx context.Context) {
 		if err := s.taskSvc.RecoverStartupLocalAttempts(ctx); err != nil {
 			log.Printf("[Startup] RecoverStartupLocalAttempts error: %v", err)
 		}
-		if err := s.taskSvc.ReconcileOrphanLaunches(ctx, now); err != nil {
+		if err := s.taskSvc.ReconcileOrphanLaunches(ctx, now, s.isTaskActiveOnHost); err != nil {
 			log.Printf("[Startup] ReconcileOrphanLaunches error: %v", err)
 		}
 	}

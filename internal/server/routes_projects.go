@@ -331,7 +331,7 @@ func (s *Server) handleReconcileProject(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if s.taskSvc != nil {
-		_ = s.taskSvc.ReconcileOrphanLaunches(r.Context(), now)
+		_ = s.taskSvc.ReconcileOrphanLaunches(r.Context(), now, s.isTaskActiveOnHost)
 	}
 	s.kickTaskLaunches()
 	respondJSON(w, http.StatusOK, map[string]interface{}{

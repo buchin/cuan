@@ -292,7 +292,11 @@ func (m *MemoryStore) LatestLaunch(_ context.Context, taskID string) (*TaskLaunc
 	return copyLaunch(latest), nil
 }
 
-func (m *MemoryStore) ReconcileOrphanLaunches(_ context.Context, now time.Time) error {
+func (m *MemoryStore) ReconcileOrphanLaunches(_ context.Context, now time.Time, terminalActive ...func(string) bool) error {
+	terminalAlive := func(string) bool { return false }
+	if len(terminalActive) > 0 && terminalActive[0] != nil {
+		terminalAlive = terminalActive[0]
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, j := range m.launches {
@@ -326,7 +330,10 @@ func (m *MemoryStore) ReconcileOrphanLaunches(_ context.Context, now time.Time) 
 		// abandoned session stayed in 'doing' indefinitely. Reap it only when
 		// nothing can still be running it.
 		if t != nil && strings.HasPrefix(t.Title, "Terminal · ") {
-			stale := t.CreatedAt.Before(now.Add(-5*time.Minute)) || t.UpdatedAt.Before(now.Add(-5*time.Minute))
+			// Staleness is last activity, not creation: creating a terminal hours
+			// ago says nothing about whether its session is still in use. A
+			// live PTY keeps it fresh regardless of the last agent attempt.
+			stale := t.UpdatedAt.Before(now.Add(-5*time.Minute)) && !terminalAlive(t.ID)
 			queuedStatus := t.Status == TaskStatusQueued || t.Status == TaskStatusBlocked || t.Status == TaskStatusBacklog
 			orphanDoing := t.Status == TaskStatusDoing || t.Status == "working"
 			if orphanDoing {
@@ -365,7 +372,10 @@ func (m *MemoryStore) ReconcileOrphanLaunches(_ context.Context, now time.Time) 
 		if t.Status != TaskStatusQueued && t.Status != TaskStatusBlocked && t.Status != TaskStatusBacklog && t.Status != TaskStatusDoing && t.Status != "working" {
 			continue
 		}
-		if !t.CreatedAt.Before(now.Add(-5*time.Minute)) && !t.UpdatedAt.Before(now.Add(-5*time.Minute)) {
+		if !t.UpdatedAt.Before(now.Add(-5 * time.Minute)) {
+			continue
+		}
+		if terminalAlive(t.ID) {
 			continue
 		}
 		if t.Status == TaskStatusDoing || t.Status == "working" {

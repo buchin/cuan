@@ -525,6 +525,7 @@ func TestReconcileStaleQueuedTerminalTasks(t *testing.T) {
 	store.mu.Lock()
 	if tt := store.tasks[terminalTask.ID]; tt != nil {
 		tt.CreatedAt = now.Add(-6 * time.Minute)
+		tt.UpdatedAt = now.Add(-6 * time.Minute)
 	}
 	store.mu.Unlock()
 
@@ -594,6 +595,7 @@ func TestReconcileOrphanedDoingTerminalTask(t *testing.T) {
 			if tk := store.tasks[created.ID]; tk != nil {
 				tk.CreatedAt = now.Add(-3 * time.Hour)
 				tk.UpdatedAt = now.Add(-3 * time.Hour)
+				tk.UpdatedAt = now.Add(-3 * time.Hour)
 			}
 			store.mu.Unlock()
 
@@ -652,6 +654,7 @@ func TestBlockedTerminalTaskAutoCancelled(t *testing.T) {
 	store.mu.Lock()
 	if tt := store.tasks[terminalTask.ID]; tt != nil {
 		tt.CreatedAt = now.Add(-10 * time.Minute)
+		tt.UpdatedAt = now.Add(-10 * time.Minute)
 		tt.UpdatedAt = now.Add(-10 * time.Minute)
 	}
 	store.mu.Unlock()
@@ -1100,7 +1103,10 @@ func TestRequestConflictLaunchRemainsStoppedDuringRecovery(t *testing.T) {
 	if err = svc.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "stopped", now, ErrRequestConflict.Error()); err != nil {
 		t.Fatal(err)
 	}
-	for _, recover := range []func(context.Context, time.Time) error{svc.ReconcileOrphanLaunches, svc.ReconcileStartupLaunches} {
+	for _, recover := range []func(context.Context, time.Time) error{
+		func(ctx context.Context, now time.Time) error { return svc.ReconcileOrphanLaunches(ctx, now) },
+		svc.ReconcileStartupLaunches,
+	} {
 		if err = recover(ctx, now); err != nil {
 			t.Fatal(err)
 		}

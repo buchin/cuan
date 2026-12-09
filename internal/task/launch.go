@@ -53,7 +53,7 @@ type LaunchStore interface {
 	FinishTaskLaunches(context.Context, string, string) error
 	StopActiveLaunches(context.Context, string, string) error
 	SupersedeStaleQueuedLaunches(context.Context, string, string) error
-	ReconcileOrphanLaunches(context.Context, time.Time) error
+	ReconcileOrphanLaunches(context.Context, time.Time, ...func(string) bool) error
 	ReconcileStartupLaunches(context.Context, time.Time) error
 }
 
@@ -123,6 +123,7 @@ func (s *Service) FinishTaskLaunches(ctx context.Context, taskID string, finalSt
 	}
 	return store.FinishTaskLaunches(ctx, taskID, finalState)
 }
+
 // StopActiveLaunches transitions active ('claimed', 'started') launches for taskID
 // without cancelling pending 'queued' launches (such as newer owner revisions).
 func (s *Service) StopActiveLaunches(ctx context.Context, taskID string, finalState string) error {
@@ -132,6 +133,7 @@ func (s *Service) StopActiveLaunches(ctx context.Context, taskID string, finalSt
 	}
 	return store.StopActiveLaunches(ctx, taskID, finalState)
 }
+
 // SupersedeStaleQueuedLaunches stops pending 'queued' launches for taskID whose
 // instructions_hash differs from currentHash so outdated scope revisions do not execute.
 func (s *Service) SupersedeStaleQueuedLaunches(ctx context.Context, taskID string, currentHash string) error {
@@ -142,12 +144,12 @@ func (s *Service) SupersedeStaleQueuedLaunches(ctx context.Context, taskID strin
 	return store.SupersedeStaleQueuedLaunches(ctx, taskID, currentHash)
 }
 
-func (s *Service) ReconcileOrphanLaunches(ctx context.Context, now time.Time) error {
+func (s *Service) ReconcileOrphanLaunches(ctx context.Context, now time.Time, terminalActive ...func(string) bool) error {
 	store, e := launchStore(s)
 	if e != nil {
 		return e
 	}
-	return store.ReconcileOrphanLaunches(ctx, now)
+	return store.ReconcileOrphanLaunches(ctx, now, terminalActive...)
 }
 
 func (s *Service) ReconcileStartupLaunches(ctx context.Context, now time.Time) error {
