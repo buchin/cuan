@@ -1432,7 +1432,9 @@ func (s *Server) drainQueuedProjectDeployments(ctx context.Context) {
 				building.ErrorMessage = "Deployment timed out or interrupted by server restart"
 				now := time.Now().UTC()
 				building.CompletedAt = &now
-				_ = s.projectDeploymentRepo.Update(ctx, building)
+				if err := s.projectDeploymentRepo.Update(ctx, building); err == nil {
+					s.publishDeploymentExtensionEvent(ctx, p.ID, building.ID, db.DeploymentStatusFailed)
+				}
 			} else {
 				continue
 			}

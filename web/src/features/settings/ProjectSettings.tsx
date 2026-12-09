@@ -7,6 +7,7 @@ import { ApiError } from '../../api/client'
 import { projectsApi } from '../../api/projects'
 import { useLanguage } from '../../context/LanguageContext'
 import { FormField, Input, Textarea } from '../../components/ui/forms'
+import { NotificationChannelsCard } from './NotificationChannelsCard'
 
 function CollapsibleSummary({ label }: { label: string }) {
   return (
@@ -298,6 +299,7 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
         <span role="status" className="text-xs text-muted-foreground">{t(notice || (dirty ? 'Unsaved changes' : ''))}</span>
       </div>
     </form>
+    {!isDefault && <NotificationChannelsCard projectId={project.id} />}
     {onArchive && !isDefault && !project.is_archived && <section className="border-t border-border/40 pt-6">
       <h2 className="text-sm font-medium">{t('Archive project')}</h2>
       <p className="my-2 text-sm text-muted-foreground">{t('Hide this project from active projects. Your data stays available.')}</p>

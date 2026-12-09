@@ -61,6 +61,7 @@ func (s *Server) registerInboxRoutes(pr chi.Router) {
 
 	// Direct Messenger Hub (Sprint 18)
 	pr.Get("/extensions", s.handleExtensions)
+	pr.Put("/extensions/{extensionID}", s.handleUpdateExtension)
 	pr.Post("/extensions/{extensionID}/actions/{action}", s.handleExtensionAction)
 	pr.Get("/search", s.handleUniversalSearch)
 	pr.Get("/contacts/search", s.handleCRMSearch)

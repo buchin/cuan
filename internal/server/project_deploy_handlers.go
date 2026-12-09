@@ -38,7 +38,7 @@ type ProjectDeploymentItem struct {
 	ShortSHA        string                         `json:"short_sha"`
 	CommitMessage   string                         `json:"commit_message"`
 	Branch          string                         `json:"branch"`
-	Status          string                         `json:"status"` // 'queued', 'building', 'success', 'failed', 'canceled'
+	Status          string                         `json:"status"`         // 'queued', 'building', 'success', 'failed', 'canceled'
 	TriggerSource   string                         `json:"trigger_source"` // 'manual', 'auto_deploy', 'git_push', 'cli', 'webhook'
 	TriggerAuthor   string                         `json:"trigger_author"`
 	DurationSeconds int                            `json:"duration_seconds"`
@@ -488,6 +488,9 @@ func (s *Server) ReconcileActiveProjectDeployments(ctx context.Context) {
 			if reconcileDeploymentWithActiveSHA(d, activeSHA, now) {
 				if err := s.projectDeploymentRepo.Update(ctx, d); err == nil {
 					log.Printf("[DeployReconcile] Reconciled interrupted deployment %s for project %s (commit %s) to success", d.ID, p.ID, activeSHA[:7])
+					if d.Status == cuanDB.DeploymentStatusSuccess {
+						s.publishDeploymentExtensionEvent(ctx, p.ID, d.ID, cuanDB.DeploymentStatusSuccess)
+					}
 				}
 			}
 		}
@@ -522,8 +525,11 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 					continue
 				}
 				foundActive = true
+				wasSuccess := d.Status == cuanDB.DeploymentStatusSuccess
 				if reconcileDeploymentWithActiveSHA(d, activeSHA, now) && s.projectDeploymentRepo != nil {
-					_ = s.projectDeploymentRepo.Update(ctx, d)
+					if err := s.projectDeploymentRepo.Update(ctx, d); err == nil && !wasSuccess && d.Status == cuanDB.DeploymentStatusSuccess {
+						s.publishDeploymentExtensionEvent(ctx, proj.ID, d.ID, cuanDB.DeploymentStatusSuccess)
+					}
 				}
 			}
 			if !foundActive {
@@ -560,7 +566,9 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 					Steps:           generateStandardDeploymentSteps(branch, activeSHA, msg, cuanDB.DeploymentStatusSuccess),
 				}
 				if s.projectDeploymentRepo != nil {
-					_ = s.projectDeploymentRepo.Create(ctx, newDep)
+					if err := s.projectDeploymentRepo.Create(ctx, newDep); err == nil {
+						s.publishDeploymentExtensionEvent(ctx, proj.ID, newDep.ID, newDep.Status)
+					}
 				}
 				existing[activeSHA] = newDep
 				deployments = append(deployments, newDep)
@@ -602,7 +610,9 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 							}
 						}
 						if s.projectDeploymentRepo != nil {
-							_ = s.projectDeploymentRepo.Update(ctx, d)
+							if err := s.projectDeploymentRepo.Update(ctx, d); err == nil {
+								s.publishDeploymentExtensionEvent(ctx, proj.ID, d.ID, cuanDB.DeploymentStatusSuccess)
+							}
 						}
 					}
 					continue
@@ -1330,10 +1340,10 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 
 	initialSteps := []cuanDB.ProjectDeploymentStep{
 		{
-			ID:        "step-1",
-			Name:      "Source Checkout",
-			Status:    cuanDB.StepStatusPending,
-			Summary:   fmt.Sprintf("Branch %s target commit %s", branch, shortSHA),
+			ID:      "step-1",
+			Name:    "Source Checkout",
+			Status:  cuanDB.StepStatusPending,
+			Summary: fmt.Sprintf("Branch %s target commit %s", branch, shortSHA),
 		},
 		{
 			ID:      "step-2",
@@ -1670,6 +1680,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.ErrorMessage = "Source checkout step failed"
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
+		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
 		s.processNextQueuedDeployment(projectID, repoDir, proj)
 		return
 	}
@@ -1836,6 +1847,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.ErrorMessage = "Build step failed"
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
+		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
 
 		// Process next queued deployment even if current failed
 		s.processNextQueuedDeployment(projectID, repoDir, proj)
@@ -1898,6 +1910,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.ErrorMessage = "Database migration step failed"
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
+		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
 		s.processNextQueuedDeployment(projectID, repoDir, proj)
 		return
 	}
@@ -2022,6 +2035,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.ErrorMessage = "Health check probe failed"
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
+		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
 		s.processNextQueuedDeployment(projectID, repoDir, proj)
 		return
 	}
@@ -2039,6 +2053,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.DurationSeconds = 1
 	}
 	persistDep(dep)
+	s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusSuccess)
 
 	// Process next queued deployment in this project's lane
 	s.processNextQueuedDeployment(projectID, repoDir, proj)
