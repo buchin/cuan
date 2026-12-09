@@ -61,15 +61,28 @@ def switch(link, target):
     os.replace(temporary, link)
 
 
+# Why the last healthy() call returned False. Activation failure used to be
+# printed only as "Worker or API activation failed", so a recurring
+# false-negative rollback (7 of 151 native releases) could not be diagnosed
+# afterwards: the service logs showed a clean restart and a healthy release
+# while the gate had rejected it. Naming the exact gate makes the next
+# occurrence evidence instead of a guess.
+LAST_HEALTH_FAILURE = ''
+
+
 def healthy(target_sha=None):
+    global LAST_HEALTH_FAILURE
+    LAST_HEALTH_FAILURE = ''
     try:
         for endpoint in ('healthz', 'readyz'):
             with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/' + endpoint, timeout=3) as response:
                 body = json.load(response)
                 if endpoint == 'healthz':
                     if body.get('status') not in (None, 'healthy'):
+                        LAST_HEALTH_FAILURE = f'healthz status={body.get("status")!r}'
                         return False
                     if target_sha and body.get('commit_sha') != target_sha:
+                        LAST_HEALTH_FAILURE = f'healthz commit_sha={body.get("commit_sha")!r} expected {target_sha}'
                         return False
                 elif endpoint == 'readyz':
                     # A database may legitimately hold more migrations than the
@@ -79,24 +92,33 @@ def healthy(target_sha=None):
                     # release needs is the real invariant.
                     required = SCHEMA_COUNT if SCHEMA_COUNT is not None else 0
                     if body.get('migrations_count', -1) < required or body.get('status') != 'ready' or body.get('database') != 'connected':
+                        LAST_HEALTH_FAILURE = (
+                            f'readyz status={body.get("status")!r} database={body.get("database")!r} '
+                            f'migrations={body.get("migrations_count")!r} required>={required}')
                         return False
         with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/tasks', timeout=3) as response:
-            if response.read() != (BASE / 'current/web/dist/index.html').read_bytes():
+            served = response.read()
+            expected = (BASE / 'current/web/dist/index.html').read_bytes()
+            if served != expected:
+                LAST_HEALTH_FAILURE = f'/tasks payload differs from current index.html ({len(served)} vs {len(expected)} bytes)'
                 return False
         return True
-    except Exception:
+    except Exception as error:
+        LAST_HEALTH_FAILURE = f'{type(error).__name__}: {error}'
         return False
 
 
 def restart_and_check(target_sha=None):
     try:
         subprocess.run(['systemctl', 'restart', SERVICE], check=True)
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError as error:
+        print(f'==> Service restart failed: {error}', flush=True)
         return False
     for _ in range(60):
         if healthy(target_sha=target_sha):
             return True
         time.sleep(1)
+    print(f'==> Health verification failed after 60s: {LAST_HEALTH_FAILURE}', flush=True)
     return False
 
 

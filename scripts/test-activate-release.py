@@ -160,6 +160,40 @@ class Gates(unittest.TestCase):
     def test_target_sha_cannot_be_missing_from_health_response(self):
         with patch.object(a.urllib.request, 'urlopen', return_value=Response(b'{"status":"healthy"}')):
             self.assertFalse(a.healthy(target_sha='a'*40))
+        self.assertIn('commit_sha', a.LAST_HEALTH_FAILURE)
+
+    def test_rejected_activation_names_the_failing_gate(self):
+        # "Worker or API activation failed" alone left a recurring false-negative
+        # rollback undiagnosable: the service log showed a clean restart and a
+        # healthy release while this gate had rejected it.
+        cases = [
+            (b'{"status":"unhealthy"}', 'healthz status'),
+            (b'{"status":"healthy","commit_sha":"' + b'b'*40 + b'"}', 'commit_sha'),
+        ]
+        for body, expected in cases:
+            with patch.object(a.urllib.request, 'urlopen', return_value=Response(body)):
+                self.assertFalse(a.healthy(target_sha='a'*40))
+            self.assertIn(expected, a.LAST_HEALTH_FAILURE, body)
+
+        def readyz_unready(url, timeout=None, **_):
+            if str(url).endswith('/healthz'):
+                return Response(b'{"status":"healthy","commit_sha":"' + b'a'*40 + b'"}')
+            return Response(b'{"status":"starting","database":"connected","migrations_count":99}')
+
+        with patch.object(a.urllib.request, 'urlopen', side_effect=readyz_unready):
+            self.assertFalse(a.healthy(target_sha='a'*40))
+        self.assertIn('readyz status', a.LAST_HEALTH_FAILURE)
+
+        with patch.object(a.urllib.request, 'urlopen', side_effect=OSError('connection refused')):
+            self.assertFalse(a.healthy(target_sha='a'*40))
+        self.assertIn('connection refused', a.LAST_HEALTH_FAILURE)
+
+    def test_rejected_restart_is_reported(self):
+        with patch.object(a.subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'systemctl')), \
+             patch('sys.stdout.write') as output:
+            self.assertFalse(a.restart_and_check(target_sha='a'*40))
+        self.assertTrue(any('Service restart failed' in str(call) for call in output.call_args_list))
+
 
     def test_schema_gate_derives_from_release_payloads(self):
         with tempfile.TemporaryDirectory() as directory:
