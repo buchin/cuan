@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/project"
@@ -136,6 +137,18 @@ func (w *delegationResponse) Write(p []byte) (int, error) {
 	return w.body.Write(p)
 }
 
+// delegationFailureCause renders the underlying creation error for the
+// owner-visible failure reply: single-line, secret-masked and bounded, so
+// the real cause reaches the owner instead of being swallowed into a generic
+// log-only failure.
+func delegationFailureCause(err error) string {
+	if err == nil {
+		return ""
+	}
+	cause := agent.MaskSecrets(strings.Join(strings.Fields(err.Error()), " "), nil)
+	return truncateRunes(cause, 200)
+}
+
 func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, content string) string {
 	cleanText, d, err := parseInboxDelegation(content)
 	fail := func(message string) string {
@@ -160,7 +173,13 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		// was applied.
 		isApprovalTurn := s.inboxExecutionApprovalTurn(ctx, q)
 		isDelegationClaim := claimsTaskDelegatedWithoutAction(content)
-		if (isApprovalTurn || isDelegationClaim) && !inboxContentCarriesAction(content) {
+		// d == nil means no cuan-delegate block was parsed or applied for this
+		// turn (an invalid block already failed above), so a delegation claim
+		// can never be backed by a stored task — whichever other action fence
+		// the reply also carries. An approval turn without a claim may still
+		// legitimately answer with another action (e.g. a prompt choice), so
+		// only the claim triggers regardless of other fences.
+		if isDelegationClaim || (isApprovalTurn && !inboxContentCarriesAction(content)) {
 			log.Printf("inbox delegation approval without action room=%s message=%s", q.RoomID, q.MessageID)
 			return fail("the approval was received but no task was stored; please send the instruction again so the work can be created")
 		}
@@ -466,7 +485,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			id := "proj_" + strings.ReplaceAll(delegationMessageID("project:"+q.RoomID+":"+d.AuthorizationID+":"+d.ProjectName), "-", "")
 			project, e := s.projectSvc.CreateManagedWorkspace(ctx, id, d.ProjectName)
 			if e != nil {
-				return fail("the project could not be prepared; clarify its name or restore the archived project")
+				return fail("the project could not be prepared (" + delegationFailureCause(e) + "); clarify its name or restore the archived project")
 			}
 			d.ProjectID = project.ID
 		}
@@ -646,12 +665,12 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		})
 		if e != nil {
 			log.Printf("inbox delegation failed to create task room=%s auth=%s: %v", q.RoomID, d.AuthorizationID, e)
-			return fail("the task could not be saved")
+			return fail("the task could not be saved: " + delegationFailureCause(e))
 		}
 		_, _ = s.syncRoomTitleOnTaskCreated(ctx, q.RoomID, taskTitle, q.OwnerID)
 		t, err = s.taskSvc.GetTaskDetail(ctx, created.ID)
 		if err != nil {
-			return fail("the saved task could not be loaded")
+			return fail("the saved task could not be loaded: " + delegationFailureCause(err))
 		}
 	}
 	if d.TaskID == "" {
@@ -712,15 +731,17 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 }
 
 // inboxNeedsDelegationRepair reports whether a coordinator reply asserts that
-// execution already started while carrying no application action at all. The
+// execution already started while carrying no cuan-delegate action. The
 // strict schema path accepts action:null with such a claim, so the
 // no-claim-without-task invariant in applyInboxDelegation would otherwise be
 // the first place it surfaces — as a user-visible failure asking the owner to
 // resend an instruction they already gave. The lifecycle repairs this once
 // with full conversation context before that invariant runs; the invariant
-// remains the last-resort guard if the repair still produces no action.
+// remains the last-resort guard if the repair still produces no action. Only
+// a cuan-delegate fence exempts the reply: any other action fence beside the
+// claim still leaves no stored task behind it.
 func inboxNeedsDelegationRepair(output string) bool {
-	if strings.TrimSpace(output) == "" || inboxContentCarriesAction(output) {
+	if strings.TrimSpace(output) == "" || strings.Contains(output, "```cuan-delegate") {
 		return false
 	}
 	return claimsTaskDelegatedWithoutAction(output)
