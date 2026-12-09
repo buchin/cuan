@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -17,12 +18,9 @@ const maxPTYQuotaOverlap = 256
 
 var ptyCursorUp = regexp.MustCompile("\x1b\\[[0-9]*A")
 
-// quotaLimitPattern matches the many wordings providers use for a usage
-// limit: "reached your usage limit", "reached your weekly usage limit",
-// "reached your 5-hour usage limit", "You've reached your plan limit".
-// Matching the shape instead of exact sentences means a new plan name
-// ("weekly", "monthly", "daily") is still recognized.
-var quotaLimitPattern = regexp.MustCompile(`(?i)(reached|hit|exceeded)[^.\n]{0,40}(usage|quota|rate)[^.\n]{0,20}limit|usage limit reached|quota (exceeded|reached)`)
+// Quota wording is classified by agent.IsQuotaRefusal so the PTY collector, the
+// non-PTY CLI harness and the Inbox reply path cannot disagree about what a
+// usage limit looks like.
 
 // tuiMetricSpinnerPattern matches compact TUI status spinner lines where
 // "esc to interrupt" is omitted at narrower widths, leaving "<verb>…  83.2k".
@@ -193,13 +191,13 @@ func (c *ptyDiagnosticCollector) Feed(chunk []byte) ([]string, string) {
 		// substring can include leading ANSI/spinner noise. Keep the whole line
 		// around the match (including "Resets in ..." after a period) so reset
 		// durations are preserved for cooldown scheduling.
-		if loc := quotaLimitPattern.FindStringIndex(probe); loc != nil {
-			start := loc[0]
-			for start > 0 && probe[start-1] != '\n' && loc[0]-start < 256 {
+		if qs, qe, found := agent.LocateQuotaRefusal(probe); found {
+			start := qs
+			for start > 0 && probe[start-1] != '\n' && qs-start < 256 {
 				start--
 			}
-			end := loc[1]
-			for end < len(probe) && probe[end] != '\n' && end-loc[1] < 256 {
+			end := qe
+			for end < len(probe) && probe[end] != '\n' && end-qe < 256 {
 				end++
 			}
 			quota = strings.TrimSpace(probe[start:end])

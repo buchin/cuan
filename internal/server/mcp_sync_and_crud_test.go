@@ -280,6 +280,23 @@ func TestCommandCodeUsageLimitQuotaDetection(t *testing.T) {
 	}
 }
 
+// The same provider may word its plan limit without the word "usage"; that
+// refusal used to fall through to "The provider could not reply", so the pool
+// kept the exhausted account as healthy and every retry hit the same wall.
+func TestPlanLimitWordingIsAQuotaRefusal(t *testing.T) {
+	raw := "Error: You've reached your plan limit. Resets in 3h 12m."
+	if !isInboxQuotaDiagnostic(raw) {
+		t.Fatalf("plan-limit refusal must be recognized as quota")
+	}
+	msg := safeInboxProviderFailure(nil, raw)
+	if !isInboxQuotaFailure(msg) {
+		t.Fatalf("plan-limit refusal must produce a quota failure, got: %q", msg)
+	}
+	if !strings.Contains(msg, "Resets in 3h 12m") {
+		t.Fatalf("quota failure must keep the reset window, got: %q", msg)
+	}
+}
+
 func TestRecoverCoordinatorReply_RejectsDelegationClaimWithoutAction(t *testing.T) {
 	hallucinated := "Ane udah lempar ini ke tim operasi di project dojo buat cek ordernya."
 	out, failure := recoverCoordinatorReply(hallucinated, false)

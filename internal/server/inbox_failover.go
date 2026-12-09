@@ -600,7 +600,8 @@ func isInboxCreditFailure(lower string) bool {
 // inference, so no workspace action can have happened.
 func isInboxQuotaDiagnostic(raw string) bool {
 	lower := strings.ToLower(raw)
-	return strings.Contains(lower, "quota") ||
+	return agent.IsQuotaRefusal(raw) ||
+		strings.Contains(lower, "quota") ||
 		strings.Contains(lower, "429") ||
 		strings.Contains(lower, "resource_exhausted") ||
 		strings.Contains(lower, "usage limit") ||

@@ -1234,6 +1234,26 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 			flushBatch()
 		}
 	}
+	if status == "FAILED" && cmdCtx.Err() == nil && agent.IsQuotaRefusal(stdoutText) {
+		// A non-PTY harness reports a usage limit as an ordinary non-zero exit
+		// with the reason on the stream (CommandCode exits 5 with a 429
+		// "reached your 5-hour usage limit" run_error). Treating that as a plain
+		// failure cooled down nothing: the account stayed "verified", every
+		// follow-up attempt relaunched into the same wall, and the room showed
+		// a run of provider failures with no cause. Classify it as quota so the
+		// caller cools the route down and names the reset instead.
+		result := &agent.ExecutionResult{
+			Status:   "QUOTA_LIMITED",
+			ExitCode: 75,
+			Stdout:   stdoutText,
+			Error:    "Provider quota is limited.",
+			Duration: time.Since(start),
+		}
+		if _, reset, ok := agent.ParseProviderQuotaResetDuration(stdoutText); ok && reset != "" {
+			result.Error += " Resets in " + reset + "."
+		}
+		return result, nil
+	}
 	return &agent.ExecutionResult{
 		Status:   status,
 		ExitCode: exitCode,
