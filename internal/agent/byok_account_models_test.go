@@ -186,7 +186,7 @@ func TestParseEndpointModelListShapes(t *testing.T) {
 
 func TestOpenCodeCustomConfigPointsAtEndpoint(t *testing.T) {
 	home := t.TempDir()
-	if err := EnsureOpenCodeCustomConfig(home, "secret-key", "https://router.example.com/v1/", "deepseek-flash", 128000); err != nil {
+	if err := EnsureOpenCodeCustomConfig(home, "secret-key", "https://router.example.com/v1/", "deepseek-flash", 128000, "kiro"); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
@@ -201,22 +201,22 @@ func TestOpenCodeCustomConfigPointsAtEndpoint(t *testing.T) {
 				BaseURL string `json:"baseURL"`
 				APIKey  string `json:"apiKey"`
 			} `json:"options"`
-		} `json:"provider"`
+		} `json:"providers"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	cuan, ok := cfg.Provider["cuan"]
+	kiro, ok := cfg.Provider["kiro"]
 	if !ok {
-		t.Fatalf("cuan provider missing: %s", raw)
+		t.Fatalf("kiro provider missing: %s", raw)
 	}
-	if cuan.Options.BaseURL != "https://router.example.com/v1" || cuan.Options.APIKey != "secret-key" {
-		t.Fatalf("endpoint not applied: %+v", cuan.Options)
+	if kiro.Options.BaseURL != "https://router.example.com/v1" || kiro.Options.APIKey != "secret-key" {
+		t.Fatalf("endpoint not applied: %+v", kiro.Options)
 	}
-	if cfg.Model != "cuan/deepseek-flash" {
+	if cfg.Model != "kiro/deepseek-flash" {
 		t.Fatalf("default model not applied: %q", cfg.Model)
 	}
-	if strings.Contains(cuan.NPM, "@opencode/") {
-		t.Fatalf("unexpected npm package: %q", cuan.NPM)
+	if strings.Contains(kiro.NPM, "@opencode/") {
+		t.Fatalf("unexpected npm package: %q", kiro.NPM)
 	}
 }

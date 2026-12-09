@@ -35,7 +35,7 @@ func TestEnsureHarnessMCPConfig_AllHarnesses(t *testing.T) {
 	}
 
 	// 2. OpenCode preserves provider while adding mcp.servers.cuan-inspect
-	if err := EnsureOpenCodeCustomConfig(home, "k", "https://router.example/v1", "deepseek", 128000); err != nil {
+	if err := EnsureOpenCodeCustomConfig(home, "k", "https://router.example/v1", "deepseek", 128000, "kiro"); err != nil {
 		t.Fatalf("EnsureOpenCodeCustomConfig failed: %v", err)
 	}
 	if err := EnsureHarnessMCPConfig(HarnessOpenCode, home, "cuan", []string{"mcp"}, env); err != nil {
@@ -49,7 +49,7 @@ func TestEnsureHarnessMCPConfig_AllHarnesses(t *testing.T) {
 	if err := json.Unmarshal(ocRaw, &oc); err != nil {
 		t.Fatalf("invalid opencode.json: %v", err)
 	}
-	if _, ok := oc["provider"]; !ok {
+	if _, ok := oc["providers"]; !ok {
 		t.Fatalf("opencode provider wiped by MCP write: %s", ocRaw)
 	}
 	mcpMap, _ := oc["mcp"].(map[string]any)

@@ -52,7 +52,7 @@ func TestPrepareInboxNonAgyMCPOverlay(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".config", "opencode"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, ".config", "opencode", "opencode.json"), []byte(`{"model":"cuan/deepseek"}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(home, ".config", "opencode", "opencode.json"), []byte(`{"model":"kiro/deepseek"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	ocCleanup, ocEnv, _, err := prepareInboxNonAgyMCPOverlay("opencode", home, "/tmp/session-oc.json", []string{"HOME=" + home}, []string{"run", "hi"})
@@ -70,7 +70,7 @@ func TestPrepareInboxNonAgyMCPOverlay(t *testing.T) {
 		t.Fatal("expected OPENCODE_CONFIG in overlay env")
 	}
 	ocRaw, err := os.ReadFile(ocCfg)
-	if err != nil || !strings.Contains(string(ocRaw), "cuan/deepseek") || !strings.Contains(string(ocRaw), "/tmp/session-oc.json") {
+	if err != nil || !strings.Contains(string(ocRaw), "kiro/deepseek") || !strings.Contains(string(ocRaw), "/tmp/session-oc.json") {
 		t.Fatalf("unexpected opencode overlay config: err=%v raw=%s", err, ocRaw)
 	}
 

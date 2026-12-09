@@ -205,7 +205,10 @@ context_window = %d
 }
 
 // PrepareHarnessCustomConfig prepares filesystem files needed by a harness when running in custom API mode.
-func PrepareHarnessCustomConfig(harness, homeDir, apiKey, baseURL, modelID string, contextWindow int) error {
+// customProviderID names the user's own OpenAI-compatible provider for harnesses
+// whose config registers one per brain (OpenCode). An empty value keeps the
+// harness's default provider id.
+func PrepareHarnessCustomConfig(harness, homeDir, apiKey, baseURL, modelID string, contextWindow int, customProviderID string) error {
 	norm := strings.ToLower(strings.TrimSpace(harness))
 	switch norm {
 	case HarnessClaude:
@@ -215,10 +218,41 @@ func PrepareHarnessCustomConfig(harness, homeDir, apiKey, baseURL, modelID strin
 	case HarnessGrok:
 		return EnsureGrokCustomConfig(homeDir, apiKey, baseURL, modelID, contextWindow)
 	case HarnessOpenCode:
-		return EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, modelID, contextWindow)
+		return EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, modelID, contextWindow, customProviderID)
 	default:
 		return nil
 	}
+}
+
+// OpenCodeCustomProviderID is the provider id registered when a BYOK OpenCode
+// brain has no name of its own. Each brain should carry its own id: one profile
+// can hold several custom endpoints, and a single shared "cuan" provider made
+// the second brain overwrite the first.
+const OpenCodeCustomProviderID = "cuan"
+
+// OpenCodeCustomProviderIDFor normalizes a brain label into a provider id the
+// OpenCode config accepts. Labels are free-form ("@pin5", "Kiro Router"), so
+// everything outside letters, digits, dash and underscore collapses to a dash.
+func OpenCodeCustomProviderIDFor(label string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(label)) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '_':
+			b.WriteRune(r)
+			lastDash = false
+		case r == '-' || r == ' ' || r == '.' || r == '@' || r == '/':
+			if !lastDash && b.Len() > 0 {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		}
+	}
+	id := strings.Trim(b.String(), "-")
+	if id == "" {
+		return OpenCodeCustomProviderID
+	}
+	return id
 }
 
 // OpenCodeConfigPath is the single definition of where an OpenCode brain's
@@ -229,7 +263,7 @@ func OpenCodeConfigPath(homeDir string) string {
 }
 
 // isOpenCodeHostedModel reports whether model is served by OpenCode CLI's own
-// built-in "opencode" provider rather than the user's custom "cuan" endpoint.
+// built-in "opencode" provider rather than a custom endpoint.
 func isOpenCodeHostedModel(model string) bool {
 	m := strings.TrimSpace(model)
 	return strings.HasPrefix(m, "opencode/") || m == "subq-savant-1.4-free"
@@ -239,7 +273,12 @@ func isOpenCodeHostedModel(model string) bool {
 // the user's own OpenAI-compatible endpoint instead of a hardcoded provider.
 // XDG_CONFIG_HOME is redirected by AntigravityProfileEnvironment, so the file
 // must live under homeDir, never under the service's own config directory.
-func EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, model string, contextWindow int) error {
+//
+// The provider map is written under "providers" and the model is qualified with
+// the same id: OpenCode v2 (verified against 2.4.3) reads "providers" and a
+// "<provider>/<model>" reference, so a singular "provider" key plus an
+// unqualified model left the brain on the CLI's built-in default.
+func EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, model string, contextWindow int, customProviderID string) error {
 	homeDir = strings.TrimSpace(homeDir)
 	if homeDir == "" {
 		return nil
@@ -267,13 +306,14 @@ func EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, model string, contextW
 		if baseURL == "" {
 			return nil
 		}
-		providers, _ := obj["provider"].(map[string]any)
+		providerID := OpenCodeCustomProviderIDFor(customProviderID)
+		providers, _ := obj["providers"].(map[string]any)
 		if providers == nil {
 			providers = map[string]any{}
 		}
-		providers["cuan"] = map[string]any{
+		providers[providerID] = map[string]any{
 			"npm":  "@ai-sdk/openai-compatible",
-			"name": "Cuan Endpoint",
+			"name": providerID,
 			"options": map[string]any{
 				"baseURL": baseURL,
 				"apiKey":  apiKey,
@@ -288,8 +328,8 @@ func EnsureOpenCodeCustomConfig(homeDir, apiKey, baseURL, model string, contextW
 				},
 			},
 		}
-		obj["provider"] = providers
-		obj["model"] = "cuan/" + model
+		obj["providers"] = providers
+		obj["model"] = providerID + "/" + model
 	}
 
 	data, err := json.MarshalIndent(obj, "", "  ")

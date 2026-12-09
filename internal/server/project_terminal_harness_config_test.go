@@ -51,20 +51,20 @@ func TestPrepareBrainHarnessConfigWritesOpenCodeEndpoint(t *testing.T) {
 				BaseURL string `json:"baseURL"`
 				APIKey  string `json:"apiKey"`
 			} `json:"options"`
-		} `json:"provider"`
+		} `json:"providers"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	cuan, ok := cfg.Provider["cuan"]
+	custom, ok := cfg.Provider[agent.OpenCodeCustomProviderID]
 	if !ok {
-		t.Fatalf("cuan provider missing, CLI would ask to connect: %s", raw)
+		t.Fatalf("%s provider missing, CLI would ask to connect: %s", agent.OpenCodeCustomProviderID, raw)
 	}
-	if cuan.Options.BaseURL != "https://router.example.com/v1" || cuan.Options.APIKey != "fixture-router-key" {
-		t.Fatalf("endpoint not applied: %+v", cuan.Options)
+	if custom.Options.BaseURL != "https://router.example.com/v1" || custom.Options.APIKey != "fixture-router-key" {
+		t.Fatalf("endpoint not applied: %+v", custom.Options)
 	}
-	if cfg.Model != "cuan/deepseek-flash" {
-		t.Fatalf("model not applied: %q", cfg.Model)
+	if want := agent.OpenCodeCustomProviderID + "/deepseek-flash"; cfg.Model != want {
+		t.Fatalf("model = %q, want %q", cfg.Model, want)
 	}
 
 	joined := strings.Join(env, "\n")

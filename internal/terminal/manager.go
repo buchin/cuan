@@ -1021,10 +1021,13 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 		// OpenCode v2 runs one message with `opencode run <message>` from the
 		// workspace, and rejects --add-dir/--model. A chat turn is a message, not
 		// a new interactive TUI, so it must use the run subcommand.
-		if p, lookErr := exec.LookPath("opencode"); lookErr == nil && agent.IsRealAgentCLI(p) {
-			executable, err = p, nil
-		} else {
-			executable, err = "", fmt.Errorf("task harness opencode is not installed")
+		// Resolve through the shared harness search, not PATH alone: the official
+		// installer puts the CLI in ~/.opencode/bin, which a service's PATH usually
+		// lacks. PATH-only lookup made a brain that Settings reported as installed
+		// fail with "Could not start the CLI".
+		executable = agent.ResolveHarnessExecutable("opencode")
+		if executable == "" {
+			err = fmt.Errorf("task harness opencode is not installed")
 		}
 		if cfg.Prompt != "" {
 			ptyArgs = []string{"run", cfg.Prompt}

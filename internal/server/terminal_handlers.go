@@ -1264,7 +1264,11 @@ func (s *Server) prepareBrainHarnessConfig(brain *agent.ProviderAccount, home, m
 	if harnessModel == "" || harnessModel == "default" {
 		return nil, false
 	}
-	if err := agent.PrepareHarnessCustomConfig(provider, home, key, baseURL, harnessModel, 128000); err != nil {
+	customProviderID := ""
+	if strings.EqualFold(provider, agent.HarnessOpenCode) {
+		customProviderID = strings.ToLower(strings.TrimSpace(brain.Label))
+	}
+	if err := agent.PrepareHarnessCustomConfig(provider, home, key, baseURL, harnessModel, 128000, customProviderID); err != nil {
 		return nil, false
 	}
 	// AntigravityProfileEnvironment redirects XDG_CONFIG_HOME into the profile,
@@ -2388,7 +2392,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			}
 			customEnv := agent.HarnessCustomEnv(expectedBinary, harnessCustomKey, baseURL, harnessModel, profileHome, 128000)
 			reportEnv = append(reportEnv, customEnv...)
-			_ = agent.PrepareHarnessCustomConfig(expectedBinary, profileHome, harnessCustomKey, baseURL, harnessModel, 128000)
+			_ = agent.PrepareHarnessCustomConfig(expectedBinary, profileHome, harnessCustomKey, baseURL, harnessModel, 128000, "")
 		}
 		isDedicatedBrainTerminal := detail != nil && (strings.HasPrefix(detail.Title, "Terminal · ") || strings.HasPrefix(detail.Title, "Terminal - ") || strings.HasPrefix(detail.Title, "Terminal:"))
 		if (expectedBinary == "commandcode" || expectedBinary == "grok" || expectedBinary == "claude" || expectedBinary == "codex" || expectedBinary == agent.HarnessOpenCode) && isDedicatedBrainTerminal && strings.TrimSpace(payload.Prompt) == "" {

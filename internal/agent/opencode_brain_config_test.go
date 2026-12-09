@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,7 +46,7 @@ func TestHarnessCustomEnvOpenCodePointsAtProfileConfig(t *testing.T) {
 // a provider-qualified model, otherwise OpenCode ignores the custom endpoint.
 func TestEnsureOpenCodeCustomConfigSelectsUserProvider(t *testing.T) {
 	home := t.TempDir()
-	if err := EnsureOpenCodeCustomConfig(home, "fixture-key", "https://router.example.com/v1", "deepseek-flash", 128000); err != nil {
+	if err := EnsureOpenCodeCustomConfig(home, "fixture-key", "https://router.example.com/v1", "deepseek-flash", 128000, "kiro"); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(OpenCodeConfigPath(home))
@@ -54,7 +55,7 @@ func TestEnsureOpenCodeCustomConfigSelectsUserProvider(t *testing.T) {
 	}
 	cfg := string(raw)
 	for _, want := range []string{
-		`"model": "cuan/deepseek-flash"`,
+		`"model": "kiro/deepseek-flash"`,
 		`"baseURL": "https://router.example.com/v1"`,
 		`"apiKey": "fixture-key"`,
 	} {
@@ -67,9 +68,49 @@ func TestEnsureOpenCodeCustomConfigSelectsUserProvider(t *testing.T) {
 	}
 }
 
+// One profile can hold more than one BYOK OpenCode brain. When every brain wrote
+// the same provider id, the second brain overwrote the first and both resolved to
+// whichever endpoint was written last.
+func TestEnsureOpenCodeCustomConfigKeepsOneProviderPerBrain(t *testing.T) {
+	home := t.TempDir()
+	if err := EnsureOpenCodeCustomConfig(home, "key-a", "https://a.example.com/v1", "deepseek-flash", 128000, "@pin5"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureOpenCodeCustomConfig(home, "key-b", "https://b.example.com/v1", "deepseek-v4-pro", 128000, "Kiro Router"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(OpenCodeConfigPath(home))
+	if err != nil {
+		t.Fatalf("config not written: %v", err)
+	}
+	var obj struct {
+		Providers map[string]struct {
+			Options struct {
+				BaseURL string `json:"baseURL"`
+			} `json:"options"`
+		} `json:"providers"`
+		Model string `json:"model"`
+	}
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatalf("config is not valid JSON: %v (%s)", err, raw)
+	}
+	if _, ok := obj.Providers["pin5"]; !ok {
+		t.Fatalf("first brain's provider was dropped: %s", raw)
+	}
+	if got := obj.Providers["pin5"].Options.BaseURL; got != "https://a.example.com/v1" {
+		t.Fatalf("first brain endpoint = %q, want https://a.example.com/v1", got)
+	}
+	if _, ok := obj.Providers["kiro-router"]; !ok {
+		t.Fatalf("second brain's provider id was not normalized from its label: %s", raw)
+	}
+	if obj.Model != "kiro-router/deepseek-v4-pro" {
+		t.Fatalf("model must reference the brain's own provider, got %q", obj.Model)
+	}
+}
+
 func TestEnsureOpenCodeCustomConfigUsesBuiltInProviderForHostedFreeModel(t *testing.T) {
 	home := t.TempDir()
-	if err := EnsureOpenCodeCustomConfig(home, "fixture-key", "https://router.example.com/v1", "subq-savant-1.4-free", 128000); err != nil {
+	if err := EnsureOpenCodeCustomConfig(home, "fixture-key", "https://router.example.com/v1", "subq-savant-1.4-free", 128000, "kiro"); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(OpenCodeConfigPath(home))

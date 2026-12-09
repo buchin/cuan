@@ -817,8 +817,12 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		if model == "" || model == "default" {
 			model = cfg.DefaultModel
 		}
+		customProviderID := ""
+		if binary == agent.HarnessOpenCode && brain != nil {
+			customProviderID = strings.ToLower(strings.TrimSpace(brain.Label))
+		}
 		if key != "" && baseURL != "" {
-			if err := agent.PrepareHarnessCustomConfig(binary, home, key, baseURL, model, 128000); err == nil {
+			if err := agent.PrepareHarnessCustomConfig(binary, home, key, baseURL, model, 128000, customProviderID); err == nil {
 				profileEnv = append(profileEnv, agent.HarnessCustomEnv(binary, key, baseURL, model, home, 128000)...)
 			}
 		}

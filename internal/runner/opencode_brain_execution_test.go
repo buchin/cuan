@@ -50,7 +50,7 @@ func TestExecuteBrainTaskRunsOpenCodeHarness(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	brain, err := agent.EnsureBYOKProviderAccount("owner", agent.ProviderOpenCode, "OpenCode", "deepseek-flash")
+	brain, err := agent.EnsureBYOKProviderAccount("owner", agent.ProviderOpenCode, "kiro", "deepseek-flash")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestExecuteBrainTaskRunsOpenCodeHarness(t *testing.T) {
 	if err := json.Unmarshal(rawConfig, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Model != "cuan/deepseek-flash" {
+	if cfg.Model != "kiro/deepseek-flash" {
 		t.Fatalf("brain config must select the chosen model, got %q", cfg.Model)
 	}
 }

@@ -157,7 +157,66 @@ func IsRealAgentCLI(path string) bool {
 	return !bytes.Contains(head, []byte(opencodeBootstrapMarker))
 }
 
-// DetectHarness inspects ~/.local/bin and system PATH for a harness binary.
+// locateHarness finds a harness executable using the one search that both
+// detection and launch must share. A brain is only ready if the launcher can
+// start the same file; two different searches made OpenCode report installed
+// from ~/.opencode/bin while the terminal launcher (PATH only) answered
+// "Could not start the CLI".
+func (m *BinaryManager) locateHarness(name string) (string, string) {
+	name = strings.ToLower(strings.TrimSpace(name))
+	if !IsSupportedHarness(name) {
+		return "", "missing"
+	}
+
+	userBin := filepath.Join(m.BinDir(), name)
+	if fi, err := os.Stat(userBin); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && IsRealAgentCLI(userBin) {
+		return userBin, "user_local_bin"
+	}
+
+	defaultDir := filepath.Join(ConfigHome(), ".local", "bin")
+	if m.BinDir() != defaultDir {
+		return "", "missing"
+	}
+
+	// Fallback to system PATH lookup
+	if path, err := exec.LookPath(name); err == nil && IsRealAgentCLI(path) {
+		return path, "system_path"
+	}
+
+	// Check user-local directories under the active ConfigHome first; only fall
+	// back to hardcoded host-wide paths when PATH has not been isolated/overridden
+	// (e.g. by tests using t.Setenv("PATH", t.TempDir())).
+	candidates := []string{
+		filepath.Join(m.BinDir(), name),
+		filepath.Join(ConfigHome(), ".opencode", "bin", name),
+	}
+	if os.Getenv("PATH") == processStartPath {
+		candidates = append(candidates,
+			"/home/dev/.local/bin/"+name,
+			"/home/ubuntu/.local/bin/"+name,
+			"/home/ubuntu/.opencode/bin/"+name,
+			"/usr/local/bin/"+name,
+			"/usr/bin/"+name,
+		)
+	}
+	for _, c := range candidates {
+		if fi, err := os.Stat(c); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && IsRealAgentCLI(c) {
+			return c, "system_path"
+		}
+	}
+	return "", "missing"
+}
+
+// ResolveHarnessExecutable returns the CLI path a brain launch should use, or
+// "" when no real CLI is installed. Detection and launch share locateHarness so
+// "CLI ready" in Settings means the terminal can actually start.
+func ResolveHarnessExecutable(name string) string {
+	path, _ := DefaultBinaryManager().locateHarness(name)
+	return path
+}
+
+// DetectHarness inspects ~/.local/bin, system PATH and the installer's
+// user-local directories for a harness binary.
 func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 	name := strings.ToLower(strings.TrimSpace(harness))
 	status := HarnessBinaryStatus{
@@ -167,59 +226,14 @@ func (m *BinaryManager) DetectHarness(harness string) HarnessBinaryStatus {
 		LastCheckedAt: time.Now().UTC(),
 	}
 
-	if !IsSupportedHarness(name) {
+	path, source := m.locateHarness(name)
+	if path == "" {
 		return status
 	}
-
-	defaultDir := filepath.Join(ConfigHome(), ".local", "bin")
-	isDefaultDir := (m.BinDir() == defaultDir)
-
-	userBin := filepath.Join(m.BinDir(), name)
-	if fi, err := os.Stat(userBin); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && IsRealAgentCLI(userBin) {
-		status.Installed = true
-		status.Path = userBin
-		status.Source = "user_local_bin"
-		status.Version = m.queryVersion(userBin, name)
-		return status
-	}
-
-	if isDefaultDir {
-		// Fallback to system PATH lookup
-		if path, err := exec.LookPath(name); err == nil && IsRealAgentCLI(path) {
-			status.Installed = true
-			status.Path = path
-			status.Source = "system_path"
-			status.Version = m.queryVersion(path, name)
-			return status
-		}
-
-		// Check user-local directories under the active ConfigHome first; only fall
-		// back to hardcoded host-wide paths when PATH has not been isolated/overridden
-		// (e.g. by tests using t.Setenv("PATH", t.TempDir())).
-		candidates := []string{
-			filepath.Join(m.BinDir(), name),
-			filepath.Join(ConfigHome(), ".opencode", "bin", name),
-		}
-		if os.Getenv("PATH") == processStartPath {
-			candidates = append(candidates,
-				"/home/dev/.local/bin/"+name,
-				"/home/ubuntu/.local/bin/"+name,
-				"/home/ubuntu/.opencode/bin/"+name,
-				"/usr/local/bin/"+name,
-				"/usr/bin/"+name,
-			)
-		}
-		for _, c := range candidates {
-			if fi, err := os.Stat(c); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && IsRealAgentCLI(c) {
-				status.Installed = true
-				status.Path = c
-				status.Source = "system_path"
-				status.Version = m.queryVersion(c, name)
-				return status
-			}
-		}
-	}
-
+	status.Installed = true
+	status.Path = path
+	status.Source = source
+	status.Version = m.queryVersion(path, name)
 	return status
 }
 

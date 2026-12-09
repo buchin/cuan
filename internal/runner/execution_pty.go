@@ -724,7 +724,11 @@ func prepareCustomHarnessBrainEnv(harness string, brain *agent.ProviderAccount, 
 	if model == "" {
 		model = cfg.DefaultModel
 	}
-	if err := agent.PrepareHarnessCustomConfig(harness, home, apiKey, baseURL, model, 128000); err != nil {
+	customProviderID := ""
+	if strings.EqualFold(harness, agent.HarnessOpenCode) {
+		customProviderID = strings.ToLower(strings.TrimSpace(brain.Label))
+	}
+	if err := agent.PrepareHarnessCustomConfig(harness, home, apiKey, baseURL, model, 128000, customProviderID); err != nil {
 		return
 	}
 	for _, item := range agent.HarnessCustomEnv(harness, apiKey, baseURL, model, home, 128000) {
@@ -760,7 +764,11 @@ func prepareOpenCodeBrainEnv(brain *agent.ProviderAccount, env map[string]string
 	if apiKey == "" || baseURL == "" {
 		return
 	}
-	if err := agent.PrepareHarnessCustomConfig(agent.HarnessOpenCode, home, apiKey, baseURL, model, 128000); err != nil {
+	customProviderID := strings.ToLower(strings.TrimSpace(brain.Label))
+	if customProviderID == "" {
+		customProviderID = agent.OpenCodeCustomProviderID
+	}
+	if err := agent.PrepareHarnessCustomConfig(agent.HarnessOpenCode, home, apiKey, baseURL, model, 128000, customProviderID); err != nil {
 		return
 	}
 	for _, item := range agent.HarnessCustomEnv(agent.HarnessOpenCode, apiKey, baseURL, model, home, 128000) {
