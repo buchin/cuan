@@ -51,6 +51,10 @@ func renderHarnessStreamLine(line string) (rendered string, streamedText bool) {
 			Turn      int    `json:"turnNumber"`
 			HadTools  bool   `json:"hadToolCalls"`
 			StopCause string `json:"stopReason"`
+			Error     *struct {
+				Name    string `json:"name"`
+				Message string `json:"message"`
+			} `json:"error"`
 		}
 		if err := json.Unmarshal(envelope.Event, &event); err != nil {
 			return "> " + strings.TrimSpace(string(envelope.Event)), false
@@ -77,6 +81,22 @@ func renderHarnessStreamLine(line string) (rendered string, streamedText bool) {
 			"model_request_end", "run_start", "run_end":
 			// Structural bookkeeping with no readable content of its own.
 			return "", false
+		case "run_error":
+			// A provider refusal (quota, billing, transport) arrives as a
+			// run_error event. Dropping it left the terminal blank and, worse,
+			// erased the only line that names a usage limit, so the caller had
+			// nothing to classify the exit code against.
+			if event.Error == nil {
+				return "", false
+			}
+			message := strings.TrimSpace(event.Error.Message)
+			if message == "" {
+				return "", false
+			}
+			if name := strings.TrimSpace(event.Error.Name); name != "" {
+				return name + ": " + message, false
+			}
+			return message, false
 		}
 		return "", false
 	}
