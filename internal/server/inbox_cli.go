@@ -433,6 +433,33 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	var args []string
 	var agyStdin string
 	const agyMaxArgPromptBytes = 100 * 1024
+	// Attachments are evidence, not prose. Name each file so a harness with a
+	// file tool can read it; the harness-specific flags below grant access.
+	if len(attachmentPaths) > 0 {
+		system += "\n\nDelivered attachment files (read-only evidence; never modify them):\n" + strings.Join(attachmentPaths, "\n")
+	}
+	// The CommandCode CLI has no --json-schema flag, so the transport contract
+	// only exists when it is written into the prompt. Without it the model
+	// guesses field names and every review/repair reply is rejected as an
+	// invalid envelope even though the model answered.
+	if normHarness == "commandcode" {
+		switch {
+		case snapshotReview:
+			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxReviewEvaluationSchema
+		case analysisRecovery:
+			schema := inboxDeniedToolRecoverySchema
+			if formatRepair {
+				schema = inboxAnalysisRecoverySchema
+			}
+			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + schema
+		case reconcileRetry:
+			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxRetryReconcileTransportSchema
+		case proposalDecision:
+			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxProposalDecisionSchema
+		case coordinator && formatRepair:
+			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxCoordinatorSchema
+		}
+	}
 	switch normHarness {
 	case "claude":
 		binary = "claude"
@@ -511,7 +538,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		} else {
 			args = []string{"-p", system, "--output-format", "text", "--permission-mode", "plan", "--trust", "--no-session"}
 		}
-		if chatSession != "" {
+		if chatSession != "" || ((snapshotReview || directCoordinator) && len(attachmentPaths) > 0) {
+			// A review of delivered images needs a file tool. Plan mode still
+			// prevents writes; the attachment directory below is the only added
+			// context.
 			args = append(args, "--tools-all")
 		}
 		if model, _ := ctx.Value(inboxModelKey{}).(string); model != "" && model != "commandcode-default" && model != "default" {
@@ -561,7 +591,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" {
 				args = append(args, "--image", file)
 			}
-		} else if !formatRepair && (binary == "claude" || binary == "agy") {
+		} else if !formatRepair && (binary == "claude" || binary == "agy" || binary == "commandcode") {
 			// Only these CLIs accept --add-dir. Expose each attachment's
 			// directory (never the project workspace) so a sandboxed CLI can
 			// inspect user attachments; a CLI without the flag exits on it.
