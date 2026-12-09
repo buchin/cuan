@@ -22,9 +22,23 @@ import (
 // extensions are trusted application code; runtime package installation is not supported.
 func (s *Server) SetExtensionRegistry(registry *sdk.Registry) {
 	s.extensions = registry
+	if registry != nil {
+		registry.SetScopeGate(s.extensionScopeActive)
+	}
 	if s.taskSvc != nil {
 		s.taskSvc.SetExtensionRegistry(registry)
 	}
+}
+
+// extensionScopeActive is the host activation policy consulted by the registry
+// for scopes without an installation-wide enable. It resolves the persisted
+// per-project toggle, so opting in from project Settings is authoritative for
+// runtime delivery without a separate installation-wide flag.
+func (s *Server) extensionScopeActive(ctx context.Context, id string, scope sdk.Scope) bool {
+	if id != extensionnotify.ExtensionID {
+		return false
+	}
+	return s.extensionEventsEnabled(ctx, scope.ProjectID)
 }
 
 // bootstrapExtensions registers the trusted build-time extensions and reapplies

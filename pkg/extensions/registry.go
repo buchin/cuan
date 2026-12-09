@@ -100,6 +100,13 @@ type SearchResult struct {
 type EventSink interface { // Optional durable delivery adapter; append must be idempotent by Event.ID.
 	Append(context.Context, Event) error
 }
+
+// ScopeGate is the host's per-scope activation policy (for example a project
+// opt-in persisted in the host database). The registry consults it in addition
+// to the installation-wide Enable/Disable state, so scope-scoped activation
+// never depends on the in-memory installation flag.
+type ScopeGate func(ctx context.Context, id string, scope Scope) bool
+
 type Registry struct {
 	mu        sync.RWMutex
 	plugins   map[string]Plugin
@@ -109,6 +116,7 @@ type Registry struct {
 	slots     chan struct{}
 	timeout   time.Duration
 	sink      EventSink
+	scopeGate ScopeGate
 }
 
 func New() *Registry {
@@ -359,19 +367,49 @@ func (r *Registry) List() []Status {
 	sort.Slice(out, func(i, j int) bool { return out[i].Manifest.ID < out[j].Manifest.ID })
 	return out
 }
-func (r *Registry) active(scope Scope) []Plugin {
+
+// SetScopeGate installs the host's per-scope activation policy. It is a
+// bootstrap operation; the gate must be safe to call without the registry lock.
+func (r *Registry) SetScopeGate(gate ScopeGate) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.scopeGate = gate
+}
+
+func (r *Registry) active(ctx context.Context, scope Scope) []Plugin {
+	type candidate struct {
+		id      string
+		plugin  Plugin
+		enabled bool
+		err     string
+	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	ids := []string{}
+	gate := r.scopeGate
+	candidates := make([]candidate, 0, len(r.plugins))
 	for id, p := range r.plugins {
-		if r.enabled[id] && p.Manifest.allows(scope) {
-			ids = append(ids, id)
+		candidates = append(candidates, candidate{id: id, plugin: p, enabled: r.enabled[id], err: r.configErr[id]})
+	}
+	r.mu.RUnlock()
+
+	byID := make(map[string]Plugin, len(candidates))
+	ids := []string{}
+	for _, c := range candidates {
+		byID[c.id] = c.plugin
+		if c.err != "" {
+			continue
+		}
+		enabled := c.enabled
+		if !enabled && gate != nil {
+			enabled = gate(ctx, c.id, scope)
+		}
+		if enabled && c.plugin.Manifest.allows(scope) {
+			ids = append(ids, c.id)
 		}
 	}
 	sort.Strings(ids)
-	out := []Plugin{}
+	out := make([]Plugin, 0, len(ids))
 	for _, id := range ids {
-		out = append(out, r.plugins[id])
+		out = append(out, byID[id])
 	}
 	return out
 }
@@ -419,7 +457,7 @@ func (r *Registry) Prepare(ctx context.Context, point string, scope Scope, data 
 		return nil, errors.New("invalid extension payload")
 	}
 	value := clone(data)
-	plugins := r.active(scope)
+	plugins := r.active(ctx, scope)
 	for _, p := range plugins {
 		if fn := p.Filters[point]; fn != nil {
 			input := clone(value)
@@ -468,7 +506,7 @@ func (r *Registry) Publish(ctx context.Context, event Event) []error {
 			failures = append(failures, err)
 		}
 	}
-	for _, p := range r.active(event.Scope) {
+	for _, p := range r.active(ctx, event.Scope) {
 		if fn := p.Listeners[event.Type]; fn != nil {
 			copy := event
 			copy.Data = clone(event.Data)
@@ -485,7 +523,7 @@ func (r *Registry) Search(ctx context.Context, request SearchRequest) []SearchRe
 		return nil
 	}
 	out := []SearchResult{}
-	for _, p := range r.active(request.Scope) {
+	for _, p := range r.active(ctx, request.Scope) {
 		if p.Search == nil {
 			continue
 		}
@@ -515,7 +553,7 @@ func (r *Registry) Action(ctx context.Context, id, name string, scope Scope, inp
 	if !validPayload(input) {
 		return nil, ErrCallback
 	}
-	for _, p := range r.active(scope) {
+	for _, p := range r.active(ctx, scope) {
 		if p.Manifest.ID == id {
 			if fn := p.Actions[name]; fn != nil {
 				value, err := invoke(r, ctx, func(ctx context.Context) (json.RawMessage, error) { return fn(ctx, scope, clone(input)) })
@@ -538,7 +576,7 @@ func (r *Registry) Send(ctx context.Context, id, channel string, scope Scope, me
 	if message.IdempotencyKey == "" || len(message.IdempotencyKey) > 200 || message.Recipient == "" || len(message.Text) > 24000 {
 		return errors.New("invalid connector message")
 	}
-	for _, p := range r.active(scope) {
+	for _, p := range r.active(ctx, scope) {
 		if p.Manifest.ID == id {
 			if fn := p.Connectors[channel]; fn != nil {
 				_, err := invoke(r, ctx, func(ctx context.Context) (bool, error) { return true, fn(ctx, scope, message) })

@@ -525,8 +525,11 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 					continue
 				}
 				foundActive = true
+				wasSuccess := d.Status == cuanDB.DeploymentStatusSuccess
 				if reconcileDeploymentWithActiveSHA(d, activeSHA, now) && s.projectDeploymentRepo != nil {
-					_ = s.projectDeploymentRepo.Update(ctx, d)
+					if err := s.projectDeploymentRepo.Update(ctx, d); err == nil && !wasSuccess && d.Status == cuanDB.DeploymentStatusSuccess {
+						s.publishDeploymentExtensionEvent(ctx, proj.ID, d.ID, cuanDB.DeploymentStatusSuccess)
+					}
 				}
 			}
 			if !foundActive {
@@ -563,7 +566,9 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 					Steps:           generateStandardDeploymentSteps(branch, activeSHA, msg, cuanDB.DeploymentStatusSuccess),
 				}
 				if s.projectDeploymentRepo != nil {
-					_ = s.projectDeploymentRepo.Create(ctx, newDep)
+					if err := s.projectDeploymentRepo.Create(ctx, newDep); err == nil {
+						s.publishDeploymentExtensionEvent(ctx, proj.ID, newDep.ID, newDep.Status)
+					}
 				}
 				existing[activeSHA] = newDep
 				deployments = append(deployments, newDep)
@@ -605,7 +610,9 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 							}
 						}
 						if s.projectDeploymentRepo != nil {
-							_ = s.projectDeploymentRepo.Update(ctx, d)
+							if err := s.projectDeploymentRepo.Update(ctx, d); err == nil {
+								s.publishDeploymentExtensionEvent(ctx, proj.ID, d.ID, cuanDB.DeploymentStatusSuccess)
+							}
 						}
 					}
 					continue

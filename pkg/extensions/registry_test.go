@@ -127,3 +127,36 @@ func TestEventsSearchActionsAndConnectors(t *testing.T) {
 		t.Fatal("connector dispatch", err, calls.Load())
 	}
 }
+
+func TestScopeGateActivatesWithoutInstallationFlag(t *testing.T) {
+	r := New()
+	var calls atomic.Int32
+	p := Plugin{Manifest: manifest("example.scoped", "event:task.completed"), Listeners: map[string]Listener{"task.completed": func(context.Context, Event) error {
+		calls.Add(1)
+		return nil
+	}}}
+	if err := r.Register(p); err != nil {
+		t.Fatal(err)
+	}
+	if r.Enabled(p.Manifest.ID) {
+		t.Fatal("fresh extension must not be installation-enabled")
+	}
+	r.Publish(context.Background(), Event{ID: "e0", Type: "task.completed", Version: 1})
+	if calls.Load() != 0 {
+		t.Fatal("disabled extension ran without a scope gate")
+	}
+	r.SetScopeGate(func(_ context.Context, id string, scope Scope) bool {
+		return id == p.Manifest.ID && scope.ProjectID == "p1"
+	})
+	r.Publish(context.Background(), Event{ID: "e1", Type: "task.completed", Version: 1, Scope: Scope{ProjectID: "p1"}})
+	if calls.Load() != 1 {
+		t.Fatalf("scope-gated extension did not run for its project: %d", calls.Load())
+	}
+	r.Publish(context.Background(), Event{ID: "e2", Type: "task.completed", Version: 1, Scope: Scope{ProjectID: "p2"}})
+	if calls.Load() != 1 {
+		t.Fatalf("scope gate leaked to another project: %d", calls.Load())
+	}
+	if r.Enabled(p.Manifest.ID) {
+		t.Fatal("scope activation must not mutate the installation flag")
+	}
+}
