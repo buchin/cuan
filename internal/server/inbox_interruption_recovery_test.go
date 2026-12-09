@@ -73,6 +73,48 @@ func TestProgressStallIsResumableWithoutSpendingBudget(t *testing.T) {
 	}
 }
 
+// Regression: a coding task that already committed in an earlier succeeded
+// attempt carries a task-level CommitSHA. When a later revision attempt is
+// stopped by the progress watchdog (recorded as interrupted with exit 124),
+// that historical commit is the baseline the saved workspace continues from —
+// it must not permanently block the automatic resume that the stall message
+// promises. Production evidence: a gallery revision sat blocked for ~19
+// minutes until an operator nudged the room by hand.
+func TestProgressStallWithHistoricalCommitResumes(t *testing.T) {
+	stalled := 124
+	ok := 0
+	doneAttempt := &task.TaskAttempt{ID: "a1", Status: task.AttemptStatusSucceeded, ExitCode: &ok}
+	verification := &task.TaskAttempt{ID: "a2", Kind: "verification", Status: task.AttemptStatusSucceeded, ExitCode: &ok}
+	stall := &task.TaskAttempt{ID: "a3", Status: task.AttemptStatusInterrupted, ExitCode: &stalled, ErrorMessage: task.ProgressStalledMessage}
+	d := &task.TaskDetailResponse{
+		Task:          task.Task{Status: task.TaskStatusBlocked, CommitSHA: "b92ab4bd56f27afd41094d7ae047b84c0c18cfee"},
+		LatestAttempt: stall,
+		Attempts:      []*task.TaskAttempt{doneAttempt, verification, stall},
+	}
+	if !interruptedInboxTaskCanResume(d) {
+		t.Fatal("a watchdog stall after a historical commit must resume its saved progress")
+	}
+	if got := taskRevisionAttemptCount(d); got != 1 {
+		t.Fatalf("only the succeeded execution may spend budget: %d", got)
+	}
+	// A plain server-restart interruption is likewise unfinished: the
+	// historical commit belongs to the earlier succeeded attempt.
+	stall.ErrorMessage = "Execution was interrupted during server restart."
+	if !interruptedInboxTaskCanResume(d) {
+		t.Fatal("an interrupted attempt must not be blocked by a historical commit")
+	}
+	// The historical-commit guard still applies to a finished failed attempt:
+	// that work goes through review, not silent execution replay.
+	killed := &task.TaskAttempt{ID: "a4", Status: task.AttemptStatusFailed, ExitCode: &ok, ErrorMessage: "generic failure"}
+	exit137 := 137
+	killed.ExitCode = &exit137
+	d.LatestAttempt = killed
+	d.Attempts = append(d.Attempts, killed)
+	if interruptedInboxTaskCanResume(d) {
+		t.Fatal("a committed failed attempt must not bypass the historical-commit guard")
+	}
+}
+
 func TestOwnerLaunchedTaskResumesFromRecordedProvenance(t *testing.T) {
 	s, _, _, _ := inboxFixture(t)
 	s.inboxStopping.Store(true)
