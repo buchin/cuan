@@ -259,20 +259,28 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 		}
 		detail, dErr := s.taskSvc.GetTaskDetail(ctx, item.ID)
 		if dErr != nil || detail == nil || detail.LatestAttempt == nil {
-			continue
-		}
-		if !interruptedInboxTaskCanResume(detail) && !providerLimitedInboxTaskCanResume(detail) {
+			code := "detail_missing"
+			if dErr != nil {
+				code = "detail_error:" + dErr.Error()
+			}
+			s.recordWatchdogDiagnostic(ctx, item.ID, "", code)
 			continue
 		}
 		latest := detail.LatestAttempt
+		if !interruptedInboxTaskCanResume(detail) && !providerLimitedInboxTaskCanResume(detail) {
+			s.recordWatchdogDiagnostic(ctx, item.ID, latest.ID, "owner_launched_not_resumable")
+			continue
+		}
 		if latest.Status == task.AttemptStatusRunning || latest.Status == task.AttemptStatusQueued || latest.CancelRequested || latest.CanceledAt != nil {
 			continue
 		}
 		launch, lErr := s.taskSvc.LatestLaunch(ctx, item.ID)
 		if lErr != nil || launch == nil || launch.OwnerID == "" {
+			s.recordWatchdogDiagnostic(ctx, item.ID, latest.ID, "owner_launched_launch_missing")
 			continue
 		}
 		if launch.State == "queued" || launch.State == "claimed" || launch.State == "started" {
+			s.recordWatchdogDiagnostic(ctx, item.ID, latest.ID, "active_launch:"+launch.State)
 			continue
 		}
 		origin := db.InboxRequest{OwnerID: launch.OwnerID, AgentID: detail.AssignedAgent, RoomID: detail.SourceRoomID}
@@ -282,6 +290,7 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 			watchdogAlertMu.Unlock()
 			continue
 		}
+		s.recordWatchdogDiagnostic(ctx, item.ID, latest.ID, "owner_launched_recovery_refused")
 		watchdogAlertMu.Lock()
 		watchdogTaskCooldown[item.ID] = time.Now().Add(2 * time.Minute)
 		watchdogAlertMu.Unlock()

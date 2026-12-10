@@ -116,17 +116,21 @@ func (s *Server) resumeOwnerLaunchedTask(ctx context.Context, d *task.TaskDetail
 	}
 	launch, err := s.taskSvc.LatestLaunch(ctx, d.ID)
 	if err != nil || launch == nil || launch.OwnerID == "" {
+		s.recordWatchdogDiagnostic(ctx, d.ID, d.LatestAttempt.ID, "resume_launch_missing")
 		return false
 	}
 	if launch.RoomID != d.SourceRoomID || launch.ProjectID != d.ProjectID || launch.InstructionsHash != task.LaunchInstructionsHash(d.Instructions) {
+		s.recordWatchdogDiagnostic(ctx, d.ID, d.LatestAttempt.ID, "resume_provenance_mismatch")
 		return false
 	}
 	if launch.State == "queued" || launch.State == "claimed" || launch.State == "started" {
+		s.recordWatchdogDiagnostic(ctx, d.ID, d.LatestAttempt.ID, "resume_launch_active:"+launch.State)
 		return false
 	}
 	// The launcher marks a busy lane as queued and writes a launch candidate that
 	// this lineage cannot authorize. Wait for the lane to free instead.
 	if s.isProjectLaneActive(ctx, d.ProjectID, task.NormalizeExecutionCategory(d.ExecutionCategory), d.ID) {
+		s.recordWatchdogDiagnostic(ctx, d.ID, d.LatestAttempt.ID, "resume_lane_busy")
 		return false
 	}
 	agentID := d.AssignedAgent
@@ -140,6 +144,7 @@ func (s *Server) resumeOwnerLaunchedTask(ctx context.Context, d *task.TaskDetail
 	request, _ := http.NewRequestWithContext(ctx, "POST", "http://localhost/internal-queued-launch", nil)
 	s.runTaskAgent(response, request, d.ID, runTaskAgentPayload{RequestID: requestID, AgentID: agentID, Revision: revision, RunnerID: "cuan-runner"}, launch.OwnerID)
 	if response.code != http.StatusOK && response.code != http.StatusAccepted {
+		s.recordWatchdogDiagnostic(ctx, d.ID, d.LatestAttempt.ID, "resume_run_rejected:"+http.StatusText(response.code))
 		return false
 	}
 	s.recordSystemNotice(d.SourceRoomID, delegationMessageID(requestID+":notice"), notice)
