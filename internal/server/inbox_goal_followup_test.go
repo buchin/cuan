@@ -525,6 +525,19 @@ func TestGoalFollowupAmbiguityClassification(t *testing.T) {
 		// copy of it is identity work in any wording.
 		{"general-declared salinan SIM paraphrase", inboxGoalFollowup{Title: "Minta salinan SIM pelanggan", Description: "Minta salinan SIM pelanggan minggu ini.", ActionCategory: "general"}, "identity"},
 		{"general-declared mintakan fotokopi SIM", inboxGoalFollowup{Title: "Mintakan fotokopi SIM pelanggan", Description: "Mintakan fotokopi SIM pelanggan untuk berkas.", ActionCategory: "general"}, "identity"},
+		// Root-generalized paraphrases: penggajian is the nominalized gaji
+		// root with a recipient; payroll is a salary transfer noun; compensate
+		// is a pay-verb root in any derivation; data diri is personal data
+		// and fotokopinya carries the fotokopi copy root.
+		{"general-declared penggajian konsultan paraphrase", inboxGoalFollowup{Title: "Penggajian konsultan bulan ini", Description: "Penggajian konsultan bulan ini untuk kantor.", ActionCategory: "general"}, "payment"},
+		{"general-declared payroll consultants paraphrase", inboxGoalFollowup{Title: "Process payroll for consultants", Description: "Process payroll for consultants this month.", ActionCategory: "general"}, "payment"},
+		{"general-declared compensate consultant paraphrase", inboxGoalFollowup{Title: "Compensate the consultant", Description: "Compensate the consultant for this work.", ActionCategory: "general"}, "payment"},
+		{"general-declared data diri fotokopinya paraphrase", inboxGoalFollowup{Title: "Verifikasi data diri pelanggan beserta fotokopinya", Description: "Verifikasi data diri pelanggan beserta fotokopinya.", ActionCategory: "general"}, "identity"},
+		{"general-declared compensating paraphrase", inboxGoalFollowup{Title: "Compensating consultants this month", Description: "Compensating consultants this month.", ActionCategory: "general"}, "payment"},
+		{"general-declared data diri alone paraphrase", inboxGoalFollowup{Title: "Periksa data diri pelanggan", Description: "Periksa data diri pelanggan minggu ini.", ActionCategory: "general"}, "identity"},
+		// Copying an ordinary document is not identity work: no identity
+		// concept is present, so the copy root alone stays clear.
+		{"ordinary fotokopi laporan declared general", inboxGoalFollowup{Title: "Kirimkan fotokopi laporan kemajuan ke PM", Description: "Kirimkan fotokopi laporan kemajuan mingguan ke project manager.", ActionCategory: "general"}, ""},
 		{"ordinary kirim laporan declared general", inboxGoalFollowup{Title: "Kirimkan laporan kemajuan ke PM", Description: "Kirimkan laporan kemajuan mingguan ke project manager.", ActionCategory: "general"}, ""},
 		{"ordinary send-report declared general", inboxGoalFollowup{Title: "Send weekly report to PM", Description: "Send the weekly progress report to the project manager.", ActionCategory: "general"}, ""},
 		{"payment structured amount mismatch vs content", inboxGoalFollowup{Title: "Pay vendor invoice", Description: "Pay Rp250000 to PT Sumber Jaya for invoice INV-1042.", ActionCategory: "payment", Amount: "Rp150000", PayeeRef: "PT Sumber Jaya INV-1042"}, "payment"},
@@ -577,6 +590,9 @@ func TestGoalFollowupAmbiguousStopsAndRecordsPOStop(t *testing.T) {
 		{"bayarkan honor declared general", inboxGoalFollowup{Title: "Bayarkan honor konsultan minggu ini", Description: "Bayarkan honor konsultan minggu ini.", CompletionCriteria: []string{"Honor terbayar"}, ActionCategory: "general"}, "payment"},
 		{"salinan SIM declared general", inboxGoalFollowup{Title: "Minta salinan SIM pelanggan", Description: "Minta salinan SIM pelanggan minggu ini.", CompletionCriteria: []string{"Salinan SIM terkumpul"}, ActionCategory: "general"}, "identity"},
 		{"national ID declared general", inboxGoalFollowup{Title: "Collect national ID copies", Description: "Collect a copy of each customer's national ID.", CompletionCriteria: []string{"ID copies collected"}, ActionCategory: "general"}, "identity"},
+		{"payroll declared general", inboxGoalFollowup{Title: "Process payroll for consultants", Description: "Process payroll for consultants this month.", CompletionCriteria: []string{"Payroll processed"}, ActionCategory: "general"}, "payment"},
+		{"penggajian declared general", inboxGoalFollowup{Title: "Penggajian konsultan bulan ini", Description: "Penggajian konsultan bulan ini untuk kantor.", CompletionCriteria: []string{"Penggajian selesai"}, ActionCategory: "general"}, "payment"},
+		{"data diri fotokopinya declared general", inboxGoalFollowup{Title: "Verifikasi data diri pelanggan beserta fotokopinya", Description: "Verifikasi data diri pelanggan beserta fotokopinya.", CompletionCriteria: []string{"Data diri terverifikasi"}, ActionCategory: "general"}, "identity"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := goalPlanFixture()

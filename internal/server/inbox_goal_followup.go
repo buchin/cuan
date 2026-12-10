@@ -722,6 +722,28 @@ func goalRootVariants(w string) map[string]bool {
 		}
 	}
 	stripSuffixes()
+	// English derivational normalization, iterated: compensate /
+	// compensating / compensated / compensation all reduce to the shared
+	// root "compens", salaries to "salary", fees to "fee". Trying every
+	// suffix (not just the first match) keeps short stems reachable
+	// (fees -> fee via -s even though -es leaves too little).
+	englishSuffixes := []string{"ations", "ation", "ating", "ated", "ates", "ingly", "ing", "edly", "ed", "ies", "es", "ate", "ment", "ness", "tion", "sion", "s"}
+	for iter := 0; iter < 3; iter++ {
+		snapshot = snapshot[:0]
+		for v := range out {
+			snapshot = append(snapshot, v)
+		}
+		for _, v := range snapshot {
+			for _, suf := range englishSuffixes {
+				if strings.HasSuffix(v, suf) && len(v)-len(suf) >= 3 {
+					add(strings.TrimSuffix(v, suf))
+					if suf == "ies" {
+						add(strings.TrimSuffix(v, suf) + "y")
+					}
+				}
+			}
+		}
+	}
 	return out
 }
 
@@ -741,13 +763,97 @@ func goalTextHasRoot(text string, roots map[string]bool) bool {
 }
 
 var (
-	// Concrete payment roots: an affixed form of pay/bayar/lunas in the
-	// step content is payment work in any wording; kirim/transfer/cair
-	// only count together with a value object (see goalSensitiveCategories),
+	// Concrete payment roots: an affixed/derived form of pay/bayar/lunas —
+	// or the compensation verb family (compensate/compensating/
+	// compensation -> compens; remunerate -> remuner) — in the step
+	// content is payment work in any wording; kirim/transfer/cair only
+	// count together with a value object (see goalSensitiveCategories),
 	// so an ordinary "send the report" never matches through them.
-	goalPayRoots      = map[string]bool{"bayar": true, "pay": true, "lunas": true}
+	goalPayRoots      = map[string]bool{"bayar": true, "pay": true, "lunas": true, "compens": true, "remuner": true}
 	goalTransferRoots = map[string]bool{"kirim": true, "transfer": true, "cair": true, "remit": true}
+	// Value-of-transfer roots, matched on affix-normalized token variants
+	// rather than word-boundary regex: penggajian carries the gaji root,
+	// salaries carries salary, fees carries fee. A value root alone is
+	// not payment — it needs a transfer verb or a direction/recipient.
+	goalValueRoots = map[string]bool{
+		"money": true, "fund": true, "cash": true, "dana": true, "uang": true,
+		"nominal": true, "balance": true, "saldo": true, "amount": true,
+		"honorarium": true, "honor": true, "gaji": true, "upah": true, "fee": true,
+		"compens": true, "remuner": true, "wage": true, "salar": true, "salary": true,
+		"allowance": true, "tunjangan": true, "imbalan": true, "biaya": true, "payroll": true,
+	}
+	// Transfer-of-value nouns: payroll is the salary payout itself (like
+	// "payout" in the regex above), so it is payment work in any wording,
+	// with or without an explicit recipient.
+	goalTransferNounRoots = map[string]bool{"payroll": true, "payout": true}
+	// Identity document roots, root-matched so affixed forms (simnya,
+	// salinan sim) resolve to the document root.
+	goalIdentityDocRoots = map[string]bool{
+		"sim": true, "ktp": true, "kk": true, "paspor": true, "passport": true,
+		"nik": true, "ssn": true, "nin": true, "identitas": true, "identity": true,
+	}
+	// Personal-data phrase parts: a data/information token next to a
+	// person token (diri/pribadi/personal/identitas) is personal data in
+	// any wording — "data diri", "data pribadi", "personal data".
+	goalPersonalDataRoots = map[string]bool{"data": true, "informasi": true, "information": true, "info": true, "detail": true, "details": true}
+	goalPersonRoots       = map[string]bool{"diri": true, "pribadi": true, "personal": true, "identitas": true, "identity": true}
+	// Copy/request roots and the identity concepts they can act on. A
+	// request root within a few tokens of an identity concept is an
+	// identity document request; a copy root near ordinary nouns
+	// ("fotokopi laporan") has no identity concept and stays clear.
+	goalIdentityRequestRoots = map[string]bool{
+		"fotokopi": true, "photocopy": true, "salin": true, "salinan": true,
+		"copy": true, "scan": true, "unggah": true, "upload": true, "minta": true,
+		"serahkan": true, "lampirkan": true, "kumpul": true, "collect": true,
+		"submit": true, "provide": true, "send": true, "kirim": true, "request": true,
+	}
+	goalIdentityConceptRoots = map[string]bool{
+		"sim": true, "ktp": true, "kk": true, "paspor": true, "passport": true,
+		"dokumen": true, "identitas": true, "identity": true, "kartu": true, "id": true,
+		"berkas": true, "diri": true, "pribadi": true, "personal": true,
+	}
 )
+
+// goalTokenHasRoot reports whether one token has an affix-normalized
+// variant in roots.
+func goalTokenHasRoot(w string, roots map[string]bool) bool {
+	for variant := range goalRootVariants(w) {
+		if roots[variant] {
+			return true
+		}
+	}
+	return false
+}
+
+// goalTextHasRootWindow reports whether a token from rootsA and a token
+// from rootsB appear within maxDist token positions of each other. This
+// is the structural form of the regex windows: fotokopinya (fotokopi
+// root) near data diri is a document-copy request even though the regex
+// word boundary misses the -nya suffix.
+func goalTextHasRootWindow(text string, rootsA, rootsB map[string]bool, maxDist int) bool {
+	toks := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	})
+	for i, wa := range toks {
+		if !goalTokenHasRoot(wa, rootsA) {
+			continue
+		}
+		lo := i - maxDist
+		if lo < 0 {
+			lo = 0
+		}
+		hi := i + maxDist
+		if hi >= len(toks) {
+			hi = len(toks) - 1
+		}
+		for j := lo; j <= hi; j++ {
+			if i != j && goalTokenHasRoot(toks[j], rootsB) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func goalDigitsOnly(v string) string {
 	return strings.Map(func(r rune) rune {
@@ -770,15 +876,21 @@ func goalDigitsOnly(v string) string {
 func goalSensitiveCategories(spec inboxGoalFollowup) map[string]bool {
 	text := goalStepText(spec)
 	cats := map[string]bool{}
+	// Value presence is root-based as well as regex-based, so a
+	// nominalized value noun (penggajian -> gaji) counts like its root.
+	valuePresent := goalValueNounRe.MatchString(text) || goalTextHasRoot(text, goalValueRoots)
 	if goalAmountTextRe.MatchString(text) || goalDestinationTextRe.MatchString(text) ||
 		goalTransferNounRe.MatchString(text) || goalPaymentTextRe.MatchString(text) ||
-		goalTextHasRoot(text, goalPayRoots) ||
-		(goalTextHasRoot(text, goalTransferRoots) && goalValueNounRe.MatchString(text)) ||
-		(goalValueNounRe.MatchString(text) && goalDirectionTextRe.MatchString(text)) {
+		goalTextHasRoot(text, goalPayRoots) || goalTextHasRoot(text, goalTransferNounRoots) ||
+		(goalTextHasRoot(text, goalTransferRoots) && valuePresent) ||
+		(valuePresent && goalDirectionTextRe.MatchString(text)) {
 		cats[goalCategoryPayment] = true
 	}
 	if goalIdentityTextRe.MatchString(text) || goalIdentityDocRe.MatchString(text) ||
-		goalIdentityRequestRe.MatchString(text) || goalLongDigitsRe.MatchString(text) {
+		goalIdentityRequestRe.MatchString(text) || goalLongDigitsRe.MatchString(text) ||
+		goalTextHasRoot(text, goalIdentityDocRoots) ||
+		goalTextHasRootWindow(text, goalPersonalDataRoots, goalPersonRoots, 2) ||
+		goalTextHasRootWindow(text, goalIdentityRequestRoots, goalIdentityConceptRoots, 6) {
 		cats[goalCategoryIdentity] = true
 	}
 	if goalProductTextRe.MatchString(text) {
