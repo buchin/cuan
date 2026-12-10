@@ -26,6 +26,47 @@ var (
 	watchdogTaskCooldown = make(map[string]time.Time)
 )
 
+// watchdogDiagnosticActivity records why the watchdog skipped or refused a
+// task. The per-task loop historically continued silently at several gates
+// (missing attempt map entry, request lookup failure, unresolved root
+// authorization, suppressed card), which made production parks invisible:
+// the task sat blocked for hours with no assessment, no launch and no card
+// and no diagnosable trace. Recording the gate as a task activity keeps one
+// durable, owner-auditable line per (task, attempt, code); later cycles find
+// it and stay quiet.
+const watchdogDiagnosticActivity = "watchdog_diagnostic"
+
+func (s *Server) recordWatchdogDiagnostic(ctx context.Context, taskID, attemptID, code string) {
+	if s == nil || s.taskSvc == nil || s.taskSvc.Store() == nil || taskID == "" || code == "" {
+		return
+	}
+	activities, err := s.taskSvc.Store().ListActivities(ctx, taskID)
+	if err != nil {
+		return
+	}
+	for _, a := range activities {
+		if a == nil || a.ActivityType != watchdogDiagnosticActivity {
+			continue
+		}
+		if a.Message == code && (attemptID == "" || (a.AttemptID != nil && *a.AttemptID == attemptID)) {
+			return
+		}
+	}
+	var attemptRef *string
+	if attemptID != "" {
+		attemptRef = &attemptID
+	}
+	_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		ID:           taskActivityID("watchdog-diagnostic", taskID, attemptID, code),
+		TaskID:       taskID,
+		AttemptID:    attemptRef,
+		ActivityType: watchdogDiagnosticActivity,
+		Author:       "watchdog",
+		Message:      code,
+		CreatedAt:    time.Now().UTC(),
+	})
+}
+
 // StartProactiveWatchdog starts a periodic background watchdog daemon to proactively
 // monitor disk pressure, background task queue health, and perform autonomous self-healing.
 func (s *Server) StartProactiveWatchdog(ctx context.Context) {
@@ -301,6 +342,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		// Don't interfere if an attempt is currently running or queued
 		latest := latestMap[t.ID]
 		if latest == nil {
+			s.recordWatchdogDiagnostic(ctx, t.ID, "", "latest_attempt_missing")
 			continue
 		}
 		if latest.Status == task.AttemptStatusRunning || latest.Status == task.AttemptStatusQueued {
@@ -313,12 +355,18 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		// Check if there is an active launch in progress
 		if launch, e := s.taskSvc.LatestLaunch(ctx, t.ID); e == nil && launch != nil {
 			if launch.State == "queued" || launch.State == "claimed" || launch.State == "started" {
+				s.recordWatchdogDiagnostic(ctx, t.ID, latest.ID, "active_launch:"+launch.State)
 				continue
 			}
 		}
 
 		detail, err := s.taskSvc.GetTaskDetail(ctx, t.ID)
 		if err != nil || detail == nil {
+			code := "detail_missing"
+			if err != nil {
+				code = "detail_error:" + err.Error()
+			}
+			s.recordWatchdogDiagnostic(ctx, t.ID, latest.ID, code)
 			continue
 		}
 
@@ -342,12 +390,26 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				break
 			}
 		}
+		// A blocked task whose terminal attempt has no saved verdict has no
+		// driver at all: continuation needs an assessment, the card needs an
+		// assessment, and the queue paths above need an interrupted or
+		// provider-limited attempt. Record the gap once per attempt instead
+		// of parking silently (production shape behind several stalls).
+		if latestAssessment == nil && detail.LatestAttempt != nil && detail.Status == task.TaskStatusBlocked &&
+			(detail.LatestAttempt.Status == task.AttemptStatusFailed || detail.LatestAttempt.Status == task.AttemptStatusInterrupted) {
+			s.recordWatchdogDiagnostic(ctx, detail.ID, detail.LatestAttempt.ID, "assessment_missing")
+		}
 
 		requests, ok := requestsByRoom[detail.SourceRoomID]
 		if !ok {
 			var err error
 			requests, err = repo.ListInboxRequests(ctx, detail.SourceRoomID)
 			if err != nil {
+				attemptID := ""
+				if detail.LatestAttempt != nil {
+					attemptID = detail.LatestAttempt.ID
+				}
+				s.recordWatchdogDiagnostic(ctx, detail.ID, attemptID, "requests_error:"+err.Error())
 				continue
 			}
 			requestsByRoom[detail.SourceRoomID] = requests
@@ -383,6 +445,11 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			}
 		}
 		if rootRequest == nil {
+			attemptID := ""
+			if detail.LatestAttempt != nil {
+				attemptID = detail.LatestAttempt.ID
+			}
+			s.recordWatchdogDiagnostic(ctx, detail.ID, attemptID, fmt.Sprintf("root_request_missing:requests=%d", len(requests)))
 			continue
 		}
 
@@ -607,6 +674,11 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				// an actionable revision existed. Fall through so the card
 				// offers the owner one tap instead.
 				log.Printf("[Watchdog AI Orchestrator] Continuation launch did not start for task %s; falling through to owner card", detail.ID)
+				attemptID := ""
+				if detail.LatestAttempt != nil {
+					attemptID = detail.LatestAttempt.ID
+				}
+				s.recordWatchdogDiagnostic(ctx, detail.ID, attemptID, "continuation_start_failed")
 			}
 			if launched {
 				continue
@@ -725,6 +797,11 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, detail.SourceRoomID)
 	if err != nil {
 		log.Printf("[Watchdog AI Orchestrator] Failed to read room %s before posting continuation card for task %s: %v", detail.SourceRoomID, detail.ID, err)
+		attemptID := ""
+		if detail.LatestAttempt != nil {
+			attemptID = detail.LatestAttempt.ID
+		}
+		s.recordWatchdogDiagnostic(ctx, detail.ID, attemptID, "card_list_messages_error:"+err.Error())
 		return
 	}
 	// attemptID scopes an executable card to the exact evidence it re-runs. A
@@ -735,6 +812,7 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	}
 	post := func(content, dedupeAttemptID, kind string) {
 		if continuationPayloadPosted(messages, content, dedupeAttemptID) {
+			s.recordWatchdogDiagnostic(ctx, detail.ID, dedupeAttemptID, "card_suppressed_duplicate:"+kind)
 			return
 		}
 		msg := &db.ProjectMessage{
@@ -755,6 +833,7 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 			// posted card: the watchdog believes the owner was told while
 			// the room stays silent. Log it so the failure is diagnosable.
 			log.Printf("[Watchdog AI Orchestrator] Failed to post %s for task %s to room %s: %v", kind, detail.ID, detail.SourceRoomID, err)
+			s.recordWatchdogDiagnostic(ctx, detail.ID, dedupeAttemptID, "card_create_error:"+kind+":"+err.Error())
 		} else {
 			log.Printf("[Watchdog AI Orchestrator] Posted %s for task %s to room %s", kind, detail.ID, detail.SourceRoomID)
 			s.publishInbox(detail.SourceRoomID)
