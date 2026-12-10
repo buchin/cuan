@@ -461,6 +461,18 @@ establish deployment or task acceptance. Missing/uncertain PR lookup does not
 authorize creating another PR. No production branch is force-pushed or merged by
 this task publication channel.
 
+Read-only audits of open work use the same saved connection, never the host:
+`cuan repo prs` lists open pull requests (labels, head/base branches, draft and
+mergeable state) and `cuan repo issues` lists open issues without duplicating
+pull requests (labels, age, comment count); `--json` gives the stable payload
+for agents and `--repo owner/repo` overrides the origin-remote repository.
+Outside a task session the server loads the saved token via the Owner API;
+inside a bound task session the task capability is used and the repository is
+fixed to the task's project. The token never enters the task shell, argv,
+logs, or environment — `GH_TOKEN`/`GITHUB_TOKEN`/host `gh` login are never
+inherited, and a missing connection or GitHub 401/403/rate-limit is reported
+with GitHub's own status and message, never as an empty list.
+
 Standalone file delivery explicitly scoped without repository changes or deployment
 uses an operations task with a private output workspace. No repository sync,
 Git initialization, unrelated project environment, build or deployment is needed.
