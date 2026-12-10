@@ -50,6 +50,16 @@ const ProgressStalledMessage = "The agent stopped producing work; saved progress
 // termination is recorded as failed on some paths and interrupted on others
 // (the PTY runner's kill path), so both unfinished terminal states count; a
 // succeeded, running, queued or canceled attempt is never a stall.
+// PlatformInterruptedAttempt reports whether the platform itself stopped a
+// running attempt (progress stall, lease loss, runner kill/restart) rather
+// than the owner cancelling it or the work failing on its merits. Such an
+// attempt grants no credit, but its evidence may be complete and a fresh
+// bounded re-check is safe: it re-derives every verdict from scratch.
+func PlatformInterruptedAttempt(a *TaskAttempt) bool {
+	return a != nil && a.Status == AttemptStatusInterrupted && !a.CancelRequested && a.CanceledAt == nil &&
+		a.RunnerID != "" && a.StartedAt != nil && a.FinishedAt != nil
+}
+
 func ProgressStalledAttempt(a *TaskAttempt) bool {
 	if a == nil || (a.Status != AttemptStatusFailed && a.Status != AttemptStatusInterrupted) || a.ExitCode == nil || *a.ExitCode != 124 {
 		return false
