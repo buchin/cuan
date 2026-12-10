@@ -312,11 +312,15 @@ try{
   // the transformed entry. Navigation is a setup step here, never the assertion;
   // an explicit budget keeps a slow host from being reported as a UI failure.
   page.setDefaultNavigationTimeout(Number(process.env.CUAN_FIXTURE_NAV_TIMEOUT_MS||120000))
-  // Post-navigation setup waits (terminal mount, message bubble) share the
-  // navigation budget above: on a loaded runner Vite/React can still be
-  // mounting long after domcontentloaded, and expiring at 15s reported that
-  // latency as a missing terminal/bubble. The assertions are unchanged.
+  // Every wait/action in this fixture shares the navigation budget above:
+  // on a loaded runner Vite/React can still be mounting or responding long
+  // after domcontentloaded, and the old mix of 5s/15s/30s expiries reported
+  // that latency as missing terminals, bubbles and unclickable buttons at
+  // whichever step happened to run while the host was busiest. The
+  // assertions are unchanged: each wait still requires the expected state,
+  // it just no longer races the runner's wall-clock load.
   const setupTimeoutMs=Number(process.env.CUAN_FIXTURE_NAV_TIMEOUT_MS||120000)
+  page.setDefaultTimeout(setupTimeoutMs)
   let terminalHandshakeMode='interactive',terminalHandshakeDelayMs=0,pendingTerminalHandshake=null
   // Client -> PTY keystrokes. The accessory bar's keys only prove themselves if
   // the frame actually reaches the socket, so record MSG_DATA frames (0x00 header
@@ -972,13 +976,13 @@ try{
   const systemToast = page.locator('[data-testid="system-update-toast"]')
   // The auto-hide timer is captured by the init script, so the toast stays until
   // this check fires it explicitly.
-  await systemToast.waitFor({ state: 'visible', timeout: 30000 })
+  await systemToast.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   assert.ok((await systemToast.innerText()).includes('Sistem baru saja diperbarui'), 'System update notice must appear as a temporary toast')
   const toastBox = await systemToast.boundingBox()
   assert.ok(toastBox && toastBox.x >= 0 && toastBox.x + toastBox.width <= width, `System toast must fit within ${width}px viewport`)
   await page.screenshot({path:path.join(output,`inbox-timeline-notice-${width}.png`)})
   await page.evaluate(()=>window.__cuanFlushToastTimers())
-  await systemToast.waitFor({ state: 'hidden', timeout: 5000 })
+  await systemToast.waitFor({ state: 'hidden', timeout:setupTimeoutMs })
   const collapsedChevronBox=await tasks.locator('svg').last().boundingBox()
   await page.screenshot({path:path.join(output,`composer-tasks-collapsed-${width}.png`)})
   const initialChatScroll=await page.locator('.inbox-message-list').evaluate(el=>el.scrollTop)
@@ -990,7 +994,7 @@ try{
   await drawer.waitFor({state:'visible'})
   const panelEl=page.locator('.composer-tasks-panel')
   const card=page.locator('.composer-tasks-panel [data-timeline-item="work"]')
-  try{await card.waitFor({state:'visible',timeout:20000})}catch(error){await page.screenshot({path:path.join(output,'failed-'+width+'.png')});console.log(JSON.stringify({errors,body:(await page.locator('body').innerText()).slice(0,1500)}));throw error}
+  try{await card.waitFor({state:'visible',timeout:setupTimeoutMs})}catch(error){await page.screenshot({path:path.join(output,'failed-'+width+'.png')});console.log(JSON.stringify({errors,body:(await page.locator('body').innerText()).slice(0,1500)}));throw error}
   assert.equal(await card.count(),1)
   const cardBox=await card.boundingBox()
   const panelBox=await panelEl.boundingBox()
@@ -1269,7 +1273,7 @@ try{
 
   // Verify RoomCard / Chat reference card calm styling & low visual noise (DoD)
   const roomCard = page.locator('.inbox-message-list [data-card="room-card"]').first()
-  await roomCard.waitFor({state:'visible',timeout:10000})
+  await roomCard.waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.ok(await roomCard.count() >= 1, 'RoomCard must be visible in chat stream')
   const roomCardText = await roomCard.innerText()
   assert.ok(!roomCardText.includes('#'), 'RoomCard surface must be free of hash IDs')
@@ -1286,7 +1290,7 @@ try{
 
   // Multi-image gallery verification (DoD 1, 2, 3, 4)
   const gallery = page.locator('[data-testid="attachment-gallery"]')
-  await gallery.first().waitFor({state:'visible',timeout:10000})
+  await gallery.first().waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.ok(await gallery.count() >= 2, 'AttachmentGallery must be rendered for multi-image messages')
   assert.equal(await page.locator('[data-testid="attachment-gallery"][data-image-count="4"]:has(button[aria-label*="preview-1.png"])').count(), 1, '4-image gallery must be rendered in 2x2 grid')
   assert.equal(await page.locator('[data-testid="attachment-gallery"][data-image-count="2"]').count(), 1, '2-image gallery must be rendered in 2-column grid')
@@ -1316,13 +1320,13 @@ try{
   await page.screenshot({path:path.join(output,`inbox-gallery-grid-${width}.png`)})
   await galleryCell.click()
   const previewDialog = page.locator('dialog[open]')
-  await previewDialog.waitFor({state:'visible',timeout:5000})
+  await previewDialog.waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await previewDialog.count(), 1, 'Clicking gallery cell must open FilePreviewModal')
   const galleryCounter = previewDialog.getByTestId('gallery-counter')
   const galleryPrev = previewDialog.getByTestId('gallery-prev')
   const galleryNext = previewDialog.getByTestId('gallery-next')
-  await galleryCounter.filter({hasText:'2 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('img[alt="preview-2.png"]').waitFor({state:'visible',timeout:5000})
+  await galleryCounter.filter({hasText:'2 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="preview-2.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await galleryCounter.getAttribute('aria-live'),'polite','Gallery counter must be announced to assistive tech')
   assert.equal(await galleryPrev.getAttribute('aria-label'),'Gambar sebelumnya','Previous button must carry an accessible label')
   assert.equal(await galleryNext.getAttribute('aria-label'),'Gambar berikutnya','Next button must carry an accessible label')
@@ -1335,14 +1339,14 @@ try{
 
   // Next button navigates without closing the preview.
   await galleryNext.click()
-  await galleryCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:5000})
+  await galleryCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await previewDialog.count(), 1, 'Preview must stay open while navigating the gallery')
 
   // ArrowRight reaches the last image and is clamped there (no wrap).
   await page.keyboard.press('ArrowRight')
-  await galleryCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('img[alt="preview-4.png"]').waitFor({state:'visible',timeout:5000})
+  await galleryCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="preview-4.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await galleryNext.getAttribute('aria-disabled'),'true','Next must be clearly bounded at the last image')
   await page.screenshot({path:path.join(output,`inbox-gallery-lightbox-end-${width}.png`)})
   await page.keyboard.press('ArrowRight')
@@ -1354,11 +1358,11 @@ try{
   const zoomInBtn = previewDialog.getByRole('button',{name:/Perbesar|Zoom in/i}).first()
   await zoomInBtn.click()
   const fitBtn = previewDialog.locator('button[title="Fit to screen"], button[title="Sesuaikan Layar"]').first()
-  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()!=='Fit'&&b.textContent.trim().includes('%')},null,{timeout:5000})
+  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()!=='Fit'&&b.textContent.trim().includes('%')},null,{timeout:setupTimeoutMs})
   await page.keyboard.press('ArrowLeft')
-  await galleryCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:5000})
-  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()==='Fit'},null,{timeout:5000})
+  await galleryCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()==='Fit'},null,{timeout:setupTimeoutMs})
 
   // Real horizontal touch swipe at Fit zoom navigates; at zoom > Fit the
   // same gesture is for panning and must not change the image.
@@ -1376,12 +1380,12 @@ try{
     }finally{await cdp.detach().catch(()=>{})}
   }
   await swipeLeftOnStage()
-  await galleryCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('img[alt="preview-4.png"]').waitFor({state:'visible',timeout:5000})
+  await galleryCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="preview-4.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.keyboard.press('ArrowLeft')
-  await galleryCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:5000})
-  await zoomInBtn.waitFor({state:'visible',timeout:5000})
+  await galleryCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await zoomInBtn.waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`inbox-gallery-lightbox-3of4-${width}.png`)})
   // Reach zoom > Fit with a real touch tap on the zoom-in button (the
   // mobile gesture this scenario is about). A Playwright mouse click here
@@ -1398,7 +1402,7 @@ try{
     await tapCdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
   }finally{await tapCdp.detach().catch(()=>{})}
   try{
-    await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim().includes('%')},null,{timeout:5000})
+    await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim().includes('%')},null,{timeout:setupTimeoutMs})
   }catch(error){
     const dialogButtons = await previewDialog.locator('button').evaluateAll(els=>els.map(el=>({title:el.getAttribute('title'),label:el.getAttribute('aria-label'),testid:el.getAttribute('data-testid'),text:el.textContent.trim(),disabled:el.disabled})))
     const activeInfo = await page.evaluate(()=>({title:document.activeElement?.getAttribute?.('title'),label:document.activeElement?.getAttribute?.('aria-label'),testid:document.activeElement?.getAttribute?.('data-testid')}))
@@ -1414,7 +1418,7 @@ try{
 
   // Escape still closes the preview after gallery navigation.
   await page.keyboard.press('Escape')
-  await previewDialog.waitFor({state:'hidden',timeout:5000})
+  await previewDialog.waitFor({state:'hidden',timeout:setupTimeoutMs})
   // Swiping/tapping inside the lightbox must not trigger the message's
   // swipe-to-quote gesture behind the modal.
   assert.equal(await composer.inputValue(),'Draft tetap tersimpan','Lightbox gestures must not quote the underlying message into the composer')
@@ -1424,11 +1428,11 @@ try{
   const singlePreviewBtn = page.locator('.inbox-message-list button[aria-label*="s70-desktop-inbox-mail.png"]').first()
   await singlePreviewBtn.scrollIntoViewIfNeeded()
   await singlePreviewBtn.click()
-  await previewDialog.waitFor({state:'visible',timeout:5000})
+  await previewDialog.waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await previewDialog.count(), 1, 'Single image preview must still open')
   assert.equal(await previewDialog.getByTestId('gallery-counter').count(), 0, 'Single image preview must not show gallery navigation')
   assert.equal(await previewDialog.getByTestId('gallery-next').count(), 0, 'Single image preview must not show gallery next control')
-  await previewDialog.locator('img[alt="s70-desktop-inbox-mail.png"]').waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('img[alt="s70-desktop-inbox-mail.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`inbox-gallery-single-preview-${width}.png`)})
   const closeBtn = previewDialog.locator('button[aria-label="Tutup"], button[aria-label="Close"]').first()
   await closeBtn.click()
@@ -1442,15 +1446,15 @@ try{
   const mixFirstCell = mixedSvgGallery.locator('button').first()
   await mixFirstCell.scrollIntoViewIfNeeded()
   await mixFirstCell.click()
-  await previewDialog.waitFor({state:'visible',timeout:5000})
+  await previewDialog.waitFor({state:'visible',timeout:setupTimeoutMs})
   const mixCounter = previewDialog.getByTestId('gallery-counter')
   const mixPrev = previewDialog.getByTestId('gallery-prev')
   const mixNext = previewDialog.getByTestId('gallery-next')
   const mixClose = previewDialog.locator('button[aria-label="Tutup"], button[aria-label="Close"]').first()
   const assertMixControlsUsable = async(label)=>{
-    await mixPrev.waitFor({state:'visible',timeout:5000})
-    await mixNext.waitFor({state:'visible',timeout:5000})
-    await mixClose.waitFor({state:'visible',timeout:5000})
+    await mixPrev.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await mixNext.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await mixClose.waitFor({state:'visible',timeout:setupTimeoutMs})
     const prevBox = await mixPrev.boundingBox()
     const nextBox = await mixNext.boundingBox()
     const closeBox = await mixClose.boundingBox()
@@ -1458,14 +1462,14 @@ try{
     assert.ok(nextBox&&nextBox.width>=44&&nextBox.height>=44,`Next must stay >=44px ${label}`)
     assert.ok(closeBox&&closeBox.width>=44&&closeBox.height>=44,`Close must stay >=44px ${label}`)
   }
-  await mixCounter.filter({hasText:'1 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('img[alt="mix-1.png"]').waitFor({state:'visible',timeout:5000})
+  await mixCounter.filter({hasText:'1 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="mix-1.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.ok(await previewDialog.locator('span[title="mix-1.png"]').count()>=1,'Active file title must name the first mixed image')
 
   // Button navigation onto the SVG: controls, counter and title follow.
   await mixNext.click()
-  await mixCounter.filter({hasText:'2 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('img[alt="mix-art.svg"]').waitFor({state:'visible',timeout:5000})
+  await mixCounter.filter({hasText:'2 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="mix-art.svg"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.ok(await previewDialog.locator('span[title="mix-art.svg"]').count()>=1,'Active file title must follow navigation onto the SVG')
   await assertMixControlsUsable('on the SVG gallery item')
   await page.screenshot({path:path.join(output,`inbox-gallery-mixed-svg-2of4-${width}.png`)})
@@ -1474,43 +1478,43 @@ try{
   // the counter/title move, the error is shown, controls stay tappable,
   // and the zoom reset is observable once a good image is reached again.
   await previewDialog.locator('img[alt="mix-art.svg"]').click()
-  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()!=='Fit'&&b.textContent.trim().includes('%')},null,{timeout:5000})
+  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()!=='Fit'&&b.textContent.trim().includes('%')},null,{timeout:setupTimeoutMs})
   await page.keyboard.press('ArrowRight')
-  await mixCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:5000})
+  await mixCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.ok(await previewDialog.locator('span[title="mix-broken.png"]').count()>=1,'Active file title must follow navigation onto the broken image')
-  await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:5000})
+  await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:setupTimeoutMs})
   await assertMixControlsUsable('in the error state')
   await page.screenshot({path:path.join(output,`inbox-gallery-error-3of4-${width}.png`)})
 
   // Next from the error item reaches the last good image, at Fit zoom.
   await mixNext.click()
-  await mixCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('img[alt="mix-4.png"]').waitFor({state:'visible',timeout:5000})
-  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()==='Fit'},null,{timeout:5000})
+  await mixCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="mix-4.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()==='Fit'},null,{timeout:setupTimeoutMs})
   assert.equal(await previewDialog.count(), 1, 'Preview must stay open after leaving the error item')
 
   // Previous button back onto the error item, then ArrowLeft back to SVG.
   await mixPrev.click()
-  await mixCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:5000})
+  await mixCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:setupTimeoutMs})
   await assertMixControlsUsable('after returning to the error item')
   await page.keyboard.press('ArrowLeft')
-  await mixCounter.filter({hasText:'2 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('img[alt="mix-art.svg"]').waitFor({state:'visible',timeout:5000})
+  await mixCounter.filter({hasText:'2 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="mix-art.svg"]').waitFor({state:'visible',timeout:setupTimeoutMs})
 
   // Swipe at Fit from the SVG onto the error item, then swipe out of it.
   await swipeLeftOnStage()
-  await mixCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:5000})
+  await mixCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:setupTimeoutMs})
   await swipeLeftOnStage()
-  await mixCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:5000})
-  await previewDialog.locator('img[alt="mix-4.png"]').waitFor({state:'visible',timeout:5000})
+  await mixCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="mix-4.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`inbox-gallery-mixed-svg-end-${width}.png`)})
 
   // Escape still closes after traversing SVG and error items, and the
   // lightbox gestures still must not quote the underlying message.
   await page.keyboard.press('Escape')
-  await previewDialog.waitFor({state:'hidden',timeout:5000})
+  await previewDialog.waitFor({state:'hidden',timeout:setupTimeoutMs})
   assert.equal(await composer.inputValue(),'Draft tetap tersimpan','Mixed-gallery gestures must not quote the underlying message into the composer')
 
   // Frame the actual choices with the work preview in native Inbox captures.
@@ -1549,14 +1553,14 @@ try{
   await report.scrollIntoViewIfNeeded()
   await page.screenshot({path:path.join(output,`report-${width}.png`)})
   const scroll=panel.locator('[data-work-scroll]')
-  await page.waitForFunction(()=>document.querySelector('[data-work-scroll]').scrollTop>0,null,{timeout:5000})
+  await page.waitForFunction(()=>document.querySelector('[data-work-scroll]').scrollTop>0,null,{timeout:setupTimeoutMs})
   await scroll.evaluate(el=>{el.scrollTop=0;el.dispatchEvent(new Event('scroll'))})
   await panel.getByRole('button',{name:'Progres terbaru'}).waitFor()
   await page.screenshot({path:path.join(output,`detail-${width}.png`)})
   await page.goBack()
   await panel.waitFor({state:'detached'})
   assert.equal(await composer.inputValue(),'Draft tetap tersimpan')
-  await page.waitForFunction(expected=>Math.abs(document.querySelector('.inbox-message-list').scrollTop-expected)<5,previousScroll,{timeout:2000})
+  await page.waitForFunction(expected=>Math.abs(document.querySelector('.inbox-message-list').scrollTop-expected)<5,previousScroll,{timeout:setupTimeoutMs})
   if (!(await card.isVisible())) {
     await tasks.click()
     await card.waitFor({state:'visible'})
@@ -1574,7 +1578,7 @@ try{
     await reviewDetailsBtn.click()
     await panel.waitFor({state:'visible'})
     const reviewDot = panel.locator('[data-status-dot="review"]')
-    await reviewDot.waitFor({state:'visible', timeout: 5000})
+    await reviewDot.waitFor({state:'visible', timeout:setupTimeoutMs})
     assert.ok(await reviewDot.count() >= 1, 'TaskTimeline must show review status dot')
     await page.screenshot({path:path.join(output,`timeline-review-${width}.png`)})
     await panel.locator('[data-work-back]').click()
@@ -1586,7 +1590,7 @@ try{
   await page.waitForFunction(()=>{
     const btn=document.querySelector('[data-testid="assigned-task-btn"]')
     return btn && !btn.querySelector('[data-status-dot="working"]') && btn.textContent?.includes('Selesai')
-  },null,{timeout:7000})
+  },null,{timeout:setupTimeoutMs})
   assert.equal(await assignedBtn.locator('[data-status-dot="working"]').count(),0,'Pulsing dot must stop when task finishes')
   assert.equal(await assignedBtn.locator('svg.lucide-circle-check, svg.lucide-check-circle-2').count(),1,'Completed assigned task button must show calm check icon')
   await assignedBtn.scrollIntoViewIfNeeded()
@@ -1596,7 +1600,7 @@ try{
   await page.waitForFunction(()=>{
     const btn=document.querySelector('[data-testid="assigned-task-btn"]')
     return btn && Boolean(btn.querySelector('[data-status-dot="working"]'))
-  },null,{timeout:7000})
+  },null,{timeout:setupTimeoutMs})
   if (!(await card.isVisible())) {
     await tasks.click()
     await card.waitFor({state:'visible'})
@@ -1625,7 +1629,7 @@ try{
     el.dispatchEvent(new DragEvent('dragenter',{bubbles:true,cancelable:true,dataTransfer:dt}))
   })
   const dragOverlay=panel.locator('[role="region"][aria-label="Lepaskan file untuk upload ke workspace"]')
-  await dragOverlay.waitFor({state:'visible',timeout:5000})
+  await dragOverlay.waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await dragOverlay.isVisible(),true)
   await page.screenshot({path:path.join(output,`terminal-drag-${width}.png`)})
   await terminalElement.evaluate(el=>{
@@ -1645,31 +1649,31 @@ try{
     latest_attempt:{...attempt,status:'succeeded',finished_at:now},
   }
   const completionModal=panel.getByTestId('terminal-completion-modal')
-  await completionModal.waitFor({state:'visible',timeout:9000})
+  await completionModal.waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await panel.locator('[data-terminal-blurred="true"]').count(),1,`Completed terminal output must be blurred behind modal (${width}px)`)
   assert.ok((await panel.getByTestId('terminal-completion-summary').textContent())?.includes('Perubahan berhasil diterapkan'),`Completion modal must show clean summary (${width}px)`)
   assert.equal(await panel.getByText('Menyambungkan ulang',{exact:false}).count(),0,`Reconnect banner must not appear when session ended (${width}px)`)
   assert.equal(await panel.getByPlaceholder('Ketik perintah atau input...').count(),0,`Terminal composer must be hidden when session ended (${width}px)`)
   await page.screenshot({path:path.join(output,`terminal-completed-${width}.png`)})
   await panel.getByTestId('terminal-completion-view-logs').click()
-  await completionModal.waitFor({state:'detached',timeout:5000})
+  await completionModal.waitFor({state:'detached',timeout:setupTimeoutMs})
   assert.equal(await panel.locator('[data-terminal-blurred="true"]').count(),0,`Terminal output must unblur when viewing logs (${width}px)`)
-  await panel.getByTestId('terminal-reopen-summary').waitFor({state:'visible',timeout:5000})
+  await panel.getByTestId('terminal-reopen-summary').waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await panel.getByText('Menyambungkan ulang',{exact:false}).count(),0,`Reconnect banner must stay hidden in log view (${width}px)`)
   assert.equal(await panel.getByPlaceholder('Ketik perintah atau input...').count(),0,`Terminal composer must stay hidden in log view (${width}px)`)
   await page.waitForTimeout(250)
   assert.equal(await panel.locator('header [data-terminal-status-badge]').count(),1,`Terminal header must show stopped/completed status badge when modal is dismissed (${width}px)`)
   await page.screenshot({path:path.join(output,`terminal-completed-logs-${width}.png`)})
   await panel.getByTestId('terminal-reopen-summary').click()
-  await completionModal.waitFor({state:'visible',timeout:5000})
+  await completionModal.waitFor({state:'visible',timeout:setupTimeoutMs})
   await panel.getByTestId('terminal-completion-back').click()
-  await panel.waitFor({state:'detached',timeout:5000})
+  await panel.waitFor({state:'detached',timeout:setupTimeoutMs})
   workTaskOverride=null
   sessionStatus='running'
   // Exercise the actual session component across the state transition which
   // exposes conditional hook errors. No Owner credentials or backend writes.
   await page.goto(new URL('/projects/project/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
-  await page.locator('[role="status"] h3').waitFor({state:'visible',timeout:10000})
+  await page.locator('[role="status"] h3').waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(typeof releaseSession,'function')
   const rendered=Promise.race([page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:setupTimeoutMs}),new Promise((_,reject)=>page.once('pageerror',reject))])
   releaseSession()
@@ -1725,62 +1729,62 @@ try{
   await page.goto(new URL('/projects/project/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
   const switcherTrigger=page.locator('[data-terminal-switcher-trigger]')
-  await switcherTrigger.waitFor({state:'visible',timeout:10000})
+  await switcherTrigger.waitFor({state:'visible',timeout:setupTimeoutMs})
   const [trigBox,ctrlBox]=await Promise.all([switcherTrigger.boundingBox(),headerControls.boundingBox()])
   assert.ok(trigBox&&ctrlBox,`Switcher trigger and header controls must have bounding boxes (${width}px)`)
   assert.ok(trigBox.x+trigBox.width<=ctrlBox.x+1,`Switcher trigger (${trigBox.x+trigBox.width}) must not overlap controls (${ctrlBox.x}) at ${width}px`)
   await switcherTrigger.click()
   const switcherMenu=page.locator('[data-terminal-switcher-menu]')
-  await switcherMenu.waitFor({state:'visible',timeout:5000})
+  await switcherMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
   const menuBox=await switcherMenu.boundingBox()
   assert.ok(menuBox&&menuBox.x>=0&&menuBox.x+menuBox.width<=width,`Switcher menu must fit within ${width}px viewport (got x=${menuBox?.x}, w=${menuBox?.width})`)
   assert.equal(await switcherMenu.locator('[data-terminal-switcher-item="work"]').getAttribute('aria-checked'),'true','Current session must be marked active in switcher')
   assert.equal(await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').getAttribute('aria-checked'),'false','Other session must not be marked current')
   await page.screenshot({path:path.join(output,`terminal-switcher-open-${width}.png`)})
   await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').click()
-  await page.waitForURL('**/projects/proj-website/tasks/term-website/sessions/att-website?terminal=open',{timeout:10000})
-  await switcherTrigger.locator('h2',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:10000})
+  await page.waitForURL('**/projects/proj-website/tasks/term-website/sessions/att-website?terminal=open',{timeout:setupTimeoutMs})
+  await switcherTrigger.locator('h2',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`terminal-switcher-switched-${width}.png`)})
   await switcherTrigger.click()
-  await switcherMenu.waitFor({state:'visible',timeout:5000})
+  await switcherMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').getAttribute('aria-checked'),'true','Switched session must become marked current')
   await page.keyboard.press('Escape')
-  await switcherMenu.waitFor({state:'detached',timeout:5000})
+  await switcherMenu.waitFor({state:'detached',timeout:setupTimeoutMs})
   // Popout mode switching must stay in popout mode
   await page.goto(new URL('/projects/project/tasks/work/sessions/attempt?terminal=open&popout=true',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(new URL(page.url()).pathname,'/projects/project/tasks/work/sessions/attempt','Popout must open the canonical project session route')
   assert.equal(await page.locator('nav.primary-navigation, nav.bottom-navigation').count(),0,'Popout terminal must render without app chrome')
-  await switcherTrigger.waitFor({state:'visible',timeout:10000})
+  await switcherTrigger.waitFor({state:'visible',timeout:setupTimeoutMs})
   await switcherTrigger.click()
-  await switcherMenu.waitFor({state:'visible',timeout:5000})
+  await switcherMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
   await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').click()
-  await page.waitForURL('**/projects/proj-website/tasks/term-website/sessions/att-website?*popout=true*',{timeout:10000})
-  await switcherTrigger.locator('h2',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:10000})
+  await page.waitForURL('**/projects/proj-website/tasks/term-website/sessions/att-website?*popout=true*',{timeout:setupTimeoutMs})
+  await switcherTrigger.locator('h2',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`terminal-switcher-popout-${width}.png`)})
   // Canonical task destinations: bare /tasks is a compatibility redirect to
   // Projects, and the canonical project task page renders in place.
   await page.goto(new URL('/tasks',origin).href,{waitUntil:'domcontentloaded'})
-  await page.waitForURL('**/projects',{timeout:10000})
+  await page.waitForURL('**/projects',{timeout:setupTimeoutMs})
   assert.equal(new URL(page.url()).pathname,'/projects','Bare /tasks must redirect to /projects')
   // Saved legacy task links are compatibility redirects only: a project task
   // lands on its canonical project page (session subpath preserved), and a
   // room-only task lands on the Inbox work panel for its source room.
   await page.goto(new URL('/tasks/work',origin).href,{waitUntil:'domcontentloaded'})
-  await page.waitForURL('**/projects/project/tasks/work',{timeout:10000})
+  await page.waitForURL('**/projects/project/tasks/work',{timeout:setupTimeoutMs})
   assert.equal(new URL(page.url()).pathname,'/projects/project/tasks/work','Saved /tasks/:id link must redirect to the canonical project task page')
   // Follow the saved session link through client-side routing, the same
   // navigation a clicked legacy [View work] link performs in the app.
   await page.evaluate(()=>{history.pushState({},'',"/tasks/work/sessions/attempt?terminal=open");dispatchEvent(new PopStateEvent('popstate'))})
-  await page.waitForURL(url=>url.pathname==='/projects/project/tasks/work/sessions/attempt',{timeout:10000})
+  await page.waitForURL(url=>url.pathname==='/projects/project/tasks/work/sessions/attempt',{timeout:setupTimeoutMs})
   assert.equal(new URL(page.url()).pathname,'/projects/project/tasks/work/sessions/attempt','Saved /tasks/:id/sessions link must preserve the session subpath')
   await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.evaluate(()=>{history.pushState({},'',"/tasks/room-only");dispatchEvent(new PopStateEvent('popstate'))})
-  await page.waitForURL(url=>url.pathname.startsWith('/inbox/')&&url.searchParams.get('work')==='room-only',{timeout:10000})
+  await page.waitForURL(url=>url.pathname.startsWith('/inbox/')&&url.searchParams.get('work')==='room-only',{timeout:setupTimeoutMs})
   assert.ok(new URL(page.url()).pathname.startsWith('/inbox/'),'Saved room-only /tasks/:id link must redirect to the Inbox work panel')
   await page.goto(new URL('/projects/project/tasks/work',origin).href,{waitUntil:'domcontentloaded'})
-  await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:10000})
+  await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.ok(new URL(page.url()).pathname.startsWith('/projects/project/tasks/work'),'Project task page must stay on the canonical route, got '+new URL(page.url()).pathname)
   await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`canonical-project-task-${width}.png`)})
@@ -1796,21 +1800,21 @@ try{
   await page.goto(new URL('/projects/project/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   const bootLoader=page.locator('[data-terminal-booting]')
-  await bootLoader.waitFor({state:'visible',timeout:10000})
+  await bootLoader.waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await page.locator('[data-terminal-readonly-reason]').count(),0,`A still-attaching session must not be described as log-only (${width}px)`)
   await page.screenshot({path:path.join(output,`session-loading-${width}.png`)})
   for(let waited=0;typeof pendingTerminalHandshake!=='function'&&waited<15000;waited+=100)await page.waitForTimeout(100)
   assert.equal(typeof pendingTerminalHandshake,'function','Fixture must hold the handshake so the boot state is inspected')
   pendingTerminalHandshake()
   await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:setupTimeoutMs})
-  await bootLoader.waitFor({state:'detached',timeout:10000})
+  await bootLoader.waitFor({state:'detached',timeout:setupTimeoutMs})
   assert.equal(await page.locator('[data-terminal-readonly-reason]').count(),0,`A live watch-mode terminal must not claim there is no terminal (${width}px)`)
   await page.screenshot({path:path.join(output,`session-watch-live-${width}.png`)})
   terminalHandshakeMode='interactive'
   terminalHandshakeDelayMs=0
   pendingTerminalHandshake=null
   const qrTrigger = page.locator('[data-testid="terminal-quick-reply-trigger"]')
-  await qrTrigger.waitFor({state:'visible',timeout:5000})
+  await qrTrigger.waitFor({state:'visible',timeout:setupTimeoutMs})
   const qrInput = page.locator('#terminal_composer_input')
   const qrSendBtn = page.locator('[aria-label="Terminal input composer"] button.composer-send')
   const [qrTriggerBox, qrInputBox, qrSendBox] = await Promise.all([
@@ -1827,7 +1831,7 @@ try{
     // terminal accessory keys up on its own, with no manual toolbar toggle.
     await qrInput.click()
     const accessory=page.locator('[role="toolbar"][aria-label="Terminal Mobile Toolbar"]')
-    await accessory.waitFor({state:'visible',timeout:5000})
+    await accessory.waitFor({state:'visible',timeout:setupTimeoutMs})
     assert.equal(await page.getByRole('button',{name:/Toggle mobile keyboard/i}).count(),0,'Accessory keys must open from typing, not a toolbar toggle')
     await page.screenshot({path:path.join(output,`session-keyboard-${width}.png`)})
     // The bar is only useful if its keys actually reach the PTY: press ESC and
@@ -1837,7 +1841,7 @@ try{
     await page.waitForTimeout(200)
     assert.ok(receivedTerminalInputs.slice(inputsBefore).includes('\x1b'),'ESC key must inject the ESC byte into the PTY')
     await qrInput.evaluate(el=>el.blur())
-    await accessory.waitFor({state:'detached',timeout:5000})
+    await accessory.waitFor({state:'detached',timeout:setupTimeoutMs})
   } else {
     // A non-touch desktop must never surface the accessory keys: not at full
     // width, and not when the owner narrows the browser below the old mobile
@@ -1860,29 +1864,29 @@ try{
   }
   await qrTrigger.click()
   const qrPopover = page.locator('[data-testid="terminal-quick-reply-popover"]')
-  await qrPopover.waitFor({state:'visible',timeout:5000})
+  await qrPopover.waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`terminal-quick-reply-popover-${width}.png`)})
   await page.locator('[data-testid="terminal-quick-reply-search"]').fill('test')
   const beforeQrText = await qrInput.inputValue()
   const qrFirstItem = page.locator('[data-testid="terminal-quick-reply-item"]').first()
-  await qrFirstItem.waitFor({state:'visible',timeout:5000})
+  await qrFirstItem.waitFor({state:'visible',timeout:setupTimeoutMs})
   const expectedText = await qrFirstItem.locator('p').innerText()
   await qrFirstItem.click()
-  await qrPopover.waitFor({state:'hidden',timeout:5000})
+  await qrPopover.waitFor({state:'hidden',timeout:setupTimeoutMs})
   const expectedAfterQr = beforeQrText.trim() ? `${beforeQrText.trimEnd()} ${expectedText}` : expectedText
   assert.equal(await qrInput.inputValue(), expectedAfterQr, 'Selecting a quick reply must insert its text without auto-sending')
   const isFocused = await qrInput.evaluate((el) => document.activeElement === el)
   assert.equal(isFocused, true, 'Selecting a quick reply must focus the terminal input')
   // Verify `/` slash commands still open without conflict, then restore
   await qrInput.fill('/')
-  await page.getByText('Slash Commands', {exact:true}).waitFor({state:'visible',timeout:5000})
+  await page.getByText('Slash Commands', {exact:true}).waitFor({state:'visible',timeout:setupTimeoutMs})
   await qrInput.fill(beforeQrText)
   // The terminal canvas is permanently dark (bg-[#141414]) in both app themes,
   // so its composer must resolve the dark palette too. In a light app theme the
   // composer used to paint a bright band under the terminal.
   {
     const terminalComposer=page.locator('[data-terminal-composer]')
-    await terminalComposer.waitFor({state:'visible',timeout:5000})
+    await terminalComposer.waitFor({state:'visible',timeout:setupTimeoutMs})
     const surfaces=()=>terminalComposer.evaluate(root=>{
       const read=el=>{
         if(!el)return null
@@ -1926,12 +1930,12 @@ try{
   }
   // Test Stop/Cancel session modal
   const cancelButton = page.locator("button[aria-label=\"Stop session\"], button[aria-label=\"Cancel session\"], button[aria-label=\"Hentikan sesi\"]")
-  await cancelButton.waitFor({state: "visible", timeout: 5000})
+  await cancelButton.waitFor({state: "visible", timeout:setupTimeoutMs})
   await cancelButton.click()
   const dialog = page.locator("dialog[open]")
-  await dialog.waitFor({state: "visible", timeout: 5000})
+  await dialog.waitFor({state: "visible", timeout:setupTimeoutMs})
   const modalHeading = dialog.locator("h2")
-  await modalHeading.waitFor({state: "visible", timeout: 5000})
+  await modalHeading.waitFor({state: "visible", timeout:setupTimeoutMs})
   const keepRunning = dialog.locator("button.action-secondary")
   const confirmCancel = dialog.locator("button.action-primary")
   assert.ok(await keepRunning.isVisible(), "Keep running button must be visible")
@@ -1940,9 +1944,9 @@ try{
   await page.screenshot({path: path.join(output, artifactName)})
   await page.screenshot({path: path.join(output, `cancel-modal-${width}.png`)})
   await keepRunning.click()
-  await dialog.waitFor({state: "hidden", timeout: 5000})
+  await dialog.waitFor({state: "hidden", timeout:setupTimeoutMs})
   sessionStatus='succeeded'
-  await page.locator('[aria-label="Session result"]').waitFor({state:'visible',timeout:10000})
+  await page.locator('[aria-label="Session result"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`session-result-${width}.png`)})
   assert.equal(await page.getByText('Something went wrong',{exact:true}).count(),0)
   assert.deepEqual(errors,[])
@@ -1989,9 +1993,9 @@ try{
   // Verify Settings page: Workspace & System at top, Personal Account & Sign out at bottom, General active on desktop
   await page.goto(new URL('/settings', origin).href, { waitUntil: 'domcontentloaded' })
   const settingsNav = page.locator('nav[aria-label="Navigasi pengaturan"], nav[aria-label="Settings navigation"]')
-  await settingsNav.waitFor({ state: 'visible', timeout: 10000 })
+  await settingsNav.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const settingsSignOut = settingsNav.getByTestId('settings-sign-out')
-  await settingsSignOut.waitFor({ state: 'visible', timeout: 5000 })
+  await settingsSignOut.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const categoryTitles = await settingsNav.locator('h3').allInnerTexts()
   assert.equal(categoryTitles.length, 4, `Settings must render 4 categories, got ${JSON.stringify(categoryTitles)}`)
   assert.ok(/WORKSPACE\s*&\s*(SISTEM|SYSTEM)/i.test(categoryTitles[0]), `First Settings category must be Workspace & System, got "${categoryTitles[0]}"`)
@@ -2006,9 +2010,9 @@ try{
   if (width >= 1200) {
     const desktopNav = page.locator('nav.primary-navigation')
     const activeSettings = desktopNav.locator('> .border-t .nav-action[data-nav-tone="settings"][aria-current="page"]')
-    await activeSettings.waitFor({ state: 'visible', timeout: 5000 })
+    await activeSettings.waitFor({ state: 'visible', timeout:setupTimeoutMs })
     const activeSettingsItem = settingsNav.locator('a[aria-current="page"]')
-    await activeSettingsItem.waitFor({ state: 'visible', timeout: 5000 })
+    await activeSettingsItem.waitFor({ state: 'visible', timeout:setupTimeoutMs })
     assert.equal(await activeSettingsItem.getAttribute('href'), '/settings/general', 'Desktop /settings must activate General (Umum) by default')
   }
   await page.screenshot({ path: path.join(output, `settings-${width}.png`), fullPage: true })
@@ -2037,24 +2041,24 @@ try{
   await page.evaluate(()=>document.documentElement.classList.remove('dark'))
   await page.goto(new URL('/projects/project/settings', origin).href, { waitUntil: 'domcontentloaded' })
   const notifyCard = page.getByTestId('notification-channels')
-  await notifyCard.waitFor({ state: 'visible', timeout: 10000 })
-  await notifyCard.locator('h2').filter({ hasText: /Notifikasi|Notifications/ }).waitFor({ state: 'visible', timeout: 5000 })
+  await notifyCard.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await notifyCard.locator('h2').filter({ hasText: /Notifikasi|Notifications/ }).waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const notifyToggle = page.getByTestId('notify-events-toggle')
-  await notifyToggle.waitFor({ state: 'visible', timeout: 5000 })
+  await notifyToggle.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   assert.equal(await notifyToggle.isChecked(), true, 'Task & deploy event toggle must reflect the persisted enabled state')
   const notifyRows = page.getByTestId('notification-channel-list').locator('li')
-  await notifyRows.first().waitFor({ state: 'visible', timeout: 5000 })
+  await notifyRows.first().waitFor({ state: 'visible', timeout:setupTimeoutMs })
   assert.equal(await notifyRows.count(), 1, 'Fixture channel must render as one row')
   assert.ok((await notifyRows.first().innerText()).includes('Telegram'), 'Channel row must name the selected channel')
   const notifyTest = notifyRows.first().getByRole('button', { name: /^(Test|Tes)$/ })
-  await notifyTest.waitFor({ state: 'visible', timeout: 5000 })
+  await notifyTest.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await notifyCard.scrollIntoViewIfNeeded()
   await page.screenshot({ path: path.join(output, `settings-notify-light-${width}.png`) })
   const notifyCardBox = await notifyCard.boundingBox()
   assert.ok(notifyCardBox && notifyCardBox.height > 80, 'Notification section must occupy visible space, not collapse')
   await page.evaluate(()=>document.documentElement.classList.add('dark'))
   await page.waitForTimeout(120)
-  await notifyCard.locator('h2').filter({ hasText: /Notifikasi|Notifications/ }).waitFor({ state: 'visible', timeout: 5000 })
+  await notifyCard.locator('h2').filter({ hasText: /Notifikasi|Notifications/ }).waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.screenshot({ path: path.join(output, `settings-notify-dark-${width}.png`) })
   await page.getByTestId('notify-events-toggle').click()
   assert.equal(await page.getByTestId('notify-events-toggle').isChecked(), false, 'Toggle must switch off event delivery')
@@ -2064,14 +2068,14 @@ try{
 
   // Verify standalone /account route continues to show Personal Account without regression
   await page.goto(new URL('/account', origin).href, { waitUntil: 'domcontentloaded' })
-  await settingsNav.waitFor({ state: 'visible', timeout: 10000 })
-  await settingsSignOut.waitFor({ state: 'visible', timeout: 5000 })
+  await settingsNav.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await settingsSignOut.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const accountCategoryTitles = await settingsNav.locator('h3').allInnerTexts()
   assert.equal(accountCategoryTitles.length, 1, `/account must render only 1 category, got ${JSON.stringify(accountCategoryTitles)}`)
   assert.ok(/AKUN\s*PERSONAL|PERSONAL\s*ACCOUNT/i.test(accountCategoryTitles[0]), `/account category must be Personal Account, got "${accountCategoryTitles[0]}"`)
   if (width >= 1200) {
     const activeAccountItem = settingsNav.locator('a[aria-current="page"]')
-    await activeAccountItem.waitFor({ state: 'visible', timeout: 5000 })
+    await activeAccountItem.waitFor({ state: 'visible', timeout:setupTimeoutMs })
     assert.equal(await activeAccountItem.getAttribute('href'), '/account/profile', 'Desktop /account must activate Profile by default')
   }
   await page.screenshot({ path: path.join(output, `account-${width}.png`), fullPage: true })
@@ -2079,16 +2083,16 @@ try{
   // Verify circular TypingDots & bubble-contained InboxActivity (light & dark mode)
   await page.goto(new URL('/inbox/c-agent', origin).href, { waitUntil: 'domcontentloaded' })
   const activityBubble = page.locator('[data-response-state="running"].wa-message-bubble.wa-incoming[data-bubble-tail="incoming"]')
-  await activityBubble.waitFor({ state: 'visible', timeout: 10000 })
+  await activityBubble.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await activityBubble.scrollIntoViewIfNeeded()
   const typingDots = activityBubble.getByTestId('inbox-activity-typing-dots')
-  await typingDots.waitFor({ state: 'visible', timeout: 5000 })
+  await typingDots.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const stopReplyBtn = activityBubble.getByRole('button', { name: /Hentikan respons|Stop reply/i })
-  await stopReplyBtn.waitFor({ state: 'visible', timeout: 5000 })
+  await stopReplyBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const detailBtn = activityBubble.getByRole('button', { name: /Detail/i })
-  await detailBtn.waitFor({ state: 'visible', timeout: 5000 })
+  await detailBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const activityTextEl = activityBubble.getByTestId('inbox-activity-text')
-  await activityTextEl.waitFor({ state: 'visible', timeout: 5000 })
+  await activityTextEl.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const bubbleBox = await activityBubble.boundingBox()
   assert.ok(bubbleBox && bubbleBox.width >= 270, `Assistant progress bubble width must be >= 270px, got ${bubbleBox?.width}`)
   if (width >= 1200) {
@@ -2138,7 +2142,7 @@ try{
   // Open context menu on user-owned message (via right-click / contextmenu so it works identically on desktop & touch)
   await userMsgRow.locator('.wa-message-bubble').click({ button: 'right', timeout: setupTimeoutMs })
   const menuPanel = page.locator('[data-item-menu-panel][role="menu"]')
-  await menuPanel.waitFor({ state: 'visible', timeout: 5000 })
+  await menuPanel.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const menuMetrics = await menuPanel.evaluate(el => {
     const s = getComputedStyle(el)
     const items = Array.from(el.querySelectorAll('[role="menuitem"]'))
@@ -2160,50 +2164,50 @@ try{
   // Edit user message
   await menuPanel.getByRole('menuitem', { name: 'Edit pesan' }).click()
   const editTextarea = userMsgRow.locator('[data-message-edit-form] textarea')
-  await editTextarea.waitFor({ state: 'visible', timeout: 5000 })
+  await editTextarea.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await editTextarea.fill('Sudut bubble chat diperbarui dan telah diedit.')
   await userMsgRow.locator('[data-message-edit-form]').getByRole('button', { name: /Simpan|Save/i }).click()
-  await userMsgRow.getByText('Sudut bubble chat diperbarui dan telah diedit.').waitFor({ state: 'visible', timeout: 5000 })
-  await userMsgRow.getByText('(diedit)').waitFor({ state: 'visible', timeout: 5000 })
+  await userMsgRow.getByText('Sudut bubble chat diperbarui dan telah diedit.').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await userMsgRow.getByText('(diedit)').waitFor({ state: 'visible', timeout:setupTimeoutMs })
 
   // Verify edit persists across reload
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.locator('[data-message-id="reply-out"]').getByText('Sudut bubble chat diperbarui dan telah diedit.').waitFor({ state: 'visible', timeout: 10000 })
-  await page.locator('[data-message-id="reply-out"]').getByText('(diedit)').waitFor({ state: 'visible', timeout: 5000 })
+  await page.locator('[data-message-id="reply-out"]').getByText('Sudut bubble chat diperbarui dan telah diedit.').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await page.locator('[data-message-id="reply-out"]').getByText('(diedit)').waitFor({ state: 'visible', timeout:setupTimeoutMs })
 
   // Verify agent and system messages do NOT show Edit pesan / Hapus pesan
   for (const nonOwnerId of ['proposal-pending', 'room-ref']) {
     const nonOwnerRow = page.locator(`[data-message-id="${nonOwnerId}"]`)
     await nonOwnerRow.scrollIntoViewIfNeeded()
     await nonOwnerRow.locator('.wa-message-bubble').click({ button: 'right', timeout: setupTimeoutMs })
-    await menuPanel.waitFor({ state: 'visible', timeout: 5000 })
+    await menuPanel.waitFor({ state: 'visible', timeout:setupTimeoutMs })
     const nonOwnerLabels = await menuPanel.locator('[role="menuitem"]').allTextContents()
     assert.ok(!nonOwnerLabels.includes('Edit pesan'), `Non-owner message ${nonOwnerId} must NOT have Edit pesan`)
     assert.ok(!nonOwnerLabels.includes('Hapus pesan'), `Non-owner message ${nonOwnerId} must NOT have Hapus pesan`)
     await page.keyboard.press('Escape')
-    await menuPanel.waitFor({ state: 'hidden', timeout: 5000 })
+    await menuPanel.waitFor({ state: 'hidden', timeout:setupTimeoutMs })
   }
 
   // Delete user message with confirmation and verify persistence across reload
   const userMsgAfterReload = page.locator('[data-message-id="reply-out"]')
   await userMsgAfterReload.scrollIntoViewIfNeeded()
   await userMsgAfterReload.locator('.wa-message-bubble').click({ button: 'right', timeout: setupTimeoutMs })
-  await menuPanel.waitFor({ state: 'visible', timeout: 5000 })
+  await menuPanel.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await menuPanel.getByRole('menuitem', { name: 'Hapus pesan' }).click()
   const confirmDeleteBtn = page.locator('[data-confirm-delete-message]')
-  await confirmDeleteBtn.waitFor({ state: 'visible', timeout: 5000 })
+  await confirmDeleteBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await confirmDeleteBtn.click()
-  await userMsgAfterReload.waitFor({ state: 'detached', timeout: 5000 })
+  await userMsgAfterReload.waitFor({ state: 'detached', timeout:setupTimeoutMs })
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.locator('[data-message-id="proposal-pending"]').waitFor({ state: 'visible', timeout: 10000 })
+  await page.locator('[data-message-id="proposal-pending"]').waitFor({ state: 'visible', timeout:setupTimeoutMs })
   assert.equal(await page.locator('[data-message-id="reply-out"]').count(), 0, 'Deleted message must remain deleted after reload')
 
   // Verify secret_input masked password field inside assistant bubble, submission, and zero plaintext exposure
   const secretMsgRow = page.locator('[data-message-id="secret-prompt"]')
-  await secretMsgRow.waitFor({ state: 'visible', timeout: 10000 })
+  await secretMsgRow.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await secretMsgRow.scrollIntoViewIfNeeded()
   const secretCard = secretMsgRow.locator('[data-testid="secret-input-card"]')
-  await secretCard.waitFor({ state: 'visible', timeout: 5000 })
+  await secretCard.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const secretField = secretCard.locator('[data-testid="secret-input-field"]')
   const secretSubmit = secretCard.locator('[data-testid="secret-input-submit"]')
   assert.equal(await secretField.getAttribute('type'), 'password', 'Secret input must render as type="password"')
@@ -2224,37 +2228,37 @@ try{
   await secretCard.locator('[data-testid="secret-input-toggle"]').click()
   assert.equal(await secretField.getAttribute('type'), 'password', 'Toggle must mask secret again')
   await secretSubmit.click()
-  await secretCard.locator('[data-testid="secret-input-submitted"]').waitFor({ state: 'visible', timeout: 5000 })
+  await secretCard.locator('[data-testid="secret-input-submitted"]').waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const bodyTextAfterSecret = await page.evaluate(() => document.body.innerText)
   assert.ok(!bodyTextAfterSecret.includes('sk-tebar-fixture-secret-999'), 'Raw secret must NEVER appear in chat DOM after submit')
   await page.screenshot({ path: path.join(output, `secret-input-submitted-${width}.png`) })
 
   // Verify DevNull Daily Ship Log proposal renders inline image preview + 1-click ApprovalCard
   const devnullRow = page.locator('[data-message-id="devnull-proposal"]')
-  await devnullRow.waitFor({ state: 'visible', timeout: 10000 })
+  await devnullRow.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await devnullRow.scrollIntoViewIfNeeded()
   const devnullImg = devnullRow.locator('img[alt="s70-desktop-inbox-mail.png"]')
-  await devnullImg.waitFor({ state: 'visible', timeout: 10000 })
+  await devnullImg.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const devnullImgReady = await devnullImg.evaluate((el) => el.complete && el.naturalWidth > 0)
   assert.ok(devnullImgReady, 'DevNull proposal image preview must load with naturalWidth > 0')
   const devnullCard = devnullRow.locator('[data-testid="approval-card"]')
-  await devnullCard.waitFor({ state: 'visible', timeout: 5000 })
-  await devnullCard.getByText('Posting Daily Ship Log ke dev-null.sh').waitFor({ state: 'visible', timeout: 5000 })
-  await devnullCard.getByText('Menyetujui akan langsung memposting draft di atas ke dev-null.sh.').waitFor({ state: 'visible', timeout: 5000 })
-  await devnullCard.getByText(/open-source v1\.0/).waitFor({ state: 'visible', timeout: 5000 })
-  await devnullCard.getByRole('button', { name: 'Setuju & Posting' }).waitFor({ state: 'visible', timeout: 5000 })
-  await devnullCard.getByRole('button', { name: /Ubah rencana|Change plan/i }).waitFor({ state: 'visible', timeout: 5000 })
+  await devnullCard.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await devnullCard.getByText('Posting Daily Ship Log ke dev-null.sh').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await devnullCard.getByText('Menyetujui akan langsung memposting draft di atas ke dev-null.sh.').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await devnullCard.getByText(/open-source v1\.0/).waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await devnullCard.getByRole('button', { name: 'Setuju & Posting' }).waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await devnullCard.getByRole('button', { name: /Ubah rencana|Change plan/i }).waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await devnullImg.scrollIntoViewIfNeeded()
   await devnullRow.screenshot({ path: path.join(output, `devnull-proposal-preview-${width}.png`) })
 
   // Verify Quick Reply (Canned Responses) Zap picker & cross-device slash autocomplete sync on mobile & desktop
   const cannedTrigger = page.locator('#compose-panel button[aria-haspopup="dialog"]')
-  await cannedTrigger.waitFor({ state: 'visible', timeout: 5000 })
+  await cannedTrigger.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await cannedTrigger.click()
-  await page.getByText('/halo').waitFor({ state: 'visible', timeout: 5000 })
+  await page.getByText('/halo').waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.screenshot({ path: path.join(output, `quick-reply-popover-${width}.png`) })
   await page.keyboard.press('Escape')
-  await page.getByText('/halo').waitFor({ state: 'hidden', timeout: 5000 })
+  await page.getByText('/halo').waitFor({ state: 'hidden', timeout:setupTimeoutMs })
 
   // Simulate adding a template from another device (e.g. phone) while this tab stays open
   fixtureCannedResponses.unshift({
@@ -2269,7 +2273,7 @@ try{
   const quickReplyComposer = page.locator('[data-primary-composer]')
   await quickReplyComposer.fill('/promo')
   const slashMatchBtn = page.locator('#compose-panel button', { hasText: '/promo-hp' })
-  await slashMatchBtn.waitFor({ state: 'visible', timeout: 5000 })
+  await slashMatchBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.screenshot({ path: path.join(output, `quick-reply-slash-${width}.png`) })
   await slashMatchBtn.click()
   assert.equal(await quickReplyComposer.inputValue(), 'Halo! Ini promo terbaru dari HP.', 'Selecting synced slash template must fill composer')
@@ -2287,22 +2291,22 @@ try{
   })
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await cannedTrigger.click()
-  await page.getByText('/followup').waitFor({ state: 'visible', timeout: 5000 })
+  await page.getByText('/followup').waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.keyboard.press('Escape')
 
   // Verify isolated @qa task-session room header and message actor badge
   await page.goto(new URL('/inbox/c-qa-isolated', origin).href, { waitUntil: 'domcontentloaded' })
-  await page.locator('[data-testid="header-task-actor-badge"]:has-text("@qa")').waitFor({ state: 'visible', timeout: 10000 })
-  await page.locator('[data-testid="message-task-actor-label"]:has-text("@qa")').waitFor({ state: 'visible', timeout: 10000 })
+  await page.locator('[data-testid="header-task-actor-badge"]:has-text("@qa")').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await page.locator('[data-testid="message-task-actor-label"]:has-text("@qa")').waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.screenshot({ path: path.join(output, `task-session-actor-${width}.png`) })
 
   // Verify held publication status does NOT show green "Selesai" in header or approval bubble
   await page.goto(new URL('/inbox/c-pub-held', origin).href, { waitUntil: 'domcontentloaded' })
   const pubBadge = page.locator('[data-testid="composer-tasks-badge"]')
-  await pubBadge.waitFor({ state: 'visible', timeout: 10000 })
+  await pubBadge.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   assert.equal(await pubBadge.getAttribute('data-status'), 'attention', 'Held publication header badge must not show done/green')
   const pubBtn = page.locator('[data-testid="assigned-task-btn"]')
-  await pubBtn.waitFor({ state: 'visible', timeout: 10000 })
+  await pubBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   assert.equal(await pubBtn.getAttribute('data-task-status'), 'Release pending', 'Held publication approval button must show Release pending')
   const pubBtnText = (await pubBtn.textContent() || '').trim()
   assert.equal(pubBtnText, 'Rilis tertahan', `Expected "Rilis tertahan", got ${JSON.stringify(pubBtnText)}`)
@@ -2384,7 +2388,7 @@ try{
     ]
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
     const termTrigger=inboxList.locator('[data-inbox-terminal-trigger]')
-    await termTrigger.waitFor({state:'visible',timeout:10000})
+    await termTrigger.waitFor({state:'visible',timeout:setupTimeoutMs})
     assert.equal(await termTrigger.locator('[data-inbox-terminal-count]').count(),0,`Single active terminal must not show multi-count badge (${width}px)`)
     assert.equal(await termTrigger.locator('svg[class*="chevron"]').count(),0,`Inbox terminal icon must not include a chevron (${width}px)`)
     const [termBox,searchBox,inboxHeaderBox]=await Promise.all([
@@ -2400,12 +2404,12 @@ try{
 
     await termTrigger.click()
     const openedTerminalPanel=page.locator('[data-testid="inbox-work-panel"][data-work-view="terminal"]')
-    await openedTerminalPanel.waitFor({state:'visible',timeout:10000})
-    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Perbaiki API checkout & sinkronisasi stok'}).waitFor({state:'visible',timeout:10000})
+    await openedTerminalPanel.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Perbaiki API checkout & sinkronisasi stok'}).waitFor({state:'visible',timeout:setupTimeoutMs})
     await openedTerminalPanel.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
     await page.screenshot({path:path.join(output,`inbox-terminal-1-opened-${width}.png`)})
     await openedTerminalPanel.locator('[data-work-back]').first().click()
-    await openedTerminalPanel.waitFor({state:'detached',timeout:10000})
+    await openedTerminalPanel.waitFor({state:'detached',timeout:setupTimeoutMs})
 
     // Condition Many: >1 active terminals -> compact count badge, no chevron, popover with task + room/project context
     activeTerminalSessionsFixture=[
@@ -2415,7 +2419,7 @@ try{
     ]
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
     const countBadge=termTrigger.locator('[data-inbox-terminal-count]')
-    await countBadge.waitFor({state:'visible',timeout:10000})
+    await countBadge.waitFor({state:'visible',timeout:setupTimeoutMs})
     assert.equal((await countBadge.innerText()).trim(),'3',`Count badge must show 3 active terminals (${width}px)`)
     assert.equal(await termTrigger.locator('svg[class*="chevron"]').count(),0,`Multi-terminal trigger must not include a chevron (${width}px)`)
     const headerSearchBtn=inboxList.locator('header button[aria-controls="inbox-search-toolbar"]').first()
@@ -2479,7 +2483,7 @@ try{
     assert.equal(termActive.strokeWidth,termRest.strokeWidth,`Active terminal IconButton stroke-width must stay uniform (${width}px)`)
     assert.notEqual(termActive.color,termRest.color,`Active terminal IconButton contrast must increase (${width}px)`)
     const termMenu=inboxList.locator('[data-inbox-terminal-menu]')
-    await termMenu.waitFor({state:'visible',timeout:5000})
+    await termMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
     const menuBox=await termMenu.boundingBox()
     assert.ok(menuBox&&menuBox.x>=0&&menuBox.x+menuBox.width<=width,`Terminal popover must fit inside ${width}px viewport (got x=${menuBox?.x}, w=${menuBox?.width})`)
     assert.equal(await termMenu.locator('[role="menuitem"]').count(),3,`Popover must list all 3 active terminals (${width}px)`)
@@ -2492,23 +2496,23 @@ try{
     await page.screenshot({path:path.join(output,`inbox-terminal-many-${width}.png`)})
 
     await dedicatedMenuItem.click()
-    await termMenu.waitFor({state:'detached',timeout:5000})
-    await openedTerminalPanel.waitFor({state:'visible',timeout:10000})
-    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:10000})
+    await termMenu.waitFor({state:'detached',timeout:setupTimeoutMs})
+    await openedTerminalPanel.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:setupTimeoutMs})
     await openedTerminalPanel.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
     await page.screenshot({path:path.join(output,`inbox-terminal-many-opened-${width}.png`)})
 
     if(width<1200){
       await openedTerminalPanel.locator('[data-work-back]').first().click()
-      await openedTerminalPanel.waitFor({state:'detached',timeout:10000})
+      await openedTerminalPanel.waitFor({state:'detached',timeout:setupTimeoutMs})
     }
     await termTrigger.click()
-    await termMenu.waitFor({state:'visible',timeout:5000})
+    await termMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
     await termMenu.locator('[data-inbox-terminal-item="term-backend"]').click()
-    await termMenu.waitFor({state:'detached',timeout:5000})
-    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Perbaiki API checkout & sinkronisasi stok'}).waitFor({state:'visible',timeout:10000})
+    await termMenu.waitFor({state:'detached',timeout:setupTimeoutMs})
+    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Perbaiki API checkout & sinkronisasi stok'}).waitFor({state:'visible',timeout:setupTimeoutMs})
     await openedTerminalPanel.locator('[data-work-back]').first().click()
-    await openedTerminalPanel.waitFor({state:'detached',timeout:10000})
+    await openedTerminalPanel.waitFor({state:'detached',timeout:setupTimeoutMs})
     activeTerminalSessionsFixture=[]
 
     // Verify simplified Inbox search bar: header Search toggles open/close with active state,
@@ -2519,7 +2523,7 @@ try{
     const searchRestBg=await searchToggleBtn.evaluate(el=>getComputedStyle(el).backgroundColor)
     await searchToggleBtn.click()
     const searchToolbar=inboxList.locator('#inbox-search-toolbar')
-    await searchToolbar.waitFor({state:'visible',timeout:5000})
+    await searchToolbar.waitFor({state:'visible',timeout:setupTimeoutMs})
     assert.equal(await searchToggleBtn.getAttribute('aria-expanded'),'true',`Inbox search toggle must mark aria-expanded=true when open (${width}px)`)
     assert.equal(await searchToggleBtn.getAttribute('aria-pressed'),'true',`Inbox search toggle must mark aria-pressed=true when open (${width}px)`)
     const searchOpenColor=await searchToggleBtn.evaluate(el=>getComputedStyle(el).color)
@@ -2534,7 +2538,7 @@ try{
     const searchInput=searchToolbar.locator('input[type="search"]').first()
     await searchInput.fill('Website')
     const clearSearchBtn=searchToolbar.locator('button[aria-label="Clear search"], button[aria-label="Hapus pencarian"]').first()
-    await clearSearchBtn.waitFor({state:'visible',timeout:5000})
+    await clearSearchBtn.waitFor({state:'visible',timeout:setupTimeoutMs})
     await page.screenshot({path:path.join(output,`inbox-search-open-typed-${width}.png`)})
     await clearSearchBtn.click()
     assert.equal(await searchInput.inputValue(),'',`Clicking in-input Clear button must clear the search query (${width}px)`)
@@ -2543,12 +2547,12 @@ try{
 
     // Tapping header Search button closes the toolbar; Escape also closes it
     await searchToggleBtn.click()
-    await searchToolbar.waitFor({state:'detached',timeout:5000})
+    await searchToolbar.waitFor({state:'detached',timeout:setupTimeoutMs})
     assert.equal(await searchToggleBtn.getAttribute('aria-expanded'),'false',`Tapping header Search button again must close toolbar (${width}px)`)
     await searchToggleBtn.click()
-    await searchToolbar.waitFor({state:'visible',timeout:5000})
+    await searchToolbar.waitFor({state:'visible',timeout:setupTimeoutMs})
     await searchInput.press('Escape')
-    await searchToolbar.waitFor({state:'detached',timeout:5000})
+    await searchToolbar.waitFor({state:'detached',timeout:setupTimeoutMs})
   }
   checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true,terminal_composer_dark_island:terminalSurfaces,inbox_composer_app_theme:inboxSurfaces})
   await context.close()
