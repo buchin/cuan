@@ -475,6 +475,87 @@ func TestProactiveWatchdogOrchestrateBlockedTasksAutonomousLaunch(t *testing.T) 
 	}
 }
 
+// A verification attempt never spends the correction budget, so a fresh
+// review of that verification must not bypass the cycle budget either:
+// every execution+verification cycle produces a fresh review, and the old
+// verificationRevision exemption launched a new execution every cycle
+// forever (observed: 10+ cycles hogging the project lane).
+func TestProactiveWatchdogDoesNotLaunchBeyondCorrectionBudgetAfterVerification(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_test_budget", Title: "General Ops"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	msgAuthID := db.GenerateUUID()
+	req := db.InboxRequest{RequestID: db.GenerateUUID(), RoomID: room.ID, OwnerID: "owner_1", AgentID: "agent_cuan", MessageID: msgAuthID}
+	_, _, _ = repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{ID: req.MessageID, RoomID: room.ID, AuthorType: "user", Content: "Fixture", CreatedAt: now})
+
+	taskItem := &task.Task{
+		ID:              "task_budget_exhausted",
+		ProjectID:       "proj_test_budget",
+		SourceRoomID:    room.ID,
+		SourceMessageID: msgAuthID,
+		AssignedAgent:   "agent_cuan",
+		Title:           "Loop revisi tanpa henti",
+		Instructions:    "Cuan managed delegation v1.\nPerbaiki gerbang ambiguitas.",
+		Status:          task.TaskStatusBlocked,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := taskStore.CreateTask(ctx, taskItem); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"budget-exec-1", "budget-exec-2", "budget-exec-3"} {
+		attempt := &task.TaskAttempt{ID: id, TaskID: taskItem.ID, AttemptNumber: i + 1, Status: task.AttemptStatusSucceeded, CreatedAt: now.Add(time.Duration(i) * time.Minute)}
+		if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verifier := &task.TaskAttempt{ID: "budget-verify-1", TaskID: taskItem.ID, AttemptNumber: 4, Kind: "verification", Status: task.AttemptStatusSucceeded, CreatedAt: now.Add(3 * time.Minute)}
+	if err := taskStore.CreateAttempt(ctx, verifier); err != nil {
+		t.Fatal(err)
+	}
+
+	assessmentRecord := reviewAssessmentRecord{
+		RequestID:        db.GenerateUUID(),
+		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
+		Assessment: inboxReviewEvaluation{
+			Decision:         "revise",
+			Finding:          "Satu varian parafrase masih lolos.",
+			Explanation:      "Perbaiki varian tersebut.",
+			RemainingWork:    "implementation",
+			RequestedOutcome: "unfinished",
+			ManagerAction:    "continue",
+			ManagerReason:    "Masih dalam scope yang disetujui.",
+			Revision:         "Perbaiki varian parafrase yang masih lolos.",
+		},
+	}
+	rawMsg, _ := json.Marshal(assessmentRecord)
+	act := &task.TaskActivity{ID: "act_budget_review", TaskID: taskItem.ID, AttemptID: &verifier.ID, ActivityType: reviewAssessmentActivity, Author: "coordinator", Message: string(rawMsg), CreatedAt: now.Add(3 * time.Minute)}
+	if err := taskStore.CreateActivity(ctx, act); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	srv.orchestrateBlockedInboxTasks(ctx)
+
+	if launch, err := taskSvc.LatestLaunch(ctx, taskItem.ID); err == nil && launch != nil && strings.Contains(launch.Revision, "varian parafrase") {
+		t.Fatalf("watchdog launched execution beyond correction budget after verification: %s", launch.Revision)
+	}
+	updatedTask, err := taskStore.GetTask(ctx, taskItem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedTask.Status == task.TaskStatusQueued {
+		t.Fatal("budget-exhausted task was queued for another autonomous cycle")
+	}
+}
+
 func TestAutoResolveCompletedConversations(t *testing.T) {
 	ctx := context.Background()
 	repo := db.NewMemoryProjectStudioRepository()
