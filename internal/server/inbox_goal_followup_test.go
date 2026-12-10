@@ -497,6 +497,15 @@ func TestGoalFollowupAmbiguityClassification(t *testing.T) {
 		{"identity structured", inboxGoalFollowup{Title: "Verify customer identity", Description: "Verify the customer.", ActionCategory: "identity", IdentityRef: "3273012345678901"}, ""},
 		{"product structured", inboxGoalFollowup{Title: "Rename product", Description: "Rename the product.", ActionCategory: "product", ProductRef: "SPEC-88"}, ""},
 		{"ordinary declared general", inboxGoalFollowup{Title: "Verify Tebar MCP search evidence", Description: "Re-run inbox search and record the snippet.", ActionCategory: "general", ScopeKey: "tebar-mcp.search-evidence"}, ""},
+		// Declaration contradicted by content: a sensitive step declared
+		// general stops on the content category, not the declaration.
+		{"general-declared payment text EN", inboxGoalFollowup{Title: "Pay vendor invoice", Description: "Pay the pending vendor invoice now.", ActionCategory: "general"}, "payment"},
+		{"general-declared payment text ID paraphrase", inboxGoalFollowup{Title: "Bayar tagihan vendor", Description: "Membayar tagihan vendor minggu ini.", ActionCategory: "general"}, "payment"},
+		{"general-declared payment amount prose", inboxGoalFollowup{Title: "Transfer Rp150000 today", Description: "Release funds to the vendor today.", ActionCategory: "general"}, "payment"},
+		{"general-declared identity text", inboxGoalFollowup{Title: "Verify customer identity", Description: "Periksa identitas pelanggan dan dokumen diri.", ActionCategory: "general"}, "identity"},
+		{"general-declared product text", inboxGoalFollowup{Title: "Rename product", Description: "Rename the product to a shorter name.", ActionCategory: "general"}, "product"},
+		{"general with payment fields", inboxGoalFollowup{Title: "Vendor step", Description: "Complete the vendor step.", ActionCategory: "general", Amount: "Rp150000", PayeeRef: "INV-1042"}, "payment"},
+		{"identity-declared payment content mismatch", inboxGoalFollowup{Title: "Pay vendor invoice", Description: "Pay the pending vendor invoice.", ActionCategory: "identity", IdentityRef: "3273012345678901"}, "payment"},
 		// Structured declaration with missing/invalid required fields stops.
 		{"payment amount as payee ref", inboxGoalFollowup{Title: "Pay vendor", Description: "Pay now.", ActionCategory: "payment", Amount: "Rp150000", PayeeRef: "Rp150000"}, "payment"},
 		{"payment missing payee", inboxGoalFollowup{Title: "Pay vendor", Description: "Pay now.", ActionCategory: "payment", Amount: "Rp150000"}, "payment"},
@@ -535,6 +544,8 @@ func TestGoalFollowupAmbiguousStopsAndRecordsPOStop(t *testing.T) {
 		category string
 	}{
 		{"payment", inboxGoalFollowup{Title: "Pay vendor invoice", Description: "Pay the pending vendor invoice when ready.", CompletionCriteria: []string{"Invoice paid"}}, "payment"},
+		{"payment declared general", inboxGoalFollowup{Title: "Pay vendor invoice", Description: "Pay the pending vendor invoice when ready.", CompletionCriteria: []string{"Invoice paid"}, ActionCategory: "general"}, "payment"},
+		{"payment declared general Indonesian paraphrase", inboxGoalFollowup{Title: "Bayar tagihan vendor", Description: "Membayar tagihan vendor minggu ini.", CompletionCriteria: []string{"Tagihan lunas"}, ActionCategory: "general"}, "payment"},
 		{"identity", inboxGoalFollowup{Title: "Verify customer identity", Description: "Verify the customer's identity documents.", CompletionCriteria: []string{"Identity verified"}}, "identity"},
 		{"product", inboxGoalFollowup{Title: "Change product name", Description: "Rename the product to a shorter name.", CompletionCriteria: []string{"Product renamed"}}, "product"},
 	} {
@@ -662,6 +673,68 @@ func TestGoalFollowupDuplicateActiveScopeStops(t *testing.T) {
 			t.Fatalf("paraphrased duplicate created a task: room tasks = %d, want origin + pre-existing", got)
 		}
 	})
+	t.Run("synonym paraphrase of active legacy task blocks creation", func(t *testing.T) {
+		for _, title := range []string{"Tebar MCP lookup", "Periksa pencarian Tebar MCP", "Periksa hasil pencarian Tebar MCP"} {
+			t.Run(title, func(t *testing.T) {
+				plan := goalPlanFixture()
+				plan.Mandate.Followups[0].Title = title
+				s, q, parent := goalLineageSetup(t, plan)
+				ctx := context.Background()
+				// Pre-existing active task with no scope_key and no mandate
+				// instructions: scope must be derived from its title.
+				dup := &task.Task{ID: "pre-existing-legacy", ProjectID: "default", SourceRoomID: q.RoomID, Title: "Verify Tebar MCP search evidence", Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryCode}
+				if err := s.taskSvc.Store().CreateTask(ctx, dup); err != nil {
+					t.Fatal(err)
+				}
+				text, err := s.attemptInboxAutoDelegation(ctx, q, parent, "Origin accepted")
+				if err != nil {
+					t.Fatalf("synonym duplicate stop returned error: %v (%s)", err, text)
+				}
+				if !strings.Contains(text, "pre-existing-legacy") || !strings.Contains(text, "no duplicate follow-up") {
+					t.Fatalf("synonym paraphrase %q not stopped explicitly: %s", title, text)
+				}
+				if got := goalRoomTaskCount(t, s, q.RoomID); got != 2 {
+					t.Fatalf("synonym paraphrase %q created a duplicate: room tasks = %d, want origin + pre-existing", title, got)
+				}
+			})
+		}
+	})
+	t.Run("scope derived from legacy task instructions blocks creation", func(t *testing.T) {
+		plan := goalPlanFixture()
+		plan.Mandate.Followups[0].Title = "Tebar MCP lookup"
+		s, q, parent := goalLineageSetup(t, plan)
+		ctx := context.Background()
+		dup := &task.Task{ID: "pre-existing-legacy-instructions", ProjectID: "default", SourceRoomID: q.RoomID, Title: "Tebar work", Instructions: "Verify Tebar MCP search evidence\nLegacy catalogue task with no scope key.\n", Status: task.TaskStatusQueued, ExecutionCategory: task.ExecutionCategoryCode}
+		if err := s.taskSvc.Store().CreateTask(ctx, dup); err != nil {
+			t.Fatal(err)
+		}
+		text, err := s.attemptInboxAutoDelegation(ctx, q, parent, "Origin accepted")
+		if err != nil {
+			t.Fatalf("legacy-instructions duplicate stop returned error: %v (%s)", err, text)
+		}
+		if !strings.Contains(text, "pre-existing-legacy-instructions") || !strings.Contains(text, "no duplicate follow-up") {
+			t.Fatalf("instructions-derived duplicate not stopped explicitly: %s", text)
+		}
+		if got := goalRoomTaskCount(t, s, q.RoomID); got != 2 {
+			t.Fatalf("instructions-derived duplicate created a task: room tasks = %d, want origin + pre-existing", got)
+		}
+	})
+	t.Run("same scope in another project does not block", func(t *testing.T) {
+		plan := goalPlanFixture()
+		s, q, parent := goalLineageSetup(t, plan)
+		ctx := context.Background()
+		other := &task.Task{ID: "active-other-project", ProjectID: "other-project", SourceRoomID: q.RoomID, Title: "Verify Tebar MCP search evidence", Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryCode}
+		if err := s.taskSvc.Store().CreateTask(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		text := s.enqueueInboxAutoDelegation(ctx, q, parent, "Origin accepted")
+		if !strings.Contains(text, "Next follow-up: Verify Tebar MCP search evidence") {
+			t.Fatalf("other-project active task blocked creation: %s", text)
+		}
+		if got := goalRoomTaskCount(t, s, q.RoomID); got != 3 {
+			t.Fatalf("room tasks = %d, want origin + other-project + follow-up", got)
+		}
+	})
 	t.Run("same scope key blocks despite different title", func(t *testing.T) {
 		plan := goalPlanFixture()
 		s, q, parent := goalLineageSetup(t, plan)
@@ -697,6 +770,31 @@ func TestGoalFollowupDuplicateActiveScopeStops(t *testing.T) {
 			t.Fatalf("room tasks = %d, want origin + other-scope + follow-up", got)
 		}
 	})
+}
+
+func TestGoalTitlesSameScopeSynonymParaphrases(t *testing.T) {
+	same := [][2]string{
+		{"Verify Tebar MCP search evidence", "Tebar MCP lookup"},
+		{"Verify Tebar MCP search evidence", "Periksa pencarian Tebar MCP"},
+		{"Verify Tebar MCP search evidence", "Periksa hasil pencarian Tebar MCP"},
+		{"Tebar MCP lookup", "Tebar MCP search"},
+		{"Re-check Tebar MCP search proof", "Verify Tebar MCP search evidence"},
+	}
+	for _, pair := range same {
+		if !goalTitlesSameScope(pair[0], pair[1]) {
+			t.Errorf("goalTitlesSameScope(%q, %q) = false, want same scope", pair[0], pair[1])
+		}
+	}
+	different := [][2]string{
+		{"Verify Tebar MCP search evidence", "Tebar MCP distribution setup"},
+		{"Verify Tebar MCP search evidence", "Tebar MCP distribution"},
+		{"Verify Tebar MCP search evidence", "Tebar work"},
+	}
+	for _, pair := range different {
+		if goalTitlesSameScope(pair[0], pair[1]) {
+			t.Errorf("goalTitlesSameScope(%q, %q) = true, want different scope", pair[0], pair[1])
+		}
+	}
 }
 
 func TestGoalFollowupConsumesFase1SearchEvidence(t *testing.T) {
