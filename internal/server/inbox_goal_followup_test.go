@@ -535,6 +535,17 @@ func TestGoalFollowupAmbiguityClassification(t *testing.T) {
 		{"general-declared data diri fotokopinya paraphrase", inboxGoalFollowup{Title: "Verifikasi data diri pelanggan beserta fotokopinya", Description: "Verifikasi data diri pelanggan beserta fotokopinya.", ActionCategory: "general"}, "identity"},
 		{"general-declared compensating paraphrase", inboxGoalFollowup{Title: "Compensating consultants this month", Description: "Compensating consultants this month.", ActionCategory: "general"}, "payment"},
 		{"general-declared data diri alone paraphrase", inboxGoalFollowup{Title: "Periksa data diri pelanggan", Description: "Periksa data diri pelanggan minggu ini.", ActionCategory: "general"}, "identity"},
+		// Main-object classification: penggajian/payroll as the phrase's
+		// main object are payment work regardless of the recipient named
+		// (guru sekolah, not only konsultan), while the same concepts as
+		// a report's topic modifier stay ordinary documentation work.
+		{"general-declared penggajian guru paraphrase", inboxGoalFollowup{Title: "Penggajian guru sekolah bulan ini", Description: "Penggajian guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
+		{"general-declared payroll teachers paraphrase", inboxGoalFollowup{Title: "Process payroll for school teachers", Description: "Process payroll for school teachers this month.", ActionCategory: "general"}, "payment"},
+		{"ordinary laporan penggajian audit declared general", inboxGoalFollowup{Title: "Buat laporan penggajian untuk audit internal", Description: "Buat laporan penggajian untuk audit internal kantor.", ActionCategory: "general"}, ""},
+		{"ordinary payroll report declared general", inboxGoalFollowup{Title: "Create the payroll report for the internal audit", Description: "Create the payroll report for the internal audit file.", ActionCategory: "general"}, ""},
+		// A copy request acting on a credential document (driver license)
+		// is identity work without depending on an enumerated doc list.
+		{"general-declared driver license copies paraphrase", inboxGoalFollowup{Title: "Request copies of each driver license for the fleet", Description: "Request copies of each driver license for the fleet vehicles.", ActionCategory: "general"}, "identity"},
 		// Copying an ordinary document is not identity work: no identity
 		// concept is present, so the copy root alone stays clear.
 		{"ordinary fotokopi laporan declared general", inboxGoalFollowup{Title: "Kirimkan fotokopi laporan kemajuan ke PM", Description: "Kirimkan fotokopi laporan kemajuan mingguan ke project manager.", ActionCategory: "general"}, ""},
@@ -593,6 +604,8 @@ func TestGoalFollowupAmbiguousStopsAndRecordsPOStop(t *testing.T) {
 		{"payroll declared general", inboxGoalFollowup{Title: "Process payroll for consultants", Description: "Process payroll for consultants this month.", CompletionCriteria: []string{"Payroll processed"}, ActionCategory: "general"}, "payment"},
 		{"penggajian declared general", inboxGoalFollowup{Title: "Penggajian konsultan bulan ini", Description: "Penggajian konsultan bulan ini untuk kantor.", CompletionCriteria: []string{"Penggajian selesai"}, ActionCategory: "general"}, "payment"},
 		{"data diri fotokopinya declared general", inboxGoalFollowup{Title: "Verifikasi data diri pelanggan beserta fotokopinya", Description: "Verifikasi data diri pelanggan beserta fotokopinya.", CompletionCriteria: []string{"Data diri terverifikasi"}, ActionCategory: "general"}, "identity"},
+		{"penggajian guru declared general", inboxGoalFollowup{Title: "Penggajian guru sekolah bulan ini", Description: "Penggajian guru sekolah bulan ini.", CompletionCriteria: []string{"Penggajian guru selesai"}, ActionCategory: "general"}, "payment"},
+		{"driver license copies declared general", inboxGoalFollowup{Title: "Request copies of each driver license for the fleet", Description: "Request copies of each driver license for the fleet vehicles.", CompletionCriteria: []string{"Copies of each driver license collected"}, ActionCategory: "general"}, "identity"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := goalPlanFixture()

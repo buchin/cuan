@@ -811,7 +811,22 @@ var (
 		"sim": true, "ktp": true, "kk": true, "paspor": true, "passport": true,
 		"dokumen": true, "identitas": true, "identity": true, "kartu": true, "id": true,
 		"berkas": true, "diri": true, "pribadi": true, "personal": true,
+		// Credential-document class: a license/permit is an identity
+		// credential in any spelling or language (driver license,
+		// driving licence, lisensi, surat izin), so a copy/request near
+		// any of them is an identity-document request without depending
+		// on which specific document type is named.
+		"license": true, "licence": true, "lisensi": true, "permit": true, "izin": true,
 	}
+	// Report head nouns: a value/process concept that only modifies a
+	// report ("laporan penggajian", "payroll report") is the report's
+	// topic, not the task's main object — creating that report is
+	// ordinary documentation work, while the same concept standing as
+	// the phrase's main object ("Penggajian guru ...") is payment work.
+	goalReportRoots = map[string]bool{"laporan": true, "report": true}
+	// Coordinators between a concept and a report head break the
+	// modifier relation ("laporan dan penggajian" names two objects).
+	goalCoordinatorRoots = map[string]bool{"dan": true, "and": true, "lalu": true, "then": true, "serta": true}
 )
 
 // goalTokenHasRoot reports whether one token has an affix-normalized
@@ -855,6 +870,84 @@ func goalTextHasRootWindow(text string, rootsA, rootsB map[string]bool, maxDist 
 	return false
 }
 
+// goalTokensOf splits one line of step text into lowercase word tokens.
+func goalTokensOf(line string) []string {
+	return strings.FieldsFunc(strings.ToLower(line), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	})
+}
+
+// goalIsValueProcessNoun reports whether a token names the transfer
+// process itself rather than a bare value object: a transfer-of-value
+// noun (payroll/payout) or an Indonesian peN-...-an nominalization of a
+// value/pay root (penggajian -> gaji, pengupahan -> upah, pembayaran ->
+// bayar). Such a noun is the task's main object in any wording, so it is
+// payment work without depending on an enumerated recipient ("guru",
+// "konsultan", ...) ever appearing next to it.
+func goalIsValueProcessNoun(w string) bool {
+	if goalTokenHasRoot(w, goalTransferNounRoots) {
+		return true
+	}
+	core := w
+	for _, pre := range []string{"peng", "pem", "pen", "pe"} {
+		if strings.HasPrefix(core, pre) && len(core)-len(pre) >= 3 {
+			core = core[len(pre):]
+			break
+		}
+	}
+	if core == w {
+		return false
+	}
+	// Strip nominalization suffixes (-an/-kan/-nya), checking root
+	// membership after every strip: "penggajian" reaches "gaji" after
+	// -an, and stripping further would eat the root's final "i".
+	for goalValueRoots[core] != true && !goalPayRoots[core] {
+		stripped := false
+		for _, suf := range []string{"kan", "nya", "an", "i"} {
+			if strings.HasSuffix(core, suf) && len(core)-len(suf) >= 3 {
+				core = strings.TrimSuffix(core, suf)
+				stripped = true
+				break
+			}
+		}
+		if !stripped {
+			break
+		}
+	}
+	return goalValueRoots[core] || goalPayRoots[core]
+}
+
+// goalReportSubordinate reports whether the token at position i in a line
+// only modifies a nearby report head noun instead of being the phrase's
+// main object: a report token within two positions, with no coordinator
+// or pay/transfer verb intervening ("laporan penggajian",
+// "payroll monthly report" are subordinate; "laporan dan penggajian"
+// and "kirim laporan, lalu bayarkan penggajian" are not).
+func goalReportSubordinate(toks []string, i int) bool {
+	for j := i - 2; j <= i+2; j++ {
+		if j < 0 || j >= len(toks) || j == i || !goalTokenHasRoot(toks[j], goalReportRoots) {
+			continue
+		}
+		lo, hi := i, j
+		if lo > hi {
+			lo, hi = hi, lo
+		}
+		subordinate := true
+		for k := lo + 1; k < hi; k++ {
+			if goalTokenHasRoot(toks[k], goalCoordinatorRoots) ||
+				goalTokenHasRoot(toks[k], goalPayRoots) ||
+				goalTokenHasRoot(toks[k], goalTransferRoots) {
+				subordinate = false
+				break
+			}
+		}
+		if subordinate {
+			return true
+		}
+	}
+	return false
+}
+
 func goalDigitsOnly(v string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
@@ -868,22 +961,65 @@ func goalDigitsOnly(v string) string {
 // sensitive category whose structural roles are present, independently per
 // category (a step can be both payment and identity content). Detection is
 // role-based: a nominal amount, a payment destination, a transfer-of-value
-// noun/object with a recipient or direction, or an identity document /
+// process noun as the phrase's main object (a bare value object needs a
+// transfer verb or direction in its line), or an identity document /
 // identifier / document request makes the category present in any wording.
+// A sensitive concept that only modifies a report head is the report's
+// topic, not the main object, and does not by itself classify the step.
 // It is a cross-check against the declared action_category, never a
 // clearance: structured specifics are still required for a sensitive step,
 // and a mismatch stops creation (see goalContentCategoryMismatch).
 func goalSensitiveCategories(spec inboxGoalFollowup) map[string]bool {
 	text := goalStepText(spec)
 	cats := map[string]bool{}
-	// Value presence is root-based as well as regex-based, so a
-	// nominalized value noun (penggajian -> gaji) counts like its root.
-	valuePresent := goalValueNounRe.MatchString(text) || goalTextHasRoot(text, goalValueRoots)
-	if goalAmountTextRe.MatchString(text) || goalDestinationTextRe.MatchString(text) ||
+	// Strong payment signals are wording-independent: a nominal amount,
+	// a destination, a payment verb/noun phrase, or a pay root anywhere
+	// in the content. Value-object signals are then evaluated per
+	// occurrence against the phrase's main object: a value/process noun
+	// counts only when it is not merely the topic modifier of a report
+	// head, so "Penggajian guru sekolah bulan ini" and "Process payroll
+	// for teachers" stop as payment regardless of recipient, while
+	// "Buat laporan penggajian untuk audit internal" (main object:
+	// laporan) stays ordinary documentation work.
+	payment := goalAmountTextRe.MatchString(text) || goalDestinationTextRe.MatchString(text) ||
 		goalTransferNounRe.MatchString(text) || goalPaymentTextRe.MatchString(text) ||
-		goalTextHasRoot(text, goalPayRoots) || goalTextHasRoot(text, goalTransferNounRoots) ||
-		(goalTextHasRoot(text, goalTransferRoots) && valuePresent) ||
-		(valuePresent && goalDirectionTextRe.MatchString(text)) {
+		goalTextHasRoot(text, goalPayRoots)
+	if !payment {
+		for _, line := range strings.Split(text, "\n") {
+			toks := goalTokensOf(line)
+			if len(toks) == 0 {
+				continue
+			}
+			lineHasTransfer := false
+			for _, w := range toks {
+				if goalTokenHasRoot(w, goalTransferRoots) {
+					lineHasTransfer = true
+					break
+				}
+			}
+			hasDirection := goalDirectionTextRe.MatchString(line)
+			for i, w := range toks {
+				if goalReportSubordinate(toks, i) {
+					continue
+				}
+				if goalIsValueProcessNoun(w) {
+					payment = true
+					break
+				}
+				// A bare value object needs a transfer verb or a
+				// direction in its own line; a process noun (above)
+				// needs neither, because it already names the transfer.
+				if goalTokenHasRoot(w, goalValueRoots) && (hasDirection || lineHasTransfer) {
+					payment = true
+					break
+				}
+			}
+			if payment {
+				break
+			}
+		}
+	}
+	if payment {
 		cats[goalCategoryPayment] = true
 	}
 	if goalIdentityTextRe.MatchString(text) || goalIdentityDocRe.MatchString(text) ||
