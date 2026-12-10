@@ -453,7 +453,17 @@ func (s *Server) sendBusinessFriendlyReviewNotification(ctx context.Context, tas
 		return
 	}
 	content, _ := runner.FormatBusinessFriendlyReviewMessage(title, summary, gaps, attemptNum, projectName...)
-	taskLink := fmt.Sprintf("\n\n[Tinjau rincian pekerjaan](%s)", taskWebPath("", taskID))
+	linkTask := task.Task{ID: strings.TrimSpace(taskID)}
+	if s.taskSvc != nil {
+		if detail, err := s.taskSvc.GetTaskDetail(ctx, linkTask.ID); err == nil && detail != nil {
+			linkTask = detail.Task
+		}
+	}
+	linkRoom := strings.TrimSpace(sourceRoomID)
+	if linkRoom == "" {
+		linkRoom = strings.TrimSpace(currentRoomID)
+	}
+	taskLink := fmt.Sprintf("\n\n[Tinjau rincian pekerjaan](%s)", taskRoomWebPath(linkTask, linkRoom))
 	fullMsg := content + taskLink
 
 	rooms := make(map[string]bool)

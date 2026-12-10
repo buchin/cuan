@@ -466,6 +466,9 @@ try{
     if(page.url().includes('/projects/')&&page.url().includes('/sessions/')&&sessionLoading){sessionLoading=false;await new Promise(resolve=>{releaseSession=resolve})}
     data=workTaskOverride?{...fixtureTask,...workTaskOverride,attempts:[{...attempt,...(workTaskOverride.latest_attempt||{})}]}:(sessionStatus==='running'?fixtureTask:{...fixtureTask,status:'review',latest_attempt:{...attempt,status:'succeeded',finished_at:now},attempts:[{...attempt,status:'succeeded',finished_at:now}]})
    }
+   else if(pathname==='/api/v1/tasks/room-only'){
+    data={id:'room-only',title:'Tugas dari percakapan',status:'review',priority:'normal',source_room_id:room,created_at:now,updated_at:now,latest_attempt:{...attempt,status:'succeeded',finished_at:now},attempts:[{...attempt,status:'succeeded',finished_at:now}],activities:[]}
+   }
    else if(pathname==='/api/v1/tasks/task-review'){
     data={
       id:'task-review',title:'Optimasi & Pembersihan Ruang Penyimpanan',status:'review',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,created_at:now,updated_at:now,
@@ -1756,6 +1759,21 @@ try{
   await page.goto(new URL('/tasks',origin).href,{waitUntil:'domcontentloaded'})
   await page.waitForURL('**/projects',{timeout:10000})
   assert.equal(new URL(page.url()).pathname,'/projects','Bare /tasks must redirect to /projects')
+  // Saved legacy task links are compatibility redirects only: a project task
+  // lands on its canonical project page (session subpath preserved), and a
+  // room-only task lands on the Inbox work panel for its source room.
+  await page.goto(new URL('/tasks/work',origin).href,{waitUntil:'domcontentloaded'})
+  await page.waitForURL('**/projects/project/tasks/work',{timeout:10000})
+  assert.equal(new URL(page.url()).pathname,'/projects/project/tasks/work','Saved /tasks/:id link must redirect to the canonical project task page')
+  // Follow the saved session link through client-side routing, the same
+  // navigation a clicked legacy [View work] link performs in the app.
+  await page.evaluate(()=>{history.pushState({},'',"/tasks/work/sessions/attempt?terminal=open");dispatchEvent(new PopStateEvent('popstate'))})
+  await page.waitForURL(url=>url.pathname==='/projects/project/tasks/work/sessions/attempt',{timeout:10000})
+  assert.equal(new URL(page.url()).pathname,'/projects/project/tasks/work/sessions/attempt','Saved /tasks/:id/sessions link must preserve the session subpath')
+  await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
+  await page.evaluate(()=>{history.pushState({},'',"/tasks/room-only");dispatchEvent(new PopStateEvent('popstate'))})
+  await page.waitForURL(url=>url.pathname.startsWith('/inbox/')&&url.searchParams.get('work')==='room-only',{timeout:10000})
+  assert.ok(new URL(page.url()).pathname.startsWith('/inbox/'),'Saved room-only /tasks/:id link must redirect to the Inbox work panel')
   await page.goto(new URL('/projects/project/tasks/work',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:10000})
   assert.ok(new URL(page.url()).pathname.startsWith('/projects/project/tasks/work'),'Project task page must stay on the canonical route, got '+new URL(page.url()).pathname)

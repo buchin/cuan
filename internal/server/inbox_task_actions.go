@@ -234,9 +234,14 @@ func (s *Server) applyInboxTaskLink(ctx context.Context, q db.InboxRequest, cont
 	if roomID == "" {
 		return cleanText + "\n\n⚠️ Room ID tidak tersedia untuk menautkan task."
 	}
-	if _, err := s.taskSvc.UpdateTask(ctx, taskID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &roomID}); err != nil {
+	updated, err := s.taskSvc.UpdateTask(ctx, taskID, "coordinator", task.UpdateTaskRequest{SourceRoomID: &roomID})
+	if err != nil {
 		return cleanText + fmt.Sprintf("\n\n⚠️ Gagal menautkan task `%s` ke percakapan ini: %v", taskID, err)
 	}
 	s.publishInbox(roomID)
-	return cleanText + fmt.Sprintf("\n\n✓ Task `%s` telah ditautkan ke percakapan ini.\n\n[View work](%s)", taskID, taskWebPath("", taskID))
+	linkTask := task.Task{ID: taskID, SourceRoomID: roomID}
+	if updated != nil {
+		linkTask = *updated
+	}
+	return cleanText + fmt.Sprintf("\n\n✓ Task `%s` telah ditautkan ke percakapan ini.\n\n[View work](%s)", taskID, taskRoomWebPath(linkTask, roomID))
 }

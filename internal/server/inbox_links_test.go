@@ -363,8 +363,49 @@ func TestTaskWebPathForTask(t *testing.T) {
 	if got, want := taskWebPathForTask(task.Task{ID: "t-2", ProjectIDs: []string{"p-2"}}), "/projects/p-2/tasks/t-2"; got != want {
 		t.Fatalf("taskWebPathForTask project_ids task = %q, want %q", got, want)
 	}
-	if got, want := taskWebPathForTask(task.Task{ID: "t-3"}), "/tasks/t-3"; got != want {
-		t.Fatalf("taskWebPathForTask room-only task = %q, want legacy %q (web compat redirect resolves it)", got, want)
+	if got, want := taskWebPathForTask(task.Task{ID: "t-3", SourceRoomID: "room-9"}), "/inbox/room-9?work=t-3"; got != want {
+		t.Fatalf("taskWebPathForTask room-only task = %q, want Inbox work %q", got, want)
+	}
+	if got, want := taskWebPathForTask(task.Task{ID: "t-4"}), "/projects"; got != want {
+		t.Fatalf("taskWebPathForTask orphan task = %q, want safe fallback %q", got, want)
+	}
+}
+
+func TestApplyInboxTaskLinkUsesCanonicalProjectDestination(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+	s.taskSvc = task.NewService(task.NewMemoryStore(), nil)
+
+	roomID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+		ID:        roomID,
+		ProjectID: "default",
+		Title:     "Link target room",
+		Topic:     "discussion",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID:    "default",
+		Title:        "Linked project work",
+		Instructions: "Verify the stored View work destination",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	content := "Task terkait ditautkan.\n\n```cuan-task-link\n{\"task_id\":" + `"` + created.ID + `"` + "}\n```"
+	got := s.applyInboxTaskLink(ctx, db.InboxRequest{RoomID: roomID}, content)
+	wantLink := "[View work](/projects/default/tasks/" + created.ID + ")"
+	if !strings.Contains(got, wantLink) {
+		t.Fatalf("applyInboxTaskLink must store the canonical project destination %q, got:\n%s", wantLink, got)
+	}
+	if strings.Contains(got, "[View work](/tasks/") {
+		t.Fatalf("applyInboxTaskLink must not store a legacy /tasks destination, got:\n%s", got)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil || detail.SourceRoomID != roomID {
+		t.Fatalf("task link must still bind the source room, detail=%+v err=%v", detail, err)
 	}
 }
 

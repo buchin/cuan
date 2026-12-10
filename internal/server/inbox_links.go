@@ -34,19 +34,42 @@ func taskWebPath(projectID, taskID string) string {
 	return "/tasks/" + url.PathEscape(taskID)
 }
 
-// taskWebPathForTask resolves the project from a task (project_id, else the
-// first project_ids entry) without inventing an ID.
-func taskWebPathForTask(t task.Task) string {
-	projectID := strings.TrimSpace(t.ProjectID)
-	if projectID == "" {
-		for _, pid := range t.ProjectIDs {
-			if strings.TrimSpace(pid) != "" {
-				projectID = pid
-				break
-			}
+func taskProjectID(t task.Task) string {
+	if pid := strings.TrimSpace(t.ProjectID); pid != "" {
+		return pid
+	}
+	for _, pid := range t.ProjectIDs {
+		if strings.TrimSpace(pid) != "" {
+			return strings.TrimSpace(pid)
 		}
 	}
-	return taskWebPath(projectID, t.ID)
+	return ""
+}
+
+// taskRoomWebPath is the canonical web destination for a task link stored in
+// a room message: the project task page when the task belongs to a project,
+// otherwise the Inbox work panel for the room, otherwise /projects. It never
+// invents an ID and never emits the legacy /tasks/<id> destination when a
+// canonical one is known.
+func taskRoomWebPath(t task.Task, roomID string) string {
+	if pid := taskProjectID(t); pid != "" {
+		return taskWebPath(pid, t.ID)
+	}
+	room := strings.TrimSpace(roomID)
+	if room == "" {
+		room = strings.TrimSpace(t.SourceRoomID)
+	}
+	if room != "" {
+		return "/inbox/" + url.PathEscape(room) + "?work=" + url.PathEscape(t.ID)
+	}
+	return "/projects"
+}
+
+// taskWebPathForTask resolves the canonical destination from a task alone
+// (project_id, else the first project_ids entry, else its source room)
+// without inventing an ID.
+func taskWebPathForTask(t task.Task) string {
+	return taskRoomWebPath(t, t.SourceRoomID)
 }
 
 // deduplicateWorkLinks ensures that any [View work](/tasks/<id>) link appears at most once
