@@ -39,11 +39,31 @@ const (
 )
 
 // inboxGoalFollowup is one ordered follow-on step inside an approved mandate.
+// ActionCategory is the sparse structured contract for sensitive steps: it is
+// declared in the owner-approved plan, never inferred from free text at
+// creation time. Payment steps must carry Amount and a PayeeRef distinct from
+// that amount; identity steps an IdentityRef document identifier; product
+// steps an approved ProductRef. ScopeKey is the stable scope identity used to
+// deduplicate against pre-existing active tasks by scope, not by title text.
 type inboxGoalFollowup struct {
 	Title              string   `json:"title"`
 	Description        string   `json:"description,omitempty"`
 	CompletionCriteria []string `json:"completion_criteria,omitempty"`
+	ActionCategory     string   `json:"action_category,omitempty"` // general | payment | identity | product
+	Amount             string   `json:"amount,omitempty"`
+	PayeeRef           string   `json:"payee_ref,omitempty"`
+	IdentityRef        string   `json:"identity_ref,omitempty"`
+	ProductRef         string   `json:"product_ref,omitempty"`
+	ScopeKey           string   `json:"scope_key,omitempty"`
 }
+
+const (
+	goalCategoryGeneral  = "general"
+	goalCategoryPayment  = "payment"
+	goalCategoryIdentity = "identity"
+	goalCategoryProduct  = "product"
+	goalCategoryUnknown  = "unspecified"
+)
 
 // inboxGoalMandate bounds automatic follow-up creation to the owner's approved
 // plan. MaxFollowups defaults to len(Followups) when omitted.
@@ -107,6 +127,7 @@ func normalizeGoalPlan(plan *inboxApprovalPlan) bool {
 		return false
 	}
 	seenTitles := map[string]bool{}
+	seenScopes := map[string]bool{}
 	for i := range m.Followups {
 		f := &m.Followups[i]
 		f.Title = strings.TrimSpace(f.Title)
@@ -124,6 +145,15 @@ func normalizeGoalPlan(plan *inboxApprovalPlan) bool {
 			return false
 		}
 		f.CompletionCriteria = fc
+		if !normalizeGoalFollowupContract(f) {
+			return false
+		}
+		if f.ScopeKey != "" {
+			if seenScopes[f.ScopeKey] {
+				return false
+			}
+			seenScopes[f.ScopeKey] = true
+		}
 	}
 	// A mandate follow-up sequence and a regex multi-phase plan are two
 	// different advancement mechanisms; one approved plan uses at most one.
@@ -190,7 +220,14 @@ func goalMandateBlock(plan inboxApprovalPlan) string {
 	default:
 		fmt.Fprintf(&b, "Mandate: after accepted evidence, Cuan may create up to %d ordered follow-up task(s) without re-approval:\n", plan.Mandate.MaxFollowups)
 		for i, f := range plan.Mandate.Followups {
-			fmt.Fprintf(&b, "%d. %s\n", i+1, f.Title)
+			fmt.Fprintf(&b, "%d. %s", i+1, f.Title)
+			if f.ActionCategory != "" {
+				fmt.Fprintf(&b, " (category: %s)", f.ActionCategory)
+			}
+			if f.ScopeKey != "" {
+				fmt.Fprintf(&b, " (scope: %s)", f.ScopeKey)
+			}
+			b.WriteString("\n")
 		}
 	}
 	b.WriteString("Work outside this mandate (new scope, payment, identity, or product decisions) must stop and escalate to the PO; never create it automatically.")
@@ -409,6 +446,9 @@ func validateGoalFollowupChild(plan *approvedInboxPlan, lineage *phaseLineage, p
 		}
 	}
 	spec := m.Followups[idx-1]
+	if _, _, ambiguous := goalFollowupAmbiguity(spec); ambiguous {
+		return phaseDenied("goal follow-up lacks a complete structured mandate contract")
+	}
 	if !doDTextsMatch(child.DoDChecklist, goalFollowupDoD(spec)) {
 		return phaseDenied("approved goal follow-up acceptance outcome changed")
 	}
@@ -438,7 +478,22 @@ func goalFollowupInstructions(approval *phaseApproval, parent *task.TaskDetailRe
 			fmt.Fprintf(&b, "- %s\n", c)
 		}
 	}
-	fmt.Fprintf(&b, "\nApproved goal follow-up %d of %d: %s\n\n%s\n", target.Index, target.Total, target.Spec.Title, target.Spec.Description)
+	fmt.Fprintf(&b, "\nApproved goal follow-up %d of %d: %s\n", target.Index, target.Total, target.Spec.Title)
+	if target.Spec.ScopeKey != "" {
+		fmt.Fprintf(&b, "Scope key: %s\n", target.Spec.ScopeKey)
+	}
+	if target.Spec.ActionCategory != "" {
+		fmt.Fprintf(&b, "Action category: %s\n", target.Spec.ActionCategory)
+	}
+	switch target.Spec.ActionCategory {
+	case goalCategoryPayment:
+		fmt.Fprintf(&b, "Approved payment amount: %s\nApproved payee/reference: %s\n", target.Spec.Amount, target.Spec.PayeeRef)
+	case goalCategoryIdentity:
+		fmt.Fprintf(&b, "Approved identity reference: %s\n", target.Spec.IdentityRef)
+	case goalCategoryProduct:
+		fmt.Fprintf(&b, "Approved product reference: %s\n", target.Spec.ProductRef)
+	}
+	fmt.Fprintf(&b, "\n%s\n", target.Spec.Description)
 	if len(target.Spec.CompletionCriteria) > 0 {
 		b.WriteString("\nFollow-up completion criteria:\n")
 		for _, c := range target.Spec.CompletionCriteria {
@@ -458,66 +513,261 @@ func goalFollowupInstructions(approval *phaseApproval, parent *task.TaskDetailRe
 // --- Fase 2 continuation: server-side mandate guards + Fase-1 search use ---
 //
 // The prompt text alone never stopped anything. These helpers are the server
-// enforcement at the one moment that matters, auto-creation of a follow-up:
-// an ambiguous payment/identity/product step stops with a recorded PO
-// decision request, a pre-existing active task with the same scope/title
-// stops creation without duplicating work, and the Fase-1 cross-room inbox
-// search result is consumed as recorded evidence (never model prose).
+// enforcement at the one moment that matters, auto-creation of a follow-up.
+//
+// Ambiguity is a structured contract, not free-text keyword matching: a
+// follow-up may be auto-created only when its owner-approved plan declares
+// action_category. Sensitive categories must carry their concrete specifics
+// in separate fields (payment: amount AND a payee/reference distinct from
+// the amount; identity: a document identifier; product: an approved product
+// reference). A missing declaration or a missing/invalid required field
+// stops creation fail-closed and records a PO-decision stop — paraphrased
+// free text can never clear a sensitive step, and an amount can never double
+// as its own payee/reference. Free-text patterns remain only to label the
+// stop category for the PO message when no declaration exists at all.
 
 var (
-	goalAmountRe     = regexp.MustCompile(`(?i)(rp|idr|usd|eur|sgd|myr|\$|€|£)\s*[\d][\d.,]*|[\d][\d.,]*\s*(rupiah|idr|usd|eur|sgd|myr|dollars?)`)
-	goalRefIDRe      = regexp.MustCompile(`\b[A-Za-z]{1,5}[-_]?\d{3,}\b|\b\d{8,}\b`)
-	goalURLRe        = regexp.MustCompile(`https?://|www\.`)
-	goalPaymentRe    = regexp.MustCompile(`(?i)\b(pay|paid|paying|payment|payments|invoice|transfer|wire|remit|remittance|refund|charge|charged|billing|bayar|pembayaran|tagihan|lunasi|pelunasan)\b`)
-	goalIdentityRe   = regexp.MustCompile(`(?i)\b(identity|identitas|passport|paspor|ktp|kyc)\b`)
-	goalPayeeRe      = regexp.MustCompile(`\b(to|kepada|untuk)\s+[A-Z]`)
-	goalProductRe    = regexp.MustCompile(`(?i)\b(change|changed|changing|rename|renamed|renaming|replace|replaced|switch|switching|rebrand|migrate|ganti|mengubah|ubah|mengganti|merename)\b[^.\n]{0,30}\b(product|produk)\b|\b(product|produk)\b[^.\n]{0,20}\b(change|changed|rename|renamed|baru|new)\b`)
-	goalProductRefRe = regexp.MustCompile(`(?i)approved\s+(spec|spesifikasi)|spesifikasi\s+yang\s+disetujui`)
+	goalAmountFieldRe  = regexp.MustCompile(`(?i)^\s*(rp|idr|usd|eur|sgd|myr|\$|€|£)?\s*\d[\d.,]*\s*(rupiah|idr|usd|eur|sgd|myr|dollars?)?\s*$`)
+	goalAmountTextRe   = regexp.MustCompile(`(?i)(rp|idr|usd|eur|sgd|myr|\$|€|£)\s*[\d][\d.,]*|[\d][\d.,]*\s*(rupiah|idr|usd|eur|sgd|myr|dollars?)`)
+	goalRefIDRe        = regexp.MustCompile(`\b[A-Za-z]{1,5}[-_]?\d{3,}\b|\b\d{8,}\b`)
+	goalURLRe          = regexp.MustCompile(`(?i)^https?://\S+$|^www\.\S+$`)
+	goalScopeKeyRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{2,79}$`)
+	goalPaymentTextRe  = regexp.MustCompile(`(?i)\b(pay|paid|paying|payment|payments|invoice|transfer|wire|remit|remittance|refund|charge|charged|billing|settle|settlement|disburse|disbursement|bayar|pembayaran|tagihan|lunasi|pelunasan|kirim\s+dana|transfer\s+dana)\b`)
+	goalIdentityTextRe = regexp.MustCompile(`(?i)\b(identity|identitas|passport|paspor|ktp|kyc|dokumen\s+diri)\b`)
+	goalProductTextRe  = regexp.MustCompile(`(?i)\b(change|changed|changing|rename|renamed|renaming|replace|replaced|switch|switching|rebrand|migrate|ganti|mengubah|ubah|mengganti|merename)\b[^.\n]{0,30}\b(product|produk)\b|\b(product|produk)\b[^.\n]{0,20}\b(change|changed|rename|renamed|baru|new)\b`)
 )
 
-// goalFollowupAmbiguity reports whether a mandate follow-up step is ambiguous
-// in a way the PO must decide before Cuan may create it automatically:
-// payment, identity, or product-change work without the concrete specifics
-// (amount + payee/reference, document identifier, approved spec reference)
-// that make it unambiguous. Fully specified steps are not blocked.
-func goalFollowupAmbiguity(spec inboxGoalFollowup) (category, reason string, ambiguous bool) {
+// normalizeGoalFollowupContract trims and validates the sparse structured
+// fields of one follow-up at plan-parse time. Malformed shapes (unknown
+// category, invalid scope key, sensitive fields declared for the wrong
+// category, overlong values) reject the whole plan instead of being silently
+// dropped — the same rule as duplicate titles. Missing required fields for a
+// declared sensitive category are NOT rejected here: the plan may be
+// approved as-is and the creation-time guard stops with a recorded PO
+// decision, so the PO's decision point is preserved.
+func normalizeGoalFollowupContract(f *inboxGoalFollowup) bool {
+	f.ActionCategory = strings.ToLower(strings.TrimSpace(f.ActionCategory))
+	f.Amount = strings.TrimSpace(f.Amount)
+	f.PayeeRef = strings.TrimSpace(f.PayeeRef)
+	f.IdentityRef = strings.TrimSpace(f.IdentityRef)
+	f.ProductRef = strings.TrimSpace(f.ProductRef)
+	f.ScopeKey = strings.ToLower(strings.TrimSpace(f.ScopeKey))
+	for _, v := range []string{f.Amount, f.PayeeRef, f.IdentityRef, f.ProductRef} {
+		if len([]rune(v)) > 200 {
+			return false
+		}
+	}
+	switch f.ActionCategory {
+	case "", goalCategoryGeneral:
+		if f.Amount != "" || f.PayeeRef != "" || f.IdentityRef != "" || f.ProductRef != "" {
+			return false
+		}
+	case goalCategoryPayment:
+		if f.IdentityRef != "" || f.ProductRef != "" {
+			return false
+		}
+	case goalCategoryIdentity:
+		if f.Amount != "" || f.PayeeRef != "" || f.ProductRef != "" {
+			return false
+		}
+	case goalCategoryProduct:
+		if f.Amount != "" || f.PayeeRef != "" || f.IdentityRef != "" {
+			return false
+		}
+	default:
+		return false
+	}
+	if f.ScopeKey != "" && !goalScopeKeyRe.MatchString(f.ScopeKey) {
+		return false
+	}
+	return true
+}
+
+// goalAmountOnlyValue reports whether a structured field value is nothing but
+// a nominal amount (e.g. "Rp150000" or "150000"). Such a value can never serve
+// as a payee, reference, or identity: the amount must be separate from the
+// reference it pays.
+func goalAmountOnlyValue(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return false
+	}
+	return goalAmountFieldRe.MatchString(v) && (goalAmountTextRe.MatchString(v) || !strings.ContainsAny(v, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+}
+
+func goalValidIdentityRef(v string) bool {
+	v = strings.TrimSpace(v)
+	if len([]rune(v)) < 6 || len([]rune(v)) > 200 || goalAmountTextRe.MatchString(v) {
+		return false
+	}
+	if strings.ContainsAny(v, " \t\r\n") {
+		return false
+	}
+	hasDigit := false
+	for _, r := range v {
+		if r >= '0' && r <= '9' {
+			hasDigit = true
+		}
+	}
+	return hasDigit
+}
+
+func goalValidProductRef(v string) bool {
+	v = strings.TrimSpace(v)
+	if len([]rune(v)) < 3 || len([]rune(v)) > 200 || strings.ContainsAny(v, " \t\r\n") {
+		return false
+	}
+	if goalURLRe.MatchString(v) || goalRefIDRe.MatchString(v) {
+		return true
+	}
+	// A bare slug must still be an identifier, not a descriptive phrase.
+	return strings.ContainsAny(v, "-_") && !goalAmountTextRe.MatchString(v)
+}
+
+// goalLegacyTextCategory only labels a stop for the PO message when a
+// follow-up carries no structured declaration at all. It never clears a step.
+func goalLegacyTextCategory(spec inboxGoalFollowup) string {
 	text := spec.Title + "\n" + spec.Description + "\n" + strings.Join(spec.CompletionCriteria, "\n")
-	lower := strings.ToLower(text)
-	if goalPaymentRe.MatchString(lower) {
-		hasAmount := goalAmountRe.MatchString(text)
-		hasRef := goalRefIDRe.MatchString(text) || goalPayeeRe.MatchString(text)
-		if !hasAmount || !hasRef {
-			return "payment", "follow-up involves payment without a concrete amount and payee/reference; a PO decision is required before Cuan creates it", true
-		}
+	switch {
+	case goalPaymentTextRe.MatchString(text):
+		return goalCategoryPayment
+	case goalIdentityTextRe.MatchString(text):
+		return goalCategoryIdentity
+	case goalProductTextRe.MatchString(text):
+		return goalCategoryProduct
+	default:
+		return goalCategoryUnknown
 	}
-	if goalIdentityRe.MatchString(lower) {
-		if !goalRefIDRe.MatchString(text) {
-			return "identity", "follow-up involves identity without a concrete document identifier; a PO decision is required before Cuan creates it", true
+}
+
+// goalFollowupAmbiguity enforces the structured mandate contract at creation
+// time. It reports ambiguous only when the step may NOT be auto-created: no
+// action_category declaration (fail-closed — paraphrase cannot prove a step
+// is non-sensitive), an invalid category, or a sensitive category whose
+// required structured fields are missing or invalid (amount not separate
+// from payee/reference, no document identifier, no approved product
+// reference). Declared general steps and sensitive steps with complete,
+// valid structured specifics are not blocked.
+func goalFollowupAmbiguity(spec inboxGoalFollowup) (category, reason string, ambiguous bool) {
+	cat := strings.ToLower(strings.TrimSpace(spec.ActionCategory))
+	amount := strings.TrimSpace(spec.Amount)
+	payee := strings.TrimSpace(spec.PayeeRef)
+	switch cat {
+	case goalCategoryGeneral:
+		return "", "", false
+	case goalCategoryPayment:
+		if amount == "" || !goalAmountFieldRe.MatchString(amount) {
+			return goalCategoryPayment, "follow-up declares payment without a valid separate amount (amount field); a PO decision is required before Cuan creates it", true
 		}
-	}
-	if goalProductRe.MatchString(lower) {
-		if !goalURLRe.MatchString(text) && !goalRefIDRe.MatchString(text) && !goalProductRefRe.MatchString(lower) {
-			return "product", "follow-up changes a product without an approved spec reference; a PO decision is required before Cuan creates it", true
+		if payee == "" || goalAmountOnlyValue(payee) || strings.EqualFold(payee, amount) {
+			return goalCategoryPayment, "follow-up declares payment without a payee/reference distinct from its amount; a PO decision is required before Cuan creates it", true
 		}
+		return "", "", false
+	case goalCategoryIdentity:
+		if !goalValidIdentityRef(spec.IdentityRef) {
+			return goalCategoryIdentity, "follow-up declares identity work without a concrete identity_ref document identifier; a PO decision is required before Cuan creates it", true
+		}
+		return "", "", false
+	case goalCategoryProduct:
+		if !goalValidProductRef(spec.ProductRef) {
+			return goalCategoryProduct, "follow-up declares a product change without an approved product_ref (spec identifier or link); a PO decision is required before Cuan creates it", true
+		}
+		return "", "", false
+	case "":
+		return goalLegacyTextCategory(spec), "follow-up carries no structured action_category declaration, so Cuan cannot prove it is non-sensitive; a PO decision is required before Cuan creates it", true
+	default:
+		return goalCategoryUnknown, "follow-up declares an invalid action_category, so Cuan cannot prove it is non-sensitive; a PO decision is required before Cuan creates it", true
 	}
-	return "", "", false
 }
 
 func normalizeGoalScopeTitle(title string) string {
 	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(title))), " ")
 }
 
+// goalScopeKeyOf extracts the stable scope key rendered onto a task created
+// from a mandate follow-up (`Scope key: <key>` line), if present.
+func goalScopeKeyOf(instructions string) string {
+	for _, line := range strings.Split(instructions, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "Scope key:") {
+			fields := strings.Fields(strings.TrimSpace(strings.TrimPrefix(line, "Scope key:")))
+			if len(fields) == 1 {
+				return strings.ToLower(fields[0])
+			}
+		}
+	}
+	return ""
+}
+
+// goalScopeGenericTokens are verbs/connectors that describe *how* a step is
+// done, not *what scope* it covers. Scope identity lives in the remaining
+// distinctive tokens, so a paraphrase that swaps verify/check/re-run still
+// matches the same scope while a genuinely different topic does not.
+var goalScopeGenericTokens = map[string]bool{
+	"verify": true, "verifikasi": true, "check": true, "cek": true, "confirm": true, "konfirmasi": true,
+	"run": true, "rerun": true, "re": true, "post": true, "posting": true, "create": true, "buat": true,
+	"close": true, "close-out": true, "closeout": true, "update": true, "fix": true, "implement": true,
+	"do": true, "make": true, "send": true, "kirim": true, "record": true, "catat": true, "evidence": true,
+	"bukti": true, "proof": true, "follow": true, "up": true, "task": true, "goal": true, "the": true,
+	"dan": true, "untuk": true, "dengan": true, "after": true, "before": true, "sesudah": true, "sebelum": true,
+	"a": true, "an": true, "di": true, "ke": true, "dari": true, "yang": true,
+}
+
+func goalDistinctiveTokens(title string) map[string]bool {
+	out := map[string]bool{}
+	for _, w := range strings.FieldsFunc(strings.ToLower(title), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	}) {
+		if len(w) < 2 || goalScopeGenericTokens[w] {
+			continue
+		}
+		out[w] = true
+	}
+	return out
+}
+
+// goalTitlesSameScope reports whether the follow-up title and a pre-existing
+// task title describe the same scope: identical normalized titles, identical
+// distinctive-token sets, or distinctive sets that mostly contain each other
+// (at least two shared distinctive tokens covering >=75% of the smaller set).
+// A single shared topic word is never enough.
+func goalTitlesSameScope(wantTitle, otherTitle string) bool {
+	if normalizeGoalScopeTitle(wantTitle) == normalizeGoalScopeTitle(otherTitle) {
+		return true
+	}
+	want, other := goalDistinctiveTokens(wantTitle), goalDistinctiveTokens(otherTitle)
+	if len(want) == 0 || len(other) == 0 {
+		return false
+	}
+	shared := 0
+	for tok := range want {
+		if other[tok] {
+			shared++
+		}
+	}
+	if shared == len(want) && shared == len(other) {
+		return true
+	}
+	smaller := len(want)
+	if len(other) < smaller {
+		smaller = len(other)
+	}
+	return shared >= 2 && float64(shared)/float64(smaller) >= 0.75
+}
+
 // goalActiveDuplicateTaskID returns the ID of a pre-existing active/queued
-// task in the same project whose normalized title matches the follow-up
-// title (same scope), excluding the deterministic replay child itself.
-// Deterministic-ID replay protection alone cannot see a task that already
-// exists independently, so this runs before every creation.
-func (s *Server) goalActiveDuplicateTaskID(ctx context.Context, projectID, excludeTaskID, title string) (string, error) {
+// task in the same project with the same scope as the follow-up, excluding
+// the deterministic replay child itself. Scope is matched by the follow-up's
+// stable scope_key first (rendered onto mandate-created tasks), then by
+// same-scope title, so a paraphrased title cannot slip a duplicate past the
+// check. Deterministic-ID replay protection alone cannot see a task that
+// already exists independently, so this runs before every creation.
+func (s *Server) goalActiveDuplicateTaskID(ctx context.Context, projectID, excludeTaskID string, spec inboxGoalFollowup) (string, error) {
 	if s == nil || s.taskSvc == nil {
 		return "", phaseDenied("goal duplicate check unavailable")
 	}
-	want := normalizeGoalScopeTitle(title)
-	if want == "" {
+	scopeKey := strings.ToLower(strings.TrimSpace(spec.ScopeKey))
+	if strings.TrimSpace(spec.Title) == "" && scopeKey == "" {
 		return "", nil
 	}
 	rows, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: projectID})
@@ -532,7 +782,10 @@ func (s *Server) goalActiveDuplicateTaskID(ctx context.Context, projectID, exclu
 		if row == nil || row.ID == excludeTaskID || !active[row.Status] {
 			continue
 		}
-		if normalizeGoalScopeTitle(row.Title) == want {
+		if scopeKey != "" && goalScopeKeyOf(row.Instructions) == scopeKey {
+			return row.ID, nil
+		}
+		if goalTitlesSameScope(spec.Title, row.Title) {
 			return row.ID, nil
 		}
 	}

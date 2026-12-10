@@ -153,7 +153,7 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 			return explanation + "\n\nApproved goal evaluation stop: " + reason + ". No new follow-up was started; a PO decision is required.", nil
 		}
 		deterministicChildID := "msg_" + delegationMessageID(fmt.Sprintf("auto-goal-followup:%s:%d:input", approval.Root.ID, goalTarget.Index))
-		dupID, dupErr := s.goalActiveDuplicateTaskID(ctx, d.ProjectID, deterministicChildID, goalTarget.Spec.Title)
+		dupID, dupErr := s.goalActiveDuplicateTaskID(ctx, d.ProjectID, deterministicChildID, goalTarget.Spec)
 		if dupErr != nil {
 			return fail("The goal follow-up duplicate check could not be verified.", dupErr)
 		}

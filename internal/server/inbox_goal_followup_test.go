@@ -25,8 +25,8 @@ func goalPlanFixture() inboxApprovalPlan {
 			AllowFollowup: true,
 			MaxFollowups:  2,
 			Followups: []inboxGoalFollowup{
-				{Title: "Verify Tebar MCP search evidence", Description: "Re-run inbox search for Tebar MCP (status done) and record the snippet, matching message and related task evidence.", CompletionCriteria: []string{"Search returns the matching room with snippet and related task"}},
-				{Title: "Post goal close-out", Description: "Post an evidence-backed close-out against the recorded goal criteria.", CompletionCriteria: []string{"Close-out message cites the criterion evidence"}},
+				{Title: "Verify Tebar MCP search evidence", Description: "Re-run inbox search for Tebar MCP (status done) and record the snippet, matching message and related task evidence.", CompletionCriteria: []string{"Search returns the matching room with snippet and related task"}, ActionCategory: "general", ScopeKey: "tebar-mcp.search-evidence"},
+				{Title: "Post goal close-out", Description: "Post an evidence-backed close-out against the recorded goal criteria.", CompletionCriteria: []string{"Close-out message cites the criterion evidence"}, ActionCategory: "general", ScopeKey: "goal.close-out"},
 			},
 		},
 	}
@@ -411,6 +411,65 @@ func TestParseInboxApprovalPlanGoalMandateValidation(t *testing.T) {
 			t.Fatalf("goal-only plan rejected or not deduped: %+v", p)
 		}
 	})
+	t.Run("structured payment contract recorded", func(t *testing.T) {
+		m := base()
+		f := followup("Pay invoice")
+		f["action_category"] = "payment"
+		f["amount"] = "Rp150000"
+		f["payee_ref"] = "INV-1042"
+		f["scope_key"] = "vendor-payment.inv-1042"
+		m["mandate"] = map[string]any{"allow_followup": true, "followups": []any{f}}
+		p := parseInboxApprovalPlan(build(m))
+		if p == nil || len(p.Mandate.Followups) != 1 {
+			t.Fatalf("structured payment plan rejected: %+v", p)
+		}
+		got := p.Mandate.Followups[0]
+		if got.ActionCategory != "payment" || got.Amount != "Rp150000" || got.PayeeRef != "INV-1042" || got.ScopeKey != "vendor-payment.inv-1042" {
+			t.Fatalf("structured fields not recorded: %+v", got)
+		}
+	})
+	t.Run("sensitive fields for wrong category rejected", func(t *testing.T) {
+		m := base()
+		f := followup("Step one")
+		f["action_category"] = "general"
+		f["amount"] = "Rp150000"
+		m["mandate"] = map[string]any{"allow_followup": true, "followups": []any{f}}
+		if p := parseInboxApprovalPlan(build(m)); p != nil {
+			t.Fatal("sparse contract violation accepted")
+		}
+	})
+	t.Run("invalid category rejected", func(t *testing.T) {
+		m := base()
+		f := followup("Step one")
+		f["action_category"] = "finance"
+		m["mandate"] = map[string]any{"allow_followup": true, "followups": []any{f}}
+		if p := parseInboxApprovalPlan(build(m)); p != nil {
+			t.Fatal("invalid action_category accepted")
+		}
+	})
+	t.Run("invalid scope key rejected", func(t *testing.T) {
+		m := base()
+		f := followup("Step one")
+		f["action_category"] = "general"
+		f["scope_key"] = "Not A Slug!"
+		m["mandate"] = map[string]any{"allow_followup": true, "followups": []any{f}}
+		if p := parseInboxApprovalPlan(build(m)); p != nil {
+			t.Fatal("invalid scope_key accepted")
+		}
+	})
+	t.Run("duplicate scope keys rejected", func(t *testing.T) {
+		m := base()
+		a := followup("One")
+		a["action_category"] = "general"
+		a["scope_key"] = "same.scope"
+		b := followup("Two")
+		b["action_category"] = "general"
+		b["scope_key"] = "same.scope"
+		m["mandate"] = map[string]any{"allow_followup": true, "followups": []any{a, b}}
+		if p := parseInboxApprovalPlan(build(m)); p != nil {
+			t.Fatal("duplicate scope keys accepted")
+		}
+	})
 }
 func goalEvaluationOnParent(t *testing.T, s *Server, parentID string) []string {
 	t.Helper()
@@ -433,13 +492,28 @@ func TestGoalFollowupAmbiguityClassification(t *testing.T) {
 		spec     inboxGoalFollowup
 		category string // "" means not ambiguous
 	}{
-		{"vague payment", inboxGoalFollowup{Title: "Pay vendor invoice", Description: "Pay the pending vendor invoice when ready.", CompletionCriteria: []string{"Invoice paid"}}, "payment"},
-		{"specified payment", inboxGoalFollowup{Title: "Pay vendor invoice INV-1042", Description: "Pay Rp150000 to PT Sumber Jaya for invoice INV-1042.", CompletionCriteria: []string{"Payment recorded"}}, ""},
-		{"vague identity", inboxGoalFollowup{Title: "Verify customer identity", Description: "Verify the customer's identity documents."}, "identity"},
-		{"identity with document id", inboxGoalFollowup{Title: "Verify identity KTP 3273012345678901", Description: "Check identity document 3273012345678901."}, ""},
-		{"vague product change", inboxGoalFollowup{Title: "Change product name", Description: "Rename the product to a shorter name."}, "product"},
-		{"product with approved spec", inboxGoalFollowup{Title: "Rename product per approved spec SPEC-88", Description: "Rename the product following approved spec SPEC-88."}, ""},
-		{"ordinary step", inboxGoalFollowup{Title: "Verify Tebar MCP search evidence", Description: "Re-run inbox search and record the snippet."}, ""},
+		// Structured contract: complete separate fields clear a sensitive step.
+		{"specified payment structured", inboxGoalFollowup{Title: "Pay vendor invoice", Description: "Pay the pending vendor invoice.", ActionCategory: "payment", Amount: "Rp150000", PayeeRef: "PT Sumber Jaya INV-1042"}, ""},
+		{"identity structured", inboxGoalFollowup{Title: "Verify customer identity", Description: "Verify the customer.", ActionCategory: "identity", IdentityRef: "3273012345678901"}, ""},
+		{"product structured", inboxGoalFollowup{Title: "Rename product", Description: "Rename the product.", ActionCategory: "product", ProductRef: "SPEC-88"}, ""},
+		{"ordinary declared general", inboxGoalFollowup{Title: "Verify Tebar MCP search evidence", Description: "Re-run inbox search and record the snippet.", ActionCategory: "general", ScopeKey: "tebar-mcp.search-evidence"}, ""},
+		// Structured declaration with missing/invalid required fields stops.
+		{"payment amount as payee ref", inboxGoalFollowup{Title: "Pay vendor", Description: "Pay now.", ActionCategory: "payment", Amount: "Rp150000", PayeeRef: "Rp150000"}, "payment"},
+		{"payment missing payee", inboxGoalFollowup{Title: "Pay vendor", Description: "Pay now.", ActionCategory: "payment", Amount: "Rp150000"}, "payment"},
+		{"payment missing amount", inboxGoalFollowup{Title: "Pay vendor", Description: "Pay INV-1042 now.", ActionCategory: "payment", PayeeRef: "INV-1042"}, "payment"},
+		{"payment amount lacks nominal", inboxGoalFollowup{Title: "Pay vendor", Description: "Pay now.", ActionCategory: "payment", Amount: "soon", PayeeRef: "INV-1042"}, "payment"},
+		{"identity missing ref", inboxGoalFollowup{Title: "Verify customer identity", Description: "Verify documents.", ActionCategory: "identity"}, "identity"},
+		{"identity ref is amount", inboxGoalFollowup{Title: "Verify customer identity", Description: "Verify documents.", ActionCategory: "identity", IdentityRef: "Rp150000"}, "identity"},
+		{"product missing ref", inboxGoalFollowup{Title: "Change product name", Description: "Rename it.", ActionCategory: "product"}, "product"},
+		{"product ref is prose", inboxGoalFollowup{Title: "Change product name", Description: "Rename it.", ActionCategory: "product", ProductRef: "a shorter name"}, "product"},
+		// No structured declaration: fail-closed regardless of free text, so
+		// paraphrases and prose amounts/references can never clear a step.
+		{"paraphrased payment no declaration", inboxGoalFollowup{Title: "Settle outstanding vendor balance", Description: "Settle the balance with the vendor this week."}, "payment"},
+		{"amount-only payment prose", inboxGoalFollowup{Title: "Pay Rp150000 now", Description: "Transfer Rp150000 today."}, "payment"},
+		{"identity prose id no declaration", inboxGoalFollowup{Title: "Verify identity KTP 3273012345678901", Description: "Check identity document 3273012345678901."}, "identity"},
+		{"product prose spec no declaration", inboxGoalFollowup{Title: "Rename product per approved spec SPEC-88", Description: "Rename the product following approved spec SPEC-88."}, "product"},
+		{"ordinary prose no declaration fails closed", inboxGoalFollowup{Title: "Verify Tebar MCP search evidence", Description: "Re-run inbox search and record the snippet."}, "unspecified"},
+		{"invalid category", inboxGoalFollowup{Title: "Handle finance", Description: "Handle it.", ActionCategory: "finance"}, "unspecified"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -498,14 +572,29 @@ func TestGoalFollowupSpecifiedPaymentIsAllowedWithinMandate(t *testing.T) {
 		Title:              "Pay vendor invoice INV-1042",
 		Description:        "Pay Rp150000 to PT Sumber Jaya for invoice INV-1042.",
 		CompletionCriteria: []string{"Payment of Rp150000 for INV-1042 recorded"},
+		ActionCategory:     "payment",
+		Amount:             "Rp150000",
+		PayeeRef:           "PT Sumber Jaya INV-1042",
+		ScopeKey:           "vendor-payment.inv-1042",
 	}
 	s, q, parent := goalLineageSetup(t, plan)
-	text := s.enqueueInboxAutoDelegation(context.Background(), q, parent, "Origin accepted")
+	ctx := context.Background()
+	text := s.enqueueInboxAutoDelegation(ctx, q, parent, "Origin accepted")
 	if !strings.Contains(text, "Next follow-up: Pay vendor invoice INV-1042") {
 		t.Fatalf("specified payment follow-up not created: %s", text)
 	}
 	if got := goalRoomTaskCount(t, s, q.RoomID); got != 2 {
 		t.Fatalf("room tasks = %d, want origin + follow-up", got)
+	}
+	childID := "msg_" + delegationMessageID("auto-goal-followup:"+parent.ID+":1:input")
+	child, err := s.taskSvc.GetTaskDetail(ctx, childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Scope key: vendor-payment.inv-1042", "Action category: payment", "Approved payment amount: Rp150000", "Approved payee/reference: PT Sumber Jaya INV-1042"} {
+		if !strings.Contains(child.Instructions, want) {
+			t.Fatalf("child instructions missing structured contract %q:\n%s", want, child.Instructions)
+		}
 	}
 }
 
@@ -552,6 +641,60 @@ func TestGoalFollowupDuplicateActiveScopeStops(t *testing.T) {
 		}
 		if got := goalRoomTaskCount(t, s, q.RoomID); got != 3 {
 			t.Fatalf("room tasks = %d, want origin + finished + follow-up", got)
+		}
+	})
+	t.Run("paraphrased active title blocks creation", func(t *testing.T) {
+		plan := goalPlanFixture()
+		s, q, parent := goalLineageSetup(t, plan)
+		ctx := context.Background()
+		dup := &task.Task{ID: "pre-existing-paraphrase", ProjectID: "default", SourceRoomID: q.RoomID, Title: "Re-check Tebar MCP search proof", Status: task.TaskStatusQueued, ExecutionCategory: task.ExecutionCategoryCode}
+		if err := s.taskSvc.Store().CreateTask(ctx, dup); err != nil {
+			t.Fatal(err)
+		}
+		text, err := s.attemptInboxAutoDelegation(ctx, q, parent, "Origin accepted")
+		if err != nil {
+			t.Fatalf("paraphrase duplicate stop returned error: %v (%s)", err, text)
+		}
+		if !strings.Contains(text, "pre-existing-paraphrase") || !strings.Contains(text, "no duplicate follow-up") {
+			t.Fatalf("paraphrased duplicate not stopped explicitly: %s", text)
+		}
+		if got := goalRoomTaskCount(t, s, q.RoomID); got != 2 {
+			t.Fatalf("paraphrased duplicate created a task: room tasks = %d, want origin + pre-existing", got)
+		}
+	})
+	t.Run("same scope key blocks despite different title", func(t *testing.T) {
+		plan := goalPlanFixture()
+		s, q, parent := goalLineageSetup(t, plan)
+		ctx := context.Background()
+		dup := &task.Task{ID: "pre-existing-scopekey", ProjectID: "default", SourceRoomID: q.RoomID, Title: "Tebar evidence board cleanup", Instructions: "Board cleanup.\nScope key: tebar-mcp.search-evidence\n", Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryCode}
+		if err := s.taskSvc.Store().CreateTask(ctx, dup); err != nil {
+			t.Fatal(err)
+		}
+		text, err := s.attemptInboxAutoDelegation(ctx, q, parent, "Origin accepted")
+		if err != nil {
+			t.Fatalf("scope-key duplicate stop returned error: %v (%s)", err, text)
+		}
+		if !strings.Contains(text, "pre-existing-scopekey") {
+			t.Fatalf("scope-key duplicate not stopped: %s", text)
+		}
+		if got := goalRoomTaskCount(t, s, q.RoomID); got != 2 {
+			t.Fatalf("scope-key duplicate created a task: room tasks = %d, want origin + pre-existing", got)
+		}
+	})
+	t.Run("different active scope does not block", func(t *testing.T) {
+		plan := goalPlanFixture()
+		s, q, parent := goalLineageSetup(t, plan)
+		ctx := context.Background()
+		other := &task.Task{ID: "active-other-scope", ProjectID: "default", SourceRoomID: q.RoomID, Title: "Tebar MCP distribution setup", Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryCode}
+		if err := s.taskSvc.Store().CreateTask(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		text := s.enqueueInboxAutoDelegation(ctx, q, parent, "Origin accepted")
+		if !strings.Contains(text, "Next follow-up: Verify Tebar MCP search evidence") {
+			t.Fatalf("different-scope active task blocked creation: %s", text)
+		}
+		if got := goalRoomTaskCount(t, s, q.RoomID); got != 3 {
+			t.Fatalf("room tasks = %d, want origin + other-scope + follow-up", got)
 		}
 	})
 }
