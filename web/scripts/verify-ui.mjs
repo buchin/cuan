@@ -10,6 +10,7 @@ import {
   selectVisualAreas,
   workflowCaptureNamesForAreas,
   VISUAL_AREAS,
+  VISUAL_RECEIPT_BUDGET,
 } from './ui-visual-areas.mjs'
 
 const COMPONENTS_BY_AREA = {
@@ -52,7 +53,7 @@ const selection = selectVisualAreas({
 const areas = selection.areas
 const mermaidCaptures = mermaidCaptureNamesForAreas(areas)
 const workflowCaptures = workflowCaptureNamesForAreas(areas)
-if (mermaidCaptures.length + workflowCaptures.length > 32) {
+if (mermaidCaptures.length + workflowCaptures.length > VISUAL_RECEIPT_BUDGET) {
   throw new Error(`Selected visual evidence exceeds the native receipt budget: ${areas.join(', ')}`)
 }
 
