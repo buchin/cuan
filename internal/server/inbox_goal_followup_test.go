@@ -504,6 +504,19 @@ func TestGoalFollowupAmbiguityClassification(t *testing.T) {
 		{"general-declared payment amount prose", inboxGoalFollowup{Title: "Transfer Rp150000 today", Description: "Release funds to the vendor today.", ActionCategory: "general"}, "payment"},
 		{"general-declared identity text", inboxGoalFollowup{Title: "Verify customer identity", Description: "Periksa identitas pelanggan dan dokumen diri.", ActionCategory: "general"}, "identity"},
 		{"general-declared product text", inboxGoalFollowup{Title: "Rename product", Description: "Rename the product to a shorter name.", ActionCategory: "general"}, "product"},
+		// Structural-role paraphrases declared general: sensitivity comes from
+		// the nominal/destination/value-object/document roles in the content,
+		// so novel wordings of the same sensitive work still stop.
+		{"general-declared payout paraphrase", inboxGoalFollowup{Title: "Process vendor payout", Description: "Handle the payout this week.", ActionCategory: "general"}, "payment"},
+		{"general-declared reimburse paraphrase", inboxGoalFollowup{Title: "Reimburse courier expenses", Description: "Reimburse the courier for the expenses.", ActionCategory: "general"}, "payment"},
+		{"general-declared Indonesian disburse paraphrase", inboxGoalFollowup{Title: "Cairkan dana vendor", Description: "Cairkan dana untuk vendor.", ActionCategory: "general"}, "payment"},
+		{"general-declared amount-to-account paraphrase", inboxGoalFollowup{Title: "Kirim Rp150000 ke rekening vendor", Description: "Kirimkan Rp150.000 ke rekening BCA vendor.", ActionCategory: "general"}, "payment"},
+		{"general-declared release-funds paraphrase", inboxGoalFollowup{Title: "Release funds to contractor", Description: "Release the funds to the contractor.", ActionCategory: "general"}, "payment"},
+		{"general-declared national ID paraphrase", inboxGoalFollowup{Title: "Collect national ID copies", Description: "Collect a copy of each customer's national ID.", ActionCategory: "general"}, "identity"},
+		{"general-declared upload ID paraphrase", inboxGoalFollowup{Title: "Upload customer ID scans", Description: "Upload a scan of each customer ID document.", ActionCategory: "general"}, "identity"},
+		{"ordinary send-report declared general", inboxGoalFollowup{Title: "Send weekly report to PM", Description: "Send the weekly progress report to the project manager.", ActionCategory: "general"}, ""},
+		{"payment structured amount mismatch vs content", inboxGoalFollowup{Title: "Pay vendor invoice", Description: "Pay Rp250000 to PT Sumber Jaya for invoice INV-1042.", ActionCategory: "payment", Amount: "Rp150000", PayeeRef: "PT Sumber Jaya INV-1042"}, "payment"},
+		{"identity structured ref mismatch vs content", inboxGoalFollowup{Title: "Verify customer identity 3273012345678902", Description: "Verify identity document 3273012345678902 for the customer.", ActionCategory: "identity", IdentityRef: "3273012345678901"}, "identity"},
 		{"general with payment fields", inboxGoalFollowup{Title: "Vendor step", Description: "Complete the vendor step.", ActionCategory: "general", Amount: "Rp150000", PayeeRef: "INV-1042"}, "payment"},
 		{"identity-declared payment content mismatch", inboxGoalFollowup{Title: "Pay vendor invoice", Description: "Pay the pending vendor invoice.", ActionCategory: "identity", IdentityRef: "3273012345678901"}, "payment"},
 		// Structured declaration with missing/invalid required fields stops.
@@ -548,6 +561,8 @@ func TestGoalFollowupAmbiguousStopsAndRecordsPOStop(t *testing.T) {
 		{"payment declared general Indonesian paraphrase", inboxGoalFollowup{Title: "Bayar tagihan vendor", Description: "Membayar tagihan vendor minggu ini.", CompletionCriteria: []string{"Tagihan lunas"}, ActionCategory: "general"}, "payment"},
 		{"identity", inboxGoalFollowup{Title: "Verify customer identity", Description: "Verify the customer's identity documents.", CompletionCriteria: []string{"Identity verified"}}, "identity"},
 		{"product", inboxGoalFollowup{Title: "Change product name", Description: "Rename the product to a shorter name.", CompletionCriteria: []string{"Product renamed"}}, "product"},
+		{"payout declared general", inboxGoalFollowup{Title: "Process vendor payout", Description: "Handle the payout this week.", CompletionCriteria: []string{"Payout recorded"}, ActionCategory: "general"}, "payment"},
+		{"national ID declared general", inboxGoalFollowup{Title: "Collect national ID copies", Description: "Collect a copy of each customer's national ID.", CompletionCriteria: []string{"ID copies collected"}, ActionCategory: "general"}, "identity"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			plan := goalPlanFixture()
@@ -674,7 +689,7 @@ func TestGoalFollowupDuplicateActiveScopeStops(t *testing.T) {
 		}
 	})
 	t.Run("synonym paraphrase of active legacy task blocks creation", func(t *testing.T) {
-		for _, title := range []string{"Tebar MCP lookup", "Periksa pencarian Tebar MCP", "Periksa hasil pencarian Tebar MCP"} {
+		for _, title := range []string{"Tebar MCP lookup", "Periksa pencarian Tebar MCP", "Periksa hasil pencarian Tebar MCP", "Tebar MCP retrieval verification", "Tebar MCP fetching check"} {
 			t.Run(title, func(t *testing.T) {
 				plan := goalPlanFixture()
 				plan.Mandate.Followups[0].Title = title
@@ -779,6 +794,9 @@ func TestGoalTitlesSameScopeSynonymParaphrases(t *testing.T) {
 		{"Verify Tebar MCP search evidence", "Periksa hasil pencarian Tebar MCP"},
 		{"Tebar MCP lookup", "Tebar MCP search"},
 		{"Re-check Tebar MCP search proof", "Verify Tebar MCP search evidence"},
+		{"Verify Tebar MCP search evidence", "Tebar MCP retrieval"},
+		{"Verify Tebar MCP search evidence", "Tebar MCP fetching check"},
+		{"Verify Tebar MCP search evidence", "Tebar MCP retrieval verification"},
 	}
 	for _, pair := range same {
 		if !goalTitlesSameScope(pair[0], pair[1]) {
@@ -789,6 +807,8 @@ func TestGoalTitlesSameScopeSynonymParaphrases(t *testing.T) {
 		{"Verify Tebar MCP search evidence", "Tebar MCP distribution setup"},
 		{"Verify Tebar MCP search evidence", "Tebar MCP distribution"},
 		{"Verify Tebar MCP search evidence", "Tebar work"},
+		{"Verify Tebar MCP search evidence", "Tebar MCP billing setup"},
+		{"Verify Tebar MCP search evidence", "Tebar MCP retrieval billing"},
 	}
 	for _, pair := range different {
 		if goalTitlesSameScope(pair[0], pair[1]) {

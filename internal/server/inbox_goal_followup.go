@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -539,6 +540,20 @@ var (
 	goalPaymentTextRe  = regexp.MustCompile(`(?i)\b(?:pay|paid|paying|payment|payments|payable|invoice|invoices|invoiced|transfer|transferred|wire|remit|remits|remitted|remittance|refund|refunded|charge|charges|charged|billing|settle|settles|settled|settlement|disburse|disbursed|disbursement)\b|\b(?:send|release|move|make)\s+(?:the\s+)?(?:money|funds|payment)\b|\boutstanding\s+(?:vendor\s+)?balance\b|\b(?:mem|di|ter)?bayar\b|\b(?:pembayaran|melunasi|pelunasan|penagihan|tagihan|lunasi)\b|\b(?:kirim|kirimkan|transfer)\s+(?:dana|uang)\b`)
 	goalIdentityTextRe = regexp.MustCompile(`(?i)\b(?:identity|identitas|passport|paspor|ktp|kyc)\b|\bdokumen\s+diri\b|\b(?:data\s+pribadi|personal\s+data|nomor\s+identitas)\b`)
 	goalProductTextRe  = regexp.MustCompile(`(?i)\b(?:change|changed|changing|rename|renamed|renaming|replace|replaced|switch|switching|rebrand|migrate|update|updated|ganti|mengubah|ubah|mengganti|merename|perbarui|memperbarui)\b[^.\n]{0,30}\b(?:product|produk)\b|\b(?:product|produk)\b[^.\n]{0,20}\b(?:change|changed|rename|renamed|baru|new)\b`)
+	// Structural role detectors. Sensitivity is decided by the roles present
+	// in the step's own content — a nominal amount, a payment destination
+	// (account/wallet/recipient), a transfer-of-value object, or an identity
+	// document/identifier — never by matching one paraphrased verb. The verb
+	// regex above is only one signal among these roles, so a novel wording
+	// ("cairkan dana", "payout", "reimburse", "upload your ID") still stops
+	// fail-closed while an ordinary "send the report" does not.
+	goalDestinationTextRe = regexp.MustCompile(`(?i)\b(?:rekening|accounts?|iban|beneficiary|penerima(?:\s+manfaat)?|recipients?|payee|e-?wallet|dompet\s+(?:digital|elektronik)|bank\s+account|account\s+number|nomor\s+rekening)\b|\b\S+@\S+\.\S+`)
+	goalTransferNounRe    = regexp.MustCompile(`(?i)\b(?:payouts?|disbursements?|reimbursements?|reimburs(?:e|ed|ing)|remittances?|refunds?|pencairan|penggantian\s+biaya)\b`)
+	goalValueNounRe       = regexp.MustCompile(`(?i)\b(?:money|funds?|cash|dana|uang|nominal|balances?|saldo|amounts?)\b`)
+	goalDirectionTextRe   = regexp.MustCompile(`(?i)\b(?:to|ke|kepada|for|untuk|vendor|supplier|contractor|employee|pelanggan|customers?|client|kurir|courier|pemilik|owner|home)\b`)
+	goalIdentityDocRe     = regexp.MustCompile(`(?i)\b(?:passports?|paspor|ktp|driving\s+licen[cs]e|identity\s+cards?|id\s+cards?|national\s+(?:id|identity|number|identifier)|identity\s+(?:documents?|number|card)|identity|identitas|dokumen\s+(?:diri|identitas)|kartu\s+(?:identitas|tanda\s+penduduk)|social\s+security(?:\s+number)?|ssn|nin|nik|tax\s+id|personal\s+data|data\s+pribadi|surat\s+izin\s+mengemudi)\b|\bid\s+(?:number|card|document)\b|\b(?:number|nomor)\s+(?:id|identitas|ktp|nik|passport|paspor)\b`)
+	goalIdentityRequestRe = regexp.MustCompile(`(?i)\b(?:request|requested|ask|asked|collect|collected|obtain|upload|submit|provide|send|copy|scan|kumpulkan|minta|meminta|unggah|serahkan|kirimkan|salin|lampirkan)\b[^.\n]{0,40}\b(?:id|dokumen|documents?|identitas|identity|kartu|cards?|paspor|passports?|ktp|berkas)\b|\b(?:id|dokumen|identitas|identity|kartu|paspor|ktp)\b[^.\n]{0,40}\b(?:request|requested|collect|upload|submit|provide|kumpulkan|minta|unggah|serahkan|salin)\b`)
+	goalLongDigitsRe      = regexp.MustCompile(`\b\d{12,19}\b`)
 )
 
 // normalizeGoalFollowupContract trims and validates the sparse structured
@@ -628,31 +643,75 @@ func goalValidProductRef(v string) bool {
 	return strings.ContainsAny(v, "-_") && !goalAmountTextRe.MatchString(v)
 }
 
-// goalSensitiveTextCategory classifies the step's own content (title,
-// description, completion criteria) into a sensitive category, or "" when no
-// sensitive indicator is present. It is a cross-check against the declared
-// action_category, never a clearance: structured specifics are still
-// required for a sensitive step, and a mismatch stops creation (see
-// goalContentCategoryMismatch).
-func goalSensitiveTextCategory(spec inboxGoalFollowup) string {
-	text := spec.Title + "\n" + spec.Description + "\n" + strings.Join(spec.CompletionCriteria, "\n")
-	switch {
-	case goalPaymentTextRe.MatchString(text):
-		return goalCategoryPayment
-	case goalIdentityTextRe.MatchString(text):
-		return goalCategoryIdentity
-	case goalProductTextRe.MatchString(text):
-		return goalCategoryProduct
-	default:
-		return ""
+// goalStepText is the step's own free-text content: title, description and
+// completion criteria. Structured fields are checked separately.
+func goalStepText(spec inboxGoalFollowup) string {
+	return spec.Title + "\n" + spec.Description + "\n" + strings.Join(spec.CompletionCriteria, "\n")
+}
+
+// goalTextAmountDigits returns the digit-only nominal amounts stated in the
+// step's free text ("Rp150,000" -> "150000"). Currency symbols and thousand
+// separators are removed so a structured amount can be compared structurally.
+func goalTextAmountDigits(spec inboxGoalFollowup) []string {
+	var out []string
+	for _, m := range goalAmountTextRe.FindAllString(goalStepText(spec), -1) {
+		digits := strings.Map(func(r rune) rune {
+			if r >= '0' && r <= '9' {
+				return r
+			}
+			return -1
+		}, m)
+		if digits != "" {
+			out = append(out, digits)
+		}
 	}
+	return out
+}
+
+func goalDigitsOnly(v string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, v)
+}
+
+// goalSensitiveCategories classifies the step's own content into every
+// sensitive category whose structural roles are present, independently per
+// category (a step can be both payment and identity content). Detection is
+// role-based: a nominal amount, a payment destination, a transfer-of-value
+// noun/object with a recipient or direction, or an identity document /
+// identifier / document request makes the category present in any wording.
+// It is a cross-check against the declared action_category, never a
+// clearance: structured specifics are still required for a sensitive step,
+// and a mismatch stops creation (see goalContentCategoryMismatch).
+func goalSensitiveCategories(spec inboxGoalFollowup) map[string]bool {
+	text := goalStepText(spec)
+	cats := map[string]bool{}
+	if goalAmountTextRe.MatchString(text) || goalDestinationTextRe.MatchString(text) ||
+		goalTransferNounRe.MatchString(text) || goalPaymentTextRe.MatchString(text) ||
+		(goalValueNounRe.MatchString(text) && goalDirectionTextRe.MatchString(text)) {
+		cats[goalCategoryPayment] = true
+	}
+	if goalIdentityTextRe.MatchString(text) || goalIdentityDocRe.MatchString(text) ||
+		goalIdentityRequestRe.MatchString(text) || goalLongDigitsRe.MatchString(text) {
+		cats[goalCategoryIdentity] = true
+	}
+	if goalProductTextRe.MatchString(text) {
+		cats[goalCategoryProduct] = true
+	}
+	return cats
 }
 
 // goalLegacyTextCategory only labels a stop for the PO message when a
 // follow-up carries no structured declaration at all. It never clears a step.
 func goalLegacyTextCategory(spec inboxGoalFollowup) string {
-	if cat := goalSensitiveTextCategory(spec); cat != "" {
-		return cat
+	cats := goalSensitiveCategories(spec)
+	for _, cat := range []string{goalCategoryIdentity, goalCategoryPayment, goalCategoryProduct} {
+		if cats[cat] {
+			return cat
+		}
 	}
 	return goalCategoryUnknown
 }
@@ -673,8 +732,11 @@ func goalContentCategoryMismatch(declared string, spec inboxGoalFollowup) (categ
 	if declared != goalCategoryProduct && strings.TrimSpace(spec.ProductRef) != "" {
 		return goalCategoryProduct, "follow-up declares " + declared + " but carries a product reference; a PO decision is required before Cuan creates it", true
 	}
-	if cat := goalSensitiveTextCategory(spec); cat != "" && cat != declared {
-		return cat, "follow-up declares " + declared + " but its content indicates " + cat + " work; a PO decision is required before Cuan creates it", true
+	cats := goalSensitiveCategories(spec)
+	for _, cat := range []string{goalCategoryPayment, goalCategoryIdentity, goalCategoryProduct} {
+		if cats[cat] && cat != declared {
+			return cat, "follow-up declares " + declared + " but its content indicates " + cat + " work; a PO decision is required before Cuan creates it", true
+		}
 	}
 	return "", "", false
 }
@@ -705,10 +767,39 @@ func goalFollowupAmbiguity(spec inboxGoalFollowup) (category, reason string, amb
 		if payee == "" || goalAmountOnlyValue(payee) || strings.EqualFold(payee, amount) {
 			return goalCategoryPayment, "follow-up declares payment without a payee/reference distinct from its amount; a PO decision is required before Cuan creates it", true
 		}
+		// The structured amount must match the nominal stated in the step's
+		// own content when one is stated; a different amount in prose is a
+		// different payment than the one in the approved mandate.
+		if textAmounts := goalTextAmountDigits(spec); len(textAmounts) > 0 {
+			structured := goalDigitsOnly(amount)
+			matched := false
+			for _, stated := range textAmounts {
+				if strings.TrimLeft(stated, "0") == strings.TrimLeft(structured, "0") && stated != "" {
+					matched = true
+				}
+			}
+			if !matched {
+				return goalCategoryPayment, "follow-up declares payment whose structured amount does not match the nominal stated in its content; a PO decision is required before Cuan creates it", true
+			}
+		}
 		return goalContentCategoryMismatch(goalCategoryPayment, spec)
 	case goalCategoryIdentity:
 		if !goalValidIdentityRef(spec.IdentityRef) {
 			return goalCategoryIdentity, "follow-up declares identity work without a concrete identity_ref document identifier; a PO decision is required before Cuan creates it", true
+		}
+		// Likewise, when the content states an identifier number, the
+		// structured identity_ref must be that stated identifier.
+		if stated := goalLongDigitsRe.FindAllString(goalStepText(spec), -1); len(stated) > 0 {
+			refDigits := goalDigitsOnly(spec.IdentityRef)
+			matched := false
+			for _, s := range stated {
+				if s == refDigits {
+					matched = true
+				}
+			}
+			if !matched {
+				return goalCategoryIdentity, "follow-up declares identity work whose structured identity_ref does not match the identifier stated in its content; a PO decision is required before Cuan creates it", true
+			}
 		}
 		return goalContentCategoryMismatch(goalCategoryIdentity, spec)
 	case goalCategoryProduct:
@@ -786,6 +877,78 @@ var goalScopeSynonyms = map[string]string{
 	"instalasi": "installation",
 }
 
+// goalStemToken is a light morphological stemmer (EN suffixes, ID
+// prefix/suffix pairs) so inflected forms of one concept — searching,
+// retrieves, pencarian, fetching — land on one token without listing every
+// inflection. It is deliberately conservative: short remainders keep the raw
+// token, and generic/synonym handling runs before stemming in the pipeline.
+func goalStemToken(w string) string {
+	if len(w) < 5 {
+		return w
+	}
+	stem := w
+	// Derivational normalization first: verify/verification/verifikasi share
+	// the root "verif"; validate/validation/validasi share "valid".
+	if strings.HasSuffix(stem, "ify") && len(stem) > 5 {
+		stem = stem[:len(stem)-1]
+	}
+	for _, suf := range []string{"ifikasi", "ication", "ification", "ation", "nya", "kan", "ing", "edly", "ed", "ies", "es", "an", "tion", "sion", "ment", "ness", "ate", "al", "ly", "i", "s"} {
+		if strings.HasSuffix(stem, suf) && len(stem)-len(suf) >= 3 {
+			stem = strings.TrimSuffix(stem, suf)
+			break
+		}
+	}
+	for _, pre := range []string{"meng", "peng", "mem", "pen", "ber", "ter", "pe", "me"} {
+		if strings.HasPrefix(stem, pre) && len(stem)-len(pre) >= 3 {
+			stem = strings.TrimPrefix(stem, pre)
+			break
+		}
+	}
+	if len(stem) < 3 {
+		return w
+	}
+	return stem
+}
+
+// goalTokenFamily classifies a canonical token into an action family by its
+// concept, not by an enumerated paraphrase: information-retrieval stems
+// (search/retriev/fetch/cari/telusur/temu/ambil...) form the search family,
+// distribution stems form theirs. Tokens outside every family are topic
+// tokens — they carry the scope identity. The family sets are stem-based, so
+// inflections are covered by the stemmer above rather than new list entries.
+var goalTokenFamilies = map[string]string{
+	"search": "search", "retriev": "search", "lookup": "search", "find": "search",
+	"locat": "search", "discover": "search", "query": "search", "queri": "search",
+	"fetch": "search", "brows": "search", "explor": "search", "cari": "search",
+	"telusur": "search", "temu": "search", "ambil": "search", "grab": "search", "seek": "search",
+	"distribut": "distribution", "distribution": "distribution", "deploy": "distribution",
+	"sebar": "distribution", "bagi": "distribution", "share": "distribution",
+}
+
+func goalTokenFamily(token string) string {
+	if fam, ok := goalTokenFamilies[token]; ok {
+		return fam
+	}
+	return goalTokenFamilies[goalStemToken(token)]
+}
+
+// goalScopeGenericStems holds the stemmed form of every generic scope token,
+// so derivational variants (verification, checked, validation) are recognized
+// as the same generic process verb as their base form (verify, check,
+// validate) after stemming.
+var goalScopeGenericStems = func() map[string]bool {
+	out := map[string]bool{}
+	for tok := range goalScopeGenericTokens {
+		out[tok] = true
+		out[goalStemToken(tok)] = true
+	}
+	return out
+}()
+
+func goalScopeTokenGeneric(w string) bool {
+	return goalScopeGenericTokens[w] || goalScopeGenericStems[goalStemToken(w)]
+}
+
 func goalDistinctiveTokens(title string) map[string]bool {
 	out := map[string]bool{}
 	for _, w := range strings.FieldsFunc(strings.ToLower(title), func(r rune) bool {
@@ -793,13 +956,95 @@ func goalDistinctiveTokens(title string) map[string]bool {
 	}) {
 		if canonical, ok := goalScopeSynonyms[w]; ok {
 			w = canonical
+		} else {
+			w = goalStemToken(w)
+			if canonical, ok := goalScopeSynonyms[w]; ok {
+				w = canonical
+			}
 		}
-		if len(w) < 2 || goalScopeGenericTokens[w] {
+		if len(w) < 2 || goalScopeTokenGeneric(w) {
 			continue
 		}
 		out[w] = true
 	}
 	return out
+}
+
+// goalTokenTrigramJaccard is a character-level similarity for cognate token
+// variants across languages (distribution/distribusi, konfigurasi/
+// configuration) that no stemmer equates.
+func goalTokenTrigramJaccard(a, b string) float64 {
+	grams := func(s string) map[string]bool {
+		runes := []rune(s)
+		out := map[string]bool{}
+		for i := 0; i+2 < len(runes); i++ {
+			out[string(runes[i:i+3])] = true
+		}
+		return out
+	}
+	ga, gb := grams(a), grams(b)
+	if len(ga) == 0 || len(gb) == 0 {
+		return 0
+	}
+	shared := 0
+	for g := range ga {
+		if gb[g] {
+			shared++
+		}
+	}
+	union := len(ga) + len(gb) - shared
+	if union == 0 {
+		return 0
+	}
+	return float64(shared) / float64(union)
+}
+
+// goalAlignTokens greedily aligns two token sets: exact matches first, then
+// fuzzy cognate matches (both tokens at least 5 runes, trigram Jaccard
+// >= 0.5). Deterministic order; returns matched counts per side (each match
+// pairs one token from each side).
+func goalAlignTokens(a, b map[string]bool) (matchedA, matchedB int) {
+	usedB := map[string]bool{}
+	for tok := range a {
+		if b[tok] {
+			usedB[tok] = true
+			matchedA++
+			matchedB++
+		}
+	}
+	keysA := make([]string, 0, len(a))
+	for tok := range a {
+		keysA = append(keysA, tok)
+	}
+	sort.Strings(keysA)
+	keysB := make([]string, 0, len(b))
+	for tok := range b {
+		keysB = append(keysB, tok)
+	}
+	sort.Strings(keysB)
+	for _, ta := range keysA {
+		if b[ta] {
+			continue
+		}
+		best, bestScore := "", 0.0
+		for _, tb := range keysB {
+			if usedB[tb] || b[ta] {
+				continue
+			}
+			if len([]rune(ta)) < 5 || len([]rune(tb)) < 5 {
+				continue
+			}
+			if score := goalTokenTrigramJaccard(ta, tb); score > bestScore {
+				best, bestScore = tb, score
+			}
+		}
+		if best != "" && bestScore >= 0.5 {
+			usedB[best] = true
+			matchedA++
+			matchedB++
+		}
+	}
+	return matchedA, matchedB
 }
 
 // goalTaskScopeTexts derives the scope-bearing texts of a pre-existing task:
@@ -823,11 +1068,16 @@ func goalTaskScopeTexts(title, summary, instructions string) []string {
 }
 
 // goalTitlesSameScope reports whether the follow-up title and a pre-existing
-// task title describe the same scope: identical normalized titles, identical
-// distinctive-token sets after synonym canonicalization, or distinctive
-// sets that mostly contain each other (at least two shared distinctive
-// tokens covering >=75% of the smaller set). A single shared topic word is
-// never enough.
+// task title describe the same scope. Scope decomposes into topic tokens
+// (what the work is about) and action-family tokens (the kind of process:
+// information retrieval, distribution, ...). Two titles share a scope when
+// their topic tokens match and their action families are compatible — so a
+// "retrieval" paraphrase of a "search" task is the same scope, while a
+// "distribution" task on the same topic is not — or when the aligned
+// distinctive sets mostly contain each other (at least two shared tokens
+// covering >=75% of the smaller set). A single shared topic word is never
+// enough, and different topics are never merged by the decomposition rule
+// because their topic tokens differ.
 func goalTitlesSameScope(wantTitle, otherTitle string) bool {
 	if normalizeGoalScopeTitle(wantTitle) == normalizeGoalScopeTitle(otherTitle) {
 		return true
@@ -836,18 +1086,51 @@ func goalTitlesSameScope(wantTitle, otherTitle string) bool {
 	if len(want) == 0 || len(other) == 0 {
 		return false
 	}
-	shared := 0
-	for tok := range want {
-		if other[tok] {
-			shared++
-		}
-	}
-	if shared == len(want) && shared == len(other) {
+	sharedA, sharedB := goalAlignTokens(want, other)
+	if sharedA == len(want) && sharedB == len(other) {
 		return true
+	}
+	topicOf := func(set map[string]bool) map[string]bool {
+		out := map[string]bool{}
+		for tok := range set {
+			if goalTokenFamily(tok) == "" {
+				out[tok] = true
+			}
+		}
+		return out
+	}
+	familiesOf := func(set map[string]bool) map[string]bool {
+		out := map[string]bool{}
+		for tok := range set {
+			if fam := goalTokenFamily(tok); fam != "" {
+				out[fam] = true
+			}
+		}
+		return out
+	}
+	wantTopics, otherTopics := topicOf(want), topicOf(other)
+	if len(wantTopics) > 0 && len(wantTopics) == len(otherTopics) {
+		topicMatchedA, topicMatchedB := goalAlignTokens(wantTopics, otherTopics)
+		if topicMatchedA == len(wantTopics) && topicMatchedB == len(otherTopics) {
+			wantFams, otherFams := familiesOf(want), familiesOf(other)
+			compatible := len(wantFams) == 0 || len(otherFams) == 0
+			for fam := range wantFams {
+				if otherFams[fam] {
+					compatible = true
+				}
+			}
+			if compatible {
+				return true
+			}
+		}
 	}
 	smaller := len(want)
 	if len(other) < smaller {
 		smaller = len(other)
+	}
+	shared := sharedA
+	if sharedB < shared {
+		shared = sharedB
 	}
 	return shared >= 2 && float64(shared)/float64(smaller) >= 0.75
 }
