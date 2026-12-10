@@ -2243,6 +2243,37 @@ func TestProactiveWatchdogInterruptedRefusalRecordsRecoveryAndContinues(t *testi
 	}
 }
 
+// A deferred launch candidate the launcher refused to start ("already has
+// an active attempt") persists as state=queued with a SafeError. Blocked
+// tasks are excluded from claim candidates, so the claimer never runs or
+// stops it, and every watchdog gate that treated queued as active parked
+// the task behind its own zombie candidate (production: a routine task
+// blocked for hours). Only a queued launch with no recorded refusal and a
+// live window still blocks new work.
+func TestLaunchStillActiveRejectsZombieQueuedCandidates(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name   string
+		launch *task.TaskLaunch
+		want   bool
+	}{
+		{name: "nil", launch: nil, want: false},
+		{name: "stopped", launch: &task.TaskLaunch{State: "stopped"}, want: false},
+		{name: "claimed", launch: &task.TaskLaunch{State: "claimed"}, want: true},
+		{name: "started", launch: &task.TaskLaunch{State: "started"}, want: true},
+		{name: "queued fresh", launch: &task.TaskLaunch{State: "queued", ExpiresAt: now.Add(time.Hour)}, want: true},
+		{name: "queued refused candidate", launch: &task.TaskLaunch{State: "queued", SafeError: "This task already has an active attempt.", ExpiresAt: now.Add(time.Hour)}, want: false},
+		{name: "queued expired", launch: &task.TaskLaunch{State: "queued", ExpiresAt: now.Add(-time.Hour)}, want: false},
+		{name: "queued zero expiry", launch: &task.TaskLaunch{State: "queued"}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := launchStillActive(tc.launch); got != tc.want {
+				t.Fatalf("launchStillActive(%+v) = %v, want %v", tc.launch, got, tc.want)
+			}
+		})
+	}
+}
+
 // A provider-limited attempt is recorded failed, not interrupted. Without
 // the branch condition covering it, no watchdog path retries it for
 // delegation-lineage tasks: the owner-launched pass skips them assuming the

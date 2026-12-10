@@ -123,7 +123,7 @@ func (s *Server) resumeOwnerLaunchedTask(ctx context.Context, d *task.TaskDetail
 		s.recordWatchdogDiagnostic(ctx, d.ID, d.LatestAttempt.ID, "resume_provenance_mismatch")
 		return false
 	}
-	if launch.State == "queued" || launch.State == "claimed" || launch.State == "started" {
+	if launchStillActive(launch) {
 		s.recordWatchdogDiagnostic(ctx, d.ID, d.LatestAttempt.ID, "resume_launch_active:"+launch.State)
 		return false
 	}

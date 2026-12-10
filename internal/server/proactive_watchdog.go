@@ -26,6 +26,28 @@ var (
 	watchdogTaskCooldown = make(map[string]time.Time)
 )
 
+// launchStillActive reports whether a launch genuinely blocks new work.
+// A queued launch carrying a SafeError is a deferred candidate the launcher
+// already refused to start (for example "already has an active attempt");
+// the claimer will never run it for a blocked task (blocked tasks are
+// excluded from claim candidates), yet treating it as active parked the
+// task forever behind every watchdog gate (production: a routine task
+// blocked for hours behind its own stale queued candidate). An expired
+// queued launch is likewise dead: the claimer requires expires_at > now.
+func launchStillActive(l *task.TaskLaunch) bool {
+	if l == nil {
+		return false
+	}
+	switch l.State {
+	case "claimed", "started":
+		return true
+	case "queued":
+		return l.SafeError == "" && l.ExpiresAt.After(time.Now())
+	default:
+		return false
+	}
+}
+
 // watchdogDiagnosticActivity records why the watchdog skipped or refused a
 // task. The per-task loop historically continued silently at several gates
 // (missing attempt map entry, request lookup failure, unresolved root
@@ -279,7 +301,7 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 			s.recordWatchdogDiagnostic(ctx, item.ID, latest.ID, "owner_launched_launch_missing")
 			continue
 		}
-		if launch.State == "queued" || launch.State == "claimed" || launch.State == "started" {
+		if launchStillActive(launch) {
 			s.recordWatchdogDiagnostic(ctx, item.ID, latest.ID, "active_launch:"+launch.State)
 			continue
 		}
@@ -363,7 +385,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 
 		// Check if there is an active launch in progress
 		if launch, e := s.taskSvc.LatestLaunch(ctx, t.ID); e == nil && launch != nil {
-			if launch.State == "queued" || launch.State == "claimed" || launch.State == "started" {
+			if launchStillActive(launch) {
 				s.recordWatchdogDiagnostic(ctx, t.ID, latest.ID, "active_launch:"+launch.State)
 				continue
 			}
@@ -667,7 +689,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				detail.ID, attemptCount+1, notice, latestAssessment.Revision)
 
 			launched := false
-			if launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(detail.ID, launchID)); err == nil && launch != nil && (launch.State == "queued" || launch.State == "claimed" || launch.State == "started") {
+			if launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(detail.ID, launchID)); err == nil && launchStillActive(launch) {
 				launched = true
 				watchdogAlertMu.Lock()
 				delete(watchdogTaskCooldown, detail.ID)
