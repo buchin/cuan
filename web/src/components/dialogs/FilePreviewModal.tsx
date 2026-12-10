@@ -30,6 +30,8 @@ import {
   FileQuestion,
   ZoomIn,
   ZoomOut,
+  ChevronLeft,
+  ChevronRight,
   RefreshCw,
   Table as TableIcon,
 } from 'lucide-react'
@@ -688,12 +690,18 @@ export function FilePreviewModal({
   attachment,
   onClose,
   onDownload,
+  galleryItems,
+  galleryIndex,
+  onGalleryNavigate,
 }: {
   internal?: boolean
   open: boolean
   attachment: Attachment
   onClose: () => void
   onDownload?: () => void
+  galleryItems?: Attachment[]
+  galleryIndex?: number
+  onGalleryNavigate?: (index: number) => void
 }) {
   const { t } = useLanguage()
   const dialogRef = useRef<HTMLDialogElement>(null)
@@ -727,32 +735,84 @@ export function FilePreviewModal({
   // Types that support toggling between visual preview and source code
   const hasToggle = isHtml || isMd || isSvg || isJson || isCsv || isDiff
 
-  const fetchContent = async () => {
+  // Gallery navigation is opt-in: only a caller that hands over the sibling
+  // images of one message (AttachmentGallery) enables it. Single-file callers
+  // (AttachmentFile, TaskTerminal) omit these props and keep the original
+  // behaviour. Every gallery item is navigable — raster images and SVG alike
+  // — so a mixed gallery never strands the user on an SVG; non-image previews
+  // (HTML/CSV/JSON/Markdown/documents) are never gallery items. The modal
+  // itself filters the hand-over to navigable images so the counter, keys
+  // and swipe always agree with the rendered list.
+  const navigableGalleryItems = (galleryItems ?? []).filter((item) =>
+    isImageFile(item.name, item.type),
+  )
+  const galleryTotal = navigableGalleryItems.length
+  const isGalleryNavEnabled =
+    isImg && galleryTotal > 1 && Boolean(onGalleryNavigate)
+  const foundGalleryIndex = navigableGalleryItems.findIndex(
+    (item) => item.id === attachment.id,
+  )
+  const clampedGalleryIndex =
+    galleryIndex != null
+      ? Math.min(Math.max(galleryIndex, 0), galleryTotal - 1)
+      : -1
+  // The parent's index is authoritative when it still points at the active
+  // attachment (it stays correct even for duplicate ids); otherwise fall
+  // back to locating the attachment in the navigable list.
+  const activeGalleryIndex = isGalleryNavEnabled
+    ? clampedGalleryIndex >= 0 &&
+      navigableGalleryItems[clampedGalleryIndex]?.id === attachment.id
+      ? clampedGalleryIndex
+      : foundGalleryIndex >= 0
+        ? foundGalleryIndex
+        : Math.max(clampedGalleryIndex, 0)
+    : 0
+  const goToGalleryIndex = (index: number) => {
+    if (!isGalleryNavEnabled || !onGalleryNavigate) return
+    const next = Math.min(Math.max(index, 0), galleryTotal - 1)
+    if (next !== activeGalleryIndex) onGalleryNavigate(next)
+  }
+  const showPreviousImage = () => goToGalleryIndex(activeGalleryIndex - 1)
+  const showNextImage = () => goToGalleryIndex(activeGalleryIndex + 1)
+
+  const touchStartRef = useRef<{ x: number; y: number; id: number } | null>(null)
+  const swipedRef = useRef(false)
+
+  const fetchContent = async (
+    target: Attachment = attachment,
+    isCurrent?: () => boolean,
+  ) => {
+    const targetIsImg = isImageFile(target.name, target.type)
+    const targetIsSvg = isSvgFile(target.name, target.type)
+    const stale = () => Boolean(isCurrent && !isCurrent())
     setLoading(true)
     setError('')
     try {
-      const targetUrl = resolveAttachmentUrl(attachment)
+      const targetUrl = resolveAttachmentUrl(target)
       const sep = targetUrl.includes('?') ? '&' : '?'
       const previewUrl = `${targetUrl}${sep}preview=1`
       const res = await fetch(previewUrl, {
         headers: { Authorization: 'Bearer ' + getAuthToken() },
       })
+      if (stale()) return
       if (!res.ok) {
         throw new Error(
           t('Could not load file preview.') + ` (Status: ${res.status})`,
         )
       }
 
-      if (isImg && !isSvg) {
+      if (targetIsImg && !targetIsSvg) {
         const blob = await res.blob()
+        if (stale()) return
         if (imageBlobUrl.current) URL.revokeObjectURL(imageBlobUrl.current)
         const url = URL.createObjectURL(blob)
         imageBlobUrl.current = url
         setImageUrl(url)
       } else {
         const text = await res.text()
+        if (stale()) return
         setContent(text)
-        if (isSvg) {
+        if (targetIsSvg) {
           try {
             const blob = new Blob([text], { type: 'image/svg+xml' })
             if (imageBlobUrl.current) URL.revokeObjectURL(imageBlobUrl.current)
@@ -765,43 +825,84 @@ export function FilePreviewModal({
         }
       }
     } catch (e) {
+      if (stale()) return
       setError(
         e instanceof Error
           ? e.message
           : t('File unavailable. Try downloading again.'),
       )
     } finally {
-      setLoading(false)
+      if (!stale()) setLoading(false)
     }
   }
 
+  // Dialog lifecycle (showModal/focus restore) intentionally depends only on
+  // `open`, so gallery navigation — which swaps `attachment` while open —
+  // never closes/reopens the dialog or steals focus back to the page behind it.
   useEffect(() => {
     if (!open) return
+    const prevActive = document.activeElement as HTMLElement | null
+    const dialog = dialogRef.current
+    if (dialog && !dialog.open) dialog.showModal()
+
+    return () => {
+      if (dialog?.open) dialog.close()
+      if (prevActive?.isConnected) prevActive.focus()
+      clearTimeout(copyTimer.current)
+    }
+  }, [open])
+
+  // Per-file state: every (re)target — first open or gallery navigation —
+  // resets zoom, dimensions and previous loading/error content, then fetches
+  // the active file. The cancellation guard drops late responses from a
+  // previously shown image so stale content can never overwrite the new one.
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
     setContent('')
     setImageUrl('')
     setError('')
     setZoomLevel(1)
     setImgDimensions(null)
     setViewMode('preview')
+    swipedRef.current = false
+    touchStartRef.current = null
 
     if (isSupportedPreview) {
-      void fetchContent()
+      void fetchContent(attachment, () => !cancelled)
     }
 
-    const prevActive = document.activeElement as HTMLElement | null
-    const dialog = dialogRef.current
-    dialog?.showModal()
-
     return () => {
-      dialog?.close()
-      if (prevActive?.isConnected) prevActive.focus()
-      clearTimeout(copyTimer.current)
+      cancelled = true
       if (imageBlobUrl.current) {
         URL.revokeObjectURL(imageBlobUrl.current)
         imageBlobUrl.current = ''
       }
     }
-  }, [open, attachment.id, attachment.url])
+    // fetchContent intentionally reads the attachment captured for this target.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, attachment.id, attachment.url, attachment.name, attachment.type])
+
+  // Fallback keyboard navigation for when focus sits outside the dialog
+  // chrome (e.g. after clicking the image itself): while a gallery preview
+  // is open, arrow keys still move between images. Events originating
+  // inside the dialog are handled — and stopped — by its onKeyDown above,
+  // so this listener never double-navigates.
+  useEffect(() => {
+    if (!open || !isGalleryNavEnabled) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      const target = event.target as HTMLElement | null
+      if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return
+      event.preventDefault()
+      const nextIndex =
+        event.key === 'ArrowLeft' ? activeGalleryIndex - 1 : activeGalleryIndex + 1
+      const clamped = Math.min(Math.max(nextIndex, 0), galleryTotal - 1)
+      if (clamped !== activeGalleryIndex) onGalleryNavigate?.(clamped)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, isGalleryNavEnabled, activeGalleryIndex, galleryTotal, onGalleryNavigate])
 
   const handleDownload = () => {
     if (onDownload) {
@@ -910,12 +1011,130 @@ export function FilePreviewModal({
       ? t('Source Code')
       : t('Raw')
 
+  // Shared gallery touch handling for every stage (raster, SVG, raw SVG):
+  // a horizontal swipe changes image only at Fit zoom in the visual view;
+  // when zoomed in the gesture belongs to panning, and in the raw source
+  // view it belongs to scrolling the code.
+  const handleGalleryTouchStart = (e: React.TouchEvent) => {
+    if (!isGalleryNavEnabled || zoomLevel !== 1 || (isSvg && viewMode === 'raw')) {
+      touchStartRef.current = null
+      return
+    }
+    const touch = e.changedTouches[0]
+    touchStartRef.current = touch
+      ? { x: touch.clientX, y: touch.clientY, id: touch.identifier }
+      : null
+  }
+  const handleGalleryTouchEnd = (e: React.TouchEvent) => {
+    const start = touchStartRef.current
+    touchStartRef.current = null
+    if (
+      !start ||
+      !isGalleryNavEnabled ||
+      zoomLevel !== 1 ||
+      (isSvg && viewMode === 'raw')
+    )
+      return
+    const touch = e.changedTouches[0]
+    if (!touch || touch.identifier !== start.id) return
+    const dx = touch.clientX - start.x
+    const dy = touch.clientY - start.y
+    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      swipedRef.current = true
+      if (dx < 0) showNextImage()
+      else showPreviousImage()
+    }
+  }
+
+  // Prev/next chrome + counter, rendered inside every gallery stage
+  // (including loading and error states) so touch navigation never
+  // disappears while an image is loading or failed to load.
+  const galleryControls = isGalleryNavEnabled ? (
+    <>
+      <button
+        type="button"
+        data-testid="gallery-prev"
+        onClick={showPreviousImage}
+        aria-label={t('Previous image')}
+        aria-disabled={activeGalleryIndex <= 0}
+        title={t('Previous image')}
+        className={`absolute left-1 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border/50 bg-card/90 text-foreground shadow-sm backdrop-blur transition-opacity hover:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+          activeGalleryIndex <= 0 ? 'opacity-40' : ''
+        }`}
+      >
+        <ChevronLeft className="h-5 w-5" />
+      </button>
+      <button
+        type="button"
+        data-testid="gallery-next"
+        onClick={showNextImage}
+        aria-label={t('Next image')}
+        aria-disabled={activeGalleryIndex >= galleryTotal - 1}
+        title={t('Next image')}
+        className={`absolute right-1 top-1/2 z-20 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border/50 bg-card/90 text-foreground shadow-sm backdrop-blur transition-opacity hover:bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+          activeGalleryIndex >= galleryTotal - 1 ? 'opacity-40' : ''
+        }`}
+      >
+        <ChevronRight className="h-5 w-5" />
+      </button>
+      <div
+        data-testid="gallery-counter"
+        role="status"
+        aria-live="polite"
+        aria-label={`${activeGalleryIndex + 1} / ${galleryTotal}`}
+        className="absolute bottom-2 left-1/2 z-20 -translate-x-1/2 rounded-full border border-border/40 bg-background/80 px-3 py-1 text-xs font-medium tabular-nums text-foreground backdrop-blur"
+      >
+        {activeGalleryIndex + 1} / {galleryTotal}
+      </div>
+    </>
+  ) : null
+
+  const errorPreview = (
+    <div
+      role="alert"
+      className="flex h-64 w-full flex-col items-center justify-center gap-3 rounded-lg border border-destructive/20 bg-destructive/5 px-16 py-6 text-center text-sm sm:px-6"
+    >
+      <AlertCircle className="h-8 w-8 text-destructive" />
+      <p className="font-medium text-destructive">{error}</p>
+      <div className="flex gap-2">
+        <button
+          type="button"
+          onClick={() => void fetchContent()}
+          className="action-secondary inline-flex items-center gap-1.5 text-xs"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          <span>Retry</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleDownload}
+          className="action-primary inline-flex items-center gap-1.5 text-xs"
+        >
+          <Download className="h-3.5 w-3.5" />
+          <span>{t('Download')}</span>
+        </button>
+      </div>
+    </div>
+  )
+
   return (
     <dialog
       ref={dialogRef}
       aria-labelledby={headingId}
       onKeyDown={(e) => {
         e.stopPropagation()
+        if (
+          isGalleryNavEnabled &&
+          (e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+          !(e.target as HTMLElement | null)?.closest?.(
+            'input, textarea, select, [contenteditable="true"]',
+          )
+        ) {
+          e.preventDefault()
+          if (e.key === 'ArrowLeft') showPreviousImage()
+          else showNextImage()
+          return
+        }
         trapDialogFocus(e)
       }}
       onCancel={(e) => {
@@ -1045,7 +1264,7 @@ export function FilePreviewModal({
 
         {/* Content Area */}
         <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
-          {loading && (
+          {loading && !(isImg && !isSvg) && !isGalleryNavEnabled && (
             <div
               role="status"
               className="flex h-64 flex-col items-center justify-center gap-3 text-sm text-muted-foreground"
@@ -1055,33 +1274,9 @@ export function FilePreviewModal({
             </div>
           )}
 
-          {error && (
-            <div
-              role="alert"
-              className="flex h-64 flex-col items-center justify-center gap-3 rounded-lg border border-destructive/20 bg-destructive/5 p-6 text-center text-sm"
-            >
-              <AlertCircle className="h-8 w-8 text-destructive" />
-              <p className="font-medium text-destructive">{error}</p>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => void fetchContent()}
-                  className="action-secondary inline-flex items-center gap-1.5 text-xs"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  <span>Retry</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownload}
-                  className="action-primary inline-flex items-center gap-1.5 text-xs"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>{t('Download')}</span>
-                </button>
-              </div>
-            </div>
-          )}
+          {/* In a gallery the error box renders inside the image stage so
+              prev/next, counter and swipe stay mounted and tappable. */}
+          {error && !isGalleryNavEnabled && errorPreview}
 
           {/* Unsupported binary format fallback */}
           {!isSupportedPreview && !loading && !error && (
@@ -1108,7 +1303,12 @@ export function FilePreviewModal({
             </div>
           )}
 
-          {!loading && !error && isSupportedPreview && (
+          {/* The image stage stays mounted while the next gallery image
+              loads or fails, so its controls, counter and keyboard focus
+              persist across navigation instead of flashing away. */}
+          {(!loading || (isImg && !isSvg) || isGalleryNavEnabled) &&
+            (!error || isGalleryNavEnabled) &&
+            isSupportedPreview && (
             <>
               {/* 1. HTML Visual Preview (Sandboxed iframe) */}
               {isHtml && viewMode === 'preview' && (
@@ -1117,9 +1317,20 @@ export function FilePreviewModal({
 
               {/* 2. Image Lightbox Preview */}
               {isImg && !isSvg && (
-                <div className="flex flex-col items-center justify-center min-h-[300px] w-full">
-                  <div className="flex flex-col items-center justify-center min-h-[300px] w-full overflow-auto">
-                    {imageUrl ? (
+                <div
+                  data-testid="gallery-image-stage"
+                  className="relative flex flex-col items-center justify-center min-h-[300px] w-full"
+                  onTouchStart={handleGalleryTouchStart}
+                  onTouchEnd={handleGalleryTouchEnd}
+                >
+                  <div
+                    className={`flex flex-col items-center justify-center min-h-[300px] w-full overflow-auto ${
+                      isGalleryNavEnabled && zoomLevel === 1 ? 'touch-pan-y' : ''
+                    }`}
+                  >
+                    {error ? (
+                      errorPreview
+                    ) : imageUrl ? (
                       <img
                         src={imageUrl}
                         alt={attachment.name}
@@ -1137,7 +1348,13 @@ export function FilePreviewModal({
                             ? 'cursor-zoom-out'
                             : 'max-h-[65dvh] w-auto cursor-zoom-in'
                         }`}
-                        onClick={() => setZoomLevel((z) => (z === 1 ? 1.5 : 1))}
+                        onClick={() => {
+                          if (swipedRef.current) {
+                            swipedRef.current = false
+                            return
+                          }
+                          setZoomLevel((z) => (z === 1 ? 1.5 : 1))
+                        }}
                       />
                     ) : (
                       <div className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -1146,21 +1363,38 @@ export function FilePreviewModal({
                       </div>
                     )}
                   </div>
-
-
+                  {galleryControls}
                 </div>
               )}
 
-              {/* 3. SVG Visual Preview */}
+              {/* 3. SVG Visual Preview — a gallery item like any raster
+                  image: same stage, swipe handling and prev/next chrome. */}
               {isSvg && viewMode === 'preview' && (
-                <div className="flex flex-col items-center justify-center min-h-[300px] w-full">
+                <div
+                  data-testid="gallery-image-stage"
+                  className={`relative flex flex-col items-center justify-center min-h-[300px] w-full ${
+                    isGalleryNavEnabled && zoomLevel === 1 ? 'touch-pan-y' : ''
+                  } ${isGalleryNavEnabled ? 'pb-12' : ''}`}
+                  onTouchStart={handleGalleryTouchStart}
+                  onTouchEnd={handleGalleryTouchEnd}
+                >
+                  {error ? (
+                    errorPreview
+                  ) : (
+                    <>
                   <SvgVisualView
                     content={content}
                     imageUrl={imageUrl}
                     title={attachment.name}
                     zoomScale={zoomLevel}
                     onDimensions={setImgDimensions}
-                    onToggleZoom={() => setZoomLevel((z) => (z === 1 ? 1.5 : 1))}
+                    onToggleZoom={() => {
+                      if (swipedRef.current) {
+                        swipedRef.current = false
+                        return
+                      }
+                      setZoomLevel((z) => (z === 1 ? 1.5 : 1))
+                    }}
                   />
                   <div className="flex items-center justify-center gap-2 mt-3 p-1.5 rounded-lg border border-border bg-card/80 text-xs">
                     <button
@@ -1208,6 +1442,9 @@ export function FilePreviewModal({
                       <span>{t('Download')}</span>
                     </button>
                   </div>
+                    </>
+                  )}
+                  {galleryControls}
                 </div>
               )}
 
@@ -1377,7 +1614,18 @@ export function FilePreviewModal({
               {/* 8. Code / Source Code / Raw Viewer with Line Numbers */}
               {((hasToggle && viewMode === 'raw') ||
                 (!hasToggle && !isImg)) && (
-                <div className="space-y-2">
+                <div
+                  data-testid={
+                    isGalleryNavEnabled ? 'gallery-image-stage' : undefined
+                  }
+                  className={isGalleryNavEnabled ? 'relative space-y-2 pb-12' : 'space-y-2'}
+                  onTouchStart={handleGalleryTouchStart}
+                  onTouchEnd={handleGalleryTouchEnd}
+                >
+                  {error && isGalleryNavEnabled ? (
+                    errorPreview
+                  ) : (
+                    <>
                   <div className="flex items-center justify-between text-xs text-muted-foreground">
                     <span className="font-mono">
                       {isHtml
@@ -1431,6 +1679,9 @@ export function FilePreviewModal({
                                 : 'text'
                     }
                   />
+                    </>
+                  )}
+                  {galleryControls}
                 </div>
               )}
             </>
