@@ -55,8 +55,11 @@ func TestContactListCompactEnvelopePreservesContentSearchAndCounts(t *testing.T)
 	if err := json.Unmarshal(search.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if len(response.Contacts) != 1 || response.Contacts[0].LastMessage != content || response.Contacts[0].UnreadCount != 1 {
-		t.Fatal("full preview/search/unread semantics lost")
+	// Search runs over the full stored content, while the list preview stays a
+	// compact 180-rune attachment preview (payload optimization). The match
+	// itself is proven by the snippet/message id, not by an untruncated preview.
+	if len(response.Contacts) != 1 || response.Contacts[0].LastMessage != attachmentPreview(content) || response.Contacts[0].UnreadCount != 1 || !strings.Contains(response.Contacts[0].SearchSnippet, "UniqueTailNeedle") || response.Contacts[0].SearchMessageID == "" {
+		t.Fatal("full content search/unread semantics lost")
 	}
 	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, room)
 	if err != nil || len(messages) != 1 || messages[0].Content != content {
@@ -191,3 +194,79 @@ func TestResolvedConversationZeroesUnreadCount(t *testing.T) {
 	}
 }
 
+// The coordinator must find a done room by its subject/content without the PO
+// supplying a room ID or link, including when the matching message is older
+// than the five-message preview window.
+func TestContactListSearchFindsOlderMessageWithDoneStatusAndRelatedTask(t *testing.T) {
+	s, _, call, _ := inboxFixture(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	room := db.GenerateUUID()
+	resolvedAt := now.Add(30 * time.Second)
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+		ID: room, ProjectID: "default", Title: "Tebar MCP distribution follow-up",
+		Topic: "agent-topic:agent_lifecycle", ResolvedAt: &resolvedAt, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	needleMessageID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
+		ID: needleMessageID, RoomID: room, AuthorType: "user", AuthorID: "owner_1",
+		Content: "Selesaikan integrasi Tebar MCP dan laporkan hasilnya.", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 6; i++ {
+		at := now.Add(time.Duration(i) * time.Second)
+		if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
+			ID: db.GenerateUUID(), RoomID: room, AuthorType: "agent", AuthorID: "agent_lifecycle",
+			Content: "Pembaruan lanjutan tanpa kata kunci pencarian.", CreatedAt: at, UpdatedAt: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	taskID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateTask(ctx, &db.ProjectTask{
+		ID: taskID, ProjectID: "default", RoomID: &room, Title: "Integrasikan Tebar MCP",
+		Status: "done", Priority: "normal", CreatedAt: now, UpdatedAt: now.Add(20 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(path string) []ChatContact {
+		t.Helper()
+		w := call("GET", path, "")
+		if w.Code != 200 {
+			t.Fatalf("GET %s failed: %d %s", path, w.Code, w.Body.String())
+		}
+		var response struct {
+			Contacts []ChatContact `json:"contacts"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Contacts
+	}
+
+	doneHits := get("/api/v1/chat/contacts?view=list&q=Tebar+MCP&status=done")
+	if len(doneHits) != 1 {
+		t.Fatalf("expected the done Tebar room exactly once, got %+v", doneHits)
+	}
+	hit := doneHits[0]
+	if hit.ConversationID != room || hit.WorkflowStatus != "done" || !strings.Contains(hit.SearchSnippet, "Tebar MCP") || hit.SearchMessageID != needleMessageID {
+		t.Fatalf("done search hit lost room/status/snippet/message: %+v", hit)
+	}
+	if len(hit.RelatedTasks) != 1 || hit.RelatedTasks[0].ID != taskID || hit.RelatedTasks[0].Title != "Integrasikan Tebar MCP" || hit.RelatedTasks[0].Status != "done" || hit.RelatedTasks[0].SourceRoomID != room {
+		t.Fatalf("done search hit missing related task: %+v", hit.RelatedTasks)
+	}
+
+	if hits := get("/api/v1/chat/contacts?view=list&q=Tebar+MCP&status=working"); len(hits) != 0 {
+		t.Fatalf("done room leaked into working filter: %+v", hits)
+	}
+	if hits := get("/api/v1/chat/contacts?view=list&q=Tebar+MCP&status=all"); len(hits) != 1 {
+		t.Fatalf("status=all should include the done room: %+v", hits)
+	}
+	if hits := get("/api/v1/chat/contacts?view=list&q=needle-yang-tidak-ada&status=done"); len(hits) != 0 {
+		t.Fatalf("no-match search must honestly return zero hits: %+v", hits)
+	}
+}

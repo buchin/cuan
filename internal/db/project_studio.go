@@ -357,6 +357,7 @@ type ProjectStudioRepository interface {
 	ListMessagesByRoomID(ctx context.Context, roomID string) ([]ProjectMessage, error)
 	ListAllMessages(ctx context.Context) (map[string][]ProjectMessage, error)
 	ListRecentMessages(ctx context.Context, limitPerRoom int) (map[string][]ProjectMessage, error)
+	SearchMessagesByContent(ctx context.Context, query string, limit int) ([]ProjectMessage, error)
 	UpdateMessage(ctx context.Context, msg *ProjectMessage) error
 	DeleteMessage(ctx context.Context, id string) error
 
@@ -845,6 +846,41 @@ func (r *SQLProjectStudioRepository) ListRecentMessages(ctx context.Context, lim
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate project messages: %w", err)
+	}
+	return list, nil
+}
+
+// SearchMessagesByContent returns newest-first messages whose content contains
+// the query (case-insensitive substring, no pattern interpretation), capped at limit.
+func (r *SQLProjectStudioRepository) SearchMessagesByContent(ctx context.Context, query string, limit int) ([]ProjectMessage, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []ProjectMessage{}, nil
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
+		FROM project_messages
+		WHERE strpos(lower(content), lower($1)) > 0
+		ORDER BY created_at DESC, id DESC
+		LIMIT $2
+	`, query, limit)
+	if err != nil {
+		return nil, fmt.Errorf("search project messages: %w", err)
+	}
+	defer rows.Close()
+	list := []ProjectMessage{}
+	for rows.Next() {
+		var msg ProjectMessage
+		if err := rows.Scan(&msg.ID, &msg.RoomID, &msg.AuthorType, &msg.AuthorID, &msg.AuthorName, &msg.ActorType, &msg.ActorHandle, &msg.SourceTaskID, &msg.Content, &msg.ReplyToID, &msg.CreatedAt, &msg.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan searched project message: %w", err)
+		}
+		list = append(list, msg)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate searched project messages: %w", err)
 	}
 	return list, nil
 }
@@ -1811,6 +1847,36 @@ func (m *MemoryProjectStudioRepository) ListRecentMessages(ctx context.Context, 
 		}
 	}
 	return result, nil
+}
+
+// SearchMessagesByContent returns newest-first messages containing the query.
+func (m *MemoryProjectStudioRepository) SearchMessagesByContent(ctx context.Context, query string, limit int) ([]ProjectMessage, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []ProjectMessage{}, nil
+	}
+	if limit <= 0 {
+		limit = 100
+	}
+	needle := strings.ToLower(query)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	list := []ProjectMessage{}
+	for _, msg := range m.messages {
+		if strings.Contains(strings.ToLower(msg.Content), needle) {
+			list = append(list, *cloneMessage(msg))
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].CreatedAt.Equal(list[j].CreatedAt) {
+			return list[i].ID > list[j].ID
+		}
+		return list[i].CreatedAt.After(list[j].CreatedAt)
+	})
+	if len(list) > limit {
+		list = list[:limit]
+	}
+	return list, nil
 }
 
 // UpdateMessage updates a message's content in memory.
