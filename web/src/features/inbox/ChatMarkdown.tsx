@@ -17,8 +17,6 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
 import { MermaidDiagram } from '../../components/ui/MermaidDiagram'
-import { MermaidBlock } from '../../components/ui/MermaidBlock'
-export { MermaidBlock }
 import { TaskCard } from './TaskCard'
 import { RoomCard } from './RoomCard'
 import { ChatTechnicalDetails, parseChatTechnicalDetails } from './ChatTechnicalDetails'
@@ -109,7 +107,6 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   const isMermaid = lang === 'mermaid' || lang === 'flowchart'
   if (isMermaid) {
     // Render MermaidDiagram with shared lazy SVG previews.
-    // MermaidBlock reference: <MermaidBlock code={text} />
     return <MermaidDiagram code={text} />
   }
   return (

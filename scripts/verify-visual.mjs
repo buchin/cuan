@@ -21,6 +21,16 @@ if (!cssFile) {
   throw new Error('Compiled CSS not found in dist/assets')
 }
 
+// The single Mermaid distribution is the npm ESM asset emitted by
+// web/mermaid-assets.ts under a versioned assets/mermaid-<version>/ directory.
+// Run `npm run build --prefix web` first; there is no vendor copy anymore.
+const mermaidAssetDir = fs.readdirSync(assetsDir, { withFileTypes: true })
+  .find(entry => entry.isDirectory() && entry.name.startsWith('mermaid-'))?.name
+if (!mermaidAssetDir || !fs.existsSync(path.join(assetsDir, mermaidAssetDir, 'mermaid.esm.min.mjs'))) {
+  throw new Error('Built Mermaid ESM asset not found in dist/assets (expected mermaid-<version>/mermaid.esm.min.mjs); build web first')
+}
+const mermaidModuleUrl = `/assets/${mermaidAssetDir}/mermaid.esm.min.mjs`
+
 // Create verification HTML page
 const verifyHtml = `<!DOCTYPE html>
 <html lang="id" class="dark">
@@ -29,7 +39,6 @@ const verifyHtml = `<!DOCTYPE html>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Cuan - Visual Verification Mermaid</title>
   <link rel="stylesheet" href="/assets/${cssFile}">
-  <script src="/vendor/mermaid/mermaid.min.js"></script>
   <style>
     body {
       background-color: #141416;
@@ -100,7 +109,7 @@ const verifyHtml = `<!DOCTYPE html>
     function renderUI(svgContent) {
       const container = document.getElementById('mermaid-root');
       container.innerHTML = \`
-        <div class="chat-code-mermaid my-3 rounded-xl border border-border/80 bg-muted/20 overflow-hidden shadow-xs">
+        <div data-mermaid-diagram class="my-3 rounded-xl border border-border/80 bg-muted/20 overflow-hidden shadow-xs">
           <!-- Header Bar -->
           <div class="flex min-h-11 items-center justify-between gap-2 border-b border-border/60 bg-muted/40 px-3 py-2 text-xs">
             <div class="flex items-center gap-2 min-w-0">
@@ -157,7 +166,7 @@ const verifyHtml = `<!DOCTYPE html>
     function renderErrorUI() {
       const errContainer = document.getElementById('mermaid-error-root');
       errContainer.innerHTML = \`
-        <div class="chat-code-mermaid my-3 rounded-xl border border-border/80 bg-muted/20 overflow-hidden shadow-xs">
+        <div data-mermaid-diagram class="my-3 rounded-xl border border-border/80 bg-muted/20 overflow-hidden shadow-xs">
           <div class="flex min-h-11 items-center justify-between gap-2 border-b border-border/60 bg-muted/40 px-3 py-2 text-xs">
             <div class="flex items-center gap-2 min-w-0">
               <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-500/10 text-amber-500">
@@ -223,10 +232,12 @@ const verifyHtml = `<!DOCTYPE html>
 
     let renderedSvg = '';
     window.onload = async () => {
+      const mermaid = (await import('${mermaidModuleUrl}')).default;
       mermaid.initialize({
         startOnLoad: false,
         theme: 'dark',
         securityLevel: 'strict',
+        htmlLabels: false,
         fontFamily: 'inherit'
       });
       const { svg } = await mermaid.render('mermaid-chart-1', mermaidCode);
@@ -266,8 +277,10 @@ const server = http.createServer((req, res) => {
   fs.createReadStream(filePath).pipe(res)
 })
 
-await new Promise(resolve => server.listen(4173, '127.0.0.1', resolve))
-console.log('Local test server running at http://127.0.0.1:4173')
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+const testPort = server.address().port
+const testBaseUrl = `http://127.0.0.1:${testPort}`
+console.log('Local test server running at', testBaseUrl)
 
 // Launch Playwright
 console.log('Launching browser verification via', pwModulePath)
@@ -281,7 +294,7 @@ try {
     deviceScaleFactor: 2,
   })
   const mobile390Page = await mobile390Context.newPage()
-  await mobile390Page.goto('http://127.0.0.1:4173/verify-mermaid.html', { waitUntil: 'networkidle' })
+  await mobile390Page.goto(`${testBaseUrl}/verify-mermaid.html`, { waitUntil: 'networkidle' })
   await mobile390Page.waitForSelector('.mermaid-svg-container svg', { timeout: 15000 })
   
   const mobile390Path = path.join(artifactsDir, 'mermaid-mobile-390.png')
@@ -304,7 +317,7 @@ try {
     deviceScaleFactor: 2,
   })
   const mobile360Page = await mobile360Context.newPage()
-  await mobile360Page.goto('http://127.0.0.1:4173/verify-mermaid.html', { waitUntil: 'networkidle' })
+  await mobile360Page.goto(`${testBaseUrl}/verify-mermaid.html`, { waitUntil: 'networkidle' })
   await mobile360Page.waitForSelector('.mermaid-svg-container svg', { timeout: 15000 })
 
   const mobile360Path = path.join(artifactsDir, 'mermaid-mobile-360.png')
@@ -319,7 +332,7 @@ try {
     deviceScaleFactor: 1.5,
   })
   const desktopPage = await desktopContext.newPage()
-  await desktopPage.goto('http://127.0.0.1:4173/verify-mermaid.html', { waitUntil: 'networkidle' })
+  await desktopPage.goto(`${testBaseUrl}/verify-mermaid.html`, { waitUntil: 'networkidle' })
   await desktopPage.waitForSelector('.mermaid-svg-container svg', { timeout: 15000 })
 
   const desktopPath = path.join(artifactsDir, 'mermaid-desktop.png')
