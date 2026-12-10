@@ -172,7 +172,7 @@ test('4. Mobile Viewport Constraints (360px - 390px responsive safety)', () => {
   }
 })
 
-test('5. Deep Link Detection (/tasks/:id and /inbox/:id) in Chat', () => {
+test('5. Deep Link Detection (/projects/:pid/tasks/:tid, historic /tasks/:id and /inbox/:id) in Chat', () => {
   const chatMarkdownSrc = fs.readFileSync(chatMarkdownPath, 'utf8')
   const messageContentSrc = fs.readFileSync(messageContentPath, 'utf8')
 
@@ -186,8 +186,11 @@ test('5. Deep Link Detection (/tasks/:id and /inbox/:id) in Chat', () => {
     'ChatMarkdown must import RoomCard'
   )
   assert.ok(
-    chatMarkdownSrc.includes('/tasks/') || chatMarkdownSrc.includes('\\/tasks\\/'),
-    'ChatMarkdown must detect /tasks/ links'
+    chatMarkdownSrc.includes('/projects/') ||
+      chatMarkdownSrc.includes('\\/projects\\/') ||
+      chatMarkdownSrc.includes('/tasks/') ||
+      chatMarkdownSrc.includes('\\/tasks'),
+    'ChatMarkdown must detect canonical /projects/:pid/tasks/:tid links and historic /tasks/ links'
   )
   assert.ok(
     chatMarkdownSrc.includes('/inbox/') || chatMarkdownSrc.includes('\\/inbox\\/'),

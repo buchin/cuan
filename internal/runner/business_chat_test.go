@@ -61,7 +61,7 @@ func TestDefaultBusinessChatNotifier_SendTaskCompletedBusinessMessage(t *testing
 	if sentRoomID != "room_shop_123" {
 		t.Fatalf("expected roomID room_shop_123, got %s", sentRoomID)
 	}
-	if !strings.Contains(sentContent, "Lihat rincian pekerjaan") || !strings.Contains(sentContent, "/tasks/task_abc") {
+	if !strings.Contains(sentContent, "Lihat rincian pekerjaan") || !strings.Contains(sentContent, "/inbox/room_shop_123?work=task_abc") {
 		t.Fatalf("expected task link in sent content, got:\n%s", sentContent)
 	}
 }
@@ -109,7 +109,7 @@ func TestDefaultBusinessChatNotifier_SendTaskReviewBusinessMessage(t *testing.T)
 	if sentRoomID != "room_shop_review" {
 		t.Fatalf("expected roomID room_shop_review, got %s", sentRoomID)
 	}
-	if !strings.Contains(sentContent, "Tinjau rincian pekerjaan") || !strings.Contains(sentContent, "/tasks/task_xyz") {
+	if !strings.Contains(sentContent, "Tinjau rincian pekerjaan") || !strings.Contains(sentContent, "/inbox/room_shop_review?work=task_xyz") {
 		t.Fatalf("expected task link in review content, got:\n%s", sentContent)
 	}
 }

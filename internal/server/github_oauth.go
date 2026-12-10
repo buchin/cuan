@@ -40,7 +40,7 @@ func githubOAuthConfig() (string, string, string, bool) {
 	return client, secret, callback, valid && client != "" && secret != ""
 }
 func githubTaskReturn(value string) string {
-	if regexp.MustCompile(`^/tasks/[A-Za-z0-9_-]+(?:/sessions/[A-Za-z0-9_-]+)?$`).MatchString(value) {
+	if regexp.MustCompile(`^(?:/projects/[A-Za-z0-9_-]+/tasks|/tasks)/[A-Za-z0-9_-]+(?:/sessions/[A-Za-z0-9_-]+)?$`).MatchString(value) {
 		return value
 	}
 	return ""

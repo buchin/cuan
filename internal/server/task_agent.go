@@ -410,7 +410,7 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 					respondJSONError(w, 503, "Could not retain the GitHub connection requirement. Local work is unchanged.")
 					return
 				}
-				respondJSON(w, 409, map[string]any{"error": err.Error(), "code": "github_connection_required", "connect_url": "/settings/integrations/github?return_to=/tasks/" + g.TaskID})
+				respondJSON(w, 409, map[string]any{"error": err.Error(), "code": "github_connection_required", "connect_url": "/settings/integrations/github?return_to=" + taskWebPath(latest.ProjectID, g.TaskID)})
 				return
 			}
 			respondJSONError(w, 409, err.Error())

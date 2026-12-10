@@ -572,7 +572,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 				return wrapResult(acceptedCustomerTaskResult(t, t.Summary))
 			}
 
-			return wrapResult(fmt.Sprintf("Pekerjaan telah berhasil diselesaikan dan diverifikasi.\n\n[View work](/tasks/%s)", t.ID))
+			return wrapResult(fmt.Sprintf("Pekerjaan telah berhasil diselesaikan dan diverifikasi.\n\n[View work](%s)", taskWebPath(t.ProjectID, t.ID)))
 		}
 		freshOwnerContinuation := currentUserTurn && authenticatedCurrentTurn && q.MessageID != t.SourceMessageID
 		if !freshOwnerContinuation && strings.TrimSpace(d.Revision) != "" && taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, t)) >= 3 && isOriginalApproval && authorization != nil && authorization.ID == t.SourceMessageID && !s.managerContinuationAllowed(ctx, q, t, d.Revision) {
@@ -580,9 +580,9 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			_, _ = s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus})
 			t.Status = task.TaskStatusBlocked
 			if s.queueManagerFromConversation(ctx, q, t) {
-				return wrapResult("Cuan menilai langkah berikutnya dari hasil terakhir.\n\n[View work](/tasks/" + t.ID + ")")
+				return wrapResult("Cuan menilai langkah berikutnya dari hasil terakhir.\n\n[View work](" + taskWebPath(t.ProjectID, t.ID) + ")")
 			}
-			return wrapResult("Hasil pekerjaan belum bisa dipastikan.\n\n[View work](/tasks/" + t.ID + ")")
+			return wrapResult("Hasil pekerjaan belum bisa dipastikan.\n\n[View work](" + taskWebPath(t.ProjectID, t.ID) + ")")
 		}
 		if t.Status == task.TaskStatusDone {
 			review := task.TaskStatusReview
@@ -706,7 +706,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		}
 	}
 	if d.Action == "save" {
-		return wrapResult("The work is saved and has not been started.\n\n[View work](/tasks/" + t.ID + ")")
+		return wrapResult("The work is saved and has not been started.\n\n[View work](" + taskWebPath(t.ProjectID, t.ID) + ")")
 	}
 	s.publishInbox(q.RoomID)
 	launchID := q.RequestID
@@ -951,9 +951,9 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 					}
 				}
 				if shouldReport {
-					text := "Pekerjaan telah dihentikan: " + launch.SafeError + "\n\n[View work](/tasks/" + item.ID + ")"
+					text := "Pekerjaan telah dihentikan: " + launch.SafeError + "\n\n[View work](" + taskWebPath(item.ProjectID, item.ID) + ")"
 					if launch.State == "cancelled" {
-						text = "Pekerjaan dalam antrean dibatalkan. Tidak ada proses yang dijalankan.\n\n[View work](/tasks/" + item.ID + ")"
+						text = "Pekerjaan dalam antrean dibatalkan. Tidak ada proses yang dijalankan.\n\n[View work](" + taskWebPath(item.ProjectID, item.ID) + ")"
 					}
 					s.publishTaskLaunchOutcome(ctx, *launch, launch.State, text)
 				}
@@ -966,7 +966,7 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 			id := delegationMessageID("recorded-completion:" + detail.ID + ":" + detail.UpdatedAt.UTC().Format(time.RFC3339Nano))
 			if existing, _ := s.projectStudioRepo.GetMessageByID(ctx, id); existing == nil {
 				now := time.Now().UTC()
-				message := &db.ProjectMessage{ID: id, RoomID: detail.SourceRoomID, AuthorType: "system", AuthorName: "Cuan", Content: "Pekerjaan ditandai selesai.\n\n" + detail.Summary + "\n\n[View work](/tasks/" + detail.ID + ")", CreatedAt: now, UpdatedAt: now}
+				message := &db.ProjectMessage{ID: id, RoomID: detail.SourceRoomID, AuthorType: "system", AuthorName: "Cuan", Content: "Pekerjaan ditandai selesai.\n\n" + detail.Summary + "\n\n[View work](" + taskWebPath(detail.ProjectID, detail.ID) + ")", CreatedAt: now, UpdatedAt: now}
 				if s.projectStudioRepo.CreateMessage(ctx, message) == nil {
 					s.publishInbox(detail.SourceRoomID)
 				}

@@ -67,6 +67,7 @@ import {
   taskPriorityBadgeClass,
   parseTaskInstructions,
   sanitizeCompletedTaskNote,
+  taskSessionUrl,
 } from './task-ui'
 import './task-workspace.css'
 interface Props {
@@ -186,8 +187,9 @@ function TaskDetailView({
     const next = new URLSearchParams(location.search)
     next.delete('view')
     next.delete('retry')
+    const sessionPath = taskSessionUrl(initial, id)
     navigate(
-      `/tasks/${encodeURIComponent(initial.id)}/sessions/${encodeURIComponent(id)}${next.toString() ? '?' + next.toString() : ''}`,
+      `${sessionPath}${next.toString() ? (sessionPath.includes('?') ? '&' : '?') + next.toString() : ''}`,
       { state: location.state },
     )
   }

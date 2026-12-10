@@ -665,13 +665,13 @@ func (s *Server) enforcePassEvidenceAndScope(ctx context.Context, d *task.TaskDe
 func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxRequest, raw string) string {
 	d := s.inboxReviewedTask(ctx, q)
 	if d != nil && (d.Status == "cancelled" || d.Status == "canceled") {
-		return "Pekerjaan sudah dibatalkan. Riwayat dan hasil sementara tetap tersimpan; review lama tidak menjalankannya kembali.\n\n[View work](/tasks/" + d.ID + ")"
+		return "Pekerjaan sudah dibatalkan. Riwayat dan hasil sementara tetap tersimpan; review lama tidak menjalankannya kembali.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 	}
 	if d != nil && d.Status == task.TaskStatusDone && !isCustomerReplyDelivery(q, d) {
 		return s.formatAcceptedTaskDoneForInbox(ctx, q.RoomID, d, false)
 	}
 	if d != nil && d.Status != task.TaskStatusDone && d.LatestAttempt != nil && d.LatestAttempt.Status == task.AttemptStatusCanceled {
-		return "Pekerjaan dibatalkan. Hasil dan kriteria selesai belum diverifikasi. Konteks task tetap tersimpan; tidak ada pekerjaan yang dijalankan ulang dari laporan ini.\n\n[View work](/tasks/" + d.ID + ")"
+		return "Pekerjaan dibatalkan. Hasil dan kriteria selesai belum diverifikasi. Konteks task tetap tersimpan; tidak ada pekerjaan yang dijalankan ulang dari laporan ini.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 	}
 	if d != nil {
 		if changed, err := s.inboxReviewOwnerContextChanged(ctx, q); changed || err != nil {
@@ -700,7 +700,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	if d == nil || err != nil {
 		link := ""
 		if d != nil {
-			link = "\n\n[View work](/tasks/" + d.ID + ")"
+			link = "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 		}
 		return "Hasil pekerjaan sedang ditinjau ulang oleh tim. Konteks dan bukti pekerjaan tersimpan aman." + link
 	}
@@ -731,7 +731,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			if retry, ok := ctx.Value(inboxHandoffPersistenceKey{}).(*bool); ok {
 				*retry = true
 			}
-			return "Keputusan review belum tersimpan. Status dan hasil pekerjaan belum diubah.\n\n[View work](/tasks/" + d.ID + ")"
+			return "Keputusan review belum tersimpan. Status dan hasil pekerjaan belum diubah.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 		}
 		if duplicate {
 			// Another in-flight review already stored this exact verdict for
@@ -741,12 +741,12 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			// The durable assessment plus watchdog recovery re-drive the
 			// release handoff if the first application was interrupted.
 			if pendingPublicationFromAssessment(decision) {
-				return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](/tasks/" + d.ID + ")"
+				return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			}
 			if text := strings.TrimSpace(decision.Explanation); text != "" {
-				return deduplicateWorkLinks(text + "\n\n[View work](/tasks/" + d.ID + ")")
+				return deduplicateWorkLinks(text + "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")")
 			}
-			return "Hasil pekerjaan sedang ditinjau ulang oleh tim. Konteks dan bukti pekerjaan tersimpan aman.\n\n[View work](/tasks/" + d.ID + ")"
+			return "Hasil pekerjaan sedang ditinjau ulang oleh tim. Konteks dan bukti pekerjaan tersimpan aman.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 		}
 	}
 	decision = s.requireVisualReview(ctx, d, decision)
@@ -759,14 +759,14 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	if canAutoApplyPendingRelease {
 		if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
 			if requests, err := store.ListInboxRequests(ctx, d.SourceRoomID); err == nil && s.recoverNativeReleaseHandoff(ctx, d, requests) {
-				return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](/tasks/" + d.ID + ")"
+				return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			}
 		}
 		if s.projectSvc != nil && d.ProjectID != "" {
 			if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil {
 				if project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
 					if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
-						return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](/tasks/" + d.ID + ")"
+						return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 					}
 				}
 			}
@@ -817,7 +817,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				if retry, ok := ctx.Value(inboxHandoffPersistenceKey{}).(*bool); ok {
 					*retry = true
 				}
-				return "Hasil dan bukti tersimpan. Penerimaan akan diperiksa kembali sebelum pekerjaan berikutnya dimulai.\n\n[View work](/tasks/" + d.ID + ")"
+				return "Hasil dan bukti tersimpan. Penerimaan akan diperiksa kembali sebelum pekerjaan berikutnya dimulai.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			}
 			if d.Status != task.TaskStatusDone {
 				if s.projectSvc != nil && d.ProjectID != "" && (d.ExecutionCategory == "" || d.ExecutionCategory == task.ExecutionCategoryCode) && (d.BranchName != "" || d.PRNumber > 0) && releaseObjectID.MatchString(d.CommitSHA) {
@@ -828,7 +828,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 						needsMerge := unmergedDeployScript || (observation != nil && observation.Required && !observation.Verified)
 						if needsMerge {
 							if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
-								return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](/tasks/" + d.ID + ")"
+								return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 							}
 							reviewStatus := task.TaskStatusReview
 							if d.Status != task.TaskStatusReview {
@@ -837,14 +837,14 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 							if d.SourceRoomID != "" {
 								s.publishInbox(d.SourceRoomID)
 							}
-							return "Perubahan sudah selesai dan lolos pengujian, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi.\n\n[View work](/tasks/" + d.ID + ")"
+							return "Perubahan sudah selesai dan lolos pengujian, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 						}
 					}
 				}
 				if d.Status != task.TaskStatusReview {
 					reviewStatus := task.TaskStatusReview
 					if _, err := s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus}); err != nil {
-						return "Status pekerjaan berubah saat review. Hasil dan bukti tetap tersimpan; penerimaan belum dikonfirmasi.\n\n[View work](/tasks/" + d.ID + ")"
+						return "Status pekerjaan berubah saat review. Hasil dan bukti tetap tersimpan; penerimaan belum dikonfirmasi.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 					}
 				}
 				doneStatus := task.TaskStatusDone
@@ -859,7 +859,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 					DoDChecklist: &completedDoD,
 				})
 				if err != nil || updated == nil {
-					return "Hasil belum bisa ditandai diterima. Bukti tersimpan dan status perlu ditinjau kembali.\n\n[View work](/tasks/" + d.ID + ")"
+					return "Hasil belum bisa ditandai diterima. Bukti tersimpan dan status perlu ditinjau kembali.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 				}
 				if err == nil && updated != nil {
 					d.Status = task.TaskStatusDone
@@ -887,7 +887,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 					return s.enqueueInboxAutoDelegation(ctx, q, d, decision.Explanation)
 				}
 			} else if _, hinted := s.detectNextMultiPhase(ctx, d); hinted {
-				return decision.Explanation + "\n\nApproval for the next phase could not be verified. No new phase was started.\n\n[View work](/tasks/" + d.ID + ")"
+				return decision.Explanation + "\n\nApproval for the next phase could not be verified. No new phase was started.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			}
 			if s.isCustomerRoom(ctx, q.RoomID) {
 				return acceptedCustomerTaskResult(d, decision.Explanation)
@@ -917,7 +917,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				if retry, ok := ctx.Value(inboxHandoffPersistenceKey{}).(*bool); ok {
 					*retry = true
 				}
-				return "Hasil tersimpan, tetapi penjadwalan pemeriksaan belum terkonfirmasi.\n\n[View work](/tasks/" + d.ID + ")"
+				return "Hasil tersimpan, tetapi penjadwalan pemeriksaan belum terkonfirmasi.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			}
 			// Never replace a failed exact-source verifier admission with an
 			// ordinary developer execution or accept the worker's own report.
@@ -928,7 +928,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				blocked := task.TaskStatusBlocked
 				_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &blocked})
 				if s.queueManagerAssessment(ctx, q, d) {
-					return "Hasil kode tersimpan; sesi pemeriksaan terpisah belum dapat dimulai. Cuan menilai kendalanya sebelum melanjutkan.\n\n[View work](/tasks/" + d.ID + ")"
+					return "Hasil kode tersimpan; sesi pemeriksaan terpisah belum dapat dimulai. Cuan menilai kendalanya sebelum melanjutkan.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 				}
 				// The assessment key is exhausted: no model call is available for this
 				// attempt and evidence. Say what is stuck and what will move it instead
@@ -938,7 +938,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			return s.notifyAssessmentExhausted(ctx, q, d)
 		}
 		if s.startReviewedLiveInspection(ctx, q, d, decision) {
-			return "Cuan memeriksa hasil pekerjaan pada versi yang sudah berjalan.\n\n[View work](/tasks/" + d.ID + ")"
+			return "Cuan memeriksa hasil pekerjaan pada versi yang sudah berjalan.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 		}
 		inspection, inspectionErr := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
 		verification, verificationErr := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
@@ -959,7 +959,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				blocked := task.TaskStatusBlocked
 				_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &blocked})
 			}
-			return strings.TrimSpace(decision.Finding) + "\n\n[View work](/tasks/" + d.ID + ")"
+			return strings.TrimSpace(decision.Finding) + "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 		}
 		// Infrastructure interruptions and canceled runs do not spend the business
 		// correction budget. A process ordinal is not a count of failed reviews.
@@ -972,12 +972,12 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			}
 			if reqRepo, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
 				if requests, rErr := reqRepo.ListInboxRequests(ctx, d.SourceRoomID); rErr == nil && s.recoverNativeReleaseVerification(ctx, d, requests) {
-					return "Cuan menjadwalkan pemeriksaan ulang pada rilis berjalan.\n\n[View work](/tasks/" + d.ID + ")"
+					return "Cuan menjadwalkan pemeriksaan ulang pada rilis berjalan.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 				}
 			}
 			review := task.TaskStatusBlocked
 			_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &review})
-			taskLink := "\n\n[View work](/tasks/" + d.ID + ")"
+			taskLink := "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			// Repeated failures require the coordinator's own fresh decision.
 			// They are not a new approval requirement for the user.
 			queued := s.queueManagerAssessment(ctx, q, d)
@@ -1013,7 +1013,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				*retry = true
 			}
 		}
-		taskLink := "\n\n[View work](/tasks/" + d.ID + ")"
+		taskLink := "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 		if !strings.Contains(output, "/tasks/"+d.ID) {
 			output += taskLink
 		}
@@ -1038,7 +1038,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 	if _, err := s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &review}); err != nil {
 		return "Hasil pekerjaan masih memerlukan peninjauan lebih lanjut. Catatan dan bukti tersimpan aman."
 	}
-	taskLink := "\n\n[View work](/tasks/" + d.ID + ")"
+	taskLink := "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 	if !strings.Contains(decision.Explanation, "/tasks/"+d.ID) {
 		return deduplicateWorkLinks(decision.Explanation + taskLink)
 	}
@@ -1175,7 +1175,7 @@ func formatUnifiedTaskCompletionMessage(d *task.TaskDetailResponse, decision inb
 		sb.WriteString("\n\n")
 	}
 
-	taskLink := fmt.Sprintf("[Lihat rincian pekerjaan](/tasks/%s)", taskID)
+	taskLink := fmt.Sprintf("[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, taskID))
 	content := strings.TrimSpace(sb.String())
 	if taskID != "" && !strings.Contains(content, "/tasks/"+taskID) {
 		content = content + "\n\n" + taskLink

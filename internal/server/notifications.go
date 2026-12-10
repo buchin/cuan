@@ -485,6 +485,7 @@ func (s *Server) handleNotificationPreferences(w http.ResponseWriter, r *http.Re
 	}
 	respondJSON(w, 200, map[string]any{"preferences": p.Notifications, "devices": len(p.Subscriptions)})
 }
+
 // Note: validatePushSubscription, handlePushSubscription, enabledNotification,
 // notificationHTTPClient, buildPushPayload, and sendOwnerPush have been extracted to notifications_push.go.
 
@@ -702,7 +703,7 @@ func taskNotificationTarget(taskID, projectID, sourceRoomID, status string) (hre
 	if pid := strings.TrimSpace(projectID); pid != "" {
 		return "/projects/" + url.PathEscape(pid) + "/tasks/" + url.PathEscape(taskID), "View work"
 	}
-	return "/tasks/" + url.PathEscape(taskID), "View work"
+	return "/projects", "View work"
 }
 
 func (s *Server) resolveTaskSourceRoomID(ctx context.Context, taskID string) string {

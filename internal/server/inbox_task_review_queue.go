@@ -376,7 +376,7 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 
 	now := time.Now().UTC()
 	reported := inboxReportEvidence(detail)
-	content := fmt.Sprintf("Review the result for [%s](/tasks/%s).\n\nProject: %s. Current task: %s; execution: %s.\n\nOriginal request and approved scope:\n%s\n\nReported result:\n%s\n\nVerification evidence:\n%s\n\nExecution limitation:\n%s\n\nReview the supplied task snapshot against the request without calling native tools, inspecting files or running commands. A failed attempt or missing verification is not completion. Have the task session inspect its existing workspace, perform checks and correct the concrete gap within the original approval; do not attempt that execution in Inbox. Report the outcome here in the user's language and distinguish reported evidence from checks actually observed. For a fix within approved scope emit a cuan-delegate block with a concrete revision of task_id %s; do not create duplicate work or ask the user to operate tasks. Ask for approval only for new scope. This automated result is not new user authorization.", detail.Title, detail.ID, detail.ProjectID, detail.Status, detail.LatestAttempt.Status, truncateProjectText(project.TaskScopeInstructions(detail.Instructions), 9000), truncateProjectText(reported.Summary, 6000), truncateProjectText(reported.Verification, 6000), truncateProjectText(detail.LatestAttempt.ErrorMessage, 1000), detail.ID)
+	content := fmt.Sprintf("Review the result for [%s](%s).\n\nProject: %s. Current task: %s; execution: %s.\n\nOriginal request and approved scope:\n%s\n\nReported result:\n%s\n\nVerification evidence:\n%s\n\nExecution limitation:\n%s\n\nReview the supplied task snapshot against the request without calling native tools, inspecting files or running commands. A failed attempt or missing verification is not completion. Have the task session inspect its existing workspace, perform checks and correct the concrete gap within the original approval; do not attempt that execution in Inbox. Report the outcome here in the user's language and distinguish reported evidence from checks actually observed. For a fix within approved scope emit a cuan-delegate block with a concrete revision of task_id %s; do not create duplicate work or ask the user to operate tasks. Ask for approval only for new scope. This automated result is not new user authorization.", detail.Title, taskWebPath(detail.ProjectID, detail.ID), detail.ProjectID, detail.Status, detail.LatestAttempt.Status, truncateProjectText(project.TaskScopeInstructions(detail.Instructions), 9000), truncateProjectText(reported.Summary, 6000), truncateProjectText(reported.Verification, 6000), truncateProjectText(detail.LatestAttempt.ErrorMessage, 1000), detail.ID)
 	content += fmt.Sprintf("\n\nReport provenance: %s; reported attempt: %s.\n\nHistorical task state (reference only, not current verification):\n%s\n%s\nPrior report from attempt %s:\n%s", reported.Provenance, reported.AttemptID, truncateProjectText(reported.HistoricalSummary, 3000), truncateProjectText(reported.HistoricalVerification, 3000), reported.HistoricalAttemptID, truncateProjectText(reported.HistoricalReport, 3000))
 	content += "\n\nReview evidence digest: " + inboxReviewEvidenceDigest(detail)
 	for _, policy := range inboxReviewPolicies() {
@@ -453,7 +453,17 @@ func (s *Server) sendBusinessFriendlyReviewNotification(ctx context.Context, tas
 		return
 	}
 	content, _ := runner.FormatBusinessFriendlyReviewMessage(title, summary, gaps, attemptNum, projectName...)
-	taskLink := fmt.Sprintf("\n\n[Tinjau rincian pekerjaan](/tasks/%s)", taskID)
+	linkTask := task.Task{ID: strings.TrimSpace(taskID)}
+	if s.taskSvc != nil {
+		if detail, err := s.taskSvc.GetTaskDetail(ctx, linkTask.ID); err == nil && detail != nil {
+			linkTask = detail.Task
+		}
+	}
+	linkRoom := strings.TrimSpace(sourceRoomID)
+	if linkRoom == "" {
+		linkRoom = strings.TrimSpace(currentRoomID)
+	}
+	taskLink := fmt.Sprintf("\n\n[Tinjau rincian pekerjaan](%s)", taskRoomWebPath(linkTask, linkRoom))
 	fullMsg := content + taskLink
 
 	rooms := make(map[string]bool)

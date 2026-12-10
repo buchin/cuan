@@ -73,7 +73,7 @@ export function conversationPreview(message?: string, counts?: ChatContact, t: (
     /^(?:(?:Pekerjaan|Tugas|Hasil pekerjaan)\b(?:\s+\*\*[^*]+\*\*)?\s+(?:telah|sudah)\s+(?:berhasil\s+)?(?:selesai|diselesaikan)\b(?:[\s,]*diverifikasi\b)?(?:[\s,]*dan\s+(?:seluruh\s+hasil\s+telah\s+)?diverifikasi\b)?(?:[\s,]*dan\s+kini\s+sudah\s+aktif\s+berjalan\s+di\s+produksi\b)?\.?|Hasil pekerjaan memenuhi kriteria(?: yang disepakati)?\.?|Pekerjaan ditandai selesai\.?|The work has been completed and verified\.?|Work is completed\.?)$/i
   const resultHeading = /^#{1,6}\s*(?:Ringkasan Hasil|Result Summary)\s*:?$/i
   const leadingResultHeading = /^#{1,6}\s*(?:Ringkasan Hasil|Result Summary)\s*:?[ \t]*\n?/i
-  const taskLinkLine = /^\[(?:View work|Lihat pekerjaan|Lihat rincian(?:\s+pekerjaan)?|Tinjau rincian(?:\s+pekerjaan)?)\]\(\/tasks\/[^)]*\)$/i
+  const taskLinkLine = /^\[(?:View work|Lihat pekerjaan|Lihat rincian(?:\s+pekerjaan)?|Tinjau rincian(?:\s+pekerjaan)?)\]\((?:\/projects\/[^/]+\/tasks|\/tasks)\/[^)]*\)$/i
   const paragraphs = text.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean)
   const keptParagraphs = paragraphs.filter(
     (part) => !completionIntro.test(part) && !resultHeading.test(part) && !taskLinkLine.test(part),

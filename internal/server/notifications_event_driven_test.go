@@ -397,7 +397,7 @@ func TestEventDrivenPush_QuietHoursAndNotificationPreferences(t *testing.T) {
 	nowHour := time.Now().UTC().Hour()
 	// Set quiet hours spanning current hour
 	memberPrefs.Notifications.Start = (nowHour + 23) % 24 // 1 hour ago
-	memberPrefs.Notifications.End = (nowHour + 2) % 24   // 2 hours in future
+	memberPrefs.Notifications.End = (nowHour + 2) % 24    // 2 hours in future
 	memberPrefs.Notifications.Timezone = "UTC"
 	_ = writeOwnerPreferences(memberID, memberPrefs)
 
@@ -585,14 +585,15 @@ func TestPushPayload_HrefPreservationAndRouting(t *testing.T) {
 		t.Errorf("expected href '/inbox/room-555', got %q", payload3["href"])
 	}
 
-	// Case 4: Empty Href on task tag falls back to /tasks/<task_id>
+	// Case 4: Empty Href on task tag falls back to /projects (bare task has
+	// no project or room to build a canonical task path from)
 	emptyTaskNotification := ownerNotification{
 		ID:   "task:task-fallback-999:blocked:attempt1",
 		Kind: "blocker",
 	}
 	payload4 := buildPushPayload(emptyTaskNotification)
-	if payload4["href"] != "/tasks/task-fallback-999" {
-		t.Errorf("expected fallback href '/tasks/task-fallback-999', got %q", payload4["href"])
+	if payload4["href"] != "/projects" {
+		t.Errorf("expected fallback href '/projects', got %q", payload4["href"])
 	}
 
 	// Case 5: Empty Href on agent tag falls back to /inbox/<room_id>
@@ -705,7 +706,7 @@ func TestEventDrivenPush_TaskCompleted_FallbacksAndRoomResolution(t *testing.T) 
 		Status:    task.TaskStatusDone,
 	})
 
-	// 3. Standalone task without Inbox room or ProjectID -> falls back to /tasks/<taskID>
+	// 3. Standalone task without Inbox room or ProjectID -> falls back to /projects
 	s.DispatchTaskCompletedPush(ctx, &task.Task{
 		ID:     "task-bare-fallback",
 		Title:  "Tugas mandiri",
@@ -743,8 +744,8 @@ func TestEventDrivenPush_TaskCompleted_FallbacksAndRoomResolution(t *testing.T) 
 	if item, ok := byID["task:task-bare-fallback:done"]; !ok {
 		t.Fatal("expected standalone task notification")
 	} else {
-		if item.Href != "/tasks/task-bare-fallback" {
-			t.Errorf("expected task fallback href '/tasks/task-bare-fallback', got %q", item.Href)
+		if item.Href != "/projects" {
+			t.Errorf("expected task fallback href '/projects', got %q", item.Href)
 		}
 		if item.ActionLabel != "View work" {
 			t.Errorf("expected ActionLabel 'View work', got %q", item.ActionLabel)
@@ -769,8 +770,8 @@ func TestTaskNotificationTarget_SnapshotAndStates(t *testing.T) {
 	}
 
 	href, action = taskNotificationTarget("t-4", "", "", task.TaskStatusDone)
-	if href != "/tasks/t-4" || action != "View work" {
-		t.Errorf("bare fallback task = (%q, %q), want (/tasks/t-4, View work)", href, action)
+	if href != "/projects" || action != "View work" {
+		t.Errorf("bare fallback task = (%q, %q), want (/projects, View work)", href, action)
 	}
 }
 
@@ -829,6 +830,7 @@ func TestEventDrivenPush_FiltersTechnicalAndStaleNotifications(t *testing.T) {
 		}
 	}
 }
+
 // TestPushPayload_ContextualIconsAndLockscreenFormatting verifies:
 // 1. Task done supplies '✓ Selesai: <Nama Singkat>' title and omits large right-side icon while preserving badge.
 // 2. Long task title (>42 chars) is concisely truncated with ellipsis to fit lockscreens without cutoff.

@@ -134,7 +134,7 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 		}
 	}
 	job, e := s.taskSvc.SaveLaunch(ctx, candidate)
-	link := "\n\n[View work](/tasks/" + t.ID + ")"
+	link := "\n\n[View work](" + taskWebPath(t.ProjectID, t.ID) + ")"
 	if e != nil {
 		code := "storage_unavailable"
 		if errors.Is(e, task.ErrInvalidTaskInput) {
@@ -206,7 +206,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		// task. Keep this unstarted intent queued; do not alter the active task.
 		state = "queued"
 	}
-	link := "\n\n[View work](/tasks/" + job.TaskID + ")"
+	link := "\n\n[View work](" + taskWebPath(job.ProjectID, job.TaskID) + ")"
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	// The response describes admission, not the execution's current state.
@@ -300,7 +300,7 @@ func queuedLaunchPreparationStop(code string) (state, reason string, ok bool) {
 }
 
 func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch, background bool) string {
-	link := "\n\n[View work](/tasks/" + job.TaskID + ")"
+	link := "\n\n[View work](" + taskWebPath(job.ProjectID, job.TaskID) + ")"
 	finish := func(state, reason string) string {
 		return s.finishQueuedTaskLaunch(ctx, job, background, state, reason)
 	}

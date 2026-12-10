@@ -135,7 +135,7 @@ func (s *Server) globalProjects(ctx context.Context, q string, offset int) ([]Un
 }
 func taskSearchURL(project, id string) string {
 	if project == "" {
-		return "/tasks/" + url.PathEscape(id)
+		return "/projects"
 	}
 	return "/projects/" + url.PathEscape(project) + "/tasks/" + url.PathEscape(id)
 }

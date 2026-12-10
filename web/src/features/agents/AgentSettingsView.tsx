@@ -10,6 +10,7 @@ import { aiProvidersApi, type AIProviderDTO } from '../../api/aiProviders'
 import { accountsApi, type ProviderAccount } from '../../api/accounts'
 import { agentsApi, type Agent } from '../../api/agents'
 import { tasksApi } from '../../api/tasks'
+import { taskSessionUrl } from '../tasks/task-ui'
 import { projectsApi } from '../../api/projects'
 import type { Project } from '../../api/types'
 import { AddBrainModal } from './AddBrainModal'
@@ -247,7 +248,8 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       }
 
       const accountParam = accountId ? `&account_id=${encodeURIComponent(accountId)}` : ''
-      navigate(`/tasks/${encodeURIComponent(targetTask.id)}/sessions/${encodeURIComponent(targetSessionId)}?terminal=open${accountParam}`, {
+      const sessionPath = taskSessionUrl(targetTask, targetSessionId)
+      navigate(`${sessionPath}${sessionPath.includes('?') ? '&' : '?'}terminal=open${accountParam}`, {
         state: {
           taskReturnTo: '/settings/agent',
         },

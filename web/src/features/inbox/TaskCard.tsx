@@ -179,7 +179,7 @@ export const TaskCard = memo(function TaskCard({
     if (onClick && currentTask) {
       onClick(currentTask, 'details')
     } else {
-      const url = currentTask ? taskTargetUrl(currentTask) : `/tasks/${encodeURIComponent(taskId)}`
+      const url = currentTask ? taskTargetUrl(currentTask) : '/projects'
       navigate(url, returnTo ? { state: { taskReturnTo: returnTo } } : undefined)
     }
     onNavigate?.()
@@ -191,7 +191,7 @@ export const TaskCard = memo(function TaskCard({
       if (onClick && currentTask) {
         onClick(currentTask, 'details')
       } else {
-        const url = currentTask ? taskTargetUrl(currentTask) : `/tasks/${encodeURIComponent(taskId)}`
+        const url = currentTask ? taskTargetUrl(currentTask) : '/projects'
         navigate(url, returnTo ? { state: { taskReturnTo: returnTo } } : undefined)
       }
       onNavigate?.()
@@ -203,7 +203,7 @@ export const TaskCard = memo(function TaskCard({
     e.stopPropagation()
     try {
       const origin = typeof window !== 'undefined' ? window.location.origin : ''
-      await navigator.clipboard.writeText(`${origin}/tasks/${taskId}`)
+      await navigator.clipboard.writeText(`${origin}${currentTask ? taskTargetUrl(currentTask) : '/projects'}`)
     } catch {
       // ignore
     }
@@ -217,7 +217,7 @@ export const TaskCard = memo(function TaskCard({
       e.stopPropagation()
     }
     if (!currentTask) {
-      navigate(`/tasks/${encodeURIComponent(taskId)}`)
+      navigate(currentTask ? taskTargetUrl(currentTask) : '/projects')
       onNavigate?.()
       return
     }

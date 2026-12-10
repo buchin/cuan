@@ -80,7 +80,8 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 			result[m.ID] = &inboxWorkUpdate{TaskID: ref.TaskID, AttemptID: ref.AttemptID, Kind: "files"}
 		} else if m.AuthorType == "agent" {
 			matches := workLink.FindStringSubmatch(m.Content)
-			if len(matches) == 2 && strings.TrimSpace(m.Content) == "[View work](/tasks/"+matches[1]+")" {
+			trimmed := strings.TrimSpace(m.Content)
+			if len(matches) == 2 && (trimmed == "[View work](/tasks/"+matches[1]+")" || (strings.HasPrefix(trimmed, "[View work](/projects/") && strings.HasSuffix(trimmed, "/tasks/"+matches[1]+")"))) {
 				if ref, ok := latest[matches[1]]; ok {
 					result[m.ID] = &inboxWorkUpdate{TaskID: ref.TaskID, Kind: "progress"}
 				}

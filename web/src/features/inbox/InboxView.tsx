@@ -471,7 +471,7 @@ export function InboxView({
       const anchor = target?.closest('a')
       if (anchor) {
         const href = anchor.getAttribute('href') || ''
-        const match = href.split(/[?#]/)[0].match(/^\/tasks\/([A-Za-z0-9_-]+)$/)
+        const match = href.split(/[?#]/)[0].match(/^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/([A-Za-z0-9_-]+)$/)
         if (match && match[1]) {
           e.preventDefault()
           e.stopPropagation()

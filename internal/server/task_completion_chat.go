@@ -234,7 +234,7 @@ func formatDevNullProposalForInbox(d *task.TaskDetailResponse, hasImages bool) s
 		rawPlan, _ := json.Marshal(plan)
 		out := strings.TrimSpace(prose) + "\n\n```cuan-approval\n" + string(rawPlan) + "\n```"
 		if d.ID != "" && !strings.Contains(out, "/tasks/"+d.ID) {
-			out += fmt.Sprintf("\n\n[Lihat rincian](/tasks/%s)", d.ID)
+			out += fmt.Sprintf("\n\n[Lihat rincian](%s)", taskWebPath(d.ProjectID, d.ID))
 		}
 		return strings.TrimSpace(out)
 	}
@@ -273,7 +273,7 @@ func formatDevNullProposalForInbox(d *task.TaskDetailResponse, hasImages bool) s
 	sb.Write(rawPlan)
 	sb.WriteString("\n```")
 	if d.ID != "" {
-		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian](/tasks/%s)", d.ID))
+		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian](%s)", taskWebPath(d.ProjectID, d.ID)))
 	}
 	return strings.TrimSpace(sb.String())
 }
@@ -507,7 +507,7 @@ func formatPostInvestigationProposalForInbox(d *task.TaskDetailResponse) string 
 	sb.WriteString("\n```")
 
 	if d.ID != "" {
-		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian pekerjaan](/tasks/%s)", d.ID))
+		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, d.ID)))
 	}
 	return strings.TrimSpace(sb.String())
 }
@@ -660,7 +660,7 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 	if parseInboxApprovalPlan(summary) != nil {
 		out := summary
 		if d.ID != "" && !strings.Contains(out, "/tasks/"+d.ID) {
-			out += fmt.Sprintf("\n\n[Lihat rincian](/tasks/%s)", d.ID)
+			out += fmt.Sprintf("\n\n[Lihat rincian](%s)", taskWebPath(d.ProjectID, d.ID))
 		}
 		return strings.TrimSpace(out)
 	}
@@ -701,7 +701,7 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 		sb.WriteString(details)
 		sb.WriteString("\n\n")
 	}
-	sb.WriteString(fmt.Sprintf("[Lihat rincian pekerjaan](/tasks/%s)", d.ID))
+	sb.WriteString(fmt.Sprintf("[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, d.ID)))
 	return strings.TrimSpace(sb.String())
 }
 

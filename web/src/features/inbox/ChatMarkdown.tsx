@@ -199,7 +199,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       ),
       a: ({ href, children }: any) => {
         if (!href) return <span>{children}</span>
-        const taskMatch = href.split(/[?#]/)[0].match(/^\/tasks\/([A-Za-z0-9_-]+)$/)
+        const taskMatch = href.split(/[?#]/)[0].match(/^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/([A-Za-z0-9_-]+)$/)
         const taskId = taskMatch ? taskMatch[1] : extractTaskId(href)
         if (taskId) {
           if (!hideTaskCard) {
