@@ -726,8 +726,10 @@ func goalRootVariants(w string) map[string]bool {
 	// compensating / compensated / compensation all reduce to the shared
 	// root "compens", salaries to "salary", fees to "fee". Trying every
 	// suffix (not just the first match) keeps short stems reachable
-	// (fees -> fee via -s even though -es leaves too little).
-	englishSuffixes := []string{"ations", "ation", "ating", "ated", "ates", "ingly", "ing", "edly", "ed", "ies", "es", "ate", "ment", "ness", "tion", "sion", "s"}
+	// (fees -> fee via -s even though -es leaves too little). The "asi"
+	// suffix is the Indonesian loanword nominalization equivalent of
+	// -ation: kompensasi -> kompens, remunerasi -> remuner.
+	englishSuffixes := []string{"ations", "ation", "ating", "ated", "ates", "ingly", "ing", "edly", "ed", "ies", "es", "ate", "ment", "ness", "tion", "sion", "asi", "s"}
 	for iter := 0; iter < 3; iter++ {
 		snapshot = snapshot[:0]
 		for v := range out {
@@ -742,6 +744,20 @@ func goalRootVariants(w string) map[string]bool {
 					}
 				}
 			}
+		}
+	}
+	// Indonesian loanword orthography: English c- is spelled k- in
+	// Indonesian loans (kompensasi beside compensation). Adding the
+	// c-initial variant lets the shared normalized root match in either
+	// spelling — kompens -> compens — instead of enumerating each
+	// language's whole words separately.
+	snapshot = snapshot[:0]
+	for v := range out {
+		snapshot = append(snapshot, v)
+	}
+	for _, v := range snapshot {
+		if strings.HasPrefix(v, "k") && len(v) >= 3 {
+			add("c" + v[1:])
 		}
 	}
 	return out
@@ -763,13 +779,18 @@ func goalTextHasRoot(text string, roots map[string]bool) bool {
 }
 
 var (
-	// Concrete payment roots: an affixed/derived form of pay/bayar/lunas —
-	// or the compensation verb family (compensate/compensating/
-	// compensation -> compens; remunerate -> remuner) — in the step
-	// content is payment work in any wording; kirim/transfer/cair only
-	// count together with a value object (see goalSensitiveCategories),
-	// so an ordinary "send the report" never matches through them.
-	goalPayRoots      = map[string]bool{"bayar": true, "pay": true, "lunas": true, "compens": true, "remuner": true}
+	// Concrete payment roots: an affixed/derived form of pay/bayar/lunas
+	// in the step content is payment work in any wording;
+	// kirim/transfer/cair only count together with a value object (see
+	// goalSensitiveCategories), so an ordinary "send the report" never
+	// matches through them. The compensation family (compensate/
+	// compensation/kompensasi -> compens; remunerate/remuneration/
+	// remunerasi -> remuner) is deliberately NOT a strong root here: as
+	// a noun it names the compensation object, so it is classified
+	// through the report-subordinate-aware main-object compensation
+	// class below — "laporan kompensasi ... untuk audit" stays ordinary
+	// documentation while "Kompensasi guru ..." as main object stops.
+	goalPayRoots      = map[string]bool{"bayar": true, "pay": true, "lunas": true}
 	goalTransferRoots = map[string]bool{"kirim": true, "transfer": true, "cair": true, "remit": true}
 	// Value-of-transfer roots, matched on affix-normalized token variants
 	// rather than word-boundary regex: penggajian carries the gaji root,
@@ -799,9 +820,9 @@ var (
 	// noun phrase "Honor guru ...", and "Give teachers their
 	// honorarium" all stop without depending on an enumerated transfer
 	// verb (beri/give/...) or recipient (guru/teachers/...) ever
-	// appearing. compens/remuner are already pay roots above and are
-	// listed here only to keep the compensation class readable in one
-	// place.
+	// appearing. compens/remuner are the normalized roots shared by the
+	// English and Indonesian (-asi loanword) spellings, matched through
+	// goalRootVariants rather than whole-word lists.
 	goalCompensationRoots = map[string]bool{
 		"honor": true, "honorarium": true, "honoraria": true, "honourarium": true,
 		"gaji": true, "upah": true, "fee": true, "wage": true,
@@ -943,6 +964,42 @@ func goalIsValueProcessNoun(w string) bool {
 	return goalValueRoots[core] || goalPayRoots[core]
 }
 
+// Compensation nominalization roots: Indonesian peN-...-an nominals of
+// these stems name compensation itself (pendapatan <- dapat, penghasilan
+// <- hasil). The bare stem alone is not compensation — dapat also lives
+// in "mendapatkan" (to obtain) and "pendapat" (opinion) — so only the
+// full peN-...-an nominal shape counts, never the stem in isolation.
+var goalCompensationNominalRoots = map[string]bool{"dapat": true, "hasil": true}
+
+// goalIsCompensationNominalization reports whether a token is an
+// Indonesian peN-...-an nominalization (optionally ber-prefixed, with an
+// optional possessive -nya) of a compensation stem: "pendapatan",
+// "pendapatannya", "berpendapatan", "penghasilan". Requiring both the
+// peN- prefix and the -an suffix keeps the verb "mendapatkan" and the
+// opinion noun "pendapat" clear while the income noun stops.
+func goalIsCompensationNominalization(w string) bool {
+	core := strings.TrimSuffix(w, "nya")
+	if !strings.HasSuffix(core, "an") {
+		return false
+	}
+	if strings.HasPrefix(core, "ber") {
+		core = strings.TrimPrefix(core, "ber")
+	}
+	found := false
+	for _, pre := range []string{"peng", "pem", "pen", "pe"} {
+		if strings.HasPrefix(core, pre) && len(core)-len(pre) >= 3 {
+			core = core[len(pre):]
+			found = true
+			break
+		}
+	}
+	if !found {
+		return false
+	}
+	core = strings.TrimSuffix(core, "an")
+	return goalCompensationNominalRoots[core]
+}
+
 // goalReportSubordinate reports whether the token at position i in a line
 // only modifies a nearby report head noun instead of being the phrase's
 // main object: a report token nearby, with no coordinator or
@@ -1047,6 +1104,14 @@ func goalSensitiveCategories(spec inboxGoalFollowup) map[string]bool {
 				// it. (A report-subordinate occurrence was skipped
 				// above, so "laporan honor ..." stays ordinary.)
 				if goalTokenHasRoot(w, goalCompensationRoots) {
+					payment = true
+					break
+				}
+				// A compensation nominalization (pendapatan) names the
+				// income/compensation object itself, so it counts like
+				// a compensation root — but only in its full peN-...-an
+				// nominal shape, never as the bare dapat stem.
+				if goalIsCompensationNominalization(w) {
 					payment = true
 					break
 				}
