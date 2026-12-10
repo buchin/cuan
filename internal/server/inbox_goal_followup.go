@@ -549,10 +549,13 @@ var (
 	// fail-closed while an ordinary "send the report" does not.
 	goalDestinationTextRe = regexp.MustCompile(`(?i)\b(?:rekening|accounts?|iban|beneficiary|penerima(?:\s+manfaat)?|recipients?|payee|e-?wallet|dompet\s+(?:digital|elektronik)|bank\s+account|account\s+number|nomor\s+rekening)\b|\b\S+@\S+\.\S+`)
 	goalTransferNounRe    = regexp.MustCompile(`(?i)\b(?:payouts?|disbursements?|reimbursements?|reimburs(?:e|ed|ing)|remittances?|refunds?|pencairan|penggantian\s+biaya)\b`)
-	goalValueNounRe       = regexp.MustCompile(`(?i)\b(?:money|funds?|cash|dana|uang|nominal|balances?|saldo|amounts?)\b`)
-	goalDirectionTextRe   = regexp.MustCompile(`(?i)\b(?:to|ke|kepada|for|untuk|vendor|supplier|contractor|employee|pelanggan|customers?|client|kurir|courier|pemilik|owner|home)\b`)
-	goalIdentityDocRe     = regexp.MustCompile(`(?i)\b(?:passports?|paspor|ktp|driving\s+licen[cs]e|identity\s+cards?|id\s+cards?|national\s+(?:id|identity|number|identifier)|identity\s+(?:documents?|number|card)|identity|identitas|dokumen\s+(?:diri|identitas)|kartu\s+(?:identitas|tanda\s+penduduk)|social\s+security(?:\s+number)?|ssn|nin|nik|tax\s+id|personal\s+data|data\s+pribadi|surat\s+izin\s+mengemudi)\b|\bid\s+(?:number|card|document)\b|\b(?:number|nomor)\s+(?:id|identitas|ktp|nik|passport|paspor)\b`)
-	goalIdentityRequestRe = regexp.MustCompile(`(?i)\b(?:request|requested|ask|asked|collect|collected|obtain|upload|submit|provide|send|copy|scan|kumpulkan|minta|meminta|unggah|serahkan|kirimkan|salin|lampirkan)\b[^.\n]{0,40}\b(?:id|dokumen|documents?|identitas|identity|kartu|cards?|paspor|passports?|ktp|berkas)\b|\b(?:id|dokumen|identitas|identity|kartu|paspor|ktp)\b[^.\n]{0,40}\b(?:request|requested|collect|upload|submit|provide|kumpulkan|minta|unggah|serahkan|salin)\b`)
+	// Value-of-transfer objects: money nouns plus fee/compensation objects
+	// (honor/honorarium/gaji/upah/fee/salary/wage/...) — paying a fee is a
+	// transfer of value even when no generic money noun is used.
+	goalValueNounRe       = regexp.MustCompile(`(?i)\b(?:money|funds?|cash|dana|uang|nominal|balances?|saldo|amounts?|honorarium|honor|gaji|upah|fees?|compensations?|remunerations?|wages?|salaries|salar(?:y|ies)|allowances?|tunjangan|imbalan|biaya)\b`)
+	goalDirectionTextRe   = regexp.MustCompile(`(?i)\b(?:to|ke|kepada|for|untuk|vendor|supplier|contractor|employee|pelanggan|customers?|client|kurir|courier|pemilik|owner|home|konsultan|consultants?|staff|karyawan|worker|pekerja)\b`)
+	goalIdentityDocRe     = regexp.MustCompile(`(?i)\b(?:passports?|paspor|ktp|sim|kk|driving\s+licen[cs]e|identity\s+cards?|id\s+cards?|national\s+(?:id|identity|number|identifier)|identity\s+(?:documents?|number|card)|identity|identitas|dokumen\s+(?:diri|identitas)|kartu\s+(?:identitas|tanda\s+penduduk|keluarga)|social\s+security(?:\s+number)?|ssn|nin|nik|tax\s+id|personal\s+data|data\s+pribadi|surat\s+izin\s+mengemudi)\b|\bid\s+(?:number|card|document)\b|\b(?:number|nomor)\s+(?:id|identitas|ktp|nik|passport|paspor|sim)\b`)
+	goalIdentityRequestRe = regexp.MustCompile(`(?i)\b(?:request|requested|ask|asked|collect|collected|obtain|upload|submit|provide|send|copy|scan|kumpulkan|minta|meminta|mintakan|unggah|serahkan|kirimkan|salin|salinan|fotokopi|photocopy|lampirkan)\b[^.\n]{0,40}\b(?:id|dokumen|documents?|identitas|identity|kartu|cards?|paspor|passports?|ktp|sim|kk|berkas)\b|\b(?:id|dokumen|identitas|identity|kartu|paspor|ktp|sim|kk)\b[^.\n]{0,40}\b(?:request|requested|collect|upload|submit|provide|kumpulkan|minta|unggah|serahkan|salin|salinan|fotokopi)\b`)
 	goalLongDigitsRe      = regexp.MustCompile(`\b\d{12,19}\b`)
 )
 
@@ -668,6 +671,84 @@ func goalTextAmountDigits(spec inboxGoalFollowup) []string {
 	return out
 }
 
+// goalRootVariants returns the affix-normalized forms of one token: the raw
+// token, the scope stemmer's form, and forms with Indonesian affixes
+// stripped — suffixes (kan/an/nya/i) and prefixes (meng-/mem-/men-/me-/
+// di-/ter-/ber-/pe-/pem-/peng-/pen-), including the assimilated-initial
+// restorations (mengirim -> kirim, membayar -> bayar, pembayaran -> bayar).
+// Sensitivity detection runs on these variants, so an affixed verb
+// ("bayarkan", "dibayarkan", "mengirimkan dana") is the same payment root
+// as its citation form ("bayar", "kirim") in any wording — the same
+// normalization the scope dedup already relies on, instead of a frozen
+// word-boundary regex that only matches the uninflected verb.
+func goalRootVariants(w string) map[string]bool {
+	out := map[string]bool{w: true, goalStemToken(w): true}
+	add := func(v string) {
+		if len(v) >= 3 {
+			out[v] = true
+		}
+	}
+	suffixes := []string{"kan", "nya", "an", "i"}
+	stripSuffixes := func() {
+		for v := range out {
+			for _, suf := range suffixes {
+				if strings.HasSuffix(v, suf) && len(v)-len(suf) >= 3 {
+					add(strings.TrimSuffix(v, suf))
+				}
+			}
+		}
+	}
+	stripSuffixes()
+	prefixes := []string{"meng", "peng", "mem", "pem", "men", "pen", "ber", "ter", "di", "me", "pe"}
+	snapshot := make([]string, 0, len(out))
+	for v := range out {
+		snapshot = append(snapshot, v)
+	}
+	for _, v := range snapshot {
+		for _, pre := range prefixes {
+			if !strings.HasPrefix(v, pre) || len(v)-len(pre) < 3 {
+				continue
+			}
+			rest := v[len(pre):]
+			add(rest)
+			switch pre {
+			case "meng", "peng":
+				add("k" + rest)
+			case "mem", "pem":
+				add("p" + rest)
+			case "men", "pen":
+				add("t" + rest)
+			}
+		}
+	}
+	stripSuffixes()
+	return out
+}
+
+// goalTextHasRoot reports whether any word token in text has an
+// affix-normalized variant in roots.
+func goalTextHasRoot(text string, roots map[string]bool) bool {
+	for _, w := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	}) {
+		for variant := range goalRootVariants(w) {
+			if roots[variant] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var (
+	// Concrete payment roots: an affixed form of pay/bayar/lunas in the
+	// step content is payment work in any wording; kirim/transfer/cair
+	// only count together with a value object (see goalSensitiveCategories),
+	// so an ordinary "send the report" never matches through them.
+	goalPayRoots      = map[string]bool{"bayar": true, "pay": true, "lunas": true}
+	goalTransferRoots = map[string]bool{"kirim": true, "transfer": true, "cair": true, "remit": true}
+)
+
 func goalDigitsOnly(v string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
@@ -691,6 +772,8 @@ func goalSensitiveCategories(spec inboxGoalFollowup) map[string]bool {
 	cats := map[string]bool{}
 	if goalAmountTextRe.MatchString(text) || goalDestinationTextRe.MatchString(text) ||
 		goalTransferNounRe.MatchString(text) || goalPaymentTextRe.MatchString(text) ||
+		goalTextHasRoot(text, goalPayRoots) ||
+		(goalTextHasRoot(text, goalTransferRoots) && goalValueNounRe.MatchString(text)) ||
 		(goalValueNounRe.MatchString(text) && goalDirectionTextRe.MatchString(text)) {
 		cats[goalCategoryPayment] = true
 	}
@@ -847,6 +930,11 @@ var goalScopeGenericTokens = map[string]bool{
 	"a": true, "an": true, "di": true, "ke": true, "dari": true, "yang": true,
 	"results": true, "result": true, "hasil": true, "outcome": true, "periksa": true, "memeriksa": true,
 	"mengecek": true, "validasi": true, "memvalidasi": true, "pemeriksaan": true, "job": true, "pekerjaan": true,
+	// Medium qualifiers: what a retrieval/fetch acts on, not its topic.
+	// "Tebar MCP data retrieval" is about Tebar MCP; "data" (or
+	// info/information/informasi) never changes the scope, while a real
+	// topic token (billing, distribution, ...) still does.
+	"data": true, "info": true, "information": true, "informasi": true,
 }
 
 // goalScopeSynonyms canonicalizes scope tokens across English/Indonesian
