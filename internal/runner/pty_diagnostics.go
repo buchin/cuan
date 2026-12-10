@@ -219,6 +219,13 @@ func (c *ptyDiagnosticCollector) Feed(chunk []byte) ([]string, string) {
 			}
 			if line := c.keep(c.pending[:at]); line != "" {
 				out = append(out, line)
+				// The fragment path is only a transport split of the same
+				// diagnostic stream; classify it exactly like newline-
+				// terminated output or full-screen TUI repaints (which may
+				// contain no newline for long stretches) never refresh the
+				// progress watchdog and their attempts are killed as idle
+				// while actively working.
+				c.noteProgress(line)
 			}
 			c.pending = c.pending[at:]
 			continue
