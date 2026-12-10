@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // These tiny PNGs exercise transport/integrity only, never application UI proof.
@@ -221,5 +222,34 @@ func TestNativeVisualDeliveryReconcilesSavedReceiptWithoutResending(t *testing.T
 				t.Fatal("reconciled denied native upload")
 			}
 		})
+	}
+}
+
+// The visual script must inherit the attempt deadline (45m verification
+// budget), not a flat 4m capture cap: productive cold or host-contended
+// runs exceeding 4m were killed and reported as stopped at the task
+// deadline. Without a caller deadline the shared verifier ceiling applies.
+func TestVisualCaptureContextInheritsAttemptDeadline(t *testing.T) {
+	parentDeadline := time.Now().Add(45 * time.Minute)
+	parent, cancelParent := context.WithDeadline(context.Background(), parentDeadline)
+	defer cancelParent()
+	ctx, cancel := visualCaptureContext(parent)
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("visual capture context lost the attempt deadline")
+	}
+	if deadline.Sub(parentDeadline) > time.Second || parentDeadline.Sub(deadline) > time.Second {
+		t.Fatalf("visual capture deadline %v does not inherit attempt deadline %v", deadline, parentDeadline)
+	}
+
+	ctx, cancel = visualCaptureContext(context.Background())
+	defer cancel()
+	deadline, ok = ctx.Deadline()
+	if !ok {
+		t.Fatal("visual capture context without caller deadline has no ceiling")
+	}
+	if until := time.Until(deadline); until > projectVerifierMaxTimeout+time.Second || until < projectVerifierMaxTimeout-time.Minute {
+		t.Fatalf("visual capture ceiling %v, want shared verifier ceiling %v", until, projectVerifierMaxTimeout)
 	}
 }

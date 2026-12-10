@@ -58,6 +58,20 @@ func VisualRecipeAt(directory, commit string) (*task.VisualRecipe, error) {
 	return recipe, nil
 }
 
+// visualCaptureContext bounds the registered visual script by the attempt
+// deadline already on ctx, falling back to the shared project-verifier
+// ceiling when the caller carries none. The script is a project verifier
+// command like any other (5m idle-stall watchdog, 30m ceiling inside
+// runProjectVerifierCommandEnvironment); a flat 4m capture cap used to kill
+// productive cold or host-contended runs regardless of the 45m verification
+// budget, and mislabelled the stop as the task deadline.
+func visualCaptureContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := parent.Deadline(); hasDeadline {
+		return context.WithCancel(parent)
+	}
+	return context.WithTimeout(parent, projectVerifierMaxTimeout)
+}
+
 func runNativeVisualVerification(ctx context.Context, root, artifacts, baseline string, recipe *task.VisualRecipe, environment map[string]string) (*task.VisualVerification, error) {
 	if !recipe.Valid() {
 		return nil, errors.New("invalid bound visual recipe")
@@ -93,7 +107,7 @@ func runNativeVisualVerification(ctx context.Context, root, artifacts, baseline 
 			env = append(env, key+"="+value)
 		}
 	}
-	captureCtx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	captureCtx, cancel := visualCaptureContext(ctx)
 	defer cancel()
 	checked := runProjectVerifierCommandEnvironment(captureCtx, root, env, filepath.Join(root, recipe.Script), destination)
 	info, statErr := os.Lstat(destination)
