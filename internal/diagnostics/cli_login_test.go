@@ -20,16 +20,20 @@ func loginTestServer(t *testing.T) *httptest.Server {
 			var req struct {
 				Username string `json:"username"`
 				Password string `json:"password"`
+				Remember bool   `json:"remember"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Errorf("decode login request: %v", err)
+			}
+			if !req.Remember {
+				t.Errorf("login did not request remember=true")
 			}
 			if req.Username != "owner" || req.Password != "secret" {
 				w.WriteHeader(http.StatusUnauthorized)
 				_, _ = w.Write([]byte(`{"error":"invalid email or password"}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"token":"test-token-1234567890","owner":{"username":"owner","email":"owner@example.com"}}`))
+			_, _ = w.Write([]byte(`{"token":"test-token-1234567890","refresh_token":"test-refresh-1234567890","owner":{"username":"owner","email":"owner@example.com"}}`))
 		case "/api/v1/auth/me":
 			if r.Header.Get("Authorization") != "Bearer test-token-1234567890" {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -76,6 +80,9 @@ func TestRunLoginCLISavesVerifiedToken(t *testing.T) {
 	}
 	if cfg["auth_token"] != "test-token-1234567890" || cfg["api_url"] != api.URL {
 		t.Fatalf("saved config = %+v", cfg)
+	}
+	if cfg["refresh_token"] != "test-refresh-1234567890" {
+		t.Fatalf("saved config missing refresh token: %+v", cfg)
 	}
 	info, err := os.Stat(configPath)
 	if err != nil {

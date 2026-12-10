@@ -24,9 +24,12 @@ The username may be an email or username. When omitted, CUAN_USERNAME is
 used, then you are prompted. The password comes from CUAN_PASSWORD when set,
 otherwise it is prompted without echo on a terminal.
 
-On success the token returned by POST /api/v1/auth/login is verified against
-/api/v1/auth/me and stored in ~/.cuan/config.json (mode 0600). Server sessions
-last 7 days; run 'cuan login' again when commands start failing with 401.
+On success the tokens returned by POST /api/v1/auth/login (with remember=true)
+are verified against /api/v1/auth/me and stored in ~/.cuan/config.json
+(mode 0600). The access token lasts 7 days and then renews itself through the
+stored single-use refresh token (90-day sliding window, rotated on every
+use), so commands keep working without another login. Run 'cuan login' again
+only after 90 days without any CLI use.
 `
 
 // RunLoginCLI handles `cuan login`: interactive or env-driven sign-in that
@@ -107,17 +110,23 @@ func RunLoginCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 		apiURL = "https://app.cuan.work"
 	}
 
-	token, label, err := cuanLogin(context.Background(), apiURL, username, password)
+	token, refreshToken, label, err := cuanLogin(context.Background(), apiURL, username, password)
 	if err != nil {
 		fmt.Fprintf(errOut, "login failed: %v\n", err)
 		return 1
 	}
-	if err := writeCuanConfigValues(map[string]string{"api_url": apiURL, "auth_token": token}); err != nil {
+	updates := map[string]string{"api_url": apiURL, "auth_token": token}
+	if refreshToken != "" {
+		updates["refresh_token"] = refreshToken
+	}
+	if err := writeCuanConfigValues(updates); err != nil {
 		fmt.Fprintf(errOut, "login succeeded but saving the token failed: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(out, "Logged in to %s as %s. Token saved to ~/.cuan/config.json (%s).\n", apiURL, label, maskSessionToken(token))
-	fmt.Fprintln(out, "Server sessions last 7 days; run 'cuan login' again when commands fail with 401.")
+	if refreshToken != "" {
+		fmt.Fprintln(out, "Access renews automatically on expiry (90-day sliding window); no need to log in again while the CLI stays in use.")
+	}
 	return 0
 }
 
@@ -159,60 +168,61 @@ func maskSessionToken(token string) string {
 	return "******"
 }
 
-func cuanLogin(ctx context.Context, baseURL, username, password string) (string, string, error) {
-	payload, err := json.Marshal(map[string]string{"username": username, "password": password})
+func cuanLogin(ctx context.Context, baseURL, username, password string) (string, string, string, error) {
+	payload, err := json.Marshal(map[string]any{"username": username, "password": password, "remember": true})
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/auth/login", bytes.NewReader(payload))
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", fmt.Errorf("reaching %s: %w", baseURL, err)
+		return "", "", "", fmt.Errorf("reaching %s: %w", baseURL, err)
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("server returned %s: %s", resp.Status, loginErrorMessage(body))
+		return "", "", "", fmt.Errorf("server returned %s: %s", resp.Status, loginErrorMessage(body))
 	}
 
 	var loginResp struct {
-		Token string         `json:"token"`
-		Owner cuanLoginOwner `json:"owner"`
+		Token        string         `json:"token"`
+		RefreshToken string         `json:"refresh_token"`
+		Owner        cuanLoginOwner `json:"owner"`
 	}
 	if err := json.Unmarshal(body, &loginResp); err != nil {
-		return "", "", fmt.Errorf("decoding login response: %w", err)
+		return "", "", "", fmt.Errorf("decoding login response: %w", err)
 	}
 	if strings.TrimSpace(loginResp.Token) == "" {
-		return "", "", fmt.Errorf("server returned no token")
+		return "", "", "", fmt.Errorf("server returned no token")
 	}
 
 	// Verify the freshly issued token before persisting it, so a bad login
 	// can never overwrite a still-valid saved session with a dead one.
 	meReq, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/auth/me", nil)
 	if err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
 	meReq.Header.Set("Authorization", "Bearer "+loginResp.Token)
 	meResp, err := client.Do(meReq)
 	if err != nil {
-		return "", "", fmt.Errorf("verifying token: %w", err)
+		return "", "", "", fmt.Errorf("verifying token: %w", err)
 	}
 	defer meResp.Body.Close()
 	meBody, _ := io.ReadAll(io.LimitReader(meResp.Body, 1<<20))
 	if meResp.StatusCode != http.StatusOK {
-		return "", "", fmt.Errorf("token verification failed (%s): %s", meResp.Status, loginErrorMessage(meBody))
+		return "", "", "", fmt.Errorf("token verification failed (%s): %s", meResp.Status, loginErrorMessage(meBody))
 	}
 	var meRespBody struct {
 		Owner cuanLoginOwner `json:"owner"`
 	}
 	_ = json.Unmarshal(meBody, &meRespBody)
 	label := cuanLoginLabel(meRespBody.Owner, cuanLoginLabel(loginResp.Owner, username))
-	return loginResp.Token, label, nil
+	return loginResp.Token, strings.TrimSpace(loginResp.RefreshToken), label, nil
 }
 
 func loginErrorMessage(body []byte) string {

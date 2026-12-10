@@ -16,6 +16,11 @@ import (
 
 const (
 	SessionDuration = 7 * 24 * time.Hour
+	// RefreshDuration bounds a remembered (CLI/MCP) sign-in. Each successful
+	// refresh rotates the token and slides this window forward, so an
+	// actively used CLI never needs the password again; an unused one must
+	// log in fresh after 90 days.
+	RefreshDuration = 90 * 24 * time.Hour
 	MinPasswordLen  = 8
 )
 
@@ -124,6 +129,17 @@ func (s *Service) Setup(ctx context.Context, email, password string) (*AuthRespo
 }
 
 func (s *Service) Login(ctx context.Context, identifier, password string) (*AuthResponse, error) {
+	return s.login(ctx, identifier, password, false)
+}
+
+// LoginRemember is Login plus, when remember is true, a single-use refresh
+// token that lets API clients renew their access session without the
+// password. Browser logins use Login and never receive one.
+func (s *Service) LoginRemember(ctx context.Context, identifier, password string, remember bool) (*AuthResponse, error) {
+	return s.login(ctx, identifier, password, remember)
+}
+
+func (s *Service) login(ctx context.Context, identifier, password string, remember bool) (*AuthResponse, error) {
 	identifier = strings.TrimSpace(identifier)
 	password = strings.TrimSpace(password)
 
@@ -168,6 +184,15 @@ func (s *Service) Login(ctx context.Context, identifier, password string) (*Auth
 		return nil, fmt.Errorf("persist session: %w", err)
 	}
 
+	refreshToken := ""
+	if remember {
+		issued, err := s.issueRefreshToken(ctx, owner.ID, now)
+		if err != nil {
+			return nil, err
+		}
+		refreshToken = issued
+	}
+
 	ownerInfo := OwnerInfo{
 		ID:       owner.ID,
 		Username: owner.Username,
@@ -178,9 +203,85 @@ func (s *Service) Login(ctx context.Context, identifier, password string) (*Auth
 	}
 
 	return &AuthResponse{
-		Token: rawToken,
-		Owner: ownerInfo,
-		User:  ownerInfo,
+		Token:        rawToken,
+		RefreshToken: refreshToken,
+		Owner:        ownerInfo,
+		User:         ownerInfo,
+	}, nil
+}
+
+// issueRefreshToken persists a new single-use refresh token for ownerID and
+// returns its raw value (only the hash is stored).
+func (s *Service) issueRefreshToken(ctx context.Context, ownerID string, now time.Time) (string, error) {
+	rawToken, tokenHash, err := generateTokenPair()
+	if err != nil {
+		return "", fmt.Errorf("generate refresh token: %w", err)
+	}
+	session := &Session{
+		TokenHash: tokenHash,
+		OwnerID:   ownerID,
+		ExpiresAt: now.Add(RefreshDuration),
+		CreatedAt: now,
+	}
+	if err := s.store.CreateRefreshToken(ctx, session); err != nil {
+		return "", fmt.Errorf("persist refresh token: %w", err)
+	}
+	return rawToken, nil
+}
+
+// Refresh exchanges a single-use refresh token for a fresh access session
+// plus a rotated refresh token. The presented token is consumed before the
+// new pair is issued, so a replayed or stolen old token is dead on arrival.
+func (s *Service) Refresh(ctx context.Context, refreshToken string) (*AuthResponse, error) {
+	refreshToken = strings.TrimSpace(refreshToken)
+	if refreshToken == "" {
+		return nil, ErrUnauthorized
+	}
+	tokenHash := HashToken(refreshToken)
+	sess, owner, err := s.store.GetRefreshToken(ctx, tokenHash)
+	if err != nil || sess == nil || owner == nil || !owner.IsActive {
+		return nil, ErrUnauthorized
+	}
+	now := time.Now().UTC()
+	if now.After(sess.ExpiresAt) {
+		_ = s.store.DeleteRefreshToken(ctx, tokenHash)
+		return nil, ErrUnauthorized
+	}
+	if err := s.store.DeleteRefreshToken(ctx, tokenHash); err != nil {
+		return nil, fmt.Errorf("consume refresh token: %w", err)
+	}
+
+	rawToken, accessHash, err := generateTokenPair()
+	if err != nil {
+		return nil, fmt.Errorf("generate session token: %w", err)
+	}
+	session := &Session{
+		TokenHash: accessHash,
+		OwnerID:   owner.ID,
+		ExpiresAt: now.Add(SessionDuration),
+		CreatedAt: now,
+	}
+	if err := s.store.CreateSession(ctx, session); err != nil {
+		return nil, fmt.Errorf("persist session: %w", err)
+	}
+	rotated, err := s.issueRefreshToken(ctx, owner.ID, now)
+	if err != nil {
+		return nil, err
+	}
+
+	ownerInfo := OwnerInfo{
+		ID:       owner.ID,
+		Username: owner.Username,
+		Email:    owner.Email,
+		Name:     owner.Name,
+		Role:     owner.Role,
+		IsActive: owner.IsActive,
+	}
+	return &AuthResponse{
+		Token:        rawToken,
+		RefreshToken: rotated,
+		Owner:        ownerInfo,
+		User:         ownerInfo,
 	}, nil
 }
 

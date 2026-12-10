@@ -32,6 +32,10 @@ type LoginRequest struct {
 	Username string `json:"username,omitempty"`
 	Email    string `json:"email,omitempty"`
 	Password string `json:"password"`
+	// Remember asks for a long-lived refresh token alongside the short-lived
+	// access token, so API clients (CLI/MCP) can renew their session without
+	// repeating the password. Browser logins leave it false.
+	Remember bool `json:"remember,omitempty"`
 }
 
 type ChangePasswordRequest struct {
@@ -52,6 +56,10 @@ type AuthResponse struct {
 	Token string    `json:"token"`
 	Owner OwnerInfo `json:"owner"`
 	User  OwnerInfo `json:"user"`
+	// RefreshToken is set only when the login requested Remember (or on
+	// refresh rotation). It is single-use: every refresh returns a new one
+	// and invalidates the presented token.
+	RefreshToken string `json:"refresh_token,omitempty"`
 }
 
 type StatusResponse struct {

@@ -19,8 +19,9 @@ Usage:
   cuan config set <key> <value>
 
 Keys:
-  api_url     Cuan server URL (e.g. https://app.cuan.work)
-  auth_token  Owner authentication token
+  api_url       Cuan server URL (e.g. https://app.cuan.work)
+  auth_token    Owner authentication token
+  refresh_token Auto-renewal token saved by 'cuan login'
 
 Example:
   cuan config set api_url https://app.cuan.work
@@ -47,6 +48,13 @@ Example:
 			}
 		}
 		fmt.Fprintf(out, "  Auth Token: %s\n", maskedToken)
+		if cfg.RefreshToken != "" {
+			maskedRefresh := "******"
+			if len(cfg.RefreshToken) > 10 {
+				maskedRefresh = cfg.RefreshToken[:6] + "..." + cfg.RefreshToken[len(cfg.RefreshToken)-4:]
+			}
+			fmt.Fprintf(out, "  Refresh Token: %s (auto-renews on expiry)\n", maskedRefresh)
+		}
 		return 0
 
 	case "set":
@@ -67,8 +75,10 @@ Example:
 			updates["api_url"] = strings.TrimRight(val, "/")
 		case "auth_token", "token":
 			updates["auth_token"] = val
+		case "refresh_token":
+			updates["refresh_token"] = val
 		default:
-			fmt.Fprintf(errOut, "Unknown config key: %s (allowed: api_url, auth_token)\n", key)
+			fmt.Fprintf(errOut, "Unknown config key: %s (allowed: api_url, auth_token, refresh_token)\n", key)
 			return 2
 		}
 
