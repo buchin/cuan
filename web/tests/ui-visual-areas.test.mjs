@@ -136,7 +136,6 @@ test('combined area selections never exceed the native receipt budget', () => {
   const unifiedMermaidFiles = [
     'web/src/components/dialogs/FilePreviewModal.tsx',
     'web/src/components/ui/MarkdownRenderer.tsx',
-    'web/src/components/ui/MermaidBlock.tsx',
     'web/src/features/inbox/ChatMarkdown.tsx',
     'web/src/features/inbox/chat-markdown.css',
   ]

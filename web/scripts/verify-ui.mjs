@@ -18,6 +18,7 @@ const COMPONENTS_BY_AREA = {
     'web/src/features/inbox/ChatMarkdown.tsx',
     'web/src/components/ui/MarkdownViewer.tsx',
     'web/src/components/ui/MermaidDiagram.tsx',
+    'web/src/components/dialogs/FilePreviewModal.tsx',
   ],
   inbox: [
     'web/src/features/inbox/InboxView.tsx',
@@ -143,6 +144,7 @@ function componentsForAreas(areas) {
       'web/src/features/inbox/ChatMarkdown.tsx',
       'web/src/components/ui/MarkdownViewer.tsx',
       'web/src/components/ui/MermaidDiagram.tsx',
+      'web/src/components/dialogs/FilePreviewModal.tsx',
     ]
   }
   const components = new Set()
