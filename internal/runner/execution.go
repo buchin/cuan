@@ -57,18 +57,32 @@ func (r *Runner) confirmAgentReport(ctx context.Context, claim ClaimTaskResponse
 	return state == task.TaskStatusReview || state == task.TaskStatusDone
 }
 
+// agentReportSnapshot is one durable read of the attempt's agent reports:
+// the final state (review/done/blocked, or the inactive-conflict sentinel)
+// plus when the latest progress checkpoint was filed. The PTY report ticker
+// needs both from a single fetch — fetching twice could pair a final state
+// with a checkpoint from a different moment.
+type agentReportSnapshot struct {
+	finalState       string
+	progressReportAt time.Time
+}
+
 func (r *Runner) finalAgentReportState(ctx context.Context, claim ClaimTaskResponse) string {
+	return r.agentReportSnapshot(ctx, claim).finalState
+}
+
+func (r *Runner) agentReportSnapshot(ctx context.Context, claim ClaimTaskResponse) agentReportSnapshot {
 	if claim.TaskAgent == nil || claim.TaskAgent.API == "" || claim.TaskAgent.Token == "" || claim.Attempt == nil || claim.Task == nil {
-		return ""
+		return agentReportSnapshot{}
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, claim.TaskAgent.API, nil)
 	if err != nil {
-		return ""
+		return agentReportSnapshot{}
 	}
 	request.Header.Set("Authorization", "Bearer "+claim.TaskAgent.Token)
 	response, err := r.httpClient.Do(request)
 	if err != nil {
-		return ""
+		return agentReportSnapshot{}
 	}
 	if (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) && r.cfg.RunnerToken != "" {
 		// A restarted server can lose its ephemeral agent grant. The worker may
@@ -77,19 +91,19 @@ func (r *Runner) finalAgentReportState(ctx context.Context, claim ClaimTaskRespo
 		query := url.Values{"task_id": {claim.Task.ID}, "runner_id": {r.cfg.RunnerID}}
 		response, err = r.doRequest(ctx, http.MethodGet, "/api/v1/runner/attempts/"+url.PathEscape(claim.Attempt.ID)+"/report?"+query.Encode(), nil)
 		if err != nil {
-			return ""
+			return agentReportSnapshot{}
 		}
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusConflict {
-		return ReportStateInactiveConflict
+		return agentReportSnapshot{finalState: ReportStateInactiveConflict}
 	}
 	if response.StatusCode != http.StatusOK {
-		return ""
+		return agentReportSnapshot{}
 	}
 	var snapshot task.TaskDetailResponse
 	if err := json.NewDecoder(response.Body).Decode(&snapshot); err != nil {
-		return ""
+		return agentReportSnapshot{}
 	}
 	state := snapshot.FinalAgentReportState(claim.Attempt.ID)
 	if state != "" {
@@ -97,7 +111,10 @@ func (r *Runner) finalAgentReportState(ctx context.Context, claim ClaimTaskRespo
 		claim.Task.CompleteNote = snapshot.CompleteNote
 		claim.Task.DoDChecklist = snapshot.DoDChecklist
 	}
-	return state
+	return agentReportSnapshot{
+		finalState:       state,
+		progressReportAt: snapshot.LatestProgressReportAt(claim.Attempt.ID),
+	}
 }
 
 func (r *Runner) confirmAutoDeployCompliance(ctx context.Context, claim ClaimTaskResponse, hasCodeChanges bool, expectedCommit string) (bool, string) {

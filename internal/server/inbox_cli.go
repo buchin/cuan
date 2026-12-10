@@ -65,6 +65,19 @@ func inboxToolFreeContext(parent context.Context) (context.Context, context.Canc
 	return context.WithTimeout(parent, inboxToolFreeBudget(parent)+5*time.Second)
 }
 
+// readOnlyStageTimeoutSentinel maps a tool-free stage that exhausted only its
+// own budget onto the routing sentinel the failover loop understands. A review
+// that arrived without attachments keeps the review-waiting sentinel (whose
+// retry proof keys on the original attachment count); any other tool-free
+// stage — including a CommandCode review whose images were stripped before
+// the turn — is a plain capacity wait.
+func readOnlyStageTimeoutSentinel(toolFreeReview bool, attachmentsAtEntry int) string {
+	if toolFreeReview && attachmentsAtEntry == 0 {
+		return inboxReviewProviderWaiting
+	}
+	return inboxProviderCapacityWait
+}
+
 type inboxAnalysisRecoveryKey struct{}
 type inboxCoordinatorDirectKey struct{}
 type inboxProposalDecisionKey struct{}
@@ -189,6 +202,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	regenerate, _ := ctx.Value(inboxRegenerateReplyKey{}).(bool)
 	directCoordinator = directCoordinator || reconcileRetry || regenerate || proposalDecision
 	toolFreeReview := snapshotReview && len(attachmentPaths) == 0
+	// Attachment count before any harness strips them: a review that arrived
+	// with images is tool-free only for a harness that strips them
+	// (CommandCode below), and the failover loop's review-retry proof keys on
+	// the original count.
+	attachmentsAtEntry := len(attachmentPaths)
 	// A CommandCode review runs in plan mode with no durable session. Telling it
 	// to inspect image files made the turn end without a final message, so its
 	// review is text-only: the delivered report already carries the observed
@@ -895,6 +913,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if step != nil {
 		stdout.first = func() { step("output", "Receiving the provider's output.") }
 	}
+	// innerSentinelSafe lets a nested repair/retry stage's proven safety
+	// survive this attempt's own safety computation: when the nested stage
+	// returns a capacity sentinel, its retrySafe verdict — not this attempt's
+	// output shape — decides whether the whole turn may fail over.
+	var innerSentinelSafe *bool
 	var runtime *inboxRuntimeStream
 	if binary == "agy" {
 		maxTools := 0
@@ -931,7 +954,12 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 		defer func() {
 			if retrySafe != nil {
-				*retrySafe = ctx.Err() == nil && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow
+				// A tool-free stage that exhausts only its own stage budget
+				// while the turn context is still alive produced no applied
+				// work, so it stays replayable on another brain. A dead turn
+				// context (cancellation, turn deadline) does not.
+				stageAlive := ctx.Err() == nil || (readOnlyAttempt && parentStageContext.Err() == nil && ctx.Err() == context.DeadlineExceeded)
+				*retrySafe = stageAlive && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow
 			}
 		}()
 		cmd.Stdout = runtime
@@ -960,7 +988,18 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				emptyReadOnly := ctx.Err() == nil && !stdout.overflow && (readOnlyAttempt || normHarness == "commandcode") &&
 					strings.TrimSpace(stdout.String()) == "" &&
 					!strings.Contains(strings.ToLower(stderr.String()), "timeout")
-				*retrySafe = refused || (readOnlyAttempt && completed) || emptyReadOnly
+				// A tool-free stage (format repair, direct recovery, tool-free
+				// review) that exhausts only its own stage budget — or whose
+				// provider reports its own deadline — while the turn context
+				// is still alive did no work by contract and applied nothing,
+				// so another brain may answer. The timeout exclusion above
+				// still pins mutating turns, whose unseen activity is unknown.
+				readOnlyTimedOut := readOnlyAttempt && parentStageContext.Err() == nil && !stdout.overflow &&
+					(ctx.Err() == context.DeadlineExceeded || strings.Contains(strings.ToLower(stderr.String()), "timeout"))
+				*retrySafe = refused || (readOnlyAttempt && completed) || emptyReadOnly || readOnlyTimedOut
+				if innerSentinelSafe != nil {
+					*retrySafe = *innerSentinelSafe
+				}
 			}()
 		}
 	}
@@ -1120,11 +1159,23 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			rejectionReason = reason
 			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 		}
+		// A format-repair stage that exhausted only its own 45s budget while
+		// the turn is still alive formatted nothing and applied nothing: it is
+		// the same slow-capacity signal as a provider deadline, not the pinned
+		// "could not be formatted in time" failure. (When the turn itself is
+		// dead, parentStageContext says so and the pinned failure stands.)
+		if reason == "response_format_timeout" && parentStageContext.Err() == nil && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow {
+			if step != nil {
+				step("provider_wait", "The format-repair stage reached its own time budget. Trying other permitted capacity instead of failing this message.")
+			}
+			return "", readOnlyStageTimeoutSentinel(toolFreeReview, attachmentsAtEntry)
+		}
 		// A provider that ended its own turn on a deadline is a slow-capacity
 		// signal, not a Cuan cancellation and not a user error. Let another
 		// permitted account or model answer the same turn instead of failing it,
-		// for every stage rather than only saved-result review.
-		if reason == "provider_timeout" && ctx.Err() == nil && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow {
+		// for every stage rather than only saved-result review. A tool-free
+		// stage deadline counts the same way while the turn context lives.
+		if reason == "provider_timeout" && (ctx.Err() == nil || (readOnlyAttempt && parentStageContext.Err() == nil && ctx.Err() == context.DeadlineExceeded)) && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow {
 			if step != nil {
 				step("provider_wait", "The provider ended its turn on a deadline. Trying other permitted capacity instead of failing this message.")
 			}
@@ -1138,8 +1189,27 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 		return "", failure
 	}
+	// A tool-free stage that exhausts only its own budget (or whose provider
+	// reports its own deadline) while the turn is still alive is a capacity
+	// signal: nothing was applied, so another permitted brain may answer the
+	// turn. Mutating turns keep the pinned timeout failure below.
+	readOnlyTimeoutFailure := func(diagnostic string) (string, bool) {
+		if !readOnlyAttempt || parentStageContext.Err() != nil || stdout.overflow {
+			return "", false
+		}
+		if ctx.Err() != context.DeadlineExceeded && !strings.Contains(strings.ToLower(diagnostic), "timeout") {
+			return "", false
+		}
+		if step != nil {
+			step("provider_wait", "A tool-free stage reached its time budget. Trying other permitted capacity instead of failing this message.")
+		}
+		return readOnlyStageTimeoutSentinel(toolFreeReview, attachmentsAtEntry), true
+	}
 	if runErr != nil {
 		log.Printf("inbox non-agy failed binary=%s err=%v stdout_len=%d stderr=%q", binary, runErr, len(stdout.String()), truncateProjectText(stderr.String(), 400))
+		if failure, ok := readOnlyTimeoutFailure(stdout.String() + "\n" + stderr.String()); ok {
+			return "", failure
+		}
 		return "", safeInboxProviderFailure(ctx.Err(), stdout.String()+"\n"+stderr.String())
 	}
 
@@ -1150,6 +1220,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 
 	if output == "" {
 		log.Printf("inbox non-agy empty binary=%s stderr=%q", binary, truncateProjectText(stderr.String(), 400))
+		if failure, ok := readOnlyTimeoutFailure(stderr.String()); ok {
+			return "", failure
+		}
 		return "", safeInboxProviderFailure(nil, stderr.String())
 	}
 
@@ -1164,14 +1237,24 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				step("response_recovery", "The review reply carried no verdict. Re-running the review with its delivered images and requiring one schema object.")
 			}
 			redoCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
-			return s.executeInboxCLIWithSafety(redoCtx, name, harness, prompt+"\n\nReview retry: the previous reply contained no verdict and no inspection result. Inspect the delivered images now and return exactly one JSON object for the review schema. Do not announce a future step.", home, workspace, step, retrySafe, attachmentPaths...)
+			redoSafe := false
+			output, err := s.executeInboxCLIWithSafety(redoCtx, name, harness, prompt+"\n\nReview retry: the previous reply contained no verdict and no inspection result. Inspect the delivered images now and return exactly one JSON object for the review schema. Do not announce a future step.", home, workspace, step, &redoSafe, attachmentPaths...)
+			if err == inboxProviderCapacityWait || err == inboxReviewProviderWaiting {
+				innerSentinelSafe = &redoSafe
+			}
+			return output, err
 		}
 		if step != nil {
 			step("response_recovery", "Repairing the completed reply's format without repeating investigation or applying the rejected response.")
 		}
 		repairCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
 		repairCtx = context.WithValue(repairCtx, inboxFormatRepairKey{}, output)
-		return s.executeInboxCLIWithSafety(repairCtx, name, harness, prompt+"\n\nResponse-format recovery: the previous response did not match the JSON transport contract and no application action was applied. Answer the same target message using exactly one valid schema object. Preserve existing task identity, original authorization and scope. Do not implement work or call execution tools.", home, workspace, step, retrySafe, attachmentPaths...)
+		repairSafe := false
+		output, err := s.executeInboxCLIWithSafety(repairCtx, name, harness, prompt+"\n\nResponse-format recovery: the previous response did not match the JSON transport contract and no application action was applied. Answer the same target message using exactly one valid schema object. Preserve existing task identity, original authorization and scope. Do not implement work or call execution tools.", home, workspace, step, &repairSafe, attachmentPaths...)
+		if err == inboxProviderCapacityWait || err == inboxReviewProviderWaiting {
+			innerSentinelSafe = &repairSafe
+		}
+		return output, err
 	}
 	return validated, failMsg
 }
