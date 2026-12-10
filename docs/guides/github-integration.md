@@ -20,6 +20,27 @@ Fine-grained tokens must grant the target repository **Issues: write**; issues
 must be enabled on the repository. The tool refuses to run in a bound task
 worker session, so issue creation stays an Owner action.
 
+## Listing open pull requests and issues (read-only)
+
+Agents can audit what is currently open without `gh` and without any token in
+the task shell: `cuan repo prs` lists open pull requests (number, title,
+labels, head/base branches, draft state, mergeable state, author, updated_at)
+and `cuan repo issues` lists open issues (number, title, labels, author,
+created/updated dates, comment count), with pull requests excluded so nothing
+is double-counted. Add `--json` for the stable machine-readable payload, or
+`--repo owner/repo` to override the repository taken from the origin remote.
+
+Both commands use the stored Cuan connection only — server-side via
+`GET /api/v1/integrations/github/pulls` and
+`GET /api/v1/integrations/github/open-issues`. Inside a bound task session the
+CLI uses the task capability instead and the server fixes the repository to
+that task's project; the saved token never enters the task shell, CLI
+arguments, logs, or environment, and `GH_TOKEN`/`GITHUB_TOKEN`/`gh` login are
+never inherited as a fallback. When no connection is saved, the token lacks
+scope, or GitHub returns 401/403/rate-limit, the command fails with GitHub's
+own status and message instead of an empty list that would look like "nothing
+is open".
+
 ## Inspecting current access
 
 Agents can read the owner's saved Cuan connection with

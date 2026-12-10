@@ -9,9 +9,9 @@ import (
 	"github.com/buchin/cuan/internal/git"
 )
 
-// githubIssueAPIBase is the GitHub REST base for issue creation. Tests point it
+// githubAPIBase is the GitHub REST base for the saved-connection GitHub REST calls. Tests point it
 // at a fixture server; production keeps the default.
-var githubIssueAPIBase = "https://api.github.com"
+var githubAPIBase = "https://api.github.com"
 
 // handleGitHubIssue creates an issue on an owner/repo the saved connection can
 // reach, including public repositories the owner does not administer. It always
@@ -54,7 +54,7 @@ func (s *Server) handleGitHubIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	issueClient := git.NewClient()
-	issueClient.SetAPIBaseURL(githubIssueAPIBase)
+	issueClient.SetAPIBaseURL(githubAPIBase)
 	issue, err := issueClient.CreateIssue(r.Context(), git.IssueRequest{Owner: ownerName, Repo: repoName, Title: request.Title, Body: request.Body, Token: token})
 	if err != nil {
 		status := http.StatusBadGateway

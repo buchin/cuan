@@ -407,6 +407,17 @@ func TestCommandCode_VisionCheck_InboxCLI(t *testing.T) {
 	if strings.Contains(strings.ToLower(failureVision), "does not support image input") {
 		t.Errorf("vision model should not be rejected by vision check, got: %q", failureVision)
 	}
+
+	// 3. A CommandCode snapshot review is text-only by design: its image
+	// attachments are stripped before the turn, so even a text-only model
+	// must not be rejected by the vision gate. Rejecting it here failed
+	// every image-carrying review instantly and parked the task in review.
+	ctxReview := context.WithValue(context.Background(), inboxModelKey{}, "deepseek/deepseek-v4-pro")
+	ctxReview = context.WithValue(ctxReview, inboxTaskReviewKey{}, true)
+	_, failureReview := srv.executeInboxCLI(ctxReview, "cc-agent", "commandcode", "Review the delivered images", tmpDir, tmpDir, nil, imgPath)
+	if strings.Contains(strings.ToLower(failureReview), "does not support image input") {
+		t.Errorf("text-only CommandCode review must not be rejected by the vision gate, got: %q", failureReview)
+	}
 }
 
 func TestCommandCode_PlaintextReplyWithConfirmationQuestionSynthesizesApproval(t *testing.T) {

@@ -222,7 +222,12 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			}
 			return agent.IsModelVisionCapable(brainProvider, model)
 		}
-		if hasImageAttachment && !visionCapable(modelID) {
+		// A CommandCode review turn is text-only by design (see
+		// filterVisionCapableRoutes): executeInboxCLIWithSafety strips its
+		// attachments, so rejecting it here for lacking image input stranded
+		// every image-carrying review on the dedicated-agent path.
+		snapshotReview, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
+		if hasImageAttachment && !visionCapable(modelID) && !(snapshotReview && normHarness == "commandcode") {
 			if chosen := pickVisionFallback(owner, registered.ID, registered.ConnectionID, brainProvider, modelID, strings.TrimSpace(registered.FallbackModelID), step); chosen != "" {
 				modelID = chosen
 			} else {

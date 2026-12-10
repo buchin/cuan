@@ -322,12 +322,17 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			continue
 		}
 
-		// Find the latest review assessment on this task
+		// Find the latest review assessment bound to the current attempt.
+		// An assessment saved for a previous attempt (e.g. the developer attempt
+		// that requested verification) must not count as a verdict on the newest
+		// attempt: production parked a task in review for hours because the
+		// watchdog saw the previous attempt's assessment and never queued a
+		// review of the verification attempt that followed it.
 		var latestAssessment *inboxReviewEvaluation
 		var assessmentRequestID string
 		for i := len(detail.Activities) - 1; i >= 0; i-- {
 			act := detail.Activities[i]
-			if act == nil || act.ActivityType != reviewAssessmentActivity {
+			if act == nil || detail.LatestAttempt == nil || act.ActivityType != reviewAssessmentActivity || act.Author != "coordinator" || act.AttemptID == nil || *act.AttemptID != detail.LatestAttempt.ID {
 				continue
 			}
 			var record reviewAssessmentRecord
