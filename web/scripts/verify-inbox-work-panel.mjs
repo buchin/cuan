@@ -1759,6 +1759,7 @@ try{
   await page.goto(new URL('/projects/project/tasks/work',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:10000})
   assert.ok(new URL(page.url()).pathname.startsWith('/projects/project/tasks/work'),'Project task page must stay on the canonical route, got '+new URL(page.url()).pathname)
+  await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:15000})
   await page.screenshot({path:path.join(output,`canonical-project-task-${width}.png`)})
   activeTerminalSessionsFixture=[]
   await page.goto(new URL('/projects/project/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
