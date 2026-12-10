@@ -65,10 +65,21 @@ func accountQuotaWindowLive(a *agent.ProviderAccount, now time.Time) bool {
 }
 
 func filterVisionCapableRoutes(ctx context.Context, owner string, routes []inboxAccountRoute) []inboxAccountRoute {
+	review, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
 	filtered := make([]inboxAccountRoute, 0, len(routes))
 	for _, r := range routes {
 		// An Auto route names no model, so the provider's own default decides.
 		if r.model == "" {
+			filtered = append(filtered, r)
+			continue
+		}
+		// A CommandCode review turn is text-only by design: executeInboxCLIWithSafety
+		// strips its attachments and judges from the delivered report, which already
+		// carries the observed visual evidence. Dropping its text-only routes here
+		// (e.g. stealth/crux-alpha:free in prod) left a review whose only vision route
+		// was the openrouter/free alias, whose behind-the-router model repeatedly
+		// returned no verdict — while a healthy free brain sat unused.
+		if review && strings.EqualFold(r.provider, "commandcode") {
 			filtered = append(filtered, r)
 			continue
 		}
@@ -249,7 +260,12 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		// Fall through to the pool so another permitted brain can answer instead
 		// of stranding the room on a fast provider exit. CommandCode inbox turns
 		// run in --permission-mode plan, so an empty fast exit is replay-safe.
-		if !((safe || normHarness == "commandcode") && isRetryableProviderFailure(fail)) {
+		// A reply that failed validation was never applied (validateReply is the
+		// gate), so re-asking another permitted brain cannot duplicate an action
+		// even when the harness-safety flag could not prove the attempt read-only.
+		// The capacity/review sentinels belong here too: executeInboxCLIWithSafety
+		// only emits them for a proven tool-free stage, never for a mutating turn.
+		if !(isRetryableReplyFailure(fail) || fail == inboxProviderCapacityWait || fail == inboxReviewProviderWaiting || ((safe || normHarness == "commandcode") && isRetryableProviderFailure(fail))) {
 			return out, fail
 		}
 		if step != nil {
@@ -403,9 +419,14 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				// A brain that started, finished cleanly and produced a reply that
 				// still failed the reply contract is not evidence that the turn is
 				// unanswerable: another brain in the same pool may answer correctly.
-				// Only read-only attempts qualify, and the bounded budget stops the
-				// pool from being walked on every malformed reply.
-				if safe && isRetryableReplyFailure(failure) && replyRetries < maxReplyRetries {
+				// A validation failure qualifies on its own: the rejected reply was
+				// never applied, so replaying cannot duplicate an action — the
+				// harness-safety flag only ever proved this for native/read-only
+				// attempts, and its absence (e.g. a non-native review with images,
+				// safe=false in prod traces) stranded the turn on one bad reply.
+				// The bounded budget stops the pool from being walked on every
+				// malformed reply.
+				if isRetryableReplyFailure(failure) && replyRetries < maxReplyRetries {
 					remainingRoutes := filterOutAccountRoutes(routes, route.accountID)
 					if len(remainingRoutes) > 0 {
 						replyRetries++
@@ -442,7 +463,11 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				}
 				return "", failure
 			}
-			if !safe {
+			// A validation failure is replay-safe even here: hadQuota must not
+			// turn one brain's malformed review reply into a dead end while
+			// other permitted routes remain (prod: quota on CommandCode muse,
+			// then openrouter/free answered invalid JSON and the room stopped).
+			if !safe && !isRetryableReplyFailure(failure) {
 				if step != nil {
 					step("failover_skipped", fmt.Sprintf("Provider %s failed after quota failover but attempt not replay-safe (hadQuota=%v routes=%d).", route.provider, hadQuotaFailure, len(routes)))
 				}
@@ -538,10 +563,17 @@ func autoDefaultModel(provider string) string {
 // isRetryableReplyFailure reports failures where the brain ran and finished but
 // its reply did not satisfy the chat contract. Those are safe to re-ask of
 // another brain; transport, quota and timeout failures have their own handling.
+// The task-review prefix belongs here for the same reason: validateReply is
+// the only gate before a verdict is applied, so an unvalidated review reply
+// changed nothing. Omitting it made the pool log "non-retryable-class" and
+// return immediately — no other brain was ever asked — in the prod traces.
 func isRetryableReplyFailure(failure string) bool {
 	switch {
 	case strings.HasPrefix(failure, "The agent's response could not be validated"),
 		strings.HasPrefix(failure, "The coordinator response could not be validated"),
+		strings.HasPrefix(failure, "The task review response could not be validated"),
+		strings.HasPrefix(failure, "The regenerated draft could not be validated"),
+		strings.HasPrefix(failure, "The retry response could not be validated"),
 		strings.HasPrefix(failure, "Could not read the agent's result"),
 		strings.HasPrefix(failure, "Invalid runtime final result"):
 		return true
@@ -563,6 +595,10 @@ func isRetryableProviderFailure(failure string) bool {
 		strings.HasPrefix(failure, "The runtime returned no final result"),
 		strings.HasPrefix(failure, "Could not validate runtime events"),
 		strings.HasPrefix(failure, "Runtime activity size limit reached"),
+		// The direct BYOK inference path is tool-free by construction (its
+		// retrySafe flag is set before generation), so its generic error
+		// string is a proven-safe failure the pool may re-ask elsewhere.
+		strings.HasPrefix(failure, "AI provider ("),
 		strings.HasPrefix(failure, "Check the provider's sign-in status"):
 		return true
 	}
@@ -1171,6 +1207,59 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 				for _, item := range usage.Models {
 					if item.Model != profile.ModelID && item.Model != profile.FallbackModelID && (item.Remaining > 0 || item.Remaining == -1) && agent.IsTextModel(item.Model) {
 						addModel(item.Model, item.Remaining, true)
+					}
+				}
+			}
+			if !addedPrimary && !addedFallback && profile.AllowModelFallback && !usage.Available {
+				// Both pinned routes are gone (typically the pinned model is in
+				// cooldown) and this brain has no usage RPC, so usage.Models is
+				// empty — the enumeration above never runs and the account
+				// silently vanishes from the pool even though its catalog holds
+				// usable (including free) models. Prod: CommandCode pinned to a
+				// quota-cooled muse model, usage probe unavailable, other brains
+				// quota-limited, and the room reported no capacity. Catalog
+				// membership is not quota evidence, so these routes carry the
+				// unmeasured -1 and rank below every measured route.
+				if catalogCtx, cancel := context.WithTimeout(ctx, 5*time.Second); cancel != nil {
+					defer cancel()
+					if catalog, catErr := agent.ProviderAccountModels(catalogCtx, owner, profile.ID); catErr == nil && len(catalog) > 0 {
+						ids := make([]string, 0, len(catalog))
+						for _, m := range catalog {
+							ids = append(ids, m.ID)
+						}
+						agent.SortModelsForUse(ids)
+						// Free models first: this enumeration runs precisely
+						// because the pinned routes are gone and no usage
+						// evidence exists, and a subscription catalog can hold
+						// a hundred paid ids ahead of its ":free" entries in
+						// alphabetical order. The owner already permitted
+						// catalog fallback on this brain; within the route
+						// cap the free models are the ones that can still
+						// answer while paid quotas are exhausted.
+						freeFirst := make([]string, 0, len(ids))
+						for _, id := range ids {
+							if agent.IsFreeModelID(id) {
+								freeFirst = append(freeFirst, id)
+							}
+						}
+						for _, id := range ids {
+							if !agent.IsFreeModelID(id) {
+								freeFirst = append(freeFirst, id)
+							}
+						}
+						ids = freeFirst
+						added := 0
+						for _, id := range ids {
+							if added >= 8 {
+								break
+							}
+							if id == profile.ModelID || id == profile.FallbackModelID || !agent.IsTextModel(id) || agent.IsRetiredModelID(id) {
+								continue
+							}
+							if addModel(id, -1, true) {
+								added++
+							}
+						}
 					}
 				}
 			}

@@ -86,6 +86,19 @@ var retiredModelAliases = map[string]bool{
 	"gemini-2.5-flash":        true,
 }
 
+// IsFreeModelID reports whether a catalog id names a provider-hosted free
+// model: a ":free" variant suffix (OpenRouter and CommandCode style), a
+// "/free" router alias ("openrouter/free"), or a "-free" suffix. It is a
+// naming convention of the published catalogs, not a quota promise — callers
+// use it only to order otherwise-unmeasured fallback candidates.
+func IsFreeModelID(id string) bool {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	return lower == "free" ||
+		strings.HasSuffix(lower, ":free") ||
+		strings.HasSuffix(lower, "/free") ||
+		strings.HasSuffix(lower, "-free")
+}
+
 // IsRetiredModelID reports whether a model id is one of the ids above. Callers
 // that would otherwise pin a default model use it to choose Auto instead, so a
 // release that drops an id can never be re-introduced by Cuan itself.

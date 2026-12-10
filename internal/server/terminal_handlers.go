@@ -1235,6 +1235,21 @@ func (s *Server) ensureProjectTerminalStateLocked(projID string) *projectTermina
 	return st
 }
 
+// boundBrainModel returns the model configured on the provider account bound
+// to this agent identity. The second result reports whether such an account
+// exists at all: a bound account with an empty model is an intentional Auto
+// choice and still outranks the identity's stale connect-time copy.
+func boundBrainModel(ownerID string, registered *db.Agent) (string, bool) {
+	if registered == nil || strings.TrimSpace(ownerID) == "" {
+		return "", false
+	}
+	acct, err := agent.ProviderAccountForConnection(ownerID, registered.ID, registered.ConnectionID)
+	if err != nil || acct == nil {
+		return "", false
+	}
+	return strings.TrimSpace(acct.ExecutionModelID()), true
+}
+
 // prepareBrainHarnessConfig writes the BYOK harness config for a leased brain
 // into its profile home and returns the environment the CLI needs. It reports
 // false for subscription brains (agy, Google login), which manage their own
@@ -2045,6 +2060,24 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			// A pooled route already carries the model its own account can serve;
 			// the identity's model belongs to a different brain.
 			selectedModel = selected.model
+		}
+		if selected == nil {
+			// The brain settings page writes the model onto the provider
+			// account, but the agent identity carries its own copy from
+			// connect time. The two diverge the moment the owner changes the
+			// brain's model: terminals kept launching the identity's stale
+			// model (CommandCode stuck on its DeepSeek default after the
+			// account was set to another model) while runner claims, which
+			// lease the account, honored the new setting. The bound account
+			// is the setting the owner actually edits, so it wins here too.
+			if boundModel, bound := boundBrainModel(ownerID, registeredAgent); bound {
+				selectedModel = boundModel
+				if agent.IsRetiredModelID(selectedModel) {
+					// A retired id must launch the CLI's Auto route, never be
+					// pinned: the CLI rejects the turn before inference starts.
+					selectedModel = ""
+				}
+			}
 		}
 		// A BYOK brain runs on the user's endpoint and chosen model. Prefer the
 		// connection's own stored model so reconnects apply immediately.
