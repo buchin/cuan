@@ -50,15 +50,22 @@ const FULL_CAPTURE_NAMES = [
 // are bounded to a relevant subset inside captureNamesForAreas below instead
 // of expanding scope to unrelated areas.
 const AREA_CAPTURES = {
-  // The file-preview captures stay in the full package only: adding them
-  // here would push the bounded markdown/mermaid selection
-  // (diagrams+inbox+session) over the receipt budget. The file-preview
-  // browser assertions still run whenever the diagrams area is selected.
+  // Chat diagrams plus the file-preview diagrams that share the same
+  // renderer: a preview-surface change must keep its own screenshot
+  // evidence, not only the chat captures. Combined over-budget selections
+  // (diagrams+inbox+session) stay within the receipt budget via the
+  // bounded branch in captureNamesForAreas below.
   diagrams: [
     'mermaid-390-light.png',
     'mermaid-1440-light.png',
     'mermaid-viewer-390-light.png',
     'mermaid-invalid-390.png',
+    'mermaid-filepreview-390.png',
+    'mermaid-filepreview-1440.png',
+    'mermaid-filepreview-viewer-390.png',
+    'mermaid-filepreview-viewer-1440.png',
+    'mermaid-filepreview-invalid-390.png',
+    'mermaid-filepreview-invalid-1440.png',
   ],
   inbox: [
     'inbox-390.png',

@@ -52,6 +52,7 @@ test('shared markdown surfaces stay scoped and keep mermaid over budget', () => 
     const captures = captureNamesForAreas(areas)
     assert.ok(captures.length <= 32, `${file} captures must fit the receipt budget`)
     assert.ok(mermaidCaptureNamesForAreas(areas).length > 0, `${file} must keep mermaid evidence`)
+    assert.ok(captures.includes('mermaid-filepreview-390.png'), `${file} must keep file-preview mermaid evidence`)
     for (const unrelated of ['studio-390.png', 'settings-390.png', 'account-390.png', 'desktop-navigation-hover.png']) {
       assert.ok(!captures.includes(unrelated), `${file} must not capture unrelated ${unrelated}`)
     }
@@ -157,7 +158,8 @@ test('selected areas stay within the native receipt budget', () => {
   // Explicitly requesting every area (diagrams included) is a genuine
   // diagram request: the bounded full package plus the diagrams captures.
   assert.equal(workflowCaptureNamesForAreas(VISUAL_AREAS).length, 21)
-  assert.equal(captureNamesForAreas(VISUAL_AREAS).length, 25)
+  // 21 workflow + 10 diagram captures (chat + file preview).
+  assert.equal(captureNamesForAreas(VISUAL_AREAS).length, 31)
   assert.equal(captureNamesForAreas(NON_DIAGRAM_AREAS).length, 21)
   assert.equal(mermaidCaptureNamesForAreas(NON_DIAGRAM_AREAS).length, 0)
   for (const area of VISUAL_AREAS) {
