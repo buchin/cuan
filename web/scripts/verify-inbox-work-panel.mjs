@@ -312,6 +312,11 @@ try{
   // the transformed entry. Navigation is a setup step here, never the assertion;
   // an explicit budget keeps a slow host from being reported as a UI failure.
   page.setDefaultNavigationTimeout(Number(process.env.CUAN_FIXTURE_NAV_TIMEOUT_MS||120000))
+  // Post-navigation setup waits (terminal mount, message bubble) share the
+  // navigation budget above: on a loaded runner Vite/React can still be
+  // mounting long after domcontentloaded, and expiring at 15s reported that
+  // latency as a missing terminal/bubble. The assertions are unchanged.
+  const setupTimeoutMs=Number(process.env.CUAN_FIXTURE_NAV_TIMEOUT_MS||120000)
   let terminalHandshakeMode='interactive',terminalHandshakeDelayMs=0,pendingTerminalHandshake=null
   // Client -> PTY keystrokes. The accessory bar's keys only prove themselves if
   // the frame actually reaches the socket, so record MSG_DATA frames (0x00 header
@@ -1666,10 +1671,10 @@ try{
   await page.goto(new URL('/projects/project/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('[role="status"] h3').waitFor({state:'visible',timeout:10000})
   assert.equal(typeof releaseSession,'function')
-  const rendered=Promise.race([page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:15000}),new Promise((_,reject)=>page.once('pageerror',reject))])
+  const rendered=Promise.race([page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:setupTimeoutMs}),new Promise((_,reject)=>page.once('pageerror',reject))])
   releaseSession()
   await rendered
-  await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor()
   // The PTY grid must fit the drawable surface. xterm 6 overlays its vertical
   // scrollbar lane on the canvas's right edge without shrinking the layout box,
@@ -1718,7 +1723,7 @@ try{
     {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',agent_name:'agent_cuan',status:'running',is_dedicated:false},
   ]
   await page.goto(new URL('/projects/project/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
-  await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
   const switcherTrigger=page.locator('[data-terminal-switcher-trigger]')
   await switcherTrigger.waitFor({state:'visible',timeout:10000})
   const [trigBox,ctrlBox]=await Promise.all([switcherTrigger.boundingBox(),headerControls.boundingBox()])
@@ -1735,7 +1740,7 @@ try{
   await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').click()
   await page.waitForURL('**/projects/proj-website/tasks/term-website/sessions/att-website?terminal=open',{timeout:10000})
   await switcherTrigger.locator('h2',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:10000})
-  await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`terminal-switcher-switched-${width}.png`)})
   await switcherTrigger.click()
   await switcherMenu.waitFor({state:'visible',timeout:5000})
@@ -1744,7 +1749,7 @@ try{
   await switcherMenu.waitFor({state:'detached',timeout:5000})
   // Popout mode switching must stay in popout mode
   await page.goto(new URL('/projects/project/tasks/work/sessions/attempt?terminal=open&popout=true',origin).href,{waitUntil:'domcontentloaded'})
-  await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(new URL(page.url()).pathname,'/projects/project/tasks/work/sessions/attempt','Popout must open the canonical project session route')
   assert.equal(await page.locator('nav.primary-navigation, nav.bottom-navigation').count(),0,'Popout terminal must render without app chrome')
   await switcherTrigger.waitFor({state:'visible',timeout:10000})
@@ -1770,18 +1775,18 @@ try{
   await page.evaluate(()=>{history.pushState({},'',"/tasks/work/sessions/attempt?terminal=open");dispatchEvent(new PopStateEvent('popstate'))})
   await page.waitForURL(url=>url.pathname==='/projects/project/tasks/work/sessions/attempt',{timeout:10000})
   assert.equal(new URL(page.url()).pathname,'/projects/project/tasks/work/sessions/attempt','Saved /tasks/:id/sessions link must preserve the session subpath')
-  await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.evaluate(()=>{history.pushState({},'',"/tasks/room-only");dispatchEvent(new PopStateEvent('popstate'))})
   await page.waitForURL(url=>url.pathname.startsWith('/inbox/')&&url.searchParams.get('work')==='room-only',{timeout:10000})
   assert.ok(new URL(page.url()).pathname.startsWith('/inbox/'),'Saved room-only /tasks/:id link must redirect to the Inbox work panel')
   await page.goto(new URL('/projects/project/tasks/work',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:10000})
   assert.ok(new URL(page.url()).pathname.startsWith('/projects/project/tasks/work'),'Project task page must stay on the canonical route, got '+new URL(page.url()).pathname)
-  await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:15000})
+  await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`canonical-project-task-${width}.png`)})
   activeTerminalSessionsFixture=[]
   await page.goto(new URL('/projects/project/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
-  await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
   // A live PTY in watch mode is fully writable after the first keystroke. Opening
   // the session must show a calm loader until it attaches, and the composer must
   // never claim there is no live terminal when there is one.
@@ -1789,7 +1794,7 @@ try{
   terminalHandshakeDelayMs=3500
   pendingTerminalHandshake=null
   await page.goto(new URL('/projects/project/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
-  await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:15000})
+  await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   const bootLoader=page.locator('[data-terminal-booting]')
   await bootLoader.waitFor({state:'visible',timeout:10000})
   assert.equal(await page.locator('[data-terminal-readonly-reason]').count(),0,`A still-attaching session must not be described as log-only (${width}px)`)
@@ -1797,7 +1802,7 @@ try{
   for(let waited=0;typeof pendingTerminalHandshake!=='function'&&waited<15000;waited+=100)await page.waitForTimeout(100)
   assert.equal(typeof pendingTerminalHandshake,'function','Fixture must hold the handshake so the boot state is inspected')
   pendingTerminalHandshake()
-  await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:15000})
+  await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:setupTimeoutMs})
   await bootLoader.waitFor({state:'detached',timeout:10000})
   assert.equal(await page.locator('[data-terminal-readonly-reason]').count(),0,`A live watch-mode terminal must not claim there is no terminal (${width}px)`)
   await page.screenshot({path:path.join(output,`session-watch-live-${width}.png`)})
@@ -2127,11 +2132,11 @@ try{
   await page.evaluate(() => document.documentElement.classList.remove('dark'))
   await page.goto(new URL('/inbox/work-fixture', origin).href, { waitUntil: 'domcontentloaded' })
   const userMsgRow = page.locator('[data-message-id="reply-out"]')
-  await userMsgRow.waitFor({ state: 'visible', timeout: 10000 })
+  await userMsgRow.waitFor({ state: 'visible', timeout: setupTimeoutMs })
   await userMsgRow.scrollIntoViewIfNeeded()
 
   // Open context menu on user-owned message (via right-click / contextmenu so it works identically on desktop & touch)
-  await userMsgRow.locator('.wa-message-bubble').click({ button: 'right' })
+  await userMsgRow.locator('.wa-message-bubble').click({ button: 'right', timeout: setupTimeoutMs })
   const menuPanel = page.locator('[data-item-menu-panel][role="menu"]')
   await menuPanel.waitFor({ state: 'visible', timeout: 5000 })
   const menuMetrics = await menuPanel.evaluate(el => {
@@ -2170,7 +2175,7 @@ try{
   for (const nonOwnerId of ['proposal-pending', 'room-ref']) {
     const nonOwnerRow = page.locator(`[data-message-id="${nonOwnerId}"]`)
     await nonOwnerRow.scrollIntoViewIfNeeded()
-    await nonOwnerRow.locator('.wa-message-bubble').click({ button: 'right' })
+    await nonOwnerRow.locator('.wa-message-bubble').click({ button: 'right', timeout: setupTimeoutMs })
     await menuPanel.waitFor({ state: 'visible', timeout: 5000 })
     const nonOwnerLabels = await menuPanel.locator('[role="menuitem"]').allTextContents()
     assert.ok(!nonOwnerLabels.includes('Edit pesan'), `Non-owner message ${nonOwnerId} must NOT have Edit pesan`)
@@ -2182,7 +2187,7 @@ try{
   // Delete user message with confirmation and verify persistence across reload
   const userMsgAfterReload = page.locator('[data-message-id="reply-out"]')
   await userMsgAfterReload.scrollIntoViewIfNeeded()
-  await userMsgAfterReload.locator('.wa-message-bubble').click({ button: 'right' })
+  await userMsgAfterReload.locator('.wa-message-bubble').click({ button: 'right', timeout: setupTimeoutMs })
   await menuPanel.waitFor({ state: 'visible', timeout: 5000 })
   await menuPanel.getByRole('menuitem', { name: 'Hapus pesan' }).click()
   const confirmDeleteBtn = page.locator('[data-confirm-delete-message]')
@@ -2397,7 +2402,7 @@ try{
     const openedTerminalPanel=page.locator('[data-testid="inbox-work-panel"][data-work-view="terminal"]')
     await openedTerminalPanel.waitFor({state:'visible',timeout:10000})
     await openedTerminalPanel.locator('[data-work-title]',{hasText:'Perbaiki API checkout & sinkronisasi stok'}).waitFor({state:'visible',timeout:10000})
-    await openedTerminalPanel.locator('.xterm').waitFor({state:'visible',timeout:15000})
+    await openedTerminalPanel.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
     await page.screenshot({path:path.join(output,`inbox-terminal-1-opened-${width}.png`)})
     await openedTerminalPanel.locator('[data-work-back]').first().click()
     await openedTerminalPanel.waitFor({state:'detached',timeout:10000})
@@ -2490,7 +2495,7 @@ try{
     await termMenu.waitFor({state:'detached',timeout:5000})
     await openedTerminalPanel.waitFor({state:'visible',timeout:10000})
     await openedTerminalPanel.locator('[data-work-title]',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:10000})
-    await openedTerminalPanel.locator('.xterm').waitFor({state:'visible',timeout:15000})
+    await openedTerminalPanel.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
     await page.screenshot({path:path.join(output,`inbox-terminal-many-opened-${width}.png`)})
 
     if(width<1200){
