@@ -2115,3 +2115,130 @@ func TestNativeReleaseLaneFailureClassification(t *testing.T) {
 		}
 	}
 }
+
+// An interrupted attempt whose launch fails typed validation makes the review
+// queue refuse (finalization gate) and direct interruption recovery refuse
+// (typed intent). The watchdog used to `continue` behind a cooldown forever:
+// no assessment, no continuation, no owner card — a silent park observed in
+// production for two tasks. The fallback must record a system recovery
+// assessment bound to the attempt and fall through so autonomous
+// continuation launches the approved scope from saved progress.
+func TestProactiveWatchdogInterruptedRefusalRecordsRecoveryAndContinues(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_test_recovery", Title: "General Ops"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	reqID := db.GenerateUUID()
+	msgAuthID := db.GenerateUUID()
+	req := db.InboxRequest{RequestID: reqID, RoomID: room.ID, OwnerID: "owner_1", AgentID: "agent_cuan", MessageID: msgAuthID}
+	if _, _, err := repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{ID: req.MessageID, RoomID: room.ID, AuthorType: "user", Content: "Fixture", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	taskItem := &task.Task{
+		ID:              "task_stalled_refused",
+		ProjectID:       "proj_test_recovery",
+		SourceRoomID:    room.ID,
+		SourceMessageID: msgAuthID,
+		Title:           "Stalled execution",
+		Instructions:    "Cuan managed delegation v1.\nSelesaikan pekerjaan yang tertunda.",
+		Status:          task.TaskStatusBlocked,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := taskStore.CreateTask(ctx, taskItem); err != nil {
+		t.Fatal(err)
+	}
+
+	// Anchored but malformed verification intent: VerificationIntentForLaunch
+	// errors, so the review queue's finalization gate and direct recovery
+	// both refuse this attempt.
+	launchRequestID := "req-malformed-verification"
+	malformed, err := taskSvc.SaveLaunch(ctx, task.TaskLaunch{
+		TaskID:            taskItem.ID,
+		ProjectID:         taskItem.ProjectID,
+		RequestID:         launchRequestID,
+		OwnerID:           "owner_1",
+		RoomID:            room.ID,
+		SourceRequestID:   reqID,
+		AgentID:           "agent_cuan",
+		InstructionsHash:  task.LaunchInstructionsHash(taskItem.Instructions),
+		Revision:          readOnlyLaunchScope + task.VerificationIntentMarker + `{}`,
+		CreatedAt:         now,
+		AvailableAt:       now,
+		ExpiresAt:         now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := taskStore.ClaimLaunch(ctx, now, "fixture-runner", malformed.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim malformed launch err=%v claimed=%v", err, claimed)
+	}
+
+	exitCode := 124
+	attempt := &task.TaskAttempt{
+		ID:            task.AttemptRequestID(taskItem.ID, launchRequestID),
+		TaskID:        taskItem.ID,
+		AttemptNumber: 1,
+		Status:        task.AttemptStatusInterrupted,
+		ExitCode:      &exitCode,
+		ErrorMessage:  task.ProgressStalledMessage,
+		RunnerID:      "cuan-runner",
+		AgentName:     "agent_cuan",
+		CreatedAt:     now,
+	}
+	if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskStore.FinishLaunch(ctx, malformed.ID, claimed.LeaseToken, "stopped", now, "fixture: execution stopped"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Busy task on the project lane so the continuation queues without a
+	// live executor (same fixture shape as the autonomous-launch test).
+	if err := taskStore.CreateTask(ctx, &task.Task{ID: "busy_task_recovery", ProjectID: "proj_test_recovery", Status: task.TaskStatusDoing}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	srv.orchestrateBlockedInboxTasks(ctx)
+
+	detail, err := taskSvc.GetTaskDetail(ctx, taskItem.ID)
+	if err != nil || detail == nil {
+		t.Fatalf("detail err=%v detail=%v", err, detail)
+	}
+	foundAssessment := false
+	for _, act := range detail.Activities {
+		if act == nil || act.ActivityType != reviewAssessmentActivity || act.AttemptID == nil || *act.AttemptID != attempt.ID {
+			continue
+		}
+		var record reviewAssessmentRecord
+		if json.Unmarshal([]byte(act.Message), &record) == nil && record.Assessment.Decision == "revise" && strings.Contains(record.Assessment.Revision, "previous attempt was interrupted before finishing") {
+			foundAssessment = true
+		}
+	}
+	if !foundAssessment {
+		t.Fatal("watchdog recorded no recovery assessment for the refused interrupted attempt")
+	}
+	launch, err := taskSvc.LatestLaunch(ctx, taskItem.ID)
+	if err != nil || launch == nil {
+		t.Fatalf("expected continuation launch, err=%v launch=%v", err, launch)
+	}
+	if !strings.Contains(launch.Revision, "previous attempt was interrupted before finishing") {
+		t.Fatalf("continuation launch does not carry the recovery revision: %s", launch.Revision)
+	}
+	updatedTask, err := taskStore.GetTask(ctx, taskItem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedTask.Status != task.TaskStatusQueued {
+		t.Fatalf("expected task queued by autonomous continuation, got %q", updatedTask.Status)
+	}
+}

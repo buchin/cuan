@@ -67,9 +67,9 @@ func NativeReleaseIntentForLaunch(t *Task, j *TaskLaunch) (*NativeReleaseIntent,
 	if j == nil {
 		return nil, nil
 	}
-	at := strings.Index(j.Revision, NativeReleaseIntentMarker)
+	at := AnchoredIntentOffset(j.Revision, NativeReleaseIntentMarker)
 	if at < 0 {
-		if strings.Contains(j.Revision, "Cuan native-release intent") {
+		if anchoredIntentPhrase(j.Revision, "Cuan native-release intent") {
 			return nil, ErrInvalidTaskInput
 		}
 		return nil, nil
