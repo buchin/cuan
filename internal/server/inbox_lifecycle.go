@@ -287,13 +287,22 @@ func (s *Server) canCoalesceQueuedRequest(ctx context.Context, requests []db.Inb
 }
 
 // applyInboxReplyActions dispatches a coordinator reply to the single
-// application action it carries. The delegation invariant lives here: a reply
-// that claims work was delegated/started but carries no cuan-delegate block
-// has no stored task behind the claim, whichever other action fence it also
-// carries, so it must go through applyInboxDelegation (which reports the
-// failure honestly) instead of an action handler that would ship the claim.
+// application action it carries. The delegation invariant lives here: a
+// cuan-delegate block must be executed (or honestly rejected) by
+// applyInboxDelegation before any other action handler runs, whichever other
+// action fence the reply also carries. Letting a higher-priority handler win
+// would silently drop the delegation instruction and ship its claim with no
+// stored task behind it. A reply that claims delegation but carries no
+// cuan-delegate block likewise goes through applyInboxDelegation so the
+// claim is reported as a failure instead of being shipped by another handler.
 func (s *Server) applyInboxReplyActions(ctx context.Context, q db.InboxRequest, output string, step func(kind, text string)) string {
-	if !strings.Contains(output, "```cuan-delegate") && claimsTaskDelegatedWithoutAction(output) {
+	if strings.Contains(output, "```cuan-delegate") {
+		if step != nil {
+			step("delegation", "Preparing the approved work.")
+		}
+		return s.applyInboxDelegation(ctx, q, output)
+	}
+	if claimsTaskDelegatedWithoutAction(output) {
 		return s.applyInboxDelegation(ctx, q, output)
 	}
 	if strings.Contains(output, "```cuan-memory") {
@@ -316,9 +325,6 @@ func (s *Server) applyInboxReplyActions(ctx context.Context, q db.InboxRequest, 
 		return s.applyInboxBrain(ctx, q, output)
 	} else if strings.Contains(output, "```cuan-brand-memory") {
 		return s.applyInboxBrandMemory(ctx, q, output)
-	}
-	if strings.Contains(output, "```cuan-delegate") && step != nil {
-		step("delegation", "Preparing the approved work.")
 	}
 	return s.applyInboxDelegation(ctx, q, output)
 }

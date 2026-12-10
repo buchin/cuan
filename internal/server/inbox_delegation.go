@@ -62,6 +62,30 @@ type inboxDelegation struct {
 	ReadOnlyRepository *bool    `json:"read_only_repository,omitempty"`
 }
 
+// stripInboxActionFences removes machine-action fences (```cuan-... blocks)
+// from owner-visible prose. A reply carries a single application action, so
+// any other cuan-* fence beside the delegation block is not executed by this
+// path; its raw JSON must never reach the owner as part of the claim.
+func stripInboxActionFences(text string) string {
+	var kept []string
+	inFence := false
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !inFence && strings.HasPrefix(trimmed, "```cuan-") {
+			inFence = true
+			continue
+		}
+		if inFence {
+			if trimmed == "```" {
+				inFence = false
+			}
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
 func parseInboxDelegation(content string) (string, *inboxDelegation, error) {
 	const marker = "```cuan-delegate\n"
 	normalized := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
@@ -93,7 +117,7 @@ func parseInboxDelegation(content string) (string, *inboxDelegation, error) {
 			return "", nil, bad
 		}
 		prose := strings.TrimSpace(normalized[:start] + "\n" + strings.TrimSpace(tail[endFence+3:]))
-		return prose, &d, nil
+		return strings.TrimSpace(stripInboxActionFences(prose)), &d, nil
 	}
 	if d.TaskID != "" && d.ProjectName != "" {
 		return "", nil, bad
@@ -117,7 +141,7 @@ func parseInboxDelegation(content string) (string, *inboxDelegation, error) {
 		return "", nil, bad
 	}
 	prose := strings.TrimSpace(normalized[:start] + "\n" + strings.TrimSpace(tail[endFence+3:]))
-	return prose, &d, nil
+	return strings.TrimSpace(stripInboxActionFences(prose)), &d, nil
 }
 
 // Internal response buffer lets both chat and the owner UI use the same durable
