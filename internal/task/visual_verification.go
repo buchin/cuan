@@ -121,6 +121,15 @@ func IsFrontendUIChangedFile(name string) bool {
 		"web/index.html", "web/vite.config.ts", "web/vite.config.js", "web/tailwind.config.js", "web/tailwind.config.ts",
 		"web/postcss.config.js", "web/postcss.config.cjs", "web/tsconfig.json", "web/tsconfig.app.json":
 		return true
+	// The Mermaid loader family feeds the diagrams visual area: the Vite
+	// plugin serving the lazy asset, its __CUAN_MERMAID_URL__ declaration,
+	// and the browser-check fixture that builds the real diagram surfaces.
+	// Keep this exact list in sync with MERMAID_LOADER_FILES in
+	// web/scripts/ui-visual-areas.mjs. These pass through before the
+	// generic web/scripts exclusion below; unrelated scripts stay out.
+	case "web/mermaid-assets.ts", "web/src/vite-env.d.ts",
+		"web/scripts/check-mermaid.mjs", "web/scripts/mermaid-browser-checks.mjs":
+		return true
 	}
 	if !strings.HasPrefix(name, "web/") {
 		return false
