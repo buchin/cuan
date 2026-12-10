@@ -286,6 +286,49 @@ func (s *Server) canCoalesceQueuedRequest(ctx context.Context, requests []db.Inb
 	return true
 }
 
+// applyInboxReplyActions dispatches a coordinator reply to the single
+// application action it carries. The delegation invariant lives here: a
+// cuan-delegate block must be executed (or honestly rejected) by
+// applyInboxDelegation before any other action handler runs, whichever other
+// action fence the reply also carries. Letting a higher-priority handler win
+// would silently drop the delegation instruction and ship its claim with no
+// stored task behind it. A reply that claims delegation but carries no
+// cuan-delegate block likewise goes through applyInboxDelegation so the
+// claim is reported as a failure instead of being shipped by another handler.
+func (s *Server) applyInboxReplyActions(ctx context.Context, q db.InboxRequest, output string, step func(kind, text string)) string {
+	if strings.Contains(output, "```cuan-delegate") {
+		if step != nil {
+			step("delegation", "Preparing the approved work.")
+		}
+		return s.applyInboxDelegation(ctx, q, output)
+	}
+	if claimsTaskDelegatedWithoutAction(output) {
+		return s.applyInboxDelegation(ctx, q, output)
+	}
+	if strings.Contains(output, "```cuan-memory") {
+		return s.applyInboxContactMemory(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-task-cancel") {
+		return s.applyInboxTaskCancel(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-task-reopen") {
+		return s.applyInboxTaskReopen(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-task-link") {
+		return s.applyInboxTaskLink(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-schedule") {
+		return s.applyInboxSchedule(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-project") {
+		return s.applyInboxProject(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-skill") {
+		return s.applyInboxSkill(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-team") {
+		return s.applyInboxTeam(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-brain") {
+		return s.applyInboxBrain(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-brand-memory") {
+		return s.applyInboxBrandMemory(ctx, q, output)
+	}
+	return s.applyInboxDelegation(ctx, q, output)
+}
+
 func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRequest) {
 	lifecycleTimeout := 16 * time.Minute
 	if v := os.Getenv("INBOX_LIFECYCLE_TIMEOUT"); v != "" {
@@ -603,32 +646,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 									}
 									repairCancel()
 								}
-								if strings.Contains(output, "```cuan-memory") {
-									output = s.applyInboxContactMemory(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-task-cancel") {
-									output = s.applyInboxTaskCancel(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-task-reopen") {
-									output = s.applyInboxTaskReopen(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-task-link") {
-									output = s.applyInboxTaskLink(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-schedule") {
-									output = s.applyInboxSchedule(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-project") {
-									output = s.applyInboxProject(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-skill") {
-									output = s.applyInboxSkill(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-team") {
-									output = s.applyInboxTeam(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-brain") {
-									output = s.applyInboxBrain(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-brand-memory") {
-									output = s.applyInboxBrandMemory(ctx, q, output)
-								} else {
-									if strings.Contains(output, "```cuan-delegate") {
-										step("delegation", "Preparing the approved work.")
-									}
-									output = s.applyInboxDelegation(ctx, q, output)
-								}
+								output = s.applyInboxReplyActions(ctx, q, output, step)
 							}
 							output = deduplicateWorkLinks(output)
 							if snapshotReview {

@@ -1087,7 +1087,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			// tool-free, so it cannot look at those images and can only restate the
 			// missing verdict — which is what turned into a permanent "blocked".
 			// Re-run the review itself, with its images, and require the verdict.
-			if snapshotReview && len(attachmentPaths) > 0 {
+			// A candidate that already carries a decision but failed transport
+			// validation goes to format repair below instead: repeating the
+			// full ~90KB review on the same brain reproduced the identical
+			// malformed reply and stranded the task in review for hours.
+			if snapshotReview && len(attachmentPaths) > 0 && !reviewCandidateCarriesVerdict(rejectedReply) {
 				if step != nil {
 					step("response_recovery", "The review reply carried no verdict. Re-running the review with its delivered images and requiring one schema object.")
 				}
@@ -1238,7 +1242,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 		// Same rule as the runtime path: a review holding delivered images needs
 		// the images to be inspected, and format repair cannot inspect them.
-		if snapshotReview && len(attachmentPaths) > 0 {
+		// Only a candidate with no verdict at all is re-run; a verdict-carrying
+		// candidate with broken transport is repaired from the candidate
+		// itself below, without repeating the full review prompt.
+		if snapshotReview && len(attachmentPaths) > 0 && !reviewCandidateCarriesVerdict(output) {
 			if step != nil {
 				step("response_recovery", "The review reply carried no verdict. Re-running the review with its delivered images and requiring one schema object.")
 			}

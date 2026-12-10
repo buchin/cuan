@@ -163,6 +163,53 @@ func inboxReconciliationResponseDiagnostic(raw string) string {
 	return "Retry contract: task payload or response constraints rejected."
 }
 
+// reviewCandidateCarriesVerdict reports whether a rejected review reply
+// already contains a decision, even when its transport is malformed (wrong
+// field types, unknown fields, truncation after the decision, prose around
+// the object). Such a candidate belongs in format repair, which rewrites
+// only the transport from the candidate itself. Re-running the whole review
+// on the same brain with the same ~90KB prompt reproduced the identical
+// malformed reply in production. Only a reply with no verdict at all (e.g.
+// "I will inspect the images now") needs the full review re-run, because
+// format repair contractually cannot inspect images.
+func reviewCandidateCarriesVerdict(raw string) bool {
+	if _, err := parseFallbackTextReview(raw); err == nil {
+		return true
+	}
+	cleaned, ok := stripReviewJSONFences(raw)
+	if !ok {
+		cleaned = raw
+	}
+	start := strings.Index(cleaned, "{")
+	if start < 0 {
+		return false
+	}
+	decoder := json.NewDecoder(strings.NewReader(cleaned[start:]))
+	expectingDecisionValue := false
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		text, isString := token.(string)
+		if !isString {
+			expectingDecisionValue = false
+			continue
+		}
+		if expectingDecisionValue {
+			switch text {
+			case "pass", "revise", "blocked":
+				return true
+			}
+			expectingDecisionValue = false
+			continue
+		}
+		if text == "decision" {
+			expectingDecisionValue = true
+		}
+	}
+}
+
 // Review labels identify contract conflicts without recording findings or values.
 func inboxReviewResponseDiagnostic(raw string) string {
 	cleaned, ok := stripReviewJSONFences(raw)
@@ -172,7 +219,27 @@ func inboxReviewResponseDiagnostic(raw string) string {
 	var result inboxReviewEvaluation
 	decoder := json.NewDecoder(strings.NewReader(cleaned))
 	if decoder.Decode(&result) != nil {
+		// Distinguish the transport failure kind for operators without
+		// recording candidate values: the strict decode error names only
+		// the failure class and the JSON key, never field content.
+		strict := json.NewDecoder(strings.NewReader(cleaned))
+		strict.DisallowUnknownFields()
+		var strictResult inboxReviewEvaluation
+		if strictErr := strict.Decode(&strictResult); strictErr != nil {
+			switch {
+			case strings.Contains(strictErr.Error(), "unknown field"):
+				return "Review format: unknown field rejected."
+			case strings.Contains(strictErr.Error(), "cannot unmarshal"):
+				return "Review format: field type mismatch."
+			}
+		}
 		return "Review format: invalid JSON object or field types."
+	}
+	strict := json.NewDecoder(strings.NewReader(cleaned))
+	strict.DisallowUnknownFields()
+	var strictResult inboxReviewEvaluation
+	if err := strict.Decode(&strictResult); err != nil && strings.Contains(err.Error(), "unknown field") {
+		return "Review format: unknown field rejected."
 	}
 	if result.Decision != "pass" && result.Decision != "revise" && result.Decision != "blocked" {
 		return "Review format: decision must be pass, revise, or blocked."
