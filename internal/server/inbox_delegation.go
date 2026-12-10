@@ -654,6 +654,14 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 				taskTitle = phaseTaskTitle(phase, outcome)
 				dodChecklist = []task.DoDItem{{Text: truncateRunes(strings.TrimSpace(outcome), 500)}}
 				instructions += fmt.Sprintf("\n\nActive Phase: %d\nApproved active outcome: %s\nExecute and verify ONLY this active phase. The complete approved plan above preserves context and limits; later phases are not this task's deliverables. The coordinator starts the next phase after this result is accepted.", phase, outcome)
+			} else if block := goalMandateBlock(plan.Plan); block != "" {
+				// Record goal, completion criteria and mandate on the origin
+				// task so post-completion evaluation reads them from the
+				// task itself, bound by the mandate digest.
+				instructions += block
+				if criteria := goalOriginDoD(plan.Plan); len(criteria) > 0 {
+					dodChecklist = criteria
+				}
 			}
 		}
 		maxInstructionsRunes := 20000

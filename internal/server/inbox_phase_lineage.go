@@ -31,6 +31,10 @@ type phaseLineage struct {
 	InstructionsHash       string `json:"instructions_hash"`
 	ExecutionCategory      string `json:"execution_category"`
 	PlanHash               string `json:"plan_hash"`
+	// Kind is empty for approved phases and goalFollowupKind for goal-driven
+	// mandate follow-ups; FollowupIndex is the 1-based mandate position.
+	Kind          string `json:"kind,omitempty"`
+	FollowupIndex int    `json:"followup_index,omitempty"`
 }
 
 type phaseApproval struct {
@@ -147,12 +151,29 @@ func (s *Server) phaseApproval(ctx context.Context, d *task.TaskDetailResponse, 
 				}
 			}
 		}
+		if lineage == nil {
+			// A task carrying a server-recorded goal mandate line must match
+			// the approved plan's goal/criteria/mandate digest exactly, and
+			// its checklist must still be the recorded completion criteria.
+			if digest, found := approvedGoalMandateDigest(root.Instructions); found {
+				if plan.Plan.Mandate == nil && strings.TrimSpace(plan.Plan.Goal) == "" && len(plan.Plan.CompletionCriteria) == 0 {
+					return nil, phaseDenied("approved goal mandate changed")
+				}
+				if digest != goalMandateDigest(plan.Plan) {
+					return nil, phaseDenied("approved goal mandate changed")
+				}
+				if criteria := goalOriginDoD(plan.Plan); len(criteria) > 0 && !doDTextsMatch(d.DoDChecklist, criteria) {
+					return nil, phaseDenied("approved goal completion criteria changed")
+				}
+			}
+		}
 		phase := 1
 		if match := multiPhaseRegex.FindStringSubmatch(plan.Plan.Title); len(match) > 1 {
 			fmt.Sscanf(match[1], "%d", &phase)
 		}
 		if lineage != nil {
 			parentPhase := phase
+			var predecessorLineage *phaseLineage
 			if predecessor.ID != root.ID {
 				parentPhase = 0
 				for _, event := range predecessor.Activities {
@@ -162,6 +183,8 @@ func (s *Server) phaseApproval(ctx context.Context, d *task.TaskDetailResponse, 
 					var prior phaseLineage
 					if json.Unmarshal([]byte(event.Message), &prior) == nil && prior.Version == 1 && prior.TaskID == predecessor.ID && prior.RootTaskID == root.ID && prior.OwnerID == owner && prior.RoomID == room && prior.ProjectID == d.ProjectID && prior.InstructionsHash == task.LaunchInstructionsHash(predecessor.Instructions) && prior.PlanHash == lineage.PlanHash {
 						parentPhase = prior.Phase
+						copied := prior
+						predecessorLineage = &copied
 					}
 				}
 			}
@@ -169,13 +192,22 @@ func (s *Server) phaseApproval(ctx context.Context, d *task.TaskDetailResponse, 
 				return nil, phaseDenied("phase order could not be verified")
 			}
 			phase = lineage.Phase
-			approved := *root
-			approved.Title = fmt.Sprintf("Phase %d: predecessor", phase-1)
-			approved.Instructions = plan.Plan.Description
-			approved.SourceMessageID = ""
-			target, exists := s.detectNextMultiPhase(ctx, &approved)
-			if !exists || len(d.DoDChecklist) != 1 || d.DoDChecklist[0].Text != target.NextTitle {
-				return nil, phaseDenied("approved phase acceptance outcome changed")
+			if lineage.Kind == goalFollowupKind {
+				// Mandate follow-ups are revalidated against the approved
+				// goal mandate (position, own criteria, digest), not the
+				// multi-phase regex outcomes.
+				if err := validateGoalFollowupChild(plan, lineage, predecessor, root, d, predecessorLineage); err != nil {
+					return nil, err
+				}
+			} else {
+				approved := *root
+				approved.Title = fmt.Sprintf("Phase %d: predecessor", phase-1)
+				approved.Instructions = plan.Plan.Description
+				approved.SourceMessageID = ""
+				target, exists := s.detectNextMultiPhase(ctx, &approved)
+				if !exists || len(d.DoDChecklist) != 1 || d.DoDChecklist[0].Text != target.NextTitle {
+					return nil, phaseDenied("approved phase acceptance outcome changed")
+				}
 			}
 		}
 		return &phaseApproval{Root: root, Request: q, Plan: plan, Phase: phase}, nil
@@ -210,11 +242,15 @@ func (s *Server) authorizeApprovedPhase(ctx context.Context, j task.TaskLaunch, 
 	return approval.Root.ID != d.ID && approval.Request.RequestID == j.SourceRequestID, nil
 }
 
-func (s *Server) savePhaseLineage(ctx context.Context, child, parent *task.TaskDetailResponse, approval *phaseApproval, owner, room string) error {
+func (s *Server) savePhaseLineage(ctx context.Context, child, parent *task.TaskDetailResponse, approval *phaseApproval, owner, room string, kind string, followupIndex int) error {
 	if parent.Status != task.TaskStatusDone || parent.LatestAttempt == nil || parent.LatestAttempt.Status != task.AttemptStatusSucceeded || parent.LatestAttempt.CancelRequested || parent.LatestAttempt.CanceledAt != nil {
 		return phaseDenied("preceding phase has not been verified")
 	}
 	value := phaseLineage{ExecutionCategory: child.ExecutionCategory, Version: 1, Phase: approval.Phase + 1, TaskID: child.ID, RootTaskID: approval.Root.ID, ParentTaskID: parent.ID, ParentAttemptID: parent.LatestAttempt.ID, OwnerID: owner, RoomID: room, ProjectID: child.ProjectID, RootRequestID: approval.Request.RequestID, RootInstructionsHash: task.LaunchInstructionsHash(approval.Root.Instructions), ParentInstructionsHash: task.LaunchInstructionsHash(parent.Instructions), InstructionsHash: task.LaunchInstructionsHash(child.Instructions), PlanHash: phasePlanHash(approval.Plan)}
+	// kind/followupIndex mark goal-driven mandate follow-ups; empty/0 for
+	// approved phases keeps legacy receipts byte-identical.
+	value.Kind = kind
+	value.FollowupIndex = followupIndex
 	data, _ := json.Marshal(value)
 	for _, event := range child.Activities {
 		if event != nil && event.ID == phaseReceiptID(child.ID) {

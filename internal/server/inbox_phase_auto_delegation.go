@@ -85,6 +85,7 @@ func (s *Server) enqueueInboxAutoDelegation(ctx context.Context, q db.InboxReque
 func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, explanation string) (string, error) {
 	var handoff *db.ProjectMessage
 	launchRecorded := false
+	nextKindLabel := "phase"
 	fail := func(reason string, cause error) (string, error) {
 		if cause == nil {
 			cause = phaseDenied(reason)
@@ -93,7 +94,7 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 		if launchRecorded {
 			text += " The saved launch remains responsible for execution."
 		} else {
-			text += " No new phase was started."
+			text += " No new " + nextKindLabel + " was started."
 		}
 		if handoff != nil {
 			handoff.Content = text
@@ -113,9 +114,33 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 	approved.Title = fmt.Sprintf("Phase %d: current", approval.Phase)
 	approved.Instructions = approval.Plan.Plan.Description
 	approved.SourceMessageID = ""
-	target, ok := s.detectNextMultiPhase(ctx, &approved)
-	if !ok {
-		return explanation, nil
+	target, isPhase := s.detectNextMultiPhase(ctx, &approved)
+	// Goal-driven mandate: when the approved plan records follow-up steps
+	// instead of regex phases, the same accepted-evidence gate decides from
+	// the mandate. Exhausted mandates stop here and are recorded on the
+	// parent; work beyond the mandate is never created on this path.
+	var goalTarget *goalFollowupTarget
+	completedLabel := ""
+	if !isPhase {
+		var state string
+		goalTarget, state = goalFollowupState(approval, d)
+		if state == goalStateExhausted {
+			nextKindLabel = "follow-up"
+			completed := parentGoalFollowupIndex(approval, d)
+			if err := s.recordGoalFollowupEvaluation(ctx, approval, d, "mandate_exhausted_stop", completed, ""); err != nil {
+				return fail("The goal follow-up evaluation could not be saved.", err)
+			}
+			return explanation + "\n\nApproved goal evaluation complete: the mandate allows no further follow-up, so no new task was started. Further work needs a new owner-approved plan.", nil
+		}
+		if state != goalStateNext {
+			return explanation, nil
+		}
+		nextKindLabel = "follow-up"
+		if parentGoalFollowupIndex(approval, d) > 0 {
+			completedLabel = fmt.Sprintf("Goal follow-up %d", parentGoalFollowupIndex(approval, d))
+		} else {
+			completedLabel = "Approved origin task"
+		}
 	}
 	policy, err := s.taskPublicationPolicy(ctx, d)
 	if err != nil {
@@ -131,13 +156,41 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 	if policy.DenyDeploy {
 		limits += "Do not deploy.\n"
 	}
-	phaseLabel := fmt.Sprintf("Phase %d: %s", target.NextPhase, target.NextTitle)
-	inputs, err := s.acceptedPhaseInputs(ctx, q.OwnerID, d)
-	if err != nil {
-		return fail("The accepted preceding-phase inputs could not be prepared.", err)
+	var nextTitle, key, inputContent, nextInstructions string
+	var criteria []task.DoDItem
+	lineageKind := ""
+	followupIndex := 0
+	if isPhase {
+		phaseLabel := fmt.Sprintf("Phase %d: %s", target.NextPhase, target.NextTitle)
+		inputs, err := s.acceptedPhaseInputs(ctx, q.OwnerID, d)
+		if err != nil {
+			return fail("The accepted preceding-phase inputs could not be prepared.", err)
+		}
+		nextTitle = phaseTaskTitle(target.NextPhase, target.NextTitle)
+		key = fmt.Sprintf("auto-phase:%s:%d", approval.Root.ID, target.NextPhase)
+		inputContent = fmt.Sprintf("Phase %d verified complete. Preparing %s.", approval.Phase, nextTitle)
+		inherited := phaseTaskInstructions(approval.Root.Instructions)
+		if approval.Plan.Plan.Description != "" {
+			inherited = strings.ReplaceAll(inherited, approval.Plan.Plan.Description, "[See the approved plan above.]")
+		}
+		nextInstructions = fmt.Sprintf("Cuan managed delegation v1.\nActive Phase: %d\n%s\n\nApproved phase: %s\n\nOriginal approved plan:\n%s\n\nHistorical root context (reference only; the active approved phase above controls):\n%s\n\nApproval message: %s\nConversation: %s\nExecute only the active phase and report actual verification evidence.", target.NextPhase, limits, phaseLabel, approval.Plan.Plan.Description, inherited, approval.Root.SourceMessageID, q.RoomID)
+		nextInstructions = strings.TrimSpace(nextInstructions + inputs)
+		// Each new phase must prove its own approved outcome. Never inherit a
+		// predecessor's completed checklist or leave the next worker without DoD.
+		criteria = []task.DoDItem{{Text: target.NextTitle}}
+	} else {
+		followupIndex = goalTarget.Index
+		lineageKind = goalFollowupKind
+		nextTitle = truncateRunes(strings.TrimSpace(goalTarget.Spec.Title), 200)
+		key = fmt.Sprintf("auto-goal-followup:%s:%d", approval.Root.ID, goalTarget.Index)
+		inputContent = fmt.Sprintf("%s verified complete. Preparing follow-up: %s.", completedLabel, nextTitle)
+		inputs, err := s.deliveredFileInputs(ctx, q.OwnerID, d, "Accepted preceding goal-step input", "Accepted preceding goal-step inputs")
+		if err != nil {
+			return fail("The accepted preceding-step inputs could not be prepared.", err)
+		}
+		nextInstructions = strings.TrimSpace(goalFollowupInstructions(approval, d, goalTarget, limits) + inputs)
+		criteria = goalFollowupDoD(goalTarget.Spec)
 	}
-	nextTitle := phaseTaskTitle(target.NextPhase, target.NextTitle)
-	key := fmt.Sprintf("auto-phase:%s:%d", approval.Root.ID, target.NextPhase)
 	requestID, inputMsgID := delegationMessageID(key), delegationMessageID(key+":input")
 	now := time.Now().UTC()
 	store, ok := s.projectStudioRepo.(db.InboxRequestRepository)
@@ -145,7 +198,7 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 		return fail("Conversation storage is unavailable.", nil)
 	}
 	nextReq := db.InboxRequest{OwnerID: q.OwnerID, AgentID: q.AgentID, RoomID: q.RoomID, RequestID: requestID, MessageID: inputMsgID, ReplyID: inputMsgID, PayloadHash: requestID, State: "completed", CreatedAt: now, Deadline: now.Add(10 * time.Minute)}
-	msg := &db.ProjectMessage{ID: inputMsgID, RoomID: q.RoomID, AuthorType: "system", AuthorID: "cuan_auto_delegation", AuthorName: "Cuan", Content: fmt.Sprintf("Phase %d verified complete. Preparing %s.", approval.Phase, nextTitle), CreatedAt: now, UpdatedAt: now}
+	msg := &db.ProjectMessage{ID: inputMsgID, RoomID: q.RoomID, AuthorType: "system", AuthorID: "cuan_auto_delegation", AuthorName: "Cuan", Content: inputContent, CreatedAt: now, UpdatedAt: now}
 	accepted, fresh, err := store.AcceptInboxRequest(ctx, nextReq, msg)
 	if err != nil {
 		return fail("The phase handoff could not be saved.", err)
@@ -164,15 +217,6 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 	if accepted.State == "cancelled" || accepted.State == "canceled" || accepted.State == "cancelling" {
 		return fail("The phase handoff was cancelled.", nil)
 	}
-	inherited := phaseTaskInstructions(approval.Root.Instructions)
-	if approval.Plan.Plan.Description != "" {
-		inherited = strings.ReplaceAll(inherited, approval.Plan.Plan.Description, "[See the approved plan above.]")
-	}
-	nextInstructions := fmt.Sprintf("Cuan managed delegation v1.\nActive Phase: %d\n%s\n\nApproved phase: %s\n\nOriginal approved plan:\n%s\n\nHistorical root context (reference only; the active approved phase above controls):\n%s\n\nApproval message: %s\nConversation: %s\nExecute only the active phase and report actual verification evidence.", target.NextPhase, limits, phaseLabel, approval.Plan.Plan.Description, inherited, approval.Root.SourceMessageID, q.RoomID)
-	// Each new phase must prove its own approved outcome. Never inherit a
-	nextInstructions = strings.TrimSpace(nextInstructions + inputs)
-	// predecessor's completed checklist or leave the next worker without DoD.
-	criteria := []task.DoDItem{{Text: target.NextTitle}}
 	created, err := s.taskSvc.CreateTaskFromMessage(ctx, q.OwnerID, inputMsgID, task.CreateTaskRequest{SourceRoomID: q.RoomID, ProjectID: d.ProjectID, Title: nextTitle, Instructions: nextInstructions, AssignedAgent: q.AgentID, ExecutionCategory: d.ExecutionCategory, DoDChecklist: criteria})
 	if err != nil || created == nil {
 		return fail("The next phase task could not be saved.", err)
@@ -182,8 +226,15 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 	if err != nil || detail == nil || detail.ProjectID != d.ProjectID || detail.SourceRoomID != q.RoomID || detail.SourceMessageID != inputMsgID || phaseTaskInstructions(detail.Instructions) != nextInstructions || detail.ExecutionCategory != d.ExecutionCategory {
 		return fail("The saved phase scope differs from the approved handoff.", err)
 	}
-	if err := s.savePhaseLineage(ctx, detail, d, approval, q.OwnerID, q.RoomID); err != nil {
+	if err := s.savePhaseLineage(ctx, detail, d, approval, q.OwnerID, q.RoomID, lineageKind, followupIndex); err != nil {
 		return fail("The next phase authorization could not be saved.", err)
+	}
+	if !isPhase {
+		// Record the evidence-based mandate decision on the parent before
+		// launch; replay stays idempotent via the deterministic activity ID.
+		if err := s.recordGoalFollowupEvaluation(ctx, approval, d, "followup_created", followupIndex, created.ID); err != nil {
+			return fail("The goal follow-up evaluation could not be saved.", err)
+		}
 	}
 	// Refresh the receipt-bearing detail before launch authorization reads it.
 	detail, err = s.taskSvc.GetTaskDetail(ctx, created.ID)
@@ -198,6 +249,9 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 	}
 	launchRecorded = true
 	status := fmt.Sprintf("Phase %d verified complete. Next phase: %s.\n\n%s", approval.Phase, nextTitle, outcome)
+	if !isPhase {
+		status = fmt.Sprintf("%s verified complete. Next follow-up: %s.\n\n%s", completedLabel, nextTitle, outcome)
+	}
 	msg.Content = status
 	if !fresh {
 		stored, e := s.projectStudioRepo.GetMessageByID(ctx, inputMsgID)

@@ -107,7 +107,7 @@ func correctedPhaseContract(t *testing.T, scenario string, databases ...*sql.DB)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.savePhaseLineage(ctx, child, parent, approval, q.OwnerID, q.RoomID); err != nil {
+		if err := s.savePhaseLineage(ctx, child, parent, approval, q.OwnerID, q.RoomID, "", 0); err != nil {
 			t.Fatal("immutable receipt replay failed", err)
 		}
 		// Missing history or an attempt rewind must never acquire approval.
