@@ -563,7 +563,6 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			_, _ = s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{AssignedAgent: &targetAgent})
 			t.AssignedAgent = targetAgent
 		}
-		isOriginalApproval := strings.Contains(t.Instructions, "Approval message: "+d.AuthorizationID)
 		if !s.taskContinuationAfterCancel(ctx, q, t) {
 			return fail("the work was cancelled; a new user instruction is required to continue")
 		}
@@ -575,7 +574,13 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			return wrapResult(fmt.Sprintf("Pekerjaan telah berhasil diselesaikan dan diverifikasi.\n\n[View work](%s)", taskWebPath(t.ProjectID, t.ID)))
 		}
 		freshOwnerContinuation := currentUserTurn && authenticatedCurrentTurn && q.MessageID != t.SourceMessageID
-		if !freshOwnerContinuation && strings.TrimSpace(d.Revision) != "" && taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, t)) >= 3 && isOriginalApproval && authorization != nil && authorization.ID == t.SourceMessageID && !s.managerContinuationAllowed(ctx, q, t, d.Revision) {
+		// Autonomous revision cycles must stop at the correction budget. Do not
+		// gate this on a resolved user authorization message: internal manager
+		// and review turns are system-authored, so authorization is routinely
+		// nil (or not the source message) for exactly the continuations this
+		// budget exists to bound. A genuine owner turn is exempt above and
+		// starts a fresh cycle; everything else parks for reassessment.
+		if !freshOwnerContinuation && strings.TrimSpace(d.Revision) != "" && taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, t)) >= 3 && !s.managerContinuationAllowed(ctx, q, t, d.Revision) {
 			reviewStatus := task.TaskStatusBlocked
 			_, _ = s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus})
 			t.Status = task.TaskStatusBlocked
