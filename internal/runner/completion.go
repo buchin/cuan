@@ -383,7 +383,9 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 					}
 					for _, rID := range uniqueRooms(t.SourceRoomID, req.RoomID) {
 						if pn, ok := s.chatNotifier.(ProjectAwareNotifier); ok && pName != "" {
-							effects = append(effects, func() { _ = pn.SendTaskCompletedBusinessMessageWithContext(ctx, rID, t.ID, t.Title, t.Summary, pName) })
+							effects = append(effects, func() {
+								_ = pn.SendTaskCompletedBusinessMessageWithContext(ctx, rID, t.ID, t.ProjectID, t.Title, t.Summary, pName)
+							})
 						} else {
 							effects = append(effects, func() { _ = s.chatNotifier.SendTaskCompletedBusinessMessage(ctx, rID, t.ID, t.Title, t.Summary) })
 						}
@@ -449,7 +451,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 					for _, rID := range uniqueRooms(t.SourceRoomID, req.RoomID) {
 						if pn, ok := s.chatNotifier.(ProjectAwareNotifier); ok && pName != "" {
 							effects = append(effects, func() {
-								_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.Title, t.Summary, pName, gaps, att.AttemptNumber)
+								_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.ProjectID, t.Title, t.Summary, pName, gaps, att.AttemptNumber)
 							})
 						} else {
 							effects = append(effects, func() {
@@ -475,7 +477,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 				for _, rID := range uniqueRooms(t.SourceRoomID, req.RoomID) {
 					if pn, ok := s.chatNotifier.(ProjectAwareNotifier); ok && pName != "" {
 						effects = append(effects, func() {
-							_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.Title, t.Summary, pName, []string{errMsg}, att.AttemptNumber)
+							_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.ProjectID, t.Title, t.Summary, pName, []string{errMsg}, att.AttemptNumber)
 						})
 					} else {
 						effects = append(effects, func() {
@@ -500,7 +502,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 				for _, rID := range uniqueRooms(t.SourceRoomID, req.RoomID) {
 					if pn, ok := s.chatNotifier.(ProjectAwareNotifier); ok && pName != "" {
 						effects = append(effects, func() {
-							_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.Title, t.Summary, pName, []string{errMsg}, att.AttemptNumber)
+							_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.ProjectID, t.Title, t.Summary, pName, []string{errMsg}, att.AttemptNumber)
 						})
 					} else {
 						effects = append(effects, func() {

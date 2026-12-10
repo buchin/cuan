@@ -21,7 +21,7 @@ import { agentsApi, type Agent } from '../../api/agents'
 import type { TaskDetail } from '../../api/types'
 import { ChatMarkdown } from '../inbox/ChatMarkdown'
 import { useLanguage } from '../../context/LanguageContext'
-import { relativeTime, agentDisplayName, sanitizeCompletedTaskNote } from './task-ui'
+import { relativeTime, agentDisplayName, sanitizeCompletedTaskNote, taskDetailUrl, taskTerminalUrl } from './task-ui'
 
 export function TaskReadyPage({ task }: { task: TaskDetail }) {
   const { t } = useLanguage()
@@ -66,21 +66,32 @@ export function TaskReadyPage({ task }: { task: TaskDetail }) {
   }
   const waiting = task.launch?.state === 'queued' || task.launch?.state === 'claimed'
   const starting = useRef(false)
-  const basePath = workspacePath(task.id, location.pathname)
+  const basePath = workspacePath(task.id, location.pathname, task)
   const search = new URLSearchParams(location.search)
   search.delete('view')
   const suffix = search.toString() ? '?' + search.toString() : ''
   const detailSearch = new URLSearchParams(search)
   detailSearch.set('view', 'detail')
+  const detailLink = (() => {
+    const base = taskDetailUrl(task)
+    const extra = new URLSearchParams(search.toString())
+    extra.delete('view')
+    const qs = extra.toString()
+    return base + (qs ? (base.includes('?') ? '&' : '?') + qs : '')
+  })()
+  const terminalLink = (() => {
+    const base = taskTerminalUrl(task)
+    return base + (suffix && !base.includes('?') ? suffix : suffix ? '&' + suffix.slice(1) : '')
+  })()
   const back =
     typeof location.state?.taskReturnTo === 'string' &&
-    /^\/(?:tasks|projects\/[^/?#]+(?:\/tasks)?|inbox\/[^/?#]+)(?:\?[^#]*)?$/.test(
+    /^\/(?:tasks(?:\/[A-Za-z0-9_-]+(?:\/sessions\/[A-Za-z0-9_-]+)?)?|projects\/[A-Za-z0-9_-]+(?:\/tasks(?:\/[A-Za-z0-9_-]+(?:\/sessions\/[A-Za-z0-9_-]+)?)?)?|inbox\/[A-Za-z0-9_-]+)(?:\?[^#]*)?$/.test(
       location.state.taskReturnTo,
     )
       ? location.state.taskReturnTo
       : basePath.startsWith('/projects/')
         ? basePath.split('/tasks/')[0] + '/tasks'
-        : '/tasks' + suffix
+        : '/projects' + suffix
   useEffect(() => {
     let alive = true
     if (task.status === 'done' || waiting) {
@@ -147,12 +158,7 @@ export function TaskReadyPage({ task }: { task: TaskDetail }) {
           aria-label="Detail"
           title="Detail"
           className="icon-action"
-          to={
-            '/tasks/' +
-            encodeURIComponent(task.id) +
-            '?' +
-            detailSearch.toString()
-          }
+          to={detailLink}
           state={{
             ...location.state,
             workspaceReturnTo: location.pathname + location.search,
@@ -284,7 +290,7 @@ export function TaskReadyPage({ task }: { task: TaskDetail }) {
                 )}
                 {task.latest_attempt?.id && (
                   <Link
-                    to={`${basePath}/sessions/latest${suffix}`}
+                    to={terminalLink}
                     className="action-secondary text-xs px-3 py-2 inline-flex items-center gap-1.5"
                   >
                     <Terminal className="h-3.5 w-3.5" />
@@ -292,12 +298,7 @@ export function TaskReadyPage({ task }: { task: TaskDetail }) {
                   </Link>
                 )}
                 <Link
-                  to={
-                    '/tasks/' +
-                    encodeURIComponent(task.id) +
-                    '?' +
-                    detailSearch.toString()
-                  }
+                  to={detailLink}
                   state={{
                     ...location.state,
                     workspaceReturnTo: location.pathname + location.search,

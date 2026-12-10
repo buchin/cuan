@@ -58,7 +58,7 @@ func (s *Server) noteAssessmentExhausted(ctx context.Context, d *task.TaskDetail
 func assessmentExhaustedMessage(d *task.TaskDetailResponse) string {
 	link := ""
 	if d != nil && d.ID != "" {
-		link = "\n\n[View work](/tasks/" + d.ID + ")"
+		link = "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 	}
 	reason := "Pemeriksaan mandiri untuk hasil ini sudah dipakai dan tidak bisa diulang otomatis dengan bukti yang sama."
 	if d != nil && d.CommitSHA != "" {

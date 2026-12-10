@@ -17,7 +17,7 @@ import { tasksApi } from '../../api/tasks'
 import { TaskSessionPage } from '../tasks/TaskSessionPage'
 import { TaskStartingPage } from '../tasks/TaskStartingPage'
 import { TaskItemCard } from '../tasks/TaskItemCard'
-import { workStatus, taskRef, taskSummaryText } from '../tasks/task-ui'
+import { workStatus, taskRef, taskSummaryText, taskTargetUrl, taskProjectId } from '../tasks/task-ui'
 
 export function ProjectWorkView({
   project,
@@ -84,15 +84,6 @@ export function ProjectWorkView({
       ? location.state.taskReturnTo
       : `/projects/${encodeURIComponent(project.id)}/tasks`
 
-  useEffect(() => {
-    if (taskId) {
-      navigate(`/tasks/${encodeURIComponent(taskId)}${sessionId ? '/sessions/' + encodeURIComponent(sessionId) : ''}${location.search}`, {
-        replace: true,
-        state: { ...location.state, taskReturnTo: backURL },
-      })
-    }
-  }, [taskId, sessionId, location.search, location.state, backURL, navigate])
-
   const [directTask, setDirectTask] = useState<Task | null>(null)
   const [directLoading, setDirectLoading] = useState(false)
   const [directError, setDirectError] = useState('')
@@ -106,9 +97,20 @@ export function ProjectWorkView({
       .then((t) => {
         if (!active) return
         setDirectTask(t)
-        if (t.project_id && t.project_id !== project.id) {
-          const target = `/projects/${encodeURIComponent(t.project_id)}/tasks/${encodeURIComponent(t.id)}`
+        const taskPid = taskProjectId(t)
+        if (taskPid && taskPid !== project.id) {
+          const target = `/projects/${encodeURIComponent(taskPid)}/tasks/${encodeURIComponent(t.id)}`
           navigate(target + (sessionId ? '/sessions/' + encodeURIComponent(sessionId) : '') + location.search, {
+            replace: true,
+            state: location.state,
+          })
+        } else if (!taskPid && t.source_room_id) {
+          const base = taskTargetUrl(t)
+          const params = new URLSearchParams(location.search)
+          params.delete('terminal')
+          if (sessionId) params.set('work_view', 'terminal')
+          const query = params.toString()
+          navigate(base + (query ? (base.includes('?') ? '&' : '?') + query : ''), {
             replace: true,
             state: location.state,
           })
@@ -182,10 +184,10 @@ export function ProjectWorkView({
                     {t('Back to project')}
                   </Link>
                   <Link
-                    to="/tasks"
+                    to="/projects"
                     className="action-secondary text-xs px-3 py-1.5"
                   >
-                    {t('All tasks')}
+                    {t('All projects')}
                   </Link>
                   <button
                     type="button"
@@ -354,13 +356,13 @@ export function ProjectWorkView({
                     {
                       label: 'Open task',
                       run: () =>
-                        navigate('/tasks/' + encodeURIComponent(item.id), {
+                        navigate(taskTargetUrl(item), {
                           state: { ...location.state, taskReturnTo: base },
                         }),
                     },
                     {
                       label: 'Copy link',
-                      run: () => copyItemLink('/tasks/' + encodeURIComponent(item.id)),
+                      run: () => copyItemLink(taskTargetUrl(item)),
                     },
                   ]}
                 >

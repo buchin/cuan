@@ -72,7 +72,7 @@ func TestTaskLaunchQueuedNotificationLocalization(t *testing.T) {
 	if !strings.Contains(msgEnglishFallback, "The work is queued waiting for the active project task to complete. I’ll start it automatically and report progress here.") {
 		t.Fatalf("expected English fallback message when locale not set, got: %s", msgEnglishFallback)
 	}
-	if !strings.Contains(msgEnglishFallback, "[View work](/tasks/"+queuedTask.ID+")") {
+	if !strings.Contains(msgEnglishFallback, "[View work](/projects/test-proj/tasks/"+queuedTask.ID+")") {
 		t.Fatalf("expected [View work] link, got: %s", msgEnglishFallback)
 	}
 
@@ -105,7 +105,7 @@ func TestTaskLaunchQueuedNotificationLocalization(t *testing.T) {
 	if !strings.Contains(msgIndonesian, expectedIDMsg) {
 		t.Fatalf("expected Indonesian queue notification, got: %s", msgIndonesian)
 	}
-	if !strings.Contains(msgIndonesian, "[View work](/tasks/"+queuedTask.ID+")") {
+	if !strings.Contains(msgIndonesian, "[View work](/projects/test-proj/tasks/"+queuedTask.ID+")") {
 		t.Fatalf("expected [View work] link in Indonesian message, got: %s", msgIndonesian)
 	}
 

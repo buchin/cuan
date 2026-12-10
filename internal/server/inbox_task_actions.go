@@ -238,5 +238,5 @@ func (s *Server) applyInboxTaskLink(ctx context.Context, q db.InboxRequest, cont
 		return cleanText + fmt.Sprintf("\n\n⚠️ Gagal menautkan task `%s` ke percakapan ini: %v", taskID, err)
 	}
 	s.publishInbox(roomID)
-	return cleanText + fmt.Sprintf("\n\n✓ Task `%s` telah ditautkan ke percakapan ini.\n\n[View work](/tasks/%s)", taskID, taskID)
+	return cleanText + fmt.Sprintf("\n\n✓ Task `%s` telah ditautkan ke percakapan ini.\n\n[View work](%s)", taskID, taskWebPath("", taskID))
 }

@@ -77,7 +77,7 @@ func clientPreviewMessage(messages []db.ProjectMessage) *db.ProjectMessage {
 			continue
 		}
 		content := strings.TrimSpace(m.Content)
-		if strings.HasPrefix(content, "[View work](/tasks/") && strings.HasSuffix(content, ")") {
+		if (strings.HasPrefix(content, "[View work](/tasks/") || strings.HasPrefix(content, "[View work](/projects/")) && strings.HasSuffix(content, ")") {
 			continue
 		}
 		return &messages[i]

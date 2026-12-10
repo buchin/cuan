@@ -336,6 +336,38 @@ func TestDeduplicateWorkLinks_MultiTask(t *testing.T) {
 	}
 }
 
+func TestDeduplicateWorkLinks_ProjectAndHistoricShapes(t *testing.T) {
+	// Canonical project links dedupe against each other and against the
+	// historic /tasks/<id> shape for the same task; first occurrence wins.
+	input := `Progress.
+
+[View work](/projects/p-1/tasks/task-9)
+
+[View work](/tasks/task-9)
+
+[View work](/projects/p-1/tasks/task-9)`
+
+	got := deduplicateWorkLinks(input)
+	want := `Progress.
+
+[View work](/projects/p-1/tasks/task-9)`
+	if got != want {
+		t.Fatalf("expected mixed-shape duplicates to keep only the first project link,\ngot:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestTaskWebPathForTask(t *testing.T) {
+	if got, want := taskWebPathForTask(task.Task{ID: "t-1", ProjectID: "p-1"}), "/projects/p-1/tasks/t-1"; got != want {
+		t.Fatalf("taskWebPathForTask project task = %q, want %q", got, want)
+	}
+	if got, want := taskWebPathForTask(task.Task{ID: "t-2", ProjectIDs: []string{"p-2"}}), "/projects/p-2/tasks/t-2"; got != want {
+		t.Fatalf("taskWebPathForTask project_ids task = %q, want %q", got, want)
+	}
+	if got, want := taskWebPathForTask(task.Task{ID: "t-3"}), "/tasks/t-3"; got != want {
+		t.Fatalf("taskWebPathForTask room-only task = %q, want legacy %q (web compat redirect resolves it)", got, want)
+	}
+}
+
 func TestResolveInternalCuanLinksIncludesReferencedRoomTasks(t *testing.T) {
 	s, _ := setupTestChatServer(t)
 	ctx := context.Background()

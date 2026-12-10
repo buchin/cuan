@@ -27,6 +27,7 @@ import { tasksApi, type LiveTaskSession, type TaskLog } from '../../api/tasks'
 import type { TaskAttempt, TaskDetail } from '../../api/types'
 import type { Terminal } from '@xterm/xterm'
 import { terminalGrid, terminalGutter, TerminalResizeGate } from './terminal/terminal-geometry'
+import { workspacePath } from './workspacePath'
 import '@xterm/xterm/css/xterm.css'
 import './task-workspace.css'
 import { MobileTerminalKeyboard } from './terminal/MobileTerminalKeyboard'
@@ -589,10 +590,25 @@ export function TaskTerminal({
   }, [])
 
   const handlePopout = useCallback(() => {
-    const popoutUrl = new URL(
-      `/tasks/${encodeURIComponent(taskId)}/sessions/${encodeURIComponent(attempt?.id || 'latest')}`,
-      window.location.href,
-    )
+    const attemptId = attempt?.id || 'latest'
+    const pathname = window.location.pathname
+    const inboxMatch = pathname.match(/^\/inbox\/([A-Za-z0-9_-]+)$/)
+    let popoutPath: string
+    if (inboxMatch) {
+      popoutPath = `/inbox/${inboxMatch[1]}?work=${encodeURIComponent(taskId)}&work_view=terminal`
+    } else {
+      const base = workspacePath(taskId, pathname)
+      popoutPath = base.startsWith('/projects/')
+        ? `${base}/sessions/${encodeURIComponent(attemptId)}`
+        : pathname.startsWith('/tasks/')
+          ? // Preserve a saved historic session route already open in this
+            // window; the /tasks compatibility redirect resolves it to the
+            // canonical project/Inbox destination. Never mint /tasks anew
+            // from a canonical route.
+            `/tasks/${encodeURIComponent(taskId)}/sessions/${encodeURIComponent(attemptId)}`
+          : '/projects'
+    }
+    const popoutUrl = new URL(popoutPath, window.location.href)
     popoutUrl.searchParams.set('terminal', 'open')
     popoutUrl.searchParams.set('popout', 'true')
     const winName = `cuan_terminal_${taskId.replace(/[^a-zA-Z0-9_]/g, '_')}`

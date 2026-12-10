@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -17,8 +18,8 @@ type BusinessChatNotifier interface {
 // ProjectAwareNotifier extends BusinessChatNotifier with dynamic project domain awareness.
 type ProjectAwareNotifier interface {
 	BusinessChatNotifier
-	SendTaskCompletedBusinessMessageWithContext(ctx context.Context, roomID, taskID, title, summary, projectName string) error
-	SendTaskReviewBusinessMessageWithContext(ctx context.Context, roomID, taskID, title, summary, projectName string, gaps []string, attemptNumber int) error
+	SendTaskCompletedBusinessMessageWithContext(ctx context.Context, roomID, taskID, projectID, title, summary, projectName string) error
+	SendTaskReviewBusinessMessageWithContext(ctx context.Context, roomID, taskID, projectID, title, summary, projectName string, gaps []string, attemptNumber int) error
 }
 
 // TaskReviewEnvelope represents a structured dual-channel output envelope for task reviews.
@@ -300,6 +301,22 @@ func determineStrategicNextSteps(title, summary string, projectName ...string) [
 	}
 }
 
+// businessTaskLink is the runner-local equivalent of the server task web
+// path: project tasks use /projects/:pid/tasks/:tid, room-only tasks open
+// the Inbox work panel, and unknown scopes fall back to /projects. It never
+// mints a new /tasks URL.
+func businessTaskLink(roomID, projectID, taskID string) string {
+	pid := strings.TrimSpace(projectID)
+	if pid != "" {
+		return "/projects/" + url.PathEscape(pid) + "/tasks/" + url.PathEscape(taskID)
+	}
+	room := strings.TrimSpace(roomID)
+	if room != "" {
+		return "/inbox/" + url.PathEscape(room) + "?work=" + url.QueryEscape(taskID)
+	}
+	return "/projects"
+}
+
 // DefaultBusinessChatNotifier sends business-friendly messages via a supplied sender callback.
 type DefaultBusinessChatNotifier struct {
 	Sender func(ctx context.Context, roomID, messageContent string) error
@@ -316,16 +333,16 @@ func (n *DefaultBusinessChatNotifier) SendTaskCompletedBusinessMessage(ctx conte
 		return nil
 	}
 	content, _ := FormatBusinessFriendlyMessage(title, summary)
-	taskLink := fmt.Sprintf("\n\n[Lihat rincian pekerjaan](/tasks/%s)", taskID)
+	taskLink := fmt.Sprintf("\n\n[Lihat rincian pekerjaan](%s)", businessTaskLink(roomID, "", taskID))
 	return n.Sender(ctx, roomID, content+taskLink)
 }
 
-func (n *DefaultBusinessChatNotifier) SendTaskCompletedBusinessMessageWithContext(ctx context.Context, roomID, taskID, title, summary, projectName string) error {
+func (n *DefaultBusinessChatNotifier) SendTaskCompletedBusinessMessageWithContext(ctx context.Context, roomID, taskID, projectID, title, summary, projectName string) error {
 	if n.Sender == nil || roomID == "" {
 		return nil
 	}
 	content, _ := FormatBusinessFriendlyMessage(title, summary, projectName)
-	taskLink := fmt.Sprintf("\n\n[Lihat rincian pekerjaan](/tasks/%s)", taskID)
+	taskLink := fmt.Sprintf("\n\n[Lihat rincian pekerjaan](%s)", businessTaskLink(roomID, projectID, taskID))
 	return n.Sender(ctx, roomID, content+taskLink)
 }
 
@@ -334,15 +351,15 @@ func (n *DefaultBusinessChatNotifier) SendTaskReviewBusinessMessage(ctx context.
 		return nil
 	}
 	content, _ := FormatBusinessFriendlyReviewMessage(title, summary, gaps, attemptNumber)
-	taskLink := fmt.Sprintf("\n\n[Tinjau rincian pekerjaan](/tasks/%s)", taskID)
+	taskLink := fmt.Sprintf("\n\n[Tinjau rincian pekerjaan](%s)", businessTaskLink(roomID, "", taskID))
 	return n.Sender(ctx, roomID, content+taskLink)
 }
 
-func (n *DefaultBusinessChatNotifier) SendTaskReviewBusinessMessageWithContext(ctx context.Context, roomID, taskID, title, summary, projectName string, gaps []string, attemptNumber int) error {
+func (n *DefaultBusinessChatNotifier) SendTaskReviewBusinessMessageWithContext(ctx context.Context, roomID, taskID, projectID, title, summary, projectName string, gaps []string, attemptNumber int) error {
 	if n.Sender == nil || roomID == "" {
 		return nil
 	}
 	content, _ := FormatBusinessFriendlyReviewMessage(title, summary, gaps, attemptNumber, projectName)
-	taskLink := fmt.Sprintf("\n\n[Tinjau rincian pekerjaan](/tasks/%s)", taskID)
+	taskLink := fmt.Sprintf("\n\n[Tinjau rincian pekerjaan](%s)", businessTaskLink(roomID, projectID, taskID))
 	return n.Sender(ctx, roomID, content+taskLink)
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
@@ -17,8 +18,36 @@ var (
 	cuanExplicitRoomRegex = regexp.MustCompile(`(?i)\b(?:room|inbox|chat)\s*[:=]?\s*([a-fA-F0-9-]{36})\b`)
 	cuanTaskLinkRegex     = regexp.MustCompile(`(?:https?://[^/\s]+)?(?:/projects/[^/\s]+)?/tasks/([a-zA-Z0-9_-]{6,})`)
 	cuanBareTaskRegex     = regexp.MustCompile(`\b(task_[a-zA-Z0-9_-]{6,}|task-[a-zA-Z0-9_-]{6,}|msg_[a-zA-Z0-9_-]{8,})\b`)
-	viewWorkLinkRegex     = regexp.MustCompile(`(?i)\[(?:View work|Lihat rincian pekerjaan)\]\(\s*(?:https?://[^/\s]+)?/tasks/([a-zA-Z0-9_-]+)/?\s*\)`)
+	viewWorkLinkRegex     = regexp.MustCompile(`(?i)\[(?:View work|Lihat rincian pekerjaan)\]\(\s*(?:https?://[^/\s]+)?(?:/projects/[^/\s)]+)?/tasks/([a-zA-Z0-9_-]+)/?\s*\)`)
 )
+
+// taskWebPath is the single source for web task links emitted by the server.
+// Project tasks link to their canonical /projects/<projectID>/tasks/<taskID>
+// page (which still contains the /tasks/<taskID> segment historic parsers
+// recognize). When no project is known we never invent one: we fall back to
+// the legacy /tasks/<taskID> URL, which the web app compatibility-redirects
+// to the project page or the Inbox work panel.
+func taskWebPath(projectID, taskID string) string {
+	if pid := strings.TrimSpace(projectID); pid != "" {
+		return "/projects/" + url.PathEscape(pid) + "/tasks/" + url.PathEscape(taskID)
+	}
+	return "/tasks/" + url.PathEscape(taskID)
+}
+
+// taskWebPathForTask resolves the project from a task (project_id, else the
+// first project_ids entry) without inventing an ID.
+func taskWebPathForTask(t task.Task) string {
+	projectID := strings.TrimSpace(t.ProjectID)
+	if projectID == "" {
+		for _, pid := range t.ProjectIDs {
+			if strings.TrimSpace(pid) != "" {
+				projectID = pid
+				break
+			}
+		}
+	}
+	return taskWebPath(projectID, t.ID)
+}
 
 // deduplicateWorkLinks ensures that any [View work](/tasks/<id>) link appears at most once
 // per unique task ID in an agent reply, preserving the first occurrence and retaining links

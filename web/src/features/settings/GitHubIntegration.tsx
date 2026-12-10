@@ -8,7 +8,7 @@ type Connection = { connected: boolean; account?: { login: string; name: string 
 export function GitHubIntegration() {
  const [params] = useSearchParams()
  const requestedReturn = params.get('return_to') || ''
- const returnTo = /^\/tasks\/[A-Za-z0-9_-]+(?:\/sessions\/[A-Za-z0-9_-]+)?$/.test(requestedReturn) ? requestedReturn : ''
+ const returnTo = /^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/[A-Za-z0-9_-]+(?:\/sessions\/[A-Za-z0-9_-]+)?$/.test(requestedReturn) ? requestedReturn : ''
 
  const [connection, setConnection] = useState<Connection>(), [token, setToken] = useState('')
  const [oauth, setOAuth] = useState<boolean | null>(null)

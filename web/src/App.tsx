@@ -19,6 +19,7 @@ import { InboxSubPanel, ContactFilterTab } from './features/inbox/InboxSubPanel'
 import { getRoomActiveSubstage } from './features/inbox/task-substage'
 import { readInboxContactsCache, writeInboxContactsCache } from './features/inbox/contacts-cache'
 import { Project, Task, CreateTaskRequest, ProjectType } from './api/types'
+import { taskTargetUrl, taskTerminalUrl, taskProjectId } from './features/tasks/task-ui'
 import { useMediaQuery } from './hooks/useMediaQuery'
 import { Loader2 } from 'lucide-react'
 
@@ -56,11 +57,6 @@ const TaskStartingPage = lazy(() =>
 const TaskSessionPage = lazy(() =>
   import('./features/tasks/TaskSessionPage').then((m) => ({
     default: m.TaskSessionPage,
-  })),
-)
-const TaskBoardView = lazy(() =>
-  import('./features/tasks/TaskBoardView').then((m) => ({
-    default: m.TaskBoardView,
   })),
 )
 const ProjectsWorkspace = lazy(() =>
@@ -114,7 +110,6 @@ function preloadRouteChunk(pathname: string) {
       void import('./features/projects/ProjectsWorkspace')
       break
     case 'tasks':
-      void import('./features/tasks/TaskBoardView')
       break
     case 'contacts':
       void import('./features/contacts/ContactsView')
@@ -399,7 +394,6 @@ export function App() {
   // Filters & Mobile
   const [contactTab, setContactTab] = useState<ContactFilterTab>('discussion')
   const [contactSearch, setContactSearch] = useState('')
-  const [selectedTaskStatus, setSelectedTaskStatus] = useState('all')
   const [isMobileChatActive, setIsMobileChatActive] = useState(false)
 
   // Chat is the default entry point.
@@ -744,9 +738,6 @@ export function App() {
 
   // URL drives the SidePeek so refresh/back/forward cannot leave a stale panel.
   const activeDetailTaskId = useMemo(() => {
-    if (rootSegment === 'tasks' && subParam && !sessionRoute) {
-      return subParam
-    }
     if (
       rootSegment === 'projects' &&
       pathSegments[2] === 'tasks' &&
@@ -861,19 +852,6 @@ export function App() {
         state: location.state,
       })
     }
-    // Canonical Route Consolidation: /projects/:projectId/tasks/:taskId -> /tasks/:taskId
-    if (rootSegment === 'projects' && pathSegments[2] === 'tasks' && pathSegments[3]) {
-      const taskId = pathSegments[3]
-      const rest = pathSegments.slice(4).join('/')
-      const target = `/tasks/${encodeURIComponent(taskId)}${rest ? '/' + rest : ''}${location.search}${location.hash}`
-      navigate(target, {
-        replace: true,
-        state: {
-          taskReturnTo: `/projects/${encodeURIComponent(subParam)}/tasks`,
-          ...location.state,
-        },
-      })
-    }
     if (rootSegment === 'account' && ['general', 'team', 'ai-providers', 'memory', 'agent', 'agents', 'apps-skills', 'integrations', 'schedules'].includes(subParam)) {
       navigate('/settings/' + encodeURIComponent(subParam) + location.search + location.hash, {
         replace: true,
@@ -881,6 +859,59 @@ export function App() {
       })
     }
   }, [rootSegment, subParam, location.search, location.hash, location.state, navigate])
+
+  // Compatibility redirect for saved /tasks links only. New navigation never
+  // produces /tasks URLs: project tasks live under /projects/:pid/tasks/:tid,
+  // room-only tasks open the Inbox work panel, and bare /tasks goes to /projects.
+  useEffect(() => {
+    if (rootSegment !== 'tasks' || !isAuthenticated) return
+    if (!subParam) {
+      navigate('/projects' + location.search + location.hash, { replace: true, state: location.state })
+      return
+    }
+    let active = true
+    const taskId = subParam
+    const rest = pathSegments.slice(2).join('/')
+    const params = new URLSearchParams(location.search)
+    tasksApi
+      .get(taskId)
+      .then((task) => {
+        if (!active) return
+        const projectId = taskProjectId(task)
+        if (projectId) {
+          const target =
+            `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task.id)}` +
+            (rest ? '/' + rest : '') +
+            location.search +
+            location.hash
+          navigate(target, { replace: true, state: location.state })
+          return
+        }
+        const roomId = (task.source_room_id || '').trim()
+        if (roomId) {
+          params.set('work', task.id)
+          if (rest.startsWith('sessions/') || params.get('terminal') === 'open') {
+            params.set('work_view', 'terminal')
+            params.delete('terminal')
+          } else if (params.get('view') === 'detail' || params.get('view') === 'full') {
+            params.set('work_view', 'details')
+            params.delete('view')
+          }
+          navigate(`/inbox/${encodeURIComponent(roomId)}?${params.toString()}${location.hash}`, {
+            replace: true,
+            state: location.state,
+          })
+          return
+        }
+        navigate('/projects' + location.search + location.hash, { replace: true, state: location.state })
+      })
+      .catch(() => {
+        if (active) navigate('/projects' + location.search + location.hash, { replace: true, state: location.state })
+      })
+    return () => {
+      active = false
+    }
+  }, [rootSegment, subParam, isAuthenticated, pathSegments, location.search, location.hash, location.state, navigate])
 
   // Navigation handlers
   const handleSelectTab = (tab: AppTab) => {
@@ -893,9 +924,7 @@ export function App() {
           : '/inbox',
       )
     } else if (tab === 'tasks') {
-      navigate(
-        selectedTask && isSidePeekOpen ? `/tasks/${selectedTask.id}` : '/tasks',
-      )
+      navigate(selectedTask && isSidePeekOpen ? taskTargetUrl(selectedTask) : '/projects')
     } else if (tab === 'projects') {
       navigate(activeProject ? `/projects/${activeProject.id}` : '/projects')
     } else if (tab === 'schedules') {
@@ -936,13 +965,11 @@ export function App() {
       ? location.pathname + suffix
       : typeof location.state?.taskReturnTo === 'string'
         ? location.state.taskReturnTo
-        : '/tasks' + suffix
-    navigate(
-      `/tasks/${encodeURIComponent(t.id)}${suffix}`,
-      {
-        state: { taskReturnTo: returnTo },
-      },
-    )
+        : '/projects' + suffix
+    const target = taskTargetUrl(t)
+    navigate(target + (suffix ? (target.includes('?') ? '&' + suffix.slice(1) : suffix) : ''), {
+      state: { taskReturnTo: returnTo },
+    })
   }
   const handleCloseSidePeek = () => {
     setIsSidePeekOpen(false)
@@ -975,15 +1002,18 @@ export function App() {
             ).test(target)) &&
           !/[?&]view=/.test(target)
           ? target
-          : '/tasks/' +
-              encodeURIComponent(subParam) +
-              (search.toString() ? '?' + search.toString() : ''),
+          : (selectedTask && selectedTask.id === subParam
+              ? taskTargetUrl(selectedTask) +
+                (search.toString()
+                  ? (taskTargetUrl(selectedTask).includes('?') ? '&' : '?') + search.toString()
+                  : '')
+              : '/projects' + (search.toString() ? '?' + search.toString() : '')),
         { state: location.state },
       )
       return
     }
     const fallback =
-      '/tasks' + (search.toString() ? '?' + search.toString() : '')
+      '/projects' + (search.toString() ? '?' + search.toString() : '')
     const target = location.state?.taskReturnTo
     navigate(
       typeof target === 'string' &&
@@ -1042,13 +1072,15 @@ export function App() {
     const suffix = next.toString() ? '?' + next.toString() : ''
     const returnTo = location.pathname.startsWith('/projects/')
       ? location.pathname + suffix
-      : '/tasks' + suffix
+      : '/projects' + suffix
     setIsSidePeekOpen(false)
     setSelectedTask(null)
-    navigate(
-      `/tasks/${encodeURIComponent(created.id)}/sessions/start${suffix}`,
-      { state: { taskReturnTo: returnTo, startRequestId: payload.request_id } },
-    )
+    const startTarget = taskProjectId(created)
+      ? `${taskTargetUrl(created)}/sessions/start`
+      : taskTerminalUrl(created)
+    navigate(startTarget + (suffix ? (startTarget.includes('?') ? '&' + suffix.slice(1) : suffix) : ''), {
+      state: { taskReturnTo: returnTo, startRequestId: payload.request_id },
+    })
   }
 
   const handleUpdateTask = async (taskId: string, updates: Partial<Task>) => {
@@ -1440,25 +1472,10 @@ export function App() {
               sessionId={pathSegments[3] || 'latest'}
             />
           )}
-          {currentTab === 'tasks' && !sessionRoute && (
-            <div className="h-full overflow-hidden">
-              {taskRouteError && (
-                <p role="alert" className="mb-3 text-sm text-destructive">
-                  {taskRouteError}
-                </p>
-              )}
-              <TaskBoardView
-                projects={projects}
-                selectedStatusFilter={selectedTaskStatus}
-                onStatusFilterChange={setSelectedTaskStatus}
-                onSelectTask={handleSelectTask}
-                onUpdateTaskStatus={(taskId, status) =>
-                  handleUpdateTask(taskId, { status })
-                }
-                onDeleteTask={handleDeleteTask}
-                onRunAgent={handleRunAgent}
-              />
-            </div>
+          {currentTab === 'tasks' && !sessionRoute && taskRouteError && (
+            <p role="alert" className="mb-3 text-sm text-destructive">
+              {taskRouteError}
+            </p>
           )}
 
           {/* 3. Projects Workspace & Repositories */}

@@ -9,8 +9,8 @@ export function getSettingsBackTarget(pathname: string, search = ''): { to: stri
   }
   const query = new URLSearchParams(search)
   const returnTo = query.get('returnTo') || query.get('return_to') || ''
-  if (returnTo === '/chat' || returnTo === '/studio' || /^\/inbox(?:\/[A-Za-z0-9_-]+)?(?:\?[^#]*)?$/.test(returnTo) || /^\/tasks\/[A-Za-z0-9_-]+(?:\/sessions\/[A-Za-z0-9_-]+)?$/.test(returnTo)) {
-    return { to: returnTo, label: returnTo.startsWith('/tasks/') ? 'Back to task' : 'Back to conversation' }
+  if (returnTo === '/chat' || returnTo === '/studio' || /^\/inbox(?:\/[A-Za-z0-9_-]+)?(?:\?[^#]*)?$/.test(returnTo) || /^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/[A-Za-z0-9_-]+(?:\/sessions\/[A-Za-z0-9_-]+)?$/.test(returnTo)) {
+    return { to: returnTo, label: returnTo.includes('/tasks/') ? 'Back to task' : 'Back to conversation' }
   }
   return undefined
 }

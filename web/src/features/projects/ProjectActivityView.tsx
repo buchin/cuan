@@ -389,7 +389,7 @@ export function ProjectActivityView({ project }: ProjectActivityViewProps) {
                   {commitDetail.task_id && (
                     <div className="pt-2">
                       <Link
-                        to={`/tasks/${encodeURIComponent(commitDetail.task_id)}`}
+                        to={`/projects/${encodeURIComponent(project.id)}/tasks/${encodeURIComponent(commitDetail.task_id)}`}
                         className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
                       >
                         <FileText className="h-3.5 w-3.5" />

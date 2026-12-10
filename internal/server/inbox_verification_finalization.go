@@ -91,7 +91,7 @@ func (s *Server) startVerificationFinalization(ctx context.Context, q db.InboxRe
 	return verificationFinalizationNotice(d), true
 }
 func verificationFinalizationNotice(d *task.TaskDetailResponse) string {
-	return "Berkas verifikasi sudah tersedia. Cuan memeriksa hasilnya sebelum menuntaskan review.\n\n[View work](/tasks/" + d.ID + ")"
+	return "Berkas verifikasi sudah tersedia. Cuan memeriksa hasilnya sebelum menuntaskan review.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 }
 
 // Reuse immutable delivered bytes, retaining their original attempt IDs and

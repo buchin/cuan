@@ -728,8 +728,8 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	// never fabricate a cuan-approval card because external actions cannot be performed by the local code runner.
 	// Instead, post an informative, actionable message with direct resolution links.
 	if assessment.RemainingWork == "external" {
-		content := fmt.Sprintf("%s\n\nPerubahan kode telah siap di GitHub/repositori. Anda dapat menandai tugas ini selesai jika deployment dilakukan terpisah, atau memeriksa konfigurasi deployment proyek:\n\n• [Tandai Tuntas](/tasks/%s)\n• [Pengaturan Proyek](/projects/%s/settings)",
-			finding, detail.ID, detail.ProjectID)
+		content := fmt.Sprintf("%s\n\nPerubahan kode telah siap di GitHub/repositori. Anda dapat menandai tugas ini selesai jika deployment dilakukan terpisah, atau memeriksa konfigurasi deployment proyek:\n\n• [Tandai Tuntas](%s)\n• [Pengaturan Proyek](/projects/%s/settings)",
+			finding, taskWebPath(detail.ProjectID, detail.ID), detail.ProjectID)
 		post(content, "", "external blocker notification")
 		return
 	}
@@ -753,7 +753,7 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		if assessment.RemainingWork == "publication" && detail.ProjectID != "" {
 			content += fmt.Sprintf("\n\nUntuk menyelesaikan bagian rilis, atur target publikasi di [Pengaturan Proyek](/projects/%s/settings) atau balas di sini dengan keputusan Anda.", detail.ProjectID)
 		}
-		content += fmt.Sprintf("\n\n[View work](/tasks/%s)", detail.ID)
+		content += fmt.Sprintf("\n\n[View work](%s)", taskWebPath(detail.ProjectID, detail.ID))
 		post(content, "", "owner decision request")
 		return
 	}
@@ -763,9 +763,9 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	planBlock := continuationPlan(detail, requestID, assessment)
 	var content string
 	if planBlock != "" {
-		content = fmt.Sprintf("%s\n\nUntuk melanjutkan perbaikan, silakan konfirmasi melalui tombol di bawah:%s\n\n[View work](/tasks/%s)", finding, planBlock, detail.ID)
+		content = fmt.Sprintf("%s\n\nUntuk melanjutkan perbaikan, silakan konfirmasi melalui tombol di bawah:%s\n\n[View work](%s)", finding, planBlock, taskWebPath(detail.ProjectID, detail.ID))
 	} else {
-		content = fmt.Sprintf("%s\n\n[View work](/tasks/%s)", finding, detail.ID)
+		content = fmt.Sprintf("%s\n\n[View work](%s)", finding, taskWebPath(detail.ProjectID, detail.ID))
 	}
 	post(content, attemptID, "1-click continuation action card")
 }

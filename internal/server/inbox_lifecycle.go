@@ -776,7 +776,7 @@ func shouldSkipDuplicateInboxReply(ctx context.Context, repo db.ProjectStudioRep
 
 	var taskRef string
 	if matches := workLink.FindStringSubmatch(trimmed); len(matches) == 2 {
-		taskRef = "/tasks/" + matches[1]
+		taskRef = matches[0]
 	}
 	isDoneOutput := taskRef != "" && (strings.Contains(trimmed, "Pekerjaan telah selesai") ||
 		strings.Contains(trimmed, "Hasil pekerjaan memenuhi kriteria") ||

@@ -181,8 +181,8 @@ func (s *Server) escalateRecoveryBreaker(ctx context.Context, d *task.TaskDetail
 		}
 	}
 	reason := recoveryCauseOwnerMessage(cause)
-	content := fmt.Sprintf("%s\n\nCuan berhenti mencoba otomatis agar tidak mengulang kesalahan yang sama. Pekerjaan dan hasil yang sudah ada tetap tersimpan.\n\n[Lihat pekerjaan](/tasks/%s)\n\n<!-- %s -->",
-		reason, d.ID, key)
+	content := fmt.Sprintf("%s\n\nCuan berhenti mencoba otomatis agar tidak mengulang kesalahan yang sama. Pekerjaan dan hasil yang sudah ada tetap tersimpan.\n\n[Lihat pekerjaan](%s)\n\n<!-- %s -->",
+		reason, taskWebPath(d.ProjectID, d.ID), key)
 	msg := newInternalAgentMessage(d.SourceRoomID, d.AssignedAgent, content)
 	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
 		s.publishInbox(d.SourceRoomID)

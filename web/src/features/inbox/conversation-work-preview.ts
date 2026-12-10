@@ -10,9 +10,9 @@ export function workConversationPreview(message: string, counts?: Counts): strin
   const stopped=/^(?:The work has stopped\.|Pekerjaan (?:telah |sudah )?dihentikan\.)/i.test(text)
   const launchPreview = (
     /(?:^|\n\n)(?:Work (?:queued|started)\. I[’']ll report progress and the result here\.|The work is (?:queued waiting for the active|waiting for an available AI session|waiting to start)|Pekerjaan (?:masuk dalam antrean|sedang menunggu ketersediaan sesi AI|sedang menunggu untuk dimulai))/i.test(text)
-  ) && /\[View work\]\(\/tasks\/[A-Za-z0-9_-]+\)/.test(text)
-  const taskOnly = /^\[View work\]\(\/tasks\/[A-Za-z0-9_-]+\)\s*$/.test(text)
-  const intermediateNotice = /\[View work\]\(\/tasks\/[A-Za-z0-9_-]+\)/.test(text) && (
+  ) && /\[View work\]\((?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/[A-Za-z0-9_-]+\)/.test(text)
+  const taskOnly = /^\[View work\]\((?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/[A-Za-z0-9_-]+\)\s*$/.test(text)
+  const intermediateNotice = /\[View work\]\((?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/[A-Za-z0-9_-]+\)/.test(text) && (
     /^(?:The work is saved, but could not start|The work is queued waiting|Pekerjaan (?:masuk )?dalam antrean|Pekerjaan sedang menunggu|Pemeriksaan pada sistem yang aktif|Daftar riwayat dan rincian log|Hasil kode tersimpan; sesi pemeriksaan|Perbaikan [^\n]+ belum diterapkan|Penghapusan [^\n]+ belum terbukti|Peniadaan [^\n]+ belum terbukti|Fitur [^\n]+ belum aktif)/i.test(text)
   )
   const sessionFiles = /^Files from this work session/i.test(text)

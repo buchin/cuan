@@ -11,6 +11,7 @@ import { tasksApi } from '../../api/tasks'
 import { agentsApi } from '../../api/agents'
 import { useLanguage } from '../../context/LanguageContext'
 import { TaskProgress } from '../../components/ui/TaskProgress'
+import { taskSessionUrl } from '../tasks/task-ui'
 import { ProjectIcon } from './ProjectIcon'
 import { ProjectWorkView } from './ProjectWorkView'
 import { ProjectActivityView } from './ProjectActivityView'
@@ -263,7 +264,8 @@ export function ProjectsWorkspace({
       }
 
       if (popout) {
-        const popoutUrl = `/tasks/${encodeURIComponent(targetTask.id)}/sessions/${encodeURIComponent(targetSessionId)}?terminal=open&popout=true`
+        const sessionPath = taskSessionUrl(targetTask, targetSessionId)
+        const popoutUrl = `${sessionPath}${sessionPath.includes('?') ? '&' : '?'}terminal=open&popout=true`
         const winName = `cuan_terminal_${targetTask.id.replace(/[^a-zA-Z0-9_]/g, '_')}`
         const w = 980
         const h = 680
@@ -273,8 +275,9 @@ export function ProjectsWorkspace({
         return
       }
 
+      const sessionPath = taskSessionUrl(targetTask, targetSessionId)
       navigate(
-        `/tasks/${encodeURIComponent(targetTask.id)}/sessions/${encodeURIComponent(targetSessionId)}?terminal=open`,
+        `${sessionPath}${sessionPath.includes('?') ? '&' : '?'}terminal=open`,
         {
           state: {
             taskReturnTo: `/projects/${encodeURIComponent(projId)}/tasks`,

@@ -153,38 +153,61 @@ test('3. S63-T3: Compact NavUser Profile Popover (Account, Password, Language, R
   )
 })
 
-test('4. S63-T3: Canonical Route Consolidation (/tasks/:taskId) & Smart Back-Link', () => {
+test('4. S63-T3: Canonical Project Task Routes & Smart Back-Link (/projects/:pid/tasks/:tid, /tasks* compatibility only)', () => {
   const appSource = fs.readFileSync(appPath, 'utf8')
   const taskUiSource = fs.readFileSync(taskUiPath, 'utf8')
   const workspacePathSource = fs.readFileSync(workspacePathPath, 'utf8')
   const taskSessionPageSource = fs.readFileSync(taskSessionPagePath, 'utf8')
 
-  // Canonical taskTargetUrl returns /tasks/:taskId
+  // Canonical taskTargetUrl returns the project-scoped task path (Inbox work
+  // panel and /projects fallbacks live in taskInboxWorkUrl / taskTargetUrl).
   assert.ok(
-    taskUiSource.includes("return `/tasks/${encodeURIComponent(task.id)}`"),
-    'taskTargetUrl must consistently route to canonical /tasks/:taskId'
+    taskUiSource.includes("return `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskUrlId(task))}`"),
+    'taskTargetUrl must route project tasks to canonical /projects/:pid/tasks/:tid'
+  )
+  assert.ok(
+    taskUiSource.includes("return taskInboxWorkUrl(task) || '/projects'"),
+    'taskTargetUrl must route room-only tasks to the Inbox work panel and otherwise fall back to /projects, never /tasks'
+  )
+  assert.ok(
+    !taskUiSource.includes("return `/tasks/${encodeURIComponent(task.id)}`"),
+    'taskTargetUrl must not produce new /tasks/:taskId URLs'
   )
 
-  // workspacePath returns /tasks/:taskId
+  // workspacePath preserves/builds the project-scoped task path
   assert.ok(
-    workspacePathSource.includes("return `/tasks/${encodeURIComponent(taskId)}`"),
-    'workspacePath must return canonical /tasks/:taskId'
+    workspacePathSource.includes("return `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(id)}`"),
+    'workspacePath must preserve the canonical /projects/:pid/tasks/:tid base'
+  )
+  assert.ok(
+    !workspacePathSource.includes("return `/tasks/${encodeURIComponent(taskId)}`"),
+    'workspacePath must not return /tasks/:taskId'
   )
 
-  // App.tsx handles canonical redirect from /projects/:projectId/tasks/:taskId -> /tasks/:taskId
+  // App.tsx: /tasks* is compatibility-only. Bare /tasks goes to /projects and
+  // /tasks/:id* resolves to the project path (or Inbox work) instead of
+  // consolidating project routes onto /tasks/:taskId.
   assert.ok(
-    appSource.includes("rootSegment === 'projects' && pathSegments[2] === 'tasks' && pathSegments[3]"),
-    'App.tsx must detect /projects/:projectId/tasks/:taskId routes'
+    appSource.includes("if (rootSegment !== 'tasks' || !isAuthenticated) return"),
+    'App.tsx must handle /tasks* only as a compatibility redirect'
   )
   assert.ok(
-    appSource.includes("taskReturnTo: `/projects/${encodeURIComponent(subParam)}/tasks`"),
-    'App.tsx must preserve smart project back-link in taskReturnTo state'
+    appSource.includes("navigate('/projects' + location.search + location.hash, { replace: true, state: location.state })"),
+    'App.tsx must redirect bare /tasks to /projects'
+  )
+  assert.ok(
+    appSource.includes("`/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task.id)}`"),
+    'App.tsx compatibility redirect must build the canonical project task path'
+  )
+  assert.ok(
+    !appSource.includes("const target = `/tasks/${encodeURIComponent(taskId)}"),
+    'App.tsx must not consolidate /projects/:pid/tasks/:tid back to /tasks/:tid'
   )
 
-  // App.tsx handleSelectTask navigates to canonical /tasks/:taskId
+  // App.tsx handleSelectTask navigates through the canonical taskTargetUrl helper
   assert.ok(
-    appSource.includes("navigate(\n      `/tasks/${encodeURIComponent(t.id)}${suffix}`"),
-    'handleSelectTask must navigate to canonical /tasks/:taskId'
+    appSource.includes('const target = taskTargetUrl(t)'),
+    'handleSelectTask must navigate via canonical taskTargetUrl'
   )
 
   // App.tsx alias redirect for /agents -> /settings/agents

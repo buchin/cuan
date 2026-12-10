@@ -397,7 +397,7 @@ func TestEventDrivenPush_QuietHoursAndNotificationPreferences(t *testing.T) {
 	nowHour := time.Now().UTC().Hour()
 	// Set quiet hours spanning current hour
 	memberPrefs.Notifications.Start = (nowHour + 23) % 24 // 1 hour ago
-	memberPrefs.Notifications.End = (nowHour + 2) % 24   // 2 hours in future
+	memberPrefs.Notifications.End = (nowHour + 2) % 24    // 2 hours in future
 	memberPrefs.Notifications.Timezone = "UTC"
 	_ = writeOwnerPreferences(memberID, memberPrefs)
 
@@ -769,8 +769,8 @@ func TestTaskNotificationTarget_SnapshotAndStates(t *testing.T) {
 	}
 
 	href, action = taskNotificationTarget("t-4", "", "", task.TaskStatusDone)
-	if href != "/tasks/t-4" || action != "View work" {
-		t.Errorf("bare fallback task = (%q, %q), want (/tasks/t-4, View work)", href, action)
+	if href != "/projects" || action != "View work" {
+		t.Errorf("bare fallback task = (%q, %q), want (/projects, View work)", href, action)
 	}
 }
 
@@ -829,6 +829,7 @@ func TestEventDrivenPush_FiltersTechnicalAndStaleNotifications(t *testing.T) {
 		}
 	}
 }
+
 // TestPushPayload_ContextualIconsAndLockscreenFormatting verifies:
 // 1. Task done supplies '✓ Selesai: <Nama Singkat>' title and omits large right-side icon while preserving badge.
 // 2. Long task title (>42 chars) is concisely truncated with ellipsis to fit lockscreens without cutoff.

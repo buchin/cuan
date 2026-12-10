@@ -6,6 +6,7 @@ import { tasksApi } from '../../api/tasks'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
 import { ActionDialog } from '../../components/dialogs/ActionDialog'
 import { useLanguage } from '../../context/LanguageContext'
+import { taskSessionUrl, taskTargetUrl } from './task-ui'
 
 export function TaskRowActions({ task, onDelete, onChanged, children }: {
   task: Task; onDelete?: (id: string) => void | Promise<void>; onChanged?: () => void; children?: ReactNode
@@ -33,14 +34,14 @@ export function TaskRowActions({ task, onDelete, onChanged, children }: {
     <div className="group flex min-w-0 items-center">
     {children && <div className="min-w-0 flex-1">{children}</div>}
     {task.latest_attempt?.status === 'running' && <Link
-      to={`/tasks/${encodeURIComponent(task.id)}/sessions/${encodeURIComponent(task.latest_attempt.id)}`}
+      to={taskSessionUrl(task, task.latest_attempt.id)}
       aria-label={t('Open terminal')}
       title={t('Open terminal')}
       onClick={event => event.stopPropagation()}
       className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring lg:opacity-0 lg:group-hover:opacity-100 lg:group-focus-within:opacity-100"
     ><Terminal aria-hidden="true" className="h-4 w-4" /></Link>}
     <ItemActions label={task.title} persistent actions={[
-      { label: 'Copy link', run: () => copyItemLink('/tasks/' + encodeURIComponent(task.id)) },
+      { label: 'Copy link', run: () => copyItemLink(taskTargetUrl(task)) },
       ...(active ? [{ label: 'Cancel task', run: () => setConfirm('cancel') }] : [{ label: 'Delete task', run: () => setConfirm('delete') }]),
     ]}>{undefined}</ItemActions>
     </div>

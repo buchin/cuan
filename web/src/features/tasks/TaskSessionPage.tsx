@@ -44,7 +44,7 @@ import {
   useTerminalSessionControls,
 } from './terminal/terminal-session-helpers'
 import { Badge } from '../../components/ui/badge'
-import { attemptLabel, taskRef, relativeTime, workStatusBadgeClass } from './task-ui'
+import { attemptLabel, taskRef, relativeTime, workStatusBadgeClass, taskDetailUrl, taskSessionUrl } from './task-ui'
 import { cn } from '../../lib/utils'
 import { useLanguage } from '../../context/LanguageContext'
 
@@ -249,22 +249,27 @@ export function TaskSessionPage({
   }, [])
 
   const waitingLaunch = detail?.launch?.state === 'queued' || detail?.launch?.state === 'claimed'
-  const basePath = workspacePath(taskId, location.pathname)
+  const basePath = workspacePath(taskId, location.pathname, detail)
   const suffix = location.search,
     state = location.state
   const detailParams = new URLSearchParams(suffix)
   detailParams.set('view', 'detail')
-  const taskURL =
-    '/tasks/' + encodeURIComponent(taskId) + '?' + detailParams.toString()
+  const taskURL = (() => {
+    const base = detail ? taskDetailUrl(detail) : basePath.startsWith('/projects/') ? basePath : '/projects'
+    const extra = new URLSearchParams(detailParams.toString())
+    extra.delete('view')
+    const qs = extra.toString()
+    return base + (qs ? (base.includes('?') ? '&' : '?') + qs : '')
+  })()
   const backURL =
     typeof state?.taskReturnTo === 'string' &&
-    /^\/(?:tasks|projects\/[^/?#]+(?:\/tasks)?|inbox\/[^/?#]+)(?:\?[^#]*)?$/.test(
+    /^\/(?:tasks(?:\/[A-Za-z0-9_-]+(?:\/sessions\/[A-Za-z0-9_-]+)?)?|projects\/[A-Za-z0-9_-]+(?:\/tasks(?:\/[A-Za-z0-9_-]+(?:\/sessions\/[A-Za-z0-9_-]+)?)?)?|inbox\/[A-Za-z0-9_-]+)(?:\?[^#]*)?$/.test(
       state.taskReturnTo,
     )
       ? state.taskReturnTo
       : basePath.startsWith('/projects/')
         ? basePath.split('/tasks/')[0] + '/tasks'
-        : '/tasks' + suffix
+        : '/projects' + suffix
   const backState = state
     ? (() => {
         const { openTerminal, ...rest } = state as Record<string, unknown>
@@ -367,12 +372,9 @@ export function TaskSessionPage({
       }
       const nextQuery = nextParams.toString()
       const targetAttempt = target.attempt_id || 'latest'
+      const sessionBase = taskSessionUrl(target, targetAttempt)
       const targetUrl =
-        '/tasks/' +
-        encodeURIComponent(target.task_id) +
-        '/sessions/' +
-        encodeURIComponent(targetAttempt) +
-        (nextQuery ? '?' + nextQuery : '')
+        sessionBase + (nextQuery ? (sessionBase.includes('?') ? '&' : '?') + nextQuery : '')
       navigate(targetUrl, { state })
     },
     [taskId, location.search, isPopout, navigate, state],
@@ -436,8 +438,8 @@ export function TaskSessionPage({
                   <RefreshCw className="h-3 w-3" />
                   <span>{t('Try again')}</span>
                 </button>
-                <Link to="/tasks" className="action-secondary text-xs px-3 py-1.5">
-                  {t('All tasks')}
+                <Link to="/projects" className="action-secondary text-xs px-3 py-1.5">
+                  {t('All projects')}
                 </Link>
               </div>
             )}

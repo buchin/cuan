@@ -204,6 +204,7 @@ import {AuthProvider} from '/src/context/AuthContext.tsx';
 import {AppShell} from '/src/components/layout/AppShell.tsx';
 import {InboxView} from '/src/features/inbox/InboxView.tsx';
 import {TaskSessionPage} from '/src/features/tasks/TaskSessionPage.tsx';
+import {ProjectWorkView} from '/src/features/projects/ProjectWorkView.tsx';
 import {InboxSubPanel} from '/src/features/inbox/InboxSubPanel.tsx';
 import {StudioView} from '/src/features/inbox/StudioView.tsx';
 import {SettingsView} from '/src/features/settings/SettingsView.tsx';
@@ -220,6 +221,15 @@ function Scene({projects,projectFilter,onProjectFilterChange}){
     const isPopout=new URLSearchParams(location.search).get('popout')==='true';
     return React.createElement(TaskSessionPage,{key:tId,taskId:tId,sessionId:sId,isPopout});
   }
+  if(parts[0]==='projects' && parts[2]==='tasks' && parts[3]){
+    const tId=decodeURIComponent(parts[3]);
+    const isPopout=new URLSearchParams(location.search).get('popout')==='true';
+    if(parts[4]==='sessions'){
+      const sId=decodeURIComponent(parts[5]||'latest');
+      return React.createElement(TaskSessionPage,{key:tId,taskId:tId,sessionId:sId,isPopout});
+    }
+    return React.createElement(ProjectWorkView,{project:{id:decodeURIComponent(parts[1]),name:'Website'},tasks:[],taskId:tId,loading:false,error:'',onRetry:noop});
+  }
   if(parts[0]==='projects' && parts[1]==='project' && parts[2]==='settings'){
     const fixtureProject={id:'project',name:'Website',repo_url:'https://github.com/acme/website.git',default_branch:'main',is_archived:false,
       metadata:{cuan_settings:{goal:'Situs utama',instructions:'',deploy_branch:'main',deploy_script:'',auto_deploy:false,environment:''}},
@@ -235,14 +245,14 @@ function Scene({projects,projectFilter,onProjectFilterChange}){
 function AppFixture(){
   const location=useLocation();
   const parts=location.pathname.split('/').filter(Boolean);
-  const isSession=parts[0]==='tasks' && Boolean(parts[1]) && parts[2]==='sessions';
+  const isSession=(parts[0]==='tasks' && Boolean(parts[1]) && parts[2]==='sessions')||(parts[0]==='projects' && parts[2]==='tasks' && Boolean(parts[3]) && parts[4]==='sessions');
   const isPopout=new URLSearchParams(location.search).get('popout')==='true';
   const [inboxProjectFilter,setInboxProjectFilter]=React.useState('');
   const inboxProjectsFixture=[{id:'project',name:'Website'}];
   if(isPopout && isSession){
     return React.createElement('main',{className:'h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col'},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
   }
-  const currentTab=location.pathname.startsWith('/studio')?'studio':isSession?'tasks':'inbox';
+  const currentTab=location.pathname.startsWith('/studio')?'studio':isSession?'tasks':(parts[0]==='projects'&&parts[2]==='tasks')?'projects':'inbox';
   return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
 }
 createRoot(document.getElementById('root')).render(React.createElement(BrowserRouter,null,React.createElement(LanguageProvider,null,React.createElement(AuthProvider,null,React.createElement(AppFixture)))));`
@@ -261,7 +271,7 @@ await fs.mkdir(viteCacheDir,{recursive:true,mode:0o700})
 // directory so the terminal is laid out with the same fonts production uses.
 const fsAllowDirs=[webRoot,await fs.realpath(path.join(webRoot,'node_modules')).catch(()=>path.join(webRoot,'node_modules'))]
 const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:viteCacheDir,server:{host:'127.0.0.1',port:0,fs:{allow:fsAllowDirs},},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
- if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
+ if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
 await server.listen()
@@ -453,7 +463,7 @@ try{
      data={messages:convSnap.messages,tasks:convSnap.tasks,contact:matchedContact,requests:convSnap.requests}
    }
    else if(pathname==='/api/v1/tasks/work'){
-    if(page.url().includes('/sessions/')&&sessionLoading){sessionLoading=false;await new Promise(resolve=>{releaseSession=resolve})}
+    if(page.url().includes('/projects/')&&page.url().includes('/sessions/')&&sessionLoading){sessionLoading=false;await new Promise(resolve=>{releaseSession=resolve})}
     data=workTaskOverride?{...fixtureTask,...workTaskOverride,attempts:[{...attempt,...(workTaskOverride.latest_attempt||{})}]}:(sessionStatus==='running'?fixtureTask:{...fixtureTask,status:'review',latest_attempt:{...attempt,status:'succeeded',finished_at:now},attempts:[{...attempt,status:'succeeded',finished_at:now}]})
    }
    else if(pathname==='/api/v1/tasks/task-review'){
@@ -1650,7 +1660,7 @@ try{
   sessionStatus='running'
   // Exercise the actual session component across the state transition which
   // exposes conditional hook errors. No Owner credentials or backend writes.
-  await page.goto(new URL('/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
+  await page.goto(new URL('/projects/project/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('[role="status"] h3').waitFor({state:'visible',timeout:10000})
   assert.equal(typeof releaseSession,'function')
   const rendered=Promise.race([page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:15000}),new Promise((_,reject)=>page.once('pageerror',reject))])
@@ -1704,7 +1714,7 @@ try{
     {id:'project-term-proj-website--term-website',task_id:'term-website',attempt_id:'att-website',title:'Terminal · Website Utama',project_id:'proj-website',project_name:'Website Utama',agent_name:'agent_cuan',status:'running',is_dedicated:true},
     {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',agent_name:'agent_cuan',status:'running',is_dedicated:false},
   ]
-  await page.goto(new URL('/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
+  await page.goto(new URL('/projects/project/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
   const switcherTrigger=page.locator('[data-terminal-switcher-trigger]')
   await switcherTrigger.waitFor({state:'visible',timeout:10000})
@@ -1720,7 +1730,7 @@ try{
   assert.equal(await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').getAttribute('aria-checked'),'false','Other session must not be marked current')
   await page.screenshot({path:path.join(output,`terminal-switcher-open-${width}.png`)})
   await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').click()
-  await page.waitForURL('**/tasks/term-website/sessions/att-website?terminal=open',{timeout:10000})
+  await page.waitForURL('**/projects/proj-website/tasks/term-website/sessions/att-website?terminal=open',{timeout:10000})
   await switcherTrigger.locator('h2',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:10000})
   await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
   await page.screenshot({path:path.join(output,`terminal-switcher-switched-${width}.png`)})
@@ -1730,17 +1740,28 @@ try{
   await page.keyboard.press('Escape')
   await switcherMenu.waitFor({state:'detached',timeout:5000})
   // Popout mode switching must stay in popout mode
-  await page.goto(new URL('/tasks/work/sessions/attempt?terminal=open&popout=true',origin).href,{waitUntil:'domcontentloaded'})
+  await page.goto(new URL('/projects/project/tasks/work/sessions/attempt?terminal=open&popout=true',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
+  assert.equal(new URL(page.url()).pathname,'/projects/project/tasks/work/sessions/attempt','Popout must open the canonical project session route')
+  assert.equal(await page.locator('nav.primary-navigation, nav.bottom-navigation').count(),0,'Popout terminal must render without app chrome')
   await switcherTrigger.waitFor({state:'visible',timeout:10000})
   await switcherTrigger.click()
   await switcherMenu.waitFor({state:'visible',timeout:5000})
   await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').click()
-  await page.waitForURL('**/tasks/term-website/sessions/att-website?*popout=true*',{timeout:10000})
+  await page.waitForURL('**/projects/proj-website/tasks/term-website/sessions/att-website?*popout=true*',{timeout:10000})
   await switcherTrigger.locator('h2',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:10000})
   await page.screenshot({path:path.join(output,`terminal-switcher-popout-${width}.png`)})
+  // Canonical task destinations: bare /tasks is a compatibility redirect to
+  // Projects, and the canonical project task page renders in place.
+  await page.goto(new URL('/tasks',origin).href,{waitUntil:'domcontentloaded'})
+  await page.waitForURL('**/projects',{timeout:10000})
+  assert.equal(new URL(page.url()).pathname,'/projects','Bare /tasks must redirect to /projects')
+  await page.goto(new URL('/projects/project/tasks/work',origin).href,{waitUntil:'domcontentloaded'})
+  await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:10000})
+  assert.ok(new URL(page.url()).pathname.startsWith('/projects/project/tasks/work'),'Project task page must stay on the canonical route, got '+new URL(page.url()).pathname)
+  await page.screenshot({path:path.join(output,`canonical-project-task-${width}.png`)})
   activeTerminalSessionsFixture=[]
-  await page.goto(new URL('/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
+  await page.goto(new URL('/projects/project/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
   // A live PTY in watch mode is fully writable after the first keystroke. Opening
   // the session must show a calm loader until it attaches, and the composer must
@@ -1748,7 +1769,7 @@ try{
   terminalHandshakeMode='watch'
   terminalHandshakeDelayMs=3500
   pendingTerminalHandshake=null
-  await page.goto(new URL('/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
+  await page.goto(new URL('/projects/project/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:15000})
   const bootLoader=page.locator('[data-terminal-booting]')
   await bootLoader.waitFor({state:'visible',timeout:10000})

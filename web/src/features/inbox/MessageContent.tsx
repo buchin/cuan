@@ -32,7 +32,7 @@ export function messageNavigation(content: string) {
     const path = href.split(/[?#]/)[0]
     if (path === '/settings/integrations/github') return { label: 'Connect GitHub', href, primary: true }
     if (path === '/settings/integrations/live-chat') return { label: 'Connect Live Chat', href, primary: true }
-    if (/^\/tasks\/[A-Za-z0-9_-]+$/.test(path) || extractTaskId(href)) return { label, href, primary: false }
+    if (/^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/[A-Za-z0-9_-]+$/.test(path) || extractTaskId(href)) return { label, href, primary: false }
     if (/^\/inbox\/[A-Za-z0-9_-]+$/.test(path) || /^\/chat\/[A-Za-z0-9_-]+$/.test(path) || extractConversationRoomId(href)) return { label, href, primary: false }
     return null
   })
@@ -71,7 +71,7 @@ export const MessageContent = memo(function MessageContent({
     ? actions.filter(
         (action) =>
           !extractTaskId(action.href) &&
-          !/^\/tasks\/[A-Za-z0-9_-]+$/.test(action.href.split(/[?#]/)[0]),
+          !/^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/[A-Za-z0-9_-]+$/.test(action.href.split(/[?#]/)[0]),
       )
     : actions
 
@@ -89,7 +89,7 @@ export const MessageContent = memo(function MessageContent({
 
   const rawBody = displayBody || (!report && !extractedReceipt && effectiveActions.length === 0 ? content.trim() : '')
 
-  const hasTaskAction = effectiveActions.some((a) => extractTaskId(a.href) || /^\/tasks\/[A-Za-z0-9_-]+$/.test(a.href.split(/[?#]/)[0]))
+  const hasTaskAction = effectiveActions.some((a) => extractTaskId(a.href) || /^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/[A-Za-z0-9_-]+$/.test(a.href.split(/[?#]/)[0]))
   const shouldHideTaskCard = Boolean(hideTaskActions || hasTaskAction)
   const launchedBody = withoutTaskLaunchAcknowledgement(rawBody, Boolean(hideTaskActions || actions.some(a => extractTaskId(a.href))), isOutgoing)
   const effectiveBody = withoutDuplicateTaskSummary(launchedBody, Boolean(hideTaskActions || actions.some(a => extractTaskId(a.href))), isOutgoing)
@@ -157,7 +157,7 @@ export const MessageContent = memo(function MessageContent({
           aria-label="Message actions"
         >
           {effectiveActions.map((action) => {
-            const taskMatch = action.href.split(/[?#]/)[0].match(/^\/tasks\/([A-Za-z0-9_-]+)$/)
+            const taskMatch = action.href.split(/[?#]/)[0].match(/^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/([A-Za-z0-9_-]+)$/)
             const taskId = taskMatch ? taskMatch[1] : extractTaskId(action.href)
             if (taskId) {
               return (

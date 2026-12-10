@@ -123,7 +123,7 @@ func (s *Server) prepareReconciliationDelegation(ctx context.Context, q db.Inbox
 			return "", errors.New("the saved retry does not identify this task")
 		}
 	}
-	link := fmt.Sprintf("\n\n[View work](/tasks/%s)", existing.ID)
+	link := fmt.Sprintf("\n\n[View work](%s)", taskWebPath(existing.ProjectID, existing.ID))
 	if existing.Status == task.TaskStatusDone {
 		return "The original work is already recorded as completed. No new execution was started." + link, nil
 	}

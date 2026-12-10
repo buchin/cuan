@@ -1177,7 +1177,9 @@ func TestInboxDelegation_PreservesMultiTaskLinks(t *testing.T) {
 
 	out := s.applyInboxDelegation(ctx, q, combinedInput)
 	previousLink := "[View work](/tasks/" + previousTaskID + ")"
-	launchedLink := "[View work](/tasks/" + launchedTaskID + ")"
+	// Newly launched links use the canonical project task path; the historic
+	// previous-task link in stored text is preserved verbatim.
+	launchedLink := "[View work](/projects/terminal-project/tasks/" + launchedTaskID + ")"
 
 	if strings.Count(out, previousLink) != 1 {
 		t.Fatalf("expected previous task link %q to be preserved exactly once, got: %s", previousLink, out)
