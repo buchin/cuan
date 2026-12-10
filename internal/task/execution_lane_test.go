@@ -11,7 +11,9 @@ func TestReadOnlyLaunchRevisionRecognizesObservationStages(t *testing.T) {
 		revision string
 		want     bool
 	}{
-		{name: "verification intent", revision: "Scope: read-only repository.\n" + VerificationIntentMarker + `{"source_commit":"abc"}`, want: true},
+		{name: "verification intent", revision: readOnlyIntentScope + VerificationIntentMarker + `{"source_commit":"abc"}`, want: true},
+		{name: "quoted marker in execution prose", revision: "Continue the implementation.\n" + VerificationIntentMarker + `{"source_commit":"abc"}`, want: false},
+		{name: "quoted marker after basis prose", revision: "Owner continuation basis:\n" + readOnlyIntentScope + VerificationIntentMarker + `{"source_commit":"abc"}`, want: false},
 		{name: "live inspection", revision: LiveInspectionMarker + `{"purpose":"current_outcome"}`, want: true},
 		{name: "writable implementation", revision: "Implement the approved feature", want: false},
 		{name: "empty revision", revision: "", want: false},

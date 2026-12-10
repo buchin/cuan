@@ -467,20 +467,45 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			watchdogAlertMu.Lock()
 			cooldownUntil := watchdogTaskCooldown[detail.ID]
 			watchdogAlertMu.Unlock()
-			if time.Now().After(cooldownUntil) {
-				if detail.Launch != nil && detail.Launch.State == "stopped" && detail.Launch.SafeError == "The verification scope could not be validated." {
-					log.Printf("[Watchdog AI Orchestrator] Re-queueing stopped verification recovery task %s (attempt=%s)", detail.ID, detail.LatestAttempt.ID)
-					queued := task.TaskStatusQueued
-					_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &queued})
-				} else {
-					log.Printf("[Watchdog AI Orchestrator] Autonomously queueing interrupted %s task %s (attempt=%s)", t.Status, detail.ID, detail.LatestAttempt.ID)
-					s.queueInboxTaskReviewWithRelease(ctx, detail, s.activePlatformRelease())
-				}
-				watchdogAlertMu.Lock()
-				watchdogTaskCooldown[detail.ID] = time.Now().Add(2 * time.Minute)
-				watchdogAlertMu.Unlock()
+			if !time.Now().After(cooldownUntil) {
+				continue
 			}
-			continue
+			handled := false
+			if detail.Launch != nil && detail.Launch.State == "stopped" && detail.Launch.SafeError == "The verification scope could not be validated." {
+				log.Printf("[Watchdog AI Orchestrator] Re-queueing stopped verification recovery task %s (attempt=%s)", detail.ID, detail.LatestAttempt.ID)
+				queued := task.TaskStatusQueued
+				_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &queued})
+				handled = true
+			} else if s.queueInboxTaskReviewWithRelease(ctx, detail, s.activePlatformRelease()) {
+				log.Printf("[Watchdog AI Orchestrator] Autonomously queueing interrupted %s task %s (attempt=%s)", t.Status, detail.ID, detail.LatestAttempt.ID)
+				handled = true
+			} else if s.recoverInterruptedInboxTask(ctx, detail, origin) {
+				// The review queue refused (for example a typed-intent gate),
+				// but direct interruption recovery with the authoritative
+				// origin accepts. Never leave refusal as the only outcome.
+				s.kickTaskLaunches()
+				log.Printf("[Watchdog AI Orchestrator] Directly recovered interrupted task %s (attempt=%s) after review queueing refused", detail.ID, detail.LatestAttempt.ID)
+				handled = true
+			}
+			watchdogAlertMu.Lock()
+			watchdogTaskCooldown[detail.ID] = time.Now().Add(2 * time.Minute)
+			watchdogAlertMu.Unlock()
+			if handled {
+				continue
+			}
+			// Neither recovery path accepted the task. Parking here silently
+			// was the production failure: every later cycle repeated the same
+			// refusal behind a cooldown and the owner was never told. Record
+			// a system recovery assessment bound to this attempt and fall
+			// through, so autonomous continuation (within budget) or the
+			// 1-click owner card below acts on it instead.
+			if latestAssessment == nil {
+				if record, ok := s.recordWatchdogRecoveryAssessment(ctx, detail); ok {
+					latestAssessment = &record.Assessment
+					assessmentRequestID = record.RequestID
+				}
+			}
+			log.Printf("[Watchdog AI Orchestrator] Interrupted task %s (attempt=%s) refused by review queue and direct recovery; falling through to continuation/card handling", detail.ID, detail.LatestAttempt.ID)
 		}
 
 		// 2. Autonomous Self-Healing:
@@ -683,6 +708,7 @@ func continuationPayloadPosted(messages []db.ProjectMessage, content, attemptID 
 func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.TaskDetailResponse, requestID string, assessment inboxReviewEvaluation) {
 	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, detail.SourceRoomID)
 	if err != nil {
+		log.Printf("[Watchdog AI Orchestrator] Failed to read room %s before posting continuation card for task %s: %v", detail.SourceRoomID, detail.ID, err)
 		return
 	}
 	// attemptID scopes an executable card to the exact evidence it re-runs. A
@@ -708,7 +734,12 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		if msg.AuthorID == "" {
 			msg.AuthorID = "agent_cuan"
 		}
-		if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
+		if err := s.projectStudioRepo.CreateMessage(ctx, msg); err != nil {
+			// A swallowed write failure here is indistinguishable from a
+			// posted card: the watchdog believes the owner was told while
+			// the room stays silent. Log it so the failure is diagnosable.
+			log.Printf("[Watchdog AI Orchestrator] Failed to post %s for task %s to room %s: %v", kind, detail.ID, detail.SourceRoomID, err)
+		} else {
 			log.Printf("[Watchdog AI Orchestrator] Posted %s for task %s to room %s", kind, detail.ID, detail.SourceRoomID)
 			s.publishInbox(detail.SourceRoomID)
 		}
