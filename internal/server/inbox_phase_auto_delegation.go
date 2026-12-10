@@ -120,6 +120,7 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 	// the mandate. Exhausted mandates stop here and are recorded on the
 	// parent; work beyond the mandate is never created on this path.
 	var goalTarget *goalFollowupTarget
+	var goalSearchEvidence *goalSearchEvidence
 	completedLabel := ""
 	if !isPhase {
 		var state string
@@ -127,7 +128,7 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 		if state == goalStateExhausted {
 			nextKindLabel = "follow-up"
 			completed := parentGoalFollowupIndex(approval, d)
-			if err := s.recordGoalFollowupEvaluation(ctx, approval, d, "mandate_exhausted_stop", completed, ""); err != nil {
+			if err := s.recordGoalFollowupEvaluation(ctx, approval, d, "mandate_exhausted_stop", completed, "", goalEvaluationDetails{}); err != nil {
 				return fail("The goal follow-up evaluation could not be saved.", err)
 			}
 			return explanation + "\n\nApproved goal evaluation complete: the mandate allows no further follow-up, so no new task was started. Further work needs a new owner-approved plan.", nil
@@ -141,6 +142,30 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 		} else {
 			completedLabel = "Approved origin task"
 		}
+		// Server-side mandate guards, enforced at creation time (not prompt
+		// prose): an ambiguous payment/identity/product step stops for a PO
+		// decision, and a pre-existing active task with the same scope stops
+		// duplicate creation. Both stops are recorded on the parent.
+		if category, reason, ambiguous := goalFollowupAmbiguity(goalTarget.Spec); ambiguous {
+			if err := s.recordGoalFollowupEvaluation(ctx, approval, d, "po_decision_required_stop", goalTarget.Index, "", goalEvaluationDetails{Reason: reason, Category: category}); err != nil {
+				return fail("The goal follow-up evaluation could not be saved.", err)
+			}
+			return explanation + "\n\nApproved goal evaluation stop: " + reason + ". No new follow-up was started; a PO decision is required.", nil
+		}
+		deterministicChildID := "msg_" + delegationMessageID(fmt.Sprintf("auto-goal-followup:%s:%d:input", approval.Root.ID, goalTarget.Index))
+		dupID, dupErr := s.goalActiveDuplicateTaskID(ctx, d.ProjectID, deterministicChildID, goalTarget.Spec.Title)
+		if dupErr != nil {
+			return fail("The goal follow-up duplicate check could not be verified.", dupErr)
+		}
+		if dupID != "" {
+			reason := fmt.Sprintf("an active task with the same scope already exists (%s)", dupID)
+			if err := s.recordGoalFollowupEvaluation(ctx, approval, d, "duplicate_active_stop", goalTarget.Index, "", goalEvaluationDetails{Reason: reason, ExistingTaskID: dupID}); err != nil {
+				return fail("The goal follow-up evaluation could not be saved.", err)
+			}
+			return explanation + "\n\nApproved goal evaluation stop: " + reason + ", so no duplicate follow-up was started.", nil
+		}
+		// Consume the Fase-1 cross-room inbox search as evaluation evidence.
+		goalSearchEvidence = s.goalFollowupSearchEvidence(ctx, d.ProjectID, q.RoomID, goalTarget.Spec)
 	}
 	policy, err := s.taskPublicationPolicy(ctx, d)
 	if err != nil {
@@ -188,7 +213,7 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 		if err != nil {
 			return fail("The accepted preceding-step inputs could not be prepared.", err)
 		}
-		nextInstructions = strings.TrimSpace(goalFollowupInstructions(approval, d, goalTarget, limits) + inputs)
+		nextInstructions = strings.TrimSpace(appendGoalSearchEvidence(goalFollowupInstructions(approval, d, goalTarget, limits), goalSearchEvidence) + inputs)
 		criteria = goalFollowupDoD(goalTarget.Spec)
 	}
 	requestID, inputMsgID := delegationMessageID(key), delegationMessageID(key+":input")
@@ -232,7 +257,7 @@ func (s *Server) attemptInboxAutoDelegation(ctx context.Context, q db.InboxReque
 	if !isPhase {
 		// Record the evidence-based mandate decision on the parent before
 		// launch; replay stays idempotent via the deterministic activity ID.
-		if err := s.recordGoalFollowupEvaluation(ctx, approval, d, "followup_created", followupIndex, created.ID); err != nil {
+		if err := s.recordGoalFollowupEvaluation(ctx, approval, d, "followup_created", followupIndex, created.ID, goalEvaluationDetails{Search: goalSearchEvidence}); err != nil {
 			return fail("The goal follow-up evaluation could not be saved.", err)
 		}
 	}

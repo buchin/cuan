@@ -412,3 +412,183 @@ func TestParseInboxApprovalPlanGoalMandateValidation(t *testing.T) {
 		}
 	})
 }
+func goalEvaluationOnParent(t *testing.T, s *Server, parentID string) []string {
+	t.Helper()
+	fresh, err := s.taskSvc.GetTaskDetail(context.Background(), parentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, a := range fresh.Activities {
+		if a != nil && a.ActivityType == goalEvaluationActivity {
+			out = append(out, a.Message)
+		}
+	}
+	return out
+}
+
+func TestGoalFollowupAmbiguityClassification(t *testing.T) {
+	cases := []struct {
+		name     string
+		spec     inboxGoalFollowup
+		category string // "" means not ambiguous
+	}{
+		{"vague payment", inboxGoalFollowup{Title: "Pay vendor invoice", Description: "Pay the pending vendor invoice when ready.", CompletionCriteria: []string{"Invoice paid"}}, "payment"},
+		{"specified payment", inboxGoalFollowup{Title: "Pay vendor invoice INV-1042", Description: "Pay Rp150000 to PT Sumber Jaya for invoice INV-1042.", CompletionCriteria: []string{"Payment recorded"}}, ""},
+		{"vague identity", inboxGoalFollowup{Title: "Verify customer identity", Description: "Verify the customer's identity documents."}, "identity"},
+		{"identity with document id", inboxGoalFollowup{Title: "Verify identity KTP 3273012345678901", Description: "Check identity document 3273012345678901."}, ""},
+		{"vague product change", inboxGoalFollowup{Title: "Change product name", Description: "Rename the product to a shorter name."}, "product"},
+		{"product with approved spec", inboxGoalFollowup{Title: "Rename product per approved spec SPEC-88", Description: "Rename the product following approved spec SPEC-88."}, ""},
+		{"ordinary step", inboxGoalFollowup{Title: "Verify Tebar MCP search evidence", Description: "Re-run inbox search and record the snippet."}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			category, _, ambiguous := goalFollowupAmbiguity(tc.spec)
+			if tc.category == "" && ambiguous {
+				t.Fatalf("expected clear, got ambiguous category %q", category)
+			}
+			if tc.category != "" && (!ambiguous || category != tc.category) {
+				t.Fatalf("ambiguous=%v category=%q, want %q", ambiguous, category, tc.category)
+			}
+		})
+	}
+}
+
+func TestGoalFollowupAmbiguousStopsAndRecordsPOStop(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		followup inboxGoalFollowup
+		category string
+	}{
+		{"payment", inboxGoalFollowup{Title: "Pay vendor invoice", Description: "Pay the pending vendor invoice when ready.", CompletionCriteria: []string{"Invoice paid"}}, "payment"},
+		{"identity", inboxGoalFollowup{Title: "Verify customer identity", Description: "Verify the customer's identity documents.", CompletionCriteria: []string{"Identity verified"}}, "identity"},
+		{"product", inboxGoalFollowup{Title: "Change product name", Description: "Rename the product to a shorter name.", CompletionCriteria: []string{"Product renamed"}}, "product"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := goalPlanFixture()
+			plan.Mandate.Followups[0] = tc.followup
+			s, q, parent := goalLineageSetup(t, plan)
+			ctx := context.Background()
+			text, err := s.attemptInboxAutoDelegation(ctx, q, parent, "Origin accepted")
+			if err != nil {
+				t.Fatalf("ambiguous stop returned error: %v (%s)", err, text)
+			}
+			if !strings.Contains(text, "PO decision is required") {
+				t.Fatalf("stop did not ask PO explicitly: %s", text)
+			}
+			if got := goalRoomTaskCount(t, s, q.RoomID); got != 1 {
+				t.Fatalf("ambiguous follow-up created a task: room tasks = %d", got)
+			}
+			found := false
+			for _, msg := range goalEvaluationOnParent(t, s, parent.ID) {
+				if strings.Contains(msg, `"po_decision_required_stop"`) && strings.Contains(msg, `"category":"`+tc.category+`"`) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("po_decision_required_stop (%s) not recorded on parent: %v", tc.category, goalEvaluationOnParent(t, s, parent.ID))
+			}
+		})
+	}
+}
+
+func TestGoalFollowupSpecifiedPaymentIsAllowedWithinMandate(t *testing.T) {
+	plan := goalPlanFixture()
+	plan.Mandate.Followups[0] = inboxGoalFollowup{
+		Title:              "Pay vendor invoice INV-1042",
+		Description:        "Pay Rp150000 to PT Sumber Jaya for invoice INV-1042.",
+		CompletionCriteria: []string{"Payment of Rp150000 for INV-1042 recorded"},
+	}
+	s, q, parent := goalLineageSetup(t, plan)
+	text := s.enqueueInboxAutoDelegation(context.Background(), q, parent, "Origin accepted")
+	if !strings.Contains(text, "Next follow-up: Pay vendor invoice INV-1042") {
+		t.Fatalf("specified payment follow-up not created: %s", text)
+	}
+	if got := goalRoomTaskCount(t, s, q.RoomID); got != 2 {
+		t.Fatalf("room tasks = %d, want origin + follow-up", got)
+	}
+}
+
+func TestGoalFollowupDuplicateActiveScopeStops(t *testing.T) {
+	t.Run("active same-scope task blocks creation", func(t *testing.T) {
+		plan := goalPlanFixture()
+		s, q, parent := goalLineageSetup(t, plan)
+		ctx := context.Background()
+		dup := &task.Task{ID: "pre-existing-active", ProjectID: "default", SourceRoomID: q.RoomID, Title: "  verify tebar mcp search evidence ", Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryCode}
+		if err := s.taskSvc.Store().CreateTask(ctx, dup); err != nil {
+			t.Fatal(err)
+		}
+		text, err := s.attemptInboxAutoDelegation(ctx, q, parent, "Origin accepted")
+		if err != nil {
+			t.Fatalf("duplicate stop returned error: %v (%s)", err, text)
+		}
+		if !strings.Contains(text, "pre-existing-active") || !strings.Contains(text, "no duplicate follow-up") {
+			t.Fatalf("duplicate stop not explicit: %s", text)
+		}
+		if got := goalRoomTaskCount(t, s, q.RoomID); got != 2 {
+			t.Fatalf("duplicate follow-up created: room tasks = %d, want origin + pre-existing", got)
+		}
+		found := false
+		for _, msg := range goalEvaluationOnParent(t, s, parent.ID) {
+			if strings.Contains(msg, `"duplicate_active_stop"`) && strings.Contains(msg, "pre-existing-active") {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("duplicate_active_stop not recorded on parent")
+		}
+	})
+	t.Run("finished same-title task does not block", func(t *testing.T) {
+		plan := goalPlanFixture()
+		s, q, parent := goalLineageSetup(t, plan)
+		ctx := context.Background()
+		done := &task.Task{ID: "pre-existing-done", ProjectID: "default", SourceRoomID: q.RoomID, Title: "Verify Tebar MCP search evidence", Status: task.TaskStatusDone, ExecutionCategory: task.ExecutionCategoryCode}
+		if err := s.taskSvc.Store().CreateTask(ctx, done); err != nil {
+			t.Fatal(err)
+		}
+		text := s.enqueueInboxAutoDelegation(ctx, q, parent, "Origin accepted")
+		if !strings.Contains(text, "Next follow-up: Verify Tebar MCP search evidence") {
+			t.Fatalf("finished task blocked creation: %s", text)
+		}
+		if got := goalRoomTaskCount(t, s, q.RoomID); got != 3 {
+			t.Fatalf("room tasks = %d, want origin + finished + follow-up", got)
+		}
+	})
+}
+
+func TestGoalFollowupConsumesFase1SearchEvidence(t *testing.T) {
+	s, q, parent := goalLineageSetup(t, goalPlanFixture())
+	ctx := context.Background()
+	now := time.Now().UTC()
+	evidenceRoomID := db.GenerateUUID()
+	evidenceMsgID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: evidenceRoomID, ProjectID: "default", Title: "Tebar MCP distribution", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{ID: evidenceMsgID, RoomID: evidenceRoomID, AuthorType: "agent", AuthorID: "agent_lifecycle", Content: "Selesaikan integrasi Tebar MCP dan laporkan hasilnya.", CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	text := s.enqueueInboxAutoDelegation(ctx, q, parent, "Origin accepted")
+	if !strings.Contains(text, "Next follow-up: Verify Tebar MCP search evidence") {
+		t.Fatalf("follow-up not created: %s", text)
+	}
+	childID := "msg_" + delegationMessageID("auto-goal-followup:"+parent.ID+":1:input")
+	child, err := s.taskSvc.GetTaskDetail(ctx, childID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Inbox search evidence (Fase 1 cross-room search)", "status=matched", evidenceMsgID, evidenceRoomID, "Selesaikan integrasi Tebar MCP"} {
+		if !strings.Contains(child.Instructions, want) {
+			t.Fatalf("child instructions missing search evidence %q:\n%s", want, child.Instructions)
+		}
+	}
+	found := false
+	for _, msg := range goalEvaluationOnParent(t, s, parent.ID) {
+		if strings.Contains(msg, `"followup_created"`) && strings.Contains(msg, `"search_status":"matched"`) && strings.Contains(msg, evidenceMsgID) && strings.Contains(msg, evidenceRoomID) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("evaluation did not record consumed search evidence: %v", goalEvaluationOnParent(t, s, parent.ID))
+	}
+}

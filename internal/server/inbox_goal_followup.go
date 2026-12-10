@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -306,7 +307,7 @@ func goalFollowupState(approval *phaseApproval, parent *task.TaskDetailResponse)
 
 type goalFollowupEvaluation struct {
 	Version         int    `json:"version"`
-	Decision        string `json:"decision"` // followup_created | mandate_exhausted_stop
+	Decision        string `json:"decision"` // followup_created | mandate_exhausted_stop | po_decision_required_stop | duplicate_active_stop
 	RootTaskID      string `json:"root_task_id"`
 	ParentTaskID    string `json:"parent_task_id"`
 	ParentAttemptID string `json:"parent_attempt_id,omitempty"`
@@ -315,12 +316,29 @@ type goalFollowupEvaluation struct {
 	FollowupsTotal  int    `json:"followups_total,omitempty"`
 	MaxFollowups    int    `json:"max_followups,omitempty"`
 	ChildTaskID     string `json:"child_task_id,omitempty"`
+	// Reason/Category explain a stop: an ambiguous payment/identity/product
+	// follow-up (category set) or a pre-existing active task with the same
+	// scope (ExistingTaskID set). A stop never creates a task.
+	Reason         string   `json:"reason,omitempty"`
+	Category       string   `json:"category,omitempty"`
+	ExistingTaskID string   `json:"existing_task_id,omitempty"`
+	SearchStatus   string   `json:"search_status,omitempty"` // matched | no_match | unavailable
+	SearchQueries  []string `json:"search_queries,omitempty"`
+	SearchMessages []string `json:"search_message_ids,omitempty"`
+	SearchRooms    []string `json:"search_rooms,omitempty"`
+}
+
+type goalEvaluationDetails struct {
+	Reason         string
+	Category       string
+	ExistingTaskID string
+	Search         *goalSearchEvidence
 }
 
 // recordGoalFollowupEvaluation persists the evidence-based mandate decision on
 // the parent task. The activity ID is deterministic per parent attempt and
 // decision, so handoff replay never duplicates the record.
-func (s *Server) recordGoalFollowupEvaluation(ctx context.Context, approval *phaseApproval, parent *task.TaskDetailResponse, decision string, followupIndex int, childTaskID string) error {
+func (s *Server) recordGoalFollowupEvaluation(ctx context.Context, approval *phaseApproval, parent *task.TaskDetailResponse, decision string, followupIndex int, childTaskID string, details goalEvaluationDetails) error {
 	if s == nil || s.taskSvc == nil || approval == nil || approval.Root == nil || parent == nil || parent.LatestAttempt == nil {
 		return phaseDenied("goal evaluation context unavailable")
 	}
@@ -338,6 +356,17 @@ func (s *Server) recordGoalFollowupEvaluation(ctx context.Context, approval *pha
 	if m != nil {
 		eval.FollowupsTotal = len(m.Followups)
 		eval.MaxFollowups = m.MaxFollowups
+	}
+	eval.Reason = details.Reason
+	eval.Category = details.Category
+	eval.ExistingTaskID = details.ExistingTaskID
+	if details.Search != nil {
+		eval.SearchStatus = details.Search.Status
+		eval.SearchQueries = details.Search.Queries
+		for _, match := range details.Search.Matches {
+			eval.SearchMessages = append(eval.SearchMessages, match.MessageID)
+			eval.SearchRooms = append(eval.SearchRooms, match.RoomID)
+		}
 	}
 	raw, err := json.Marshal(eval)
 	if err != nil {
@@ -423,5 +452,230 @@ func goalFollowupInstructions(approval *phaseApproval, parent *task.TaskDetailRe
 	}
 	fmt.Fprintf(&b, "\nOriginating task: %s (attempt %s)\nApproval message: %s\nConversation: %s\n", parent.ID, attemptID, approval.Root.SourceMessageID, parent.SourceRoomID)
 	b.WriteString("Execute only this follow-up and report actual verification evidence. When it is accepted, Cuan evaluates the evidence against the recorded goal and criteria before creating any further follow-up.")
+	return strings.TrimSpace(b.String())
+}
+
+// --- Fase 2 continuation: server-side mandate guards + Fase-1 search use ---
+//
+// The prompt text alone never stopped anything. These helpers are the server
+// enforcement at the one moment that matters, auto-creation of a follow-up:
+// an ambiguous payment/identity/product step stops with a recorded PO
+// decision request, a pre-existing active task with the same scope/title
+// stops creation without duplicating work, and the Fase-1 cross-room inbox
+// search result is consumed as recorded evidence (never model prose).
+
+var (
+	goalAmountRe     = regexp.MustCompile(`(?i)(rp|idr|usd|eur|sgd|myr|\$|€|£)\s*[\d][\d.,]*|[\d][\d.,]*\s*(rupiah|idr|usd|eur|sgd|myr|dollars?)`)
+	goalRefIDRe      = regexp.MustCompile(`\b[A-Za-z]{1,5}[-_]?\d{3,}\b|\b\d{8,}\b`)
+	goalURLRe        = regexp.MustCompile(`https?://|www\.`)
+	goalPaymentRe    = regexp.MustCompile(`(?i)\b(pay|paid|paying|payment|payments|invoice|transfer|wire|remit|remittance|refund|charge|charged|billing|bayar|pembayaran|tagihan|lunasi|pelunasan)\b`)
+	goalIdentityRe   = regexp.MustCompile(`(?i)\b(identity|identitas|passport|paspor|ktp|kyc)\b`)
+	goalPayeeRe      = regexp.MustCompile(`\b(to|kepada|untuk)\s+[A-Z]`)
+	goalProductRe    = regexp.MustCompile(`(?i)\b(change|changed|changing|rename|renamed|renaming|replace|replaced|switch|switching|rebrand|migrate|ganti|mengubah|ubah|mengganti|merename)\b[^.\n]{0,30}\b(product|produk)\b|\b(product|produk)\b[^.\n]{0,20}\b(change|changed|rename|renamed|baru|new)\b`)
+	goalProductRefRe = regexp.MustCompile(`(?i)approved\s+(spec|spesifikasi)|spesifikasi\s+yang\s+disetujui`)
+)
+
+// goalFollowupAmbiguity reports whether a mandate follow-up step is ambiguous
+// in a way the PO must decide before Cuan may create it automatically:
+// payment, identity, or product-change work without the concrete specifics
+// (amount + payee/reference, document identifier, approved spec reference)
+// that make it unambiguous. Fully specified steps are not blocked.
+func goalFollowupAmbiguity(spec inboxGoalFollowup) (category, reason string, ambiguous bool) {
+	text := spec.Title + "\n" + spec.Description + "\n" + strings.Join(spec.CompletionCriteria, "\n")
+	lower := strings.ToLower(text)
+	if goalPaymentRe.MatchString(lower) {
+		hasAmount := goalAmountRe.MatchString(text)
+		hasRef := goalRefIDRe.MatchString(text) || goalPayeeRe.MatchString(text)
+		if !hasAmount || !hasRef {
+			return "payment", "follow-up involves payment without a concrete amount and payee/reference; a PO decision is required before Cuan creates it", true
+		}
+	}
+	if goalIdentityRe.MatchString(lower) {
+		if !goalRefIDRe.MatchString(text) {
+			return "identity", "follow-up involves identity without a concrete document identifier; a PO decision is required before Cuan creates it", true
+		}
+	}
+	if goalProductRe.MatchString(lower) {
+		if !goalURLRe.MatchString(text) && !goalRefIDRe.MatchString(text) && !goalProductRefRe.MatchString(lower) {
+			return "product", "follow-up changes a product without an approved spec reference; a PO decision is required before Cuan creates it", true
+		}
+	}
+	return "", "", false
+}
+
+func normalizeGoalScopeTitle(title string) string {
+	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(title))), " ")
+}
+
+// goalActiveDuplicateTaskID returns the ID of a pre-existing active/queued
+// task in the same project whose normalized title matches the follow-up
+// title (same scope), excluding the deterministic replay child itself.
+// Deterministic-ID replay protection alone cannot see a task that already
+// exists independently, so this runs before every creation.
+func (s *Server) goalActiveDuplicateTaskID(ctx context.Context, projectID, excludeTaskID, title string) (string, error) {
+	if s == nil || s.taskSvc == nil {
+		return "", phaseDenied("goal duplicate check unavailable")
+	}
+	want := normalizeGoalScopeTitle(title)
+	if want == "" {
+		return "", nil
+	}
+	rows, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: projectID})
+	if err != nil {
+		return "", err
+	}
+	active := map[string]bool{
+		task.TaskStatusBacklog: true, task.TaskStatusQueued: true, task.TaskStatusPending: true,
+		task.TaskStatusDoing: true, task.TaskStatusReview: true, task.TaskStatusBlocked: true,
+	}
+	for _, row := range rows {
+		if row == nil || row.ID == excludeTaskID || !active[row.Status] {
+			continue
+		}
+		if normalizeGoalScopeTitle(row.Title) == want {
+			return row.ID, nil
+		}
+	}
+	return "", nil
+}
+
+type goalSearchMatch struct {
+	MessageID    string `json:"message_id"`
+	RoomID       string `json:"room_id"`
+	Snippet      string `json:"snippet"`
+	SourceTaskID string `json:"source_task_id,omitempty"`
+	Query        string `json:"query"`
+}
+
+type goalSearchEvidence struct {
+	Status  string            `json:"status"` // matched | no_match | unavailable
+	Queries []string          `json:"queries,omitempty"`
+	Matches []goalSearchMatch `json:"matches,omitempty"`
+}
+
+var goalSearchStopwords = map[string]bool{
+	"verify": true, "verifikasi": true, "search": true, "evidence": true, "bukti": true,
+	"post": true, "goal": true, "follow": true, "task": true, "close-out": true, "closeout": true,
+	"the": true, "dan": true, "untuk": true, "dengan": true, "after": true, "before": true,
+}
+
+// goalSearchQueries derives bounded Fase-1 search queries from the follow-up
+// title: ordered two-word phrases first (e.g. "Tebar MCP"), then significant
+// single terms. Deterministic, no model involvement.
+func goalSearchQueries(title string) []string {
+	words := strings.FieldsFunc(strings.ToLower(title), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-')
+	})
+	queries := []string{}
+	seen := map[string]bool{}
+	add := func(q string) {
+		q = strings.TrimSpace(q)
+		if q == "" || seen[q] || len(queries) >= 6 {
+			return
+		}
+		seen[q] = true
+		queries = append(queries, q)
+	}
+	for i := 0; i+1 < len(words); i++ {
+		if !goalSearchStopwords[words[i]] && !goalSearchStopwords[words[i+1]] {
+			add(words[i] + " " + words[i+1])
+		}
+	}
+	for _, w := range words {
+		if len(w) >= 3 && !goalSearchStopwords[w] {
+			add(w)
+		}
+	}
+	return queries
+}
+
+// goalFollowupSearchEvidence consumes the Fase-1 cross-room inbox search as
+// evidence for the evaluation: it runs the title-derived queries through the
+// same storage search the inbox uses, keeps only visible matches in rooms of
+// the parent's project (the server-side owner/project boundary; a bound task
+// session gains no new read), preferring other rooms so the evidence is
+// genuinely cross-room. Search failure is reported honestly as unavailable,
+// never invented.
+func (s *Server) goalFollowupSearchEvidence(ctx context.Context, projectID, parentRoomID string, spec inboxGoalFollowup) *goalSearchEvidence {
+	ev := &goalSearchEvidence{Status: "unavailable", Queries: goalSearchQueries(spec.Title)}
+	if s == nil || s.projectStudioRepo == nil || len(ev.Queries) == 0 {
+		return ev
+	}
+	seenMsg := map[string]bool{}
+	succeeded := false
+	for _, q := range ev.Queries {
+		candidates, err := s.projectStudioRepo.SearchMessagesByContent(ctx, q, 2)
+		if err != nil {
+			continue
+		}
+		succeeded = true
+		for _, m := range candidates {
+			if m.ID == "" || seenMsg[m.ID] || len(ev.Matches) >= 5 {
+				continue
+			}
+			if internalInboxReviewInput(m) || isTransientSystemUpdateNotice(m) {
+				continue
+			}
+			if projectID != "" {
+				room, rErr := s.projectStudioRepo.GetRoomByID(ctx, m.RoomID)
+				if rErr != nil || room == nil || room.ProjectID != projectID {
+					continue
+				}
+			}
+			seenMsg[m.ID] = true
+			ev.Matches = append(ev.Matches, goalSearchMatch{
+				MessageID: m.ID, RoomID: m.RoomID, Snippet: memorySnippet(m.Content, strings.ToLower(q)),
+				SourceTaskID: m.SourceTaskID, Query: q,
+			})
+		}
+		if len(ev.Matches) >= 5 {
+			break
+		}
+	}
+	if !succeeded {
+		return ev
+	}
+	// Cross-room matches first: evidence from the originating room proves the
+	// least. Stable partition keeps newest-first order within each group.
+	ordered := make([]goalSearchMatch, 0, len(ev.Matches))
+	for _, match := range ev.Matches {
+		if match.RoomID != parentRoomID {
+			ordered = append(ordered, match)
+		}
+	}
+	for _, match := range ev.Matches {
+		if match.RoomID == parentRoomID {
+			ordered = append(ordered, match)
+		}
+	}
+	ev.Matches = ordered
+	if len(ev.Matches) > 0 {
+		ev.Status = "matched"
+	} else {
+		ev.Status = "no_match"
+	}
+	return ev
+}
+
+// appendGoalSearchEvidence renders the consumed Fase-1 search result onto the
+// follow-up child instructions so the worker (and any reviewer) can see the
+// exact cross-room evidence the evaluation relied on.
+func appendGoalSearchEvidence(instructions string, ev *goalSearchEvidence) string {
+	if ev == nil {
+		return instructions
+	}
+	var b strings.Builder
+	b.WriteString(instructions)
+	fmt.Fprintf(&b, "\n\nInbox search evidence (Fase 1 cross-room search): status=%s queries=[%s]\n", ev.Status, strings.Join(ev.Queries, ", "))
+	if ev.Status != "matched" {
+		b.WriteString("No matching past conversation was found for this follow-up; proceed from the approved scope above and state that honestly if relevant.\n")
+		return strings.TrimSpace(b.String())
+	}
+	for _, m := range ev.Matches {
+		fmt.Fprintf(&b, "- message %s in room %s (query %q): %s\n", m.MessageID, m.RoomID, m.Query, m.Snippet)
+		if m.SourceTaskID != "" {
+			fmt.Fprintf(&b, "  related task: %s\n", m.SourceTaskID)
+		}
+	}
 	return strings.TrimSpace(b.String())
 }
