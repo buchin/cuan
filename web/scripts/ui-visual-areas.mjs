@@ -15,19 +15,13 @@ export const VISUAL_AREAS = [
 // visual evidence for one inspection. verify-ui.mjs enforces the same bound.
 export const VISUAL_RECEIPT_BUDGET = 32
 
-// Established full package: global layout/navigation work keeps exactly the
-// coverage it had before area selection existed.
+// Established full *non-diagram* package: global layout/navigation work
+// keeps exactly the workflow coverage it had before area selection existed.
+// Mermaid captures are deliberately absent: falling back to the full package
+// must never drag diagram artefacts into unrelated tasks. They enter only
+// when the diagrams area is genuinely derived from the changed files (or
+// explicitly requested) — see captureNamesForAreas below.
 const FULL_CAPTURE_NAMES = [
-  'mermaid-390-light.png',
-  'mermaid-1440-light.png',
-  'mermaid-viewer-390-light.png',
-  'mermaid-invalid-390.png',
-  'mermaid-filepreview-390.png',
-  'mermaid-filepreview-1440.png',
-  'mermaid-filepreview-viewer-390.png',
-  'mermaid-filepreview-viewer-1440.png',
-  'mermaid-filepreview-invalid-390.png',
-  'mermaid-filepreview-invalid-1440.png',
   'inbox-390.png',
   'inbox-1440.png',
   'session-running-390.png',
@@ -53,7 +47,8 @@ const FULL_CAPTURE_NAMES = [
 
 // Curated evidence per area. Single lists stay below the native receipt
 // budget (VISUAL_RECEIPT_BUDGET); combined selections that would exceed it
-// fall back to the full package in selectVisualAreas below.
+// are bounded to a relevant subset inside captureNamesForAreas below instead
+// of expanding scope to unrelated areas.
 const AREA_CAPTURES = {
   // The file-preview captures stay in the full package only: adding them
   // here would push the bounded markdown/mermaid selection
@@ -157,8 +152,14 @@ export function parseVisualAreas(value) {
   return VISUAL_AREAS.filter((area) => items.includes(area))
 }
 
+// Fallback areas for selections with no owned area (manual run, unknown UI
+// file, global input): every area except diagrams. A fallback must never
+// imply Mermaid — the diagrams area is owned only by markdown / Mermaid /
+// file-preview changes, derived in changedFileAreas below.
+const FULL_FALLBACK_AREAS = VISUAL_AREAS.filter((area) => area !== 'diagrams')
+
 // Shared shell, theme and build inputs affect every screen, so no local area
-// can prove them. They always keep the established full capture package.
+// can prove them. They keep the established full non-diagram capture package.
 const GLOBAL_VISUAL_FILES = new Set([
   'web/src/main.tsx',
   'web/src/app.tsx',
@@ -189,7 +190,7 @@ function changedFileAreas(value) {
   const lower = path.toLowerCase()
   const base = lower.slice(lower.lastIndexOf('/') + 1)
 
-  if (isGlobalVisualInput(path)) return [...VISUAL_AREAS]
+  if (isGlobalVisualInput(path)) return [...FULL_FALLBACK_AREAS]
   if (lower.startsWith('web/src/components/ui/') && /markdown|mermaid/.test(base)) {
     return ['diagrams', 'inbox', 'session']
   }
@@ -218,51 +219,57 @@ function changedFilesList(value) {
     .filter(Boolean)
 }
 
-function withinReceiptBudget(areas) {
-  return captureNamesForAreas(areas).length <= VISUAL_RECEIPT_BUDGET
-}
-
 // Requested areas win; otherwise derive them from the changed files. No
-// changed-file information means a manual/full run, which keeps the complete
-// package. A selection whose combined captures exceed the native receipt
-// budget falls back to that same complete package (which fits the budget)
-// instead of producing evidence that verify-ui must reject outright: the
-// full fixture assertions still run either way, only the attached subset
-// is bounded.
+// changed-file information means a manual run, which keeps the established
+// full non-diagram package. Selections never expand beyond what was
+// requested or derived: when a combined selection exceeds the native
+// receipt budget, captureNamesForAreas bounds it to a relevant subset
+// instead of falling back to every area (which used to drag diagrams and
+// unrelated screens into unrelated tasks). The full fixture assertions
+// still run either way; only the attached screenshot subset is bounded.
 export function selectVisualAreas({ requested, changedFiles }) {
   const explicit = parseVisualAreas(requested)
   if (explicit) {
-    if (!withinReceiptBudget(explicit)) return { areas: [...VISUAL_AREAS], full: true }
     return { areas: explicit, full: explicit.length === VISUAL_AREAS.length }
   }
   const files = changedFilesList(changedFiles)
-  if (files.length === 0) return { areas: [...VISUAL_AREAS], full: true }
+  if (files.length === 0) return { areas: [...FULL_FALLBACK_AREAS], full: true }
   // A global input can reach every screen, so a narrow selection would claim
-  // coverage the change does not have. Keep the established full package.
-  if (files.some(isGlobalVisualInput)) return { areas: [...VISUAL_AREAS], full: true }
+  // coverage the change does not have. Keep the full non-diagram package.
+  if (files.some(isGlobalVisualInput)) return { areas: [...FULL_FALLBACK_AREAS], full: true }
   const selected = new Set()
   for (const file of files) {
     for (const area of changedFileAreas(file)) selected.add(area)
   }
   if (selected.size === 0) {
     // A UI-classified file that no scenario owns still deserves the complete
-    // package rather than silently skipping visual verification.
-    return { areas: [...VISUAL_AREAS], full: true }
+    // non-diagram package rather than silently skipping visual verification.
+    return { areas: [...FULL_FALLBACK_AREAS], full: true }
   }
   const areas = VISUAL_AREAS.filter((area) => selected.has(area))
-  if (!withinReceiptBudget(areas)) return { areas: [...VISUAL_AREAS], full: true }
   return { areas, full: areas.length === VISUAL_AREAS.length }
 }
 
 export function captureNamesForAreas(areas) {
-  if (!areas || areas.length === VISUAL_AREAS.length) return [...FULL_CAPTURE_NAMES]
+  if (!areas || areas.length === 0) return [...FULL_CAPTURE_NAMES]
   const names = []
   for (const area of areas) {
     for (const name of AREA_CAPTURES[area] || []) {
       if (!names.includes(name)) names.push(name)
     }
   }
-  return names
+  if (names.length <= VISUAL_RECEIPT_BUDGET) return names
+  // Over budget: keep only the established full-package captures that belong
+  // to the selected areas, plus the diagrams captures when diagrams was
+  // genuinely requested/derived. Scope never grows to unrelated areas, and
+  // Mermaid artefacts never appear unless diagrams was selected.
+  const bounded = FULL_CAPTURE_NAMES.filter((name) => names.includes(name))
+  if (areas.includes('diagrams')) {
+    for (const name of AREA_CAPTURES.diagrams) {
+      if (!bounded.includes(name)) bounded.push(name)
+    }
+  }
+  return bounded
 }
 
 // Workflow captures are produced by the real-component fixture; mermaid

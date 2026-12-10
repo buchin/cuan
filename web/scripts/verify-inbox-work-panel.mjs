@@ -11,7 +11,10 @@ const {chromium}=require(process.env.CUAN_BROWSER_MODULE||path.join(os.homedir()
 const output=process.argv[2]
 if(!output)throw Error('Supply a new private evidence directory')
 await fs.mkdir(output,{recursive:true,mode:0o700})
-const wantedCaptures=process.env.CUAN_UI_WANTED_CAPTURES?new Set(process.env.CUAN_UI_WANTED_CAPTURES.split(',').map(s=>s.trim()).filter(Boolean)):null
+// A present-but-empty wanted list means "capture nothing" (e.g. a
+// diagrams-only verify-ui run); only an unset variable captures everything.
+// Screenshot writes are gated here, never the assertions above each capture.
+const wantedCaptures=process.env.CUAN_UI_WANTED_CAPTURES!==undefined?new Set(process.env.CUAN_UI_WANTED_CAPTURES.split(',').map(s=>s.trim()).filter(Boolean)):null
 function shouldCapture(filePath){
   if(!wantedCaptures||!filePath)return true
   const name=path.basename(filePath)

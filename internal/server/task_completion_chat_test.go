@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -836,6 +838,105 @@ func TestFormatTaskCompletionForInbox_CollapsibleTechnicalDetails(t *testing.T) 
 	}
 }
 
+// The chat bubble must stay concise: raw test logs and large diffstats belong
+// in the task details view. Oversized evidence is bounded in the payload
+// (line counts, line length, note length) with an explicit overflow marker.
+func TestFormatTaskCompletionForInbox_BoundsTechnicalDetails(t *testing.T) {
+	longLine := strings.Repeat("x", 500)
+	checkLines := make([]string, 0, 20)
+	for i := 0; i < 20; i++ {
+		checkLines = append(checkLines, "go test ./... "+longLine)
+	}
+	fileLines := make([]string, 0, 20)
+	for i := 0; i < 20; i++ {
+		fileLines = append(fileLines, "web/src/features/inbox/file-"+strings.Repeat("y", 300)+" | 1 +")
+	}
+	d := &task.TaskDetailResponse{Task: task.Task{
+		ID:           "task-bounded",
+		Title:        "Audit besar",
+		Summary:      "Hasil singkat.",
+		CompleteNote: strings.Repeat("catatan verifikasi mentah ", 100),
+		CommitSHA:    strings.Repeat("b", 40),
+		TestSummary:  strings.Join(checkLines, "\n"),
+		DiffSummary:  strings.Join(fileLines, "\n"),
+	}}
+
+	out := formatTaskCompletionForInbox(d, false)
+	fenceAt := strings.Index(out, "```cuan-details")
+	if fenceAt < 0 {
+		t.Fatalf("expected technical details fence, got:\n%s", out)
+	}
+	raw := out[fenceAt+len("```cuan-details\n"):]
+	end := strings.Index(raw, "\n```")
+	var payload chatTechnicalDetailsPayload
+	if err := json.Unmarshal([]byte(raw[:end]), &payload); err != nil {
+		t.Fatalf("payload must parse: %v", err)
+	}
+	if len(payload.Checks) > maxChatDetailChecks+1 {
+		t.Fatalf("checks must be bounded, got %d lines", len(payload.Checks))
+	}
+	if len(payload.Files) > maxChatDetailFiles+1 {
+		t.Fatalf("files must be bounded, got %d lines", len(payload.Files))
+	}
+	for _, line := range append(append([]string{}, payload.Checks...), payload.Files...) {
+		if len([]rune(line)) > maxChatDetailLine {
+			t.Fatalf("detail line exceeds %d runes: %q", maxChatDetailLine, line)
+		}
+	}
+	if len([]rune(payload.Note)) > maxChatDetailNote {
+		t.Fatalf("note must be bounded to %d runes, got %d", maxChatDetailNote, len([]rune(payload.Note)))
+	}
+	if !strings.Contains(payload.Checks[len(payload.Checks)-1], "more in task details") {
+		t.Fatalf("truncated checks must point at task details, got %q", payload.Checks[len(payload.Checks)-1])
+	}
+}
+
+// Native visual-verification captures are evidence for the task details view,
+// not chat attachments: the completion bubble must not inline them (that
+// produced repeated screenshot mosaics). Genuine file deliveries published
+// for the user (e.g. a DevNull preview image) still render inline.
+func TestTaskDeliveredImageAttachmentIDs_ExcludesVisualCaptures(t *testing.T) {
+	s, d, _ := stalledReviewFixture(t, "completed")
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+	dir := t.TempDir()
+	for _, name := range []string{"visual-a.png", "visual-b.png", "preview.png"} {
+		file, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(file, image.NewRGBA(image.Rect(0, 0, 390, 844))); err != nil {
+			t.Fatal(err)
+		}
+		file.Close()
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	visualFiles, err := readTaskArtifacts(root, d.ID, d.LatestAttempt.ID, []string{"visual-a.png", "visual-b.png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.publishTaskArtifactsWithKey(ctx, d, "owner", visualFiles, "task-visual-delivery:"+d.LatestAttempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	previewFiles, err := readTaskArtifacts(root, d.ID, d.LatestAttempt.ID, []string{"preview.png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.publishTaskArtifacts(ctx, d, "owner", previewFiles); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := s.taskDeliveredImageAttachmentIDs(ctx, &d.Task, d)
+	if len(ids) != 1 || ids[0] != previewFiles[0].attachment.ID {
+		t.Fatalf("expected only the genuine deliverable image inline, got %v (preview %s)", ids, previewFiles[0].attachment.ID)
+	}
+}
+
 func TestSanitizePublicationJargon(t *testing.T) {
 	input := "Perbaikan akses skema MCP cuan-inspect pada mode sandbox serta pencatatan diagnostik sesi inbox chat sudah lolos pemeriksaan kode dan pengujian, tetapi perubahannya belum masuk ke branch tugas dan rilis aktif sehingga belum berjalan di produksi."
 	got := sanitizePublicationJargon(input)
@@ -1201,11 +1302,11 @@ func TestApplyInboxReviewEvaluation_PersistsDeliverablesAndIncludesInChat(t *tes
 	}
 
 	evalPayload, _ := json.Marshal(map[string]any{
-		"visual_inspection":  "",
-		"decision":           "pass",
-		"source_review":      "not_checked",
-		"requested_outcome":  "completed",
-		"finding":            "Post pembaruan telah terbit pada seluruh akun target.",
+		"visual_inspection": "",
+		"decision":          "pass",
+		"source_review":     "not_checked",
+		"requested_outcome": "completed",
+		"finding":           "Post pembaruan telah terbit pada seluruh akun target.",
 		"deliverables": []string{
 			"**Threads (`@buchin.co`)**: https://www.threads.com/@buchin.co/post/Dgohg6AGlXC",
 			"**LinkedIn (`Mohammad Masbuchin`)**: https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/",

@@ -5,11 +5,14 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   captureNamesForAreas,
+  mermaidCaptureNamesForAreas,
   parseVisualAreas,
   selectVisualAreas,
   VISUAL_AREAS,
   workflowCaptureNamesForAreas,
 } from '../scripts/ui-visual-areas.mjs'
+
+const NON_DIAGRAM_AREAS = VISUAL_AREAS.filter((area) => area !== 'diagrams')
 
 const scripts = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts')
 const fixtureSource = fs.readFileSync(path.join(scripts, 'verify-inbox-work-panel.mjs'), 'utf8')
@@ -34,22 +37,32 @@ test('frontend feature paths map to their own visual area', () => {
 
 // The shared markdown/diagram surfaces own diagrams+inbox+session, whose
 // union (34 captures) exceeds the receipt budget now that the inbox area
-// carries the answered-by-footer pair, so they fall back to the complete
-// package rather than failing the run.
-test('shared markdown surfaces fall back to the full package over budget', () => {
+// carries the answered-by-footer pair. Over-budget selections must stay
+// scoped to the derived areas (bounded inside captureNamesForAreas) and
+// keep their Mermaid captures — never expand to every area, and never drop
+// the diagram evidence these surfaces exist to prove.
+test('shared markdown surfaces stay scoped and keep mermaid over budget', () => {
   for (const file of [
     'web/src/components/ui/MarkdownRenderer.tsx',
     'web/src/components/dialogs/FilePreviewModal.tsx',
   ]) {
     const { areas, full } = selectVisualAreas({ changedFiles: [file] })
-    assert.deepEqual(areas, VISUAL_AREAS, `${file} must fall back to every area`)
-    assert.equal(full, true, `${file} must select the full package`)
+    assert.deepEqual(areas, ['diagrams', 'inbox', 'session'], `${file} must stay scoped to its own areas`)
+    assert.equal(full, false, `${file} must not expand to the full package`)
+    const captures = captureNamesForAreas(areas)
+    assert.ok(captures.length <= 32, `${file} captures must fit the receipt budget`)
+    assert.ok(mermaidCaptureNamesForAreas(areas).length > 0, `${file} must keep mermaid evidence`)
+    for (const unrelated of ['studio-390.png', 'settings-390.png', 'account-390.png', 'desktop-navigation-hover.png']) {
+      assert.ok(!captures.includes(unrelated), `${file} must not capture unrelated ${unrelated}`)
+    }
   }
 })
 
 // Shell, theme, context and shared primitives are rendered on every screen.
-// Narrowing them to one area would claim coverage the change does not have.
-test('global shell, theme and shared component changes select the full package', () => {
+// Narrowing them to one area would claim coverage the change does not have,
+// so they keep the full package — but the full package is non-diagram:
+// a fallback must never drag Mermaid artefacts into unrelated tasks.
+test('global shell, theme and shared component changes select the full non-diagram package', () => {
   for (const file of [
     'web/src/components/layout/AppShell.tsx',
     'web/src/components/ui/StatusDot.tsx',
@@ -63,8 +76,9 @@ test('global shell, theme and shared component changes select the full package',
     'web/tailwind.config.js',
   ]) {
     const { areas, full } = selectVisualAreas({ changedFiles: [file] })
-    assert.deepEqual(areas, VISUAL_AREAS, `${file} must select every area`)
+    assert.deepEqual(areas, NON_DIAGRAM_AREAS, `${file} must select every non-diagram area`)
     assert.equal(full, true, `${file} must select the full package`)
+    assert.deepEqual(mermaidCaptureNamesForAreas(areas), [], `${file} must not select mermaid captures`)
   }
 })
 
@@ -72,8 +86,9 @@ test('a global input keeps the full package even beside local changes', () => {
   const { areas, full } = selectVisualAreas({
     changedFiles: ['web/src/features/inbox/InboxView.tsx', 'web/src/components/layout/AppShell.tsx'],
   })
-  assert.deepEqual(areas, VISUAL_AREAS)
+  assert.deepEqual(areas, NON_DIAGRAM_AREAS)
   assert.equal(full, true)
+  assert.deepEqual(mermaidCaptureNamesForAreas(areas), [])
 })
 
 test('absolute repository paths and multiple files select the union', () => {
@@ -85,12 +100,30 @@ test('absolute repository paths and multiple files select the union', () => {
 
 // The complaint this fixes: no selection must stay backward compatible, and a
 // backend-only path must never silently produce a narrow (or empty) manifest.
-test('no selection or non-frontend changes keep the full package', () => {
+// The fallback full package is non-diagram: unknown scope never implies
+// Mermaid checks.
+test('no selection or non-frontend changes keep the full non-diagram package', () => {
   for (const changedFiles of [undefined, '', [], 'internal/server/routes_runner.go', 'scripts/verify-ui.sh']) {
     const { areas, full } = selectVisualAreas({ changedFiles })
-    assert.deepEqual(areas, VISUAL_AREAS, `${JSON.stringify(changedFiles)} must stay full`)
+    assert.deepEqual(areas, NON_DIAGRAM_AREAS, `${JSON.stringify(changedFiles)} must stay full`)
     assert.equal(full, true)
+    assert.deepEqual(mermaidCaptureNamesForAreas(areas), [], `${JSON.stringify(changedFiles)} must not run mermaid`)
   }
+})
+
+// Mermaid runs only for markdown / diagram / file-preview work: every
+// selection that did not derive or request the diagrams area must produce
+// zero mermaid captures, and the diagrams area itself must produce them.
+test('only diagram selections produce mermaid captures', () => {
+  for (const area of NON_DIAGRAM_AREAS) {
+    assert.deepEqual(mermaidCaptureNamesForAreas([area]), [], `${area} alone must not capture mermaid`)
+  }
+  assert.ok(mermaidCaptureNamesForAreas(['diagrams']).length > 0, 'diagrams alone must capture mermaid')
+  const derived = selectVisualAreas({ changedFiles: ['web/src/features/inbox/ChatMarkdown.tsx'] })
+  assert.deepEqual(derived.areas, ['diagrams', 'inbox'])
+  assert.ok(mermaidCaptureNamesForAreas(derived.areas).length > 0)
+  const sponsorLike = selectVisualAreas({ changedFiles: ['web/src/features/projects/SponsorPage.tsx'] })
+  assert.deepEqual(mermaidCaptureNamesForAreas(sponsorLike.areas), [], 'unrelated feature work must not capture mermaid')
 })
 
 test('explicit areas accept only known names', () => {
@@ -121,8 +154,12 @@ test('every curated capture exists in the real fixtures', () => {
 })
 
 test('selected areas stay within the native receipt budget', () => {
+  // Explicitly requesting every area (diagrams included) is a genuine
+  // diagram request: the bounded full package plus the diagrams captures.
   assert.equal(workflowCaptureNamesForAreas(VISUAL_AREAS).length, 21)
-  assert.equal(captureNamesForAreas(VISUAL_AREAS).length, 31)
+  assert.equal(captureNamesForAreas(VISUAL_AREAS).length, 25)
+  assert.equal(captureNamesForAreas(NON_DIAGRAM_AREAS).length, 21)
+  assert.equal(mermaidCaptureNamesForAreas(NON_DIAGRAM_AREAS).length, 0)
   for (const area of VISUAL_AREAS) {
     const names = captureNamesForAreas([area])
     assert.ok(names.length > 0, `${area} must have evidence`)
@@ -135,7 +172,9 @@ test('selected areas stay within the native receipt budget', () => {
 // (diagrams+inbox+session, plus navigation from the dialog catch-all)
 // produced more captures than the receipt budget and verify-ui rejected
 // the whole run before capturing anything. Any selectable combination must
-// fit the budget, falling back to the full package when it would not.
+// fit the budget by bounding to its own scope, never by expanding to every
+// area — scope expansion is what made unrelated tasks produce mermaid and
+// full-page screenshot artefacts.
 test('combined area selections never exceed the native receipt budget', () => {
   for (let mask = 1; mask < 1 << VISUAL_AREAS.length; mask++) {
     const requested = VISUAL_AREAS.filter((_, index) => mask & (1 << index))
@@ -153,11 +192,12 @@ test('combined area selections never exceed the native receipt budget', () => {
     'web/src/features/inbox/chat-markdown.css',
   ]
   // The inbox area grew by the answered-by-footer pair (26 captures), so the
-  // diagrams+inbox+session union (34) now exceeds the receipt budget and
-  // gracefully falls back to the complete 31-capture package instead of
-  // failing the run. The invariant above still holds for every selection.
+  // diagrams+inbox+session union (34) exceeds the receipt budget and is
+  // bounded within its own scope (full-package subset + diagrams) instead
+  // of expanding to every area or failing the run.
   const { areas, full } = selectVisualAreas({ changedFiles: unifiedMermaidFiles })
-  assert.deepEqual(areas, VISUAL_AREAS)
-  assert.equal(full, true)
+  assert.deepEqual(areas, ['diagrams', 'inbox', 'session'])
+  assert.equal(full, false)
   assert.ok(captureNamesForAreas(areas).length <= 32)
+  assert.ok(mermaidCaptureNamesForAreas(areas).length > 0)
 })
