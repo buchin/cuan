@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -44,6 +45,23 @@ func TestRealOutputCountsAsProgress(t *testing.T) {
 	c.Feed([]byte("Edited 2 files (ApprovalCard.tsx, .gitignore)\n"))
 	if !c.Progressed() {
 		t.Fatal("edit activity did not count as progress")
+	}
+}
+
+// Full-screen TUI harnesses repaint with cursor addressing and may emit no
+// newline for long stretches; the collector then falls into the bounded
+// fragment path. Real work arriving that way must still refresh the watchdog,
+// otherwise a productive attempt is killed after one idle timeout even though
+// its log is full of activity.
+func TestFragmentOutputCountsAsProgress(t *testing.T) {
+	var c ptyDiagnosticCollector
+	blob := strings.Repeat("PASS  web/src/features/inbox/AttachmentGallery.test.tsx ", 400)
+	if len(blob) <= maxPTYDiagnosticFragment {
+		t.Fatalf("fixture blob %d bytes must exceed fragment cap %d", len(blob), maxPTYDiagnosticFragment)
+	}
+	c.Feed([]byte(blob))
+	if !c.Progressed() {
+		t.Fatal("fragment-path work output did not count as progress")
 	}
 }
 
