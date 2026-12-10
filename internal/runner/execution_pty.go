@@ -23,6 +23,29 @@ import (
 	"github.com/buchin/cuan/internal/terminal"
 )
 
+// postReportIdleThreshold bounds output silence after the agent has filed a
+// durable progress checkpoint for the attempt. Production evidence: brains
+// repeatedly end their turn at the PTY composer right after a checkpoint
+// report — the work is saved, the process is alive, and nothing will ever
+// arrive — yet the watchdog waited out the full progress-idle timeout
+// (7m by default) before stopping the attempt so its saved progress could
+// resume. Two flat minutes is far longer than any composer redraw, so a
+// silent agent with a checkpoint on record is done, not slow: stop it as
+// STALLED and let the existing resume machinery continue the saved work.
+// The child-CPU check in the watchdog still guards this threshold, so a
+// silently thinking agent that keeps burning CPU is never cut by it.
+const postReportIdleThreshold = 2 * time.Minute
+
+// effectiveIdleTimeout picks the silence budget for one watchdog tick. Only
+// a never-shorter configured budget is shortened, and only once a progress
+// checkpoint is durably recorded for the attempt.
+func effectiveIdleTimeout(idle time.Duration, progressReported bool) time.Duration {
+	if progressReported && postReportIdleThreshold < idle {
+		return postReportIdleThreshold
+	}
+	return idle
+}
+
 // executeWithBrains spawns agy inside a native pseudo-terminal (creack/pty) and binds
 // Unix domain sockets for decoupled streaming to cuan-server.
 // Finish one process before switching brains. Resume the same task and workspace,
@@ -385,6 +408,10 @@ func (r *Runner) executeHarnessInPTY(
 	// hard ceiling so a genuinely runaway process still ends.
 	var lastProgress atomic.Int64
 	lastProgress.Store(time.Now().UnixNano())
+	// UnixNano of the newest durable progress checkpoint for this attempt
+	// (0 = none filed yet). Written by the report ticker below, read by the
+	// watchdog; declared here so both goroutines share one atomic.
+	var progressReportAt atomic.Int64
 	lastProgressActivity := func() {
 		lastProgress.Store(time.Now().UnixNano())
 		r.recordAttemptActivity(att.ID)
@@ -476,7 +503,7 @@ func (r *Runner) executeHarnessInPTY(
 						}
 						prevChildCPU = childCPU
 					}
-					if silent < idle {
+					if silent < effectiveIdleTimeout(idle, progressReportAt.Load() != 0) {
 						continue
 					}
 					stalled.Store(true)
@@ -535,10 +562,21 @@ func (r *Runner) executeHarnessInPTY(
 	var reportedStop atomic.Bool
 	var stoppedReport atomic.Value
 	var reportMu sync.Mutex
-	reportState := func() string {
+	// reportSnapshot is the one-fetch read behind reportState: it also
+	// publishes the newest progress checkpoint time for the watchdog, so a
+	// checkpoint filed since the last tick shortens the silence budget on
+	// the very next tick instead of after another poll round-trip.
+	reportSnapshot := func() agentReportSnapshot {
 		reportMu.Lock()
 		defer reportMu.Unlock()
-		return r.finalAgentReportState(execCtx, claim)
+		snap := r.agentReportSnapshot(execCtx, claim)
+		if !snap.progressReportAt.IsZero() {
+			progressReportAt.Store(snap.progressReportAt.UnixNano())
+		}
+		return snap
+	}
+	reportState := func() string {
+		return reportSnapshot().finalState
 	}
 	reportReady := func() bool {
 		state := reportState()
@@ -565,7 +603,7 @@ func (r *Runner) executeHarnessInPTY(
 					// Interactive dedicated terminals (project/brain terminals) never auto-close on agent reports
 					continue
 				}
-				state := reportState()
+				state := reportSnapshot().finalState
 				if state == ReportStateInactiveConflict {
 					log.Printf("[Worker %s] Attempt %s is no longer active on server (HTTP 409 Conflict); terminating detached session.",
 						r.cfg.RunnerID, att.ID)
@@ -582,7 +620,7 @@ func (r *Runner) executeHarnessInPTY(
 						return
 					case <-drain.C:
 					}
-					current := reportState()
+					current := reportSnapshot().finalState
 					if current == ReportStateInactiveConflict {
 						_ = sess.Close()
 						cancelExec()

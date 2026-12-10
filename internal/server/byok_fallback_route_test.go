@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
@@ -277,6 +278,61 @@ func TestSubscriptionFallbackRouteSurvivesLease(t *testing.T) {
 	release, err := s.leaseProviderRoute(context.Background(), owner, registered, *target)
 	if err != nil {
 		t.Fatalf("the lease rejected the chosen fallback route: %v", err)
+	}
+	release()
+}
+
+// When a subscription brain's pinned model and its configured fallback are
+// both cooling down and the brain has no usage RPC, the account must not
+// vanish from the pool: its catalog is enumerated instead, free models first
+// (a live CommandCode catalog lists a hundred paid ids ahead of its ":free"
+// entries alphabetically, so a plain sort buried the very models that can
+// still answer).
+func TestCooledSubscriptionBrainEnumeratesFreeCatalogModelsFirst(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	s, _, _, primary, _, _, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	brain := signedInCommandCodeBrain(t, owner)
+	brain, err := agent.SetProviderAccountFallbackModel(owner, brain.ID, "deepseek/deepseek-v4.1-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	brain, err = agent.SetProviderAccountModelFallback(owner, brain.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{brain.ModelID, brain.FallbackModelID} {
+		if err := agent.RecordProviderModelQuotaWithDuration(owner, brain.ID, model, 6*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id == brain.ID {
+			return agent.AccountModelUsage{Available: false}
+		}
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 50}}}
+	}
+	registered := &db.Agent{
+		ID: db.AgentIDCuan, Name: db.DefaultAgentHandle, Harness: "agy", Provider: "agy",
+		Enabled: true, ModelID: "gemini-1.5-pro", Status: db.AgentStatusActive,
+	}
+	var brainRoutes []inboxAccountRoute
+	for _, r := range s.providerRoutes(context.Background(), owner, registered, "", false) {
+		if r.accountID == brain.ID {
+			brainRoutes = append(brainRoutes, r)
+		}
+	}
+	if len(brainRoutes) == 0 {
+		t.Fatal("a cooled CommandCode brain with a catalog produced no routes at all")
+	}
+	if !agent.IsFreeModelID(brainRoutes[0].model) {
+		t.Fatalf("first catalog route = %q, want a free model ahead of the paid catalog", brainRoutes[0].model)
+	}
+	release, err := s.leaseProviderRoute(context.Background(), owner, registered, brainRoutes[0])
+	if err != nil {
+		t.Fatalf("the enumerated free route was refused at lease: %v", err)
 	}
 	release()
 }

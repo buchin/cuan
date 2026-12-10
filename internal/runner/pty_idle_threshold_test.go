@@ -1,0 +1,86 @@
+package runner
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/task"
+)
+
+func TestEffectiveIdleTimeout(t *testing.T) {
+	for _, scenario := range []struct {
+		name             string
+		idle             time.Duration
+		progressReported bool
+		want             time.Duration
+	}{
+		{"no checkpoint keeps full budget", 7 * time.Minute, false, 7 * time.Minute},
+		{"checkpoint shortens to post-report threshold", 7 * time.Minute, true, postReportIdleThreshold},
+		{"shorter configured budget is never lengthened", time.Minute, true, time.Minute},
+		{"budget equal to threshold unchanged", postReportIdleThreshold, true, postReportIdleThreshold},
+		{"no checkpoint short budget unchanged", time.Minute, false, time.Minute},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			if got := effectiveIdleTimeout(scenario.idle, scenario.progressReported); got != scenario.want {
+				t.Fatalf("idle=%v progress=%v: got=%v want=%v", scenario.idle, scenario.progressReported, got, scenario.want)
+			}
+		})
+	}
+	if postReportIdleThreshold != 2*time.Minute {
+		t.Fatalf("post-report threshold drifted: %v", postReportIdleThreshold)
+	}
+}
+
+// The watchdog's fast-close only works if the snapshot read behind the PTY
+// report ticker surfaces the newest progress checkpoint alongside the final
+// state — one fetch, no second poll that could pair mismatched moments.
+func TestAgentReportSnapshotCarriesProgressCheckpoint(t *testing.T) {
+	checkpoint := time.Date(2026, 12, 10, 6, 41, 55, 0, time.FixedZone("+08", 8*3600))
+	for _, scenario := range []struct {
+		name     string
+		body     string
+		wantLive string
+		wantAt   time.Time
+	}{
+		{
+			"progress checkpoint is not a final state",
+			`{"summary":"Working","complete_note":"Evidence","activities":[{"attempt_id":"att-1","activity_type":"agent_report","new_status":"progress","created_at":"2026-12-10T06:41:55+08:00"}]}`,
+			"",
+			checkpoint,
+		},
+		{
+			"final review supersedes the checkpoint",
+			`{"summary":"Done","complete_note":"Evidence","activities":[{"attempt_id":"att-1","activity_type":"agent_report","new_status":"progress","created_at":"2026-12-10T06:41:55+08:00"},{"attempt_id":"att-1","activity_type":"agent_report","new_status":"review","created_at":"2026-12-10T06:50:00+08:00"}]}`,
+			task.TaskStatusReview,
+			time.Time{},
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(scenario.body))
+			}))
+			defer api.Close()
+			r := &Runner{cfg: &config.Config{}, httpClient: http.DefaultClient}
+			claim := ClaimTaskResponse{
+				Task:      &task.Task{ID: "task-1"},
+				Attempt:   &task.TaskAttempt{ID: "att-1"},
+				TaskAgent: &TaskAgentCapability{API: api.URL + "/report", Token: "fixture"},
+			}
+			snap := r.agentReportSnapshot(context.Background(), claim)
+			if snap.finalState != scenario.wantLive {
+				t.Fatalf("finalState=%q want=%q", snap.finalState, scenario.wantLive)
+			}
+			if !snap.progressReportAt.Equal(scenario.wantAt) {
+				t.Fatalf("progressReportAt=%v want=%v", snap.progressReportAt, scenario.wantAt)
+			}
+			if got := r.finalAgentReportState(context.Background(), claim); got != scenario.wantLive {
+				t.Fatalf("wrapper finalAgentReportState=%q want=%q", got, scenario.wantLive)
+			}
+		})
+	}
+}

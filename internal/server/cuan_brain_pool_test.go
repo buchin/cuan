@@ -689,6 +689,13 @@ func TestTextOnlyBrainGetsNoWorkspace(t *testing.T) {
 func TestNonNativeReplyFailureIsRetryable(t *testing.T) {
 	for _, failure := range []string{
 		"The agent's response could not be validated. Your message and approved work are saved; no new task was started.",
+		"The coordinator response could not be validated.",
+		// Prod: a review brain answered invalid JSON and the pool logged
+		// "non-retryable-class" instead of asking another brain, even though
+		// validateReply is the only gate before a verdict is applied.
+		"The task review response could not be validated. Saved evidence remains unaccepted.",
+		"The regenerated draft could not be validated. No customer message was sent.",
+		"The retry response could not be validated. Your original request is saved; no new execution was started.",
 		"Could not read the agent's result. Your message is saved.",
 	} {
 		if !isRetryableReplyFailure(failure) {
@@ -697,7 +704,9 @@ func TestNonNativeReplyFailureIsRetryable(t *testing.T) {
 	}
 	for _, failure := range []string{
 		inboxProviderCapacityWait,
+		inboxReviewProviderWaiting,
 		"Provider quota is limited. Your message is saved.",
+		"Provider timed out. Your message is saved, but the result is unknown. Refresh history. The request will not be rerun automatically.",
 		"Check the provider's sign-in status. Your message is saved.",
 	} {
 		if isRetryableReplyFailure(failure) {
