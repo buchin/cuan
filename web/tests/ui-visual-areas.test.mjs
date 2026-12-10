@@ -25,6 +25,7 @@ test('frontend feature paths map to their own visual area', () => {
     ['web/src/features/tasks/TaskSessionPage.tsx', ['session']],
     ['web/src/features/settings/SettingsView.tsx', ['settings', 'account']],
     ['web/src/components/ui/MarkdownRenderer.tsx', ['diagrams', 'inbox', 'session']],
+    ['web/src/components/dialogs/FilePreviewModal.tsx', ['diagrams', 'inbox', 'session']],
   ])
   for (const [file, expected] of cases) {
     const { areas, full } = selectVisualAreas({ changedFiles: [file] })
@@ -108,10 +109,37 @@ test('every curated capture exists in the real fixtures', () => {
 
 test('selected areas stay within the native receipt budget', () => {
   assert.equal(workflowCaptureNamesForAreas(VISUAL_AREAS).length, 21)
-  assert.equal(captureNamesForAreas(VISUAL_AREAS).length, 25)
+  assert.equal(captureNamesForAreas(VISUAL_AREAS).length, 31)
   for (const area of VISUAL_AREAS) {
     const names = captureNamesForAreas([area])
     assert.ok(names.length > 0, `${area} must have evidence`)
     assert.ok(names.length <= 32, `${area} exceeds the receipt budget`)
   }
+})
+
+// Regression: the Mermaid unification touched the file preview dialog, the
+// shared markdown renderer and chat markdown together. Their union
+// (diagrams+inbox+session, plus navigation from the dialog catch-all)
+// produced more captures than the receipt budget and verify-ui rejected
+// the whole run before capturing anything. Any selectable combination must
+// fit the budget, falling back to the full package when it would not.
+test('combined area selections never exceed the native receipt budget', () => {
+  for (let mask = 1; mask < 1 << VISUAL_AREAS.length; mask++) {
+    const requested = VISUAL_AREAS.filter((_, index) => mask & (1 << index))
+    const { areas } = selectVisualAreas({ requested: requested.join(',') })
+    assert.ok(
+      captureNamesForAreas(areas).length <= 32,
+      `${requested.join(', ')} must select within the receipt budget`,
+    )
+  }
+
+  const unifiedMermaidFiles = [
+    'web/src/components/dialogs/FilePreviewModal.tsx',
+    'web/src/components/ui/MarkdownRenderer.tsx',
+    'web/src/features/inbox/ChatMarkdown.tsx',
+    'web/src/features/inbox/chat-markdown.css',
+  ]
+  const { areas } = selectVisualAreas({ changedFiles: unifiedMermaidFiles })
+  assert.deepEqual(areas, ['diagrams', 'inbox', 'session'])
+  assert.ok(captureNamesForAreas(areas).length <= 32)
 })

@@ -11,6 +11,10 @@ export const VISUAL_AREAS = [
   'navigation',
 ]
 
+// Native receipt budget: at most this many screenshots may be attached as
+// visual evidence for one inspection. verify-ui.mjs enforces the same bound.
+export const VISUAL_RECEIPT_BUDGET = 32
+
 // Established full package: global layout/navigation work keeps exactly the
 // coverage it had before area selection existed.
 const FULL_CAPTURE_NAMES = [
@@ -18,6 +22,12 @@ const FULL_CAPTURE_NAMES = [
   'mermaid-1440-light.png',
   'mermaid-viewer-390-light.png',
   'mermaid-invalid-390.png',
+  'mermaid-filepreview-390.png',
+  'mermaid-filepreview-1440.png',
+  'mermaid-filepreview-viewer-390.png',
+  'mermaid-filepreview-viewer-1440.png',
+  'mermaid-filepreview-invalid-390.png',
+  'mermaid-filepreview-invalid-1440.png',
   'inbox-390.png',
   'inbox-1440.png',
   'session-running-390.png',
@@ -41,9 +51,14 @@ const FULL_CAPTURE_NAMES = [
   'mobile-390-bottom-nav-symmetrical.png',
 ]
 
-// Curated evidence per area. Every list must stay at or below the native
-// receipt budget of 32 captures, including when areas are combined.
+// Curated evidence per area. Single lists stay below the native receipt
+// budget (VISUAL_RECEIPT_BUDGET); combined selections that would exceed it
+// fall back to the full package in selectVisualAreas below.
 const AREA_CAPTURES = {
+  // The file-preview captures stay in the full package only: adding them
+  // here would push the bounded markdown/mermaid selection
+  // (diagrams+inbox+session) over the receipt budget. The file-preview
+  // browser assertions still run whenever the diagrams area is selected.
   diagrams: [
     'mermaid-390-light.png',
     'mermaid-1440-light.png',
@@ -176,6 +191,12 @@ function changedFileAreas(value) {
   if (lower.startsWith('web/src/components/ui/') && /markdown|mermaid/.test(base)) {
     return ['diagrams', 'inbox', 'session']
   }
+  // The file preview dialog renders mermaid blocks through the shared
+  // diagram renderer and is opened from inbox attachments and task
+  // sessions; it is not navigation chrome.
+  if (lower.startsWith('web/src/components/dialogs/') && /filepreview/.test(base)) {
+    return ['diagrams', 'inbox', 'session']
+  }
   if (lower.startsWith('web/src/features/inbox/')) {
     if (/studio/.test(base)) return ['studio']
     if (/markdown|mermaid/.test(base)) return ['inbox', 'diagrams']
@@ -195,12 +216,23 @@ function changedFilesList(value) {
     .filter(Boolean)
 }
 
+function withinReceiptBudget(areas) {
+  return captureNamesForAreas(areas).length <= VISUAL_RECEIPT_BUDGET
+}
+
 // Requested areas win; otherwise derive them from the changed files. No
 // changed-file information means a manual/full run, which keeps the complete
-// package.
+// package. A selection whose combined captures exceed the native receipt
+// budget falls back to that same complete package (which fits the budget)
+// instead of producing evidence that verify-ui must reject outright: the
+// full fixture assertions still run either way, only the attached subset
+// is bounded.
 export function selectVisualAreas({ requested, changedFiles }) {
   const explicit = parseVisualAreas(requested)
-  if (explicit) return { areas: explicit, full: explicit.length === VISUAL_AREAS.length }
+  if (explicit) {
+    if (!withinReceiptBudget(explicit)) return { areas: [...VISUAL_AREAS], full: true }
+    return { areas: explicit, full: explicit.length === VISUAL_AREAS.length }
+  }
   const files = changedFilesList(changedFiles)
   if (files.length === 0) return { areas: [...VISUAL_AREAS], full: true }
   // A global input can reach every screen, so a narrow selection would claim
@@ -216,6 +248,7 @@ export function selectVisualAreas({ requested, changedFiles }) {
     return { areas: [...VISUAL_AREAS], full: true }
   }
   const areas = VISUAL_AREAS.filter((area) => selected.has(area))
+  if (!withinReceiptBudget(areas)) return { areas: [...VISUAL_AREAS], full: true }
   return { areas, full: areas.length === VISUAL_AREAS.length }
 }
 

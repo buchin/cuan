@@ -10,6 +10,7 @@ import {
   selectVisualAreas,
   workflowCaptureNamesForAreas,
   VISUAL_AREAS,
+  VISUAL_RECEIPT_BUDGET,
 } from './ui-visual-areas.mjs'
 
 const COMPONENTS_BY_AREA = {
@@ -17,6 +18,7 @@ const COMPONENTS_BY_AREA = {
     'web/src/features/inbox/ChatMarkdown.tsx',
     'web/src/components/ui/MarkdownViewer.tsx',
     'web/src/components/ui/MermaidDiagram.tsx',
+    'web/src/components/dialogs/FilePreviewModal.tsx',
   ],
   inbox: [
     'web/src/features/inbox/InboxView.tsx',
@@ -52,7 +54,7 @@ const selection = selectVisualAreas({
 const areas = selection.areas
 const mermaidCaptures = mermaidCaptureNamesForAreas(areas)
 const workflowCaptures = workflowCaptureNamesForAreas(areas)
-if (mermaidCaptures.length + workflowCaptures.length > 32) {
+if (mermaidCaptures.length + workflowCaptures.length > VISUAL_RECEIPT_BUDGET) {
   throw new Error(`Selected visual evidence exceeds the native receipt budget: ${areas.join(', ')}`)
 }
 
@@ -142,6 +144,7 @@ function componentsForAreas(areas) {
       'web/src/features/inbox/ChatMarkdown.tsx',
       'web/src/components/ui/MarkdownViewer.tsx',
       'web/src/components/ui/MermaidDiagram.tsx',
+      'web/src/components/dialogs/FilePreviewModal.tsx',
     ]
   }
   const components = new Set()

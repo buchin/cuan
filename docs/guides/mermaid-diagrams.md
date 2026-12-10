@@ -16,7 +16,8 @@ node click callbacks are not executed.
 
 ## Runtime and build
 
-`MermaidDiagram` is shared by ChatMarkdown and MarkdownViewer. Theme changes
+`MermaidDiagram` is shared by ChatMarkdown, MarkdownViewer and the file
+preview (`FilePreviewModal`). Theme changes
 regenerate the preview. Rendering is serialized because Mermaid's configuration
 is global; a stale or unmounted component cannot overwrite a newer result.
 Source size and edge count bound browser work. The source is never posted to a
