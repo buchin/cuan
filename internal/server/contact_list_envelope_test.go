@@ -366,3 +366,102 @@ func TestContactListContentSearchFindsOlderRoomBeyondGlobalNewestCap(t *testing.
 		t.Fatal("older room missing from status=all search")
 	}
 }
+
+// Internal review inputs and transient system notices are hidden from the
+// inbox, so they must not consume the per-room search candidates either:
+// six newer hidden matches of each kind in the same room must not crowd out
+// the room's older visible match.
+func TestContactListContentSearchFindsVisibleMatchBehindNewerHiddenMatches(t *testing.T) {
+	s, _, call, _ := inboxFixture(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	const term = "sampulikambinginternal"
+	const internalOnlyTerm = "hanyadiinternalreviewxyz"
+	room := db.GenerateUUID()
+	resolvedAt := now.Add(90 * time.Second)
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+		ID: room, ProjectID: "default", Title: "Percakapan selesai dengan jejak internal",
+		Topic: "agent-topic:agent_lifecycle", ResolvedAt: &resolvedAt, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	needleMessageID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
+		ID: needleMessageID, RoomID: room, AuthorType: "user", AuthorID: "owner_1",
+		Content: "Tolong selesaikan jalur " + term + " sampai tuntas.", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	second := now
+	add := func(msg db.ProjectMessage) {
+		t.Helper()
+		second = second.Add(time.Second)
+		msg.CreatedAt = second
+		msg.UpdatedAt = second
+		if err := s.projectStudioRepo.CreateMessage(ctx, &msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 6; i++ {
+		add(db.ProjectMessage{
+			ID: db.GenerateUUID(), RoomID: room, AuthorType: "system", AuthorID: "cuan_work_review",
+			Content: "Internal review input about " + term + " and " + internalOnlyTerm + ".",
+		})
+	}
+	for i := 0; i < 6; i++ {
+		add(db.ProjectMessage{
+			ID: db.GenerateUUID(), RoomID: room, AuthorType: "system", AuthorID: "system_status",
+			Content: "Sistem baru saja diperbarui. Catatan tentang " + term + ".",
+		})
+	}
+	taskID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateTask(ctx, &db.ProjectTask{
+		ID: taskID, ProjectID: "default", RoomID: &room, Title: "Selesaikan jalur lama",
+		Status: "done", Priority: "normal", CreatedAt: now, UpdatedAt: now.Add(20 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(path string) []ChatContact {
+		t.Helper()
+		w := call("GET", path, "")
+		if w.Code != 200 {
+			t.Fatalf("GET %s failed: %d %s", path, w.Code, w.Body.String())
+		}
+		var response struct {
+			Contacts []ChatContact `json:"contacts"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Contacts
+	}
+	findRoom := func(contacts []ChatContact) *ChatContact {
+		for i := range contacts {
+			if contacts[i].ConversationID == room {
+				return &contacts[i]
+			}
+		}
+		return nil
+	}
+
+	hit := findRoom(get("/api/v1/chat/contacts?view=list&q=" + term + "&status=done"))
+	if hit == nil {
+		t.Fatal("visible older match lost behind newer hidden matches in the same room")
+	}
+	if hit.WorkflowStatus != "done" || hit.SearchMessageID != needleMessageID || !strings.Contains(hit.SearchSnippet, term) {
+		t.Fatalf("hit lost status/snippet/message: %+v", hit)
+	}
+	if len(hit.RelatedTasks) != 1 || hit.RelatedTasks[0].ID != taskID || hit.RelatedTasks[0].Status != "done" || hit.RelatedTasks[0].SourceRoomID != room {
+		t.Fatalf("hit missing related task: %+v", hit.RelatedTasks)
+	}
+	if allHit := findRoom(get("/api/v1/chat/contacts?view=list&q=" + term + "&status=all")); allHit == nil || allHit.SearchMessageID != needleMessageID {
+		t.Fatal("visible match missing from status=all search")
+	}
+	if hits := get("/api/v1/chat/contacts?view=list&q=" + internalOnlyTerm + "&status=all"); len(hits) != 0 {
+		t.Fatalf("internal-only term must honestly return zero hits: %+v", hits)
+	}
+	if hits := get("/api/v1/chat/contacts?view=list&q=needle-yang-tidak-ada-sama-sekali&status=done"); len(hits) != 0 {
+		t.Fatalf("no-match search must honestly return zero hits: %+v", hits)
+	}
+}

@@ -532,9 +532,10 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	matchedMessages := map[string]db.ProjectMessage{}
 	if searchQuery != "" && s.projectStudioRepo != nil {
 		// Per-room candidates, not a global newest-first cap: a busy room with
-		// many newer matches must not starve an older matching room. A few
-		// candidates per room leave room to skip internal/transient newest
-		// matches below and still surface the room's visible match.
+		// many newer matches must not starve an older matching room. Storage
+		// already excludes internal/transient matches before applying this
+		// bound, so hidden messages cannot crowd out a room's visible match;
+		// the skip below stays as a defensive second line.
 		candidates, searchErr := s.projectStudioRepo.SearchMessagesByContent(r.Context(), searchQuery, 5)
 		if searchErr != nil {
 			respondJSONError(w, http.StatusServiceUnavailable, "Could not search conversation messages. Try again.")
