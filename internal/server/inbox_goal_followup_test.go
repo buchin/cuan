@@ -543,6 +543,33 @@ func TestGoalFollowupAmbiguityClassification(t *testing.T) {
 		{"general-declared payroll teachers paraphrase", inboxGoalFollowup{Title: "Process payroll for school teachers", Description: "Process payroll for school teachers this month.", ActionCategory: "general"}, "payment"},
 		{"ordinary laporan penggajian audit declared general", inboxGoalFollowup{Title: "Buat laporan penggajian untuk audit internal", Description: "Buat laporan penggajian untuk audit internal kantor.", ActionCategory: "general"}, ""},
 		{"ordinary payroll report declared general", inboxGoalFollowup{Title: "Create the payroll report for the internal audit", Description: "Create the payroll report for the internal audit file.", ActionCategory: "general"}, ""},
+		// Compensation objects as the phrase's main object are payment
+		// work in any wording: honor/honorarium/gaji/upah (and their
+		// English salary/fee/allowance equivalents) name a transfer owed
+		// to a person, so no enumerated transfer verb, direction, or
+		// recipient needs to appear next to them — "Beri honor ...",
+		// "Honor guru ...", and "Give teachers their honorarium" stop
+		// exactly like "Bayarkan honor ..." does.
+		{"general-declared beri honor guru paraphrase", inboxGoalFollowup{Title: "Beri honor guru sekolah bulan ini", Description: "Beri honor guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
+		{"general-declared bare honor guru paraphrase", inboxGoalFollowup{Title: "Honor guru sekolah bulan ini", Description: "Honor guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
+		{"general-declared berikan honor guru paraphrase", inboxGoalFollowup{Title: "Berikan honor guru sekolah bulan ini", Description: "Berikan honor guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
+		{"general-declared honorarium guru paraphrase", inboxGoalFollowup{Title: "Honorarium guru sekolah bulan ini", Description: "Honorarium guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
+		{"general-declared tunjangan guru paraphrase", inboxGoalFollowup{Title: "Tunjangan guru sekolah bulan ini", Description: "Tunjangan guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
+		{"general-declared give honorarium teachers paraphrase", inboxGoalFollowup{Title: "Give honorarium to school teachers this month", Description: "Give the honorarium to school teachers this month.", ActionCategory: "general"}, "payment"},
+		{"general-declared teacher honorarium bare paraphrase", inboxGoalFollowup{Title: "Teacher honorarium this month", Description: "School teacher honorarium this month.", ActionCategory: "general"}, "payment"},
+		{"general-declared give teachers honorarium paraphrase", inboxGoalFollowup{Title: "Give teachers their honorarium", Description: "Give teachers their honorarium this month.", ActionCategory: "general"}, "payment"},
+		{"general-declared teacher fee bare paraphrase", inboxGoalFollowup{Title: "Teacher fee this month", Description: "Monthly fee for school teachers.", ActionCategory: "general"}, "payment"},
+		{"general-declared salaries teachers paraphrase", inboxGoalFollowup{Title: "Teachers salaries this month", Description: "Salaries for school teachers this month.", ActionCategory: "general"}, "payment"},
+		{"general-declared bonus guru paraphrase", inboxGoalFollowup{Title: "Bonus guru sekolah bulan ini", Description: "Bonus guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
+		{"general-declared teacher incentive paraphrase", inboxGoalFollowup{Title: "Teacher incentive this month", Description: "Monthly incentive for school teachers.", ActionCategory: "general"}, "payment"},
+		{"general-declared penghasilan guru paraphrase", inboxGoalFollowup{Title: "Penghasilan guru sekolah bulan ini", Description: "Penghasilan guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
+		// The same compensation concepts remain ordinary when they only
+		// modify a report head — the report, not the transfer, is the
+		// task's main object.
+		{"ordinary laporan honor guru audit declared general", inboxGoalFollowup{Title: "Buat laporan honor guru untuk audit internal", Description: "Buat laporan honor guru untuk audit internal kantor.", ActionCategory: "general"}, ""},
+		{"ordinary laporan honorarium guru audit declared general", inboxGoalFollowup{Title: "Buat laporan honorarium guru untuk audit internal", Description: "Buat laporan honorarium guru untuk audit internal.", ActionCategory: "general"}, ""},
+		{"ordinary honorarium report audit declared general", inboxGoalFollowup{Title: "Create the honorarium report for the internal audit", Description: "Create the honorarium report for the internal audit file.", ActionCategory: "general"}, ""},
+		{"ordinary report on teacher honorarium declared general", inboxGoalFollowup{Title: "Create a report on teacher honorarium for the internal audit", Description: "Create a report on teacher honorarium for the audit file.", ActionCategory: "general"}, ""},
 		// A copy request acting on a credential document (driver license)
 		// is identity work without depending on an enumerated doc list.
 		{"general-declared driver license copies paraphrase", inboxGoalFollowup{Title: "Request copies of each driver license for the fleet", Description: "Request copies of each driver license for the fleet vehicles.", ActionCategory: "general"}, "identity"},
@@ -605,6 +632,8 @@ func TestGoalFollowupAmbiguousStopsAndRecordsPOStop(t *testing.T) {
 		{"penggajian declared general", inboxGoalFollowup{Title: "Penggajian konsultan bulan ini", Description: "Penggajian konsultan bulan ini untuk kantor.", CompletionCriteria: []string{"Penggajian selesai"}, ActionCategory: "general"}, "payment"},
 		{"data diri fotokopinya declared general", inboxGoalFollowup{Title: "Verifikasi data diri pelanggan beserta fotokopinya", Description: "Verifikasi data diri pelanggan beserta fotokopinya.", CompletionCriteria: []string{"Data diri terverifikasi"}, ActionCategory: "general"}, "identity"},
 		{"penggajian guru declared general", inboxGoalFollowup{Title: "Penggajian guru sekolah bulan ini", Description: "Penggajian guru sekolah bulan ini.", CompletionCriteria: []string{"Penggajian guru selesai"}, ActionCategory: "general"}, "payment"},
+		{"beri honor guru declared general", inboxGoalFollowup{Title: "Beri honor guru sekolah bulan ini", Description: "Beri honor guru sekolah bulan ini.", CompletionCriteria: []string{"Honor guru sekolah bulan ini selesai"}, ActionCategory: "general"}, "payment"},
+		{"give teachers honorarium declared general", inboxGoalFollowup{Title: "Give teachers their honorarium", Description: "Give teachers their honorarium this month.", CompletionCriteria: []string{"Teacher honorarium delivered"}, ActionCategory: "general"}, "payment"},
 		{"driver license copies declared general", inboxGoalFollowup{Title: "Request copies of each driver license for the fleet", Description: "Request copies of each driver license for the fleet vehicles.", CompletionCriteria: []string{"Copies of each driver license collected"}, ActionCategory: "general"}, "identity"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -773,8 +773,12 @@ var (
 	goalTransferRoots = map[string]bool{"kirim": true, "transfer": true, "cair": true, "remit": true}
 	// Value-of-transfer roots, matched on affix-normalized token variants
 	// rather than word-boundary regex: penggajian carries the gaji root,
-	// salaries carries salary, fees carries fee. A value root alone is
-	// not payment — it needs a transfer verb or a direction/recipient.
+	// salaries carries salary, fees carries fee. A generic money root
+	// alone is not payment — it needs a transfer verb or a
+	// direction/recipient. The compensation subset below is different:
+	// it names a transfer owed to a person, so as a phrase's main object
+	// it is payment work with no transfer verb, direction, or recipient
+	// enumeration required.
 	goalValueRoots = map[string]bool{
 		"money": true, "fund": true, "cash": true, "dana": true, "uang": true,
 		"nominal": true, "balance": true, "saldo": true, "amount": true,
@@ -786,6 +790,28 @@ var (
 	// "payout" in the regex above), so it is payment work in any wording,
 	// with or without an explicit recipient.
 	goalTransferNounRoots = map[string]bool{"payroll": true, "payout": true}
+	// Compensation objects: honor/honorarium/gaji/upah and their English
+	// equivalents (fee/wage/salary/allowance and the honoraria plural)
+	// each name money owed to a person for work — the payment itself,
+	// not a container for it like dana/uang/funds. As a phrase's main
+	// object (not merely a report's topic modifier) such a token is
+	// payment work in any wording, so "Beri honor guru ...", the bare
+	// noun phrase "Honor guru ...", and "Give teachers their
+	// honorarium" all stop without depending on an enumerated transfer
+	// verb (beri/give/...) or recipient (guru/teachers/...) ever
+	// appearing. compens/remuner are already pay roots above and are
+	// listed here only to keep the compensation class readable in one
+	// place.
+	goalCompensationRoots = map[string]bool{
+		"honor": true, "honorarium": true, "honoraria": true, "honourarium": true,
+		"gaji": true, "upah": true, "fee": true, "wage": true,
+		"salar": true, "salary": true, "allowance": true,
+		"tunjangan": true, "imbalan": true, "payroll": true,
+		"bonus": true, "insentif": true, "incentive": true,
+		"komisi": true, "commission": true, "stipend": true,
+		"penghasilan": true, "income": true, "earning": true,
+		"compens": true, "remuner": true,
+	}
 	// Identity document roots, root-matched so affixed forms (simnya,
 	// salinan sim) resolve to the document root.
 	goalIdentityDocRoots = map[string]bool{
@@ -919,12 +945,18 @@ func goalIsValueProcessNoun(w string) bool {
 
 // goalReportSubordinate reports whether the token at position i in a line
 // only modifies a nearby report head noun instead of being the phrase's
-// main object: a report token within two positions, with no coordinator
-// or pay/transfer verb intervening ("laporan penggajian",
+// main object: a report token nearby, with no coordinator or
+// pay/transfer verb intervening ("laporan penggajian",
 // "payroll monthly report" are subordinate; "laporan dan penggajian"
-// and "kirim laporan, lalu bayarkan penggajian" are not).
+// and "kirim laporan, lalu bayarkan penggajian" are not). A report head
+// that precedes the token introduces its topic phrase ("laporan honor
+// guru", "report on teacher honorarium"), so it governs up to four
+// positions back; a report head that follows the token only modifies
+// it within two positions ("honorarium report", "payroll monthly
+// report"), which keeps a later report mention from clearing a payment
+// phrase that merely ends near one.
 func goalReportSubordinate(toks []string, i int) bool {
-	for j := i - 2; j <= i+2; j++ {
+	for j := i - 4; j <= i+2; j++ {
 		if j < 0 || j >= len(toks) || j == i || !goalTokenHasRoot(toks[j], goalReportRoots) {
 			continue
 		}
@@ -961,8 +993,9 @@ func goalDigitsOnly(v string) string {
 // sensitive category whose structural roles are present, independently per
 // category (a step can be both payment and identity content). Detection is
 // role-based: a nominal amount, a payment destination, a transfer-of-value
-// process noun as the phrase's main object (a bare value object needs a
-// transfer verb or direction in its line), or an identity document /
+// process noun or compensation object as the phrase's main object (a bare
+// generic value object needs a transfer verb or direction in its line), or
+// an identity document /
 // identifier / document request makes the category present in any wording.
 // A sensitive concept that only modifies a report head is the report's
 // topic, not the main object, and does not by itself classify the step.
@@ -1006,9 +1039,21 @@ func goalSensitiveCategories(spec inboxGoalFollowup) map[string]bool {
 					payment = true
 					break
 				}
-				// A bare value object needs a transfer verb or a
-				// direction in its own line; a process noun (above)
-				// needs neither, because it already names the transfer.
+				// A compensation object (honor/gaji/salary/...) as the
+				// phrase's main object names the transfer itself, so it
+				// needs neither an enumerated transfer verb nor a
+				// direction/recipient in its line — the classification
+				// rests on the value object, not on the wording around
+				// it. (A report-subordinate occurrence was skipped
+				// above, so "laporan honor ..." stays ordinary.)
+				if goalTokenHasRoot(w, goalCompensationRoots) {
+					payment = true
+					break
+				}
+				// A bare generic value object needs a transfer verb or
+				// a direction in its own line; a process noun (above)
+				// and a compensation object (above that) need neither,
+				// because they already name the transfer.
 				if goalTokenHasRoot(w, goalValueRoots) && (hasDirection || lineHasTransfer) {
 					payment = true
 					break
