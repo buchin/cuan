@@ -63,7 +63,7 @@ export function ItemActions({ label, actions, swipeAction, children, subtle = fa
   return (
     <div data-item-actions-quiet={quiet || undefined} className={`relative min-w-0 ${subtle ? "message-actions max-w-[92%]" : "overflow-hidden"} ${className || ''}`} style={swipeAction ? { touchAction: 'pan-y' } : undefined}
       onContextMenu={event => {
-        if (window.getSelection()?.toString() || (event.target as HTMLElement).closest('input,textarea,[contenteditable=true]')) return
+        if (window.getSelection()?.toString() || (event.target as HTMLElement).closest('input,textarea,[contenteditable=true],dialog')) return
         event.preventDefault(); open(event.clientX, event.clientY)
       }}
       onKeyDown={event => {
@@ -72,7 +72,7 @@ export function ItemActions({ label, actions, swipeAction, children, subtle = fa
         }
       }}
       onPointerDown={event => {
-        if (event.pointerType !== 'touch' || busy || (event.target as HTMLElement).closest('[data-item-menu],input,textarea,[contenteditable=true]')) return
+        if (event.pointerType !== 'touch' || busy || (event.target as HTMLElement).closest('[data-item-menu],input,textarea,[contenteditable=true],dialog')) return
         suppress.current = false
         pointer.current = { x: event.clientX, y: event.clientY, dx: 0, horizontal: false }
         timer.current = setTimeout(() => { suppress.current = true; open(event.clientX, event.clientY) }, 550)

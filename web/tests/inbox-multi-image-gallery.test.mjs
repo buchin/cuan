@@ -8,10 +8,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const attachmentsPath = path.resolve(__dirname, '../src/features/inbox/Attachments.tsx')
 const inboxViewPath = path.resolve(__dirname, '../src/features/inbox/InboxView.tsx')
 const chatCalmCssPath = path.resolve(__dirname, '../src/features/inbox/chat-calm.css')
+const filePreviewModalPath = path.resolve(__dirname, '../src/components/dialogs/FilePreviewModal.tsx')
 
 const attachmentsSrc = fs.readFileSync(attachmentsPath, 'utf8')
 const inboxViewSrc = fs.readFileSync(inboxViewPath, 'utf8')
 const chatCalmCssSrc = fs.readFileSync(chatCalmCssPath, 'utf8')
+const filePreviewModalSrc = fs.readFileSync(filePreviewModalPath, 'utf8')
 
 test('1. Multi-image detection in InboxView.tsx and Attachments.tsx', () => {
   // InboxView must check for multiple images before rendering
@@ -30,7 +32,7 @@ test('1. Multi-image detection in InboxView.tsx and Attachments.tsx', () => {
   )
 })
 
-test('2. Adaptive Grid Gallery layouts for 2, 3, 4, and 5 images', () => {
+test('2. Calm responsive grid follows bubble width for any image count', () => {
   // Export verification
   assert.ok(
     attachmentsSrc.includes('export function AttachmentGallery'),
@@ -41,41 +43,44 @@ test('2. Adaptive Grid Gallery layouts for 2, 3, 4, and 5 images', () => {
     'Attachments.tsx must export AttachmentGalleryCell component'
   )
 
-  // 2 images: 2 columns side by side
+  // One calm layout for every count: two columns, consistent 4/3 cells.
   assert.ok(
-    attachmentsSrc.includes('grid-cols-2') && attachmentsSrc.includes('h-[160px]'),
-    '2 images layout must use 2-column grid with proportional aspect ratio'
+    attachmentsSrc.includes('grid w-full grid-cols-2 gap-1.5'),
+    'Gallery must use a single responsive two-column grid that follows bubble width'
+  )
+  assert.ok(
+    attachmentsSrc.includes('aspect-[4/3] rounded-lg'),
+    'Gallery cells must keep a consistent 4/3 ratio'
   )
 
-  // 3 images: 1 main image + 2 side images (row-span-2)
+  // The old per-count mosaic (fixed 320px cap, per-count heights and
+  // col/row spans) is gone: it cropped landscape screenshots and felt rigid.
+  for (const stale of ['max-w-[320px]', 'grid-rows-2', 'col-span-1 row-span-2', 'col-span-3 row-span-1', 'col-span-2 row-span-1', 'grid-cols-6', 'h-[160px] sm:h-[180px]', 'h-[220px] sm:h-[240px]', 'auto-rows-[100px]']) {
+    assert.ok(
+      !attachmentsSrc.includes(stale),
+      `Gallery must not retain the rigid mosaic class ${stale}`
+    )
+  }
   assert.ok(
-    attachmentsSrc.includes('col-span-1 row-span-2 h-full'),
-    '3 images layout must feature 1 main image spanning 2 rows alongside 2 stacked images'
-  )
-
-  // 4 images: 2x2 grid
-  assert.ok(
-    attachmentsSrc.includes('grid-cols-2 grid-rows-2'),
-    '4 images layout must use a compact 2x2 grid'
-  )
-
-  // 5 images: 2 top + 3 bottom in 6-column grid
-  assert.ok(
-    attachmentsSrc.includes('grid-cols-6 grid-rows-2') &&
-    attachmentsSrc.includes('col-span-3 row-span-1') &&
-    attachmentsSrc.includes('col-span-2 row-span-1'),
-    '5 images layout must use 2 top + 3 bottom cells in a 6-column grid'
+    !attachmentsSrc.includes('group-hover/cell:scale-105'),
+    'Gallery thumbnails must not scale on hover'
   )
 })
 
-test('3. Tap/click interaction opens FilePreviewModal with correct attachment', () => {
+test('3. Tap/click opens the lightbox on the tapped image with gallery navigation', () => {
   assert.ok(
-    attachmentsSrc.includes('setPreviewAttachment(img)'),
-    'AttachmentGallery must set previewAttachment when an image cell is clicked'
+    attachmentsSrc.includes('onClick={() => setPreviewIndex(idx)}'),
+    'AttachmentGallery must remember which image cell was tapped'
   )
   assert.ok(
     attachmentsSrc.includes('<FilePreviewModal'),
-    'AttachmentGallery must render FilePreviewModal when previewAttachment is set'
+    'AttachmentGallery must render FilePreviewModal when an image is tapped'
+  )
+  assert.ok(
+    attachmentsSrc.includes('galleryItems={images}') &&
+    attachmentsSrc.includes('galleryIndex={previewIndex}') &&
+    attachmentsSrc.includes('onGalleryNavigate={setPreviewIndex}'),
+    'AttachmentGallery must hand the full sibling list and active index to the lightbox'
   )
   assert.ok(
     attachmentsSrc.includes('onDownload={() => download(previewAttachment)}'),
@@ -84,6 +89,61 @@ test('3. Tap/click interaction opens FilePreviewModal with correct attachment', 
   assert.ok(
     attachmentsSrc.includes("aria-label={`${t('Preview')} ${a.name}`}"),
     'AttachmentGalleryCell must provide accessible Preview aria-label'
+  )
+})
+
+test('6. FilePreviewModal gallery navigation: buttons, counter, keys, swipe at Fit only', () => {
+  assert.ok(
+    filePreviewModalSrc.includes('data-testid="gallery-prev"') &&
+    filePreviewModalSrc.includes('data-testid="gallery-next"') &&
+    filePreviewModalSrc.includes('data-testid="gallery-counter"'),
+    'Lightbox must render prev/next controls and an x / total counter'
+  )
+  assert.ok(
+    filePreviewModalSrc.includes("t('Previous image')") &&
+    filePreviewModalSrc.includes("t('Next image')"),
+    'Gallery buttons must carry accessible Previous/Next image labels'
+  )
+  assert.ok(
+    filePreviewModalSrc.includes("aria-live=\"polite\""),
+    'Gallery counter must be announced to assistive tech'
+  )
+  assert.ok(
+    filePreviewModalSrc.includes('h-11 w-11'),
+    'Gallery buttons must meet the 44px touch target'
+  )
+  assert.ok(
+    filePreviewModalSrc.includes("e.key === 'ArrowLeft'") &&
+    filePreviewModalSrc.includes("e.key === 'ArrowRight'") &&
+    filePreviewModalSrc.includes('trapDialogFocus(e)'),
+    'Arrow keys must navigate without breaking the focus trap'
+  )
+  assert.ok(
+    filePreviewModalSrc.includes('zoomLevel !== 1') && filePreviewModalSrc.includes('onTouchEnd'),
+    'Swipe must only navigate at Fit zoom; zoomed-in gestures pan instead'
+  )
+  assert.ok(
+    filePreviewModalSrc.includes('isImg && galleryTotal > 1'),
+    'Gallery navigation must stay opt-in for image previews handed sibling images'
+  )
+  assert.ok(
+    !filePreviewModalSrc.includes('!isSvg && galleryTotal'),
+    'SVG gallery items must stay navigable instead of stranding the gallery'
+  )
+  assert.ok(
+    filePreviewModalSrc.includes('const galleryControls = isGalleryNavEnabled') &&
+    (filePreviewModalSrc.match(/\{galleryControls\}/g) || []).length >= 3,
+    'Prev/next chrome must render in the raster, SVG-visual and raw-SVG stages'
+  )
+  assert.ok(
+    filePreviewModalSrc.includes('(!error || isGalleryNavEnabled)') &&
+    filePreviewModalSrc.includes('error && !isGalleryNavEnabled && errorPreview'),
+    'Gallery stage (with controls) must stay mounted in the error state instead of unmounting with the error box'
+  )
+  assert.ok(
+    filePreviewModalSrc.includes('onTouchStart={handleGalleryTouchStart}') &&
+    filePreviewModalSrc.includes('onTouchEnd={handleGalleryTouchEnd}'),
+    'Raster and SVG stages must share the same swipe handling'
   )
 })
 
@@ -101,12 +161,13 @@ test('4. Non-image files (PDF/docs) remain accessible and unaffected by gallery 
 
 test('5. Responsive styling on mobile (390px) and desktop without overflow', () => {
   assert.ok(
-    attachmentsSrc.includes('max-w-[320px]'),
-    'AttachmentGallery must constrain max-width to 320px to fit mobile and desktop cleanly'
+    !attachmentsSrc.includes('max-w-[320px]'),
+    'AttachmentGallery must follow bubble width instead of a fixed 320px cap'
   )
   assert.ok(
-    attachmentsSrc.includes('rounded-xl overflow-hidden'),
-    'AttachmentGallery must have smooth rounded corners and prevent content overflow'
+    attachmentsSrc.includes('grid w-full grid-cols-2 gap-1.5') &&
+    attachmentsSrc.includes('aspect-[4/3] rounded-lg'),
+    'AttachmentGallery must keep a calm responsive grid with consistent cell ratios'
   )
   assert.ok(
     chatCalmCssSrc.includes('z-index: 10'),
