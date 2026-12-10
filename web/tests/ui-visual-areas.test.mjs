@@ -24,13 +24,26 @@ test('frontend feature paths map to their own visual area', () => {
     ['web/src/features/inbox/ChatMarkdown.tsx', ['diagrams', 'inbox']],
     ['web/src/features/tasks/TaskSessionPage.tsx', ['session']],
     ['web/src/features/settings/SettingsView.tsx', ['settings', 'account']],
-    ['web/src/components/ui/MarkdownRenderer.tsx', ['diagrams', 'inbox', 'session']],
-    ['web/src/components/dialogs/FilePreviewModal.tsx', ['diagrams', 'inbox', 'session']],
   ])
   for (const [file, expected] of cases) {
     const { areas, full } = selectVisualAreas({ changedFiles: [file] })
     assert.deepEqual(areas, expected, `${file} must select ${expected.join(', ')}`)
     assert.equal(full, false, `${file} must not select the full package`)
+  }
+})
+
+// The shared markdown/diagram surfaces own diagrams+inbox+session, whose
+// union (34 captures) exceeds the receipt budget now that the inbox area
+// carries the answered-by-footer pair, so they fall back to the complete
+// package rather than failing the run.
+test('shared markdown surfaces fall back to the full package over budget', () => {
+  for (const file of [
+    'web/src/components/ui/MarkdownRenderer.tsx',
+    'web/src/components/dialogs/FilePreviewModal.tsx',
+  ]) {
+    const { areas, full } = selectVisualAreas({ changedFiles: [file] })
+    assert.deepEqual(areas, VISUAL_AREAS, `${file} must fall back to every area`)
+    assert.equal(full, true, `${file} must select the full package`)
   }
 })
 
@@ -139,7 +152,12 @@ test('combined area selections never exceed the native receipt budget', () => {
     'web/src/features/inbox/ChatMarkdown.tsx',
     'web/src/features/inbox/chat-markdown.css',
   ]
-  const { areas } = selectVisualAreas({ changedFiles: unifiedMermaidFiles })
-  assert.deepEqual(areas, ['diagrams', 'inbox', 'session'])
+  // The inbox area grew by the answered-by-footer pair (26 captures), so the
+  // diagrams+inbox+session union (34) now exceeds the receipt budget and
+  // gracefully falls back to the complete 31-capture package instead of
+  // failing the run. The invariant above still holds for every selection.
+  const { areas, full } = selectVisualAreas({ changedFiles: unifiedMermaidFiles })
+  assert.deepEqual(areas, VISUAL_AREAS)
+  assert.equal(full, true)
   assert.ok(captureNamesForAreas(areas).length <= 32)
 })
