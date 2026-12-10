@@ -13,9 +13,9 @@ import (
 
 func setupGitHubIssueServer(t *testing.T, api http.Handler) (*Server, string) {
 	t.Helper()
-	previous := githubIssueAPIBase
-	githubIssueAPIBase = apiBase(t, api)
-	t.Cleanup(func() { githubIssueAPIBase = previous })
+	previous := githubAPIBase
+	githubAPIBase = apiBase(t, api)
+	t.Cleanup(func() { githubAPIBase = previous })
 	return setupTestChatServer(t)
 }
 
