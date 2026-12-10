@@ -110,6 +110,76 @@ sleep 10
 	}
 }
 
+// An image-carrying snapshot review whose reply carries a decision but fails
+// transport validation must be repaired from the candidate, not by repeating
+// the full review prompt on the same brain: production re-ran the ~90KB
+// review, got the identical malformed reply, and parked the task in review.
+// Only a reply with no verdict at all ("I will inspect the images now") is
+// re-run with its delivered images.
+func TestReviewVerdictCandidateUsesFormatRepairNotFullRedo(t *testing.T) {
+	for _, item := range []struct {
+		name        string
+		firstReply  string
+		wantRepair  bool
+		wantRedoCtx bool
+	}{
+		{
+			name:       "verdict with broken transport is repaired",
+			firstReply: `{"decision":"pass","source_review":"pass","finding":"Gallery verified.","deliverables":[{"url":"https://example.invalid/shot.png"}],"remaining_work":"none","explanation":"Galeri sudah benar.","revision":"","visual_inspection":"two columns seen"}`,
+			wantRepair: true,
+		},
+		{
+			name:        "reply without verdict is re-run with images",
+			firstReply:  "Saya akan memeriksa gambar yang dikirim sekarang.",
+			wantRedoCtx: true,
+		},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			home, workspace, bin := t.TempDir(), t.TempDir(), t.TempDir()
+			imgPath := filepath.Join(t.TempDir(), "shot.png")
+			if err := os.WriteFile(imgPath, []byte("png-fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			valid := `{"decision":"pass","source_review":"pass","finding":"Gallery verified.","remaining_work":"none","explanation":"Galeri sudah benar.","revision":"","visual_inspection":"two columns seen"}`
+			script := "#!/bin/sh\n" +
+				"printf x >> \"$HOME/review-calls\"\n" +
+				"if [ ! -e \"$HOME/review-first\" ]; then\n" +
+				" touch \"$HOME/review-first\"\n" +
+				" cat <<'REPLY'\n" + item.firstReply + "\nREPLY\n" +
+				"else\n"
+			if item.wantRepair {
+				script += " case \"$*\" in *\"REVIEW TRANSPORT FORMAT REPAIR ONLY\"*) ;; *) exit 23;; esac\n" +
+					" case \"$*\" in *\"PRIVATE_REVIEW_CONTEXT\"*) exit 24;; esac\n"
+			} else {
+				script += " case \"$*\" in *\"Review retry: the previous reply contained no verdict\"*) ;; *) exit 23;; esac\n" +
+					" case \"$*\" in *\"PRIVATE_REVIEW_CONTEXT\"*) ;; *) exit 24;; esac\n"
+			}
+			script += " cat <<'REPLY'\n" + valid + "\nREPLY\nfi\n"
+			if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			installInboxSandboxStub(t, bin)
+			t.Setenv("PATH", bin+":/usr/bin:/bin")
+			s := &Server{cfg: &config.Config{Environment: "staging"}}
+			ctx := context.WithValue(context.Background(), inboxTaskReviewKey{}, true)
+			out, failure := s.executeInboxCLI(ctx, "Reviewer", "opencode", "PRIVATE_REVIEW_CONTEXT: judge the delivered gallery screenshots", home, workspace, nil, imgPath)
+			if failure != "" {
+				t.Fatalf("review turn failed (%s): %q", item.name, failure)
+			}
+			var decision struct {
+				Decision string `json:"decision"`
+			}
+			if err := json.Unmarshal([]byte(out), &decision); err != nil || decision.Decision != "pass" {
+				t.Fatalf("unexpected review output (%s): %q err=%v", item.name, out, err)
+			}
+			calls, _ := os.ReadFile(filepath.Join(home, "review-calls"))
+			if string(calls) != "xx" {
+				t.Fatal("expected exactly one recovery turn", item.name, string(calls))
+			}
+		})
+	}
+}
+
 func TestInboxChoiceFormatRepairUsesExistingNamedOptions(t *testing.T) {
 	home, workspace, bin := t.TempDir(), t.TempDir(), t.TempDir()
 	reply := "Saya merekomendasikan laravel-traffic-guardian; alternatifnya laravel-botbuster. Silakan pilih nama repositori di bawah ini."
