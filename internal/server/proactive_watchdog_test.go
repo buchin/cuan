@@ -971,6 +971,132 @@ func TestProactiveWatchdogReviewTaskNeverGeneratesActionCardSpam(t *testing.T) {
 	}
 }
 
+// A saved assessment for a previous attempt must not suppress a fresh review
+// of the newest attempt. Production parked a task in review for hours: the
+// developer attempt's assessment (revise, remaining verification) still existed
+// after the verification attempt succeeded, the watchdog read it as "already
+// assessed", and no review of the verification result was ever queued.
+func TestProactiveWatchdogQueuesReviewWhenAssessmentBelongsToPreviousAttempt(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+	now := time.Now().UTC()
+
+	room := &db.ProjectRoom{
+		ID:        db.GenerateUUID(),
+		ProjectID: "proj_stale_assessment",
+		Title:     "Stale assessment room",
+	}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+
+	req := db.InboxRequest{
+		RequestID:   "req-stale-1",
+		RoomID:      room.ID,
+		MessageID:   "msg-stale-1",
+		OwnerID:     "owner_stale",
+		AgentID:     "agent_cuan",
+		State:       "completed",
+		CreatedAt:   now,
+		PayloadHash: "hash-stale-1",
+	}
+	_, _, _ = repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{
+		ID:         req.MessageID,
+		RoomID:     room.ID,
+		AuthorType: "user",
+		Content:    "Fix stale assessment task",
+		CreatedAt:  now,
+	})
+
+	taskItem := &task.Task{
+		ID:              "task_stale_assessment",
+		ProjectID:       "proj_stale_assessment",
+		SourceRoomID:    room.ID,
+		SourceMessageID: req.MessageID,
+		AssignedAgent:   "agent_cuan",
+		Title:           "Verification finished, review pending",
+		Instructions:    "Cuan managed delegation v1.\nPerform the task.",
+		Status:          task.TaskStatusReview,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := taskStore.CreateTask(ctx, taskItem); err != nil {
+		t.Fatal(err)
+	}
+
+	developerAttempt := &task.TaskAttempt{
+		ID:            "att_stale_dev",
+		TaskID:        taskItem.ID,
+		AttemptNumber: 1,
+		Status:        task.AttemptStatusSucceeded,
+		CreatedAt:     now,
+		FinishedAt:    &now,
+	}
+	if err := taskStore.CreateAttempt(ctx, developerAttempt); err != nil {
+		t.Fatal(err)
+	}
+	verificationAttempt := &task.TaskAttempt{
+		ID:            "att_stale_ver",
+		TaskID:        taskItem.ID,
+		AttemptNumber: 2,
+		Status:        task.AttemptStatusSucceeded,
+		CreatedAt:     now.Add(time.Minute),
+		FinishedAt:    &now,
+	}
+	if err := taskStore.CreateAttempt(ctx, verificationAttempt); err != nil {
+		t.Fatal(err)
+	}
+
+	// The only saved assessment belongs to the developer attempt.
+	assessmentRecord := reviewAssessmentRecord{
+		RequestID:        "req-stale-assessment",
+		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
+		Assessment: inboxReviewEvaluation{
+			Decision:      "revise",
+			Finding:       "Source ready for independent verification",
+			Explanation:   "Verifikasi independen diperlukan.",
+			RemainingWork: "verification",
+			ManagerAction: "continue",
+			ManagerReason: "Verification pending.",
+		},
+	}
+	rawMsg, _ := json.Marshal(assessmentRecord)
+	if err := taskStore.CreateActivity(ctx, &task.TaskActivity{
+		ID:           "act_stale_1",
+		TaskID:       taskItem.ID,
+		AttemptID:    &developerAttempt.ID,
+		ActivityType: reviewAssessmentActivity,
+		Author:       "coordinator",
+		Message:      string(rawMsg),
+		CreatedAt:    now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{
+		taskSvc:           taskSvc,
+		projectStudioRepo: repo,
+	}
+	srv.orchestrateBlockedInboxTasks(ctx)
+
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := false
+	for _, m := range messages {
+		if m.AuthorID == "cuan_work_review" {
+			queued = true
+			break
+		}
+	}
+	if !queued {
+		t.Fatalf("watchdog must queue a fresh review for the newest attempt when the only saved assessment belongs to a previous attempt; messages=%d", len(messages))
+	}
+}
+
 // A task whose last attempt already failed and whose verdict for that exact
 // attempt is saved can never advance by itself. Leaving it in "review" claims an
 // evaluator is still working while the evidence cannot change, so the watchdog

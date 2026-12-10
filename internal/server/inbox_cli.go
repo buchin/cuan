@@ -167,10 +167,17 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	}
 	reconcileRetry, _ := ctx.Value(inboxRetryReconcileKey{}).(bool)
 	normHarness := db.NormalizeHarness(harness, "")
+	snapshotReview, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
+	// A CommandCode review is text-only by design (attachments are stripped
+	// below and the delivered report carries the observed evidence), so the
+	// image guard must not reject it before the strip happens. This ordering
+	// bug failed every image-carrying CommandCode review instantly with a
+	// vision error and stranded the task in review.
+	textOnlyCommandCodeReview := snapshotReview && normHarness == "commandcode"
 	for _, file := range attachmentPaths {
 		ext := strings.ToLower(filepath.Ext(file))
 		isImage := ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp"
-		if isImage {
+		if isImage && !textOnlyCommandCodeReview {
 			model, _ := ctx.Value(inboxModelKey{}).(string)
 			binary := normHarness
 			if binary == "" {
@@ -195,7 +202,6 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			workspace = resolvedWorkspace
 		}
 	}
-	snapshotReview, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
 	answerOnly, _ := ctx.Value(inboxAnswerOnlyKey{}).(bool)
 	directCoordinator, _ := ctx.Value(inboxCoordinatorDirectKey{}).(bool)
 	proposalDecision, _ := ctx.Value(inboxProposalDecisionKey{}).(bool)
