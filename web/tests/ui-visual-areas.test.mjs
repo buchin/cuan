@@ -127,6 +127,35 @@ test('only diagram selections produce mermaid captures', () => {
   assert.deepEqual(mermaidCaptureNamesForAreas(sponsorLike.areas), [], 'unrelated feature work must not capture mermaid')
 })
 
+// The Mermaid loader family owns diagrams on its own: the Vite plugin that
+// serves the lazy asset and defines __CUAN_MERMAID_URL__, the declaration of
+// that global, and the browser-check scripts that build/assert the diagram
+// surfaces. None of them is a component, so they used to fall back to the
+// full non-diagram package (21 captures, 0 Mermaid) — a loader-only change
+// got no diagram evidence at all. Each must now derive exactly the diagrams
+// area: chat + file-preview captures, no workflow captures dragged in.
+test('mermaid loader script family maps to the diagrams area', () => {
+  for (const file of [
+    'web/mermaid-assets.ts',
+    'web/src/vite-env.d.ts',
+    'web/scripts/check-mermaid.mjs',
+    'web/scripts/mermaid-browser-checks.mjs',
+  ]) {
+    const { areas, full } = selectVisualAreas({ changedFiles: [file] })
+    assert.deepEqual(areas, ['diagrams'], `${file} must select only diagrams`)
+    assert.equal(full, false, `${file} must not select the full package`)
+    const mermaids = mermaidCaptureNamesForAreas(areas)
+    assert.ok(mermaids.includes('mermaid-390-light.png'), `${file} must keep chat diagram evidence`)
+    assert.ok(mermaids.includes('mermaid-filepreview-390.png'), `${file} must keep file-preview diagram evidence`)
+    assert.ok(mermaids.includes('mermaid-invalid-390.png'), `${file} must keep invalid-syntax fallback evidence`)
+    assert.deepEqual(workflowCaptureNamesForAreas(areas), [], `${file} must not drag workflow captures`)
+    assert.ok(captureNamesForAreas(areas).length <= 32, `${file} captures must fit the receipt budget`)
+  }
+  // The boundary the other way: ordinary inbox work still derives no Mermaid.
+  const inbox = selectVisualAreas({ changedFiles: ['web/src/features/inbox/InboxView.tsx'] })
+  assert.deepEqual(mermaidCaptureNamesForAreas(inbox.areas), [], 'InboxView must stay at 0 mermaid captures')
+})
+
 test('explicit areas accept only known names', () => {
   assert.deepEqual(parseVisualAreas('inbox,navigation'), ['inbox', 'navigation'])
   assert.deepEqual(parseVisualAreas('all'), VISUAL_AREAS)

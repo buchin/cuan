@@ -191,12 +191,30 @@ export function isGlobalVisualInput(value) {
   return false
 }
 
+// The Mermaid loader family owns the diagrams area on its own. The Vite
+// plugin serves the lazy asset and defines __CUAN_MERMAID_URL__, its type
+// declaration names that global, and the two browser-check scripts build
+// and assert the real diagram surfaces. A change to any of them can break
+// or alter diagram rendering in chat and file preview without touching a
+// component, so it must produce the diagrams captures — previously these
+// paths matched no owner (outside web/src/ or under web/scripts/) and fell
+// back to the full non-diagram package with zero Mermaid evidence. The Go
+// classifier (IsFrontendUIChangedFile) carries the same exact list so the
+// native runner passes these files through instead of filtering them out.
+const MERMAID_LOADER_FILES = new Set([
+  'web/mermaid-assets.ts',
+  'web/src/vite-env.d.ts',
+  'web/scripts/check-mermaid.mjs',
+  'web/scripts/mermaid-browser-checks.mjs',
+])
+
 function changedFileAreas(value) {
   const path = repositoryPathForVisualSelection(value)
   if (!path) return []
   const lower = path.toLowerCase()
   const base = lower.slice(lower.lastIndexOf('/') + 1)
 
+  if (MERMAID_LOADER_FILES.has(lower)) return ['diagrams']
   if (isGlobalVisualInput(path)) return [...FULL_FALLBACK_AREAS]
   if (lower.startsWith('web/src/components/ui/') && /markdown|mermaid/.test(base)) {
     return ['diagrams', 'inbox', 'session']
