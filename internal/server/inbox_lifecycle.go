@@ -574,14 +574,15 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 						}
 						if !db.InboxRetryNeedsReconciliation(q) && s.inboxReviewedTask(ctx, q) == nil && output == "" && ctx.Err() == nil && (strings.Contains(strings.ToLower(failure), "tool permission") || strings.Contains(strings.ToLower(failure), "action outside the chat workflow") || strings.Contains(strings.ToLower(failure), "could not be validated") || strings.Contains(strings.ToLower(failure), "tool budget")) {
 							step("response_recovery", "A tool or validation issue occurred. Answering directly from conversation context with structured actions.")
-							directRecoveryTimeout := 120 * time.Second
-							if v := os.Getenv("INBOX_DIRECT_RECOVERY_TIMEOUT"); v != "" {
-								if d, err := time.ParseDuration(v); err == nil && d > 0 {
-									directRecoveryTimeout = d
-								}
-							}
-							directCtx, directCancel := context.WithTimeout(ctx, directRecoveryTimeout)
-							directCtx = context.WithValue(directCtx, inboxCoordinatorDirectKey{}, true)
+							// The recovery stage budget is applied inside
+							// executeInboxCLIWithSafety (inboxToolFreeContext), keyed on
+							// this turn context. Do not pre-wrap a deadline here: the
+							// wrapped context becomes the stage's parent, so a stage
+							// timeout is indistinguishable from turn death and the
+							// failure stays pinned instead of failing over to another
+							// brain (production room 1e3e6943: recovery killed at 117s
+							// with the backup route unused).
+							directCtx := context.WithValue(ctx, inboxCoordinatorDirectKey{}, true)
 							directCtx = context.WithValue(directCtx, inboxSchemaRetryKey{}, true)
 							turnCtx, contextErr := s.prepareInboxTurnContext(directCtx, q)
 							if contextErr == nil {
@@ -599,8 +600,6 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 									failure = recFailure
 								}
 							}
-							directCancel()
-
 						}
 						if snapshotReview {
 							if output != "" {
@@ -620,14 +619,10 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							if !snapshotReview {
 								if !db.InboxRetryNeedsReconciliation(q) && ctx.Err() == nil && inboxNeedsDelegationRepair(output) && s.inboxReviewedTask(ctx, q) == nil {
 									step("delegation_recovery", "The reply said work had started but carried no delegation action. Repairing it directly instead of asking you to resend the instruction.")
-									repairTimeout := 120 * time.Second
-									if v := os.Getenv("INBOX_DIRECT_RECOVERY_TIMEOUT"); v != "" {
-										if d, err := time.ParseDuration(v); err == nil && d > 0 {
-											repairTimeout = d
-										}
-									}
-									repairCtx, repairCancel := context.WithTimeout(ctx, repairTimeout)
-									repairCtx = context.WithValue(repairCtx, inboxCoordinatorDirectKey{}, true)
+									// Stage budget lives inside executeInboxCLIWithSafety;
+									// see the direct-recovery block above for why this
+									// context must not carry its own deadline.
+									repairCtx := context.WithValue(ctx, inboxCoordinatorDirectKey{}, true)
 									repairCtx = context.WithValue(repairCtx, inboxSchemaRetryKey{}, true)
 									repairInstruction := "\n\nDelegation-claim recovery: your previous reply said execution had already started, but it carried no delegation action, no task was stored, and the application rejected that claim instead of showing it. Answer the same owner message again with exactly one valid schema object. If the owner actually instructed or approved execution for this work in this conversation, return action kind \"delegation\" with a complete payload: title, description limited to the approved scope discussed, project_id or project_name, and authorization_message_id \"" + q.MessageID + "\". If the owner did not approve execution, remove the claim and answer normally with no action. Never claim work started unless a delegation action is present."
 									if label, selected := s.inboxSelectedPromptChoice(ctx, q); selected {
@@ -644,7 +639,6 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 											output = clean
 										}
 									}
-									repairCancel()
 								}
 								output = s.applyInboxReplyActions(ctx, q, output, step)
 							}

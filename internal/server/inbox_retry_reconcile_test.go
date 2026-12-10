@@ -90,20 +90,26 @@ done
 	}
 }
 
-func TestInboxDirectRetryDeadlineIsIndependentOfFormatRepair(t *testing.T) {
+// The single stage-budget mechanism (inboxToolFreeContext, applied inside
+// executeInboxCLIWithSafety) must never renew a parent deadline: a stage
+// budget only ever shortens the turn context it was handed.
+func TestToolFreeStageDeadlineNeverRenewsParentDeadline(t *testing.T) {
 	t.Setenv("INBOX_CLI_DIRECT_RECOVERY_TIMEOUT", "")
 	t.Setenv("INBOX_DIRECT_RECOVERY_TIMEOUT", "")
-	parent, stop := context.WithTimeout(context.Background(), 6*time.Minute)
+	direct := func(parent context.Context) context.Context {
+		return context.WithValue(parent, inboxCoordinatorDirectKey{}, true)
+	}
+	parent, stop := context.WithTimeout(direct(context.Background()), 6*time.Minute)
 	defer stop()
-	ctx, cancel := inboxDirectReplyContext(parent)
+	ctx, cancel := inboxToolFreeContext(parent)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	if left := time.Until(deadline); left < 124*time.Second || left > 125*time.Second {
 		t.Fatal("fresh retry inherited formatter deadline", left)
 	}
-	short, shortCancel := context.WithTimeout(parent, time.Second)
+	short, shortCancel := context.WithTimeout(direct(context.Background()), time.Second)
 	defer shortCancel()
-	bounded, boundedCancel := inboxDirectReplyContext(short)
+	bounded, boundedCancel := inboxToolFreeContext(short)
 	defer boundedCancel()
 	a, _ := short.Deadline()
 	b, _ := bounded.Deadline()

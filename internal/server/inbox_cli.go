@@ -40,10 +40,6 @@ func inboxDirectReplyBudget() time.Duration {
 	return 120 * time.Second
 }
 
-func inboxDirectReplyContext(parent context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(parent, inboxDirectReplyBudget()+5*time.Second)
-}
-
 // Evaluating a saved result is distinct from synthesizing a short chat reply.
 // Keep one bounded inference alive rather than repeatedly discarding an
 // unfinished review at the direct-recovery cap. The request deadline still wins.

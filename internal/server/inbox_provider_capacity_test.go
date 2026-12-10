@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/config"
 )
@@ -107,6 +108,55 @@ func TestToolFreeStageTimeoutBecomesCapacitySentinel(t *testing.T) {
 	}
 	if answerSafe {
 		t.Fatal("a mutating-turn timeout must not be marked replay-safe")
+	}
+}
+
+// A direct-recovery stage (the delegation/validation repair turn) that
+// exhausts only its own stage budget while the turn context lives must come
+// back as the capacity sentinel with retrySafe set, so the failover pool asks
+// another brain. Production room 1e3e6943: the lifecycle pre-wrapped the
+// recovery context with its own 120s deadline, so the stage's parent died
+// with the stage — no sentinel was emitted, retrySafe stayed false, and the
+// backup route was never used even though one was available. The lifecycle
+// now passes the plain turn context and lets the stage budget be applied
+// inside executeInboxCLIWithSafety; the contrast case pins why pre-wrapping
+// a caller deadline on the parent pins the failure instead.
+func TestDirectRecoveryStageTimeoutBecomesCapacitySentinel(t *testing.T) {
+	home, workspace, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	script := "#!/bin/sh\nsleep 60\n"
+	if err := os.WriteFile(filepath.Join(bin, "commandcode"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("INBOX_CLI_DIRECT_RECOVERY_TIMEOUT", "1s")
+	s := &Server{cfg: &config.Config{Environment: "staging"}}
+
+	// Fixed lifecycle shape: the direct keys ride on the turn context, and
+	// the stage budget (1s + 5s grace) is applied inside the turn.
+	recoveryCtx := context.WithValue(context.Background(), inboxCoordinatorDirectKey{}, true)
+	recoveryCtx = context.WithValue(recoveryCtx, inboxSchemaRetryKey{}, true)
+	recoverySafe := false
+	out, failure := s.executeInboxCLIWithSafety(recoveryCtx, "Coordinator", "commandcode", "PRIVATE_RECOVERY_CONTEXT", home, workspace, nil, &recoverySafe)
+	if out != "" || failure != inboxProviderCapacityWait {
+		t.Fatalf("direct-recovery stage timeout = (%q, %q), want the capacity sentinel", out, failure)
+	}
+	if !recoverySafe {
+		t.Fatal("a direct-recovery stage timeout must be proven replay-safe")
+	}
+
+	// Old lifecycle shape: a caller-side deadline as the stage parent makes
+	// the stage timeout indistinguishable from turn death, so the failure
+	// stays pinned and no other brain is asked.
+	parent, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	preWrappedCtx := context.WithValue(parent, inboxCoordinatorDirectKey{}, true)
+	preWrappedSafe := false
+	out, failure = s.executeInboxCLIWithSafety(preWrappedCtx, "Coordinator", "commandcode", "PRIVATE_RECOVERY_CONTEXT", home, workspace, nil, &preWrappedSafe)
+	if out != "" || !strings.HasPrefix(failure, "Provider timed out.") {
+		t.Fatalf("pre-wrapped stage timeout = (%q, %q), want the pinned provider timeout", out, failure)
+	}
+	if preWrappedSafe {
+		t.Fatal("a pre-wrapped stage timeout must not be marked replay-safe")
 	}
 }
 
