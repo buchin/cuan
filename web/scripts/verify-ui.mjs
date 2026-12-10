@@ -22,6 +22,7 @@ const COMPONENTS_BY_AREA = {
   ],
   inbox: [
     'web/src/features/inbox/InboxView.tsx',
+    'web/src/features/inbox/InboxActivity.tsx',
     'web/src/features/inbox/ComposerTasks.tsx',
     'web/src/features/inbox/InboxWorkPanel.tsx',
     'web/src/features/inbox/RoomCard.tsx',

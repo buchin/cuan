@@ -45,6 +45,10 @@ const extraContacts=[
 ]
 const contactsList=[contact,...extraContacts]
 const agents=[{id:'agent_cuan',name:'@cuan',status:'active',enabled:true,harness:'agy',provider:'agy',supports_vision:true}]
+// Completed reply paired to the chat-1 bubble through reply_id: its
+// brain_answered step must render inside that bubble's footer, left of the
+// time, and nowhere else (never on the outgoing source message).
+const answeredByFixtureRequest={request_id:'req-answered-footer',message_id:'source-answered-footer',reply_id:'chat-1',agent_id:'agent_cuan',state:'completed',created_at:now,started_at:now,finished_at:now,steps:[{seq:1,kind:'accepted',text:'Pesan diterima.',at:now},{seq:2,kind:'brain_answered',text:'Openrouter Free',at:now},{seq:3,kind:'finished',text:'Balasan siap.',at:now}]}
 const attempt={id:'attempt',task_id:'work',status:'running',agent_name:'agent_cuan',runner_id:'runner',attempt_number:2,created_at:now,started_at:now}
 const baseTask={id:'work',title:'Perbaiki tampilan website pelanggan dan periksa hasilnya pada desktop maupun ponsel sebelum menyatakan pekerjaan selesai',status:'doing',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,source_message_id:'source',repo_url:'https://github.com/example/site',created_at:now,updated_at:new Date(Date.parse(now)+1000).toISOString(),latest_attempt:attempt,latest_progress:'Memeriksa tampilan mobile setelah perbaikan.',instructions:'Perbaiki tampilan pada desktop dan mobile. Verifikasi hasil sebenarnya.',summary:'Laporan sebelumnya belum diterima.',dod_checklist:[{text:'Tampilan stabil pada mobile dan desktop',completed:false}]}
 const earlierTasks=[
@@ -467,7 +471,7 @@ try{
      const match=pathname.match(/\/conversations\/([^/]+)\/messages/)
      const reqId=match?match[1]:null
      const matchedContact=reqId?(contactsList.find(c=>c.id===reqId||c.conversation_id===reqId)||contact):contact
-     const activeRequests=reqId==='c-agent'?[{request_id:'req-typing-dots',message_id:'source',agent_id:'agent_cuan',state:'running',created_at:now,started_at:now,steps:[]}]:[]
+     const activeRequests=reqId==='c-agent'?[{request_id:'req-typing-dots',message_id:'source',agent_id:'agent_cuan',state:'running',created_at:now,started_at:now,steps:[]},answeredByFixtureRequest]:[]
      const convSnap=conversationSnapshotFor(reqId,activeRequests)
      data={messages:convSnap.messages,tasks:convSnap.tasks,contact:matchedContact,requests:convSnap.requests}
    }
@@ -579,7 +583,7 @@ try{
    else if(pathname.endsWith('/stream')||pathname.endsWith('/events')){
     const sseMatch=pathname.match(/\/conversations\/([^/]+)\//)
     const sseConvId=sseMatch?sseMatch[1]:null
-    const sseRequests=sseConvId==='c-agent'?[{request_id:'req-typing-dots',message_id:'source',agent_id:'agent_cuan',state:'running',created_at:now,started_at:now,steps:[]}]:[]
+    const sseRequests=sseConvId==='c-agent'?[{request_id:'req-typing-dots',message_id:'source',agent_id:'agent_cuan',state:'running',created_at:now,started_at:now,steps:[]},answeredByFixtureRequest]:[]
     const convSnap=conversationSnapshotFor(sseConvId,sseRequests)
     const snap={messages:convSnap.messages,tasks:convSnap.tasks,requests:convSnap.requests,system_notices:[{id:'system-notice-1',message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',created_at:now}]}
     return route.fulfill({status:200,contentType:'text/event-stream',body:`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`})
@@ -2131,6 +2135,40 @@ try{
   await page.evaluate(() => document.documentElement.classList.add('dark'))
   await page.waitForTimeout(100)
   await page.screenshot({ path: path.join(output, `typing-dots-${width}-dark.png`) })
+
+  // Completed reply attribution lives inside the reply bubble footer, on the
+  // same row as the time and to its left — paired through reply_id=chat-1,
+  // never as a separate line below the bubble or on the outgoing source.
+  await page.evaluate(() => document.documentElement.classList.remove('dark'))
+  const answeredRow=page.locator('[data-message-id="chat-1"]')
+  const answeredBubble=answeredRow.locator('.wa-message-bubble').first()
+  const answeredLabel=answeredBubble.locator('.wa-markdown-footer [data-testid="inbox-answered-by"]')
+  await answeredLabel.waitFor({state:'visible',timeout:setupTimeoutMs})
+  await answeredBubble.scrollIntoViewIfNeeded()
+  assert.equal(await page.locator('[data-testid="inbox-answered-by"]').count(),1,'Answered-by label must appear exactly once in the agent room')
+  const answeredText=(await answeredLabel.innerText()).trim()
+  assert.match(answeredText,/^(Dijawab oleh|Answered by) Openrouter Free$/, `Answered-by label must name the answering brain, got "${answeredText}"`)
+  assert.equal(await page.locator('[data-message-id="source"] [data-testid="inbox-answered-by"]').count(),0,'Outgoing source message must never carry the answered-by label')
+  const answeredBubbleBox=await answeredBubble.boundingBox()
+  const answeredLabelBox=await answeredLabel.boundingBox()
+  const answeredTimeBox=await answeredBubble.locator('.wa-message-meta time').boundingBox()
+  assert.ok(answeredBubbleBox&&answeredLabelBox&&answeredTimeBox,'Answered bubble, label and time must all be visible before capture')
+  assert.ok(
+    answeredLabelBox.x>=answeredBubbleBox.x-1&&answeredLabelBox.x+answeredLabelBox.width<=answeredBubbleBox.x+answeredBubbleBox.width+1&&answeredLabelBox.y>=answeredBubbleBox.y-1&&answeredLabelBox.y+answeredLabelBox.height<=answeredBubbleBox.y+answeredBubbleBox.height+1,
+    `Answered-by label must be inside the reply bubble at ${width}px (label=${JSON.stringify(answeredLabelBox)}, bubble=${JSON.stringify(answeredBubbleBox)})`,
+  )
+  assert.ok(answeredLabelBox.x+answeredLabelBox.width<=answeredTimeBox.x+1,`Answered-by label must sit left of the time at ${width}px (label=${JSON.stringify(answeredLabelBox)}, time=${JSON.stringify(answeredTimeBox)})`)
+  assert.ok(answeredLabelBox.y<answeredTimeBox.y+answeredTimeBox.height&&answeredTimeBox.y<answeredLabelBox.y+answeredLabelBox.height,`Answered-by label and time must share one footer row at ${width}px`)
+  const answeredLastParaBox=await answeredBubble.locator('.chat-markdown > p').last().boundingBox()
+  assert.ok(answeredLastParaBox&&answeredTimeBox.y>=answeredLastParaBox.y+answeredLastParaBox.height-1,`Footer time must not overlap the last answer paragraph at ${width}px (para=${JSON.stringify(answeredLastParaBox)}, time=${JSON.stringify(answeredTimeBox)})`)
+  assert.ok(answeredLabelBox.height<=48,`Answered-by label must stay one quiet line at ${width}px, got height=${answeredLabelBox.height}`)
+  await page.screenshot({path:path.join(output,`answered-by-footer-${width}.png`)})
+  await answeredLabel.click()
+  const answeredDrawer=page.locator('dialog[data-slide-drawer]')
+  await answeredDrawer.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.match(await answeredDrawer.getAttribute('aria-label')||'',/Detail respons|Response details/,'In-bubble answered-by label must open the response timeline')
+  await answeredDrawer.getByTestId('slide-drawer-close').click()
+  await answeredDrawer.waitFor({state:'hidden',timeout:setupTimeoutMs})
 
   // Verify message context menu UI, Edit message, Delete message, and non-owner restrictions
   await page.evaluate(() => document.documentElement.classList.remove('dark'))
