@@ -463,7 +463,12 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		// Autonomous review queueing for interrupted review/blocked tasks BEFORE generic continuation
 		// so interrupted VerificationIntent/LiveInspection attempts hit recoverSourceVerifier/recoverInspectionVerifier
 		// instead of being hijacked by ordinary startAuthorizedLaunch (when attemptCount < 3).
-		if (t.Status == task.TaskStatusReview || t.Status == task.TaskStatusBlocked) && detail.LatestAttempt != nil && (detail.LatestAttempt.Status == task.AttemptStatusInterrupted || task.ProgressStalledAttempt(detail.LatestAttempt)) {
+		// Provider-limited failures (usage limit / region / transport) are resumable
+		// infrastructure stops recorded as failed, not interrupted: without this
+		// branch no watchdog path ever retries them for delegation-lineage tasks
+		// (production: a recovered attempt died instantly on a usage limit and
+		// then parked blocked with no driver at all).
+		if (t.Status == task.TaskStatusReview || t.Status == task.TaskStatusBlocked) && detail.LatestAttempt != nil && (detail.LatestAttempt.Status == task.AttemptStatusInterrupted || task.ProgressStalledAttempt(detail.LatestAttempt) || providerLimitedInboxTaskCanResume(detail)) {
 			watchdogAlertMu.Lock()
 			cooldownUntil := watchdogTaskCooldown[detail.ID]
 			watchdogAlertMu.Unlock()
@@ -585,7 +590,9 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			log.Printf("[Watchdog AI Orchestrator] Autonomously launched continuation for blocked task %s (attempt %d/3, notice=%s): %s",
 				detail.ID, attemptCount+1, notice, latestAssessment.Revision)
 
+			launched := false
 			if launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(detail.ID, launchID)); err == nil && launch != nil && (launch.State == "queued" || launch.State == "claimed" || launch.State == "started") {
+				launched = true
 				watchdogAlertMu.Lock()
 				delete(watchdogTaskCooldown, detail.ID)
 				watchdogAlertMu.Unlock()
@@ -593,8 +600,17 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				watchdogAlertMu.Lock()
 				watchdogTaskCooldown[detail.ID] = time.Now().Add(5 * time.Minute)
 				watchdogAlertMu.Unlock()
+				// The launch did not start. Continuing here looped forever:
+				// every cycle re-attempted the same start behind the
+				// cooldown and the owner card below was never reached, so
+				// the task parked silently although a saved assessment and
+				// an actionable revision existed. Fall through so the card
+				// offers the owner one tap instead.
+				log.Printf("[Watchdog AI Orchestrator] Continuation launch did not start for task %s; falling through to owner card", detail.ID)
 			}
-			continue
+			if launched {
+				continue
+			}
 		}
 
 		// Autonomous native release handoff recovery:
