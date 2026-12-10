@@ -531,7 +531,11 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	// older messages are found even when they are no longer the room preview.
 	matchedMessages := map[string]db.ProjectMessage{}
 	if searchQuery != "" && s.projectStudioRepo != nil {
-		candidates, searchErr := s.projectStudioRepo.SearchMessagesByContent(r.Context(), searchQuery, 1000)
+		// Per-room candidates, not a global newest-first cap: a busy room with
+		// many newer matches must not starve an older matching room. A few
+		// candidates per room leave room to skip internal/transient newest
+		// matches below and still surface the room's visible match.
+		candidates, searchErr := s.projectStudioRepo.SearchMessagesByContent(r.Context(), searchQuery, 5)
 		if searchErr != nil {
 			respondJSONError(w, http.StatusServiceUnavailable, "Could not search conversation messages. Try again.")
 			return

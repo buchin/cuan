@@ -270,3 +270,99 @@ func TestContactListSearchFindsOlderMessageWithDoneStatusAndRelatedTask(t *testi
 		t.Fatalf("no-match search must honestly return zero hits: %+v", hits)
 	}
 }
+
+// A content-only match in an older done room must not disappear just because
+// more than 1000 newer messages in other rooms contain the same common term.
+// The per-room candidate bound keeps the older room discoverable.
+func TestContactListContentSearchFindsOlderRoomBeyondGlobalNewestCap(t *testing.T) {
+	s, _, call, _ := inboxFixture(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	const term = "gelombangdistribusi"
+	targetRoom := db.GenerateUUID()
+	resolvedAt := now.Add(30 * time.Second)
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+		ID: targetRoom, ProjectID: "default", Title: "Percakapan lama yang selesai",
+		Topic: "agent-topic:agent_lifecycle", ResolvedAt: &resolvedAt, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	needleMessageID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
+		ID: needleMessageID, RoomID: targetRoom, AuthorType: "user", AuthorID: "owner_1",
+		Content: "Selesaikan jalur " + term + " untuk rilis ini.", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 6; i++ {
+		at := now.Add(time.Duration(i) * time.Second)
+		if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
+			ID: db.GenerateUUID(), RoomID: targetRoom, AuthorType: "agent", AuthorID: "agent_lifecycle",
+			Content: "Pembaruan lanjutan tanpa kata kunci.", CreatedAt: at, UpdatedAt: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	taskID := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateTask(ctx, &db.ProjectTask{
+		ID: taskID, ProjectID: "default", RoomID: &targetRoom, Title: "Selesaikan jalur lama",
+		Status: "done", Priority: "normal", CreatedAt: now, UpdatedAt: now.Add(20 * time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fillerRoom := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+		ID: fillerRoom, ProjectID: "default", Title: "Ruang bising terbaru",
+		Topic: "agent-topic:agent_lifecycle", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 1100; i++ {
+		at := now.Add(time.Duration(i+60) * time.Second)
+		if err := s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{
+			ID: db.GenerateUUID(), RoomID: fillerRoom, AuthorType: "agent", AuthorID: "agent_lifecycle",
+			Content: "Pesan terbaru tentang " + term + ".", CreatedAt: at, UpdatedAt: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	get := func(path string) []ChatContact {
+		t.Helper()
+		w := call("GET", path, "")
+		if w.Code != 200 {
+			t.Fatalf("GET %s failed: %d %s", path, w.Code, w.Body.String())
+		}
+		var response struct {
+			Contacts []ChatContact `json:"contacts"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		return response.Contacts
+	}
+	findTarget := func(contacts []ChatContact) *ChatContact {
+		for i := range contacts {
+			if contacts[i].ConversationID == targetRoom {
+				return &contacts[i]
+			}
+		}
+		return nil
+	}
+
+	doneHits := get("/api/v1/chat/contacts?view=list&q=" + term + "&status=done")
+	hit := findTarget(doneHits)
+	if hit == nil {
+		t.Fatalf("older done room lost behind newer filler matches: %+v", doneHits)
+	}
+	if hit.WorkflowStatus != "done" || hit.SearchMessageID != needleMessageID || !strings.Contains(hit.SearchSnippet, term) {
+		t.Fatalf("older room hit lost status/snippet/message: %+v", hit)
+	}
+	if len(hit.RelatedTasks) != 1 || hit.RelatedTasks[0].ID != taskID || hit.RelatedTasks[0].Status != "done" || hit.RelatedTasks[0].SourceRoomID != targetRoom {
+		t.Fatalf("older room hit missing related task: %+v", hit.RelatedTasks)
+	}
+	if allHit := findTarget(get("/api/v1/chat/contacts?view=list&q=" + term + "&status=all")); allHit == nil {
+		t.Fatal("older room missing from status=all search")
+	}
+}

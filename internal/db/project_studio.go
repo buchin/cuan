@@ -357,7 +357,10 @@ type ProjectStudioRepository interface {
 	ListMessagesByRoomID(ctx context.Context, roomID string) ([]ProjectMessage, error)
 	ListAllMessages(ctx context.Context) (map[string][]ProjectMessage, error)
 	ListRecentMessages(ctx context.Context, limitPerRoom int) (map[string][]ProjectMessage, error)
-	SearchMessagesByContent(ctx context.Context, query string, limit int) ([]ProjectMessage, error)
+	// SearchMessagesByContent returns newest-first matches containing query,
+	// at most limitPerRoom matches per room (no global newest-first cap, so a
+	// busy room cannot starve an older matching room out of the results).
+	SearchMessagesByContent(ctx context.Context, query string, limitPerRoom int) ([]ProjectMessage, error)
 	UpdateMessage(ctx context.Context, msg *ProjectMessage) error
 	DeleteMessage(ctx context.Context, id string) error
 
@@ -851,22 +854,29 @@ func (r *SQLProjectStudioRepository) ListRecentMessages(ctx context.Context, lim
 }
 
 // SearchMessagesByContent returns newest-first messages whose content contains
-// the query (case-insensitive substring, no pattern interpretation), capped at limit.
-func (r *SQLProjectStudioRepository) SearchMessagesByContent(ctx context.Context, query string, limit int) ([]ProjectMessage, error) {
+// the query (case-insensitive substring, no pattern interpretation), capped at
+// limitPerRoom matches per room. The per-room cap replaces a global newest-first
+// LIMIT: with a global cap, more than `limit` newer matches in busy rooms would
+// silently hide every older matching room.
+func (r *SQLProjectStudioRepository) SearchMessagesByContent(ctx context.Context, query string, limitPerRoom int) ([]ProjectMessage, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return []ProjectMessage{}, nil
 	}
-	if limit <= 0 {
-		limit = 100
+	if limitPerRoom <= 0 {
+		limitPerRoom = 1
 	}
 	rows, err := r.db.QueryContext(ctx, `
 		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
-		FROM project_messages
-		WHERE strpos(lower(content), lower($1)) > 0
+		FROM (
+			SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at,
+				ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC, id DESC) AS room_rank
+			FROM project_messages
+			WHERE strpos(lower(content), lower($1)) > 0
+		) ranked
+		WHERE room_rank <= $2
 		ORDER BY created_at DESC, id DESC
-		LIMIT $2
-	`, query, limit)
+	`, query, limitPerRoom)
 	if err != nil {
 		return nil, fmt.Errorf("search project messages: %w", err)
 	}
@@ -1849,14 +1859,15 @@ func (m *MemoryProjectStudioRepository) ListRecentMessages(ctx context.Context, 
 	return result, nil
 }
 
-// SearchMessagesByContent returns newest-first messages containing the query.
-func (m *MemoryProjectStudioRepository) SearchMessagesByContent(ctx context.Context, query string, limit int) ([]ProjectMessage, error) {
+// SearchMessagesByContent returns newest-first messages containing the query,
+// capped at limitPerRoom matches per room (see the SQL implementation).
+func (m *MemoryProjectStudioRepository) SearchMessagesByContent(ctx context.Context, query string, limitPerRoom int) ([]ProjectMessage, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return []ProjectMessage{}, nil
 	}
-	if limit <= 0 {
-		limit = 100
+	if limitPerRoom <= 0 {
+		limitPerRoom = 1
 	}
 	needle := strings.ToLower(query)
 	m.mu.RLock()
@@ -1873,10 +1884,16 @@ func (m *MemoryProjectStudioRepository) SearchMessagesByContent(ctx context.Cont
 		}
 		return list[i].CreatedAt.After(list[j].CreatedAt)
 	})
-	if len(list) > limit {
-		list = list[:limit]
+	perRoom := make(map[string]int, len(list))
+	bounded := make([]ProjectMessage, 0, len(list))
+	for _, msg := range list {
+		if perRoom[msg.RoomID] >= limitPerRoom {
+			continue
+		}
+		perRoom[msg.RoomID]++
+		bounded = append(bounded, msg)
 	}
-	return list, nil
+	return bounded, nil
 }
 
 // UpdateMessage updates a message's content in memory.
