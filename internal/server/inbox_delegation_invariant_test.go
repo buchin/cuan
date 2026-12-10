@@ -123,6 +123,9 @@ func TestInboxDelegationPersistenceFailureDoesNotReportSuccess(t *testing.T) {
 	if !strings.Contains(out, "could not start the work") || !strings.Contains(out, "could not be saved") {
 		t.Fatalf("expected an actionable persistence failure, got %q", out)
 	}
+	if !strings.Contains(out, "fixture task storage offline") {
+		t.Fatalf("the real persistence cause must reach the owner, not be swallowed: %q", out)
+	}
 	if tasks, err := base.ListTasks(ctx, task.TaskFilter{}); err != nil || len(tasks) != 0 {
 		t.Fatalf("storage failure must not fabricate a task, got %d tasks err=%v", len(tasks), err)
 	}
@@ -211,6 +214,109 @@ func TestInboxSelectedPromptChoiceMatchesStoredChipLabel(t *testing.T) {
 	}
 }
 
+// PR #78 reproduction: the same delegation claim riding alongside another
+// action fence (here a prompt-choice card) must not slip past the invariant
+// just because the reply carries some other application action. No task is
+// stored for this turn (there is no cuan-delegate block), so the claim may
+// never reach the owner.
+func TestInboxDelegationClaimWithPromptChoiceDoesNotLeak(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Gas")
+
+	choices, _ := json.Marshal(InboxPromptChoices{
+		Question:   "Lanjut yang mana?",
+		Options:    []InboxPromptOption{{ID: "a", Label: "Opsi A"}},
+		AllowOther: true,
+	})
+	out := s.applyInboxDelegation(ctx, q, "Siap, ane lempar ke tim dev sekarang, task-nya langsung masuk antrean.\n```cuan-prompt\n"+string(choices)+"\n```")
+	if strings.Contains(out, "lempar") {
+		t.Fatalf("delegation claim without a stored task leaked beside a prompt-choice fence: %q", out)
+	}
+	if !strings.Contains(out, "could not start the work") {
+		t.Fatalf("expected an honest failure, got %q", out)
+	}
+	if tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: room}); err != nil || len(tasks) != 0 {
+		t.Fatalf("no task should exist after a rejected claim, got %d err=%v", len(tasks), err)
+	}
+}
+
+// PR #78 reproduction at the lifecycle dispatch boundary: a reply claiming
+// delegation while carrying a different action (project creation) was
+// dispatched to that action's handler and never reached the delegation
+// invariant at all, so the claim shipped next to the project's success line
+// with no task behind it.
+func TestInboxReplyActionsClaimWithProjectActionDoesNotLeak(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Gas")
+
+	out := s.applyInboxReplyActions(ctx, q, "Siap, ane lempar ke tim dev sekarang, task-nya langsung masuk antrean.\n```cuan-project\n{\"action\":\"create\",\"name\":\"Proyek Claim\"}\n```", nil)
+	if strings.Contains(out, "lempar") {
+		t.Fatalf("delegation claim without a stored task leaked through project dispatch: %q", out)
+	}
+	if !strings.Contains(out, "could not start the work") {
+		t.Fatalf("expected an honest failure, got %q", out)
+	}
+	if tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: room}); err != nil || len(tasks) != 0 {
+		t.Fatalf("no task should exist after a rejected claim, got %d err=%v", len(tasks), err)
+	}
+}
+
+// A delegation claim riding beside a *valid* cuan-delegate block and yet
+// another action fence must still be backed by a stored task: priority
+// dispatch must not let the other action's handler ship the claim while the
+// delegation instruction is silently dropped with zero tasks stored.
+func TestInboxReplyActionsDelegationClaimWithProjectPersistsTask(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Gas")
+
+	raw, _ := json.Marshal(validInvariantDelegation(q))
+	content := "Siap, ane lempar ke tim dev sekarang, task-nya langsung masuk antrean.\n```cuan-delegate\n" + string(raw) + "\n```\n```cuan-project\n{\"action\":\"create\",\"name\":\"Proyek Claim\"}\n```"
+	out := s.applyInboxReplyActions(ctx, q, content, nil)
+	if strings.Contains(out, "could not start the work") {
+		t.Fatalf("valid delegation beside a project action was rejected: %s", out)
+	}
+	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: room})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 {
+		t.Fatalf("delegating repair must store exactly one task, got %d (out=%q)", len(tasks), out)
+	}
+	if tasks[0].SourceMessageID != q.MessageID {
+		t.Fatalf("task must be bound to the owner approval, got %q", tasks[0].SourceMessageID)
+	}
+	if !strings.Contains(out, "/tasks/"+tasks[0].ID) {
+		t.Fatalf("claim may only ship naming the stored, openable task: %q", out)
+	}
+	if strings.Contains(out, "```cuan-") {
+		t.Fatalf("raw machine-action fence leaked to the owner: %q", out)
+	}
+}
+
+// The same delegate+other-action shape must fail honestly (with the real
+// persistence cause) when the task cannot be stored: the other action's
+// handler must not ship the delegation claim with zero tasks stored.
+func TestInboxReplyActionsDelegationClaimWithProjectPersistenceFailure(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Gas")
+
+	base := task.NewMemoryStore()
+	s.taskSvc = task.NewService(failingCreateTaskStore{Store: base}, nil)
+
+	raw, _ := json.Marshal(validInvariantDelegation(q))
+	content := "Siap, ane lempar ke tim dev sekarang, task-nya langsung masuk antrean.\n```cuan-delegate\n" + string(raw) + "\n```\n```cuan-project\n{\"action\":\"create\",\"name\":\"Proyek Claim\"}\n```"
+	out := s.applyInboxReplyActions(ctx, q, content, nil)
+	if strings.Contains(out, "lempar") {
+		t.Fatalf("delegation claim without a stored task leaked through project dispatch: %q", out)
+	}
+	if !strings.Contains(out, "could not start the work") || !strings.Contains(out, "fixture task storage offline") {
+		t.Fatalf("expected an honest failure carrying the real cause, got %q", out)
+	}
+	if tasks, err := base.ListTasks(ctx, task.TaskFilter{}); err != nil || len(tasks) != 0 {
+		t.Fatalf("storage failure must not fabricate a task, got %d tasks err=%v", len(tasks), err)
+	}
+}
+
 // A claim without any application action is exactly the shape the lifecycle
 // repair must intercept before the invariant turns it into a resend request.
 func TestInboxNeedsDelegationRepair(t *testing.T) {
@@ -220,6 +326,9 @@ func TestInboxNeedsDelegationRepair(t *testing.T) {
 	withAction := "Siap.\n```cuan-delegate\n{\"title\":\"x\"}\n```"
 	if inboxNeedsDelegationRepair(withAction) {
 		t.Fatal("reply carrying a delegation action must not need repair")
+	}
+	if !inboxNeedsDelegationRepair("Siap, ane lempar ke tim dev sekarang.\n```cuan-prompt\n{\"question\":\"x\"}\n```") {
+		t.Fatal("delegation claim beside another action fence must still need repair")
 	}
 	if inboxNeedsDelegationRepair("Section itu bisa dihapus karena logonya sudah ada di hero.") {
 		t.Fatal("ordinary discussion must not need repair")
