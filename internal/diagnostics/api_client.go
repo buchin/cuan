@@ -536,6 +536,13 @@ func (c *CuanClient) ListConversations(ctx context.Context, projectID string, li
 
 // ListConversationsPage returns a paginated list of inbox conversations with optional project filtering.
 func (c *CuanClient) ListConversationsPage(ctx context.Context, projectID string, limit, offset int) (*ConversationListPage, error) {
+	return c.ListConversationsPageWithSearch(ctx, projectID, "", "", limit, offset)
+}
+
+// ListConversationsPageWithSearch is ListConversationsPage with inbox search:
+// query matches room title, contact name/email, project, and message content;
+// status is a workflow tab filter (all, done, working, discussion).
+func (c *CuanClient) ListConversationsPageWithSearch(ctx context.Context, projectID, query, status string, limit, offset int) (*ConversationListPage, error) {
 	if limit <= 0 {
 		limit = 20
 	} else if limit > 100 {
@@ -545,10 +552,27 @@ func (c *CuanClient) ListConversationsPage(ctx context.Context, projectID string
 		offset = 0
 	}
 	projectID = strings.TrimSpace(projectID)
+	query = strings.TrimSpace(query)
+	status = strings.ToLower(strings.TrimSpace(status))
+	if status == "all" {
+		status = ""
+	}
 
-	endpoint := "/api/v1/chat/contacts"
+	params := url.Values{}
 	if projectID != "" {
-		endpoint += "?project_id=" + url.QueryEscape(projectID)
+		params.Set("project_id", projectID)
+	}
+	if query != "" {
+		params.Set("q", query)
+		params.Set("view", "list")
+	}
+	if status != "" {
+		params.Set("tab", status)
+		params.Set("view", "list")
+	}
+	endpoint := "/api/v1/chat/contacts"
+	if encoded := params.Encode(); encoded != "" {
+		endpoint += "?" + encoded
 	}
 
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
@@ -602,9 +626,11 @@ func (c *CuanClient) ListConversationsPage(ctx context.Context, projectID string
 			"has_messages":           contact["has_messages"],
 		}
 		for _, optKey := range []string{
-			"project_id", "type", "product", "actor_type", "actor_handle", "created_by_task_id",
+			"project_id", "project_name", "type", "product", "actor_type", "actor_handle", "created_by_task_id",
 			"message_count", "task_count", "active_tasks", "review_tasks", "queued_tasks",
 			"done_tasks", "failed_tasks", "canceled_tasks",
+			"name", "email", "last_message_at", "workflow_status",
+			"search_snippet", "search_message_id", "related_tasks",
 		} {
 			if val, exists := contact[optKey]; exists && val != nil && val != "" {
 				item[optKey] = val

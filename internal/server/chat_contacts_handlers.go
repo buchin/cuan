@@ -11,6 +11,7 @@ import (
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/task"
 )
 
 // defaultProjectID names the catch-all project. Rooms bound to it have no
@@ -51,44 +52,57 @@ func (s *Server) boundProjectName(ctx context.Context, projectID string) string 
 
 // ChatContact represents a contact in the direct messenger hub (agent or customer).
 type ChatContact struct {
-	ResolutionObservedAt time.Time  `json:"resolution_observed_at"`
-	Resolved             bool       `json:"resolved"`
-	ResolvedAt           *time.Time `json:"resolved_at,omitempty"`
-	HasFollowupActivity  bool       `json:"has_followup_activity,omitempty"`
-	OnlySystemNotices    bool       `json:"only_system_notices,omitempty"`
-	ContactID            string     `json:"contact_id,omitempty"`
-	ProjectID            string     `json:"project_id,omitempty"`
-	ProjectName          string     `json:"project_name,omitempty"`
-	AgentID              string     `json:"agent_id,omitempty"`
-	AgentName            string     `json:"agent_name,omitempty"`
-	ID                   string     `json:"id"`
-	Type                 string     `json:"type"` // "agent" or "customer"
-	Name                 string     `json:"name"`
-	Email                string     `json:"email,omitempty"`
-	Avatar               string     `json:"avatar"`
-	Status               string     `json:"status"` // "online", "idle", "offline"
-	Product              string     `json:"product,omitempty"`
-	GuestUUID            string     `json:"guest_uuid,omitempty"`
-	ConversationID       string     `json:"conversation_id"`
-	ActorType            string     `json:"actor_type,omitempty"`
-	ActorHandle          string     `json:"actor_handle,omitempty"`
-	CreatedByTaskID      string     `json:"created_by_task_id,omitempty"`
-	UnreadCount          int        `json:"unread_count"`
-	LastMessage          string     `json:"last_message,omitempty"`
-	LastMessageAt        time.Time  `json:"last_message_at,omitempty"`
-	UpdatedAt            time.Time  `json:"updated_at"`
-	HasMessages          bool       `json:"has_messages"`
-	MessageCount         int        `json:"message_count"`
-	IsOnline             bool       `json:"is_online"`
-	CurrentURL           string     `json:"current_url,omitempty"`
-	PageTitle            string     `json:"page_title,omitempty"`
-	TaskCount            int        `json:"task_count"`
-	ActiveTasks          int        `json:"active_tasks"`
-	ReviewTasks          int        `json:"review_tasks"`
-	QueuedTasks          int        `json:"queued_tasks"`
-	DoneTasks            int        `json:"done_tasks"`
-	FailedTasks          int        `json:"failed_tasks"`
-	CanceledTasks        int        `json:"canceled_tasks"`
+	ResolutionObservedAt time.Time            `json:"resolution_observed_at"`
+	Resolved             bool                 `json:"resolved"`
+	ResolvedAt           *time.Time           `json:"resolved_at,omitempty"`
+	HasFollowupActivity  bool                 `json:"has_followup_activity,omitempty"`
+	OnlySystemNotices    bool                 `json:"only_system_notices,omitempty"`
+	ContactID            string               `json:"contact_id,omitempty"`
+	ProjectID            string               `json:"project_id,omitempty"`
+	ProjectName          string               `json:"project_name,omitempty"`
+	AgentID              string               `json:"agent_id,omitempty"`
+	AgentName            string               `json:"agent_name,omitempty"`
+	ID                   string               `json:"id"`
+	Type                 string               `json:"type"` // "agent" or "customer"
+	Name                 string               `json:"name"`
+	Email                string               `json:"email,omitempty"`
+	Avatar               string               `json:"avatar"`
+	Status               string               `json:"status"` // "online", "idle", "offline"
+	Product              string               `json:"product,omitempty"`
+	GuestUUID            string               `json:"guest_uuid,omitempty"`
+	ConversationID       string               `json:"conversation_id"`
+	ActorType            string               `json:"actor_type,omitempty"`
+	ActorHandle          string               `json:"actor_handle,omitempty"`
+	CreatedByTaskID      string               `json:"created_by_task_id,omitempty"`
+	WorkflowStatus       string               `json:"workflow_status,omitempty"`
+	SearchSnippet        string               `json:"search_snippet,omitempty"`
+	SearchMessageID      string               `json:"search_message_id,omitempty"`
+	RelatedTasks         []ContactRelatedTask `json:"related_tasks,omitempty"`
+	UnreadCount          int                  `json:"unread_count"`
+	LastMessage          string               `json:"last_message,omitempty"`
+	LastMessageAt        time.Time            `json:"last_message_at,omitempty"`
+	UpdatedAt            time.Time            `json:"updated_at"`
+	HasMessages          bool                 `json:"has_messages"`
+	MessageCount         int                  `json:"message_count"`
+	IsOnline             bool                 `json:"is_online"`
+	CurrentURL           string               `json:"current_url,omitempty"`
+	PageTitle            string               `json:"page_title,omitempty"`
+	TaskCount            int                  `json:"task_count"`
+	ActiveTasks          int                  `json:"active_tasks"`
+	ReviewTasks          int                  `json:"review_tasks"`
+	QueuedTasks          int                  `json:"queued_tasks"`
+	DoneTasks            int                  `json:"done_tasks"`
+	FailedTasks          int                  `json:"failed_tasks"`
+	CanceledTasks        int                  `json:"canceled_tasks"`
+}
+
+// ContactRelatedTask is a compact task reference attached to search results.
+type ContactRelatedTask struct {
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Status       string `json:"status"`
+	SourceRoomID string `json:"source_room_id,omitempty"`
+	ProjectID    string `json:"project_id,omitempty"`
 }
 
 // ============================================================================
@@ -101,6 +115,9 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 
 	typeFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("type")))
 	searchQuery := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	if searchQuery == "" {
+		searchQuery = strings.ToLower(strings.TrimSpace(r.URL.Query().Get("query")))
+	}
 
 	preferences := itemPreferences{}
 	if s.authSvc != nil {
@@ -509,14 +526,46 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 			}
 		}
 	}
-	// Filter by search query if specified
+	// Filter by search query if specified. Title/contact/product matches use the
+	// contact fields; message-content matches use a dedicated content search so
+	// older messages are found even when they are no longer the room preview.
+	matchedMessages := map[string]db.ProjectMessage{}
+	if searchQuery != "" && s.projectStudioRepo != nil {
+		// Per-room candidates, not a global newest-first cap: a busy room with
+		// many newer matches must not starve an older matching room. Storage
+		// already excludes internal/transient matches before applying this
+		// bound, so hidden messages cannot crowd out a room's visible match;
+		// the skip below stays as a defensive second line.
+		candidates, searchErr := s.projectStudioRepo.SearchMessagesByContent(r.Context(), searchQuery, 5)
+		if searchErr != nil {
+			respondJSONError(w, http.StatusServiceUnavailable, "Could not search conversation messages. Try again.")
+			return
+		}
+		for _, m := range candidates {
+			if internalInboxReviewInput(m) || isTransientSystemUpdateNotice(m) {
+				continue
+			}
+			if _, ok := matchedMessages[m.RoomID]; !ok {
+				matchedMessages[m.RoomID] = m
+			}
+		}
+	}
 	if searchQuery != "" {
 		filtered := make([]ChatContact, 0)
 		for _, c := range contacts {
-			if strings.Contains(strings.ToLower(c.Name+" "+c.AgentName+" "+c.Email), searchQuery) ||
+			roomTitle := roomsByID[c.ConversationID].Title
+			_, contentMatch := matchedMessages[c.ConversationID]
+			if contentMatch ||
+				strings.Contains(strings.ToLower(c.Name+" "+roomTitle+" "+c.AgentName+" "+c.Email+" "+c.ActorHandle), searchQuery) ||
 				strings.Contains(strings.ToLower(c.ProjectName), searchQuery) ||
 				strings.Contains(strings.ToLower(c.LastMessage), searchQuery) ||
 				strings.Contains(strings.ToLower(c.Product), searchQuery) {
+				if m, ok := matchedMessages[c.ConversationID]; ok {
+					c.SearchSnippet = memorySnippet(m.Content, searchQuery)
+					c.SearchMessageID = m.ID
+				} else {
+					c.SearchSnippet = memorySnippet(c.LastMessage, searchQuery)
+				}
 				filtered = append(filtered, c)
 			}
 		}
@@ -592,6 +641,12 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	// Tab classification + filtering (mirrors web conversationWorkflowTab, minus the
 	// release-substage override which is frontend-cached and not available here).
 	tabFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tab")))
+	if tabFilter == "" {
+		tabFilter = strings.ToLower(strings.TrimSpace(r.URL.Query().Get("status")))
+	}
+	if tabFilter == "all" {
+		tabFilter = ""
+	}
 	classifyTab := func(c ChatContact) string {
 		if c.Resolved {
 			return "done"
@@ -619,8 +674,9 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	// Counts per workflow tab in a single pass so the UI can badge tabs without
 	// issuing one request per tab.
 	tabCounts := map[string]int{"discussion": 0, "working": 0, "done": 0, "all": len(contacts)}
-	for _, c := range contacts {
-		tabCounts[classifyTab(c)]++
+	for i := range contacts {
+		contacts[i].WorkflowStatus = classifyTab(contacts[i])
+		tabCounts[contacts[i].WorkflowStatus]++
 	}
 
 	filtered := contacts
@@ -667,6 +723,43 @@ func (s *Server) handleInternalListContacts(w http.ResponseWriter, r *http.Reque
 	}
 
 	contacts = filtered
+
+	// Search consumers need the tasks behind a hit without a second round trip.
+	// Attach them only to the returned page and only for search requests, so the
+	// ordinary inbox list payload stays lean.
+	if searchQuery != "" {
+		for i := range contacts {
+			roomID := contacts[i].ConversationID
+			seen := map[string]bool{}
+			related := []ContactRelatedTask{}
+			addRelated := func(id, title, status, projectID string) {
+				if id == "" || seen[id] || len(related) >= 10 {
+					return
+				}
+				seen[id] = true
+				related = append(related, ContactRelatedTask{ID: id, Title: title, Status: status, SourceRoomID: roomID, ProjectID: projectID})
+			}
+			if s.taskSvc != nil {
+				if items, err := s.taskSvc.ListTasks(r.Context(), task.TaskFilter{SourceRoomID: roomID}); err == nil {
+					for _, item := range items {
+						if item != nil {
+							addRelated(item.ID, item.Title, string(item.Status), item.ProjectID)
+						}
+					}
+				}
+			}
+			if s.projectStudioRepo != nil {
+				if legacy, err := s.projectStudioRepo.ListTasksByRoomID(r.Context(), roomID); err == nil {
+					for _, t := range legacy {
+						addRelated(t.ID, t.Title, t.Status, t.ProjectID)
+					}
+				}
+			}
+			if len(related) > 0 {
+				contacts[i].RelatedTasks = related
+			}
+		}
+	}
 
 	// UI consumers need one representation, not a duplicate compatibility alias.
 	// Keep the legacy envelope for existing CLI/integration consumers.

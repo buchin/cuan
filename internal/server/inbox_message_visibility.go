@@ -7,28 +7,11 @@ import (
 )
 
 // Coordinator inputs are jobs, not messages addressed to the person reading
-// Inbox. Actual system status updates and agent replies remain visible.
+// Inbox. Actual system status updates and agent replies remain visible. The
+// classification lives in the db package so content search can apply it in
+// storage (SQL and memory) before any per-room candidate bound.
 func internalInboxReviewInput(m db.ProjectMessage) bool {
-	if m.AuthorType == "system" && m.AuthorID == "cuan_work_review" {
-		return true
-	}
-	content := strings.TrimSpace(m.Content)
-	if strings.HasPrefix(content, "I’m checking the latest work update") ||
-		strings.HasPrefix(content, "I'm checking the latest work update") ||
-		strings.HasPrefix(content, "Review the result for [") ||
-		strings.HasPrefix(content, "This update is no longer current") {
-		return true
-	}
-	if m.AuthorType == "agent" && !strings.Contains(content, "```cuan-approval") {
-		if strings.HasPrefix(content, "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.") ||
-			strings.HasPrefix(content, publicationGapUncontained) ||
-			strings.HasPrefix(content, "Keputusan review belum tersimpan. Status dan hasil pekerjaan belum diubah.") ||
-			strings.HasPrefix(content, "Files from this work session") ||
-			strings.Contains(content, "\n{\"text\":\"Files from this work session\"") {
-			return true
-		}
-	}
-	return false
+	return db.IsInternalInboxReviewInput(m)
 }
 
 // isSystemLifecycleNotice identifies internal system status and lifecycle event messages
@@ -71,14 +54,7 @@ func hasOnlySystemLifecycleNotices(messages []db.ProjectMessage) bool {
 // isTransientSystemUpdateNotice identifies system update / auto-resume notices
 // that belong in transient UI toasts rather than persisted conversation bubbles.
 func isTransientSystemUpdateNotice(m db.ProjectMessage) bool {
-	if m.AuthorType != "system" {
-		return false
-	}
-	content := strings.TrimSpace(m.Content)
-	return strings.HasPrefix(content, "Sistem baru saja diperbarui.") ||
-		strings.HasPrefix(content, "Penyimpanan server sempat penuh.") ||
-		strings.HasPrefix(content, "Kapasitas AI sedang disesuaikan.") ||
-		strings.HasPrefix(content, "Pekerjaan sebelumnya sempat terhenti.")
+	return db.IsTransientSystemUpdateNotice(m)
 }
 
 func visibleInboxMessages(messages []db.ProjectMessage) []db.ProjectMessage {

@@ -138,6 +138,64 @@ func TestInboxChatMCP_AuthenticatedCallsAndRoomTaskInspection(t *testing.T) {
 	}
 }
 
+func TestInboxChatMCP_SearchForwardsQueryAndStatusWithoutRoomID(t *testing.T) {
+	var forwarded []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer scoped-chat-token" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/api/v1/chat/contacts" {
+			http.NotFound(w, r)
+			return
+		}
+		q := r.URL.Query()
+		forwarded = append(forwarded, q.Get("q")+"|"+q.Get("tab")+"|"+q.Get("view"))
+		w.Header().Set("Content-Type", "application/json")
+		if q.Get("q") == "Tebar MCP" && q.Get("tab") == "done" {
+			_, _ = w.Write([]byte(`{"contacts":[{"conversation_id":"room-tebar","name":"Tebar MCP distribution","project_id":"proj_1","workflow_status":"done","search_snippet":"Selesaikan integrasi Tebar MCP","search_message_id":"msg-old-1","resolved":true,"done_tasks":1,"task_count":1,"related_tasks":[{"id":"task-tebar","title":"Integrasikan Tebar MCP","status":"done","source_room_id":"room-tebar","project_id":"proj_1"}]}],"total":1}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"contacts":[],"total":0}`))
+	}))
+	defer srv.Close()
+
+	sessionPath := filepath.Join(t.TempDir(), "session.json")
+	raw, _ := json.Marshal(InboxChatSession{
+		OwnerID: "owner_1", RoomID: "room-current", RequestID: "req_1",
+		APIURL: srv.URL, AuthToken: "scoped-chat-token", ObservedAt: time.Now().UTC(),
+	})
+	if err := os.WriteFile(sessionPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	requests := strings.Join([]string{
+		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"query":"Tebar MCP","status":"done","limit":10}}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"query":"tidak ada hasil","status":"done","limit":10}}}`,
+	}, "\n") + "\n"
+
+	var out, errOut bytes.Buffer
+	if code := RunInboxChatMCP(sessionPath, strings.NewReader(requests), &out, &errOut); code != 0 {
+		t.Fatalf("RunInboxChatMCP failed (%d): %s", code, errOut.String())
+	}
+	if len(forwarded) != 2 || forwarded[0] != "Tebar MCP|done|list" || forwarded[1] != "tidak ada hasil|done|list" {
+		t.Fatalf("query/status were not forwarded to the contacts endpoint: %v", forwarded)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 responses, got: %s", out.String())
+	}
+	for _, want := range []string{"room-tebar", "Tebar MCP distribution", "workflow_status", "done", "Selesaikan integrasi Tebar MCP", "msg-old-1", "task-tebar", "Integrasikan Tebar MCP"} {
+		if strings.Contains(lines[0], `"isError":true`) || !strings.Contains(lines[0], want) {
+			t.Fatalf("search response missing %q (no room ID was supplied): %s", want, lines[0])
+		}
+	}
+	// A no-match search is an honest empty result, not an error or a room-ID request.
+	if strings.Contains(lines[1], `"isError":true`) || !strings.Contains(lines[1], `conversations\": []`) {
+		t.Fatalf("expected honest empty search result, got: %s", lines[1])
+	}
+}
+
 func TestInboxChatMCP_RejectsExpiredOrInvalidSessionAndCrossWorkspaceEscape(t *testing.T) {
 	dir := t.TempDir()
 	expiredPath := filepath.Join(dir, "expired.json")
@@ -383,13 +441,15 @@ func TestInboxChatMCP_IsolationRejectsBoundTaskSessionAndPublicWeb(t *testing.T)
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_tasks","arguments":{"limit":10}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_task","arguments":{"task_id":"foreign-owner-task"}}}`,
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_task","arguments":{"task_id":"task-ext-1"}}}`,
+		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"query":"QA Room","status":"discussion"}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_inbox_conversations","arguments":{"query":"owner-room-secret","status":"all"}}}`,
 	}, "\n") + "\n"
 	if code := RunMCP(strings.NewReader(reqs), &out, &errOut); code != 0 {
 		t.Fatalf("RunMCP failed (%d): %s", code, errOut.String())
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 5 {
-		t.Fatalf("expected 5 lines, got %d: %s", len(lines), out.String())
+	if len(lines) != 7 {
+		t.Fatalf("expected 7 lines, got %d: %s", len(lines), out.String())
 	}
 	// list_inbox_conversations only returns isolated test room
 	if strings.Contains(lines[0], `"isError":true`) || !strings.Contains(lines[0], "iso-room-1") {
@@ -410,6 +470,13 @@ func TestInboxChatMCP_IsolationRejectsBoundTaskSessionAndPublicWeb(t *testing.T)
 	// get_task on own bound task delegates to get_current_task capability
 	if strings.Contains(lines[4], `"isError":true`) || !strings.Contains(lines[4], "task-ext-1") {
 		t.Fatalf("expected own bound get_task to succeed via task capability, got: %s", lines[4])
+	}
+	// Search inside a bound task session only filters its isolated rooms.
+	if strings.Contains(lines[5], `"isError":true`) || !strings.Contains(lines[5], "iso-room-1") || !strings.Contains(lines[5], "discussion") {
+		t.Fatalf("expected isolated-room search hit with workflow status, got: %s", lines[5])
+	}
+	if strings.Contains(lines[6], `"isError":true`) || strings.Contains(lines[6], "iso-room-1") || !strings.Contains(lines[6], `conversations\": []`) {
+		t.Fatalf("expected honest empty isolated search for an Owner-room query, got: %s", lines[6])
 	}
 	if ownerRequests != 0 || dbConnects != 0 {
 		t.Fatalf("bound task session leaked to Owner API (%d) or host DB (%d)", ownerRequests, dbConnects)

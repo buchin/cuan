@@ -357,6 +357,13 @@ type ProjectStudioRepository interface {
 	ListMessagesByRoomID(ctx context.Context, roomID string) ([]ProjectMessage, error)
 	ListAllMessages(ctx context.Context) (map[string][]ProjectMessage, error)
 	ListRecentMessages(ctx context.Context, limitPerRoom int) (map[string][]ProjectMessage, error)
+	// SearchMessagesByContent returns newest-first visible matches containing
+	// query, at most limitPerRoom matches per room (no global newest-first
+	// cap, so a busy room cannot starve an older matching room out of the
+	// results). Internal review inputs and transient system notices are
+	// excluded before the per-room bound, so hidden matches cannot crowd
+	// out a room's older visible match.
+	SearchMessagesByContent(ctx context.Context, query string, limitPerRoom int) ([]ProjectMessage, error)
 	UpdateMessage(ctx context.Context, msg *ProjectMessage) error
 	DeleteMessage(ctx context.Context, id string) error
 
@@ -845,6 +852,58 @@ func (r *SQLProjectStudioRepository) ListRecentMessages(ctx context.Context, lim
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate project messages: %w", err)
+	}
+	return list, nil
+}
+
+// SearchMessagesByContent returns newest-first visible messages whose content
+// contains the query (case-insensitive substring, no pattern interpretation),
+// capped at limitPerRoom matches per room. The per-room cap replaces a global
+// newest-first LIMIT: with a global cap, more than `limit` newer matches in
+// busy rooms would silently hide every older matching room. Hidden messages
+// (internal review inputs and transient system notices) are excluded in the
+// same WHERE clause, before ROW_NUMBER ranks the visible matches, so they
+// never consume the per-room bound.
+func (r *SQLProjectStudioRepository) SearchMessagesByContent(ctx context.Context, query string, limitPerRoom int) ([]ProjectMessage, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []ProjectMessage{}, nil
+	}
+	if limitPerRoom <= 0 {
+		limitPerRoom = 1
+	}
+	visibleCondition, visibleArgs := visibleInboxSearchCondition(2)
+	limitParam := 2 + len(visibleArgs)
+	args := make([]interface{}, 0, len(visibleArgs)+2)
+	args = append(args, query)
+	args = append(args, visibleArgs...)
+	args = append(args, limitPerRoom)
+	searchQuery := `
+		SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at
+		FROM (
+			SELECT id, room_id, author_type, author_id, author_name, actor_type, actor_handle, source_task_id, content, reply_to_id, created_at, updated_at,
+				ROW_NUMBER() OVER (PARTITION BY room_id ORDER BY created_at DESC, id DESC) AS room_rank
+			FROM project_messages
+			WHERE strpos(lower(content), lower($1)) > 0 AND ` + visibleCondition + `
+		) ranked
+		WHERE room_rank <= $` + fmt.Sprintf("%d", limitParam) + `
+		ORDER BY created_at DESC, id DESC
+	`
+	rows, err := r.db.QueryContext(ctx, searchQuery, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search project messages: %w", err)
+	}
+	defer rows.Close()
+	list := []ProjectMessage{}
+	for rows.Next() {
+		var msg ProjectMessage
+		if err := rows.Scan(&msg.ID, &msg.RoomID, &msg.AuthorType, &msg.AuthorID, &msg.AuthorName, &msg.ActorType, &msg.ActorHandle, &msg.SourceTaskID, &msg.Content, &msg.ReplyToID, &msg.CreatedAt, &msg.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan searched project message: %w", err)
+		}
+		list = append(list, msg)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate searched project messages: %w", err)
 	}
 	return list, nil
 }
@@ -1811,6 +1870,47 @@ func (m *MemoryProjectStudioRepository) ListRecentMessages(ctx context.Context, 
 		}
 	}
 	return result, nil
+}
+
+// SearchMessagesByContent returns newest-first visible messages containing
+// the query, capped at limitPerRoom matches per room (see the SQL
+// implementation). Hidden messages are excluded before the bound is applied.
+func (m *MemoryProjectStudioRepository) SearchMessagesByContent(ctx context.Context, query string, limitPerRoom int) ([]ProjectMessage, error) {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return []ProjectMessage{}, nil
+	}
+	if limitPerRoom <= 0 {
+		limitPerRoom = 1
+	}
+	needle := strings.ToLower(query)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	list := []ProjectMessage{}
+	for _, msg := range m.messages {
+		if IsHiddenFromInboxSearch(*msg) {
+			continue
+		}
+		if strings.Contains(strings.ToLower(msg.Content), needle) {
+			list = append(list, *cloneMessage(msg))
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].CreatedAt.Equal(list[j].CreatedAt) {
+			return list[i].ID > list[j].ID
+		}
+		return list[i].CreatedAt.After(list[j].CreatedAt)
+	})
+	perRoom := make(map[string]int, len(list))
+	bounded := make([]ProjectMessage, 0, len(list))
+	for _, msg := range list {
+		if perRoom[msg.RoomID] >= limitPerRoom {
+			continue
+		}
+		perRoom[msg.RoomID]++
+		bounded = append(bounded, msg)
+	}
+	return bounded, nil
 }
 
 // UpdateMessage updates a message's content in memory.

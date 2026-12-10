@@ -163,16 +163,23 @@ func createTaskSessionConversation(ctx context.Context, agentID, projectID, titl
 }
 
 func listTaskSessionConversations(ctx context.Context, projectID string, limit int) (any, error) {
+	return listTaskSessionConversationsWithSearch(ctx, projectID, "", "", limit, 0)
+}
+
+// listTaskSessionConversationsWithSearch lists only the bound task's isolated
+// test rooms (via its capability endpoint) and applies the same query/status
+// filters to that isolated list. It never contacts the Owner API or host DB.
+func listTaskSessionConversationsWithSearch(ctx context.Context, projectID, query, status string, limit, offset int) (any, error) {
 	capData, err := loadTaskSessionCapability()
 	if err != nil {
 		return nil, err
 	}
-	status, raw, err := doTaskSessionChatRequest(ctx, capData, http.MethodGet, "/conversations", nil)
+	httpStatus, raw, err := doTaskSessionChatRequest(ctx, capData, http.MethodGet, "/conversations", nil)
 	if err != nil {
 		return nil, fmt.Errorf("list isolated test conversations: %w", err)
 	}
-	if status < 200 || status >= 300 {
-		return nil, fmt.Errorf("list isolated test conversations failed (status %d): %s", status, strings.TrimSpace(string(raw)))
+	if httpStatus < 200 || httpStatus >= 300 {
+		return nil, fmt.Errorf("list isolated test conversations failed (status %d): %s", httpStatus, strings.TrimSpace(string(raw)))
 	}
 	var data struct {
 		Contacts []map[string]any `json:"contacts"`
@@ -183,10 +190,28 @@ func listTaskSessionConversations(ctx context.Context, projectID string, limit i
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	var convs []map[string]any
+	if offset < 0 {
+		offset = 0
+	}
+	needle := strings.ToLower(strings.TrimSpace(query))
+	filtered := []map[string]any{}
 	for _, contact := range data.Contacts {
 		convID, _ := contact["conversation_id"].(string)
-		convs = append(convs, map[string]any{
+		title, _ := contact["name"].(string)
+		lastMessage, _ := contact["last_message"].(string)
+		if needle != "" && !strings.Contains(strings.ToLower(title+" "+lastMessage), needle) {
+			continue
+		}
+		workflow := "discussion"
+		if resolved, _ := contact["resolved"].(bool); resolved {
+			workflow = "done"
+		} else if active, _ := contact["active_tasks"].(float64); active > 0 {
+			workflow = "working"
+		}
+		if status != "" && status != "all" && workflow != status {
+			continue
+		}
+		item := map[string]any{
 			"id":                 convID,
 			"conversation_id":    convID,
 			"title":              contact["name"],
@@ -196,15 +221,38 @@ func listTaskSessionConversations(ctx context.Context, projectID string, limit i
 			"created_by_task_id": contact["created_by_task_id"],
 			"last_message":       contact["last_message"],
 			"updated_at":         contact["updated_at"],
-		})
-		if len(convs) >= limit {
-			break
+			"workflow_status":    workflow,
+			"resolved":           contact["resolved"],
+			"task_count":         contact["task_count"],
+			"active_tasks":       contact["active_tasks"],
+			"done_tasks":         contact["done_tasks"],
 		}
+		if needle != "" {
+			item["search_snippet"] = lastMessage
+		}
+		filtered = append(filtered, item)
 	}
-	if convs == nil {
-		convs = []map[string]any{}
+	totalCount := len(filtered)
+	page := []map[string]any{}
+	if offset < totalCount {
+		end := offset + limit
+		if end > totalCount {
+			end = totalCount
+		}
+		page = filtered[offset:end]
 	}
-	return map[string]any{"conversations": convs, "total": len(convs)}, nil
+	res := map[string]any{
+		"conversations": page,
+		"total":         len(page),
+		"total_count":   totalCount,
+		"limit":         limit,
+		"offset":        offset,
+		"has_more":      offset+len(page) < totalCount,
+	}
+	if res["has_more"].(bool) {
+		res["next_offset"] = offset + len(page)
+	}
+	return res, nil
 }
 
 func getTaskSessionMessages(ctx context.Context, roomID string, limit int) (any, error) {

@@ -1,16 +1,22 @@
 package server
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/buchin/cuan/internal/db"
+)
 
 // The two publication-gap findings are part of the saved review contract: they
 // are persisted inside reviewAssessmentRecord and later read back to decide
 // whether a verified result may still be auto-applied. They were duplicated as
 // string literals in three files, so a wording change in one place silently
-// disabled recovery in another. One definition, one predicate.
+// disabled recovery in another. One definition, one predicate. The
+// uncontained wording is defined once in the db package because the storage
+// layer's inbox search must recognise the same hidden notice.
 const (
 	// The result commit exists but is not contained in the observed live
 	// release. Its work is real; only publication is unfinished.
-	publicationGapUncontained = "Rilis hasil yang diperiksa belum tuntas."
+	publicationGapUncontained = db.PublicationGapUncontained
 	// No live release could be observed to contain the result commit at all.
 	publicationGapIncomplete = "Bukti rilis hasil pekerjaan belum lengkap."
 )

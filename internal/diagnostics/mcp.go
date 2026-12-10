@@ -427,13 +427,22 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "list_inbox_conversations",
-		Description: "List customer chat conversations and project rooms in Cuan Inbox, including room ID, project ID, title, topic, task counts (done/failed/active), and pagination metadata.",
+		Description: "List or search customer chat conversations and project rooms in Cuan Inbox. Use query to find rooms by title, contact name/email, project, or message content (including older messages), and status to filter by workflow (done/working/discussion/all). Returns room ID, title/contact, workflow status, timestamps, matching snippet (search_snippet), related tasks, task counts, and pagination metadata. An empty result honestly means no matching conversation; do not ask the user for a room ID/link as a substitute for searching.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"project_id": map[string]any{
 					"type":        "string",
 					"description": "Optional project ID or name filter",
+				},
+				"query": map[string]any{
+					"type":        "string",
+					"description": "Optional search text matched against room title/subject, contact name/email, project name, and message content",
+				},
+				"status": map[string]any{
+					"type":        "string",
+					"enum":        []string{"all", "done", "working", "discussion"},
+					"description": "Optional workflow status filter (default: all). done includes resolved rooms and rooms whose tasks are all done/canceled with no follow-up activity.",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
@@ -1330,6 +1339,17 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			toolResult, toolErr = CreateTaskDraftWithRoom(ctx, projectID, title, instructions, priority, roomID, dodList)
 		case "list_inbox_conversations":
 			projectID, _ := callParams.Arguments["project_id"].(string)
+			query, _ := callParams.Arguments["query"].(string)
+			if query == "" {
+				query, _ = callParams.Arguments["q"].(string)
+			}
+			if query == "" {
+				query, _ = callParams.Arguments["search"].(string)
+			}
+			status, _ := callParams.Arguments["status"].(string)
+			if status == "" {
+				status, _ = callParams.Arguments["tab"].(string)
+			}
 			limit := 20
 			if rawLimit, ok := callParams.Arguments["limit"].(float64); ok {
 				limit = int(rawLimit)
@@ -1338,7 +1358,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			if rawOffset, ok := callParams.Arguments["offset"].(float64); ok {
 				offset = int(rawOffset)
 			}
-			toolResult, toolErr = ListInboxConversationsWithOptions(ctx, projectID, limit, offset)
+			toolResult, toolErr = ListInboxConversationsWithSearch(ctx, projectID, query, status, limit, offset)
 		case "get_inbox_messages":
 			roomID, _ := callParams.Arguments["room_id"].(string)
 			limit := 30
