@@ -417,3 +417,85 @@ func TestExpiredRunningAttemptDoesNotHoldCodeLanePostgres(t *testing.T) {
 		t.Fatalf("claimed %s want %s", claimed.ID, queuedAttemptID)
 	}
 }
+
+// Lane affinity must not hold a project's code lane for a preferred task
+// whose next launch is future-dated by a quota/stall backoff: that task
+// cannot use the lane yet, so the hold only idles the runner beside ready
+// queued work. Production measured exactly that idle window (15 minutes)
+// after a quota refusal. The control case proves the hold itself survives
+// for a preferred task in review with no future launch pending.
+func TestAffinityDoesNotHoldLaneWhilePreferredWaitsOnBackoffPostgres(t *testing.T) {
+	dsn := envTestDSN(t)
+	db := laneLockDB(t, dsn)
+	defer db.Close()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	setup := func(t *testing.T, project string, prefStatus string, futureLaunch bool) (prefTaskID, readyAttemptID string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id,name,repo_url) VALUES($1,'Affinity fixture','')`, project); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = db.ExecContext(ctx, `DELETE FROM projects WHERE id=$1`, project) })
+		var room string
+		if err := db.QueryRowContext(ctx, `INSERT INTO project_rooms(project_id,title) VALUES($1,'Affinity fixture') RETURNING id::text`, project).Scan(&room); err != nil {
+			t.Fatal(err)
+		}
+		ts := task.NewDBStore(db)
+
+		pref := &task.Task{ID: project + "-pref", ProjectID: project, Title: "Preferred task", Instructions: "Implement approved fixture", Status: prefStatus, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now.Add(-10 * time.Minute), UpdatedAt: now}
+		if err := ts.CreateTask(ctx, pref); err != nil {
+			t.Fatal(err)
+		}
+		quotaExit := 75
+		if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: pref.ID + "-attempt-1", TaskID: pref.ID, AgentName: "agy", RunnerID: "runner-01", Status: task.AttemptStatusFailed, AttemptNumber: 1, ExitCode: &quotaExit, ErrorMessage: "The AI provider reported a usage limit.", CreatedAt: now.Add(-time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		if futureLaunch {
+			if _, err := db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,project_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,instructions_hash,revision,state,available_at,expires_at,created_at,updated_at)
+				VALUES($1,$2,$3,$4,$5,'owner',$6,'resume-request','agy','hash','','queued',$7,$8,$9,$9)`,
+				project+"-launch", pref.ID, project, project+"-req", pref.ID+"-attempt-2", room, now.Add(10*time.Minute), now.Add(time.Hour), now); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		ready := &task.Task{ID: project + "-ready", ProjectID: project, Title: "Ready queued task", Instructions: "Implement approved fixture", Status: task.TaskStatusQueued, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now.Add(-5 * time.Minute), UpdatedAt: now.Add(-5 * time.Minute)}
+		if err := ts.CreateTask(ctx, ready); err != nil {
+			t.Fatal(err)
+		}
+		readyAttemptID = ready.ID + "-attempt"
+		if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: readyAttemptID, TaskID: ready.ID, AgentName: "agy", Status: task.AttemptStatusQueued, AttemptNumber: 1, CreatedAt: now.Add(-5 * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		return pref.ID, readyAttemptID
+	}
+
+	rs := NewDBStore(db)
+
+	t.Run("future backoff launch releases the lane", func(t *testing.T) {
+		prefID, readyAttemptID := setup(t, "lane-lock-affinity-backoff", task.TaskStatusQueued, true)
+		if err := rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: "affinity-runner", Name: "affinity-runner", Status: StatusIdle}); err != nil {
+			t.Fatal(err)
+		}
+		claimCtx := context.WithValue(ctx, preferredTaskClaimKey{}, prefID)
+		claimed, _, err := rs.ClaimNextQueuedAttempt(claimCtx, "affinity-runner", time.Minute, []string{task.ExecutionCategoryCode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if claimed == nil || claimed.ID != readyAttemptID {
+			t.Fatalf("ready task not leased while preferred task waits on backoff: %+v", claimed)
+		}
+	})
+
+	t.Run("review hold survives without a future launch", func(t *testing.T) {
+		prefID, _ := setup(t, "lane-lock-affinity-review", task.TaskStatusReview, false)
+		claimCtx := context.WithValue(ctx, preferredTaskClaimKey{}, prefID)
+		claimed, _, err := rs.ClaimNextQueuedAttempt(claimCtx, "affinity-runner", time.Minute, []string{task.ExecutionCategoryCode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if claimed != nil {
+			t.Fatalf("lane affinity hold broken for in-review preferred task: claimed %s", claimed.ID)
+		}
+	})
+}

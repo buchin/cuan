@@ -97,6 +97,37 @@ func (m *MemoryStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 	return list, nil
 }
 
+// preferredTaskWaitingOnBackoff reports whether the preferred task's latest
+// attempt ended on a capacity refusal (exit 75) or a silence death (exit 124
+// watchdog stall or adaptive timeout) and no newer attempt is queued yet:
+// its next runnable work sits behind a future launch, so lane affinity must
+// not hold the lane for it. A preferred task mid-review or mid-transition
+// (no terminal attempt, or a queued successor already created) keeps the
+// hold exactly as before.
+func preferredTaskWaitingOnBackoff(ctx context.Context, store task.Store, taskID string) bool {
+	attempts, err := store.ListAttempts(ctx, taskID)
+	if err != nil || len(attempts) == 0 {
+		return false
+	}
+	var latest *task.TaskAttempt
+	for _, a := range attempts {
+		if a.Status == task.AttemptStatusQueued {
+			return false
+		}
+		if latest == nil || a.AttemptNumber > latest.AttemptNumber {
+			latest = a
+		}
+	}
+	if latest == nil || latest.ExitCode == nil {
+		return false
+	}
+	if *latest.ExitCode == 75 {
+		return true
+	}
+	return *latest.ExitCode == 124 && (task.ProgressStalledAttempt(latest) ||
+		strings.HasPrefix(latest.ErrorMessage, "Execution timed out after adaptive timeout"))
+}
+
 func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, leaseDuration time.Duration, availableLanes ...[]string) (*task.TaskAttempt, *task.Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -189,8 +220,18 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 			if prefT, err := m.taskStore.GetTask(ctx, preferredTaskID); err == nil && prefT != nil {
 				prefLane := task.NormalizeExecutionCategory(prefT.ExecutionCategory)
 				if prefT.ProjectID == t.ProjectID && prefLane == candidateLane && !isTerminalTaskStatus(prefT.Status) && time.Since(prefT.UpdatedAt) < 15*time.Minute {
-					// Full sticky affinity on active task bundle: hold only matching project+lane until preferred task reaches terminal status
-					continue
+					// Full sticky affinity on active task bundle: hold only matching project+lane until preferred task reaches terminal status.
+					// A preferred task whose latest attempt died on capacity or
+					// silence has no runnable work until its backoff launch
+					// fires, so the hold is released: idling beside ready
+					// queued work is pure waste (production: a quota failure
+					// held the lane for the full 15 minutes). The DB store
+					// expresses the same exemption through its future launch
+					// row; this store has no launch rows, so the terminal
+					// attempt outcome is the signal.
+					if !preferredTaskWaitingOnBackoff(ctx, m.taskStore, prefT.ID) {
+						continue
+					}
 				}
 			}
 		}
