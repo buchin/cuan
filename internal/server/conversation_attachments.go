@@ -244,6 +244,9 @@ func (s *Server) handleUploadConversationAttachment(w http.ResponseWriter, r *ht
 		raw, _ := json.Marshal(a)
 		err = os.WriteFile(filepath.Join(dir, "metadata.json"), raw, 0600)
 	}
+	if err == nil {
+		err = s.recordMediaAttachment(r.Context(), mediaAttachmentRow(owner, a, db.AttachmentSourceChat))
+	}
 	if err != nil {
 		if dir != "" {
 			_ = os.RemoveAll(dir)
@@ -411,6 +414,11 @@ func (s *Server) handleVisitorUploadAttachment(w http.ResponseWriter, r *http.Re
 	if err == nil {
 		raw, _ := json.Marshal(a)
 		err = os.WriteFile(filepath.Join(dir, "metadata.json"), raw, 0600)
+	}
+	if err == nil {
+		if rowOwner := s.visitorAttachmentOwner(r.Context()); rowOwner != "" {
+			err = s.recordMediaAttachment(r.Context(), mediaAttachmentRow(rowOwner, a, db.AttachmentSourceVisitor))
+		}
 	}
 	if err != nil {
 		if dir != "" {

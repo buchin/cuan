@@ -9,6 +9,7 @@ export const VISUAL_AREAS = [
   'settings',
   'account',
   'navigation',
+  'media',
 ]
 
 // Native receipt budget: at most this many screenshots may be attached as
@@ -123,6 +124,18 @@ const AREA_CAPTURES = {
     'mobile-navigation-hover.png',
     'mobile-390-bottom-nav-symmetrical.png',
   ],
+  // Media captures also exist at 1440 (the inbox-work-panel fixture runs all
+  // three widths); only the required 390/1920 pair is curated here.
+  media: [
+    'media-list-390.png',
+    'media-search-390.png',
+    'media-drawer-390.png',
+    'media-drawer-nopublic-390.png',
+    'media-list-1920.png',
+    'media-search-1920.png',
+    'media-drawer-1920.png',
+    'media-drawer-nopublic-1920.png',
+  ],
 }
 
 const FULL_SENTINELS = new Set(['all', 'full', '*'])
@@ -230,6 +243,7 @@ function changedFileAreas(value) {
     if (/markdown|mermaid/.test(base)) return ['inbox', 'diagrams']
     return ['inbox']
   }
+  if (lower.startsWith('web/src/features/media/')) return ['media']
   if (lower.startsWith('web/src/features/tasks/')) return ['session']
   if (lower.startsWith('web/src/features/settings/')) return ['settings', 'account']
   if (lower.startsWith('web/src/features/')) return ['navigation']
