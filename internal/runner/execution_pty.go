@@ -552,10 +552,18 @@ func (r *Runner) executeHarnessInPTY(
 	// may keep an attempt alive (see cpuSilenceCeiling).
 	var lastOutputProgress atomic.Int64
 	lastOutputProgress.Store(time.Now().UnixNano())
-	// sawWorkOutput latches the first time the collector credits real work
-	// output (or the agent files a progress checkpoint). Spinner redraws
-	// never set it, so a stall result can tell a provider that hung before
-	// doing any work from an agent that got stuck mid-task.
+	// sawWorkOutput latches only on durable work evidence: a progress
+	// checkpoint filed by the agent (reportSnapshot below). PTY transcript
+	// lines are NOT evidence — harnesses echo the prompt, print session
+	// headers and startup chrome before the model answers, and every one
+	// of those lines looks factual to the collector. Crediting them made
+	// zero-output stalls indistinguishable from mid-task stalls, so hung
+	// routes were never benched and relaunched identically forever
+	// (production 2026-12-12, CommandCode PTY). The collector still drives
+	// the progress watchdog via lastOutputProgress; only the stall
+	// benching signal is checkpoint-gated. (The non-PTY CLI harness keeps
+	// per-line latching: its stdout is the model's own output stream, with
+	// no prompt echo to mistake for work.)
 	var sawWorkOutput atomic.Bool
 	// UnixNano of the newest durable progress checkpoint for this attempt
 	// (0 = none filed yet). Written by the report ticker below, read by the
@@ -589,7 +597,8 @@ func (r *Runner) executeHarnessInPTY(
 		shouldFlush := len(pendingLogLines) >= 32
 		logMu.Unlock()
 		if progressed {
-			sawWorkOutput.Store(true)
+			// Watchdog progress only — see sawWorkOutput's declaration for
+			// why transcript lines must not latch the benching signal.
 			lastOutputProgress.Store(time.Now().UnixNano())
 			lastProgressActivity()
 		}

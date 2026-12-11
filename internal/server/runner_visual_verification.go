@@ -165,6 +165,13 @@ var originalVisualScope = regexp.MustCompile(`(?i)\b(?:ui|ux|frontend|front-end|
 var inputScreenshotReference = regexp.MustCompile(`(?i)\b(?:attached|supplied|uploaded|terlampir|dilampirkan|lampiran|existing|sebelumnya)\s+(?:[a-z0-9_-]+\s+){0,2}(?:screenshots?|tangkapan layar)\b|\b(?:screenshots?|tangkapan layar)\s+(?:terlampir|yang dilampirkan|lampiran|di atas|tersebut|ini)\b`)
 var explicitScreenshotCaptureRequest = regexp.MustCompile(`(?i)\b(?:screenshots?|tangkapan layar)\b`)
 
+// imageReadReference matches a read/inspect verb tied to an image file
+// reference ("check the error in screenshot.png", "periksa lampiran
+// evidence.png"): the model must look at an existing image to do the work.
+// Execution (not inspection) classification uses it; see
+// taskExecutionRequiresVision.
+var imageReadReference = regexp.MustCompile(`(?i)\b(?:inspect|check|read|view|examine|analyze|analyse|open|lihat|periksa|cek|baca|amati|tampilkan)\b[^\n]{0,80}\.(?:png|jpe?g|webp|gif)\b|\.(?:png|jpe?g|webp|gif)\b[^\n]{0,40}\b(?:inspect|check|read|view|examine|analyze|analyse|lihat|periksa|cek|baca|amati)\b`)
+
 // Remove only explicit mutation prohibitions, not visual inspection duties.
 // The bounded list vocabulary also covers "no push, deploy, or UI changes"
 // without swallowing a later request to inspect the UI.
@@ -236,8 +243,15 @@ func (s *Server) runnerClaimRequiresVision(ctx context.Context, claim *runner.Cl
 				}
 			}
 		}
+		// Inspection leases keep the broad classification: judging captured
+		// pixels is the inspection's whole job, capture requests included.
+		return s.taskRequiresVision(ctx, claim.OwnerID, detail, "", revision)
 	}
-	return s.taskRequiresVision(ctx, claim.OwnerID, detail, "", revision)
+	// Execution leases ask only whether implementing the task requires
+	// reading input images. Screenshot production/verification guidance is
+	// downstream inspection work and must not pin the implementing brain
+	// to a vision route (taskExecutionRequiresVision).
+	return s.taskExecutionRequiresVision(ctx, claim.OwnerID, detail, "", revision)
 }
 
 func (s *Server) verificationFollowupRequiresBrowserVisual(ctx context.Context, d *task.TaskDetailResponse, revision string) bool {
