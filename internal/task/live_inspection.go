@@ -473,7 +473,7 @@ func ValidateLiveInspectionSource(ctx context.Context, store Store, t *Task, pro
 	return nil
 }
 
-func liveImplementationFinalReport(activities []*TaskActivity, taskID, attemptID string) bool {
+func liveFinalReportKind(activities []*TaskActivity, taskID, attemptID string) (*TaskActivity, *TaskActivity) {
 	var latest, kind *TaskActivity
 	for _, event := range activities {
 		if event != nil && event.TaskID == taskID && event.AttemptID != nil && *event.AttemptID == attemptID && event.ActivityType == "agent_result_kind" && (kind == nil || event.CreatedAt.After(kind.CreatedAt) || (event.CreatedAt.Equal(kind.CreatedAt) && event.ID > kind.ID)) {
@@ -483,7 +483,16 @@ func liveImplementationFinalReport(activities []*TaskActivity, taskID, attemptID
 			latest = event
 		}
 	}
-	return latest != nil && (latest.NewStatus == TaskStatusReview || latest.NewStatus == TaskStatusDone) && kind != nil && kind.NewStatus == "implementation"
+	return latest, kind
+}
+
+func liveFinalReportIs(activities []*TaskActivity, taskID, attemptID, resultKind string) bool {
+	latest, kind := liveFinalReportKind(activities, taskID, attemptID)
+	return latest != nil && (latest.NewStatus == TaskStatusReview || latest.NewStatus == TaskStatusDone) && kind != nil && kind.NewStatus == resultKind
+}
+
+func liveImplementationFinalReport(activities []*TaskActivity, taskID, attemptID string) bool {
+	return liveFinalReportIs(activities, taskID, attemptID, "implementation")
 }
 
 // ImplementationFinalReport checks the latest saved report and result kind for
@@ -491,6 +500,18 @@ func liveImplementationFinalReport(activities []*TaskActivity, taskID, attemptID
 func ImplementationFinalReport(activities []*TaskActivity, taskID, attemptID string) bool {
 	return liveImplementationFinalReport(activities, taskID, attemptID)
 }
+
+// AnswerFinalReport is the same authentication for an answer-kind final
+// report: the saved wave-7 contract under which a verified answer with an
+// unchanged repository has no implementation source to hand off.
+func AnswerFinalReport(activities []*TaskActivity, taskID, attemptID string) bool {
+	return liveFinalReportIs(activities, taskID, attemptID, "answer")
+}
+
+// ManagedReleaseHandoffFailureMessage is the completion failure recorded when
+// a managed-release handoff cannot be verified. Recovery contracts key on
+// this exact saved message plus their own evidence checks, never on prose.
+const ManagedReleaseHandoffFailureMessage = "Managed release handoff could not be verified; source remains unpublished"
 
 // Prior native effects can justify inspecting the current outcome of a later
 // publication-restricted reconciliation. This is never a publication grant.

@@ -95,3 +95,34 @@ func InspectionInfrastructureFailure(a *TaskAttempt, events []*TaskActivity) boo
 	}
 	return transition && (!setup || emptyChecks) && (!staleRelease || emptyChecks)
 }
+
+const nativeVisualVerificationPrefix = "native visual verification incomplete: "
+
+// NativeVisualCheckFailure recognizes a native inspection attempt that died
+// in the runner-owned registered visual checks before any model started:
+// the checks ran and did not pass/complete, so there is no final report to
+// review and no check credit to grant. Unlike an infrastructure abort this
+// is not replayable on the same target; it permits one fresh read-only
+// inspection when a newer release supersedes the inspected target.
+func NativeVisualCheckFailure(a *TaskAttempt, events []*TaskActivity) bool {
+	if a == nil || a.Status != AttemptStatusFailed || a.ExitCode == nil || *a.ExitCode != 1 || a.RunnerID == "" || a.StartedAt == nil || a.FinishedAt == nil || a.FinishedAt.Before(*a.StartedAt) || a.CancelRequested || a.CanceledAt != nil {
+		return false
+	}
+	reason := strings.TrimPrefix(a.ErrorMessage, nativeVisualVerificationPrefix)
+	if reason == a.ErrorMessage || !(strings.HasPrefix(reason, "Project verification failed") || strings.HasPrefix(reason, "Project verification stalled") || strings.HasPrefix(reason, "Project verification timed out")) {
+		return false
+	}
+	verified := false
+	for _, event := range events {
+		if event == nil || event.TaskID != a.TaskID || event.AttemptID == nil || *event.AttemptID != a.ID {
+			continue
+		}
+		if event.ActivityType == "agent_report" && (event.NewStatus == TaskStatusReview || event.NewStatus == TaskStatusDone || event.NewStatus == TaskStatusBlocked) {
+			return false
+		}
+		if event.ActivityType == ActivityTypeRunnerVerification && event.ID == "verification:"+a.ID && event.Author == a.RunnerID {
+			verified = true
+		}
+	}
+	return verified
+}

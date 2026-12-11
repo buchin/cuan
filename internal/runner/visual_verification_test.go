@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"github.com/buchin/cuan/internal/config"
 	cuangit "github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/task"
@@ -163,6 +164,39 @@ func TestNativeVisualRegisteredProjectRecipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("Real-component captures checked: %d; source=%s; output=%s", len(receipt.Captures), commit, artifacts)
+}
+
+// The retained check output must be diagnosable from task logs: bounded to
+// the last lines, each truncated, and absent (not an error) when missing.
+func TestNativeVisualFailureTailIsBounded(t *testing.T) {
+	artifacts := t.TempDir()
+	if tail := nativeVisualFailureTail(artifacts); tail != nil {
+		t.Fatalf("missing check output must yield no tail, got %v", tail)
+	}
+	dir := filepath.Join(artifacts, "native-visual")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for i := 0; i < 50; i++ {
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+	b.WriteString(strings.Repeat("x", 600) + "\n\nlast assertion line\n")
+	if err := os.WriteFile(filepath.Join(dir, "check-output.log"), []byte(b.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tail := nativeVisualFailureTail(artifacts)
+	if len(tail) == 0 || len(tail) > 20 {
+		t.Fatalf("tail must be bounded to 20 lines, got %d", len(tail))
+	}
+	if tail[len(tail)-1] != "last assertion line" {
+		t.Fatalf("tail must end at the final assertion, got %q", tail[len(tail)-1])
+	}
+	for _, line := range tail {
+		if len(line) > 500 {
+			t.Fatalf("tail line exceeds the per-line bound: %d chars", len(line))
+		}
+	}
 }
 
 func TestNativeVisualDeliveryReconcilesSavedReceiptWithoutResending(t *testing.T) {

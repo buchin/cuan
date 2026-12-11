@@ -443,6 +443,11 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			}
 			r.streamLogLine(ctx, att.ID, "system", "Running registered visual checks against the exact inspection source.")
 			visualReceipt, err = runNativeVisualVerification(ctx, workingDir, claim.TaskAgent.ArtifactsDir, readOnlyBaseline, claim.VisualRecipe, env)
+			if err != nil {
+				for _, line := range nativeVisualFailureTail(claim.TaskAgent.ArtifactsDir) {
+					r.streamLogLine(ctx, att.ID, "system", "Native visual check: "+line)
+				}
+			}
 			if err == nil {
 				checked, scopeEvidence := verifyTaskRepository(ctx, workingDir, "", policy, readOnlyBaseline)
 				if !scopeEvidence.Unchanged() || !checked.Passed {

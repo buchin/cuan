@@ -12,12 +12,42 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
+// managedAnswerHandoffDetail builds the saved signature of a managed-release
+// completion rejected only at the handoff: authenticated answer-kind final
+// report, runner-recorded passing checks, runner-verified unchanged source.
+func managedAnswerHandoffDetail(kind string) *task.TaskDetailResponse {
+	commit := strings.Repeat("c", 40)
+	attID := "a8v"
+	finished := time.Now().UTC()
+	exit0 := 0
+	verification, _ := json.Marshal(map[string]any{
+		"summary": "Project verification: test.sh --fast (exit 0)",
+		"changes": map[string]any{
+			"result_commit": commit,
+			"summary":       "Native comparison found no code changes relative to the execution baseline; existing clean source retained for independent verification.",
+		},
+	})
+	return &task.TaskDetailResponse{
+		Task: task.Task{ID: "t8v", Status: task.TaskStatusBlocked, CommitSHA: commit, Summary: "Audit selesai tanpa perubahan kode.", CompleteNote: "Project verification: test.sh --fast (exit 0)"},
+		LatestAttempt: &task.TaskAttempt{
+			ID: attID, Status: task.AttemptStatusFailed, ExitCode: &exit0,
+			ErrorMessage: task.ManagedReleaseHandoffFailureMessage, RunnerID: "runner", FinishedAt: &finished,
+		},
+		Activities: []*task.TaskActivity{
+			{ID: "report", TaskID: "t8v", AttemptID: &attID, ActivityType: "agent_report", NewStatus: task.TaskStatusReview, CreatedAt: finished},
+			{ID: "kind", TaskID: "t8v", AttemptID: &attID, ActivityType: "agent_result_kind", NewStatus: kind, CreatedAt: finished},
+			{ID: "verification:a8v", TaskID: "t8v", AttemptID: &attID, ActivityType: task.ActivityTypeRunnerVerification, Author: "runner", Message: string(verification), CreatedAt: finished},
+		},
+	}
+}
+
 // The release sweep may only replay the platform's own failures. Anything that
 // needs a human decision must be left alone, otherwise a new release would
 // silently restart work the owner stopped.
 func TestClassifyInboxRecoveryCause(t *testing.T) {
 	exit := func(code int) *int { return &code }
 	finished := time.Now().UTC()
+	managedAnswerDetail := managedAnswerHandoffDetail
 	tests := []struct {
 		name    string
 		detail  *task.TaskDetailResponse
@@ -117,6 +147,32 @@ func TestClassifyInboxRecoveryCause(t *testing.T) {
 			},
 			want:    recoveryCauseVerification,
 			retryOK: true,
+		},
+		{
+			name: "native visual check failure is the platform's fault",
+			detail: &task.TaskDetailResponse{
+				Task: task.Task{ID: "t5n", Status: task.TaskStatusBlocked},
+				LatestAttempt: &task.TaskAttempt{
+					ID:           "a5n",
+					Status:       task.AttemptStatusFailed,
+					ErrorMessage: "native visual verification incomplete: Project verification failed; output retained in session:native-visual/check-output.log",
+					ExitCode:     exit(1),
+				},
+			},
+			want:    recoveryCauseVerification,
+			retryOK: true,
+		},
+		{
+			name:    "managed handoff rejected a verified answer",
+			detail:  managedAnswerDetail("answer"),
+			want:    recoveryCauseVerification,
+			retryOK: true,
+		},
+		{
+			name:    "managed handoff message over an implementation is not an answer recovery",
+			detail:  managedAnswerDetail("implementation"),
+			want:    recoveryCauseUnclassified,
+			retryOK: false,
 		},
 		{
 			name: "read-only workspace scope fault is the platform's fault",
@@ -538,12 +594,12 @@ func TestReleaseSweepRecoversExhaustedAndValidationFailedTasksOncePerRelease(t *
 			Content:    "Review for /tasks/" + d.ID + "\n\nReview evidence digest: " + inboxReviewEvidenceDigest(d) + "\n" + inboxReviewPolicyBundleMarker(),
 		}
 		if _, _, err := repo.AcceptInboxRequest(ctx, db.InboxRequest{
-			OwnerID:     ownerID,
-			RoomID:      roomID,
-			RequestID:   oldReqID,
-			MessageID:   oldMsg.ID,
-			ReplyID:     delegationMessageID(baseKey + ":reply"),
-			State:       "completed",
+			OwnerID:   ownerID,
+			RoomID:    roomID,
+			RequestID: oldReqID,
+			MessageID: oldMsg.ID,
+			ReplyID:   delegationMessageID(baseKey + ":reply"),
+			State:     "completed",
 		}, oldMsg); err != nil {
 			t.Fatalf("seed completed review request: %v", err)
 		}
@@ -845,5 +901,22 @@ func TestReleaseReEvaluationSkipsBudgetCappedRevise(t *testing.T) {
 	}
 	if !found["under-cap-revise"] {
 		t.Fatalf("release sweep dropped an eligible revise candidate: %v", found)
+	}
+}
+
+// A saved answer rejected only by the managed handoff must reach the bounded
+// read-only saved-evidence recovery; the same message over an implementation
+// report or with changed source must not.
+func TestManagedAnswerHandoffRecoveryCandidate(t *testing.T) {
+	if !savedEvidenceRecoveryCandidate(managedAnswerHandoffDetail("answer")) {
+		t.Fatal("verified answer rejected at the managed handoff must be a saved-evidence recovery candidate")
+	}
+	if savedEvidenceRecoveryCandidate(managedAnswerHandoffDetail("implementation")) {
+		t.Fatal("an implementation report must not enter answer saved-evidence recovery")
+	}
+	changed := managedAnswerHandoffDetail("answer")
+	changed.Activities[2].Message = strings.Replace(changed.Activities[2].Message, "Native comparison found no code changes", "main.go | 1 +", 1)
+	if savedEvidenceRecoveryCandidate(changed) {
+		t.Fatal("runner-verified code changes must not enter answer saved-evidence recovery")
 	}
 }
