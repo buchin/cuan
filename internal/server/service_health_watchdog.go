@@ -57,7 +57,14 @@ type servicePressureSnapshot struct {
 	PSISomeAvg10 float64
 	PSIFullAvg10 float64
 
-	CgroupCurrent    uint64
+	CgroupCurrent uint64
+	// CgroupAnon is the cgroup's unreclaimable anonymous memory. The budget
+	// check uses it when present: memory.current counts page cache, which the
+	// kernel simply reclaims, so a service sitting at its high watermark with
+	// 20 MB of anon is healthy while the same reading with anon at the limit is
+	// the outage signature. Reporting memory.current alone produced a false
+	// "memori layanan 1.9 GiB mendekati batas 1.9 GiB" on an idle API.
+	CgroupAnon       uint64
 	CgroupHighLimit  uint64 // 0 when unlimited
 	CgroupMaxLimit   uint64 // 0 when unlimited
 	CgroupHighEvents uint64
@@ -89,8 +96,8 @@ func evaluateServiceHealth(prev, cur servicePressureSnapshot, dbLatency time.Dur
 		} else if cur.PSISomeAvg10 >= serviceHealthPSISomeFire {
 			signals = append(signals, fmt.Sprintf("%.1f%% waktu CPU tertahan menunggu memori", cur.PSISomeAvg10))
 		}
-		if cur.CgroupHighLimit > 0 && float64(cur.CgroupCurrent)*100 >= float64(cur.CgroupHighLimit)*serviceHealthCgroupHighPct {
-			signals = append(signals, fmt.Sprintf("memori layanan %s mendekati batas %s", formatBytes(cur.CgroupCurrent), formatBytes(cur.CgroupHighLimit)))
+		if cur.CgroupHighLimit > 0 && float64(cgroupPressureUsed(cur.CgroupCurrent, cur.CgroupAnon))*100 >= float64(cur.CgroupHighLimit)*serviceHealthCgroupHighPct {
+			signals = append(signals, fmt.Sprintf("memori layanan %s mendekati batas %s", formatBytes(cgroupPressureUsed(cur.CgroupCurrent, cur.CgroupAnon)), formatBytes(cur.CgroupHighLimit)))
 		}
 		if prev.Valid && cur.CgroupHighEvents > prev.CgroupHighEvents && cur.CgroupHighEvents-prev.CgroupHighEvents >= serviceHealthHighEventFire {
 			signals = append(signals, fmt.Sprintf("layanan ditahan kernel %d kali karena batas memori", cur.CgroupHighEvents-prev.CgroupHighEvents))
@@ -117,6 +124,15 @@ func evaluateServiceHealth(prev, cur servicePressureSnapshot, dbLatency time.Dur
 
 // isServiceHealthCalmForRecovery applies hysteresis so metrics hovering just
 // below the fire threshold do not flap between alert and recovery.
+// cgroupPressureUsed prefers the cgroup's anonymous memory, the part that
+// cannot be reclaimed, and falls back to the total when it is not sampled.
+func cgroupPressureUsed(current, anon uint64) uint64 {
+	if anon > 0 {
+		return anon
+	}
+	return current
+}
+
 func isServiceHealthCalmForRecovery(prev, cur servicePressureSnapshot, dbLatency time.Duration, dbErr error) bool {
 	if dbErr != nil || dbLatency >= serviceHealthDBLatencyClear {
 		return false
@@ -127,7 +143,7 @@ func isServiceHealthCalmForRecovery(prev, cur servicePressureSnapshot, dbLatency
 	if cur.PSIFullAvg10 >= serviceHealthPSIFullClear || cur.PSISomeAvg10 >= serviceHealthPSISomeClear {
 		return false
 	}
-	if cur.CgroupHighLimit > 0 && float64(cur.CgroupCurrent)*100 >= float64(cur.CgroupHighLimit)*serviceHealthCgroupClearPct {
+	if cur.CgroupHighLimit > 0 && float64(cgroupPressureUsed(cur.CgroupCurrent, cur.CgroupAnon))*100 >= float64(cur.CgroupHighLimit)*serviceHealthCgroupClearPct {
 		return false
 	}
 	if cur.AgentsMaxLimit > 0 && float64(cur.AgentsCurrent)*100 >= float64(cur.AgentsMaxLimit)*serviceHealthCgroupClearPct {
@@ -231,6 +247,25 @@ func serviceHealthMessage(reason string, snap servicePressureSnapshot) string {
 	}
 	b.WriteString("\nPekerja agent dan build sudah dipisahkan ke cgroup tersendiri agar aplikasi tetap mendapat prioritas. Jika peringatan ini muncul berulang, eksekusi tugas sebaiknya dipindahkan ke runner kedua atau kapasitas server ditambah.")
 	return b.String()
+}
+
+// readCgroupStat reads one field from a cgroup memory.stat file.
+func readCgroupStat(path, field string) uint64 {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	scanner := bufio.NewScanner(strings.NewReader(string(data)))
+	for scanner.Scan() {
+		parts := strings.Fields(scanner.Text())
+		if len(parts) != 2 || parts[0] != field {
+			continue
+		}
+		if value, err := strconv.ParseUint(parts[1], 10, 64); err == nil {
+			return value
+		}
+	}
+	return 0
 }
 
 // acquireServiceHealthLease serializes health room mutations across server and
@@ -444,6 +479,7 @@ func (s *Server) sampleServiceHealth(ctx context.Context) (servicePressureSnapsh
 			snap.Valid = true
 			snap.CgroupCurrent = current
 		}
+		snap.CgroupAnon = readCgroupStat(filepath.Join(dir, "memory.stat"), "anon")
 		if high, ok := readCgroupUint(filepath.Join(dir, "memory.high")); ok {
 			snap.CgroupHighLimit = high
 		}

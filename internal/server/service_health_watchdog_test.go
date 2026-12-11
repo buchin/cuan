@@ -53,6 +53,24 @@ func TestEvaluateServiceHealth(t *testing.T) {
 		}
 	})
 
+	t.Run("cache-only high watermark is not pressure", func(t *testing.T) {
+		// memory.current counts page cache the kernel reclaims for free. The
+		// API holds ~1.9 GiB of cache with 20 MB of anon; that is not an
+		// incident and must not alert.
+		snap := valid()
+		snap.CgroupHighLimit = 2500 * 1024 * 1024
+		snap.CgroupCurrent = 2450 * 1024 * 1024
+		snap.CgroupAnon = 20 * 1024 * 1024
+		if fire, reason := evaluateServiceHealth(valid(), snap, 0, nil); fire {
+			t.Fatalf("cache-only usage must not alert: %q", reason)
+		}
+		// The same total with anon at the limit is the outage signature.
+		snap.CgroupAnon = 2450 * 1024 * 1024
+		if fire, _ := evaluateServiceHealth(valid(), snap, 0, nil); !fire {
+			t.Fatal("anonymous memory at the limit must alert")
+		}
+	})
+
 	t.Run("kernel throttled the service", func(t *testing.T) {
 		prev := valid()
 		prev.CgroupHighEvents = 1000
