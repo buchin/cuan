@@ -77,7 +77,7 @@ func TestOpenCodeBrainRunsInteractively(t *testing.T) {
 			t.Fatalf("an interactive opencode run must not use print mode (%q): %q", forbidden, joined)
 		}
 	}
-	for _, required := range []string{" --auto ", " --prompt finish the task "} {
+	for _, required := range []string{" --standalone ", " --auto ", " --prompt finish the task "} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("interactive opencode args lost %q: %q", required, joined)
 		}

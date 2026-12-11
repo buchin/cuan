@@ -53,8 +53,8 @@ func TestRunTaskAgentOpenCodeUsesRunSubcommand(t *testing.T) {
 				t.Fatalf("opencode was never invoked: %v", readErr)
 			}
 			args := strings.Fields(strings.TrimSpace(string(raw)))
-			if len(args) < 2 || args[0] != "run" {
-				t.Fatalf("expected `opencode run <message>`, got %v", args)
+			if len(args) < 2 || args[0] != "run" || args[1] != "--standalone" {
+				t.Fatalf("expected `opencode run --standalone <message>`, got %v", args)
 			}
 			if !strings.Contains(strings.Join(args[1:], " "), "halo, cek repo ini") {
 				t.Fatalf("prompt missing from argv: %v", args)

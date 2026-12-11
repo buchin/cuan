@@ -42,8 +42,11 @@ func TestResolveProjectTerminalExecutableOpenCodeGetsNoUnsupportedFlags(t *testi
 			t.Fatalf("opencode rejected flag passed to opencode: %v", args)
 		}
 	}
-	if len(args) != 1 || args[0] != workDir {
-		t.Fatalf("expected the workspace as the only positional argument, got %v", args)
+	// --standalone first (a private server per session, never the shared
+	// per-HOME background service whose port race killed terminals), then the
+	// workspace as the only positional argument.
+	if len(args) != 2 || args[0] != "--standalone" || args[1] != workDir {
+		t.Fatalf("expected --standalone plus the workspace argument, got %v", args)
 	}
 
 	// The selected model must still reach the CLI, through the environment the

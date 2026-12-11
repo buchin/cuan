@@ -584,6 +584,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		// OpenCode v2 takes the message as an argument to `run` and rejects
 		// --model/--add-dir (verified on v1.19.6 and v2.4.3). The brain's model
 		// and endpoint come from its profile via OPENCODE_CONFIG, not argv.
+		// --standalone keeps every turn on a private server: inbox turns run
+		// in parallel against one brain HOME, and the shared background
+		// service they otherwise attach to fails its port-ensure race as a
+		// dead provider turn ("Is port N in use?").
 		binary = "opencode"
 		if len(system) > agyMaxArgPromptBytes {
 			if promptFile, pfErr := os.CreateTemp("", "cuan-opencode-prompt-*.txt"); pfErr == nil {
@@ -592,16 +596,16 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				if writeErr == nil {
 					promptPath := promptFile.Name()
 					defer os.Remove(promptPath)
-					args = []string{"run", "--file", promptPath, "Read and follow all instructions and context in the attached prompt file completely."}
+					args = []string{"run", "--standalone", "--file", promptPath, "Read and follow all instructions and context in the attached prompt file completely."}
 				} else {
 					_ = os.Remove(promptFile.Name())
-					args = []string{"run", system}
+					args = []string{"run", "--standalone", system}
 				}
 			} else {
-				args = []string{"run", system}
+				args = []string{"run", "--standalone", system}
 			}
 		} else {
-			args = []string{"run", system}
+			args = []string{"run", "--standalone", system}
 		}
 	default:
 		binary = normHarness
