@@ -58,6 +58,35 @@ func TestPTYDiagnosticsBoundsSpinnerNoiseWithoutDroppingErrors(t *testing.T) {
 		t.Fatalf("spinner evicted factual evidence: %q", lines)
 	}
 }
+
+// The harness renders the submitted prompt and its own startup notices
+// into the transcript before the model answers. Neither is work output:
+// crediting them made every hung CommandCode route look productive, so
+// stall benching never fired and the same dead route relaunched forever
+// (production 2026-12-12).
+func TestPTYDiagnosticsPromptEchoAndChromeAreNotProgress(t *testing.T) {
+	prompt := "Selesaikan tugas Menu Media dan tangkap screenshot verifikasi UI di desktop dan mobile sebelum selesai."
+	c := &ptyDiagnosticCollector{promptEcho: normalizeEchoText(prompt)}
+	c.Feed([]byte("Selesaikan tugas Menu Media dan tangkap\r\n"))
+	if c.Progressed() {
+		t.Fatal("prompt echo fragment credited as work output")
+	}
+	c.Feed([]byte("screenshot verifikasi UI di desktop dan mobile\r\n"))
+	if c.Progressed() {
+		t.Fatal("prompt echo credited as work output")
+	}
+	c.Feed([]byte("◼ [update-notice] update available: v1.96.1 (installing in the background)\n"))
+	c.Feed([]byte("Claude Opus 4.7 available in Provider and above plans or extra on demand usage\n"))
+	c.Feed([]byte("⚠ taste learning failed: POST /alpha/generate → 403 error: MODEL_NOT_IN_PLAN\n"))
+	if c.Progressed() {
+		t.Fatal("startup chrome credited as work output")
+	}
+	c.Feed([]byte("Membuat komponen MediaMenu di web/src/components\n"))
+	if !c.Progressed() {
+		t.Fatal("real work output not credited")
+	}
+}
+
 func TestPTYDiagnosticsDetectsQuotaSplitAcrossFrames(t *testing.T) {
 	for _, signal := range []string{
 		"Individual quota reached",

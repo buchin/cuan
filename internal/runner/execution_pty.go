@@ -535,6 +535,11 @@ func (r *Runner) executeHarnessInPTY(
 	var quotaHit atomic.Bool
 	var quotaReset string
 	var diagnostics ptyDiagnosticCollector
+	// Harnesses render the submitted prompt into the transcript before the
+	// model answers; the collector must not credit that echo (or startup
+	// chrome) as work output, or a route that hangs before its first token
+	// looks like it worked and is never benched (production 2026-12-12).
+	diagnostics.promptEcho = normalizeEchoText(prompt)
 	var logMu sync.Mutex
 	var pendingLogLines []string
 	// Progress watchdog: the attempt stops when the agent stops producing work,

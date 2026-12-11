@@ -96,6 +96,20 @@ func TestPickCatalogFallbackModelPrefersFreeVision(t *testing.T) {
 	if got := pickCatalogFallbackModel("owner", p, models, false); got != "free/deepseek-vision:free" {
 		t.Fatalf("non-vision catalog fallback=%q, want first free usable model", got)
 	}
+
+	// No ":free" vision id exists in this catalog (production CommandCode):
+	// the alphabetically-first vision id is a frontier paid model outside
+	// the plan, and leasing it hung every attempt at the stall ceiling.
+	// Flash-class vision must outrank it.
+	flashModels := []ModelInfo{
+		{ID: "deepseek/deepseek-v4-pro"},
+		{ID: "claude-opus-4-7", SupportsVision: true},
+		{ID: "deepseek/deepseek-v4-flash-vision-exp", SupportsVision: true},
+		{ID: "google/gemini-3.8-flash", SupportsVision: true},
+	}
+	if got := pickCatalogFallbackModel("owner", p, flashModels, true); got != "deepseek/deepseek-v4-flash-vision-exp" {
+		t.Fatalf("vision catalog fallback=%q, want flash-class vision ahead of frontier paid", got)
+	}
 }
 
 // Production 2026-12-11: the only vision-capable brains (@pin5/@tim5/@dm agy

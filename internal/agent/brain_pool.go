@@ -205,31 +205,69 @@ func leaseHealthyBrain(owner string, excluded map[string]bool, lease func(string
 }
 
 // catalogFallbackCandidates orders one account's catalog for tier-1 fallback
-// selection: tier rank first, then free models ahead of paid ones. This
-// mirrors the chat route builder's enumeration (inbox_failover.go): a
+// selection. This mirrors the chat route builder's enumeration
+// (inbox_failover.go) and extends it with the lesson of 2026-12-12: a
 // subscription catalog can hold a hundred paid ids ahead of its ":free"
 // entries alphabetically, and a fallback that runs precisely because the
-// pinned routes are gone must not silently jump to paid capacity.
+// pinned routes are gone must not silently jump to paid capacity —
+// production leased claude-opus-4-7 (alphabetically first vision id, outside
+// the account's plan) and every attempt hung at "Elaborating…" for the full
+// stall window while flash-class vision models sat later in the same list.
+//
+// Buckets, each internally in SortModelsForUse order:
+//  0. provider-hosted free ids (":free" & friends)
+//  1. the provider's own defaults (IsDefault) — the models the plan is
+//     known to serve out of the box
+//  2. flash/fast-class ids — the cheap, fast tier a fallback should reach
+//     for before frontier models
+//  3. everything else
 func catalogFallbackCandidates(models []ModelInfo) []string {
 	ids := make([]string, 0, len(models))
+	isDefault := make(map[string]bool, len(models))
 	for _, m := range models {
 		if m.ID != "" {
 			ids = append(ids, m.ID)
+			isDefault[m.ID] = m.IsDefault
 		}
 	}
 	SortModelsForUse(ids)
-	freeFirst := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if IsFreeModelID(id) {
-			freeFirst = append(freeFirst, id)
+	bucketOf := func(id string) int {
+		switch {
+		case IsFreeModelID(id):
+			return 0
+		case isDefault[id]:
+			return 1
+		case isFlashClassModelID(id):
+			return 2
+		default:
+			return 3
 		}
 	}
+	buckets := make([][]string, 4)
 	for _, id := range ids {
-		if !IsFreeModelID(id) {
-			freeFirst = append(freeFirst, id)
+		b := bucketOf(id)
+		buckets[b] = append(buckets[b], id)
+	}
+	out := ids[:0]
+	for _, bucket := range buckets {
+		out = append(out, bucket...)
+	}
+	return out
+}
+
+// isFlashClassModelID reports whether a catalog id names a provider's fast /
+// cheap tier (flash, fast, mini, lite/light, small, haiku). Fallback
+// discovery prefers these over frontier ids: they are the models a plan
+// most likely serves, and a fallback exists to keep work moving, not to
+// upgrade it.
+func isFlashClassModelID(id string) bool {
+	lower := strings.ToLower(id)
+	for _, marker := range []string{"flash", "fast", "mini", "lite", "light", "small", "haiku"} {
+		if strings.Contains(lower, marker) {
+			return true
 		}
 	}
-	return freeFirst
+	return false
 }
 
 // pickCatalogFallbackModel chooses the first catalog model this account may
