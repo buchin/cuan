@@ -20,6 +20,7 @@ import { useLocation } from 'react-router-dom'
 import type { Project } from '../../api/types'
 import { useTheme } from '../../context/ThemeContext'
 import { AppsSkillsView } from './AppsSkillsView'
+import { ExtensionsSettingsCard } from './ExtensionsSettingsCard'
 import { AgentSettingsView } from '../agents/AgentSettingsView'
 import { TeamMembersView } from '../team/TeamMembersView'
 import { AgentMemoryView } from './AgentMemoryView'
@@ -115,7 +116,10 @@ export function SettingsView({
           ) : section === 'integrations' ? (
             location.pathname.split('/')[3] === 'github' ? <GitHubIntegration /> : location.pathname.split('/')[3] === 'live-chat' ? <IntegrationsView /> : location.pathname.split('/')[3] === 'resend' ? <ResendSettingsCard /> : location.pathname.split('/')[3] === 'instabox' ? <InstaboxIntegration /> : <IntegrationOverview />
           ) : section === 'apps-skills' ? (
-            <AppsSkillsView showHeading={false} />
+            <div className="space-y-6">
+              <ExtensionsSettingsCard />
+              <AppsSkillsView showHeading={false} />
+            </div>
           ) : section === 'appearance' ? (
             /* Apple / Things 3 Inset Grouped Rows for Appearance */
             <div className="space-y-6">

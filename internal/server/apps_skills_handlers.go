@@ -113,6 +113,7 @@ func (s *Server) handleDisconnectApp(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID          string            `json:"id"`
+		ExtensionID string            `json:"extension_id"`
 		Name        string            `json:"name"`
 		Description string            `json:"description"`
 		BaseURL     string            `json:"base_url"`
@@ -155,6 +156,29 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 		WorkingDir:  strings.TrimSpace(req.WorkingDir),
 		APIKey:      strings.TrimSpace(req.APIKey),
 		Enabled:     true,
+	}
+
+	// Extension-backed stdio launch: decrypt the persisted extension secret
+	// config and map it to the extension-declared subprocess env via
+	// BuildSecretEnv. This is the production host path by which stored
+	// extension secrets reach a stdio MCP process; values go to the child
+	// environment (and the existing encrypted connector store), never to
+	// argv, logs, files or the API response.
+	if extID := strings.TrimSpace(req.ExtensionID); extID != "" && transport == mcp.TransportStdio {
+		extEnv, envErr := s.ExtensionStdioEnv(r.Context(), extID)
+		if envErr != nil {
+			log.Printf("[MCP] extension secret env unavailable id=%s ext=%s: %v", req.ID, extID, envErr)
+			respondJSONError(w, http.StatusBadRequest, "Extension secret configuration is unavailable")
+			return
+		}
+		if len(extEnv) > 0 {
+			if cfg.Env == nil {
+				cfg.Env = map[string]string{}
+			}
+			for k, v := range extEnv {
+				cfg.Env[k] = v
+			}
+		}
 	}
 
 	app, tools, statusCode, err := s.upsertAndPersistRemoteMCP(r.Context(), cfg, req.ClearAPIKey)
