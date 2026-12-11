@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"unicode/utf8"
+
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
@@ -227,5 +229,35 @@ while :;do sleep 1;done
 	}
 	if starts != 1 {
 		t.Fatal("missing or duplicate launch notification", starts)
+	}
+}
+
+// An approved task must resume without the owner approving it again. The launch
+// store rejects a revision above its limit, so the platform-composed binding of
+// approved scope plus correction feedback has to fit before it is written.
+// Production rejected it at 6844 runes against a 6000 limit and fell back to an
+// owner card for work that was already approved.
+func TestBoundContinuationRevisionFitsTheLaunchLimit(t *testing.T) {
+	basis := strings.Repeat("approved scope line\n", 400)   // ~7.6k runes
+	feedback := strings.Repeat("correction detail\n", 200)   // ~3.2k runes
+	got := boundContinuationRevision(basis, feedback)
+
+	if n := utf8.RuneCountInString(got); n > task.MaxTaskFeedbackRunes {
+		t.Fatalf("composed revision has %d runes, limit %d", n, task.MaxTaskFeedbackRunes)
+	}
+	if !strings.HasPrefix(got, continuationBindingHeader) {
+		t.Fatal("the approved-scope binding must stay first")
+	}
+	if !strings.Contains(got, continuationFeedbackLabel) {
+		t.Fatal("the correction feedback must keep its label")
+	}
+	tail := got[strings.Index(got, continuationFeedbackLabel):]
+	if strings.TrimSpace(strings.TrimPrefix(tail, continuationFeedbackLabel)) == "" {
+		t.Fatal("the correction feedback must not be dropped: it is this turn's instruction")
+	}
+
+	small := boundContinuationRevision("Ship the audit", "Fix the failing check")
+	if small != continuationBindingHeader+"Ship the audit"+continuationFeedbackLabel+"Fix the failing check" {
+		t.Fatalf("a short continuation must be passed through unchanged: %q", small)
 	}
 }
