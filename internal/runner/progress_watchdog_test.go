@@ -61,6 +61,27 @@ func TestAGYTitleRedrawFramesAreNotProgress(t *testing.T) {
 	}
 }
 
+// A redraw frame whose braille spinner glyph leads the sentence loses that
+// glyph to CleanTerminalStatusLine (which strips leading braille), so the
+// held redraw group flushed after maxPTYRedrawHold looks like plain text.
+// It is still animation: the flush must not count as progress, or an agent
+// redrawing such frames refreshes the watchdog every hold window forever.
+func TestFlushedLeadingSpinnerRedrawIsNotProgress(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	c := ptyDiagnosticCollector{now: func() time.Time { return now }}
+
+	c.Feed([]byte("\r\x1b[1A⠹ Goal-driven loop delegation status\r"))
+	if c.Progressed() {
+		t.Fatal("held redraw frame reported as progress")
+	}
+
+	now = now.Add(maxPTYRedrawHold + time.Second)
+	c.Feed([]byte("\r\x1b[1A⠸ Goal-driven loop delegation status\r"))
+	if c.Progressed() {
+		t.Fatal("flushed leading-spinner redraw reported as progress")
+	}
+}
+
 // Real work output must refresh the watchdog, otherwise a productive agent
 // would be stopped as if it were stuck.
 func TestRealOutputCountsAsProgress(t *testing.T) {
@@ -155,5 +176,26 @@ func TestChildCPUCreditRequiresMeaningfulDelta(t *testing.T) {
 	credit, next = childCPUCredit(next, 51, 1)
 	if !credit || next != 51 {
 		t.Fatalf("churned tree did not earn credit on its own delta: (%v, %d)", credit, next)
+	}
+}
+
+// CPU credit alone must not keep a silent attempt alive indefinitely:
+// production attempt att_1f233d94261f7bc3b84ddf3faef03318 earned descendant
+// CPU credit for 81 minutes after its last output and only the wall-clock
+// deadline stopped it. The ceiling bounds silent-but-busy grace to three
+// idle budgets; real output resets the bound because the watchdogs track
+// output progress separately from credited progress.
+func TestCPUSilenceCeilingBoundsCredit(t *testing.T) {
+	if got := cpuSilenceCeiling(7 * time.Minute); got != 21*time.Minute {
+		t.Fatalf("cpuSilenceCeiling(7m) = %v, want 21m", got)
+	}
+	if got := cpuSilenceCeiling(2 * time.Minute); got != 6*time.Minute {
+		t.Fatalf("cpuSilenceCeiling(2m) = %v, want 6m", got)
+	}
+	if got := cpuSilenceCeiling(0); got != 0 {
+		t.Fatalf("cpuSilenceCeiling(0) = %v, want 0 (disabled)", got)
+	}
+	if ceiling := cpuSilenceCeiling(task.ProgressIdleTimeout()); ceiling >= task.CalculateTaskTimeout("code", 1, "Build auth", "implement login") {
+		t.Fatalf("ceiling %v must stay far below the wall-clock ceiling", ceiling)
 	}
 }

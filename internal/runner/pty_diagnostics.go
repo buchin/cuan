@@ -33,10 +33,15 @@ type ptyDiagnosticCollector struct {
 	lastSpinner    string
 	recentSpinners map[string]time.Time
 	quotaWindow    string
-	redrawText    string
-	redrawRaw     string
-	redrawSince   time.Time
-	progress      bool
+	redrawText     string
+	redrawRaw      string
+	redrawSince    time.Time
+	// flushedRedrawText is the most recent redraw-group text handed back by
+	// flushRedraw. CleanTerminalStatusLine strips a leading braille glyph, so
+	// a flushed sentence can carry no trace of the spinner that animated it;
+	// noteProgress uses this marker to keep such flushes from posing as work.
+	flushedRedrawText string
+	progress          bool
 	// now is the hold clock. Content tests that replay a fixed transcript must
 	// not depend on how long the host takes to process it: on a loaded machine a
 	// long feed outlived the hold window and the same sentence was emitted twice.
@@ -166,6 +171,13 @@ func (c *ptyDiagnosticCollector) noteProgress(line string) {
 		if trimmed == "" {
 			continue
 		}
+		if c.flushedRedrawText != "" && trimmed == c.flushedRedrawText {
+			c.flushedRedrawText = ""
+			continue
+		}
+		if containsBrailleSpinner(part) {
+			continue
+		}
 		cleaned := task.CleanTerminalStatusLine(trimmed)
 		if cleaned == "" || containsBrailleSpinner(cleaned) || isTUIBoxRule(cleaned) || isStaticTUIChrome(cleaned) || animatedStatus(cleaned) {
 			continue
@@ -278,6 +290,9 @@ func (c *ptyDiagnosticCollector) flushRedraw() string {
 	text := c.redrawText
 	c.redrawText, c.redrawRaw = "", ""
 	c.redrawSince = time.Time{}
+	if text != "" {
+		c.flushedRedrawText = text
+	}
 	return text
 }
 

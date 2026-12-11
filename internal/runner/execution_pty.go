@@ -70,6 +70,23 @@ func childCPUCredit(prev, cur uint64, count int) (bool, uint64) {
 	return false, prev
 }
 
+// cpuSilenceCeiling bounds how long descendant CPU consumption alone may
+// keep an attempt alive without any work output. CPU credit answers "is
+// something computing?", not "is it progressing?": production attempt
+// att_1f233d94261f7bc3b84ddf3faef03318 produced its last output 9 minutes
+// in, then stayed silent for 81 minutes while descendant CPU earned credit
+// on every sample, until the wall-clock deadline killed it and parked the
+// lane. Three idle budgets of silent-but-busy grace (21m at the 7m default)
+// is far longer than a silent compile or test command legitimately needs
+// before producing observable output; past it the attempt stalls and saved
+// progress resumes on the next attempt instead of burning the whole lane.
+func cpuSilenceCeiling(idle time.Duration) time.Duration {
+	if idle <= 0 {
+		return 0
+	}
+	return 3 * idle
+}
+
 // executeWithBrains spawns agy inside a native pseudo-terminal (creack/pty) and binds
 // Unix domain sockets for decoupled streaming to cuan-server.
 // Finish one process before switching brains. Resume the same task and workspace,
@@ -432,6 +449,11 @@ func (r *Runner) executeHarnessInPTY(
 	// hard ceiling so a genuinely runaway process still ends.
 	var lastProgress atomic.Int64
 	lastProgress.Store(time.Now().UnixNano())
+	// lastOutputProgress advances only on real work output, never on CPU
+	// credit, so the watchdog can bound how long silent-but-busy stretches
+	// may keep an attempt alive (see cpuSilenceCeiling).
+	var lastOutputProgress atomic.Int64
+	lastOutputProgress.Store(time.Now().UnixNano())
 	// UnixNano of the newest durable progress checkpoint for this attempt
 	// (0 = none filed yet). Written by the report ticker below, read by the
 	// watchdog; declared here so both goroutines share one atomic.
@@ -464,6 +486,7 @@ func (r *Runner) executeHarnessInPTY(
 		shouldFlush := len(pendingLogLines) >= 32
 		logMu.Unlock()
 		if progressed {
+			lastOutputProgress.Store(time.Now().UnixNano())
 			lastProgressActivity()
 		}
 		if quota != "" && !quotaHit.Swap(true) {
@@ -517,6 +540,14 @@ func (r *Runner) executeHarnessInPTY(
 						return
 					}
 					silent := time.Since(time.Unix(0, lastProgress.Load()))
+					outputSilent := time.Since(time.Unix(0, lastOutputProgress.Load()))
+					if ceiling := cpuSilenceCeiling(idle); ceiling > 0 && outputSilent >= ceiling {
+						stalled.Store(true)
+						r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("No new work output for %v; stopping this attempt so saved progress can continue on the next one.", outputSilent.Round(time.Second)))
+						cancelExec()
+						_ = sess.Close()
+						return
+					}
 					if silent >= 15*time.Second && time.Since(lastChildCheck) >= 15*time.Second {
 						lastChildCheck = time.Now()
 						childCPU, childCount := descendantCPUTicks(proc.PID())
@@ -1105,19 +1136,25 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	cmd.Env = append(os.Environ(), envList...)
 
 	var (
-		output        bytes.Buffer
-		assistantText strings.Builder
-		readableLog   strings.Builder
-		streamed      int64
-		batch         []string
-		batchMu       sync.Mutex
-		lastProgress  atomic.Int64
-		stalled       atomic.Bool
+		output             bytes.Buffer
+		assistantText      strings.Builder
+		readableLog        strings.Builder
+		streamed           int64
+		batch              []string
+		batchMu            sync.Mutex
+		lastProgress       atomic.Int64
+		lastOutputProgress atomic.Int64
+		stalled            atomic.Bool
 	)
 	touchProgress := func() {
 		lastProgress.Store(time.Now().UnixNano())
 	}
-	touchProgress()
+	touchOutputProgress := func() {
+		now := time.Now().UnixNano()
+		lastProgress.Store(now)
+		lastOutputProgress.Store(now)
+	}
+	touchOutputProgress()
 	// One flush per contiguous burst keeps the terminal live without one HTTP
 	// round-trip per line, which a chatty harness would otherwise turn into a log
 	// flood. The progress clock advances per batch for the same reason.
@@ -1214,6 +1251,13 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 				return
 			case <-ticker.C:
 				silent := time.Since(time.Unix(0, lastProgress.Load()))
+				outputSilent := time.Since(time.Unix(0, lastOutputProgress.Load()))
+				if ceiling := cpuSilenceCeiling(idleTimeout); ceiling > 0 && outputSilent >= ceiling {
+					stalled.Store(true)
+					r.streamLogLine(ctx, attemptID, "system", fmt.Sprintf("No new work output for %v; stopping this attempt so saved progress can continue on the next one.", outputSilent.Round(time.Second)))
+					cancel()
+					return
+				}
 				if cmd.Process != nil && silent >= 15*time.Second && time.Since(lastChildCheck) >= 15*time.Second {
 					lastChildCheck = time.Now()
 					childCPU, childCount := descendantCPUTicks(cmd.Process.Pid)
@@ -1256,7 +1300,7 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	for {
 		line, err := reader.ReadString('\n')
 		if line != "" {
-			touchProgress()
+			touchOutputProgress()
 			output.WriteString(line)
 			streamLine(line)
 		}
