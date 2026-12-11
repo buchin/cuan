@@ -1,7 +1,5 @@
 package task
 
-import "strings"
-
 // A source verification or live-result inspection borrows its task's historical
 // execution category, because the task itself was an implementation. The attempt
 // in flight only observes an isolated snapshot and never writes the repository.
@@ -9,17 +7,23 @@ import "strings"
 // and starves every queued code task for the attempt's whole window.
 
 // ReadOnlyLaunchRevision reports whether a saved launch revision belongs to a
-// typed read-only observation stage.
+// typed read-only observation stage. Only an anchored marker counts: a marker
+// quoted later in execution prose must not reclassify a writable launch, or
+// the deployment lane serializes on prose.
 func ReadOnlyLaunchRevision(revision string) bool {
-	return strings.Contains(revision, VerificationIntentMarker) || strings.Contains(revision, LiveInspectionMarker)
+	return HasAnchoredIntent(revision, VerificationIntentMarker) || HasAnchoredIntent(revision, LiveInspectionMarker)
 }
 
 // ReadOnlyLaunchMatchSQL selects launches that belong to a typed read-only
 // observation stage. Both markers come from this package, so SQL and
-// ReadOnlyLaunchRevision cannot drift apart.
+// ReadOnlyLaunchRevision cannot drift apart. SQL LIKE has no prefix anchor
+// combinator, so the match is expressed as exact prefix patterns. The markers
+// contain no LIKE wildcards.
 func ReadOnlyLaunchMatchSQL(launchAlias string) string {
-	return "(" + launchAlias + ".revision LIKE '%" + VerificationIntentMarker + "%' OR " +
-		launchAlias + ".revision LIKE '%" + LiveInspectionMarker + "%')"
+	return "(" + launchAlias + ".revision LIKE '" + VerificationIntentMarker + "%' OR " +
+		launchAlias + ".revision LIKE '" + readOnlyIntentScope + VerificationIntentMarker + "%' OR " +
+		launchAlias + ".revision LIKE '" + LiveInspectionMarker + "%' OR " +
+		launchAlias + ".revision LIKE '" + readOnlyIntentScope + LiveInspectionMarker + "%')"
 }
 
 // ReadOnlyAttemptSQL reports whether an attempt belongs to a read-only

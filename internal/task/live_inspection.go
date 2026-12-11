@@ -216,9 +216,9 @@ func LiveInspectionForLaunch(t *Task, launch *TaskLaunch) (*LiveInspectionIntent
 	if launch == nil {
 		return nil, nil
 	}
-	at := strings.Index(launch.Revision, LiveInspectionMarker)
+	at := AnchoredIntentOffset(launch.Revision, LiveInspectionMarker)
 	if at < 0 {
-		if strings.Contains(launch.Revision, "Cuan live-result inspection") {
+		if anchoredIntentPhrase(launch.Revision, "Cuan live-result inspection") {
 			return invalid("missing_marker")
 		}
 		return nil, nil

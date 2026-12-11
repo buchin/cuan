@@ -167,6 +167,126 @@ func TestProactiveWatchdogStorageAlertCreatesNewRoomWhenNoneExists(t *testing.T)
 	}
 }
 
+// The dedup must survive a second process: the server and the chat worker both
+// run this cycle, and process-local state alone posted two identical cards 12
+// seconds apart in production.
+func TestProactiveWatchdogStorageAlertDedupFromPersistedRoom(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+
+	watchdogAlertMu.Lock()
+	lastStorageAlertTime = time.Time{}
+	watchdogAlertMu.Unlock()
+
+	first := &Server{projectStudioRepo: repo}
+	first.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 92.0, DiskFreeBytes: 1024 * 1024 * 1024})
+
+	// A fresh process starts with an empty cooldown timestamp.
+	watchdogAlertMu.Lock()
+	lastStorageAlertTime = time.Time{}
+	watchdogAlertMu.Unlock()
+
+	second := &Server{projectStudioRepo: repo}
+	second.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 92.5, DiskFreeBytes: 900 * 1024 * 1024})
+
+	rooms, err := repo.ListAllRooms(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rooms) != 1 {
+		t.Fatalf("expected one storage room, got %d", len(rooms))
+	}
+	messages, err := repo.ListMessagesByRoomID(ctx, rooms[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected the persisted room to suppress a duplicate card, got %d messages", len(messages))
+	}
+}
+
+// A recovered disk must close the alert conversation; otherwise the inbox keeps
+// an alert room open forever even though the problem is gone.
+func TestProactiveWatchdogStorageAlertResolvesAfterRecovery(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+
+	watchdogAlertMu.Lock()
+	lastStorageAlertTime = time.Time{}
+	watchdogAlertMu.Unlock()
+
+	srv := &Server{projectStudioRepo: repo}
+	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 92.0, DiskFreeBytes: 1024 * 1024 * 1024})
+
+	rooms, err := repo.ListAllRooms(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rooms) != 1 {
+		t.Fatalf("expected one storage room, got %d", len(rooms))
+	}
+	roomID := rooms[0].ID
+
+	// Still in the hysteresis band: must not close, must not re-alert.
+	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 78.0, DiskFreeBytes: 8 * 1024 * 1024 * 1024})
+	room, err := repo.GetRoomByID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.ResolvedAt != nil {
+		t.Fatal("storage room must stay open while usage is still above the clear threshold")
+	}
+
+	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 60.0, DiskFreeBytes: 30 * 1024 * 1024 * 1024})
+	room, err = repo.GetRoomByID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.ResolvedAt == nil {
+		t.Fatal("expected the storage alert conversation to resolve once the disk recovered")
+	}
+	messages, err := repo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 || !isStorageRecoveryMessage(messages[1].Content) {
+		t.Fatalf("expected alert + recovery message, got %d", len(messages))
+	}
+}
+
+// An owner reply means the conversation is no longer a bare alert: recovery must
+// not close it out from under the owner.
+func TestProactiveWatchdogStorageAlertDoesNotCloseAnsweredRoom(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+
+	watchdogAlertMu.Lock()
+	lastStorageAlertTime = time.Time{}
+	watchdogAlertMu.Unlock()
+
+	srv := &Server{projectStudioRepo: repo}
+	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 92.0, DiskFreeBytes: 1024 * 1024 * 1024})
+
+	rooms, err := repo.ListAllRooms(ctx)
+	if err != nil || len(rooms) != 1 {
+		t.Fatalf("expected one storage room: %v", err)
+	}
+	roomID := rooms[0].ID
+	reply := &db.ProjectMessage{ID: db.GenerateUUID(), RoomID: roomID, AuthorType: "user", AuthorID: "owner", AuthorName: "Owner", Content: "nanti saja", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	if err := repo.CreateMessage(ctx, reply); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 60.0, DiskFreeBytes: 30 * 1024 * 1024 * 1024})
+	room, err := repo.GetRoomByID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.ResolvedAt != nil {
+		t.Fatal("a room with an owner reply must not be auto-closed by the watchdog")
+	}
+}
+
 func TestApproveProactiveStorageWatchdogProposalCard(t *testing.T) {
 	s, _, call, _ := inboxFixture(t)
 	ctx := context.Background()
@@ -2113,5 +2233,377 @@ func TestNativeReleaseLaneFailureClassification(t *testing.T) {
 		if nativeReleaseLaneFailure(attempt) {
 			t.Fatalf("unrelated attempt admitted live-containment completion: %+v", attempt)
 		}
+	}
+}
+
+// An interrupted attempt whose launch fails typed validation makes the review
+// queue refuse (finalization gate) and direct interruption recovery refuse
+// (typed intent). The watchdog used to `continue` behind a cooldown forever:
+// no assessment, no continuation, no owner card — a silent park observed in
+// production for two tasks. The fallback must record a system recovery
+// assessment bound to the attempt and fall through so autonomous
+// continuation launches the approved scope from saved progress.
+func TestProactiveWatchdogInterruptedRefusalRecordsRecoveryAndContinues(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_test_recovery", Title: "General Ops"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	reqID := db.GenerateUUID()
+	msgAuthID := db.GenerateUUID()
+	req := db.InboxRequest{RequestID: reqID, RoomID: room.ID, OwnerID: "owner_1", AgentID: "agent_cuan", MessageID: msgAuthID}
+	if _, _, err := repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{ID: req.MessageID, RoomID: room.ID, AuthorType: "user", Content: "Fixture", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	taskItem := &task.Task{
+		ID:              "task_stalled_refused",
+		ProjectID:       "proj_test_recovery",
+		SourceRoomID:    room.ID,
+		SourceMessageID: msgAuthID,
+		Title:           "Stalled execution",
+		Instructions:    "Cuan managed delegation v1.\nSelesaikan pekerjaan yang tertunda.",
+		Status:          task.TaskStatusBlocked,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := taskStore.CreateTask(ctx, taskItem); err != nil {
+		t.Fatal(err)
+	}
+
+	// Anchored but malformed verification intent: VerificationIntentForLaunch
+	// errors, so the review queue's finalization gate and direct recovery
+	// both refuse this attempt.
+	launchRequestID := "req-malformed-verification"
+	malformed, err := taskSvc.SaveLaunch(ctx, task.TaskLaunch{
+		TaskID:            taskItem.ID,
+		ProjectID:         taskItem.ProjectID,
+		RequestID:         launchRequestID,
+		OwnerID:           "owner_1",
+		RoomID:            room.ID,
+		SourceRequestID:   reqID,
+		AgentID:           "agent_cuan",
+		InstructionsHash:  task.LaunchInstructionsHash(taskItem.Instructions),
+		Revision:          readOnlyLaunchScope + task.VerificationIntentMarker + `{}`,
+		CreatedAt:         now,
+		AvailableAt:       now,
+		ExpiresAt:         now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := taskStore.ClaimLaunch(ctx, now, "fixture-runner", malformed.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim malformed launch err=%v claimed=%v", err, claimed)
+	}
+
+	exitCode := 124
+	attempt := &task.TaskAttempt{
+		ID:            task.AttemptRequestID(taskItem.ID, launchRequestID),
+		TaskID:        taskItem.ID,
+		AttemptNumber: 1,
+		Status:        task.AttemptStatusInterrupted,
+		ExitCode:      &exitCode,
+		ErrorMessage:  task.ProgressStalledMessage,
+		RunnerID:      "cuan-runner",
+		AgentName:     "agent_cuan",
+		CreatedAt:     now,
+	}
+	if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskStore.FinishLaunch(ctx, malformed.ID, claimed.LeaseToken, "stopped", now, "fixture: execution stopped"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Busy task on the project lane so the continuation queues without a
+	// live executor (same fixture shape as the autonomous-launch test).
+	if err := taskStore.CreateTask(ctx, &task.Task{ID: "busy_task_recovery", ProjectID: "proj_test_recovery", Status: task.TaskStatusDoing}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	srv.orchestrateBlockedInboxTasks(ctx)
+
+	detail, err := taskSvc.GetTaskDetail(ctx, taskItem.ID)
+	if err != nil || detail == nil {
+		t.Fatalf("detail err=%v detail=%v", err, detail)
+	}
+	foundAssessment := false
+	for _, act := range detail.Activities {
+		if act == nil || act.ActivityType != reviewAssessmentActivity || act.AttemptID == nil || *act.AttemptID != attempt.ID {
+			continue
+		}
+		var record reviewAssessmentRecord
+		if json.Unmarshal([]byte(act.Message), &record) == nil && record.Assessment.Decision == "revise" && strings.Contains(record.Assessment.Revision, "previous attempt was interrupted before finishing") {
+			foundAssessment = true
+		}
+	}
+	if !foundAssessment {
+		t.Fatal("watchdog recorded no recovery assessment for the refused interrupted attempt")
+	}
+	launch, err := taskSvc.LatestLaunch(ctx, taskItem.ID)
+	if err != nil || launch == nil {
+		t.Fatalf("expected continuation launch, err=%v launch=%v", err, launch)
+	}
+	if !strings.Contains(launch.Revision, "previous attempt was interrupted before finishing") {
+		t.Fatalf("continuation launch does not carry the recovery revision: %s", launch.Revision)
+	}
+	updatedTask, err := taskStore.GetTask(ctx, taskItem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedTask.Status != task.TaskStatusQueued {
+		t.Fatalf("expected task queued by autonomous continuation, got %q", updatedTask.Status)
+	}
+}
+
+// A deferred launch candidate the launcher refused to start ("already has
+// an active attempt") persists as state=queued with a SafeError. Blocked
+// tasks are excluded from claim candidates, so the claimer never runs or
+// stops it, and every watchdog gate that treated queued as active parked
+// the task behind its own zombie candidate (production: a routine task
+// blocked for hours). Only a queued launch with no recorded refusal and a
+// live window still blocks new work.
+func TestLaunchStillActiveRejectsZombieQueuedCandidates(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name   string
+		launch *task.TaskLaunch
+		want   bool
+	}{
+		{name: "nil", launch: nil, want: false},
+		{name: "stopped", launch: &task.TaskLaunch{State: "stopped"}, want: false},
+		{name: "claimed", launch: &task.TaskLaunch{State: "claimed"}, want: true},
+		{name: "started", launch: &task.TaskLaunch{State: "started"}, want: true},
+		{name: "queued fresh", launch: &task.TaskLaunch{State: "queued", ExpiresAt: now.Add(time.Hour)}, want: true},
+		{name: "queued refused candidate", launch: &task.TaskLaunch{State: "queued", SafeError: "This task already has an active attempt.", ExpiresAt: now.Add(time.Hour)}, want: false},
+		{name: "queued expired", launch: &task.TaskLaunch{State: "queued", ExpiresAt: now.Add(-time.Hour)}, want: false},
+		{name: "queued zero expiry", launch: &task.TaskLaunch{State: "queued"}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := launchStillActive(tc.launch); got != tc.want {
+				t.Fatalf("launchStillActive(%+v) = %v, want %v", tc.launch, got, tc.want)
+			}
+		})
+	}
+}
+
+// A provider-limited attempt is recorded failed, not interrupted. Without
+// the branch condition covering it, no watchdog path retries it for
+// delegation-lineage tasks: the owner-launched pass skips them assuming the
+// Inbox watchdog handles it, and this loop never did (production: a
+// recovered attempt died instantly on a usage limit and parked blocked).
+// With the malformed typed launch forcing both queue and direct recovery
+// to refuse, the fallback must still record the recovery assessment and
+// launch the continuation.
+func TestProactiveWatchdogProviderLimitedRefusalRecordsRecoveryAndContinues(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_test_provider", Title: "General Ops"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	reqID := db.GenerateUUID()
+	msgAuthID := db.GenerateUUID()
+	req := db.InboxRequest{RequestID: reqID, RoomID: room.ID, OwnerID: "owner_1", AgentID: "agent_cuan", MessageID: msgAuthID}
+	if _, _, err := repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{ID: req.MessageID, RoomID: room.ID, AuthorType: "user", Content: "Fixture", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	taskItem := &task.Task{
+		ID:              "task_provider_limited",
+		ProjectID:       "proj_test_provider",
+		SourceRoomID:    room.ID,
+		SourceMessageID: msgAuthID,
+		Title:           "Provider limited execution",
+		Instructions:    "Cuan managed delegation v1.\nSelesaikan pekerjaan yang tertunda.",
+		Status:          task.TaskStatusBlocked,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := taskStore.CreateTask(ctx, taskItem); err != nil {
+		t.Fatal(err)
+	}
+
+	launchRequestID := "req-malformed-verification-provider"
+	malformed, err := taskSvc.SaveLaunch(ctx, task.TaskLaunch{
+		TaskID:           taskItem.ID,
+		ProjectID:        taskItem.ProjectID,
+		RequestID:        launchRequestID,
+		OwnerID:          "owner_1",
+		RoomID:           room.ID,
+		SourceRequestID:  reqID,
+		AgentID:          "agent_cuan",
+		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
+		Revision:         readOnlyLaunchScope + task.VerificationIntentMarker + `{}`,
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := taskStore.ClaimLaunch(ctx, now, "fixture-runner", malformed.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim malformed launch err=%v claimed=%v", err, claimed)
+	}
+	exitCode := 75
+	attempt := &task.TaskAttempt{
+		ID:            task.AttemptRequestID(taskItem.ID, launchRequestID),
+		TaskID:        taskItem.ID,
+		AttemptNumber: 1,
+		Status:        task.AttemptStatusFailed,
+		ExitCode:      &exitCode,
+		ErrorMessage:  "The AI provider reported a usage limit. The run was stopped; saved work is preserved.",
+		RunnerID:      "cuan-runner",
+		AgentName:     "agent_cuan",
+		CreatedAt:     now,
+	}
+	if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskStore.FinishLaunch(ctx, malformed.ID, claimed.LeaseToken, "stopped", now, "fixture: execution stopped"); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskStore.CreateTask(ctx, &task.Task{ID: "busy_task_provider", ProjectID: "proj_test_provider", Status: task.TaskStatusDoing}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	srv.orchestrateBlockedInboxTasks(ctx)
+
+	detail, err := taskSvc.GetTaskDetail(ctx, taskItem.ID)
+	if err != nil || detail == nil {
+		t.Fatalf("detail err=%v detail=%v", err, detail)
+	}
+	foundAssessment := false
+	for _, act := range detail.Activities {
+		if act == nil || act.ActivityType != reviewAssessmentActivity || act.AttemptID == nil || *act.AttemptID != attempt.ID {
+			continue
+		}
+		var record reviewAssessmentRecord
+		if json.Unmarshal([]byte(act.Message), &record) == nil && strings.Contains(record.Assessment.Revision, "previous attempt was interrupted before finishing") {
+			foundAssessment = true
+		}
+	}
+	if !foundAssessment {
+		t.Fatal("watchdog recorded no recovery assessment for the provider-limited attempt")
+	}
+	launch, err := taskSvc.LatestLaunch(ctx, taskItem.ID)
+	if err != nil || launch == nil || !strings.Contains(launch.Revision, "previous attempt was interrupted before finishing") {
+		t.Fatalf("expected continuation launch with recovery revision, err=%v launch=%+v", err, launch)
+	}
+}
+
+// When autonomous continuation is approved but starting the launch fails,
+// the watchdog must fall through to the owner card. Continuing instead
+// re-attempted the same failing start behind a cooldown forever and the
+// card was never reached (production: a blocked task with a saved revise
+// assessment and an actionable revision never produced a card).
+func TestProactiveWatchdogContinuationStartFailureFallsThroughToCard(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_test_cardfall", Title: "General Ops"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	reqID := db.GenerateUUID()
+	msgAuthID := db.GenerateUUID()
+	req := db.InboxRequest{RequestID: reqID, RoomID: room.ID, OwnerID: "owner_1", AgentID: "agent_cuan", MessageID: msgAuthID}
+	if _, _, err := repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{ID: req.MessageID, RoomID: room.ID, AuthorType: "user", Content: "Fixture", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	taskItem := &task.Task{
+		ID:              "task_card_fallthrough",
+		ProjectID:       "proj_test_cardfall",
+		SourceRoomID:    room.ID,
+		SourceMessageID: msgAuthID,
+		Title:           "Continuation cannot start",
+		Instructions:    "Cuan managed delegation v1.\nPerbaiki sesuatu.",
+		Status:          task.TaskStatusBlocked,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := taskStore.CreateTask(ctx, taskItem); err != nil {
+		t.Fatal(err)
+	}
+	attempt := &task.TaskAttempt{
+		ID:            "att_card_1",
+		TaskID:        taskItem.ID,
+		AttemptNumber: 1,
+		Status:        task.AttemptStatusSucceeded,
+		CreatedAt:     now,
+	}
+	if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	// The watchdog scan accepts any unmarshalled verdict; the oversized
+	// revision makes startAuthorizedLaunch fail deterministically.
+	record := reviewAssessmentRecord{
+		RequestID:        db.GenerateUUID(),
+		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
+		Assessment: inboxReviewEvaluation{
+			Decision:      "revise",
+			Finding:       "Ada celah yang perlu ditutup.",
+			Explanation:   "Tutup celah tersebut lalu verifikasi ulang.",
+			RemainingWork: "implementation",
+			ManagerAction: "continue",
+			ManagerReason: "Lanjutkan perbaikan.",
+			Revision:      strings.Repeat("x", 7000),
+		},
+	}
+	rawMsg, _ := json.Marshal(record)
+	if err := taskStore.CreateActivity(ctx, &task.TaskActivity{
+		ID:           "act_card_1",
+		TaskID:       taskItem.ID,
+		AttemptID:    &attempt.ID,
+		ActivityType: reviewAssessmentActivity,
+		Author:       "coordinator",
+		Message:      string(rawMsg),
+		CreatedAt:    now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := taskStore.CreateTask(ctx, &task.Task{ID: "busy_task_card", ProjectID: "proj_test_cardfall", Status: task.TaskStatusDoing}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	srv.orchestrateBlockedInboxTasks(ctx)
+
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundCard := false
+	for _, m := range messages {
+		if strings.Contains(m.Content, "```cuan-approval") {
+			foundCard = true
+		}
+	}
+	if !foundCard {
+		t.Fatal("watchdog posted no continuation card after the launch start failed")
+	}
+	updatedTask, err := taskStore.GetTask(ctx, taskItem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updatedTask.Status != task.TaskStatusBlocked {
+		t.Fatalf("task must stay blocked awaiting the owner tap, got %q", updatedTask.Status)
 	}
 }

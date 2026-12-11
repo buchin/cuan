@@ -6,7 +6,13 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 export const flowSource =
   'flowchart TD\n  A[Ide] --> B[Diskusi]\n  B --> C[Kerjakan]\n  C --> D[Hasil terverifikasi]'
-export async function runMermaidChecks(base, output) {
+// wantedCaptures (optional): when given, only these screenshot files are
+// written. Every browser assertion still runs either way, and every
+// visibility wait before a capture stays in place — gating only skips the
+// PNG write for variants the caller did not select.
+export async function runMermaidChecks(base, output, wantedCaptures) {
+  const wanted = wantedCaptures ? new Set(wantedCaptures.map((name) => path.basename(name))) : null
+  const shouldWrite = (filePath) => !wanted || wanted.has(path.basename(filePath))
   await fs.mkdir(output, { recursive: true })
   const require = createRequire(import.meta.url)
   const { chromium } = require(
@@ -35,6 +41,11 @@ export async function runMermaidChecks(base, output) {
         localStorage.setItem('cuan-language', 'id'),
       )
       const page = await context.newPage()
+      const rawScreenshot = page.screenshot.bind(page)
+      page.screenshot = (options = {}) =>
+        options.path && !shouldWrite(options.path)
+          ? Promise.resolve(Buffer.alloc(0))
+          : rawScreenshot(options)
       page.on('pageerror', (error) => errors.push(error.message))
       page.on('request', (request) => {
         if (

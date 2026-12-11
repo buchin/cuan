@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -105,6 +107,23 @@ func TestPlatformMCPToolsList(t *testing.T) {
 }
 
 func TestPlatformMCPToolsExecution(t *testing.T) {
+	// This test dispatches every mutating MCP tool (create_inbox_conversation,
+	// create_project, create_task_draft, ...). The ambient MCP client resolves
+	// to the production API from ~/.cuan/config.json (and defaults to
+	// https://app.cuan.work), so executing against it minted a new empty
+	// "Test Conversation" room in the owner's inbox on every full test run.
+	// Pin the client to a local stub: dispatch and result-envelope shape are
+	// what this test proves, never production state.
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"id":"stub","name":"stub","title":"stub","rooms":[],"projects":[],"tasks":[],"items":[],"messages":[],"conversations":[],"contacts":[],"team_members":[],"jobs":[],"accounts":[],"apps":[],"skills":[],"settings":{},"result":{},"content":"stub"}`))
+	}))
+	defer stub.Close()
+	orig := GetCuanConfig()
+	SetCuanClientConfig(stub.URL, "mcp-platform-test")
+	defer SetCuanClientConfig(orig.BaseURL, orig.AuthToken)
+	t.Setenv("DATABASE_URL", "")
+
 	testCalls := []struct {
 		name string
 		args string

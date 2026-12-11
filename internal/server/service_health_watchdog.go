@@ -30,8 +30,13 @@ const (
 	serviceHealthRecoveryMessage = "Server kembali normal. Tekanan memori dan respons database sudah berada di batas aman."
 	serviceHealthClusterLockKey  = "cuan:service-health-alert"
 
-	serviceHealthCooldown       = 15 * time.Minute
-	serviceHealthResolveAfter   = 10 * time.Minute
+	serviceHealthCooldown = 15 * time.Minute
+	// An ongoing incident keeps the same root cause for hours. Re-posting the
+	// identical alert every cooldown turns one problem into a stream of
+	// indistinguishable conversations (production: six "tekanan memori" alerts
+	// in 75 minutes), so an unchanged condition is only restated as a reminder.
+	serviceHealthReminderInterval = 6 * time.Hour
+	serviceHealthResolveAfter     = 10 * time.Minute
 	serviceHealthPSIFullFire    = 5.0  // percent of wall time fully stalled
 	serviceHealthPSIFullClear   = 2.0  // hysteresis clear threshold
 	serviceHealthPSISomeFire    = 25.0 // percent of wall time partly stalled
@@ -201,7 +206,7 @@ func (s *Server) checkServiceHealthAlert(ctx context.Context, snap servicePressu
 	st.lastFired = now
 	st.mu.Unlock()
 
-	if syncedAt := s.postServiceHealthAlert(ctx, serviceHealthMessage(reason, snap), now); !syncedAt.IsZero() {
+	if syncedAt := s.postServiceHealthAlert(ctx, reason, serviceHealthMessage(reason, snap), now); !syncedAt.IsZero() {
 		st.mu.Lock()
 		if syncedAt.After(st.lastFired) || st.lastFired.Equal(now) {
 			st.lastFired = syncedAt
@@ -228,17 +233,22 @@ func serviceHealthMessage(reason string, snap servicePressureSnapshot) string {
 	return b.String()
 }
 
-var serviceHealthFallbackMu sync.Mutex
-
 // acquireServiceHealthLease serializes health room mutations across server and
 // chat-worker processes sharing the same database so concurrent cycles cannot
 // post duplicate alerts or recovery notes.
 func (s *Server) acquireServiceHealthLease(ctx context.Context) (func(), bool) {
+	return s.acquireWatchdogLease(ctx, serviceHealthClusterLockKey)
+}
+
+// acquireWatchdogLease serializes one watchdog's room mutations across server
+// and chat-worker processes. A nil return with ok=false means another process
+// holds the lease and this cycle must be skipped, not duplicated.
+func (s *Server) acquireWatchdogLease(ctx context.Context, key string) (func(), bool) {
 	if s.db != nil {
 		conn, err := s.db.Conn(ctx)
 		if err == nil {
 			var locked bool
-			if queryErr := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1,0))`, serviceHealthClusterLockKey).Scan(&locked); queryErr == nil {
+			if queryErr := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1,0))`, key).Scan(&locked); queryErr == nil {
 				if !locked {
 					_ = conn.Close()
 					return nil, false
@@ -246,17 +256,34 @@ func (s *Server) acquireServiceHealthLease(ctx context.Context) (func(), bool) {
 				return func() {
 					unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
-					_, _ = conn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,0))`, serviceHealthClusterLockKey)
+					_, _ = conn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
 					_ = conn.Close()
 				}, true
 			}
 			_ = conn.Close()
 		}
 	}
-	if !serviceHealthFallbackMu.TryLock() {
+	mu := watchdogFallbackLease(key)
+	if !mu.TryLock() {
 		return nil, false
 	}
-	return serviceHealthFallbackMu.Unlock, true
+	return mu.Unlock, true
+}
+
+var (
+	watchdogFallbackMu    sync.Mutex
+	watchdogFallbackLocks = map[string]*sync.Mutex{}
+)
+
+func watchdogFallbackLease(key string) *sync.Mutex {
+	watchdogFallbackMu.Lock()
+	defer watchdogFallbackMu.Unlock()
+	mu, ok := watchdogFallbackLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		watchdogFallbackLocks[key] = mu
+	}
+	return mu
 }
 
 func (s *Server) findServiceHealthRooms(ctx context.Context) (unresolved []db.ProjectRoom, resolved []db.ProjectRoom, err error) {
@@ -343,7 +370,7 @@ func (s *Server) resolveServiceHealthRooms(ctx context.Context, requireElapsedFr
 
 // postServiceHealthAlert reuses the canonical health room (reopening it if
 // previously resolved) and enforces persisted cooldown across processes.
-func (s *Server) postServiceHealthAlert(ctx context.Context, content string, now time.Time) time.Time {
+func (s *Server) postServiceHealthAlert(ctx context.Context, reason, content string, now time.Time) time.Time {
 	if s.projectStudioRepo == nil || strings.TrimSpace(content) == "" {
 		return time.Time{}
 	}
@@ -359,8 +386,16 @@ func (s *Server) postServiceHealthAlert(ctx context.Context, content string, now
 			messages, msgErr := s.projectStudioRepo.ListMessagesByRoomID(ctx, r.ID)
 			if msgErr == nil && len(messages) > 0 {
 				last := messages[len(messages)-1]
-				if last.AuthorID == "agent_cuan" && !isServiceHealthRecoveryMessage(last.Content) && now.Sub(last.CreatedAt) < serviceHealthCooldown {
-					return last.CreatedAt
+				if last.AuthorID == "agent_cuan" && !isServiceHealthRecoveryMessage(last.Content) {
+					if now.Sub(last.CreatedAt) < serviceHealthCooldown {
+						return last.CreatedAt
+					}
+					// The same condition is already on the record. Restating it
+					// this often adds no information; only a changed reason (a new
+					// or worse signal) or a long-overdue reminder warrants a post.
+					if reason != "" && strings.Contains(last.Content, "Yang terdeteksi: "+reason+".") && now.Sub(last.CreatedAt) < serviceHealthReminderInterval {
+						return last.CreatedAt
+					}
 				}
 			}
 		}

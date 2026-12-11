@@ -148,7 +148,14 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 		}
 	}
 	raw, _ := json.Marshal(proof)
-	start := strings.Index(previous.Revision, task.VerificationIntentMarker) + len(task.VerificationIntentMarker)
+	// The intent JSON must head the previous revision (optionally after the
+	// read-only scope banner); a marker quoted in prose is not a verifier
+	// launch to rebuild.
+	at := task.AnchoredIntentOffset(previous.Revision, task.VerificationIntentMarker)
+	if at < 0 {
+		return false
+	}
+	start := at + len(task.VerificationIntentMarker)
 	end := strings.IndexByte(previous.Revision[start:], '\n')
 	if end < 0 {
 		end = len(previous.Revision) - start

@@ -62,7 +62,7 @@ func (s *Server) validateInboxContinuation(ctx context.Context, room string, pla
 	}
 	if launch, err := s.taskSvc.LatestLaunch(ctx, d.ID); err != nil && !errors.Is(err, task.ErrTaskNotFound) {
 		return fmt.Errorf("%w: launch err=%v", ErrInboxContinuationStale, err)
-	} else if launch != nil && (launch.State == "queued" || launch.State == "claimed" || launch.State == "started") {
+	} else if launchStillActive(launch) {
 		return fmt.Errorf("%w: active launch %s", ErrInboxContinuationStale, launch.State)
 	}
 	assessment, ok := reviewAssessment(d, c.AssessmentRequestID)

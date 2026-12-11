@@ -141,6 +141,54 @@ func TestServiceHealthAlertPostsToDedicatedRoom(t *testing.T) {
 	}
 }
 
+// Memory pressure from the same cause persists for hours. Past the short
+// cooldown the old code posted the identical alert again and again (production:
+// six alerts in 75 minutes), which reads as six incidents.
+func TestServiceHealthAlertSuppressesUnchangedReasonDuringIncident(t *testing.T) {
+	resetServiceHealthAlertForTests()
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	srv := &Server{projectStudioRepo: repo}
+
+	// The room already holds the alert from past the short cooldown: this is
+	// what the persisted state looks like when the incident continues.
+	snap := servicePressureSnapshot{Valid: true, PSIFullAvg10: 40}
+	_, reason := evaluateServiceHealth(snap, snap, 0, nil)
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "default", Title: serviceHealthRoomTitle, Topic: serviceHealthRoomTopic}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	alertAt := time.Now().UTC().Add(-serviceHealthCooldown - time.Minute)
+	alert := &db.ProjectMessage{ID: db.GenerateUUID(), RoomID: room.ID, AuthorType: "agent", AuthorID: "agent_cuan", AuthorName: "Cuan Watchdog", Content: serviceHealthMessage(reason, snap), CreatedAt: alertAt, UpdatedAt: alertAt}
+	if err := repo.CreateMessage(ctx, alert); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.checkServiceHealthAlert(ctx, snap, 0, nil)
+
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("an unchanged reason must not post a second identical alert, got %d", len(messages))
+	}
+
+	// A new signal class changes the reason, so it is worth reporting.
+	srv.checkServiceHealthAlert(ctx, snap, 3*time.Second, nil)
+
+	messages, err = repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("a changed condition must post an alert, got %d", len(messages))
+	}
+	if !strings.Contains(messages[1].Content, "lambat") {
+		t.Fatalf("new alert must carry the new signal: %s", messages[1].Content)
+	}
+}
+
 func TestServiceHealthAlertResolvesAfterCalmPeriod(t *testing.T) {
 	resetServiceHealthAlertForTests()
 	ctx := context.Background()

@@ -26,6 +26,69 @@ var (
 	watchdogTaskCooldown = make(map[string]time.Time)
 )
 
+// launchStillActive reports whether a launch genuinely blocks new work.
+// A queued launch carrying a SafeError is a deferred candidate the launcher
+// already refused to start (for example "already has an active attempt");
+// the claimer will never run it for a blocked task (blocked tasks are
+// excluded from claim candidates), yet treating it as active parked the
+// task forever behind every watchdog gate (production: a routine task
+// blocked for hours behind its own stale queued candidate). An expired
+// queued launch is likewise dead: the claimer requires expires_at > now.
+func launchStillActive(l *task.TaskLaunch) bool {
+	if l == nil {
+		return false
+	}
+	switch l.State {
+	case "claimed", "started":
+		return true
+	case "queued":
+		return l.SafeError == "" && l.ExpiresAt.After(time.Now())
+	default:
+		return false
+	}
+}
+
+// watchdogDiagnosticActivity records why the watchdog skipped or refused a
+// task. The per-task loop historically continued silently at several gates
+// (missing attempt map entry, request lookup failure, unresolved root
+// authorization, suppressed card), which made production parks invisible:
+// the task sat blocked for hours with no assessment, no launch and no card
+// and no diagnosable trace. Recording the gate as a task activity keeps one
+// durable, owner-auditable line per (task, attempt, code); later cycles find
+// it and stay quiet.
+const watchdogDiagnosticActivity = "watchdog_diagnostic"
+
+func (s *Server) recordWatchdogDiagnostic(ctx context.Context, taskID, attemptID, code string) {
+	if s == nil || s.taskSvc == nil || s.taskSvc.Store() == nil || taskID == "" || code == "" {
+		return
+	}
+	activities, err := s.taskSvc.Store().ListActivities(ctx, taskID)
+	if err != nil {
+		return
+	}
+	for _, a := range activities {
+		if a == nil || a.ActivityType != watchdogDiagnosticActivity {
+			continue
+		}
+		if a.Message == code && (attemptID == "" || (a.AttemptID != nil && *a.AttemptID == attemptID)) {
+			return
+		}
+	}
+	var attemptRef *string
+	if attemptID != "" {
+		attemptRef = &attemptID
+	}
+	_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		ID:           taskActivityID("watchdog-diagnostic", taskID, attemptID, code),
+		TaskID:       taskID,
+		AttemptID:    attemptRef,
+		ActivityType: watchdogDiagnosticActivity,
+		Author:       "watchdog",
+		Message:      code,
+		CreatedAt:    time.Now().UTC(),
+	})
+}
+
 // StartProactiveWatchdog starts a periodic background watchdog daemon to proactively
 // monitor disk pressure, background task queue health, and perform autonomous self-healing.
 func (s *Server) StartProactiveWatchdog(ctx context.Context) {
@@ -218,20 +281,28 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 		}
 		detail, dErr := s.taskSvc.GetTaskDetail(ctx, item.ID)
 		if dErr != nil || detail == nil || detail.LatestAttempt == nil {
-			continue
-		}
-		if !interruptedInboxTaskCanResume(detail) && !providerLimitedInboxTaskCanResume(detail) {
+			code := "detail_missing"
+			if dErr != nil {
+				code = "detail_error:" + dErr.Error()
+			}
+			s.recordWatchdogDiagnostic(ctx, item.ID, "", code)
 			continue
 		}
 		latest := detail.LatestAttempt
+		if !interruptedInboxTaskCanResume(detail) && !providerLimitedInboxTaskCanResume(detail) {
+			s.recordWatchdogDiagnostic(ctx, item.ID, latest.ID, "owner_launched_not_resumable")
+			continue
+		}
 		if latest.Status == task.AttemptStatusRunning || latest.Status == task.AttemptStatusQueued || latest.CancelRequested || latest.CanceledAt != nil {
 			continue
 		}
 		launch, lErr := s.taskSvc.LatestLaunch(ctx, item.ID)
 		if lErr != nil || launch == nil || launch.OwnerID == "" {
+			s.recordWatchdogDiagnostic(ctx, item.ID, latest.ID, "owner_launched_launch_missing")
 			continue
 		}
-		if launch.State == "queued" || launch.State == "claimed" || launch.State == "started" {
+		if launchStillActive(launch) {
+			s.recordWatchdogDiagnostic(ctx, item.ID, latest.ID, "active_launch:"+launch.State)
 			continue
 		}
 		origin := db.InboxRequest{OwnerID: launch.OwnerID, AgentID: detail.AssignedAgent, RoomID: detail.SourceRoomID}
@@ -241,6 +312,7 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 			watchdogAlertMu.Unlock()
 			continue
 		}
+		s.recordWatchdogDiagnostic(ctx, item.ID, latest.ID, "owner_launched_recovery_refused")
 		watchdogAlertMu.Lock()
 		watchdogTaskCooldown[item.ID] = time.Now().Add(2 * time.Minute)
 		watchdogAlertMu.Unlock()
@@ -301,6 +373,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		// Don't interfere if an attempt is currently running or queued
 		latest := latestMap[t.ID]
 		if latest == nil {
+			s.recordWatchdogDiagnostic(ctx, t.ID, "", "latest_attempt_missing")
 			continue
 		}
 		if latest.Status == task.AttemptStatusRunning || latest.Status == task.AttemptStatusQueued {
@@ -312,13 +385,19 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 
 		// Check if there is an active launch in progress
 		if launch, e := s.taskSvc.LatestLaunch(ctx, t.ID); e == nil && launch != nil {
-			if launch.State == "queued" || launch.State == "claimed" || launch.State == "started" {
+			if launchStillActive(launch) {
+				s.recordWatchdogDiagnostic(ctx, t.ID, latest.ID, "active_launch:"+launch.State)
 				continue
 			}
 		}
 
 		detail, err := s.taskSvc.GetTaskDetail(ctx, t.ID)
 		if err != nil || detail == nil {
+			code := "detail_missing"
+			if err != nil {
+				code = "detail_error:" + err.Error()
+			}
+			s.recordWatchdogDiagnostic(ctx, t.ID, latest.ID, code)
 			continue
 		}
 
@@ -342,12 +421,26 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				break
 			}
 		}
+		// A blocked task whose terminal attempt has no saved verdict has no
+		// driver at all: continuation needs an assessment, the card needs an
+		// assessment, and the queue paths above need an interrupted or
+		// provider-limited attempt. Record the gap once per attempt instead
+		// of parking silently (production shape behind several stalls).
+		if latestAssessment == nil && detail.LatestAttempt != nil && detail.Status == task.TaskStatusBlocked &&
+			(detail.LatestAttempt.Status == task.AttemptStatusFailed || detail.LatestAttempt.Status == task.AttemptStatusInterrupted) {
+			s.recordWatchdogDiagnostic(ctx, detail.ID, detail.LatestAttempt.ID, "assessment_missing")
+		}
 
 		requests, ok := requestsByRoom[detail.SourceRoomID]
 		if !ok {
 			var err error
 			requests, err = repo.ListInboxRequests(ctx, detail.SourceRoomID)
 			if err != nil {
+				attemptID := ""
+				if detail.LatestAttempt != nil {
+					attemptID = detail.LatestAttempt.ID
+				}
+				s.recordWatchdogDiagnostic(ctx, detail.ID, attemptID, "requests_error:"+err.Error())
 				continue
 			}
 			requestsByRoom[detail.SourceRoomID] = requests
@@ -383,6 +476,11 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			}
 		}
 		if rootRequest == nil {
+			attemptID := ""
+			if detail.LatestAttempt != nil {
+				attemptID = detail.LatestAttempt.ID
+			}
+			s.recordWatchdogDiagnostic(ctx, detail.ID, attemptID, fmt.Sprintf("root_request_missing:requests=%d", len(requests)))
 			continue
 		}
 
@@ -463,24 +561,54 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		// Autonomous review queueing for interrupted review/blocked tasks BEFORE generic continuation
 		// so interrupted VerificationIntent/LiveInspection attempts hit recoverSourceVerifier/recoverInspectionVerifier
 		// instead of being hijacked by ordinary startAuthorizedLaunch (when attemptCount < 3).
-		if (t.Status == task.TaskStatusReview || t.Status == task.TaskStatusBlocked) && detail.LatestAttempt != nil && (detail.LatestAttempt.Status == task.AttemptStatusInterrupted || task.ProgressStalledAttempt(detail.LatestAttempt)) {
+		// Provider-limited failures (usage limit / region / transport) are resumable
+		// infrastructure stops recorded as failed, not interrupted: without this
+		// branch no watchdog path ever retries them for delegation-lineage tasks
+		// (production: a recovered attempt died instantly on a usage limit and
+		// then parked blocked with no driver at all).
+		if (t.Status == task.TaskStatusReview || t.Status == task.TaskStatusBlocked) && detail.LatestAttempt != nil && (detail.LatestAttempt.Status == task.AttemptStatusInterrupted || task.ProgressStalledAttempt(detail.LatestAttempt) || providerLimitedInboxTaskCanResume(detail)) {
 			watchdogAlertMu.Lock()
 			cooldownUntil := watchdogTaskCooldown[detail.ID]
 			watchdogAlertMu.Unlock()
-			if time.Now().After(cooldownUntil) {
-				if detail.Launch != nil && detail.Launch.State == "stopped" && detail.Launch.SafeError == "The verification scope could not be validated." {
-					log.Printf("[Watchdog AI Orchestrator] Re-queueing stopped verification recovery task %s (attempt=%s)", detail.ID, detail.LatestAttempt.ID)
-					queued := task.TaskStatusQueued
-					_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &queued})
-				} else {
-					log.Printf("[Watchdog AI Orchestrator] Autonomously queueing interrupted %s task %s (attempt=%s)", t.Status, detail.ID, detail.LatestAttempt.ID)
-					s.queueInboxTaskReviewWithRelease(ctx, detail, s.activePlatformRelease())
-				}
-				watchdogAlertMu.Lock()
-				watchdogTaskCooldown[detail.ID] = time.Now().Add(2 * time.Minute)
-				watchdogAlertMu.Unlock()
+			if !time.Now().After(cooldownUntil) {
+				continue
 			}
-			continue
+			handled := false
+			if detail.Launch != nil && detail.Launch.State == "stopped" && detail.Launch.SafeError == "The verification scope could not be validated." {
+				log.Printf("[Watchdog AI Orchestrator] Re-queueing stopped verification recovery task %s (attempt=%s)", detail.ID, detail.LatestAttempt.ID)
+				queued := task.TaskStatusQueued
+				_, _ = s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &queued})
+				handled = true
+			} else if s.queueInboxTaskReviewWithRelease(ctx, detail, s.activePlatformRelease()) {
+				log.Printf("[Watchdog AI Orchestrator] Autonomously queueing interrupted %s task %s (attempt=%s)", t.Status, detail.ID, detail.LatestAttempt.ID)
+				handled = true
+			} else if s.recoverInterruptedInboxTask(ctx, detail, origin) {
+				// The review queue refused (for example a typed-intent gate),
+				// but direct interruption recovery with the authoritative
+				// origin accepts. Never leave refusal as the only outcome.
+				s.kickTaskLaunches()
+				log.Printf("[Watchdog AI Orchestrator] Directly recovered interrupted task %s (attempt=%s) after review queueing refused", detail.ID, detail.LatestAttempt.ID)
+				handled = true
+			}
+			watchdogAlertMu.Lock()
+			watchdogTaskCooldown[detail.ID] = time.Now().Add(2 * time.Minute)
+			watchdogAlertMu.Unlock()
+			if handled {
+				continue
+			}
+			// Neither recovery path accepted the task. Parking here silently
+			// was the production failure: every later cycle repeated the same
+			// refusal behind a cooldown and the owner was never told. Record
+			// a system recovery assessment bound to this attempt and fall
+			// through, so autonomous continuation (within budget) or the
+			// 1-click owner card below acts on it instead.
+			if latestAssessment == nil {
+				if record, ok := s.recordWatchdogRecoveryAssessment(ctx, detail); ok {
+					latestAssessment = &record.Assessment
+					assessmentRequestID = record.RequestID
+				}
+			}
+			log.Printf("[Watchdog AI Orchestrator] Interrupted task %s (attempt=%s) refused by review queue and direct recovery; falling through to continuation/card handling", detail.ID, detail.LatestAttempt.ID)
 		}
 
 		// 2. Autonomous Self-Healing:
@@ -560,7 +688,9 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			log.Printf("[Watchdog AI Orchestrator] Autonomously launched continuation for blocked task %s (attempt %d/3, notice=%s): %s",
 				detail.ID, attemptCount+1, notice, latestAssessment.Revision)
 
-			if launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(detail.ID, launchID)); err == nil && launch != nil && (launch.State == "queued" || launch.State == "claimed" || launch.State == "started") {
+			launched := false
+			if launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(detail.ID, launchID)); err == nil && launchStillActive(launch) {
+				launched = true
 				watchdogAlertMu.Lock()
 				delete(watchdogTaskCooldown, detail.ID)
 				watchdogAlertMu.Unlock()
@@ -568,8 +698,22 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				watchdogAlertMu.Lock()
 				watchdogTaskCooldown[detail.ID] = time.Now().Add(5 * time.Minute)
 				watchdogAlertMu.Unlock()
+				// The launch did not start. Continuing here looped forever:
+				// every cycle re-attempted the same start behind the
+				// cooldown and the owner card below was never reached, so
+				// the task parked silently although a saved assessment and
+				// an actionable revision existed. Fall through so the card
+				// offers the owner one tap instead.
+				log.Printf("[Watchdog AI Orchestrator] Continuation launch did not start for task %s; falling through to owner card", detail.ID)
+				attemptID := ""
+				if detail.LatestAttempt != nil {
+					attemptID = detail.LatestAttempt.ID
+				}
+				s.recordWatchdogDiagnostic(ctx, detail.ID, attemptID, "continuation_start_failed")
 			}
-			continue
+			if launched {
+				continue
+			}
 		}
 
 		// Autonomous native release handoff recovery:
@@ -683,6 +827,12 @@ func continuationPayloadPosted(messages []db.ProjectMessage, content, attemptID 
 func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.TaskDetailResponse, requestID string, assessment inboxReviewEvaluation) {
 	messages, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, detail.SourceRoomID)
 	if err != nil {
+		log.Printf("[Watchdog AI Orchestrator] Failed to read room %s before posting continuation card for task %s: %v", detail.SourceRoomID, detail.ID, err)
+		attemptID := ""
+		if detail.LatestAttempt != nil {
+			attemptID = detail.LatestAttempt.ID
+		}
+		s.recordWatchdogDiagnostic(ctx, detail.ID, attemptID, "card_list_messages_error:"+err.Error())
 		return
 	}
 	// attemptID scopes an executable card to the exact evidence it re-runs. A
@@ -693,6 +843,7 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	}
 	post := func(content, dedupeAttemptID, kind string) {
 		if continuationPayloadPosted(messages, content, dedupeAttemptID) {
+			s.recordWatchdogDiagnostic(ctx, detail.ID, dedupeAttemptID, "card_suppressed_duplicate:"+kind)
 			return
 		}
 		msg := &db.ProjectMessage{
@@ -708,7 +859,13 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		if msg.AuthorID == "" {
 			msg.AuthorID = "agent_cuan"
 		}
-		if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
+		if err := s.projectStudioRepo.CreateMessage(ctx, msg); err != nil {
+			// A swallowed write failure here is indistinguishable from a
+			// posted card: the watchdog believes the owner was told while
+			// the room stays silent. Log it so the failure is diagnosable.
+			log.Printf("[Watchdog AI Orchestrator] Failed to post %s for task %s to room %s: %v", kind, detail.ID, detail.SourceRoomID, err)
+			s.recordWatchdogDiagnostic(ctx, detail.ID, dedupeAttemptID, "card_create_error:"+kind+":"+err.Error())
+		} else {
 			log.Printf("[Watchdog AI Orchestrator] Posted %s for task %s to room %s", kind, detail.ID, detail.SourceRoomID)
 			s.publishInbox(detail.SourceRoomID)
 		}
@@ -768,15 +925,59 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	post(content, attemptID, "1-click continuation action card")
 }
 
+const (
+	storageAlertRoomTopic = "agent-topic:system:storage"
+	storageAlertRoomTitle = "Peringatan Kapasitas Server"
+
+	// Alerts fire above this usage and clear below it: the gap is hysteresis so
+	// a value hovering at the threshold cannot flap the conversation open and
+	// closed every cycle.
+	storageAlertFirePercent  = 80.0
+	storageAlertClearPercent = 75.0
+
+	storageAlertCooldown = 6 * time.Hour
+	// Cluster-wide lease key: the cooldown must be decided from persisted room
+	// state, not process memory, because the server and the chat worker both run
+	// this cycle. Process-local state alone posted two identical cards 12s apart.
+	storageAlertClusterLockKey = "cuan:storage-alert"
+)
+
+func isStorageAlertRoom(r db.ProjectRoom) bool {
+	return r.Topic == storageAlertRoomTopic || r.Title == storageAlertRoomTitle
+}
+
+func isStorageRecoveryMessage(content string) bool {
+	return strings.Contains(content, "Kapasitas penyimpanan server kembali normal")
+}
+
 func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry ServerTelemetry) {
-	if (telemetry.DiskUsedPercent <= 80.0 && !telemetry.DiskWarning) || s.projectStudioRepo == nil {
+	if s.projectStudioRepo == nil {
 		return
 	}
+
+	// A recovered host closes the alert conversation. Without this the room
+	// stayed open forever, so the inbox could never be "all done" even after the
+	// disk was reclaimed.
+	if telemetry.DiskUsedPercent > 0 && telemetry.DiskUsedPercent <= storageAlertClearPercent && !telemetry.DiskWarning {
+		s.resolveStorageAlertRooms(ctx, telemetry)
+		return
+	}
+	if telemetry.DiskUsedPercent <= storageAlertFirePercent && !telemetry.DiskWarning {
+		return
+	}
+
 	watchdogAlertMu.Lock()
-	defer watchdogAlertMu.Unlock()
-	if !lastStorageAlertTime.IsZero() && time.Since(lastStorageAlertTime) < 6*time.Hour {
+	seenRecently := !lastStorageAlertTime.IsZero() && time.Since(lastStorageAlertTime) < storageAlertCooldown
+	watchdogAlertMu.Unlock()
+	if seenRecently {
 		return
 	}
+
+	release, ok := s.acquireWatchdogLease(ctx, storageAlertClusterLockKey)
+	if !ok {
+		return
+	}
+	defer release()
 
 	// 1. Search for an existing unresolved system storage alert room
 	var targetRoomID string
@@ -791,9 +992,23 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 			if r.ResolvedAt != nil || s.isCustomerRoom(ctx, r.ID) {
 				continue
 			}
-			if r.Topic == "agent-topic:system:storage" || r.Title == "Peringatan Kapasitas Server" {
+			if isStorageAlertRoom(r) {
 				targetRoomID = r.ID
 				break
+			}
+		}
+	}
+
+	// The cooldown is the durable check: the newest card in the room must be
+	// older than it before another one is posted.
+	if targetRoomID != "" {
+		if messages, msgErr := s.projectStudioRepo.ListMessagesByRoomID(ctx, targetRoomID); msgErr == nil && len(messages) > 0 {
+			last := messages[len(messages)-1]
+			if last.AuthorID == "agent_cuan" && !isStorageRecoveryMessage(last.Content) && time.Since(last.CreatedAt) < storageAlertCooldown {
+				watchdogAlertMu.Lock()
+				lastStorageAlertTime = last.CreatedAt
+				watchdogAlertMu.Unlock()
+				return
 			}
 		}
 	}
@@ -805,8 +1020,8 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 		newRoom := &db.ProjectRoom{
 			ID:        targetRoomID,
 			ProjectID: projID,
-			Title:     "Peringatan Kapasitas Server",
-			Topic:     "agent-topic:system:storage",
+			Title:     storageAlertRoomTitle,
+			Topic:     storageAlertRoomTopic,
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
@@ -838,9 +1053,62 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 		UpdatedAt:  time.Now().UTC(),
 	}
 	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
+		watchdogAlertMu.Lock()
 		lastStorageAlertTime = time.Now().UTC()
+		watchdogAlertMu.Unlock()
 		log.Printf("[Watchdog] Proactive proposal card posted to room %s for disk pressure %.1f%%", targetRoomID, telemetry.DiskUsedPercent)
 		s.publishInbox(targetRoomID)
+	}
+}
+
+// resolveStorageAlertRooms closes open storage alert conversations once the
+// disk is back below the clear threshold. It only closes rooms whose newest
+// message is still the watchdog alert: an owner reply or follow-up work in the
+// room means the conversation belongs to someone else now.
+func (s *Server) resolveStorageAlertRooms(ctx context.Context, telemetry ServerTelemetry) {
+	release, ok := s.acquireWatchdogLease(ctx, storageAlertClusterLockKey)
+	if !ok {
+		return
+	}
+	defer release()
+
+	rooms, err := s.projectStudioRepo.ListAllRooms(ctx)
+	if err != nil {
+		return
+	}
+	for _, r := range rooms {
+		if r.ResolvedAt != nil || !isStorageAlertRoom(r) || s.isCustomerRoom(ctx, r.ID) {
+			continue
+		}
+		messages, msgErr := s.projectStudioRepo.ListMessagesByRoomID(ctx, r.ID)
+		if msgErr != nil || len(messages) == 0 {
+			continue
+		}
+		last := messages[len(messages)-1]
+		if last.AuthorID != "agent_cuan" || isStorageRecoveryMessage(last.Content) {
+			continue
+		}
+		recovery := fmt.Sprintf("Kapasitas penyimpanan server kembali normal (penggunaan ruang disk %.1f%%, tersisa %s).", telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes))
+		recoveryMsg := &db.ProjectMessage{
+			ID:         db.GenerateUUID(),
+			RoomID:     r.ID,
+			AuthorType: "agent",
+			AuthorID:   "agent_cuan",
+			AuthorName: "Cuan Watchdog",
+			Content:    recovery,
+			CreatedAt:  time.Now().UTC(),
+			UpdatedAt:  time.Now().UTC(),
+		}
+		if err := s.projectStudioRepo.CreateMessage(ctx, recoveryMsg); err != nil {
+			continue
+		}
+		now := time.Now().UTC()
+		if err := s.projectStudioRepo.SetRoomResolved(ctx, r.ID, &now); err == nil {
+			watchdogAlertMu.Lock()
+			lastStorageAlertTime = time.Time{}
+			watchdogAlertMu.Unlock()
+			s.publishInbox(r.ID)
+		}
 	}
 }
 

@@ -34,10 +34,14 @@ func retryableReviewLaunchError(err error) bool {
 const readOnlyLaunchScope = "Scope: read-only repository. Do not push. Do not deploy.\n"
 
 func isTypedSystemLaunchRevision(revision string) bool {
+	// Only an anchored marker makes a launch typed. A marker quoted later in
+	// execution prose (basis continuations, recovery context) is content, and
+	// treating it as typed would strip the launch of the task scope and make
+	// every intent parser reject it forever.
 	return strings.HasPrefix(revision, readOnlyLaunchScope) ||
-		strings.Contains(revision, task.VerificationIntentMarker) ||
-		strings.Contains(revision, task.LiveInspectionMarker) ||
-		strings.Contains(revision, task.NativeReleaseIntentMarker)
+		task.HasAnchoredIntent(revision, task.VerificationIntentMarker) ||
+		task.HasAnchoredIntent(revision, task.LiveInspectionMarker) ||
+		task.HasAnchoredIntent(revision, task.NativeReleaseIntentMarker)
 }
 
 // publicationAuthorityFor records which text may restrict publication for a

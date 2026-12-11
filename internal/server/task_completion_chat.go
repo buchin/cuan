@@ -23,9 +23,14 @@ func matchesTaskSourceMessage(replyTo *string, sourceMessageID string) bool {
 	return replyTo != nil && *replyTo == sourceMessageID
 }
 
-// taskDeliveredImageAttachmentIDs collects unique image attachment IDs delivered by
-// this task's attempts (newest first, up to 5) so Inbox completion messages render
-// inline image previews directly in the chat bubble.
+// taskDeliveredImageAttachmentIDs collects unique image attachment IDs from
+// this task's genuine file deliveries (newest first, up to 5) so Inbox
+// completion messages render inline image previews directly in the chat
+// bubble. Native visual-verification captures ("task-visual-delivery:") are
+// deliberately excluded: they are verification evidence that belongs in the
+// task details/artifacts view, and inlining up to five of them into the
+// completion bubble produced a repeated screenshot mosaic in chat. The
+// underlying delivery messages stay available to the task-detail projection.
 func (s *Server) taskDeliveredImageAttachmentIDs(ctx context.Context, t *task.Task, detail *task.TaskDetailResponse) []string {
 	if s.projectStudioRepo == nil {
 		return nil
@@ -68,7 +73,7 @@ func (s *Server) taskDeliveredImageAttachmentIDs(ctx context.Context, t *task.Ta
 		if attempt == nil {
 			continue
 		}
-		for _, prefix := range []string{"task-visual-delivery:", "task-delivery:"} {
+		for _, prefix := range []string{"task-delivery:"} {
 			m, err := s.projectStudioRepo.GetMessageByID(ctx, delegationMessageID(prefix+attempt.ID))
 			if err != nil || m == nil || m.RoomID != detail.SourceRoomID || m.AuthorType != "agent" || !matchesTaskSourceMessage(m.ReplyToID, detail.SourceMessageID) {
 				continue
@@ -523,16 +528,45 @@ type chatTechnicalDetailsPayload struct {
 	Note   string   `json:"note,omitempty"`
 }
 
-func chatDetailLines(raw string) []string {
+// Bounds for the chat-bubble technical details: the completion message
+// shows a concise verdict (commit, a few checks/files, short note). Raw
+// test logs and large diffstats stay in the task details view instead of
+// being dumped into chat. The web parser applies matching caps so legacy
+// oversized payloads already stored in chat cannot re-expand either.
+const (
+	maxChatDetailChecks = 5
+	maxChatDetailFiles  = 8
+	maxChatDetailLine   = 200 // runes per check/file line
+	maxChatDetailNote   = 600 // runes for the verification note
+)
+
+func truncateChatDetailRunes(value string, max int) string {
+	runes := []rune(value)
+	if len(runes) <= max {
+		return value
+	}
+	return string(runes[:max-1]) + "…"
+}
+
+func chatDetailLines(raw string, limit int) []string {
 	raw = strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
 	if raw == "" {
 		return nil
 	}
-	lines := make([]string, 0, 8)
+	lines := make([]string, 0, limit+1)
+	omitted := 0
 	for _, line := range strings.Split(raw, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			lines = append(lines, line)
+		if line = strings.TrimSpace(line); line == "" {
+			continue
 		}
+		if len(lines) >= limit {
+			omitted++
+			continue
+		}
+		lines = append(lines, truncateChatDetailRunes(line, maxChatDetailLine))
+	}
+	if omitted > 0 {
+		lines = append(lines, fmt.Sprintf("… (+%d more in task details)", omitted))
 	}
 	return lines
 }
@@ -545,11 +579,11 @@ func formatChatTechnicalDetails(d *task.TaskDetailResponse, includeNote bool) st
 	}
 	payload := chatTechnicalDetailsPayload{
 		Commit: strings.TrimSpace(d.CommitSHA),
-		Checks: chatDetailLines(d.TestSummary),
-		Files:  chatDetailLines(d.DiffSummary),
+		Checks: chatDetailLines(d.TestSummary, maxChatDetailChecks),
+		Files:  chatDetailLines(d.DiffSummary, maxChatDetailFiles),
 	}
 	if note := strings.TrimSpace(d.CompleteNote); includeNote && note != "" && note != strings.TrimSpace(d.Summary) {
-		payload.Note = note
+		payload.Note = truncateChatDetailRunes(note, maxChatDetailNote)
 	}
 	if payload.Commit == "" && len(payload.Checks) == 0 && len(payload.Files) == 0 && payload.Note == "" {
 		return ""

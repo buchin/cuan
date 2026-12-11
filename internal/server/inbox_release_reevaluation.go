@@ -100,8 +100,11 @@ func (s *Server) classifyInboxRecoveryCause(ctx context.Context, d *task.TaskDet
 	// repository's own gate against the checked-out task source. A defect in that
 	// harness blocks a task whose change is fine, and only a newer release can
 	// change the outcome, so it is retryable exactly once per release like the
-	// other platform faults.
+	// other platform faults. A verifier stall counts too: the runner's own
+	// watchdog stopped it (for example a silent test compile crossing the idle
+	// bound), which a newer runner release can genuinely change.
 	if strings.HasPrefix(message, "project verification failed") ||
+		strings.HasPrefix(message, "project verification stalled") ||
 		strings.HasPrefix(message, "live result inspection project checks did not pass") ||
 		strings.HasPrefix(message, "project verifier could not start") {
 		return recoveryCauseVerification
