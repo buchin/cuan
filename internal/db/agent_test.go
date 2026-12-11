@@ -451,6 +451,56 @@ func TestRepositories_AgentIntegration(t *testing.T) {
 	}
 }
 
+// The archival loop must read the legacy row raw: GetAgentByID resolves every
+// legacy ID onto @cuan, so a loop built on the projection sees agent_cuan and
+// archives nothing (the SQL-path bug). Rows stay present, @cuan stays active,
+// and a second run never re-activates an archived persona.
+func TestEnsureBuiltinAgentsArchivesLegacyRowsRaw(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryAgentRepository()
+	for _, id := range []string{"agent_sm", "agent_dev", "agent_support"} {
+		if err := repo.CreateAgent(ctx, &Agent{ID: id, Name: "@" + id, Status: AgentStatusActive, Enabled: true}); err != nil {
+			t.Fatalf("seed legacy %s: %v", id, err)
+		}
+	}
+	if err := EnsureBuiltinAgents(ctx, repo); err != nil {
+		t.Fatalf("EnsureBuiltinAgents: %v", err)
+	}
+	for _, id := range []string{"agent_sm", "agent_dev", "agent_support"} {
+		raw, err := repo.GetAgentByRowID(ctx, id)
+		if err != nil {
+			t.Fatalf("legacy row %s must be kept, not deleted: %v", id, err)
+		}
+		if raw.Status != AgentStatusArchived {
+			t.Fatalf("legacy persona %s must be archived by the raw-row loop, got %q", id, raw.Status)
+		}
+		// Historical readability: the retained row itself stays readable, and
+		// the canonical alias maps the ID onto @cuan for every runtime path
+		// that does not load the row directly.
+		got, err := repo.GetAgentByID(ctx, id)
+		if err != nil || got == nil || got.ID != id {
+			t.Fatalf("legacy %s row must stay readable: %+v, err: %v", id, got, err)
+		}
+		if ResolveAgentAlias(id) != AgentIDCuan {
+			t.Fatalf("legacy %s must alias onto @cuan at runtime", id)
+		}
+	}
+	cuan, err := repo.GetAgentByRowID(ctx, AgentIDCuan)
+	if err != nil || cuan == nil || cuan.Status != AgentStatusActive {
+		t.Fatalf("@cuan must exist and be active: %+v, err: %v", cuan, err)
+	}
+	// Restart must not re-activate archived personas.
+	if err := EnsureBuiltinAgents(ctx, repo); err != nil {
+		t.Fatalf("second EnsureBuiltinAgents: %v", err)
+	}
+	for _, id := range []string{"agent_sm", "agent_dev", "agent_support"} {
+		raw, _ := repo.GetAgentByRowID(ctx, id)
+		if raw == nil || raw.Status != AgentStatusArchived {
+			t.Fatalf("restart re-activated legacy persona %s: %+v", id, raw)
+		}
+	}
+}
+
 func TestAgent_ModelConfigAndBuiltins(t *testing.T) {
 	ctx := context.Background()
 	repo := NewMemoryAgentRepository()

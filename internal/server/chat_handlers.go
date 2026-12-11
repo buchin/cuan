@@ -136,12 +136,10 @@ func (s *Server) initDefaultAgentRooms(ctx context.Context) {
 }
 
 func isLegacyInternalAgent(id string) bool {
-	switch id {
-	case "", "agent_main", "agent_sm", "agent_dev", "agent_support", "agent_queued", db.AgentIDCuan:
+	if id == "" || id == "agent_main" || id == "agent_queued" || strings.HasPrefix(id, "system:") {
 		return true
-	default:
-		return strings.HasPrefix(id, "system:")
 	}
+	return db.ResolveAgentAlias(id) == db.AgentIDCuan
 }
 
 // isLegacyInternalAgentOrEmpty also treats a missing recipient as legacy, so a

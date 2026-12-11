@@ -652,6 +652,11 @@ type AgentRepository interface {
 	// HasAgentRow reports whether a row with exactly this ID exists, without
 	// the alias/projection fallbacks of GetAgentByID.
 	HasAgentRow(ctx context.Context, id string) bool
+	// GetAgentByRowID returns the row stored under exactly this ID, without the
+	// alias/projection fallbacks of GetAgentByID (which resolve every legacy
+	// persona onto @cuan). Lifecycle code such as builtin seeding and archival
+	// must read through this so it can see — and retire — the row itself.
+	GetAgentByRowID(ctx context.Context, id string) (*Agent, error)
 	ListAgents(ctx context.Context, filter AgentFilter) ([]Agent, error)
 	UpdateAgent(ctx context.Context, agent *Agent) error
 	DeleteAgent(ctx context.Context, id string) error
@@ -788,6 +793,11 @@ func (r *SQLAgentRepository) HasAgentRow(ctx context.Context, id string) bool {
 		return true
 	}
 	return false
+}
+
+// GetAgentByRowID returns the raw row stored under exactly this ID.
+func (r *SQLAgentRepository) GetAgentByRowID(ctx context.Context, id string) (*Agent, error) {
+	return r.agentByRowID(ctx, id)
 }
 
 func (r *SQLAgentRepository) agentByRowID(ctx context.Context, id string) (*Agent, error) {
@@ -1469,6 +1479,18 @@ func (m *MemoryAgentRepository) HasAgentRow(_ context.Context, id string) bool {
 	return exists
 }
 
+// GetAgentByRowID returns the raw row stored under exactly this ID, without
+// the alias fallbacks of GetAgentByID.
+func (m *MemoryAgentRepository) GetAgentByRowID(_ context.Context, id string) (*Agent, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	a, exists := m.agents[id]
+	if !exists {
+		return nil, ErrAgentNotFound
+	}
+	return a.Clone(), nil
+}
+
 func (m *MemoryAgentRepository) GetAgentByID(_ context.Context, id string) (*Agent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1875,11 +1897,11 @@ func EnsureBuiltinAgents(ctx context.Context, repo AgentRepository) error {
 
 	// Legacy personas are archived, never deleted: restarts must not re-activate
 	// them and historical references keep resolving through runtime aliases.
+	// The row must be read raw (GetAgentByRowID), not through GetAgentByID:
+	// the alias projection resolves every legacy ID onto @cuan, so the archived
+	// branch used to see agent_cuan and skip this work entirely on SQL storage.
 	for _, id := range legacyPersonaAgentIDs() {
-		if !repo.HasAgentRow(ctx, id) {
-			continue
-		}
-		a, err := repo.GetAgentByID(ctx, id)
+		a, err := repo.GetAgentByRowID(ctx, id)
 		if err != nil || a == nil || a.ID != id || a.Status != AgentStatusActive {
 			continue
 		}

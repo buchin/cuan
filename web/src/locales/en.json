@@ -118,7 +118,7 @@
   "Sesi": "Session",
   "Lihat": "View",
   "Sembunyikan": "Hide",
-  "Sedang berjalan": "Running",
+  "Sedang berjalan": "In progress",
   "Antrean": "Queued",
   "meninjau hasil": "in review",
   "Loading task…": "Loading task…",
@@ -964,11 +964,9 @@
   "Keep running": "Keep running",
   "Stop the active process? Saved output and existing file changes are retained.": "Stop the active process? Saved output and existing file changes are retained.",
   "Stop the active agent process? Existing output is retained. Changes already made by the agent are not rolled back.": "Stop the active agent process? Existing output is retained. Changes already made by the agent are not rolled back.",
-  "Checking result": "Checking result",
   "Memeriksa hasil": "Checking result",
   "Ready for review": "Ready for review",
   "Siap ditinjau": "Ready for review",
-  "Waiting for checks": "Waiting for checks",
   "Files from this work session": "Files from this work session",
   "Test AI brain": "Test AI brain",
   "Select project workspace to test this AI brain:": "Select project workspace to test this AI brain:",
@@ -982,7 +980,6 @@
   "Atur Deploy": "Deploy Settings",
   "Berhasil": "Success",
   "Gagal": "Failed",
-  "Sedang berjalan": "In progress",
   "Dalam antrean": "Queued",
   "Dibatalkan": "Canceled",
   "Deployment manual": "Manual deployment",
@@ -1002,5 +999,7 @@
   "Connector Type": "Connector Type",
   "Status": "Status",
   "No capabilities listed yet.": "No capabilities listed yet.",
-  "1-click integrations with your business services.": "1-click integrations with your business services."
+  "1-click integrations with your business services.": "1-click integrations with your business services.",
+  "When enabled (recommended), changes verified by the assistant are automatically deployed live. You can override this per task.": "When enabled (recommended), changes verified by the assistant are automatically deployed live. You can override this per task.",
+  "e.g. Work Coordinator, Senior Engineer, Support Specialist": "e.g. Work Coordinator, Senior Engineer, Support Specialist"
 }

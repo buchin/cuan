@@ -489,13 +489,13 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "create_inbox_conversation",
-		Description: "Create a new discussion room or agent conversation in Cuan Inbox, optionally bound to an agent (@cuan, or legacy aliases @sm, @dev, @support) and project.",
+		Description: "Create a new discussion room or agent conversation in Cuan Inbox, optionally bound to the single assistant (@cuan; legacy aliases such as @sm, @dev, @support resolve to it) and project.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"agent_id": map[string]any{
 					"type":        "string",
-					"description": "Agent ID or alias (@cuan, @sm, @dev, @support). Default: agent_cuan",
+					"description": "Agent ID or alias. The single public assistant is @cuan (agent_cuan); legacy aliases (@sm, @dev, @support) resolve to it. Default: agent_cuan",
 				},
 				"project_id": map[string]any{
 					"type":        "string",

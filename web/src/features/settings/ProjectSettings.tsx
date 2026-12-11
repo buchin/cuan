@@ -218,7 +218,7 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
         <div className="flex items-center justify-between gap-4 rounded-xl border border-border/40 bg-muted/20 p-4">
           <div className="space-y-0.5">
             <label htmlFor="project-auto-deploy" className="text-sm font-medium">{t('Auto-deploy completed tasks to live server')}</label>
-            <p className="text-xs text-muted-foreground">{t('When enabled (recommended), changes verified by Scrum Master are automatically deployed live. You can override this per task.')}</p>
+            <p className="text-xs text-muted-foreground">{t('When enabled (recommended), changes verified by the assistant are automatically deployed live. You can override this per task.')}</p>
           </div>
           <input
             id="project-auto-deploy"

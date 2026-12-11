@@ -244,10 +244,7 @@ func (s *Server) resolveAgentFromMention(ctx context.Context, mention string, re
 	if mention == "" {
 		return
 	}
-	lower := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(mention), "@"))
-	switch lower {
-	case "cuan", "sm", "dev", "support", "team":
-	default:
+	if db.ResolveAgentAlias(mention) != db.AgentIDCuan {
 		return
 	}
 	if s.agentRepo != nil {
