@@ -14,7 +14,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/executionpolicy"
@@ -65,6 +64,32 @@ func (s *Server) handleRunnerHeartbeat(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, resp)
 }
 
+// assignedAccountForClaim resolves the brain a claimed task is pinned to.
+//
+// Dedicated agents pin to their bound account, resolved through the same
+// account-side binding fallback the launch queue uses (assignedBrainAccount):
+// the exact connection match silently misses agents whose ConnectionID the
+// SQL repository cannot derive, which left such tasks running on an
+// unrelated provider's brain.
+//
+// The public @cuan identity is the deliberate exception: it is a facade over
+// the whole brain pool, not a specific harness (see providerRoutes'
+// cuanPoolPrimary and the native-public admission lease). Pinning its tasks
+// to the one account its row happens to bind (@pin5 in production) made the
+// runner refuse every relaunch while that account cooled down — even as
+// healthy pool brains sat idle — because LeaseSpecificBrain honours the
+// pin. Leave the claim unpinned so the runner leases the healthy pool
+// (vision-filtered when the task requires it), exactly as chat does.
+func assignedAccountForClaim(owner string, a *db.Agent) string {
+	if a == nil || isPublicCuanIdentity(a) {
+		return ""
+	}
+	if acc := assignedBrainAccount(owner, a); acc != nil {
+		return acc.ID
+	}
+	return ""
+}
+
 func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	var req runner.ClaimTaskRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -102,9 +127,7 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		if assigned := strings.TrimSpace(resp.Task.AssignedAgent); assigned != "" {
 			if a, err := s.agentRepo.GetAgentByID(r.Context(), assigned); err == nil && a != nil {
 				resp.AssignedHarness = db.NormalizeHarness(a.Harness, a.Provider)
-				if acc, _ := agent.ProviderAccountForConnection(resp.OwnerID, a.ID, a.ConnectionID); acc != nil {
-					resp.AssignedAccountID = acc.ID
-				}
+				resp.AssignedAccountID = assignedAccountForClaim(resp.OwnerID, a)
 			}
 		}
 		claimRevision := ""

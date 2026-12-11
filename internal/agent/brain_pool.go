@@ -24,6 +24,77 @@ func LeaseHealthyBrainForTask(owner string, excluded map[string]bool, requiresVi
 	return leaseHealthyBrain(owner, excluded, TryLeaseProviderAccountForTask, requiresVision...)
 }
 
+// LeaseHealthyBrainForTaskFailover leases only from accounts the owner allowed
+// to act as backups (AllowFailover). A task pinned to one brain may continue
+// on another provider's brain only through this lease: the pinned account's
+// own AllowFailover choice is the owner's consent, and accounts that never
+// opted in are never borrowed silently. Health, cooldown and vision filtering
+// are exactly the healthy pool's.
+func LeaseHealthyBrainForTaskFailover(owner string, excluded map[string]bool, requiresVision ...bool) (string, *ProviderAccount, func(), error) {
+	if owner == "" {
+		return "", nil, nil, ErrBrainCapacity
+	}
+	profiles, err := ListProviderAccounts(owner)
+	if err != nil {
+		return "", nil, nil, ErrBrainCapacity
+	}
+	eligible := make([]*ProviderAccount, 0, len(profiles))
+	for _, p := range profiles {
+		if p == nil || p.Legacy || !p.AllowFailover {
+			continue
+		}
+		eligible = append(eligible, p)
+	}
+	if len(eligible) == 0 {
+		return "", nil, nil, ErrBrainCapacity
+	}
+	sort.Slice(eligible, func(i, j int) bool { return eligible[i].ID < eligible[j].ID })
+	start := int(brainCursor.Add(1)-1) % len(eligible)
+	return leaseHealthyBrainWithStart(owner, eligible, start, excluded, TryLeaseProviderAccountForTask, requiresVision...)
+}
+
+// HasHealthyFailoverBrain reports whether some account other than excludeID
+// may act as a backup right now: opted in via AllowFailover, credentials
+// present, not signed out/unavailable, and neither its account quota window
+// nor the executing route's cooldown is live. It mirrors the healthy pool's
+// admission predicates so launch requeue timing and runner leasing agree on
+// whether a failover continuation can start immediately.
+func HasHealthyFailoverBrain(owner string, excludeID string, requiresVision ...bool) bool {
+	if owner == "" {
+		return false
+	}
+	profiles, err := ListProviderAccounts(owner)
+	if err != nil {
+		return false
+	}
+	now := time.Now()
+	needVision := len(requiresVision) > 0 && requiresVision[0]
+	for _, p := range profiles {
+		if p == nil || p.Legacy || p.Provider == "" || p.ID == excludeID || !p.AllowFailover || !p.CredentialsPresent {
+			continue
+		}
+		if p.State == "login_required" || p.State == "unavailable" || p.State == "setup_incomplete" {
+			continue
+		}
+		model := p.ModelID
+		normModel := NormalizeModelAlias(model)
+		if needVision && model != "" && !AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, model) && !AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normModel) {
+			continue
+		}
+		if p.State == "quota_limited" && !p.AllowModelFallback && (p.QuotaRetryAt == nil || now.Before(*p.QuotaRetryAt)) {
+			continue
+		}
+		if now.Before(p.ModelCooldowns[model]) || now.Before(p.ModelCooldowns[normModel]) {
+			continue
+		}
+		if model == "" && now.Before(p.ModelCooldowns[""]) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // specificBrainRouteBlocked reports whether a specifically leased brain must
 // refuse this lease: no credentials, an unhealthy account state, a live
 // account quota window, or a cooldown still running on the route that would
@@ -133,6 +204,83 @@ func leaseHealthyBrain(owner string, excluded map[string]bool, lease func(string
 	return leaseHealthyBrainWithStart(owner, profiles, start, excluded, lease, requiresVision...)
 }
 
+// catalogFallbackCandidates orders one account's catalog for tier-1 fallback
+// selection: tier rank first, then free models ahead of paid ones. This
+// mirrors the chat route builder's enumeration (inbox_failover.go): a
+// subscription catalog can hold a hundred paid ids ahead of its ":free"
+// entries alphabetically, and a fallback that runs precisely because the
+// pinned routes are gone must not silently jump to paid capacity.
+func catalogFallbackCandidates(models []ModelInfo) []string {
+	ids := make([]string, 0, len(models))
+	for _, m := range models {
+		if m.ID != "" {
+			ids = append(ids, m.ID)
+		}
+	}
+	SortModelsForUse(ids)
+	freeFirst := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if IsFreeModelID(id) {
+			freeFirst = append(freeFirst, id)
+		}
+	}
+	for _, id := range ids {
+		if !IsFreeModelID(id) {
+			freeFirst = append(freeFirst, id)
+		}
+	}
+	return freeFirst
+}
+
+// pickCatalogFallbackModel chooses the first catalog model this account may
+// run as a tier-1 fallback: not the primary, not retired, not cooling, and
+// vision-capable when the request needs vision. Vision is asked of the
+// catalog entry first and of AccountModelReadsImages second, so a gateway
+// model whose endpoint declares image input is not skipped for lacking a
+// name signal — the same failure AccountModelReadsImages exists to close.
+func pickCatalogFallbackModel(owner string, p *ProviderAccount, models []ModelInfo, needsVision bool) string {
+	if p == nil {
+		return ""
+	}
+	byID := make(map[string]ModelInfo, len(models))
+	for _, m := range models {
+		byID[m.ID] = m
+		byID[NormalizeModelAlias(m.ID)] = m
+	}
+	for _, candidate := range catalogFallbackCandidates(models) {
+		normCand := NormalizeModelAlias(candidate)
+		if candidate == p.ModelID || normCand == NormalizeModelAlias(p.ModelID) || IsRetiredModelID(candidate) {
+			continue
+		}
+		if time.Now().Before(p.ModelCooldowns[candidate]) || time.Now().Before(p.ModelCooldowns[normCand]) {
+			continue
+		}
+		if needsVision {
+			m := byID[candidate]
+			if !m.SupportsVision && !m.Capabilities.Vision && !m.Capabilities.SupportsVision &&
+				!AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, candidate) &&
+				!AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normCand) {
+				continue
+			}
+		}
+		return candidate
+	}
+	return ""
+}
+
+// catalogFallbackModel loads the account's live catalog and picks a tier-1
+// fallback from it. Discovery failure is not a credential failure: the
+// caller simply keeps the configured-fallback behaviour.
+func catalogFallbackModel(owner string, p *ProviderAccount, needsVision bool) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	models, err := ProviderAccountModels(ctx, owner, p.ID)
+	if err != nil || len(models) == 0 {
+		return ""
+	}
+	return pickCatalogFallbackModel(owner, p, models, needsVision)
+}
+
 func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start int, excluded map[string]bool, lease func(string, string) (func(), error), requiresVision ...bool) (string, *ProviderAccount, func(), error) {
 	// Try every preferred-model route before any explicitly configured fallback.
 	// A quota failure excludes a model route, not all models on that account.
@@ -143,11 +291,25 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 				continue
 			}
 			model := p.ModelID
+			catalogFallback := false
 			if tier == 1 {
 				if !p.AllowModelFallback {
 					continue
 				}
-				if p.FallbackModelID != "" && p.FallbackModelID != p.ModelID {
+				needsVisionTier := len(requiresVision) > 0 && requiresVision[0]
+				// The configured fallback serves tier 1 only when it can serve
+				// this very request. A text-only configured fallback facing a
+				// vision request must not veto the account: the owner already
+				// consented to model fallback on this brain, and its catalog
+				// holds vision-capable models (production: CommandCode pinned
+				// to a text muse model + text free fallback, vision tasks
+				// reported "capacity full" for days while deepseek-v4.1-flash
+				// sat in the same account's catalog). Fall through to catalog
+				// discovery in that case, for every provider.
+				configuredUsable := p.FallbackModelID != "" && p.FallbackModelID != p.ModelID &&
+					(!needsVisionTier || AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, p.FallbackModelID) ||
+						AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, NormalizeModelAlias(p.FallbackModelID)))
+				if configuredUsable {
 					model = p.FallbackModelID
 				} else if p.Provider == "agy" || p.Provider == "antigravity" || (p.Provider == "google" && !strings.HasPrefix(p.ID, "byok_")) {
 					catalog, ok := nativeAccountModelCatalog(context.Background(), owner, p.ID)
@@ -180,6 +342,16 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 						continue
 					}
 					model = found
+					catalogFallback = true
+				} else if found := catalogFallbackModel(owner, p, needsVisionTier); found != "" {
+					// Subscription/BYOK brains (CommandCode, OpenCode, ...)
+					// discover fallback models from their own catalog
+					// exactly like the agy native catalog above. Without
+					// this branch a missing or text-only configured
+					// fallback vetoed accounts whose catalogs hold usable
+					// — including free, vision-capable — models.
+					model = found
+					catalogFallback = true
 				} else {
 					continue
 				}
@@ -226,7 +398,12 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 				release()
 				continue
 			}
-			if tier == 1 && current.FallbackModelID != "" && current.FallbackModelID != current.ModelID && current.FallbackModelID != model && NormalizeModelAlias(current.FallbackModelID) != normModel {
+			// A catalog-discovered fallback deliberately differs from the
+			// configured one (missing, or text-only against a vision
+			// request); the mismatch recheck guards the configured route,
+			// not the discovery that replaced it under the same
+			// AllowModelFallback consent.
+			if tier == 1 && !catalogFallback && current.FallbackModelID != "" && current.FallbackModelID != current.ModelID && current.FallbackModelID != model && NormalizeModelAlias(current.FallbackModelID) != normModel {
 				release()
 				continue
 			}
@@ -272,11 +449,24 @@ func EarliestHealthyBrainRetryAt(owner string, requiresVision ...bool) (time.Tim
 		}
 		model := p.ModelID
 		normModel := NormalizeModelAlias(model)
-		if needVision && model != "" && !AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, model) && !AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normModel) {
+		primaryVision := !needVision || model == "" || AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, model) || AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normModel)
+		// A configured vision fallback the owner permitted (AllowModelFallback)
+		// is available capacity for a vision request exactly like the lease's
+		// tier 1 — including when the primary model itself is cooling.
+		fallbackVision := false
+		if needVision && p.AllowModelFallback && p.FallbackModelID != "" && p.FallbackModelID != model {
+			fb := p.FallbackModelID
+			normFb := NormalizeModelAlias(fb)
+			if (AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, fb) || AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normFb)) &&
+				!now.Before(p.ModelCooldowns[fb]) && !now.Before(p.ModelCooldowns[normFb]) {
+				fallbackVision = true
+			}
+		}
+		if needVision && !primaryVision && !fallbackVision {
 			continue
 		}
 		accountBlocked := p.State == "quota_limited" && !p.AllowModelFallback && (p.QuotaRetryAt == nil || now.Before(*p.QuotaRetryAt))
-		modelBlocked := now.Before(p.ModelCooldowns[model]) || now.Before(p.ModelCooldowns[normModel])
+		modelBlocked := (now.Before(p.ModelCooldowns[model]) || now.Before(p.ModelCooldowns[normModel])) && !fallbackVision
 		if !accountBlocked && !modelBlocked {
 			return now, true
 		}
