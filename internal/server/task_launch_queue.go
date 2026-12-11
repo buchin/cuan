@@ -381,11 +381,13 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	// The response describes admission, not the execution's current state.
 	// Another dispatcher may have reserved this exact request while the
 	// response was in flight. Its durable attempt wins over a late error.
+	var detail *task.TaskDetailResponse
 	if state != "started" {
-		detail, err := s.taskSvc.GetTaskDetail(save, job.TaskID)
+		fetched, err := s.taskSvc.GetTaskDetail(save, job.TaskID)
 		if err != nil {
 			return "The saved execution is being reconciled. No replacement was started." + link
 		}
+		detail = fetched
 		owned, err := s.launchOwnsLatestAttempt(save, &job, detail)
 		if err != nil {
 			return "The saved execution is being reconciled. No replacement was started." + link
@@ -409,6 +411,19 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 			nextAvailable = earlierTime(earliest, now.Add(15*time.Minute))
 			if nextAvailable.Before(now.Add(time.Minute)) {
 				nextAvailable = now.Add(time.Minute)
+			}
+		}
+		// A task pinned to one brain (failover off) can never use another
+		// healthy brain, so the any-brain result above must not shorten its
+		// wait. Production launches pinned to a cooling brain requeued every
+		// 30s indefinitely while other brains sat healthy (CV, Media and
+		// eliminasi tasks, 2026-12-11). Wait out the assigned brain's own
+		// window, capped like launch creation in startAuthorizedLaunch.
+		if detail != nil {
+			if retryAt, ok := s.assignedBrainRetryAt(save, job.OwnerID, detail); ok {
+				if at := earlierTime(retryAt, now.Add(15*time.Minute)); at.After(nextAvailable) {
+					nextAvailable = at
+				}
 			}
 		}
 	}

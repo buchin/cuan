@@ -308,6 +308,51 @@ func TestAssignedBrainRetryAtUsesPinnedBrainCooldown(t *testing.T) {
 	}
 }
 
+// Production regression (CV / Media / eliminasi tasks, 2026-12-11): launches
+// pinned to a cooling brain with failover off requeued every 30s forever
+// because the capacity branch in finishQueuedTaskLaunch only consulted
+// any-brain health — other brains were healthy, so the pinned brain's own
+// window never applied. The requeue must wait out the assigned brain's
+// cooldown, capped at 15m like launch creation.
+func TestFinishQueuedLaunchBacksOffPinnedBrainCooldown(t *testing.T) {
+	s, _, registered, p, _, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	owner := p.OwnerID
+	if err := agent.RecordProviderRouteStall(owner, p.ID, "", 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	item := &task.Task{ID: "pinned-backoff", ProjectID: "default", AssignedAgent: registered.ID, SourceRoomID: room.RoomID, Title: "Pinned work", Instructions: "Wait for brain", Status: task.TaskStatusQueued, CreatedAt: now, UpdatedAt: now}
+	if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{TaskID: item.ID, ProjectID: item.ProjectID, RequestID: db.GenerateUUID(), SourceRequestID: db.GenerateUUID(), OwnerID: owner, RoomID: room.RoomID, AgentID: registered.ID, InstructionsHash: task.LaunchInstructionsHash(item.Instructions), CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := s.taskSvc.ClaimLaunch(ctx, now, "pinned-dispatcher", j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease == nil {
+		t.Fatal("launch not claimable")
+	}
+	before := time.Now().UTC()
+	s.finishQueuedTaskLaunch(ctx, *lease, false, "queued", agent.ErrBrainCapacity.Error())
+	saved, err := s.taskSvc.GetLaunch(ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.State != "queued" {
+		t.Fatalf("launch state=%s, want queued", saved.State)
+	}
+	wait := saved.AvailableAt.Sub(before)
+	if wait < 14*time.Minute || wait > 15*time.Minute+30*time.Second {
+		t.Fatalf("pinned requeue available in %v, want ~15m cap (not the 30s any-brain spin)", wait)
+	}
+}
+
 func TestInfrastructureRecoveryHasIndependentFiniteLimit(t *testing.T) {
 	d := &task.TaskDetailResponse{Task: task.Task{Status: task.TaskStatusBlocked}}
 	for i := 0; i < 5; i++ {
