@@ -239,7 +239,7 @@ func LiveInspectionForLaunch(t *Task, launch *TaskLaunch) (*LiveInspectionIntent
 	if proof.VerifierRecoveryAttemptID != "" && ((proof.Purpose != CurrentOutcomeInspection && proof.Purpose != NativeReleaseInspection) || proof.PreparationLaunchID != "" || proof.PreviousAttemptID != "" || proof.ReviewRequestID != "" || len(proof.ReviewPaths) != 0 || proof.VerifierRecoveryAttemptID == proof.SourceAttemptID) {
 		return invalid("recovery_shape")
 	}
-	if proof.CapacityRecoveryAttemptID != "" && (proof.Purpose != CurrentOutcomeInspection || proof.CapacityRecoveryAttemptID == proof.SourceAttemptID) {
+	if proof.CapacityRecoveryAttemptID != "" && ((proof.Purpose != CurrentOutcomeInspection && proof.Purpose != NativeReleaseInspection) || proof.CapacityRecoveryAttemptID == proof.SourceAttemptID) {
 		return invalid("capacity_recovery_shape")
 	}
 	if proof.Purpose != CurrentOutcomeInspection && !nativeRevalidation && (proof.ReviewRequestID != "" || len(proof.ReviewPaths) > 0) {
@@ -327,6 +327,9 @@ func ValidateLiveInspectionSource(ctx context.Context, store Store, t *Task, pro
 		return validateNativeInspectionReportingRecovery(ctx, store, t, proof)
 	}
 	if proof.CapacityRecoveryAttemptID != "" {
+		if proof.Purpose == NativeReleaseInspection {
+			return validateNativeInspectionCapacityRecovery(ctx, store, t, proof)
+		}
 		if err := ValidateInspectionCapacityRecovery(ctx, store, t, proof); err != nil {
 			return err
 		}

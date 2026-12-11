@@ -537,6 +537,42 @@ func TestInfrastructureRecoveryHasIndependentFiniteLimit(t *testing.T) {
 	}
 }
 
+// A quota-dead read-only inspection must reach its single-use capacity
+// recovery even after the implementation cycles spent the business budget:
+// the inspection never spends that budget itself. An ordinary execution
+// attempt in the same position stays gated (production Menu Media,
+// 2026-12-12: exit-75 native inspection parked blocked at revision count 3).
+func TestProviderLimitedReadOnlyInspectionIgnoresRevisionBudget(t *testing.T) {
+	now := time.Now().UTC()
+	exit75 := 75
+	quotaMsg := "The AI provider reported a usage limit. The run was stopped; saved work will be continued when capacity is available."
+	work := func(id string) *task.TaskAttempt {
+		return &task.TaskAttempt{ID: id, TaskID: "task", Status: task.AttemptStatusSucceeded, ExitCode: &exit75, FinishedAt: &now}
+	}
+	mk := func(latest *task.TaskAttempt) *task.TaskDetailResponse {
+		return &task.TaskDetailResponse{
+			Task:          task.Task{ID: "task", Status: task.TaskStatusBlocked},
+			LatestAttempt: latest,
+			Attempts:      []*task.TaskAttempt{work("w1"), work("w2"), work("w3"), latest},
+		}
+	}
+	inspection := &task.TaskAttempt{ID: "insp", TaskID: "task", Kind: "inspection", Status: task.AttemptStatusFailed, ExitCode: &exit75, FinishedAt: &now, ErrorMessage: quotaMsg}
+	if d := mk(inspection); taskRevisionAttemptCount(d) != 3 {
+		t.Fatalf("fixture revision count=%d, want 3", taskRevisionAttemptCount(d))
+	}
+	if !providerLimitedInboxTaskCanResume(mk(inspection)) {
+		t.Fatal("quota-dead inspection blocked by spent revision budget")
+	}
+	verification := &task.TaskAttempt{ID: "ver", TaskID: "task", Kind: "verification", Status: task.AttemptStatusFailed, ExitCode: &exit75, FinishedAt: &now, ErrorMessage: quotaMsg}
+	if !providerLimitedInboxTaskCanResume(mk(verification)) {
+		t.Fatal("quota-dead verification blocked by spent revision budget")
+	}
+	ordinary := &task.TaskAttempt{ID: "ord", TaskID: "task", Kind: "execution", Status: task.AttemptStatusFailed, ExitCode: &exit75, FinishedAt: &now, ErrorMessage: quotaMsg}
+	if providerLimitedInboxTaskCanResume(mk(ordinary)) {
+		t.Fatal("ordinary execution bypassed spent revision budget")
+	}
+}
+
 func TestProviderTransportRecoveryRequiresTransientStreamError(t *testing.T) {
 	now := time.Now().UTC()
 	exitOne := 1
