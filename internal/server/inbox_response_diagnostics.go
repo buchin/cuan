@@ -268,11 +268,14 @@ func inboxReviewResponseDiagnostic(raw string) string {
 	if result.SourceReview == "pass" && result.Decision != "pass" && result.RemainingWork != "publication" {
 		return "Review format: source pass with unfinished outcome requires publication classification."
 	}
-	if result.ManagerAction != "" && strings.TrimSpace(result.ManagerReason) == "" {
-		return "Review format: manager_reason is required when manager_action is set."
-	}
+	// Name the substantive continuation conflict before the missing reason:
+	// a repair told only to add manager_reason keeps blocked+continue and is
+	// rejected again next round, wasting a repair cycle on the same candidate.
 	if (result.ManagerAction == "continue" || result.ManagerAction == "replan") && (result.Decision != "revise" || result.RemainingWork == "external" || result.RequestedOutcome == "needs_input") {
 		return "Review format: continuation conflicts with decision or owner prerequisite."
+	}
+	if result.ManagerAction != "" && strings.TrimSpace(result.ManagerReason) == "" {
+		return "Review format: manager_reason is required when manager_action is set."
 	}
 	if (result.ManagerAction == "wait" || result.ManagerAction == "needs_owner") && result.Decision != "blocked" {
 		return "Review format: wait/needs_owner requires blocked decision."

@@ -81,9 +81,17 @@ func (s *Server) planLiveResultInspection(ctx context.Context, d *task.TaskDetai
 		return nil, code
 	}
 	a := source
-	previous, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, a.ID)
-	if err != nil {
-		return nil, "source_intent_unavailable"
+	// A zero-value Server (owner diagnostics, tests) has no task service:
+	// planning must answer with its diagnostic codes, never panic on
+	// s.taskSvc.Store(). With no service there is no saved intent to read,
+	// so the pure source classification below still routes the outcome.
+	var previous *task.LiveInspectionIntent
+	if s.taskSvc != nil {
+		var err error
+		previous, err = task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, a.ID)
+		if err != nil {
+			return nil, "source_intent_unavailable"
+		}
 	}
 	unpublished := false
 	currentOutcome := false
@@ -140,6 +148,9 @@ func (s *Server) planLiveResultInspection(ctx context.Context, d *task.TaskDetai
 		}
 	} else if !currentOutcome && (a.ErrorMessage != "Project verification failed" || d.ResultKind != "implementation") {
 		return nil, "source_not_project_check_failure"
+	}
+	if s.taskSvc == nil {
+		return nil, "source_scope_not_implementation"
 	}
 	limits, err := s.taskSvc.AttemptPublicationPolicy(ctx, d.ID, sourceAttempt)
 	if err != nil || limits.ReadOnlyRepository {
@@ -221,7 +232,7 @@ func (s *Server) planLiveResultInspection(ctx context.Context, d *task.TaskDetai
 	if contained, proven := s.inspectionTargetContainsSource(ctx, d.ProjectID, proof.SnapshotSourceCommit(), proof.TargetCommit); proven && !contained {
 		return nil, "running_release_does_not_contain_source"
 	}
-	if task.ValidateLiveInspectionSource(ctx, s.taskSvc.Store(), &d.Task, proof) != nil {
+	if s.taskSvc == nil || task.ValidateLiveInspectionSource(ctx, s.taskSvc.Store(), &d.Task, proof) != nil {
 		return nil, "source_binding_invalid"
 	}
 	return proof, "ready"
