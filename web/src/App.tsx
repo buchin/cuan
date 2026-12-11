@@ -49,6 +49,11 @@ const ContactsView = lazy(() =>
     default: m.ContactsView,
   })),
 )
+const MediaView = lazy(() =>
+  import('./features/media/MediaView').then((m) => ({
+    default: m.MediaView,
+  })),
+)
 const TaskStartingPage = lazy(() =>
   import('./features/tasks/TaskStartingPage').then((m) => ({
     default: m.TaskStartingPage,
@@ -113,6 +118,9 @@ function preloadRouteChunk(pathname: string) {
       break
     case 'contacts':
       void import('./features/contacts/ContactsView')
+      break
+    case 'media':
+      void import('./features/media/MediaView')
       break
     case 'schedules':
       void import('./features/schedules/SchedulesView')
@@ -255,6 +263,8 @@ export function App() {
         return 'notifications'
       case 'contacts':
         return 'contacts'
+      case 'media':
+        return 'media'
       case 'tasks':
         return 'tasks'
       case 'schedules':
@@ -931,6 +941,8 @@ export function App() {
       navigate('/settings/schedules')
     } else if (tab === 'contacts') {
       navigate('/contacts')
+    } else if (tab === 'media') {
+      navigate('/media')
     } else if (tab === 'agents') {
       navigate('/settings/agent')
     } else if (tab === 'team') {
@@ -1462,6 +1474,7 @@ export function App() {
               subParam === 'contacts')) && (
             <ContactsView refreshKey={contactRevision} onNewContact={() => openNew('contact')} />
           )}
+          {currentTab === 'media' && <MediaView />}
           {sessionRoute && pathSegments[3] === 'start' && (
             <TaskStartingPage key={subParam} taskId={subParam} />
           )}

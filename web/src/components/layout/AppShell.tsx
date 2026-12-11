@@ -19,6 +19,7 @@ import {
   Users,
   Settings,
   Plus,
+  Images,
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 
@@ -31,6 +32,7 @@ export type AppTab =
   | 'schedules'
   | 'projects'
   | 'contacts'
+  | 'media'
   | 'agents'
   | 'team'
   | 'skills'
@@ -84,6 +86,7 @@ export const NAV_GROUPS: NavGroupConfig[] = [
       { id: 'inbox', label: 'Inbox', icon: Inbox, to: '/inbox', description: 'Chat & pesan masuk' },
       { id: 'projects', label: 'Projects', icon: FolderGit2, to: '/projects', description: 'Workspaces & repo' },
       { id: 'contacts', label: 'Contacts', icon: Users, to: '/contacts', description: 'CRM & memori pelanggan' },
+      { id: 'media', label: 'Media', icon: Images, to: '/media', description: 'Semua file dari chat & task' },
     ],
   },
 ]
@@ -126,6 +129,7 @@ export function AppShell({
     currentTab === 'inbox' ||
     currentTab === 'projects' ||
     currentTab === 'contacts' ||
+    currentTab === 'media' ||
     currentTab === 'settings' ||
     currentTab === 'account' ||
     location.pathname.startsWith('/account/contacts') ||
@@ -209,6 +213,8 @@ export function AppShell({
             ? t('Account')
             : currentTab === 'contacts'
               ? t('Contacts')
+              : currentTab === 'media'
+                ? t('Media')
               : currentTab === 'schedules'
                 ? t('Schedules')
                 : currentTab === 'projects'
@@ -369,7 +375,7 @@ export function AppShell({
       <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <PageHeader
           className={cn(
-            currentTab === 'studio' || sessionWorkspace || contentHeader || currentTab === 'inbox' || currentTab === 'chat' || currentTab === 'contacts'
+            currentTab === 'studio' || sessionWorkspace || contentHeader || currentTab === 'inbox' || currentTab === 'chat' || currentTab === 'contacts' || currentTab === 'media'
               ? 'hidden'
               : hideBottomNav && 'hidden md:flex',
             // Projects list panes own the title on wide screens; hide the
@@ -709,6 +715,33 @@ export function AppShell({
                       <div className={cn("font-medium", currentTab === 'contacts' ? 'text-primary font-semibold' : 'text-foreground')}>{t('Contacts')}</div>
                       <div className="text-xs text-muted-foreground truncate">
                         {t('CRM & memori pelanggan')}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="menu-drawer-link-media"
+                    onClick={() => {
+                      setMobileMenuOpen(false)
+                      navigate('media')
+                    }}
+                    className={cn(
+                      'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors',
+                      currentTab === 'media'
+                        ? 'bg-primary/10 text-primary font-semibold'
+                        : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+                    )}
+                  >
+                    <div className={cn(
+                      "flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors",
+                      currentTab === 'media' ? 'bg-primary/15 text-primary' : 'bg-muted/60 text-muted-foreground'
+                    )}>
+                      <Images className="h-4 w-4 text-inherit" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className={cn("font-medium", currentTab === 'media' ? 'text-primary font-semibold' : 'text-foreground')}>{t('Media')}</div>
+                      <div className="text-xs text-muted-foreground truncate">
+                        {t('Semua file dari chat & task')}
                       </div>
                     </div>
                   </button>

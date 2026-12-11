@@ -48,6 +48,25 @@ const extraContacts=[
 ]
 const contactsList=[contact,...extraContacts]
 const agents=[{id:'agent_cuan',name:'@cuan',status:'active',enabled:true,harness:'agy',provider:'agy',supports_vision:true}]
+// Media menu fixture: mixed files (image, PDF with public link, text,
+// orphan without room context, customer-room file) served by the mocked
+// GET /api/v1/media route below. Shape mirrors handleListMedia exactly.
+const mediaFixtureItems=[
+ {id:'media-img-1',name:'tangkapan-produk.png',type:'image/png',size:204800,url:'/api/v1/chat/attachments/media-img-1',created_at:new Date(Date.parse(now)-3600e3).toISOString(),source:'chat',room:{id:'work-fixture',title:'Website pelanggan'},message_id:'source',sender:'Fahmi'},
+ {id:'media-pdf-1',name:'CV Mohammad Masbuchin.pdf',type:'application/pdf',size:167272,url:'/api/v1/chat/attachments/media-pdf-1',public_url:'https://app.cuan.work/api/chat/attachments/media-pdf-1',created_at:new Date(Date.parse(now)-86400e3).toISOString(),source:'visitor',room:{id:'c-anon',title:'Visitor #3f8a91'},message_id:'cv-msg',sender:'Visitor #3f8a91'},
+ {id:'media-txt-1',name:'catatan-meeting.txt',type:'text/plain',size:4096,url:'/api/v1/chat/attachments/media-txt-1',created_at:new Date(Date.parse(now)-2*86400e3).toISOString(),source:'chat',room:{id:'work-fixture',title:'Website pelanggan'},message_id:'notes-msg',sender:'Owner'},
+ {id:'media-orphan-1',name:'arsip-lama.pdf',type:'application/pdf',size:65536,url:'/api/v1/chat/attachments/media-orphan-1',created_at:new Date(Date.parse(now)-30*86400e3).toISOString(),source:'chat',room:{id:'',title:''}},
+ {id:'media-cust-1',name:'bukti-transfer.jpg',type:'image/jpeg',size:51200,url:'/api/v1/chat/attachments/media-cust-1',created_at:new Date(Date.parse(now)-5*86400e3).toISOString(),source:'visitor',room:{id:'c-fahmi',title:'fahmi putra'},message_id:'cust-msg',sender:'fahmi putra'},
+]
+function mediaFixtureList(reqUrl){
+ const u=new URL(reqUrl),q=(u.searchParams.get('q')||'').trim().toLowerCase(),type=u.searchParams.get('type')||'',source=u.searchParams.get('source')||'',sort=u.searchParams.get('sort')||'newest'
+ const limit=Math.min(100,Math.max(1,Number(u.searchParams.get('limit'))||50)),offset=Math.max(0,Number(u.searchParams.get('offset'))||0)
+ let rows=mediaFixtureItems.filter(it=>(!q||it.name.toLowerCase().includes(q))&&(!type||(type==='image'&&it.type.startsWith('image/'))||(type==='text'&&it.type.startsWith('text/'))||(type==='document'&&it.type==='application/pdf'))&&(!source||it.source===source))
+ if(sort==='name')rows=[...rows].sort((a,b)=>a.name.localeCompare(b.name))
+ else if(sort==='size')rows=[...rows].sort((a,b)=>b.size-a.size)
+ else rows=[...rows].sort((a,b)=>b.created_at.localeCompare(a.created_at))
+ return {items:rows.slice(offset,offset+limit),total:rows.length,has_more:offset+limit<rows.length}
+}
 // Completed reply paired to the chat-1 bubble through reply_id: its
 // brain_answered step must render inside that bubble's footer, left of the
 // time, and nowhere else (never on the outgoing source message).
@@ -421,7 +440,10 @@ try{
    else if(pathname==='/api/v1/chat/attachments/devnull-img'||/\/chat\/attachments\/(img-|desain-)/.test(pathname)){
      return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
    }
-   else if(pathname.endsWith('/auth/me'))data={user:{id:'owner',email:'owner@example.test',name:'Owner',role:'owner'}}
+    else if(pathname==='/api/v1/media'){
+     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(mediaFixtureList(route.request().url()))})
+    }
+    else if(pathname.endsWith('/auth/me'))data={user:{id:'owner',email:'owner@example.test',name:'Owner',role:'owner'}}
    else if(pathname.endsWith('/chat/contacts')||pathname.endsWith('/chat/conversations'))data={contacts:contactsList}
    else if(pathname.endsWith('/messages')&&route.request().method()==='POST'){
      let body={}
@@ -675,7 +697,8 @@ try{
     assert.equal(await activeInbox.getAttribute('data-nav-tone'), 'inbox', 'Active nav item must be inbox')
     assert.equal(await desktopNav.locator('.nav-action[data-nav-tone="tasks"]').count(), 0, 'Tasks must be removed from desktop primary navigation')
     assert.equal(await desktopNav.locator('[data-testid="nav-group-manage"]').count(), 0, 'Manage/KELOLA group must be removed from desktop sidebar')
-    assert.equal(await desktopNav.locator('[data-testid="nav-group-main"] .nav-action').count(), 4, 'Desktop main nav group must focus on 4 daily work items (New work, Inbox, Projects, Contacts)')
+    assert.equal(await desktopNav.locator('[data-testid="nav-group-main"] .nav-action').count(), 5, 'Desktop main nav group must focus on 5 daily work items (New work, Inbox, Projects, Contacts, Media)')
+    assert.equal(await desktopNav.locator('.nav-action[data-nav-tone="media"]').count(), 1, 'Desktop sidebar must render the Media item after Contacts')
     assert.equal(await desktopNav.locator('.sidebar-account').count(), 0, 'Desktop sidebar must not render NavUser profile card')
     const footerSettings = desktopNav.locator('> .border-t .nav-action[data-nav-tone="settings"]')
     await footerSettings.waitFor({ state: 'visible' })
@@ -2594,6 +2617,54 @@ try{
     await searchToolbar.waitFor({state:'visible',timeout:setupTimeoutMs})
     await searchInput.press('Escape')
     await searchToolbar.waitFor({state:'detached',timeout:setupTimeoutMs})
+  }
+  // Media menu (/media): searchable cross-room file inventory. Fixture
+  // observations only — real components/API shape, isolated data.
+  {
+   await page.goto(new URL('/media',origin).href,{waitUntil:'domcontentloaded'})
+   const mediaView=page.locator('[data-testid="media-view"]')
+   await mediaView.waitFor({state:'visible',timeout:setupTimeoutMs})
+   const rows=page.locator('[data-testid="media-row"]')
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length>=5,null,{timeout:setupTimeoutMs})
+   assert.equal(await rows.count(),5,'media list must show all 5 fixture files')
+   const rowText=await page.locator('[data-testid="media-list"]').innerText()
+   assert(rowText.includes('CV Mohammad Masbuchin.pdf'),'media list shows the CV pdf')
+   assert(rowText.includes('arsip-lama.pdf'),'media list shows the orphan file without room context')
+   assert(rowText.includes('Visitor #3f8a91'),'media list shows customer room context')
+   if(width===1920&&shouldCapture(`${output}/media-list-1920.png`))await page.screenshot({path:path.join(output,'media-list-1920.png')})
+   if(width===390&&shouldCapture(`${output}/media-list-390.png`))await page.screenshot({path:path.join(output,'media-list-390.png')})
+   // Search narrows the list via the real backend-shaped query.
+   const mediaSearch=page.getByPlaceholder(/Search files|Cari file/)
+   await mediaSearch.fill('cv')
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length===1,null,{timeout:setupTimeoutMs})
+   assert((await rows.first().innerText()).includes('CV Mohammad Masbuchin.pdf'),'search narrows to the CV file')
+   if(width===1920&&shouldCapture(`${output}/media-search-1920.png`))await page.screenshot({path:path.join(output,'media-search-1920.png')})
+   if(width===390&&shouldCapture(`${output}/media-search-390.png`))await page.screenshot({path:path.join(output,'media-search-390.png')})
+   await mediaSearch.fill('')
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length>=5,null,{timeout:setupTimeoutMs})
+   // Row touch target opens the detail drawer with preview, download and
+   // the copy-public-link affordance (public_url present in fixture).
+   await rows.filter({hasText:'CV Mohammad Masbuchin'}).first().click()
+   const drawer=page.locator('[data-testid="media-detail-drawer"]')
+   await drawer.waitFor({state:'visible',timeout:setupTimeoutMs})
+   const drawerText=await drawer.innerText()
+   assert(drawerText.includes('CV Mohammad Masbuchin.pdf'),'drawer shows the file name')
+   assert(drawerText.includes('Download')||drawerText.includes('Unduh'),'drawer offers authenticated download')
+   assert(drawerText.includes('Copy public link')||drawerText.includes('Salin link publik'),'drawer offers copy public link when public_url exists')
+   if(width===1920&&shouldCapture(`${output}/media-drawer-1920.png`))await page.screenshot({path:path.join(output,'media-drawer-1920.png')})
+   if(width===390&&shouldCapture(`${output}/media-drawer-390.png`))await page.screenshot({path:path.join(output,'media-drawer-390.png')})
+   await page.keyboard.press('Escape')
+   // Deep-link /media?file=<id> reopens the same file's drawer.
+   await page.goto(new URL('/media?file=media-pdf-1',origin).href,{waitUntil:'domcontentloaded'})
+   await page.locator('[data-testid="media-detail-drawer"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert((await page.locator('[data-testid="media-detail-drawer"]').innerText()).includes('CV Mohammad Masbuchin.pdf'),'deep-link opens the file drawer')
+   if(width===390){
+    // Mobile placement contract: Media lives in the menu drawer, the
+    // 5-pillar bottom nav is unchanged.
+    const pillars=await page.locator('.bottom-navigation > button[data-testid^="bottom-nav-"]').count()
+    assert.equal(pillars,5,'mobile bottom nav keeps its 5 pillars on /media')
+    assert.equal(await page.locator('[data-testid="bottom-nav-media"]').count(),0,'no media pillar in bottom nav')
+   }
   }
   checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true,terminal_composer_dark_island:terminalSurfaces,inbox_composer_app_theme:inboxSurfaces})
   await context.close()

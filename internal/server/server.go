@@ -89,6 +89,7 @@ type Server struct {
 	obsMetricsCollector           *observability.MetricsCollector
 	obsAlertDispatcher            *observability.AlertDispatcher
 	projectStudioRepo             cuanDB.ProjectStudioRepository
+	mediaRepo                     cuanDB.MediaAttachmentRepository
 	batchCampaignRepo             cuanDB.BatchCampaignRepository
 	agentRepo                     cuanDB.AgentRepository
 	blueprintEngine               *creator.BlueprintEngine
@@ -610,6 +611,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		obsMetricsCollector:    obsMetricsCollector,
 		obsAlertDispatcher:     obsAlertDispatcher,
 		projectStudioRepo:      studioRepo,
+		mediaRepo:              mediaRepoFor(db),
 		batchCampaignRepo:      batchRepo,
 		agentRepo:              agentRepo,
 		blueprintEngine:        bpEngine,
