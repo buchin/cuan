@@ -147,10 +147,19 @@ func (s *Server) getFormattedMessagesResultPaged(ctx context.Context, roomID, pr
 		msg   db.ProjectMessage
 		dtoID int64
 	}
+	// File deliveries are hidden from search/preview by wording, but they are
+	// native work updates: the client suppresses their bubble via work_update
+	// while still needing the DTO (attachments + projection) to show the files.
+	// Retain exactly the messages inboxWorkUpdates will project as "files";
+	// every other internal review input stays filtered out.
+	fileDeliveries := s.inboxFileDeliveryRefs(ctx, roomID)
 	filtered := make([]indexedMsg, 0, len(rawMsgs))
 	for _, m := range rawMsgs {
 		if internalInboxReviewInput(m) || isTransientSystemUpdateNotice(m) {
-			continue
+			ref, isDelivery := fileDeliveries[m.ID]
+			if !isDelivery || m.AuthorType != "agent" || !matchesTaskSourceMessage(m.ReplyToID, ref.SourceMessageID) {
+				continue
+			}
 		}
 		filtered = append(filtered, indexedMsg{
 			msg:   m,

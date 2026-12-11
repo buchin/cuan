@@ -1085,22 +1085,24 @@ func TestRouteLaunchHarness_MatchesThePoolThatHandlesTurns(t *testing.T) {
 	}
 }
 
-// An Auto route names no model, so a cooldown stored under "" records "some
-// unknown route failed once" - never evidence that every model on that brain is
-// exhausted. Treating it as a blanket ban silently removed healthy brains from
-// the pool: three verified agy accounts sat out an inbox turn because their ""
-// cooldown ran to the next day, and the room reported "no alternate brain
-// remained (routes=0)" while the owner had several brains connected.
+// A cooldown stored under "" is evidence about the Auto route itself: the
+// provider's default route was refused when no model was named. It must block
+// that exact route, and it must never block a concrete model that has no entry
+// of its own — treating it as a blanket ban silently removed healthy brains
+// from the pool (three verified agy accounts sat out an inbox turn because
+// their "" cooldowns ran to the next day). Conversely, ignoring "" entirely
+// relaunched the just-refused default route on every following turn. The
+// native task pool already applies this scoped rule; inbox routing matches it.
 //
 // This pins the routing predicate directly so it cannot regress.
 func TestAutoRouteIgnoresEmptyModelCooldown(t *testing.T) {
 	now := time.Now().UTC()
 	cooldowns := map[string]time.Time{"": now.Add(12 * time.Hour)}
-	if autoRouteCooledDown(cooldowns, "", now) {
-		t.Fatal("an empty-model (Auto) route must survive the \"\" cooldown")
+	if !autoRouteCooledDown(cooldowns, "", now) {
+		t.Fatal("the Auto route must honour the \"\" cooldown recorded for it")
 	}
 	if autoRouteCooledDown(cooldowns, "gemini-test", now) {
-		t.Fatal("a concrete model without its own cooldown entry must not be reported cooled")
+		t.Fatal("a concrete model without its own cooldown entry must not be reported cooled by the \"\" entry")
 	}
 	perModel := map[string]time.Time{"gemini-test": now.Add(time.Hour)}
 	if !autoRouteCooledDown(perModel, "gemini-test", now) {
@@ -1111,6 +1113,9 @@ func TestAutoRouteIgnoresEmptyModelCooldown(t *testing.T) {
 	}
 	if autoRouteCooledDown(map[string]time.Time{"gemini-test": now.Add(-time.Hour)}, "gemini-test", now) {
 		t.Fatal("an expired cooldown must not exclude the model")
+	}
+	if autoRouteCooledDown(map[string]time.Time{"": now.Add(-time.Hour)}, "", now) {
+		t.Fatal("an expired \"\" cooldown must not exclude the Auto route")
 	}
 }
 

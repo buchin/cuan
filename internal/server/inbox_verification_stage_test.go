@@ -126,4 +126,13 @@ func TestVerificationStageRequiresRetainedSource(t *testing.T) {
 	if got := s.requireVerifiableStage(ctx, deadlocked, decision); got.RemainingWork != "implementation" {
 		t.Fatalf("unsupported code verification stage was kept: %+v", got)
 	}
+	// A retained result without an exact commit (preserved pending Git work
+	// after process-loss recovery) is not unfinished implementation: keep the
+	// verification stage so admission refuses it safely and the task blocks
+	// for a manager assessment, instead of launching a writable attempt that
+	// carries the verifier revision.
+	retainedDirty := base()
+	if got := s.requireVerifiableStage(ctx, retainedDirty, decision); got.RemainingWork != "verification" {
+		t.Fatalf("retained result without commit was rewritten to implementation: %+v", got)
+	}
 }

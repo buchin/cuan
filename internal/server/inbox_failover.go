@@ -34,21 +34,23 @@ type inboxAccountRoute struct {
 // is judged by its own provider: asking the "agy" table about a CommandCode model
 // applied Gemini rules to a different provider, so vision-capable models were
 // dropped and a text-only fallback could look acceptable.
-// autoRouteCooledDown reports whether a route is blocked by a recorded cooldown.
+// autoRouteCooledDown reports whether a route is blocked by its own recorded
+// cooldown.
 //
-// An Auto route carries no model id, so a cooldown stored under "" means "some
-// unknown route on this brain failed once" — not evidence that every model is
-// exhausted. Treating the empty key as a blanket ban removed healthy brains from
-// the pool: three verified agy accounts sat out an inbox turn because their ""
-// cooldown ran to the next day and the room reported "no alternate brain
-// remained (routes=0)" while the owner had several brains connected. The
-// canonical automatic chooser (agent.AutomaticTextModel) never consults the
-// empty key either, so routing now matches it. A concrete model id still honours
-// its own cooldown.
+// The empty key is evidence about the Auto route specifically: it is where a
+// refusal of the provider's default route is recorded when no model was named.
+// It must therefore block the Auto route — the exact route just refused — and
+// nothing else. The earlier blanket reading ("" blocks every model on the
+// brain) removed healthy brains from the pool: three verified agy accounts sat
+// out an inbox turn because their "" cooldown ran to the next day and the room
+// reported "no alternate brain remained (routes=0)" while the owner had
+// several brains connected. The opposite reading ("" blocks nothing, not even
+// Auto) was just as wasteful: a location/quota refusal recorded under ""
+// relaunched the same refused default route on the next turn, every turn.
+// A concrete model honours only its own key; the Auto route honours only "".
+// The native task pool (agent.LeaseHealthyBrainForTask) already applies this
+// rule; inbox routing now matches it.
 func autoRouteCooledDown(cooldowns map[string]time.Time, model string, now time.Time) bool {
-	if model == "" {
-		return false
-	}
 	return now.Before(cooldowns[model])
 }
 
@@ -270,7 +272,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		// even when the harness-safety flag could not prove the attempt read-only.
 		// The capacity/review sentinels belong here too: executeInboxCLIWithSafety
 		// only emits them for a proven tool-free stage, never for a mutating turn.
-		if !(isRetryableReplyFailure(fail) || fail == inboxProviderCapacityWait || fail == inboxReviewProviderWaiting || ((safe || normHarness == "commandcode") && isRetryableProviderFailure(fail))) {
+		if !(replyFailureCanFailover(ctx, fail) || fail == inboxProviderCapacityWait || fail == inboxReviewProviderWaiting || ((safe || normHarness == "commandcode") && isRetryableProviderFailure(fail))) {
 			return out, fail
 		}
 		if step != nil {
@@ -375,6 +377,14 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				step("account_failover_complete", "The reply is ready.")
 			}
 			brainStep(targetHarness, route.model)
+			if route.accountID != "" {
+				// Real inference answered on this account. When an earlier
+				// route on the same account was refused at account level
+				// (Auto quota), that state must not keep reporting the whole
+				// account exhausted while a named model just served the turn
+				// — but the Auto deadline itself survives in the "" cooldown.
+				_ = agent.RecordProviderRouteSuccess(owner, route.accountID, route.model)
+			}
 			if isPublicCuanIdentity(registered) {
 				// The room remembers this brain, so the next turn continues on it
 				// instead of on whichever brain happens to probe higher.
@@ -431,7 +441,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				// safe=false in prod traces) stranded the turn on one bad reply.
 				// The bounded budget stops the pool from being walked on every
 				// malformed reply.
-				if isRetryableReplyFailure(failure) && replyRetries < maxReplyRetries {
+				if replyFailureCanFailover(ctx, failure) && replyRetries < maxReplyRetries {
 					remainingRoutes := filterOutAccountRoutes(routes, route.accountID)
 					if len(remainingRoutes) > 0 {
 						replyRetries++
@@ -472,7 +482,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			// turn one brain's malformed review reply into a dead end while
 			// other permitted routes remain (prod: quota on CommandCode muse,
 			// then openrouter/free answered invalid JSON and the room stopped).
-			if !safe && !isRetryableReplyFailure(failure) {
+			if !safe && !replyFailureCanFailover(ctx, failure) {
 				if step != nil {
 					step("failover_skipped", fmt.Sprintf("Provider %s failed after quota failover but attempt not replay-safe (hadQuota=%v routes=%d).", route.provider, hadQuotaFailure, len(routes)))
 				}
@@ -584,6 +594,23 @@ func isRetryableReplyFailure(failure string) bool {
 		return true
 	}
 	return false
+}
+
+// replyFailureCanFailover gates reply-contract failover by stage. A retry
+// reconciliation that already produced a reply, failed format repair, and
+// still cannot be validated must end there: failing over re-runs the whole
+// reconciliation evaluation on another brain, which is exactly the replay of
+// uncertain actions the stage exists to prevent (one evaluation + one format
+// repair, then the saved request waits for the owner). Other reply failures
+// keep the bounded pool retry.
+func replyFailureCanFailover(ctx context.Context, failure string) bool {
+	if !isRetryableReplyFailure(failure) {
+		return false
+	}
+	if reconcile, _ := ctx.Value(inboxRetryReconcileKey{}).(bool); reconcile && strings.HasPrefix(failure, "The retry response could not be validated") {
+		return false
+	}
+	return true
 }
 
 // isRetryableProviderFailure reports a generic provider failure from a turn the
@@ -1482,10 +1509,11 @@ func (s *Server) leaseProviderRoute(ctx context.Context, owner string, registere
 	if allowed && !isCuanFacade && route.model != "" && route.model != registered.ModelID && normRouteModel != agent.NormalizeModelAlias(registered.ModelID) && route.model != registered.FallbackModelID && normRouteModel != agent.NormalizeModelAlias(registered.FallbackModelID) && agent.IsTextModel(registered.ModelID) && !profile.AllowModelFallback {
 		allowed = false
 	}
-	// Only a concrete model can be cooled down. An Auto route ("") must not be
-	// vetoed by the "" entry, which records an unknown-route failure rather than
-	// evidence that every model on the brain is exhausted. See addModel above.
-	if allowed && route.model != "" && (time.Now().Before(profile.ModelCooldowns[route.model]) || time.Now().Before(profile.ModelCooldowns[normRouteModel])) {
+	// A route honours its own cooldown key only: a named model is vetoed by
+	// its own entry (or its alias), and the Auto route by the "" entry that
+	// records a refused provider default. Neither vetoes the other. See
+	// autoRouteCooledDown above.
+	if allowed && (autoRouteCooledDown(profile.ModelCooldowns, route.model, time.Now()) || (route.model != "" && time.Now().Before(profile.ModelCooldowns[normRouteModel]))) {
 		allowed = false
 	}
 	if allowed && accountQuotaWindowLive(profile, time.Now()) {

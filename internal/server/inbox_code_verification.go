@@ -93,11 +93,26 @@ func (s *Server) currentAttemptSupportsVerification(ctx context.Context, d *task
 	if s.taskSvc == nil || s.taskSvc.Store() == nil {
 		return false
 	}
-	if intent, err := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID); err == nil && intent != nil {
-		return true
+	return s.retainedAttemptResult(ctx, d)
+}
+
+// retainedAttemptResult reports whether the current attempt produced a
+// retained result at all: a typed verification/inspection intent, or a
+// recorded implementation result. It deliberately does not require the exact
+// commit: a recovered attempt can retain its result in a dirty worktree with
+// no commit to verify. That outcome still awaits verification (admission
+// refuses it safely), it is not unfinished implementation work to redo.
+func (s *Server) retainedAttemptResult(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil {
+		return false
 	}
-	if inspection, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID); err == nil && inspection != nil {
-		return true
+	if s.taskSvc != nil && s.taskSvc.Store() != nil {
+		if intent, err := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID); err == nil && intent != nil {
+			return true
+		}
+		if inspection, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID); err == nil && inspection != nil {
+			return true
+		}
 	}
 	// A retained result is verifiable even if the process failed afterwards, as
 	// long as this exact attempt recorded an implementation result.
@@ -126,7 +141,13 @@ func (s *Server) requireVerifiableStage(ctx context.Context, d *task.TaskDetailR
 	if !s.independentCodeReviewMissing(ctx, d) {
 		return decision
 	}
-	if s.currentAttemptSupportsVerification(ctx, d) {
+	// Only an attempt with no retained result is unfinished implementation
+	// work. A retained result without an exact commit (e.g. preserved pending
+	// Git work after process-loss recovery) keeps the verification stage:
+	// verifier admission refuses it and the task blocks for a manager
+	// assessment, instead of launching a writable attempt that carries the
+	// verifier revision without verifier limits.
+	if s.retainedAttemptResult(ctx, d) {
 		return decision
 	}
 	decision.RemainingWork = "implementation"

@@ -223,7 +223,10 @@ while :;do sleep 1;done
 	messages, _ := s.projectStudioRepo.ListMessagesByRoomID(ctx, q.RoomID)
 	starts := 0
 	for _, m := range messages {
-		if strings.TrimSpace(m.Content) == "[View work](/tasks/"+id+")" {
+		// The launch outcome link uses the canonical project task path
+		// (taskWebPath); counting only the legacy /tasks/<id> form would miss
+		// the one notification the reconstructed dispatcher published.
+		if strings.TrimSpace(m.Content) == "[View work]("+taskWebPath(detail.ProjectID, id)+")" {
 			starts++
 		}
 	}
@@ -238,8 +241,8 @@ while :;do sleep 1;done
 // Production rejected it at 6844 runes against a 6000 limit and fell back to an
 // owner card for work that was already approved.
 func TestBoundContinuationRevisionFitsTheLaunchLimit(t *testing.T) {
-	basis := strings.Repeat("approved scope line\n", 400)   // ~7.6k runes
-	feedback := strings.Repeat("correction detail\n", 200)   // ~3.2k runes
+	basis := strings.Repeat("approved scope line\n", 400)  // ~7.6k runes
+	feedback := strings.Repeat("correction detail\n", 200) // ~3.2k runes
 	got := boundContinuationRevision(basis, feedback)
 
 	if n := utf8.RuneCountInString(got); n > task.MaxTaskFeedbackRunes {

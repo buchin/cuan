@@ -1468,6 +1468,48 @@ func RecordProviderAutoRouteQuotaWithDuration(owner, id string, duration time.Du
 	return saveProviderAccount(a)
 }
 
+// RecordProviderRouteSuccess clears an account-level quota state after real
+// inference succeeded on this account. A usage meter must never clear a live
+// provider refusal (it measures a different quota dimension), but a turn that
+// actually answered is stronger evidence than the meter: the account can
+// serve. The success is scoped to the route that ran — when a named model
+// answered while the Auto/default route is inside its provider reset window,
+// the "" cooldown keeps that deadline so routing does not relaunch the refused
+// default next turn; when Auto itself answered, its cooldown is stale and
+// goes. Per-model cooldowns of other routes are untouched. Accounts not in
+// quota_limited state are left completely alone (no write on the hot path).
+func RecordProviderRouteSuccess(owner, id, model string) error {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return err
+	}
+	if a.Legacy || a.State != "quota_limited" {
+		return nil
+	}
+	if a.ModelCooldowns == nil {
+		a.ModelCooldowns = map[string]time.Time{}
+	}
+	if model == "" {
+		delete(a.ModelCooldowns, "")
+		a.Message = "The provider default route answered successfully. Connection readiness has not been rechecked."
+	} else {
+		// Keep the Auto deadline: the default route was refused with a reset
+		// window, and this named success says nothing about it.
+		if a.QuotaRetryAt != nil && a.ModelCooldowns[""].Before(*a.QuotaRetryAt) {
+			a.ModelCooldowns[""] = *a.QuotaRetryAt
+		}
+		a.Message = "A named model on this account answered successfully. The default (Auto) route remains in its provider reset window."
+	}
+	now := time.Now().UTC()
+	a.State = "unknown"
+	a.QuotaRetryAt = nil
+	a.VerifiedAt = nil
+	a.LastCheckedAt = &now
+	return saveProviderAccount(a)
+}
+
 // A location failure applies to the selected route, not every model on an
 // account. The empty key represents Auto/provider default. This is backoff,
 // never a claim that provider eligibility will change when the timer expires.
