@@ -181,8 +181,8 @@ func (s *Server) escalateRecoveryBreaker(ctx context.Context, d *task.TaskDetail
 		}
 	}
 	reason := recoveryCauseOwnerMessage(cause)
-	content := fmt.Sprintf("%s\n\nCuan berhenti mencoba otomatis agar tidak mengulang kesalahan yang sama. Pekerjaan dan hasil yang sudah ada tetap tersimpan.\n\n[Lihat pekerjaan](%s)\n\n<!-- %s -->",
-		reason, taskWebPath(d.ProjectID, d.ID), key)
+	content := fmt.Sprintf("%s\n\nCuan berhenti mencoba otomatis agar tidak mengulang kesalahan yang sama. Pekerjaan dan hasil yang sudah ada tetap tersimpan.\n\n%s\n\n[Lihat pekerjaan](%s)\n\n<!-- %s -->",
+		reason, recoveryCauseOwnerNextStep(cause, d.ProjectID), taskWebPath(d.ProjectID, d.ID), key)
 	msg := newInternalAgentMessage(d.SourceRoomID, d.AssignedAgent, content)
 	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
 		s.publishInbox(d.SourceRoomID)
@@ -206,6 +206,24 @@ func recoveryCauseOwnerMessage(cause inboxRecoveryCause) string {
 		return "Koneksi ke penyedia AI sempat gagal, dan percobaan otomatis belum berhasil."
 	}
 	return "Cuan menghentikan percobaan otomatis karena kendalanya belum bisa diselesaikan sendiri."
+}
+
+// recoveryCauseOwnerNextStep answers the question the escalation creates: what
+// can the owner actually do now. Without it the breaker posted a dead-end
+// notice — the task stayed blocked and its conversation stayed open with
+// nothing to tap or answer (production: a goal-loop task sat this way for
+// hours after two infrastructure interruptions).
+func recoveryCauseOwnerNextStep(cause inboxRecoveryCause, projectID string) string {
+	switch cause {
+	case recoveryCausePublication:
+		if projectID != "" {
+			return fmt.Sprintf("Balas di sini dengan keputusan Anda, atau atur target publikasi di [Pengaturan Proyek](/projects/%s/settings).", projectID)
+		}
+		return "Balas di sini dengan keputusan Anda untuk melanjutkan rilisnya."
+	case recoveryCauseCapacity:
+		return "Kalau kapasitas sudah kembali, balas `lanjutkan` untuk memulai satu percobaan baru dari progres yang tersimpan."
+	}
+	return "Balas `lanjutkan` untuk memulai satu percobaan baru dari progres yang tersimpan, atau balas dengan lingkup yang ingin diubah."
 }
 
 // newInternalAgentMessage builds the agent-authored message used for breaker
