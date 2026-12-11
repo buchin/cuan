@@ -65,7 +65,12 @@ func inboxFixture(t *testing.T) (*Server, string, func(string, string, string) *
 }
 func waitInboxState(t *testing.T, s *Server, room, id, state string) {
 	t.Helper()
-	end := time.Now().Add(4 * time.Second)
+	// The full package suite runs hundreds of process-spawning fixtures on
+	// constrained workers; a 4s poll deadline expired while the request was
+	// still legitimately running (same tests pass isolated, and even on the
+	// pristine baseline under full-suite load). Keep the final-state
+	// assertion exact, but give queued work a realistic window to finish.
+	end := time.Now().Add(30 * time.Second)
 	for {
 		all, e := s.projectStudioRepo.(db.InboxRequestRepository).ListInboxRequests(context.Background(), room)
 		if e != nil {

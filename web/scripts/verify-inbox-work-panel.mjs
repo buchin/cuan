@@ -58,6 +58,9 @@ const mediaFixtureItems=[
  {id:'media-orphan-1',name:'arsip-lama.pdf',type:'application/pdf',size:65536,url:'/api/v1/chat/attachments/media-orphan-1',created_at:new Date(Date.parse(now)-30*86400e3).toISOString(),source:'chat',room:{id:'',title:''}},
  {id:'media-cust-1',name:'bukti-transfer.jpg',type:'image/jpeg',size:51200,url:'/api/v1/chat/attachments/media-cust-1',created_at:new Date(Date.parse(now)-5*86400e3).toISOString(),source:'visitor',room:{id:'c-fahmi',title:'fahmi putra'},message_id:'cust-msg',sender:'fahmi putra'},
 ]
+// 60 older filler files push the deep-link target below the 50-item first
+// page (newest-first order), proving ?file= resolution beyond page one.
+for(let i=0;i<60;i++)mediaFixtureItems.push({id:`media-filler-${i}`,name:`arsip-filler-${String(i).padStart(2,'0')}.pdf`,type:'application/pdf',size:1024*(i+1),url:`/api/v1/chat/attachments/media-filler-${i}`,created_at:new Date(Date.parse(now)-(10+i)*86400e3).toISOString(),source:'chat',room:{id:'',title:''}})
 function mediaFixtureList(reqUrl){
  const u=new URL(reqUrl),q=(u.searchParams.get('q')||'').trim().toLowerCase(),type=u.searchParams.get('type')||'',source=u.searchParams.get('source')||'',sort=u.searchParams.get('sort')||'newest'
  const limit=Math.min(100,Math.max(1,Number(u.searchParams.get('limit'))||50)),offset=Math.max(0,Number(u.searchParams.get('offset'))||0)
@@ -310,7 +313,11 @@ await server.transformRequest('/__work_entry.jsx').catch(()=>{})
 let browser
 const checks=[]
 try{
- for(const width of (process.env.CUAN_WORKFLOW_NATIVE==='1'?[390,1440]:[390,1440,1920])){
+ // Native verify-ui runs skip the 1920 pass unless a wanted capture needs
+ // it (only the media area curates 1920 captures): assertions still run at
+ // 390/1440, but the media desktop evidence must actually be produced.
+ const wants1920Capture=[...(wantedCaptures||[])].some(name=>name.startsWith('media-')&&name.includes('-1920'))
+ for(const width of (process.env.CUAN_WORKFLOW_NATIVE==='1'?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
   browser=process.env.CUAN_REMOTE_BROWSER_URL
     ? await chromium.connectOverCDP(process.env.CUAN_REMOTE_BROWSER_URL)
     : await chromium.launch({headless:true,executablePath:process.env.CUAN_CHROMIUM_EXECUTABLE,args:process.env.CUAN_BROWSER_NO_SANDBOX==='1'?['--no-sandbox']:[]})
@@ -2626,7 +2633,7 @@ try{
    await mediaView.waitFor({state:'visible',timeout:setupTimeoutMs})
    const rows=page.locator('[data-testid="media-row"]')
    await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length>=5,null,{timeout:setupTimeoutMs})
-   assert.equal(await rows.count(),5,'media list must show all 5 fixture files')
+   assert.equal(await rows.count(),50,'media list first page holds 50 of 65 fixture files')
    const rowText=await page.locator('[data-testid="media-list"]').innerText()
    assert(rowText.includes('CV Mohammad Masbuchin.pdf'),'media list shows the CV pdf')
    assert(rowText.includes('arsip-lama.pdf'),'media list shows the orphan file without room context')
@@ -2641,7 +2648,7 @@ try{
    if(width===1920&&shouldCapture(`${output}/media-search-1920.png`))await page.screenshot({path:path.join(output,'media-search-1920.png')})
    if(width===390&&shouldCapture(`${output}/media-search-390.png`))await page.screenshot({path:path.join(output,'media-search-390.png')})
    await mediaSearch.fill('')
-   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length>=5,null,{timeout:setupTimeoutMs})
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length>=50,null,{timeout:setupTimeoutMs})
    // Row touch target opens the detail drawer with preview, download and
    // the copy-public-link affordance (public_url present in fixture).
    await rows.filter({hasText:'CV Mohammad Masbuchin'}).first().click()
@@ -2654,10 +2661,33 @@ try{
    if(width===1920&&shouldCapture(`${output}/media-drawer-1920.png`))await page.screenshot({path:path.join(output,'media-drawer-1920.png')})
    if(width===390&&shouldCapture(`${output}/media-drawer-390.png`))await page.screenshot({path:path.join(output,'media-drawer-390.png')})
    await page.keyboard.press('Escape')
+   // No public link configured: drawer shows the calm unavailable text and
+   // no copy button (public_url absent in this fixture row).
+   await rows.filter({hasText:'arsip-lama.pdf'}).first().click()
+   await drawer.waitFor({state:'visible',timeout:setupTimeoutMs})
+   const noPublicText=await drawer.innerText()
+   assert(noPublicText.includes('Link publik tidak tersedia untuk file ini')||noPublicText.includes('Public link unavailable for this file'),'drawer shows calm no-public-link text when public_url is absent')
+   assert(!noPublicText.includes('Salin link publik')&&!noPublicText.includes('Copy public link'),'no copy-public-link button without public_url')
+   if(width===1920&&shouldCapture(`${output}/media-drawer-nopublic-1920.png`))await page.screenshot({path:path.join(output,'media-drawer-nopublic-1920.png')})
+   if(width===390&&shouldCapture(`${output}/media-drawer-nopublic-390.png`))await page.screenshot({path:path.join(output,'media-drawer-nopublic-390.png')})
+   await page.keyboard.press('Escape')
+   // Load more reaches the remaining 15 fixture files (65 total).
+   await page.getByRole('button',{name:/Load more|Muat lainnya|Muat lagi/}).click()
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length===65,null,{timeout:setupTimeoutMs})
    // Deep-link /media?file=<id> reopens the same file's drawer.
    await page.goto(new URL('/media?file=media-pdf-1',origin).href,{waitUntil:'domcontentloaded'})
    await page.locator('[data-testid="media-detail-drawer"]').waitFor({state:'visible',timeout:setupTimeoutMs})
    assert((await page.locator('[data-testid="media-detail-drawer"]').innerText()).includes('CV Mohammad Masbuchin.pdf'),'deep-link opens the file drawer')
+   await page.keyboard.press('Escape')
+   // Deep-link beyond the first 50: filler files sit on page two, and the
+   // drawer must still resolve the id.
+   await page.goto(new URL('/media?file=media-filler-59',origin).href,{waitUntil:'domcontentloaded'})
+   await page.locator('[data-testid="media-detail-drawer"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert((await page.locator('[data-testid="media-detail-drawer"]').innerText()).includes('arsip-filler-59.pdf'),'deep-link resolves a file beyond the first 50')
+   // ?q= seeds the search box and narrows the list on arrival.
+   await page.goto(new URL('/media?q=cv',origin).href,{waitUntil:'domcontentloaded'})
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length===1,null,{timeout:setupTimeoutMs})
+   assert.equal(await page.getByPlaceholder(/Search files|Cari file/).inputValue(),'cv','?q= seeds the media search box')
    if(width===390){
     // Mobile placement contract: Media lives in the menu drawer, the
     // 5-pillar bottom nav is unchanged.

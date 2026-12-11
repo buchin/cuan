@@ -33,6 +33,18 @@ export interface MediaListResponse {
 }
 
 export const mediaApi = {
+  // Fetch one file by id regardless of list position. There is no
+  // single-file endpoint, so page through the inventory (newest first,
+  // max page size) until the id appears or the list is exhausted.
+  async byId(id: string, signal?: AbortSignal): Promise<MediaItem | null> {
+    const pageSize = 100
+    for (let offset = 0; ; offset += pageSize) {
+      const data = await this.list({ limit: pageSize, offset }, signal)
+      const found = (data.items ?? []).find((item) => item.id === id)
+      if (found) return found
+      if (!data.has_more) return null
+    }
+  },
   list(params: MediaListParams, signal?: AbortSignal): Promise<MediaListResponse> {
     const search = new URLSearchParams()
     if (params.q?.trim()) search.set('q', params.q.trim())

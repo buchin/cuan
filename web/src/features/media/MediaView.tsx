@@ -79,9 +79,15 @@ export function MediaView() {
   const [downloadError, setDownloadError] = useState('')
   const searchInputRef = useRef<HTMLInputElement>(null)
   const loadSeq = useRef(0)
+  const [retryTick, setRetryTick] = useState(0)
 
   const trimmedQuery = query.trim()
   const searchTooShort = trimmedQuery.length === 1
+
+  // Keep the search box in step when a ?q= deep-link lands or changes.
+  useEffect(() => {
+    setQuery(queryParam)
+  }, [queryParam])
 
   useEffect(() => {
     const seq = ++loadSeq.current
@@ -123,15 +129,28 @@ export function MediaView() {
       controller.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [trimmedQuery, searchTooShort, type, sort])
+  }, [trimmedQuery, searchTooShort, type, sort, retryTick])
 
-  // Deep-link: open the referenced file once the list (first page) loads.
+  // Deep-link: open the referenced file even when it is not on the
+  // loaded first page — page through the inventory by id.
   useEffect(() => {
     if (!fileParam || loading) return
+    if (selected?.id === fileParam) return
     const found = items.find((item) => item.id === fileParam)
-    if (found && selected?.id !== found.id) {
+    if (found) {
       setSelected(found)
+      return
     }
+    const controller = new AbortController()
+    mediaApi
+      .byId(fileParam, controller.signal)
+      .then((item) => {
+        if (!controller.signal.aborted && item) setSelected(item)
+      })
+      .catch(() => {
+        // Keep the list visible; a stale or foreign ?file= id opens nothing.
+      })
+    return () => controller.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileParam, items, loading])
 
@@ -324,8 +343,7 @@ export function MediaView() {
               className="action-secondary mt-3 inline-flex min-h-11 items-center px-4 text-sm"
               onClick={() => {
                 setError('')
-                setLoading(true)
-                void loadSeq.current++
+                setRetryTick((tick) => tick + 1)
               }}
             >
               {t('Try again')}

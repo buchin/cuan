@@ -37,6 +37,7 @@ const COMPONENTS_BY_AREA = {
   settings: ['web/src/features/settings/SettingsView.tsx'],
   account: ['web/src/features/settings/SettingsView.tsx'],
   navigation: ['web/src/components/layout/AppShell.tsx'],
+  media: ['web/src/features/media/MediaView.tsx'],
 }
 
 const output = path.resolve(process.argv[2] || '')
