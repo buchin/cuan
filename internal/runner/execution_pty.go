@@ -46,6 +46,30 @@ func effectiveIdleTimeout(idle time.Duration, progressReported bool) time.Durati
 	return idle
 }
 
+// childCPUCredit decides whether descendant CPU consumption since the last
+// credit proves a silent agent is working rather than merely alive. The bar
+// is the project verifier watchdog's projectVerifierCPUProgressTicks (0.1s
+// of CPU at USER_HZ=100): a compiling or testing descendant passes it within
+// one check window, while a hung agent whose provider helper retries on a
+// timer accumulates single ticks that must not refresh the stall clock
+// forever. Production evidence: a verification attempt stayed silent for
+// 26 minutes because every 15s sample showed a >0 tick increase. Uncredited
+// ticks carry over, so slow-but-real CPU work still earns credit eventually;
+// a decreasing total means the process tree churned and re-anchors the
+// baseline. The returned value is the next baseline.
+func childCPUCredit(prev, cur uint64, count int) (bool, uint64) {
+	if count <= 0 {
+		return false, prev
+	}
+	if cur < prev {
+		return false, cur
+	}
+	if cur >= prev+projectVerifierCPUProgressTicks {
+		return true, cur
+	}
+	return false, prev
+}
+
 // executeWithBrains spawns agy inside a native pseudo-terminal (creack/pty) and binds
 // Unix domain sockets for decoupled streaming to cuan-server.
 // Finish one process before switching brains. Resume the same task and workspace,
@@ -496,12 +520,12 @@ func (r *Runner) executeHarnessInPTY(
 					if silent >= 15*time.Second && time.Since(lastChildCheck) >= 15*time.Second {
 						lastChildCheck = time.Now()
 						childCPU, childCount := descendantCPUTicks(proc.PID())
-						if childCount > 0 && childCPU > prevChildCPU {
-							prevChildCPU = childCPU
+						credit, next := childCPUCredit(prevChildCPU, childCPU, childCount)
+						prevChildCPU = next
+						if credit {
 							lastProgressActivity()
 							continue
 						}
-						prevChildCPU = childCPU
 					}
 					if silent < effectiveIdleTimeout(idle, progressReportAt.Load() != 0) {
 						continue
@@ -1193,12 +1217,12 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 				if cmd.Process != nil && silent >= 15*time.Second && time.Since(lastChildCheck) >= 15*time.Second {
 					lastChildCheck = time.Now()
 					childCPU, childCount := descendantCPUTicks(cmd.Process.Pid)
-					if childCount > 0 && childCPU > prevChildCPU {
-						prevChildCPU = childCPU
+					credit, next := childCPUCredit(prevChildCPU, childCPU, childCount)
+					prevChildCPU = next
+					if credit {
 						touchProgress()
 						continue
 					}
-					prevChildCPU = childCPU
 				}
 				if silent < idleTimeout {
 					continue
