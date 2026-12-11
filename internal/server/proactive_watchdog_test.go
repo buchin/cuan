@@ -167,6 +167,126 @@ func TestProactiveWatchdogStorageAlertCreatesNewRoomWhenNoneExists(t *testing.T)
 	}
 }
 
+// The dedup must survive a second process: the server and the chat worker both
+// run this cycle, and process-local state alone posted two identical cards 12
+// seconds apart in production.
+func TestProactiveWatchdogStorageAlertDedupFromPersistedRoom(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+
+	watchdogAlertMu.Lock()
+	lastStorageAlertTime = time.Time{}
+	watchdogAlertMu.Unlock()
+
+	first := &Server{projectStudioRepo: repo}
+	first.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 92.0, DiskFreeBytes: 1024 * 1024 * 1024})
+
+	// A fresh process starts with an empty cooldown timestamp.
+	watchdogAlertMu.Lock()
+	lastStorageAlertTime = time.Time{}
+	watchdogAlertMu.Unlock()
+
+	second := &Server{projectStudioRepo: repo}
+	second.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 92.5, DiskFreeBytes: 900 * 1024 * 1024})
+
+	rooms, err := repo.ListAllRooms(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rooms) != 1 {
+		t.Fatalf("expected one storage room, got %d", len(rooms))
+	}
+	messages, err := repo.ListMessagesByRoomID(ctx, rooms[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected the persisted room to suppress a duplicate card, got %d messages", len(messages))
+	}
+}
+
+// A recovered disk must close the alert conversation; otherwise the inbox keeps
+// an alert room open forever even though the problem is gone.
+func TestProactiveWatchdogStorageAlertResolvesAfterRecovery(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+
+	watchdogAlertMu.Lock()
+	lastStorageAlertTime = time.Time{}
+	watchdogAlertMu.Unlock()
+
+	srv := &Server{projectStudioRepo: repo}
+	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 92.0, DiskFreeBytes: 1024 * 1024 * 1024})
+
+	rooms, err := repo.ListAllRooms(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rooms) != 1 {
+		t.Fatalf("expected one storage room, got %d", len(rooms))
+	}
+	roomID := rooms[0].ID
+
+	// Still in the hysteresis band: must not close, must not re-alert.
+	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 78.0, DiskFreeBytes: 8 * 1024 * 1024 * 1024})
+	room, err := repo.GetRoomByID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.ResolvedAt != nil {
+		t.Fatal("storage room must stay open while usage is still above the clear threshold")
+	}
+
+	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 60.0, DiskFreeBytes: 30 * 1024 * 1024 * 1024})
+	room, err = repo.GetRoomByID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.ResolvedAt == nil {
+		t.Fatal("expected the storage alert conversation to resolve once the disk recovered")
+	}
+	messages, err := repo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 || !isStorageRecoveryMessage(messages[1].Content) {
+		t.Fatalf("expected alert + recovery message, got %d", len(messages))
+	}
+}
+
+// An owner reply means the conversation is no longer a bare alert: recovery must
+// not close it out from under the owner.
+func TestProactiveWatchdogStorageAlertDoesNotCloseAnsweredRoom(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+
+	watchdogAlertMu.Lock()
+	lastStorageAlertTime = time.Time{}
+	watchdogAlertMu.Unlock()
+
+	srv := &Server{projectStudioRepo: repo}
+	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 92.0, DiskFreeBytes: 1024 * 1024 * 1024})
+
+	rooms, err := repo.ListAllRooms(ctx)
+	if err != nil || len(rooms) != 1 {
+		t.Fatalf("expected one storage room: %v", err)
+	}
+	roomID := rooms[0].ID
+	reply := &db.ProjectMessage{ID: db.GenerateUUID(), RoomID: roomID, AuthorType: "user", AuthorID: "owner", AuthorName: "Owner", Content: "nanti saja", CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC()}
+	if err := repo.CreateMessage(ctx, reply); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.checkProactiveStorageAlert(ctx, ServerTelemetry{DiskUsedPercent: 60.0, DiskFreeBytes: 30 * 1024 * 1024 * 1024})
+	room, err := repo.GetRoomByID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if room.ResolvedAt != nil {
+		t.Fatal("a room with an owner reply must not be auto-closed by the watchdog")
+	}
+}
+
 func TestApproveProactiveStorageWatchdogProposalCard(t *testing.T) {
 	s, _, call, _ := inboxFixture(t)
 	ctx := context.Background()

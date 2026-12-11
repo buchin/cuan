@@ -925,15 +925,59 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 	post(content, attemptID, "1-click continuation action card")
 }
 
+const (
+	storageAlertRoomTopic = "agent-topic:system:storage"
+	storageAlertRoomTitle = "Peringatan Kapasitas Server"
+
+	// Alerts fire above this usage and clear below it: the gap is hysteresis so
+	// a value hovering at the threshold cannot flap the conversation open and
+	// closed every cycle.
+	storageAlertFirePercent  = 80.0
+	storageAlertClearPercent = 75.0
+
+	storageAlertCooldown = 6 * time.Hour
+	// Cluster-wide lease key: the cooldown must be decided from persisted room
+	// state, not process memory, because the server and the chat worker both run
+	// this cycle. Process-local state alone posted two identical cards 12s apart.
+	storageAlertClusterLockKey = "cuan:storage-alert"
+)
+
+func isStorageAlertRoom(r db.ProjectRoom) bool {
+	return r.Topic == storageAlertRoomTopic || r.Title == storageAlertRoomTitle
+}
+
+func isStorageRecoveryMessage(content string) bool {
+	return strings.Contains(content, "Kapasitas penyimpanan server kembali normal")
+}
+
 func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry ServerTelemetry) {
-	if (telemetry.DiskUsedPercent <= 80.0 && !telemetry.DiskWarning) || s.projectStudioRepo == nil {
+	if s.projectStudioRepo == nil {
 		return
 	}
+
+	// A recovered host closes the alert conversation. Without this the room
+	// stayed open forever, so the inbox could never be "all done" even after the
+	// disk was reclaimed.
+	if telemetry.DiskUsedPercent > 0 && telemetry.DiskUsedPercent <= storageAlertClearPercent && !telemetry.DiskWarning {
+		s.resolveStorageAlertRooms(ctx, telemetry)
+		return
+	}
+	if telemetry.DiskUsedPercent <= storageAlertFirePercent && !telemetry.DiskWarning {
+		return
+	}
+
 	watchdogAlertMu.Lock()
-	defer watchdogAlertMu.Unlock()
-	if !lastStorageAlertTime.IsZero() && time.Since(lastStorageAlertTime) < 6*time.Hour {
+	seenRecently := !lastStorageAlertTime.IsZero() && time.Since(lastStorageAlertTime) < storageAlertCooldown
+	watchdogAlertMu.Unlock()
+	if seenRecently {
 		return
 	}
+
+	release, ok := s.acquireWatchdogLease(ctx, storageAlertClusterLockKey)
+	if !ok {
+		return
+	}
+	defer release()
 
 	// 1. Search for an existing unresolved system storage alert room
 	var targetRoomID string
@@ -948,9 +992,23 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 			if r.ResolvedAt != nil || s.isCustomerRoom(ctx, r.ID) {
 				continue
 			}
-			if r.Topic == "agent-topic:system:storage" || r.Title == "Peringatan Kapasitas Server" {
+			if isStorageAlertRoom(r) {
 				targetRoomID = r.ID
 				break
+			}
+		}
+	}
+
+	// The cooldown is the durable check: the newest card in the room must be
+	// older than it before another one is posted.
+	if targetRoomID != "" {
+		if messages, msgErr := s.projectStudioRepo.ListMessagesByRoomID(ctx, targetRoomID); msgErr == nil && len(messages) > 0 {
+			last := messages[len(messages)-1]
+			if last.AuthorID == "agent_cuan" && !isStorageRecoveryMessage(last.Content) && time.Since(last.CreatedAt) < storageAlertCooldown {
+				watchdogAlertMu.Lock()
+				lastStorageAlertTime = last.CreatedAt
+				watchdogAlertMu.Unlock()
+				return
 			}
 		}
 	}
@@ -962,8 +1020,8 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 		newRoom := &db.ProjectRoom{
 			ID:        targetRoomID,
 			ProjectID: projID,
-			Title:     "Peringatan Kapasitas Server",
-			Topic:     "agent-topic:system:storage",
+			Title:     storageAlertRoomTitle,
+			Topic:     storageAlertRoomTopic,
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
@@ -995,9 +1053,62 @@ func (s *Server) checkProactiveStorageAlert(ctx context.Context, telemetry Serve
 		UpdatedAt:  time.Now().UTC(),
 	}
 	if err := s.projectStudioRepo.CreateMessage(ctx, msg); err == nil {
+		watchdogAlertMu.Lock()
 		lastStorageAlertTime = time.Now().UTC()
+		watchdogAlertMu.Unlock()
 		log.Printf("[Watchdog] Proactive proposal card posted to room %s for disk pressure %.1f%%", targetRoomID, telemetry.DiskUsedPercent)
 		s.publishInbox(targetRoomID)
+	}
+}
+
+// resolveStorageAlertRooms closes open storage alert conversations once the
+// disk is back below the clear threshold. It only closes rooms whose newest
+// message is still the watchdog alert: an owner reply or follow-up work in the
+// room means the conversation belongs to someone else now.
+func (s *Server) resolveStorageAlertRooms(ctx context.Context, telemetry ServerTelemetry) {
+	release, ok := s.acquireWatchdogLease(ctx, storageAlertClusterLockKey)
+	if !ok {
+		return
+	}
+	defer release()
+
+	rooms, err := s.projectStudioRepo.ListAllRooms(ctx)
+	if err != nil {
+		return
+	}
+	for _, r := range rooms {
+		if r.ResolvedAt != nil || !isStorageAlertRoom(r) || s.isCustomerRoom(ctx, r.ID) {
+			continue
+		}
+		messages, msgErr := s.projectStudioRepo.ListMessagesByRoomID(ctx, r.ID)
+		if msgErr != nil || len(messages) == 0 {
+			continue
+		}
+		last := messages[len(messages)-1]
+		if last.AuthorID != "agent_cuan" || isStorageRecoveryMessage(last.Content) {
+			continue
+		}
+		recovery := fmt.Sprintf("Kapasitas penyimpanan server kembali normal (penggunaan ruang disk %.1f%%, tersisa %s).", telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes))
+		recoveryMsg := &db.ProjectMessage{
+			ID:         db.GenerateUUID(),
+			RoomID:     r.ID,
+			AuthorType: "agent",
+			AuthorID:   "agent_cuan",
+			AuthorName: "Cuan Watchdog",
+			Content:    recovery,
+			CreatedAt:  time.Now().UTC(),
+			UpdatedAt:  time.Now().UTC(),
+		}
+		if err := s.projectStudioRepo.CreateMessage(ctx, recoveryMsg); err != nil {
+			continue
+		}
+		now := time.Now().UTC()
+		if err := s.projectStudioRepo.SetRoomResolved(ctx, r.ID, &now); err == nil {
+			watchdogAlertMu.Lock()
+			lastStorageAlertTime = time.Time{}
+			watchdogAlertMu.Unlock()
+			s.publishInbox(r.ID)
+		}
 	}
 }
 
