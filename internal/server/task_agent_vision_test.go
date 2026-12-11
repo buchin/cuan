@@ -194,6 +194,49 @@ func TestExecuteInboxWithFailover_VisionFiltering(t *testing.T) {
 	_ = srv
 }
 
+// Execution leases must only demand vision when implementing the task
+// requires reading input images. Screenshot production (DoD capture
+// steps, verify-ui.sh, conditional revision boilerplate) is downstream
+// verification work and must not pin implementation to a vision route —
+// production tasks queued for days behind paywalled/quota-dark vision
+// brains while healthy text brains idled (2026-12-12).
+func TestTaskExecutionRequiresVisionSplitsInputFromCapture(t *testing.T) {
+	s := &Server{}
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		d    *task.TaskDetailResponse
+		want bool
+	}{
+		{"capture request is production not reading", &task.TaskDetailResponse{Task: task.Task{Instructions: "Capture screenshots of the changed UI at mobile and desktop."}}, false},
+		{"verify-ui DoD is production", &task.TaskDetailResponse{Task: task.Task{Instructions: "Implement Menu Media.", DoDChecklist: []task.DoDItem{{Text: "scripts/verify-ui.sh: screenshot /media at 390px and desktop"}}}}, false},
+		{"inspect supplied screenshot file", &task.TaskDetailResponse{Task: task.Task{Instructions: "Inspect the customer-supplied screenshot.png."}}, true},
+		{"check error in existing png", &task.TaskDetailResponse{Task: task.Task{Instructions: "Check the UI error in screenshot.png and verify alignment."}}, true},
+		{"periksa lampiran png", &task.TaskDetailResponse{Task: task.Task{Instructions: "Jangan gunakan otomasi browser atau screenshot. Periksa lampiran evidence.png."}}, true},
+		{"attachment directive", &task.TaskDetailResponse{Task: task.Task{Instructions: "Images require visual inspection. Read the actual files."}}, true},
+		{"image attachment", &task.TaskDetailResponse{Task: task.Task{Instructions: "Review this"}, Attachments: []any{map[string]any{"name": "mockup.webp", "type": "image/webp"}}}, true},
+		{"output png path is not reading", &task.TaskDetailResponse{Task: task.Task{Instructions: "Save the capture to /tmp/result.png and attach session:PATH."}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := s.taskExecutionRequiresVision(ctx, "owner", tc.d, "", ""); got != tc.want {
+				t.Fatalf("execution vision=%v want %v", got, tc.want)
+			}
+		})
+	}
+	// Conditional screenshot guidance boilerplate rides in every revision;
+	// it must never make an ordinary execution claim vision-bound. The
+	// inspection classifier still treats capture scope as vision.
+	boilerplate := "Native screenshot browser is available through CUAN_BROWSER_CLI. Capture the actual application at any originally required viewports; readiness checks and HTML mockups are not task evidence."
+	d := &task.TaskDetailResponse{Task: task.Task{Instructions: "Fix the backend status code."}}
+	if s.taskExecutionRequiresVision(ctx, "owner", d, "", boilerplate) {
+		t.Fatal("revision screenshot boilerplate bound execution to a vision brain")
+	}
+	if !s.taskRequiresVision(ctx, "owner", &task.TaskDetailResponse{Task: task.Task{Instructions: "Capture screenshots of the changed UI."}}, "", "") {
+		t.Fatal("inspection classifier lost capture-scope vision")
+	}
+}
+
 func TestTaskVisionUsesOriginalScreenshotRequirementWithoutProjectDefaults(t *testing.T) {
 	s := &Server{}
 	for _, tc := range []struct {

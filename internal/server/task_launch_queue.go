@@ -287,7 +287,7 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 	availableAt := now
 	if t != nil && !isTypedSystemLaunchRevision(revision) {
 		if quotaStoppedAttempt(t.LatestAttempt) {
-			needsVision := s.taskRequiresVision(ctx, q.OwnerID, t, "", revision)
+			needsVision := s.taskExecutionRequiresVision(ctx, q.OwnerID, t, "", revision)
 			if earliest, healthy := agent.EarliestHealthyBrainRetryAt(q.OwnerID, needsVision); !healthy && earliest.After(now) {
 				availableAt = earlierTime(earliest, now.Add(15*time.Minute))
 			}
@@ -468,7 +468,7 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		// vision window or the 15m cap moved it. Pass the same vision need
 		// admission used, for facade (@cuan) tasks this is the timing that
 		// governs now that their bound account no longer pins the wait.
-		needsVision := detail != nil && s.taskRequiresVision(save, job.OwnerID, detail, "", job.Revision)
+		needsVision := detail != nil && s.taskExecutionRequiresVision(save, job.OwnerID, detail, "", job.Revision)
 		if earliest, healthy := agent.EarliestHealthyBrainRetryAt(job.OwnerID, needsVision); !healthy && earliest.After(now) {
 			nextAvailable = earlierTime(earliest, now.Add(15*time.Minute))
 			if nextAvailable.Before(now.Add(time.Minute)) {
@@ -766,7 +766,7 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 	}
 	json.Unmarshal(response.body.Bytes(), &problem)
 	if targetAgent != db.AgentIDCuan && (problem.Code == "provider_capacity" || problem.Code == "provider_unavailable" || problem.Code == "provider_vision_unsupported") {
-		needsVision := s.taskRequiresVision(ctx, job.OwnerID, detail, "", job.Revision)
+		needsVision := s.taskExecutionRequiresVision(ctx, job.OwnerID, detail, "", job.Revision)
 		if altAgent := s.findHealthyTaskAgentFailover(ctx, job.OwnerID, targetAgent, detail, needsVision); altAgent != nil {
 			log.Printf("[TaskLaunch] Auto-failover task %s from %s to alternative healthy agent %s (reason: %s)", job.TaskID, targetAgent, altAgent.ID, problem.Code)
 			newAgentID := altAgent.ID

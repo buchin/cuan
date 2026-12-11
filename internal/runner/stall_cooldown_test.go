@@ -154,6 +154,58 @@ func TestExecuteWithBrainsZeroOutputStallCoolsRouteAndFailsOver(t *testing.T) {
 	}
 }
 
+// Production 2026-12-12: a CommandCode PTY route hung before its first
+// token, but the harness had already echoed the prompt, a session header
+// and startup notices into the transcript. Those factual-looking lines
+// latched SawWorkOutput, so the stall branch never benched the route and
+// every relaunch leased it again. Durable evidence (a filed checkpoint)
+// is the only PTY work signal; transcript lines must not bench-proof a
+// hung route, and the attempt must still fail over within itself.
+func TestExecuteWithBrainsPTYHeaderStallStillBenchesRoute(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "2s")
+	writeStallBrain(t, "owner")
+	writeStallBrain(t, "owner")
+
+	bin := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"if [ ! -f \"$WORKSPACE_DIR/progress\" ]; then\n" +
+		"  echo kept > \"$WORKSPACE_DIR/progress\"\n" +
+		"  echo '# models: fake-model · taste-1'\n" +
+		"  echo 'fake-model available in Provider and above plans or extra on demand usage'\n" +
+		"  " + stallFramesScript() +
+		"  sleep 30\n" +
+		"else\n" +
+		"  case \"$*\" in *'Continue the SAME approved task'*) echo resumed >> \"$WORKSPACE_DIR/progress\";; *) exit 9;; esac\n" +
+		"  sleep 0.1\n" +
+		"  exit 0\n" +
+		"fi\n"
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	server := stallLogSink(t)
+	adapter, _ := agent.NewAGYAdapter(filepath.Join(bin, "agy"))
+	r := NewRunner(&config.Config{RunnerID: "test", RunnerServerURL: server.URL}, adapter, server.Client())
+	work := t.TempDir()
+	claim := ClaimTaskResponse{OwnerID: "owner", Task: &task.Task{ID: "pty-header-stall-task"}, Attempt: &task.TaskAttempt{ID: "pty-header-stall-attempt"}}
+	var count int64
+	result, err := r.executeWithBrains(context.Background(), claim, claim.Task, claim.Attempt, "original approved scope", work, map[string]string{}, 60*time.Second, &count)
+	if err != nil || result == nil || result.Status != "SUCCESS" {
+		t.Fatalf("header stall did not bench and fail over: %+v %v", result, err)
+	}
+	profiles, _ := agent.ListProviderAccounts("owner")
+	cooled := 0
+	for _, p := range profiles {
+		if time.Now().Before(p.ModelCooldowns[""]) {
+			cooled++
+		}
+	}
+	if cooled != 1 {
+		t.Fatalf("expected exactly the hung route cooled down, got %d", cooled)
+	}
+}
+
 // A task pinned to one brain must not silently fail over when that brain
 // hangs with no output: the attempt stalls, the route is benched, and the
 // immediate relaunch is refused as capacity until the cooldown expires —
