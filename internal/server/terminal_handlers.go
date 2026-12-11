@@ -2946,7 +2946,14 @@ func (s *Server) taskExecutionRequiresVision(ctx context.Context, ownerID string
 		if text == "" {
 			return false
 		}
-		if strings.Contains(text, "Images require visual inspection") {
+		// Guidance snapshots are context, not scope; their image
+		// references must not bind execution to a vision brain.
+		text = projectGuidanceSnapshotBlock.ReplaceAllString(text, "")
+		// The attachment directive is boilerplate for any shared file;
+		// it only denotes input images when an image attachment row is
+		// present in the same text (production 2026-12-12: Menu Media's
+		// delegated instructions carried the room's CV PDF block).
+		if strings.Contains(text, "Images require visual inspection") && imageAttachmentTypeRow.MatchString(text) {
 			return true
 		}
 		text = executionpolicy.WithoutVisualExclusions(text)
@@ -2956,7 +2963,11 @@ func (s *Server) taskExecutionRequiresVision(ctx context.Context, ownerID string
 		}
 		return false
 	}
-	if checkExecText(prompt) || checkExecText(revision) {
+	// Revisions embed the snapshotted project guidance ("always inspect
+	// mobile.png…"), which is context, not task scope — strip it exactly
+	// like instructions below, or guidance boilerplate binds every
+	// execution to a vision brain.
+	if checkExecText(prompt) || checkExecText(projectpkg.TaskScopeInstructions(revision)) {
 		return true
 	}
 	if detail != nil {

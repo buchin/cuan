@@ -172,6 +172,20 @@ var explicitScreenshotCaptureRequest = regexp.MustCompile(`(?i)\b(?:screenshots?
 // taskExecutionRequiresVision.
 var imageReadReference = regexp.MustCompile(`(?i)\b(?:inspect|check|read|view|examine|analyze|analyse|open|lihat|periksa|cek|baca|amati|tampilkan)\b[^\n]{0,80}\.(?:png|jpe?g|webp|gif)\b|\.(?:png|jpe?g|webp|gif)\b[^\n]{0,40}\b(?:inspect|check|read|view|examine|analyze|analyse|lihat|periksa|cek|baca|amati)\b`)
 
+// imageAttachmentTypeRow matches an attachment row that actually carries
+// an image (the JSON rows attachmentContext emits). The attachment
+// directive sentence alone is boilerplate whenever a room shared any
+// file (e.g. a PDF); pairing it with a real image row keeps execution
+// classification honest. See taskExecutionRequiresVision.
+var imageAttachmentTypeRow = regexp.MustCompile(`"type"\s*:\s*"image/`)
+
+// projectGuidanceSnapshotBlock matches a fenced project-guidance snapshot
+// anywhere in a text (prompts embed it mid-body, unlike instructions
+// where TaskScopeInstructions can tail-strip). Snapshot content is
+// standing context, never task scope, so execution classification
+// removes these blocks before scanning.
+var projectGuidanceSnapshotBlock = regexp.MustCompile("(?s)Project guidance snapshot[^\\n]*\\n```cuan-project-context\\n.*?\\n```")
+
 // Remove only explicit mutation prohibitions, not visual inspection duties.
 // The bounded list vocabulary also covers "no push, deploy, or UI changes"
 // without swallowing a later request to inspect the UI.
