@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -222,6 +223,27 @@ func TestServiceHealthAlertResolvesAfterCalmPeriod(t *testing.T) {
 	}
 	if serviceHealthAlert.firing {
 		t.Fatal("alert must stop firing after recovery")
+	}
+}
+
+// The alert describes the API's memory budget. When the watchdog runs in the
+// chat worker, reading /proc/self/cgroup reported the worker's own cgroup as
+// "Memori layanan aplikasi", which misreports capacity to whoever reads it.
+func TestServiceCgroupDirPrefersTheApiServiceUnit(t *testing.T) {
+	root := t.TempDir()
+	service := filepath.Join(root, "system.slice", "cuan.service")
+	if err := os.MkdirAll(service, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := serviceCgroupDirAt(root); got != service {
+		t.Fatalf("expected the API service cgroup, got %q", got)
+	}
+
+	// Without that unit the sampler must still return a path under the root,
+	// never a hardcoded absolute one.
+	empty := t.TempDir()
+	if got := serviceCgroupDirAt(empty); got != "" && !strings.HasPrefix(got, empty) {
+		t.Fatalf("fallback escaped the hierarchy root: %q", got)
 	}
 }
 

@@ -476,7 +476,22 @@ func (s *Server) sampleServiceHealth(ctx context.Context) (servicePressureSnapsh
 }
 
 // serviceCgroupDir resolves /proc/self/cgroup to the service's cgroup directory.
+// serviceCgroupUnit is the API service's cgroup inside the unified hierarchy.
+// The watchdog reports the API's budget, so it must read that unit even when it
+// happens to run in the chat worker: reading /proc/self/cgroup made a
+// production alert claim "Memori layanan aplikasi: 43.6 MiB dari batas 971.0
+// MiB" (the Inbox worker's own small cgroup) while the API really had ~1 GiB of
+// 2.3 GiB, which sends the reader to the wrong conclusion about capacity.
+const serviceCgroupUnit = "system.slice/cuan.service"
+
 func serviceCgroupDir() string {
+	return serviceCgroupDirAt("/sys/fs/cgroup")
+}
+
+func serviceCgroupDirAt(root string) string {
+	if st, err := os.Stat(filepath.Join(root, serviceCgroupUnit)); err == nil && st.IsDir() {
+		return filepath.Join(root, serviceCgroupUnit)
+	}
 	data, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
 		return ""
@@ -489,9 +504,9 @@ func serviceCgroupDir() string {
 		}
 		path := strings.TrimPrefix(line, "0::")
 		if path == "" || path == "/" {
-			return "/sys/fs/cgroup"
+			return root
 		}
-		return filepath.Join("/sys/fs/cgroup", path)
+		return filepath.Join(root, path)
 	}
 	return ""
 }
