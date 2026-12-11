@@ -169,7 +169,12 @@ func TestInboxQuotaFailover(t *testing.T) {
 			}
 			var trace []string
 			out, failure := s.executeInboxWithFailover(ctx, owner, registered, "Analyze this project", home, t.TempDir(), scenario == "primary-known-quota", func(k, v string) { trace = append(trace, k+":"+v) })
-			success := scenario == "success" || scenario == "read-only" || scenario == "native-read-only" || scenario == "primary-known-quota" || scenario == "primary-credit"
+			// "auth" succeeds through the backup: a sign-in failure is a
+			// proven-safe, retryable provider failure (isRetryableProviderFailure
+			// deliberately carries the "Check the provider's sign-in status"
+			// prefix), so when the backup is opted in it answers instead of
+			// surfacing a dead sign-in error for a healthy second brain.
+			success := scenario == "success" || scenario == "read-only" || scenario == "native-read-only" || scenario == "primary-known-quota" || scenario == "primary-credit" || scenario == "auth"
 			if success && (out != "Same agent backup answer" || failure != "") {
 				t.Fatal(out, failure)
 			}

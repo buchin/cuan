@@ -100,6 +100,15 @@ func accountOutcomeRecoveryContract(t *testing.T, mode string) {
 			}
 		}
 	}
+	if legacyLogin {
+		// This scenario is a code task with a retained commit, so its project
+		// carries a repository like the real one it models. Without the seed
+		// the repo-less default project deliberately skips independent code
+		// review, and the assertion below could never observe a missing
+		// verifier. The production gate itself is proven separately by
+		// TestIndependentCodeReviewMissing_SkipsDefaultProjectWithoutRepo.
+		seedCodeVerificationProject(t, s)
+	}
 	d, _ = s.taskSvc.GetTaskDetail(ctx, d.ID)
 	if legacyLogin && (s.accountOutcomeIndependentlyVerified(ctx, d) || !s.independentCodeReviewMissing(ctx, d)) {
 		t.Fatal("worker claims or historical source waived independent outcome evidence")
@@ -311,7 +320,7 @@ func accountOutcomeRecoveryContract(t *testing.T, mode string) {
 	if mode == "legacy publication failure" || mode == "manager verification" {
 		pub := s.inboxReviewPublication(ctx, current)
 		if pub == nil || pub.Required || pub.Provenance != "original_account_scope_no_source_publication" || current.CommitSHA != d.CommitSHA || current.DiffSummary != d.DiffSummary {
-			t.Fatal("retained source was waived, released or demanded as original scope")
+			t.Fatalf("retained source was waived, released or demanded as original scope: pub=%+v currentCommit=%q wantCommit=%q currentDiff=%q wantDiff=%q", pub, current.CommitSHA, d.CommitSHA, current.DiffSummary, d.DiffSummary)
 		}
 		approved, _ := s.inboxApprovedTaskScope(ctx, current)
 		if legacyLogin {
