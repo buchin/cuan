@@ -828,11 +828,11 @@ func TestReleaseReEvaluationSkipsBudgetCappedRevise(t *testing.T) {
 	}
 
 	capped := seed("capped-revise", 4)
-	if !s.releaseReEvaluationTerminalRevise(ctx, capped) {
+	if !s.terminalBudgetCappedRevise(ctx, capped) {
 		t.Fatal("budget-capped revise must be terminal for the release sweep")
 	}
 	control := seed("under-cap-revise", 2)
-	if s.releaseReEvaluationTerminalRevise(ctx, control) {
+	if s.terminalBudgetCappedRevise(ctx, control) {
 		t.Fatal("revise below the attempt budget must stay sweep-eligible")
 	}
 	candidates := s.releaseReEvaluationCandidates(ctx, "release-test-1", 5)

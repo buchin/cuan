@@ -215,6 +215,16 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 			}
 		}
 	}
+	// Every recovery gate above had its chance to schedule progress-capable
+	// work. Rendering a fresh coordinator review here is only worth it when
+	// the conversation can still act on the verdict: a revise whose
+	// autonomous continuation is hard-capped by the attempt budget is
+	// terminal on unchanged evidence, and re-reviewing it per watchdog cycle
+	// or deploy burns a coordinator call forever (production Fase 2 task).
+	gate = "budget_capped_revise"
+	if s.terminalBudgetCappedRevise(ctx, detail) {
+		return false
+	}
 	// An infrastructure interruption replaces the attempt without changing the
 	// work, so keying the review lineage on that attempt's ID would mint another
 	// review of evidence already judged. Anchor it on the evidence instead.
