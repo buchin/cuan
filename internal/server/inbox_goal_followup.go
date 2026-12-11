@@ -832,6 +832,12 @@ var (
 		"komisi": true, "commission": true, "stipend": true,
 		"penghasilan": true, "income": true, "earning": true,
 		"compens": true, "remuner": true,
+		// Rate-for-service objects: tarif/tariff (Indonesian/English) and
+		// rate name the price owed for a service (tarif mengajar, teaching
+		// rate), exactly like fee — the main object of such a phrase is
+		// the payment itself. "tariff" and "tarif" share the normalized
+		// root "tarif"; the double-f spelling is matched explicitly.
+		"tarif": true, "tariff": true, "rate": true,
 	}
 	// Identity document roots, root-matched so affixed forms (simnya,
 	// salinan sim) resolve to the document root.

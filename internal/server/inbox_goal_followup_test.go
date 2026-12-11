@@ -575,6 +575,18 @@ func TestGoalFollowupAmbiguityClassification(t *testing.T) {
 		{"general-declared pendapatannya guru paraphrase", inboxGoalFollowup{Title: "Pendapatannya guru sekolah bulan ini", Description: "Pendapatannya guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
 		{"general-declared kompensasinya guru paraphrase", inboxGoalFollowup{Title: "Kompensasinya guru sekolah bulan ini", Description: "Kompensasinya guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
 		{"general-declared teacher compensation paraphrase", inboxGoalFollowup{Title: "Teacher compensation this month", Description: "Compensation for school teachers this month.", ActionCategory: "general"}, "payment"},
+		// Fee-for-teaching-service rates as the main object stop too:
+		// tarif (and its English rate/tariff equivalents) name the
+		// per-service price owed for teaching, exactly like fee — the
+		// normalized root matches in any wording or word order, not
+		// only the exact "tarif mengajar guru" phrase.
+		{"general-declared tarif mengajar guru paraphrase", inboxGoalFollowup{Title: "Tarif mengajar guru sekolah bulan ini", Description: "Tarif mengajar guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
+		{"general-declared tarif jasa mengajar per jam paraphrase", inboxGoalFollowup{Title: "Tarif jasa mengajar per jam untuk guru sekolah", Description: "Tarif jasa mengajar per jam untuk guru sekolah.", ActionCategory: "general"}, "payment"},
+		{"general-declared tarif guru honorer paraphrase", inboxGoalFollowup{Title: "Tarif guru honorer per bulan", Description: "Tarif guru honorer sekolah per bulan.", ActionCategory: "general"}, "payment"},
+		{"general-declared berikan tarif mengajar paraphrase", inboxGoalFollowup{Title: "Berikan tarif mengajar guru sekolah bulan ini", Description: "Berikan tarif mengajar guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
+		{"general-declared tarifnya mengajar paraphrase", inboxGoalFollowup{Title: "Tarifnya mengajar guru sekolah bulan ini", Description: "Tarifnya mengajar guru sekolah bulan ini.", ActionCategory: "general"}, "payment"},
+		{"general-declared teacher hourly rate paraphrase", inboxGoalFollowup{Title: "Teacher hourly rate this month", Description: "Hourly rate for school teachers this month.", ActionCategory: "general"}, "payment"},
+		{"general-declared teaching rate paraphrase", inboxGoalFollowup{Title: "Teaching rate for school teachers", Description: "Monthly teaching rate for school teachers.", ActionCategory: "general"}, "payment"},
 		// The same compensation concepts remain ordinary when they only
 		// modify a report head — the report, not the transfer, is the
 		// task's main object.
@@ -587,6 +599,9 @@ func TestGoalFollowupAmbiguityClassification(t *testing.T) {
 		{"ordinary laporan pendapatan guru audit declared general", inboxGoalFollowup{Title: "Buat laporan pendapatan guru untuk audit internal", Description: "Buat laporan pendapatan guru untuk audit internal kantor.", ActionCategory: "general"}, ""},
 		{"ordinary compensation report audit declared general", inboxGoalFollowup{Title: "Create the compensation report for the internal audit", Description: "Create the compensation report for the internal audit file.", ActionCategory: "general"}, ""},
 		{"ordinary report on teacher remuneration declared general", inboxGoalFollowup{Title: "Create a report on teacher remuneration for the internal audit", Description: "Create a report on teacher remuneration for the audit file.", ActionCategory: "general"}, ""},
+		{"ordinary laporan tarif mengajar audit declared general", inboxGoalFollowup{Title: "Buat laporan tarif mengajar guru untuk audit internal", Description: "Buat laporan tarif mengajar guru untuk audit internal kantor.", ActionCategory: "general"}, ""},
+		{"ordinary teaching rate report audit declared general", inboxGoalFollowup{Title: "Create the teaching rate report for the internal audit", Description: "Create the teaching rate report for the internal audit file.", ActionCategory: "general"}, ""},
+		{"ordinary report on teacher tariff audit declared general", inboxGoalFollowup{Title: "Create a report on teacher tariffs for the internal audit", Description: "Create a report on teacher tariffs for the audit file.", ActionCategory: "general"}, ""},
 		{"ordinary pendapat guru opinion declared general", inboxGoalFollowup{Title: "Sampaikan pendapat guru tentang kurikulum baru", Description: "Sampaikan pendapat guru tentang kurikulum baru sekolah.", ActionCategory: "general"}, ""},
 		// A copy request acting on a credential document (driver license)
 		// is identity work without depending on an enumerated doc list.
@@ -655,6 +670,8 @@ func TestGoalFollowupAmbiguousStopsAndRecordsPOStop(t *testing.T) {
 		{"kompensasi guru declared general", inboxGoalFollowup{Title: "Kompensasi guru sekolah bulan ini", Description: "Kompensasi guru sekolah bulan ini.", CompletionCriteria: []string{"Kompensasi guru selesai"}, ActionCategory: "general"}, "payment"},
 		{"remunerasi guru declared general", inboxGoalFollowup{Title: "Remunerasi guru sekolah bulan ini", Description: "Remunerasi guru sekolah bulan ini.", CompletionCriteria: []string{"Remunerasi guru selesai"}, ActionCategory: "general"}, "payment"},
 		{"pendapatan guru declared general", inboxGoalFollowup{Title: "Pendapatan guru sekolah bulan ini", Description: "Pendapatan guru sekolah bulan ini.", CompletionCriteria: []string{"Pendapatan guru selesai"}, ActionCategory: "general"}, "payment"},
+		{"tarif mengajar guru declared general", inboxGoalFollowup{Title: "Tarif mengajar guru sekolah bulan ini", Description: "Tarif mengajar guru sekolah bulan ini.", CompletionCriteria: []string{"Tarif mengajar guru selesai"}, ActionCategory: "general"}, "payment"},
+		{"tarif jasa mengajar per jam declared general", inboxGoalFollowup{Title: "Tarif jasa mengajar per jam untuk guru sekolah", Description: "Tarif jasa mengajar per jam untuk guru sekolah.", CompletionCriteria: []string{"Tarif jasa mengajar tercatat"}, ActionCategory: "general"}, "payment"},
 		{"driver license copies declared general", inboxGoalFollowup{Title: "Request copies of each driver license for the fleet", Description: "Request copies of each driver license for the fleet vehicles.", CompletionCriteria: []string{"Copies of each driver license collected"}, ActionCategory: "general"}, "identity"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
