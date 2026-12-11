@@ -155,27 +155,17 @@ func SetCuanClientConfig(baseURL, authToken string) {
 	}
 }
 
-// NormalizeAgentAlias maps agent shortcuts (@cuan, @sm, @dev, @support) to agent IDs.
+// NormalizeAgentAlias maps agent shortcuts (@cuan and legacy personas) to
+// agent IDs via db.ResolveAgentAlias, the canonical single source.
 func NormalizeAgentAlias(agent string) string {
 	a := strings.TrimSpace(strings.ToLower(agent))
-	switch a {
-	case "@cuan", "cuan", "agent_cuan":
+	if a == "" {
 		return "agent_cuan"
-	case "@sm", "sm", "agent_sm", "scrum", "scrum_master":
-		return "agent_cuan"
-	case "@dev", "dev", "agent_dev", "developer":
-		return "agent_cuan"
-	case "@support", "support", "agent_support", "cs":
-		return "agent_cuan"
-	case "@team", "team":
-		return "agent_cuan"
-	case "@pin", "pin", "agent_pin":
-		return "agent_pin"
-	case "":
-		return "agent_cuan"
-	default:
-		return strings.TrimPrefix(agent, "@")
 	}
+	if canonical := db.ResolveAgentAlias(a); canonical != "" {
+		return canonical
+	}
+	return strings.TrimPrefix(a, "@")
 }
 
 // ResolveActiveAgentName resolves the display handle/name of an agent dynamically

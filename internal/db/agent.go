@@ -649,6 +649,9 @@ type AgentRepository interface {
 	// Agent methods
 	CreateAgent(ctx context.Context, agent *Agent) error
 	GetAgentByID(ctx context.Context, id string) (*Agent, error)
+	// HasAgentRow reports whether a row with exactly this ID exists, without
+	// the alias/projection fallbacks of GetAgentByID.
+	HasAgentRow(ctx context.Context, id string) bool
 	ListAgents(ctx context.Context, filter AgentFilter) ([]Agent, error)
 	UpdateAgent(ctx context.Context, agent *Agent) error
 	DeleteAgent(ctx context.Context, id string) error
@@ -759,6 +762,35 @@ func (r *SQLAgentRepository) CreateAgent(ctx context.Context, agent *Agent) erro
 }
 
 func (r *SQLAgentRepository) GetAgentByID(ctx context.Context, id string) (*Agent, error) {
+	// Canonical single source for every runtime alias spelling, shared with the
+	// server runtime, terminal, launch recovery, MCP connectors and diagnostics.
+	cleanID := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(id), "@"))
+	if ResolveAgentAlias(cleanID) != AgentIDCuan {
+		if ag, err := r.agentByRowID(ctx, id); err == nil && ag != nil {
+			return ag, nil
+		}
+	}
+	ag, err := r.agentByRowID(ctx, AgentIDCuan)
+	if err != nil {
+		return nil, err
+	}
+	// The public assistant is a real row; when it has not been seeded yet, fall
+	// back to an in-memory projection so first-boot handlers still resolve @cuan.
+	if ag != nil {
+		return ag, nil
+	}
+	return &Agent{ID: AgentIDCuan, Name: DefaultAgentHandle, Harness: "agy", Provider: "agy", Enabled: true, Status: AgentStatusActive}, nil
+}
+
+// HasAgentRow reports whether a row with exactly this ID exists.
+func (r *SQLAgentRepository) HasAgentRow(ctx context.Context, id string) bool {
+	if _, err := r.agentByRowID(ctx, id); err == nil {
+		return true
+	}
+	return false
+}
+
+func (r *SQLAgentRepository) agentByRowID(ctx context.Context, id string) (*Agent, error) {
 	query := `
 		SELECT id, name, avatar, role, system_prompt, model_id, fallback_model_id, temperature, token_budget, provider, status, created_at, updated_at
 		FROM agents
@@ -785,14 +817,8 @@ func (r *SQLAgentRepository) GetAgentByID(ctx context.Context, id string) (*Agen
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			cleanID := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(id), "@"))
-			if cleanID == "cuan" || cleanID == "agent_cuan" || cleanID == "sm" || cleanID == "agent_sm" || cleanID == "dev" || cleanID == "agent_dev" || cleanID == "support" || cleanID == "agent_support" {
-				if id != AgentIDCuan {
-					return r.GetAgentByID(ctx, AgentIDCuan)
-				}
-			}
-			if !strings.HasPrefix(cleanID, "agent_") && cleanID != "" {
-				if ag, errSub := r.GetAgentByID(ctx, "agent_"+cleanID); errSub == nil && ag != nil {
+			if !strings.HasPrefix(strings.TrimSpace(id), "agent_") && strings.TrimSpace(id) != "" {
+				if ag, errSub := r.agentByRowID(ctx, "agent_"+strings.TrimSpace(id)); errSub == nil && ag != nil {
 					return ag, nil
 				}
 			}
@@ -842,6 +868,12 @@ func (r *SQLAgentRepository) ListAgents(ctx context.Context, filter AgentFilter)
 		conditions = append(conditions, fmt.Sprintf("status = $%d", idx))
 		args = append(args, strings.TrimSpace(filter.Status))
 		idx++
+	} else {
+		// Archived legacy personas stay runtime-readable but leave the public
+		// roster; @cuan itself is never hidden.
+		conditions = append(conditions, fmt.Sprintf("(status != $%d OR id = $%d)", idx, idx+1))
+		args = append(args, AgentStatusArchived, AgentIDCuan)
+		idx += 2
 	}
 	if strings.TrimSpace(filter.Role) != "" {
 		conditions = append(conditions, fmt.Sprintf("role = $%d", idx))
@@ -973,9 +1005,13 @@ func (r *SQLAgentRepository) UpdateAgent(ctx context.Context, agent *Agent) erro
 	agent.Enabled = (agent.Status == AgentStatusActive)
 	agent.UpdatedAt = time.Now().UTC()
 
+	var connectionID *string
+	if strings.TrimSpace(agent.ConnectionID) != "" {
+		connectionID = &agent.ConnectionID
+	}
 	query := `
 		UPDATE agents
-		SET name = $1, avatar = $2, role = $3, system_prompt = $4, model_id = $5, fallback_model_id = $6, temperature = $7, token_budget = $8, provider = $9, status = $10, updated_at = $11
+		SET name = $1, avatar = $2, role = $3, system_prompt = $4, model_id = $5, fallback_model_id = $6, temperature = $7, token_budget = $8, provider = $9, status = $10, updated_at = $11, connection_id = COALESCE($13, connection_id)
 		WHERE id = $12
 	`
 	res, err := r.db.ExecContext(
@@ -993,6 +1029,7 @@ func (r *SQLAgentRepository) UpdateAgent(ctx context.Context, agent *Agent) erro
 		agent.Status,
 		agent.UpdatedAt,
 		agent.ID,
+		connectionID,
 	)
 	if err != nil {
 		return fmt.Errorf("update agent: %w", err)
@@ -1421,21 +1458,35 @@ func (m *MemoryAgentRepository) CreateAgent(_ context.Context, agent *Agent) err
 	return nil
 }
 
+// HasAgentRow reports whether a row with exactly this ID exists, ignoring the
+// alias/projection fallbacks in GetAgentByID. EnsureBuiltinAgents uses it to
+// tell "seed missing" from "update existing" instead of trusting the
+// projection returned by GetAgentByID.
+func (m *MemoryAgentRepository) HasAgentRow(_ context.Context, id string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	_, exists := m.agents[id]
+	return exists
+}
+
 func (m *MemoryAgentRepository) GetAgentByID(_ context.Context, id string) (*Agent, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
 	a, exists := m.agents[id]
 	if !exists {
+		// Canonical alias resolution: every legacy spelling is a runtime alias
+		// of the single public assistant.
 		cleanID := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(id), "@"))
-		if cleanID == "cuan" || cleanID == "agent_cuan" || cleanID == "sm" || cleanID == "agent_sm" || cleanID == "dev" || cleanID == "agent_dev" || cleanID == "support" || cleanID == "agent_support" {
-			if cuan, existsCuan := m.agents[AgentIDCuan]; existsCuan {
-				return cuan.Clone(), nil
+		if ResolveAgentAlias(cleanID) == AgentIDCuan {
+			if canonical, ok := m.agents[AgentIDCuan]; ok {
+				return canonical.Clone(), nil
 			}
+			return &Agent{ID: AgentIDCuan, Name: DefaultAgentHandle, Harness: "agy", Provider: "agy", Enabled: true, Status: AgentStatusActive}, nil
 		}
 		if !strings.HasPrefix(cleanID, "agent_") && cleanID != "" {
-			if custom, existsCustom := m.agents["agent_"+cleanID]; existsCustom {
-				return custom.Clone(), nil
+			if prefixed, ok := m.agents["agent_"+cleanID]; ok {
+				return prefixed.Clone(), nil
 			}
 		}
 		return nil, ErrAgentNotFound
@@ -1454,7 +1505,12 @@ func (m *MemoryAgentRepository) ListAgents(_ context.Context, filter AgentFilter
 		if filter.Provider != "" && !strings.EqualFold(a.Provider, filter.Provider) {
 			continue
 		}
-		if filter.Status != "" && !strings.EqualFold(a.Status, filter.Status) {
+		if filter.Status != "" {
+			if !strings.EqualFold(a.Status, filter.Status) {
+				continue
+			}
+		} else if IsArchivedBuiltinAgent(a.ID) && a.Status == AgentStatusArchived {
+			// Archived legacy personas are runtime-readable but not public roster.
 			continue
 		}
 		if filter.Role != "" && !strings.EqualFold(a.Role, filter.Role) {
@@ -1530,6 +1586,9 @@ func (m *MemoryAgentRepository) UpdateAgent(_ context.Context, agent *Agent) err
 	existing.Avatar = agent.Avatar
 	existing.Role = agent.Role
 	existing.SystemPrompt = agent.SystemPrompt
+	if strings.TrimSpace(agent.ConnectionID) != "" {
+		existing.ConnectionID = agent.ConnectionID
+	}
 	if strings.TrimSpace(agent.ModelID) != "" {
 		existing.ModelID = agent.ModelID
 	}
@@ -1765,101 +1824,68 @@ func (m *MemoryAgentRepository) CountConnections(_ context.Context, filter Agent
 // EnsureBuiltinAgents checks and seeds the default builtin agents (@cuan, @sm, @dev, @support)
 // with sensible model configurations if they do not yet exist in the repository.
 // @cuan acts as the primary Single Agent Facade.
+// EnsureBuiltinAgents seeds the single public assistant @cuan and archives the
+// legacy persona rows. It NEVER deletes and never re-activates an archived
+// builtin on restart: the legacy personas live on as runtime aliases of @cuan,
+// and their historical references (tasks, launches, rooms) stay intact.
 func EnsureBuiltinAgents(ctx context.Context, repo AgentRepository) error {
 	if repo == nil {
 		return nil
 	}
 	defaultCuanTemp := 0.7
 	defaultCuanBudget := 8192
-	defaultSMTemp := 0.7
-	defaultSMBudget := 8192
-	defaultDevTemp := 0.2
-	defaultDevBudget := 8192
-	defaultSupportTemp := 0.5
-	defaultSupportBudget := 4096
 
-	builtins := []*Agent{
-		{
-			ID:              AgentIDCuan,
-			Name:            DefaultAgentHandle,
-			Role:            "Cuan Universal Assistant",
-			SystemPrompt:    "You are @cuan, the universal AI assistant for Cuan. You assist users with operations, customer support, task management, code implementation, and business automation. You communicate warmly, concisely, and effectively without technical jargon. You have full access to platform tools and orchestrate execution seamlessly across available engines.",
-			ModelID:         "gemini-1.5-pro",
-			FallbackModelID: "gemini-1.5-flash",
-			Temperature:     &defaultCuanTemp,
-			TokenBudget:     &defaultCuanBudget,
-			Harness:         "agy",
-			Provider:        "google",
-			Status:          AgentStatusActive,
-			Enabled:         true,
-		},
-		{
-			ID:              "agent_sm",
-			Name:            "@sm",
-			Role:            "Scrum Master (Orchestrator)",
-			SystemPrompt:    "You coordinate Cuan conversations as Scrum Master. All agents in Inbox act as Scrum Master / Technical Orchestrator with Full MCP access across all projects and platform modules.",
-			ModelID:         "gemini-1.5-pro",
-			FallbackModelID: "gemini-1.5-flash",
-			Temperature:     &defaultSMTemp,
-			TokenBudget:     &defaultSMBudget,
-			Harness:         "agy",
-			Provider:        "google",
-			Status:          AgentStatusActive,
-			Enabled:         true,
-		},
-		{
-			ID:              "agent_dev",
-			Name:            "@dev",
-			Role:            "Development Team (Worker)",
-			SystemPrompt:    "Autonomous development agent specialized in code implementation, test verification, bug fixing, and task execution.",
-			ModelID:         "gemini-1.5-pro",
-			FallbackModelID: "gemini-1.5-flash",
-			Temperature:     &defaultDevTemp,
-			TokenBudget:     &defaultDevBudget,
-			Harness:         "agy",
-			Provider:        "google",
-			Status:          AgentStatusActive,
-			Enabled:         true,
-		},
-		{
-			ID:              "agent_support",
-			Name:            "@support",
-			Role:            "Customer Support",
-			SystemPrompt:    "Customer support specialist dedicated to answering customer questions, triaging issues, and maintaining helpful and friendly communication.",
-			ModelID:         "gemini-1.5-flash",
-			FallbackModelID: "gemini-1.5-pro",
-			Temperature:     &defaultSupportTemp,
-			TokenBudget:     &defaultSupportBudget,
-			Harness:         "agy",
-			Provider:        "google",
-			Status:          AgentStatusActive,
-			Enabled:         true,
-		},
+	builtin := &Agent{
+		ID:              AgentIDCuan,
+		Name:            DefaultAgentHandle,
+		Role:            "Cuan Universal Assistant",
+		SystemPrompt:    "You are @cuan, the universal AI assistant for Cuan. You assist users with operations, customer support, task management, code implementation, and business automation. You communicate warmly, concisely, and effectively without technical jargon. You have full access to platform tools and orchestrate execution seamlessly across available engines.",
+		ModelID:         "gemini-1.5-pro",
+		FallbackModelID: "gemini-1.5-flash",
+		Temperature:     &defaultCuanTemp,
+		TokenBudget:     &defaultCuanBudget,
+		Harness:         "agy",
+		Provider:        "google",
+		Status:          AgentStatusActive,
+		Enabled:         true,
 	}
 
-	for _, b := range builtins {
-		existing, err := repo.GetAgentByID(ctx, b.ID)
-		if err != nil || (existing != nil && existing.ID != b.ID) {
-			if errors.Is(err, ErrAgentNotFound) || (existing != nil && existing.ID != b.ID) {
-				_ = repo.CreateAgent(ctx, b)
-			}
+	if !repo.HasAgentRow(ctx, builtin.ID) {
+		if errCreate := repo.CreateAgent(ctx, builtin); errCreate != nil && !errors.Is(errCreate, ErrDuplicateAgent) {
+			return fmt.Errorf("ensure builtin @cuan agent: %w", errCreate)
+		}
+	} else if existing, err := repo.GetAgentByID(ctx, builtin.ID); err == nil && existing != nil {
+		if existing.FallbackModelID == "" && builtin.FallbackModelID != "" {
+			existing.FallbackModelID = builtin.FallbackModelID
+		}
+		if existing.Temperature == nil && builtin.Temperature != nil {
+			existing.Temperature = builtin.Temperature
+		}
+		if existing.TokenBudget == nil && builtin.TokenBudget != nil {
+			existing.TokenBudget = builtin.TokenBudget
+		}
+		if existing.Status != AgentStatusActive {
+			existing.Status = AgentStatusActive
+			existing.Enabled = true
+		}
+		if errUpdate := repo.UpdateAgent(ctx, existing); errUpdate != nil && !errors.Is(errUpdate, ErrAgentNotFound) {
+			return fmt.Errorf("ensure builtin @cuan agent: %w", errUpdate)
+		}
+	}
+
+	// Legacy personas are archived, never deleted: restarts must not re-activate
+	// them and historical references keep resolving through runtime aliases.
+	for _, id := range legacyPersonaAgentIDs() {
+		if !repo.HasAgentRow(ctx, id) {
 			continue
 		}
-		updated := false
-		if existing.FallbackModelID == "" && b.FallbackModelID != "" {
-			existing.FallbackModelID = b.FallbackModelID
-			updated = true
+		a, err := repo.GetAgentByID(ctx, id)
+		if err != nil || a == nil || a.ID != id || a.Status != AgentStatusActive {
+			continue
 		}
-		if existing.Temperature == nil && b.Temperature != nil {
-			existing.Temperature = b.Temperature
-			updated = true
-		}
-		if existing.TokenBudget == nil && b.TokenBudget != nil {
-			existing.TokenBudget = b.TokenBudget
-			updated = true
-		}
-		if updated {
-			_ = repo.UpdateAgent(ctx, existing)
+		a.Status = AgentStatusArchived
+		if errUpdate := repo.UpdateAgent(ctx, a); errUpdate != nil && !errors.Is(errUpdate, ErrAgentNotFound) {
+			return fmt.Errorf("archive legacy persona %s: %w", id, errUpdate)
 		}
 	}
 	return nil

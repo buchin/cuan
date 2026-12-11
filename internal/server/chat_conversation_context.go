@@ -25,7 +25,7 @@ func (s *Server) resolveConversationContext(ctx context.Context, convID string, 
 	// Legacy rooms keep their IDs/history, while new turns use the public identity.
 	defer func() {
 		if result.IsAgent && s.agentRepo != nil {
-			if isLegacyInternalAgent(result.TargetAgentID) {
+			if isLegacyTurnAgent(result.TargetAgentID) {
 				if a, err := s.agentRepo.GetAgentByID(ctx, db.AgentIDCuan); err == nil && a != nil && a.Enabled {
 					result.TargetAgentID, result.TargetAgentName = a.ID, a.Name
 					result.TargetHarness = db.NormalizeHarness(a.Harness, a.Provider)
@@ -236,116 +236,33 @@ func (s *Server) resolveConversationContext(ctx context.Context, convID string, 
 	return result
 }
 
+// resolveAgentFromMention routes a chat mention with one rule: the public and
+// legacy handles (@cuan, @sm, @dev, @support, @team) all resolve to the room's
+// single assistant row @cuan. There is no role-based or first-enabled fallback,
+// and an unknown random mention never creates or picks a target agent.
 func (s *Server) resolveAgentFromMention(ctx context.Context, mention string, result *ResolvedConversation) {
 	if mention == "" {
 		return
 	}
+	lower := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(mention), "@"))
+	switch lower {
+	case "cuan", "sm", "dev", "support", "team":
+	default:
+		return
+	}
 	if s.agentRepo != nil {
-		if ags, err := s.agentRepo.ListAgents(ctx, db.AgentFilter{}); err == nil {
-			var cuanAgent *db.Agent
-			for _, a := range ags {
-				if a.Enabled && (a.ID == db.AgentIDCuan || strings.EqualFold(a.Name, db.DefaultAgentHandle)) {
-					cuanCopy := a
-					cuanAgent = &cuanCopy
-					break
-				}
-			}
-
-			mLower := strings.ToLower(mention)
-			// If cuanAgent is active, legacy team/bot handles map to cuanAgent
-			if cuanAgent != nil && (mLower == "@cuan" || mLower == "cuan" || mLower == "@team" || mLower == "@sm" || mLower == "@dev" || mLower == "@support") {
-				result.TargetAgentID = cuanAgent.ID
-				result.TargetAgentName = cuanAgent.Name
-				result.TargetHarness = cuanAgent.Harness
-				result.IsAgent = true
-			}
-
-			if !result.IsAgent {
-				for _, a := range ags {
-					if strings.EqualFold(a.Name, mention) || strings.EqualFold("@"+strings.TrimPrefix(a.Name, "@"), mention) {
-						result.TargetAgentID = a.ID
-						result.TargetAgentName = a.Name
-						result.TargetHarness = a.Harness
-						result.IsAgent = true
-						break
-					}
-				}
-			}
-
-			// Special reserved handles: @team or @sm (Scrum Master) or @dev (Developer) when cuanAgent is not present
-			if !result.IsAgent {
-				if mLower == "@team" || mLower == "@sm" {
-					for _, a := range ags {
-						roleLower := strings.ToLower(a.Role)
-						nameLower := strings.ToLower(a.Name)
-						if strings.Contains(roleLower, "scrum") || strings.Contains(nameLower, "scrum") || strings.Contains(nameLower, "sm") {
-							result.TargetAgentID = a.ID
-							result.TargetAgentName = a.Name
-							result.TargetHarness = a.Harness
-							result.IsAgent = true
-							break
-						}
-					}
-					// If still not matched, pick first active enabled agent for @team
-					if !result.IsAgent {
-						for _, a := range ags {
-							if a.Enabled {
-								result.TargetAgentID = a.ID
-								result.TargetAgentName = a.Name
-								result.TargetHarness = a.Harness
-								result.IsAgent = true
-								break
-							}
-						}
-					}
-				} else if mLower == "@dev" {
-					for _, a := range ags {
-						roleLower := strings.ToLower(a.Role)
-						nameLower := strings.ToLower(a.Name)
-						if strings.Contains(roleLower, "dev") || strings.Contains(nameLower, "dev") || strings.Contains(nameLower, "worker") {
-							result.TargetAgentID = a.ID
-							result.TargetAgentName = a.Name
-							result.TargetHarness = a.Harness
-							result.IsAgent = true
-							break
-						}
-					}
-				} else if mLower == "@support" {
-					for _, a := range ags {
-						roleLower := strings.ToLower(a.Role)
-						nameLower := strings.ToLower(a.Name)
-						if strings.Contains(roleLower, "support") || strings.Contains(nameLower, "support") {
-							result.TargetAgentID = a.ID
-							result.TargetAgentName = a.Name
-							result.TargetHarness = a.Harness
-							result.IsAgent = true
-							break
-						}
-					}
-				}
-			}
+		if ag, err := s.agentRepo.GetAgentByID(ctx, db.AgentIDCuan); err == nil && ag != nil {
+			result.TargetAgentID = ag.ID
+			result.TargetAgentName = ag.Name
+			result.TargetHarness = ag.Harness
+			result.IsAgent = true
+			return
 		}
 	}
-	// Fallback for default @cuan or Scrum Master if not yet registered in agentRepo
-	if !result.IsAgent {
-		mLower := strings.ToLower(mention)
-		if mLower == "@cuan" || mLower == "cuan" || mLower == "@team" || mLower == "@sm" {
-			result.TargetAgentID = db.AgentIDCuan
-			result.TargetAgentName = db.DefaultAgentHandle
-			result.TargetHarness = "agy"
-			result.IsAgent = true
-		} else if mLower == "@dev" {
-			result.TargetAgentID = db.AgentIDCuan
-			result.TargetAgentName = db.DefaultAgentHandle
-			result.TargetHarness = "agy"
-			result.IsAgent = true
-		} else if mLower == "@support" {
-			result.TargetAgentID = db.AgentIDCuan
-			result.TargetAgentName = db.DefaultAgentHandle
-			result.TargetHarness = "agy"
-			result.IsAgent = true
-		}
-	}
+	result.TargetAgentID = db.AgentIDCuan
+	result.TargetAgentName = db.DefaultAgentHandle
+	result.TargetHarness = "agy"
+	result.IsAgent = true
 }
 
 func (s *Server) resolveAgentFromMessageAuthor(ctx context.Context, msg *db.ProjectMessage, result *ResolvedConversation) {

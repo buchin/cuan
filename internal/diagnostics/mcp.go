@@ -489,13 +489,13 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "create_inbox_conversation",
-		Description: "Create a new discussion room or agent conversation in Cuan Inbox, optionally bound to an agent (@sm, @dev, @support) and project.",
+		Description: "Create a new discussion room or agent conversation in Cuan Inbox, optionally bound to an agent (@cuan, or legacy aliases @sm, @dev, @support) and project.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"agent_id": map[string]any{
 					"type":        "string",
-					"description": "Agent persona ID or alias (@sm, @dev, @support, agent_sm, agent_dev). Default: agent_sm",
+					"description": "Agent ID or alias (@cuan, @sm, @dev, @support). Default: agent_cuan",
 				},
 				"project_id": map[string]any{
 					"type":        "string",
@@ -871,7 +871,7 @@ var nativeMCPTools = []mcpToolDefinition{
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"agent_id": map[string]any{"type": "string", "description": "Agent ID (e.g. agent_sm, agent_dev, agent_support)"},
+				"agent_id": map[string]any{"type": "string", "description": "Agent ID (e.g. agent_cuan)"},
 				"skill_id": map[string]any{"type": "string", "description": "Skill ID (e.g. vision_receipt_extractor, google_sheets_sync)"},
 				"enabled":  map[string]any{"type": "boolean", "description": "True to activate, false to deactivate"},
 			},

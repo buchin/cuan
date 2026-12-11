@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/webfetch"
 )
 
@@ -18,14 +19,13 @@ var ErrPermissionDenied = errors.New("agent does not have permission to use this
 
 var defaultKnownSkillAgents = []string{
 	"agent_cuan",
-	"agent_sm",
-	"agent_dev",
-	"agent_support",
 	"agent_cc",
 	"agent_opencode",
 }
 
 // NormalizeSkillAgentID canonicalizes user-facing agent handles while preserving explicit agent_* IDs.
+// Legacy persona aliases (@sm, @dev, @support) collapse onto the single public
+// assistant via db.ResolveAgentAlias, the canonical alias source.
 func NormalizeSkillAgentID(agentID string) string {
 	trimmed := strings.TrimSpace(agentID)
 	if trimmed == "" {
@@ -33,21 +33,15 @@ func NormalizeSkillAgentID(agentID string) string {
 	}
 	lower := strings.ToLower(trimmed)
 	switch lower {
-	case "@cuan", "cuan":
-		return "agent_cuan"
-	case "@sm", "sm", "scrum", "scrum_master":
-		return "agent_sm"
-	case "@dev", "dev", "developer":
-		return "agent_dev"
-	case "@support", "support", "cs":
-		return "agent_support"
 	case "@cc", "cc", "commandcode":
 		return "agent_cc"
 	case "@opencode", "opencode":
 		return "agent_opencode"
-	default:
-		return strings.TrimPrefix(trimmed, "@")
 	}
+	if canonical := db.ResolveAgentAlias(lower); canonical != "" {
+		return canonical
+	}
+	return strings.TrimPrefix(trimmed, "@")
 }
 
 // Registry manages the lifecycle of Apps, Skills, Agent bindings, and MCP tools.
@@ -126,19 +120,14 @@ func NewRegistry() *Registry {
 			"google_sheets_append_row",
 			"google_sheets_read_sheet",
 		},
-		BoundAgents: []string{
-			"agent_cuan",
-			"agent_sm",
-			"agent_dev",
-			"agent_support",
-		},
+		BoundAgents: []string{"agent_cuan"},
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
 	r.skills[sheetsSkill.ID] = sheetsSkill
 
 	// 3. Register default bindings for known agents
-	knownAgents := []string{"agent_cuan", "agent_sm", "agent_dev", "agent_support"}
+	knownAgents := []string{"agent_cuan"}
 	for _, a := range knownAgents {
 		r.agentSkills[a] = map[string]bool{
 			SkillVisionReceiptExtractorID: true,
@@ -244,7 +233,7 @@ func NewRegistry() *Registry {
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"agent_id": map[string]any{"type": "string", "description": "Agent ID (e.g. agent_sm, agent_dev, agent_support)"},
+					"agent_id": map[string]any{"type": "string", "description": "Agent ID (e.g. agent_cuan)"},
 					"skill_id": map[string]any{"type": "string", "description": "Skill ID (e.g. vision_receipt_extractor, google_sheets_sync)"},
 					"enabled":  map[string]any{"type": "boolean", "description": "True to activate, false to deactivate"},
 				},

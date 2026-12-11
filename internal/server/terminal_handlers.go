@@ -1597,8 +1597,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 	}
 	payload.AgentID = strings.TrimSpace(payload.AgentID)
 	if s.agentRepo != nil {
-		switch payload.AgentID {
-		case "", "@cuan", "cuan", "agent_sm", "@sm", "agent_dev", "@dev", "agent_support", "@support":
+		if db.ResolveAgentAlias(payload.AgentID) == db.AgentIDCuan || payload.AgentID == "" {
 			if public, err := s.agentRepo.GetAgentByID(r.Context(), db.AgentIDCuan); err == nil && public != nil {
 				payload.AgentID = public.ID
 			}

@@ -29,7 +29,7 @@ const extraContacts=[
   {id:'c-azizoke',conversation_id:'c-azizoke',name:'azizoke 2022-05-30 09:30:43',type:'customer',email:'azizoke@example.test',unread_count:0,status:'offline',last_message:'Email lama kenapa sob',updated_at:now,task_count:0,active_tasks:0},
   {id:'c-anon',conversation_id:'c-anon',name:'Visitor #3f8a91',type:'customer',email:'',unread_count:0,status:'offline',last_message:'Tanya produk kak',updated_at:now,task_count:0,active_tasks:0},
   {id:'c-agent',conversation_id:'c-agent',name:'Penyederhanaan Timeline Task Chat',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',project_id:'proj-cuan',project_name:'cuan',last_message:'Termasuk posisi judul task lain sejajar itu...',updated_at:now,task_count:1,active_tasks:1,active_substage:'Checking result'},
-  {id:'c-qa-isolated',conversation_id:'c-qa-isolated',name:'QA Isolated Test Room',type:'agent',agent_id:'agent_cuan',avatar:'🤖',actor_type:'task_session',actor_handle:'@qa',created_by_task_id:'work',unread_count:0,status:'online',last_message:'Halo @cuan, uji percakapan terisolasi.',updated_at:now,task_count:0,active_tasks:0},
+  {id:'c-qa-isolated',conversation_id:'c-qa-isolated',name:'Task Test Conversation',type:'agent',agent_id:'agent_cuan',avatar:'🤖',actor_type:'task_session',actor_handle:'@cuan',created_by_task_id:'work',unread_count:0,status:'online',last_message:'Halo @cuan, uji percakapan terisolasi.',updated_at:now,task_count:0,active_tasks:0},
   {id:'c-pub-held',conversation_id:'c-pub-held',name:'@cuan',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Perubahan sudah lolos pemeriksaan, tetapi proses penayangannya masih tertahan.',updated_at:now,task_count:1,active_tasks:0,review_tasks:1},
   {id:'c-review',conversation_id:'c-review',name:'Peringatan Kapasitas Server',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Hasil optimasi selesai diperiksa.',updated_at:now,task_count:1,active_tasks:0,review_tasks:1},
   {id:'c-queued',conversation_id:'c-queued',name:'Pindahkan Tombol New Work',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',project_id:'proj-cuan',project_name:'cuan',last_message:'The work is queued waiting for the active project task to complete.',updated_at:now,task_count:1,queued_tasks:1,active_tasks:0},
@@ -379,8 +379,8 @@ try{
   const conversationSnapshotFor=(reqId,activeRequests=[])=>{
    if(reqId==='c-qa-isolated'){
     return {messages:[
-     message('qa-msg-1','Halo @cuan, uji percakapan terisolasi.',{room_id:'c-qa-isolated',sender_type:'visitor',author_type:'user',author_id:'task_qa:work',author_name:'@qa',actor_type:'task_session',actor_handle:'@qa',source_task_id:'work',is_internal:false}),
-     message('qa-reply-1','Halo @qa, room uji terisolasi aktif dan siap diuji.',{room_id:'c-qa-isolated',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
+     message('qa-msg-1','Halo @cuan, uji percakapan terisolasi.',{room_id:'c-qa-isolated',sender_type:'visitor',author_type:'user',author_id:'task_cuan:work',author_name:'@cuan',actor_type:'task_session',actor_handle:'@cuan',source_task_id:'work',is_internal:false}),
+     message('qa-reply-1','Halo @cuan, room uji terisolasi aktif dan siap diuji.',{room_id:'c-qa-isolated',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
     ],tasks:[],requests:[]}
    }
    if(reqId==='c-pub-held'){
@@ -746,7 +746,8 @@ try{
       assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Discussion must contain the idle customer chat')
       assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Pekerjaan tertahan")').count()>=1,'Discussion must label stopped work in the preview row')
       assert.equal(await inboxList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').count(),0,'Discussion must not list queued work')
-      assert.ok(await inboxList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Mobile list must display @qa actor badge on isolated task-session room')
+      assert.ok(await inboxList.locator('[data-testid="task-session-actor-badge"]:has-text("@cuan")').count()>=1,'Mobile list must display generic @cuan actor badge on isolated task-session room')
+      assert.equal(await inboxList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count(),0,'Mobile list must not display legacy @qa actor badge')
       await page.waitForTimeout(300)
       await page.screenshot({path:path.join(output,'inbox-mobile-tabs-discussion-390.png')})
       // Working: queued, running, review and release.
@@ -933,7 +934,8 @@ try{
     assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("AZ")').count()>=1,'Desktop discussion must display AZ monogram')
     assert.ok(await desktopList.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Desktop discussion must fall back to last_message for idle contact')
     assert.ok(await desktopList.locator('[data-testid="conversation-item"]:has-text("Kontras Ikon Hover Navbar")').count()>=1,'Desktop discussion must show reopened completed conversation with post-completion feedback')
-    assert.ok(await desktopList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Desktop sidebar must display @qa actor badge on isolated task-session room')
+    assert.ok(await desktopList.locator('[data-testid="task-session-actor-badge"]:has-text("@cuan")').count()>=1,'Desktop sidebar must display generic @cuan actor badge on isolated task-session room')
+    assert.equal(await desktopList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count(),0,'Desktop sidebar must not display legacy @qa actor badge')
     await page.waitForTimeout(300)
     await page.screenshot({path:path.join(output,`inbox-desktop-tabs-discussion-${width}.png`)})
     await desktopTabs.nth(1).click()
@@ -2335,10 +2337,13 @@ try{
   await page.getByText('/followup').waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.keyboard.press('Escape')
 
-  // Verify isolated @qa task-session room header and message actor badge
+  // Verify isolated task-session room header and message actor badge use the
+  // generic single-assistant label, never the retired @qa persona.
   await page.goto(new URL('/inbox/c-qa-isolated', origin).href, { waitUntil: 'domcontentloaded' })
-  await page.locator('[data-testid="header-task-actor-badge"]:has-text("@qa")').waitFor({ state: 'visible', timeout:setupTimeoutMs })
-  await page.locator('[data-testid="message-task-actor-label"]:has-text("@qa")').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await page.locator('[data-testid="header-task-actor-badge"]:has-text("@cuan")').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await page.locator('[data-testid="message-task-actor-label"]:has-text("@cuan")').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  assert.equal(await page.locator('[data-testid="header-task-actor-badge"]:has-text("@qa")').count(),0,'Header must not display legacy @qa actor badge')
+  assert.equal(await page.locator('[data-testid="message-task-actor-label"]:has-text("@qa")').count(),0,'Message actor label must not display legacy @qa')
   await page.screenshot({ path: path.join(output, `task-session-actor-${width}.png`) })
 
   // Verify held publication status does NOT show green "Selesai" in header or approval bubble

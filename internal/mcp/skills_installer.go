@@ -295,7 +295,7 @@ func (r *Registry) InstallSkill(ctx context.Context, sourceURL string, boundAgen
 	}
 
 	if len(boundAgents) == 0 {
-		boundAgents = []string{"agent_cuan", "agent_sm", "agent_dev", "agent_support"}
+		boundAgents = []string{"agent_cuan"}
 	}
 
 	now := time.Now()
@@ -343,7 +343,7 @@ func (r *Registry) InstallSkillFromContent(ctx context.Context, id, name, descri
 		category = "custom"
 	}
 	if len(boundAgents) == 0 {
-		boundAgents = []string{"agent_cuan", "agent_sm", "agent_dev", "agent_support"}
+		boundAgents = []string{"agent_cuan"}
 	}
 
 	// Persist to disk

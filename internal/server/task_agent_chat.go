@@ -99,7 +99,7 @@ func (s *Server) handleTaskAgentChatCreate(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if title == "" {
-			title = "QA Test Conversation"
+			title = "Task Test Conversation"
 		}
 		projectID := "default"
 		if latest != nil && strings.TrimSpace(latest.ProjectID) != "" && (req.ProjectID == "" || strings.EqualFold(req.ProjectID, "default")) {
