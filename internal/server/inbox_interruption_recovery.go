@@ -190,7 +190,10 @@ func (s *Server) recoverInterruptedInboxTask(ctx context.Context, d *task.TaskDe
 		gap = "the provider stopped the previous execution because of an access limit; its failed route is cooling down"
 		notice = "Kapasitas AI sedang disesuaikan. Pekerjaan tersimpan dan akan dilanjutkan otomatis."
 	}
-	revision := "Gap: " + gap + "; completion and verification are not established. Area: this task's existing project workspace and original approved deliverables. Inspect and preserve existing files before making changes; do not rebuild in provider HOME or another workspace. Reconcile uncertain external effects before repeating them. Continue only unfinished approved work. Verify every original acceptance criterion with targeted checks and report actual evidence and user-accessible results. Finish only when the original scope and verification are complete." + taskRecoveryContext(d)
+	// Bounded composition: this revision is written by the platform, so it must
+	// always fit the store's revision limit or the resume is rejected and the
+	// owner is asked to approve already-approved work again.
+	revision := recoveryRevisionText("Gap: "+gap+"; completion and verification are not established. Area: this task's existing project workspace and original approved deliverables. Inspect and preserve existing files before making changes; do not rebuild in provider HOME or another workspace. Reconcile uncertain external effects before repeating them. Continue only unfinished approved work. Verify every original acceptance criterion with targeted checks and report actual evidence and user-accessible results. Finish only when the original scope and verification are complete.", taskRecoveryContext(d))
 	if !inboxDelegationLineage(d) {
 		// Owner-launched work (scheduled routine, direct owner run) has no Inbox
 		// message for the launch path to revalidate. Resume it through the very
