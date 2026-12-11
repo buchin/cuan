@@ -58,9 +58,12 @@ test('2. Mention detection helpers: accurately detect @agent and ignore non-ment
   assert.equal(isAgentMention('@team update status'), true)
   assert.equal(isAgentMention('@sm tolong review'), true)
 
-  // Typing '@' alone immediately starts whisper mode
-  assert.equal(isAgentMention('@'), true)
-  assert.equal(isAgentMention('Halo @'), true)
+  // A bare '@' or an unknown random handle is not an agent mention: only the
+  // public handle and legacy aliases trigger whisper/routing.
+  assert.equal(isAgentMention('@'), false)
+  assert.equal(isAgentMention('Halo @'), false)
+  assert.equal(isAgentMention('@randomperson'), false)
+  assert.equal(isAgentMention('Halo @randomperson'), false)
 
   // Extract mention handle correctly
   assert.equal(extractMentionHandle(''), '')
