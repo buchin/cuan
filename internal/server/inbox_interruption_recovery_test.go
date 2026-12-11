@@ -353,6 +353,39 @@ func TestFinishQueuedLaunchBacksOffPinnedBrainCooldown(t *testing.T) {
 	}
 }
 
+// Production shape behind the 30s spin: the SQL agents table has no
+// connection_id column, so GetAgentByID derives ConnectionID only from a
+// legacy conn_ ModelID encoding. agent_cuan's row carries none, while the
+// @pin5 account binding lives account-side (AgentID + conn_profile_...).
+// The exact connection match therefore missed in production even though
+// memory-store fixtures (agents always carry the derived connection)
+// passed. Resolution must fall back to the unique account-side binding.
+func TestAssignedBrainRetryAtResolvesAccountWithoutAgentConnection(t *testing.T) {
+	s, _, registered, p, _, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	owner := p.OwnerID
+	fresh, err := s.agentRepo.GetAgentByID(ctx, registered.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.ModelID = "auto"
+	fresh.ConnectionID = ""
+	if err := s.agentRepo.UpdateAgent(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.RecordProviderRouteStall(owner, p.ID, "", 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	d := &task.TaskDetailResponse{Task: task.Task{AssignedAgent: registered.ID}}
+	retryAt, ok := s.assignedBrainRetryAt(ctx, owner, d)
+	if !ok {
+		t.Fatal("pinned brain retry not resolved from the account-side binding")
+	}
+	if until := time.Until(retryAt); until < time.Hour || until > 2*time.Hour {
+		t.Fatalf("pinned brain retry in %v, want ~2h stall window", until)
+	}
+}
+
 func TestInfrastructureRecoveryHasIndependentFiniteLimit(t *testing.T) {
 	d := &task.TaskDetailResponse{Task: task.Task{Status: task.TaskStatusBlocked}}
 	for i := 0; i < 5; i++ {

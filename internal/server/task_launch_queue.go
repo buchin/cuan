@@ -177,6 +177,37 @@ func stallResumeBackoff(d *task.TaskDetailResponse) time.Duration {
 	}
 }
 
+// assignedBrainAccount resolves the provider account bound to an agent.
+// The account-side AgentID binding is authoritative in production: the
+// agents table has no connection_id column and the SQL repository derives
+// ConnectionID only from a legacy conn_ ModelID encoding, so the exact
+// connection match silently misses for agents like agent_cuan (memory-store
+// fixtures always carry the derived connection and masked this). Fall back
+// to the unique account bound to this agent; ambiguity fails closed.
+func assignedBrainAccount(owner string, a *db.Agent) *agent.ProviderAccount {
+	if a == nil {
+		return nil
+	}
+	if acc, err := agent.ProviderAccountForConnection(owner, a.ID, a.ConnectionID); err == nil && acc != nil {
+		return acc
+	}
+	profiles, err := agent.ListProviderAccounts(owner)
+	if err != nil {
+		return nil
+	}
+	var found *agent.ProviderAccount
+	for _, acc := range profiles {
+		if acc == nil || acc.Legacy || acc.AgentID != a.ID {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = acc
+	}
+	return found
+}
+
 // assignedBrainRetryAt resolves the brain this task is pinned to and reports
 // when its route stops cooling down (account quota window or the latest
 // route cooldown, including the Auto key stall/quota records land on). The
@@ -191,7 +222,7 @@ func (s *Server) assignedBrainRetryAt(ctx context.Context, owner string, d *task
 	if err != nil || a == nil {
 		return time.Time{}, false
 	}
-	acc, _ := agent.ProviderAccountForConnection(owner, a.ID, a.ConnectionID)
+	acc := assignedBrainAccount(owner, a)
 	if acc == nil {
 		return time.Time{}, false
 	}
