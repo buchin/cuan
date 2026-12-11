@@ -122,6 +122,45 @@ func TestApprovedPhaseHandoffRecoveryRejectsChangedParent(t *testing.T) {
 	}
 }
 
+// Production regression (msg_be911c00...): after a PASS review saved its
+// phase handoff intent, One-Click Apply appended the applied marker to the
+// completion note. Strict digest equality then discarded the verified PASS
+// ("Review evidence changed; no phase started.") and the task fell into
+// contradicting re-reviews. Operational publication markers are not evidence
+// revisions (see inboxReviewEvidenceDigests), so recovery must proceed.
+func TestApprovedPhaseHandoffToleratesAppliedMarker(t *testing.T) {
+	s, q, parent := phaseLineageSetup(t)
+	ctx := context.Background()
+	row, _ := s.taskSvc.Store().GetTask(ctx, parent.ID)
+	row.CompleteNote = "Verified evidence"
+	if err := s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := s.taskSvc.GetTaskDetail(ctx, parent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.savePhaseHandoffIntent(ctx, q, parent, parent, inboxReviewEvaluation{Decision: "pass", Explanation: "Accepted"}); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.taskSvc.Store().(task.PendingCoordinatorStore).PendingPhaseHandoffs(ctx, time.Now().UTC(), 20)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("missing intent: %d %v", len(pending), err)
+	}
+	row, _ = s.taskSvc.Store().GetTask(ctx, parent.ID)
+	row.CompleteNote += "\n\n🚀 Perubahan telah berhasil diterapkan (Commit " + strings.Repeat("d", 40) + "). Verifikasi deployment production belum dikonfirmasi."
+	if err := s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	s.recoverPhaseHandoff(ctx, pending[0], time.Now().UTC())
+	childID := "msg_" + delegationMessageID("auto-phase:"+parent.ID+":2:input")
+	requestID := delegationMessageID("auto-phase:" + parent.ID + ":2")
+	launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(childID, requestID))
+	if err != nil || launch == nil || launch.State != "queued" {
+		t.Fatalf("applied marker discarded the verified handoff: launch=%v err=%v", launch, err)
+	}
+}
+
 var _ db.ProjectStudioRepository = phaseLookupFailureRepository{}
 
 type phaseAcceptanceFailureStore struct {

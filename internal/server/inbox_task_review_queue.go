@@ -56,6 +56,22 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 		return false
 	}
 
+	// A historical One-Click Apply may have recorded its merge commit over
+	// the exact source identity a completed verifier was bound to. Restore
+	// that identity from the immutable verification intent before any gate
+	// reads it, so the saved PASS evidence validates again instead of
+	// contradicting itself forever.
+	if s.taskSvc != nil {
+		if restored, rErr := s.taskSvc.ReconcileVerificationIdentity(ctx, detail.ID); rErr == nil && restored {
+			if fresh, fErr := s.taskSvc.GetTaskDetail(ctx, detail.ID); fErr == nil && fresh != nil {
+				detail = fresh
+			}
+			if detail.SourceRoomID != "" {
+				s.publishInbox(detail.SourceRoomID)
+			}
+		}
+	}
+
 	gate = "finalization_artifacts"
 	if ok, err := s.linkFinalizationArtifacts(ctx, detail); err != nil || !ok {
 		return false
@@ -198,6 +214,16 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 				}
 			}
 		}
+	}
+	// Every recovery gate above had its chance to schedule progress-capable
+	// work. Rendering a fresh coordinator review here is only worth it when
+	// the conversation can still act on the verdict: a revise whose
+	// autonomous continuation is hard-capped by the attempt budget is
+	// terminal on unchanged evidence, and re-reviewing it per watchdog cycle
+	// or deploy burns a coordinator call forever (production Fase 2 task).
+	gate = "budget_capped_revise"
+	if s.terminalBudgetCappedRevise(ctx, detail) {
+		return false
 	}
 	// An infrastructure interruption replaces the attempt without changing the
 	// work, so keying the review lineage on that attempt's ID would mint another

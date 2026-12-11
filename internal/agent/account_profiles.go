@@ -1510,6 +1510,44 @@ func RecordProviderRouteSuccess(owner, id, model string) error {
 	return saveProviderAccount(a)
 }
 
+// RecordProviderRouteStall benches one route after an attempt stalled having
+// produced no work output at all: the provider hung before doing any work,
+// which is evidence about this route right now, not about the task. The
+// cooldown is scoped to the attempted model (empty key for Auto) exactly like
+// a quota cooldown, and it only ever extends a live window — a stall observed
+// on one route must never shorten a provider reset recorded earlier for the
+// same route. Callers record this only for zero-output stalls; a stall after
+// real work earns no cooldown and resumes immediately.
+func RecordProviderRouteStall(owner, id, model string, duration time.Duration) error {
+	if duration <= 0 {
+		duration = 5 * time.Minute
+	}
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return err
+	}
+	if a.Legacy {
+		return nil
+	}
+	now := time.Now()
+	candidate := now.Add(duration)
+	if a.ModelCooldowns == nil {
+		a.ModelCooldowns = map[string]time.Time{}
+	}
+	for key, until := range a.ModelCooldowns {
+		if !now.Before(until) {
+			delete(a.ModelCooldowns, key)
+		}
+	}
+	if existing, ok := a.ModelCooldowns[model]; ok && existing.After(candidate) {
+		return saveProviderAccount(a)
+	}
+	a.ModelCooldowns[model] = candidate
+	return saveProviderAccount(a)
+}
+
 // A location failure applies to the selected route, not every model on an
 // account. The empty key represents Auto/provider default. This is backoff,
 // never a claim that provider eligibility will change when the timer expires.

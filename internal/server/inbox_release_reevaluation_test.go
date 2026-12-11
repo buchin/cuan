@@ -749,3 +749,101 @@ func TestReleaseSweepRecoversExhaustedAndValidationFailedTasksOncePerRelease(t *
 		}
 	})
 }
+
+// Production regression (Fase 2 task, 2026-12-11): a blocked task whose
+// latest verdict is revise and whose autonomous continuation is hard-capped
+// by the >=4 attempt budget was re-assessed by the release sweep at every
+// deploy — identical evidence, identical verdict, one burned coordinator
+// call per release. It can never progress without a new attempt, which the
+// cap forbids; skip it until the detail actually changes.
+func TestReleaseReEvaluationSkipsBudgetCappedRevise(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	zero := 0
+	exit137 := 137
+	seed := func(id string, succeededBefore int) *task.TaskDetailResponse {
+		t.Helper()
+		now := time.Now().UTC()
+		item := &task.Task{ID: id, ProjectID: "default", Title: "Capped revise", Instructions: "Finish the classifier work.", Status: task.TaskStatusQueued, SourceRoomID: room.RoomID, AssignedAgent: "agent_cuan", ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now, UpdatedAt: now}
+		if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < succeededBefore; i++ {
+			att, err := s.taskSvc.CreateAttempt(ctx, id, "owner", task.CreateAttemptRequest{RunnerID: "runner-01", AgentName: "agent_cuan"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			att.Status = task.AttemptStatusSucceeded
+			att.ExitCode = &zero
+			finished := att.CreatedAt.Add(time.Minute)
+			att.FinishedAt = &finished
+			if err := s.taskSvc.Store().UpdateAttempt(ctx, att); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		latest, err := s.taskSvc.CreateAttempt(ctx, id, "owner", task.CreateAttemptRequest{RunnerID: "runner-01", AgentName: "agent_cuan"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		latest.Status = task.AttemptStatusInterrupted
+		latest.ExitCode = &exit137
+		latest.ErrorMessage = "Runner heartbeat lost and lease expired; marked interrupted and recoverable without auto-rerun."
+		finished := latest.CreatedAt.Add(time.Minute)
+		latest.FinishedAt = &finished
+		if err := s.taskSvc.Store().UpdateAttempt(ctx, latest); err != nil {
+			t.Fatal(err)
+		}
+		row, err := s.taskSvc.Store().GetTask(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.Status = task.TaskStatusBlocked
+		row.Summary = "Mostly proven; one classifier gap remains."
+		if err := s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		detail, err := s.taskSvc.GetTaskDetail(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(reviewAssessmentRecord{
+			RequestID: "req-" + id, InstructionsHash: task.LaunchInstructionsHash(detail.Instructions),
+			EvidenceDigest: inboxReviewEvidenceDigest(detail),
+			Assessment:     inboxReviewEvaluation{Decision: "revise", RemainingWork: "verification", Finding: "classifier gap", Explanation: "One phrase still passes without escalation.", Revision: "Fix the classifier phrase."},
+		})
+		latestID := detail.LatestAttempt.ID
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+			ID: "assessment:" + id, TaskID: id, AttemptID: &latestID, Author: "coordinator",
+			ActivityType: reviewAssessmentActivity, Message: string(raw), CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		detail, err = s.taskSvc.GetTaskDetail(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return detail
+	}
+
+	capped := seed("capped-revise", 4)
+	if !s.terminalBudgetCappedRevise(ctx, capped) {
+		t.Fatal("budget-capped revise must be terminal for the release sweep")
+	}
+	control := seed("under-cap-revise", 2)
+	if s.terminalBudgetCappedRevise(ctx, control) {
+		t.Fatal("revise below the attempt budget must stay sweep-eligible")
+	}
+	candidates := s.releaseReEvaluationCandidates(ctx, "release-test-1", 5)
+	found := map[string]bool{}
+	for _, candidate := range candidates {
+		found[candidate.ID] = true
+	}
+	if found["capped-revise"] {
+		t.Fatal("release sweep re-queues a budget-capped revise with unchanged evidence")
+	}
+	if !found["under-cap-revise"] {
+		t.Fatalf("release sweep dropped an eligible revise candidate: %v", found)
+	}
+}

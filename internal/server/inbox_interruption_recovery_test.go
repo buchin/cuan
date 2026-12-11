@@ -2,12 +2,17 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
-	"testing"
-	"time"
 )
 
 func TestInterruptionRecoveryExcludesCancellationAndUnrelatedFailures(t *testing.T) {
@@ -223,6 +228,293 @@ func TestProviderLimitRecoveryRequiresRecordedStoppedFailure(t *testing.T) {
 				t.Fatal("unsafe provider recovery eligibility", scenario, got)
 			}
 		})
+	}
+}
+
+// Repeated silence deaths (watchdog stall after watchdog stall, or a
+// wall-clock timeout into the same hang) must space automatic resumes
+// instead of leasing the hung route again one second later. A single stall
+// and any non-stall latest attempt keep the immediate resume.
+func TestStallResumeBackoffCountsConsecutiveSilenceDeaths(t *testing.T) {
+	base := time.Now().UTC()
+	mk := func(id string, num int, status string, exit int, msg string) *task.TaskAttempt {
+		return &task.TaskAttempt{
+			ID: id, TaskID: "t", AttemptNumber: num, Status: status,
+			ExitCode: &exit, ErrorMessage: msg,
+			CreatedAt: base.Add(time.Duration(num) * time.Minute),
+		}
+	}
+	timeoutMsg := "Execution timed out after adaptive timeout (59m59s)"
+	stall := func(id string, num int) *task.TaskAttempt {
+		return mk(id, num, task.AttemptStatusFailed, 124, task.ProgressStalledMessage)
+	}
+	timeout := func(id string, num int) *task.TaskAttempt {
+		return mk(id, num, task.AttemptStatusFailed, 124, timeoutMsg)
+	}
+	cancelledStall := stall("c2", 2)
+	cancelledStall.CancelRequested = true
+
+	cases := []struct {
+		name string
+		list []*task.TaskAttempt
+		want time.Duration
+	}{
+		{"single stall resumes immediately", []*task.TaskAttempt{stall("a1", 1)}, 0},
+		{"timeout then stall backs off 10m", []*task.TaskAttempt{timeout("a1", 1), stall("a2", 2)}, 10 * time.Minute},
+		{"three silence deaths back off 15m", []*task.TaskAttempt{timeout("a1", 1), stall("a2", 2), stall("a3", 3)}, 15 * time.Minute},
+		{"shuffled attempt order still counts trailing deaths", []*task.TaskAttempt{stall("a3", 3), timeout("a1", 1), stall("a2", 2)}, 15 * time.Minute},
+		{"latest success resets the run", []*task.TaskAttempt{stall("a1", 1), mk("a2", 2, task.AttemptStatusSucceeded, 0, "")}, 0},
+		{"latest ordinary failure resets the run", []*task.TaskAttempt{stall("a1", 1), mk("a2", 2, task.AttemptStatusFailed, 1, "build failed")}, 0},
+		{"owner-cancelled stall earns no backoff", []*task.TaskAttempt{timeout("a1", 1), cancelledStall}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			latest := tc.list[0]
+			for _, a := range tc.list {
+				if a.AttemptNumber > latest.AttemptNumber {
+					latest = a
+				}
+			}
+			d := &task.TaskDetailResponse{Attempts: tc.list, LatestAttempt: latest}
+			if got := stallResumeBackoff(d); got != tc.want {
+				t.Fatalf("stallResumeBackoff=%v, want %v", got, tc.want)
+			}
+		})
+	}
+	if got := stallResumeBackoff(nil); got != 0 {
+		t.Fatalf("nil detail backoff=%v", got)
+	}
+}
+
+// A pinned task waits out its own brain's recorded cooldown even while
+// another brain on the account is healthy: the any-brain earliest-retry
+// would report ready now and relaunch into the cooling route every cycle.
+func TestAssignedBrainRetryAtUsesPinnedBrainCooldown(t *testing.T) {
+	s, _, registered, p, _, _, _ := setupFailoverFixture(t)
+	owner := p.OwnerID
+	d := &task.TaskDetailResponse{Task: task.Task{AssignedAgent: registered.ID}}
+	if _, ok := s.assignedBrainRetryAt(context.Background(), owner, d); ok {
+		t.Fatal("retry reported before any cooldown was recorded")
+	}
+	if err := agent.RecordProviderRouteStall(owner, p.ID, "", 15*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	retryAt, ok := s.assignedBrainRetryAt(context.Background(), owner, d)
+	if !ok {
+		t.Fatal("pinned brain cooldown not reported")
+	}
+	if until := time.Until(retryAt); until < 14*time.Minute || until > 15*time.Minute {
+		t.Fatalf("pinned brain retry in %v, want ~15m", until)
+	}
+	if _, ok := s.assignedBrainRetryAt(context.Background(), owner, &task.TaskDetailResponse{}); ok {
+		t.Fatal("unassigned task reported a pinned brain retry")
+	}
+}
+
+// Production regression (CV / Media / eliminasi tasks, 2026-12-11): launches
+// pinned to a cooling brain with failover off requeued every 30s forever
+// because the capacity branch in finishQueuedTaskLaunch only consulted
+// any-brain health — other brains were healthy, so the pinned brain's own
+// window never applied. The requeue must wait out the assigned brain's
+// cooldown, capped at 15m like launch creation.
+func TestFinishQueuedLaunchBacksOffPinnedBrainCooldown(t *testing.T) {
+	s, _, registered, p, _, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	owner := p.OwnerID
+	if err := agent.RecordProviderRouteStall(owner, p.ID, "", 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	item := &task.Task{ID: "pinned-backoff", ProjectID: "default", AssignedAgent: registered.ID, SourceRoomID: room.RoomID, Title: "Pinned work", Instructions: "Wait for brain", Status: task.TaskStatusQueued, CreatedAt: now, UpdatedAt: now}
+	if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	j, err := s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{TaskID: item.ID, ProjectID: item.ProjectID, RequestID: db.GenerateUUID(), SourceRequestID: db.GenerateUUID(), OwnerID: owner, RoomID: room.RoomID, AgentID: registered.ID, InstructionsHash: task.LaunchInstructionsHash(item.Instructions), CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := s.taskSvc.ClaimLaunch(ctx, now, "pinned-dispatcher", j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lease == nil {
+		t.Fatal("launch not claimable")
+	}
+	before := time.Now().UTC()
+	s.finishQueuedTaskLaunch(ctx, *lease, false, "queued", agent.ErrBrainCapacity.Error())
+	saved, err := s.taskSvc.GetLaunch(ctx, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.State != "queued" {
+		t.Fatalf("launch state=%s, want queued", saved.State)
+	}
+	wait := saved.AvailableAt.Sub(before)
+	if wait < 14*time.Minute || wait > 15*time.Minute+30*time.Second {
+		t.Fatalf("pinned requeue available in %v, want ~15m cap (not the 30s any-brain spin)", wait)
+	}
+}
+
+// Production shape behind the 30s spin: the SQL agents table has no
+// connection_id column, so GetAgentByID derives ConnectionID only from a
+// legacy conn_ ModelID encoding. agent_cuan's row carries none, while the
+// @pin5 account binding lives account-side (AgentID + conn_profile_...).
+// The exact connection match therefore missed in production even though
+// memory-store fixtures (agents always carry the derived connection)
+// passed. Resolution must fall back to the unique account-side binding.
+func TestAssignedBrainRetryAtResolvesAccountWithoutAgentConnection(t *testing.T) {
+	s, _, registered, p, _, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	owner := p.OwnerID
+	fresh, err := s.agentRepo.GetAgentByID(ctx, registered.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.ModelID = "auto"
+	fresh.ConnectionID = ""
+	if err := s.agentRepo.UpdateAgent(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.RecordProviderRouteStall(owner, p.ID, "", 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	d := &task.TaskDetailResponse{Task: task.Task{AssignedAgent: registered.ID}}
+	retryAt, ok := s.assignedBrainRetryAt(ctx, owner, d)
+	if !ok {
+		t.Fatal("pinned brain retry not resolved from the account-side binding")
+	}
+	if until := time.Until(retryAt); until < time.Hour || until > 2*time.Hour {
+		t.Fatalf("pinned brain retry in %v, want ~2h stall window", until)
+	}
+}
+
+// When the assigned account itself opted into failover and an allowed backup
+// brain is healthy, launch requeue must not wait out the assigned window:
+// the runner continues the same attempt on the backup. Cooling every opted-in
+// backup restores the pinned wait.
+func TestAssignedBrainRetryAtSkipsCooldownWhenFailoverBrainHealthy(t *testing.T) {
+	s, _, registered, p, b, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	owner := p.OwnerID
+	if err := agent.RecordProviderRouteStall(owner, p.ID, "", 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	d := &task.TaskDetailResponse{Task: task.Task{AssignedAgent: registered.ID}}
+	if _, ok := s.assignedBrainRetryAt(ctx, owner, d); !ok {
+		t.Fatal("pinned cooldown not reported before failover was enabled")
+	}
+	if _, err := agent.SetProviderAccountFailover(owner, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.SetProviderAccountFailover(owner, b.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.assignedBrainRetryAt(ctx, owner, d); ok {
+		t.Fatal("pinned cooldown still waited out while an allowed healthy backup exists")
+	}
+	if err := agent.RecordProviderRouteStall(owner, b.ID, "", 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.assignedBrainRetryAt(ctx, owner, d); !ok {
+		t.Fatal("pinned cooldown not reported once every allowed backup is cooling")
+	}
+}
+
+// A queued task whose equivalent already completed in the same conversation
+// (the coordinator re-delegated the same ask while the first copy waited) is
+// a duplicate: the launch path closes it instead of burning another run. A
+// task queued after the twin completed is a fresh ask and stays eligible.
+func TestCompletedEquivalentTaskIDDetectsQueuedDuplicate(t *testing.T) {
+	s, _, _, _, _, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	store := s.taskSvc.Store()
+	twin := &task.Task{ID: "twin-done", ProjectID: "proj", SourceRoomID: "room-dedup", Title: "Same Work", Status: task.TaskStatusDone, CreatedAt: now.Add(-2 * time.Hour), UpdatedAt: now.Add(-time.Hour)}
+	if err := store.CreateTask(ctx, twin); err != nil {
+		t.Fatal(err)
+	}
+	// The memory store stamps UpdatedAt=CreatedAt on create, so the twin's
+	// completion marker is its CreatedAt (now-2h) below.
+	queued := &task.TaskDetailResponse{Task: task.Task{ID: "queued-dup", ProjectID: "proj", SourceRoomID: "room-dedup", Title: "same work", Status: task.TaskStatusQueued, CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour)}}
+	if id, ok := s.completedEquivalentTaskID(ctx, queued); !ok || id != "twin-done" {
+		t.Fatalf("queued duplicate not detected: %q %v", id, ok)
+	}
+	fresh := &task.TaskDetailResponse{Task: task.Task{ID: "fresh-ask", ProjectID: "proj", SourceRoomID: "room-dedup", Title: "Same Work", Status: task.TaskStatusQueued, CreatedAt: now.Add(-30 * time.Minute), UpdatedAt: now.Add(-30 * time.Minute)}}
+	if id, ok := s.completedEquivalentTaskID(ctx, fresh); ok {
+		t.Fatalf("fresh re-ask after completion wrongly deduped to %q", id)
+	}
+	other := &task.TaskDetailResponse{Task: task.Task{ID: "other-work", ProjectID: "proj", SourceRoomID: "room-dedup", Title: "Different Work", Status: task.TaskStatusQueued, CreatedAt: now.Add(-3 * time.Hour), UpdatedAt: now.Add(-3 * time.Hour)}}
+	if id, ok := s.completedEquivalentTaskID(ctx, other); ok {
+		t.Fatalf("different title wrongly deduped to %q", id)
+	}
+}
+
+// patchAccountAgentID rebinds a fixture account account-side, the way
+// production @pin5 binds to agent_cuan (the agents table carries no
+// connection_id for the SQL repository to derive).
+func patchAccountAgentID(t *testing.T, p *agent.ProviderAccount, agentID string) {
+	t.Helper()
+	metaPath := filepath.Join(agent.ConfigHome(), ".local", "share", "cuan", "accounts", p.ID, "account.json")
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	meta["agent_id"] = agentID
+	raw, _ = json.Marshal(meta)
+	if err := os.WriteFile(metaPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The public @cuan identity is a pool facade: a claimed @cuan task must stay
+// unpinned so the runner leases the healthy pool, while a dedicated agent's
+// task pins to its bound brain (resolved account-side, not only by the exact
+// connection match production SQL cannot derive).
+func TestAssignedAccountForClaimFacadeUnpinnedDedicatedPinned(t *testing.T) {
+	_, _, registered, p, _, _, _ := setupFailoverFixture(t)
+	owner := p.OwnerID
+	if got := assignedAccountForClaim(owner, registered); got != p.ID {
+		t.Fatalf("dedicated claim pin=%q, want bound account %q", got, p.ID)
+	}
+	patchAccountAgentID(t, p, db.AgentIDCuan)
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan"}
+	if acc := assignedBrainAccount(owner, facade); acc == nil || acc.ID != p.ID {
+		t.Fatalf("setup: facade-bound account not resolvable: %+v", acc)
+	}
+	if got := assignedAccountForClaim(owner, facade); got != "" {
+		t.Fatalf("facade claim pinned to %q, want pooled (empty)", got)
+	}
+}
+
+// A cooling bound account must not park @cuan facade launches: pool timing
+// governs them. The dedicated control keeps the pinned wait.
+func TestAssignedBrainRetryAtFacadeLaunchesArePoolTimed(t *testing.T) {
+	s, _, registered, p, _, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	owner := p.OwnerID
+	facade, err := s.agentRepo.GetAgentByID(ctx, db.AgentIDCuan)
+	if err != nil || facade == nil {
+		facade = &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Harness: "agy", Provider: "agy", Enabled: true, Status: db.AgentStatusActive}
+		if err := s.agentRepo.CreateAgent(ctx, facade); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := agent.RecordProviderRouteStall(owner, p.ID, "", 2*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	dMain := &task.TaskDetailResponse{Task: task.Task{AssignedAgent: registered.ID}}
+	if _, ok := s.assignedBrainRetryAt(ctx, owner, dMain); !ok {
+		t.Fatal("dedicated pinned cooldown not reported (control)")
+	}
+	patchAccountAgentID(t, p, db.AgentIDCuan)
+	dFacade := &task.TaskDetailResponse{Task: task.Task{AssignedAgent: db.AgentIDCuan}}
+	if _, ok := s.assignedBrainRetryAt(ctx, owner, dFacade); ok {
+		t.Fatal("facade launch parked on its bound account's cooldown instead of pool timing")
 	}
 }
 

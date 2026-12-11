@@ -202,9 +202,47 @@ func (s *Server) releaseReEvaluationCandidates(ctx context.Context, release stri
 		if s.releaseReEvaluationAttempted(ctx, detail, cause, release) {
 			continue
 		}
+		if s.terminalBudgetCappedRevise(ctx, detail) {
+			continue
+		}
 		out = append(out, item)
 	}
 	return out
+}
+
+// terminalBudgetCappedRevise reports whether the latest assessment is a
+// revise verdict whose autonomous continuation is hard-capped by the attempt
+// budget (the >=4 revision-attempt cap in managerContinuationAllowed, absent
+// a typed inspection/verification handoff). No release can change that
+// outcome: the only thing that could change the evidence is a new attempt,
+// and the cap forbids launching one without owner sign-off. Re-reviewing
+// therefore burns a coordinator call per trigger forever (production Fase 2
+// task re-assessed identically at every 2026-12-11 deploy and watchdog
+// cycle). Owner action — new instructions or a new attempt — changes the
+// detail and lifts the skip naturally. Callers: the release sweep candidate
+// filter and queueInboxTaskReviewWithRelease (after every recovery gate, so
+// progress-capable typed handoffs still schedule).
+func (s *Server) terminalBudgetCappedRevise(ctx context.Context, d *task.TaskDetailResponse) bool {
+	if s == nil || s.taskSvc == nil || d == nil || d.LatestAttempt == nil {
+		return false
+	}
+	saved, found := reviewAssessment(d, "")
+	if !found || saved.Decision != "revise" {
+		return false
+	}
+	if taskRevisionAttemptCount(d) < 4 {
+		return false
+	}
+	store := s.taskSvc.Store()
+	intent, err := task.LiveInspectionForAttempt(ctx, store, &d.Task, d.LatestAttempt.ID)
+	if err != nil || intent != nil {
+		return false
+	}
+	verification, err := task.VerificationIntentForAttempt(ctx, store, &d.Task, d.LatestAttempt.ID)
+	if err != nil || verification != nil {
+		return false
+	}
+	return true
 }
 
 // releaseReEvaluationAttempted reports whether this exact (task, cause, release)

@@ -87,6 +87,15 @@ func cpuSilenceCeiling(idle time.Duration) time.Duration {
 	return 3 * idle
 }
 
+// stallRouteCooldownDuration benches a route after a zero-output stall: the
+// attempt burned a full silence ceiling (21m at the default idle budget)
+// without the provider producing one line of work, so relaunching the same
+// route seconds later only buys the same hang. Fifteen minutes matches the
+// launch queue's existing cap on capacity delays and frees the lane for
+// other queued work in the meantime. A stall after real output records no
+// cooldown — that hang says nothing about the route.
+const stallRouteCooldownDuration = 15 * time.Minute
+
 // executeWithBrains spawns agy inside a native pseudo-terminal (creack/pty) and binds
 // Unix domain sockets for decoupled streaming to cuan-server.
 // Finish one process before switching brains. Resume the same task and workspace,
@@ -106,6 +115,16 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	}
 	r.mu.Unlock()
 	tried := map[string]bool{}
+	// assignedDone retires the pinned lease for this attempt once the assigned
+	// route is exhausted (capacity refusal, zero-output stall or quota) and
+	// its account opted into failover. failoverOnly then restricts any
+	// continuation lease to accounts the owner allowed as backups, so a
+	// pinned task never silently borrows an arbitrary provider's brain —
+	// production pinned tasks (agent_cuan on @pin5, cooling to Dec 13 with
+	// healthy CommandCode/Dahono brains idle) sat queued for days because
+	// this path never read AllowFailover at all.
+	assignedDone := false
+	failoverOnly := false
 	for len(tried) < 16 && routed.Err() == nil {
 		// Honour the task's assigned brain. Leasing "any healthy brain" made a
 		// task assigned to a CommandCode agent run on an unrelated provider's
@@ -114,11 +133,41 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		var brain *agent.ProviderAccount
 		var release func()
 		var err error
-		if claim.AssignedAccountID != "" {
+		if claim.AssignedAccountID != "" && !assignedDone {
 			home, brain, release, err = agent.LeaseSpecificBrain(claim.OwnerID, claim.AssignedAccountID)
+			if brain == nil {
+				if assigned, gerr := agent.GetProviderAccount(claim.OwnerID, claim.AssignedAccountID); gerr == nil && assigned != nil {
+					if assigned.AllowFailover {
+						// The assigned account itself consented to backup
+						// brains. Retire its route for this attempt and
+						// continue the same saved work below on an allowed
+						// healthy backup — named on the task terminal, never
+						// a silent provider switch.
+						tried[agent.BrainRouteKey(assigned.ID, assigned.ExecutionModelID())] = true
+						assignedDone = true
+						failoverOnly = true
+						r.streamLogLine(routed, att.ID, "system", "The assigned AI brain is at capacity; continuing the same saved work on an allowed backup brain.")
+					} else {
+						// The assigned brain exists but is cooling down, busy
+						// or unhealthy, and its account never opted into
+						// failover. Waiting for it is the owner's routing
+						// policy: silently running another provider's brain
+						// would break the assigned agent's runtime contract.
+						// Report capacity so the attempt completes without
+						// work and the launch queue re-times the resume
+						// against this brain's cooldown. Only a truly
+						// missing account falls through to the healthy pool.
+						return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
+					}
+				}
+			}
 		}
 		if brain == nil {
-			home, brain, release, err = agent.LeaseHealthyBrainForTask(claim.OwnerID, tried, claim.RequiresVision)
+			if failoverOnly {
+				home, brain, release, err = agent.LeaseHealthyBrainForTaskFailover(claim.OwnerID, tried, claim.RequiresVision)
+			} else {
+				home, brain, release, err = agent.LeaseHealthyBrainForTask(claim.OwnerID, tried, claim.RequiresVision)
+			}
 		}
 		if err != nil {
 			return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
@@ -200,7 +249,44 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			}
 			return r.executeBrainTask(routed, brain, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count)
 		}()
-		if runErr != nil || result == nil || result.Status != "QUOTA_LIMITED" || routed.Err() != nil {
+		if runErr != nil || result == nil || routed.Err() != nil {
+			return result, runErr
+		}
+		if result.Status == "STALLED" {
+			// A stall with no work output is a hung route, not a slow task:
+			// bench this route before anything relaunches it. Production
+			// eliminasi attempts att2/att3 each burned 21m of spinner-only
+			// silence and the next attempt leased the identical brain one
+			// second later, because only quota outcomes ever recorded a
+			// cooldown. A stall after real work keeps the immediate resume.
+			if result.SawWorkOutput {
+				return result, runErr
+			}
+			_ = agent.RecordProviderRouteStall(claim.OwnerID, brain.ID, activeModel, stallRouteCooldownDuration)
+			r.streamLogLine(routed, att.ID, "system", "The AI route produced no work output before stopping; cooling it down before the next attempt.")
+			if claim.AssignedAccountID != "" && claim.AssignedAccountID == brain.ID {
+				if brain.AllowFailover {
+					// The pinned account allowed backup brains: retire this
+					// route and continue the same saved work on an allowed
+					// healthy brain in this attempt, exactly like the quota
+					// failover below. The log line above and the route label
+					// of the next lease name the switch; nothing is silent.
+					assignedDone = true
+					failoverOnly = true
+					continue
+				}
+				// Pinned brain without failover consent: honour the
+				// assignment and let the launch queue's backoff re-time the
+				// resume. Never fail a pinned task over to another
+				// provider's brain without that consent.
+				return result, runErr
+			}
+			// Unpinned: the saved work may continue on another healthy route
+			// now, exactly like the quota failover below. The tried set and
+			// the recorded cooldown both keep this route out of the next lease.
+			continue
+		}
+		if result.Status != "QUOTA_LIMITED" {
 			return result, runErr
 		}
 		duration, resetStr, _ := agent.ParseProviderQuotaResetDuration(result.Error)
@@ -220,6 +306,13 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 				return nil, fmt.Errorf("could not retain AI account cooldown")
 			}
 			tried[brain.ID] = true
+		}
+		if claim.AssignedAccountID != "" && claim.AssignedAccountID == brain.ID && brain.AllowFailover {
+			// The pinned route just refused on quota. Retire it for this
+			// attempt so the next lease goes straight to an allowed backup
+			// brain instead of racing the cooldown just recorded.
+			assignedDone = true
+			failoverOnly = true
 		}
 	}
 	if routed.Err() != nil {
@@ -442,6 +535,11 @@ func (r *Runner) executeHarnessInPTY(
 	var quotaHit atomic.Bool
 	var quotaReset string
 	var diagnostics ptyDiagnosticCollector
+	// Harnesses render the submitted prompt into the transcript before the
+	// model answers; the collector must not credit that echo (or startup
+	// chrome) as work output, or a route that hangs before its first token
+	// looks like it worked and is never benched (production 2026-12-12).
+	diagnostics.promptEcho = normalizeEchoText(prompt)
 	var logMu sync.Mutex
 	var pendingLogLines []string
 	// Progress watchdog: the attempt stops when the agent stops producing work,
@@ -454,6 +552,19 @@ func (r *Runner) executeHarnessInPTY(
 	// may keep an attempt alive (see cpuSilenceCeiling).
 	var lastOutputProgress atomic.Int64
 	lastOutputProgress.Store(time.Now().UnixNano())
+	// sawWorkOutput latches only on durable work evidence: a progress
+	// checkpoint filed by the agent (reportSnapshot below). PTY transcript
+	// lines are NOT evidence — harnesses echo the prompt, print session
+	// headers and startup chrome before the model answers, and every one
+	// of those lines looks factual to the collector. Crediting them made
+	// zero-output stalls indistinguishable from mid-task stalls, so hung
+	// routes were never benched and relaunched identically forever
+	// (production 2026-12-12, CommandCode PTY). The collector still drives
+	// the progress watchdog via lastOutputProgress; only the stall
+	// benching signal is checkpoint-gated. (The non-PTY CLI harness keeps
+	// per-line latching: its stdout is the model's own output stream, with
+	// no prompt echo to mistake for work.)
+	var sawWorkOutput atomic.Bool
 	// UnixNano of the newest durable progress checkpoint for this attempt
 	// (0 = none filed yet). Written by the report ticker below, read by the
 	// watchdog; declared here so both goroutines share one atomic.
@@ -486,6 +597,8 @@ func (r *Runner) executeHarnessInPTY(
 		shouldFlush := len(pendingLogLines) >= 32
 		logMu.Unlock()
 		if progressed {
+			// Watchdog progress only — see sawWorkOutput's declaration for
+			// why transcript lines must not latch the benching signal.
 			lastOutputProgress.Store(time.Now().UnixNano())
 			lastProgressActivity()
 		}
@@ -626,6 +739,9 @@ func (r *Runner) executeHarnessInPTY(
 		defer reportMu.Unlock()
 		snap := r.agentReportSnapshot(execCtx, claim)
 		if !snap.progressReportAt.IsZero() {
+			// A filed progress checkpoint is work output even when the
+			// terminal showed nothing creditable for it.
+			sawWorkOutput.Store(true)
 			progressReportAt.Store(snap.progressReportAt.UnixNano())
 		}
 		return snap
@@ -741,6 +857,7 @@ func (r *Runner) executeHarnessInPTY(
 		res.Status = "BLOCKED"
 		res.Error = "Agent reported a blocker; saved findings require review."
 	}
+	res.SawWorkOutput = sawWorkOutput.Load()
 	if waitErr != nil && stalled.Load() {
 		// The agent stopped producing work before the ceiling was reached. Report
 		// the real cause so the retry can continue the saved progress.
@@ -1145,6 +1262,9 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 		lastProgress       atomic.Int64
 		lastOutputProgress atomic.Int64
 		stalled            atomic.Bool
+		// sawWorkOutput latches on the first streamed line; the initial
+		// touchOutputProgress below only arms the clocks and must not set it.
+		sawWorkOutput atomic.Bool
 	)
 	touchProgress := func() {
 		lastProgress.Store(time.Now().UnixNano())
@@ -1300,6 +1420,7 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	for {
 		line, err := reader.ReadString('\n')
 		if line != "" {
+			sawWorkOutput.Store(true)
 			touchOutputProgress()
 			output.WriteString(line)
 			streamLine(line)
@@ -1335,11 +1456,12 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	}
 	if waitErr != nil && stalled.Load() {
 		return &agent.ExecutionResult{
-			Status:   "STALLED",
-			ExitCode: exitCode,
-			Stdout:   stdoutText,
-			Error:    task.ProgressStalledMessage,
-			Duration: time.Since(start),
+			Status:        "STALLED",
+			ExitCode:      exitCode,
+			Stdout:        stdoutText,
+			Error:         task.ProgressStalledMessage,
+			Duration:      time.Since(start),
+			SawWorkOutput: sawWorkOutput.Load(),
 		}, nil
 	}
 	if detail, tripped := guardrail.Tripped(); tripped {
@@ -1383,10 +1505,11 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 		return result, nil
 	}
 	return &agent.ExecutionResult{
-		Status:   status,
-		ExitCode: exitCode,
-		Stdout:   stdoutText,
-		Duration: time.Since(start),
+		Status:        status,
+		ExitCode:      exitCode,
+		Stdout:        stdoutText,
+		Duration:      time.Since(start),
+		SawWorkOutput: sawWorkOutput.Load(),
 	}, nil
 }
 
