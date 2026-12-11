@@ -56,6 +56,22 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 		return false
 	}
 
+	// A historical One-Click Apply may have recorded its merge commit over
+	// the exact source identity a completed verifier was bound to. Restore
+	// that identity from the immutable verification intent before any gate
+	// reads it, so the saved PASS evidence validates again instead of
+	// contradicting itself forever.
+	if s.taskSvc != nil {
+		if restored, rErr := s.taskSvc.ReconcileVerificationIdentity(ctx, detail.ID); rErr == nil && restored {
+			if fresh, fErr := s.taskSvc.GetTaskDetail(ctx, detail.ID); fErr == nil && fresh != nil {
+				detail = fresh
+			}
+			if detail.SourceRoomID != "" {
+				s.publishInbox(detail.SourceRoomID)
+			}
+		}
+	}
+
 	gate = "finalization_artifacts"
 	if ok, err := s.linkFinalizationArtifacts(ctx, detail); err != nil || !ok {
 		return false

@@ -106,7 +106,10 @@ func (s *Server) handleApplyTask(w http.ResponseWriter, r *http.Request) {
 		Status:       &doneStatus,
 		CompleteNote: &note,
 	}
-	if appliedSHA != "" {
+	// Preserve the exact source identity a read-only verifier was bound to;
+	// the merge commit stays recorded in the note (see autoApplyAndDeployTask).
+	verifiesOtherSource, verifiesErr := s.attemptVerifiesAnotherSource(r.Context(), taskDetail)
+	if appliedSHA != "" && !(verifiesErr == nil && verifiesOtherSource) {
 		updateReq.CommitSHA = &appliedSHA
 	}
 	updated, err := s.taskSvc.UpdateTask(r.Context(), taskID, "owner", updateReq)
@@ -427,7 +430,13 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 		Status:       &doneStatus,
 		CompleteNote: &note,
 	}
-	if appliedSHA != "" {
+	// A read-only verifier's bound source identity is immutable: recording
+	// the merge commit over it breaks the native source receipt and strands
+	// the task behind contradicting reviews (production: msg_be911c00...
+	// verified aa9825f2, auto-apply overwrote it with merge commit 19065fa2).
+	// The applied commit stays recorded in the note above.
+	verifiesOtherSource, verifiesErr := s.attemptVerifiesAnotherSource(ctx, taskDetail)
+	if appliedSHA != "" && !(verifiesErr == nil && verifiesOtherSource) {
 		autoUpdateReq.CommitSHA = &appliedSHA
 	}
 	_, _ = s.taskSvc.UpdateTask(ctx, taskID, "system", autoUpdateReq)

@@ -169,18 +169,19 @@ func taskHasNoSourceDelta(d *task.TaskDetailResponse) bool {
 }
 
 // hasAppliedVerifiedSourceReview recognizes when Cuan One-Click Auto-Apply has already
-// squash-merged a verified PR into d.CommitSHA (which legitimately differs from the
-// pre-merge PR head commit recorded on the verifier receipt).
+// squash-merged a verified PR. The merge commit is recorded in the completion
+// note and legitimately differs from the pre-merge PR head commit recorded on
+// the verifier receipt; d.CommitSHA keeps that exact source identity.
 func (s *Server) hasAppliedVerifiedSourceReview(ctx context.Context, d *task.TaskDetailResponse) bool {
 	if d == nil || s.taskSvc == nil || s.projectSvc == nil || d.ProjectID == "" || !releaseObjectID.MatchString(d.CommitSHA) {
 		return false
 	}
 	appliedSHA := extractAppliedCommitSHA(d.CompleteNote)
-	if appliedSHA == "" || appliedSHA != d.CommitSHA {
+	if appliedSHA == "" {
 		return false
 	}
 	p, err := s.projectSvc.Get(ctx, d.ProjectID)
-	if err != nil || p == nil || p.LocalPath == "" || !commitAppliesTask(ctx, p.LocalPath, d.CommitSHA, d.ID) {
+	if err != nil || p == nil || p.LocalPath == "" || !commitAppliesTask(ctx, p.LocalPath, appliedSHA, d.ID) {
 		return false
 	}
 	for _, act := range d.Activities {
