@@ -24,6 +24,38 @@ func LeaseHealthyBrainForTask(owner string, excluded map[string]bool, requiresVi
 	return leaseHealthyBrain(owner, excluded, TryLeaseProviderAccountForTask, requiresVision...)
 }
 
+// specificBrainRouteBlocked reports whether a specifically leased brain must
+// refuse this lease: no credentials, an unhealthy account state, a live
+// account quota window, or a cooldown still running on the route that would
+// execute. LeaseSpecificBrain's contract has always said "healthy", but it
+// checked nothing: a brain pinned to a task was relaunched seconds after its
+// own quota refusal or zero-output stall recorded a cooldown, because the
+// pinned lease path never read the cooldown the healthy pool path honours.
+// Legacy singleton accounts keep the old behaviour — they carry no route
+// cooldowns to honour.
+func specificBrainRouteBlocked(p *ProviderAccount) bool {
+	if p == nil || p.Legacy {
+		return false
+	}
+	if !p.CredentialsPresent || p.State == "login_required" || p.State == "unavailable" || p.State == "setup_incomplete" {
+		return true
+	}
+	now := time.Now()
+	if p.State == "quota_limited" && (p.QuotaRetryAt == nil || now.Before(*p.QuotaRetryAt)) {
+		return true
+	}
+	model := p.ExecutionModelID()
+	if now.Before(p.ModelCooldowns[model]) || now.Before(p.ModelCooldowns[NormalizeModelAlias(model)]) {
+		return true
+	}
+	// An Auto route executes under the empty key; its stall/quota cooldowns
+	// land there and nowhere else.
+	if model == "" && now.Before(p.ModelCooldowns[""]) {
+		return true
+	}
+	return false
+}
+
 // LeaseSpecificBrain leases a specific provider account if it exists and is healthy.
 func LeaseSpecificBrain(owner, accountID string) (string, *ProviderAccount, func(), error) {
 	if owner == "" || accountID == "" {
@@ -33,9 +65,21 @@ func LeaseSpecificBrain(owner, accountID string) (string, *ProviderAccount, func
 	if err != nil || p == nil {
 		return "", nil, nil, err
 	}
+	if specificBrainRouteBlocked(p) {
+		return "", nil, nil, ErrBrainCapacity
+	}
 	release, err := TryLeaseProviderAccountForTask(owner, p.ID)
 	if err != nil {
 		return "", nil, nil, err
+	}
+	// A cooldown recorded by another process between the read above and the
+	// lease must still refuse the lease, mirroring the healthy pool's
+	// post-lease recheck.
+	if current, err := GetProviderAccount(owner, p.ID); err != nil || specificBrainRouteBlocked(current) {
+		release()
+		return "", nil, nil, ErrBrainCapacity
+	} else {
+		p = current
 	}
 	home, err := ProviderAccountHome(owner, p.ID)
 	if err != nil {

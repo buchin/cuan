@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"fmt"
+	"testing"
+	"time"
+
+	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
-	"testing"
-	"time"
 )
 
 func TestInterruptionRecoveryExcludesCancellationAndUnrelatedFailures(t *testing.T) {
@@ -223,6 +225,86 @@ func TestProviderLimitRecoveryRequiresRecordedStoppedFailure(t *testing.T) {
 				t.Fatal("unsafe provider recovery eligibility", scenario, got)
 			}
 		})
+	}
+}
+
+// Repeated silence deaths (watchdog stall after watchdog stall, or a
+// wall-clock timeout into the same hang) must space automatic resumes
+// instead of leasing the hung route again one second later. A single stall
+// and any non-stall latest attempt keep the immediate resume.
+func TestStallResumeBackoffCountsConsecutiveSilenceDeaths(t *testing.T) {
+	base := time.Now().UTC()
+	mk := func(id string, num int, status string, exit int, msg string) *task.TaskAttempt {
+		return &task.TaskAttempt{
+			ID: id, TaskID: "t", AttemptNumber: num, Status: status,
+			ExitCode: &exit, ErrorMessage: msg,
+			CreatedAt: base.Add(time.Duration(num) * time.Minute),
+		}
+	}
+	timeoutMsg := "Execution timed out after adaptive timeout (59m59s)"
+	stall := func(id string, num int) *task.TaskAttempt {
+		return mk(id, num, task.AttemptStatusFailed, 124, task.ProgressStalledMessage)
+	}
+	timeout := func(id string, num int) *task.TaskAttempt {
+		return mk(id, num, task.AttemptStatusFailed, 124, timeoutMsg)
+	}
+	cancelledStall := stall("c2", 2)
+	cancelledStall.CancelRequested = true
+
+	cases := []struct {
+		name string
+		list []*task.TaskAttempt
+		want time.Duration
+	}{
+		{"single stall resumes immediately", []*task.TaskAttempt{stall("a1", 1)}, 0},
+		{"timeout then stall backs off 10m", []*task.TaskAttempt{timeout("a1", 1), stall("a2", 2)}, 10 * time.Minute},
+		{"three silence deaths back off 15m", []*task.TaskAttempt{timeout("a1", 1), stall("a2", 2), stall("a3", 3)}, 15 * time.Minute},
+		{"shuffled attempt order still counts trailing deaths", []*task.TaskAttempt{stall("a3", 3), timeout("a1", 1), stall("a2", 2)}, 15 * time.Minute},
+		{"latest success resets the run", []*task.TaskAttempt{stall("a1", 1), mk("a2", 2, task.AttemptStatusSucceeded, 0, "")}, 0},
+		{"latest ordinary failure resets the run", []*task.TaskAttempt{stall("a1", 1), mk("a2", 2, task.AttemptStatusFailed, 1, "build failed")}, 0},
+		{"owner-cancelled stall earns no backoff", []*task.TaskAttempt{timeout("a1", 1), cancelledStall}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			latest := tc.list[0]
+			for _, a := range tc.list {
+				if a.AttemptNumber > latest.AttemptNumber {
+					latest = a
+				}
+			}
+			d := &task.TaskDetailResponse{Attempts: tc.list, LatestAttempt: latest}
+			if got := stallResumeBackoff(d); got != tc.want {
+				t.Fatalf("stallResumeBackoff=%v, want %v", got, tc.want)
+			}
+		})
+	}
+	if got := stallResumeBackoff(nil); got != 0 {
+		t.Fatalf("nil detail backoff=%v", got)
+	}
+}
+
+// A pinned task waits out its own brain's recorded cooldown even while
+// another brain on the account is healthy: the any-brain earliest-retry
+// would report ready now and relaunch into the cooling route every cycle.
+func TestAssignedBrainRetryAtUsesPinnedBrainCooldown(t *testing.T) {
+	s, _, registered, p, _, _, _ := setupFailoverFixture(t)
+	owner := p.OwnerID
+	d := &task.TaskDetailResponse{Task: task.Task{AssignedAgent: registered.ID}}
+	if _, ok := s.assignedBrainRetryAt(context.Background(), owner, d); ok {
+		t.Fatal("retry reported before any cooldown was recorded")
+	}
+	if err := agent.RecordProviderRouteStall(owner, p.ID, "", 15*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	retryAt, ok := s.assignedBrainRetryAt(context.Background(), owner, d)
+	if !ok {
+		t.Fatal("pinned brain cooldown not reported")
+	}
+	if until := time.Until(retryAt); until < 14*time.Minute || until > 15*time.Minute {
+		t.Fatalf("pinned brain retry in %v, want ~15m", until)
+	}
+	if _, ok := s.assignedBrainRetryAt(context.Background(), owner, &task.TaskDetailResponse{}); ok {
+		t.Fatal("unassigned task reported a pinned brain retry")
 	}
 }
 

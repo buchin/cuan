@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -110,6 +111,106 @@ func boundContinuationRevision(basis, feedback string) string {
 	return parts
 }
 
+// stallLikeAttempt reports whether an attempt ended because the platform
+// stopped it for silence or the wall clock (exit 124 watchdog stall or
+// adaptive timeout) rather than the work failing on its merits. Cancellation
+// never counts: an owner stop must not manufacture backoff for a later resume.
+func stallLikeAttempt(a *task.TaskAttempt) bool {
+	if a == nil || a.CancelRequested || a.CanceledAt != nil || a.ExitCode == nil || *a.ExitCode != 124 {
+		return false
+	}
+	return task.ProgressStalledAttempt(a) ||
+		strings.HasPrefix(a.ErrorMessage, "Execution timed out after adaptive timeout")
+}
+
+// stallResumeBackoff spaces automatic resumes after repeated silence deaths.
+// One stall resumes immediately — a transient hang after real work should
+// not wait. Repeated stalls are a route that keeps hanging: production
+// eliminasi attempts died at 60m (wall clock), then 21m, then 21m (watchdog
+// ceilings) with each resume leasing again one second after the last, so the
+// lane burned hours of spinner silence back to back. The second consecutive
+// silence death waits 10m, the third and later 15m, freeing the lane for
+// queued work between retries. Attempts already on the detail (plus the
+// latest, in case a caller built the detail without it) are ordered newest
+// first by attempt number, then creation time.
+func stallResumeBackoff(d *task.TaskDetailResponse) time.Duration {
+	if d == nil || !stallLikeAttempt(d.LatestAttempt) {
+		return 0
+	}
+	attempts := make([]*task.TaskAttempt, 0, len(d.Attempts)+1)
+	seen := map[string]bool{}
+	for _, a := range d.Attempts {
+		if a == nil {
+			continue
+		}
+		if a.ID != "" {
+			if seen[a.ID] {
+				continue
+			}
+			seen[a.ID] = true
+		}
+		attempts = append(attempts, a)
+	}
+	if d.LatestAttempt.ID == "" || !seen[d.LatestAttempt.ID] {
+		attempts = append(attempts, d.LatestAttempt)
+	}
+	sort.SliceStable(attempts, func(i, j int) bool {
+		if attempts[i].AttemptNumber != attempts[j].AttemptNumber {
+			return attempts[i].AttemptNumber > attempts[j].AttemptNumber
+		}
+		return attempts[i].CreatedAt.After(attempts[j].CreatedAt)
+	})
+	count := 0
+	for _, a := range attempts {
+		if !stallLikeAttempt(a) {
+			break
+		}
+		count++
+	}
+	switch {
+	case count <= 1:
+		return 0
+	case count == 2:
+		return 10 * time.Minute
+	default:
+		return 15 * time.Minute
+	}
+}
+
+// assignedBrainRetryAt resolves the brain this task is pinned to and reports
+// when its route stops cooling down (account quota window or the latest
+// route cooldown, including the Auto key stall/quota records land on). The
+// any-brain EarliestHealthyBrainRetryAt cannot express this: with a second
+// healthy brain on the account it reports ready now, and a pinned task would
+// relaunch into its own cooling brain every cycle.
+func (s *Server) assignedBrainRetryAt(ctx context.Context, owner string, d *task.TaskDetailResponse) (time.Time, bool) {
+	if s == nil || d == nil || owner == "" || d.AssignedAgent == "" || s.agentRepo == nil {
+		return time.Time{}, false
+	}
+	a, err := s.agentRepo.GetAgentByID(ctx, d.AssignedAgent)
+	if err != nil || a == nil {
+		return time.Time{}, false
+	}
+	acc, _ := agent.ProviderAccountForConnection(owner, a.ID, a.ConnectionID)
+	if acc == nil {
+		return time.Time{}, false
+	}
+	now := time.Now().UTC()
+	var retryAt time.Time
+	consider := func(until time.Time) {
+		if until.After(now) && (retryAt.IsZero() || until.After(retryAt)) {
+			retryAt = until
+		}
+	}
+	if acc.State == "quota_limited" && acc.QuotaRetryAt != nil {
+		consider(*acc.QuotaRetryAt)
+	}
+	for _, key := range []string{acc.ModelID, agent.NormalizeModelAlias(acc.ModelID), ""} {
+		consider(acc.ModelCooldowns[key])
+	}
+	return retryAt, !retryAt.IsZero()
+}
+
 func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t *task.TaskDetailResponse, launchID, sourceRequestID, revision string, deadline ...time.Time) string {
 	// System-generated phase turns are execution context, never fresh consent.
 	// All continuation paths (capacity, interruption, inspection and review) must
@@ -130,10 +231,29 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 	}
 	now := time.Now().UTC()
 	availableAt := now
-	if t != nil && quotaStoppedAttempt(t.LatestAttempt) && !isTypedSystemLaunchRevision(revision) {
-		needsVision := s.taskRequiresVision(ctx, q.OwnerID, t, "", revision)
-		if earliest, healthy := agent.EarliestHealthyBrainRetryAt(q.OwnerID, needsVision); !healthy && earliest.After(now) {
-			availableAt = earlierTime(earliest, now.Add(15*time.Minute))
+	if t != nil && !isTypedSystemLaunchRevision(revision) {
+		if quotaStoppedAttempt(t.LatestAttempt) {
+			needsVision := s.taskRequiresVision(ctx, q.OwnerID, t, "", revision)
+			if earliest, healthy := agent.EarliestHealthyBrainRetryAt(q.OwnerID, needsVision); !healthy && earliest.After(now) {
+				availableAt = earlierTime(earliest, now.Add(15*time.Minute))
+			}
+		}
+		// Repeated silence deaths back off instead of relaunching the same
+		// route the second it stalls again (see stallResumeBackoff).
+		if delay := stallResumeBackoff(t); delay > 0 {
+			if at := now.Add(delay); at.After(availableAt) {
+				availableAt = at
+			}
+		}
+		// A pinned task whose brain recorded a quota/stall cooldown waits
+		// for that brain's own window (capped like the quota delay above),
+		// even when another brain on the account is already healthy.
+		if quotaStoppedAttempt(t.LatestAttempt) || task.ProgressStalledAttempt(t.LatestAttempt) {
+			if retryAt, ok := s.assignedBrainRetryAt(ctx, q.OwnerID, t); ok {
+				if at := earlierTime(retryAt, now.Add(15*time.Minute)); at.After(availableAt) {
+					availableAt = at
+				}
+			}
 		}
 	}
 	expires := availableAt.Add(24 * time.Hour)

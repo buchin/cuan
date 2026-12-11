@@ -87,6 +87,15 @@ func cpuSilenceCeiling(idle time.Duration) time.Duration {
 	return 3 * idle
 }
 
+// stallRouteCooldownDuration benches a route after a zero-output stall: the
+// attempt burned a full silence ceiling (21m at the default idle budget)
+// without the provider producing one line of work, so relaunching the same
+// route seconds later only buys the same hang. Fifteen minutes matches the
+// launch queue's existing cap on capacity delays and frees the lane for
+// other queued work in the meantime. A stall after real output records no
+// cooldown — that hang says nothing about the route.
+const stallRouteCooldownDuration = 15 * time.Minute
+
 // executeWithBrains spawns agy inside a native pseudo-terminal (creack/pty) and binds
 // Unix domain sockets for decoupled streaming to cuan-server.
 // Finish one process before switching brains. Resume the same task and workspace,
@@ -116,6 +125,19 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		var err error
 		if claim.AssignedAccountID != "" {
 			home, brain, release, err = agent.LeaseSpecificBrain(claim.OwnerID, claim.AssignedAccountID)
+			if brain == nil {
+				if _, gerr := agent.GetProviderAccount(claim.OwnerID, claim.AssignedAccountID); gerr == nil {
+					// The assigned brain exists but is cooling down, busy or
+					// unhealthy. Waiting for it is the owner's routing policy:
+					// silently running another provider's brain would break
+					// the assigned agent's runtime contract (and its
+					// AllowFailover choice). Report capacity so the attempt
+					// completes without work and the launch queue re-times
+					// the resume against this brain's cooldown. Only a truly
+					// missing account falls through to the healthy pool.
+					return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
+				}
+			}
 		}
 		if brain == nil {
 			home, brain, release, err = agent.LeaseHealthyBrainForTask(claim.OwnerID, tried, claim.RequiresVision)
@@ -200,7 +222,33 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			}
 			return r.executeBrainTask(routed, brain, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count)
 		}()
-		if runErr != nil || result == nil || result.Status != "QUOTA_LIMITED" || routed.Err() != nil {
+		if runErr != nil || result == nil || routed.Err() != nil {
+			return result, runErr
+		}
+		if result.Status == "STALLED" {
+			// A stall with no work output is a hung route, not a slow task:
+			// bench this route before anything relaunches it. Production
+			// eliminasi attempts att2/att3 each burned 21m of spinner-only
+			// silence and the next attempt leased the identical brain one
+			// second later, because only quota outcomes ever recorded a
+			// cooldown. A stall after real work keeps the immediate resume.
+			if result.SawWorkOutput {
+				return result, runErr
+			}
+			_ = agent.RecordProviderRouteStall(claim.OwnerID, brain.ID, activeModel, stallRouteCooldownDuration)
+			r.streamLogLine(routed, att.ID, "system", "The AI route produced no work output before stopping; cooling it down before the next attempt.")
+			if claim.AssignedAccountID != "" && claim.AssignedAccountID == brain.ID {
+				// Pinned brain: honour the assignment and let the launch
+				// queue's backoff re-time the resume. Never fail a pinned
+				// task over to another provider's brain in silence.
+				return result, runErr
+			}
+			// Unpinned: the saved work may continue on another healthy route
+			// now, exactly like the quota failover below. The tried set and
+			// the recorded cooldown both keep this route out of the next lease.
+			continue
+		}
+		if result.Status != "QUOTA_LIMITED" {
 			return result, runErr
 		}
 		duration, resetStr, _ := agent.ParseProviderQuotaResetDuration(result.Error)
@@ -454,6 +502,11 @@ func (r *Runner) executeHarnessInPTY(
 	// may keep an attempt alive (see cpuSilenceCeiling).
 	var lastOutputProgress atomic.Int64
 	lastOutputProgress.Store(time.Now().UnixNano())
+	// sawWorkOutput latches the first time the collector credits real work
+	// output (or the agent files a progress checkpoint). Spinner redraws
+	// never set it, so a stall result can tell a provider that hung before
+	// doing any work from an agent that got stuck mid-task.
+	var sawWorkOutput atomic.Bool
 	// UnixNano of the newest durable progress checkpoint for this attempt
 	// (0 = none filed yet). Written by the report ticker below, read by the
 	// watchdog; declared here so both goroutines share one atomic.
@@ -486,6 +539,7 @@ func (r *Runner) executeHarnessInPTY(
 		shouldFlush := len(pendingLogLines) >= 32
 		logMu.Unlock()
 		if progressed {
+			sawWorkOutput.Store(true)
 			lastOutputProgress.Store(time.Now().UnixNano())
 			lastProgressActivity()
 		}
@@ -626,6 +680,9 @@ func (r *Runner) executeHarnessInPTY(
 		defer reportMu.Unlock()
 		snap := r.agentReportSnapshot(execCtx, claim)
 		if !snap.progressReportAt.IsZero() {
+			// A filed progress checkpoint is work output even when the
+			// terminal showed nothing creditable for it.
+			sawWorkOutput.Store(true)
 			progressReportAt.Store(snap.progressReportAt.UnixNano())
 		}
 		return snap
@@ -741,6 +798,7 @@ func (r *Runner) executeHarnessInPTY(
 		res.Status = "BLOCKED"
 		res.Error = "Agent reported a blocker; saved findings require review."
 	}
+	res.SawWorkOutput = sawWorkOutput.Load()
 	if waitErr != nil && stalled.Load() {
 		// The agent stopped producing work before the ceiling was reached. Report
 		// the real cause so the retry can continue the saved progress.
@@ -1145,6 +1203,9 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 		lastProgress       atomic.Int64
 		lastOutputProgress atomic.Int64
 		stalled            atomic.Bool
+		// sawWorkOutput latches on the first streamed line; the initial
+		// touchOutputProgress below only arms the clocks and must not set it.
+		sawWorkOutput atomic.Bool
 	)
 	touchProgress := func() {
 		lastProgress.Store(time.Now().UnixNano())
@@ -1300,6 +1361,7 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	for {
 		line, err := reader.ReadString('\n')
 		if line != "" {
+			sawWorkOutput.Store(true)
 			touchOutputProgress()
 			output.WriteString(line)
 			streamLine(line)
@@ -1335,11 +1397,12 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	}
 	if waitErr != nil && stalled.Load() {
 		return &agent.ExecutionResult{
-			Status:   "STALLED",
-			ExitCode: exitCode,
-			Stdout:   stdoutText,
-			Error:    task.ProgressStalledMessage,
-			Duration: time.Since(start),
+			Status:        "STALLED",
+			ExitCode:      exitCode,
+			Stdout:        stdoutText,
+			Error:         task.ProgressStalledMessage,
+			Duration:      time.Since(start),
+			SawWorkOutput: sawWorkOutput.Load(),
 		}, nil
 	}
 	if detail, tripped := guardrail.Tripped(); tripped {
@@ -1383,10 +1446,11 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 		return result, nil
 	}
 	return &agent.ExecutionResult{
-		Status:   status,
-		ExitCode: exitCode,
-		Stdout:   stdoutText,
-		Duration: time.Since(start),
+		Status:        status,
+		ExitCode:      exitCode,
+		Stdout:        stdoutText,
+		Duration:      time.Since(start),
+		SawWorkOutput: sawWorkOutput.Load(),
 	}, nil
 }
 
