@@ -28,6 +28,39 @@ func TestSpinnerAnimationIsNotProgress(t *testing.T) {
 	}
 }
 
+// An AGY attempt redraws an arbitrary progress sentence (here its session
+// title) with a rotating braille spinner instead of a known status label.
+// Production attempt att_f1efb56098e548d477fde4b5ed3f444b emitted only such
+// frames for over an hour: each one refreshed the idle watchdog and extended
+// the execution deadline through heartbeat activity, parking the lane while
+// no work happened. Braille-bearing fragments are animation, never progress,
+// on both the newline path and the bounded fragment path.
+func TestAGYTitleRedrawFramesAreNotProgress(t *testing.T) {
+	var c ptyDiagnosticCollector
+	for _, frame := range []string{
+		"\r⠋ Goal-driven loop delega⠙⬝⬝⬝⬝⬝⬝⬝⬝ ⠏ Goariveega⠏⬝⬝⬝⬝⬝",
+		"\r\x1b[1A⠙ Gn loop delega⠙■■⬝⬝⬝⬝⬝⬝⬝⬝⠹⬝⬝⬝⬝⬝⬝⬝⬝ ⠹ Gl-drdlega⠹⬝⬝",
+		"\r\x1b[38;2;255;255;255m⠹ Goal-dvloo⬝⬝⬝⬝⬝⬝⬝⬝⠸⠸⬝⬝⬝⬝⬝⬝⬝⬝",
+	} {
+		c.Feed([]byte(frame))
+		if c.Progressed() {
+			t.Fatalf("AGY title redraw frame reported as progress: %q", frame)
+		}
+	}
+
+	// The same repaint stream without newlines falls into the fragment path
+	// once it outgrows the pending cap; fragments must classify identically.
+	var fragmented ptyDiagnosticCollector
+	blob := strings.Repeat("\x1b[1A⠙ Goal-driven loop delega⠙⬝⬝⬝⬝⬝⬝⬝⬝ ⠹ Goal-dvloo⬝⬝⬝ ", 300)
+	if len(blob) <= maxPTYDiagnosticFragment {
+		t.Fatalf("fixture blob %d bytes must exceed fragment cap %d", len(blob), maxPTYDiagnosticFragment)
+	}
+	fragmented.Feed([]byte(blob))
+	if fragmented.Progressed() {
+		t.Fatal("fragment-path AGY redraw reported as progress")
+	}
+}
+
 // Real work output must refresh the watchdog, otherwise a productive agent
 // would be stopped as if it were stuck.
 func TestRealOutputCountsAsProgress(t *testing.T) {
@@ -78,5 +111,49 @@ func TestProgressIdleTimeoutIsShorterThanCeiling(t *testing.T) {
 	}
 	if idle > 20*time.Minute {
 		t.Fatalf("idle timeout %v is too long to free a stuck lane promptly", idle)
+	}
+}
+
+// The watchdog CPU branch used to credit any tick increase (>0 per 15s
+// sample). A hung agent whose provider helper retries on a timer accumulates
+// single ticks forever, so the stall clock never fired: production showed a
+// verification attempt silent for 26 minutes. Credit now requires the same
+// meaningful delta the project verifier watchdog uses, with uncredited ticks
+// carried over so slow-but-real CPU work still earns credit.
+func TestChildCPUCreditRequiresMeaningfulDelta(t *testing.T) {
+	cases := []struct {
+		name       string
+		prev, cur  uint64
+		count      int
+		wantCredit bool
+		wantNext   uint64
+	}{
+		{"single tick retry churn", 100, 101, 1, false, 100},
+		{"below threshold", 100, 109, 1, false, 100},
+		{"at threshold", 100, 110, 1, true, 110},
+		{"above threshold", 100, 250, 1, true, 250},
+		{"first window build", 0, 10, 1, true, 10},
+		{"tree churned", 100, 50, 1, false, 50},
+		{"no descendants", 100, 0, 0, false, 100},
+	}
+	for _, tc := range cases {
+		credit, next := childCPUCredit(tc.prev, tc.cur, tc.count)
+		if credit != tc.wantCredit || next != tc.wantNext {
+			t.Fatalf("%s: childCPUCredit(%d, %d, %d) = (%v, %d), want (%v, %d)",
+				tc.name, tc.prev, tc.cur, tc.count, credit, next, tc.wantCredit, tc.wantNext)
+		}
+	}
+
+	// Uncredited ticks accumulate across samples until they earn credit.
+	_, next := childCPUCredit(100, 105, 1)
+	credit, next := childCPUCredit(next, 112, 1)
+	if !credit || next != 112 {
+		t.Fatalf("accumulated ticks did not earn credit: (%v, %d)", credit, next)
+	}
+	// After churn re-baselines, the new tree earns credit on its own delta.
+	_, next = childCPUCredit(112, 40, 1)
+	credit, next = childCPUCredit(next, 51, 1)
+	if !credit || next != 51 {
+		t.Fatalf("churned tree did not earn credit on its own delta: (%v, %d)", credit, next)
 	}
 }
