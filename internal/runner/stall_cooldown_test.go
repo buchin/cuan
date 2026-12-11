@@ -212,3 +212,117 @@ func TestExecuteWithBrainsAssignedStallCoolsRouteAndRefusesRelaunch(t *testing.T
 		t.Fatalf("cooling route was invoked again: %d invocations", got)
 	}
 }
+
+func patchStallBrainMeta(t *testing.T, p *agent.ProviderAccount, patch map[string]any) {
+	t.Helper()
+	metaPath := filepath.Join(agent.ConfigHome(), ".local", "share", "cuan", "accounts", p.ID, "account.json")
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta map[string]any
+	if err := json.Unmarshal(raw, &meta); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range patch {
+		meta[k] = v
+	}
+	raw, _ = json.Marshal(meta)
+	if err := os.WriteFile(metaPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Production 2026-12-11: agent_cuan tasks pinned to @pin5 sat queued until
+// its Dec 13 cooldown reset while healthy brains idled, because the pinned
+// lease path never read AllowFailover. When the assigned account opted into
+// failover and its route is cooling, the same attempt must continue on an
+// allowed backup brain — the cooling route itself is never invoked.
+func TestExecuteWithBrainsAssignedCoolingFailsOverToAllowedBackup(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "2s")
+	assigned := writeStallBrain(t, "owner")
+	patchStallBrainMeta(t, assigned, map[string]any{"allow_failover": true})
+	backup := writeStallBrain(t, "owner")
+	patchStallBrainMeta(t, backup, map[string]any{"allow_failover": true})
+	if err := agent.RecordProviderRouteStall("owner", assigned.ID, "", 15*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+
+	work := t.TempDir()
+	bin := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"echo run >> '" + work + "/invocations'\n" +
+		"case \"$*\" in *'Continue the SAME approved task'*) echo resumed >> '" + work + "/progress';; *) exit 9;; esac\n" +
+		"exit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	server := stallLogSink(t)
+	adapter, _ := agent.NewAGYAdapter(filepath.Join(bin, "agy"))
+	r := NewRunner(&config.Config{RunnerID: "test", RunnerServerURL: server.URL}, adapter, server.Client())
+
+	claim := ClaimTaskResponse{OwnerID: "owner", AssignedAccountID: assigned.ID, Task: &task.Task{ID: "assigned-cooling-task"}, Attempt: &task.TaskAttempt{ID: "assigned-cooling-attempt"}}
+	var count int64
+	result, err := r.executeWithBrains(context.Background(), claim, claim.Task, claim.Attempt, "original approved scope", work, map[string]string{}, 60*time.Second, &count)
+	if err != nil || result == nil || result.Status != "SUCCESS" {
+		t.Fatalf("assigned cooling failover failed: %+v %v", result, err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(work, "invocations"))
+	if got := len(strings.Split(strings.TrimSpace(string(raw)), "\n")); got != 1 {
+		t.Fatalf("expected only the backup invocation, got %d", got)
+	}
+	raw, _ = os.ReadFile(filepath.Join(work, "progress"))
+	if string(raw) != "resumed\n" {
+		t.Fatalf("backup did not receive the saved-work continuation prompt: %q", string(raw))
+	}
+}
+
+// The stall mirror: a pinned route that hangs with no output benches itself,
+// and when its account allowed failover the same saved work continues on an
+// allowed backup in the same attempt instead of parking until the assigned
+// brain's window expires (eliminasi att2/att3/att4 each burned the full
+// silence ceiling and relaunched into the identical route).
+func TestExecuteWithBrainsAssignedStallFailsOverToAllowedBackup(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "2s")
+	assigned := writeStallBrain(t, "owner")
+	patchStallBrainMeta(t, assigned, map[string]any{"allow_failover": true})
+	backup := writeStallBrain(t, "owner")
+	patchStallBrainMeta(t, backup, map[string]any{"allow_failover": true})
+
+	work := t.TempDir()
+	bin := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"n=$(cat '" + work + "/count' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '" + work + "/count'\n" +
+		"if [ \"$n\" = \"1\" ]; then\n" +
+		"  echo kept > '" + work + "/progress'\n" +
+		"  " + stallFramesScript() +
+		"  sleep 30\n" +
+		"fi\n" +
+		"case \"$*\" in *'Continue the SAME approved task'*) echo resumed >> '" + work + "/progress';; *) exit 9;; esac\n" +
+		"exit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	server := stallLogSink(t)
+	adapter, _ := agent.NewAGYAdapter(filepath.Join(bin, "agy"))
+	r := NewRunner(&config.Config{RunnerID: "test", RunnerServerURL: server.URL}, adapter, server.Client())
+
+	claim := ClaimTaskResponse{OwnerID: "owner", AssignedAccountID: assigned.ID, Task: &task.Task{ID: "assigned-stall-failover-task"}, Attempt: &task.TaskAttempt{ID: "assigned-stall-failover-attempt"}}
+	var count int64
+	result, err := r.executeWithBrains(context.Background(), claim, claim.Task, claim.Attempt, "original approved scope", work, map[string]string{}, 60*time.Second, &count)
+	if err != nil || result == nil || result.Status != "SUCCESS" {
+		t.Fatalf("assigned stall failover failed: %+v %v", result, err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(work, "progress"))
+	if string(raw) != "kept\nresumed\n" {
+		t.Fatalf("saved work lost across failover: %q", string(raw))
+	}
+	saved, _ := agent.GetProviderAccount("owner", assigned.ID)
+	if !time.Now().Before(saved.ModelCooldowns[""]) {
+		t.Fatalf("hung assigned route was not cooled down: %+v", saved.ModelCooldowns)
+	}
+}

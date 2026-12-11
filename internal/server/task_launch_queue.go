@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"sort"
@@ -177,6 +178,37 @@ func stallResumeBackoff(d *task.TaskDetailResponse) time.Duration {
 	}
 }
 
+// assignedBrainAccount resolves the provider account bound to an agent.
+// The account-side AgentID binding is authoritative in production: the
+// agents table has no connection_id column and the SQL repository derives
+// ConnectionID only from a legacy conn_ ModelID encoding, so the exact
+// connection match silently misses for agents like agent_cuan (memory-store
+// fixtures always carry the derived connection and masked this). Fall back
+// to the unique account bound to this agent; ambiguity fails closed.
+func assignedBrainAccount(owner string, a *db.Agent) *agent.ProviderAccount {
+	if a == nil {
+		return nil
+	}
+	if acc, err := agent.ProviderAccountForConnection(owner, a.ID, a.ConnectionID); err == nil && acc != nil {
+		return acc
+	}
+	profiles, err := agent.ListProviderAccounts(owner)
+	if err != nil {
+		return nil
+	}
+	var found *agent.ProviderAccount
+	for _, acc := range profiles {
+		if acc == nil || acc.Legacy || acc.AgentID != a.ID {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = acc
+	}
+	return found
+}
+
 // assignedBrainRetryAt resolves the brain this task is pinned to and reports
 // when its route stops cooling down (account quota window or the latest
 // route cooldown, including the Auto key stall/quota records land on). The
@@ -191,7 +223,15 @@ func (s *Server) assignedBrainRetryAt(ctx context.Context, owner string, d *task
 	if err != nil || a == nil {
 		return time.Time{}, false
 	}
-	acc, _ := agent.ProviderAccountForConnection(owner, a.ID, a.ConnectionID)
+	// The public @cuan identity is a pool facade, not a pin (see
+	// assignedAccountForClaim): its bound account cooling down must not
+	// park launches when other pool brains can serve the task. Pool timing
+	// (EarliestHealthyBrainRetryAt, vision-aware at the call sites) governs
+	// facade relaunches instead. Dedicated agents keep the pinned wait.
+	if isPublicCuanIdentity(a) {
+		return time.Time{}, false
+	}
+	acc := assignedBrainAccount(owner, a)
 	if acc == nil {
 		return time.Time{}, false
 	}
@@ -208,7 +248,21 @@ func (s *Server) assignedBrainRetryAt(ctx context.Context, owner string, d *task
 	for _, key := range []string{acc.ModelID, agent.NormalizeModelAlias(acc.ModelID), ""} {
 		consider(acc.ModelCooldowns[key])
 	}
-	return retryAt, !retryAt.IsZero()
+	if retryAt.IsZero() {
+		return retryAt, false
+	}
+	// An assigned account that opted into failover (AllowFailover) does not
+	// need its own window waited out when an allowed healthy backup brain can
+	// continue the same saved work in the runner. Without this shortcut the
+	// pinned cap parked every relaunch for 15m cycles until a multi-day
+	// quota reset (production @pin5 cooling to Dec 13 beside healthy
+	// CommandCode/Dahono brains), even though the runner's failover lease
+	// could start immediately. Accounts without failover consent keep the
+	// wait above unchanged.
+	if acc.AllowFailover && agent.HasHealthyFailoverBrain(owner, acc.ID) {
+		return time.Time{}, false
+	}
+	return retryAt, true
 }
 
 func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t *task.TaskDetailResponse, launchID, sourceRequestID, revision string, deadline ...time.Time) string {
@@ -381,11 +435,13 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	// The response describes admission, not the execution's current state.
 	// Another dispatcher may have reserved this exact request while the
 	// response was in flight. Its durable attempt wins over a late error.
+	var detail *task.TaskDetailResponse
 	if state != "started" {
-		detail, err := s.taskSvc.GetTaskDetail(save, job.TaskID)
+		fetched, err := s.taskSvc.GetTaskDetail(save, job.TaskID)
 		if err != nil {
 			return "The saved execution is being reconciled. No replacement was started." + link
 		}
+		detail = fetched
 		owned, err := s.launchOwnsLatestAttempt(save, &job, detail)
 		if err != nil {
 			return "The saved execution is being reconciled. No replacement was started." + link
@@ -405,10 +461,31 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	nextAvailable := time.Now().UTC().Add(30 * time.Second)
 	if state == "queued" && job.OwnerID != "" && (strings.Contains(strings.ToLower(reason), "capacity") || strings.Contains(strings.ToLower(reason), "usage limit") || strings.Contains(strings.ToLower(reason), "all allowed")) {
 		now := time.Now().UTC()
-		if earliest, healthy := agent.EarliestHealthyBrainRetryAt(job.OwnerID); !healthy && earliest.After(now) {
+		// Pool timing must answer the question admission actually asked: a
+		// vision-requiring task refused for lack of a vision brain must not
+		// relaunch in 30s just because a text brain is healthy — that spin
+		// (checks=81–161 in production) burned dispatcher cycles until the
+		// vision window or the 15m cap moved it. Pass the same vision need
+		// admission used, for facade (@cuan) tasks this is the timing that
+		// governs now that their bound account no longer pins the wait.
+		needsVision := detail != nil && s.taskRequiresVision(save, job.OwnerID, detail, "", job.Revision)
+		if earliest, healthy := agent.EarliestHealthyBrainRetryAt(job.OwnerID, needsVision); !healthy && earliest.After(now) {
 			nextAvailable = earlierTime(earliest, now.Add(15*time.Minute))
 			if nextAvailable.Before(now.Add(time.Minute)) {
 				nextAvailable = now.Add(time.Minute)
+			}
+		}
+		// A task pinned to one brain (failover off) can never use another
+		// healthy brain, so the any-brain result above must not shorten its
+		// wait. Production launches pinned to a cooling brain requeued every
+		// 30s indefinitely while other brains sat healthy (CV, Media and
+		// eliminasi tasks, 2026-12-11). Wait out the assigned brain's own
+		// window, capped like launch creation in startAuthorizedLaunch.
+		if detail != nil {
+			if retryAt, ok := s.assignedBrainRetryAt(save, job.OwnerID, detail); ok {
+				if at := earlierTime(retryAt, now.Add(15*time.Minute)); at.After(nextAvailable) {
+					nextAvailable = at
+				}
 			}
 		}
 	}
@@ -466,6 +543,42 @@ func queuedLaunchPreparationStop(code string) (state, reason string, ok bool) {
 		return "stopped", task.InspectionSnapshotPreparationError, true
 	}
 	return "", "", false
+}
+
+// completedEquivalentTaskID finds a done task in the same conversation and
+// project with the same title that completed after detail was queued. Title
+// equality is deliberately narrow: it is the identity the coordinator itself
+// reused when it re-delegated the same ask ("daftarkan ulang"), and the
+// completion-after-queued ordering keeps a legitimately re-asked task (created
+// after the twin finished) eligible to run again.
+func (s *Server) completedEquivalentTaskID(ctx context.Context, detail *task.TaskDetailResponse) (string, bool) {
+	if s == nil || s.taskSvc == nil || detail == nil || detail.SourceRoomID == "" {
+		return "", false
+	}
+	title := strings.TrimSpace(detail.Title)
+	if title == "" {
+		return "", false
+	}
+	twins, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusDone, SourceRoomID: detail.SourceRoomID})
+	if err != nil {
+		return "", false
+	}
+	for _, twin := range twins {
+		if twin == nil || twin.ID == detail.ID {
+			continue
+		}
+		if twin.ProjectID != detail.ProjectID {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(twin.Title), title) {
+			continue
+		}
+		if !twin.UpdatedAt.After(detail.CreatedAt) {
+			continue
+		}
+		return twin.ID, true
+	}
+	return "", false
 }
 
 func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch, background bool) string {
@@ -538,6 +651,27 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 	}
 	if liveInspection != nil && (detail.LatestAttempt == nil || detail.LatestAttempt.ID != liveInspection.PredecessorAttemptID() || !s.liveInspectionMatchesRelease(ctx, detail, liveInspection)) {
 		return finish("stopped", staleInspectionLaunchReason)
+	}
+	// A queued duplicate must not burn another run when its equivalent work
+	// already completed in the same conversation. Production: the CV link
+	// verification was delegated twice in one room (the re-delegation
+	// completed and verified), while the first copy stayed queued and would
+	// re-verify, re-report and consume a lane slot the moment capacity
+	// returned. Completion of the twin is the evidence; this copy is closed
+	// as done pointing at it instead of executing again. Typed launches
+	// (verification/inspection/native release) and non-queued tasks are
+	// never deduped here — their lifecycle has its own gates.
+	if verification == nil && liveInspection == nil && nativeRelease == nil && detail.Status == task.TaskStatusQueued {
+		if twinID, ok := s.completedEquivalentTaskID(ctx, detail); ok {
+			summary := "Equivalent work already completed and verified in this conversation; this queued duplicate was not rerun."
+			note := fmt.Sprintf("Closed without execution: task %s (same title, same conversation, same project) completed after this task was queued, so rerunning would only repeat verified work and consume the lane. Original result stands; see that task for evidence.", twinID)
+			done := task.TaskStatusDone
+			_, uerr := s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &done, Summary: &summary, CompleteNote: &note})
+			if uerr == nil {
+				return finish("stopped", "Equivalent work already completed and verified; this queued duplicate was not rerun.")
+			}
+			log.Printf("[TaskLaunch] duplicate close failed task=%s twin=%s err=%v", detail.ID, twinID, uerr)
+		}
 	}
 	if nativeRelease != nil {
 		if detail.LatestAttempt == nil || detail.LatestAttempt.ID != nativeRelease.PredecessorAttemptID() || task.ValidateNativeReleaseSource(ctx, s.taskSvc.Store(), &detail.Task, nativeRelease) != nil {
@@ -915,6 +1049,12 @@ func (s *Server) publishTaskLaunchOutcome(ctx context.Context, job task.TaskLaun
 
 	if state == "stopped" {
 		errLower := strings.ToLower(job.SafeError)
+		// A deduped duplicate closes as done; the completion delivery posts
+		// the real outcome. Publishing the launch stop too would tell the
+		// room the work "could not start" right before it says "done".
+		if strings.Contains(errLower, "already completed and verified") {
+			return
+		}
 		if errLower == "" ||
 			strings.Contains(errLower, "orphan launch") ||
 			strings.Contains(errLower, "reconciled") ||

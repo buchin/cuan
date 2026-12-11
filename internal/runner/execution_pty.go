@@ -115,6 +115,16 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	}
 	r.mu.Unlock()
 	tried := map[string]bool{}
+	// assignedDone retires the pinned lease for this attempt once the assigned
+	// route is exhausted (capacity refusal, zero-output stall or quota) and
+	// its account opted into failover. failoverOnly then restricts any
+	// continuation lease to accounts the owner allowed as backups, so a
+	// pinned task never silently borrows an arbitrary provider's brain —
+	// production pinned tasks (agent_cuan on @pin5, cooling to Dec 13 with
+	// healthy CommandCode/Dahono brains idle) sat queued for days because
+	// this path never read AllowFailover at all.
+	assignedDone := false
+	failoverOnly := false
 	for len(tried) < 16 && routed.Err() == nil {
 		// Honour the task's assigned brain. Leasing "any healthy brain" made a
 		// task assigned to a CommandCode agent run on an unrelated provider's
@@ -123,24 +133,41 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		var brain *agent.ProviderAccount
 		var release func()
 		var err error
-		if claim.AssignedAccountID != "" {
+		if claim.AssignedAccountID != "" && !assignedDone {
 			home, brain, release, err = agent.LeaseSpecificBrain(claim.OwnerID, claim.AssignedAccountID)
 			if brain == nil {
-				if _, gerr := agent.GetProviderAccount(claim.OwnerID, claim.AssignedAccountID); gerr == nil {
-					// The assigned brain exists but is cooling down, busy or
-					// unhealthy. Waiting for it is the owner's routing policy:
-					// silently running another provider's brain would break
-					// the assigned agent's runtime contract (and its
-					// AllowFailover choice). Report capacity so the attempt
-					// completes without work and the launch queue re-times
-					// the resume against this brain's cooldown. Only a truly
-					// missing account falls through to the healthy pool.
-					return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
+				if assigned, gerr := agent.GetProviderAccount(claim.OwnerID, claim.AssignedAccountID); gerr == nil && assigned != nil {
+					if assigned.AllowFailover {
+						// The assigned account itself consented to backup
+						// brains. Retire its route for this attempt and
+						// continue the same saved work below on an allowed
+						// healthy backup — named on the task terminal, never
+						// a silent provider switch.
+						tried[agent.BrainRouteKey(assigned.ID, assigned.ExecutionModelID())] = true
+						assignedDone = true
+						failoverOnly = true
+						r.streamLogLine(routed, att.ID, "system", "The assigned AI brain is at capacity; continuing the same saved work on an allowed backup brain.")
+					} else {
+						// The assigned brain exists but is cooling down, busy
+						// or unhealthy, and its account never opted into
+						// failover. Waiting for it is the owner's routing
+						// policy: silently running another provider's brain
+						// would break the assigned agent's runtime contract.
+						// Report capacity so the attempt completes without
+						// work and the launch queue re-times the resume
+						// against this brain's cooldown. Only a truly
+						// missing account falls through to the healthy pool.
+						return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
+					}
 				}
 			}
 		}
 		if brain == nil {
-			home, brain, release, err = agent.LeaseHealthyBrainForTask(claim.OwnerID, tried, claim.RequiresVision)
+			if failoverOnly {
+				home, brain, release, err = agent.LeaseHealthyBrainForTaskFailover(claim.OwnerID, tried, claim.RequiresVision)
+			} else {
+				home, brain, release, err = agent.LeaseHealthyBrainForTask(claim.OwnerID, tried, claim.RequiresVision)
+			}
 		}
 		if err != nil {
 			return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
@@ -238,9 +265,20 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			_ = agent.RecordProviderRouteStall(claim.OwnerID, brain.ID, activeModel, stallRouteCooldownDuration)
 			r.streamLogLine(routed, att.ID, "system", "The AI route produced no work output before stopping; cooling it down before the next attempt.")
 			if claim.AssignedAccountID != "" && claim.AssignedAccountID == brain.ID {
-				// Pinned brain: honour the assignment and let the launch
-				// queue's backoff re-time the resume. Never fail a pinned
-				// task over to another provider's brain in silence.
+				if brain.AllowFailover {
+					// The pinned account allowed backup brains: retire this
+					// route and continue the same saved work on an allowed
+					// healthy brain in this attempt, exactly like the quota
+					// failover below. The log line above and the route label
+					// of the next lease name the switch; nothing is silent.
+					assignedDone = true
+					failoverOnly = true
+					continue
+				}
+				// Pinned brain without failover consent: honour the
+				// assignment and let the launch queue's backoff re-time the
+				// resume. Never fail a pinned task over to another
+				// provider's brain without that consent.
 				return result, runErr
 			}
 			// Unpinned: the saved work may continue on another healthy route
@@ -268,6 +306,13 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 				return nil, fmt.Errorf("could not retain AI account cooldown")
 			}
 			tried[brain.ID] = true
+		}
+		if claim.AssignedAccountID != "" && claim.AssignedAccountID == brain.ID && brain.AllowFailover {
+			// The pinned route just refused on quota. Retire it for this
+			// attempt so the next lease goes straight to an allowed backup
+			// brain instead of racing the cooldown just recorded.
+			assignedDone = true
+			failoverOnly = true
 		}
 	}
 	if routed.Err() != nil {

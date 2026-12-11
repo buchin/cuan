@@ -112,7 +112,10 @@ func (s *Server) recoverPhaseHandoff(ctx context.Context, event *task.TaskActivi
 	q := intent.Review
 	q.OwnerID = intent.Owner
 	if d.Status != task.TaskStatusDone {
-		if inboxReviewEvidenceDigest(d) != intent.BeforeDigest {
+		// Operational publication transitions after the PASS (applied/live
+		// markers, publication configuration observations) are not evidence
+		// revisions; the digest variants already encode that contract.
+		if !inboxReviewEvidenceDigestMatches(d, intent.BeforeDigest) {
 			finish("Review evidence changed; no phase started.")
 			return
 		}
@@ -134,7 +137,7 @@ func (s *Server) recoverPhaseHandoff(ctx context.Context, event *task.TaskActivi
 			return
 		}
 	}
-	if inboxReviewEvidenceDigest(d) != intent.AcceptedDigest {
+	if !inboxReviewEvidenceDigestMatches(d, intent.AcceptedDigest) {
 		finish("Accepted evidence changed; no phase started.")
 		return
 	}

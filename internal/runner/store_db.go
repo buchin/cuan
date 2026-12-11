@@ -253,7 +253,13 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
  AND ($8 OR NOT EXISTS(SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan live-result inspection v1:%' AND l.revision LIKE '%"revalidation_kind":"evidence"%'))
  AND ($10 OR NOT EXISTS(SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan verification-only intent v1:%' AND l.revision LIKE '%"recovery_cause":"php_preparation"%'))
  AND ($9 OR NOT EXISTS(SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan native-release intent%'))
- AND ($11 = '' OR a.task_id = $11 OR NOT EXISTS (SELECT 1 FROM tasks pref_t WHERE pref_t.id = $11 AND COALESCE(pref_t.project_id, '') = COALESCE(t.project_id, '') AND COALESCE(pref_t.execution_category, 'code') = COALESCE(t.execution_category, 'code') AND pref_t.status NOT IN ('done', 'cancelled', 'canceled', 'failed', 'blocked') AND pref_t.updated_at > NOW() - INTERVAL '15 minutes'))
+ -- Lane affinity below holds this project's lane for the preferred task only
+ -- while that task has imminent runnable work. A preferred task whose next
+ -- launch is future-dated (quota or stall backoff) and which has no queued
+ -- attempt ready cannot use the lane, so holding it only idles the runner
+ -- beside ready queued work (production: a quota-failed task held the lane
+ -- for the full 15 minutes while another task waited claimable).
+ AND ($11 = '' OR a.task_id = $11 OR NOT EXISTS (SELECT 1 FROM tasks pref_t WHERE pref_t.id = $11 AND COALESCE(pref_t.project_id, '') = COALESCE(t.project_id, '') AND COALESCE(pref_t.execution_category, 'code') = COALESCE(t.execution_category, 'code') AND pref_t.status NOT IN ('done', 'cancelled', 'canceled', 'failed', 'blocked') AND pref_t.updated_at > NOW() - INTERVAL '15 minutes' AND NOT EXISTS (SELECT 1 FROM task_launches pref_l WHERE pref_l.task_id = pref_t.id AND pref_l.state = 'queued' AND pref_l.available_at > NOW()) AND NOT EXISTS (SELECT 1 FROM task_attempts pref_a WHERE pref_a.task_id = pref_t.id AND pref_a.status = 'queued')))
 		  AND (
 		      ($1 = true AND COALESCE(t.execution_category, 'code') = 'code' AND NOT ` + task.ReadOnlyAttemptSQL("a") + `)
 		      OR ($2 = true AND COALESCE(t.execution_category, 'code') = 'ops')
