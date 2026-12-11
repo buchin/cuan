@@ -42,10 +42,23 @@ type ptyDiagnosticCollector struct {
 	// noteProgress uses this marker to keep such flushes from posing as work.
 	flushedRedrawText string
 	progress          bool
+	// promptEcho is the normalized submitted prompt. Harnesses render the
+	// prompt back into the transcript before the model produces anything;
+	// those echoed lines are the caller's own text, not work output, and
+	// crediting them defeated stall benching in production (2026-12-12:
+	// every CommandCode PTY attempt "saw work" from the prompt echo, so the
+	// hung route was never cooled and relaunched identically).
+	promptEcho string
 	// now is the hold clock. Content tests that replay a fixed transcript must
 	// not depend on how long the host takes to process it: on a loaded machine a
 	// long feed outlived the hold window and the same sentence was emitted twice.
 	now func() time.Time
+}
+
+// normalizeEchoText folds case and whitespace so a prompt line reflowed by
+// the harness's fixed-width rendering still matches the submitted prompt.
+func normalizeEchoText(s string) string {
+	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
 }
 
 func (c *ptyDiagnosticCollector) clock() time.Time {
@@ -133,6 +146,26 @@ func isStaticTUIChrome(clean string) bool {
 	return strings.HasPrefix(trimmed, "? for shortcuts")
 }
 
+// isStartupChrome reports harness startup notices (update banners, plan
+// upsells, taste learning) that print before the model answers. They stay
+// in the persisted transcript — a taste-learning 403 is exactly the kind
+// of line needed to diagnose a hung route — but they are never work
+// output, so noteProgress must not credit them.
+func isStartupChrome(clean string) bool {
+	lower := strings.ToLower(clean)
+	for _, chrome := range []string{
+		"[update-notice]",
+		"available in provider and above plans",
+		"keep going with /extra",
+		"taste learning failed",
+	} {
+		if strings.Contains(lower, chrome) {
+			return true
+		}
+	}
+	return false
+}
+
 // tuiSpinnerKey recognizes non-braille CLI TUI status animations (such as
 // "⌘ Aligning… esc to interrupt • 8m 43s • ↓ 38.1k" and "✻ Thinking… (7 lines)")
 // so they are deduplicated instead of flooding logs or faking progress.
@@ -179,11 +212,17 @@ func (c *ptyDiagnosticCollector) noteProgress(line string) {
 			continue
 		}
 		cleaned := task.CleanTerminalStatusLine(trimmed)
-		if cleaned == "" || containsBrailleSpinner(cleaned) || isTUIBoxRule(cleaned) || isStaticTUIChrome(cleaned) || animatedStatus(cleaned) {
+		if cleaned == "" || containsBrailleSpinner(cleaned) || isTUIBoxRule(cleaned) || isStaticTUIChrome(cleaned) || isStartupChrome(cleaned) || animatedStatus(cleaned) {
 			continue
 		}
 		if _, isSpinner := tuiSpinnerKey(cleaned); isSpinner {
 			continue
+		}
+		// The harness echoing our own prompt back is not the agent working.
+		if c.promptEcho != "" {
+			if norm := normalizeEchoText(cleaned); len(norm) >= 16 && strings.Contains(c.promptEcho, norm) {
+				continue
+			}
 		}
 		c.progress = true
 		return
