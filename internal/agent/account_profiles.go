@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -374,6 +375,92 @@ func SeedLegacyBYOKAccountForTest(owner, providerType, label, model string) *Pro
 // byok_<provider> when no label is given. Using the bare provider id for every
 // call is what made a second brain silently overwrite the first.
 func EnsureBYOKProviderAccount(owner, providerType, label, model string) (*ProviderAccount, error) {
+	return ensureBYOKProviderAccount(owner, providerType, label, model, "", "")
+}
+
+// EnsureBYOKProviderAccountWithCredential is the Add-brain identity path. The
+// Add form defaults the brain's name to the provider's own name ("OpenCode"),
+// so the label-derived id of a second gateway collides with the first brain's
+// bare byok_<provider> id even though it is a different brain: the existing
+// record was reused, SaveProviderAccountCredential then overwrote its key and
+// endpoint, and the first gateway silently ceased to exist. When the incoming
+// credential, endpoint or model differs from the record the derived id points
+// at, a distinct account is allocated instead (suffixed from the gateway host
+// or the model prefix, e.g. byok_opencode_dahono), leaving the first brain
+// untouched. An exact resubmission — a retry after a lost response — resolves
+// to the same account, so Add stays idempotent.
+func EnsureBYOKProviderAccountWithCredential(owner, providerType, label, model, baseURL, apiKey string) (*ProviderAccount, error) {
+	return ensureBYOKProviderAccount(owner, providerType, label, model, baseURL, apiKey)
+}
+
+// byokLabelIsGeneric reports whether a label names the provider itself rather
+// than distinguishing one brain from another ("OpenCode" for provider
+// opencode, "" when the caller supplies no label at all).
+func byokLabelIsGeneric(pType, label string) bool {
+	slug := slugifyLabel(label)
+	return slug == "" || slug == pType || slug == slugifyLabel(defaultProviderName(pType))
+}
+
+// byokCredentialMatches reports whether an existing account already runs the
+// incoming key, endpoint and model. A dimension the caller did not supply
+// does not distinguish a brain; a dimension the account cannot evidence
+// (no key or endpoint on record) never matches a supplied value, so adding
+// never adopts — and thereby overwrites — a brain it cannot prove is the
+// same one.
+func byokCredentialMatches(a *ProviderAccount, apiKey, baseURL, model string) bool {
+	if a == nil {
+		return false
+	}
+	key, base, effectiveModel, _ := a.BYOKCredential()
+	if k := strings.TrimSpace(apiKey); k != "" && k != key {
+		return false
+	}
+	if u := strings.TrimRight(strings.TrimSpace(baseURL), "/"); u != "" && u != base {
+		return false
+	}
+	if m := strings.TrimSpace(model); m != "" && effectiveModel != "" && m != effectiveModel {
+		return false
+	}
+	return true
+}
+
+// byokDiscriminatorSlug derives the distinguishing part of a second brain's
+// account id from what actually differs: the gateway host ("gateway.dahono.com"
+// -> "dahono", "openrouter.ai" -> "openrouter"), else the model's vendor
+// prefix ("dahono/qwen4:unfiltered" -> "dahono").
+func byokDiscriminatorSlug(baseURL, model string) string {
+	if parsed, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+		parts := strings.Split(parsed.Hostname(), ".")
+		if len(parts) > 1 {
+			parts = parts[:len(parts)-1] // drop the TLD
+		}
+		for _, part := range parts {
+			slug := slugifyLabel(part)
+			if slug == "" || slug == "api" || slug == "gateway" || slug == "www" {
+				continue
+			}
+			numeric := true
+			for _, r := range slug {
+				if r < '0' || r > '9' {
+					numeric = false
+					break
+				}
+			}
+			if numeric {
+				continue
+			}
+			return slug
+		}
+	}
+	if i := strings.Index(model, "/"); i > 0 {
+		if slug := slugifyLabel(model[:i]); slug != "" {
+			return slug
+		}
+	}
+	return ""
+}
+
+func ensureBYOKProviderAccount(owner, providerType, label, model, baseURL, apiKey string) (*ProviderAccount, error) {
 	pType := strings.ToLower(strings.TrimSpace(providerType))
 	if owner == "" || pType == "" {
 		return nil, errors.New("an owner and provider are required")
@@ -390,16 +477,64 @@ func EnsureBYOKProviderAccount(owner, providerType, label, model string) (*Provi
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
 	if existing, err := GetProviderAccount(owner, id); err == nil && existing != nil && !existing.Legacy {
-		if label != "" {
-			existing.Label = label
+		if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(baseURL) == "" {
+			if label != "" {
+				existing.Label = label
+			}
+			if model != "" {
+				existing.ModelID = model
+			}
+			if err := saveProviderAccount(existing); err != nil {
+				return nil, err
+			}
+			return existing, nil
 		}
-		if model != "" {
-			existing.ModelID = model
+		if byokCredentialMatches(existing, apiKey, baseURL, model) {
+			if label != "" && (!byokLabelIsGeneric(pType, label) || byokLabelIsGeneric(pType, existing.Label)) {
+				existing.Label = label
+			}
+			if model != "" {
+				existing.ModelID = model
+			}
+			if err := saveProviderAccount(existing); err != nil {
+				return nil, err
+			}
+			return existing, nil
 		}
-		if err := saveProviderAccount(existing); err != nil {
-			return nil, err
+		// A different key, endpoint or model under the same derived id is a new
+		// brain, not an edit of the existing one: allocate a distinct account
+		// instead of letting the caller overwrite the first brain's credential.
+		slug := byokDiscriminatorSlug(baseURL, model)
+		for n := 0; ; n++ {
+			suffix := slug
+			switch {
+			case suffix == "":
+				suffix = fmt.Sprintf("%d", n+2)
+			case n > 0:
+				suffix = fmt.Sprintf("%s-%d", slug, n+1)
+			}
+			cid := "byok_" + pType + "_" + suffix
+			if cid == id {
+				continue
+			}
+			if other, oErr := GetProviderAccount(owner, cid); oErr == nil && other != nil && !other.Legacy {
+				if byokCredentialMatches(other, apiKey, baseURL, model) {
+					if model != "" {
+						other.ModelID = model
+					}
+					if err := saveProviderAccount(other); err != nil {
+						return nil, err
+					}
+					return other, nil
+				}
+				continue
+			}
+			id = cid
+			if byokLabelIsGeneric(pType, label) && slug != "" {
+				label = defaultProviderName(pType) + " (" + slug + ")"
+			}
+			break
 		}
-		return existing, nil
 	}
 	a := &ProviderAccount{
 		ID:                 id,
@@ -714,12 +849,18 @@ func DeleteProviderAccount(owner, id string, force bool) error {
 	}
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
-	if _, err := GetProviderAccount(owner, id); err != nil {
+	acct, err := GetProviderAccount(owner, id)
+	if err != nil {
 		return err
 	}
-	if strings.HasPrefix(id, "byok_") {
-		pType := strings.TrimPrefix(id, "byok_")
-		cfg := DefaultAIProviderStore().GetConfig(pType)
+	if strings.HasPrefix(id, "byok_") && acct.Provider != "" && IsSoleBYOKBrain(owner, acct.Provider) {
+		// Only the provider's sole brain may clear the shared per-provider
+		// store; clearing it for one of several brains would strip the
+		// credential a sibling's legacy fallback resolves through. The
+		// provider comes from the account, not the id: a distinguished
+		// brain's id is byok_<provider>_<slug>, so parsing the provider off
+		// it cleared a config that does not exist and left the real one.
+		cfg := DefaultAIProviderStore().GetConfig(acct.Provider)
 		cfg.EncryptedAPIKey = ""
 		cfg.Enabled = false
 		_ = DefaultAIProviderStore().SaveConfig(cfg)
@@ -1324,6 +1465,48 @@ func RecordProviderAutoRouteQuotaWithDuration(owner, id string, duration time.Du
 	} else {
 		a.Message = "Provider usage limit reached on the default route. This account is cooling down before another attempt."
 	}
+	return saveProviderAccount(a)
+}
+
+// RecordProviderRouteSuccess clears an account-level quota state after real
+// inference succeeded on this account. A usage meter must never clear a live
+// provider refusal (it measures a different quota dimension), but a turn that
+// actually answered is stronger evidence than the meter: the account can
+// serve. The success is scoped to the route that ran — when a named model
+// answered while the Auto/default route is inside its provider reset window,
+// the "" cooldown keeps that deadline so routing does not relaunch the refused
+// default next turn; when Auto itself answered, its cooldown is stale and
+// goes. Per-model cooldowns of other routes are untouched. Accounts not in
+// quota_limited state are left completely alone (no write on the hot path).
+func RecordProviderRouteSuccess(owner, id, model string) error {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return err
+	}
+	if a.Legacy || a.State != "quota_limited" {
+		return nil
+	}
+	if a.ModelCooldowns == nil {
+		a.ModelCooldowns = map[string]time.Time{}
+	}
+	if model == "" {
+		delete(a.ModelCooldowns, "")
+		a.Message = "The provider default route answered successfully. Connection readiness has not been rechecked."
+	} else {
+		// Keep the Auto deadline: the default route was refused with a reset
+		// window, and this named success says nothing about it.
+		if a.QuotaRetryAt != nil && a.ModelCooldowns[""].Before(*a.QuotaRetryAt) {
+			a.ModelCooldowns[""] = *a.QuotaRetryAt
+		}
+		a.Message = "A named model on this account answered successfully. The default (Auto) route remains in its provider reset window."
+	}
+	now := time.Now().UTC()
+	a.State = "unknown"
+	a.QuotaRetryAt = nil
+	a.VerifiedAt = nil
+	a.LastCheckedAt = &now
 	return saveProviderAccount(a)
 }
 

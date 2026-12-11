@@ -84,8 +84,8 @@ func TestExecuteBrainTaskRunsOpenCodeHarness(t *testing.T) {
 		t.Fatalf("the runner did not execute the opencode harness: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(recorded)), "\n")
-	if len(lines) < 2 || lines[0] != "run" || lines[1] != "Do the work" {
-		t.Fatalf("runner must invoke `opencode run <prompt>`, got %v", lines)
+	if len(lines) < 3 || lines[0] != "run" || lines[1] != "--standalone" || lines[2] != "Do the work" {
+		t.Fatalf("runner must invoke `opencode run --standalone <prompt>`, got %v", lines)
 	}
 	configPath := filepath.Join(home, ".config", "opencode", "opencode.json")
 	if !strings.Contains(string(recorded), "OPENCODE_CONFIG="+configPath) {

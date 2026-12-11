@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
@@ -34,10 +35,14 @@ func retryableReviewLaunchError(err error) bool {
 const readOnlyLaunchScope = "Scope: read-only repository. Do not push. Do not deploy.\n"
 
 func isTypedSystemLaunchRevision(revision string) bool {
+	// Only an anchored marker makes a launch typed. A marker quoted later in
+	// execution prose (basis continuations, recovery context) is content, and
+	// treating it as typed would strip the launch of the task scope and make
+	// every intent parser reject it forever.
 	return strings.HasPrefix(revision, readOnlyLaunchScope) ||
-		strings.Contains(revision, task.VerificationIntentMarker) ||
-		strings.Contains(revision, task.LiveInspectionMarker) ||
-		strings.Contains(revision, task.NativeReleaseIntentMarker)
+		task.HasAnchoredIntent(revision, task.VerificationIntentMarker) ||
+		task.HasAnchoredIntent(revision, task.LiveInspectionMarker) ||
+		task.HasAnchoredIntent(revision, task.NativeReleaseIntentMarker)
 }
 
 // publicationAuthorityFor records which text may restrict publication for a
@@ -59,6 +64,50 @@ func earlierTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+const (
+	continuationBindingHeader = "Binding approved continuation:\n"
+	continuationFeedbackLabel = "\n\nAutomatic correction feedback:\n"
+)
+
+// boundContinuationRevision composes the approved scope and this turn's
+// correction feedback inside the launch store limit.
+//
+// Both halves are written by the platform, so the store must never reject its
+// own continuation. Concatenating them unbounded did exactly that: production
+// logged revision_too_large at 6844 runes against a 6000 limit for a task the
+// owner had already approved, the automatic resume failed, and the owner was
+// asked to approve the same scope again while the work sat still.
+func boundContinuationRevision(basis, feedback string) string {
+	limit := task.MaxTaskFeedbackRunes
+	room := limit - utf8.RuneCountInString(continuationBindingHeader) - utf8.RuneCountInString(continuationFeedbackLabel)
+	if room <= 0 {
+		return continuationBindingHeader + continuationFeedbackLabel
+	}
+	basisRunes, feedbackRunes := []rune(basis), []rune(feedback)
+	if len(basisRunes)+len(feedbackRunes) <= room {
+		return continuationBindingHeader + basis + continuationFeedbackLabel + feedback
+	}
+	// The correction feedback is the instruction this turn must follow; it gets
+	// up to half the room, and the approved scope takes the rest. Two runes are
+	// reserved for the truncation marks added below.
+	room -= 2
+	feedbackKeep := min(len(feedbackRunes), room/2)
+	basisKeep := room - feedbackKeep
+	if basisKeep > len(basisRunes) {
+		basisKeep = len(basisRunes)
+		feedbackKeep = room - basisKeep
+	}
+	parts := continuationBindingHeader + string(basisRunes[:basisKeep])
+	if basisKeep < len(basisRunes) {
+		parts += "…"
+	}
+	parts += continuationFeedbackLabel + string(feedbackRunes[:feedbackKeep])
+	if feedbackKeep < len(feedbackRunes) {
+		parts += "…"
+	}
+	return parts
 }
 
 func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t *task.TaskDetailResponse, launchID, sourceRequestID, revision string, deadline ...time.Time) string {
@@ -112,7 +161,7 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 		}
 		if approved != nil && approved.OwnerID == q.OwnerID {
 			basis = approved
-			revision = "Binding approved continuation:\n" + basis.Revision + "\n\nAutomatic correction feedback:\n" + revision
+			revision = boundContinuationRevision(basis.Revision, revision)
 		}
 	}
 	launchAgent := q.AgentID

@@ -481,22 +481,11 @@ export function AddBrainModal({
       const parsedLimit = parseInt(contextLimit, 10) || 128000
       const provId = activeProvider.id === 'google' ? 'google' : activeProvider.id
 
-      // 1. Save BYOK config to AIProviderStore
-      const saveRes = await aiProvidersApi.save({
-        provider: provId,
-        id: provId,
-        mode: 'byok',
-        api_key: apiKey.trim(),
-        base_url: baseUrl.trim() || undefined,
-        default_model: customModel.trim() || activeProvider.defaultModel || undefined,
-        enabled: true,
-      })
-
-      if (saveRes.status !== 'success') {
-        throw new Error(t('Gagal menyimpan konfigurasi kunci API.'))
-      }
-
-      // 2. Connect CLI agent harness directly with this custom API key & endpoint
+      // 1. Connect CLI agent harness directly with this custom API key & endpoint.
+      // The credential is stored on this brain's own account by connectCLI.
+      // Saving it to the per-provider store here first (a singleton keyed by
+      // provider) made adding a second gateway silently replace the first
+      // brain's key and endpoint before the brain itself was even created.
       const harness =
         activeProvider.harness === 'google'
           ? 'agy'

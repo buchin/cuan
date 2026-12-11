@@ -646,16 +646,92 @@ def agent_slice_limits(ram_mb):
 
     The API server keeps its own cgroup budget; workers live here so a runaway
     compiler cannot stall the web process. Throttling starts at 40% of RAM and
-    stops hard at 50%; swap is capped so over-budget builds fail fast instead of
-    pushing the whole host into swap thrashing.
+    stops hard at 45%; swap is capped so over-budget builds fail fast instead of
+    pushing the whole host into swap thrashing. The ceiling is 45%, not 50%,
+    because host_memory_budget() has to leave a real reserve for the database and
+    the kernel: three cgroups whose MemoryMax sum above RAM can each stay under
+    their own ceiling while the host as a whole sits in permanent reclaim.
     """
     if ram_mb >= 1800:
         high_mb = int(ram_mb * 0.40)
-        max_mb = int(ram_mb * 0.50)
+        max_mb = int(ram_mb * 0.45)
     else:
         high_mb = 400
-        max_mb = 500
+        max_mb = 450
     return {'MemoryHigh': f'{high_mb}M', 'MemoryMax': f'{max_mb}M', 'MemorySwapMax': '256M', 'TasksMax': '8192'}
+
+
+SERVICE_MEMORY_DROPIN = Path('/etc/systemd/system/cuan.service.d/zz-memory-budget.conf')
+SERVICE_MEMORY_HEADER = '# Managed by Cuan release activation: host memory budget\n'
+
+
+def host_memory_budget(ram_mb):
+    """Split host memory across every heavy cgroup in one place.
+
+    Production showed the failure this prevents: the API's limits were a
+    hand-written drop-in (4.5 GiB high, no MemoryLow), the agent slice took 40%,
+    and the chat worker slice had no limit at all. The API and agent ceilings
+    alone summed to 100% of RAM, so whenever a build and the Inbox worker were
+    busy the kernel reclaimed for everyone: PSI "full" stayed at 38-68%, builds
+    crawled until the verifier idle watchdog killed them, and the health room
+    filled with identical alerts. Every ceiling now comes from this function,
+    and the sum of MemoryMax plus the reserve stays below total RAM.
+    """
+    agents = agent_slice_limits(ram_mb)
+    agents_max = int(agents['MemoryMax'][:-1])
+    # Processes outside these cgroups: PostgreSQL, systemd, journald, the page
+    # cache the kernel refuses to give up. Measured on the 8 GB production host
+    # that is ~0.3 GiB of database plus kernel overhead.
+    reserve_mb = max(256, int(ram_mb * 0.10))
+    if ram_mb >= 1800:
+        chat_max = int(ram_mb * 0.15)
+    else:
+        chat_max = 320
+    chat_high = int(chat_max * 0.85)
+    service_max = ram_mb - agents_max - chat_max - reserve_mb
+    if service_max < 512:
+        service_max = 512
+    service_high = int(service_max * 0.85)
+    return {
+        'service': {
+            'MemoryHigh': f'{service_high}M',
+            'MemoryMax': f'{service_max}M',
+            # Best-effort reclaim protection, as documented: the API's working
+            # set must not be evicted just because an agent slice is larger.
+            'MemoryLow': '512M' if ram_mb >= 1800 else '256M',
+            'MemorySwapMax': '256M',
+        },
+        'chat': {
+            'MemoryHigh': f'{chat_high}M',
+            'MemoryMax': f'{chat_max}M',
+            'MemorySwapMax': '256M',
+        },
+        'reserve_mb': reserve_mb,
+    }
+
+
+def configure_service_memory_budget(path=SERVICE_MEMORY_DROPIN, ram_mb=None):
+    """Install the API's memory budget as a managed drop-in on every activation.
+
+    A separate zz- drop-in sorts after any older hand-written limits.conf, so
+    this replaces a stale budget without editing or deleting someone's file, and
+    it keeps MemoryLow that the old drop-in never set.
+    """
+    if ram_mb is None:
+        ram_mb = host_ram_mb()
+    budget = host_memory_budget(ram_mb)['service']
+    text = (SERVICE_MEMORY_HEADER +
+            '[Service]\n' +
+            ''.join(f'{key}={budget[key]}\n' for key in ('MemoryHigh', 'MemoryMax', 'MemoryLow', 'MemorySwapMax')))
+    path = Path(path)
+    if path.is_symlink():
+        raise RuntimeError('Refusing to write a memory budget drop-in through a symlink')
+    if path.exists() and not path.read_text().startswith(SERVICE_MEMORY_HEADER):
+        raise RuntimeError('An unrelated memory budget drop-in exists; no file was overwritten')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text)
+    return budget
 
 
 def host_ram_mb(path=Path('/proc/meminfo')):
@@ -695,17 +771,24 @@ def configure_agent_slice(path=AGENT_SLICE_PATH, ram_mb=None):
     return limits
 
 
-def chat_worker_unit(base, service, user, group=''):
+def chat_worker_unit(base, service, user, group='', ram_mb=None):
     if not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_-]*', user):
         raise RuntimeError('Chat worker requires an explicit service user')
     if group and not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_-]*', group):
         raise RuntimeError('Chat worker service group is invalid')
+    if ram_mb is None:
+        ram_mb = host_ram_mb()
+    # The Inbox worker runs agent CLI trees. It used to get its own implicit
+    # slice with no memory limit at all, so it could grow unbounded while the
+    # agent and API budgets were already committed.
+    chat = host_memory_budget(ram_mb)['chat']
     return ('# Managed by Cuan release activation: Inbox worker v1\n'
         '[Unit]\nDescription=Cuan chat worker %i\nAfter=network-online.target\nWants=network-online.target\n'
         'StartLimitIntervalSec=0\n\n[Service]\nType=simple\nUser='+user+'\n'+('Group='+group+'\n' if group else '')+
         f'WorkingDirectory={base}/releases/%i\nEnvironmentFile={base}/.env\nEnvironmentFile={base}/release.env\n'
         f'ExecStart={base}/releases/%i/bin/cuan-server --chat-worker\n'
         f'RuntimeDirectory={service}-chat-%i\nEnvironment=CUAN_CHAT_WORKER_READY_FILE=/run/{service}-chat-%i/ready.json\n'
+        f"MemoryHigh={chat['MemoryHigh']}\nMemoryMax={chat['MemoryMax']}\nMemorySwapMax={chat['MemorySwapMax']}\n"
         'UMask=0077\nRestart=on-failure\nRestartSec=2\nKillMode=mixed\nTimeoutStopSec=430\n\n'
         '[Install]\nWantedBy=multi-user.target\n')
 
@@ -900,6 +983,7 @@ def main():
             raise RuntimeError('Changing Inbox process roles requires a supervised activation, not a static-only switch')
         configure_api_release(chat_worker)
         configure_agent_slice()
+        configure_service_memory_budget()
         subprocess.run(['systemctl', 'daemon-reload'], check=True)
         retained_environment = database_environment()
         with drain_inbox_admission(args.no_restart, wait_active=not (chat_worker and supports_chat_worker(old_manifest))):

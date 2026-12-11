@@ -49,13 +49,15 @@ func (s *Server) recoverUnstartedLiveInspection(ctx context.Context, d *task.Tas
 
 func (s *Server) liveInspectionReadScopeAllowed(ctx context.Context, d *task.TaskDetailResponse, sourceID string) bool {
 	checkScope := project.TaskScopeInstructions(d.Instructions)
-	if launches, ok := s.taskSvc.Store().(task.AttemptLaunchStore); ok {
-		launch, err := launches.LaunchForAttempt(ctx, sourceID)
-		if err != nil {
-			return false
-		}
-		if launch != nil {
-			checkScope += "\n" + launch.Revision
+	if s.taskSvc != nil {
+		if launches, ok := s.taskSvc.Store().(task.AttemptLaunchStore); ok {
+			launch, err := launches.LaunchForAttempt(ctx, sourceID)
+			if err != nil {
+				return false
+			}
+			if launch != nil {
+				checkScope += "\n" + launch.Revision
+			}
 		}
 	}
 	continuation, err := s.ownerContinuationLaunch(ctx, d)

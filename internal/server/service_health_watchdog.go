@@ -30,8 +30,13 @@ const (
 	serviceHealthRecoveryMessage = "Server kembali normal. Tekanan memori dan respons database sudah berada di batas aman."
 	serviceHealthClusterLockKey  = "cuan:service-health-alert"
 
-	serviceHealthCooldown       = 15 * time.Minute
-	serviceHealthResolveAfter   = 10 * time.Minute
+	serviceHealthCooldown = 15 * time.Minute
+	// An ongoing incident keeps the same root cause for hours. Re-posting the
+	// identical alert every cooldown turns one problem into a stream of
+	// indistinguishable conversations (production: six "tekanan memori" alerts
+	// in 75 minutes), so an unchanged condition is only restated as a reminder.
+	serviceHealthReminderInterval = 6 * time.Hour
+	serviceHealthResolveAfter     = 10 * time.Minute
 	serviceHealthPSIFullFire    = 5.0  // percent of wall time fully stalled
 	serviceHealthPSIFullClear   = 2.0  // hysteresis clear threshold
 	serviceHealthPSISomeFire    = 25.0 // percent of wall time partly stalled
@@ -52,7 +57,14 @@ type servicePressureSnapshot struct {
 	PSISomeAvg10 float64
 	PSIFullAvg10 float64
 
-	CgroupCurrent    uint64
+	CgroupCurrent uint64
+	// CgroupAnon is the cgroup's unreclaimable anonymous memory. The budget
+	// check uses it when present: memory.current counts page cache, which the
+	// kernel simply reclaims, so a service sitting at its high watermark with
+	// 20 MB of anon is healthy while the same reading with anon at the limit is
+	// the outage signature. Reporting memory.current alone produced a false
+	// "memori layanan 1.9 GiB mendekati batas 1.9 GiB" on an idle API.
+	CgroupAnon       uint64
 	CgroupHighLimit  uint64 // 0 when unlimited
 	CgroupMaxLimit   uint64 // 0 when unlimited
 	CgroupHighEvents uint64
@@ -84,8 +96,8 @@ func evaluateServiceHealth(prev, cur servicePressureSnapshot, dbLatency time.Dur
 		} else if cur.PSISomeAvg10 >= serviceHealthPSISomeFire {
 			signals = append(signals, fmt.Sprintf("%.1f%% waktu CPU tertahan menunggu memori", cur.PSISomeAvg10))
 		}
-		if cur.CgroupHighLimit > 0 && float64(cur.CgroupCurrent)*100 >= float64(cur.CgroupHighLimit)*serviceHealthCgroupHighPct {
-			signals = append(signals, fmt.Sprintf("memori layanan %s mendekati batas %s", formatBytes(cur.CgroupCurrent), formatBytes(cur.CgroupHighLimit)))
+		if cur.CgroupHighLimit > 0 && float64(cgroupPressureUsed(cur.CgroupCurrent, cur.CgroupAnon))*100 >= float64(cur.CgroupHighLimit)*serviceHealthCgroupHighPct {
+			signals = append(signals, fmt.Sprintf("memori layanan %s mendekati batas %s", formatBytes(cgroupPressureUsed(cur.CgroupCurrent, cur.CgroupAnon)), formatBytes(cur.CgroupHighLimit)))
 		}
 		if prev.Valid && cur.CgroupHighEvents > prev.CgroupHighEvents && cur.CgroupHighEvents-prev.CgroupHighEvents >= serviceHealthHighEventFire {
 			signals = append(signals, fmt.Sprintf("layanan ditahan kernel %d kali karena batas memori", cur.CgroupHighEvents-prev.CgroupHighEvents))
@@ -112,6 +124,15 @@ func evaluateServiceHealth(prev, cur servicePressureSnapshot, dbLatency time.Dur
 
 // isServiceHealthCalmForRecovery applies hysteresis so metrics hovering just
 // below the fire threshold do not flap between alert and recovery.
+// cgroupPressureUsed prefers the cgroup's anonymous memory, the part that
+// cannot be reclaimed, and falls back to the total when it is not sampled.
+func cgroupPressureUsed(current, anon uint64) uint64 {
+	if anon > 0 {
+		return anon
+	}
+	return current
+}
+
 func isServiceHealthCalmForRecovery(prev, cur servicePressureSnapshot, dbLatency time.Duration, dbErr error) bool {
 	if dbErr != nil || dbLatency >= serviceHealthDBLatencyClear {
 		return false
@@ -122,7 +143,7 @@ func isServiceHealthCalmForRecovery(prev, cur servicePressureSnapshot, dbLatency
 	if cur.PSIFullAvg10 >= serviceHealthPSIFullClear || cur.PSISomeAvg10 >= serviceHealthPSISomeClear {
 		return false
 	}
-	if cur.CgroupHighLimit > 0 && float64(cur.CgroupCurrent)*100 >= float64(cur.CgroupHighLimit)*serviceHealthCgroupClearPct {
+	if cur.CgroupHighLimit > 0 && float64(cgroupPressureUsed(cur.CgroupCurrent, cur.CgroupAnon))*100 >= float64(cur.CgroupHighLimit)*serviceHealthCgroupClearPct {
 		return false
 	}
 	if cur.AgentsMaxLimit > 0 && float64(cur.AgentsCurrent)*100 >= float64(cur.AgentsMaxLimit)*serviceHealthCgroupClearPct {
@@ -201,7 +222,7 @@ func (s *Server) checkServiceHealthAlert(ctx context.Context, snap servicePressu
 	st.lastFired = now
 	st.mu.Unlock()
 
-	if syncedAt := s.postServiceHealthAlert(ctx, serviceHealthMessage(reason, snap), now); !syncedAt.IsZero() {
+	if syncedAt := s.postServiceHealthAlert(ctx, reason, serviceHealthMessage(reason, snap), now); !syncedAt.IsZero() {
 		st.mu.Lock()
 		if syncedAt.After(st.lastFired) || st.lastFired.Equal(now) {
 			st.lastFired = syncedAt
@@ -228,17 +249,41 @@ func serviceHealthMessage(reason string, snap servicePressureSnapshot) string {
 	return b.String()
 }
 
-var serviceHealthFallbackMu sync.Mutex
+// readCgroupStat reads one field from a cgroup memory.stat file.
+func readCgroupStat(path, field string) uint64 {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	scanner := bufio.NewScanner(strings.NewReader(string(data)))
+	for scanner.Scan() {
+		parts := strings.Fields(scanner.Text())
+		if len(parts) != 2 || parts[0] != field {
+			continue
+		}
+		if value, err := strconv.ParseUint(parts[1], 10, 64); err == nil {
+			return value
+		}
+	}
+	return 0
+}
 
 // acquireServiceHealthLease serializes health room mutations across server and
 // chat-worker processes sharing the same database so concurrent cycles cannot
 // post duplicate alerts or recovery notes.
 func (s *Server) acquireServiceHealthLease(ctx context.Context) (func(), bool) {
+	return s.acquireWatchdogLease(ctx, serviceHealthClusterLockKey)
+}
+
+// acquireWatchdogLease serializes one watchdog's room mutations across server
+// and chat-worker processes. A nil return with ok=false means another process
+// holds the lease and this cycle must be skipped, not duplicated.
+func (s *Server) acquireWatchdogLease(ctx context.Context, key string) (func(), bool) {
 	if s.db != nil {
 		conn, err := s.db.Conn(ctx)
 		if err == nil {
 			var locked bool
-			if queryErr := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1,0))`, serviceHealthClusterLockKey).Scan(&locked); queryErr == nil {
+			if queryErr := conn.QueryRowContext(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1,0))`, key).Scan(&locked); queryErr == nil {
 				if !locked {
 					_ = conn.Close()
 					return nil, false
@@ -246,17 +291,34 @@ func (s *Server) acquireServiceHealthLease(ctx context.Context) (func(), bool) {
 				return func() {
 					unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer cancel()
-					_, _ = conn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,0))`, serviceHealthClusterLockKey)
+					_, _ = conn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock(hashtextextended($1,0))`, key)
 					_ = conn.Close()
 				}, true
 			}
 			_ = conn.Close()
 		}
 	}
-	if !serviceHealthFallbackMu.TryLock() {
+	mu := watchdogFallbackLease(key)
+	if !mu.TryLock() {
 		return nil, false
 	}
-	return serviceHealthFallbackMu.Unlock, true
+	return mu.Unlock, true
+}
+
+var (
+	watchdogFallbackMu    sync.Mutex
+	watchdogFallbackLocks = map[string]*sync.Mutex{}
+)
+
+func watchdogFallbackLease(key string) *sync.Mutex {
+	watchdogFallbackMu.Lock()
+	defer watchdogFallbackMu.Unlock()
+	mu, ok := watchdogFallbackLocks[key]
+	if !ok {
+		mu = &sync.Mutex{}
+		watchdogFallbackLocks[key] = mu
+	}
+	return mu
 }
 
 func (s *Server) findServiceHealthRooms(ctx context.Context) (unresolved []db.ProjectRoom, resolved []db.ProjectRoom, err error) {
@@ -343,7 +405,7 @@ func (s *Server) resolveServiceHealthRooms(ctx context.Context, requireElapsedFr
 
 // postServiceHealthAlert reuses the canonical health room (reopening it if
 // previously resolved) and enforces persisted cooldown across processes.
-func (s *Server) postServiceHealthAlert(ctx context.Context, content string, now time.Time) time.Time {
+func (s *Server) postServiceHealthAlert(ctx context.Context, reason, content string, now time.Time) time.Time {
 	if s.projectStudioRepo == nil || strings.TrimSpace(content) == "" {
 		return time.Time{}
 	}
@@ -359,8 +421,16 @@ func (s *Server) postServiceHealthAlert(ctx context.Context, content string, now
 			messages, msgErr := s.projectStudioRepo.ListMessagesByRoomID(ctx, r.ID)
 			if msgErr == nil && len(messages) > 0 {
 				last := messages[len(messages)-1]
-				if last.AuthorID == "agent_cuan" && !isServiceHealthRecoveryMessage(last.Content) && now.Sub(last.CreatedAt) < serviceHealthCooldown {
-					return last.CreatedAt
+				if last.AuthorID == "agent_cuan" && !isServiceHealthRecoveryMessage(last.Content) {
+					if now.Sub(last.CreatedAt) < serviceHealthCooldown {
+						return last.CreatedAt
+					}
+					// The same condition is already on the record. Restating it
+					// this often adds no information; only a changed reason (a new
+					// or worse signal) or a long-overdue reminder warrants a post.
+					if reason != "" && strings.Contains(last.Content, "Yang terdeteksi: "+reason+".") && now.Sub(last.CreatedAt) < serviceHealthReminderInterval {
+						return last.CreatedAt
+					}
 				}
 			}
 		}
@@ -409,6 +479,7 @@ func (s *Server) sampleServiceHealth(ctx context.Context) (servicePressureSnapsh
 			snap.Valid = true
 			snap.CgroupCurrent = current
 		}
+		snap.CgroupAnon = readCgroupStat(filepath.Join(dir, "memory.stat"), "anon")
 		if high, ok := readCgroupUint(filepath.Join(dir, "memory.high")); ok {
 			snap.CgroupHighLimit = high
 		}
@@ -441,7 +512,22 @@ func (s *Server) sampleServiceHealth(ctx context.Context) (servicePressureSnapsh
 }
 
 // serviceCgroupDir resolves /proc/self/cgroup to the service's cgroup directory.
+// serviceCgroupUnit is the API service's cgroup inside the unified hierarchy.
+// The watchdog reports the API's budget, so it must read that unit even when it
+// happens to run in the chat worker: reading /proc/self/cgroup made a
+// production alert claim "Memori layanan aplikasi: 43.6 MiB dari batas 971.0
+// MiB" (the Inbox worker's own small cgroup) while the API really had ~1 GiB of
+// 2.3 GiB, which sends the reader to the wrong conclusion about capacity.
+const serviceCgroupUnit = "system.slice/cuan.service"
+
 func serviceCgroupDir() string {
+	return serviceCgroupDirAt("/sys/fs/cgroup")
+}
+
+func serviceCgroupDirAt(root string) string {
+	if st, err := os.Stat(filepath.Join(root, serviceCgroupUnit)); err == nil && st.IsDir() {
+		return filepath.Join(root, serviceCgroupUnit)
+	}
 	data, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
 		return ""
@@ -454,9 +540,9 @@ func serviceCgroupDir() string {
 		}
 		path := strings.TrimPrefix(line, "0::")
 		if path == "" || path == "/" {
-			return "/sys/fs/cgroup"
+			return root
 		}
-		return filepath.Join("/sys/fs/cgroup", path)
+		return filepath.Join(root, path)
 	}
 	return ""
 }

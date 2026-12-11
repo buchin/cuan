@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
@@ -21,6 +22,9 @@ import (
 type CuanAPIConfig struct {
 	BaseURL   string `json:"api_url"`
 	AuthToken string `json:"auth_token"`
+	// RefreshToken renews AuthToken transparently when the access session
+	// expires (see CuanClient.tryRefreshAccessToken).
+	RefreshToken string `json:"refresh_token"`
 }
 
 var (
@@ -42,6 +46,7 @@ func GetCuanConfig() CuanAPIConfig {
 	if cfg.AuthToken == "" {
 		cfg.AuthToken = os.Getenv("CUAN_API_TOKEN")
 	}
+	cfg.RefreshToken = os.Getenv("CUAN_REFRESH_TOKEN")
 
 	// 2. ~/.cuan/config.json or ~/.config/cuan/config.json
 	home, _ := os.UserHomeDir()
@@ -53,8 +58,9 @@ func GetCuanConfig() CuanAPIConfig {
 	for _, p := range configPaths {
 		if data, err := os.ReadFile(p); err == nil {
 			var fileCfg struct {
-				BaseURL   string `json:"api_url"`
-				AuthToken string `json:"auth_token"`
+				BaseURL      string `json:"api_url"`
+				AuthToken    string `json:"auth_token"`
+				RefreshToken string `json:"refresh_token"`
 			}
 			if json.Unmarshal(data, &fileCfg) == nil {
 				if cfg.BaseURL == "" {
@@ -62,6 +68,9 @@ func GetCuanConfig() CuanAPIConfig {
 				}
 				if cfg.AuthToken == "" {
 					cfg.AuthToken = fileCfg.AuthToken
+				}
+				if cfg.RefreshToken == "" {
+					cfg.RefreshToken = fileCfg.RefreshToken
 				}
 			}
 			if cfg.BaseURL != "" && cfg.AuthToken != "" {
@@ -99,9 +108,15 @@ func GetCuanConfig() CuanAPIConfig {
 
 // CuanClient communicates with the Cuan server over HTTP API.
 type CuanClient struct {
-	BaseURL    string
-	AuthToken  string
-	HTTPClient *http.Client
+	BaseURL      string
+	AuthToken    string
+	RefreshToken string
+	HTTPClient   *http.Client
+	// persistTokens lets a successful refresh write the rotated pair back to
+	// ~/.cuan/config.json. Only the config-sourced singleton enables it;
+	// explicitly pinned clients (SetCuanClientConfig) never touch disk.
+	persistTokens bool
+	refreshMu     sync.Mutex
 }
 
 // GetCuanClient returns the singleton or default Cuan API client.
@@ -111,8 +126,10 @@ func GetCuanClient() *CuanClient {
 	}
 	cfg := GetCuanConfig()
 	globalCuanClient = &CuanClient{
-		BaseURL:   cfg.BaseURL,
-		AuthToken: cfg.AuthToken,
+		BaseURL:       cfg.BaseURL,
+		AuthToken:     cfg.AuthToken,
+		RefreshToken:  cfg.RefreshToken,
+		persistTokens: true,
 		HTTPClient: &http.Client{
 			Timeout: 120 * time.Second,
 		},
@@ -219,27 +236,108 @@ func (c *CuanClient) doRequest(ctx context.Context, method, endpoint string, bod
 
 	u := c.BaseURL + endpoint
 
-	var bodyReader io.Reader
+	var bodyBytes []byte
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("marshal request: %w", err)
 		}
-		bodyReader = bytes.NewReader(data)
+		bodyBytes = data
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, u, bodyReader)
+	build := func(token string) (*http.Request, error) {
+		var bodyReader io.Reader
+		if bodyBytes != nil {
+			bodyReader = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u, bodyReader)
+		if err != nil {
+			return nil, fmt.Errorf("create request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		return req, nil
+	}
+
+	req, err := build(c.AuthToken)
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, err
 	}
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	if !c.tryRefreshAccessToken(ctx) {
+		return resp, nil
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
 
+	retryReq, err := build(c.AuthToken)
+	if err != nil {
+		return nil, err
+	}
+	return c.HTTPClient.Do(retryReq)
+}
+
+// tryRefreshAccessToken exchanges the stored single-use refresh token for a
+// new access token (and a rotated refresh token) and adopts the pair. It runs
+// at most once per request via doRequest's 401 retry, never in a bound task
+// session (which must not act on ambient owner credentials), and best-effort
+// persists the rotated pair when the client is config-sourced.
+func (c *CuanClient) tryRefreshAccessToken(ctx context.Context) bool {
+	if strings.TrimSpace(c.RefreshToken) == "" || c.HTTPClient == nil || boundTaskSession() {
+		return false
+	}
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	if strings.TrimSpace(c.RefreshToken) == "" {
+		return false
+	}
+	payload, err := json.Marshal(map[string]string{"refresh_token": c.RefreshToken})
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v1/auth/refresh", bytes.NewReader(payload))
+	if err != nil {
+		return false
+	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	if c.AuthToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.AuthToken)
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return false
 	}
-
-	return c.HTTPClient.Do(req)
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var refreshed struct {
+		Token        string `json:"token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if json.Unmarshal(body, &refreshed) != nil || strings.TrimSpace(refreshed.Token) == "" {
+		return false
+	}
+	c.AuthToken = refreshed.Token
+	if strings.TrimSpace(refreshed.RefreshToken) != "" {
+		c.RefreshToken = refreshed.RefreshToken
+	}
+	if cachedCuanConfig != nil {
+		cachedCuanConfig.AuthToken = c.AuthToken
+		cachedCuanConfig.RefreshToken = c.RefreshToken
+	}
+	if c.persistTokens {
+		updates := map[string]string{"auth_token": c.AuthToken, "refresh_token": c.RefreshToken}
+		if c.BaseURL != "" {
+			updates["api_url"] = c.BaseURL
+		}
+		_ = writeCuanConfigValues(updates)
+	}
+	return true
 }
 
 // CreateConversation creates a new discussion room bound to an agent and project.

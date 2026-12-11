@@ -381,7 +381,9 @@ func (m *BinaryManager) RunHeadless(ctx context.Context, req HeadlessRunRequest)
 		cmdArgs = append(cmdArgs, "--batch", req.Prompt)
 	case HarnessOpenCode:
 		// OpenCode v2 runs a message with `opencode run <message>`.
-		cmdArgs = append(cmdArgs, "run", req.Prompt)
+		// --standalone: a private server per invocation, never the shared
+		// per-HOME background service whose port race fails concurrent turns.
+		cmdArgs = append(cmdArgs, "run", "--standalone", req.Prompt)
 	case HarnessGrok:
 		cmdArgs = append(cmdArgs, "--prompt", req.Prompt)
 	case HarnessCommandCode:

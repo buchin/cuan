@@ -63,6 +63,18 @@ func RequiresPublicationText(text string) bool {
 // a contradictory checklist item stays a planning finding instead of delegated
 // work.
 func PublicationPermittedByScope(t *Task) bool {
+	if t == nil {
+		return false
+	}
+	// Ops work runs on the installation, and read-only work never writes, so
+	// neither has a release surface: their completion is the report. Grading
+	// them as publishable made a real ops task (safe-disk-cleanup policy) park
+	// as blocked with "atur target publikasi di Pengaturan Proyek" — an action
+	// that cannot exist for it — which kept its Inbox conversation open with no
+	// way to finish.
+	if category := NormalizeExecutionCategory(t.ExecutionCategory); category == ExecutionCategoryOps || category == ExecutionCategoryReadOnly {
+		return false
+	}
 	scope := ScopePublicationPolicy(t)
 	return !scope.ReadOnlyRepository && !scope.DenyPush && !scope.DenyDeploy
 }

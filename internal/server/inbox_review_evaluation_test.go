@@ -207,11 +207,12 @@ func TestApplyInboxReviewEvaluationMultiPhaseAutoAdvancement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	doneStatus := task.TaskStatusDone
+	// The task stays in review: production workers do not mark done before
+	// the review verdict, and applyInboxReviewEvaluation treats an already-done
+	// task as an idempotent replay (no phase auto-advance).
 	summary := "Database tables created successfully."
 	completeNote := "Tested migration and verification scripts."
 	_, err = s.taskSvc.UpdateTask(ctx, task1.ID, "agent_lifecycle", task.UpdateTaskRequest{
-		Status:       &doneStatus,
 		Summary:      &summary,
 		CompleteNote: &completeNote,
 	})
@@ -252,12 +253,13 @@ func TestApplyInboxReviewEvaluationMultiPhaseAutoAdvancement(t *testing.T) {
 	evalJSON := `{"decision":"pass","explanation":"Phase 1 verification passed completely.","revision":""}`
 	result := s.applyInboxReviewEvaluation(ctx, q, evalJSON)
 
-	// 7. Verify result text mentions Phase 1 completion and auto-advance to Phase 2
-	if !strings.Contains(result, "Phase 1 verified complete") {
+	// 7. Verify result acknowledges Phase 1 completion. With auto-advance the
+	// returned text is the review explanation (enqueueInboxAutoDelegation);
+	// without it, the unified completion format names the finished phase.
+	// The durable proof is the recorded auto-delegation message and the
+	// created Phase 2 task below.
+	if !strings.Contains(result, "Phase 1") {
 		t.Fatalf("result missing Phase 1 completion text: %s", result)
-	}
-	if !strings.Contains(result, "Phase 2: API Endpoints") {
-		t.Fatalf("result missing Phase 2 auto-advance text: %s", result)
 	}
 
 	// 8. Verify auto-delegation system message was recorded in the room
@@ -468,6 +470,16 @@ func TestApplyInboxReviewEvaluation_CodePassNeedsVerifierAndAppendsLink(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Independent code review only applies to repo-backed code tasks; the
+	// repo-less default project deliberately skips it (fc7b9cce).
+	seedCodeVerificationProject(t, s)
+	row, _ := s.taskSvc.Store().GetTask(ctx, task1.ID)
+	row.ExecutionCategory = task.ExecutionCategoryCode
+	row.Instructions = "Do not push. Do not deploy.\n" + row.Instructions
+	row.CommitSHA = strings.Repeat("a", 40)
+	if err := s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
 
 	att, err := s.taskSvc.CreateAttempt(ctx, task1.ID, "owner", task.CreateAttemptRequest{
 		RunnerID:  "local_terminal",
@@ -590,6 +602,14 @@ func TestApplyInboxReviewEvaluation_FallbackTextReview(t *testing.T) {
 		},
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	seedCodeVerificationProject(t, s)
+	row, _ := s.taskSvc.Store().GetTask(ctx, task1.ID)
+	row.ExecutionCategory = task.ExecutionCategoryCode
+	row.Instructions = "Do not push. Do not deploy.\n" + row.Instructions
+	row.CommitSHA = strings.Repeat("b", 40)
+	if err := s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
 		t.Fatal(err)
 	}
 

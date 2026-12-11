@@ -228,6 +228,47 @@ export const INBOX_ACTIVITY_ROTATING_WORDS = INBOX_ACTIVITY_ROTATING_PHRASES
 
 export const ACTIVITY_ROTATION_INTERVAL_MS = 3500
 
+// The brain_answered step is written by the platform from the route that
+// actually ran, so it is the source of truth for who answered — never the
+// model's own claim about itself.
+export function brainAnsweredBy(q: Pick<InboxRequest, 'steps'>): string {
+  return q.steps
+    ?.slice()
+    .reverse()
+    .find((step) => step.kind === 'brain_answered')
+    ?.text.trim() || ''
+}
+
+// One quiet attribution line. Rendered below the bubble as a fallback, or
+// inside the reply bubble's footer next to the time when the parent pairs
+// this request to that bubble (see InboxView). Clicking opens the same
+// response-details timeline the standalone activity row opens.
+export function InboxAnsweredBy({
+  request,
+  onExpand,
+  className = 'wa-answered-by -ml-1 inline-flex min-h-6 min-w-0 max-w-full cursor-pointer items-center px-1 text-left text-[11px] leading-[14px] hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring',
+}: {
+  request: InboxRequest
+  onExpand?: () => void
+  className?: string
+}) {
+  const { t } = useLanguage()
+  const brainAnswered = brainAnsweredBy(request)
+  if (!brainAnswered) return null
+  const label = `${t('Answered by')} ${brainAnswered}`
+  return (
+    <button
+      type="button"
+      data-testid="inbox-answered-by"
+      title={label}
+      onClick={onExpand}
+      className={className}
+    >
+      <span className="min-w-0 truncate">{label}</span>
+    </button>
+  )
+}
+
 export function InboxActivity({
   request: q,
   onCancel,
@@ -236,6 +277,9 @@ export function InboxActivity({
   previousAttempts = [],
   bubble = false,
   streamingText,
+  expanded: expandedProp,
+  onExpandedChange,
+  suppressAnsweredBy = false,
 }: {
   request: InboxRequest
   onCancel: () => Promise<void>
@@ -244,6 +288,12 @@ export function InboxActivity({
   previousAttempts?: InboxRequest[]
   bubble?: boolean
   streamingText?: string
+  // Controlled expansion lets a parent render the answered-by label inside
+  // the reply bubble footer while this component (rendered below the
+  // bubble) owns the timeline drawer it opens.
+  expanded?: boolean
+  onExpandedChange?: (expanded: boolean) => void
+  suppressAnsweredBy?: boolean
 }) {
   const { t, language } = useLanguage()
 
@@ -293,7 +343,12 @@ export function InboxActivity({
   }, [streamingText])
 
   const [now, setNow] = useState(Date.now())
-  const [expanded, setExpanded] = useState(false)
+  const [internalExpanded, setInternalExpanded] = useState(false)
+  const expanded = expandedProp ?? internalExpanded
+  const setExpanded = (next: boolean) => {
+    if (expandedProp !== undefined) onExpandedChange?.(next)
+    else setInternalExpanded(next)
+  }
   const timelineBody = useRef<HTMLDivElement>(null)
   const followTimeline = useRef(true)
   const previousTimelineTop = useRef(0)
@@ -419,27 +474,23 @@ export function InboxActivity({
     return () => clearInterval(timer)
   }, [active])
   const compact = q.state === 'completed' && !bubble
-  const brainAnswered = q.steps
-    ?.slice()
-    .reverse()
-    .find((step) => step.kind === 'brain_answered')
-    ?.text.trim() || ''
+  const brainAnswered = brainAnsweredBy(q)
   if (compact && !q.steps?.some(step => step.kind.startsWith('runtime_tool_') && step.text.includes('\n\n'))) {
     // A finished reply keeps one quiet line naming the brain that produced it.
     // It is the platform's record from the route that ran, not the model's own
     // claim about itself, so an owner can always check who answered.
     if (!brainAnswered) return null
     if (!expanded) {
+      // The parent renders this label inside the reply bubble footer next
+      // to the time; stay silent here so it never appears twice.
+      if (suppressAnsweredBy) return null
       return (
         <div className="mt-1 max-w-full min-w-0">
-          <button
-            type="button"
-            data-testid="inbox-answered-by"
-            onClick={() => setExpanded(true)}
+          <InboxAnsweredBy
+            request={q}
+            onExpand={() => setExpanded(true)}
             className="inline-flex min-h-11 max-w-full cursor-pointer list-none items-center gap-1 px-1 text-[11px] text-muted-foreground/80 hover:text-muted-foreground hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <span className="truncate">{t('Answered by')} {brainAnswered}</span>
-          </button>
+          />
         </div>
       )
     }

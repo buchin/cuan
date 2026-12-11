@@ -15,6 +15,11 @@ const inboxRuntimeByteLimit = 16 * 1024 * 1024
 
 var inboxRuntimeID = regexp.MustCompile(`^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`)
 
+// inboxToolIdentifier matches a plain snake_case tool identifier. Provider
+// tool names are untrusted trace input: only identifier-shaped names may be
+// displayed, anything else (paths, hyphenated tokens, free text) stays generic.
+var inboxToolIdentifier = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+
 // Consume NDJSON incrementally. Arguments, output, text deltas and reasoning are
 // intentionally absent from the decoded event model and never become trace text.
 type inboxRuntimeStream struct {
@@ -479,7 +484,7 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 				name = names[u.Tool]
 			}
 			if name == "" {
-				if clean := cleanInboxToolName(u.Tool); clean != "" {
+				if clean := cleanInboxToolName(u.Tool); clean != "" && inboxToolIdentifier.MatchString(clean) {
 					name = "MCP · " + clean
 				} else {
 					name = "Tool"

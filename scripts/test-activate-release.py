@@ -35,12 +35,44 @@ class Gates(unittest.TestCase):
     def test_agent_slice_limits_scale_with_host_ram(self):
         limits = a.agent_slice_limits(7623)
         self.assertEqual(limits['MemoryHigh'], '3049M')
-        self.assertEqual(limits['MemoryMax'], '3811M')
+        self.assertEqual(limits['MemoryMax'], '3430M')
         self.assertEqual(limits['MemorySwapMax'], '256M')
         low = a.agent_slice_limits(2000)
         self.assertEqual(low['MemoryHigh'], '800M')
-        self.assertEqual(low['MemoryMax'], '1000M')
-        self.assertEqual(a.agent_slice_limits(1000)['MemoryMax'], '500M')
+        self.assertEqual(low['MemoryMax'], '900M')
+        self.assertEqual(a.agent_slice_limits(1000)['MemoryMax'], '450M')
+
+    def test_host_memory_budget_leaves_a_reserve_below_ram(self):
+        # Production regression: the API drop-in (4.5 GiB) plus the agent slice
+        # (3.8 GiB) summed above 8 GB of RAM, so a busy build and a busy Inbox
+        # worker put the whole host into reclaim while each cgroup stayed under
+        # its own ceiling. Every ceiling must now fit inside RAM with a reserve.
+        for ram in (7623, 4096, 2000): 
+            budget = a.host_memory_budget(ram)
+            total = (int(budget['service']['MemoryMax'][:-1]) +
+                     int(budget['chat']['MemoryMax'][:-1]) +
+                     int(a.agent_slice_limits(ram)['MemoryMax'][:-1]))
+            self.assertLessEqual(total + budget['reserve_mb'], ram, ram)
+            self.assertGreater(budget['reserve_mb'], 0)
+            # The API keeps reclaim protection; the old hand-written drop-in lost it.
+            self.assertIn(budget['service']['MemoryLow'], ('512M', '256M'))
+            self.assertLess(int(budget['service']['MemoryHigh'][:-1]), int(budget['service']['MemoryMax'][:-1]))
+
+    def test_service_memory_budget_is_a_managed_dropin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'zz-memory-budget.conf'
+            budget = a.configure_service_memory_budget(path, 7623)
+            text = path.read_text()
+            self.assertTrue(text.startswith(a.SERVICE_MEMORY_HEADER))
+            self.assertIn(f"MemoryMax={budget['MemoryMax']}\n", text)
+            # A zz- drop-in must sort after a stale hand-written limits.conf.
+            self.assertIn('MemoryLow=512M', text)
+            a.configure_service_memory_budget(path, 7623)
+            self.assertEqual(path.read_text(), text)
+            path.write_text('[Service]\nMemoryMax=9G\n')
+            with self.assertRaises(RuntimeError):
+                a.configure_service_memory_budget(path, 7623)
+            self.assertEqual(path.read_text(), '[Service]\nMemoryMax=9G\n')
 
     def test_configure_agent_slice_installs_managed_unit(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -50,7 +82,7 @@ class Gates(unittest.TestCase):
             self.assertTrue(text.startswith(a.AGENT_SLICE_HEADER))
             self.assertIn('[Slice]\n', text)
             self.assertIn('MemoryHigh=3049M', text)
-            self.assertIn('MemoryMax=3811M', text)
+            self.assertIn('MemoryMax=3430M', text)
             self.assertIn('MemorySwapMax=256M', text)
             # Activation re-runs on every release; the unit must stay stable.
             a.configure_agent_slice(path, 7623)
@@ -76,8 +108,11 @@ class Gates(unittest.TestCase):
                 query.assert_not_called()
 
     def test_chat_worker_uses_pinned_release_and_drains_independently(self):
-        text=a.chat_worker_unit(Path('/opt/cuan'),'cuan','ubuntu')
+        text=a.chat_worker_unit(Path('/opt/cuan'),'cuan','ubuntu',ram_mb=7623)
         self.assertIn('ExecStart=/opt/cuan/releases/%i/bin/cuan-server --chat-worker',text)
+        # The Inbox worker runs agent CLI trees and used to be unbounded.
+        self.assertIn('MemoryMax=1143M',text)
+        self.assertIn('MemoryHigh=971M',text)
         self.assertIn('KillMode=mixed',text)
         self.assertIn('TimeoutStopSec=430',text)
         self.assertIn('RuntimeDirectory=cuan-chat-%i',text)

@@ -17,6 +17,39 @@ type inboxWorkUpdate struct {
 
 var workLink = regexp.MustCompile(`/tasks/([A-Za-z0-9_-]+)(?:[)\]\s]|$)`)
 
+// fileDeliveryRefsFromRefs maps native file-delivery message IDs to the work
+// ref that owns them. Delivery messages carry a fixed envelope text, so their
+// identity is the deterministic ID derived from the attempt, never the wording.
+func fileDeliveryRefsFromRefs(refs []task.InboxWorkRef) map[string]task.InboxWorkRef {
+	files := map[string]task.InboxWorkRef{}
+	for _, ref := range refs {
+		for _, prefix := range []string{"task-delivery:", "task-visual-delivery:"} {
+			files[delegationMessageID(prefix+ref.AttemptID)] = ref
+		}
+	}
+	return files
+}
+
+// inboxFileDeliveryRefs loads the native file-delivery identities for a room.
+// Formatted-message projection uses the same identities as inboxWorkUpdates:
+// a delivery message is background work (its bubble is suppressed client-side
+// via work_update), but its DTO must survive backend filtering or the owner
+// loses the delivered files entirely.
+func (s *Server) inboxFileDeliveryRefs(ctx context.Context, room string) map[string]task.InboxWorkRef {
+	if s.taskSvc == nil {
+		return map[string]task.InboxWorkRef{}
+	}
+	reader, ok := s.taskSvc.Store().(task.InboxWorkRefStore)
+	if !ok {
+		return map[string]task.InboxWorkRef{}
+	}
+	refs, err := reader.InboxWorkRefs(ctx, room)
+	if err != nil {
+		return map[string]task.InboxWorkRef{}
+	}
+	return fileDeliveryRefsFromRefs(refs)
+}
+
 // Native identities, not the wording of an arbitrary agent message, distinguish
 // background work from conversation. Projection never deletes stored messages.
 func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []db.ProjectMessage) map[string]*inboxWorkUpdate {
@@ -33,15 +66,12 @@ func (s *Server) inboxWorkUpdates(ctx context.Context, room string, messages []d
 		return result
 	}
 	latest := map[string]task.InboxWorkRef{}
-	files := map[string]task.InboxWorkRef{}
 	for _, ref := range refs {
 		if current, ok := latest[ref.TaskID]; !ok || ref.AttemptNumber > current.AttemptNumber {
 			latest[ref.TaskID] = ref
 		}
-		for _, prefix := range []string{"task-delivery:", "task-visual-delivery:"} {
-			files[delegationMessageID(prefix+ref.AttemptID)] = ref
-		}
 	}
+	files := fileDeliveryRefsFromRefs(refs)
 	// Match application-owned message IDs to durable launches, never keyword-filter
 	// ordinary speech. An unresolved failure remains visible; obsolete recovery
 	// failures move to Detail only when a current continuation is recorded.

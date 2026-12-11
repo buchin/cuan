@@ -71,6 +71,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "config" {
 		os.Exit(diagnostics.RunConfigCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "login" {
+		os.Exit(diagnostics.RunLoginCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "project" {
 		os.Exit(diagnostics.RunProjectCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
@@ -471,6 +474,7 @@ Usage:
   cuan integration github show
   cuan integration resend <show|set|validate>
   cuan config <subcommand> [flags]
+  cuan login [username] [--api-url URL]
   cuan project env <list|set|unset> PROJECT_ID [flags]
   cuan repo <subcommand> [flags]
   cuan release <inspect|run> --commit SHA --branch BRANCH [--path REPO]
@@ -483,6 +487,7 @@ Subcommands:
   task              Task management (list, get, update, create) & runner reporting
   account           AI account readiness, capacity and existing-sign-in verification
   config            CLI and MCP connection settings (show, set)
+  login             Sign in and save the CLI session token (refreshable on 401)
   project           Project environments (list, set, unset; values redacted by default)
   integration       Inspect GitHub connection or manage Resend settings
   repo              Read-only git repository inspection (status, log, diff-summary, branches)

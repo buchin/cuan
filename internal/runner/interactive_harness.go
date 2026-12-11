@@ -56,8 +56,11 @@ func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir
 		// print-mode path already relied on. --auto matters for the same reason
 		// as CommandCode's --yolo: a background task has nobody to answer a
 		// permission prompt, so without it the turn blocks on a dialog only a
-		// human watching the terminal could dismiss.
-		args := []string{"--auto"}
+		// human watching the terminal could dismiss. --standalone gives the
+		// session a private server instead of the shared per-HOME background
+		// service, whose port-ensure race killed terminals with "Is port N
+		// in use?" whenever sessions overlapped or restarted.
+		args := []string{"--standalone", "--auto"}
 		if p := strings.TrimSpace(prompt); p != "" {
 			args = append(args, "--prompt", p)
 		}

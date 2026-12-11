@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -115,17 +116,21 @@ func (s *Server) resumeOwnerLaunchedTask(ctx context.Context, d *task.TaskDetail
 	}
 	launch, err := s.taskSvc.LatestLaunch(ctx, d.ID)
 	if err != nil || launch == nil || launch.OwnerID == "" {
+		s.recordWatchdogDiagnostic(ctx, d.ID, d.LatestAttempt.ID, "resume_launch_missing")
 		return false
 	}
 	if launch.RoomID != d.SourceRoomID || launch.ProjectID != d.ProjectID || launch.InstructionsHash != task.LaunchInstructionsHash(d.Instructions) {
+		s.recordWatchdogDiagnostic(ctx, d.ID, d.LatestAttempt.ID, "resume_provenance_mismatch")
 		return false
 	}
-	if launch.State == "queued" || launch.State == "claimed" || launch.State == "started" {
+	if launchStillActive(launch) {
+		s.recordWatchdogDiagnostic(ctx, d.ID, d.LatestAttempt.ID, "resume_launch_active:"+launch.State)
 		return false
 	}
 	// The launcher marks a busy lane as queued and writes a launch candidate that
 	// this lineage cannot authorize. Wait for the lane to free instead.
 	if s.isProjectLaneActive(ctx, d.ProjectID, task.NormalizeExecutionCategory(d.ExecutionCategory), d.ID) {
+		s.recordWatchdogDiagnostic(ctx, d.ID, d.LatestAttempt.ID, "resume_lane_busy")
 		return false
 	}
 	agentID := d.AssignedAgent
@@ -139,6 +144,7 @@ func (s *Server) resumeOwnerLaunchedTask(ctx context.Context, d *task.TaskDetail
 	request, _ := http.NewRequestWithContext(ctx, "POST", "http://localhost/internal-queued-launch", nil)
 	s.runTaskAgent(response, request, d.ID, runTaskAgentPayload{RequestID: requestID, AgentID: agentID, Revision: revision, RunnerID: "cuan-runner"}, launch.OwnerID)
 	if response.code != http.StatusOK && response.code != http.StatusAccepted {
+		s.recordWatchdogDiagnostic(ctx, d.ID, d.LatestAttempt.ID, "resume_run_rejected:"+http.StatusText(response.code))
 		return false
 	}
 	s.recordSystemNotice(d.SourceRoomID, delegationMessageID(requestID+":notice"), notice)
@@ -184,7 +190,10 @@ func (s *Server) recoverInterruptedInboxTask(ctx context.Context, d *task.TaskDe
 		gap = "the provider stopped the previous execution because of an access limit; its failed route is cooling down"
 		notice = "Kapasitas AI sedang disesuaikan. Pekerjaan tersimpan dan akan dilanjutkan otomatis."
 	}
-	revision := "Gap: " + gap + "; completion and verification are not established. Area: this task's existing project workspace and original approved deliverables. Inspect and preserve existing files before making changes; do not rebuild in provider HOME or another workspace. Reconcile uncertain external effects before repeating them. Continue only unfinished approved work. Verify every original acceptance criterion with targeted checks and report actual evidence and user-accessible results. Finish only when the original scope and verification are complete." + taskRecoveryContext(d)
+	// Bounded composition: this revision is written by the platform, so it must
+	// always fit the store's revision limit or the resume is rejected and the
+	// owner is asked to approve already-approved work again.
+	revision := recoveryRevisionText("Gap: "+gap+"; completion and verification are not established. Area: this task's existing project workspace and original approved deliverables. Inspect and preserve existing files before making changes; do not rebuild in provider HOME or another workspace. Reconcile uncertain external effects before repeating them. Continue only unfinished approved work. Verify every original acceptance criterion with targeted checks and report actual evidence and user-accessible results. Finish only when the original scope and verification are complete.", taskRecoveryContext(d))
 	if !inboxDelegationLineage(d) {
 		// Owner-launched work (scheduled routine, direct owner run) has no Inbox
 		// message for the launch path to revalidate. Resume it through the very
@@ -384,6 +393,61 @@ func taskRevisionAttemptCount(d *task.TaskDetailResponse) int {
 		count++
 	}
 	return count
+}
+
+// recordWatchdogRecoveryAssessment persists the system verdict for an
+// interrupted attempt that both the review queue and direct interruption
+// recovery refused. It is evidence-equivalent to a coordinator "revise"
+// verdict bound to the latest attempt: within budget the watchdog launches
+// the continuation itself, and past budget the owner card offers one tap.
+// Without this record the task parked forever behind the cooldown with no
+// assessment, no continuation and no card. The record is attempt-scoped and
+// idempotent: a duplicate write returns the stored verdict.
+func (s *Server) recordWatchdogRecoveryAssessment(ctx context.Context, d *task.TaskDetailResponse) (*reviewAssessmentRecord, bool) {
+	if d == nil || d.LatestAttempt == nil || s.taskSvc == nil || s.taskSvc.Store() == nil {
+		return nil, false
+	}
+	requestID := "watchdog-interruption-recovery:" + d.LatestAttempt.ID
+	if previous, found := reviewAssessment(d, requestID); found {
+		record := reviewAssessmentRecord{RequestID: requestID, InstructionsHash: task.LaunchInstructionsHash(d.Instructions), EvidenceDigest: inboxReviewEvidenceDigest(d), Assessment: previous}
+		return &record, true
+	}
+	revision := "Gap: the previous attempt was interrupted before finishing (platform interruption or progress stall); completion is not established. Area: this task's existing project workspace and original approved deliverables. Inspect and preserve existing files before making changes; reconcile uncertain external effects before repeating them. Continue only unfinished approved work. Verify every original acceptance criterion with targeted checks and report actual evidence. Finish only when the original scope and verification are complete." + taskRecoveryContext(d)
+	assessment := inboxReviewEvaluation{
+		Decision:      "revise",
+		RemainingWork: "implementation",
+		ManagerAction: "continue",
+		ManagerReason: "System recovery: the review queue and direct interruption recovery both refused this interrupted attempt; continue the approved scope from the saved workspace.",
+		Finding:       "Pekerjaan sebelumnya terhenti sebelum selesai",
+		Explanation:   "Pekerjaan sebelumnya terhenti sebelum selesai dan belum dapat dipulihkan otomatis. Cuan mencatat titik pemulihan ini agar pekerjaan dilanjutkan dari progres yang tersimpan.",
+		Revision:      truncateProjectText(revision, 5900),
+	}
+	if _, err := parseInboxReviewEvaluation(mustMarshalReviewAssessment(assessment)); err != nil {
+		return nil, false
+	}
+	record := reviewAssessmentRecord{RequestID: requestID, InstructionsHash: task.LaunchInstructionsHash(d.Instructions), EvidenceDigest: inboxReviewEvidenceDigest(d), Assessment: assessment}
+	unlock := s.lockReviewAssessment(d.ID)
+	defer unlock()
+	raw, err := json.Marshal(record)
+	if err != nil {
+		return nil, false
+	}
+	event := &task.TaskActivity{ID: delegationMessageID("review-assessment:" + requestID + ":" + record.EvidenceDigest), TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: reviewAssessmentActivity, Author: "coordinator", Message: string(raw), CreatedAt: time.Now().UTC()}
+	if err := s.taskSvc.Store().CreateActivity(ctx, event); err != nil {
+		if fresh, readErr := s.taskSvc.GetTaskDetail(ctx, d.ID); readErr == nil && fresh != nil {
+			if previous, found := reviewAssessment(fresh, requestID); found {
+				return &reviewAssessmentRecord{RequestID: requestID, InstructionsHash: record.InstructionsHash, EvidenceDigest: record.EvidenceDigest, Assessment: previous}, true
+			}
+		}
+		return nil, false
+	}
+	d.Activities = append(d.Activities, event)
+	return &record, true
+}
+
+func mustMarshalReviewAssessment(assessment inboxReviewEvaluation) string {
+	raw, _ := json.Marshal(assessment)
+	return string(raw)
 }
 
 // Persisted legacy retries already bind their predecessor in their deterministic

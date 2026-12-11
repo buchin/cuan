@@ -141,7 +141,20 @@ func (s *Server) inboxReviewRepositoryScope(ctx context.Context, d *task.TaskDet
 	if err != nil {
 		return policy, false, err
 	}
-	if !policy.ReadOnlyRepository {
+	// taskPublicationPolicy resolves a verification/inspection detail back to
+	// its source attempt, whose writable policy would make the unchanged
+	// check vacuous. The receipt belongs to the latest attempt itself: when
+	// that attempt ran read-only, only its own runner receipt proves the
+	// repository stayed unchanged.
+	ownPolicy := policy
+	if s.taskSvc != nil && d.LatestAttempt != nil {
+		own, ownErr := s.taskSvc.AttemptPublicationPolicy(ctx, d.ID, d.LatestAttempt.ID)
+		if ownErr != nil {
+			return policy, false, ownErr
+		}
+		ownPolicy = own
+	}
+	if !ownPolicy.ReadOnlyRepository {
 		return policy, true, nil
 	}
 	if d.LatestAttempt == nil {

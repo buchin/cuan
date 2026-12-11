@@ -102,6 +102,29 @@ type taskProjectSnapshot struct {
 	Environment        string `json:"environment,omitempty"`
 }
 
+// settingsSavedAtKey records when settings were last saved, separately from
+// UpdatedAt, which also moves on mere task activity (project Touch).
+const settingsSavedAtKey = "cuan_settings_updated_at"
+
+func settingsSavedAt(raw json.RawMessage) time.Time {
+	if len(raw) == 0 {
+		return time.Time{}
+	}
+	var metadata map[string]json.RawMessage
+	if json.Unmarshal(raw, &metadata) != nil {
+		return time.Time{}
+	}
+	var saved string
+	if err := json.Unmarshal(metadata[settingsSavedAtKey], &saved); err != nil {
+		return time.Time{}
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, saved)
+	if err != nil {
+		return time.Time{}
+	}
+	return parsed
+}
+
 func SettingsFromMetadata(raw json.RawMessage) Settings {
 	var metadata struct {
 		Settings Settings `json:"cuan_settings"`
@@ -323,8 +346,19 @@ func (s *Service) UpdateSettings(ctx context.Context, id string, req UpdateSetti
 	if err != nil {
 		return nil, err
 	}
-	if req.ExpectedUpdatedAt.IsZero() || !req.ExpectedUpdatedAt.Equal(current.UpdatedAt) {
+	if req.ExpectedUpdatedAt.IsZero() {
 		return nil, ErrSettingsConflict
+	}
+	if !req.ExpectedUpdatedAt.Equal(current.UpdatedAt) {
+		// UpdatedAt also moves when task activity touches the project (recent-
+		// activity sorting), which must not invalidate a settings form the user
+		// already opened. Only an actual settings save after the client's
+		// version is a conflict; the store-level CAS in saveSettings still
+		// guards the write itself against concurrent saves.
+		savedAt := settingsSavedAt(current.Metadata)
+		if savedAt.IsZero() || req.ExpectedUpdatedAt.Before(savedAt) {
+			return nil, ErrSettingsConflict
+		}
 	}
 	if id == "default" && (strings.TrimSpace(req.Name) != "Default" || strings.TrimSpace(req.RepoURL) != "") {
 		return nil, errors.New("Default is for general work. Use a separate project for a name or repository.")
@@ -473,18 +507,20 @@ func (s *Service) UpdateSettings(ctx context.Context, id string, req UpdateSetti
 		settings.WorkspaceRevision = revision
 		source["cuan_workspace_versions"], _ = json.Marshal(versions)
 		next.SourceMetadata, _ = json.Marshal(source)
+		next.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
 		metadata["cuan_settings"], _ = json.Marshal(settings)
+		metadata[settingsSavedAtKey], _ = json.Marshal(next.UpdatedAt.Format(time.RFC3339Nano))
 		next.Metadata, _ = json.Marshal(metadata)
-		next.UpdatedAt = time.Now().UTC()
 		if err = s.saveSettings(ctx, &next, current.UpdatedAt); err != nil {
 			return nil, err
 		}
 		committed = true
 		return next.ToResponse(), nil
 	}
+	next.UpdatedAt = time.Now().UTC().Truncate(time.Microsecond)
 	metadata["cuan_settings"], _ = json.Marshal(settings)
+	metadata[settingsSavedAtKey], _ = json.Marshal(next.UpdatedAt.Format(time.RFC3339Nano))
 	next.Metadata, _ = json.Marshal(metadata)
-	next.UpdatedAt = time.Now().UTC()
 	if err = s.saveSettings(ctx, &next, current.UpdatedAt); err != nil {
 		return nil, err
 	}

@@ -85,7 +85,7 @@ import { StudioView } from './StudioView'
 import { MessageContent } from './MessageContent'
 import { withoutTaskLaunchAcknowledgement } from './task-launch-text'
 import { taskMessageBindings, isBackgroundWorkUpdate } from './task-message-bindings'
-import { InboxActivity } from './InboxActivity'
+import { InboxActivity, InboxAnsweredBy, brainAnsweredBy } from './InboxActivity'
 import { InboxTaskAction } from './InboxTaskAction'
 import { ApprovalCard } from './ApprovalCard'
 import { isApprovalCardStale } from './ApprovalCard'
@@ -523,6 +523,10 @@ export function InboxView({
   }, [activeContact?.email])
   const [regenerationStart, setRegenerationStart] = useState<{ convId: string; sourceId: string; requestId: string } | null>(null)
   const [requests, setRequests] = useState<InboxRequest[]>([])
+  // The answered-by label lives in the reply bubble footer, so the parent
+  // owns which request's timeline drawer is open; InboxActivity below the
+  // bubble renders that same drawer under controlled expansion.
+  const [expandedAnsweredRequestId, setExpandedAnsweredRequestId] = useState<string | null>(null)
   const [streamingReplies, setStreamingReplies] = useState<Record<string, string>>({})
   const deltaBufferRef = useRef<Record<string, string>>({})
   const streamRafRef = useRef<number | null>(null)
@@ -1980,6 +1984,18 @@ export function InboxView({
                   )
                 const isEditingThisMessage =
                   Boolean(editingMessage?.uuid && editingMessage.uuid === msg.uuid)
+                // Pair this bubble to its request through the recorded
+                // reply relation, never by position: only the exact reply
+                // of a completed request belongs in this bubble's footer.
+                // Outgoing user messages, image-only bubbles, work updates
+                // and regenerations keep the existing below-bubble row.
+                const answeredByRequest = !isOutgoing && msg.uuid && hasBubbleContent && !imageOnly && !msg.work_update && !msg.regenerate_reply_id
+                  ? (requestsByMessage.get(msg.uuid || '') || []).find((q) =>
+                      q.reply_id === msg.uuid &&
+                      q.state === 'completed' &&
+                      brainAnsweredBy(q) !== '' &&
+                      !q.steps?.some((step) => step.kind.startsWith('runtime_tool_') && step.text.includes('\n\n')))
+                  : undefined
                 const metadata = (
                   <span className="wa-message-meta">
                     {msg.email_delivery && !msg.is_internal && <span className="inline-flex items-center" title={emailDescription} role={msg.email_delivery.status === 'delivered' ? 'img' : undefined} aria-label={msg.email_delivery.status === 'delivered' ? emailDescription : undefined}>
@@ -1989,6 +2005,12 @@ export function InboxView({
                     </span>}
                     {isEditedMessage && (
                       <span className="italic opacity-75">({t('edited')})</span>
+                    )}
+                    {answeredByRequest && (
+                      <InboxAnsweredBy
+                        request={answeredByRequest}
+                        onExpand={() => setExpandedAnsweredRequestId(answeredByRequest.request_id)}
+                      />
                     )}
                     <time dateTime={msg.created_at}>
                       {formatMessageTime(msg.created_at)}
@@ -2390,10 +2412,14 @@ export function InboxView({
                       const placeholder =
                         (q.agent_id || activeContact.type === 'agent') &&
                         q.reply_id !== msg.uuid
+                      const answeredInBubble = answeredByRequest?.request_id === q.request_id
                       const activity = (
                         <InboxActivity
                           request={q}
                           bubble={!!placeholder && !msg.regenerate_reply_id}
+                          expanded={answeredInBubble ? expandedAnsweredRequestId === q.request_id : undefined}
+                          onExpandedChange={answeredInBubble ? (next) => setExpandedAnsweredRequestId(next ? q.request_id : null) : undefined}
+                          suppressAnsweredBy={answeredInBubble}
                           streamingText={streamingReplies[q.request_id]}
                           previousAttempts={(requestAttempts.get(q.message_id) || []).filter((attempt) => attempt.request_id !== q.request_id)}
                           onRetry={async () => {
@@ -2458,6 +2484,7 @@ export function InboxView({
                 handleTaskRetry,
                 handleTaskDiscussion,
                 handleOpenTaskDrawer,
+                expandedAnsweredRequestId,
                 editingMessage,
                 editingDraft,
                 editingBusy,

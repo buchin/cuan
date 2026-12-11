@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -226,5 +227,53 @@ func TestProjectVerifierCleansCompilerScratchAfterExitAndTimeout(t *testing.T) {
 				t.Fatal("shared cache was changed", err)
 			}
 		})
+	}
+}
+
+// A verifier tree that is silent but burning CPU (compiling a large test
+// binary prints nothing until the package finishes) is progressing, not
+// stalled. The watchdog must credit process-tree CPU time, or productive
+// cold/host-contended verification dies at the 5m output-idle bound while
+// its earlier packages already passed.
+func TestProjectVerifierSilentCPUBurnIsNotStalled(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("process-tree CPU progress is sampled from /proc on Linux")
+	}
+	root := t.TempDir()
+	script := "i=0; while [ $i -lt 2000000 ]; do i=$((i+1)); done; echo BUILD-DONE"
+	got := runProjectVerifierCommandWithWatchdog(context.Background(), root, nil, 400*time.Millisecond, 30*time.Second, "sh", "-c", script)
+	if !got.Passed || !strings.Contains(got.Summary, "BUILD-DONE") {
+		t.Fatalf("silent CPU-bound verifier was killed as stalled: %+v", got)
+	}
+}
+
+func TestParseProcStatLineAndTreeSum(t *testing.T) {
+	line := func(pid, ppid int, comm string, utime, stime uint64) string {
+		fields := []string{"S", strconv.Itoa(ppid), strconv.Itoa(pid), "0", "0", "-1", "4194304", "100", "0", "0", "0", strconv.FormatUint(utime, 10), strconv.FormatUint(stime, 10), "0", "0"}
+		return strconv.Itoa(pid) + " (" + comm + ") " + strings.Join(fields, " ")
+	}
+	entries := []procStatEntry{}
+	for _, raw := range []string{
+		line(100, 1, "sh", 10, 5),
+		line(101, 100, "go", 1000, 100),
+		line(102, 101, "compile", 500, 0),
+		line(103, 100, "my (weird) proc", 7, 3),
+		line(200, 1, "unrelated", 9999, 9999),
+	} {
+		entry, ok := parseProcStatLine(raw)
+		if !ok {
+			t.Fatalf("unparseable stat line: %q", raw)
+		}
+		entries = append(entries, entry)
+	}
+	total, ok := sumProcessTreeCPU(entries, 100)
+	if !ok || total != 15+1100+500+10 {
+		t.Fatalf("tree CPU = %d/%v, want 1625/true", total, ok)
+	}
+	if _, ok := sumProcessTreeCPU(entries, 999); ok {
+		t.Fatal("absent root reported a tree total")
+	}
+	if _, ok := parseProcStatLine("garbage"); ok {
+		t.Fatal("garbage line parsed as a stat entry")
 	}
 }

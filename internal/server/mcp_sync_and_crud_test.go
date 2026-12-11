@@ -386,7 +386,10 @@ func TestInboxFailoverRetriesSingleRemainingBackupRouteOnProviderFailure(t *test
 	}
 	bin := t.TempDir()
 	ccScript := "#!/bin/sh\necho 'Error: Beam 1.0 (Free) is no longer available' >&2\nexit 1\n"
-	agyScript := "#!/bin/sh\nprintf '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"{\\\"reply\\\":\\\"Backup answered cleanly\\\",\\\"topic_title\\\":\\\"\\\",\\\"action\\\":null}\"}}\\n'\n"
+	// printf must take the JSON as an argument (%s), not as its format string:
+	// as a format, the \" escapes collapse and the CLI emits invalid JSON, so
+	// the runtime rejects the backup's answer before failover can succeed.
+	agyScript := "#!/bin/sh\nprintf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"{\\\"reply\\\":\\\"Backup answered cleanly\\\",\\\"topic_title\\\":\\\"\\\",\\\"action\\\":null}\"}}'\n"
 	if err := os.WriteFile(filepath.Join(bin, "commandcode"), []byte(ccScript), 0700); err != nil {
 		t.Fatal(err)
 	}

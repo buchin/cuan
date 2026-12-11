@@ -7,8 +7,11 @@ import (
 )
 
 // One bounded retry repairs recorded verifier infrastructure or invocation
-// failures. Actual failing assertions, interruption and cancelled executions do
-// not gain this allowance. The failed attempt remains historical.
+// failures, and re-checks an inspection the platform itself interrupted
+// (progress stall, lease loss): the interrupted attempt grants no credit and
+// the retry re-derives every verdict. Actual failing assertions and
+// cancelled executions do not gain this allowance. The failed attempt
+// remains historical.
 func ValidateInspectionVerifierRecovery(ctx context.Context, store Store, t *Task, proof *LiveInspectionIntent) error {
 	if t == nil || proof == nil || proof.VerifierRecoveryAttemptID == "" || proof.Purpose != CurrentOutcomeInspection || proof.PreparationLaunchID != "" || proof.PreviousAttemptID != "" || proof.ReviewRequestID != "" || len(proof.ReviewPaths) != 0 {
 		return ErrInvalidTaskInput
@@ -29,17 +32,19 @@ func ValidateInspectionVerifierRecovery(ctx context.Context, store Store, t *Tas
 		return err
 	}
 	infrastructure := a.Status == AttemptStatusFailed && InspectionInfrastructureFailure(a, events)
+	interrupted := PlatformInterruptedAttempt(a)
 	staleSucceeded := a.Status == AttemptStatusSucceeded && a.ExitCode != nil && *a.ExitCode == 0 && a.ErrorMessage == "" && fullObjectID(proof.TargetCommit) && previous.TargetCommit != proof.TargetCommit
-	if !infrastructure && !staleSucceeded && a.Status != AttemptStatusFailed {
+	if !infrastructure && !interrupted && !staleSucceeded && a.Status != AttemptStatusFailed {
 		return ErrInvalidTaskInput
 	}
-	// Preserve the full original source/scope/authority. Infrastructure failures
-	// and superseded succeeded inspections may use a freshly observed running target.
-	// A project-check invocation repair remains bound to its original target.
+	// Preserve the full original source/scope/authority. Infrastructure failures,
+	// platform interruptions and superseded succeeded inspections may use a
+	// freshly observed running target. A project-check invocation repair
+	// remains bound to its original target.
 	expected := *proof
 	expected.VerifierRecoveryAttemptID = ""
 	expected.ObservedAt = previous.ObservedAt
-	if infrastructure || staleSucceeded {
+	if infrastructure || interrupted || staleSucceeded {
 		if !fullObjectID(proof.TargetCommit) {
 			return ErrInvalidTaskInput
 		}
@@ -50,7 +55,7 @@ func ValidateInspectionVerifierRecovery(ctx context.Context, store Store, t *Tas
 	if string(left) != string(right) {
 		return ErrInvalidTaskInput
 	}
-	if infrastructure {
+	if infrastructure || interrupted {
 		return nil
 	}
 	if staleSucceeded {

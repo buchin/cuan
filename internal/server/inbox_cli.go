@@ -67,6 +67,19 @@ func inboxToolFreeContext(parent context.Context) (context.Context, context.Canc
 // retry proof keys on the original attachment count); any other tool-free
 // stage — including a CommandCode review whose images were stripped before
 // the turn — is a plain capacity wait.
+// reviewRetryInstruction builds the one bounded full-review re-run used when a
+// review reply carried no verdict at all. A turn that can actually open the
+// delivered images is told to inspect them now; a text-only turn (CommandCode
+// strips its attachments) is told to judge the supplied report evidence now.
+// Telling a stripped turn to inspect files it cannot open reproduces the
+// intent-only reply ("I will check the screenshots") that needed the retry.
+func reviewRetryInstruction(imagesAvailable bool) string {
+	if imagesAvailable {
+		return "\n\nReview retry: the previous reply contained no verdict and no inspection result. Inspect the delivered images now and return exactly one JSON object for the review schema. Do not announce a future step."
+	}
+	return "\n\nReview retry: the previous reply contained no verdict and no inspection result. Return exactly one JSON object for the review schema now, judging the supplied evidence as instructed above. Do not announce a future step."
+}
+
 func readOnlyStageTimeoutSentinel(toolFreeReview bool, attachmentsAtEntry int) string {
 	if toolFreeReview && attachmentsAtEntry == 0 {
 		return inboxReviewProviderWaiting
@@ -386,6 +399,15 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	}
 	if toolFreeReview {
 		system += "\nThis is a tool-free evaluation of the supplied snapshot. All necessary saved guidance and evidence are already included as data. Do not read AGENTS.md, files, repositories, account sessions, MCP tools or search sources to initialize this stage. Return only the evaluation JSON; the native finish/format-response operation is the only allowed provider tool. Missing facts must be reported as gaps for the coordinator, not investigated in this review turn.\n"
+		if snapshotReview {
+			// The review contract tells the model to inspect delivered_images
+			// files, but a text-only turn (CommandCode strips its attachments)
+			// cannot open them. Leaving both instructions standing made the
+			// reviewer announce a future inspection instead of returning a
+			// verdict, and format repair then stranded the task in a saved
+			// blocked/not_checked verdict that no later release could clear.
+			system += "\nThis review is text-only: delivered_images in the supplied data are metadata only (existence, dimensions and capture provenance); this turn cannot open those files, and that overrides any instruction elsewhere to inspect the exact image files. Do not announce a future inspection and do not return prose. Return exactly one evaluation JSON object now, judging visual criteria from the visual evidence already supplied as data (the reported observations in reported_summary, reported_verification and delivered_text, plus native_visual_verification provenance). In visual_inspection, record the specific supplied observations you relied on, attributed to the supplied report; leave visual_inspection empty only when no visual observations were supplied. Never claim you personally viewed a file this turn could not open.\n"
+		}
 	}
 	selectedModel, _ := ctx.Value(inboxModelKey{}).(string)
 	rejectionReason := ""
@@ -584,6 +606,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		// OpenCode v2 takes the message as an argument to `run` and rejects
 		// --model/--add-dir (verified on v1.19.6 and v2.4.3). The brain's model
 		// and endpoint come from its profile via OPENCODE_CONFIG, not argv.
+		// --standalone keeps every turn on a private server: inbox turns run
+		// in parallel against one brain HOME, and the shared background
+		// service they otherwise attach to fails its port-ensure race as a
+		// dead provider turn ("Is port N in use?").
 		binary = "opencode"
 		if len(system) > agyMaxArgPromptBytes {
 			if promptFile, pfErr := os.CreateTemp("", "cuan-opencode-prompt-*.txt"); pfErr == nil {
@@ -592,16 +618,16 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				if writeErr == nil {
 					promptPath := promptFile.Name()
 					defer os.Remove(promptPath)
-					args = []string{"run", "--file", promptPath, "Read and follow all instructions and context in the attached prompt file completely."}
+					args = []string{"run", "--standalone", "--file", promptPath, "Read and follow all instructions and context in the attached prompt file completely."}
 				} else {
 					_ = os.Remove(promptFile.Name())
-					args = []string{"run", system}
+					args = []string{"run", "--standalone", system}
 				}
 			} else {
-				args = []string{"run", system}
+				args = []string{"run", "--standalone", system}
 			}
 		} else {
-			args = []string{"run", system}
+			args = []string{"run", "--standalone", system}
 		}
 	default:
 		binary = normHarness
@@ -1082,18 +1108,21 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			// them now" instead of a verdict. Format repair is contractually
 			// tool-free, so it cannot look at those images and can only restate the
 			// missing verdict — which is what turned into a permanent "blocked".
-			// Re-run the review itself, with its images, and require the verdict.
+			// Re-run the review itself and require the verdict. The count is
+			// attachmentsAtEntry, taken before any harness strips them: a
+			// CommandCode review arrives with images but runs text-only, so
+			// keying on the stripped list sent it to format repair instead.
 			// A candidate that already carries a decision but failed transport
 			// validation goes to format repair below instead: repeating the
 			// full ~90KB review on the same brain reproduced the identical
 			// malformed reply and stranded the task in review for hours.
-			if snapshotReview && len(attachmentPaths) > 0 && !reviewCandidateCarriesVerdict(rejectedReply) {
+			if snapshotReview && attachmentsAtEntry > 0 && !reviewCandidateCarriesVerdict(rejectedReply) {
 				if step != nil {
-					step("response_recovery", "The review reply carried no verdict. Re-running the review with its delivered images and requiring one schema object.")
+					step("response_recovery", "The review reply carried no verdict. Re-running the review and requiring one schema object.")
 				}
 				redoCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
 				redoSafe := false
-				output, err := s.executeInboxCLIWithSafety(redoCtx, name, harness, prompt+"\n\nReview retry: the previous reply contained no verdict and no inspection result. Inspect the delivered images now and return exactly one JSON object for the review schema. Do not announce a future step.", home, workspace, step, &redoSafe, attachmentPaths...)
+				output, err := s.executeInboxCLIWithSafety(redoCtx, name, harness, prompt+reviewRetryInstruction(len(attachmentPaths) > 0), home, workspace, step, &redoSafe, attachmentPaths...)
 				runtime.unsafeTool = runtime.unsafeTool || !redoSafe
 				return output, err
 			}
@@ -1237,17 +1266,20 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		rejectionReason = "coordinator_invalid"
 		traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 		// Same rule as the runtime path: a review holding delivered images needs
-		// the images to be inspected, and format repair cannot inspect them.
-		// Only a candidate with no verdict at all is re-run; a verdict-carrying
-		// candidate with broken transport is repaired from the candidate
-		// itself below, without repeating the full review prompt.
-		if snapshotReview && len(attachmentPaths) > 0 && !reviewCandidateCarriesVerdict(output) {
+		// a verdict based on them (or, for a text-only CommandCode turn that
+		// strips them, on the supplied report evidence), and format repair can
+		// supply neither. Only a candidate with no verdict at all is re-run; a
+		// verdict-carrying candidate with broken transport is repaired from the
+		// candidate itself below, without repeating the full review prompt.
+		// attachmentsAtEntry is the pre-strip count: CommandCode reviews arrive
+		// with images and run stripped, so the post-strip list is empty here.
+		if snapshotReview && attachmentsAtEntry > 0 && !reviewCandidateCarriesVerdict(output) {
 			if step != nil {
-				step("response_recovery", "The review reply carried no verdict. Re-running the review with its delivered images and requiring one schema object.")
+				step("response_recovery", "The review reply carried no verdict. Re-running the review and requiring one schema object.")
 			}
 			redoCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
 			redoSafe := false
-			output, err := s.executeInboxCLIWithSafety(redoCtx, name, harness, prompt+"\n\nReview retry: the previous reply contained no verdict and no inspection result. Inspect the delivered images now and return exactly one JSON object for the review schema. Do not announce a future step.", home, workspace, step, &redoSafe, attachmentPaths...)
+			output, err := s.executeInboxCLIWithSafety(redoCtx, name, harness, prompt+reviewRetryInstruction(len(attachmentPaths) > 0), home, workspace, step, &redoSafe, attachmentPaths...)
 			if err == inboxProviderCapacityWait || err == inboxReviewProviderWaiting {
 				innerSentinelSafe = &redoSafe
 			}

@@ -137,9 +137,16 @@ func TestCompletedReviewReportRetainsRenderGallery(t *testing.T) {
 	imageID := seedReviewImage(t, s, d, "mobile-390px.png", 390, 844)
 	// The task reaches its accepted, completed state; the report copy and gallery
 	// are then delivered through the same reply-persistence boundary.
+	// Mirror the production pass path (applyInboxReviewEvaluation): the done
+	// transition carries taskReviewCompletionKey so the closing emitter stays
+	// silent and the review reply is the single completion bubble. With a plain
+	// context the closing emitter posts an identical bubble first and the
+	// duplicate guard then (correctly) suppresses the review reply.
 	done := task.TaskStatusDone
 	summary := "Pekerjaan selesai dan galeri hasil render disertakan."
-	if _, err := s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &done, Summary: &summary}); err != nil {
+	doneCtx := context.WithValue(ctx, taskReviewCompletionKey{}, true)
+	doneCtx = context.WithValue(doneCtx, taskReviewRoomIDKey{}, q.RoomID)
+	if _, err := s.taskSvc.UpdateTask(doneCtx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &done, Summary: &summary}); err != nil {
 		t.Fatal(err)
 	}
 	current, err := s.taskSvc.GetTaskDetail(ctx, d.ID)

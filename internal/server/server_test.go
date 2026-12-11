@@ -240,6 +240,77 @@ func TestAuthFlow_SetupLoginProtectedEndpoints(t *testing.T) {
 	}
 }
 
+func TestAuthRefreshRoute_RememberedLoginRotatesToken(t *testing.T) {
+	cfg := &config.Config{}
+	memStore := auth.NewMemoryStore()
+	authSvc := auth.NewService(memStore)
+	srv := NewServer(cfg, nil, authSvc)
+
+	setupPayload := []byte(`{"email":"admin@example.com","password":"secretPassword123"}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup", bytes.NewBuffer(setupPayload))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("setup: expected 201, got %d (body: %s)", rr.Code, rr.Body.String())
+	}
+
+	loginPayload := []byte(`{"email":"admin@example.com","password":"secretPassword123","remember":true}`)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBuffer(loginPayload))
+	req.Header.Set("Content-Type", "application/json")
+	rr = httptest.NewRecorder()
+	srv.Router().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("login: expected 200, got %d (body: %s)", rr.Code, rr.Body.String())
+	}
+	var loginResp auth.AuthResponse
+	_ = json.Unmarshal(rr.Body.Bytes(), &loginResp)
+	if loginResp.RefreshToken == "" {
+		t.Fatal("remembered login returned no refresh_token")
+	}
+
+	// The refresh token must not work as an access token.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil)
+	req.Header.Set("Authorization", "Bearer "+loginResp.RefreshToken)
+	rr = httptest.NewRecorder()
+	srv.Router().ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("refresh token as access token: expected 401, got %d", rr.Code)
+	}
+
+	refreshPayload, _ := json.Marshal(map[string]string{"refresh_token": loginResp.RefreshToken})
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewBuffer(refreshPayload))
+	req.Header.Set("Content-Type", "application/json")
+	rr = httptest.NewRecorder()
+	srv.Router().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("refresh: expected 200, got %d (body: %s)", rr.Code, rr.Body.String())
+	}
+	var refreshed auth.AuthResponse
+	_ = json.Unmarshal(rr.Body.Bytes(), &refreshed)
+	if refreshed.Token == "" || refreshed.RefreshToken == "" || refreshed.RefreshToken == loginResp.RefreshToken {
+		t.Fatalf("refresh did not rotate: %+v", refreshed)
+	}
+
+	// Replaying the consumed refresh token fails.
+	rr = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/refresh", bytes.NewBuffer(refreshPayload))
+	req.Header.Set("Content-Type", "application/json")
+	srv.Router().ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed refresh: expected 401, got %d", rr.Code)
+	}
+
+	// The rotated pair authenticates.
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil)
+	req.Header.Set("Authorization", "Bearer "+refreshed.Token)
+	rr = httptest.NewRecorder()
+	srv.Router().ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("refreshed access token: expected 200, got %d", rr.Code)
+	}
+}
+
 func TestAuthFlow_UsernameLogin_PasswordChange_DefaultAdmin(t *testing.T) {
 	cfg := &config.Config{}
 	memStore := auth.NewMemoryStore()

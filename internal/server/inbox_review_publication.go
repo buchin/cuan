@@ -43,6 +43,17 @@ func (s *Server) inboxReviewPublication(ctx context.Context, d *task.TaskDetailR
 	if d == nil || d.LatestAttempt == nil || s.projectSvc == nil || d.ProjectID == "" || !releaseObjectID.MatchString(d.CommitSHA) || (d.ExecutionCategory != "" && d.ExecutionCategory != task.ExecutionCategoryCode) {
 		return nil
 	}
+	// The account-outcome waiver is judged on the detail as presented, before
+	// any supplemental-source swap. That swap replaces LatestAttempt with the
+	// verified source attempt, discarding the observer attempt whose launch
+	// grant proves the account outcome — so checking only the swapped detail
+	// demanded publication of incidental retained source even after an
+	// independent account observation had verified the actual outcome. The
+	// waiver stays narrow: it needs the account-support scope plus a verified
+	// independent observation on the current attempt.
+	if task.IsAccountOutcome(&d.Task) || (task.SupportsAccountOutcomeInspection(&d.Task) && s.accountOutcomeIndependentlyVerified(ctx, d)) {
+		return &reviewPublication{Required: false, Commit: d.CommitSHA, Provenance: "original_account_scope_no_source_publication"}
+	}
 	effectiveDetail := d
 	if source, proof := s.verifiedSupplementalSource(ctx, d); source != nil && proof != nil {
 		effectiveDetail = source

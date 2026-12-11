@@ -438,7 +438,13 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		// OpenCode v2 takes an optional positional directory and rejects
 		// --add-dir/--model, so the workspace is passed positionally and the
 		// model is fixed by the generated opencode.json at launch.
-		var positional []string
+		// --standalone runs a private server for this session instead of the
+		// shared background service keyed by the brain HOME: Cuan opens
+		// several sessions (and restarts them) against one HOME, and the
+		// shared service's ensure/start race surfaced in the terminal as
+		// "Failed to start server. Is port N in use?" — a dead terminal for a
+		// brain that was perfectly healthy.
+		positional := []string{"--standalone"}
 		if workDir != "" {
 			positional = append(positional, workDir)
 		}
@@ -460,7 +466,9 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		return resolveHomeAndArgs(agyBin, []string{"--dangerously-skip-permissions"}, true, true)
 	}
 	if bin := findBinary("opencode"); bin != "" {
-		var positional []string
+		// --standalone for the same reason as the explicit-harness branch:
+		// never the shared per-HOME background service.
+		positional := []string{"--standalone"}
 		if workDir != "" {
 			positional = append(positional, workDir)
 		}
@@ -1020,7 +1028,9 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	case "opencode":
 		// OpenCode v2 runs one message with `opencode run <message>` from the
 		// workspace, and rejects --add-dir/--model. A chat turn is a message, not
-		// a new interactive TUI, so it must use the run subcommand.
+		// a new interactive TUI, so it must use the run subcommand. --standalone
+		// keeps the turn on a private server: parallel turns against one brain
+		// HOME otherwise race the shared background service's port.
 		// Resolve through the shared harness search, not PATH alone: the official
 		// installer puts the CLI in ~/.opencode/bin, which a service's PATH usually
 		// lacks. PATH-only lookup made a brain that Settings reported as installed
@@ -1030,9 +1040,9 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 			err = fmt.Errorf("task harness opencode is not installed")
 		}
 		if cfg.Prompt != "" {
-			ptyArgs = []string{"run", cfg.Prompt}
+			ptyArgs = []string{"run", "--standalone", cfg.Prompt}
 		} else {
-			ptyArgs = []string{}
+			ptyArgs = []string{"--standalone"}
 		}
 	case "commandcode":
 		executable, err = exec.LookPath("commandcode")

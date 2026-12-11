@@ -65,6 +65,13 @@ func TestIsFrontendUIChangedFile(t *testing.T) {
 		{"internal/runner/gate.go", false},
 		{"scripts/verify-ui.sh", false},
 		{"web/scripts/verify-ui.mjs", false},
+		// Mermaid loader family: routed to the diagrams visual area by
+		// web/scripts/ui-visual-areas.mjs, so the runner must pass them
+		// through even though web/scripts is otherwise excluded.
+		{"web/mermaid-assets.ts", true},
+		{"web/src/vite-env.d.ts", true},
+		{"web/scripts/check-mermaid.mjs", true},
+		{"web/scripts/mermaid-browser-checks.mjs", true},
 		{"web/tests/ui-visual-areas.test.mjs", false},
 		{"web/src/__tests__/foo.test.tsx", false},
 		{"docs/design/foo.md", false},

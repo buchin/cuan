@@ -69,7 +69,17 @@ func (s *Server) bootstrapExtensions(ctx context.Context) {
 		if state.ProjectID != "" {
 			continue
 		}
-		if err := s.extensions.Apply(state.ExtensionID, sdk.PersistedState{Enabled: state.Enabled, Config: state.Config}); err != nil {
+		cfg := state.Config
+		fields := s.extensionConfigFields(state.ExtensionID)
+		decrypted, decErr := s.decryptExtensionConfig(fields, cfg)
+		if decErr != nil {
+			// Do not Apply ciphertext as runtime config. Startup continues and
+			// the extension stays disabled until its config can be decrypted.
+			log.Printf("extension secret config decrypt failed id=%s: %v", state.ExtensionID, decErr)
+			continue
+		}
+		cfg = decrypted
+		if err := s.extensions.Apply(state.ExtensionID, sdk.PersistedState{Enabled: state.Enabled, Config: cfg}); err != nil {
 			log.Printf("extension state reapply failed id=%s: %v", state.ExtensionID, err)
 		}
 	}
@@ -272,12 +282,27 @@ func (s *Server) handleUpdateExtension(w http.ResponseWriter, r *http.Request) {
 			s.extensions.Disable(id)
 		}
 	}
-	state := &cuanDB.ExtensionState{ExtensionID: id, ProjectID: body.ProjectID, Enabled: body.Enabled, Config: body.Config}
+	fields := s.extensionConfigFields(id)
+	storedConfig := body.Config
+	if len(body.Config) > 0 {
+		encrypted, encErr := s.encryptExtensionConfig(fields, body.Config)
+		if encErr != nil {
+			log.Printf("extension secret encryption failed id=%s: %v", id, encErr)
+			respondJSONError(w, 500, "Could not secure extension configuration")
+			return
+		}
+		storedConfig = encrypted
+	}
+	state := &cuanDB.ExtensionState{ExtensionID: id, ProjectID: body.ProjectID, Enabled: body.Enabled, Config: storedConfig}
 	if err := s.extensionStateRepo.UpsertExtensionState(r.Context(), state); err != nil {
 		respondJSONError(w, 500, "Could not save extension state")
 		return
 	}
-	respondJSON(w, 200, state)
+	// Never echo submitted plaintext or stored ciphertext: respond with a
+	// masked view of the configuration.
+	responseState := *state
+	responseState.Config = sdk.MaskConfig(fields, body.Config)
+	respondJSON(w, 200, &responseState)
 }
 func (s *Server) handleExtensionAction(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)

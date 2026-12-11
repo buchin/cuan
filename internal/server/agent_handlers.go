@@ -1111,7 +1111,7 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		if req.ModelID != "" && req.ModelID != "default" {
 			modelHint = req.ModelID
 		}
-		if byokAccount, accErr := agent.EnsureBYOKProviderAccount(ownerID, provider, name, modelHint); accErr == nil && byokAccount != nil {
+		if byokAccount, accErr := agent.EnsureBYOKProviderAccountWithCredential(ownerID, provider, name, modelHint, strings.TrimSpace(req.BaseURL), apiKey); accErr == nil && byokAccount != nil {
 			byokAccount.EncryptedAPIKey = encryptedToken
 			byokAccount.BaseURL = strings.TrimSpace(req.BaseURL)
 			if modelHint != "" {
@@ -1151,6 +1151,36 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			respondJSONError(w, http.StatusInternalServerError, "Failed to protect credential")
 			return
+		}
+	}
+
+	// A BYOK brain whose account had to be distinguished from an existing brain
+	// of the same provider (a second gateway added under the provider's default
+	// name) must not reuse the existing persona either. The Add form defaults
+	// the handle to "@opencode", and reusing agent_opencode overwrote that
+	// agent's connection with the new gateway's credential — the first brain
+	// disappeared from both the account list and its agent while looking like
+	// a successful "update". A distinguished brain gets a persona derived from
+	// its account suffix; an exact retry re-derives the same persona and is
+	// reconciled by the existing-agent path below.
+	if encryptedToken != "" && profile != nil {
+		if suffix := strings.TrimPrefix(profile.ID, "byok_"+provider+"_"); suffix != profile.ID && suffix != "" {
+			clean := strings.ReplaceAll(strings.TrimPrefix(handle, "@"), "-", "_")
+			generic := clean == provider || clean == strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), " ", "_")
+			agentTaken := false
+			if _, takenErr := s.agentRepo.GetAgentByID(r.Context(), "agent_"+clean); takenErr == nil && profile.AgentID != "agent_"+clean {
+				agentTaken = true
+			}
+			if generic || agentTaken {
+				base := clean
+				if base == suffix {
+					base = provider + "_" + suffix
+				}
+				if !strings.HasSuffix(base, "_"+suffix) {
+					base = base + "_" + suffix
+				}
+				handle = "@" + base
+			}
 		}
 	}
 

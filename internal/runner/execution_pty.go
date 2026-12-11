@@ -980,7 +980,7 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 		if brainHome != "" {
 			_ = agent.EnsureHarnessMCPConfig(agent.HarnessOpenCode, brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
 		}
-		return r.executeCLIHarness(ctx, att.ID, status.Path, []string{"run", prompt}, workingDir, env, timeout, count)
+		return r.executeCLIHarness(ctx, att.ID, status.Path, []string{"run", "--standalone", prompt}, workingDir, env, timeout, count)
 	}
 
 	// Universal BYOK Provider execution

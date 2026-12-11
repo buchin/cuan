@@ -90,3 +90,105 @@ func TestOpenCodeBYOKBrainConnectsAndServesModels(t *testing.T) {
 		t.Fatalf("saved model missing from catalog: %s", modelsW.Body.String())
 	}
 }
+
+// Adding a second OpenCode gateway under the Add form's default name/handle
+// ("OpenCode"/"@opencode") must create a second brain, not replace the first.
+// Production lost its OpenRouter brain this way: the account id, the agent
+// persona and the connection were all reused and overwritten with the new
+// gateway's credential. Both brains must survive with their own account,
+// agent and credential, and an identical resubmission must reconcile to the
+// same brain instead of minting a third.
+func TestOpenCodeBYOKSecondGatewayDoesNotReplaceFirstBrain(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, _, token := setupCommandCodeTestServer(t)
+
+	connect := func(payload map[string]any) (int, map[string]any) {
+		body, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/connect-cli", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		var decoded map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &decoded)
+		if decoded == nil {
+			decoded = map[string]any{"raw": w.Body.String()}
+		}
+		return w.Code, decoded
+	}
+	agentOf := func(resp map[string]any) map[string]any {
+		agent, _ := resp["agent"].(map[string]any)
+		return agent
+	}
+
+	code, firstResp := connect(map[string]any{
+		"name": "OpenCode", "handle": "@opencode", "provider": "opencode",
+		"auth_type": "byok", "custom_api_key": "fixture-openrouter-key",
+		"base_url": "https://openrouter.ai/api/v1", "custom_model": "openrouter/free",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("first gateway connect failed: %d %v", code, firstResp)
+	}
+	if got := agentOf(firstResp)["id"]; got != "agent_opencode" {
+		t.Fatalf("first gateway agent = %v, want agent_opencode", got)
+	}
+
+	code, secondResp := connect(map[string]any{
+		"name": "OpenCode", "handle": "@opencode", "provider": "opencode",
+		"auth_type": "byok", "custom_api_key": "fixture-dahono-key",
+		"base_url": "https://gateway.dahono.com/v1", "custom_model": "dahono/qwen4:unfiltered",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("second gateway connect failed: %d %v", code, secondResp)
+	}
+	if got := agentOf(secondResp)["id"]; got != "agent_opencode_dahono" {
+		t.Fatalf("second gateway must get its own persona, got agent %v", got)
+	}
+
+	owner, err := srv.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := agent.GetProviderAccount(owner.ID, "byok_opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fk, fb, fm, _ := first.BYOKCredential()
+	if fk != "fixture-openrouter-key" || fb != "https://openrouter.ai/api/v1" || fm != "openrouter/free" || first.AgentID != "agent_opencode" {
+		t.Fatalf("first brain was overwritten by the second gateway: key=%q base=%q model=%q agent=%q", fk, fb, fm, first.AgentID)
+	}
+	second, err := agent.GetProviderAccount(owner.ID, "byok_opencode_dahono")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sk, sb, sm, _ := second.BYOKCredential()
+	if sk != "fixture-dahono-key" || sb != "https://gateway.dahono.com/v1" || sm != "dahono/qwen4:unfiltered" || second.AgentID != "agent_opencode_dahono" {
+		t.Fatalf("second brain not stored as its own account: key=%q base=%q model=%q agent=%q", sk, sb, sm, second.AgentID)
+	}
+
+	// Identical resubmission reconciles to the same brain, not a third one.
+	code, retryResp := connect(map[string]any{
+		"name": "OpenCode", "handle": "@opencode", "provider": "opencode",
+		"auth_type": "byok", "custom_api_key": "fixture-dahono-key",
+		"base_url": "https://gateway.dahono.com/v1", "custom_model": "dahono/qwen4:unfiltered",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("identical resubmission must reconcile, got %d %v", code, retryResp)
+	}
+	if got := agentOf(retryResp)["id"]; got != "agent_opencode_dahono" {
+		t.Fatalf("resubmission must return the same agent, got %v", got)
+	}
+	accounts, err := agent.ListProviderAccounts(owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opencodeBrains := 0
+	for _, a := range accounts {
+		if a.Provider == agent.ProviderOpenCode {
+			opencodeBrains++
+		}
+	}
+	if opencodeBrains != 2 {
+		t.Fatalf("expected exactly 2 OpenCode brains after resubmission, got %d", opencodeBrains)
+	}
+}

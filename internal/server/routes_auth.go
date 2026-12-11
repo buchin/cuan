@@ -17,6 +17,7 @@ func (s *Server) registerAuthV1Routes(r chi.Router) {
 	r.Get("/auth/status", s.handleAuthStatus)
 	r.Post("/auth/setup", s.handleAuthSetup)
 	r.Post("/auth/login", s.handleAuthLogin)
+	r.Post("/auth/refresh", s.handleAuthRefresh)
 	r.Post("/auth/logout", s.handleAuthLogout)
 	r.Post("/auth/invites/accept", s.handleAcceptInvite)
 	r.Get("/auth/invites/verify", s.handleVerifyInvite)
@@ -68,7 +69,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		identifier = strings.TrimSpace(req.Email)
 	}
 
-	resp, err := s.authSvc.Login(r.Context(), identifier, req.Password)
+	resp, err := s.authSvc.LoginRemember(r.Context(), identifier, req.Password, req.Remember)
 	if err != nil {
 		if errors.Is(err, auth.ErrSetupRequired) {
 			respondJSONError(w, http.StatusBadRequest, "setup required: no owner account exists")
@@ -87,6 +88,29 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setSessionCookie(w, r, resp.Token)
+	respondJSON(w, http.StatusOK, resp)
+}
+
+// handleAuthRefresh exchanges a single-use refresh token (issued only to
+// remembered CLI/MCP logins) for a fresh access token and a rotated refresh
+// token. The presented token is consumed server-side on every exchange.
+func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		respondJSONError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	resp, err := s.authSvc.Refresh(r.Context(), req.RefreshToken)
+	if err != nil {
+		if errors.Is(err, auth.ErrUnauthorized) {
+			respondJSONError(w, http.StatusUnauthorized, "invalid or expired refresh token")
+			return
+		}
+		respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("refresh failed: %v", err))
+		return
+	}
 	respondJSON(w, http.StatusOK, resp)
 }
 

@@ -143,8 +143,9 @@ func (r *taskOutputRecorder) recordQuotaCooldown(owner, accountID, model string)
 	duration, reset, _ := agent.ParseProviderQuotaResetDuration(plain)
 	if model == "" {
 		// An Auto route has no model name, so its refusal is the provider
-		// rejecting the account's own default. Record that on the account; the
-		// empty per-model key alone is advisory and never blocks a retry.
+		// rejecting the account's own default. Record that on the account:
+		// the account-level window is what stops every route of this brain
+		// (not just Auto) from relaunching into the same refusal.
 		return agent.RecordProviderAutoRouteQuotaWithDuration(owner, accountID, duration, reset)
 	}
 	return agent.RecordProviderModelQuotaWithDuration(owner, accountID, model, duration)

@@ -231,4 +231,18 @@ func TestLegacyOutcomeCauseReportsCapacityForUsageLimit(t *testing.T) {
 	}
 }
 
+// The breaker stops automatic retries, so its message must also say what the
+// owner can do; a bare notice left the conversation open with no next step.
+func TestRecoveryBreakerOffersAnOwnerNextStep(t *testing.T) {
+	for _, cause := range []inboxRecoveryCause{recoveryCauseInterruption, recoveryCauseStorage, recoveryCauseTransport, recoveryCauseUnclassified} {
+		step := recoveryCauseOwnerNextStep(cause, "proj_x")
+		if !strings.Contains(step, "lanjutkan") {
+			t.Fatalf("%s next step must say how to continue: %q", cause, step)
+		}
+	}
+	if step := recoveryCauseOwnerNextStep(recoveryCausePublication, "proj_x"); !strings.Contains(step, "/projects/proj_x/settings") {
+		t.Fatalf("publication next step must point at the project settings: %q", step)
+	}
+}
+
 func intPtr(v int) *int { return &v }

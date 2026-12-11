@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,24 @@ func TestEvaluateServiceHealth(t *testing.T) {
 		fire, reason := evaluateServiceHealth(valid(), snap, 0, nil)
 		if !fire || !strings.Contains(reason, "mendekati batas") {
 			t.Fatalf("near-limit memory must alert: fire=%v reason=%q", fire, reason)
+		}
+	})
+
+	t.Run("cache-only high watermark is not pressure", func(t *testing.T) {
+		// memory.current counts page cache the kernel reclaims for free. The
+		// API holds ~1.9 GiB of cache with 20 MB of anon; that is not an
+		// incident and must not alert.
+		snap := valid()
+		snap.CgroupHighLimit = 2500 * 1024 * 1024
+		snap.CgroupCurrent = 2450 * 1024 * 1024
+		snap.CgroupAnon = 20 * 1024 * 1024
+		if fire, reason := evaluateServiceHealth(valid(), snap, 0, nil); fire {
+			t.Fatalf("cache-only usage must not alert: %q", reason)
+		}
+		// The same total with anon at the limit is the outage signature.
+		snap.CgroupAnon = 2450 * 1024 * 1024
+		if fire, _ := evaluateServiceHealth(valid(), snap, 0, nil); !fire {
+			t.Fatal("anonymous memory at the limit must alert")
 		}
 	})
 
@@ -141,6 +160,54 @@ func TestServiceHealthAlertPostsToDedicatedRoom(t *testing.T) {
 	}
 }
 
+// Memory pressure from the same cause persists for hours. Past the short
+// cooldown the old code posted the identical alert again and again (production:
+// six alerts in 75 minutes), which reads as six incidents.
+func TestServiceHealthAlertSuppressesUnchangedReasonDuringIncident(t *testing.T) {
+	resetServiceHealthAlertForTests()
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	srv := &Server{projectStudioRepo: repo}
+
+	// The room already holds the alert from past the short cooldown: this is
+	// what the persisted state looks like when the incident continues.
+	snap := servicePressureSnapshot{Valid: true, PSIFullAvg10: 40}
+	_, reason := evaluateServiceHealth(snap, snap, 0, nil)
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "default", Title: serviceHealthRoomTitle, Topic: serviceHealthRoomTopic}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	alertAt := time.Now().UTC().Add(-serviceHealthCooldown - time.Minute)
+	alert := &db.ProjectMessage{ID: db.GenerateUUID(), RoomID: room.ID, AuthorType: "agent", AuthorID: "agent_cuan", AuthorName: "Cuan Watchdog", Content: serviceHealthMessage(reason, snap), CreatedAt: alertAt, UpdatedAt: alertAt}
+	if err := repo.CreateMessage(ctx, alert); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.checkServiceHealthAlert(ctx, snap, 0, nil)
+
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("an unchanged reason must not post a second identical alert, got %d", len(messages))
+	}
+
+	// A new signal class changes the reason, so it is worth reporting.
+	srv.checkServiceHealthAlert(ctx, snap, 3*time.Second, nil)
+
+	messages, err = repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("a changed condition must post an alert, got %d", len(messages))
+	}
+	if !strings.Contains(messages[1].Content, "lambat") {
+		t.Fatalf("new alert must carry the new signal: %s", messages[1].Content)
+	}
+}
+
 func TestServiceHealthAlertResolvesAfterCalmPeriod(t *testing.T) {
 	resetServiceHealthAlertForTests()
 	ctx := context.Background()
@@ -174,6 +241,27 @@ func TestServiceHealthAlertResolvesAfterCalmPeriod(t *testing.T) {
 	}
 	if serviceHealthAlert.firing {
 		t.Fatal("alert must stop firing after recovery")
+	}
+}
+
+// The alert describes the API's memory budget. When the watchdog runs in the
+// chat worker, reading /proc/self/cgroup reported the worker's own cgroup as
+// "Memori layanan aplikasi", which misreports capacity to whoever reads it.
+func TestServiceCgroupDirPrefersTheApiServiceUnit(t *testing.T) {
+	root := t.TempDir()
+	service := filepath.Join(root, "system.slice", "cuan.service")
+	if err := os.MkdirAll(service, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := serviceCgroupDirAt(root); got != service {
+		t.Fatalf("expected the API service cgroup, got %q", got)
+	}
+
+	// Without that unit the sampler must still return a path under the root,
+	// never a hardcoded absolute one.
+	empty := t.TempDir()
+	if got := serviceCgroupDirAt(empty); got != "" && !strings.HasPrefix(got, empty) {
+		t.Fatalf("fallback escaped the hierarchy root: %q", got)
 	}
 }
 

@@ -372,8 +372,11 @@ func TestPromptInjection_DirectContentVerification(t *testing.T) {
 	if !strings.Contains(runnerPrompt, "=== MANDATORY REPOSITORY GUIDANCE (AGENTS.md) ===") {
 		t.Errorf("expected runner prompt to contain AGENTS.md banner")
 	}
-	if !strings.Contains(runnerPrompt, "=== AGENTIC SCRUM RULES FOR DEVELOPMENT TEAM (§1–§13) ===") {
-		t.Errorf("expected runner prompt to contain Scrum rules banner")
+	// The runner prompt deliberately does not inject the coordinator Scrum
+	// Rules banner (see TestBuildRunnerPrompt); Scrum rules belong to the
+	// chat/coordinator prompt, checked below.
+	if strings.Contains(runnerPrompt, "=== AGENTIC SCRUM RULES FOR DEVELOPMENT TEAM (§1–§13) ===") {
+		t.Errorf("runner prompt must not contain coordinator Scrum rules banner")
 	}
 
 	// Verify Chat prompt additions

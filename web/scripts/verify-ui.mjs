@@ -22,6 +22,7 @@ const COMPONENTS_BY_AREA = {
   ],
   inbox: [
     'web/src/features/inbox/InboxView.tsx',
+    'web/src/features/inbox/InboxActivity.tsx',
     'web/src/features/inbox/ComposerTasks.tsx',
     'web/src/features/inbox/InboxWorkPanel.tsx',
     'web/src/features/inbox/RoomCard.tsx',
@@ -83,7 +84,7 @@ try {
     })
     const fixturePath = (await fs.readFile(path.join(buildDirectory, 'fixture-path.txt'), 'utf8')).trim()
     const address = server.httpServer.address()
-    await runMermaidChecks(`http://127.0.0.1:${address.port}${fixturePath}`, temporary)
+    await runMermaidChecks(`http://127.0.0.1:${address.port}${fixturePath}`, temporary, mermaidCaptures)
     for (const name of mermaidCaptures) {
       await fs.copyFile(path.join(temporary, name), path.join(output, name), fs.constants.COPYFILE_EXCL)
       captures.push(name)
@@ -107,7 +108,10 @@ try {
          ...process.env,
          CUAN_WORKFLOW_NATIVE: '1',
          NODE_OPTIONS: '--max-old-space-size=384',
-         ...(areas.length < VISUAL_AREAS.length ? { CUAN_UI_WANTED_CAPTURES: workflowCaptures.join(',') } : {}),
+         // Always bound screenshot writes to the selected captures (an
+         // empty value means none, e.g. a diagrams-only run); the fixture
+         // assertion suite itself still runs in full.
+         CUAN_UI_WANTED_CAPTURES: workflowCaptures.join(','),
        } })
   if (workflow.error || workflow.status !== 0)
     throw new Error('Application workflow verification failed; diagrams alone do not establish UI coverage', {cause: workflow.error})

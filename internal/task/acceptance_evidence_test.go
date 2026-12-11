@@ -58,6 +58,26 @@ func TestPublicationOwnedByCoordinatorUsesScopeAndAttemptPolicy(t *testing.T) {
 	}
 }
 
+// Ops and read-only tasks have no release surface, so neither they nor their
+// read-only attempts can owe the coordinator a publication stage. Treating them
+// as publishable parked a live ops task as blocked behind a release target that
+// cannot exist for it.
+func TestOpsAndReadOnlyTasksHaveNoCoordinatorPublication(t *testing.T) {
+	for _, category := range []string{ExecutionCategoryOps, ExecutionCategoryReadOnly} {
+		ops := &Task{Instructions: "Bersihkan cache build di host.", ExecutionCategory: category}
+		if PublicationPermittedByScope(ops) {
+			t.Fatalf("%s task must not be graded as publishable", category)
+		}
+		if PublicationOwnedByCoordinator(ops, executionpolicy.PublicationPolicy{ReadOnlyRepository: true, DenyPush: true, DenyDeploy: true}) {
+			t.Fatalf("%s task must not transfer publication to the coordinator", category)
+		}
+	}
+	var nilTask *Task
+	if PublicationPermittedByScope(nilTask) {
+		t.Fatal("a nil task cannot be publishable")
+	}
+}
+
 func TestDetailAcceptanceOwnershipRecognizesReadOnlyAttemptKinds(t *testing.T) {
 	permitted := Task{Instructions: "Implementasikan fitur lalu push ke branch task."}
 	for _, kind := range []string{"verification", "inspection", "native_release"} {

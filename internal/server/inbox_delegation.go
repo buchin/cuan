@@ -233,6 +233,12 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 	if s.taskSvc == nil || s.projectSvc == nil || s.projectStudioRepo == nil || q.OwnerID == "" || q.AgentID == "" {
 		return fail("delegation is unavailable")
 	}
+	// An explicitly cited authorization that no lookup can authenticate must
+	// fail closed below. The latest-user-message fallback further down may
+	// only rescue a delegation that cited none: silently rebinding a forged
+	// or foreign id to the owner's latest message would spend that approval
+	// on a scope it never authorized (and then dedupe as "already handled").
+	explicitAuthorizationID := d.AuthorizationID
 	if d.TaskID != "" && d.AuthorizationID == "" {
 		d.AuthorizationID = q.MessageID
 	}
@@ -348,8 +354,9 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			}
 		}
 	}
-	// Fallback to the latest authentic user message in the room
-	if authorization == nil || !authenticatedApproval {
+	// Fallback to the latest authentic user message in the room. Only for a
+	// delegation that cited no authorization at all (see explicitAuthorizationID).
+	if explicitAuthorizationID == "" && (authorization == nil || !authenticatedApproval) {
 		for i := len(messages) - 1; i >= 0; i-- {
 			if messages[i].AuthorType == "user" && !messages[i].CreatedAt.After(q.CreatedAt) {
 				if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {

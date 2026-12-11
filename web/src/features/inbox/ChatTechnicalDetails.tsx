@@ -10,12 +10,28 @@ export interface ChatTechnicalDetailsData {
   note: string
 }
 
-function stringList(value: unknown): string[] {
+// Defense in depth for chat payloads: the server bounds new completion
+// messages (5 checks / 8 files / 200-rune lines / 600-rune note), and the
+// parser caps anything older or oversized the same way so a stored raw log
+// or diffstat cannot dump into chat again. Full evidence stays in the task
+// details view.
+const MAX_CHAT_CHECKS = 6
+const MAX_CHAT_FILES = 9
+const MAX_CHAT_LINE = 240
+const MAX_CHAT_NOTE = 800
+
+function truncateChatText(value: string, max: number): string {
+  const runes = Array.from(value)
+  return runes.length <= max ? value : `${runes.slice(0, max - 1).join('')}…`
+}
+
+function stringList(value: unknown, maxItems: number): string[] {
   if (!Array.isArray(value)) return []
   return value
     .filter((item): item is string => typeof item === 'string')
-    .map((item) => item.trim())
+    .map((item) => truncateChatText(item.trim(), MAX_CHAT_LINE))
     .filter(Boolean)
+    .slice(0, maxItems)
 }
 
 export function parseChatTechnicalDetails(raw: string): ChatTechnicalDetailsData | null {
@@ -29,9 +45,12 @@ export function parseChatTechnicalDetails(raw: string): ChatTechnicalDetailsData
   const record = parsed as Record<string, unknown>
   const data: ChatTechnicalDetailsData = {
     commit: typeof record.commit === 'string' ? record.commit.trim() : '',
-    checks: stringList(record.checks),
-    files: stringList(record.files),
-    note: typeof record.note === 'string' ? record.note.trim() : '',
+    checks: stringList(record.checks, MAX_CHAT_CHECKS),
+    files: stringList(record.files, MAX_CHAT_FILES),
+    note:
+      typeof record.note === 'string'
+        ? truncateChatText(record.note.trim(), MAX_CHAT_NOTE)
+        : '',
   }
   if (!data.commit && !data.checks.length && !data.files.length && !data.note) return null
   return data
