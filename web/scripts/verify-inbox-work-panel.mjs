@@ -1401,11 +1401,24 @@ try{
   await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()==='Fit'},null,{timeout:setupTimeoutMs})
 
+  // Navigation remounts the dialog toolbar/stage, so an element can match
+  // waitFor(visible) and still have no box for a frame. Poll for a real box
+  // within the shared setup budget; the size assertions themselves are
+  // unchanged.
+  const measurableBox = async(locator,label)=>{
+    const deadline = Date.now()+setupTimeoutMs
+    let box = await locator.boundingBox()
+    while(!box && Date.now()<deadline){
+      await page.waitForTimeout(100)
+      box = await locator.boundingBox()
+    }
+    assert.ok(box,label)
+    return box
+  }
   // Real horizontal touch swipe at Fit zoom navigates; at zoom > Fit the
   // same gesture is for panning and must not change the image.
   const swipeLeftOnStage = async()=>{
-    const stageBox = await previewDialog.getByTestId('gallery-image-stage').boundingBox()
-    assert.ok(stageBox,'Gallery stage must be measurable for swipe')
+    const stageBox = await measurableBox(previewDialog.getByTestId('gallery-image-stage'),'Gallery stage must be measurable for swipe')
     const cdp = await page.context().newCDPSession(page)
     const swipeY = stageBox.y+stageBox.height/2
     const swipeX1 = stageBox.x+stageBox.width*0.72
@@ -1429,17 +1442,22 @@ try{
   // lands after scrollIntoViewIfNeeded shifts the dialog, which can hit
   // the neighbouring Fit button instead; the tap uses the button's fresh
   // centre with no intervening scroll.
-  const zoomBtnRect = await zoomInBtn.boundingBox()
-  assert.ok(zoomBtnRect,'Zoom in button must be measurable for touch tap')
   const tapCdp = await page.context().newCDPSession(page)
+  const zoomedIn = ()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim().includes('%')}
   try{
-    const tapX = zoomBtnRect.x+zoomBtnRect.width/2
-    const tapY = zoomBtnRect.y+zoomBtnRect.height/2
-    await tapCdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:tapX,y:tapY,id:21}]})
-    await tapCdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+    // A box captured mid-remount can be stale by tap time; retap with a
+    // fresh centre a bounded number of times, like a user would.
+    for(let tapAttempt=0;tapAttempt<3;tapAttempt++){
+      const zoomBtnRect = await measurableBox(zoomInBtn,'Zoom in button must be measurable for touch tap')
+      const tapX = zoomBtnRect.x+zoomBtnRect.width/2
+      const tapY = zoomBtnRect.y+zoomBtnRect.height/2
+      await tapCdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:tapX,y:tapY,id:21}]})
+      await tapCdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+      try{ await page.waitForFunction(zoomedIn,null,{timeout:4000}); break }catch{}
+    }
   }finally{await tapCdp.detach().catch(()=>{})}
   try{
-    await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim().includes('%')},null,{timeout:setupTimeoutMs})
+    await page.waitForFunction(zoomedIn,null,{timeout:setupTimeoutMs})
   }catch(error){
     const dialogButtons = await previewDialog.locator('button').evaluateAll(els=>els.map(el=>({title:el.getAttribute('title'),label:el.getAttribute('aria-label'),testid:el.getAttribute('data-testid'),text:el.textContent.trim(),disabled:el.disabled})))
     const activeInfo = await page.evaluate(()=>({title:document.activeElement?.getAttribute?.('title'),label:document.activeElement?.getAttribute?.('aria-label'),testid:document.activeElement?.getAttribute?.('data-testid')}))
@@ -1492,9 +1510,9 @@ try{
     await mixPrev.waitFor({state:'visible',timeout:setupTimeoutMs})
     await mixNext.waitFor({state:'visible',timeout:setupTimeoutMs})
     await mixClose.waitFor({state:'visible',timeout:setupTimeoutMs})
-    const prevBox = await mixPrev.boundingBox()
-    const nextBox = await mixNext.boundingBox()
-    const closeBox = await mixClose.boundingBox()
+    const prevBox = await measurableBox(mixPrev,'Previous must be measurable')
+    const nextBox = await measurableBox(mixNext,'Next must be measurable')
+    const closeBox = await measurableBox(mixClose,'Close must be measurable')
     assert.ok(prevBox&&prevBox.width>=44&&prevBox.height>=44,`Previous must stay >=44px ${label}`)
     assert.ok(nextBox&&nextBox.width>=44&&nextBox.height>=44,`Next must stay >=44px ${label}`)
     assert.ok(closeBox&&closeBox.width>=44&&closeBox.height>=44,`Close must stay >=44px ${label}`)
@@ -2342,7 +2360,15 @@ try{
     updated_at: new Date(Date.parse(now) + 120000).toISOString(),
   })
   const quickReplyComposer = page.locator('[data-primary-composer]')
-  await quickReplyComposer.fill('/promo')
+  // Type like a user: clear any preserved draft with the keyboard, then
+  // real keystrokes. A synthetic fill can leave the controlled component's
+  // state ahead of the DOM (observed: DOM value '/promo', no slash
+  // activation fetch, no popup), and a preserved draft that already ends
+  // in a slash token would suppress the activation transition entirely.
+  await quickReplyComposer.click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.press('Backspace')
+  await quickReplyComposer.pressSequentially('/promo')
   const slashMatchBtn = page.locator('#compose-panel button', { hasText: '/promo-hp' })
   await slashMatchBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.screenshot({ path: path.join(output, `quick-reply-slash-${width}.png`) })

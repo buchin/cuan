@@ -178,7 +178,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 		managedHandoff, handoffErr = s.prepareManagedReleaseHandoff(ctx, managedBinding, currentTask, att, req, now)
 		if handoffErr != nil {
 			status = task.AttemptStatusFailed
-			att.ErrorMessage = "Managed release handoff could not be verified; source remains unpublished"
+			att.ErrorMessage = task.ManagedReleaseHandoffFailureMessage
 		}
 	}
 	if status == task.AttemptStatusSucceeded {

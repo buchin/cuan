@@ -169,3 +169,61 @@ func TestLeaseHealthyBrainForTaskVisionUsesCatalogFallback(t *testing.T) {
 		t.Fatalf("vision lease without fallback consent err=%v, want capacity", err)
 	}
 }
+
+// A configured vision fallback on any account must outrank catalog
+// discovery on every account: guessing from a subscription catalog can
+// name a paid model outside the plan, which hangs until the stall
+// watchdog benches it (production 2026-12-12: Menu Media inspection
+// burned 7m on gemini-3.1-flash-lite via catalog pick). The lease cursor
+// rotates account order per call, so run several leases — tiering, not
+// cursor luck, must decide.
+func TestLeaseVisionPrefersConfiguredFallbackOverCatalogGuess(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	makeAccount := func(label, fallback string) *ProviderAccount {
+		t.Helper()
+		p, err := CreateProviderAccount("owner", label)
+		if err != nil {
+			t.Fatal(err)
+		}
+		home, _ := ProviderAccountHome("owner", p.ID)
+		if err := os.MkdirAll(filepath.Join(home, ".commandcode"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(CommandCodeAuthFilePath(home), []byte(`{"apiKey":"fixture","userId":"fixture"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := GetProviderAccount("owner", p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved.Provider = "commandcode"
+		saved.State = "unknown"
+		saved.ModelID = "deepseek/deepseek-v4-pro"
+		saved.FallbackModelID = fallback
+		saved.AllowModelFallback = true
+		saved.ModelCooldowns = map[string]time.Time{}
+		if err := saveProviderAccount(saved); err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	catalogOnly := makeAccount("catalog-only", "commandcode-default")
+	configured := makeAccount("configured", "deepseek/deepseek-v4-flash-vision-exp")
+
+	for i := 0; i < 3; i++ {
+		_, brain, release, err := LeaseHealthyBrainForTask("owner", nil, true)
+		if err != nil || brain == nil {
+			t.Fatalf("vision lease %d failed: %v", i, err)
+		}
+		model := brain.ExecutionModelID()
+		if brain.ID != configured.ID {
+			release()
+			t.Fatalf("vision lease %d picked catalog-guess account %s (model %q), want configured account %s first", i, catalogOnly.ID, model, configured.ID)
+		}
+		if model != "deepseek/deepseek-v4-flash-vision-exp" {
+			release()
+			t.Fatalf("vision lease %d model=%q, want configured vision fallback", i, model)
+		}
+		release()
+	}
+}

@@ -106,7 +106,15 @@ func (s *Server) classifyInboxRecoveryCause(ctx context.Context, d *task.TaskDet
 	if strings.HasPrefix(message, "project verification failed") ||
 		strings.HasPrefix(message, "project verification stalled") ||
 		strings.HasPrefix(message, "live result inspection project checks did not pass") ||
-		strings.HasPrefix(message, "project verifier could not start") {
+		strings.HasPrefix(message, "project verifier could not start") ||
+		strings.HasPrefix(message, "native visual verification incomplete") {
+		return recoveryCauseVerification
+	}
+	// A completion the platform itself rejected (authenticated answer over a
+	// runner-verified unchanged source, failed only at the managed handoff)
+	// is a platform gate defect, so a release carrying the fix may recover
+	// the saved evidence once. The signature is evidence-derived, not prose.
+	if managedAnswerHandoffFailure(d) {
 		return recoveryCauseVerification
 	}
 	// Reuse the runner's own infrastructure-fault classification instead of
