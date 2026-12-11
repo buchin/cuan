@@ -76,18 +76,32 @@ dan hanya mencatat log. Tidak ada kegagalan keras.
 | `CUAN_WORKER_MAX_RUNTIME` | `90m` | Watchdog umur maksimum satu worker. Minimum 5 menit. |
 | `CUAN_AGENT_MAX_RSS_MB` | `4096` | Guardrail RSS per pohon agent (sudah ada sebelumnya). |
 
-Batas slice dihitung dari RAM host:
+Seluruh anggaran memori dihitung di satu tempat (`host_memory_budget()` di
+`scripts/activate-release.py`) agar jumlah semua plafon selalu muat di RAM host.
+Sebelum ini API memakai drop-in tulis-tangan 4.5 GiB tanpa `MemoryLow`, slice
+agent 40%, dan slice chat worker **tanpa batas**: plafon API + agent saja sudah
+100% RAM, sehingga saat build dan Inbox sibuk host terus-menerus reclaim (PSI
+`full` 38–68%), build melambat sampai watchdog verifier mematikannya.
 
-| RAM host | `cuan-agents.slice` `MemoryHigh` | `MemoryMax` | `MemorySwapMax` |
+| Cgroup | `MemoryHigh` | `MemoryMax` | `MemorySwapMax` |
 | --- | --- | --- | --- |
-| ≥ 3.5 GB | 40% | 50% | 256 MB |
-| 1.8–3.5 GB | 40% | 50% | 256 MB |
-| < 1.8 GB | 400 MB | 500 MB | 256 MB |
+| `cuan-agents.slice` (≥ 1.8 GB RAM) | 40% RAM | 45% RAM | 256 MB |
+| `cuan-chat@*.service` (≥ 1.8 GB RAM) | 12.75% RAM | 15% RAM | 256 MB |
+| `cuan.service` (≥ 1.8 GB RAM) | 85% dari sisanya | sisa setelah reserve | 256 MB |
+| Host < 1.8 GB RAM | 400 / 320 / 512 MB | 450 / 320 / 512 MB | 256 MB |
+
+`reserve` disisihkan untuk proses di luar cgroup Cuan (PostgreSQL, systemd,
+kernel) sebesar 10% RAM, minimum 256 MB. Pada host 8 GB hasilnya: agent
+3049/3430 MB, chat worker 971/1143 MB, API 1945/2288 MB, reserve 762 MB — total
+plafon 6861 MB + 762 MB = 7623 MB, tepat di bawah RAM.
 
 `MemoryHigh` menahan (throttle) lebih dulu; `MemoryMax` menghentikan build yang
 melewati anggaran. `MemorySwapMax` kecil supaya build yang kelebihan memori gagal
 cepat, bukan menyeret seluruh host ke swap. `cuan.service` mendapat
-`MemoryLow=512M` agar working set API tidak direbut saat host tertekan.
+`MemoryLow=512M` (ditulis ke `cuan.service.d/zz-memory-budget.conf` pada setiap
+aktivasi) agar working set API tidak direbut saat host tertekan. Drop-in `zz-`
+itu sengaja menyusul drop-in `limits.conf` lama supaya anggaran yang basi
+tidak menang, tanpa menimpa file milik siapa pun.
 
 ## Operasional
 
