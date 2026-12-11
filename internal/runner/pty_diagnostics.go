@@ -71,6 +71,23 @@ func animatedStatus(clean string) bool {
 // only animation frames. Callers use it to tell a working agent from a stuck one.
 func (c *ptyDiagnosticCollector) Progressed() bool { return c.progress }
 
+// containsBrailleSpinner reports whether s carries a braille-block spinner
+// glyph (U+2800-U+28FF). These agent CLIs animate strictly with braille
+// glyphs, so any cleaned fragment containing one is a redraw animation, never
+// work output. This is the same signal keep() uses to detect spinner redraws;
+// production showed an AGY attempt redrawing its session title with a braille
+// spinner for over an hour, and because the title matched none of the known
+// status labels every frame refreshed the idle watchdog and extended the
+// execution deadline while no work happened.
+func containsBrailleSpinner(s string) bool {
+	for _, r := range s {
+		if r >= 0x2800 && r <= 0x28ff {
+			return true
+		}
+	}
+	return false
+}
+
 // isTUIBoxRule reports whether clean is a horizontal/box divider line (e.g. "────...")
 // emitted by TUI chrome redraws rather than meaningful command or agent output.
 func isTUIBoxRule(clean string) bool {
@@ -150,7 +167,7 @@ func (c *ptyDiagnosticCollector) noteProgress(line string) {
 			continue
 		}
 		cleaned := task.CleanTerminalStatusLine(trimmed)
-		if cleaned == "" || isTUIBoxRule(cleaned) || isStaticTUIChrome(cleaned) || animatedStatus(cleaned) {
+		if cleaned == "" || containsBrailleSpinner(cleaned) || isTUIBoxRule(cleaned) || isStaticTUIChrome(cleaned) || animatedStatus(cleaned) {
 			continue
 		}
 		if _, isSpinner := tuiSpinnerKey(cleaned); isSpinner {

@@ -28,6 +28,39 @@ func TestSpinnerAnimationIsNotProgress(t *testing.T) {
 	}
 }
 
+// An AGY attempt redraws an arbitrary progress sentence (here its session
+// title) with a rotating braille spinner instead of a known status label.
+// Production attempt att_f1efb56098e548d477fde4b5ed3f444b emitted only such
+// frames for over an hour: each one refreshed the idle watchdog and extended
+// the execution deadline through heartbeat activity, parking the lane while
+// no work happened. Braille-bearing fragments are animation, never progress,
+// on both the newline path and the bounded fragment path.
+func TestAGYTitleRedrawFramesAreNotProgress(t *testing.T) {
+	var c ptyDiagnosticCollector
+	for _, frame := range []string{
+		"\r⠋ Goal-driven loop delega⠙⬝⬝⬝⬝⬝⬝⬝⬝ ⠏ Goariveega⠏⬝⬝⬝⬝⬝",
+		"\r\x1b[1A⠙ Gn loop delega⠙■■⬝⬝⬝⬝⬝⬝⬝⬝⠹⬝⬝⬝⬝⬝⬝⬝⬝ ⠹ Gl-drdlega⠹⬝⬝",
+		"\r\x1b[38;2;255;255;255m⠹ Goal-dvloo⬝⬝⬝⬝⬝⬝⬝⬝⠸⠸⬝⬝⬝⬝⬝⬝⬝⬝",
+	} {
+		c.Feed([]byte(frame))
+		if c.Progressed() {
+			t.Fatalf("AGY title redraw frame reported as progress: %q", frame)
+		}
+	}
+
+	// The same repaint stream without newlines falls into the fragment path
+	// once it outgrows the pending cap; fragments must classify identically.
+	var fragmented ptyDiagnosticCollector
+	blob := strings.Repeat("\x1b[1A⠙ Goal-driven loop delega⠙⬝⬝⬝⬝⬝⬝⬝⬝ ⠹ Goal-dvloo⬝⬝⬝ ", 300)
+	if len(blob) <= maxPTYDiagnosticFragment {
+		t.Fatalf("fixture blob %d bytes must exceed fragment cap %d", len(blob), maxPTYDiagnosticFragment)
+	}
+	fragmented.Feed([]byte(blob))
+	if fragmented.Progressed() {
+		t.Fatal("fragment-path AGY redraw reported as progress")
+	}
+}
+
 // Real work output must refresh the watchdog, otherwise a productive agent
 // would be stopped as if it were stuck.
 func TestRealOutputCountsAsProgress(t *testing.T) {
