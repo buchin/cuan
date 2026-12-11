@@ -1,10 +1,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
+	cuanDB "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/crypto"
 	sdk "github.com/buchin/cuan/pkg/extensions"
 )
@@ -134,4 +137,41 @@ func (s *Server) decryptExtensionConfig(fields []sdk.ConfigField, raw json.RawMe
 		return nil, err
 	}
 	return out, nil
+}
+
+// ExtensionStdioEnv is the production host bridge that maps an extension's
+// persisted, encrypted secret config to the environment of a stdio MCP
+// subprocess. It loads the installation-wide extension state, decrypts the
+// secret fields and maps them to the env names declared by the extension via
+// BuildSecretEnv. The returned map is passed only to the child process
+// environment (and the existing encrypted connector store); it is never
+// logged, written to argv or files, or returned by an API. Extensions without
+// secret fields, saved state or a decryptable config return an empty map (or
+// an error for a genuinely undecryptable stored secret) so generic connectors
+// and legacy configs are unaffected.
+func (s *Server) ExtensionStdioEnv(ctx context.Context, extensionID string) (map[string]string, error) {
+	extensionID = strings.TrimSpace(extensionID)
+	empty := map[string]string{}
+	if extensionID == "" || s == nil || s.extensionStateRepo == nil || s.extensions == nil {
+		return empty, nil
+	}
+	fields := s.extensionConfigFields(extensionID)
+	if len(sdk.SecretFields(fields)) == 0 {
+		return empty, nil
+	}
+	state, err := s.extensionStateRepo.GetExtensionState(ctx, extensionID, "")
+	if err != nil {
+		if errors.Is(err, cuanDB.ErrExtensionStateNotFound) {
+			return empty, nil
+		}
+		return nil, err
+	}
+	if state == nil || len(state.Config) == 0 {
+		return empty, nil
+	}
+	decrypted, err := s.decryptExtensionConfig(fields, state.Config)
+	if err != nil {
+		return nil, err
+	}
+	return sdk.BuildSecretEnv(fields, decrypted)
 }

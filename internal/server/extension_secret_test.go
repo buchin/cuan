@@ -196,34 +196,27 @@ func TestExtensionSecretConfigFlowsToStdioEnv(t *testing.T) {
 		t.Fatalf("plaintext secret leaked in extensions list: %s", gw.Body.String())
 	}
 
-	// 5. Runtime decrypt + extension-defined env bridge.
+	// 5. Production host bridge: the persisted encrypted config is decrypted
+	// and mapped to the extension-defined stdio env by the same method the
+	// production connect-remote launch handler calls before spawning a stdio
+	// MCP server.
 	gotFields := s.extensionConfigFields(extID)
 	if len(gotFields) != 2 {
 		t.Fatalf("expected 2 manifest fields from registry, got %d", len(gotFields))
 	}
-	decrypted, err := s.decryptExtensionConfig(gotFields, state.Config)
+	env, err := s.ExtensionStdioEnv(ctx, extID)
 	if err != nil {
-		t.Fatalf("decrypt extension config failed: %v", err)
-	}
-	var decMap map[string]any
-	if err := json.Unmarshal(decrypted, &decMap); err != nil {
-		t.Fatal(err)
-	}
-	if decMap["sid"] != dummy {
-		t.Fatalf("decrypted secret mismatch: got %v", decMap["sid"])
-	}
-	env, err := sdk.BuildSecretEnv(gotFields, decrypted)
-	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("production extension stdio env bridge failed: %v", err)
 	}
 	if env["SUBSTACK_SID"] != dummy {
-		t.Fatalf("env bridge did not map SUBSTACK_SID: %+v", env)
+		t.Fatalf("env bridge did not map SUBSTACK_SID from stored config: %+v", env)
 	}
 	if _, ok := env["PUBLICATION"]; ok {
 		t.Fatal("non-secret text field must not be injected as an env var")
 	}
 
-	// 6. Real stdio MCP process receives the secret via Env, not argv.
+	// 6. Real stdio MCP process receives the secret via Env, not argv. The env
+	// map is the production bridge output; only the test-only helper flag is added.
 	stdioEnv := map[string]string{"GO_WANT_EXT_SECRET_STDIO_HELPER": "1"}
 	for k, v := range env {
 		stdioEnv[k] = v
