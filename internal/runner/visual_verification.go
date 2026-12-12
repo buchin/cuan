@@ -189,6 +189,48 @@ func runNativeVisualVerification(ctx context.Context, root, artifacts, baseline 
 	}
 	return receipt, nil
 }
+
+// nativeVisualFailureTail returns the bounded tail of the retained check
+// output so a failed registered visual check is diagnosable from the task
+// logs instead of an uninspectable session file. It grants no credit: the
+// attempt still fails closed on the same evidence.
+func nativeVisualFailureTail(artifacts string) []string {
+	root, err := os.OpenRoot(filepath.Join(artifacts, "native-visual"))
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	file, err := root.OpenFile("check-output.log", os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 10<<20 {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 1<<20))
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) > 20 {
+		lines = lines[len(lines)-20:]
+	}
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if len(line) > 500 {
+			line = line[:500]
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
 func readNativeCapture(root *os.Root, path string) ([]byte, error) {
 	info, err := root.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {

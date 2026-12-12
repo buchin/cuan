@@ -170,6 +170,14 @@ func (s *RunnerService) prepareManagedReleaseHandoff(ctx context.Context, bindin
 	if err != nil {
 		return nil, err
 	}
+	// A saved answer-kind final report with a natively verified unchanged
+	// repository has no implementation source to hand off: publication of
+	// the retained baseline is not this attempt's to claim. The unchanged
+	// fact is runner-observed (HasCodeChanges), never the agent's prose, so
+	// an answer report over actual code changes still fails below.
+	if task.AnswerFinalReport(activities, t.ID, att.ID) && req.HasCodeChanges != nil && !*req.HasCodeChanges {
+		return nil, nil
+	}
 	if !task.ImplementationFinalReport(activities, t.ID, att.ID) {
 		return nil, errors.New("managed release requires a saved implementation handoff")
 	}

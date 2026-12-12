@@ -19,7 +19,7 @@ import (
 )
 
 func TestManagedReleaseCompletionAtomicallyHandsOffWithoutAcceptingTask(t *testing.T) {
-	for _, scenario := range []string{"valid", "unchanged source", "no admission", "no report", "changed source", "false deployment"} {
+	for _, scenario := range []string{"valid", "unchanged source", "answer unchanged source", "answer changed source", "no admission", "no report", "changed source", "false deployment"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			store := task.NewMemoryStore()
@@ -42,16 +42,20 @@ func TestManagedReleaseCompletionAtomicallyHandsOffWithoutAcceptingTask(t *testi
 				must(svc.bindManagedReleaseClaim(ctx, ClaimTaskRequest{RunnerID: "runner", SupportsNativeRelease: true}, claim))
 			}
 			if scenario != "no report" {
+				kind := "implementation"
+				if strings.HasPrefix(scenario, "answer") {
+					kind = "answer"
+				}
 				must(store.CreateActivity(ctx, &task.TaskActivity{ID: "report", TaskID: item.ID, AttemptID: &att.ID, ActivityType: "agent_report", NewStatus: task.TaskStatusReview, CreatedAt: now}))
-				must(store.CreateActivity(ctx, &task.TaskActivity{ID: "kind", TaskID: item.ID, AttemptID: &att.ID, ActivityType: "agent_result_kind", NewStatus: "implementation", CreatedAt: now}))
+				must(store.CreateActivity(ctx, &task.TaskActivity{ID: "kind", TaskID: item.ID, AttemptID: &att.ID, ActivityType: "agent_result_kind", NewStatus: kind, CreatedAt: now}))
 			}
 			changed := true
-			if scenario == "unchanged source" {
+			if scenario == "unchanged source" || scenario == "answer unchanged source" {
 				changed = false
 			}
 			req := CompleteAttemptRequest{RunnerID: "runner", Status: task.AttemptStatusSucceeded, ExitCode: 0, CommitSHA: strings.Repeat("a", 40), BranchName: "task/approved", DiffSummary: "main.go | 1 +", TestSummary: "Project verification: test.sh --fast (exit 0)", AgentReportRequired: true, AgentReportConfirmed: true, HasCodeChanges: &changed, RequiresDeploy: &changed, DoDValidation: &DoDValidationResult{Passed: true, Action: "done"}}
 			req.ManagedReleaseSource = &ManagedReleaseSource{Commit: req.CommitSHA, Branch: req.BranchName, ManifestHash: strings.Repeat("b", 64), VerificationHash: task.VerificationSummaryHash(req.TestSummary)}
-			if scenario == "unchanged source" {
+			if scenario == "unchanged source" || scenario == "answer unchanged source" {
 				req.DiffSummary = "Native comparison found no code changes; existing clean source retained for independent verification."
 			}
 			if scenario == "changed source" {
@@ -71,6 +75,16 @@ func TestManagedReleaseCompletionAtomicallyHandsOffWithoutAcceptingTask(t *testi
 				if a.ActivityType == task.ActivityNativeReleaseHandoff {
 					handoffs++
 				}
+			}
+			if strings.HasPrefix(scenario, "answer") {
+				if scenario == "answer unchanged source" {
+					if completed.Status != task.AttemptStatusSucceeded || handoffs != 0 {
+						t.Fatal("verified answer over unchanged source must complete without a handoff")
+					}
+				} else if completed.Status == task.AttemptStatusSucceeded || handoffs != 0 {
+					t.Fatal("answer report over changed source must not bypass the managed handoff")
+				}
+				return
 			}
 			if scenario != "valid" && scenario != "unchanged source" {
 				if completed.Status == task.AttemptStatusSucceeded || handoffs != 0 || saved.Status == task.TaskStatusDone {

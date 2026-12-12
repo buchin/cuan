@@ -57,11 +57,21 @@ func interruptedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 }
 
 func providerLimitedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
-	if d == nil || d.LatestAttempt == nil || d.Status != task.TaskStatusBlocked || taskRevisionAttemptCount(d) >= 3 {
+	if d == nil || d.LatestAttempt == nil || d.Status != task.TaskStatusBlocked {
 		return false
 	}
 	a := d.LatestAttempt
 	if a.Status != task.AttemptStatusFailed || a.CancelRequested || a.CanceledAt != nil {
+		return false
+	}
+	// A read-only verification/inspection attempt never spends the owner's
+	// business revision budget, and its own recovery paths are single-use
+	// bounded (capacity/verifier/reporting allowances on the saved intent).
+	// Gating those recoveries on the work revision count parked a quota-dead
+	// native inspection forever once the implementation cycles had spent
+	// their budget (production Menu Media, 2026-12-12: exit 75 inspection,
+	// revision count already 3, no watchdog path ever re-entered).
+	if !task.ReadOnlyObservationAttempt(a) && taskRevisionAttemptCount(d) >= 3 {
 		return false
 	}
 	return strings.HasPrefix(a.ErrorMessage, "The AI provider reported a usage limit. The run was stopped;") ||
