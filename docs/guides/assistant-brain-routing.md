@@ -162,6 +162,10 @@ Responses endpoint. Cuan checks that Codex can get a response before saving the
 key. The Codex CLI must be installed on the server and runner. Under Advanced,
 clear the model field to use the CLI's default.
 
+The model picker reads the connected subscription's catalog from Codex
+App Server. API-key connections read their configured endpoint's model list.
+The picker keeps your saved selection if discovery temporarily fails.
+
 Cuan routes the saved account automatically. Inbox replies and assessments use
 Codex in read-only mode. Approved work runs in an interactive task terminal and
 uses the existing Cuan reporting and verification gates. Tasks can edit the

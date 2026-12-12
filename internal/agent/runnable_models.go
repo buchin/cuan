@@ -40,6 +40,16 @@ func ProviderAccountModels(ctx context.Context, owner, id string) ([]ModelInfo, 
 	if account.Legacy || !account.CredentialsPresent {
 		return nil, errors.New("Connect this account before choosing a model")
 	}
+	if account.IsCodexSubscription() {
+		return codexSubscriptionModels(ctx, owner, id)
+	}
+	if (account.Provider == HarnessCodex || account.Provider == ProviderOpenAI) && account.EncryptedAPIKey != "" {
+		key, endpoint, err := account.CodexAPIConnection()
+		if err != nil {
+			return nil, err
+		}
+		return FetchEndpointModels(ctx, account.Provider, endpoint, key)
+	}
 	if account.Provider != "agy" {
 		// API-key (BYOK) brains have no quota RPC, but their model catalog is
 		// the endpoint's own /models list. Without this, a connected OpenCode /

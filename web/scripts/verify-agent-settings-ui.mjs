@@ -55,6 +55,10 @@ const compiledCss = await fs.readFile(path.join(distAssets, mainCss), 'utf8')
 // read as "CommandCode", not the raw provider id.
 const accounts = [
   {
+    id: 'acct_codex', label: 'Codex ChatGPT', provider: 'codex', legacy: false,
+    credentials_present: true, state: 'verified', model_id: '',
+  },
+  {
     id: 'acct_agy', label: 'Primary Google', provider: 'agy', legacy: false,
     credentials_present: true, state: 'verified', model_id: 'gemini-3.8-flash-medium',
   },
@@ -116,10 +120,23 @@ const server = await createServer({
           if (url === '/api/v1/auth/status') return json({ setup_required: false })
           if (url === '/api/v1/auth/me') return json({ user: { id: 'owner_admin', email: 'owner@example.com', role: 'owner' } })
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/models')) {
+            if (url.endsWith('/acct_codex/models')) {
+              return json({ models: [
+                { id: 'gpt-6.3-astra', name: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra' },
+                { id: 'gpt-6.1-terra', name: 'gpt-6.1-terra', display_name: 'GPT-6.1 Terra' },
+              ] })
+            }
             return json({ models: [
               { id: 'deepseek/deepseek-v4.1-flash', name: 'deepseek/deepseek-v4.1-flash', display_name: 'DeepSeek V4.1 Flash' },
               { id: 'google/gemini-4-neon', name: 'google/gemini-4-neon', display_name: 'Gemini 4 Neon' },
             ] })
+          }
+          if (url === '/api/v1/provider-accounts/acct_codex' && req.method === 'PATCH') {
+            let raw = ''
+            for await (const chunk of req) raw += chunk
+            const account = accounts.find(({ id }) => id === 'acct_codex')
+            account.model_id = JSON.parse(raw).model_id
+            return json({ account })
           }
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/usage')) {
             const id = url.split('/')[4]
@@ -240,6 +257,19 @@ try {
     return { context, page }
   }
 
+  async function checkCodexModelPicker(page, width) {
+    await page.getByText('Codex ChatGPT', { exact: true }).click()
+    const picker = page.locator('dialog[open] #brain-model')
+    await picker.locator('option[value="gpt-6.1-terra"]').waitFor({ state: 'attached' })
+    const options = await picker.locator('option').allTextContents()
+    check(`Codex picker renders the account catalog at ${width}px`,
+      options.includes('GPT-6.3 Astra') && options.includes('GPT-6.1 Terra') && !options.includes('DeepSeek V4.1 Flash'),
+      options.join(', '))
+    await picker.selectOption('gpt-6.1-terra')
+    check(`Codex model from the account catalog is selectable at ${width}px`, await picker.inputValue() === 'gpt-6.1-terra')
+    await page.screenshot({ path: path.join(outputDir, `codex-model-picker-${width}.png`), fullPage: false })
+  }
+
   // Desktop 1440
   const { context: dctx, page } = await render(1440, 900, false)
   const consoleErrors = []
@@ -257,6 +287,15 @@ try {
 
   await page.screenshot({ path: path.join(outputDir, 'agent-settings-1440.png'), fullPage: false })
   console.log('Saved agent-settings-1440.png')
+  await checkCodexModelPicker(page, 1440)
+  const savedModelResponse = page.waitForResponse(response =>
+    response.url().endsWith('/provider-accounts/acct_codex') && response.request().method() === 'PATCH')
+  await page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/i }).click()
+  const codexSave = await savedModelResponse
+  check('Codex saves the model on its account', (await codexSave.json()).account.model_id === 'gpt-6.1-terra')
+  await page.getByText(/Perubahan tersimpan|Changes saved/i).waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('dialog[open]').waitFor({ state: 'detached' })
 
   // Open the CommandCode brain drawer by clicking the row title.
   await page.getByText('CC Brain', { exact: true }).first().click()
@@ -423,6 +462,7 @@ try {
   const { context: mctx, page: mpage } = await render(390, 844, true)
   await mpage.screenshot({ path: path.join(outputDir, 'agent-settings-390.png'), fullPage: false })
   console.log('Saved agent-settings-390.png')
+  await checkCodexModelPicker(mpage, 390)
   await mctx.close()
 
   const failed = results.filter((r) => !r.ok)
