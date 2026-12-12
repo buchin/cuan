@@ -605,8 +605,7 @@ func (m *MemoryStore) LatestProgresses(ctx context.Context, ids []string) (map[s
 		}
 	}
 	for id, act := range progress {
-		msg := strings.SplitN(act.Message, "\n", 2)[0]
-		result[id] = CleanTerminalStatusLine(msg)
+		result[id] = CleanTerminalStatusLine(progressTextOf(act.Message))
 	}
 	return result, nil
 }

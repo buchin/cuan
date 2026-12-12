@@ -49,9 +49,21 @@ var reportHeadingWords = map[string]bool{
 	"summary of work": true,
 }
 
-// reportHeadingSuffix strips an optional ": Status" / "- Status" tail, which
-// the TS parser captures separately; the base heading must still match.
-var reportHeadingSuffix = regexp.MustCompile(`(?i)[\s:\-]+(success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|running|doing|progress|berjalan)\s*$`)
+// reportHeadingSuffix strips an optional status tail after a base heading:
+// a ":" / "-" / em-dash separator plus a status phrase of one to three
+// words from the closed status vocabulary (the same set the TS parser
+// accepts). The base heading must still match reportHeadingWords exactly,
+// so free titles such as "Rekap Anggaran - Final" stay none on both sides.
+var reportHeadingSuffix = regexp.MustCompile(`(?i)\s*(?:[:\-\x{2014}])\s*(?:(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)\s+){0,2}(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)\s*$`)
+var reportHeadingBareSuffix = regexp.MustCompile(`(?i)\s+(?:(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)\s+){0,2}(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)\s*$`)
+
+func stripReportHeadingSuffix(heading string) string {
+	cleaned := reportHeadingSuffix.ReplaceAllString(heading, "")
+	if cleaned == heading {
+		cleaned = reportHeadingBareSuffix.ReplaceAllString(heading, "")
+	}
+	return cleaned
+}
 
 // dodSectionHeading matches the DoD evaluation headings the review producer
 // emits; a message opening with one is a task report even without the
@@ -129,7 +141,7 @@ func ReportFormOf(text string) ReportForm {
 		}
 		if m := structuralHeading.FindStringSubmatch(trimmedLine); m != nil {
 			heading := strings.ToLower(strings.TrimSpace(m[1]))
-			heading = strings.ToLower(strings.TrimSpace(reportHeadingSuffix.ReplaceAllString(heading, "")))
+			heading = strings.ToLower(strings.TrimSpace(stripReportHeadingSuffix(heading)))
 			if reportHeadingWords[heading] {
 				return ReportFormTaskReport
 			}
