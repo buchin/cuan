@@ -43,6 +43,10 @@ func TestCommandCodeAccountReadsCredentialFromHome(t *testing.T) {
 		t.Fatalf("signed-in brain must be runnable, got %#v", got)
 	}
 
+	if got.AccountIdentifier != "fixture" || got.Email != "" {
+		t.Fatalf("expected the account's user ID, got %q and email %q", got.AccountIdentifier, got.Email)
+	}
+
 	// A brain with a CLI sign-in is a candidate the pool can lease.
 	if err := os.MkdirAll(AntigravityConfigDirPath(home), 0700); err != nil {
 		t.Fatal(err)

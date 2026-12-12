@@ -181,6 +181,9 @@ func verifyCodexAccount(ctx context.Context, owner string, account *ProviderAcco
 	}
 	current.LastCheckedAt = &checked
 	current.VerifiedAt = &checked
+	if raw, err := readCodexSubscription(filepath.Join(home, "auth.json")); err == nil {
+		current.Email, current.AccountIdentifier = codexSubscriptionIdentity(raw)
+	}
 	current.Message = "ChatGPT sign-in verified"
 	if current.State == "login_required" || current.State == "unknown" {
 		current.State = "verified"

@@ -11,6 +11,7 @@ export interface ProviderAccount {
   id: string
   label: string
   email?: string
+  account_identifier?: string
   provider: string
   auth_type?: 'subscription' | 'byok' | 'oauth' | 'cli_login' | string
   auth_mode?: string

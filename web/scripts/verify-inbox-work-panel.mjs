@@ -510,6 +510,22 @@ try{
      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(mediaFixtureList(route.request().url()))})
     }
     else if(pathname.endsWith('/auth/me'))data={user:{id:'owner',email:'owner@example.test',name:'Owner',role:'owner'}}
+   else if(pathname==='/api/v1/provider-accounts'){
+    const connected={legacy:false,credentials_present:true,state:'verified'}
+    data={accounts:[
+      {...connected,id:'acct_codex',label:'Codex Personal',provider:'codex',auth_mode:'subscription',email:'codex@example.test',account_identifier:'workspace-fixture'},
+      {...connected,id:'acct_commandcode',label:'CommandCode Team',provider:'commandcode',account_identifier:'cc-user-fixture'},
+      {...connected,id:'byok_opencode',label:'OpenCode API',provider:'opencode'},
+    ]}
+   }
+   else if(/^\/api\/v1\/provider-accounts\/acct_(codex|commandcode)\/models$/.test(pathname)){
+    const model=pathname.includes('commandcode')?'deepseek/deepseek-v4.1-flash':'gpt-6.2-sol'
+    data={models:[{id:model,name:model}]}
+   }
+   else if(/^\/api\/v1\/provider-accounts\/acct_(codex|commandcode)\/usage$/.test(pathname)){
+    data={available:false,checked_at:now,models:[]}
+   }
+   else if(pathname==='/api/v1/ai/providers')data={providers:[]}
    else if(pathname.endsWith('/chat/contacts')||pathname.endsWith('/chat/conversations'))data={contacts:contactsList}
    else if(pathname.endsWith('/messages')&&route.request().method()==='POST'){
      let body={}
@@ -2235,6 +2251,20 @@ try{
     )
     await page.screenshot({ path: path.join(output, `settings-bottom-${width}.png`), fullPage: true })
   }
+
+  await page.goto(new URL('/settings/agent', origin).href, { waitUntil: 'domcontentloaded' })
+  const codexBrain = page.getByRole('button', { name: /^Edit (?:otak AI|brain): Codex Personal$/ })
+  const commandCodeBrain = page.getByRole('button', { name: /^Edit (?:otak AI|brain): CommandCode Team$/ })
+  const apiBrain = page.getByRole('button', { name: /^Edit (?:otak AI|brain): OpenCode API$/ })
+  await codexBrain.getByText('codex@example.test', { exact: true }).waitFor({ state: 'visible' })
+  assert.equal(await codexBrain.getByText('workspace-fixture').count(), 0, 'Codex should prefer email')
+  await commandCodeBrain.getByText('cc-user-fixture', { exact: true }).waitFor({ state: 'visible' })
+  await apiBrain.getByText(/Koneksi kunci API|API key connection/i).waitFor({ state: 'visible' })
+  await page.screenshot({ path: path.join(output, `brain-identities-${width}.png`) })
+  await commandCodeBrain.click()
+  const brainDialog = page.locator('dialog[open]')
+  await brainDialog.getByText('cc-user-fixture', { exact: true }).waitFor({ state: 'visible' })
+  await page.screenshot({ path: path.join(output, `brain-identity-drawer-${width}.png`) })
 
   // Verify project notification settings: channel list, event toggle, and test action
   await page.evaluate(()=>document.documentElement.classList.remove('dark'))

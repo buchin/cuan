@@ -36,6 +36,7 @@ type ProviderAccount struct {
 	OwnerID            string               `json:"-"`
 	Label              string               `json:"label"`
 	Email              string               `json:"email,omitempty"`
+	AccountIdentifier  string               `json:"account_identifier,omitempty"`
 	Provider           string               `json:"provider"`
 	AuthMode           string               `json:"auth_mode,omitempty"`
 
@@ -766,7 +767,9 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 			a.CredentialsPresent = isBYOKProviderConfigured(a.Provider) || key != ""
 		} else {
 			accountHome := filepath.Join(dir, "home")
-			a.CredentialsPresent = IsCommandCodeLoggedInInDir(accountHome)
+			auth := readCommandCodeAuth(accountHome)
+			a.CredentialsPresent = auth.loggedIn()
+			a.AccountIdentifier = displayAccountIdentifier(auth.UserID)
 		}
 		if !a.CredentialsPresent {
 			a.State = "login_required"
@@ -789,6 +792,14 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 		if a.IsCodexSubscription() {
 			info, err := os.Stat(filepath.Join(dir, codexSubscriptionFile))
 			a.CredentialsPresent = err == nil && info.Mode().IsRegular() && info.Size() > 0
+			if !a.CredentialsPresent {
+				a.Email, a.AccountIdentifier = "", ""
+			} else if a.Email == "" && a.AccountIdentifier == "" {
+				// Existing connections predate identity metadata on the account.
+				if raw, err := openSavedCodexSubscription(dir); err == nil {
+					a.Email, a.AccountIdentifier = codexSubscriptionIdentity(raw)
+				}
+			}
 		}
 		if !a.CredentialsPresent {
 			a.State = "login_required"

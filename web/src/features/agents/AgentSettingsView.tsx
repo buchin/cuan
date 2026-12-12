@@ -884,9 +884,10 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                           <span className="block whitespace-normal break-all">
                             {brain.account
                               ? brain.account.email ||
+                                brain.account.account_identifier ||
                                 (brain.account.id.startsWith('byok_')
                                   ? t('API key connection')
-                                  : t('Email identity unavailable'))
+                                  : t('Account identity unavailable'))
                               : brain.provider}
                           </span>
                           <span className="mt-1 block whitespace-normal">
@@ -937,15 +938,10 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
               <p className="text-sm text-muted-foreground">{statusText(selected.state)}</p>
               {selected.account && (
                 <div className="space-y-1 text-sm">
-                  {selected.account.email ? (
-                    <>
-                      <p className="break-all">{selected.account.email}</p>
-                      <p className="text-xs leading-5 text-muted-foreground">
-                        {t(
-                          'Subscription account. Check the connection to refresh its email identity.'
-                        )}
-                      </p>
-                    </>
+                  {selected.account.email || selected.account.account_identifier ? (
+                    <p className="break-all">
+                      {selected.account.email || selected.account.account_identifier}
+                    </p>
                   ) : isBYOKBrain ? (
                     // A BYOK brain talks to an API endpoint with a key; it has no
                     // sign-in identity, so asking for an email is meaningless. The
@@ -955,7 +951,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                     </p>
                   ) : (
                     <p className="break-all text-xs leading-5 text-muted-foreground">
-                      {t('Email identity unavailable')}
+                      {t('Account identity unavailable')}
                     </p>
                   )}
                 </div>

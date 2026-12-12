@@ -34,7 +34,7 @@ const COMPONENTS_BY_AREA = {
     'web/src/components/ui/StatusDot.tsx',
   ],
   studio: ['web/src/features/inbox/StudioView.tsx'],
-  settings: ['web/src/features/settings/SettingsView.tsx'],
+  settings: ['web/src/features/settings/SettingsView.tsx', 'web/src/features/agents/AgentSettingsView.tsx'],
   account: ['web/src/features/settings/SettingsView.tsx'],
   navigation: ['web/src/components/layout/AppShell.tsx'],
   media: ['web/src/features/media/MediaView.tsx'],

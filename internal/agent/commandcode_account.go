@@ -28,18 +28,31 @@ func CommandCodeAuthFilePath(home string) string {
 // sign-in. The CLI writes an auth.json with an apiKey/userId once login
 // completes; an empty or malformed file is treated as not signed in.
 func IsCommandCodeLoggedInInDir(home string) bool {
+	return readCommandCodeAuth(home).loggedIn()
+}
+
+type commandCodeProfileAuth struct {
+	APIKey string `json:"apiKey"`
+	UserID string `json:"userId"`
+}
+
+func (auth commandCodeProfileAuth) loggedIn() bool {
+	return strings.TrimSpace(auth.APIKey) != "" || strings.TrimSpace(auth.UserID) != ""
+}
+
+func readCommandCodeAuth(home string) commandCodeProfileAuth {
+	if strings.TrimSpace(home) == "" {
+		return commandCodeProfileAuth{}
+	}
 	raw, err := os.ReadFile(CommandCodeAuthFilePath(home))
 	if err != nil {
-		return false
+		return commandCodeProfileAuth{}
 	}
-	var store struct {
-		APIKey string `json:"apiKey"`
-		UserID string `json:"userId"`
+	var auth commandCodeProfileAuth
+	if json.Unmarshal(raw, &auth) != nil {
+		return commandCodeProfileAuth{}
 	}
-	if json.Unmarshal(raw, &store) != nil {
-		return false
-	}
-	return strings.TrimSpace(store.APIKey) != "" || strings.TrimSpace(store.UserID) != ""
+	return auth
 }
 
 // commandCodeAccountInRoot returns the owner's CommandCode provider account
@@ -229,7 +242,9 @@ func verifyCommandCodeAccount(a *ProviderAccount, owner, home string) (*Provider
 		key, _ := DefaultAIProviderStore().GetDecryptedAPIKey(a.Provider)
 		a.CredentialsPresent = isBYOKProviderConfigured(a.Provider) || key != ""
 	} else {
-		a.CredentialsPresent = IsCommandCodeLoggedInInDir(home)
+		auth := readCommandCodeAuth(home)
+		a.CredentialsPresent = auth.loggedIn()
+		a.AccountIdentifier = displayAccountIdentifier(auth.UserID)
 	}
 	if !a.CredentialsPresent {
 		a.State = "login_required"

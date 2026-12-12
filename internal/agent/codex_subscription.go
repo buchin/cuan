@@ -34,6 +34,7 @@ func SaveCodexSubscription(owner string, raw []byte) (*ProviderAccount, error) {
 		}
 		now := time.Now().UTC()
 		a.AuthMode = "subscription"
+		a.Email, a.AccountIdentifier = codexSubscriptionIdentity(raw)
 		a.CredentialsPresent = true
 		a.State = "verified"
 		a.Message = "ChatGPT sign-in verified"
@@ -88,6 +89,22 @@ func writeCodexSubscription(dir string, raw []byte) error {
 		return err
 	}
 	return createCodexCredentialFile(dir, codexSubscriptionFile, []byte(encrypted))
+}
+
+func openSavedCodexSubscription(dir string) ([]byte, error) {
+	encrypted, err := os.ReadFile(filepath.Join(dir, codexSubscriptionFile))
+	if err != nil {
+		return nil, err
+	}
+	key, err := codexVaultKey()
+	if err != nil {
+		return nil, err
+	}
+	decoded, err := DecryptCredential(string(encrypted), key)
+	if err != nil || !validCodexSubscription([]byte(decoded)) {
+		return nil, errors.New("Could not open saved Codex sign-in")
+	}
+	return []byte(decoded), nil
 }
 
 func codexRuntimeBase() string {
@@ -147,19 +164,11 @@ func OpenCodexRunHome(profile string) (string, func(), error) {
 	}
 	authFile := filepath.Join(home, "auth.json")
 	if _, err := os.Lstat(authFile); errors.Is(err, os.ErrNotExist) {
-		encrypted, err := os.ReadFile(sealedPath)
+		raw, err := openSavedCodexSubscription(dir)
 		if err != nil {
 			return fail(err)
 		}
-		key, err := codexVaultKey()
-		if err != nil {
-			return fail(err)
-		}
-		decoded, err := DecryptCredential(string(encrypted), key)
-		if err != nil || !validCodexSubscription([]byte(decoded)) {
-			return fail(errors.New("Could not open saved Codex sign-in"))
-		}
-		if err := createCodexCredentialFile(home, "auth.json", []byte(decoded)); err != nil {
+		if err := createCodexCredentialFile(home, "auth.json", raw); err != nil {
 			return fail(err)
 		}
 	} else if err != nil {
