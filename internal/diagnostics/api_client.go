@@ -1132,10 +1132,14 @@ func (c *CuanClient) GetProjectDeployment(ctx context.Context, projectID, deploy
 }
 
 // GetProjectTerminalStatus queries the project terminal status, upstream integrity, and worker log tail.
-func (c *CuanClient) GetProjectTerminalStatus(ctx context.Context, projectID string, terminalTask ...string) (map[string]any, error) {
+func (c *CuanClient) GetProjectTerminalStatus(ctx context.Context, projectID string) (map[string]any, error) {
+	return c.projectTerminalStatus(ctx, projectID, false)
+}
+
+func (c *CuanClient) projectTerminalStatus(ctx context.Context, projectID string, verifyMCP bool) (map[string]any, error) {
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/terminal/status", url.PathEscape(projectID))
-	if len(terminalTask) > 0 && terminalTask[0] != "" {
-		endpoint += "?task_id=" + url.QueryEscape(terminalTask[0])
+	if verifyMCP {
+		endpoint += "?verify_mcp=1"
 	}
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {

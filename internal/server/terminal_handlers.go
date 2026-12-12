@@ -1046,6 +1046,27 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 			resp["brain"] = brainInfo
 		}
 	}
+	if r.URL.Query().Get("verify_mcp") == "1" {
+		if !s.requireOwnerRole(w, r) || !s.requireOAuthOwner(w, r) {
+			return
+		}
+		ownerID := s.accountOwner(w, r)
+		if ownerID == "" {
+			return
+		}
+		brain := s.activeProjectTerminalBrain(proj.ID)
+		if active, _ := sessSummary["active"].(bool); !active || brain == nil || brain.Provider != agent.HarnessCodex {
+			resp["mcp"] = map[string]any{"ready": false, "error": "No active Codex project terminal"}
+		} else {
+			env := s.projectTerminalMCPEnv(r.Context(), ownerID, "", nil, db.AgentIDCuan)
+			env = append(env, "CUAN_PROJECT_TERMINAL_ID="+proj.ID)
+			if err := agent.VerifyCodexProjectMCP(r.Context(), workDir, proj.ID, env); err != nil {
+				resp["mcp"] = map[string]any{"ready": false, "error": err.Error()}
+			} else {
+				resp["mcp"] = map[string]any{"ready": true, "read_verified": true}
+			}
+		}
+	}
 	respondJSON(w, http.StatusOK, resp)
 }
 

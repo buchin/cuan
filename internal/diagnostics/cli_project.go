@@ -29,6 +29,7 @@ func RunProjectCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 Usage:
   cuan project list [--limit N]
   cuan project get PROJECT_ID
+  cuan project commit PROJECT_ID SHA
   cuan project deployments PROJECT_ID [--limit N]
   cuan project deployment PROJECT_ID DEPLOY_ID
   cuan project terminal-status PROJECT_ID
@@ -58,6 +59,9 @@ Changes apply to new tasks; existing tasks retain their environment snapshot.`
 	}
 	if args[0] == "get" {
 		return runProjectGetCLI(args[1:], out, errOut)
+	}
+	if args[0] == "commit" {
+		return runProjectCommitCLI(args[1:], out, errOut)
 	}
 	if args[0] == "deployments" {
 		return runProjectDeploymentsCLI(args[1:], out, errOut)

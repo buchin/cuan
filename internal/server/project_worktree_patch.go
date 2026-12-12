@@ -89,13 +89,18 @@ func (s *Server) handleProjectWorktreePatch(w http.ResponseWriter, r *http.Reque
 		result["codex_patches"] = agent.RecoverCodexProjectPatches(owner, project.LocalPath, since)
 		var candidates []string
 		if objects, err := git("fsck", "--no-reflogs", "--unreachable", "--no-progress").Output(); err == nil {
+			var commits []string
 			for _, line := range strings.Split(string(objects), "\n") {
 				hash := strings.TrimPrefix(line, "unreachable commit ")
 				if hash != line && gitpkg.IsCommitHash(hash) {
-					candidates = append(candidates, hash)
-					if len(candidates) == 64 {
-						break
-					}
+					commits = append(commits, hash)
+				}
+			}
+			if len(commits) > 0 {
+				recent := git("rev-list", "--no-walk=sorted", "--since="+since.Format(time.RFC3339), "--max-count=64", "--stdin")
+				recent.Stdin = strings.NewReader(strings.Join(commits, "\n") + "\n")
+				if data, err := recent.Output(); err == nil {
+					candidates = strings.Fields(string(data))
 				}
 			}
 		}
