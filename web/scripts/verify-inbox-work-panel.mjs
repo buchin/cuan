@@ -237,6 +237,9 @@ import {ProjectWorkView} from '/src/features/projects/ProjectWorkView.tsx';
 import {InboxSubPanel} from '/src/features/inbox/InboxSubPanel.tsx';
 import {StudioView} from '/src/features/inbox/StudioView.tsx';
 import {SettingsView} from '/src/features/settings/SettingsView.tsx';
+import {ContactsView} from '/src/features/contacts/ContactsView.tsx';
+import {ProjectsWorkspace} from '/src/features/projects/ProjectsWorkspace.tsx';
+import {TaskSidePeek} from '/src/features/tasks/TaskSidePeek.tsx';
 import {ThemeProvider} from '/src/context/ThemeContext.tsx';
 import '/src/index.css';
 const contact=${JSON.stringify(contact)},agents=${JSON.stringify(agents)},contactsList=${JSON.stringify(contactsList)};
@@ -268,6 +271,21 @@ function Scene({projects,projectFilter,onProjectFilterChange}){
   if(location.pathname.startsWith('/studio')){
     return React.createElement('div',{className:'h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background'},React.createElement(StudioView,{agentSetup:'ready',hasProject:true,firstGoal:false,onAccepted:noop}))
   }
+  // Audit pemeliharaan (task_836b4fd3afb7): densest 11px screens get real
+  // captures through the same components production mounts.
+  if(location.pathname.startsWith('/contacts')){
+    return React.createElement(ContactsView,{refreshKey:0,onNewContact:noop})
+  }
+  if(location.pathname.startsWith('/audit-peek')){
+    const peekTask=${JSON.stringify(baseTask)};
+    return React.createElement(TaskSidePeek,{task:peekTask,projects:projects,isOpen:true,onClose:noop,onUpdate:async()=>{},onDelete:async()=>{},onRunAgent:async()=>{}})
+  }
+  if(parts[0]==='projects' && parts[2]==='deployments'){
+    const fixtureProject={id:'project',name:'Website',repo_url:'https://github.com/acme/website.git',default_branch:'main',is_archived:false,
+      metadata:{cuan_settings:{goal:'Situs utama',instructions:'',deploy_branch:'main',deploy_script:'./scripts/deploy.sh',auto_deploy:true,environment:''}},
+      created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'};
+    return React.createElement(ProjectsWorkspace,{projects:[fixtureProject],project:fixtureProject,tasks:[],loading:false,error:'',onRetry:noop})
+  }
   const active=location.pathname.startsWith('/inbox/c-pub-held')?(contactsList.find(c=>c.id==='c-pub-held')||contact):location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):location.pathname.startsWith('/inbox/c-review')?(contactsList.find(c=>c.id==='c-review')||contact):contact
   return React.createElement(InboxView,{contacts:contactsList,agents,activeContact:active,initialMode:'chat',projects,projectFilter,onProjectFilterChange})
 }
@@ -281,7 +299,7 @@ function AppFixture(){
   if(isPopout && isSession){
     return React.createElement('main',{className:'h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col'},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
   }
-  const currentTab=location.pathname.startsWith('/studio')?'studio':isSession?'tasks':(parts[0]==='projects'&&parts[2]==='tasks')?'projects':'inbox';
+  const currentTab=location.pathname.startsWith('/studio')?'studio':location.pathname.startsWith('/contacts')?'contacts':isSession?'tasks':(parts[0]==='projects'&&(parts[2]==='tasks'||parts[2]==='deployments'))?'projects':'inbox';
   return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
 }
 createRoot(document.getElementById('root')).render(React.createElement(BrowserRouter,null,React.createElement(LanguageProvider,null,React.createElement(AuthProvider,null,React.createElement(AppFixture)))));`
@@ -300,7 +318,7 @@ await fs.mkdir(viteCacheDir,{recursive:true,mode:0o700})
 // directory so the terminal is laid out with the same fonts production uses.
 const fsAllowDirs=[webRoot,await fs.realpath(path.join(webRoot,'node_modules')).catch(()=>path.join(webRoot,'node_modules'))]
 const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:viteCacheDir,server:{host:'127.0.0.1',port:0,fs:{allow:fsAllowDirs},},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
- if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
+ if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||/^\/projects\/[^/]+\/deployments(\?|$)/.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/contacts')||req.url.startsWith('/audit-peek')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
 await server.listen()
@@ -582,6 +600,35 @@ try{
     data={id:'project',name:'Website',repo_url:'https://github.com/acme/website.git',default_branch:'main',is_archived:false,
       metadata:{cuan_settings:{goal:'Situs utama',instructions:'',deploy_branch:'main',deploy_script:'',auto_deploy:false,environment:''}},
       updated_at:'2026-01-01T00:00:00Z'}
+   }
+   // Audit pemeliharaan fixture handlers: real component API shapes.
+   else if(pathname==='/api/v1/projects/project/deployments'&&route.request().method()==='GET'){
+    const depStep=(id,name,status,summary)=>({id,name,status,summary,duration:'2 dtk',started_at:now,completed_at:now})
+    data={project_id:'project',project_name:'Website',branch:'main',domain:'website.example.test',total:3,live_sha:'0a6eef84',
+      webhook_url:'https://hooks.example.test/deploy',auto_deploy:true,deploy_branch:'main',deploy_script:'./scripts/deploy.sh',
+      deployments:[
+        {id:'dep-success',project_id:'project',commit_sha:'0a6eef84e753b2d02be329a0c6f9d909db7b4d93',short_sha:'0a6eef84',commit_message:'fix(queue): unblock stranded launches',branch:'main',status:'success',trigger_source:'auto_deploy',trigger_author:'Cuan',duration_seconds:42,duration:'42 dtk',started_at:now,completed_at:now,relative_time:'baru saja',steps:[depStep('s1','Checkout','success','Kode diterima'),depStep('s2','Build','success','Aset dibangun'),depStep('s3','Health','success','Endpoint sehat')]},
+        {id:'dep-building',project_id:'project',commit_sha:'3e95664e7f3c67baf403f4ced9a48d192f497f47',short_sha:'3e95664e',commit_message:'fix(pool): vision fallbacks',branch:'main',status:'building',trigger_source:'git_push',trigger_author:'Buchin',duration_seconds:9,duration:'9 dtk',started_at:now,relative_time:'baru saja',steps:[depStep('s1','Checkout','success','Kode diterima'),depStep('s2','Build','building','Sedang dibangun')]},
+        {id:'dep-failed',project_id:'project',commit_sha:'06c87cff986dfbc461c74cdfb041142d6898b6b3',short_sha:'06c87cff',commit_message:'fix(media): deep-link resolve',branch:'main',status:'failed',trigger_source:'manual',trigger_author:'Buchin',duration_seconds:18,duration:'18 dtk',started_at:now,completed_at:now,error_message:'Build gagal pada tahap Build.',relative_time:'1 jam lalu',steps:[depStep('s1','Checkout','success','Kode diterima'),depStep('s2','Build','failed','Build gagal')]},
+      ]}
+   }
+   else if(pathname==='/api/v1/contacts/broadcast/tags'){
+    data={tags:[{tag:'pelanggan-website',count:12},{tag:'prospek',count:5}]}
+   }
+   else if(pathname==='/api/v1/contacts/broadcast/history'){
+    data={broadcasts:[{id:'bc-fix-1',idempotency_key:'audit-fixture-1',subject:'Pembaruan layanan website',content:'Halo, layanan website diperbarui malam ini.',tags:['pelanggan-website'],total_recipients:12,sent_count:11,failed_count:1,status:'partial',message:'Selesai dengan 1 kegagalan',created_at:now,updated_at:now}]}
+   }
+   else if(pathname==='/api/v1/contacts/broadcast/audience'&&route.request().method()==='POST'){
+    data={total_unique:17,crm_count:12,custom_count:5,recipients:[
+      {email:'pelanggan@example.test',name:'Pelanggan Website',source:'crm',tags:['pelanggan-website']},
+      {email:'prospek@example.test',name:'Prospek',source:'custom'},
+    ]}
+   }
+   else if(pathname==='/api/v1/contacts'&&route.request().method()==='GET'){
+    data={contacts:contactsList.map(c=>({id:c.id,name:c.name,email:c.email,type:c.type,product:c.project_name||'Website',conversation_id:c.conversation_id||c.id,tags:[],created_at:now,updated_at:now,last_message:c.last_message}))}
+   }
+   else if(pathname==='/api/v1/tasks/work/run-agent/history'){
+    data={history:[{session_id:'fixture-session',attempt_id:'attempt',status:'running'}],live_session:null}
    }
    else if(pathname==='/api/projects/project/alert-channels'){
     data={channels:[{id:'alc_fixture',project_id:'project',type:'telegram',name:'Telegram',is_active:true,
@@ -2722,7 +2769,23 @@ try{
     assert.equal(await page.locator('[data-testid="bottom-nav-media"]').count(),0,'no media pillar in bottom nav')
    }
   }
-  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true,terminal_composer_dark_island:terminalSurfaces,inbox_composer_app_theme:inboxSurfaces})
+  // Audit pemeliharaan (task_836b4fd3afb7): densest 11px screens. Each
+  // capture asserts the real control is visible first; a landing/login or
+  // empty shell never counts as coverage.
+  {
+   await page.goto(new URL('/contacts?view=broadcast',origin).href,{waitUntil:'domcontentloaded'})
+   await page.getByRole('tab',{name:/Tulis Broadcast|Write Broadcast/}).waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.ok((await page.locator('body').innerText()).includes('Broadcast'),'broadcast panel must render its heading')
+   await page.screenshot({path:path.join(output,`audit-broadcast-${width}.png`)})
+   await page.goto(new URL('/projects/project/deployments',origin).href,{waitUntil:'domcontentloaded'})
+   await page.getByText('0a6eef84',{exact:false}).first().waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.ok((await page.locator('body').innerText()).includes('Deployment'),'deployments view must render its tab')
+   await page.screenshot({path:path.join(output,`audit-deployments-${width}.png`)})
+   await page.goto(new URL('/audit-peek',origin).href,{waitUntil:'domcontentloaded'})
+   await page.locator('[aria-label="Task detail"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+   await page.screenshot({path:path.join(output,`audit-task-peek-${width}.png`)})
+  }
+  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true,terminal_composer_dark_island:terminalSurfaces,inbox_composer_app_theme:inboxSurfaces,audit_dense_screens:true})
   await context.close()
   await browser.close()
   browser=null
