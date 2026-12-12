@@ -374,15 +374,22 @@ func (s *Server) handlePushProjectRepo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Branch       string `json:"branch"`
-		AllowDefault bool   `json:"allow_default"`
+		Branch         string `json:"branch"`
+		AllowDefault   bool   `json:"allow_default"`
+		TerminalCommit string `json:"terminal_commit"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
-	branch, commit, err := s.projectSvc.PushProjectBranch(r.Context(), id, body.Branch, body.AllowDefault)
+	var branch, commit string
+	var err error
+	if body.TerminalCommit != "" {
+		branch, commit, err = s.projectSvc.PushProjectTerminalBranch(r.Context(), id, body.Branch, body.TerminalCommit, body.AllowDefault)
+	} else {
+		branch, commit, err = s.projectSvc.PushProjectBranch(r.Context(), id, body.Branch, body.AllowDefault)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, project.ErrProjectNotFound):

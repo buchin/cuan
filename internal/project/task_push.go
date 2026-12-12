@@ -116,6 +116,17 @@ func (s *Service) PushTaskBranch(ctx context.Context, taskID, projectID, instruc
 // PushProjectBranch pushes a branch from the project's local workspace
 // using the server-stored GitHub connection token.
 func (s *Service) PushProjectBranch(ctx context.Context, projectID, branch string, allowDefault bool) (string, string, error) {
+	return s.pushProjectBranch(ctx, projectID, branch, "", allowDefault)
+}
+
+func (s *Service) PushProjectTerminalBranch(ctx context.Context, projectID, branch, commit string, allowDefault bool) (string, string, error) {
+	if !git.IsCommitHash(commit) || strings.TrimSpace(branch) == "" {
+		return "", "", errors.New("An exact terminal commit and destination branch are required")
+	}
+	return s.pushProjectBranch(ctx, projectID, branch, commit, allowDefault)
+}
+
+func (s *Service) pushProjectBranch(ctx context.Context, projectID, branch, terminalCommit string, allowDefault bool) (string, string, error) {
 	current, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
 		return "", "", err
@@ -127,7 +138,7 @@ func (s *Service) PushProjectBranch(ctx context.Context, projectID, branch strin
 		return "", "", errors.New("This project has no connected repository")
 	}
 	workDir := strings.TrimSpace(current.LocalPath)
-	if workDir == "" {
+	if workDir == "" || terminalCommit != "" {
 		if wd, wdErr := s.ProjectTerminalWorkspace(ctx, projectID, current.ToResponse()); wdErr == nil {
 			workDir = strings.TrimSpace(wd)
 		}
@@ -149,6 +160,10 @@ func (s *Service) PushProjectBranch(ctx context.Context, projectID, branch strin
 			return "", "", errors.New("Unable to determine current branch in project workspace")
 		}
 		targetBranch = strings.TrimSpace(string(out))
+	}
+	if terminalCommit != "" {
+		err := s.gitClient.PushProjectTerminalHead(ctx, workDir, current.RepoURL, targetBranch, current.DefaultBranch, terminalCommit, token, allowDefault)
+		return targetBranch, terminalCommit, err
 	}
 	commit, err := s.gitClient.PushProjectBranch(ctx, workDir, current.RepoURL, targetBranch, current.DefaultBranch, token, allowDefault)
 	if err != nil {

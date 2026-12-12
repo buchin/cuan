@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"strings"
 )
 
@@ -31,7 +32,11 @@ func pushProjectTerminalBranch(ctx context.Context, args map[string]any) (any, e
 	if !client.IsConfigured() {
 		return nil, errors.New("The Cuan Project Terminal session is no longer connected. Reopen it.")
 	}
-	return client.PushProjectRepo(ctx, id, branch, allowDefault)
+	head, err := exec.CommandContext(ctx, "git", "rev-parse", "--verify", "HEAD").Output()
+	if err != nil {
+		return nil, errors.New("The project terminal has no readable Git HEAD.")
+	}
+	return client.pushProjectRepo(ctx, id, branch, strings.TrimSpace(string(head)), allowDefault)
 }
 
 var projectTerminalPushDefinition = mcpToolDefinition{

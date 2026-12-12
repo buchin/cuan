@@ -1543,7 +1543,7 @@ func runDeployBuildCommand(ctx context.Context, name string, args []string, dir 
 const deployBuildIdleTimeout = 20 * time.Minute
 
 // runProjectDeploymentPipeline executes the 5 sequential deployment steps:
-// 1. Source Checkout (remote fetch, checkout branch, reset --hard to ref, clean untracked)
+// 1. Source Checkout (fetch and prepare the requested commit in the release checkout)
 // 2. Compile & Build (custom deploy script or repo script with native-sync or multi-layer stack detector)
 // 3. Database Migration (Laravel artisan migrate, schema verification, or embedded script migration)
 // 4. Atomic Service Switch (zero-downtime release activation and distribution verification)
@@ -1590,72 +1590,21 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	dep.Steps[0].Summary = fmt.Sprintf("Fetching and checking out branch %s...", branch)
 	persistDep(dep)
 
+	sourceDir := repoDir
 	var checkoutLog bytes.Buffer
 	checkoutSuccess := true
 	checkoutLog.WriteString(fmt.Sprintf("Branch: %s\nTarget commit: %s\n", branch, commitSHA))
 
-	if repoDir != "" && pathExists(filepath.Join(repoDir, ".git")) {
-		// 1. Fetch latest changes from remote
-		fetchCmd := exec.CommandContext(ctx, "git", "fetch", "origin", branch)
-		fetchCmd.Dir = repoDir
-		out, err := fetchCmd.CombinedOutput()
-		checkoutLog.Write(out)
-		if err != nil {
-			checkoutLog.WriteString(fmt.Sprintf("\nNote: git fetch origin %s: %v\n", branch, err))
-		}
-
-		// 2. Checkout the approved branch (avoid detached HEAD for deploy scripts)
-		checkoutCmd := exec.CommandContext(ctx, "git", "checkout", "-f", branch)
-		checkoutCmd.Dir = repoDir
-		out, err = checkoutCmd.CombinedOutput()
-		checkoutLog.Write(out)
+	if sourceDir != "" && pathExists(filepath.Join(sourceDir, ".git")) {
+		var actualSHA string
+		repoDir, actualSHA, err = prepareIsolatedDeploymentCheckout(ctx, sourceDir, projectID, branch, commitSHA, &checkoutLog)
 		if err != nil {
 			checkoutSuccess = false
-			checkoutLog.WriteString(fmt.Sprintf("\nCheckout branch error: %v\n", err))
-		}
-
-		// 3. Reset to origin/<branch> or target commit to ensure exact synchronization
-		targetReset := "origin/" + branch
-		if commitSHA != "" {
-			targetReset = commitSHA
-		}
-		resetCmd := exec.CommandContext(ctx, "git", "reset", "--hard", targetReset)
-		resetCmd.Dir = repoDir
-		outReset, errReset := resetCmd.CombinedOutput()
-		checkoutLog.Write(outReset)
-		if errReset != nil {
-			checkoutSuccess = false
-			checkoutLog.WriteString(fmt.Sprintf("\nReset to %s error: %v\n", targetReset, errReset))
-		}
-
-		// 4. Clean untracked artifacts so working tree is clean
-		cleanCmd := exec.CommandContext(ctx, "git", "clean", "-fd")
-		cleanCmd.Dir = repoDir
-		_, _ = cleanCmd.CombinedOutput()
-
-		// Reflect what was actually checked out — but only after a successful
-		// checkout. A failed reset leaves the worktree on its previous commit, and
-		// adopting that HEAD as the deployment's identity hides the failure from
-		// the commit-keyed dedupe and retry budget: the watcher sees the real head
-		// with "no deployment" and enqueues it again on every pass. One credential
-		// failure produced five identical deployments in fourteen minutes that way.
-		if checkoutSuccess {
-			revParseCmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD")
-			revParseCmd.Dir = repoDir
-			if currentHead, err := revParseCmd.Output(); err == nil {
-				actualSHA := strings.TrimSpace(string(currentHead))
-				if actualSHA != "" {
-					dep.CommitSHA = actualSHA
-					if len(actualSHA) >= 7 {
-						dep.ShortSHA = actualSHA[:7]
-					}
-				}
-			}
-
-			// Get commit message
-			logCmd := exec.CommandContext(ctx, "git", "log", "-1", "--format=%s")
-			logCmd.Dir = repoDir
-			if msg, err := logCmd.Output(); err == nil && strings.TrimSpace(string(msg)) != "" {
+			fmt.Fprintf(&checkoutLog, "Source checkout failed: %v\n", err)
+		} else {
+			dep.CommitSHA = actualSHA
+			dep.ShortSHA = actualSHA[:7]
+			if msg, err := exec.CommandContext(ctx, "git", "-C", repoDir, "log", "-1", "--format=%s").Output(); err == nil {
 				dep.CommitMessage = strings.TrimSpace(string(msg))
 			}
 		}
@@ -1681,7 +1630,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
 		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
-		s.processNextQueuedDeployment(projectID, repoDir, proj)
+		s.processNextQueuedDeployment(projectID, sourceDir, proj)
 		return
 	}
 	if isCanceledInDB() {
@@ -1850,7 +1799,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
 
 		// Process next queued deployment even if current failed
-		s.processNextQueuedDeployment(projectID, repoDir, proj)
+		s.processNextQueuedDeployment(projectID, sourceDir, proj)
 		return
 	}
 	if isCanceledInDB() {
@@ -1911,7 +1860,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
 		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
-		s.processNextQueuedDeployment(projectID, repoDir, proj)
+		s.processNextQueuedDeployment(projectID, sourceDir, proj)
 		return
 	}
 
@@ -2036,7 +1985,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
 		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
-		s.processNextQueuedDeployment(projectID, repoDir, proj)
+		s.processNextQueuedDeployment(projectID, sourceDir, proj)
 		return
 	}
 
@@ -2056,7 +2005,7 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusSuccess)
 
 	// Process next queued deployment in this project's lane
-	s.processNextQueuedDeployment(projectID, repoDir, proj)
+	s.processNextQueuedDeployment(projectID, sourceDir, proj)
 }
 
 // handleCancelProjectDeployment cancels an in-progress or queued deployment.

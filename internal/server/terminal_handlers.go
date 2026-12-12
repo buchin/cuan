@@ -995,8 +995,13 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 	}
 
 	var sessSummary map[string]interface{}
+	ownerTaskID := terminal.OwnerTaskFromSessionKey(r.URL.Query().Get("task_id"))
+	if strings.HasPrefix(ownerTaskID, "project-term-") {
+		ownerTaskID = ""
+	}
+	sessionKey := terminal.ProjectSessionKey(proj.ID, ownerTaskID)
 	if s.terminalManager != nil {
-		if sess, ok := s.terminalManager.GetProjectSession(proj.ID); ok && !sess.IsClosed() {
+		if sess, ok := s.terminalManager.GetSession(sessionKey); ok && !sess.IsClosed() {
 			cols, rows := sess.PTY().GetSize()
 			sessSummary = map[string]interface{}{
 				"active":        true,
@@ -1010,10 +1015,6 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 				"work_dir":      sess.PTY().WorkDir(),
 			}
 		}
-	}
-	ownerTaskID := terminal.OwnerTaskFromSessionKey(r.URL.Query().Get("task_id"))
-	if strings.HasPrefix(ownerTaskID, "project-term-") {
-		ownerTaskID = ""
 	}
 	if sessSummary == nil && terminal.ProjectSocketExists(proj.ID, ownerTaskID) {
 		activeWorkDir := terminal.ReadProjectWorkerWorkDir(proj.ID)

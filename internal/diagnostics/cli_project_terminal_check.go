@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buchin/cuan/internal/db"
 	"github.com/gorilla/websocket"
 )
 
@@ -68,18 +69,17 @@ func (c *CuanClient) checkProjectTerminal(ctx context.Context, projectID, expect
 	if !c.IsConfigured() {
 		return report, errors.New("Configure the Cuan connection first.")
 	}
-	before, err := c.GetProjectTerminalStatus(ctx, projectID)
+	scope := ""
+	if checkMCP {
+		scope = "task_" + db.GenerateUUID()
+		expected = "for shortcuts"
+	}
+	before, err := c.GetProjectTerminalStatus(ctx, projectID, scope)
 	if err != nil {
 		return report, err
 	}
 	beforeSession, _ := before["session"].(map[string]any)
 	report.AlreadyActive, _ = beforeSession["active"].(bool)
-	if checkMCP {
-		if report.AlreadyActive {
-			return report, errors.New("The Codex MCP check requires a fresh terminal.")
-		}
-		expected = "Ask Codex to do anything"
-	}
 	endpoint, err := url.Parse(c.BaseURL + "/api/v1/projects/" + url.PathEscape(projectID) + "/terminal")
 	if err != nil {
 		return report, errors.New("Invalid Cuan terminal URL.")
@@ -91,6 +91,11 @@ func (c *CuanClient) checkProjectTerminal(ctx context.Context, projectID, expect
 		endpoint.Scheme = "ws"
 	default:
 		return report, errors.New("Invalid Cuan terminal URL scheme.")
+	}
+	if scope != "" {
+		queries := endpoint.Query()
+		queries.Set("task_id", scope)
+		endpoint.RawQuery = queries.Encode()
 	}
 	report.SessionID, err = c.readProjectTerminal(ctx, endpoint, expected, checkMCP)
 	if err != nil {
@@ -110,7 +115,7 @@ func (c *CuanClient) checkProjectTerminal(ctx context.Context, projectID, expect
 	if attached != report.SessionID {
 		return report, errors.New("Project Terminal returned a different session on reconnect.")
 	}
-	after, err := c.GetProjectTerminalStatus(ctx, projectID)
+	after, err := c.GetProjectTerminalStatus(ctx, projectID, scope)
 	if err != nil {
 		return report, err
 	}
@@ -148,6 +153,9 @@ func (c *CuanClient) readProjectTerminal(ctx context.Context, endpoint *url.URL,
 	for {
 		kind, data, err := conn.ReadMessage()
 		if err != nil {
+			if expected == projectTerminalPushTool {
+				return "", errors.New("The Codex terminal opened but its MCP tool list did not show project publishing.")
+			}
 			return "", errors.New("Project Terminal closed or timed out before sending the expected output.")
 		}
 		if kind == websocket.TextMessage {
@@ -171,6 +179,9 @@ func (c *CuanClient) readProjectTerminal(ctx context.Context, endpoint *url.URL,
 					for _, input := range []string{"/mcp", "\r"} {
 						if err := conn.WriteJSON(map[string]string{"type": "input", "data": input}); err != nil {
 							return "", errors.New("Could not request the Codex MCP tool list.")
+						}
+						if input == "/mcp" {
+							time.Sleep(120 * time.Millisecond)
 						}
 					}
 					expected = projectTerminalPushTool

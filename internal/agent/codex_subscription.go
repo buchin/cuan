@@ -2,10 +2,8 @@ package agent
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -127,9 +125,7 @@ func OpenCodexRunHome(profile string) (string, func(), error) {
 		return "", nil, err
 	}
 
-	base := codexRuntimeBase()
-	hash := sha256.Sum256([]byte(filepath.Clean(profile)))
-	home := filepath.Join(base, fmt.Sprintf("cuan-codex-%d-%x", os.Getuid(), hash[:16]))
+	home := codexRuntimeHome(profile)
 	guard, err := accountLeaseFile(filepath.Join(dir, ".codex-auth"))
 	if err != nil {
 		return "", nil, err

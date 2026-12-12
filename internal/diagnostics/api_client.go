@@ -1132,8 +1132,11 @@ func (c *CuanClient) GetProjectDeployment(ctx context.Context, projectID, deploy
 }
 
 // GetProjectTerminalStatus queries the project terminal status, upstream integrity, and worker log tail.
-func (c *CuanClient) GetProjectTerminalStatus(ctx context.Context, projectID string) (map[string]any, error) {
+func (c *CuanClient) GetProjectTerminalStatus(ctx context.Context, projectID string, terminalTask ...string) (map[string]any, error) {
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/terminal/status", url.PathEscape(projectID))
+	if len(terminalTask) > 0 && terminalTask[0] != "" {
+		endpoint += "?task_id=" + url.QueryEscape(terminalTask[0])
+	}
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("get project terminal status: %w", err)
@@ -1568,12 +1571,19 @@ func (c *CuanClient) UpdateProjectDeploymentConfig(ctx context.Context, id strin
 
 // PushProjectRepo pushes a branch from a project's workspace via the server's saved GitHub connection.
 func (c *CuanClient) PushProjectRepo(ctx context.Context, id, branch string, allowDefault bool) (map[string]any, error) {
+	return c.pushProjectRepo(ctx, id, branch, "", allowDefault)
+}
+
+func (c *CuanClient) pushProjectRepo(ctx context.Context, id, branch, terminalCommit string, allowDefault bool) (map[string]any, error) {
 	payload := map[string]any{}
 	if strings.TrimSpace(branch) != "" {
 		payload["branch"] = strings.TrimSpace(branch)
 	}
 	if allowDefault {
 		payload["allow_default"] = true
+	}
+	if terminalCommit != "" {
+		payload["terminal_commit"] = terminalCommit
 	}
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/repo/push", url.PathEscape(id))
 	resp, err := c.doRequest(ctx, http.MethodPost, endpoint, payload)

@@ -47,22 +47,42 @@ func (c *Client) PushProjectBranch(ctx context.Context, path, repoURL, branch, d
 }
 
 func (c *Client) pushCheckedBranch(ctx context.Context, path, repoURL, branch, defaultBranch, token string, allowDefault bool) (string, error) {
+	if err := c.checkPushTarget(ctx, path, repoURL, branch, defaultBranch, allowDefault); err != nil {
+		return "", err
+	}
+	return c.pushExactBranch(ctx, path, repoURL, branch, token)
+}
+
+// PushProjectTerminalHead publishes the exact terminal commit to an authorized
+// destination. A terminal's local worktree branch can differ from that target.
+func (c *Client) PushProjectTerminalHead(ctx context.Context, path, repoURL, branch, defaultBranch, commit, token string, allowDefault bool) error {
+	if err := c.checkPushTarget(ctx, path, repoURL, branch, defaultBranch, allowDefault); err != nil {
+		return err
+	}
+	head, err := exec.CommandContext(ctx, c.gitBinary, "-C", path, "rev-parse", "--verify", "HEAD").Output()
+	if err != nil || strings.TrimSpace(string(head)) != commit {
+		return errors.New("The project terminal HEAD changed. Inspect the current commit before pushing")
+	}
+	return c.PushCommitToBranch(ctx, path, repoURL, branch, commit, token)
+}
+
+func (c *Client) checkPushTarget(ctx context.Context, path, repoURL, branch, defaultBranch string, allowDefault bool) error {
 	if branch == "" || (!allowDefault && (branch == defaultBranch || branch == "main" || branch == "master")) {
-		return "", ErrDefaultBranchProtected
+		return ErrDefaultBranchProtected
 	}
 	if err := exec.CommandContext(ctx, c.gitBinary, "check-ref-format", "--branch", branch).Run(); err != nil {
-		return "", errors.New("The bound task branch is invalid")
+		return errors.New("The destination branch is invalid")
 	}
 	origin, err := exec.CommandContext(ctx, c.gitBinary, "-C", path, "remote", "get-url", "origin").Output()
 	if err != nil {
-		return "", errors.New("The execution repository identity is unavailable")
+		return errors.New("The execution repository identity is unavailable")
 	}
 	wantOwner, wantRepo, wantErr := ParseGitHubURL(repoURL)
 	owner, repo, err := ParseGitHubURL(strings.TrimSpace(string(origin)))
 	if err != nil || wantErr != nil || !strings.EqualFold(owner, wantOwner) || !strings.EqualFold(repo, wantRepo) {
-		return "", errors.New("The execution repository differs from the saved task repository. Local work is preserved")
+		return errors.New("The execution repository differs from the saved task repository. Local work is preserved")
 	}
-	return c.pushExactBranch(ctx, path, repoURL, branch, token)
+	return nil
 }
 
 func (c *Client) pushExactBranch(ctx context.Context, path, repoURL, branch, token string) (string, error) {

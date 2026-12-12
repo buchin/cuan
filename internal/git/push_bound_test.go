@@ -127,4 +127,16 @@ func TestPushProjectBranchAllowDefault(t *testing.T) {
 	if remoteCommit := run("--git-dir", remote, "rev-parse", "refs/heads/dev"); remoteCommit != initial {
 		t.Fatalf("remote refs/heads/dev = %q, want %q", remoteCommit, initial)
 	}
+	run("-C", local, "checkout", "-b", "cuan/terminal-project")
+	run("-C", local, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-m", "terminal change")
+	head := run("-C", local, "rev-parse", "HEAD")
+	if err := client.PushProjectTerminalHead(ctx, local, "owner/repo", "dev", "dev", initial, "fixture-access-token", true); err == nil {
+		t.Fatal("a stale terminal commit was accepted")
+	}
+	if err := client.PushProjectTerminalHead(ctx, local, "owner/repo", "dev", "dev", head, "fixture-access-token", true); err != nil {
+		t.Fatal(err)
+	}
+	if remoteCommit := run("--git-dir", remote, "rev-parse", "refs/heads/dev"); remoteCommit != head {
+		t.Fatalf("remote dev = %s, want terminal commit %s", remoteCommit, head)
+	}
 }

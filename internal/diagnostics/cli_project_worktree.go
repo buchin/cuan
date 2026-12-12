@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/url"
 	"time"
+
+	"github.com/buchin/cuan/internal/agent"
 )
 
 func runProjectWorktreePatchCLI(args []string, out, errOut io.Writer) int {
-	if len(args) != 1 || args[0] == "" {
-		fmt.Fprintln(errOut, "Usage: cuan project worktree-patch PROJECT_ID")
+	if len(args) < 1 || len(args) > 2 || args[0] == "" || (len(args) == 2 && args[1] != "--recover") {
+		fmt.Fprintln(errOut, "Usage: cuan project worktree-patch PROJECT_ID [--recover]")
 		return 2
 	}
 	if err := taskSessionOwnerWriteError(); err != nil {
@@ -26,7 +28,11 @@ func runProjectWorktreePatchCLI(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "Configure the Cuan connection first.")
 		return 1
 	}
-	resp, err := client.doRequest(ctx, http.MethodGet, "/api/v1/projects/"+url.PathEscape(args[0])+"/repo/worktree-patch", nil)
+	path := "/api/v1/projects/" + url.PathEscape(args[0]) + "/repo/worktree-patch"
+	if len(args) == 2 {
+		path += "?recover=1"
+	}
+	resp, err := client.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		fmt.Fprintln(errOut, err)
 		return 1
@@ -37,9 +43,12 @@ func runProjectWorktreePatchCLI(args []string, out, errOut io.Writer) int {
 		return 1
 	}
 	var result struct {
-		BaseCommit string   `json:"base_commit"`
-		Patch      []byte   `json:"patch_base64"`
-		Untracked  []string `json:"untracked"`
+		BaseCommit string                    `json:"base_commit"`
+		Patch      []byte                    `json:"patch_base64"`
+		Untracked  []string                  `json:"untracked"`
+		Codex      []agent.CodexProjectPatch `json:"codex_patches,omitempty"`
+		Commits    []string                  `json:"unreachable_commits,omitempty"`
+		Stashes    []string                  `json:"stash_commits,omitempty"`
 	}
 	if json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&result) != nil || result.BaseCommit == "" {
 		fmt.Fprintln(errOut, "Invalid project worktree patch.")

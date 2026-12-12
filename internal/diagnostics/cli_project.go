@@ -33,7 +33,7 @@ Usage:
   cuan project deployment PROJECT_ID DEPLOY_ID
   cuan project terminal-status PROJECT_ID
   cuan project terminal-check PROJECT_ID [--expect-output TEXT | --codex-mcp]
-  cuan project worktree-patch PROJECT_ID
+  cuan project worktree-patch PROJECT_ID [--recover]
   cuan project settings show PROJECT_ID
   cuan project settings set PROJECT_ID [--deploy-script TEXT] [--auto-deploy true|false] [--deploy-branch TEXT]
   cuan project guidance show PROJECT_ID

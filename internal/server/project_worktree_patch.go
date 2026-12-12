@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buchin/cuan/internal/agent"
+	gitpkg "github.com/buchin/cuan/internal/git"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -77,5 +79,31 @@ func (s *Server) handleProjectWorktreePatch(w http.ResponseWriter, r *http.Reque
 		untracked = strings.Split(strings.TrimSuffix(string(names), "\x00"), "\x00")
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	respondJSON(w, 200, map[string]any{"base_commit": base, "patch_base64": patch, "untracked": untracked})
+	result := map[string]any{"base_commit": base, "patch_base64": patch, "untracked": untracked}
+	if r.URL.Query().Get("recover") == "1" {
+		owner := s.accountOwner(w, r)
+		if owner == "" {
+			return
+		}
+		since := time.Now().Add(-24 * time.Hour)
+		result["codex_patches"] = agent.RecoverCodexProjectPatches(owner, project.LocalPath, since)
+		var candidates []string
+		if objects, err := git("fsck", "--no-reflogs", "--unreachable", "--no-progress").Output(); err == nil {
+			for _, line := range strings.Split(string(objects), "\n") {
+				hash := strings.TrimPrefix(line, "unreachable commit ")
+				if hash != line && gitpkg.IsCommitHash(hash) {
+					candidates = append(candidates, hash)
+					if len(candidates) == 64 {
+						break
+					}
+				}
+			}
+		}
+		result["unreachable_commits"] = candidates
+		stashes, err := git("stash", "list", "--format=%H").Output()
+		if err == nil {
+			result["stash_commits"] = strings.Fields(string(stashes))
+		}
+	}
+	respondJSON(w, 200, result)
 }
