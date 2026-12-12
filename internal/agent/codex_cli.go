@@ -70,10 +70,13 @@ func CodexFileAuthArgs() []string {
 	return []string{"-c", `cli_auth_credentials_store="file"`}
 }
 
-// CodexInteractiveArgs keeps browser input and its separate Enter keypress
-// from being coalesced into an unsubmitted multiline paste by the Codex TUI.
+// CodexInteractiveArgs lets Cuan's interactive terminals work inside their
+// workspace without prompting for elevated commands. Disable paste burst so
+// the separate Enter keypress submits browser input.
 func CodexInteractiveArgs() []string {
-	return append(CodexFileAuthArgs(), "-c", "tui.disable_paste_burst=true")
+	args := []string{"--sandbox", "workspace-write", "--ask-for-approval", "never"}
+	args = append(args, CodexFileAuthArgs()...)
+	return append(args, "-c", "tui.disable_paste_burst=true")
 }
 
 // CodexWorkspaceTrustArgs scopes trust to this launch of a Cuan workspace.

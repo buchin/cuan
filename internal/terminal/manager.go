@@ -1111,8 +1111,7 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 		}
 	case "codex":
 		executable = agent.ResolveHarnessExecutable(agent.HarnessCodex)
-		ptyArgs = []string{"--sandbox", "workspace-write", "--ask-for-approval", "never"}
-		ptyArgs = append(ptyArgs, agent.CodexInteractiveArgs()...)
+		ptyArgs = agent.CodexInteractiveArgs()
 		ptyArgs = append(ptyArgs, agent.CodexModelArgs(cfg.Model)...)
 		ptyArgs = append(ptyArgs, agent.CodexReasoningArgs(cfg.ReasoningEffort)...)
 		ptyArgs = append(ptyArgs, agent.CodexWorkspaceTrustArgs(workDir)...)

@@ -47,6 +47,8 @@ func TestCodexProjectTerminalKeepsInteractiveSessionOnReconnect(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cli := `#!/bin/sh
 [ -t 0 ] && [ "$OPENAI_API_KEY" = "fixture-key" ] && [ -d "$CODEX_HOME" ] || exit 1
+[ "$1" = "--sandbox" ] && [ "$2" = "workspace-write" ] &&
+[ "$3" = "--ask-for-approval" ] && [ "$4" = "never" ] || exit 1
 while read message; do printf 'processed: %s\n' "$message"; done
 `
 	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(cli), 0700); err != nil {
