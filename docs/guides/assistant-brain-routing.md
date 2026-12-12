@@ -180,3 +180,7 @@ gets a trust decision for the current launch. Workspaces with repository Codex
 configuration still use Codex's consent prompt. Project Terminal keeps the
 same live session when the browser reconnects. Disconnect a Codex brain from its
 settings to remove it from routing.
+
+An Owner can authorize publishing to a named branch from Project Terminal.
+Cuan pushes using the project's existing GitHub connection. Pushing to the
+project's default branch requires explicit authorization from the Owner.
