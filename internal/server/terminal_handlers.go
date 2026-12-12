@@ -725,11 +725,6 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	workDir, err := s.projectSvc.ProjectTerminalWorkspace(r.Context(), proj.ID, proj)
-	if err != nil || workDir == "" {
-		workDir = proj.LocalPath
-	}
-
 	var env []string
 	settings := projectpkg.SettingsFromMetadata(proj.Metadata)
 	if settings.Environment != "" {
@@ -738,6 +733,7 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		}
 	}
 	env = upsertEnvVar(env, "CUAN_PROJECT_TERMINAL_GIT", "0")
+	env = upsertEnvVar(env, "CUAN_PROJECT_TERMINAL_SCOPE", "")
 
 	ownerID := ""
 	if s.authSvc != nil {
@@ -766,7 +762,22 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 	if strings.HasPrefix(ownerTaskID, "project-term-") {
 		ownerTaskID = ""
 	}
+	scope := ""
+	if r.URL.Query().Get("workspace") == "isolated" {
+		if ownerID == "" || ownerTaskID == "" {
+			respondJSONError(w, http.StatusBadRequest, "An isolated workspace requires a signed-in, named terminal session")
+			return
+		}
+		// Do not attach an isolated request to a shared-workspace session with
+		// the same user-supplied name.
+		scope = terminal.ProjectSessionKey(proj.ID, ownerTaskID+"--isolated")
+		ownerTaskID = terminal.OwnerTaskFromSessionKey(scope)
+	}
 	sessionKey := terminal.ProjectSessionKey(proj.ID, ownerTaskID)
+	routingKey := proj.ID
+	if scope != "" {
+		routingKey = scope
+	}
 
 	// A project terminal is persistent and bound to the brain that started it.
 	// Opening it for a different brain must replace the session instead of
@@ -776,7 +787,12 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 	if requestedAccountID == "" {
 		requestedAccountID = strings.TrimSpace(r.URL.Query().Get("brain_id"))
 	}
-	projectSessionNeedsReplace := s.projectTerminalBelongsToAnotherBrain(proj.ID, requestedAccountID)
+	projectSessionNeedsReplace := s.projectTerminalBelongsToAnotherBrain(routingKey, requestedAccountID)
+	if scope != "" && requestedAccountID != "" {
+		if active := s.activeProjectTerminalBrain(scope); active != nil {
+			projectSessionNeedsReplace = active.AccountID != requestedAccountID
+		}
+	}
 
 	// 1. If in-memory session already exists, re-attach directly without leasing a new brain or advancing brainCursor!
 	//    Check this FIRST so test harnesses and in-process sessions always win over any stale socket.
@@ -804,7 +820,11 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 	if terminal.ProjectSocketExists(proj.ID, ownerTaskID) && !keepDetachedBridge {
 		// A bridge left by a previous brain would keep answering for the old
 		// harness, so stop it before the requested brain takes over.
-		_ = terminal.TerminateProjectWorker(proj.ID)
+		if ownerTaskID == "" {
+			_ = terminal.TerminateProjectWorker(proj.ID)
+		} else {
+			_ = terminal.TerminateTaskScopedProjectWorker(proj.ID, ownerTaskID)
+		}
 	}
 	if terminal.ProjectSocketExists(proj.ID, ownerTaskID) && keepDetachedBridge {
 		// Also refresh the git askpass config file for socket-bridged sessions.
@@ -821,6 +841,14 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 	}
 
 	var selectedBrain *agent.ProviderAccount
+	workDir, err := s.projectSvc.ScopedProjectTerminalWorkspace(r.Context(), proj.ID, proj, scope)
+	if err != nil || workDir == "" {
+		if scope != "" {
+			respondJSONError(w, http.StatusServiceUnavailable, "Could not prepare the isolated terminal workspace")
+			return
+		}
+		workDir = proj.LocalPath
+	}
 	selectedModel := ""
 	if ownerID != "" {
 		var home string
@@ -828,7 +856,7 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		var release func()
 		var err error
 
-		preferredAccountID, lastStoppedID, rotateOffset := s.consumeProjectTerminalPreference(proj.ID)
+		preferredAccountID, lastStoppedID, rotateOffset := s.consumeProjectTerminalPreference(routingKey)
 		if requestedAccountID != "" {
 			if h, b, rel, e := agent.LeaseSpecificBrain(ownerID, requestedAccountID); e == nil {
 				home, brain, release = h, b, rel
@@ -895,6 +923,7 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 				}
 			}
 			env = upsertEnvVar(env, "CUAN_PROJECT_TERMINAL_ID", proj.ID)
+			env = upsertEnvVar(env, "CUAN_PROJECT_TERMINAL_SCOPE", scope)
 			if release != nil {
 				release()
 			}
@@ -917,7 +946,7 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		payload.ModelID = selectedModel
 		payload.Provider = selectedBrain.Provider
 	}
-	s.recordProjectTerminalBrain(proj.ID, selectedBrain, selectedModel)
+	s.recordProjectTerminalBrain(routingKey, selectedBrain, selectedModel)
 
 	runnerBin := ""
 	if s.cfg != nil {

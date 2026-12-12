@@ -75,6 +75,20 @@ func TestExecutionWorkspacesIsolateAndResume(t *testing.T) {
 	if resumed, err := restarted.ProjectTerminalWorkspace(ctx, "terminal-project", p); err != nil || resumed != terminal {
 		t.Fatalf("terminal branch switch lost its workspace: %q, %v", resumed, err)
 	}
+	if err := os.WriteFile(filepath.Join(terminal, "README"), []byte("unsaved terminal work"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	scoped, err := s.ScopedProjectTerminalWorkspace(ctx, "terminal-project", p, "project-term-terminal-project--task-one")
+	if err != nil || scoped == terminal {
+		t.Fatalf("named terminal has no separate worktree: %q, %v", scoped, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(scoped, "README")); err != nil || string(data) != "initial" {
+		t.Fatalf("shared terminal edits leaked into named terminal: %q, %v", data, err)
+	}
+	run("-C", scoped, "switch", "-c", "verify/scoped-terminal")
+	if resumed, err := restarted.ScopedProjectTerminalWorkspace(ctx, "terminal-project", p, "project-term-terminal-project--task-one"); err != nil || resumed != scoped {
+		t.Fatalf("named terminal branch switch lost its workspace: %q, %v", resumed, err)
+	}
 }
 
 func TestRelativeExecutionWorkspaceUsesActualGitDirectory(t *testing.T) {

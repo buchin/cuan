@@ -1575,10 +1575,10 @@ func (c *CuanClient) UpdateProjectDeploymentConfig(ctx context.Context, id strin
 
 // PushProjectRepo pushes a branch from a project's workspace via the server's saved GitHub connection.
 func (c *CuanClient) PushProjectRepo(ctx context.Context, id, branch string, allowDefault bool) (map[string]any, error) {
-	return c.pushProjectRepo(ctx, id, branch, "", allowDefault)
+	return c.pushProjectRepo(ctx, id, branch, "", "", allowDefault)
 }
 
-func (c *CuanClient) pushProjectRepo(ctx context.Context, id, branch, terminalCommit string, allowDefault bool) (map[string]any, error) {
+func (c *CuanClient) pushProjectRepo(ctx context.Context, id, branch, terminalCommit, scope string, allowDefault bool) (map[string]any, error) {
 	payload := map[string]any{}
 	if strings.TrimSpace(branch) != "" {
 		payload["branch"] = strings.TrimSpace(branch)
@@ -1588,6 +1588,9 @@ func (c *CuanClient) pushProjectRepo(ctx context.Context, id, branch, terminalCo
 	}
 	if terminalCommit != "" {
 		payload["terminal_commit"] = terminalCommit
+		if scope != "" {
+			payload["terminal_scope"] = scope
+		}
 	}
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/repo/push", url.PathEscape(id))
 	resp, err := c.doRequest(ctx, http.MethodPost, endpoint, payload)

@@ -18,6 +18,7 @@ func TestProjectTerminalPushBindsProjectAndPreservesBranchConsent(t *testing.T) 
 		Branch         string `json:"branch"`
 		AllowDefault   bool   `json:"allow_default"`
 		TerminalCommit string `json:"terminal_commit"`
+		TerminalScope  string `json:"terminal_scope"`
 	}, 2)
 	t.Chdir(t.TempDir())
 	for _, args := range [][]string{{"init"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "--allow-empty", "-m", "Fixture"}} {
@@ -38,6 +39,7 @@ func TestProjectTerminalPushBindsProjectAndPreservesBranchConsent(t *testing.T) 
 			Branch         string `json:"branch"`
 			AllowDefault   bool   `json:"allow_default"`
 			TerminalCommit string `json:"terminal_commit"`
+			TerminalScope  string `json:"terminal_scope"`
 		}
 		if json.NewDecoder(r.Body).Decode(&input) != nil {
 			w.WriteHeader(400)
@@ -54,10 +56,11 @@ func TestProjectTerminalPushBindsProjectAndPreservesBranchConsent(t *testing.T) 
 		t.Fatal("push succeeded outside a project terminal")
 	}
 	t.Setenv("CUAN_PROJECT_TERMINAL_ID", "project-a")
+	t.Setenv("CUAN_PROJECT_TERMINAL_SCOPE", "project-term-project-a--task-one")
 	if _, err := pushProjectTerminalBranch(context.Background(), args); err != nil {
 		t.Fatal(err)
 	}
-	if input := <-hits; input.Branch != "dev" || !input.AllowDefault || input.TerminalCommit != strings.TrimSpace(string(head)) {
+	if input := <-hits; input.Branch != "dev" || !input.AllowDefault || input.TerminalCommit != strings.TrimSpace(string(head)) || input.TerminalScope != "project-term-project-a--task-one" {
 		t.Fatal(input)
 	}
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "/fixture/task")

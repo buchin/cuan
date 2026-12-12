@@ -200,10 +200,23 @@ func (s *Service) TaskExecutionWorkspace(ctx context.Context, taskID, instructio
 // ProjectTerminalWorkspace prepares a dedicated, isolated Git worktree for interactive project terminal sessions.
 // Uncommitted edits, scratch scripts, and local work are preserved and isolated from runner tasks.
 func (s *Service) ProjectTerminalWorkspace(ctx context.Context, projectID string, p *ProjectResponse) (string, error) {
+	return s.ScopedProjectTerminalWorkspace(ctx, projectID, p, "")
+}
+
+// ScopedProjectTerminalWorkspace keeps a named terminal's edits separate from
+// the project-wide terminal, using a server-derived worktree in the same repo.
+func (s *Service) ScopedProjectTerminalWorkspace(ctx context.Context, projectID string, p *ProjectResponse, scope string) (string, error) {
+	return s.projectTerminalWorkspace(ctx, projectID, p, scope, true)
+}
+
+func (s *Service) projectTerminalWorkspace(ctx context.Context, projectID string, p *ProjectResponse, scope string, create bool) (string, error) {
 	if p == nil || p.LocalPath == "" {
 		return "", errors.New("Project workspace is unavailable")
 	}
 	if p.RepoURL == "" {
+		if scope != "" {
+			return "", errors.New("An isolated terminal requires a connected repository")
+		}
 		return p.LocalPath, nil
 	}
 	projectID = strings.TrimSpace(projectID)
@@ -219,7 +232,11 @@ func (s *Service) ProjectTerminalWorkspace(ctx context.Context, projectID string
 		return "", err
 	}
 
-	digest := sha256.Sum256([]byte("terminal:" + projectID + "\x00" + source))
+	identity := "terminal:" + projectID + "\x00" + source
+	if scope != "" {
+		identity += "\x00" + scope
+	}
+	digest := sha256.Sum256([]byte(identity))
 	key := hex.EncodeToString(digest[:])
 
 	root := filepath.Join(s.baseDir, "terminal-workspaces")
@@ -232,6 +249,9 @@ func (s *Service) ProjectTerminalWorkspace(ctx context.Context, projectID string
 	}
 
 	branch := "cuan/terminal-" + projectID
+	if scope != "" {
+		branch = "cuan/terminal-" + key
+	}
 	run := func(args ...string) (string, error) {
 		out, err := exec.CommandContext(ctx, "git", args...).Output()
 		return strings.TrimSpace(string(out)), err
@@ -257,6 +277,9 @@ func (s *Service) ProjectTerminalWorkspace(ctx context.Context, projectID string
 		return destination, nil
 	} else if !os.IsNotExist(err) {
 		return "", err
+	}
+	if !create {
+		return "", errors.New("The isolated terminal workspace is no longer available")
 	}
 
 	// 2. Determine base commit

@@ -36,7 +36,7 @@ func pushProjectTerminalBranch(ctx context.Context, args map[string]any) (any, e
 	if err != nil {
 		return nil, errors.New("The project terminal has no readable Git HEAD.")
 	}
-	return client.pushProjectRepo(ctx, id, branch, strings.TrimSpace(string(head)), allowDefault)
+	return client.pushProjectRepo(ctx, id, branch, strings.TrimSpace(string(head)), os.Getenv("CUAN_PROJECT_TERMINAL_SCOPE"), allowDefault)
 }
 
 var projectTerminalPushDefinition = mcpToolDefinition{

@@ -18,6 +18,7 @@ import (
 
 	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/terminal"
 )
 
 // ProjectCommitItem represents a single Git commit entry in project activity log.
@@ -377,6 +378,7 @@ func (s *Server) handlePushProjectRepo(w http.ResponseWriter, r *http.Request) {
 		Branch         string `json:"branch"`
 		AllowDefault   bool   `json:"allow_default"`
 		TerminalCommit string `json:"terminal_commit"`
+		TerminalScope  string `json:"terminal_scope"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -385,8 +387,15 @@ func (s *Server) handlePushProjectRepo(w http.ResponseWriter, r *http.Request) {
 
 	var branch, commit string
 	var err error
+	if body.TerminalScope != "" {
+		ownerTaskID := terminal.OwnerTaskFromSessionKey(body.TerminalScope)
+		if body.TerminalCommit == "" || ownerTaskID == "" || body.TerminalScope != terminal.ProjectSessionKey(id, ownerTaskID) {
+			respondJSONError(w, http.StatusBadRequest, "Invalid project terminal scope")
+			return
+		}
+	}
 	if body.TerminalCommit != "" {
-		branch, commit, err = s.projectSvc.PushProjectTerminalBranch(r.Context(), id, body.Branch, body.TerminalCommit, body.AllowDefault)
+		branch, commit, err = s.projectSvc.PushProjectTerminalBranch(r.Context(), id, body.Branch, body.TerminalCommit, body.TerminalScope, body.AllowDefault)
 	} else {
 		branch, commit, err = s.projectSvc.PushProjectBranch(r.Context(), id, body.Branch, body.AllowDefault)
 	}
