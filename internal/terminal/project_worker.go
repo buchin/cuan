@@ -394,13 +394,21 @@ func SpawnDetachedProjectWorker(payload ProjectWorkerPayload, customBin string) 
 	_ = os.MkdirAll(workersDir, 0755)
 
 	safeID := safeSocketNameRegex.ReplaceAllString(strings.TrimPrefix(strings.TrimSpace(payload.ProjectID), "project-term-"), "_")
-	payloadFile := filepath.Join(workersDir, fmt.Sprintf("project-payload-%s.json", safeID))
 	data, err := json.MarshalIndent(payload, "", "  ")
 	if err != nil {
 		return nil, fmt.Errorf("marshal payload: %w", err)
 	}
-	if err := os.WriteFile(payloadFile, data, 0600); err != nil {
-		return nil, fmt.Errorf("write payload file: %w", err)
+	// Different sessions in one project can start together. Each launcher
+	// must own its payload until its child is done with it.
+	payloadHandle, err := os.CreateTemp(workersDir, "project-payload-"+safeID+"-*.json")
+	if err != nil {
+		return nil, fmt.Errorf("create project worker payload: %w", err)
+	}
+	payloadFile := payloadHandle.Name()
+	_, writeErr := payloadHandle.Write(data)
+	if err := errors.Join(writeErr, payloadHandle.Close()); err != nil {
+		_ = os.Remove(payloadFile)
+		return nil, fmt.Errorf("write project worker payload: %w", err)
 	}
 
 	logFile := filepath.Join(workersDir, fmt.Sprintf("project-%s.log", safeID))
