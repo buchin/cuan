@@ -79,6 +79,16 @@ func (s *Server) verificationAdmission(ctx context.Context, q db.InboxRequest, d
 		if recovery == nil {
 			return nil, nil, nil, "A separate verifier recovery is not authorized."
 		}
+	} else if latestVerification != nil && task.SnapshotStoppedVerification(d.LatestAttempt) {
+		// The newest attempt was the verifier itself, and it died before
+		// any model work because its exact source commit was unavailable
+		// in the snapshot source. A fresh launch at the original request
+		// identity collides with the stopped one, so the typed snapshot
+		// recovery is the only honest route.
+		recovery = s.verificationSnapshotRecoveryProof(ctx, q, d, latestVerification)
+		if recovery == nil {
+			return nil, nil, nil, "A snapshot recovery is not authorized."
+		}
 	} else if latestVerification != nil && task.ReadOnlyScopeStoppedVerification(d.LatestAttempt) {
 		// The newest attempt was the verifier itself, and it failed only because
 		// the platform could not prove its own read-only snapshot. A fresh launch

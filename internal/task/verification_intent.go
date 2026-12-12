@@ -120,7 +120,7 @@ func VerificationIntentForLaunch(t *Task, j *TaskLaunch) (*VerificationIntent, e
 			return nil, ErrInvalidTaskInput
 		}
 		switch proof.RecoveryCause {
-		case "capacity", "php_preparation", "interrupted", "provider_transport", "reporting_timeout":
+		case "capacity", "php_preparation", "interrupted", "provider_transport", "reporting_timeout", "snapshot_unavailable":
 			if proof.RuntimeFingerprint != "" || proof.ScopeAuditFingerprint != "" || proof.FinalizeAttemptID != "" {
 				return nil, ErrInvalidTaskInput
 			}

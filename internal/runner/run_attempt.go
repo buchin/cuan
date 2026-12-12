@@ -98,7 +98,11 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 				err = fmt.Errorf("verification snapshot client is unavailable")
 			} else {
 				targetDir := git.VerificationWorkspacePath(base, t.ID, claim.Verification.SourceCommit)
-				workingDir, err = r.gitClient.PrepareVerificationSnapshot(ctx, sourceDir, targetDir, claim.Verification.SourceCommit, claim.Verification.SourceCommit)
+				baseRepoDir := claim.WorkingDir
+				if baseRepoDir == "" && t.ProjectID != "" {
+					baseRepoDir = filepath.Join("data", "projects", t.ProjectID)
+				}
+				workingDir, err = prepareVerificationSnapshot(ctx, r.gitClient, sourceDir, baseRepoDir, targetDir, claim.Verification.SourceCommit)
 			}
 			if err == nil {
 				lease, leaseErr := git.AcquireVerificationLease(ctx, workingDir)

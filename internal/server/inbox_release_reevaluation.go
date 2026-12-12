@@ -107,7 +107,11 @@ func (s *Server) classifyInboxRecoveryCause(ctx context.Context, d *task.TaskDet
 		strings.HasPrefix(message, "project verification stalled") ||
 		strings.HasPrefix(message, "live result inspection project checks did not pass") ||
 		strings.HasPrefix(message, "project verifier could not start") ||
-		strings.HasPrefix(message, "native visual verification incomplete") {
+		strings.HasPrefix(message, "native visual verification incomplete") ||
+		task.SnapshotStoppedVerification(a) {
+		// A verifier that died preparing its snapshot because the exact
+		// source commit was absent from the task workspace is likewise a
+		// platform preparation fault a newer runner release can cure.
 		return recoveryCauseVerification
 	}
 	// A completion the platform itself rejected (authenticated answer over a
