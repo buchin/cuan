@@ -520,6 +520,18 @@ func parseInboxReviewEvaluationFor(d *task.TaskDetailResponse, raw string) (inbo
 	if result.Decision == "pass" && strings.TrimSpace(result.Explanation) == "" && strings.TrimSpace(result.Finding) != "" {
 		result.Explanation = result.Finding
 	}
+	// A revise verdict that omits requested_outcome states the same fact every
+	// system-generated revise verdict states explicitly: the work is
+	// unfinished. Canonicalize at the parse boundary (the schema does not
+	// require the field, so model emissions legitimately omit it) so gates
+	// comparing against "unfinished" do not wedge on a cosmetic omission —
+	// production: a coordinator verdict omitting the field kept blocking an
+	// approved correction after independent verification, because the
+	// verified-correction gate required the literal value the model had
+	// simply left out.
+	if result.Decision == "revise" && result.RequestedOutcome == "" {
+		result.RequestedOutcome = "unfinished"
+	}
 	if (result.RequestedOutcome != "" && result.RequestedOutcome != "completed" && result.RequestedOutcome != "needs_input" && result.RequestedOutcome != "unfinished") || result.Decision != "pass" && result.Decision != "revise" && result.Decision != "blocked" || strings.TrimSpace(result.Explanation) == "" || len(result.VisualInspection) > 4000 || len(result.Finding) > 6000 || (result.RemainingWork != "" && result.RemainingWork != "none" && result.RemainingWork != "verification" && result.RemainingWork != "implementation" && result.RemainingWork != "publication" && result.RemainingWork != "external") || len(result.Explanation) > 6000 || len(result.Revision) > 6000 || len(result.CustomerReplyDraft) > 6000 || result.Decision == "revise" && strings.TrimSpace(result.Revision) == "" || result.Decision != "revise" && result.Revision != "" {
 		return result, bad
 	}

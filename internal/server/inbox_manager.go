@@ -56,11 +56,18 @@ func (s *Server) managerContinuationAllowed(ctx context.Context, q db.InboxReque
 	if err != nil || (verification != nil && !s.verifiedImplementationCorrectionAllowed(ctx, q, d, revision)) {
 		return false
 	}
-	// Hard cap: autonomous attempts must not exceed attempt budget without owner sign-off.
-	// Independent inspection and verification handoffs validate their own source correction invariants.
-	if intent == nil && verification == nil && taskRevisionAttemptCount(d) >= 4 {
-		return false
-	}
+	// There is deliberately no absolute attempt-count cap here. Every
+	// autonomous cycle is preceded by a fresh coordinator verdict on new
+	// evidence, and the coordinator is instructed to change approach rather
+	// than repeat a rejected revision; the anti-loop invariant is therefore
+	// executed-revision repetition (below), not a cycle total. The previous
+	// >=4 cap counted succeeded progress cycles as loop iterations and wedged
+	// long tasks whose coordinator had already narrowed the remaining gap to
+	// one concrete step (production: 11 verified execution cycles, then an
+	// owner card instead of the prescribed next correction). Genuine owner
+	// decisions still gate above (external / needs_input / needs_owner
+	// verdicts never reach this authorization), and identical executed
+	// approaches still block.
 	saved, found := reviewAssessment(d, q.RequestID)
 	if !found || saved.Decision != "revise" || saved.RemainingWork == "external" || saved.RequestedOutcome == "needs_input" || saved.ManagerReason == "" || !matchesManagerRevision(saved, revision) || (saved.ManagerAction != "continue" && saved.ManagerAction != "replan") {
 		return false
@@ -68,8 +75,48 @@ func (s *Server) managerContinuationAllowed(ctx context.Context, q db.InboxReque
 	// Repeating the same saved instruction for different failed executions is
 	// not a new strategy. Return it to the coordinator, never to an approval form.
 	normalized := func(value string) string { return strings.ToLower(strings.Join(strings.Fields(value), " ")) }
+	// A past verdict counts toward repetition only when the platform actually
+	// dispatched its revision to a business attempt. Verdicts this very gate
+	// refused were never tried, and read-only observation verdicts never spend
+	// correction budget anywhere else (taskRevisionAttemptCount); counting
+	// either let each refusal manufacture the next one — in production the
+	// same one-line correction was assessed four times in 17 minutes and never
+	// dispatched, because every blocked application added another "repeat".
+	attemptByID := make(map[string]*task.TaskAttempt, len(d.Attempts))
+	businessAttemptIDs := make(map[string]bool, len(d.Attempts))
+	var executedRevisions []string
+	launchReader, _ := s.taskSvc.Store().(task.AttemptLaunchStore)
+	for _, a := range d.Attempts {
+		if a == nil {
+			continue
+		}
+		attemptByID[a.ID] = a
+		if task.ReadOnlyObservationAttempt(a) {
+			continue
+		}
+		businessAttemptIDs[a.ID] = true
+		if launchReader != nil {
+			if j, err := launchReader.LaunchForAttempt(ctx, a.ID); err == nil && j != nil && j.Revision != "" {
+				executedRevisions = append(executedRevisions, j.Revision)
+			}
+		}
+	}
+	revisionExecuted := func(old reviewAssessmentRecord) bool {
+		if businessAttemptIDs[task.AttemptRequestID(d.ID, old.RequestID)] {
+			return true
+		}
+		oldNorm := normalized(old.Assessment.Revision)
+		if oldNorm == "" {
+			return false
+		}
+		for _, rev := range executedRevisions {
+			if matchesManagerRevision(old.Assessment, rev) || strings.Contains(normalized(rev), oldNorm) {
+				return true
+			}
+		}
+		return false
+	}
 	repeats := 0
-	revisionAttempts := 0
 	seen := map[string]bool{}
 	for i := len(d.Activities) - 1; i >= 0; i-- {
 		e := d.Activities[i]
@@ -81,8 +128,11 @@ func (s *Server) managerContinuationAllowed(ctx context.Context, q db.InboxReque
 			continue
 		}
 		seen[*e.AttemptID] = true
-		if old.Assessment.Decision == "revise" {
-			revisionAttempts++
+		if past := attemptByID[*e.AttemptID]; past != nil && task.ReadOnlyObservationAttempt(past) {
+			continue
+		}
+		if !revisionExecuted(old) {
+			continue
 		}
 		oldFinding := normalized(old.Assessment.Finding)
 		savedFinding := normalized(saved.Finding)
@@ -96,7 +146,7 @@ func (s *Server) managerContinuationAllowed(ctx context.Context, q db.InboxReque
 		if normalized(old.Assessment.Revision) == normalized(saved.Revision) || (sameFinding && sameRemaining) || samePrefix {
 			repeats++
 		}
-		if repeats >= 2 || revisionAttempts >= 3 {
+		if repeats >= 2 {
 			return false
 		}
 	}

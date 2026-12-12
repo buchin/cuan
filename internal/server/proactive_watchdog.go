@@ -690,7 +690,24 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		// produces a fresh review and would otherwise loop without bound. A
 		// genuine owner continuation resets the cycle and launches normally.
 		cycleAttemptCount := taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, detail))
-		if !policyConflict && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && latestAssessment != nil && (cycleAttemptCount < 3 || retryAutoDeployScript || retryReleaseVerification) &&
+		// The cycle count alone is not the budget definition the review path
+		// applies: past it, the manager arbiter authorizes a fresh in-scope
+		// strategy (its anti-loop invariant is executed-revision repetition,
+		// not an attempt total). Without this branch every past-budget task
+		// fell through to the owner approval card even when the coordinator
+		// had just prescribed a concrete correction that was never dispatched
+		// (production: two managed tasks parked blocked for hours behind
+		// repeated "continue" verdicts this loop would not launch).
+		managerContinuation := false
+		if latestAssessment != nil && assessmentRequestID != "" {
+			for i := range requests {
+				if requests[i].RequestID == assessmentRequestID {
+					managerContinuation = s.managerContinuationAllowed(ctx, requests[i], detail, latestAssessment.Revision)
+					break
+				}
+			}
+		}
+		if !policyConflict && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && latestAssessment != nil && (cycleAttemptCount < 3 || retryAutoDeployScript || retryReleaseVerification || managerContinuation) &&
 			latestAssessment.RemainingWork != "external" &&
 			(!strings.HasPrefix(latestAssessment.Revision, "Native publication reconciliation:") || retryAutoDeployScript) &&
 			(latestAssessment.ManagerAction == "continue" || latestAssessment.ManagerAction == "replan") &&
