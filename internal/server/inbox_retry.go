@@ -109,6 +109,10 @@ func (s *Server) handleRetryInboxRequest(w http.ResponseWriter, r *http.Request)
 	found := false
 	for _, q := range requests {
 		if q.RequestID == source && q.OwnerID == owner {
+			if isCodexReplyCheck(q) {
+				respondJSONError(w, 409, "Start a new reply check from the Codex connection")
+				return
+			}
 			found = true
 		}
 	}

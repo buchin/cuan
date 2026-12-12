@@ -95,6 +95,7 @@ const agents = [
   { id: 'agent_livecc', name: 'CommandCode Agent', provider: 'commandcode', harness: 'commandcode', connection_id: 'conn_livecc', status: 'active', model_id: 'deepseek/deepseek-v4.1-flash' },
 ]
 const terminalLaunches = []
+const replyChecks = []
 
 const server = await createServer({
   root: webRoot,
@@ -139,6 +140,12 @@ const server = await createServer({
             account.model_id = settings.model_id
             account.reasoning_effort = settings.reasoning_effort
             return json({ account })
+          }
+          if (url === '/api/v1/provider-accounts/acct_codex/reply-check' && req.method === 'POST') {
+            let raw = ''
+            for await (const chunk of req) raw += chunk
+            replyChecks.push(JSON.parse(raw))
+            return json({ room_id: 'codex-check-room' }, 202)
           }
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/usage')) {
             const id = url.split('/')[4]
@@ -262,6 +269,9 @@ try {
   async function checkCodexModelPicker(page, width) {
     await page.getByText('Codex ChatGPT', { exact: true }).click()
     const picker = page.locator('dialog[open] #brain-model')
+    const replyCheck = page.locator('dialog[open]').getByRole('button', { name: /Uji balasan|Test reply/i })
+    await replyCheck.waitFor()
+    check(`Codex has a reply check action at ${width}px`, await replyCheck.isVisible())
     await picker.locator('option[value="gpt-6.1-terra"]').waitFor({ state: 'attached' })
     const options = await picker.locator('option').allTextContents()
     check(`Codex picker renders the account catalog at ${width}px`,
@@ -479,6 +489,9 @@ try {
   await mpage.screenshot({ path: path.join(outputDir, 'agent-settings-390.png'), fullPage: false })
   console.log('Saved agent-settings-390.png')
   await checkCodexModelPicker(mpage, 390)
+  await mpage.locator('dialog[open]').getByRole('button', { name: /Uji balasan|Test reply/i }).click()
+  await mpage.waitForURL('**/inbox/codex-check-room')
+  check('Reply check queues exactly once and opens Inbox', replyChecks.length === 1 && !!replyChecks[0].request_id)
   await mctx.close()
 
   const failed = results.filter((r) => !r.ok)

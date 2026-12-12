@@ -38,6 +38,11 @@ export interface AccountUsage {
 }
 const base = '/api/v1/provider-accounts'
 export const accountsApi = {
+  checkCodexReply: (id: string, requestID: string) =>
+    apiFetch<{ room_id: string }>(`${base}/${encodeURIComponent(id)}/reply-check`, {
+      method: 'POST',
+      body: JSON.stringify({ request_id: requestID }),
+    }),
   models: async (id: string): Promise<ModelInfo[]> =>
     (await apiFetch<{ models: ModelInfo[] }>(`${base}/${encodeURIComponent(id)}/models`)).models,
   update: async (id: string, data: { label: string; model_id: string; reasoning_effort?: string; api_key?: string; base_url?: string }) => (await apiFetch<{ account: ProviderAccount }>(`${base}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) })).account,

@@ -73,7 +73,7 @@ function mediaFixtureList(reqUrl){
 // Completed reply paired to the chat-1 bubble through reply_id: its
 // brain_answered step must render inside that bubble's footer, left of the
 // time, and nowhere else (never on the outgoing source message).
-const answeredByFixtureRequest={request_id:'req-answered-footer',message_id:'source-answered-footer',reply_id:'chat-1',agent_id:'agent_cuan',state:'completed',created_at:now,started_at:now,finished_at:now,steps:[{seq:1,kind:'accepted',text:'Pesan diterima.',at:now},{seq:2,kind:'brain_answered',text:'Openrouter Free',at:now},{seq:3,kind:'finished',text:'Balasan siap.',at:now}]}
+const answeredByFixtureRequest={request_id:'req-answered-footer',message_id:'source-answered-footer',reply_id:'chat-1',agent_id:'agent_cuan',state:'completed',created_at:now,started_at:now,finished_at:now,steps:[{seq:1,kind:'accepted',text:'Pesan diterima.',at:now},{seq:2,kind:'brain_answered',text:'Codex · gpt-6.2-sol · medium',at:now},{seq:3,kind:'finished',text:'Balasan siap.',at:now}]}
 const attempt={id:'attempt',task_id:'work',status:'running',agent_name:'agent_cuan',runner_id:'runner',attempt_number:2,created_at:now,started_at:now}
 const baseTask={id:'work',title:'Perbaiki tampilan website pelanggan dan periksa hasilnya pada desktop maupun ponsel sebelum menyatakan pekerjaan selesai',status:'doing',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,source_message_id:'source',repo_url:'https://github.com/example/site',created_at:now,updated_at:new Date(Date.parse(now)+1000).toISOString(),latest_attempt:attempt,latest_progress:'Memeriksa tampilan mobile setelah perbaikan.',instructions:'Perbaiki tampilan pada desktop dan mobile. Verifikasi hasil sebenarnya.',summary:'Laporan sebelumnya belum diterima.',dod_checklist:[{text:'Tampilan stabil pada mobile dan desktop',completed:false}]}
 const earlierTasks=[
@@ -2297,7 +2297,7 @@ try{
   await answeredBubble.scrollIntoViewIfNeeded()
   assert.equal(await page.locator('[data-testid="inbox-answered-by"]').count(),1,'Answered-by label must appear exactly once in the agent room')
   const answeredText=(await answeredLabel.innerText()).trim()
-  assert.match(answeredText,/^(Dijawab oleh|Answered by) Openrouter Free$/, `Answered-by label must name the answering brain, got "${answeredText}"`)
+  assert.match(answeredText,/^(Dijawab oleh|Answered by) Codex · gpt-6\.2-sol · medium$/, `Answered-by label must name the answering brain, got "${answeredText}"`)
   assert.equal(await page.locator('[data-message-id="source"] [data-testid="inbox-answered-by"]').count(),0,'Outgoing source message must never carry the answered-by label')
   const answeredBubbleBox=await answeredBubble.boundingBox()
   const answeredLabelBox=await answeredLabel.boundingBox()

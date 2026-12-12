@@ -13,6 +13,7 @@ import (
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/db"
 )
 
 func TestCodexDeviceLoginRequiresBrowserAuthorizationAndIsolatesCredentials(t *testing.T) {
@@ -56,8 +57,10 @@ case "$*" in
  exec*)
   [ -f "$CODEX_HOME/auth.json" ] || exit 36
   printf '%s\n' "$@" > args.txt
-  /bin/cat > /dev/null
-  echo 'Fixture response.'
+  case "$(/bin/cat)" in
+    *CUAN_CODEX_OK*) echo 'CUAN_CODEX_OK';;
+    *) echo 'Fixture response.';;
+  esac
   ;;
  *) exit 33;;
 esac
@@ -159,6 +162,44 @@ esac
 	if args, err := os.ReadFile(filepath.Join(workspace, "args.txt")); err != nil || !strings.Contains(string(args), `model_reasoning_effort="medium"`) {
 		t.Fatalf("Inbox CLI did not receive reasoning effort: %v %s", err, args)
 	}
+	s.cfg.InboxExecutionRole = "api"
+	checkID := db.GenerateUUID()
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/provider-accounts/"+brain.ID+"/reply-check",
+			strings.NewReader(`{"request_id":"`+checkID+`"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		res := httptest.NewRecorder()
+		s.Router().ServeHTTP(res, req)
+		if res.Code != http.StatusAccepted {
+			t.Fatalf("Reply check returned HTTP %d: %s", res.Code, res.Body.String())
+		}
+	}
+	requests := s.projectStudioRepo.(db.InboxLifecycleRepository)
+	queued, err := requests.ListInboxRequests(ctx, checkID)
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("Reply check retry duplicated the queued request: %v %+v", err, queued)
+	}
+	// The API only accepted the request. Claim and execute it in the worker.
+	claimed, ok, err := requests.ClaimInboxRequest(ctx, checkID, checkID)
+	if err != nil || !ok || !isCodexReplyCheck(claimed) {
+		t.Fatalf("Worker could not claim the account-specific check: %v %+v", err, claimed)
+	}
+	release()
+	s.cfg.Environment = "staging"
+	s.cfg.InboxExecutionRole = "worker"
+	s.runInboxRequest(requests, claimed)
+	state, err := requests.GetInboxRequestState(ctx, checkID, checkID)
+	if err != nil || state != "completed" {
+		t.Fatalf("Reply check did not complete through the worker: %q %v", state, err)
+	}
+	if result, err := s.projectStudioRepo.GetMessageByID(ctx, claimed.ReplyID); err != nil || !strings.Contains(result.Content, "gpt-5 · medium") {
+		t.Fatalf("Expected a saved reply from the selected connection: %v %+v", err, result)
+	}
+	profile, brain, release, err = agent.LeaseHealthyBrainForTask(owner.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
 	sealed, err := os.ReadFile(filepath.Join(filepath.Dir(profile), "codex-subscription.enc"))
 	if err != nil || strings.Contains(string(sealed), "private-fixture") {
 		t.Fatal("Expected encrypted, account-owned Codex credentials")

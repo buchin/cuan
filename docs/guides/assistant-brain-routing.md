@@ -168,6 +168,9 @@ The picker keeps your saved selection if discovery temporarily fails.
 For ChatGPT subscriptions, choose a reasoning effort offered by the selected
 model, or select Auto to follow Codex's default. New Inbox turns, tasks, and
 terminal sessions use the saved effort. A fallback model uses its own default.
+**Test reply** queues one short message for that subscription through the Inbox
+worker and opens the result. The check uses the saved model and effort and
+allows no tools or task actions.
 
 Cuan routes the saved account automatically. Inbox replies and assessments use
 Codex in read-only mode. Approved work runs in an interactive task terminal and

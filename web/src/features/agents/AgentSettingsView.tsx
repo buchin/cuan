@@ -121,6 +121,8 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const [selected, setSelected] = useState<Brain | null>(null)
   const [model, setModel] = useState('')
   const [reasoningEffort, setReasoningEffort] = useState('')
+  const [replyCheckID, setReplyCheckID] = useState('')
+  const [checkingReply, setCheckingReply] = useState(false)
   // Draft fields for a BYOK brain's own connection details. Empty key means
   // "leave the saved key alone": the stored key is never sent to the browser.
   const [apiKeyDraft, setApiKeyDraft] = useState('')
@@ -485,6 +487,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
 
   const openBrain = (brain: Brain) => {
     setSelected(brain)
+    setReplyCheckID('')
     setReasoningEffort(brain.account?.reasoning_effort || '')
     setModel(
       brain.account?.model_id ||
@@ -732,9 +735,25 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     : false
 
   const closeDrawer = () => {
-    if (busy || checking) return
+    if (busy || checking || checkingReply) return
     if (dirty && !confirm(t('Discard unsaved changes?'))) return
     setSelected(null)
+  }
+
+  const checkCodexReply = async () => {
+    if (!selected?.account || checkingReply) return
+    const requestID = replyCheckID || crypto.randomUUID()
+    setReplyCheckID(requestID)
+    setCheckingReply(true)
+    setDrawerError('')
+    try {
+      const result = await accountsApi.checkCodexReply(selected.account.id, requestID)
+      navigate(`/inbox/${encodeURIComponent(result.room_id)}`)
+    } catch (error) {
+      setDrawerError(error instanceof Error ? error.message : t('Could not start the reply check.'))
+    } finally {
+      setCheckingReply(false)
+    }
   }
 
   return (
@@ -991,6 +1010,16 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   <Terminal className="h-4 w-4 text-primary" />
                   {t('Uji coba di terminal')}
                 </button>
+                {isOwner && selected.account?.auth_mode === 'subscription' && selected.account.provider === 'codex' && (
+                  <button
+                    type="button"
+                    className="action-secondary inline-flex min-h-11 items-center gap-2"
+                    disabled={checkingReply || busy || dirty || !selected.account.credentials_present}
+                    onClick={() => void checkCodexReply()}
+                  >
+                    {t(checkingReply ? 'Starting reply check…' : 'Test reply')}
+                  </button>
+                )}
               </div>
             </div>
 

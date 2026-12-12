@@ -346,7 +346,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		prompt += "\nRead-only CRM tools list_contacts and get_contact use an application-selected snapshot for this owner turn, without host credentials. get_contact accepts current for the contact bound to this conversation. Use the injected current contact before asking for name/email; use these tools for targeted lookup. Notes declare whether loaded; use the application memory_search action for additional relationship history. Snapshot contact identity never verifies an external account or grants access.\n"
 	}
 	var system string
-	if formatRepair {
+	if replyCheck, _ := ctx.Value(inboxCodexReplyCheckKey{}).(bool); replyCheck {
+		system = prompt
+	} else if formatRepair {
 		system = inboxFormatRepairPrompt(formatCandidate, analysisRecovery || reconcileRetry, reconcileRetry && !analysisRecovery)
 		if snapshotReview {
 			system = inboxReviewFormatRepairPrompt(formatCandidate)

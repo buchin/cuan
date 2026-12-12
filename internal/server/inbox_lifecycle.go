@@ -248,6 +248,9 @@ func (s *Server) canCoalesceQueuedRequest(ctx context.Context, requests []db.Inb
 	}
 
 	newer := &newestQueued
+	if isCodexReplyCheck(next) || isCodexReplyCheck(*newer) {
+		return false
+	}
 	if next.OwnerID == "" || next.OwnerID != newer.OwnerID {
 		return false
 	}
@@ -343,7 +346,9 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	if source, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID); err == nil && source != nil && source.AuthorType == "user" && source.AuthorID == "operator_user" && decodeRegenerateReplyID(source.Content) != "" {
 		ctx = context.WithValue(ctx, inboxRegenerateReplyKey{}, true)
 	}
-	s.learnInboxPreferences(ctx, q)
+	if !isCodexReplyCheck(q) {
+		s.learnInboxPreferences(ctx, q)
+	}
 	handoffPersistenceRetry := false
 	ctx = context.WithValue(ctx, inboxHandoffPersistenceKey{}, &handoffPersistenceRetry)
 	reviewRefresh := false
@@ -400,7 +405,9 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	step("accepted", "Message received.")
 	recoveryPolicy := "safe-reply-v1"
 	// Opt in only new authenticated operator turns, never visitor or retry turns.
-	if len(q.Steps) == 0 || (q.Steps[0].Kind != "retry" && q.Steps[0].Kind != "retry_auto" && q.Steps[0].Kind != "retry_reconcile") {
+	if isCodexReplyCheck(q) {
+		recoveryPolicy = codexReplyCheckKind
+	} else if len(q.Steps) == 0 || (q.Steps[0].Kind != "retry" && q.Steps[0].Kind != "retry_auto" && q.Steps[0].Kind != "retry_reconcile") {
 		if source, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID); err == nil && source != nil && source.RoomID == q.RoomID && source.AuthorType == "user" && source.AuthorID == "operator_user" && q.OwnerID != "" {
 			recoveryPolicy = "safe-reply-timeout-reconcile-v2"
 		}
@@ -410,7 +417,9 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	q.SafeError = ""
 	var topicTitle string
 	var reply *db.ProjectMessage
-	if saved, ok := s.acceptedCustomerReplyResult(ctx, q, s.inboxReviewedTask(ctx, q)); ok {
+	if isCodexReplyCheck(q) {
+		reply, q.SafeError = s.runCodexReplyCheck(ctx, q, step)
+	} else if saved, ok := s.acceptedCustomerReplyResult(ctx, q, s.inboxReviewedTask(ctx, q)); ok {
 		step("accepted_draft", "Using the customer reply from the accepted review.")
 		name := db.DefaultAgentHandle
 		if s.agentRepo != nil {

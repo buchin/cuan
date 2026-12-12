@@ -20,6 +20,8 @@ const InboxRequestWindow = 960 * time.Second
 
 var ErrInboxRequestConflict = errors.New("request key already belongs to different content")
 
+const InboxCodexReplyCheckKind = "codex_reply_check"
+
 type InboxRequest struct {
 	// Set only by the executor after its deadline has expired and processing returned.
 	ExecutionTimedOut bool        `json:"-"`
@@ -78,7 +80,15 @@ func (r *SQLProjectStudioRepository) AcceptInboxRequest(ctx context.Context, q I
 	if count >= 20 {
 		return q, false, ErrInboxQueueFull
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO inbox_requests(room_id,request_id,payload_hash,message_id,reply_id,state,created_at,deadline,owner_id,agent_id) VALUES($1,$2,$3,$4,$5,$8,$6,$7,$9,$10) ON CONFLICT DO NOTHING`, q.RoomID, q.RequestID, q.PayloadHash, q.MessageID, q.ReplyID, q.CreatedAt, q.Deadline, q.State, q.OwnerID, q.AgentID)
+	steps := q.Steps
+	if steps == nil {
+		steps = []InboxStep{}
+	}
+	payload, err := json.Marshal(steps)
+	if err != nil {
+		return q, false, err
+	}
+	result, err := tx.ExecContext(ctx, `INSERT INTO inbox_requests(room_id,request_id,payload_hash,message_id,reply_id,state,created_at,deadline,owner_id,agent_id,steps) VALUES($1,$2,$3,$4,$5,$8,$6,$7,$9,$10,$11) ON CONFLICT DO NOTHING`, q.RoomID, q.RequestID, q.PayloadHash, q.MessageID, q.ReplyID, q.CreatedAt, q.Deadline, q.State, q.OwnerID, q.AgentID, payload)
 	if err != nil {
 		return q, false, err
 	}

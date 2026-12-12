@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/db"
 )
 
 // Account diagnostics use the same authenticated owner boundary as Settings.
@@ -183,6 +184,27 @@ func (c *CuanClient) VerifyProviderAccount(ctx context.Context, id string) (*age
 func (c *CuanClient) readAccountJSON(ctx context.Context, endpoint string, out any) error {
 	return c.accountJSON(ctx, http.MethodGet, endpoint, out)
 }
+
+func (c *CuanClient) StartCodexReplyCheck(ctx context.Context, id, roomID, requestID string) (map[string]string, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	if requestID == "" {
+		requestID = db.GenerateUUID()
+	}
+	path := "/api/v1/provider-accounts/" + url.PathEscape(id) + "/reply-check"
+	resp, err := c.doRequest(ctx, http.MethodPost, path, map[string]string{"room_id": roomID, "request_id": requestID})
+	if err != nil {
+		return nil, fmt.Errorf("start Codex reply check: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		return nil, fmt.Errorf("Codex reply check was not accepted (HTTP %d)", resp.StatusCode)
+	}
+	var result map[string]string
+	err = json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&result)
+	return result, err
+}
 func (c *CuanClient) accountJSON(ctx context.Context, method, endpoint string, out any) error {
 	if !c.IsConfigured() {
 		return fmt.Errorf("configure Cuan API URL and auth token first")
@@ -210,6 +232,7 @@ Usage:
   cuan account fallback ACCOUNT_ID MODEL_ID|off
   cuan account failover ACCOUNT_ID on|off
   cuan account verify ACCOUNT_ID
+  cuan account reply-check ACCOUNT_ID [ROOM_ID [REQUEST_ID]]
 Output is JSON metadata only. Credentials and native profile paths are never returned.
 Verify probes an existing sign-in and updates readiness without accepting terms.
 Usage reads the provider's availability evidence; it does not change model/fallback policy.`
@@ -238,6 +261,10 @@ Usage reads the provider's availability evidence; it does not change model/fallb
 		result, err = GetCuanClient().SetProviderAccountModel(ctx, args[1], model)
 	case args[0] == "verify" && len(args) == 2:
 		result, err = GetCuanClient().VerifyProviderAccount(ctx, args[1])
+	case args[0] == "reply-check" && len(args) >= 2 && len(args) <= 4:
+		params := [2]string{}
+		copy(params[:], args[2:])
+		result, err = GetCuanClient().StartCodexReplyCheck(ctx, args[1], params[0], params[1])
 	case args[0] == "fallback" && len(args) == 3:
 		model := args[2]
 		if model == "off" {
