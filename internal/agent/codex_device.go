@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,9 +45,13 @@ func (out *codexDeviceOutput) Write(p []byte) (int, error) {
 // RunCodexDeviceLogin runs the official CLI in a temporary profile. Its only
 // retained output is supplied to persist after Codex confirms ChatGPT sign-in.
 func RunCodexDeviceLogin(ctx context.Context, onCode func(string), persist func([]byte) error) error {
-	bin := DefaultBinaryManager().DetectHarness(HarnessCodex)
-	if !bin.Installed || bin.Path == "" {
-		return errors.New("Codex CLI is unavailable on this server.")
+	bin, err := DefaultBinaryManager().InstallBinary(ctx, HarnessCodex)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		log.Printf("Could not prepare the Codex CLI: %v", err)
+		return errors.New("Cuan could not prepare Codex. Try signing in again.")
 	}
 	profile, err := os.MkdirTemp(codexRuntimeBase(), "cuan-codex-login-")
 	if err != nil {

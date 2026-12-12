@@ -1,0 +1,169 @@
+package agent
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"crypto/sha512"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+const codexInstallVersion = "0.177.3"
+
+type codexDistribution struct {
+	platform  string
+	target    string
+	integrity string
+}
+
+// Pin OpenAI's official platform packages and their npm dist.integrity
+// digests together. The native layout includes the helpers Codex launches.
+var codexDistributions = map[string]codexDistribution{
+	"linux/amd64":  {"linux-x64", "x86_64-unknown-linux-musl", "l6avzBA53njl5CfebGNa2PN/sYb7QrNMgb598P9SRgpGmemNGVrt3IeW8Ov4ZCsZdMzkoZvl897mBzR+RjzRmg=="},
+	"linux/arm64":  {"linux-arm64", "aarch64-unknown-linux-musl", "UKpOueFYuSQzb9g004tLHgrGbTTBSQ9NVU5AOLxI+urQkaXayKKrEUj5SJtnmdmm8ADSboSICNIT3EUplwoXPA=="},
+	"darwin/amd64": {"darwin-x64", "x86_64-apple-darwin", "ofzyeHvPpOqMtcl0W1pz3SqaC4mPsHNUe+w5agMqPE+ru1exL+w3JWpvoyxUCo5X/koE7LwvvWW0zbJPtVSR+A=="},
+	"darwin/arm64": {"darwin-arm64", "aarch64-apple-darwin", "/4rFPacshtHKmpRinmg62hWbwsz0B6Wyg9obRGdqMxrRzMMIGIgaqudqZ7mJQY2GbOa7dG251WDX8Lwq1zGEow=="},
+}
+
+var codexInstallMu sync.Mutex
+
+func (m *BinaryManager) codexInstallDir() string {
+	return filepath.Join(m.BinDir(), ".codex-"+codexInstallVersion)
+}
+
+func (m *BinaryManager) ensureCodexBinary(ctx context.Context) (HarnessBinaryStatus, error) {
+	if status := m.DetectHarness(HarnessCodex); status.Installed {
+		return status, nil
+	}
+	codexInstallMu.Lock()
+	defer codexInstallMu.Unlock()
+	if status := m.DetectHarness(HarnessCodex); status.Installed {
+		return status, nil
+	}
+	dist, ok := codexDistributions[runtime.GOOS+"/"+runtime.GOARCH]
+	if !ok {
+		return HarnessBinaryStatus{}, errors.New("automatic Codex installation is unavailable on this platform")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	url := "https://registry.npmjs.org/@openai/codex/-/codex-" + codexInstallVersion + "-" + dist.platform + ".tgz"
+	if err := installCodexDistribution(ctx, url, dist, m.codexInstallDir()); err != nil {
+		return HarnessBinaryStatus{}, err
+	}
+	return m.DetectHarness(HarnessCodex), nil
+}
+
+func installCodexDistribution(ctx context.Context, url string, dist codexDistribution, destination string) error {
+	if err := os.MkdirAll(filepath.Dir(destination), 0700); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(filepath.Dir(destination), ".codex-install-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	archive, err := os.Create(filepath.Join(stage, "codex.tgz"))
+	if err != nil {
+		return err
+	}
+	defer archive.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("OpenAI's Codex package download returned HTTP %d", res.StatusCode)
+	}
+	const maxArchive = 200 << 20
+	digest := sha512.New()
+	size, err := io.Copy(io.MultiWriter(archive, digest), io.LimitReader(res.Body, maxArchive+1))
+	if err != nil {
+		return err
+	}
+	if size > maxArchive || base64.StdEncoding.EncodeToString(digest.Sum(nil)) != dist.integrity {
+		return errors.New("Codex package failed integrity verification")
+	}
+	if _, err := archive.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	root := filepath.Join(stage, "runtime")
+	if err := extractCodexDistribution(ctx, archive, dist.target, root); err != nil {
+		return err
+	}
+	binary := filepath.Join(root, "bin", "codex")
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := codexPrivateCommand(probeCtx, binary, stage, stage, "--version")
+	out := &codexProbeLog{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Run(); err != nil || strings.TrimSpace(out.String()) != "codex-cli "+codexInstallVersion {
+		return errors.New("the installed Codex CLI failed its version check")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := os.Rename(root, destination); err != nil {
+		// Another Cuan process may have installed the same version first.
+		if info, statErr := os.Stat(filepath.Join(destination, "bin", "codex")); statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0100 == 0 {
+			return err
+		}
+	}
+	return nil
+}
+
+func extractCodexDistribution(ctx context.Context, archive io.Reader, target, root string) error {
+	gz, err := gzip.NewReader(archive)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	reader := tar.NewReader(io.LimitReader(gz, 600<<20))
+	prefix := "package/vendor/" + target + "/"
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		rel, included := strings.CutPrefix(header.Name, prefix)
+		if !included || header.Typeflag == tar.TypeDir {
+			continue
+		}
+		if header.Typeflag != tar.TypeReg || !filepath.IsLocal(rel) || path.Clean(rel) != rel || rel == "." {
+			return fmt.Errorf("invalid Codex package entry %q", header.Name)
+		}
+		dest := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+			return err
+		}
+		file, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600|os.FileMode(header.Mode)&0100)
+		if err != nil {
+			return err
+		}
+		_, copyErr := io.Copy(file, reader)
+		if err := errors.Join(copyErr, file.Close()); err != nil {
+			return err
+		}
+	}
+}

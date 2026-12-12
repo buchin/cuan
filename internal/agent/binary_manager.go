@@ -172,6 +172,12 @@ func (m *BinaryManager) locateHarness(name string) (string, string) {
 	if fi, err := os.Stat(userBin); err == nil && !fi.IsDir() && (fi.Mode()&0111 != 0) && IsRealAgentCLI(userBin) {
 		return userBin, "user_local_bin"
 	}
+	if name == HarnessCodex {
+		managedBin := filepath.Join(m.codexInstallDir(), "bin", name)
+		if fi, err := os.Stat(managedBin); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0100 != 0 {
+			return managedBin, "user_local_bin"
+		}
+	}
 
 	defaultDir := filepath.Join(ConfigHome(), ".local", "bin")
 	if m.BinDir() != defaultDir {
@@ -304,6 +310,11 @@ func probeHarnessVersion(path string) string {
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		for _, line := range lines {
+			if version := strings.TrimSpace(line); strings.HasPrefix(version, "codex-cli ") {
+				return version
+			}
+		}
 		if len(lines) > 0 && strings.TrimSpace(lines[0]) != "" {
 			return strings.TrimSpace(lines[0])
 		}
@@ -326,6 +337,14 @@ func (m *BinaryManager) InstallBinary(ctx context.Context, harness string) (*Har
 	name := strings.ToLower(strings.TrimSpace(harness))
 	if !IsSupportedHarness(name) {
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedHarness, harness)
+	}
+
+	if name == HarnessCodex {
+		status, err := m.ensureCodexBinary(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return &status, nil
 	}
 
 	if name == HarnessOpenCode {

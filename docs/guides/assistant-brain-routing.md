@@ -148,8 +148,10 @@ while you reload the settings. Cancel it in the drawer if you change your mind.
 ChatGPT may require you to enable **Device code login** under Security first.
 Workspace administrators can manage this setting for their team.
 
-Cuan uses the official Codex CLI device login and checks the private profile with
-`codex login status` before saving the encrypted sign-in. The CLI handles token
+Cuan prepares the official Codex CLI automatically when you start ChatGPT sign-in
+on a supported server. Cuan verifies the download before use and checks the
+private profile with `codex login status` before saving the encrypted sign-in.
+The CLI handles token
 refresh. Active Codex processes of one account share its private runtime cache.
 Linux keeps the active cache in memory. Disconnect the brain under AI Brain
 settings to remove its saved authorization. If a server restart interrupts an

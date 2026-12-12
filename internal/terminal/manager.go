@@ -473,7 +473,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 			return resolveAgentArgs(bin, "--add-dir", workDirForArgs(workDir))
 		}
 	case "codex", "openai":
-		bin := findBinary(agent.HarnessCodex)
+		bin := agent.ResolveHarnessExecutable(agent.HarnessCodex)
 		var home string
 		var filtered []string
 		for _, entry := range env {
@@ -1102,7 +1102,7 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 			}
 		}
 	case "codex":
-		executable, err = exec.LookPath("codex")
+		executable = agent.ResolveHarnessExecutable(agent.HarnessCodex)
 		ptyArgs = []string{"--full-auto", cfg.Prompt}
 	case "opencode":
 		// OpenCode v2 runs one message with `opencode run <message>` from the
