@@ -489,7 +489,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                   data-testid="task-session-actor-badge"
                   className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground"
                 >
-                  {contact.actor_handle || '@qa'}
+                  {contact.actor_handle || '@cuan'}
                 </span>
               )}
             </div>

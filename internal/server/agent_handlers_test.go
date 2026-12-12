@@ -777,8 +777,8 @@ func TestAgentModelConfig_Endpoints(t *testing.T) {
 	if err := json.Unmarshal(recGet.Body.Bytes(), &getRes); err != nil {
 		t.Fatalf("failed to parse JSON response: %v", err)
 	}
-	if getRes["agent_id"] != "agent_sm" {
-		t.Fatalf("expected agent_id agent_sm, got %v", getRes["agent_id"])
+	if getRes["agent_id"] != "agent_cuan" {
+		t.Fatalf("expected agent_id agent_cuan, got %v", getRes["agent_id"])
 	}
 	if getRes["model_id"] != "gemini-1.5-pro" {
 		t.Fatalf("expected model_id gemini-1.5-pro, got %v", getRes["model_id"])

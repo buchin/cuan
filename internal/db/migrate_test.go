@@ -494,6 +494,59 @@ func TestLoadMigrations(t *testing.T) {
 	}
 }
 
+// TestMigrationVersionsUnique pins the loader invariant the 000057 collision
+// broke: two migration files sharing one version silently shadow each other in
+// the version-keyed loader (media_attachments won, archive_legacy_personas
+// never ran). LoadMigrations now rejects duplicates outright; this test also
+// asserts the archive migration loads under its unique successor version.
+func TestMigrationVersionsUnique(t *testing.T) {
+	migs, err := LoadMigrations()
+	if err != nil {
+		t.Fatalf("LoadMigrations() unexpected error: %v", err)
+	}
+	seen := make(map[string]string)
+	for _, m := range migs {
+		if prev, dup := seen[m.Version]; dup {
+			t.Fatalf("duplicate migration version %s: %s and %s", m.Version, prev, m.Name)
+		}
+		seen[m.Version] = m.Name
+	}
+	var archive *Migration
+	for i := range migs {
+		if migs[i].Name == "archive_legacy_personas" {
+			archive = &migs[i]
+		}
+	}
+	if archive == nil {
+		t.Fatal("archive_legacy_personas migration not loaded")
+	}
+	if archive.Version != "000058" {
+		t.Fatalf("archive_legacy_personas version = %s, want 000058 (000057 belongs to media_attachments)", archive.Version)
+	}
+	for _, id := range []string{"'agent_sm'", "'agent_dev'", "'agent_support'"} {
+		if !strings.Contains(archive.UpSQL, "UPDATE agents SET status = 'archived'") || !strings.Contains(archive.UpSQL, id) {
+			t.Errorf("000058 up must archive %s", id)
+		}
+		if !strings.Contains(archive.UpSQL, "'agent_cuan'") {
+			t.Errorf("000058 up must keep agent_cuan active")
+		}
+	}
+	for _, forbidden := range []string{"DELETE FROM", "UPDATE tasks", "UPDATE task_launches", "UPDATE inbox_requests", "project_rooms"} {
+		if strings.Contains(archive.UpSQL, forbidden) || strings.Contains(archive.DownSQL, forbidden) {
+			t.Errorf("000058 must not touch %q (history stays readable; no row deletion)", forbidden)
+		}
+	}
+	var media *Migration
+	for i := range migs {
+		if migs[i].Version == "000057" {
+			media = &migs[i]
+		}
+	}
+	if media == nil || media.Name != "media_attachments" {
+		t.Fatalf("000057 must stay media_attachments, got %+v", media)
+	}
+}
+
 func TestDryRun(t *testing.T) {
 	upPlan, err := DryRun("up")
 	if err != nil {

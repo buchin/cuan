@@ -1152,18 +1152,28 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if isCLIHarness && (req.AuthType == "subscription" || req.SessionToken == "") {
-		// Subscription connect: no token to encrypt; CLI handles auth. CommandCode
-		// signs in through its own CLI into a private HOME, so bind that sign-in to
-		// a real brain account: without one the agent existed but never joined the
-		// pool, so nothing could be run on it from chat, tasks or terminals.
+		// Subscription connect: no token to encrypt; the CLI signs in through its
+		// own login into the brain's private HOME. Every subscription brain still
+		// gets a real account bound 1:1 (CommandCode reuses the owner's existing
+		// brain; CLI harnesses materialize a fresh acct_ account), so the agent
+		// joins the pool and chat, tasks and terminals can lease it. Without the
+		// binding the agent existed but never joined the pool.
+		modelHint := ""
+		if req.ModelID != "" && req.ModelID != "default" {
+			modelHint = req.ModelID
+		}
+		var subAccount *agent.ProviderAccount
+		var subErr error
 		if isCommandCode {
-			modelHint := ""
-			if req.ModelID != "" && req.ModelID != "default" {
-				modelHint = req.ModelID
+			subAccount, subErr = agent.EnsureCommandCodeAccount(ownerID, name, modelHint)
+		} else {
+			subAccount, subErr = agent.EnsureCLIHarnessSubscriptionAccount(ownerID, provider, name, modelHint)
+		}
+		if subErr == nil && subAccount != nil {
+			if subAccount.ModelID == "" && modelHint != "" {
+				subAccount.ModelID = modelHint
 			}
-			if ccAccount, accErr := agent.EnsureCommandCodeAccount(ownerID, name, modelHint); accErr == nil && ccAccount != nil {
-				profile = ccAccount
-			}
+			profile = subAccount
 		}
 	} else if req.SessionToken != "" && provider != "agy" && provider != "antigravity" {
 		var err error
@@ -1174,33 +1184,53 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// A BYOK brain whose account had to be distinguished from an existing brain
-	// of the same provider (a second gateway added under the provider's default
-	// name) must not reuse the existing persona either. The Add form defaults
-	// the handle to "@opencode", and reusing agent_opencode overwrote that
-	// agent's connection with the new gateway's credential — the first brain
-	// disappeared from both the account list and its agent while looking like
-	// a successful "update". A distinguished brain gets a persona derived from
-	// its account suffix; an exact retry re-derives the same persona and is
-	// reconciled by the existing-agent path below.
-	if encryptedToken != "" && profile != nil {
-		if suffix := strings.TrimPrefix(profile.ID, "byok_"+provider+"_"); suffix != profile.ID && suffix != "" {
-			clean := strings.ReplaceAll(strings.TrimPrefix(handle, "@"), "-", "_")
-			generic := clean == provider || clean == strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), " ", "_")
-			agentTaken := false
-			if _, takenErr := s.agentRepo.GetAgentByID(r.Context(), "agent_"+clean); takenErr == nil && profile.AgentID != "agent_"+clean {
-				agentTaken = true
+	// A brain whose account had to be distinguished from another brain of the
+	// same provider (a second gateway added under the provider's default name,
+	// or a second subscription brain) must not reuse the existing persona
+	// either. The Add form defaults the handle to the provider's own name, and
+	// reusing agent_opencode overwrote that agent's connection with the new
+	// gateway's credential — the first brain disappeared from both the account
+	// list and its agent while looking like a successful "update". A
+	// distinguished brain gets a persona derived from its account id suffix; an
+	// exact retry re-derives the same persona and is reconciled by the
+	// existing-agent path below.
+	if profile != nil && strings.Contains(profile.ID, "_") {
+		clean := strings.ReplaceAll(strings.TrimPrefix(handle, "@"), "-", "_")
+		generic := clean == provider || clean == strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), " ", "_")
+		agentTaken := false
+		if _, takenErr := s.agentRepo.GetAgentByID(r.Context(), "agent_"+clean); takenErr == nil && profile.AgentID != "agent_"+clean {
+			agentTaken = true
+		}
+		// Only a distinguished brain needs a derived persona: one whose account
+		// id carries a discriminator (byok_<provider>_<slug>, or any acct_
+		// subscription account, which is always its own brain), or one whose
+		// generic handle is already taken by another brain's persona. The
+		// first, undifferentiated BYOK brain (byok_<provider>, no slug, handle
+		// free) keeps the plain persona agent_<provider> — deriving one from
+		// the absence of a slug turned it into agent_<provider>_subscription
+		// on its very first connect. Generic-ness alone is not a reason to
+		// rename: the Add form defaults every brain to the provider's name.
+		suffix := accountPersonaSuffix(profile.ID)
+		distinguished := suffix != "" || strings.HasPrefix(profile.ID, "acct_")
+		if (generic && distinguished) || agentTaken {
+			if suffix == "" && strings.HasPrefix(profile.ID, "acct_") {
+				suffix = strings.TrimPrefix(profile.ID, "acct_")
+				if len(suffix) > 8 {
+					suffix = suffix[:8]
+				}
 			}
-			if generic || agentTaken {
-				base := clean
+			base := clean
+			if suffix != "" {
 				if base == suffix {
 					base = provider + "_" + suffix
 				}
 				if !strings.HasSuffix(base, "_"+suffix) {
 					base = base + "_" + suffix
 				}
-				handle = "@" + base
+			} else if base == provider {
+				base = provider + "_subscription"
 			}
+			handle = "@" + base
 		}
 	}
 

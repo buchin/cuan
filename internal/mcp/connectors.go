@@ -162,12 +162,7 @@ func NewVisionReceiptExtractorSkill() *Skill {
 		Tools: []string{
 			"vision_extract_receipt",
 		},
-		BoundAgents: []string{
-			"agent_cuan",
-			"agent_sm",
-			"agent_dev",
-			"agent_support",
-		},
+		BoundAgents: []string{"agent_cuan"},
 		CreatedAt: now,
 		UpdatedAt: now,
 	}

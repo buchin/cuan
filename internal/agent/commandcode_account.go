@@ -42,13 +42,22 @@ func IsCommandCodeLoggedInInDir(home string) bool {
 	return strings.TrimSpace(store.APIKey) != "" || strings.TrimSpace(store.UserID) != ""
 }
 
-// commandCodeAccountInRoot returns the first CommandCode provider account for
-// the owner that is not the legacy service profile. The caller must not hold
+// commandCodeAccountInRoot returns the owner's CommandCode provider account
+// that this label/model call identifies (not the legacy service profile). A
+// brain recorded under a specific label is matched only by that same label; a
+// generic label matches only a brain recorded under a generic label. The model
+// must match whenever both sides name one. The caller must not hold
 // accountProfileMu.
-func commandCodeAccountInRoot(owner string) *ProviderAccount {
+func commandCodeAccountInRoot(owner, label, model string) *ProviderAccount {
 	entries, err := os.ReadDir(accountRoot())
 	if err != nil {
 		return nil
+	}
+	wantSlug := slugifyLabel(label)
+	wantGeneric := byokLabelIsGeneric(commandCodeProvider, label)
+	wantModel := strings.TrimSpace(model)
+	if wantModel == "default" {
+		wantModel = ""
 	}
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -58,17 +67,30 @@ func commandCodeAccountInRoot(owner string) *ProviderAccount {
 		if err != nil || a == nil || a.Legacy {
 			continue
 		}
-		if strings.EqualFold(a.Provider, commandCodeProvider) {
-			return a
+		if !strings.EqualFold(a.Provider, commandCodeProvider) {
+			continue
 		}
+		gotGeneric := byokLabelIsGeneric(commandCodeProvider, a.Label)
+		if wantGeneric {
+			if !gotGeneric {
+				continue
+			}
+		} else if slugifyLabel(a.Label) != wantSlug {
+			continue
+		}
+		if wantModel != "" && a.ModelID != "" && !strings.EqualFold(strings.TrimSpace(a.ModelID), wantModel) {
+			continue
+		}
+		return a
 	}
 	return nil
 }
 
-// EnsureCommandCodeAccount returns the owner's CommandCode subscription brain,
-// creating it (with its own HOME) on first use. Reusing one account keeps the
-// CLI sign-in, label and model stable across reconnects instead of spawning a
-// new brain each time the browser flow is retried.
+// EnsureCommandCodeAccount returns the owner's CommandCode subscription brain
+// for this label/model, creating it (with its own HOME) on first use. Each
+// distinct label/model pair is a distinct brain, so a second subscription
+// never reuses — and shares the sign-in of — the first; an identical retry
+// reconciles to the existing account instead of spawning a duplicate.
 func EnsureCommandCodeAccount(owner, label, model string) (*ProviderAccount, error) {
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
@@ -76,9 +98,9 @@ func EnsureCommandCodeAccount(owner, label, model string) (*ProviderAccount, err
 	}
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
-	if existing := commandCodeAccountInRoot(owner); existing != nil {
+	if existing := commandCodeAccountInRoot(owner, label, model); existing != nil {
 		changed := false
-		if strings.TrimSpace(label) != "" && existing.Label != label {
+		if strings.TrimSpace(label) != "" && byokLabelIsGeneric(commandCodeProvider, existing.Label) && !byokLabelIsGeneric(commandCodeProvider, label) && existing.Label != label {
 			existing.Label = label
 			changed = true
 		}
@@ -187,7 +209,7 @@ func CommandCodeBrainStatus(owner string) (*ProviderAccount, error) {
 	if owner == "" {
 		return nil, errors.New("an owner is required")
 	}
-	if existing := commandCodeAccountInRoot(owner); existing != nil {
+	if existing := commandCodeAccountInRoot(owner, "", ""); existing != nil {
 		return GetProviderAccount(owner, existing.ID)
 	}
 	return EnsureCommandCodeAccount(owner, "", "")

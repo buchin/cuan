@@ -71,7 +71,7 @@ func TestInstallAndUninstallSkill(t *testing.T) {
 		"Deskripsi test skill",
 		"testing",
 		"# Body content",
-		[]string{"agent_dev"},
+		[]string{"agent_cuan"},
 	)
 	if err != nil {
 		t.Fatalf("failed to install skill: %v", err)
@@ -88,7 +88,7 @@ func TestInstallAndUninstallSkill(t *testing.T) {
 	}
 
 	// Check agent binding
-	bindings, err := reg.GetAgentSkills("agent_dev")
+	bindings, err := reg.GetAgentSkills("agent_cuan")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestInstallAndUninstallSkill(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("expected skill_test to be enabled for agent_dev")
+		t.Fatal("expected skill_test to be enabled for agent_cuan")
 	}
 
 	// Uninstall skill

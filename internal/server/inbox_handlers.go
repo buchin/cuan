@@ -410,7 +410,7 @@ func (s *Server) handleCreateInboxMessage(w http.ResponseWriter, r *http.Request
 	authorName := strings.TrimSpace(req.AuthorName)
 	if authorName == "" {
 		if authorType == "agent" {
-			authorName = "Scrum Master"
+			authorName = db.DefaultAgentHandle
 		} else {
 			authorName = "Product Owner"
 		}

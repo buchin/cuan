@@ -47,19 +47,19 @@ interface PromptPreset {
 
 const PROMPT_PRESETS: PromptPreset[] = [
   {
-    label: 'Scrum Master (@sm)',
+    label: 'Work Coordinator',
     prompt:
-      'You are @sm, the Scrum Master and Work Coordinator. Lead refinement, assign work clearly, coordinate team specialists, verify acceptance criteria, and enforce definition of done.',
+      'You are the Work Coordinator. Lead refinement, assign work clearly, coordinate execution, verify acceptance criteria, and enforce definition of done.',
   },
   {
-    label: 'Senior Developer (@dev)',
+    label: 'Senior Developer',
     prompt:
-      'You are @dev, the Senior Software Engineer. Implement clean, modular, tested, and reliable code according to project conventions, ensuring zero regressions and safe deployments.',
+      'You are the Senior Software Engineer. Implement clean, modular, tested, and reliable code according to project conventions, ensuring zero regressions and safe deployments.',
   },
   {
-    label: 'Customer Support (@support)',
+    label: 'Customer Support',
     prompt:
-      'You are @support, the Customer Experience & Support Specialist. Assist users promptly with empathy, clarity, step-by-step guidance, and escalate operational issues accurately.',
+      'You are the Customer Experience & Support Specialist. Assist users promptly with empathy, clarity, step-by-step guidance, and escalate operational issues accurately.',
   },
   {
     label: 'Precise Code Reviewer',
@@ -916,7 +916,7 @@ export function EditAgentModal({
                 type="text"
                 value={role}
                 onChange={(e) => setRole(e.target.value)}
-                placeholder={t('e.g. Scrum Master, Senior Engineer, Support Specialist')}
+                placeholder={t('e.g. Work Coordinator, Senior Engineer, Support Specialist')}
                 disabled={saving}
               />
             </FormField>

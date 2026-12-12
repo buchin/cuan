@@ -275,7 +275,7 @@ export function TeamView({
   const [error, setError] = useState('')
   const [open, setOpen] = useState(false)
   const [step, setStep] = useState<Step>('name')
-  const [handle, setHandle] = useState('@dev')
+  const [handle, setHandle] = useState('@cuan')
   const [auth, setAuth] = useState<HarnessAuth | null>(() => {
     try {
       const raw = window.localStorage.getItem('cuan.commandcode.auth')
@@ -440,7 +440,7 @@ export function TeamView({
     setNotice('')
     setBusy(false)
     let suffix = 1
-    const base = connectionOnly ? '@cuan' : '@dev'
+    const base = '@cuan'
     let next = base
     while (
       agents.some(
@@ -739,7 +739,7 @@ export function TeamView({
         dialogActive.current = true
         setProvider('commandcode')
         setCommandcodeMode('subscription')
-        setHandle(agent.name.split(' ')[0] || '@dev')
+        setHandle(agent.name.split(' ')[0] || '@cuan')
         setOpen(true)
         setStep('google')
         setCode('')

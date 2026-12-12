@@ -122,7 +122,7 @@ const (
 	// ActorTypeTaskSession marks isolated chat rooms and messages created by a bound task session.
 	ActorTypeTaskSession = "task_session"
 	// TaskSessionActorHandle is the explicit actor handle for isolated task-session test chat.
-	TaskSessionActorHandle = "@qa"
+	TaskSessionActorHandle = "@cuan"
 )
 
 // ProjectRoom represents a collaboration and discussion room bound to a project.

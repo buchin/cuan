@@ -2099,7 +2099,7 @@ export function InboxView({
                           data-testid="message-task-actor-label"
                           className="mb-1 text-[11px] font-medium leading-none text-muted-foreground"
                         >
-                          {msg.actor_handle || '@qa'}
+                          {msg.actor_handle || '@cuan'}
                         </div>
                       )}
                       {msg.approval_title && !msg.approval_plan && (
@@ -2612,7 +2612,7 @@ export function InboxView({
                         data-testid="header-task-actor-badge"
                         className="w-fit shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
                       >
-                        {activeContact.actor_handle || '@qa'}
+                        {activeContact.actor_handle || '@cuan'}
                       </span>
                     )}
                     {activeContact.type === 'customer' && activeContact.email && (

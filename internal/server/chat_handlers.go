@@ -136,18 +136,24 @@ func (s *Server) initDefaultAgentRooms(ctx context.Context) {
 }
 
 func isLegacyInternalAgent(id string) bool {
-	switch id {
-	case "", "agent_main", "agent_sm", "agent_dev", "agent_support", "agent_lifecycle", "agent_queued", db.AgentIDCuan:
+	if id == "" || id == "agent_main" || id == "agent_queued" || strings.HasPrefix(id, "system:") {
 		return true
-	default:
-		return strings.HasPrefix(id, "system:")
 	}
+	return db.ResolveAgentAlias(id) == db.AgentIDCuan
 }
 
 // isLegacyInternalAgentOrEmpty also treats a missing recipient as legacy, so a
 // conversation without an explicit agent resolves to the public identity.
 func isLegacyInternalAgentOrEmpty(id string) bool {
 	return strings.TrimSpace(id) == "" || isLegacyInternalAgent(id)
+}
+
+// isLegacyTurnAgent reports whether a resolved turn target must be transplanted
+// onto the public identity. It is broader than isLegacyInternalAgent on
+// purpose: agent_lifecycle is a real dedicated brain for room creation, but
+// its existing rooms keep their history while new turns run on @cuan.
+func isLegacyTurnAgent(id string) bool {
+	return id == "agent_lifecycle" || isLegacyInternalAgent(id)
 }
 
 // ============================================================================
@@ -612,14 +618,20 @@ func ClassifyMessageContext(msg string) ChatContextRole {
 	return RoleFriendly
 }
 
-// extractMentionHandle finds the first @handle mention in the message, e.g. "@dev" -> "@dev".
+// extractMentionHandle finds the first public or legacy assistant mention in
+// the message (e.g. "@cuan", "@sm"), e.g. "@dev" -> "@dev". Any other @handle
+// is a plain word, never an agent mention.
 func extractMentionHandle(msg string) string {
 	msg, _ = decodeAttachmentMessage(msg)
 	parts := strings.Fields(msg)
 	for _, p := range parts {
 		clean := strings.Trim(p, ",!?:;\"'()[]{}")
 		if strings.HasPrefix(clean, "@") && len(clean) > 1 {
-			return clean
+			lower := strings.ToLower(clean)
+			switch lower {
+			case "@cuan", "@sm", "@dev", "@support", "@team":
+				return clean
+			}
 		}
 	}
 	return ""
