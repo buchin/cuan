@@ -252,6 +252,15 @@ func (s *Server) heartbeatSweepQueuedInboxRequests(ctx context.Context) {
 // orchestrateBlockedInboxTasks. Without this pass a stalled routine task would
 // stay blocked forever and its routine would never create the next instance.
 //
+// It likewise drives owner-launched tasks parked in review: the managed
+// watchdog loop skips them (no delegation prefix) and the completion funnel
+// defers to a settled visual verdict, so a review task whose saved verdict no
+// longer settles against the current evidence (acceptance bookkeeping changed
+// the digest after the verdict was saved) had no actor at all — production
+// flipped a routine audit task done -> review via the visual audit and it
+// stranded there across releases. Queueing the review is authorized by the
+// same recorded launch lineage the queue synthesizes its origin from.
+//
 // The resume is authorized by the launch Cuan itself recorded (same owner, room,
 // project and instruction scope); no consent is invented. An active launch or
 // attempt is never duplicated. Transient admission failures (busy lane, provider
@@ -261,10 +270,18 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 		return
 	}
 	blocked, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusBlocked})
-	if err != nil || len(blocked) == 0 {
+	if err != nil {
 		return
 	}
-	for _, item := range blocked {
+	review, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusReview})
+	if err != nil {
+		return
+	}
+	candidates := append(append([]*task.TaskItemResponse{}, blocked...), review...)
+	if len(candidates) == 0 {
+		return
+	}
+	for _, item := range candidates {
 		if item == nil || item.ID == "" || item.SourceRoomID == "" {
 			continue
 		}
@@ -289,6 +306,24 @@ func (s *Server) orchestrateOwnerLaunchedInterruptions(ctx context.Context) {
 			continue
 		}
 		latest := detail.LatestAttempt
+		if detail.Status == task.TaskStatusReview {
+			if latest.Status == task.AttemptStatusRunning || latest.Status == task.AttemptStatusQueued || latest.CancelRequested || latest.CanceledAt != nil {
+				continue
+			}
+			// A settled verdict leaves the task to the completion funnel and
+			// the release sweeps, which own acceptance. Without one, nobody
+			// else ever reviews owner-launched work parked in review.
+			if reviewAssessmentSettled(detail) {
+				continue
+			}
+			if s.queueInboxTaskReviewWithRelease(ctx, detail, s.activePlatformRelease()) {
+				log.Printf("[Watchdog AI Orchestrator] Autonomously queued review evaluation for owner-launched review task %s (attempt=%s)", detail.ID, latest.Status)
+			}
+			watchdogAlertMu.Lock()
+			watchdogTaskCooldown[item.ID] = time.Now().Add(2 * time.Minute)
+			watchdogAlertMu.Unlock()
+			continue
+		}
 		if !interruptedInboxTaskCanResume(detail) && !providerLimitedInboxTaskCanResume(detail) {
 			s.recordWatchdogDiagnostic(ctx, item.ID, latest.ID, "owner_launched_not_resumable")
 			continue

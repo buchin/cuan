@@ -1306,6 +1306,120 @@ func TestProactiveWatchdogQueuesReviewWhenAssessmentBelongsToPreviousAttempt(t *
 	}
 }
 
+// Owner-launched work (scheduled routines, direct runs) has no managed
+// delegation prefix, so the main watchdog loop skips it entirely, and the
+// owner-launched loop only resumed interrupted blocked tasks. A routine task
+// parked in review with a succeeded attempt and no settled verdict therefore
+// had no actor: production flipped one done -> review via the visual audit
+// (its saved verdict stopped settling after acceptance completed the DoD
+// checklist) and it stranded there across releases.
+func TestProactiveWatchdogQueuesReviewForOwnerLaunchedReviewTask(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+	now := time.Now().UTC()
+
+	room := &db.ProjectRoom{
+		ID:        db.GenerateUUID(),
+		ProjectID: "proj_owner_review",
+		Title:     "Routine room",
+	}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	req := db.InboxRequest{
+		RequestID:   "req-owner-review",
+		RoomID:      room.ID,
+		MessageID:   "msg-owner-review",
+		OwnerID:     "owner_admin",
+		AgentID:     "agent_cuan",
+		State:       "completed",
+		CreatedAt:   now,
+		PayloadHash: "hash-owner-review",
+	}
+	_, _, _ = repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{
+		ID:         req.MessageID,
+		RoomID:     room.ID,
+		AuthorType: "user",
+		Content:    "Jalankan audit rutin",
+		CreatedAt:  now,
+	})
+
+	taskItem := &task.Task{
+		ID:            "task_owner_review",
+		ProjectID:     "proj_owner_review",
+		SourceRoomID:  room.ID,
+		AssignedAgent: "agent_cuan",
+		Title:         "Pemeliharaan Rutin & Code Health Cuan",
+		Instructions:  "Lakukan audit rutin pemeliharaan kode dan kualitas produk Cuan.",
+		Status:        task.TaskStatusReview,
+		Summary:       "Audit selesai",
+		CompleteNote:  "Temuan audit tercatat",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := taskStore.CreateTask(ctx, taskItem); err != nil {
+		t.Fatal(err)
+	}
+	attempt := &task.TaskAttempt{
+		ID:            "att_owner_review",
+		TaskID:        taskItem.ID,
+		AttemptNumber: 1,
+		RunnerID:      "runner-01",
+		Status:        task.AttemptStatusSucceeded,
+		ExitCode:      new(int),
+		CreatedAt:     now,
+		FinishedAt:    &now,
+	}
+	if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := taskSvc.SaveLaunch(ctx, task.TaskLaunch{
+		TaskID:           taskItem.ID,
+		ProjectID:        taskItem.ProjectID,
+		RequestID:        "launch-owner-review",
+		OwnerID:          "owner_admin",
+		RoomID:           room.ID,
+		SourceRequestID:  "launch-owner-review",
+		AgentID:          "agent_cuan",
+		State:            "stopped",
+		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
+		Revision:         taskItem.Instructions,
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The recorded launch already ran and stopped, as in production; a queued
+	// launch would (correctly) make the review queue refuse as redundant.
+	if err := taskSvc.FinishTaskLaunches(ctx, taskItem.ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{
+		taskSvc:           taskSvc,
+		projectStudioRepo: repo,
+	}
+	srv.orchestrateOwnerLaunchedInterruptions(ctx)
+
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := false
+	for _, m := range messages {
+		if m.AuthorID == "cuan_work_review" {
+			queued = true
+			break
+		}
+	}
+	if !queued {
+		t.Fatalf("owner-launched loop must queue a review for a review task without a settled verdict; messages=%d", len(messages))
+	}
+}
+
 // A task whose last attempt already failed and whose verdict for that exact
 // attempt is saved can never advance by itself. Leaving it in "review" claims an
 // evaluator is still working while the evidence cannot change, so the watchdog
@@ -2289,18 +2403,18 @@ func TestProactiveWatchdogInterruptedRefusalRecordsRecoveryAndContinues(t *testi
 	// both refuse this attempt.
 	launchRequestID := "req-malformed-verification"
 	malformed, err := taskSvc.SaveLaunch(ctx, task.TaskLaunch{
-		TaskID:            taskItem.ID,
-		ProjectID:         taskItem.ProjectID,
-		RequestID:         launchRequestID,
-		OwnerID:           "owner_1",
-		RoomID:            room.ID,
-		SourceRequestID:   reqID,
-		AgentID:           "agent_cuan",
-		InstructionsHash:  task.LaunchInstructionsHash(taskItem.Instructions),
-		Revision:          readOnlyLaunchScope + task.VerificationIntentMarker + `{}`,
-		CreatedAt:         now,
-		AvailableAt:       now,
-		ExpiresAt:         now.Add(time.Hour),
+		TaskID:           taskItem.ID,
+		ProjectID:        taskItem.ProjectID,
+		RequestID:        launchRequestID,
+		OwnerID:          "owner_1",
+		RoomID:           room.ID,
+		SourceRequestID:  reqID,
+		AgentID:          "agent_cuan",
+		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
+		Revision:         readOnlyLaunchScope + task.VerificationIntentMarker + `{}`,
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
 	})
 	if err != nil {
 		t.Fatal(err)
