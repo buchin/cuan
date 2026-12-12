@@ -1,0 +1,114 @@
+package task
+
+import (
+	"regexp"
+	"strings"
+)
+
+// ReportForm classifies the structural form of a worker/coordinator message.
+// It is a contract, not a keyword list: classification rests on structural
+// markers — a Markdown heading at the start of a line, a named DoD section,
+// or a verification prefix — mirroring parseTaskReportMessage in
+// web/src/components/ui/StatusReportCard.tsx and the grammatical approach of
+// internal/server/inbox_claim_grammar.go. The Go and TS sides must accept
+// exactly the same corpus; keep the heading sets in sync.
+type ReportForm string
+
+const (
+	ReportFormNone            ReportForm = "none"
+	ReportFormTaskReport      ReportForm = "task_report"
+	ReportFormVerification    ReportForm = "verification"
+	ReportFormWorkUpdate      ReportForm = "work_update"
+)
+
+// CanonicalReportHeading is the heading every fresh producer must emit so the
+// body alone (without surrounding envelope text such as "Agent report: ...")
+// is recognised as a task report by both this classifier and the web parser:
+// they both share the same heading grammar.
+const CanonicalReportHeading = "### Status Report"
+
+// structuralHeading matches a Markdown heading (## or ###) at the start of a
+// line, as in the TS parser's header rule.
+var structuralHeading = regexp.MustCompile(`(?mi)^#{2,3}\s+(.+?)\s*$`)
+
+// reportHeadingWords are the closed heading vocabulary both sides accept.
+// Fresh canonical headings (Status Report, Task Report, Laporan Tugas,
+// Laporan Status) come first; the remaining words are the bounded historical
+// archive fallback for reports workers already published under titles such
+// as Rekap, Daftar, Ringkasan, Ikhtisar, or Summary.
+var reportHeadingWords = map[string]bool{
+	"status report":   true,
+	"task report":     true,
+	"laporan tugas":   true,
+	"laporan status":  true,
+	"rekap":           true,
+	"daftar":          true,
+	"ringkasan":       true,
+	"ikhtisar":        true,
+	"summary":         true,
+	"summary of work": true,
+}
+
+// reportHeadingSuffix strips an optional ": Status" / "- Status" tail, which
+// the TS parser captures separately; the base heading must still match.
+var reportHeadingSuffix = regexp.MustCompile(`(?i)[\s:\-]+(success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|running|doing|progress|berjalan)\s*$`)
+
+// dodSectionHeading matches the DoD evaluation headings the review producer
+// emits; a message opening with one is a task report even without the
+// canonical Status Report heading.
+var dodSectionHeading = regexp.MustCompile(`(?i)^(?:#{2,3}\s*)?(evaluasi\s+(definition\s+of\s+done|dod|kriteria\s+selesai)|definition\s+of\s+done\s*\(dod\)\s*evaluation|dod\s+evaluation|acceptance\s+criteria\s+evaluation)(\s*\([^)]*\))?\s*:?\s*$`)
+
+// verificationPrefix matches the opening line that introduces a verification
+// report, accepting an optional trailing colon, as in the TS parser.
+var verificationPrefix = regexp.MustCompile(`(?i)^(?:based on the work session's verification report|berdasarkan laporan verifikasi sesi kerja|based on the verification report|berdasarkan laporan verifikasi|verification report|laporan verifikasi)\s*:?\s*$`)
+
+// workUpdatePrefix matches the opening line that introduces a work update;
+// a trailing ": <content>" on the same line is part of the update body.
+var workUpdatePrefix = regexp.MustCompile(`(?i)^(memeriksa pembaruan pekerjaan terbaru|pembaruan pekerjaan|work update)\s*[\.:]?\s*`)
+
+// ReportFormOf classifies text by its leading structural form. Only the
+// opening lines are inspected: a keyword in mid-sentence, a page or section
+// named "report", a bare list ("daftar tim:"), or an ordinary chat message
+// without a heading is none. User intent ("buatkan laporan penjualan") stays
+// a semantic coordinator/reviewer decision, never this classifier's job.
+func ReportFormOf(text string) ReportForm {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ReportFormNone
+	}
+	lines := strings.Split(trimmed, "\n")
+
+	// Verification and work-update prefixes are single opening lines.
+	if verificationPrefix.MatchString(strings.TrimSpace(lines[0])) {
+		return ReportFormVerification
+	}
+	if workUpdatePrefix.MatchString(strings.TrimSpace(lines[0])) {
+		return ReportFormWorkUpdate
+	}
+
+	// Scan the opening lines for a structural heading. A producer envelope
+	// line such as "Agent report: review" may precede the canonical heading
+	// inside the body, so an unrecognised opening line does not stop the
+	// scan; a non-report heading still ends it as none.
+	for i, line := range lines {
+		if i > 4 {
+			break
+		}
+		trimmedLine := strings.TrimSpace(line)
+		if trimmedLine == "" {
+			continue
+		}
+		if dodSectionHeading.MatchString(trimmedLine) {
+			return ReportFormTaskReport
+		}
+		if m := structuralHeading.FindStringSubmatch(trimmedLine); m != nil {
+			heading := strings.ToLower(strings.TrimSpace(m[1]))
+			heading = strings.ToLower(strings.TrimSpace(reportHeadingSuffix.ReplaceAllString(heading, "")))
+			if reportHeadingWords[heading] {
+				return ReportFormTaskReport
+			}
+			return ReportFormNone
+		}
+	}
+	return ReportFormNone
+}

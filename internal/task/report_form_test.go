@@ -1,0 +1,65 @@
+package task
+
+import "testing"
+
+// sharedReportCorpus is the exact corpus the web parser tests must mirror
+// (web/src/components/ui/StatusReportCard.test.cjs and
+// web/tests/inbox-dod-status-report.test.mjs). The positive "segar" forms
+// (fresh Rekap/Daftar/Ringkasan/Ikhtisar/Summary headings) must classify as
+// reports on both sides; mid-sentence keywords, a page named "report", a bare
+// list, and ordinary chat must stay none.
+var sharedReportCorpus = []struct {
+	name string
+	text string
+	want ReportForm
+}{
+	// Positive: canonical fresh-producer headings.
+	{"canonical Status Report heading", "### Status Report\nPekerjaan selesai dan diverifikasi.", ReportFormTaskReport},
+	{"canonical Task Report heading with status", "### Task Report: Success\nSemua kriteria terpenuhi.", ReportFormTaskReport},
+	{"canonical Laporan Tugas heading", "## Laporan Tugas\nHasil pekerjaan berikut telah selesai.", ReportFormTaskReport},
+	{"canonical Laporan Status heading", "## Laporan Status\nPekerjaan sedang berjalan.", ReportFormTaskReport},
+	// Positive: historical archive headings (bounded fallback).
+	{"historical Rekap heading", "### Rekap\nPenjualan minggu ini naik 12%.", ReportFormTaskReport},
+	{"historical Daftar heading", "## Daftar\nRingkasan tugas yang selesai minggu ini.", ReportFormTaskReport},
+	{"historical Ringkasan heading", "### Ringkasan\nPekerjaan telah selesai tanpa error.", ReportFormTaskReport},
+	{"historical Ikhtisar heading", "## Ikhtisar\nHasil audit menunjukkan tiga temuan utama.", ReportFormTaskReport},
+	{"historical Summary heading", "### Summary\nAll checks passed without errors.", ReportFormTaskReport},
+	{"historical Summary of work heading", "## Summary of work\nThe migration completed cleanly.", ReportFormTaskReport},
+	// Positive: producer envelope already recognised by the web parser.
+	{"verification prefix", "Berdasarkan laporan verifikasi sesi kerja:\nSemua kriteria penerimaan telah terpenuhi.", ReportFormVerification},
+	{"DoD evaluation heading", "### Evaluasi Kriteria Selesai (Definition of Done)\n**Status:** LULUS", ReportFormTaskReport},
+	{"work update prefix", "Memeriksa pembaruan pekerjaan terbaru: Badge Working ditambahkan.", ReportFormWorkUpdate},
+	// Negative: keywords without structural form must stay none.
+	{"report page mention", "Halo tim, bisakah menambahkan tombol export ke CSV pada halaman report?", ReportFormNone},
+	{"daftar tim bare list", "daftar tim:\n- Ana\n- Budi", ReportFormNone},
+	{"ordinary chat", "Good morning! How is the sprint going?", ReportFormNone},
+	{"request mentioning laporan", "Bisakah buatkan laporan penjualan bulan ini?", ReportFormNone},
+	{"rekap mid-sentence", "Setelah rapat tadi kami membahas rekap anggaran kemarin.", ReportFormNone},
+	{"analisis heading alone is not a report", "## Analisis pasar\nTren naik.", ReportFormNone},
+	{"empty text", "", ReportFormNone},
+}
+
+func TestReportFormOf_SharedCorpus(t *testing.T) {
+	for _, tc := range sharedReportCorpus {
+		if got := ReportFormOf(tc.text); got != tc.want {
+			t.Errorf("%s: ReportFormOf(%q) = %q, want %q", tc.name, tc.text, got, tc.want)
+		}
+	}
+}
+
+// TestCanonicalHeading_ProducerParserRoundTrip proves a fresh producer body
+// (the canonical heading plus summary/verification sections) is recognised
+// without any fallback envelope or keyword matching.
+func TestCanonicalHeading_ProducerParserRoundTrip(t *testing.T) {
+	body := CanonicalReportHeading + "\n\n## Work summary\nPekerjaan selesai.\n\n## Verification\n./scripts/test.sh --fast passed."
+	if got := ReportFormOf(body); got != ReportFormTaskReport {
+		t.Fatalf("canonical producer body classified as %q, want %q", got, ReportFormTaskReport)
+	}
+	// The agent_report envelope ("Agent report: review" opening line) keeps
+	// its historical Work summary sections visible to the task pages, while
+	// the canonical heading inside the body still classifies it.
+	envelope := "Agent report: review\n\n" + body
+	if got := ReportFormOf(envelope); got != ReportFormTaskReport {
+		t.Fatalf("enveloped producer body classified as %q, want %q", got, ReportFormTaskReport)
+	}
+}

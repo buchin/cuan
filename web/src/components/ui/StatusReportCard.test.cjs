@@ -55,6 +55,7 @@ const context = {
       Copy: 'Copy',
     }
     if (mod.endsWith('/utils')) return { cn: (...classes) => classes.filter(Boolean).join(' ') }
+    if (mod.endsWith('/badge') || mod === './badge') return { Badge: 'Badge' }
     throw new Error(`Unexpected require: ${mod}`)
   },
 }
@@ -219,6 +220,43 @@ const parsedDoDBlocked = parseTaskReportMessage(dodFormatBlocked, 'id')
 assert.ok(parsedDoDBlocked)
 assert.equal(parsedDoDBlocked.status, 'blocked')
 assert.equal(parsedDoDBlocked.badgeText, 'Terkendala')
+
+// Test 12: Shared report-form corpus (must mirror internal/task/report_form_test.go
+// exactly — same positive kesar headings and same negatives). Fresh historical
+// headings render as report cards; keyword mentions without heading form do not.
+const sharedCorpusPositives = [
+  '### Status Report\nPekerjaan selesai dan diverifikasi.',
+  '### Task Report: Success\nSemua kriteria terpenuhi.',
+  '## Laporan Tugas\nHasil pekerjaan berikut telah selesai.',
+  '## Laporan Status\nPekerjaan sedang berjalan.',
+  '### Rekap\nPenjualan minggu ini naik 12%.',
+  '## Daftar\nRingkasan tugas yang selesai minggu ini.',
+  '### Ringkasan\nPekerjaan telah selesai tanpa error.',
+  '## Ikhtisar\nHasil audit menunjukkan tiga temuan utama.',
+  '### Summary\nAll checks passed without errors.',
+  '## Summary of work\nThe migration completed cleanly.',
+]
+for (const msg of sharedCorpusPositives) {
+  const parsed = parseTaskReportMessage(msg, 'id')
+  assert.ok(parsed, `Shared corpus positive must parse as report: ${JSON.stringify(msg.slice(0, 40))}`)
+  assert.equal(parsed.isReport, true)
+}
+const taskReportParsed = parseTaskReportMessage('### Task Report: Success\nSemua kriteria terpenuhi.', 'id')
+assert.equal(taskReportParsed.status, 'success', 'Shared corpus: Task Report: Success keeps success status')
+const runningParsed = parseTaskReportMessage('## Laporan Status\nPekerjaan sedang berjalan.', 'id')
+assert.equal(runningParsed.status, 'info', 'Shared corpus: Laporan Status heading without status suffix stays info')
+const sharedCorpusNegatives = [
+  'Halo tim, bisakah menambahkan tombol export ke CSV pada halaman report?',
+  'daftar tim:\n- Ana\n- Budi',
+  'Good morning! How is the sprint going?',
+  'Bisakah buatkan laporan penjualan bulan ini?',
+  'Setelah rapat tadi kami membahas rekap anggaran kemarin.',
+  '## Analisis pasar\nTren naik.',
+  '',
+]
+for (const msg of sharedCorpusNegatives) {
+  assert.equal(parseTaskReportMessage(msg), null, `Shared corpus negative must stay none: ${JSON.stringify(msg.slice(0, 40))}`)
+}
 
 // Test 11: Theme styling tokens
 const successTheme = getReportStatusTheme('success')

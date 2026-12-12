@@ -224,7 +224,13 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
    approval_accepted:false
  }),
  message('completion-deliverables','Pekerjaan **Publish Post Update Cuan x Tebar ke 5 Akun & Catat URL** telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nSeluruh post pembaruan telah terbit dan diverifikasi pada kelima akun target:\n\n- **Threads (`@buchin.co`)**: https://www.threads.com/@buchin.co/post/Dgohg6AGlXC\n- **LinkedIn (`Mohammad Masbuchin`)**: https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/\n- **Instagram (`@buchin.co`)**: https://www.instagram.com/p/DgohhJHGjAZ/\n- **Facebook (`@waini.cx`)**: https://www.facebook.com/1781673193962518/posts/1789046699891834\n- **TikTok (`@curhat.co`)**: https://www.tiktok.com/@curhat.co/video/7716407404111400213\n\n```cuan-details\n{"checks":["tebar__get_post verified 5/5 URLs","tebar__list_posts confirmed post_id"],"note":"Post ID 01c0b43c-8f96-4967-b42c-8c6520597fa1 beserta media d27a541c-b496-4b65-8138-472409f48b71 terverifikasi."}\n```'),
- message('completion-details','Pekerjaan **Audit Optimasi & Paginasi Tool cuan-inspect** telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nAudit read-only selesai: temuan utama dan rekomendasi perbaikan sudah tersusun rapi.\n\n```cuan-details\n{"commit":"655455ff7f27121509b82572007486b04f773391","checks":["go test ./internal/diagnostics/... (exit 0)","npm run typecheck (exit 0)"],"files":["internal/diagnostics/mcp.go | 12 +-","internal/diagnostics/mcp_platform.go | 8 +-","migrations/000044_chat_and_task_query_indexes.up.sql | 1 +"],"note":"Audit read-only dilakukan langsung pada kode sumber di commit 655455ff7f27121509b82572007486b04f773391 tanpa mengubah file repositori (git status bersih). Laporan lengkap dilampirkan sebagai cuan-inspect-report.md."}\n```')]
+ message('completion-details','Pekerjaan **Audit Optimasi & Paginasi Tool cuan-inspect** telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nAudit read-only selesai: temuan utama dan rekomendasi perbaikan sudah tersusun rapi.\n\n```cuan-details\n{"commit":"655455ff7f27121509b82572007486b04f773391","checks":["go test ./internal/diagnostics/... (exit 0)","npm run typecheck (exit 0)"],"files":["internal/diagnostics/mcp.go | 12 +-","internal/diagnostics/mcp_platform.go | 8 +-","migrations/000044_chat_and_task_query_indexes.up.sql | 1 +"],"note":"Audit read-only dilakukan langsung pada kode sumber di commit 655455ff7f27121509b82572007486b04f773391 tanpa mengubah file repositori (git status bersih). Laporan lengkap dilampirkan sebagai cuan-inspect-report.md."}\n```'),
+ // Historical archive headings (bounded fallback in parseTaskReportMessage,
+ // mirrored by internal/task.ReportFormOf): workers already published these
+ // reports under Rekap/Ringkasan titles; they must still render as report
+ // cards, while ordinary keyword mentions stay plain chat.
+ message('report-archive-rekap','### Rekap: Success\nPenjualan minggu ini naik 12% dan stok aman.\n\n## Work summary\nSemua order minggu ini terpenuhi tepat waktu.\n\n## Verification\n./scripts/test.sh --fast passed.'),
+ message('report-archive-ringkasan','### Ringkasan\nPekerjaan telah selesai tanpa error.\n\n## Work summary\nRingkasan arsip pekerjaan selesai.\n\n## Verification\nManual smoke check passed.')]
 const entry=`import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {BrowserRouter,useLocation} from 'react-router-dom';
@@ -728,6 +734,23 @@ try{
     await page.screenshot({path:path.join(output,`chat-technical-expanded-${width}.png`)})
     await toggle.click()
     assert.equal(await details.getAttribute('data-open'),'false','Technical details must close again')
+  }
+  // Historical archive report headings (Rekap/Ringkasan) must render through
+  // the report-summary path — the parsed report summary plus its details
+  // opener — not as plain chat text, at both widths.
+  {
+    for (const archiveId of ['report-archive-rekap', 'report-archive-ringkasan']) {
+      const archiveBubble = page.locator(`[data-message-id="${archiveId}"]`).first()
+      await archiveBubble.scrollIntoViewIfNeeded()
+      await archiveBubble.waitFor({ state: 'visible' })
+      const archiveSummary = archiveBubble.locator('[data-testid="chat-review-summary"]')
+      assert.equal(await archiveSummary.count(), 1, `${archiveId} must render as a parsed report card at ${width}px`)
+      assert.ok((await archiveSummary.innerText()).includes('Pemeriksaan ini'), `${archiveId} summary must explain the historical review at ${width}px`)
+      const detailsButton = archiveSummary.locator('button')
+      assert.ok((await detailsButton.innerText()).includes('Rincian pemeriksaan'), `${archiveId} must keep the calm details opener at ${width}px`)
+      assert.ok(await archiveBubble.evaluate(el => el.scrollWidth <= el.clientWidth + 1), `${archiveId} must not overflow horizontally at ${width}px`)
+      await page.screenshot({ path: path.join(output, `${archiveId}-${width}.png`) })
+    }
   }
   // Verify unified calm navigation styling (Things 3 & Bear Notes)
   if(width===390){

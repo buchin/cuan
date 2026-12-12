@@ -303,7 +303,11 @@ func (s *Service) reportAgent(ctx context.Context, taskID, attemptID, author str
 		message += "\n\n" + t.Summary
 	}
 	if r.State != "progress" {
-		message += "\n\n## Work summary\n" + t.Summary + "\n\n## Verification\n" + t.CompleteNote
+		// CanonicalReportHeading opens the body so the structured report is
+		// recognised by ReportFormOf (Go) and parseTaskReportMessage (web)
+		// without any keyword fallback; the Work summary / Verification
+		// sections stay because task pages parse them directly.
+		message += "\n\n" + CanonicalReportHeading + "\n\n## Work summary\n" + t.Summary + "\n\n## Verification\n" + t.CompleteNote
 	}
 	stamp := time.Now().UTC()
 	if r.State != "progress" {

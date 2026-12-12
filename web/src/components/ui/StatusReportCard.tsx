@@ -396,9 +396,14 @@ export function parseTaskReportMessage(content: string, language: string = 'en')
     return { isReport: true, status: 'blocked', title, badgeText, body }
   }
 
-  // 6. Markdown task report header e.g. "### Task Report: Success" or "### Status Report"
+  // 6. Markdown task report header e.g. "### Task Report: Success" or "### Status Report".
+  // The heading vocabulary must stay in sync with internal/task.ReportFormOf
+  // (report_form.go): canonical headings first, then the bounded historical
+  // archive fallback (Rekap|Daftar|Ringkasan|Ikhtisar|Summary) for reports
+  // workers already published under those titles. Ordinary chat mentioning
+  // those words mid-sentence still returns null below.
   const headerMatch = trimmed.match(
-    /^(?:###|##)\s*(?:Task Report|Status Report|Laporan Tugas|Laporan Status)(?:\s*[:\-]\s*([^\n]+))?\n([\s\S]*)$/i
+    /^(?:###|##)\s*(?:Task Report|Status Report|Laporan Tugas|Laporan Status|Rekap|Daftar|Ringkasan|Ikhtisar|Summary(?:\s+of\s+work)?)(?:\s*[:\-]\s*([^\n]+))?\n([\s\S]*)$/i
   )
   if (headerMatch) {
     const explicitStatus = (headerMatch[1] || '').trim().toLowerCase()

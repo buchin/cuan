@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/buchin/cuan/internal/task"
 )
 
 // BusinessChatNotifier defines the contract for sending proactive zero-jargon business messages.
@@ -276,7 +278,7 @@ func determineStrategicNextSteps(title, summary string, projectName ...string) [
 			fmt.Sprintf("Lakukan uji coba alur pembayaran pada %s untuk memastikan transaksi berjalan mulus.", contextName),
 			fmt.Sprintf("Pastikan instruksi pembayaran %s sudah tertera dengan jelas.", contextName),
 		}
-	case strings.Contains(combined, "laporan") || strings.Contains(combined, "analisis") || strings.Contains(combined, "rekap"):
+	case task.ReportFormOf(title) == task.ReportFormTaskReport || task.ReportFormOf(summary) == task.ReportFormTaskReport:
 		if isShop {
 			return []string{
 				"Tinjau tren produk paling diminati minggu ini untuk mempersiapkan stok barang lebih awal.",
