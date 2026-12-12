@@ -233,7 +233,7 @@ func (c *ptyDiagnosticCollector) Feed(chunk []byte) ([]string, string) {
 	c.progress = false
 	c.pending += string(chunk)
 	c.quotaWindow += string(chunk)
-	probe := task.CleanTerminalStatusLine(c.quotaWindow)
+	probe := task.CleanTerminalDiagnostic(c.quotaWindow)
 	if len(c.quotaWindow) > maxPTYQuotaOverlap {
 		c.quotaWindow = c.quotaWindow[len(c.quotaWindow)-maxPTYQuotaOverlap:]
 	}

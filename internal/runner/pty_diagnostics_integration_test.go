@@ -17,13 +17,16 @@ import (
 )
 
 func TestPTYDiagnosticPipelinePreservesSplitFailureAndStopsSplitQuota(t *testing.T) {
-	for _, scenario := range []string{"failure", "quota", "storage", "deadline"} {
+	for _, scenario := range []string{"failure", "quota", "model-capacity", "storage", "deadline"} {
 		t.Run(scenario, func(t *testing.T) {
 			directory := t.TempDir()
 			binary := filepath.Join(directory, "agy")
 			script := "#!/bin/sh\nprintf 'fatal: diag'\nsleep 0.05\nprintf 'nostic failure\\nfinal cause without newline'\nexit 2\n"
 			if scenario == "quota" {
 				script = "#!/bin/sh\nprintf 'Quota ex'\nsleep 0.05\nprintf 'ceeded'\nsleep 10\n"
+			}
+			if scenario == "model-capacity" {
+				script = "#!/bin/sh\nprintf 'Reconnecting... 1/5\\nSelected model is at ca'\nsleep 0.05\nprintf 'pacity. Please try a different model.'\nsleep 10\n"
 			}
 			if scenario == "storage" {
 				script = "#!/bin/sh\nsleep 0.05\nwhile [ $# -gt 0 ]; do\n if [ \"$1\" = --log-file ]; then shift; diagnostic_path=$1; fi\n shift\ndone\nprintf 'E1104 18:49:38.610926 736 task_handle.go:150] failed mkdir %s/.gemini/antigravity-cli/brain/task: no space left on device\\n' \"$HOME\" > \"$diagnostic_path\"\nexit 2\n"
@@ -73,7 +76,7 @@ func TestPTYDiagnosticPipelinePreservesSplitFailureAndStopsSplitQuota(t *testing
 				}
 				return
 			}
-			if scenario == "quota" {
+			if scenario == "quota" || scenario == "model-capacity" {
 				if result.Status != "QUOTA_LIMITED" || result.ExitCode != 75 {
 					t.Fatalf("split quota waited for timeout: %+v", result)
 				}

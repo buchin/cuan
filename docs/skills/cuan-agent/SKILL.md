@@ -199,6 +199,10 @@ attempt. It does not resume/restart work, replace scope, or accept the result.
 Use only for requested or necessary runtime intervention, preserve the approved
 scope, and inspect the same task after an uncertain response before retrying.
 
+`cuan project terminal-check PROJECT_ID [--expect-output TEXT]` opens or attaches
+to the project's AI terminal and verifies reconnect. It leaves the terminal
+available and does not type commands or expose terminal output.
+
 Use `cuan account list` to read owned AI account status, routing permissions and cooldown metadata; `cuan account usage ACCOUNT_ID` reads provider capacity evidence. These commands return JSON without credential contents or native profile paths. Capacity evidence does not prove successful runtime execution.
 
 Task execution, task review, and new Project Terminal sessions prefer available models included in a subscription. Ordinary Inbox turns prefer free models. Automatic metered routes require explicit owner permission. For a custom gateway whose model ID lacks a free marker, `cuan account free-model ACCOUNT_ID MODEL_ID` records the active model as free. `cuan account metered ACCOUNT_ID on|off` controls automatic use of the account's metered routes.

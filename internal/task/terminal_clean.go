@@ -26,6 +26,16 @@ var (
 // CleanTerminalStatusLine strips ANSI escape codes, terminal spinners (braille patterns),
 // bullet markers, control characters, and keyboard hints from a terminal line.
 func CleanTerminalStatusLine(line string) string {
+	return cleanTerminalText(line, false)
+}
+
+// CleanTerminalDiagnostic preserves line boundaries in a multi-frame PTY
+// diagnostic so provider messages do not join onto the preceding text.
+func CleanTerminalDiagnostic(text string) string {
+	return cleanTerminalText(text, true)
+}
+
+func cleanTerminalText(line string, preserveLines bool) string {
 	if line == "" {
 		return ""
 	}
@@ -35,6 +45,9 @@ func CleanTerminalStatusLine(line string) string {
 	cleaned = noiseParenRegex.ReplaceAllString(cleaned, "")
 	// 3. Remove carriage returns, backspaces, and non-printable control chars
 	cleaned = strings.Map(func(r rune) rune {
+		if preserveLines && (r == '\n' || r == '\r') {
+			return '\n'
+		}
 		if r == '\r' || r == '\b' || (r < 32 && r != '\t') || r == 127 {
 			return -1
 		}

@@ -16,6 +16,7 @@ func TestIsQuotaRefusalMatchesProviderWordings(t *testing.T) {
 		"429 Too Many Requests",
 		"You have exceeded your token limit",
 		"RESOURCE_EXHAUSTED: Quota exceeded for quota metric",
+		"Selected model is at capacity. Please try a different model.",
 		// Prepaid-balance wording (CommandCode): the TUI answers in one second,
 		// then idles at the prompt until the progress watchdog kills it.
 		"⚠ Insufficient credits for Command Code.",

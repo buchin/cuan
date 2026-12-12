@@ -22,7 +22,7 @@ import "regexp"
 // and every automatic resume relaunches into the same dead brain while the
 // account stays "verified" — production showed three consecutive 7-minute
 // stalls and a lane blocked behind them.
-var quotaRefusalPattern = regexp.MustCompile(`(?i)(reached|hit|exceeded)[^.\n]{0,40}(usage|quota|rate|request|plan|billing|token)[^.\n]{0,20}limit|usage limit reached|quota[_ ](exceeded|reached)|rate[_ ]limit[_ ](exceeded|reached)|too many requests|insufficient[^.\n]{0,24}(credits?|balance|funds)|(credits?|balance)[^.\n]{0,16}(exhausted|depleted)|out of credits|not enough[^.\n]{0,16}(credits?|balance|funds)`)
+var quotaRefusalPattern = regexp.MustCompile(`(?i)(reached|hit|exceeded)[^.\n]{0,40}(usage|quota|rate|request|plan|billing|token)[^.\n]{0,20}limit|usage limit reached|quota[_ ](exceeded|reached)|rate[_ ]limit[_ ](exceeded|reached)|too many requests|\b(?:selected|requested) model is at capacity\b|insufficient[^.\n]{0,24}(credits?|balance|funds)|(credits?|balance)[^.\n]{0,16}(exhausted|depleted)|out of credits|not enough[^.\n]{0,16}(credits?|balance|funds)`)
 
 // IsQuotaRefusal reports whether raw provider output is a capacity refusal
 // (usage limit, quota, rate limit) whose message does not depend on content. It

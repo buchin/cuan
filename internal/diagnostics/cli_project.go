@@ -32,6 +32,7 @@ Usage:
   cuan project deployments PROJECT_ID [--limit N]
   cuan project deployment PROJECT_ID DEPLOY_ID
   cuan project terminal-status PROJECT_ID
+  cuan project terminal-check PROJECT_ID [--expect-output TEXT]
   cuan project settings show PROJECT_ID
   cuan project settings set PROJECT_ID [--deploy-script TEXT] [--auto-deploy true|false] [--deploy-branch TEXT]
   cuan project guidance show PROJECT_ID
@@ -65,6 +66,9 @@ Changes apply to new tasks; existing tasks retain their environment snapshot.`
 	}
 	if args[0] == "terminal-status" {
 		return runProjectTerminalStatusCLI(args[1:], out, errOut)
+	}
+	if args[0] == "terminal-check" {
+		return runProjectTerminalCheckCLI(args[1:], out, errOut)
 	}
 	if args[0] == "settings" {
 		return runProjectSettingsCLI(args[1:], out, errOut)
