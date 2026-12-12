@@ -654,12 +654,16 @@ func (s *Server) executeAgentInboxResponse(ctx context.Context, agentName string
 
 func safeInboxProviderFailure(ctxErr error, raw string) string {
 	lower := strings.ToLower(raw)
-	if ctxErr != nil || strings.Contains(lower, "timeout") {
-		return "Provider timed out. Your message is saved, but the result is unknown. Refresh history. The request will not be rerun automatically."
-	}
-	if strings.Contains(lower, "user location is not supported for the api use") {
-		return "The provider rejected AI execution from this environment because of a location restriction. Google sign-in may still be saved. Your message is saved; signing in again will not resolve this restriction. No automatic retry was started."
-	}
+	// A quota/credit refusal outranks a timeout word sharing the same
+	// diagnostic: providers routinely append "timed out" guidance to a refusal
+	// ("You've hit your usage limit... request timed out"). Checking timeout
+	// first turned that proven refusal into a generic timeout, so the pool
+	// never recorded the route cooldown and relaunched the exhausted brain on
+	// every retry tick. Limit phrases win over generic failure words — the
+	// same precedence Fural's terminal-log classification applies before it
+	// marks the binding cooldown. A bare timeout (no limit phrase anywhere in
+	// the diagnostic) still classifies as a timeout below.
+	//
 	// A credit/billing refusal is a quota failure even when the endpoint never
 	// says "quota" and never returns 429. OpenRouter-compatible routers answer
 	// an unaffordable request with 402 "insufficient credits", and a harness
@@ -678,6 +682,12 @@ func safeInboxProviderFailure(ctxErr error, raw string) string {
 			return "Provider quota is limited. The provider's credit balance is empty, so this account cannot answer until it is topped up. Your message is saved."
 		}
 		return "Provider quota is limited. Your message is saved. Wait for the quota to reset; accounts will not be switched automatically."
+	}
+	if ctxErr != nil || strings.Contains(lower, "timeout") {
+		return "Provider timed out. Your message is saved, but the result is unknown. Refresh history. The request will not be rerun automatically."
+	}
+	if strings.Contains(lower, "user location is not supported for the api use") {
+		return "The provider rejected AI execution from this environment because of a location restriction. Google sign-in may still be saved. Your message is saved; signing in again will not resolve this restriction. No automatic retry was started."
 	}
 	if strings.Contains(lower, "unauthorized") || strings.Contains(lower, "login") || strings.Contains(lower, "401") || strings.Contains(lower, "invalid_grant") {
 		return "Check the provider's sign-in status. Your message is saved. Open the agent's status. The request will not be rerun automatically."

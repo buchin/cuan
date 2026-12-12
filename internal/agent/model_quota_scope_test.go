@@ -211,3 +211,58 @@ func TestAutoRouteQuotaIsAccountEvidenceNotAModelBackoff(t *testing.T) {
 		t.Fatalf("account message must state the real reset, got %q", blocked.Message)
 	}
 }
+
+// A limit observed without a stated reset benches the route for thirty
+// minutes (Fural's usage-limit-exit cooldown), not five: five expired before
+// the review ladder's next tick and the exhausted brain was relaunched every
+// cycle. A later weaker observation must never shorten a proven window.
+func TestRecordProviderModelQuotaDefaultsToThirtyMinutesAndNeverShortens(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	p, err := CreateProviderAccount("owner", "Quota default brain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	homePath, _ := ProviderAccountHome("owner", p.ID)
+	if err := os.MkdirAll(AntigravityConfigDirPath(homePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(AntigravityCredentialsFilePath(homePath), []byte(`{"access_token":"fixture-credential"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.State = "unknown"
+	if err := saveProviderAccount(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = UpdateProviderAccountSettings("owner", p.ID, p.Label, "gemini-test"); err != nil {
+		t.Fatal(err)
+	}
+
+	before := time.Now()
+	if err := RecordProviderModelQuotaWithDuration("owner", p.ID, "gemini-test", 0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetProviderAccount("owner", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if until := got.ModelCooldowns["gemini-test"]; until.Before(before.Add(25*time.Minute)) || until.After(before.Add(35*time.Minute)) {
+		t.Fatalf("unspecified-reset cooldown = %v, want ~30m", time.Until(until))
+	}
+
+	if err := RecordProviderModelQuotaWithDuration("owner", p.ID, "gemini-test", 40*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordProviderModelQuotaWithDuration("owner", p.ID, "gemini-test", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordProviderModelQuota("owner", p.ID, "gemini-test"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = GetProviderAccount("owner", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if until := got.ModelCooldowns["gemini-test"]; time.Until(until) < 39*time.Hour {
+		t.Fatalf("a weaker observation shortened a proven window: remaining=%v", time.Until(until))
+	}
+}

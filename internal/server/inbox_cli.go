@@ -90,6 +90,37 @@ func readOnlyStageTimeoutSentinel(toolFreeReview bool, attachmentsAtEntry int) s
 	return inboxProviderCapacityWait
 }
 
+// inboxReadOnlyAttempt reports whether this turn is read-only by contract, so
+// a failure that produced no output (or only a stage-budget timeout) may be
+// replayed on another permitted brain. A Codex snapshot turn counts: it runs
+// in a read-only sandbox with the shell tool disabled even when it carries
+// delivered images, so image attachments must not strip its replay proof the
+// way they do for a workspace-capable harness. Omitting it left every
+// image-carrying Codex review retrySafe=false, so the pool refused to fail
+// over and relaunched the same limited brain on each review tick.
+func inboxReadOnlyAttempt(directCoordinator, formatRepair, toolFreeReview, codexSnapshotTurn bool) bool {
+	return directCoordinator || formatRepair || toolFreeReview || codexSnapshotTurn
+}
+
+// inboxReadOnlyTimeoutFailure maps a tool-free stage timeout onto the
+// capacity sentinel the failover pool understands. A quota/credit diagnostic
+// deliberately does not map here: it falls through to
+// safeInboxProviderFailure so the pool records the route cooldown and fails
+// over as a proven limit, instead of an anonymous capacity wait that leaves
+// the exhausted route looking healthy for the next tick.
+func inboxReadOnlyTimeoutFailure(readOnlyAttempt, parentAlive, overflow, stageDeadline bool, diagnostic string, toolFreeReview bool, attachmentsAtEntry int) (string, bool) {
+	if !readOnlyAttempt || !parentAlive || overflow {
+		return "", false
+	}
+	if isInboxQuotaDiagnostic(diagnostic) {
+		return "", false
+	}
+	if !stageDeadline && !strings.Contains(strings.ToLower(diagnostic), "timeout") {
+		return "", false
+	}
+	return readOnlyStageTimeoutSentinel(toolFreeReview, attachmentsAtEntry), true
+}
+
 type inboxAnalysisRecoveryKey struct{}
 type inboxCoordinatorDirectKey struct{}
 type inboxProposalDecisionKey struct{}
@@ -243,10 +274,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	// Format repair hands the model a rejected candidate, so the attempt is
 	// read-only even though it arrives under its own context key. The non-native
 	// harness branch needs that fact to know the attempt can be replayed safely.
-	readOnlyAttempt := directCoordinator || formatRepair || toolFreeReview
 	// Codex receives review images as input. A review needs neither a shell
 	// nor the project checkout, even when its snapshot includes images.
 	codexSnapshotTurn := normHarness == agent.HarnessCodex && (snapshotReview || formatRepair || directCoordinator || answerOnly)
+	readOnlyAttempt := inboxReadOnlyAttempt(directCoordinator, formatRepair, toolFreeReview, codexSnapshotTurn)
 
 	// Never pin a retired model id here. An empty model means Auto, and Auto is
 	// what survives a CLI release that drops the id this build knows about.
@@ -1286,16 +1317,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	// signal: nothing was applied, so another permitted brain may answer the
 	// turn. Mutating turns keep the pinned timeout failure below.
 	readOnlyTimeoutFailure := func(diagnostic string) (string, bool) {
-		if !readOnlyAttempt || parentStageContext.Err() != nil || stdout.overflow {
-			return "", false
-		}
-		if ctx.Err() != context.DeadlineExceeded && !strings.Contains(strings.ToLower(diagnostic), "timeout") {
-			return "", false
-		}
-		if step != nil {
+		failure, ok := inboxReadOnlyTimeoutFailure(readOnlyAttempt, parentStageContext.Err() == nil, stdout.overflow, ctx.Err() == context.DeadlineExceeded, diagnostic, toolFreeReview, attachmentsAtEntry)
+		if ok && step != nil {
 			step("provider_wait", "A tool-free stage reached its time budget. Trying other permitted capacity instead of failing this message.")
 		}
-		return readOnlyStageTimeoutSentinel(toolFreeReview, attachmentsAtEntry), true
+		return failure, ok
 	}
 	if runErr != nil {
 		if binary == agent.HarnessCodex {

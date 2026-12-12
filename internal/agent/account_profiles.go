@@ -1476,8 +1476,16 @@ func SetProviderAccountRouting(owner, id string, freeModel *string, allowMetered
 	}
 	return a, nil
 }
+
+// defaultProviderQuotaCooldown benches a route whose limit was observed
+// without a stated reset. Thirty minutes mirrors Fural's usage-limit-exit
+// cooldown: five minutes expired before the review ladder's next tick, so a
+// fast-exiting exhausted brain was relaunched every cycle instead of being
+// skipped until its window plausibly rolled over.
+const defaultProviderQuotaCooldown = 30 * time.Minute
+
 func RecordProviderModelQuota(owner, id, model string) error {
-	return RecordProviderModelQuotaWithDuration(owner, id, model, 5*time.Minute)
+	return RecordProviderModelQuotaWithDuration(owner, id, model, defaultProviderQuotaCooldown)
 }
 
 // A quota reset belongs to the attempted route, not every model on its account.
@@ -1487,7 +1495,7 @@ func RecordProviderModelQuotaWithDuration(owner, id, model string, duration time
 		return errors.New("a supported text model or Auto is required")
 	}
 	if duration <= 0 {
-		duration = 5 * time.Minute
+		duration = defaultProviderQuotaCooldown
 	}
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
@@ -1506,7 +1514,15 @@ func RecordProviderModelQuotaWithDuration(owner, id, model string, duration time
 			delete(a.ModelCooldowns, key)
 		}
 	}
-	a.ModelCooldowns[model] = time.Now().Add(duration)
+	candidate := time.Now().Add(duration)
+	if existing, ok := a.ModelCooldowns[model]; ok && existing.After(candidate) {
+		// A proven limit window is never shortened by a later, weaker
+		// observation — the same extend-only rule RecordProviderRouteStall
+		// and the Auto-route recorder already apply. Without it the shortest
+		// recording won and the exhausted route returned early.
+		return saveProviderAccount(a)
+	}
+	a.ModelCooldowns[model] = candidate
 	return saveProviderAccount(a)
 }
 
@@ -1533,7 +1549,7 @@ func RecordProviderAutoRouteQuotaWithDuration(owner, id string, duration time.Du
 	}
 	now := time.Now().UTC()
 	if duration <= 0 {
-		duration = 5 * time.Minute
+		duration = defaultProviderQuotaCooldown
 	}
 	retry := now.Add(duration)
 	// Only ever extend a live account-level window. A later observation from a

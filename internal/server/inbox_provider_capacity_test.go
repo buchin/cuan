@@ -160,6 +160,90 @@ func TestDirectRecoveryStageTimeoutBecomesCapacitySentinel(t *testing.T) {
 	}
 }
 
+// A limit refusal that shares its diagnostic with a timeout word ("You've hit
+// your usage limit... request timed out") must classify as quota, not as a
+// generic timeout. Production relaunched the same exhausted Codex brain every
+// review tick because the timeout branch won, no cooldown was ever recorded,
+// and the pool reported "non-retryable-class" with routes still available.
+// A bare timeout with no limit phrase anywhere stays a timeout.
+func TestQuotaWordingBeatsTimeoutWordingInProviderFailure(t *testing.T) {
+	for _, raw := range []string{
+		"Error: You've hit your usage limit. Please try again later. (request timed out after 3s)",
+		"429 Too Many Requests: quota exceeded; upstream timeout",
+		"insufficient credits for this request, please top up (timeout waiting for credits)",
+	} {
+		if msg := safeInboxProviderFailure(nil, raw); !isInboxQuotaFailure(msg) {
+			t.Fatalf("limit refusal masked by timeout wording: %q -> %q", raw, msg)
+		}
+	}
+	if msg := safeInboxProviderFailure(nil, "provider timeout: connection timed out"); !strings.HasPrefix(msg, "Provider timed out.") {
+		t.Fatalf("a bare timeout must stay a timeout, got %q", msg)
+	}
+}
+
+// A Codex snapshot turn is read-only by construction (read-only sandbox, shell
+// disabled) even when it carries delivered images, so it must keep its replay
+// proof. Omitting it made every image-carrying Codex review retrySafe=false
+// and the pool skipped failover entirely.
+func TestInboxReadOnlyAttemptIncludesCodexSnapshotTurn(t *testing.T) {
+	if !inboxReadOnlyAttempt(false, false, false, true) {
+		t.Fatal("a Codex snapshot turn must be a read-only attempt")
+	}
+	if inboxReadOnlyAttempt(false, false, false, false) {
+		t.Fatal("a mutating turn must not be a read-only attempt")
+	}
+}
+
+// A quota-classified diagnostic on a tool-free stage must fall through to the
+// quota classification (which records the cooldown in the pool) instead of
+// being anonymised into the capacity sentinel, which records nothing and
+// leaves the exhausted route first in line for the next tick.
+func TestInboxReadOnlyTimeoutFailureClassifiesQuotaBeforeSentinel(t *testing.T) {
+	failure, ok := inboxReadOnlyTimeoutFailure(true, true, false, false, "error: print timeout after 45s", false, 0)
+	if !ok || failure != inboxProviderCapacityWait {
+		t.Fatalf("tool-free timeout = (%q, %t), want the capacity sentinel", failure, ok)
+	}
+	failure, ok = inboxReadOnlyTimeoutFailure(true, true, false, false, "You've hit your usage limit (request timed out)", false, 0)
+	if ok || failure != "" {
+		t.Fatalf("quota diagnostic = (%q, %t), want fall-through to quota classification", failure, ok)
+	}
+	if _, ok := inboxReadOnlyTimeoutFailure(false, true, false, false, "error: print timeout after 45s", false, 0); ok {
+		t.Fatal("a mutating turn timeout must stay pinned, not become a sentinel")
+	}
+	failure, ok = inboxReadOnlyTimeoutFailure(true, true, false, true, "", true, 0)
+	if !ok || failure != inboxReviewProviderWaiting {
+		t.Fatalf("stage-deadline tool-free review = (%q, %t), want the review-waiting sentinel", failure, ok)
+	}
+}
+
+// End to end through the CLI harness: a review whose provider exits fast with
+// a limit phrase plus a timeout word surfaces as the quota failure with
+// retrySafe set, so the pool cools the route down and fails over in the same
+// turn instead of stranding the review on a generic timeout.
+func TestToolFreeReviewQuotaTimeoutSurfacesAsQuotaFailure(t *testing.T) {
+	home, workspace, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	script := "#!/bin/sh\necho \"Error: You've hit your usage limit. Please try again later. (request timed out after 3s)\" >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "commandcode"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	s := &Server{cfg: &config.Config{Environment: "staging"}}
+
+	image := filepath.Join(t.TempDir(), "delivered.png")
+	if err := os.WriteFile(image, []byte("fixture-image"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reviewCtx := context.WithValue(context.Background(), inboxTaskReviewKey{}, true)
+	reviewSafe := false
+	out, failure := s.executeInboxCLIWithSafety(reviewCtx, "Coordinator", "commandcode", "PRIVATE_REVIEW_CONTEXT", home, workspace, nil, &reviewSafe, image)
+	if out != "" || !isInboxQuotaFailure(failure) {
+		t.Fatalf("limit-plus-timeout review = (%q, %q), want the quota failure so the pool cools down and fails over", out, failure)
+	}
+	if !reviewSafe {
+		t.Fatal("a refused review turn must be proven replay-safe for failover")
+	}
+}
+
 // The capacity sentinel is a routing signal. It must never reach the owner as
 // the visible failure text.
 func TestCapacityWaitSentinelIsNeverUserFacing(t *testing.T) {
