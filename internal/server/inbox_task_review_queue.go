@@ -144,27 +144,39 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 		}
 	}
 	if origin == nil || origin.OwnerID == "" || origin.AgentID == "" {
-		ownerID := ""
-		if o, err := s.taskArtifactOwner(ctx, detail); err == nil && o != "" {
-			ownerID = o
-		}
-		if ownerID == "" && len(requests) > 0 {
-			ownerID = requests[0].OwnerID
-		}
-		if ownerID == "" {
-			ownerID = "operator_user"
-		}
-		agentID := detail.AssignedAgent
-		if agentID == "" && len(requests) > 0 {
-			agentID = requests[0].AgentID
-		}
-		if agentID == "" {
-			agentID = db.AgentIDCuan
-		}
-		origin = &db.InboxRequest{
-			OwnerID: ownerID,
-			AgentID: agentID,
-			RoomID:  targetRoomID,
+		if synthetic, ok := s.ownerLaunchedOrigin(ctx, detail); ok && synthetic.RoomID == targetRoomID {
+			// Owner-launched work has no originating Inbox request. Carry
+			// the recorded launch identity as the origin so downstream
+			// recovery gates that bind a typed intent to its source
+			// request (verifier capacity recovery, native release) match
+			// the exact authorization instead of a blank placeholder.
+			if synthetic.AgentID == "" {
+				synthetic.AgentID = detail.AssignedAgent
+			}
+			origin = &synthetic
+		} else {
+			ownerID := ""
+			if o, err := s.taskArtifactOwner(ctx, detail); err == nil && o != "" {
+				ownerID = o
+			}
+			if ownerID == "" && len(requests) > 0 {
+				ownerID = requests[0].OwnerID
+			}
+			if ownerID == "" {
+				ownerID = "operator_user"
+			}
+			agentID := detail.AssignedAgent
+			if agentID == "" && len(requests) > 0 {
+				agentID = requests[0].AgentID
+			}
+			if agentID == "" {
+				agentID = db.AgentIDCuan
+			}
+			origin = &db.InboxRequest{
+				OwnerID: ownerID,
+				AgentID: agentID,
+				RoomID:  targetRoomID,
+			}
 		}
 	}
 	gate = "account_outcome_inspection"

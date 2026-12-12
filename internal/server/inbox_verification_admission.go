@@ -249,6 +249,13 @@ func (s *Server) verificationOriginRequest(ctx context.Context, d *task.TaskDeta
 	if d == nil {
 		return db.InboxRequest{}, false
 	}
+	if d.SourceMessageID == "" {
+		// Owner-launched work has no originating Inbox request; its recorded
+		// launch is the original authorization. The candidate check below
+		// (saved assessment owned by the same owner) still binds the sweep
+		// to this exact lineage before anything is scheduled.
+		return s.ownerLaunchedOrigin(ctx, d)
+	}
 	for _, candidate := range requests {
 		if candidate.MessageID != d.SourceMessageID || candidate.OwnerID == "" || candidate.RoomID != d.SourceRoomID {
 			continue

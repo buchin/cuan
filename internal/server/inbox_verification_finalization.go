@@ -66,6 +66,15 @@ func (s *Server) startVerificationFinalization(ctx context.Context, q db.InboxRe
 			break
 		}
 	}
+	if !authorized && d.SourceMessageID == "" {
+		// Owner-launched work binds its verifier to the recorded launch,
+		// not to an Inbox request that never existed. The same launch
+		// provenance that admitted the verifier authorizes finalizing its
+		// saved outputs; nothing here widens the source or scope.
+		if provenance := s.ownerLaunchedProvenance(ctx, d, db.InboxRequest{OwnerID: q.OwnerID}); provenance != nil && provenance.SourceRequestID == proof.SourceRequestID {
+			authorized = true
+		}
+	}
 	if !authorized {
 		return "", false
 	}

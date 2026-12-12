@@ -104,11 +104,24 @@ func (s *Server) verificationAdmission(ctx context.Context, q db.InboxRequest, d
 		return nil, nil, nil, "The source verification authorization could not be read."
 	}
 	var origin *db.InboxRequest
-	for i := range requests {
-		candidate := &requests[i]
-		if candidate.MessageID == d.SourceMessageID && candidate.OwnerID == q.OwnerID && s.reviewSnapshotRecoveryAuthorized(ctx, d, *candidate) {
-			origin = candidate
-			break
+	if d.SourceMessageID == "" {
+		// Owner-launched work (scheduled routine, direct owner run) has no
+		// originating Inbox message to match. Its recorded launch is the
+		// authorization lineage: the same durable launch the interruption
+		// recovery already trusts, bound here to the reviewing request's
+		// owner. Demanding a message match made every such task permanently
+		// inadmissible to verification even though its source, assessment
+		// and launch provenance all agreed.
+		if provenance := s.ownerLaunchedProvenance(ctx, d, q); provenance != nil && provenance.SourceRequestID != "" {
+			origin = &db.InboxRequest{RequestID: provenance.SourceRequestID, OwnerID: provenance.OwnerID, RoomID: provenance.RoomID, AgentID: provenance.AgentID}
+		}
+	} else {
+		for i := range requests {
+			candidate := &requests[i]
+			if candidate.MessageID == d.SourceMessageID && candidate.OwnerID == q.OwnerID && s.reviewSnapshotRecoveryAuthorized(ctx, d, *candidate) {
+				origin = candidate
+				break
+			}
 		}
 	}
 	if origin == nil {
