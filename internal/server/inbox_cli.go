@@ -671,7 +671,13 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			}
 		}
 	}
-	path, err := exec.LookPath(binary)
+	var path string
+	var err error
+	if binary == agent.HarnessCodex {
+		path = agent.ResolveHarnessExecutable(binary)
+	} else {
+		path, err = exec.LookPath(binary)
+	}
 	if err != nil {
 		if binary == "agy" {
 			for _, candidate := range []string{
@@ -716,18 +722,6 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				"/home/dev/.local/bin/claude",
 				"/home/ubuntu/.local/bin/claude",
 				"/usr/local/bin/claude",
-			} {
-				if _, e := os.Stat(candidate); e == nil {
-					path = candidate
-					err = nil
-					break
-				}
-			}
-		} else if binary == "codex" {
-			for _, candidate := range []string{
-				"/home/dev/.local/bin/codex",
-				"/home/ubuntu/.local/bin/codex",
-				"/usr/local/bin/codex",
 			} {
 				if _, e := os.Stat(candidate); e == nil {
 					path = candidate

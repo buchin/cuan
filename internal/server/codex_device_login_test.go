@@ -24,7 +24,8 @@ func TestCodexDeviceLoginRequiresBrowserAuthorizationAndIsolatesCredentials(t *t
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+"/usr/bin:/bin")
+	// The managed CLI directory is not on the chat worker's PATH.
+	t.Setenv("PATH", "/usr/bin:/bin")
 	confirmed := filepath.Join(fixtureRoot, "browser-approved")
 	auth := `{"auth_mode":"chatgpt","tokens":{"access_token":"private-fixture-access","refresh_token":"private-fixture-refresh"}}`
 	script := `#!/bin/sh
