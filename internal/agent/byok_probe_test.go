@@ -64,12 +64,12 @@ func TestListProviderAccountsHidesLegacyEndpointBrain(t *testing.T) {
 	}
 }
 
-// Installing must never fake a binary. The old bootstrap script was rejected by
-// its own verification, so the install failed after writing a stand-in.
+// Harnesses without an official installer must fail before writing a binary.
+// Managed Codex installation has its own checksum and launch verification test.
 func TestInstallBinaryNeverWritesStandInScript(t *testing.T) {
 	dir := t.TempDir()
 	mgr := NewBinaryManager(dir)
-	for _, harness := range []string{HarnessClaude, HarnessCodex, HarnessGrok} {
+	for _, harness := range []string{HarnessClaude, HarnessGrok} {
 		_, err := mgr.InstallBinary(context.Background(), harness)
 		if err == nil {
 			t.Fatalf("%s reported a successful install without a real CLI", harness)
