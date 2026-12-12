@@ -35,6 +35,7 @@ type ProviderAccount struct {
 	Label              string               `json:"label"`
 	Email              string               `json:"email,omitempty"`
 	Provider           string               `json:"provider"`
+	AuthMode           string               `json:"auth_mode,omitempty"`
 	// BaseURL is the API-key brain's own endpoint. It lives on the account, not
 	// on the per-provider config, so two brains of the same provider can point at
 	// two different gateways instead of overwriting each other.
@@ -73,6 +74,10 @@ func accountDirectory(id string) (string, error) {
 }
 
 func CreateProviderAccount(owner, label string) (*ProviderAccount, error) {
+	return createProviderAccount(owner, label, HarnessAGY, nil)
+}
+
+func createProviderAccount(owner, label, provider string, initialize func(*ProviderAccount, string) error) (*ProviderAccount, error) {
 	label = strings.TrimSpace(label)
 	if owner == "" || label == "" || len(label) > 100 || strings.ContainsAny(label, "\r\n") {
 		return nil, errors.New("Enter an account name of up to 100 characters")
@@ -83,7 +88,7 @@ func CreateProviderAccount(owner, label string) (*ProviderAccount, error) {
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
 	}
-	a := &ProviderAccount{ID: "acct_" + hex.EncodeToString(nonce[:]), OwnerID: owner, Label: label, Provider: "agy", State: "login_required", CreatedAt: time.Now().UTC()}
+	a := &ProviderAccount{ID: "acct_" + hex.EncodeToString(nonce[:]), OwnerID: owner, Label: label, Provider: provider, State: "login_required", CreatedAt: time.Now().UTC()}
 	dir, _ := accountDirectory(a.ID)
 	if err := os.MkdirAll(filepath.Join(dir, "home"), 0700); err != nil {
 		return nil, err
@@ -91,7 +96,14 @@ func CreateProviderAccount(owner, label string) (*ProviderAccount, error) {
 	if err := os.Chmod(accountRoot(), 0700); err != nil {
 		return nil, err
 	}
+	if initialize != nil {
+		if err := initialize(a, dir); err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, err
+		}
+	}
 	if err := saveProviderAccount(a); err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	return a, nil
@@ -746,9 +758,13 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 	} else if a.Provider == HarnessCodex || a.Provider == ProviderOpenAI {
 		key, _, err := a.CodexAPIConnection()
 		a.CredentialsPresent = err == nil && key != ""
+		if a.IsCodexSubscription() {
+			info, err := os.Stat(filepath.Join(dir, codexSubscriptionFile))
+			a.CredentialsPresent = err == nil && info.Mode().IsRegular() && info.Size() > 0
+		}
 		if !a.CredentialsPresent {
 			a.State = "login_required"
-			a.Message = "Enter an API key for this Codex brain."
+			a.Message = "Connect this Codex brain in AI Brain settings."
 			a.VerifiedAt = nil
 		}
 	} else {
@@ -1100,6 +1116,10 @@ func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAcco
 	if err != nil {
 		return nil, err
 	}
+	if a.IsCodexSubscription() {
+		return verifyCodexAccount(ctx, owner, a, home)
+	}
+
 	if strings.EqualFold(a.Provider, ProviderCommandCode) {
 		// A CommandCode brain verifies against its own HOME: the CLI sign-in and
 		// the model catalog both come from there, so the Google profile probe

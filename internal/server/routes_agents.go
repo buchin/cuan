@@ -91,6 +91,10 @@ func (s *Server) registerAgentV1Routes(r chi.Router) {
 	r.Route("/agents", func(ar chi.Router) {
 		ar.Get("/", s.handleListAgents)
 		ar.Post("/", s.handleCreateAgent)
+		ar.Get("/codex/device", s.handleCodexDeviceLogin)
+		ar.Post("/codex/device", s.handleCodexDeviceLogin)
+		ar.Get("/codex/device/{loginID}", s.handleCodexDeviceLogin)
+		ar.Post("/codex/device/{loginID}/cancel", s.handleCodexDeviceLogin)
 		ar.Get("/auth-status", s.handleGetHarnessAuthStatus)
 		ar.Post("/auth-init", s.handleInitHarnessAuth)
 		ar.Post("/auth-code", s.handleSubmitHarnessAuthCode)

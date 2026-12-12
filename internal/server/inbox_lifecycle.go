@@ -107,6 +107,7 @@ func (s *Server) StartInboxDispatcher(ctx context.Context) {
 			case <-ctx.Done():
 				s.inboxStopping.Store(true)
 				s.cancelGitHubDeviceOwner("")
+				s.cancelCodexDeviceJobs()
 				s.inboxCancels.Range(func(_, v any) bool { v.(context.CancelFunc)(); return true })
 				return
 			case <-tick.C:

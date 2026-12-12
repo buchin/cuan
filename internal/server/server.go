@@ -117,6 +117,8 @@ type Server struct {
 	secretVault                   sync.Map
 	githubDeviceMu                sync.Mutex
 	githubDeviceJobs              map[string]*githubDeviceLogin
+	codexDeviceMu                 sync.Mutex
+	codexDeviceJobs               map[string]*codexDeviceJob
 	roomEventBroker               *RoomEventBroker
 	systemNoticesMu               sync.Mutex
 	systemNotices                 map[string][]SystemNoticeEvent

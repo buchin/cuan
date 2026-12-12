@@ -19,6 +19,7 @@ import { agentsApi } from '../../api/agents'
 import { FormField, Input } from '../../components/ui/forms'
 import { BrandLogo } from '../../components/ui/BrandLogo'
 import { SlideDrawer } from '../../components/layout/SlideDrawer'
+import { CodexSubscriptionConnect } from './CodexSubscriptionConnect'
 
 interface AddBrainModalProps {
   open: boolean
@@ -258,9 +259,9 @@ export function AddBrainModal({
     setCliAuthUrl('')
 
     // Default to BYOK for OpenCode
-    if (activeProvider.harness === 'opencode' || activeProvider.harness === 'codex') {
+    if (activeProvider.harness === 'opencode') {
       setAuthMethod('byok')
-    } else if (!supportsByok) {
+    } else if (!supportsByok || activeProvider.harness === 'codex') {
       // A leftover BYOK selection must not survive into a provider that has no
       // key route, or the user lands on a form they can never submit.
       setAuthMethod('subscription')
@@ -682,7 +683,7 @@ export function AddBrainModal({
         </section>
 
         {/* 2. Metode Koneksi — only a real choice when a second method exists */}
-        {supportsByok && !isCodex && (
+        {supportsByok && (
         <section className="space-y-2">
           <label className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
             {t('2. Metode Koneksi')}
@@ -703,13 +704,13 @@ export function AddBrainModal({
             >
               <Sparkles className="h-3.5 w-3.5 text-amber-500 shrink-0" />
               <span>
-                {activeProvider.harness === 'google'
+                {isCodex ? t('Langganan ChatGPT') : activeProvider.harness === 'google'
                   ? t('Akun Google Resmi')
                   : t('Langganan Resmi')}
               </span>
-              <Badge variant="success" size="sm">
+              {!isCodex && <Badge variant="success" size="sm">
                 {t('Hemat')}
-              </Badge>
+              </Badge>}
             </button>
             {supportsByok && (
             <button
@@ -734,7 +735,9 @@ export function AddBrainModal({
         )}
 
         {/* 3. Autentikasi & Model Selection */}
-        {authMethod === 'subscription' && !isCodex ? (
+        {isCodex && authMethod === 'subscription' ? (
+          <CodexSubscriptionConnect onConnected={() => { onBrainAdded(); onClose() }} />
+        ) : authMethod === 'subscription' ? (
           /* --- Flow A: Subscription / Official CLI Login --- */
           <div className="space-y-4 pt-1">
             <label className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase block">

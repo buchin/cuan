@@ -178,6 +178,12 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 		return errors.New("the selected project terminal harness is unavailable")
 	}
 
+	env, closeCodex, err := leaseProjectCodexProfile(env)
+	if err != nil {
+		return fmt.Errorf("open project Codex profile: %w", err)
+	}
+	defer closeCodex()
+
 	cols := payload.Cols
 	if cols == 0 {
 		cols = 80

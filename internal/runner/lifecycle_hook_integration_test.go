@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/diagnostics"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/taskcli"
 )
@@ -20,6 +21,9 @@ import (
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "task" {
 		os.Exit(taskcli.Run(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) == 2 && os.Args[1] == "mcp" {
+		os.Exit(diagnostics.RunBoundTaskMCP(os.Stdin, os.Stdout, os.Stderr))
 	}
 	// Without this the suite writes into the live worker registry. NewRunner and
 	// config.Load both fall back to /tmp/cuan-workers when no registry directory

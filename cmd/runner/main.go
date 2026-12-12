@@ -13,6 +13,7 @@ import (
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/diagnostics"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/taskcli"
 	"github.com/buchin/cuan/internal/terminal"
@@ -21,6 +22,9 @@ import (
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "task" {
 		os.Exit(taskcli.Run(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) == 2 && os.Args[1] == "mcp" {
+		os.Exit(diagnostics.RunBoundTaskMCP(os.Stdin, os.Stdout, os.Stderr))
 	}
 	// Detached project terminal worker execution (Survives deploy via SocketBridge)
 	if len(os.Args) > 1 && os.Args[1] == "worker-project" {

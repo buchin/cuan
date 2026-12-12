@@ -863,10 +863,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	// this the CLI starts on its built-in defaults (OpenCode answered as a
 	// different model entirely), which is a silent misconfiguration.
 	if binary == agent.HarnessCodex {
-		codexHome, err := agent.PrepareCodexHome(home)
+		codexHome, closeCodex, err := agent.OpenCodexRunHome(home)
 		if err != nil {
 			return "", "Could not prepare the selected Codex account. Your message is saved."
 		}
+		defer closeCodex()
 		profileEnv = upsertEnvVar(profileEnv, "CODEX_HOME", codexHome)
 		profileEnv = upsertEnvVar(profileEnv, "SSH_AUTH_SOCK", "")
 		profileEnv = upsertEnvVar(profileEnv, "GIT_SSH_COMMAND", "")

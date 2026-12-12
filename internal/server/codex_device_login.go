@@ -1,0 +1,153 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/db"
+	"github.com/go-chi/chi/v5"
+)
+
+type codexDeviceStatus struct {
+	ID              string    `json:"id"`
+	State           string    `json:"state"`
+	UserCode        string    `json:"user_code,omitempty"`
+	VerificationURL string    `json:"verification_url,omitempty"`
+	AccountID       string    `json:"account_id,omitempty"`
+	ExpiresAt       time.Time `json:"expires_at"`
+	Error           string    `json:"error,omitempty"`
+}
+
+type codexDeviceJob struct {
+	mu     sync.Mutex
+	status codexDeviceStatus
+	cancel context.CancelFunc
+}
+
+func codexDevicePending(state string) bool {
+	return state == "starting" || state == "awaiting_authorization"
+}
+
+func (s *Server) handleCodexDeviceLogin(w http.ResponseWriter, r *http.Request) {
+	owner := s.accountOwner(w, r)
+	if owner == "" {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	s.codexDeviceMu.Lock()
+	job := s.codexDeviceJobs[owner]
+	if r.Method == http.MethodPost && chi.URLParam(r, "loginID") == "" {
+		now := time.Now()
+		for id, candidate := range s.codexDeviceJobs {
+			candidate.mu.Lock()
+			expired := now.After(candidate.status.ExpiresAt.Add(5 * time.Minute))
+			candidate.mu.Unlock()
+			if expired {
+				delete(s.codexDeviceJobs, id)
+			}
+		}
+		if job != nil {
+			job.mu.Lock()
+			if codexDevicePending(job.status.State) {
+				status := job.status
+				job.mu.Unlock()
+				s.codexDeviceMu.Unlock()
+				respondJSON(w, http.StatusOK, status)
+				return
+			}
+			job.mu.Unlock()
+		}
+		if len(s.codexDeviceJobs) >= 100 && job == nil {
+			s.codexDeviceMu.Unlock()
+			respondJSONError(w, 429, "Too many Codex sign-ins. Try again later.")
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		status := codexDeviceStatus{ID: db.GenerateUUID(), State: "starting", ExpiresAt: now.Add(15 * time.Minute)}
+		job = &codexDeviceJob{status: status, cancel: cancel}
+		if s.codexDeviceJobs == nil {
+			s.codexDeviceJobs = make(map[string]*codexDeviceJob)
+		}
+		s.codexDeviceJobs[owner] = job
+		s.codexDeviceMu.Unlock()
+		go runCodexDeviceJob(ctx, owner, job)
+		respondJSON(w, http.StatusOK, status)
+		return
+	}
+	s.codexDeviceMu.Unlock()
+	if job == nil {
+		respondJSONError(w, http.StatusNotFound, "Start a Codex sign-in from Settings.")
+		return
+	}
+	job.mu.Lock()
+	defer job.mu.Unlock()
+	if id := chi.URLParam(r, "loginID"); id != "" && job.status.ID != id {
+		respondJSONError(w, http.StatusNotFound, "This sign-in is no longer active.")
+		return
+	}
+	if r.Method == http.MethodPost && codexDevicePending(job.status.State) {
+		job.status.State = "cancelled"
+		job.status.UserCode = ""
+		job.cancel()
+	}
+	respondJSON(w, http.StatusOK, job.status)
+}
+
+func runCodexDeviceJob(ctx context.Context, owner string, job *codexDeviceJob) {
+	defer job.cancel()
+	err := agent.RunCodexDeviceLogin(ctx, func(code string) {
+		job.mu.Lock()
+		defer job.mu.Unlock()
+		if ctx.Err() == nil && codexDevicePending(job.status.State) {
+			job.status.UserCode = code
+			job.status.VerificationURL = agent.CodexDeviceVerificationURL
+			job.status.State = "awaiting_authorization"
+		}
+	}, func(auth []byte) error {
+		job.mu.Lock()
+		defer job.mu.Unlock()
+		if ctx.Err() != nil || !codexDevicePending(job.status.State) {
+			return context.Canceled
+		}
+		account, err := agent.SaveCodexSubscription(owner, auth)
+		if err != nil {
+			return errors.New("Could not protect the Codex sign-in. Try again.")
+		}
+		job.status.State = "connected"
+		job.status.AccountID = account.ID
+		job.status.UserCode = ""
+		return nil
+	})
+	if err != nil {
+		job.mu.Lock()
+		defer job.mu.Unlock()
+		if !codexDevicePending(job.status.State) {
+			return
+		}
+		job.status.State = "failed"
+		job.status.Error = err.Error()
+		job.status.UserCode = ""
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			job.status.State = "expired"
+			job.status.Error = "Codex sign-in expired. Start again."
+		}
+	}
+}
+
+func (s *Server) cancelCodexDeviceJobs() {
+	s.codexDeviceMu.Lock()
+	defer s.codexDeviceMu.Unlock()
+	for _, job := range s.codexDeviceJobs {
+		job.mu.Lock()
+		if codexDevicePending(job.status.State) {
+			job.status.State = "cancelled"
+			job.status.UserCode = ""
+			job.cancel()
+		}
+		job.mu.Unlock()
+	}
+}

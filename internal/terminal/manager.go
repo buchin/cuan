@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -349,6 +350,27 @@ func codexProjectTerminalEnv(env []string) map[string]string {
 	return delegated
 }
 
+// leaseProjectCodexProfile retains the native authorization cache for the
+// lifetime of the PTY, including while no browser is attached.
+func leaseProjectCodexProfile(env []string) ([]string, func(), error) {
+	selectedCodex := slices.Contains(env, "CUAN_AGENT_HARNESS=codex") || slices.Contains(env, "CUAN_AGENT_HARNESS=openai")
+	if !selectedCodex {
+		return env, func() {}, nil
+	}
+	for i, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok && key == "CODEX_HOME" {
+			home, release, err := agent.OpenCodexRunHome(filepath.Dir(value))
+			if err != nil {
+				return nil, nil, err
+			}
+			env[i] = "CODEX_HOME=" + home
+			return env, release, nil
+		}
+	}
+	return env, func() {}, nil
+}
+
 // ResolveProjectTerminalExecutable determines the executable path, arguments, and environment
 // for launching an interactive agent CLI (agy, commandcode, claude) or shell in the project terminal.
 func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []string) (string, []string, []string) {
@@ -595,6 +617,11 @@ func (m *Manager) GetOrCreateProjectSession(ctx context.Context, projectID, work
 		return nil, errors.New("the selected project terminal harness is unavailable")
 	}
 
+	updatedEnv, closeCodex, err := leaseProjectCodexProfile(updatedEnv)
+	if err != nil {
+		return nil, fmt.Errorf("open project Codex profile: %w", err)
+	}
+
 	sessionID := generateSessionID()
 	ptyCfg := PTYConfig{
 		TaskID:       key,
@@ -615,8 +642,11 @@ func (m *Manager) GetOrCreateProjectSession(ctx context.Context, projectID, work
 	}
 	proc, err := SpawnPTY(spawnCtx, ptyCfg)
 	if err != nil {
+		closeCodex()
 		return nil, fmt.Errorf("spawn project terminal pty for project %s: %w", projectID, err)
 	}
+
+	go func() { <-proc.Done(); closeCodex() }()
 
 	sess := NewSession(sessionID, key, proc, ModeInteractive)
 	sess.SetPersistent(true)

@@ -1585,7 +1585,7 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 				continue
 			}
 			key, _, err := account.CodexAPIConnection()
-			if err == nil && key != "" {
+			if (err == nil && key != "") || (account.IsCodexSubscription() && account.CredentialsPresent) {
 				configured = true
 				ready = ready || account.State == "verified"
 			}

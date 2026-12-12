@@ -5,11 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
 	"github.com/buchin/cuan/internal/taskcli"
 )
+
+// RunBoundTaskMCP serves the regular MCP protocol within a claimed task.
+// The runner never uses this entry point to fall back to an Owner session.
+func RunBoundTaskMCP(in io.Reader, out io.Writer, errOut io.Writer) int {
+	if !boundTaskSession() {
+		fmt.Fprintln(errOut, "This MCP server requires a bound task capability.")
+		return 1
+	}
+	return RunMCP(in, out, errOut)
+}
 
 var taskSessionMCPTools = []mcpToolDefinition{
 	{Name: "prepare_current_task_report", Description: "Read the bound current task and prepare review JSON with unchanged original acceptance IDs/text/order and empty evidence. This does not submit a report or accept work. Fill factual observations and leave unmet criteria false before report_current_task. No task IDs or Owner credentials are accepted.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},

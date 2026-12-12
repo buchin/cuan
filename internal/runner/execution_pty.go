@@ -428,6 +428,12 @@ func (r *Runner) executeHarnessInPTY(
 	}
 	delegatedEnv := project.ParseEnvironment(claim.Environment)
 	if harness.Codex {
+		codexHome, closeCodex, err := agent.OpenCodexRunHome(env["HOME"])
+		if err != nil {
+			return nil, fmt.Errorf("open task Codex profile: %w", err)
+		}
+		defer closeCodex()
+		env["CODEX_HOME"] = codexHome
 		for _, key := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CUSTOM_API_KEY", "CUAN_AUTH_TOKEN", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND"} {
 			delete(delegatedEnv, key)
 		}
@@ -438,14 +444,30 @@ func (r *Runner) executeHarnessInPTY(
 			delegatedEnv["OPENAI_API_KEY"] = key
 		}
 		taskMCPEnv := extractTaskMCPEnv(env)
-		if len(taskMCPEnv) > 0 {
+		hasTaskCapability := taskMCPEnv["CUAN_TASK_CAPABILITY_FILE"] != "" || taskMCPEnv["CUAN_TASK_CAPABILITY_JSON"] != ""
+		if hasTaskCapability {
 			keys := make([]string, 0, len(taskMCPEnv))
 			for key := range taskMCPEnv {
 				if key != "CUAN_AUTH_TOKEN" {
 					keys = append(keys, key)
 				}
 			}
-			ptyArgs = append(ptyArgs, agent.CodexMCPArgs(agent.ResolveCuanMCPBinary(), []string{"mcp"}, keys)...)
+			// Prefer the worker binary that owns this attempt. A separate cuan
+			// installation on PATH may expose a stale reporting contract.
+			binary := taskMCPEnv["CUAN_TASK_EXECUTABLE"]
+			if binary == "" {
+				binary = agent.ResolveCuanMCPBinary()
+			}
+			ptyArgs = append(ptyArgs, agent.CodexMCPArgs(binary, []string{"mcp"}, keys)...)
+			// These tools already enforce the claimed attempt's capability.
+			// Codex must not ask for another consent to record its report.
+			boundTools := []string{"get_current_task", "prepare_current_task_report", "report_current_task"}
+			if !claim.PublicationLimits.DenyPush && !claim.PublicationLimits.ReadOnlyRepository {
+				boundTools = append(boundTools, "push_current_task")
+			}
+			for _, tool := range boundTools {
+				ptyArgs = append(ptyArgs, "-c", "mcp_servers.cuan-inspect.tools."+tool+`.approval_mode="approve"`)
+			}
 			if report := taskMCPEnv["CUAN_TASK_REPORT_FILE"]; filepath.IsAbs(report) {
 				ptyArgs = append(ptyArgs, "--add-dir", filepath.Dir(report))
 			}
@@ -460,7 +482,7 @@ func (r *Runner) executeHarnessInPTY(
 				prompt = "Read and follow the full approved task instructions in " + path
 			}
 			initialPrompt := prompt
-			if len(taskMCPEnv) > 0 {
+			if hasTaskCapability {
 				initialPrompt = "Use the bound Cuan MCP tools get_current_task, report_current_task and push_current_task for task operations. They use the same authorization and reporting contract as the Cuan CLI.\n\n" + initialPrompt
 			}
 			ptyArgs = append(ptyArgs, "--", initialPrompt)
