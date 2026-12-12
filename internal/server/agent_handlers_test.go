@@ -636,15 +636,15 @@ func TestServer_HarnessAuthEndpoints(t *testing.T) {
 		t.Errorf("unexpected status response: %v", statusResp)
 	}
 
-	// 2. POST /api/v1/agents/auth-init (non-agy harness)
+	// 2. Codex uses an API key and must not generate a fake login session.
 	initBody, _ := json.Marshal(map[string]string{"harness": "codex"})
 	req = httptest.NewRequest(http.MethodPost, "/api/v1/agents/auth-init", bytes.NewReader(initBody))
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	w = httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK on auth-init, got %d", w.Code)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on unsupported Codex browser sign-in, got %d", w.Code)
 	}
 
 	// 3. POST /api/v1/agents/auth-code (validation error on empty code)

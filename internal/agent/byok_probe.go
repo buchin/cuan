@@ -66,6 +66,11 @@ func ProbeBYOKBrain(ctx context.Context, account *ProviderAccount, refresh bool)
 		model = strings.TrimSpace(DefaultAIProviderStore().GetConfig(strings.ToLower(strings.TrimSpace(account.Provider))).DefaultModel)
 	}
 
+	isCodex := account.Provider == HarnessCodex || account.Provider == ProviderOpenAI
+	if isCodex {
+		key, baseURL, _ = account.CodexAPIConnection()
+		model = account.ExecutionModelID()
+	}
 	cacheKey := account.OwnerID + ":" + account.ID + ":" + model
 	if !refresh {
 		byokProbeCache.Lock()
@@ -76,7 +81,12 @@ func ProbeBYOKBrain(ctx context.Context, account *ProviderAccount, refresh bool)
 		}
 	}
 
-	result := runBYOKProbe(ctx, baseURL, key, model)
+	var result BYOKProbeResult
+	if isCodex {
+		result = ProbeCodexConnection(ctx, key, baseURL, model)
+	} else {
+		result = runBYOKProbe(ctx, baseURL, key, model)
+	}
 	result.CheckedAt = time.Now().UTC()
 	byokProbeCache.Lock()
 	byokProbeCache.entries[cacheKey] = struct {

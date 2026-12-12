@@ -108,8 +108,9 @@ func EnsureCodexCustomConfig(homeDir, apiKey, baseURL, model string, contextWind
 		return err
 	}
 
-	if model == "" {
-		model = "gpt-4o"
+	modelSetting := ""
+	if len(CodexModelArgs(model)) > 0 {
+		modelSetting = "model = " + strconv.Quote(strings.TrimSpace(model)) + "\n"
 	}
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
@@ -119,8 +120,7 @@ func EnsureCodexCustomConfig(homeDir, apiKey, baseURL, model string, contextWind
 	}
 
 	configPath := filepath.Join(codexDir, "config.toml")
-	tomlContent := fmt.Sprintf(`model = %s
-model_provider = "custom_api"
+	tomlContent := fmt.Sprintf(`%smodel_provider = "custom_api"
 model_context_window = %d
 
 [model_providers.custom_api]
@@ -129,7 +129,7 @@ base_url = %s
 env_key = "CUSTOM_API_KEY"
 requires_openai_auth = false
 wire_api = "responses"
-`, strconv.Quote(model), contextWindow, strconv.Quote(baseURL))
+`, modelSetting, contextWindow, strconv.Quote(baseURL))
 
 	return os.WriteFile(configPath, []byte(tomlContent), 0644)
 }
