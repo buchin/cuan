@@ -428,6 +428,7 @@ func (r *Runner) executeHarnessInPTY(
 	}
 	delegatedEnv := project.ParseEnvironment(claim.Environment)
 	if harness.Codex {
+		ptyArgs = append(ptyArgs, agent.CodexWorkspaceTrustArgs(workingDir)...)
 		codexHome, closeCodex, err := agent.OpenCodexRunHome(env["HOME"])
 		if err != nil {
 			return nil, fmt.Errorf("open task Codex profile: %w", err)

@@ -490,6 +490,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 			return "", nil, env
 		}
 		args := append(agent.CodexInteractiveArgs(), agent.CodexModelArgs(envModel)...)
+		args = append(args, agent.CodexWorkspaceTrustArgs(workDirForArgs(workDir))...)
 		mcpEnv := extractCuanMCPEnv(filtered)
 		if len(mcpEnv) > 0 {
 			keys := make([]string, 0, len(mcpEnv))
@@ -1103,7 +1104,10 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 		}
 	case "codex":
 		executable = agent.ResolveHarnessExecutable(agent.HarnessCodex)
-		ptyArgs = []string{"--full-auto", cfg.Prompt}
+		ptyArgs = []string{"--sandbox", "workspace-write", "--ask-for-approval", "never"}
+		ptyArgs = append(ptyArgs, agent.CodexInteractiveArgs()...)
+		ptyArgs = append(ptyArgs, agent.CodexModelArgs(cfg.Model)...)
+		ptyArgs = append(ptyArgs, agent.CodexWorkspaceTrustArgs(workDir)...)
 	case "opencode":
 		// OpenCode v2 runs one message with `opencode run <message>` from the
 		// workspace, and rejects --add-dir/--model. A chat turn is a message, not
@@ -1167,6 +1171,9 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 				ptyArgs = append(ptyArgs, "--image", file)
 			}
 		}
+	}
+	if commandLabel == "codex" && cfg.Prompt != "" {
+		ptyArgs = append(ptyArgs, "--", cfg.Prompt)
 	}
 	if err != nil || executable == "" {
 		return nil, fmt.Errorf("task harness %s is not installed", commandLabel)

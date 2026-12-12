@@ -20,6 +20,9 @@ func TestNativeCodexProjectTerminalReattachesAndContinues(t *testing.T) {
 		t.Skip("native Codex CLI is not installed")
 	}
 	profileHome, workspace := t.TempDir(), t.TempDir()
+	if out, err := exec.Command("git", "-C", workspace, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("create a fresh repository: %v %s", err, out)
+	}
 	requests := make(chan []byte, 8)
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/responses" {

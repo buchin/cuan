@@ -164,6 +164,9 @@ clear the model field to use the CLI's default.
 
 Cuan routes the saved account automatically. Inbox replies and assessments use
 Codex in read-only mode. Approved work runs in an interactive task terminal and
-uses the existing Cuan reporting and verification gates. Project Terminal keeps
-the same live session when the browser reconnects. Disconnect a Codex brain from
-its settings to remove it from routing.
+uses the existing Cuan reporting and verification gates. Tasks can edit the
+workspace without pausing for per-command approval. An ordinary Git workspace
+gets a trust decision for the current launch. Workspaces with repository Codex
+configuration still use Codex's consent prompt. Project Terminal keeps the
+same live session when the browser reconnects. Disconnect a Codex brain from its
+settings to remove it from routing.

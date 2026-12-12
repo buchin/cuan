@@ -24,6 +24,9 @@ func TestNativeCodexReportsThroughBoundRunnerMCP(t *testing.T) {
 		t.Skip("native Codex CLI is not installed")
 	}
 	profile, workspace := t.TempDir(), t.TempDir()
+	if out, err := exec.Command("git", "-C", workspace, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("create a fresh repository: %v %s", err, out)
+	}
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "cuan"), []byte("#!/bin/sh\nexit 33\n"), 0700); err != nil {
 		t.Fatal(err)

@@ -1,11 +1,14 @@
 package agent
 
 import (
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // CodexModelArgs keeps Auto on the provider's default model.
@@ -55,6 +58,41 @@ func CodexFileAuthArgs() []string {
 // from being coalesced into an unsubmitted multiline paste by the Codex TUI.
 func CodexInteractiveArgs() []string {
 	return append(CodexFileAuthArgs(), "-c", "tui.disable_paste_burst=true")
+}
+
+// CodexWorkspaceTrustArgs scopes trust to this launch of a Cuan workspace.
+// Leave consent to the user when trust also activates repository-controlled
+// configuration. In particular, linked worktrees can load the main checkout.
+func CodexWorkspaceTrustArgs(workspace string) []string {
+	if !filepath.IsAbs(workspace) {
+		return nil
+	}
+	workspace, err := filepath.EvalSymlinks(workspace)
+	if err != nil || workspace == string(filepath.Separator) {
+		return nil
+	}
+	for dir := workspace; ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".codex")); !os.IsNotExist(err) {
+			return nil
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--path-format=absolute", "--git-common-dir")
+	cmd.Dir = workspace
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	common, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	checkout := filepath.Dir(strings.TrimSuffix(string(common), "\n"))
+	if _, err := os.Lstat(filepath.Join(checkout, ".codex")); !os.IsNotExist(err) {
+		return nil
+	}
+	return []string{"-c", "projects={" + strconv.Quote(workspace) + `={trust_level="trusted"}}`}
 }
 
 // CodexHome pins Codex to the selected account instead of the service's profile.
