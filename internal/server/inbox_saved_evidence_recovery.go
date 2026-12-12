@@ -26,6 +26,9 @@ func savedEvidenceRecoveryCandidate(d *task.TaskDetailResponse) bool {
 	if operationalSourceCheckMismatch(d) || legacyAccountPublicationMismatch(d) || completedAccountOutcomeCandidate(d) {
 		return true
 	}
+	if managedAnswerHandoffFailure(d) {
+		return true
+	}
 	if a.Status != task.AttemptStatusFailed || a.ExitCode == nil || *a.ExitCode != 0 || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || !strings.HasPrefix(a.ErrorMessage, "Kepatuhan auto_deploy:") || (!historicalDocumentationCheck.MatchString(d.TestSummary) && !incorrectPublicationAuditRecovery(d)) {
 		return false
 	}
@@ -36,6 +39,33 @@ func savedEvidenceRecoveryCandidate(d *task.TaskDetailResponse) bool {
 		}
 	}
 	return latest != nil && (latest.NewStatus == task.TaskStatusReview || latest.NewStatus == task.TaskStatusDone)
+}
+
+// managedAnswerHandoffFailure recognizes the saved signature of a completion
+// the platform itself rejected: a managed-release code task whose agent
+// filed an authenticated answer-kind final report over a natively verified
+// unchanged repository with passing project checks, then had its successful
+// attempt converted to failed solely because the managed handoff demanded
+// an implementation report. Every fact is runner- or store-authenticated;
+// nothing here trusts agent prose. The bounded recovery is the existing
+// read-only saved-evidence re-verification, never a replayed completion.
+func managedAnswerHandoffFailure(d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil {
+		return false
+	}
+	a := d.LatestAttempt
+	if a.Status != task.AttemptStatusFailed || a.ExitCode == nil || *a.ExitCode != 0 || a.ErrorMessage != task.ManagedReleaseHandoffFailureMessage || a.RunnerID == "" || a.CancelRequested || a.CanceledAt != nil {
+		return false
+	}
+	if !task.AnswerFinalReport(d.Activities, d.ID, a.ID) {
+		return false
+	}
+	checks := task.AttemptVerificationEvidence(d)
+	if checks.Author != a.RunnerID || !task.PassingProjectCheckSummary(checks.Current) {
+		return false
+	}
+	changes := task.AttemptChangeEvidence(d)
+	return changes.RunnerChangeRecord != nil && strings.HasPrefix(changes.RunnerChangeRecord.Summary, "Native comparison found no code changes")
 }
 
 func savedEvidenceRecoveryRequestID(d *task.TaskDetailResponse) string {

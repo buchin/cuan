@@ -400,3 +400,28 @@ func currentReviewContent(taskID string, d *task.TaskDetailResponse) string {
 	}
 	return content
 }
+
+// The review schema does not require requested_outcome, so coordinator
+// emissions legitimately omit it. A revise verdict without the field means
+// the work is unfinished — the value every system-generated revise verdict
+// sets explicitly — and must canonicalize at parse time or gates comparing
+// against the literal wedge on a cosmetic omission (production: the
+// verified-correction gate kept refusing an approved correction whose verdict
+// simply left the field out, while earlier identical verdicts that included
+// it were accepted).
+func TestParseReviewEvaluationDefaultsReviseOutcomeUnfinished(t *testing.T) {
+	parsed, err := parseInboxReviewEvaluation(`{"decision":"revise","finding":"Gap remains","explanation":"Correction needed","remaining_work":"implementation","revision":"Apply the correction","manager_action":"continue","manager_reason":"Within approved scope"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.RequestedOutcome != "unfinished" {
+		t.Fatalf("omitted requested_outcome must canonicalize to unfinished, got %q", parsed.RequestedOutcome)
+	}
+	explicit, err := parseInboxReviewEvaluation(`{"decision":"blocked","requested_outcome":"needs_input","finding":"Decision needed","explanation":"Owner must choose","remaining_work":"external"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if explicit.RequestedOutcome != "needs_input" {
+		t.Fatalf("explicit requested_outcome must be preserved, got %q", explicit.RequestedOutcome)
+	}
+}

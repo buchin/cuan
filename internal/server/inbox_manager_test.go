@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -507,5 +508,138 @@ func TestQuotaStopReusesEvidenceKeyedReview(t *testing.T) {
 	}
 	if got := managerReviewKey(again); got != reviewKey {
 		t.Fatalf("repeated quota stop minted a new review key:\n first=%s\nsecond=%s", reviewKey, got)
+	}
+}
+
+// Production shape behind the owner complaint "I already told it to work, why
+// must I confirm again": three earlier revise verdicts (same finding, same
+// remaining work, same revision text) were never dispatched because the budget
+// gate refused each one, and a fourth on a read-only verification attempt was
+// counted the same way. The anti-repeat scan treated all of them as executed
+// corrections, so each refusal manufactured the next one and the concrete
+// correction was assessed repeatedly without ever running.
+func TestManagerContinuationIgnoresVerdictsTheGateNeverDispatched(t *testing.T) {
+	s, d := managerFixture(t)
+	ctx := context.Background()
+	d.ExecutionCategory = task.ExecutionCategoryOps
+	if err := s.taskSvc.Store().UpdateTask(ctx, &d.Task); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.taskSvc.Store().CreateTask(ctx, &task.Task{ID: "busy", ProjectID: d.ProjectID, Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryOps}); err != nil {
+		t.Fatal(err)
+	}
+	verifyAttempt := &task.TaskAttempt{ID: "earlier-verify", TaskID: d.ID, Kind: "verification", Status: task.AttemptStatusSucceeded, ExitCode: new(int), CreatedAt: d.LatestAttempt.CreatedAt.Add(-30 * time.Minute)}
+	if err := s.taskSvc.Store().CreateAttempt(ctx, verifyAttempt); err != nil {
+		t.Fatal(err)
+	}
+	decision := inboxReviewEvaluation{Decision: "revise", RequestedOutcome: "unfinished", Finding: "A scoped correction remains", Explanation: "Apply the correction within approved scope", RemainingWork: "implementation", Revision: "Apply the one-line scoped correction", ManagerAction: "continue", ManagerReason: "Original approved scope covers this correction"}
+	for i, attemptID := range []string{"earlier-one", "earlier-two", verifyAttempt.ID} {
+		record := reviewAssessmentRecord{
+			RequestID:        fmt.Sprintf("past-undispatched-%d", i),
+			InstructionsHash: task.LaunchInstructionsHash(d.Instructions),
+			Assessment:       decision,
+		}
+		raw, _ := json.Marshal(record)
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+			ID:           fmt.Sprintf("past-undispatched-assessment-%d", i),
+			TaskID:       d.ID,
+			AttemptID:    &attemptID,
+			ActivityType: reviewAssessmentActivity,
+			Author:       "coordinator",
+			Message:      string(raw),
+			CreatedAt:    d.LatestAttempt.CreatedAt.Add(-time.Duration(50-i*10) * time.Minute),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := reviewRequests(t, s, d.SourceRoomID)[0]
+	raw, _ := json.Marshal(decision)
+	s.applyInboxReviewEvaluation(ctx, q, string(raw))
+	launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, q.RequestID))
+	if err != nil || launch == nil || launch.State != "queued" {
+		t.Fatalf("never-dispatched verdicts manufactured a repeat block: launch=%+v err=%v", launch, err)
+	}
+}
+
+// The anti-loop invariant survives executed-only counting: the identical
+// revision may be dispatched twice, but a third identical verdict after two
+// executions is a repeated approach and belongs back with the coordinator,
+// not on another execution. Past-budget totals alone never block; only
+// executed repetition does.
+func TestManagerContinuationBlocksRevisionExecutedTwice(t *testing.T) {
+	s, d := managerFixture(t)
+	ctx := context.Background()
+	d.ExecutionCategory = task.ExecutionCategoryOps
+	if err := s.taskSvc.Store().UpdateTask(ctx, &d.Task); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.taskSvc.Store().CreateTask(ctx, &task.Task{ID: "busy", ProjectID: d.ProjectID, Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryOps}); err != nil {
+		t.Fatal(err)
+	}
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+	makeReview := func() db.InboxRequest {
+		current, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+		if err != nil || current.LatestAttempt == nil {
+			t.Fatalf("review fixture has no latest attempt: %+v err=%v", current, err)
+		}
+		key := "task-review:" + current.LatestAttempt.ID
+		q := db.InboxRequest{OwnerID: "owner", AgentID: d.AssignedAgent, RoomID: d.SourceRoomID, RequestID: delegationMessageID(key), MessageID: delegationMessageID(key + ":input"), ReplyID: delegationMessageID(key + ":reply"), PayloadHash: delegationMessageID(key), State: "queued", CreatedAt: time.Now().UTC(), Deadline: time.Now().Add(time.Hour)}
+		if _, _, err := repo.AcceptInboxRequest(ctx, q, &db.ProjectMessage{ID: q.MessageID, RoomID: q.RoomID, AuthorType: "system", AuthorID: "cuan_work_review", Content: "Review [/tasks/" + d.ID + "]", CreatedAt: q.CreatedAt}); err != nil {
+			t.Fatal(err)
+		}
+		q.State = "completed"
+		if err := repo.FinishInboxRequest(ctx, q, nil); err != nil {
+			t.Fatal(err)
+		}
+		return q
+	}
+	decision := inboxReviewEvaluation{Decision: "revise", RequestedOutcome: "unfinished", Finding: "A scoped correction remains", Explanation: "Apply the correction within approved scope", RemainingWork: "implementation", Revision: "Apply the one-line scoped correction", ManagerAction: "continue", ManagerReason: "Original approved scope covers this correction"}
+	raw, _ := json.Marshal(decision)
+	latestCreated := d.LatestAttempt.CreatedAt
+	execute := func(q db.InboxRequest, minuteOffset int) {
+		s.applyInboxReviewEvaluation(ctx, q, string(raw))
+		launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, q.RequestID))
+		if err != nil || launch == nil || launch.State != "queued" {
+			t.Fatalf("identical revision execution at +%dm was not dispatched: %+v err=%v", minuteOffset, launch, err)
+		}
+		// Mirror the runner claim so the dispatched attempt can be recorded
+		// against this launch, exactly as production admission requires.
+		// The lane holder exists only so startAuthorizedLaunch leaves this
+		// launch queued; release it for the claim, then restore it.
+		busy, err := s.taskSvc.Store().GetTask(ctx, "busy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		busy.Status = task.TaskStatusBlocked
+		if err := s.taskSvc.Store().UpdateTask(ctx, busy); err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := s.taskSvc.ClaimLaunch(ctx, time.Now().UTC(), fmt.Sprintf("tok-%d", minuteOffset), launch.ID)
+		if err != nil || claimed == nil || claimed.ID != launch.ID || claimed.State != "claimed" {
+			t.Fatalf("runner could not claim dispatched launch at +%dm: %+v err=%v", minuteOffset, claimed, err)
+		}
+		attempt := &task.TaskAttempt{ID: task.AttemptRequestID(d.ID, q.RequestID), TaskID: d.ID, Kind: "execution", AgentName: d.AssignedAgent, Status: task.AttemptStatusSucceeded, ExitCode: new(int), CreatedAt: latestCreated.Add(time.Duration(minuteOffset) * time.Minute)}
+		if err := s.taskSvc.Store().CreateAttempt(ctx, attempt); err != nil {
+			t.Fatal(err)
+		}
+		busy.Status = task.TaskStatusDoing
+		if err := s.taskSvc.Store().UpdateTask(ctx, busy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	execute(reviewRequests(t, s, d.SourceRoomID)[0], 2)
+	execute(makeReview(), 4)
+
+	q3 := makeReview()
+	s.applyInboxReviewEvaluation(ctx, q3, string(raw))
+	if launch, _ := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, q3.RequestID)); launch != nil {
+		t.Fatalf("identical revision dispatched a third time after two executions: %+v", launch)
+	}
+	current, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Status != task.TaskStatusBlocked {
+		t.Fatalf("exhausted identical revision must park blocked for a fresh coordinator decision, got %s", current.Status)
 	}
 }

@@ -498,3 +498,116 @@ func TestRecoverPendingAutoApplyRelease_SkipsAlreadyFailedAutoApply(t *testing.T
 		t.Fatal("expected recoverPendingAutoApplyRelease to skip task with prior auto-apply failure marker")
 	}
 }
+
+// Publication already satisfied must decline re-apply: re-applying over
+// published work can only append a merge-failure marker, while the
+// remaining verification belongs to the review queue gates. Declining lets
+// the sweep fall through to the review queue instead of parking the task.
+func TestRecoverPendingAutoApplyReleaseSkipsAlreadySatisfiedPublication(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+
+	projects := project.NewMemoryStore()
+	autoDeploy := true
+	meta, _ := json.Marshal(map[string]any{
+		"cuan_settings": project.Settings{
+			AutoDeploy:   &autoDeploy,
+			DeployBranch: "main",
+			DeployScript: "./scripts/deploy.sh",
+		},
+	})
+	p := &project.Project{ID: "proj_satisfied_test", Name: "dojo", RepoName: "dojo", DefaultBranch: "main", Metadata: meta}
+	if err := projects.CreateProject(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+
+	created, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID:    p.ID,
+		Title:        "Fix thing",
+		Instructions: "Fix the thing",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := s.taskSvc.CreateAttempt(ctx, created.ID, "owner", task.CreateAttemptRequest{
+		RunnerID: "runner-01", AgentName: "agent_cuan",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, att.ID, "runner-01", task.UpdateAttemptRequest{
+		Status: task.AttemptStatusSucceeded,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	appliedSHA := strings.Repeat("c", 40)
+	blocked := task.TaskStatusBlocked
+	branch := "task/" + created.ID
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, "runner-01", task.UpdateTaskRequest{
+		Status: &blocked, CommitSHA: &appliedSHA, BranchName: &branch,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil || detail == nil || detail.LatestAttempt == nil {
+		t.Fatal("could not load detail")
+	}
+	now := time.Now().UTC()
+	started := now.Add(-2 * time.Hour)
+	finished := now.Add(-time.Hour)
+	detail.LatestAttempt.StartedAt = &started
+	detail.LatestAttempt.FinishedAt = &finished
+
+	receipt, _ := json.Marshal(task.DeploymentReceipt{
+		Version: 1, TaskID: created.ID, AttemptID: att.ID,
+		CommitSHA: appliedSHA, ReleaseSHA: appliedSHA,
+		Environment: "production", Health: "healthy",
+	})
+	detail.Activities = append(detail.Activities, &task.TaskActivity{
+		ID:           task.DeploymentReceiptID(created.ID, att.ID, appliedSHA),
+		TaskID:       created.ID,
+		AttemptID:    &att.ID,
+		ActivityType: "deployment_verified",
+		Author:       "cuan-deploy",
+		Message:      string(receipt),
+		CreatedAt:    now.Add(-90 * time.Minute),
+	})
+	recordRaw, _ := json.Marshal(reviewAssessmentRecord{
+		RequestID:        "req-satisfied",
+		InstructionsHash: task.LaunchInstructionsHash(detail.Instructions),
+		EvidenceDigest:   inboxReviewEvidenceDigest(detail),
+		Assessment: inboxReviewEvaluation{
+			Decision: "revise", RequestedOutcome: "unfinished", RemainingWork: "verification",
+			Finding: publicationGapUncontained, Explanation: publicationGapUncontained,
+			Revision: "Verify the published result.",
+		},
+	})
+	detail.Activities = append(detail.Activities, &task.TaskActivity{
+		ID:           "assessment-satisfied",
+		TaskID:       created.ID,
+		AttemptID:    &att.ID,
+		ActivityType: reviewAssessmentActivity,
+		Author:       "coordinator",
+		Message:      string(recordRaw),
+		CreatedAt:    now.Add(-time.Hour),
+	})
+
+	if obs := s.inboxReviewPublication(ctx, detail); obs == nil || !obs.Verified {
+		t.Fatalf("precondition: publication must be observed verified, got %+v", obs)
+	}
+	if got, found := reviewAssessment(detail, ""); !found || !pendingPublicationFromAssessment(got) {
+		t.Fatalf("precondition: saved pending-publication assessment must be found, found=%v got=%+v", found, got)
+	}
+	if s.recoverPendingAutoApplyRelease(ctx, detail) {
+		t.Fatal("recoverPendingAutoApplyRelease must decline re-apply when publication is already satisfied")
+	}
+	fresh, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(fresh.CompleteNote, "Auto-apply tidak dapat menggabungkan") {
+		t.Fatalf("re-apply must not be attempted over satisfied publication, note: %q", fresh.CompleteNote)
+	}
+}

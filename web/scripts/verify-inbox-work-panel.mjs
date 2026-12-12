@@ -48,6 +48,28 @@ const extraContacts=[
 ]
 const contactsList=[contact,...extraContacts]
 const agents=[{id:'agent_cuan',name:'@cuan',status:'active',enabled:true,harness:'agy',provider:'agy',supports_vision:true}]
+// Media menu fixture: mixed files (image, PDF with public link, text,
+// orphan without room context, customer-room file) served by the mocked
+// GET /api/v1/media route below. Shape mirrors handleListMedia exactly.
+const mediaFixtureItems=[
+ {id:'media-img-1',name:'tangkapan-produk.png',type:'image/png',size:204800,url:'/api/v1/chat/attachments/media-img-1',created_at:new Date(Date.parse(now)-3600e3).toISOString(),source:'chat',room:{id:'work-fixture',title:'Website pelanggan'},message_id:'source',sender:'Fahmi'},
+ {id:'media-pdf-1',name:'CV Mohammad Masbuchin.pdf',type:'application/pdf',size:167272,url:'/api/v1/chat/attachments/media-pdf-1',public_url:'https://app.cuan.work/api/chat/attachments/media-pdf-1',created_at:new Date(Date.parse(now)-86400e3).toISOString(),source:'visitor',room:{id:'c-anon',title:'Visitor #3f8a91'},message_id:'cv-msg',sender:'Visitor #3f8a91'},
+ {id:'media-txt-1',name:'catatan-meeting.txt',type:'text/plain',size:4096,url:'/api/v1/chat/attachments/media-txt-1',created_at:new Date(Date.parse(now)-2*86400e3).toISOString(),source:'chat',room:{id:'work-fixture',title:'Website pelanggan'},message_id:'notes-msg',sender:'Owner'},
+ {id:'media-orphan-1',name:'arsip-lama.pdf',type:'application/pdf',size:65536,url:'/api/v1/chat/attachments/media-orphan-1',created_at:new Date(Date.parse(now)-30*86400e3).toISOString(),source:'chat',room:{id:'',title:''}},
+ {id:'media-cust-1',name:'bukti-transfer.jpg',type:'image/jpeg',size:51200,url:'/api/v1/chat/attachments/media-cust-1',created_at:new Date(Date.parse(now)-5*86400e3).toISOString(),source:'visitor',room:{id:'c-fahmi',title:'fahmi putra'},message_id:'cust-msg',sender:'fahmi putra'},
+]
+// 60 older filler files push the deep-link target below the 50-item first
+// page (newest-first order), proving ?file= resolution beyond page one.
+for(let i=0;i<60;i++)mediaFixtureItems.push({id:`media-filler-${i}`,name:`arsip-filler-${String(i).padStart(2,'0')}.pdf`,type:'application/pdf',size:1024*(i+1),url:`/api/v1/chat/attachments/media-filler-${i}`,created_at:new Date(Date.parse(now)-(10+i)*86400e3).toISOString(),source:'chat',room:{id:'',title:''}})
+function mediaFixtureList(reqUrl){
+ const u=new URL(reqUrl),q=(u.searchParams.get('q')||'').trim().toLowerCase(),type=u.searchParams.get('type')||'',source=u.searchParams.get('source')||'',sort=u.searchParams.get('sort')||'newest'
+ const limit=Math.min(100,Math.max(1,Number(u.searchParams.get('limit'))||50)),offset=Math.max(0,Number(u.searchParams.get('offset'))||0)
+ let rows=mediaFixtureItems.filter(it=>(!q||it.name.toLowerCase().includes(q))&&(!type||(type==='image'&&it.type.startsWith('image/'))||(type==='text'&&it.type.startsWith('text/'))||(type==='document'&&it.type==='application/pdf'))&&(!source||it.source===source))
+ if(sort==='name')rows=[...rows].sort((a,b)=>a.name.localeCompare(b.name))
+ else if(sort==='size')rows=[...rows].sort((a,b)=>b.size-a.size)
+ else rows=[...rows].sort((a,b)=>b.created_at.localeCompare(a.created_at))
+ return {items:rows.slice(offset,offset+limit),total:rows.length,has_more:offset+limit<rows.length}
+}
 // Completed reply paired to the chat-1 bubble through reply_id: its
 // brain_answered step must render inside that bubble's footer, left of the
 // time, and nowhere else (never on the outgoing source message).
@@ -215,6 +237,9 @@ import {ProjectWorkView} from '/src/features/projects/ProjectWorkView.tsx';
 import {InboxSubPanel} from '/src/features/inbox/InboxSubPanel.tsx';
 import {StudioView} from '/src/features/inbox/StudioView.tsx';
 import {SettingsView} from '/src/features/settings/SettingsView.tsx';
+import {ContactsView} from '/src/features/contacts/ContactsView.tsx';
+import {ProjectsWorkspace} from '/src/features/projects/ProjectsWorkspace.tsx';
+import {TaskSidePeek} from '/src/features/tasks/TaskSidePeek.tsx';
 import {ThemeProvider} from '/src/context/ThemeContext.tsx';
 import '/src/index.css';
 const contact=${JSON.stringify(contact)},agents=${JSON.stringify(agents)},contactsList=${JSON.stringify(contactsList)};
@@ -246,6 +271,21 @@ function Scene({projects,projectFilter,onProjectFilterChange}){
   if(location.pathname.startsWith('/studio')){
     return React.createElement('div',{className:'h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background'},React.createElement(StudioView,{agentSetup:'ready',hasProject:true,firstGoal:false,onAccepted:noop}))
   }
+  // Audit pemeliharaan (task_836b4fd3afb7): densest 11px screens get real
+  // captures through the same components production mounts.
+  if(location.pathname.startsWith('/contacts')){
+    return React.createElement(ContactsView,{refreshKey:0,onNewContact:noop})
+  }
+  if(location.pathname.startsWith('/audit-peek')){
+    const peekTask=${JSON.stringify(baseTask)};
+    return React.createElement(TaskSidePeek,{task:peekTask,projects:projects,isOpen:true,onClose:noop,onUpdate:async()=>{},onDelete:async()=>{},onRunAgent:async()=>{}})
+  }
+  if(parts[0]==='projects' && parts[2]==='deployments'){
+    const fixtureProject={id:'project',name:'Website',repo_url:'https://github.com/acme/website.git',default_branch:'main',is_archived:false,
+      metadata:{cuan_settings:{goal:'Situs utama',instructions:'',deploy_branch:'main',deploy_script:'./scripts/deploy.sh',auto_deploy:true,environment:''}},
+      created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'};
+    return React.createElement(ProjectsWorkspace,{projects:[fixtureProject],project:fixtureProject,tasks:[],loading:false,error:'',onRetry:noop})
+  }
   const active=location.pathname.startsWith('/inbox/c-pub-held')?(contactsList.find(c=>c.id==='c-pub-held')||contact):location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):location.pathname.startsWith('/inbox/c-review')?(contactsList.find(c=>c.id==='c-review')||contact):contact
   return React.createElement(InboxView,{contacts:contactsList,agents,activeContact:active,initialMode:'chat',projects,projectFilter,onProjectFilterChange})
 }
@@ -259,7 +299,7 @@ function AppFixture(){
   if(isPopout && isSession){
     return React.createElement('main',{className:'h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col'},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
   }
-  const currentTab=location.pathname.startsWith('/studio')?'studio':isSession?'tasks':(parts[0]==='projects'&&parts[2]==='tasks')?'projects':'inbox';
+  const currentTab=location.pathname.startsWith('/studio')?'studio':location.pathname.startsWith('/contacts')?'contacts':isSession?'tasks':(parts[0]==='projects'&&(parts[2]==='tasks'||parts[2]==='deployments'))?'projects':'inbox';
   return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
 }
 createRoot(document.getElementById('root')).render(React.createElement(BrowserRouter,null,React.createElement(LanguageProvider,null,React.createElement(AuthProvider,null,React.createElement(AppFixture)))));`
@@ -278,7 +318,7 @@ await fs.mkdir(viteCacheDir,{recursive:true,mode:0o700})
 // directory so the terminal is laid out with the same fonts production uses.
 const fsAllowDirs=[webRoot,await fs.realpath(path.join(webRoot,'node_modules')).catch(()=>path.join(webRoot,'node_modules'))]
 const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:viteCacheDir,server:{host:'127.0.0.1',port:0,fs:{allow:fsAllowDirs},},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
- if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
+ if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||/^\/projects\/[^/]+\/deployments(\?|$)/.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/contacts')||req.url.startsWith('/audit-peek')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
 await server.listen()
@@ -291,7 +331,11 @@ await server.transformRequest('/__work_entry.jsx').catch(()=>{})
 let browser
 const checks=[]
 try{
- for(const width of (process.env.CUAN_WORKFLOW_NATIVE==='1'?[390,1440]:[390,1440,1920])){
+ // Native verify-ui runs skip the 1920 pass unless a wanted capture needs
+ // it (only the media area curates 1920 captures): assertions still run at
+ // 390/1440, but the media desktop evidence must actually be produced.
+ const wants1920Capture=[...(wantedCaptures||[])].some(name=>name.startsWith('media-')&&name.includes('-1920'))
+ for(const width of (process.env.CUAN_WORKFLOW_NATIVE==='1'?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
   browser=process.env.CUAN_REMOTE_BROWSER_URL
     ? await chromium.connectOverCDP(process.env.CUAN_REMOTE_BROWSER_URL)
     : await chromium.launch({headless:true,executablePath:process.env.CUAN_CHROMIUM_EXECUTABLE,args:process.env.CUAN_BROWSER_NO_SANDBOX==='1'?['--no-sandbox']:[]})
@@ -421,7 +465,10 @@ try{
    else if(pathname==='/api/v1/chat/attachments/devnull-img'||/\/chat\/attachments\/(img-|desain-)/.test(pathname)){
      return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
    }
-   else if(pathname.endsWith('/auth/me'))data={user:{id:'owner',email:'owner@example.test',name:'Owner',role:'owner'}}
+    else if(pathname==='/api/v1/media'){
+     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(mediaFixtureList(route.request().url()))})
+    }
+    else if(pathname.endsWith('/auth/me'))data={user:{id:'owner',email:'owner@example.test',name:'Owner',role:'owner'}}
    else if(pathname.endsWith('/chat/contacts')||pathname.endsWith('/chat/conversations'))data={contacts:contactsList}
    else if(pathname.endsWith('/messages')&&route.request().method()==='POST'){
      let body={}
@@ -554,6 +601,35 @@ try{
       metadata:{cuan_settings:{goal:'Situs utama',instructions:'',deploy_branch:'main',deploy_script:'',auto_deploy:false,environment:''}},
       updated_at:'2026-01-01T00:00:00Z'}
    }
+   // Audit pemeliharaan fixture handlers: real component API shapes.
+   else if(pathname==='/api/v1/projects/project/deployments'&&route.request().method()==='GET'){
+    const depStep=(id,name,status,summary)=>({id,name,status,summary,duration:'2 dtk',started_at:now,completed_at:now})
+    data={project_id:'project',project_name:'Website',branch:'main',domain:'website.example.test',total:3,live_sha:'0a6eef84',
+      webhook_url:'https://hooks.example.test/deploy',auto_deploy:true,deploy_branch:'main',deploy_script:'./scripts/deploy.sh',
+      deployments:[
+        {id:'dep-success',project_id:'project',commit_sha:'0a6eef84e753b2d02be329a0c6f9d909db7b4d93',short_sha:'0a6eef84',commit_message:'fix(queue): unblock stranded launches',branch:'main',status:'success',trigger_source:'auto_deploy',trigger_author:'Cuan',duration_seconds:42,duration:'42 dtk',started_at:now,completed_at:now,relative_time:'baru saja',steps:[depStep('s1','Checkout','success','Kode diterima'),depStep('s2','Build','success','Aset dibangun'),depStep('s3','Health','success','Endpoint sehat')]},
+        {id:'dep-building',project_id:'project',commit_sha:'3e95664e7f3c67baf403f4ced9a48d192f497f47',short_sha:'3e95664e',commit_message:'fix(pool): vision fallbacks',branch:'main',status:'building',trigger_source:'git_push',trigger_author:'Buchin',duration_seconds:9,duration:'9 dtk',started_at:now,relative_time:'baru saja',steps:[depStep('s1','Checkout','success','Kode diterima'),depStep('s2','Build','building','Sedang dibangun')]},
+        {id:'dep-failed',project_id:'project',commit_sha:'06c87cff986dfbc461c74cdfb041142d6898b6b3',short_sha:'06c87cff',commit_message:'fix(media): deep-link resolve',branch:'main',status:'failed',trigger_source:'manual',trigger_author:'Buchin',duration_seconds:18,duration:'18 dtk',started_at:now,completed_at:now,error_message:'Build gagal pada tahap Build.',relative_time:'1 jam lalu',steps:[depStep('s1','Checkout','success','Kode diterima'),depStep('s2','Build','failed','Build gagal')]},
+      ]}
+   }
+   else if(pathname==='/api/v1/contacts/broadcast/tags'){
+    data={tags:[{tag:'pelanggan-website',count:12},{tag:'prospek',count:5}]}
+   }
+   else if(pathname==='/api/v1/contacts/broadcast/history'){
+    data={broadcasts:[{id:'bc-fix-1',idempotency_key:'audit-fixture-1',subject:'Pembaruan layanan website',content:'Halo, layanan website diperbarui malam ini.',tags:['pelanggan-website'],total_recipients:12,sent_count:11,failed_count:1,status:'partial',message:'Selesai dengan 1 kegagalan',created_at:now,updated_at:now}]}
+   }
+   else if(pathname==='/api/v1/contacts/broadcast/audience'&&route.request().method()==='POST'){
+    data={total_unique:17,crm_count:12,custom_count:5,recipients:[
+      {email:'pelanggan@example.test',name:'Pelanggan Website',source:'crm',tags:['pelanggan-website']},
+      {email:'prospek@example.test',name:'Prospek',source:'custom'},
+    ]}
+   }
+   else if(pathname==='/api/v1/contacts'&&route.request().method()==='GET'){
+    data={contacts:contactsList.map(c=>({id:c.id,name:c.name,email:c.email,type:c.type,product:c.project_name||'Website',conversation_id:c.conversation_id||c.id,tags:[],created_at:now,updated_at:now,last_message:c.last_message}))}
+   }
+   else if(pathname==='/api/v1/tasks/work/run-agent/history'){
+    data={history:[{session_id:'fixture-session',attempt_id:'attempt',status:'running'}],live_session:null}
+   }
    else if(pathname==='/api/projects/project/alert-channels'){
     data={channels:[{id:'alc_fixture',project_id:'project',type:'telegram',name:'Telegram',is_active:true,
       masked_config:{bot_token:'1234***89',chat_id:'-100123'},created_at:now,updated_at:now}],count:1}
@@ -675,7 +751,8 @@ try{
     assert.equal(await activeInbox.getAttribute('data-nav-tone'), 'inbox', 'Active nav item must be inbox')
     assert.equal(await desktopNav.locator('.nav-action[data-nav-tone="tasks"]').count(), 0, 'Tasks must be removed from desktop primary navigation')
     assert.equal(await desktopNav.locator('[data-testid="nav-group-manage"]').count(), 0, 'Manage/KELOLA group must be removed from desktop sidebar')
-    assert.equal(await desktopNav.locator('[data-testid="nav-group-main"] .nav-action').count(), 4, 'Desktop main nav group must focus on 4 daily work items (New work, Inbox, Projects, Contacts)')
+    assert.equal(await desktopNav.locator('[data-testid="nav-group-main"] .nav-action').count(), 5, 'Desktop main nav group must focus on 5 daily work items (New work, Inbox, Projects, Contacts, Media)')
+    assert.equal(await desktopNav.locator('.nav-action[data-nav-tone="media"]').count(), 1, 'Desktop sidebar must render the Media item after Contacts')
     assert.equal(await desktopNav.locator('.sidebar-account').count(), 0, 'Desktop sidebar must not render NavUser profile card')
     const footerSettings = desktopNav.locator('> .border-t .nav-action[data-nav-tone="settings"]')
     await footerSettings.waitFor({ state: 'visible' })
@@ -1373,11 +1450,24 @@ try{
   await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()==='Fit'},null,{timeout:setupTimeoutMs})
 
+  // Navigation remounts the dialog toolbar/stage, so an element can match
+  // waitFor(visible) and still have no box for a frame. Poll for a real box
+  // within the shared setup budget; the size assertions themselves are
+  // unchanged.
+  const measurableBox = async(locator,label)=>{
+    const deadline = Date.now()+setupTimeoutMs
+    let box = await locator.boundingBox()
+    while(!box && Date.now()<deadline){
+      await page.waitForTimeout(100)
+      box = await locator.boundingBox()
+    }
+    assert.ok(box,label)
+    return box
+  }
   // Real horizontal touch swipe at Fit zoom navigates; at zoom > Fit the
   // same gesture is for panning and must not change the image.
   const swipeLeftOnStage = async()=>{
-    const stageBox = await previewDialog.getByTestId('gallery-image-stage').boundingBox()
-    assert.ok(stageBox,'Gallery stage must be measurable for swipe')
+    const stageBox = await measurableBox(previewDialog.getByTestId('gallery-image-stage'),'Gallery stage must be measurable for swipe')
     const cdp = await page.context().newCDPSession(page)
     const swipeY = stageBox.y+stageBox.height/2
     const swipeX1 = stageBox.x+stageBox.width*0.72
@@ -1401,17 +1491,22 @@ try{
   // lands after scrollIntoViewIfNeeded shifts the dialog, which can hit
   // the neighbouring Fit button instead; the tap uses the button's fresh
   // centre with no intervening scroll.
-  const zoomBtnRect = await zoomInBtn.boundingBox()
-  assert.ok(zoomBtnRect,'Zoom in button must be measurable for touch tap')
   const tapCdp = await page.context().newCDPSession(page)
+  const zoomedIn = ()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim().includes('%')}
   try{
-    const tapX = zoomBtnRect.x+zoomBtnRect.width/2
-    const tapY = zoomBtnRect.y+zoomBtnRect.height/2
-    await tapCdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:tapX,y:tapY,id:21}]})
-    await tapCdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+    // A box captured mid-remount can be stale by tap time; retap with a
+    // fresh centre a bounded number of times, like a user would.
+    for(let tapAttempt=0;tapAttempt<3;tapAttempt++){
+      const zoomBtnRect = await measurableBox(zoomInBtn,'Zoom in button must be measurable for touch tap')
+      const tapX = zoomBtnRect.x+zoomBtnRect.width/2
+      const tapY = zoomBtnRect.y+zoomBtnRect.height/2
+      await tapCdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:tapX,y:tapY,id:21}]})
+      await tapCdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+      try{ await page.waitForFunction(zoomedIn,null,{timeout:4000}); break }catch{}
+    }
   }finally{await tapCdp.detach().catch(()=>{})}
   try{
-    await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim().includes('%')},null,{timeout:setupTimeoutMs})
+    await page.waitForFunction(zoomedIn,null,{timeout:setupTimeoutMs})
   }catch(error){
     const dialogButtons = await previewDialog.locator('button').evaluateAll(els=>els.map(el=>({title:el.getAttribute('title'),label:el.getAttribute('aria-label'),testid:el.getAttribute('data-testid'),text:el.textContent.trim(),disabled:el.disabled})))
     const activeInfo = await page.evaluate(()=>({title:document.activeElement?.getAttribute?.('title'),label:document.activeElement?.getAttribute?.('aria-label'),testid:document.activeElement?.getAttribute?.('data-testid')}))
@@ -1464,9 +1559,9 @@ try{
     await mixPrev.waitFor({state:'visible',timeout:setupTimeoutMs})
     await mixNext.waitFor({state:'visible',timeout:setupTimeoutMs})
     await mixClose.waitFor({state:'visible',timeout:setupTimeoutMs})
-    const prevBox = await mixPrev.boundingBox()
-    const nextBox = await mixNext.boundingBox()
-    const closeBox = await mixClose.boundingBox()
+    const prevBox = await measurableBox(mixPrev,'Previous must be measurable')
+    const nextBox = await measurableBox(mixNext,'Next must be measurable')
+    const closeBox = await measurableBox(mixClose,'Close must be measurable')
     assert.ok(prevBox&&prevBox.width>=44&&prevBox.height>=44,`Previous must stay >=44px ${label}`)
     assert.ok(nextBox&&nextBox.width>=44&&nextBox.height>=44,`Next must stay >=44px ${label}`)
     assert.ok(closeBox&&closeBox.width>=44&&closeBox.height>=44,`Close must stay >=44px ${label}`)
@@ -2314,7 +2409,15 @@ try{
     updated_at: new Date(Date.parse(now) + 120000).toISOString(),
   })
   const quickReplyComposer = page.locator('[data-primary-composer]')
-  await quickReplyComposer.fill('/promo')
+  // Type like a user: clear any preserved draft with the keyboard, then
+  // real keystrokes. A synthetic fill can leave the controlled component's
+  // state ahead of the DOM (observed: DOM value '/promo', no slash
+  // activation fetch, no popup), and a preserved draft that already ends
+  // in a slash token would suppress the activation transition entirely.
+  await quickReplyComposer.click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.press('Backspace')
+  await quickReplyComposer.pressSequentially('/promo')
   const slashMatchBtn = page.locator('#compose-panel button', { hasText: '/promo-hp' })
   await slashMatchBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.screenshot({ path: path.join(output, `quick-reply-slash-${width}.png`) })
@@ -2600,7 +2703,94 @@ try{
     await searchInput.press('Escape')
     await searchToolbar.waitFor({state:'detached',timeout:setupTimeoutMs})
   }
-  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true,terminal_composer_dark_island:terminalSurfaces,inbox_composer_app_theme:inboxSurfaces})
+  // Media menu (/media): searchable cross-room file inventory. Fixture
+  // observations only — real components/API shape, isolated data.
+  {
+   await page.goto(new URL('/media',origin).href,{waitUntil:'domcontentloaded'})
+   const mediaView=page.locator('[data-testid="media-view"]')
+   await mediaView.waitFor({state:'visible',timeout:setupTimeoutMs})
+   const rows=page.locator('[data-testid="media-row"]')
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length>=5,null,{timeout:setupTimeoutMs})
+   assert.equal(await rows.count(),50,'media list first page holds 50 of 65 fixture files')
+   const rowText=await page.locator('[data-testid="media-list"]').innerText()
+   assert(rowText.includes('CV Mohammad Masbuchin.pdf'),'media list shows the CV pdf')
+   assert(rowText.includes('arsip-lama.pdf'),'media list shows the orphan file without room context')
+   assert(rowText.includes('Visitor #3f8a91'),'media list shows customer room context')
+   if(width===1920&&shouldCapture(`${output}/media-list-1920.png`))await page.screenshot({path:path.join(output,'media-list-1920.png')})
+   if(width===390&&shouldCapture(`${output}/media-list-390.png`))await page.screenshot({path:path.join(output,'media-list-390.png')})
+   // Search narrows the list via the real backend-shaped query.
+   const mediaSearch=page.getByPlaceholder(/Search files|Cari file/)
+   await mediaSearch.fill('cv')
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length===1,null,{timeout:setupTimeoutMs})
+   assert((await rows.first().innerText()).includes('CV Mohammad Masbuchin.pdf'),'search narrows to the CV file')
+   if(width===1920&&shouldCapture(`${output}/media-search-1920.png`))await page.screenshot({path:path.join(output,'media-search-1920.png')})
+   if(width===390&&shouldCapture(`${output}/media-search-390.png`))await page.screenshot({path:path.join(output,'media-search-390.png')})
+   await mediaSearch.fill('')
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length>=50,null,{timeout:setupTimeoutMs})
+   // Row touch target opens the detail drawer with preview, download and
+   // the copy-public-link affordance (public_url present in fixture).
+   await rows.filter({hasText:'CV Mohammad Masbuchin'}).first().click()
+   const drawer=page.locator('[data-testid="media-detail-drawer"]')
+   await drawer.waitFor({state:'visible',timeout:setupTimeoutMs})
+   const drawerText=await drawer.innerText()
+   assert(drawerText.includes('CV Mohammad Masbuchin.pdf'),'drawer shows the file name')
+   assert(drawerText.includes('Download')||drawerText.includes('Unduh'),'drawer offers authenticated download')
+   assert(drawerText.includes('Copy public link')||drawerText.includes('Salin link publik'),'drawer offers copy public link when public_url exists')
+   if(width===1920&&shouldCapture(`${output}/media-drawer-1920.png`))await page.screenshot({path:path.join(output,'media-drawer-1920.png')})
+   if(width===390&&shouldCapture(`${output}/media-drawer-390.png`))await page.screenshot({path:path.join(output,'media-drawer-390.png')})
+   await page.keyboard.press('Escape')
+   // No public link configured: drawer shows the calm unavailable text and
+   // no copy button (public_url absent in this fixture row).
+   await rows.filter({hasText:'arsip-lama.pdf'}).first().click()
+   await drawer.waitFor({state:'visible',timeout:setupTimeoutMs})
+   const noPublicText=await drawer.innerText()
+   assert(noPublicText.includes('Link publik tidak tersedia untuk file ini')||noPublicText.includes('Public link unavailable for this file'),'drawer shows calm no-public-link text when public_url is absent')
+   assert(!noPublicText.includes('Salin link publik')&&!noPublicText.includes('Copy public link'),'no copy-public-link button without public_url')
+   if(width===1920&&shouldCapture(`${output}/media-drawer-nopublic-1920.png`))await page.screenshot({path:path.join(output,'media-drawer-nopublic-1920.png')})
+   if(width===390&&shouldCapture(`${output}/media-drawer-nopublic-390.png`))await page.screenshot({path:path.join(output,'media-drawer-nopublic-390.png')})
+   await page.keyboard.press('Escape')
+   // Load more reaches the remaining 15 fixture files (65 total).
+   await page.getByRole('button',{name:/Load more|Muat lainnya|Muat lagi/}).click()
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length===65,null,{timeout:setupTimeoutMs})
+   // Deep-link /media?file=<id> reopens the same file's drawer.
+   await page.goto(new URL('/media?file=media-pdf-1',origin).href,{waitUntil:'domcontentloaded'})
+   await page.locator('[data-testid="media-detail-drawer"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert((await page.locator('[data-testid="media-detail-drawer"]').innerText()).includes('CV Mohammad Masbuchin.pdf'),'deep-link opens the file drawer')
+   await page.keyboard.press('Escape')
+   // Deep-link beyond the first 50: filler files sit on page two, and the
+   // drawer must still resolve the id.
+   await page.goto(new URL('/media?file=media-filler-59',origin).href,{waitUntil:'domcontentloaded'})
+   await page.locator('[data-testid="media-detail-drawer"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert((await page.locator('[data-testid="media-detail-drawer"]').innerText()).includes('arsip-filler-59.pdf'),'deep-link resolves a file beyond the first 50')
+   // ?q= seeds the search box and narrows the list on arrival.
+   await page.goto(new URL('/media?q=cv',origin).href,{waitUntil:'domcontentloaded'})
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length===1,null,{timeout:setupTimeoutMs})
+   assert.equal(await page.getByPlaceholder(/Search files|Cari file/).inputValue(),'cv','?q= seeds the media search box')
+   if(width===390){
+    // Mobile placement contract: Media lives in the menu drawer, the
+    // 5-pillar bottom nav is unchanged.
+    const pillars=await page.locator('.bottom-navigation > button[data-testid^="bottom-nav-"]').count()
+    assert.equal(pillars,5,'mobile bottom nav keeps its 5 pillars on /media')
+    assert.equal(await page.locator('[data-testid="bottom-nav-media"]').count(),0,'no media pillar in bottom nav')
+   }
+  }
+  // Audit pemeliharaan (task_836b4fd3afb7): densest 11px screens. Each
+  // capture asserts the real control is visible first; a landing/login or
+  // empty shell never counts as coverage.
+  {
+   await page.goto(new URL('/contacts?view=broadcast',origin).href,{waitUntil:'domcontentloaded'})
+   await page.getByRole('tab',{name:/Tulis Broadcast|Write Broadcast/}).waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.ok((await page.locator('body').innerText()).includes('Broadcast'),'broadcast panel must render its heading')
+   await page.screenshot({path:path.join(output,`audit-broadcast-${width}.png`)})
+   await page.goto(new URL('/projects/project/deployments',origin).href,{waitUntil:'domcontentloaded'})
+   await page.getByText('0a6eef84',{exact:false}).first().waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.ok((await page.locator('body').innerText()).includes('Deployment'),'deployments view must render its tab')
+   await page.screenshot({path:path.join(output,`audit-deployments-${width}.png`)})
+   await page.goto(new URL('/audit-peek',origin).href,{waitUntil:'domcontentloaded'})
+   await page.locator('[aria-label="Task detail"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+   await page.screenshot({path:path.join(output,`audit-task-peek-${width}.png`)})
+  }
+  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true,terminal_composer_dark_island:terminalSurfaces,inbox_composer_app_theme:inboxSurfaces,audit_dense_screens:true})
   await context.close()
   await browser.close()
   browser=null

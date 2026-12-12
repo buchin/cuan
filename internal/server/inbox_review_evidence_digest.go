@@ -28,49 +28,100 @@ func inboxReviewEvidenceDigests(d *task.TaskDetailResponse) []string {
 			result = append(result, digest)
 		}
 	}
-
-	add(inboxReviewEvidenceDigest(d))
-	add(inboxReviewEvidenceDigestForPublicationPolicy(d, previousPublicationReviewPolicy))
-
-	cleanNote := d.CompleteNote
-	for _, marker := range []string{"🚀 Perubahan telah diverifikasi aktif pada rilis live", "🚀 Perubahan telah berhasil diterapkan"} {
-		if idx := strings.Index(cleanNote, marker); idx >= 0 {
-			cleanNote = strings.TrimSpace(cleanNote[:idx])
-		}
+	// Every form is offered in the normalized digest (current saves) and the
+	// legacy digest (assessments saved before DoD completion was normalized
+	// out, under either publication policy). The legacy forms only match
+	// while the completion flags still equal their saved state; a saved
+	// assessment whose flags acceptance has since completed is superseded by
+	// a fresh review, which the watchdog queues because no settled verdict
+	// exists for the current evidence.
+	addDetailForm := func(detail *task.TaskDetailResponse) {
+		add(inboxReviewEvidenceDigest(detail))
+		add(inboxReviewEvidenceDigestForPublicationPolicy(detail, previousPublicationReviewPolicy))
+		add(inboxReviewEvidenceDigestLegacyForPublicationPolicy(detail, inboxPublicationReviewPolicy))
+		add(inboxReviewEvidenceDigestLegacyForPublicationPolicy(detail, previousPublicationReviewPolicy))
 	}
-	if cleanNote != d.CompleteNote && cleanNote != "" {
-		copyClean := *d
-		copyClean.CompleteNote = cleanNote
-		add(inboxReviewEvidenceDigest(&copyClean))
-		add(inboxReviewEvidenceDigestForPublicationPolicy(&copyClean, previousPublicationReviewPolicy))
-	}
+	addDetail := func(detail *task.TaskDetailResponse) {
+		addDetailForm(detail)
 
-	if d.LatestAttempt != nil {
-		var pubObs []*task.TaskActivity
-		var otherActivities []*task.TaskActivity
-		for _, a := range d.Activities {
-			if a != nil && a.TaskID == d.ID && a.AttemptID != nil && *a.AttemptID == d.LatestAttempt.ID && a.ActivityType == publicationConfigurationActivity && a.Author == "coordinator" {
-				pubObs = append(pubObs, a)
-			} else {
-				otherActivities = append(otherActivities, a)
+		cleanNote := detail.CompleteNote
+		for _, marker := range []string{"🚀 Perubahan telah diverifikasi aktif pada rilis live", "🚀 Perubahan telah berhasil diterapkan"} {
+			if idx := strings.Index(cleanNote, marker); idx >= 0 {
+				cleanNote = strings.TrimSpace(cleanNote[:idx])
 			}
 		}
-		if len(pubObs) > 0 {
-			copyNoPub := *d
-			copyNoPub.Activities = otherActivities
-			add(inboxReviewEvidenceDigest(&copyNoPub))
-			add(inboxReviewEvidenceDigestForPublicationPolicy(&copyNoPub, previousPublicationReviewPolicy))
+		if cleanNote != detail.CompleteNote && cleanNote != "" {
+			copyClean := *detail
+			copyClean.CompleteNote = cleanNote
+			addDetailForm(&copyClean)
+		}
 
-			for _, obs := range pubObs {
-				copyObs := *d
-				copyObs.Activities = append(append([]*task.TaskActivity{}, otherActivities...), obs)
-				add(inboxReviewEvidenceDigest(&copyObs))
-				add(inboxReviewEvidenceDigestForPublicationPolicy(&copyObs, previousPublicationReviewPolicy))
+		if detail.LatestAttempt != nil {
+			var pubObs []*task.TaskActivity
+			var otherActivities []*task.TaskActivity
+			for _, a := range detail.Activities {
+				if a != nil && a.TaskID == detail.ID && a.AttemptID != nil && *a.AttemptID == detail.LatestAttempt.ID && a.ActivityType == publicationConfigurationActivity && a.Author == "coordinator" {
+					pubObs = append(pubObs, a)
+				} else {
+					otherActivities = append(otherActivities, a)
+				}
+			}
+			if len(pubObs) > 0 {
+				copyNoPub := *detail
+				copyNoPub.Activities = otherActivities
+				addDetailForm(&copyNoPub)
+
+				for _, obs := range pubObs {
+					copyObs := *detail
+					copyObs.Activities = append(append([]*task.TaskActivity{}, otherActivities...), obs)
+					addDetailForm(&copyObs)
+				}
 			}
 		}
 	}
 
+	addDetail(d)
+	if restored := appliedCommitRestoredDetail(d); restored != nil {
+		addDetail(restored)
+	}
 	return result
+}
+
+// appliedCommitRestoredDetail reconstructs the pre-apply identity of the
+// latest attempt's evidence. Auto-apply replaces the task's CommitSHA with
+// the applied merge commit after the review assessment was saved, and
+// AttemptChangeEvidence then reports the runner record invalid
+// (ResultCommit != CommitSHA), silently changing the evidence digest. Every
+// digest-bound reader — release-sweep classification, publication
+// reconciliation, completion guards — lost the saved assessment the moment
+// publication succeeded, parking the task blocked with no driver (observed
+// in production: a routine audit task applied to dev and deployed, then
+// invisible to the sweep forever). Publication is the expected next step of
+// the reviewed work, not new evidence, so the pre-apply digest variants are
+// legitimate candidates exactly like the applied-footer variants above.
+func appliedCommitRestoredDetail(d *task.TaskDetailResponse) *task.TaskDetailResponse {
+	if d == nil || d.LatestAttempt == nil || d.LatestAttempt.RunnerID == "" {
+		return nil
+	}
+	a := d.LatestAttempt
+	for _, event := range d.Activities {
+		if event == nil || event.TaskID != d.ID || event.AttemptID == nil || *event.AttemptID != a.ID || event.ID != "verification:"+a.ID || event.ActivityType != task.ActivityTypeRunnerVerification || event.Author != a.RunnerID {
+			continue
+		}
+		var record struct {
+			Changes *task.RunnerChangeRecord `json:"changes"`
+		}
+		if json.Unmarshal([]byte(event.Message), &record) != nil || record.Changes == nil || record.Changes.ResultCommit == "" {
+			continue
+		}
+		if record.Changes.ResultCommit == d.CommitSHA || !releaseObjectID.MatchString(record.Changes.ResultCommit) {
+			return nil
+		}
+		restored := *d
+		restored.CommitSHA = record.Changes.ResultCommit
+		return &restored
+	}
+	return nil
 }
 
 func inboxReviewEvidenceDigestMatches(d *task.TaskDetailResponse, digest string) bool {
@@ -83,7 +134,33 @@ func inboxReviewEvidenceDigestMatches(d *task.TaskDetailResponse, digest string)
 }
 
 func inboxReviewEvidenceDigestForPublicationPolicy(d *task.TaskDetailResponse, publicationPolicy string) string {
-	parts := []any{"owner-continuation-budget-v2", d.Summary, d.CompleteNote, d.DoDChecklist, d.TestSummary}
+	return inboxReviewEvidenceDigestForPolicy(d, publicationPolicy, true)
+}
+
+// inboxReviewEvidenceDigestLegacyForPublicationPolicy reproduces the digest
+// form saved before DoD completion flags were normalized out of the evidence
+// identity. Matching keeps those saved assessments visible; new saves use the
+// normalized form.
+func inboxReviewEvidenceDigestLegacyForPublicationPolicy(d *task.TaskDetailResponse, publicationPolicy string) string {
+	return inboxReviewEvidenceDigestForPolicy(d, publicationPolicy, false)
+}
+
+func inboxReviewEvidenceDigestForPolicy(d *task.TaskDetailResponse, publicationPolicy string, normalizeDoDCompletion bool) string {
+	// DoD completion is acceptance bookkeeping: the completion funnel, the
+	// deploy coordinator and pass finalization complete every item in the
+	// same update that closes the task. Including the flags made the saved
+	// assessment vanish at the moment it was applied, so the visual audit
+	// reopened the finished task and no actor re-reviewed it (production: a
+	// routine audit task flipped done -> review and stranded there). The
+	// item identities and texts remain evidence; only Completed is ignored.
+	checklist := d.DoDChecklist
+	if normalizeDoDCompletion {
+		checklist = make([]task.DoDItem, len(d.DoDChecklist))
+		for i, item := range d.DoDChecklist {
+			checklist[i] = task.DoDItem{Evidence: item.Evidence, ID: item.ID, Text: item.Text}
+		}
+	}
+	parts := []any{"owner-continuation-budget-v2", d.Summary, d.CompleteNote, checklist, d.TestSummary}
 	if d.ExecutionCategory == task.ExecutionCategoryCode {
 		parts = append(parts, inboxIndependentCodeReviewPolicy, publicationPolicy)
 	}

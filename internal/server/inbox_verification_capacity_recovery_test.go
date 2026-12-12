@@ -17,7 +17,7 @@ import (
 )
 
 func TestVerificationCapacityRecovery(t *testing.T) {
-	for _, scenario := range []string{"ready", "recovery quota", "no account", "busy account", "cancelled", "wrong owner", "changed source", "offline runner", "preparation ready", "preparation old runner", "preparation changed source", "preparation cancelled", "preparation assertion", "preparation reported result", "preparation recovery quota"} {
+	for _, scenario := range []string{"ready", "recovery quota", "no account", "busy account", "cancelled", "wrong owner", "changed source", "offline runner", "preparation ready", "preparation old runner", "preparation changed source", "preparation cancelled", "preparation assertion", "preparation reported result", "preparation recovery quota", "snapshot ready", "snapshot cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, d, q := stalledReviewFixture(t, "completed")
 			verificationCapacityRecoveryContract(t, s, d, q, scenario)
@@ -41,9 +41,13 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 	ctx := context.Background()
 	preparation := strings.HasPrefix(scenario, "preparation ")
 	scenario = strings.TrimPrefix(scenario, "preparation ")
+	snapshot := strings.HasPrefix(scenario, "snapshot ")
+	scenario = strings.TrimPrefix(scenario, "snapshot ")
 	cause := "capacity"
 	if preparation {
 		cause = "php_preparation"
+	} else if snapshot {
+		cause = "snapshot_unavailable"
 	}
 	verificationFollowupQueueContract(t, s, d, q)
 	store := s.taskSvc.Store()
@@ -87,6 +91,10 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 		if scenario == "assertion" {
 			failure.ErrorMessage = "Source project checks did not pass"
 		}
+	}
+	if snapshot {
+		failure.ExitCode = 1
+		failure.ErrorMessage = task.VerificationSnapshotUnavailableMessage
 	}
 	if _, err := s.runnerSvc.Complete(ctx, a.ID, failure); err != nil {
 		t.Fatal(err)
@@ -177,7 +185,7 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 		t.Fatal(err)
 	}
 	before := len(d.Attempts)
-	want := scenario == "ready" || scenario == "recovery quota"
+	want := scenario == "ready" || scenario == "recovery quota" || (snapshot && scenario == "ready")
 	if got := s.recoverSourceVerifier(ctx, d, origin); got != want {
 		runtime := s.runnerSvc.DependencyPreparationRuntime(ctx, d.LatestAttempt.RunnerID)
 		_, sourceErr := task.ValidateVerificationSource(ctx, store, &d.Task, d.LatestAttempt.ID)
@@ -203,6 +211,8 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 	validate := task.ValidateVerificationCapacityRecovery
 	if preparation {
 		validate = task.ValidateVerificationPreparationRecovery
+	} else if snapshot {
+		validate = task.ValidateVerificationSnapshotRecovery
 	}
 	if err := validate(ctx, store, &d.Task, proof, current.Activities); err != nil {
 		t.Fatal("native admission receipt lost", err)
@@ -211,7 +221,7 @@ func verificationCapacityRecoveryContract(t *testing.T, s *Server, d *task.TaskD
 		var events []*task.TaskActivity
 		for _, event := range current.Activities {
 			copyEvent := *event
-			if event.ActivityType == task.ActivityVerificationCapacityRecovery || event.ActivityType == task.ActivityVerificationPreparationRecovery {
+			if event.ActivityType == task.ActivityVerificationCapacityRecovery || event.ActivityType == task.ActivityVerificationPreparationRecovery || event.ActivityType == task.ActivityVerificationSnapshotRecovery {
 				if fault == "missing receipt" {
 					continue
 				}

@@ -57,11 +57,21 @@ func interruptedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
 }
 
 func providerLimitedInboxTaskCanResume(d *task.TaskDetailResponse) bool {
-	if d == nil || d.LatestAttempt == nil || d.Status != task.TaskStatusBlocked || taskRevisionAttemptCount(d) >= 3 {
+	if d == nil || d.LatestAttempt == nil || d.Status != task.TaskStatusBlocked {
 		return false
 	}
 	a := d.LatestAttempt
 	if a.Status != task.AttemptStatusFailed || a.CancelRequested || a.CanceledAt != nil {
+		return false
+	}
+	// A read-only verification/inspection attempt never spends the owner's
+	// business revision budget, and its own recovery paths are single-use
+	// bounded (capacity/verifier/reporting allowances on the saved intent).
+	// Gating those recoveries on the work revision count parked a quota-dead
+	// native inspection forever once the implementation cycles had spent
+	// their budget (production Menu Media, 2026-12-12: exit 75 inspection,
+	// revision count already 3, no watchdog path ever re-entered).
+	if !task.ReadOnlyObservationAttempt(a) && taskRevisionAttemptCount(d) >= 3 {
 		return false
 	}
 	return strings.HasPrefix(a.ErrorMessage, "The AI provider reported a usage limit. The run was stopped;") ||
@@ -76,12 +86,12 @@ func inboxDelegationLineage(d *task.TaskDetailResponse) bool {
 	return d != nil && strings.HasPrefix(d.Instructions, "Cuan managed delegation v1.\n")
 }
 
-// ownerLaunchedProvenance returns the durable authorization Cuan wrote when it
-// created owner-launched work that has no Inbox message (a scheduled routine, a
-// direct owner run). The launch must name the same owner, room, project and
-// instruction scope. Anything else falls through to a fresh owner decision;
-// recovery never invents consent.
-func (s *Server) ownerLaunchedProvenance(ctx context.Context, d *task.TaskDetailResponse, origin db.InboxRequest) *task.TaskLaunch {
+// ownerLaunchedLaunch returns the recorded launch that authorized
+// owner-launched work with no Inbox message (a scheduled routine, a direct
+// owner run). The launch must name the same room, project and instruction
+// scope; the caller additionally binds it to the expected owner. Anything else
+// falls through to a fresh owner decision; recovery never invents consent.
+func (s *Server) ownerLaunchedLaunch(ctx context.Context, d *task.TaskDetailResponse) *task.TaskLaunch {
 	if d == nil || d.SourceMessageID != "" || d.SourceRoomID == "" || s.taskSvc == nil {
 		return nil
 	}
@@ -89,10 +99,33 @@ func (s *Server) ownerLaunchedProvenance(ctx context.Context, d *task.TaskDetail
 	if err != nil || launch == nil {
 		return nil
 	}
-	if launch.OwnerID == "" || launch.OwnerID != origin.OwnerID || launch.RoomID != d.SourceRoomID || launch.ProjectID != d.ProjectID || launch.InstructionsHash != task.LaunchInstructionsHash(d.Instructions) {
+	if launch.OwnerID == "" || launch.RoomID != d.SourceRoomID || launch.ProjectID != d.ProjectID || launch.InstructionsHash != task.LaunchInstructionsHash(d.Instructions) {
 		return nil
 	}
 	return launch
+}
+
+// ownerLaunchedProvenance returns that launch only when it belongs to the
+// origin owner the caller is acting for.
+func (s *Server) ownerLaunchedProvenance(ctx context.Context, d *task.TaskDetailResponse, origin db.InboxRequest) *task.TaskLaunch {
+	launch := s.ownerLaunchedLaunch(ctx, d)
+	if launch == nil || launch.OwnerID != origin.OwnerID {
+		return nil
+	}
+	return launch
+}
+
+// ownerLaunchedOrigin reconstructs the original authorization identity for
+// owner-launched work from its recorded launch. There is no Inbox request or
+// message to look up: the launch's SourceRequestID is the durable identity the
+// typed intents (verification, inspection, native release) bind to, exactly as
+// a managed task binds to its originating Inbox request.
+func (s *Server) ownerLaunchedOrigin(ctx context.Context, d *task.TaskDetailResponse) (db.InboxRequest, bool) {
+	launch := s.ownerLaunchedLaunch(ctx, d)
+	if launch == nil || launch.SourceRequestID == "" {
+		return db.InboxRequest{}, false
+	}
+	return db.InboxRequest{RequestID: launch.SourceRequestID, OwnerID: launch.OwnerID, RoomID: launch.RoomID, AgentID: launch.AgentID}, true
 }
 
 // inboxContinuationRecoveryAuthorized decides whether the platform may resume an

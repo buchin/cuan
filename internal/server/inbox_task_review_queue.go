@@ -43,6 +43,23 @@ func advanceReviewKeyForRelease(key, baseKey string, detail *task.TaskDetailResp
 	return baseKey + ":release:" + release + ":" + inboxReviewEvidenceDigest(detail), true
 }
 
+// launchBlocksReview reports whether a pending launch means the runner is
+// already driving this task, making a review redundant. A queued/claimed
+// launch on a BLOCKED task is stranded, not driving: ClaimLaunch excludes
+// blocked tasks from candidacy, so such a launch can never start while the
+// task stays blocked. Letting it block review deadlocks recovery forever —
+// the launch waits for the task to unblock, the review waits for the launch
+// (observed in production: a routine audit task parked blocked across
+// releases, its queued launch unclaimable, every sweep failing instantly).
+// ClaimLaunch reconciles the stranded launch itself; here it simply must
+// not veto the review.
+func launchBlocksReview(detail *task.TaskDetailResponse) bool {
+	if detail == nil || detail.Launch == nil || detail.Status == task.TaskStatusBlocked {
+		return false
+	}
+	return detail.Launch.State == "queued" || detail.Launch.State == "claimed"
+}
+
 func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *task.TaskDetailResponse, release string) bool {
 	gate := "eligibility"
 	defer func() {
@@ -52,7 +69,7 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 	}()
 	// Accepted work is final until a fresh user instruction reopens it. A late
 	// review or repaired provider must never reject an already accepted result.
-	if detail == nil || detail.LatestAttempt == nil || detail.Status == task.TaskStatusDone || detail.Status == "cancelled" || detail.Status == "canceled" || detail.Status == task.TaskStatusQueued || detail.LatestAttempt.Status == task.AttemptStatusRunning || detail.LatestAttempt.Status == task.AttemptStatusQueued || (detail.Launch != nil && (detail.Launch.State == "queued" || detail.Launch.State == "claimed")) {
+	if detail == nil || detail.LatestAttempt == nil || detail.Status == task.TaskStatusDone || detail.Status == "cancelled" || detail.Status == "canceled" || detail.Status == task.TaskStatusQueued || detail.LatestAttempt.Status == task.AttemptStatusRunning || detail.LatestAttempt.Status == task.AttemptStatusQueued || launchBlocksReview(detail) {
 		return false
 	}
 
@@ -127,27 +144,39 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 		}
 	}
 	if origin == nil || origin.OwnerID == "" || origin.AgentID == "" {
-		ownerID := ""
-		if o, err := s.taskArtifactOwner(ctx, detail); err == nil && o != "" {
-			ownerID = o
-		}
-		if ownerID == "" && len(requests) > 0 {
-			ownerID = requests[0].OwnerID
-		}
-		if ownerID == "" {
-			ownerID = "operator_user"
-		}
-		agentID := detail.AssignedAgent
-		if agentID == "" && len(requests) > 0 {
-			agentID = requests[0].AgentID
-		}
-		if agentID == "" {
-			agentID = db.AgentIDCuan
-		}
-		origin = &db.InboxRequest{
-			OwnerID: ownerID,
-			AgentID: agentID,
-			RoomID:  targetRoomID,
+		if synthetic, ok := s.ownerLaunchedOrigin(ctx, detail); ok && synthetic.RoomID == targetRoomID {
+			// Owner-launched work has no originating Inbox request. Carry
+			// the recorded launch identity as the origin so downstream
+			// recovery gates that bind a typed intent to its source
+			// request (verifier capacity recovery, native release) match
+			// the exact authorization instead of a blank placeholder.
+			if synthetic.AgentID == "" {
+				synthetic.AgentID = detail.AssignedAgent
+			}
+			origin = &synthetic
+		} else {
+			ownerID := ""
+			if o, err := s.taskArtifactOwner(ctx, detail); err == nil && o != "" {
+				ownerID = o
+			}
+			if ownerID == "" && len(requests) > 0 {
+				ownerID = requests[0].OwnerID
+			}
+			if ownerID == "" {
+				ownerID = "operator_user"
+			}
+			agentID := detail.AssignedAgent
+			if agentID == "" && len(requests) > 0 {
+				agentID = requests[0].AgentID
+			}
+			if agentID == "" {
+				agentID = db.AgentIDCuan
+			}
+			origin = &db.InboxRequest{
+				OwnerID: ownerID,
+				AgentID: agentID,
+				RoomID:  targetRoomID,
+			}
 		}
 	}
 	gate = "account_outcome_inspection"
@@ -556,6 +585,14 @@ func (s *Server) recoverPendingAutoApplyRelease(ctx context.Context, d *task.Tas
 	}
 	pendingPublication := pendingPublicationFromAssessment(latest)
 	if !pendingPublication || s.projectSvc == nil || d.ProjectID == "" {
+		return false
+	}
+	// Publication already satisfied (exact live commit, containment or a
+	// verified deployment receipt): re-applying cannot progress the task,
+	// and its failure path would only append a merge-failure marker over
+	// published work. Decline so the review queue continues to the
+	// verification gates that own the remaining work.
+	if obs := s.inboxReviewPublication(ctx, d); obs != nil && obs.Verified {
 		return false
 	}
 	proj, err := s.projectSvc.Get(ctx, d.ProjectID)

@@ -98,7 +98,11 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 				err = fmt.Errorf("verification snapshot client is unavailable")
 			} else {
 				targetDir := git.VerificationWorkspacePath(base, t.ID, claim.Verification.SourceCommit)
-				workingDir, err = r.gitClient.PrepareVerificationSnapshot(ctx, sourceDir, targetDir, claim.Verification.SourceCommit, claim.Verification.SourceCommit)
+				baseRepoDir := claim.WorkingDir
+				if baseRepoDir == "" && t.ProjectID != "" {
+					baseRepoDir = filepath.Join("data", "projects", t.ProjectID)
+				}
+				workingDir, err = prepareVerificationSnapshot(ctx, r.gitClient, sourceDir, baseRepoDir, targetDir, claim.Verification.SourceCommit)
 			}
 			if err == nil {
 				lease, leaseErr := git.AcquireVerificationLease(ctx, workingDir)
@@ -443,6 +447,11 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 			}
 			r.streamLogLine(ctx, att.ID, "system", "Running registered visual checks against the exact inspection source.")
 			visualReceipt, err = runNativeVisualVerification(ctx, workingDir, claim.TaskAgent.ArtifactsDir, readOnlyBaseline, claim.VisualRecipe, env)
+			if err != nil {
+				for _, line := range nativeVisualFailureTail(claim.TaskAgent.ArtifactsDir) {
+					r.streamLogLine(ctx, att.ID, "system", "Native visual check: "+line)
+				}
+			}
 			if err == nil {
 				checked, scopeEvidence := verifyTaskRepository(ctx, workingDir, "", policy, readOnlyBaseline)
 				if !scopeEvidence.Unchanged() || !checked.Passed {

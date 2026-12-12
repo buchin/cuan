@@ -81,7 +81,16 @@ func reviewSnapshotRecoveryAllowed(d *task.TaskDetailResponse) bool {
 
 // Fresh evaluation never manufactures missing or cancelled owner authorization.
 func (s *Server) reviewSnapshotRecoveryAuthorized(ctx context.Context, d *task.TaskDetailResponse, origin db.InboxRequest) bool {
-	if !reviewSnapshotRecoveryAllowed(d) || s.projectStudioRepo == nil || origin.OwnerID == "" || origin.MessageID != d.SourceMessageID || origin.RoomID != d.SourceRoomID || origin.State == "cancelled" || origin.State == "canceled" || origin.State == "cancelling" {
+	if !reviewSnapshotRecoveryAllowed(d) || s.projectStudioRepo == nil || origin.OwnerID == "" || origin.RoomID != d.SourceRoomID || origin.State == "cancelled" || origin.State == "canceled" || origin.State == "cancelling" {
+		return false
+	}
+	if d.SourceMessageID == "" {
+		// Owner-launched work has no originating message to revalidate. The
+		// recorded launch is its authorization lineage, and it must belong
+		// to this origin owner; a foreign or missing launch fails closed.
+		return s.ownerLaunchedProvenance(ctx, d, origin) != nil
+	}
+	if origin.MessageID != d.SourceMessageID {
 		return false
 	}
 	message, err := s.projectStudioRepo.GetMessageByID(ctx, origin.MessageID)

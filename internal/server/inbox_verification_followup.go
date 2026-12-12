@@ -79,6 +79,16 @@ func (s *Server) verificationAdmission(ctx context.Context, q db.InboxRequest, d
 		if recovery == nil {
 			return nil, nil, nil, "A separate verifier recovery is not authorized."
 		}
+	} else if latestVerification != nil && task.SnapshotStoppedVerification(d.LatestAttempt) {
+		// The newest attempt was the verifier itself, and it died before
+		// any model work because its exact source commit was unavailable
+		// in the snapshot source. A fresh launch at the original request
+		// identity collides with the stopped one, so the typed snapshot
+		// recovery is the only honest route.
+		recovery = s.verificationSnapshotRecoveryProof(ctx, q, d, latestVerification)
+		if recovery == nil {
+			return nil, nil, nil, "A snapshot recovery is not authorized."
+		}
 	} else if latestVerification != nil && task.ReadOnlyScopeStoppedVerification(d.LatestAttempt) {
 		// The newest attempt was the verifier itself, and it failed only because
 		// the platform could not prove its own read-only snapshot. A fresh launch
@@ -104,11 +114,24 @@ func (s *Server) verificationAdmission(ctx context.Context, q db.InboxRequest, d
 		return nil, nil, nil, "The source verification authorization could not be read."
 	}
 	var origin *db.InboxRequest
-	for i := range requests {
-		candidate := &requests[i]
-		if candidate.MessageID == d.SourceMessageID && candidate.OwnerID == q.OwnerID && s.reviewSnapshotRecoveryAuthorized(ctx, d, *candidate) {
-			origin = candidate
-			break
+	if d.SourceMessageID == "" {
+		// Owner-launched work (scheduled routine, direct owner run) has no
+		// originating Inbox message to match. Its recorded launch is the
+		// authorization lineage: the same durable launch the interruption
+		// recovery already trusts, bound here to the reviewing request's
+		// owner. Demanding a message match made every such task permanently
+		// inadmissible to verification even though its source, assessment
+		// and launch provenance all agreed.
+		if provenance := s.ownerLaunchedProvenance(ctx, d, q); provenance != nil && provenance.SourceRequestID != "" {
+			origin = &db.InboxRequest{RequestID: provenance.SourceRequestID, OwnerID: provenance.OwnerID, RoomID: provenance.RoomID, AgentID: provenance.AgentID}
+		}
+	} else {
+		for i := range requests {
+			candidate := &requests[i]
+			if candidate.MessageID == d.SourceMessageID && candidate.OwnerID == q.OwnerID && s.reviewSnapshotRecoveryAuthorized(ctx, d, *candidate) {
+				origin = candidate
+				break
+			}
 		}
 	}
 	if origin == nil {

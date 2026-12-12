@@ -91,6 +91,7 @@ func (s *Server) registerInboxRoutes(pr chi.Router) {
 	pr.Post("/studio/goals", s.handleStudioGoal)
 	pr.Post("/chat/attachments", s.handleUploadConversationAttachment)
 	pr.Get("/chat/attachments/{id}", s.handleDownloadConversationAttachment)
+	pr.Get("/media", s.handleListMedia)
 	pr.Get("/chat/conversations/{id}/messages", s.handleInternalGetConversationMessages)
 	pr.Post("/chat/conversations/{id}/receipts", s.handleOwnerChatReceipts)
 	pr.Get("/chat/conversations/{id}/grounding", s.handleGetConversationTasteGrounding)

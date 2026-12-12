@@ -106,7 +106,19 @@ func (s *Server) classifyInboxRecoveryCause(ctx context.Context, d *task.TaskDet
 	if strings.HasPrefix(message, "project verification failed") ||
 		strings.HasPrefix(message, "project verification stalled") ||
 		strings.HasPrefix(message, "live result inspection project checks did not pass") ||
-		strings.HasPrefix(message, "project verifier could not start") {
+		strings.HasPrefix(message, "project verifier could not start") ||
+		strings.HasPrefix(message, "native visual verification incomplete") ||
+		task.SnapshotStoppedVerification(a) {
+		// A verifier that died preparing its snapshot because the exact
+		// source commit was absent from the task workspace is likewise a
+		// platform preparation fault a newer runner release can cure.
+		return recoveryCauseVerification
+	}
+	// A completion the platform itself rejected (authenticated answer over a
+	// runner-verified unchanged source, failed only at the managed handoff)
+	// is a platform gate defect, so a release carrying the fix may recover
+	// the saved evidence once. The signature is evidence-derived, not prose.
+	if managedAnswerHandoffFailure(d) {
 		return recoveryCauseVerification
 	}
 	// Reuse the runner's own infrastructure-fault classification instead of
@@ -334,7 +346,14 @@ func (s *Server) sweepReleaseReEvaluations(ctx context.Context) {
 		before := detail.Status
 		switch cause {
 		case recoveryCausePublication:
-			_ = s.recoverPendingAutoApplyRelease(ctx, detail)
+			// Auto-apply is only the first half of this recovery. When
+			// publication is already satisfied (or cannot be applied),
+			// the remaining verification work belongs to the review
+			// queue gates; stopping after a no-op re-apply parked
+			// applied tasks blocked across releases.
+			if !s.recoverPendingAutoApplyRelease(ctx, detail) {
+				s.queueInboxTaskReviewWithRelease(ctx, detail, release)
+			}
 		case recoveryCauseVerification:
 			if !s.recoverLiveResultInspectionFromRoom(ctx, detail, "") {
 				s.queueInboxTaskReviewWithRelease(ctx, detail, release)

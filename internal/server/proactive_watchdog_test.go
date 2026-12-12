@@ -1127,14 +1127,22 @@ func TestProactiveWatchdogReviewTaskNeverGeneratesActionCardSpam(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A real saved verdict always carries the evidence digest it was judged
+	// against; without it the record can never settle and the watchdog would
+	// (correctly) queue a fresh review of the same evidence.
+	fixtureDetail, err := taskSvc.GetTaskDetail(ctx, taskItem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	assessmentRecord := reviewAssessmentRecord{
 		RequestID:        "req-rev-assessment",
 		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
+		EvidenceDigest:   inboxReviewEvidenceDigest(fixtureDetail),
 		Assessment: inboxReviewEvaluation{
-			Decision:      "revise",
+			Decision:      "blocked",
 			Finding:       "Internal checks ongoing",
 			Explanation:   "Verifikasi independen sedang berjalan.",
-			RemainingWork: "verification",
+			RemainingWork: "external",
 			ManagerAction: "wait",
 			ManagerReason: "Verifikasi berjalan.",
 		},
@@ -1295,6 +1303,203 @@ func TestProactiveWatchdogQueuesReviewWhenAssessmentBelongsToPreviousAttempt(t *
 	}
 	if !queued {
 		t.Fatalf("watchdog must queue a fresh review for the newest attempt when the only saved assessment belongs to a previous attempt; messages=%d", len(messages))
+	}
+}
+
+// Owner-launched work (scheduled routines, direct runs) has no managed
+// delegation prefix, so the main watchdog loop skips it entirely, and the
+// owner-launched loop only resumed interrupted blocked tasks. A routine task
+// parked in review with a succeeded attempt and no settled verdict therefore
+// had no actor: production flipped one done -> review via the visual audit
+// (its saved verdict stopped settling after acceptance completed the DoD
+// checklist) and it stranded there across releases.
+func TestProactiveWatchdogQueuesReviewForOwnerLaunchedReviewTask(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+	now := time.Now().UTC()
+
+	room := &db.ProjectRoom{
+		ID:        db.GenerateUUID(),
+		ProjectID: "proj_owner_review",
+		Title:     "Routine room",
+	}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	req := db.InboxRequest{
+		RequestID:   "req-owner-review",
+		RoomID:      room.ID,
+		MessageID:   "msg-owner-review",
+		OwnerID:     "owner_admin",
+		AgentID:     "agent_cuan",
+		State:       "completed",
+		CreatedAt:   now,
+		PayloadHash: "hash-owner-review",
+	}
+	_, _, _ = repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{
+		ID:         req.MessageID,
+		RoomID:     room.ID,
+		AuthorType: "user",
+		Content:    "Jalankan audit rutin",
+		CreatedAt:  now,
+	})
+
+	taskItem := &task.Task{
+		ID:            "task_owner_review",
+		ProjectID:     "proj_owner_review",
+		SourceRoomID:  room.ID,
+		AssignedAgent: "agent_cuan",
+		Title:         "Pemeliharaan Rutin & Code Health Cuan",
+		Instructions:  "Lakukan audit rutin pemeliharaan kode dan kualitas produk Cuan.",
+		Status:        task.TaskStatusReview,
+		Summary:       "Audit selesai",
+		CompleteNote:  "Temuan audit tercatat",
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := taskStore.CreateTask(ctx, taskItem); err != nil {
+		t.Fatal(err)
+	}
+	attempt := &task.TaskAttempt{
+		ID:            "att_owner_review",
+		TaskID:        taskItem.ID,
+		AttemptNumber: 1,
+		RunnerID:      "runner-01",
+		Status:        task.AttemptStatusSucceeded,
+		ExitCode:      new(int),
+		CreatedAt:     now,
+		FinishedAt:    &now,
+	}
+	if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := taskSvc.SaveLaunch(ctx, task.TaskLaunch{
+		TaskID:           taskItem.ID,
+		ProjectID:        taskItem.ProjectID,
+		RequestID:        "launch-owner-review",
+		OwnerID:          "owner_admin",
+		RoomID:           room.ID,
+		SourceRequestID:  "launch-owner-review",
+		AgentID:          "agent_cuan",
+		State:            "stopped",
+		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
+		Revision:         taskItem.Instructions,
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The recorded launch already ran and stopped, as in production; a queued
+	// launch would (correctly) make the review queue refuse as redundant.
+	if err := taskSvc.FinishTaskLaunches(ctx, taskItem.ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{
+		taskSvc:           taskSvc,
+		projectStudioRepo: repo,
+	}
+	srv.orchestrateOwnerLaunchedInterruptions(ctx)
+
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := false
+	for _, m := range messages {
+		if m.AuthorID == "cuan_work_review" {
+			queued = true
+			break
+		}
+	}
+	if !queued {
+		t.Fatalf("owner-launched loop must queue a review for a review task without a settled verdict; messages=%d", len(messages))
+	}
+}
+
+// A blocked managed task past the raw cycle count whose coordinator verdict
+// prescribes a concrete correction that was never dispatched must be launched
+// by the watchdog through the same manager arbiter the review path uses.
+// Keying self-healing on the bare count parked such tasks on the owner card
+// despite repeated "continue" verdicts (production: two managed tasks blocked
+// for hours behind identical continue verdicts the watchdog would not launch).
+func TestProactiveWatchdogLaunchesPastBudgetCorrectionWhenArbiterAllows(t *testing.T) {
+	ctx := context.Background()
+	taskStore := task.NewMemoryStore()
+	taskSvc := task.NewService(taskStore, nil)
+	repo := db.NewMemoryProjectStudioRepository()
+	now := time.Now().UTC()
+
+	room := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_watchdog_arbiter", Title: "Watchdog arbiter room"}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	origin := db.InboxRequest{RequestID: db.GenerateUUID(), RoomID: room.ID, MessageID: db.GenerateUUID(), OwnerID: "owner_admin", AgentID: "agent_cuan", State: "completed", CreatedAt: now, PayloadHash: "hash-watchdog-arbiter"}
+	if _, _, err := repo.AcceptInboxRequest(ctx, origin, &db.ProjectMessage{ID: origin.MessageID, RoomID: room.ID, AuthorType: "user", AuthorID: "owner_admin", Content: "Kerjakan perbaikan operasional", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	taskItem := &task.Task{
+		ID: "task_watchdog_arbiter", ProjectID: "proj_watchdog_arbiter",
+		SourceRoomID: room.ID, SourceMessageID: origin.MessageID,
+		AssignedAgent: "agent_cuan", Title: "Operasional terjadwal",
+		Instructions:      "Cuan managed delegation v1.\nKerjakan perbaikan operasional",
+		Status:            task.TaskStatusBlocked,
+		ExecutionCategory: task.ExecutionCategoryOps,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := taskStore.CreateTask(ctx, taskItem); err != nil {
+		t.Fatal(err)
+	}
+	// Hold the project ops lane so the authorized launch stays durably queued
+	// for assertion instead of entering the (stopped) inline executor.
+	if err := taskStore.CreateTask(ctx, &task.Task{ID: "task_watchdog_lane_holder", ProjectID: "proj_watchdog_arbiter", Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryOps, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	var latest *task.TaskAttempt
+	for i, id := range []string{"att-watchdog-1", "att-watchdog-2", "att-watchdog-3"} {
+		attempt := &task.TaskAttempt{
+			ID: id, TaskID: taskItem.ID, Kind: "execution",
+			Status:       task.AttemptStatusFailed,
+			ErrorMessage: fmt.Sprintf("worker failed %d", i+1),
+			CreatedAt:    now.Add(time.Duration(i-3) * time.Hour),
+		}
+		if err := taskStore.CreateAttempt(ctx, attempt); err != nil {
+			t.Fatal(err)
+		}
+		latest = attempt
+	}
+	detail, err := taskSvc.GetTaskDetail(ctx, taskItem.ID)
+	if err != nil || detail.LatestAttempt == nil || detail.LatestAttempt.ID != latest.ID {
+		t.Fatalf("fixture latest attempt mismatch: %+v err=%v", detail, err)
+	}
+	reviewReq := db.InboxRequest{RequestID: delegationMessageID("task-review:att-watchdog-3"), RoomID: room.ID, MessageID: delegationMessageID("task-review:att-watchdog-3:input"), ReplyID: delegationMessageID("task-review:att-watchdog-3:reply"), PayloadHash: delegationMessageID("task-review:att-watchdog-3"), OwnerID: "owner_admin", AgentID: "agent_cuan", State: "completed", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	if _, _, err := repo.AcceptInboxRequest(ctx, reviewReq, &db.ProjectMessage{ID: reviewReq.MessageID, RoomID: room.ID, AuthorType: "system", AuthorID: "cuan_work_review", Content: "Review [/tasks/" + taskItem.ID + "]", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	decision := inboxReviewEvaluation{Decision: "revise", RequestedOutcome: "unfinished", Finding: "A scoped correction remains", Explanation: "Apply the correction within approved scope", RemainingWork: "implementation", Revision: "Apply the scoped correction now", ManagerAction: "continue", ManagerReason: "Original approved scope covers this correction"}
+	record := reviewAssessmentRecord{RequestID: reviewReq.RequestID, InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions), EvidenceDigest: inboxReviewEvidenceDigest(detail), Assessment: decision}
+	raw, _ := json.Marshal(record)
+	if err := taskStore.CreateActivity(ctx, &task.TaskActivity{ID: "watchdog-arbiter-assessment", TaskID: taskItem.ID, AttemptID: &latest.ID, ActivityType: reviewAssessmentActivity, Author: "coordinator", Message: string(raw), CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := &Server{taskSvc: taskSvc, projectStudioRepo: repo}
+	srv.inboxStopping.Store(true)
+	srv.orchestrateBlockedInboxTasks(ctx)
+
+	launch, err := taskSvc.LatestLaunch(ctx, taskItem.ID)
+	if err != nil || launch == nil {
+		t.Fatalf("watchdog must launch the arbiter-approved correction past the cycle count: %+v err=%v", launch, err)
+	}
+	if !strings.Contains(launch.Revision, "Apply the scoped correction now") {
+		t.Fatalf("watchdog launched an unexpected revision: %q", launch.Revision)
+	}
+	if !launchStillActive(launch) {
+		t.Fatalf("watchdog launch must remain actively queued past the cycle count, got state %q safe_error=%q", launch.State, launch.SafeError)
 	}
 }
 
@@ -2281,18 +2486,18 @@ func TestProactiveWatchdogInterruptedRefusalRecordsRecoveryAndContinues(t *testi
 	// both refuse this attempt.
 	launchRequestID := "req-malformed-verification"
 	malformed, err := taskSvc.SaveLaunch(ctx, task.TaskLaunch{
-		TaskID:            taskItem.ID,
-		ProjectID:         taskItem.ProjectID,
-		RequestID:         launchRequestID,
-		OwnerID:           "owner_1",
-		RoomID:            room.ID,
-		SourceRequestID:   reqID,
-		AgentID:           "agent_cuan",
-		InstructionsHash:  task.LaunchInstructionsHash(taskItem.Instructions),
-		Revision:          readOnlyLaunchScope + task.VerificationIntentMarker + `{}`,
-		CreatedAt:         now,
-		AvailableAt:       now,
-		ExpiresAt:         now.Add(time.Hour),
+		TaskID:           taskItem.ID,
+		ProjectID:        taskItem.ProjectID,
+		RequestID:        launchRequestID,
+		OwnerID:          "owner_1",
+		RoomID:           room.ID,
+		SourceRequestID:  reqID,
+		AgentID:          "agent_cuan",
+		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
+		Revision:         readOnlyLaunchScope + task.VerificationIntentMarker + `{}`,
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -211,6 +211,133 @@ func TestDeferredVerificationAdmissionSchedulesVerifierOnRetry(t *testing.T) {
 	}
 }
 
+// ownerLaunchedDeferredAdmissionFixture prepares the scheduled-routine shape:
+// a blocked, succeeded, settled implementation with a saved
+// revise/verification assessment, but no SourceMessageID and no managed
+// delegation envelope. Its only authorization lineage is the recorded launch
+// (provenanceOwner == "" means no launch was ever recorded).
+func ownerLaunchedDeferredAdmissionFixture(t *testing.T, provenanceOwner string) (*Server, *task.TaskDetailResponse, db.InboxRequest, string) {
+	t.Helper()
+	s, d, q := stalledReviewFixture(t, "completed")
+	ctx := context.Background()
+	store := s.taskSvc.Store()
+	row, err := store.GetTask(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.SourceMessageID = ""
+	row.Instructions = "Run the routine maintenance checks."
+	row.ExecutionCategory = task.ExecutionCategoryCode
+	row.Status = task.TaskStatusBlocked
+	row.CommitSHA = "0123456789abcdef0123456789abcdef01234567"
+	row.Summary = "Implementation ready"
+	row.CompleteNote = "The implementation was produced in the task workspace."
+	if err = store.UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().UTC()
+	for _, event := range []struct{ id, kind, state string }{{"owner-launched-report", "agent_report", task.TaskStatusBlocked}, {"owner-launched-kind", "agent_result_kind", "implementation"}} {
+		if err = store.CreateActivity(ctx, &task.TaskActivity{ID: event.id, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: event.kind, NewStatus: event.state, Message: "Implementation report", CreatedAt: stamp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, _ := json.Marshal(task.RunnerVerificationRecord{Summary: task.NoSupportedProjectVerifierSummary})
+	if err = store.CreateActivity(ctx, &task.TaskActivity{ID: "owner-launched-native-checks", TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: task.ActivityTypeRunnerVerification, Author: d.LatestAttempt.RunnerID, Message: string(raw), CreatedAt: stamp}); err != nil {
+		t.Fatal(err)
+	}
+	sourceRequestID := ""
+	if provenanceOwner != "" {
+		sourceRequestID = db.GenerateUUID()
+		if _, err := s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{TaskID: row.ID, ProjectID: row.ProjectID, RequestID: db.GenerateUUID(), SourceRequestID: sourceRequestID, OwnerID: provenanceOwner, RoomID: row.SourceRoomID, AgentID: row.AssignedAgent, InstructionsHash: task.LaunchInstructionsHash(row.Instructions), CreatedAt: stamp, AvailableAt: stamp, ExpiresAt: stamp.Add(time.Hour)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil || detail == nil || detail.LatestAttempt == nil {
+		t.Fatalf("detail unavailable: %v", err)
+	}
+	assessment := inboxReviewEvaluation{Decision: "revise", Finding: "Independent verification remains.", RemainingWork: "verification", Explanation: "The source needs a separate read-only verification.", Revision: "Run the project's own checks in a separate read-only session."}
+	if _, err = s.saveReviewAssessment(ctx, detail, q, assessment); err != nil {
+		t.Fatal(err)
+	}
+	detail, err = s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil || detail == nil || detail.LatestAttempt == nil {
+		t.Fatalf("detail unavailable after assessment: %v", err)
+	}
+	return s, detail, q, sourceRequestID
+}
+
+// A scheduled routine has no originating Inbox message, so verification
+// admission must resolve its authorization from the recorded launch — the
+// same lineage interruption recovery already trusts — bound to the reviewing
+// request's owner. A foreign launch or a missing launch stays refused and
+// must not consume the bounded deferral receipts.
+func TestOwnerLaunchedDeferredVerificationAdmissionUsesRecordedLaunch(t *testing.T) {
+	for _, scenario := range []string{"matching", "foreign", "missing"} {
+		t.Run(scenario, func(t *testing.T) {
+			provenanceOwner := qOwnerForScenario(scenario)
+			s, d, q, sourceRequestID := ownerLaunchedDeferredAdmissionFixture(t, provenanceOwner)
+			ctx := context.Background()
+
+			// The just-saved provenance launch is still queued in this
+			// fixture; production's attempt launch is stopped by now. Clear
+			// the presentation field so the snapshot gate judges lineage,
+			// not fixture launch state.
+			snapshotDetail := *d
+			snapshotDetail.Launch = nil
+			snapshotOrigin := db.InboxRequest{OwnerID: q.OwnerID, RoomID: d.SourceRoomID}
+			if got := s.reviewSnapshotRecoveryAuthorized(ctx, &snapshotDetail, snapshotOrigin); got != (scenario == "matching") {
+				t.Fatalf("snapshot authorization = %v, want %v for %s", got, scenario == "matching", scenario)
+			}
+			if got := s.verificationAdmissionPossible(ctx, d, mustAdmissionRequests(t, s, d.SourceRoomID)); got != (scenario == "matching") {
+				t.Fatalf("admission possible = %v, want %v for %s", got, scenario == "matching", scenario)
+			}
+
+			s.sweepDeferredVerificationAdmissions(ctx)
+			after, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+			if err != nil || after == nil || after.LatestAttempt == nil {
+				t.Fatalf("detail unavailable after sweep: %v", err)
+			}
+			intent, intentErr := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &after.Task, after.LatestAttempt.ID)
+			if intentErr != nil {
+				t.Fatalf("verification intent unreadable: %v", intentErr)
+			}
+			if scenario == "matching" {
+				if intent == nil {
+					t.Fatalf("owner-launched routine scheduled no verifier; deferrals=%d", countVerificationAdmissionDeferrals(after))
+				}
+				if intent.SourceRequestID != sourceRequestID || intent.OwnerID != q.OwnerID || intent.AssessmentRequestID != q.RequestID {
+					t.Fatalf("verifier bound to wrong lineage: %+v", intent)
+				}
+				if got := countVerificationAdmissionDeferrals(after); got != 0 {
+					t.Fatalf("scheduled verifier still recorded %d deferral receipts", got)
+				}
+				return
+			}
+			if intent != nil {
+				t.Fatalf("%s lineage scheduled a verifier: %+v", scenario, intent)
+			}
+			if got := countVerificationAdmissionDeferrals(after); got != 0 {
+				t.Fatalf("permanently refused %s lineage consumed %d deferral receipts", scenario, got)
+			}
+			if after.Status != task.TaskStatusBlocked {
+				t.Fatalf("sweep changed the honest status: %s", after.Status)
+			}
+		})
+	}
+}
+
+func qOwnerForScenario(scenario string) string {
+	switch scenario {
+	case "matching":
+		return "owner"
+	case "foreign":
+		return "owner_admin"
+	default:
+		return ""
+	}
+}
+
 func mustAdmissionRequests(t *testing.T, s *Server, roomID string) []db.InboxRequest {
 	t.Helper()
 	requests, err := s.projectStudioRepo.(db.InboxRequestRepository).ListInboxRequests(context.Background(), roomID)

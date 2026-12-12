@@ -79,7 +79,8 @@ func validateNativeInspectionVerifierRecovery(ctx context.Context, store Store, 
 	interrupted := PlatformInterruptedAttempt(a)
 	staleSucceeded := a.Status == AttemptStatusSucceeded && *a.ExitCode == 0 && a.ErrorMessage == "" && previous.TargetCommit != proof.TargetCommit
 	staleClaim := a.Status == AttemptStatusFailed && *a.ExitCode == 1 && a.ErrorMessage == StaleInspectionReleaseMessage && previous.TargetCommit != proof.TargetCommit
-	if !infrastructure && !interrupted && !staleSucceeded && !staleClaim {
+	visualCheck := a.Status == AttemptStatusFailed && NativeVisualCheckFailure(a, events) && previous.TargetCommit != proof.TargetCommit
+	if !infrastructure && !interrupted && !staleSucceeded && !staleClaim && !visualCheck {
 		return ErrInvalidTaskInput
 	}
 	expected := *proof
@@ -90,7 +91,7 @@ func validateNativeInspectionVerifierRecovery(ctx context.Context, store Store, 
 	if string(left) != string(right) {
 		return ErrInvalidTaskInput
 	}
-	if infrastructure || interrupted {
+	if infrastructure || interrupted || visualCheck {
 		return nil
 	}
 	if staleSucceeded {

@@ -40,6 +40,12 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 			// so this is never a business revision. Both failures belong to the one
 			// read-only-scope contract named by task.ScopeAuditPolicy.
 			cause, eventType, eventPrefix = "scope_audit", task.ActivityVerificationScopeRecovery, "scope-recovery:"
+		} else if task.SnapshotStoppedVerification(d.LatestAttempt) {
+			// The verifier died while preparing its isolated snapshot
+			// because the exact source commit was absent from the task
+			// workspace. No model work happened, so this is the same
+			// one-shot typed recovery as the other preparation faults.
+			cause, eventType, eventPrefix = "snapshot_unavailable", task.ActivityVerificationSnapshotRecovery, "snapshot-recovery:"
 		} else if task.InspectionReportingFailure(d.LatestAttempt, d.Activities) {
 			cause, eventType, eventPrefix = "reporting_timeout", task.ActivityVerificationReportingRecovery, "reporting-recovery:"
 		} else {
@@ -142,6 +148,8 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 			validationErr = task.ValidateVerificationTransportRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
 		case "reporting_timeout":
 			validationErr = task.ValidateVerificationReportingRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
+		case "snapshot_unavailable":
+			validationErr = task.ValidateVerificationSnapshotRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
 		}
 		if validationErr != nil {
 			return false
@@ -172,6 +180,8 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 		reason = "Reporting recovery: the previous verifier observed repository scope without changes and timed out before emitting its structured inspection report; its incomplete attempt remains historical."
 	case "scope_audit":
 		reason = "Scope-audit recovery: the previous verifier's read-only workspace audit failed in the runner, not in the reviewed work; it may have produced a complete report that the platform could not prove was unchanged. The audit capability now offered differs from the one that failed. Inspect the retained report and previous output before repeating checks; the failed attempt remains historical."
+	case "snapshot_unavailable":
+		reason = "Snapshot recovery: the previous verifier stopped before any model execution because its exact source commit was unavailable in the snapshot source repository. No verifier work happened; the failed attempt remains historical. Verify only the original exact source and missing evidence."
 	}
 	revision := previous.Revision[:start] + string(raw) + previous.Revision[start+end:] + "\n" + reason + " Inspect retained files and previous output before repeating checks. Verify only the original exact source and missing evidence. Do not change implementation, publish, perform external writes, waive original criteria or assume the failed provider performed no actions. For required visual evidence use actual application screenshots, never HTML audit mockups."
 	s.startAuthorizedLaunch(ctx, origin, d, requestID, prior.SourceRequestID, revision)

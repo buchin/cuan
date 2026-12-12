@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -268,6 +269,36 @@ func verifyTaskRepository(ctx context.Context, root, branch string, policy execu
 		return verificationResult{Error: "Read-only scope verification failed: repository state changed or could not be verified. Preserve existing work; do not repair unrelated tests or publish changes."}, evidence
 	}
 	return verificationResult{Passed: true, Summary: "Read-only repository scope verified against the runner baseline: HEAD, tracked/index changes and nonignored untracked files unchanged. Project implementation tests are outside this audit; task report evidence still requires acceptance."}, evidence
+}
+
+// prepareVerificationSnapshot snapshots the exact source commit, preferring
+// the task workspace that produced it. A commit minted outside that workspace
+// (a server-applied commit on the project branch) may only exist in the
+// project repository, so when the workspace lacks the object the runner
+// imports it locally from the project repository — object data only, no
+// network, no credentials, no refs or worktree changes — and retries once. A
+// missing workspace snapshots straight from the project repository.
+func prepareVerificationSnapshot(ctx context.Context, client *git.Client, sourceDir, baseRepoDir, targetDir, commit string) (string, error) {
+	if sourceDir != "" && git.HasGitDir(sourceDir) {
+		path, err := client.PrepareVerificationSnapshot(ctx, sourceDir, targetDir, commit, commit)
+		if err == nil {
+			return path, nil
+		}
+		if !errors.Is(err, git.ErrVerificationCommitUnavailable) {
+			return "", err
+		}
+		if baseRepoDir == "" || baseRepoDir == sourceDir || !git.HasGitDir(baseRepoDir) {
+			return "", err
+		}
+		if fetchErr := client.FetchLocalCommit(ctx, sourceDir, baseRepoDir, commit); fetchErr == nil {
+			return client.PrepareVerificationSnapshot(ctx, sourceDir, targetDir, commit, commit)
+		}
+		return client.PrepareVerificationSnapshot(ctx, baseRepoDir, targetDir, commit, commit)
+	}
+	if baseRepoDir != "" && git.HasGitDir(baseRepoDir) {
+		return client.PrepareVerificationSnapshot(ctx, baseRepoDir, targetDir, commit, commit)
+	}
+	return client.PrepareVerificationSnapshot(ctx, sourceDir, targetDir, commit, commit)
 }
 
 // Supplemental verification never prepares, checks out or repairs a workspace.

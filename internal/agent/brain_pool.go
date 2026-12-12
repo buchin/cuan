@@ -322,7 +322,13 @@ func catalogFallbackModel(owner string, p *ProviderAccount, needsVision bool) st
 func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start int, excluded map[string]bool, lease func(string, string) (func(), error), requiresVision ...bool) (string, *ProviderAccount, func(), error) {
 	// Try every preferred-model route before any explicitly configured fallback.
 	// A quota failure excludes a model route, not all models on that account.
-	for tier := 0; tier < 2; tier++ {
+	// Configured fallbacks (tier 1) outrank catalog discovery (tier 2) across
+	// ALL accounts: an owner-configured fallback is a deliberate route, while
+	// a catalog guess may name a paid model outside the plan that hangs until
+	// the stall watchdog benches it — production 2026-12-12 burned a full
+	// 7-minute stall on a paywalled CommandCode catalog pick while the
+	// owner's own BYOK vision fallback sat unconfigured/unreached.
+	for tier := 0; tier < 3; tier++ {
 		for i := 0; i < len(profiles); i++ {
 			p := profiles[(start+i)%len(profiles)]
 			if p.Legacy || p.Provider == "" {
@@ -330,10 +336,10 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 			}
 			model := p.ModelID
 			catalogFallback := false
+			if tier >= 1 && !p.AllowModelFallback {
+				continue
+			}
 			if tier == 1 {
-				if !p.AllowModelFallback {
-					continue
-				}
 				needsVisionTier := len(requiresVision) > 0 && requiresVision[0]
 				// The configured fallback serves tier 1 only when it can serve
 				// this very request. A text-only configured fallback facing a
@@ -347,9 +353,13 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 				configuredUsable := p.FallbackModelID != "" && p.FallbackModelID != p.ModelID &&
 					(!needsVisionTier || AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, p.FallbackModelID) ||
 						AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, NormalizeModelAlias(p.FallbackModelID)))
-				if configuredUsable {
-					model = p.FallbackModelID
-				} else if p.Provider == "agy" || p.Provider == "antigravity" || (p.Provider == "google" && !strings.HasPrefix(p.ID, "byok_")) {
+				if !configuredUsable {
+					continue
+				}
+				model = p.FallbackModelID
+			} else if tier == 2 {
+				needsVisionTier := len(requiresVision) > 0 && requiresVision[0]
+				if p.Provider == "agy" || p.Provider == "antigravity" || (p.Provider == "google" && !strings.HasPrefix(p.ID, "byok_")) {
 					catalog, ok := nativeAccountModelCatalog(context.Background(), owner, p.ID)
 					if !ok {
 						continue
@@ -409,7 +419,7 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 			if time.Now().Before(p.ModelCooldowns[model]) || time.Now().Before(p.ModelCooldowns[normModel]) {
 				continue
 			}
-			if tier == 1 && (p.Provider == "agy" || p.Provider == "antigravity" || (p.Provider == "google" && !strings.HasPrefix(p.ID, "byok_"))) {
+			if tier >= 1 && (p.Provider == "agy" || p.Provider == "antigravity" || (p.Provider == "google" && !strings.HasPrefix(p.ID, "byok_"))) {
 				// Discover supported IDs, never infer runnable models from quota labels.
 				catalog, ok := nativeAccountModelCatalog(context.Background(), owner, p.ID)
 				if !ok || (!catalog[model] && !catalog[normModel]) {
@@ -432,7 +442,7 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 				release()
 				continue
 			}
-			if tier == 1 && (!current.AllowModelFallback || current.ModelID == model) {
+			if tier >= 1 && (!current.AllowModelFallback || current.ModelID == model) {
 				release()
 				continue
 			}
@@ -441,7 +451,7 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 			// request); the mismatch recheck guards the configured route,
 			// not the discovery that replaced it under the same
 			// AllowModelFallback consent.
-			if tier == 1 && !catalogFallback && current.FallbackModelID != "" && current.FallbackModelID != current.ModelID && current.FallbackModelID != model && NormalizeModelAlias(current.FallbackModelID) != normModel {
+			if tier >= 1 && !catalogFallback && current.FallbackModelID != "" && current.FallbackModelID != current.ModelID && current.FallbackModelID != model && NormalizeModelAlias(current.FallbackModelID) != normModel {
 				release()
 				continue
 			}

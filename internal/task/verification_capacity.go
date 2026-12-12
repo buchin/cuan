@@ -12,6 +12,7 @@ const ActivityVerificationPreparationRecovery = "verification_setup_recovery"
 const ActivityVerificationInterruptionRecovery = "verification_interruption_recovery"
 const ActivityVerificationTransportRecovery = "verification_transport_recovery"
 const ActivityVerificationReportingRecovery = "verification_reporting_recovery"
+const ActivityVerificationSnapshotRecovery = "verification_snapshot_recovery"
 const PHPPreparationPolicy = "locked-php-owner-cache-v1"
 
 type DependencyPreparationRuntime struct {
@@ -91,6 +92,30 @@ func ValidateVerificationReportingRecovery(ctx context.Context, store Store, t *
 	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, "reporting_timeout")
 }
 
+func ValidateVerificationSnapshotRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
+	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, "snapshot_unavailable")
+}
+
+// VerificationSnapshotUnavailableMessage is the exact runner-persisted error
+// for git.ErrVerificationCommitUnavailable. The runner records err.Error() on
+// the attempt, so this text is the durable identity of a verifier that died
+// while preparing its isolated snapshot because the exact source commit was
+// not present in the task workspace it snapshots from.
+const VerificationSnapshotUnavailableMessage = "verification source or target commit is unavailable in the project cache"
+
+// SnapshotStoppedVerification reports whether a verifier failed solely because
+// its exact source commit was unavailable in the snapshot source repository,
+// before any model execution. That is a platform preparation fault, not a
+// business revision: the verifier produced nothing, so one typed recovery
+// under the same source and scope is honest once a newer platform release can
+// fetch the commit from the project repository.
+func SnapshotStoppedVerification(a *TaskAttempt) bool {
+	if a == nil || a.Status != AttemptStatusFailed || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || a.ExitCode == nil || *a.ExitCode != 1 {
+		return false
+	}
+	return strings.HasPrefix(a.ErrorMessage, VerificationSnapshotUnavailableMessage)
+}
+
 func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity, cause string) error {
 	if t == nil || proof == nil || proof.RecoveryCause != cause || proof.RecoveryAttemptID == "" || proof.RuntimeFingerprint != "" || proof.FinalizeAttemptID != "" {
 		return ErrInvalidTaskInput
@@ -114,6 +139,9 @@ func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *
 	case "reporting_timeout":
 		eligible = InspectionReportingFailure(parent, activities)
 		eventType, eventID = ActivityVerificationReportingRecovery, "reporting-recovery:"
+	case "snapshot_unavailable":
+		eligible = SnapshotStoppedVerification(parent)
+		eventType, eventID = ActivityVerificationSnapshotRecovery, "snapshot-recovery:"
 	}
 	if !eligible || parent.TaskID != t.ID {
 		return ErrInvalidTaskInput
@@ -148,7 +176,7 @@ func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *
 		if !validAccountID || receipt.CheckedAt.Before(*parent.FinishedAt) || receipt.CheckedAt.After(time.Now().UTC().Add(5*time.Second)) || event.CreatedAt.After(time.Now().UTC().Add(5*time.Second)) || event.CreatedAt.Before(receipt.CheckedAt) || event.CreatedAt.Sub(receipt.CheckedAt) > time.Minute {
 			continue
 		}
-		if (cause == "php_preparation" && receipt.PreparationPolicy != PHPPreparationPolicy) || (cause == "capacity" && receipt.PreparationPolicy != "") {
+		if (cause == "php_preparation" && receipt.PreparationPolicy != PHPPreparationPolicy) || ((cause == "capacity" || cause == "snapshot_unavailable") && receipt.PreparationPolicy != "") {
 			continue
 		}
 		return nil

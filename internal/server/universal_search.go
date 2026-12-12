@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -254,6 +255,47 @@ func (s *Server) globalConversations(ctx context.Context, q string, offset int) 
 	}
 	return searchPage(out, offset), nil
 }
+func (s *Server) globalFiles(ctx context.Context, q string, offset int) ([]UniversalSearchItem, error) {
+	owner := ""
+	// Owner is resolved by the caller through the request context owner;
+	// the search handler passes it via context. Fall back to the platform
+	// owner when the context carries none (tests).
+	if ctxOwner := ctx.Value(mediaSearchOwnerKey{}); ctxOwner != nil {
+		if v, ok := ctxOwner.(string); ok {
+			owner = v
+		}
+	}
+	if owner == "" {
+		if v := s.visitorAttachmentOwner(ctx); v != "" {
+			owner = v
+		}
+	}
+	out := []UniversalSearchItem{}
+	if owner == "" {
+		return out, nil
+	}
+	if err := s.backfillMediaAttachments(ctx, owner); err != nil {
+		return nil, err
+	}
+	rows, _, err := s.mediaStore().ListMediaAttachments(ctx, db.MediaAttachmentFilter{
+		OwnerID: owner, Query: q, Sort: "newest", Limit: 6, Offset: offset,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		out = append(out, UniversalSearchItem{
+			ID:      row.ID,
+			Title:   row.Name,
+			Snippet: row.MimeType,
+			URL:     "/media?file=" + url.QueryEscape(row.ID),
+		})
+	}
+	return out, nil
+}
+
+type mediaSearchOwnerKey struct{}
+
 func (s *Server) handleUniversalSearch(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)
 	if owner == "" {
@@ -274,6 +316,7 @@ func (s *Server) handleUniversalSearch(w http.ResponseWriter, r *http.Request) {
 	// task-detail loads or agent calls. Every request uses the owner boundary.
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
+	ctx = context.WithValue(ctx, mediaSearchOwnerKey{}, owner)
 	groups := []UniversalSearchGroup{}
 	getters := []struct {
 		kind string
@@ -301,7 +344,7 @@ func (s *Server) handleUniversalSearch(w http.ResponseWriter, r *http.Request) {
 			}
 			return items, nil
 		}},
-		{"notes", s.globalNotes}, {"conversations", s.globalConversations}, {"projects", s.globalProjects}, {"tasks", s.globalTasks},
+		{"notes", s.globalNotes}, {"conversations", s.globalConversations}, {"projects", s.globalProjects}, {"tasks", s.globalTasks}, {"files", s.globalFiles},
 	}
 	for _, getter := range getters {
 		items, e := getter.get(ctx, q, offset)
