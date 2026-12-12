@@ -887,6 +887,7 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 			if mcpEnv := s.projectTerminalMCPEnv(r.Context(), ownerID, home, brain, requestedAgentParam); len(mcpEnv) > 0 {
 				env = append(env, mcpEnv...)
 			}
+			env = upsertEnvVar(env, "CUAN_PROJECT_TERMINAL_ID", proj.ID)
 			if release != nil {
 				release()
 			}

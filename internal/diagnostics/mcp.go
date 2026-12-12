@@ -1160,6 +1160,9 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 	case "tools/list":
 		tools := make([]mcpToolDefinition, len(nativeMCPTools))
 		copy(tools, nativeMCPTools)
+		if projectTerminalID() != "" {
+			tools = append(tools, projectTerminalPushDefinition)
+		}
 		if boundTaskSession() {
 			filtered := make([]mcpToolDefinition, 0, len(nativeMCPTools))
 			for _, tool := range nativeMCPTools {
@@ -1502,6 +1505,8 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		case "update_brand_memory":
 			guidelines, _ := callParams.Arguments["guidelines"].(string)
 			toolResult, toolErr = UpdateBrandMemory(ctx, guidelines)
+		case projectTerminalPushTool:
+			toolResult, toolErr = pushProjectTerminalBranch(ctx, callParams.Arguments)
 		case "run_task":
 			taskID, _ := callParams.Arguments["task_id"].(string)
 			agentID, _ := callParams.Arguments["agent_id"].(string)

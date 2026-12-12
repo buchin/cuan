@@ -53,7 +53,7 @@ func TestProjectTerminalCheckReattachesAndVerifiesBrain(t *testing.T) {
 	client := &CuanClient{BaseURL: server.URL, HTTPClient: server.Client(), AuthToken: "fixture-token"}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	report, err := client.checkProjectTerminal(ctx, "project", "prompt ready")
+	report, err := client.checkProjectTerminal(ctx, "project", "prompt ready", false)
 	if err != nil || !report.Reattached || !report.ExpectedMatched || report.AlreadyActive || report.Provider != "codex" ||
 		report.Model != "fixture-model" || opens.Load() != 2 {
 		t.Fatalf("unexpected report %+v, error %v, opens %d", report, err, opens.Load())

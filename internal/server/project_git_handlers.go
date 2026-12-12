@@ -360,6 +360,9 @@ func (s *Server) handleGetProjectCommitDetail(w http.ResponseWriter, r *http.Req
 
 // POST /api/v1/projects/{id}/repo/push
 func (s *Server) handlePushProjectRepo(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOwnerRole(w, r) {
+		return
+	}
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if id == "" {
 		respondJSONError(w, http.StatusBadRequest, "project id is required")

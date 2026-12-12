@@ -508,6 +508,11 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							output = autoDelegation
 						} else {
 							inferenceCtx := ctx
+							if turn.DirectWork {
+								inferenceCtx = context.WithValue(inferenceCtx, inboxWorkRouteKey{}, true)
+								inferenceCtx = context.WithValue(inferenceCtx, inboxCoordinatorDirectKey{}, true)
+								step("work_intake", "Preparing the requested project task directly from the conversation.")
+							}
 							if s.inboxProposalDecision(ctx, q) {
 								inferenceCtx = context.WithValue(inferenceCtx, inboxProposalDecisionKey{}, true)
 							}

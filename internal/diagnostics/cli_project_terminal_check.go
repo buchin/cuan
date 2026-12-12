@@ -24,6 +24,7 @@ func runProjectTerminalCheckCLI(args []string, out, errOut io.Writer) int {
 	flags := flag.NewFlagSet("project terminal-check", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	expected := flags.String("expect-output", "", "Optional text to verify in the terminal without printing its output")
+	checkMCP := flags.Bool("codex-mcp", false, "Check the Cuan MCP tools in a new Codex terminal")
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -36,7 +37,7 @@ func runProjectTerminalCheckCLI(args []string, out, errOut io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 	defer cancel()
-	report, err := GetCuanClient().checkProjectTerminal(ctx, args[0], *expected)
+	report, err := GetCuanClient().checkProjectTerminal(ctx, args[0], *expected, *checkMCP)
 	if err != nil {
 		fmt.Fprintln(errOut, err)
 		return 1
@@ -56,9 +57,10 @@ type projectTerminalCheckReport struct {
 	AlreadyActive   bool   `json:"already_active"`
 	Reattached      bool   `json:"reattached"`
 	ExpectedMatched bool   `json:"expected_output_matched,omitempty"`
+	MCPReady        bool   `json:"mcp_ready,omitempty"`
 }
 
-func (c *CuanClient) checkProjectTerminal(ctx context.Context, projectID, expected string) (projectTerminalCheckReport, error) {
+func (c *CuanClient) checkProjectTerminal(ctx context.Context, projectID, expected string, checkMCP bool) (projectTerminalCheckReport, error) {
 	report := projectTerminalCheckReport{ProjectID: projectID}
 	if err := taskSessionOwnerWriteError(); err != nil {
 		return report, err
@@ -72,6 +74,12 @@ func (c *CuanClient) checkProjectTerminal(ctx context.Context, projectID, expect
 	}
 	beforeSession, _ := before["session"].(map[string]any)
 	report.AlreadyActive, _ = beforeSession["active"].(bool)
+	if checkMCP {
+		if report.AlreadyActive {
+			return report, errors.New("The Codex MCP check requires a fresh terminal.")
+		}
+		expected = "Ask Codex to do anything"
+	}
 	endpoint, err := url.Parse(c.BaseURL + "/api/v1/projects/" + url.PathEscape(projectID) + "/terminal")
 	if err != nil {
 		return report, errors.New("Invalid Cuan terminal URL.")
@@ -84,17 +92,18 @@ func (c *CuanClient) checkProjectTerminal(ctx context.Context, projectID, expect
 	default:
 		return report, errors.New("Invalid Cuan terminal URL scheme.")
 	}
-	report.SessionID, err = c.readProjectTerminal(ctx, endpoint, expected)
+	report.SessionID, err = c.readProjectTerminal(ctx, endpoint, expected, checkMCP)
 	if err != nil {
 		return report, err
 	}
 	report.ExpectedMatched = expected != ""
+	report.MCPReady = checkMCP
 	query := endpoint.Query()
 	query.Set("attach", "1")
 	query.Set("session_id", report.SessionID)
 	query.Set("reconnect", "1")
 	endpoint.RawQuery = query.Encode()
-	attached, err := c.readProjectTerminal(ctx, endpoint, "")
+	attached, err := c.readProjectTerminal(ctx, endpoint, "", false)
 	if err != nil {
 		return report, err
 	}
@@ -116,7 +125,7 @@ func (c *CuanClient) checkProjectTerminal(ctx context.Context, projectID, expect
 	return report, nil
 }
 
-func (c *CuanClient) readProjectTerminal(ctx context.Context, endpoint *url.URL, expected string) (string, error) {
+func (c *CuanClient) readProjectTerminal(ctx context.Context, endpoint *url.URL, expected string, checkMCP bool) (string, error) {
 	dialer := websocket.Dialer{HandshakeTimeout: 20 * time.Second, Subprotocols: []string{"cuan-terminal"}, Proxy: http.ProxyFromEnvironment}
 	headers := http.Header{"Authorization": []string{"Bearer " + c.AuthToken}}
 	conn, response, err := dialer.DialContext(ctx, endpoint.String(), headers)
@@ -157,6 +166,18 @@ func (c *CuanClient) readProjectTerminal(ctx context.Context, endpoint *url.URL,
 		} else if kind == websocket.BinaryMessage && sessionID != "" && expected != "" {
 			tail = append(tail, data...)
 			if bytes.Contains(tail, []byte(expected)) {
+				if checkMCP {
+					conn.SetWriteDeadline(deadline)
+					for _, input := range []string{"/mcp", "\r"} {
+						if err := conn.WriteJSON(map[string]string{"type": "input", "data": input}); err != nil {
+							return "", errors.New("Could not request the Codex MCP tool list.")
+						}
+					}
+					expected = projectTerminalPushTool
+					checkMCP = false
+					tail = nil
+					continue
+				}
 				return sessionID, nil
 			}
 			if keep := len(expected) - 1; len(tail) > keep {

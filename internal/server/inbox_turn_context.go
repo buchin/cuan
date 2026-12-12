@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 type inboxTurnContext struct {
 	Prompt, Workspace string
 	Review            bool
+	DirectWork        bool
 }
 
 func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest) (inboxTurnContext, error) {
@@ -42,6 +44,11 @@ func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest)
 			// already-saved proposal in the conversation; skip the 24KB
 			// repository catalog, UI architecture, and host telemetry dump.
 			prompt = s.inboxCoordinatorTopicContext(ctx, q) + prompt
+		} else if workContext := s.inboxDirectWorkContext(ctx, q); workContext != "" {
+			return inboxTurnContext{
+				Prompt:     workContext + s.inboxCoordinatorTopicContext(ctx, q) + prompt,
+				DirectWork: true,
+			}, nil
 		} else {
 			var projectContext string
 			workspace, projectContext = s.inboxProjectContext(ctx, q)
@@ -49,6 +56,44 @@ func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest)
 		}
 	}
 	return inboxTurnContext{Prompt: prompt, Workspace: workspace}, nil
+}
+
+// Explicit project work can be delegated from the saved conversation. Source
+// inspection belongs to the task runner. This classification only picks a
+// prompt and route. The usual delegation authorization still applies.
+func (s *Server) inboxDirectWorkContext(ctx context.Context, q db.InboxRequest) string {
+	if s.projectSvc == nil || s.projectStudioRepo == nil {
+		return ""
+	}
+	message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+	if err != nil || message == nil || message.RoomID != q.RoomID || message.AuthorType != "user" || message.AuthorID != "operator_user" {
+		return ""
+	}
+	text, attachments := decodeAttachmentMessage(message.Content)
+	if len(attachments) != 0 || !isDirectProjectWork(text) {
+		return ""
+	}
+	room, err := s.projectStudioRepo.GetRoomByID(ctx, q.RoomID)
+	if err != nil || room == nil || roomAgentID(room.Topic) == "" || room.ProjectID == "" || room.ProjectID == "default" {
+		return ""
+	}
+	project, err := s.projectSvc.Get(ctx, room.ProjectID)
+	if err != nil || project == nil || project.IsArchived {
+		return ""
+	}
+	return fmt.Sprintf("Registered project for this conversation: %q (project_id %q). Use this project for the task unless the user explicitly names a different target.\n\n", project.Name, project.ID)
+}
+
+func isDirectProjectWork(text string) bool {
+	text = strings.ToLower(strings.Join(strings.Fields(text), " "))
+	text = strings.TrimPrefix(strings.TrimPrefix(text, "tolong "), "please ")
+	text = strings.TrimPrefix(text, "coba ")
+	for _, command := range []string{"perbaiki ", "implementasikan ", "fix ", "implement ", "buat task ", "bikin task ", "buat dan langsung jalankan ", "create a task ", "create and run a task "} {
+		if strings.HasPrefix(text, command) {
+			return true
+		}
+	}
+	return false
 }
 
 // truncateProjectContextPreservingCritical enforces the byte limit while

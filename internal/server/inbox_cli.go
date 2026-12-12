@@ -54,6 +54,9 @@ func inboxToolFreeBudget(ctx context.Context) time.Duration {
 	if review, _ := ctx.Value(inboxTaskReviewKey{}).(bool); review && ctx.Value(inboxCustomerReplyKey{}) != true {
 		return inboxReviewReplyBudget()
 	}
+	if work, _ := ctx.Value(inboxWorkRouteKey{}).(bool); work {
+		return 35 * time.Second
+	}
 	return inboxDirectReplyBudget()
 }
 
@@ -375,7 +378,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			if len(attachmentPaths) > 0 {
 				directGuidance = "DO NOT CALL ANY CODE, WORKSPACE OR SEARCH TOOLS. You may ONLY inspect the supplied user attachments using read_file to directly evaluate the user's question, then finish your reply."
 			}
-			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + guidance + "\n\nYour display name: " + name + "\n\nDirect coordinator response mode: The previous tool attempt exceeded the time budget or was interrupted during project analysis. Answer the target message directly using ONLY the supplied conversation context, recorded request outcomes, and task evidence. " + directGuidance + " Follow the coordinator and Scrum Master rules above: do not ask the user for manual screenshots/checks, answer git/commit or research questions directly from supplied context without delegating already-fetched reads, and if an active task is blocked/incomplete or the user confirms with 'gas', emit the appropriate delegation/approval/prompt_choices action directly.\n\nContext data:\n" + prompt
+			mode := "The previous tool attempt exceeded the time budget or was interrupted during project analysis."
+			if work, _ := ctx.Value(inboxWorkRouteKey{}).(bool); work {
+				mode = "Handle the explicit project work request now. Delegate the approved work with its scope and acceptance criteria. Any source inspection belongs to the task runner."
+			}
+			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + guidance + "\n\nYour display name: " + name + "\n\nDirect coordinator response mode: " + mode + " Answer the target message directly using ONLY the supplied conversation context, recorded request outcomes, and task evidence. " + directGuidance + " Follow the coordinator and Scrum Master rules above: do not ask the user for manual screenshots/checks, answer git/commit or research questions directly from supplied context without delegating already-fetched reads, and if an active task is blocked/incomplete or the user confirms with 'gas', emit the appropriate delegation/approval/prompt_choices action directly.\n\nContext data:\n" + prompt
 		}
 		if analysisRecovery {
 			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxDeniedToolRecoverySchema + "\n\n" + cuanPrompt.GetCoordinatorPromptAdditions(workspace) + "\n\n" + inboxAnalysisRecoveryInstruction + "\n\nContext data:\n" + prompt

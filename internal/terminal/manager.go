@@ -309,6 +309,7 @@ func extractCuanMCPEnv(env []string) map[string]string {
 		"CUAN_API_URL":              true,
 		"CUAN_AUTH_TOKEN":           true,
 		"CUAN_AGENT_ID":             true,
+		"CUAN_PROJECT_TERMINAL_ID":  true,
 		"CUAN_TASK_CAPABILITY_FILE": true,
 		"CUAN_TASK_CAPABILITY_JSON": true,
 		"CUAN_TASK_EXECUTABLE":      true,
