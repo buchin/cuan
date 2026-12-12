@@ -50,6 +50,8 @@ type TaskRunHistory struct {
 // TaskAgentRunConfig specifies parameters for launching an agent process in a task workspace.
 type TaskAgentRunConfig struct {
 	Model               string
+	ReasoningEffort     string
+	CodexProfile        string
 	AttachmentPaths     []string
 	AttemptID           string
 	TaskID              string
@@ -475,12 +477,16 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 	case "codex", "openai":
 		bin := agent.ResolveHarnessExecutable(agent.HarnessCodex)
 		var home string
+		var reasoningEffort string
 		var filtered []string
 		for _, entry := range env {
 			key, value, _ := strings.Cut(entry, "=")
 			switch key {
 			case "HOME":
 				home = value
+			case "CUAN_CODEX_REASONING_EFFORT":
+				reasoningEffort = value
+				continue
 			case "CODEX_HOME", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND":
 				continue
 			}
@@ -490,6 +496,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 			return "", nil, env
 		}
 		args := append(agent.CodexInteractiveArgs(), agent.CodexModelArgs(envModel)...)
+		args = append(args, agent.CodexReasoningArgs(reasoningEffort)...)
 		args = append(args, agent.CodexWorkspaceTrustArgs(workDirForArgs(workDir))...)
 		mcpEnv := extractCuanMCPEnv(filtered)
 		if len(mcpEnv) > 0 {
@@ -1107,6 +1114,7 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 		ptyArgs = []string{"--sandbox", "workspace-write", "--ask-for-approval", "never"}
 		ptyArgs = append(ptyArgs, agent.CodexInteractiveArgs()...)
 		ptyArgs = append(ptyArgs, agent.CodexModelArgs(cfg.Model)...)
+		ptyArgs = append(ptyArgs, agent.CodexReasoningArgs(cfg.ReasoningEffort)...)
 		ptyArgs = append(ptyArgs, agent.CodexWorkspaceTrustArgs(workDir)...)
 	case "opencode":
 		// OpenCode v2 runs one message with `opencode run <message>` from the
@@ -1285,6 +1293,22 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	supervisedArgs := append([]string{taskprocess.Command, lockPath, strconv.Itoa(os.Getpid()), "--", executable}, ptyArgs...)
 	sessionID := generateSessionID()
 
+	closeCodex := func() {}
+	if commandLabel == "codex" && cfg.CodexProfile != "" {
+		codexHome, release, err := agent.OpenCodexRunHome(cfg.CodexProfile)
+		if err != nil {
+			if projLease != nil {
+				_ = projLease.Close()
+			}
+			m.mu.Unlock()
+			return nil, fmt.Errorf("open task Codex profile: %w", err)
+		}
+		closeCodex = release
+		for _, key := range []string{"HOME", "CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CUSTOM_API_KEY"} {
+			delete(cfg.DelegatedEnv, key)
+		}
+		cfg.Env = append(cfg.Env, "HOME="+cfg.CodexProfile, "CODEX_HOME="+codexHome, "OPENAI_API_KEY=", "CODEX_API_KEY=", "CUSTOM_API_KEY=")
+	}
 	ptyCfg := PTYConfig{
 		TaskID:       taskID,
 		WorkDir:      workDir,
@@ -1300,6 +1324,7 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	runContext, cancel := context.WithTimeout(context.Background(), 8*time.Hour)
 	proc, err := SpawnPTY(runContext, ptyCfg)
 	if err != nil {
+		closeCodex()
 		if projLease != nil {
 			_ = projLease.Close()
 		}
@@ -1335,6 +1360,7 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 
 	// Monitor completion in background to record exit code and duration
 	go func() {
+		defer closeCodex()
 		defer func() {
 			if projLease != nil {
 				_ = projLease.Close()

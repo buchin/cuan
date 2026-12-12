@@ -56,7 +56,7 @@ const compiledCss = await fs.readFile(path.join(distAssets, mainCss), 'utf8')
 const accounts = [
   {
     id: 'acct_codex', label: 'Codex ChatGPT', provider: 'codex', legacy: false,
-    credentials_present: true, state: 'verified', model_id: '',
+    credentials_present: true, state: 'verified', model_id: '', auth_mode: 'subscription',
   },
   {
     id: 'acct_agy', label: 'Primary Google', provider: 'agy', legacy: false,
@@ -122,8 +122,8 @@ const server = await createServer({
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/models')) {
             if (url.endsWith('/acct_codex/models')) {
               return json({ models: [
-                { id: 'gpt-6.3-astra', name: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra' },
-                { id: 'gpt-6.1-terra', name: 'gpt-6.1-terra', display_name: 'GPT-6.1 Terra' },
+                { id: 'gpt-6.3-astra', name: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', supported_reasoning_efforts: ['high', 'xhigh'], default_reasoning_effort: 'high' },
+                { id: 'gpt-6.1-terra', name: 'gpt-6.1-terra', display_name: 'GPT-6.1 Terra', supported_reasoning_efforts: ['low', 'medium'], default_reasoning_effort: 'medium' },
               ] })
             }
             return json({ models: [
@@ -135,7 +135,9 @@ const server = await createServer({
             let raw = ''
             for await (const chunk of req) raw += chunk
             const account = accounts.find(({ id }) => id === 'acct_codex')
-            account.model_id = JSON.parse(raw).model_id
+            const settings = JSON.parse(raw)
+            account.model_id = settings.model_id
+            account.reasoning_effort = settings.reasoning_effort
             return json({ account })
           }
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/usage')) {
@@ -267,6 +269,14 @@ try {
       options.join(', '))
     await picker.selectOption('gpt-6.1-terra')
     check(`Codex model from the account catalog is selectable at ${width}px`, await picker.inputValue() === 'gpt-6.1-terra')
+    const effort = page.locator('dialog[open] #brain-reasoning-effort')
+    await effort.selectOption('low')
+    check(`Codex effort uses only the selected model's options at ${width}px`,
+      (await effort.locator('option').evaluateAll(options => options.map(option => option.value))).join(',') === ',low,medium')
+    await picker.selectOption('gpt-6.3-astra')
+    check(`Changing models clears the previous reasoning effort at ${width}px`, await effort.inputValue() === '')
+    await picker.selectOption('gpt-6.1-terra')
+    await effort.selectOption('low')
     await page.screenshot({ path: path.join(outputDir, `codex-model-picker-${width}.png`), fullPage: false })
   }
 
@@ -292,8 +302,14 @@ try {
     response.url().endsWith('/provider-accounts/acct_codex') && response.request().method() === 'PATCH')
   await page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/i }).click()
   const codexSave = await savedModelResponse
-  check('Codex saves the model on its account', (await codexSave.json()).account.model_id === 'gpt-6.1-terra')
+  const savedCodex = (await codexSave.json()).account
+  check('Codex saves the model and effort on its account', savedCodex.model_id === 'gpt-6.1-terra' && savedCodex.reasoning_effort === 'low')
   await page.getByText(/Perubahan tersimpan|Changes saved/i).waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('dialog[open]').waitFor({ state: 'detached' })
+  await page.getByText('Codex ChatGPT', { exact: true }).click()
+  await page.locator('#brain-reasoning-effort option[value="low"]').waitFor({ state: 'attached' })
+  check('Codex restores saved effort on reopening the connection', await page.locator('#brain-reasoning-effort').inputValue() === 'low')
   await page.keyboard.press('Escape')
   await page.locator('dialog[open]').waitFor({ state: 'detached' })
 

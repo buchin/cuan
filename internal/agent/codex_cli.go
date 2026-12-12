@@ -20,6 +20,22 @@ func CodexModelArgs(model string) []string {
 	return []string{"--model", model}
 }
 
+// CodexReasoningEffort applies the account's choice only to its preferred
+// model. Fallback models have their own supported effort and defaults.
+func (a *ProviderAccount) CodexReasoningEffort(model string) string {
+	if a.IsCodexSubscription() && model != "" && model == a.ModelID {
+		return a.ReasoningEffort
+	}
+	return ""
+}
+
+func CodexReasoningArgs(effort string) []string {
+	if effort == "" {
+		return nil
+	}
+	return []string{"-c", "model_reasoning_effort=" + strconv.Quote(effort)}
+}
+
 // CodexMCPArgs binds MCP to this invocation. Capability values travel in
 // the child environment, so concurrent sessions never write them into the
 // shared account config or expose them in process arguments.

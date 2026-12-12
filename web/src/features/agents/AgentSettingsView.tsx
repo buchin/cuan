@@ -120,6 +120,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const [addOpen, setAddOpen] = useState(false)
   const [selected, setSelected] = useState<Brain | null>(null)
   const [model, setModel] = useState('')
+  const [reasoningEffort, setReasoningEffort] = useState('')
   // Draft fields for a BYOK brain's own connection details. Empty key means
   // "leave the saved key alone": the stored key is never sent to the browser.
   const [apiKeyDraft, setApiKeyDraft] = useState('')
@@ -484,6 +485,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
 
   const openBrain = (brain: Brain) => {
     setSelected(brain)
+    setReasoningEffort(brain.account?.reasoning_effort || '')
     setModel(
       brain.account?.model_id ||
         brain.cliAgent?.model_id ||
@@ -592,6 +594,9 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         const saved = await accountsApi.update(selected.account.id, {
           label: selected.label,
           model_id: model,
+          ...(selected.account.provider === 'codex' && selected.account.auth_mode === 'subscription'
+            ? { reasoning_effort: reasoningEffort }
+            : {}),
           // Only send what the owner actually changed. An empty key means the
           // saved one stays as it is.
           ...(apiKeyDraft.trim() ? { api_key: apiKeyDraft.trim() } : {}),
@@ -604,6 +609,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         )
         setSelected({ ...selected, label: saved.label, account: saved })
         setModel(saved.model_id || '')
+        setReasoningEffort(saved.reasoning_effort || '')
         setApiKeyDraft('')
         setBaseURLDraft(saved.base_url || '')
       } else if (selected.cliAgent) {
@@ -720,6 +726,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
           selected.cliAgent?.model_id ||
           selected.byok?.default_model ||
           '') ||
+      reasoningEffort !== (selected.account?.reasoning_effort || '') ||
       apiKeyDraft.trim() !== '' ||
       baseURLDraft.trim() !== (selected.account?.base_url || '')
     : false
@@ -1031,7 +1038,13 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   selected.byok?.id
                 }
                 value={model}
-                onChange={setModel}
+                onChange={(next) => {
+                  setModel(next)
+                  setReasoningEffort('')
+                }}
+                effort={selected.account?.provider === 'codex' && selected.account.auth_mode === 'subscription'
+                  ? { value: reasoningEffort, onChange: setReasoningEffort }
+                  : undefined}
                 disabled={busy || !isOwner || selected.account?.legacy}
               />
               {selected.account && !selected.account.legacy && (

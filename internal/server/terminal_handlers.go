@@ -866,6 +866,7 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 				// with no provider and asks the user to connect one, so a brain
 				// would be "connected" in Cuan but unusable in its own terminal.
 				if db.NormalizeHarness(brain.Provider, "") == agent.HarnessCodex {
+					env = upsertEnvVar(env, "CUAN_CODEX_REASONING_EFFORT", brain.CodexReasoningEffort(selectedModel))
 					key, endpoint, err := brain.CodexAPIConnection()
 					if err == nil && key != "" {
 						err = agent.EnsureCodexCustomConfig(home, key, endpoint, selectedModel, 128000)
@@ -2521,8 +2522,18 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		}
 
 		// 3. Spawn PTY process via Manager
+		reasoningEffort := ""
+		codexProfile := ""
+		if expectedBinary == agent.HarnessCodex && selectedAccountID != "" {
+			if brain, err := agent.GetProviderAccount(ownerID, selectedAccountID); err == nil && brain.IsCodexSubscription() {
+				reasoningEffort = brain.CodexReasoningEffort(selectedModel)
+				codexProfile = profileHome
+			}
+		}
 		runCfg := terminal.TaskAgentRunConfig{
 			Model:               selectedModel,
+			ReasoningEffort:     reasoningEffort,
+			CodexProfile:        codexProfile,
 			AttachmentPaths:     attachmentPaths,
 			AttemptID:           attemptID,
 			TaskID:              taskID,

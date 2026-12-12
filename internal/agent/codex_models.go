@@ -128,6 +128,8 @@ func readCodexModels(ctx context.Context, binary, profile, home string) ([]Model
 				Model, ID, DisplayName, Description string
 				Hidden, IsDefault                   bool
 				InputModalities                     []string
+				DefaultReasoningEffort              string
+				SupportedReasoningEfforts           []struct{ ReasoningEffort string }
 			}
 			NextCursor string
 		}
@@ -144,10 +146,17 @@ func readCodexModels(ctx context.Context, binary, profile, home string) ([]Model
 			}
 			seen[modelID] = true
 			vision := entry.InputModalities == nil || slices.Contains(entry.InputModalities, "image")
+			efforts := make([]string, 0, len(entry.SupportedReasoningEfforts))
+			for _, option := range entry.SupportedReasoningEfforts {
+				if option.ReasoningEffort != "" && !slices.Contains(efforts, option.ReasoningEffort) {
+					efforts = append(efforts, option.ReasoningEffort)
+				}
+			}
 			models = append(models, ModelInfo{
 				ID: modelID, Name: modelID, Provider: HarnessCodex, DisplayName: entry.DisplayName,
 				Description: entry.Description, IsDefault: entry.IsDefault, SupportsVision: vision,
-				Capabilities: ModelCapabilities{Vision: vision, SupportsVision: vision},
+				Capabilities:           ModelCapabilities{Vision: vision, SupportsVision: vision},
+				DefaultReasoningEffort: entry.DefaultReasoningEffort, SupportedReasoningEfforts: efforts,
 			})
 		}
 		if page.NextCursor == "" {

@@ -38,6 +38,7 @@ func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir
 		args := []string{"--no-alt-screen", "--sandbox", "workspace-write", "--ask-for-approval", "never"}
 		args = append(args, agent.CodexInteractiveArgs()...)
 		args = append(args, agent.CodexModelArgs(brain.ExecutionModelID())...)
+		args = append(args, agent.CodexReasoningArgs(brain.CodexReasoningEffort(brain.ExecutionModelID()))...)
 		return ptyHarness{Binary: bin, Args: args, Codex: true}, true
 	case agent.ProviderCommandCode:
 		bin := resolveHarnessBinary(agent.HarnessCommandCode)

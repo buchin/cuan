@@ -886,6 +886,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				profileEnv = upsertEnvVar(profileEnv, "OPENAI_API_KEY", key)
 				args = append(args, agent.CodexResponsesArgs(endpoint)...)
 			}
+			args = append(args, agent.CodexReasoningArgs(brain.CodexReasoningEffort(selectedModel))...)
 		}
 		if chatSessionAttached && chatSession != "" {
 			args = append(args, agent.CodexMCPArgs(agent.ResolveCuanMCPBinary(), []string{"mcp", "--inbox-chat", chatSession}, nil)...)

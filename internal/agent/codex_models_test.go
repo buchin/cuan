@@ -34,7 +34,7 @@ while IFS= read -r message; do
     *'"method":"initialized"'*) ;;
     *'"method":"account/read"'*) echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"private-fixture@example.com"}}}';;
     *'"method":"model/list"'*'"cursor":"second"'*)
-      printf '{"id":4,"result":{"data":[{"model":"%s","displayName":"Account model","inputModalities":["text","image"],"isDefault":true}],"nextCursor":null}}\n' "$model"
+      printf '{"id":4,"result":{"data":[{"model":"%s","displayName":"Account model","inputModalities":["text","image"],"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}],"nextCursor":null}}\n' "$model"
       ;;
     *'"method":"model/list"'*'"includeHidden":false'*)
       echo '{"method":"account/updated","params":{}}'
@@ -63,6 +63,27 @@ done
 		}
 		if _, err := ProviderAccountModels(context.Background(), "other", account.ID); err == nil {
 			t.Fatal("A different user read this account's models")
+		}
+		if models[0].DefaultReasoningEffort != "medium" || len(models[0].SupportedReasoningEfforts) != 2 {
+			t.Fatalf("Codex reasoning catalog lost its options: %+v", models[0])
+		}
+		modelID := models[0].ID
+		fixed := "high"
+		saved, err := UpdateProviderAccountModelSettings(context.Background(), "owner", account.ID, account.Label, modelID, &fixed)
+		if err != nil || saved.CodexReasoningEffort(modelID) != "high" || saved.CodexReasoningEffort("fixture/fallback") != "" {
+			t.Fatalf("Could not save model-scoped effort: %+v %v", saved, err)
+		}
+		invalid := "low"
+		if _, err := UpdateProviderAccountModelSettings(context.Background(), "owner", account.ID, account.Label, modelID, &invalid); err == nil {
+			t.Fatal("Accepted effort missing from the account catalog")
+		}
+		saved, err = UpdateProviderAccountSettings("owner", account.ID, account.Label, modelID)
+		if err != nil || saved.ReasoningEffort != fixed {
+			t.Fatal("A settings update without effort erased the saved preference")
+		}
+		saved, err = UpdateProviderAccountSettings("owner", account.ID, account.Label, "")
+		if err != nil || saved.ReasoningEffort != "" {
+			t.Fatal("Changing the model to Auto retained the old effort")
 		}
 	}
 }

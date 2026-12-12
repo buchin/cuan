@@ -70,8 +70,9 @@ func TestNativeCodexReportsThroughBoundRunnerMCP(t *testing.T) {
 			return
 		}
 		var request struct {
-			Input json.RawMessage
-			Tools []struct {
+			Input     json.RawMessage
+			Reasoning struct{ Effort string }
+			Tools     []struct {
 				Name  string
 				Tools []struct{ Name string }
 			}
@@ -79,6 +80,9 @@ func TestNativeCodexReportsThroughBoundRunnerMCP(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer fixture-only-key" || json.NewDecoder(r.Body).Decode(&request) != nil {
 			http.Error(w, "Wrong account", http.StatusUnauthorized)
 			return
+		}
+		if request.Reasoning.Effort != "high" {
+			t.Errorf("Codex task effort = %q, want high", request.Reasoning.Effort)
 		}
 		var reportTool, namespace string
 		for _, tool := range request.Tools {
@@ -124,7 +128,7 @@ func TestNativeCodexReportsThroughBoundRunnerMCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	harness, ok := interactiveHarnessForBrain(&agent.ProviderAccount{Provider: agent.HarnessCodex, ModelID: "gpt-5"}, "", workspace)
+	harness, ok := interactiveHarnessForBrain(&agent.ProviderAccount{Provider: agent.HarnessCodex, AuthMode: "subscription", ModelID: "gpt-5", ReasoningEffort: "high"}, "", workspace)
 	if !ok {
 		t.Fatal("Codex installed without a task PTY")
 	}

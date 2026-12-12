@@ -32,6 +32,8 @@ type ModelInfo struct {
 	OutputTokenLimit           int               `json:"output_token_limit,omitempty"`
 	SupportedGenerationMethods []string          `json:"supported_generation_methods,omitempty"`
 	IsDefault                  bool              `json:"is_default,omitempty"`
+	DefaultReasoningEffort     string            `json:"default_reasoning_effort,omitempty"`
+	SupportedReasoningEfforts  []string          `json:"supported_reasoning_efforts,omitempty"`
 	SupportsVision             bool              `json:"supports_vision"`
 	Capabilities               ModelCapabilities `json:"capabilities"`
 	Preserved                  bool              `json:"preserved,omitempty"`

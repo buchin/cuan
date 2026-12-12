@@ -165,6 +165,9 @@ clear the model field to use the CLI's default.
 The model picker reads the connected subscription's catalog from Codex
 App Server. API-key connections read their configured endpoint's model list.
 The picker keeps your saved selection if discovery temporarily fails.
+For ChatGPT subscriptions, choose a reasoning effort offered by the selected
+model, or select Auto to follow Codex's default. New Inbox turns, tasks, and
+terminal sessions use the saved effort. A fallback model uses its own default.
 
 Cuan routes the saved account automatically. Inbox replies and assessments use
 Codex in read-only mode. Approved work runs in an interactive task terminal and

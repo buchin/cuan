@@ -13,7 +13,9 @@ export interface ProviderAccount {
   email?: string
   provider: string
   auth_type?: 'subscription' | 'byok' | 'oauth' | 'cli_login' | string
+  auth_mode?: string
   model_id?: string
+  reasoning_effort?: string
   base_url?: string
   api_key_masked?: string
   legacy: boolean
@@ -38,7 +40,7 @@ const base = '/api/v1/provider-accounts'
 export const accountsApi = {
   models: async (id: string): Promise<ModelInfo[]> =>
     (await apiFetch<{ models: ModelInfo[] }>(`${base}/${encodeURIComponent(id)}/models`)).models,
-  update: async (id: string, data: { label: string; model_id: string; api_key?: string; base_url?: string }) => (await apiFetch<{ account: ProviderAccount }>(`${base}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) })).account,
+  update: async (id: string, data: { label: string; model_id: string; reasoning_effort?: string; api_key?: string; base_url?: string }) => (await apiFetch<{ account: ProviderAccount }>(`${base}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) })).account,
   usage: (id: string) =>
     apiFetch<AccountUsage>(`${base}/${encodeURIComponent(id)}/usage`),
   // `model` undefined leaves the saved fallback alone; an empty string clears it.

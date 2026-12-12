@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/config"
 )
 
 func TestCodexDeviceLoginRequiresBrowserAuthorizationAndIsolatesCredentials(t *testing.T) {
@@ -40,6 +41,22 @@ case "$*" in
  *'login status')
   [ -f "$CODEX_HOME/auth.json" ] || exit 32
   echo 'Logged in using ChatGPT'
+  ;;
+ *'app-server --listen stdio://')
+  [ -f "$CODEX_HOME/auth.json" ] || exit 35
+  while IFS= read -r request; do
+    case "$request" in
+      *'"method":"initialize"'*) echo '{"id":1,"result":{}}';;
+      *'"method":"account/read"'*) echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}';;
+      *'"method":"model/list"'*) echo '{"id":3,"result":{"data":[{"model":"gpt-5","supportedReasoningEfforts":[{"reasoningEffort":"medium"}]}]}}';;
+    esac
+  done
+  ;;
+ exec*)
+  [ -f "$CODEX_HOME/auth.json" ] || exit 36
+  printf '%s\n' "$@" > args.txt
+  /bin/cat > /dev/null
+  echo 'Fixture response.'
   ;;
  *) exit 33;;
 esac
@@ -121,6 +138,25 @@ esac
 	defer release()
 	if brain.ID != connected.AccountID || !brain.IsCodexSubscription() || brain.EncryptedAPIKey != "" {
 		t.Fatal("Only the verified subscription should enter automatic routing")
+	}
+	settings := httptest.NewRequest(http.MethodPatch, "/api/v1/provider-accounts/"+brain.ID,
+		strings.NewReader(`{"label":"Codex subscription","model_id":"gpt-5","reasoning_effort":"medium"}`))
+	settings.Header.Set("Authorization", "Bearer "+token)
+	saved := httptest.NewRecorder()
+	s.Router().ServeHTTP(saved, settings)
+	if saved.Code != http.StatusOK || !strings.Contains(saved.Body.String(), `"reasoning_effort":"medium"`) {
+		t.Fatalf("Effort settings were not saved: HTTP %d %s", saved.Code, saved.Body.String())
+	}
+	inboxCtx := context.WithValue(ctx, tasteMemberKey{}, owner.ID)
+	inboxCtx = context.WithValue(inboxCtx, inboxProviderAccountTraceKey{}, brain.ID)
+	inboxCtx = context.WithValue(inboxCtx, inboxModelKey{}, "gpt-5")
+	workspace := t.TempDir()
+	inbox := &Server{cfg: &config.Config{Environment: "staging"}}
+	if out, failure := inbox.executeInboxCLI(inboxCtx, "Cuan", "codex", "Review the request", profile, workspace, nil); failure != "" || out != "Fixture response." {
+		t.Fatalf("Selected Codex account could not handle Inbox: out=%q failure=%q", out, failure)
+	}
+	if args, err := os.ReadFile(filepath.Join(workspace, "args.txt")); err != nil || !strings.Contains(string(args), `model_reasoning_effort="medium"`) {
+		t.Fatalf("Inbox CLI did not receive reasoning effort: %v %s", err, args)
 	}
 	sealed, err := os.ReadFile(filepath.Join(filepath.Dir(profile), "codex-subscription.enc"))
 	if err != nil || strings.Contains(string(sealed), "private-fixture") {

@@ -337,8 +337,9 @@ func (s *Server) handleUpdateProviderAccountSettings(w http.ResponseWriter, r *h
 		return
 	}
 	var input struct {
-		Label string `json:"label"`
-		Model string `json:"model_id"`
+		Label           string  `json:"label"`
+		Model           string  `json:"model_id"`
+		ReasoningEffort *string `json:"reasoning_effort,omitempty"`
 		// An API-key brain can point somewhere else: a new key or a different
 		// gateway is a normal edit, not a reconnect. Both are optional so the model
 		// picker keeps working without touching the credential.
@@ -349,7 +350,7 @@ func (s *Server) handleUpdateProviderAccountSettings(w http.ResponseWriter, r *h
 		respondJSONError(w, 400, "Enter valid brain settings")
 		return
 	}
-	updated, err := agent.UpdateProviderAccountSettings(owner, id, input.Label, input.Model)
+	updated, err := agent.UpdateProviderAccountModelSettings(r.Context(), owner, id, input.Label, input.Model, input.ReasoningEffort)
 	if err != nil {
 		respondJSONError(w, 400, err.Error())
 		return

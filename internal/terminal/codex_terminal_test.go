@@ -21,12 +21,13 @@ func TestProjectTerminalUsesAutomaticallyAssignedCodexProfile(t *testing.T) {
 	executable, args, env := ResolveProjectTerminalExecutable(t.TempDir(), "", []string{
 		"CUAN_AGENT_HARNESS=openai",
 		"CUAN_AGENT_MODEL=chosen-model",
+		"CUAN_CODEX_REASONING_EFFORT=medium",
 		"HOME=" + home,
 		"CODEX_HOME=/other-account",
 		"OPENAI_API_KEY=fixture-key",
 		"CUAN_AUTH_TOKEN=fixture-mcp-token",
 	})
-	if executable != expectedBinary || !strings.Contains(strings.Join(args, " "), "--model chosen-model") {
+	if executable != expectedBinary || !strings.Contains(strings.Join(args, " "), `--model chosen-model -c model_reasoning_effort="medium"`) {
 		t.Fatalf("expected interactive Codex on assigned model, got %q %v", executable, args)
 	}
 	if !slices.Contains(env, "CODEX_HOME="+agent.CodexHome(home)) || slices.Contains(env, "CODEX_HOME=/other-account") {

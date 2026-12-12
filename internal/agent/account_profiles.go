@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ import (
 // Credentials stay CLI-owned; no token or filesystem path is part of the DTO.
 type ProviderAccount struct {
 	ModelID            string               `json:"model_id,omitempty"`
+	ReasoningEffort    string               `json:"reasoning_effort,omitempty"`
 	FallbackModelID    string               `json:"fallback_model_id,omitempty"`
 	RuntimeModelID     string               `json:"-"`
 	AllowModelFallback bool                 `json:"allow_model_fallback"`
@@ -1607,6 +1609,10 @@ func RecordProviderModelRestriction(owner, id, model string) error {
 
 // UpdateProviderAccountSettings edits metadata only; credentials and bindings stay intact.
 func UpdateProviderAccountSettings(owner, id, label, model string) (*ProviderAccount, error) {
+	return UpdateProviderAccountModelSettings(context.Background(), owner, id, label, model, nil)
+}
+
+func UpdateProviderAccountModelSettings(ctx context.Context, owner, id, label, model string, effort *string) (*ProviderAccount, error) {
 	label = strings.TrimSpace(label)
 	model = strings.TrimSpace(model)
 	if label == "" || len([]rune(label)) > 100 || strings.ContainsAny(label, "\r\n\x00") {
@@ -1614,6 +1620,26 @@ func UpdateProviderAccountSettings(owner, id, label, model string) (*ProviderAcc
 	}
 	if len(model) > 200 || (model != "" && !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*$`).MatchString(model)) {
 		return nil, errors.New("Enter a valid model ID or leave it empty for Auto")
+	}
+	if effort != nil && *effort != "" {
+		account, err := GetProviderAccount(owner, id)
+		if err != nil {
+			return nil, err
+		}
+		if !account.IsCodexSubscription() || model == "" {
+			return nil, errors.New("Choose a Codex subscription model before setting reasoning effort")
+		}
+		if model != account.ModelID || *effort != account.ReasoningEffort {
+			models, err := ProviderAccountModels(ctx, owner, id)
+			if err != nil {
+				return nil, err
+			}
+			if !slices.ContainsFunc(models, func(entry ModelInfo) bool {
+				return entry.ID == model && slices.Contains(entry.SupportedReasoningEfforts, *effort)
+			}) {
+				return nil, errors.New("Choose a reasoning effort supported by this Codex model")
+			}
+		}
 	}
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
@@ -1623,6 +1649,12 @@ func UpdateProviderAccountSettings(owner, id, label, model string) (*ProviderAcc
 	}
 	if a.Legacy {
 		return nil, errors.New("Legacy connection settings are managed by the server")
+	}
+	if a.ModelID != model {
+		a.ReasoningEffort = ""
+	}
+	if effort != nil {
+		a.ReasoningEffort = *effort
 	}
 	a.Label, a.ModelID = label, model
 	if err := saveProviderAccount(a); err != nil {
