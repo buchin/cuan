@@ -342,7 +342,14 @@ func (s *Server) sweepReleaseReEvaluations(ctx context.Context) {
 		before := detail.Status
 		switch cause {
 		case recoveryCausePublication:
-			_ = s.recoverPendingAutoApplyRelease(ctx, detail)
+			// Auto-apply is only the first half of this recovery. When
+			// publication is already satisfied (or cannot be applied),
+			// the remaining verification work belongs to the review
+			// queue gates; stopping after a no-op re-apply parked
+			// applied tasks blocked across releases.
+			if !s.recoverPendingAutoApplyRelease(ctx, detail) {
+				s.queueInboxTaskReviewWithRelease(ctx, detail, release)
+			}
 		case recoveryCauseVerification:
 			if !s.recoverLiveResultInspectionFromRoom(ctx, detail, "") {
 				s.queueInboxTaskReviewWithRelease(ctx, detail, release)

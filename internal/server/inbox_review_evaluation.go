@@ -766,7 +766,22 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			if proj, err := s.projectSvc.Get(ctx, d.ProjectID); err == nil && proj != nil {
 				if project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
 					if s.autoApplyAndDeployTask(ctx, d.ID, d.ProjectID) {
-						return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+						// The native handoff above schedules its own
+						// independent verification before returning, but
+						// legacy auto-apply has no follow-through: returning
+						// here claimed "applying via the release lane"
+						// while the assessment's remaining verification
+						// (or uninspected delivered images) was never
+						// scheduled, and every watchdog lane then skipped
+						// the blocked+succeeded task forever. Fall through
+						// to the revise handling below, which owns
+						// verification scheduling, whenever verification
+						// is still owed. Pure publication-pending verdicts
+						// keep the early return: verified-publication
+						// reconciliation completes them once deployed.
+						if decision.RemainingWork != "verification" && !s.visualAcceptancePending(ctx, d) {
+							return "Hasil perubahan sudah diperiksa secara independen. Cuan sedang menerapkannya melalui jalur rilis proyek.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
+						}
 					}
 				}
 			}

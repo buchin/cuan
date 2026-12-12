@@ -575,6 +575,14 @@ func (s *Server) recoverPendingAutoApplyRelease(ctx context.Context, d *task.Tas
 	if !pendingPublication || s.projectSvc == nil || d.ProjectID == "" {
 		return false
 	}
+	// Publication already satisfied (exact live commit, containment or a
+	// verified deployment receipt): re-applying cannot progress the task,
+	// and its failure path would only append a merge-failure marker over
+	// published work. Decline so the review queue continues to the
+	// verification gates that own the remaining work.
+	if obs := s.inboxReviewPublication(ctx, d); obs != nil && obs.Verified {
+		return false
+	}
 	proj, err := s.projectSvc.Get(ctx, d.ProjectID)
 	if err != nil || proj == nil || !project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
 		return false
