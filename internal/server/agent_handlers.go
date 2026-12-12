@@ -1201,8 +1201,18 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		if _, takenErr := s.agentRepo.GetAgentByID(r.Context(), "agent_"+clean); takenErr == nil && profile.AgentID != "agent_"+clean {
 			agentTaken = true
 		}
-		if generic || agentTaken {
-			suffix := accountPersonaSuffix(profile.ID)
+		// Only a distinguished brain needs a derived persona: one whose account
+		// id carries a discriminator (byok_<provider>_<slug>, or any acct_
+		// subscription account, which is always its own brain), or one whose
+		// generic handle is already taken by another brain's persona. The
+		// first, undifferentiated BYOK brain (byok_<provider>, no slug, handle
+		// free) keeps the plain persona agent_<provider> — deriving one from
+		// the absence of a slug turned it into agent_<provider>_subscription
+		// on its very first connect. Generic-ness alone is not a reason to
+		// rename: the Add form defaults every brain to the provider's name.
+		suffix := accountPersonaSuffix(profile.ID)
+		distinguished := suffix != "" || strings.HasPrefix(profile.ID, "acct_")
+		if (generic && distinguished) || agentTaken {
 			if suffix == "" && strings.HasPrefix(profile.ID, "acct_") {
 				suffix = strings.TrimPrefix(profile.ID, "acct_")
 				if len(suffix) > 8 {

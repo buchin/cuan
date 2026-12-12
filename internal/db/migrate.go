@@ -30,6 +30,7 @@ func LoadMigrations() ([]Migration, error) {
 		sql  string
 	})
 	downMap := make(map[string]string)
+	downSeen := make(map[string]string)
 
 	for _, entry := range entries {
 		if entry.IsDir() {
@@ -61,11 +62,18 @@ func LoadMigrations() ([]Migration, error) {
 		}
 
 		if direction == "up" {
+			if prev, dup := upMap[version]; dup {
+				return nil, fmt.Errorf("duplicate migration version %s: %s and %s both claim it; renumber one (the loader keyed by version would silently shadow the other)", version, prev.name, name)
+			}
 			upMap[version] = struct {
 				name string
 				sql  string
 			}{name: name, sql: string(content)}
 		} else if direction == "down" {
+			if prev, dup := downSeen[version]; dup {
+				return nil, fmt.Errorf("duplicate migration version %s: down files %s and %s both claim it; renumber one", version, prev, filename)
+			}
+			downSeen[version] = filename
 			downMap[version] = string(content)
 		}
 	}

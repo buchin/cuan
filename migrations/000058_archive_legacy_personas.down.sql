@@ -1,4 +1,4 @@
--- Cuan Migration 000057 (down): restore archived legacy personas to active
+-- Cuan Migration 000058 (down): restore archived legacy personas to active
 -- and archive @cuan only if it had been archived. Idempotent in both directions.
 
 UPDATE agents SET status = 'active', updated_at = NOW() WHERE id = 'agent_sm' AND status = 'archived';

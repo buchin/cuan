@@ -1,4 +1,4 @@
--- Cuan Migration 000057: Archive Legacy Personas (000057_archive_legacy_personas.up.sql)
+-- Cuan Migration 000058: Archive Legacy Personas (000058_archive_legacy_personas.up.sql)
 -- The platform runs one public assistant: @cuan. The pre-single-assistant
 -- personas (@sm, @dev, @support) are archived, never deleted, so historical
 -- references stay readable forever through the runtime aliases in
