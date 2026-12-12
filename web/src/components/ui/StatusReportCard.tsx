@@ -402,19 +402,27 @@ export function parseTaskReportMessage(content: string, language: string = 'en')
   // archive fallback (Rekap|Daftar|Ringkasan|Ikhtisar|Summary) for reports
   // workers already published under those titles. Ordinary chat mentioning
   // those words mid-sentence still returns null below.
+  //
+  // The live producer (agent_report.go reportAgent) wraps the body in a
+  // one-line envelope "Agent report: <state>", optionally followed by the
+  // worker's progress text before the canonical heading — that exact
+  // envelope (+ progress text) is the only thing allowed before the
+  // heading, mirroring agentReportEnvelope in report_form.go; ordinary
+  // prose before a heading still returns null. The envelope state joins
+  // the heading suffix when resolving the card status.
   const headerMatch = trimmed.match(
-    /^(?:###|##)\s*(?:Task Report|Status Report|Laporan Tugas|Laporan Status|Rekap|Daftar|Ringkasan|Ikhtisar|Summary(?:\s+of\s+work)?)(?:\s*[:\-]\s*([^\n]+))?\n([\s\S]*)$/i
+    /^(?:Agent\s+report\s*:\s*(progress|review|blocked|done)\s*\n+(?:(?!(?:###|##)\s)[^\n]*\n)*?)?(?:###|##)\s*(?:Task Report|Status Report|Laporan Tugas|Laporan Status|Rekap|Daftar|Ringkasan|Ikhtisar|Summary(?:\s+of\s+work)?)(?:\s*[:\-]\s*([^\n]+))?\n([\s\S]*)$/i
   )
   if (headerMatch) {
-    const explicitStatus = (headerMatch[1] || '').trim().toLowerCase()
+    const explicitStatus = `${headerMatch[1] || ''} ${headerMatch[2] || ''}`.trim().toLowerCase()
     let status: ReportStatus = 'info'
     if (/success|selesai|done|passed|berhasil/i.test(explicitStatus)) status = 'success'
     else if (/failed|gagal|blocked|error|tertahan/i.test(explicitStatus)) status = 'blocked'
     else if (/review|tinjau/i.test(explicitStatus)) status = 'review'
     else if (/running|doing|progress|berjalan/i.test(explicitStatus)) status = 'running'
 
-    const body = headerMatch[2].trim()
-    const title = headerMatch[1]?.trim() || (language === 'id' ? 'Laporan Tugas' : 'Task Report')
+    const body = headerMatch[3].trim()
+    const title = headerMatch[2]?.trim() || (language === 'id' ? 'Laporan Tugas' : 'Task Report')
     const badgeText = status === 'success'
       ? (language === 'id' ? 'Berhasil' : 'Success')
       : status === 'blocked'

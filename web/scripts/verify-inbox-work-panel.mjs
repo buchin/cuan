@@ -230,7 +230,13 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
  // reports under Rekap/Ringkasan titles; they must still render as report
  // cards, while ordinary keyword mentions stay plain chat.
  message('report-archive-rekap','### Rekap: Success\nPenjualan minggu ini naik 12% dan stok aman.\n\n## Work summary\nSemua order minggu ini terpenuhi tepat waktu.\n\n## Verification\n./scripts/test.sh --fast passed.'),
- message('report-archive-ringkasan','### Ringkasan\nPekerjaan telah selesai tanpa error.\n\n## Work summary\nRingkasan arsip pekerjaan selesai.\n\n## Verification\nManual smoke check passed.')]
+ message('report-archive-ringkasan','### Ringkasan\nPekerjaan telah selesai tanpa error.\n\n## Work summary\nRingkasan arsip pekerjaan selesai.\n\n## Verification\nManual smoke check passed.'),
+ // Live producer envelope: exactly what reportAgent persists for a final
+ // result — the one-line "Agent report: <state>" opener, optional progress
+ // text, then the canonical heading and the Work summary / Verification
+ // sections. Both parsers share this envelope grammar; it must render as a
+ // report card, not plain chat.
+ message('report-agent-envelope','Agent report: review\n\nPerbaiki bagian yang masih bermasalah, lalu periksa hasilnya.\n\n### Status Report\n\n## Work summary\nPesan berenvelope agen kini tampil sebagai kartu laporan.\n\n## Verification\n./scripts/test.sh --fast passed. Chat biasa tetap teks biasa.')]
 const entry=`import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {BrowserRouter,useLocation} from 'react-router-dom';
@@ -735,11 +741,12 @@ try{
     await toggle.click()
     assert.equal(await details.getAttribute('data-open'),'false','Technical details must close again')
   }
-  // Historical archive report headings (Rekap/Ringkasan) must render through
-  // the report-summary path — the parsed report summary plus its details
-  // opener — not as plain chat text, at both widths.
+  // Historical archive report headings (Rekap/Ringkasan) and the live
+  // producer envelope ("Agent report: <state>" + canonical heading) must
+  // render through the report-summary path — the parsed report summary plus
+  // its details opener — not as plain chat text, at both widths.
   {
-    for (const archiveId of ['report-archive-rekap', 'report-archive-ringkasan']) {
+    for (const archiveId of ['report-archive-rekap', 'report-archive-ringkasan', 'report-agent-envelope']) {
       const archiveBubble = page.locator(`[data-message-id="${archiveId}"]`).first()
       await archiveBubble.scrollIntoViewIfNeeded()
       await archiveBubble.waitFor({ state: 'visible' })

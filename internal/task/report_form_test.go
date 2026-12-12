@@ -25,6 +25,13 @@ var sharedReportCorpus = []struct {
 	{"historical Ikhtisar heading", "## Ikhtisar\nHasil audit menunjukkan tiga temuan utama.", ReportFormTaskReport},
 	{"historical Summary heading", "### Summary\nAll checks passed without errors.", ReportFormTaskReport},
 	{"historical Summary of work heading", "## Summary of work\nThe migration completed cleanly.", ReportFormTaskReport},
+	// Positive: live producer envelope (agent_report.go) — the one opening
+	// line both parsers skip before the recognised heading; including the
+	// progress-prefixed form reportAgent emits for checkpoint results.
+	{"agent envelope + canonical heading", "Agent report: review\n\n### Status Report\nPekerjaan selesai dan diverifikasi.", ReportFormTaskReport},
+	{"agent envelope progress + canonical heading", "Agent report: progress\n\n### Status Report\nPekerjaan selesai dan diverifikasi.", ReportFormTaskReport},
+	{"agent envelope + progress text + canonical heading", "Agent report: review\n\nBelum selesai, masih menunggu pemeriksaan.\n\n### Status Report\nPekerjaan selesai dan diverifikasi.", ReportFormTaskReport},
+	{"agent envelope + historical Rekap heading", "Agent report: review\n\n### Rekap: Success\nPenjualan naik dan stok aman.", ReportFormTaskReport},
 	// Positive: producer envelope already recognised by the web parser.
 	{"verification prefix", "Berdasarkan laporan verifikasi sesi kerja:\nSemua kriteria penerimaan telah terpenuhi.", ReportFormVerification},
 	{"DoD evaluation heading", "### Evaluasi Kriteria Selesai (Definition of Done)\n**Status:** LULUS", ReportFormTaskReport},
@@ -36,6 +43,9 @@ var sharedReportCorpus = []struct {
 	{"request mentioning laporan", "Bisakah buatkan laporan penjualan bulan ini?", ReportFormNone},
 	{"rekap mid-sentence", "Setelah rapat tadi kami membahas rekap anggaran kemarin.", ReportFormNone},
 	{"analisis heading alone is not a report", "## Analisis pasar\nTren naik.", ReportFormNone},
+	{"non-report heading before canonical heading", "## Analisis pasar\nTren naik.\n\n### Status Report\nPekerjaan selesai.", ReportFormNone},
+	{"greeting before canonical heading", "Halo tim\n\n### Status Report\nPekerjaan selesai.", ReportFormNone},
+	{"agent envelope without heading", "Agent report: review\n\nPekerjaan sedang berjalan tanpa heading laporan.", ReportFormNone},
 	{"empty text", "", ReportFormNone},
 }
 

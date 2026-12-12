@@ -66,6 +66,15 @@ var verificationPrefix = regexp.MustCompile(`(?i)^(?:based on the work session's
 // a trailing ": <content>" on the same line is part of the update body.
 var workUpdatePrefix = regexp.MustCompile(`(?i)^(memeriksa pembaruan pekerjaan terbaru|pembaruan pekerjaan|work update)\s*[\.:]?\s*`)
 
+// agentReportEnvelope matches the single opening line the agent_report
+// producer puts before the canonical heading ("Agent report: <state>",
+// see reportAgent). A recognised report heading anywhere after it (within
+// the opening scan) still classifies as a task report — both here and in
+// parseTaskReportMessage, which shares this envelope grammar. Any other
+// opening line does not skip: a greeting or a non-report heading before a
+// report heading stays none, exactly as the TS parser sees it.
+var agentReportEnvelope = regexp.MustCompile(`(?i)^agent\s+report\s*:\s*(progress|review|blocked|done)\s*$`)
+
 // ReportFormOf classifies text by its leading structural form. Only the
 // opening lines are inspected: a keyword in mid-sentence, a page or section
 // named "report", a bare list ("daftar tim:"), or an ordinary chat message
@@ -86,10 +95,13 @@ func ReportFormOf(text string) ReportForm {
 		return ReportFormWorkUpdate
 	}
 
-	// Scan the opening lines for a structural heading. A producer envelope
-	// line such as "Agent report: review" may precede the canonical heading
-	// inside the body, so an unrecognised opening line does not stop the
-	// scan; a non-report heading still ends it as none.
+	// Scan the opening lines for a structural heading. The agent_report
+	// producer envelope ("Agent report: <state>") may precede the canonical
+	// heading in the body, so that one recognised opening line is skipped;
+	// any other non-heading first line ends classification as none — the
+	// same leading-form rule the TS parser applies. A non-report heading
+	// additionally ends it as none wherever it appears first.
+	enveloped := agentReportEnvelope.MatchString(strings.TrimSpace(lines[0]))
 	for i, line := range lines {
 		if i > 4 {
 			break
@@ -97,6 +109,17 @@ func ReportFormOf(text string) ReportForm {
 		trimmedLine := strings.TrimSpace(line)
 		if trimmedLine == "" {
 			continue
+		}
+		if i == firstContentLine(lines) && !enveloped {
+			// Not the producer envelope: this line must itself be the
+			// structural heading (or the DoD heading) below, otherwise the
+			// message leads with plain prose and stays none.
+			if dodSectionHeading.MatchString(trimmedLine) {
+				return ReportFormTaskReport
+			}
+			if structuralHeading.FindStringSubmatch(trimmedLine) == nil {
+				return ReportFormNone
+			}
 		}
 		if dodSectionHeading.MatchString(trimmedLine) {
 			return ReportFormTaskReport
@@ -111,4 +134,14 @@ func ReportFormOf(text string) ReportForm {
 		}
 	}
 	return ReportFormNone
+}
+
+// firstContentLine returns the index of the first non-blank line, or -1.
+func firstContentLine(lines []string) int {
+	for i, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			return i
+		}
+	}
+	return -1
 }
