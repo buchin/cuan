@@ -36,9 +36,10 @@ type jsonRPCError struct {
 }
 
 type mcpToolDefinition struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema map[string]any  `json:"inputSchema"`
+	Annotations map[string]bool `json:"annotations,omitempty"`
 }
 
 // Registered tools available over MCP
@@ -177,6 +178,7 @@ var nativeMCPTools = []mcpToolDefinition{
 	{
 		Name:        "get_project",
 		Description: "Get details of a specific project by project ID or name, including repo URL, branch, local path, and active tasks count.",
+		Annotations: map[string]bool{"readOnlyHint": true, "openWorldHint": false},
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{

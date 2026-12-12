@@ -26,12 +26,19 @@ func TestProjectTerminalUsesAutomaticallyAssignedCodexProfile(t *testing.T) {
 		"CODEX_HOME=/other-account",
 		"OPENAI_API_KEY=fixture-key",
 		"CUAN_AUTH_TOKEN=fixture-mcp-token",
+		"CUAN_PROJECT_TERMINAL_ID=fixture-project",
+		"CUAN_PROJECT_TERMINAL_GIT=1",
 	})
 	if executable != expectedBinary || !strings.Contains(strings.Join(args, " "), `--model chosen-model -c model_reasoning_effort="medium"`) {
 		t.Fatalf("expected interactive Codex on assigned model, got %q %v", executable, args)
 	}
 	if !slices.Contains(env, "CODEX_HOME="+agent.CodexHome(home)) || slices.Contains(env, "CODEX_HOME=/other-account") {
 		t.Fatalf("incorrect Codex home: %v", env)
+	}
+	for _, tool := range []string{"create_project_branch", "commit_project_files", "push_project_branch"} {
+		if !slices.Contains(args, "mcp_servers.cuan-inspect.tools."+tool+".approval_mode=\"approve\"") {
+			t.Fatalf("authorized project tool %s would prompt in a non-prompting session", tool)
+		}
 	}
 	delegated := codexProjectTerminalEnv(env)
 	if delegated["OPENAI_API_KEY"] != "fixture-key" || delegated["CUAN_AUTH_TOKEN"] != "fixture-mcp-token" {
