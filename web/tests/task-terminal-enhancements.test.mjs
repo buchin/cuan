@@ -425,7 +425,7 @@ test('13. Smooth Mobile Terminal Tap and Session Buffer Preservation', () => {
   assert.match(sessionContent, /key=\{isDedicatedTerminal\s*\?\s*taskId\s*:\s*taskId\}/, 'TaskSessionPage must preserve TaskTerminal across attempt transitions')
 
   // 3. TaskTerminal must support project-term session preservation and tap-to-focus on mobile
-  assert.match(terminalContent, /project-term-/, 'TaskTerminal must recognize project-term sessions')
+  assert.match(terminalContent, /data\.session_id === paintedSession\.current/, 'TaskTerminal must preserve a painted session by its handshake ID')
   assert.match(terminalContent, /inputmode.*text/, 'TaskTerminal must set inputmode text on short touch tap')
 })
 

@@ -375,8 +375,9 @@ try{
  // Native verify-ui runs skip the 1920 pass unless a wanted capture needs
  // it (only the media area curates 1920 captures): assertions still run at
  // 390/1440, but the media desktop evidence must actually be produced.
+ const projectTerminalOnly=process.env.CUAN_PROJECT_TERMINAL_ONLY==='1'
  const wants1920Capture=[...(wantedCaptures||[])].some(name=>name.startsWith('media-')&&name.includes('-1920'))
- for(const width of (process.env.CUAN_WORKFLOW_NATIVE==='1'?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
+ for(const width of ((projectTerminalOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
   browser=process.env.CUAN_REMOTE_BROWSER_URL
     ? await chromium.connectOverCDP(process.env.CUAN_REMOTE_BROWSER_URL)
     : await chromium.launch({headless:true,executablePath:process.env.CUAN_CHROMIUM_EXECUTABLE,args:process.env.CUAN_BROWSER_NO_SANDBOX==='1'?['--no-sandbox']:[]})
@@ -413,6 +414,17 @@ try{
   // it just no longer races the runner's wall-clock load.
   const setupTimeoutMs=Number(process.env.CUAN_FIXTURE_NAV_TIMEOUT_MS||120000)
   page.setDefaultTimeout(setupTimeoutMs)
+  const projectTerminalDials=[]
+  let releaseProjectTerminalOutput
+  let projectTerminalCreated=false
+  const projectTerminalTask={
+    id:'term-project-first-open',title:'Terminal · Website',project_id:'project',
+    assignee_id:'agent_cuan',status:'todo',priority:'normal',created_at:now,updated_at:now,
+  }
+  const projectTerminalAttempt={
+    id:'att-project-first-open',task_id:projectTerminalTask.id,status:'running',runner_id:'local_terminal',
+    agent_name:'agent_cuan',attempt_number:1,created_at:now,started_at:now,
+  }
   let terminalHandshakeMode='interactive',terminalHandshakeDelayMs=0,pendingTerminalHandshake=null
   // Client -> PTY keystrokes. The accessory bar's keys only prove themselves if
   // the frame actually reaches the socket, so record MSG_DATA frames (0x00 header
@@ -426,6 +438,23 @@ try{
   const receivedTerminalGrids=[]
   const receivedTerminalResizes=[]
   await page.routeWebSocket('**/api/v1/tasks/*/terminal?*', socket=>{
+   const url=new URL(socket.url())
+   if(url.pathname===`/api/v1/tasks/${projectTerminalTask.id}/terminal`){
+    projectTerminalDials.push(url)
+    if(projectTerminalDials.length===1){
+     // The proxy upgrades, but the cold worker socket is not ready yet.
+     socket.send(JSON.stringify({type:'error',message:'runner terminal session is unavailable'}))
+     socket.close({code:1012})
+     return
+    }
+    socket.send(JSON.stringify({type:'connected',session_id:'project-term-project--term-project-first-open',mode:'interactive'}))
+    releaseProjectTerminalOutput=()=>{
+     if(url.searchParams.get('skip_seed')!=='1'){
+      socket.send(Buffer.from('Project terminal ready\r\nWebsite workspace\r\n'))
+     }
+    }
+    return
+   }
    try{
     const url=new URL(socket.url())
     receivedTerminalGrids.push({cols:Number(url.searchParams.get('cols')),rows:Number(url.searchParams.get('rows'))})
@@ -582,6 +611,20 @@ try{
      const convSnap=conversationSnapshotFor(reqId,activeRequests)
      data={messages:convSnap.messages,tasks:convSnap.tasks,contact:matchedContact,requests:convSnap.requests}
    }
+   else if(pathname==='/api/v1/tasks'&&new URL(route.request().url()).searchParams.get('search')===projectTerminalTask.title){
+    const tasks=projectTerminalCreated?[projectTerminalTask]:[]
+    data={tasks,total:tasks.length,scope_total:tasks.length,page:1,page_size:20,counts:{}}
+   }
+   else if(pathname==='/api/v1/tasks'&&route.request().method()==='POST'&&route.request().postDataJSON()?.title===projectTerminalTask.title){
+    projectTerminalCreated=true
+    data=projectTerminalTask
+   }
+   else if(pathname===`/api/v1/tasks/${projectTerminalTask.id}/run-agent`&&route.request().method()==='POST'){
+    data={attempt:projectTerminalAttempt}
+   }
+   else if(pathname===`/api/v1/tasks/${projectTerminalTask.id}`){
+    data={...projectTerminalTask,status:'doing',latest_attempt:projectTerminalAttempt,attempts:[projectTerminalAttempt],activities:[]}
+   }
    else if(pathname==='/api/v1/tasks/work'){
     if(page.url().includes('/projects/')&&page.url().includes('/sessions/')&&sessionLoading){sessionLoading=false;await new Promise(resolve=>{releaseSession=resolve})}
     data=workTaskOverride?{...fixtureTask,...workTaskOverride,attempts:[{...attempt,...(workTaskOverride.latest_attempt||{})}]}:(sessionStatus==='running'?fixtureTask:{...fixtureTask,status:'review',latest_attempt:{...attempt,status:'succeeded',finished_at:now},attempts:[{...attempt,status:'succeeded',finished_at:now}]})
@@ -726,6 +769,34 @@ try{
    }
    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)})
   })
+  async function verifyProjectTerminalFirstOpen(){
+   await page.goto(new URL('/projects/project/deployments',origin).href,{waitUntil:'domcontentloaded'})
+   const projectTerminalTrigger=page.getByRole('button',{name:/Open terminal for this project|Buka terminal untuk proyek ini/i}).last()
+   await projectTerminalTrigger.click()
+   await page.waitForURL(url=>url.pathname===`/projects/project/tasks/${projectTerminalTask.id}/sessions/${projectTerminalAttempt.id}`)
+   assert.ok(projectTerminalCreated,'Clicking the project terminal must exercise task creation')
+   const projectBootLoader=page.locator('[data-terminal-booting]')
+   await projectBootLoader.waitFor({state:'visible'})
+   for(let waited=0;!releaseProjectTerminalOutput&&waited<10000;waited+=100)await page.waitForTimeout(100)
+   assert.equal(projectTerminalDials.length,2,'Project terminal must reconnect automatically on first open')
+   assert.equal(projectTerminalDials[1].searchParams.has('skip_seed'),false,'A cold retry needs the initial TUI output')
+   await page.locator('.xterm-helper-textarea:not([readonly])').waitFor({state:'attached'})
+   assert.ok(await projectBootLoader.isVisible(),'A handshake alone must not reveal an empty terminal')
+   await page.screenshot({path:path.join(output,`project-terminal-preparing-${width}.png`)})
+   releaseProjectTerminalOutput()
+   await page.locator('.xterm-screen').getByText('Project terminal ready').waitFor({state:'visible'})
+   await projectBootLoader.waitFor({state:'detached'})
+   await page.screenshot({path:path.join(output,`project-terminal-first-open-${width}.png`)})
+   assert.deepEqual(errors,[],'Project terminal must mount without browser errors')
+   checks.push({width,project_terminal_first_open:true})
+  }
+  if(projectTerminalOnly){
+   await verifyProjectTerminalFirstOpen()
+   await context.close()
+   await browser.close()
+   browser=null
+   continue
+  }
   await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
   await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
   // Concrete user-requested deliverables (5 published URLs) must be immediately
@@ -2003,6 +2074,7 @@ try{
   assert.ok(new URL(page.url()).pathname.startsWith('/projects/project/tasks/work'),'Project task page must stay on the canonical route, got '+new URL(page.url()).pathname)
   await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`canonical-project-task-${width}.png`)})
+  await verifyProjectTerminalFirstOpen()
   activeTerminalSessionsFixture=[]
   await page.goto(new URL('/projects/project/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
   await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})

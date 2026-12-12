@@ -216,7 +216,7 @@ export function TaskTerminal({
     : activeSessionId || (isDedicated ? (live?.session_id || 'project-terminal') : isTaskActive ? attempt?.id || 'active' : '')
   const liveIdRef = useRef(liveId)
   liveIdRef.current = liveId
-  const everConnected = useRef(false)
+  const paintedSession = useRef('')
 
   const refreshRef = useRef(onRefresh)
   refreshRef.current = onRefresh
@@ -764,6 +764,7 @@ export function TaskTerminal({
     if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
     retryCount.current = 0
     isReconnecting.current = true
+    if (!paintedSession.current) setBooting(true)
     setConnection(isTaskActiveRef.current ? 'streaming' : 'connecting')
     onRefresh()
     connectSocketRef.current()
@@ -771,7 +772,8 @@ export function TaskTerminal({
 
   useEffect(() => {
     if (!reconnectNonce) return
-    term.current?.clear()
+    paintedSession.current = ''
+    setBooting(true)
     handleReconnect()
   }, [reconnectNonce, handleReconnect])
 
@@ -823,10 +825,12 @@ export function TaskTerminal({
     let ptyResizeTimer: ReturnType<typeof setTimeout> | null = null
     let fitTimer: ReturnType<typeof setTimeout> | null = null
     const resizeGate = new TerminalResizeGate()
+    let outputSessionId = ''
 
     setConnection('loading')
     setPtyAttached(null)
     setBooting(true)
+    paintedSession.current = ''
     setError('')
     setNotice('')
     setInput(false)
@@ -841,6 +845,7 @@ export function TaskTerminal({
     const connectSocket = () => {
       if (disposed) return
       const currentLiveId = liveIdRef.current
+      outputSessionId = ''
 
       // If task is not active and we don't have a liveId, nothing to attach to
       if (!isTaskActiveRef.current && !currentLiveId && !isDedicated) return
@@ -870,8 +875,10 @@ export function TaskTerminal({
         url.searchParams.set('attach', '1')
         url.searchParams.set('session_id', currentLiveId)
       }
-      if (isReconnecting.current || everConnected.current) {
-        url.searchParams.set('reconnect', '1')
+      if (isReconnecting.current) url.searchParams.set('reconnect', '1')
+      // Only a canvas that has parsed output from this PTY can skip replay.
+      const skipSeed = Boolean(currentLiveId && paintedSession.current === currentLiveId)
+      if (skipSeed) {
         url.searchParams.set('skip_seed', '1')
         url.searchParams.set('seed', '0')
       } else {
@@ -908,28 +915,14 @@ export function TaskTerminal({
         }
       }, 15000)
 
-      ws.onopen = () => {
-        if (!disposed && socket.current === ws) {
-          everConnected.current = true
-          isReconnecting.current = false
-          retryCount.current = 0
-          setConnection('connected')
-          setNotice('')
-          setError('')
-        }
-      }
-
       ws.onmessage = (event) => {
         if (disposed || socket.current !== ws || !term.current) return
         const t = term.current
 
         if (event.data instanceof ArrayBuffer) {
-          if (typeof everConnected !== 'undefined') everConnected.current = true
           if (typeof isReconnecting !== 'undefined') isReconnecting.current = false
-          if (typeof retryCount !== 'undefined') retryCount.current = 0
           if (typeof setConnection === 'function') setConnection('connected')
           setPtyAttached(true)
-          setBooting(false)
           const sequence = ++outputSequence
           const rawBytes = new Uint8Array(event.data)
           if (typeof writeQueueRef !== 'undefined' && writeQueueRef.current && typeof streamDecoderRef !== 'undefined' && streamDecoderRef.current) {
@@ -944,6 +937,8 @@ export function TaskTerminal({
           } else {
             // Direct write fallback (e.g. unit test runner without React hook refs)
             t.write(rawBytes, () => {
+              if (disposed || socket.current !== ws) return
+              setBooting(false)
               if (following.current) t.scrollToBottom()
               if (acknowledgeOutput) {
                 setTimeout(() => {
@@ -971,38 +966,26 @@ export function TaskTerminal({
               reconnectNoticeTimer.current = null
             }
             acknowledgeOutput = data.output_ack === true
-            const sameSession = Boolean(
-              everConnected.current ||
-              (data.session_id &&
-               (data.session_id === liveIdRef.current ||
-                (isDedicated && (
-                  liveIdRef.current === 'project-terminal' ||
-                  liveIdRef.current?.startsWith('project-term-') ||
-                  liveIdRef.current?.startsWith('proj-sess-') ||
-                  data.session_id?.startsWith('project-term-') ||
-                  data.session_id?.startsWith('proj-sess-')
-                )) ||
-                data.session_id === live?.session_id ||
-                (activeSessionId && data.session_id === activeSessionId)))
-            )
+            const sameSession = skipSeed && data.session_id === paintedSession.current
             const retainedInput = sameSession ? t.textarea?.value || '' : ''
+            outputSessionId = data.session_id || ''
             if (data.session_id) {
               liveIdRef.current = data.session_id
               setAttachedSession({ generation: inputGeneration, id: data.session_id })
             }
 
-            // Reset terminal only on initial connect or different session so no stale ghost lines remain.
-            // On reconnect to the same persistent PTY session, preserve screen buffer to prevent wipeouts.
+            // Start replay with a clean canvas. A soft reconnect keeps the
+            // rendered buffer and mobile input context for the same PTY.
             if (!sameSession) {
               t.reset()
+              paintedSession.current = ''
               mobileInputFilter.current?.reset()
             } else {
               if (t.textarea) t.textarea.value = retainedInput
               mobileInputFilter.current?.sync()
             }
-            everConnected.current = true
             isReconnecting.current = false
-            retryCount.current = 0
+            if (sameSession || !isDedicated) retryCount.current = 0
 
             // Disarm incremental database log poller while live PTY is connected
             if (pollTimerRef.current) {
@@ -1021,7 +1004,6 @@ export function TaskTerminal({
             // exhausted budget.
             ptyAbsenceProbes.current = 0
             setPtyAttached(true)
-            setBooting(false)
             setConnection('connected')
             setNotice('')
             setError('')
@@ -1047,11 +1029,9 @@ export function TaskTerminal({
             !raw.includes('", "data": "}{') &&
             !raw.includes('{"type":')
           ) {
-            if (typeof everConnected !== 'undefined') everConnected.current = true
-            if (typeof setConnection === 'function') setConnection('connected')
+              if (typeof setConnection === 'function') setConnection('connected')
             setPtyAttached(true)
-            setBooting(false)
-            term.current?.write(raw)
+            writeQueueRef.current?.enqueue(raw)
           }
         }
       }
@@ -1068,6 +1048,7 @@ export function TaskTerminal({
 
       ws.onclose = async (event) => {
         if (disposed || socket.current !== ws) return
+        socket.current = null
         if (heartbeatTimer.current) {
           clearInterval(heartbeatTimer.current)
           heartbeatTimer.current = null
@@ -1092,9 +1073,10 @@ export function TaskTerminal({
         }
 
         if (isTaskActiveRef.current) {
-          // Check if interactive endpoint returned 404 (decoupled runner daemon)
-          const httpStatus = await probeTerminalAvailability()
-          if (disposed || socket.current !== ws) return
+          // Dedicated attaches start their own PTY. A plain HTTP probe would
+          // re-enter that startup path without a WebSocket upgrade.
+          const httpStatus = isDedicated ? null : await probeTerminalAvailability()
+          if (disposed || socket.current) return
           if (httpStatus === 404) {
             // A missing PTY is not always final. The runner registers the terminal
             // session a few seconds after the attempt starts (workspace prep and
@@ -1145,7 +1127,8 @@ export function TaskTerminal({
           // If unexpected drop or initial startup on active task, retry quietly while maintaining streaming view
           // Dedicated project terminals get more retries (20) to handle server restarts gracefully
           const maxRetries = isDedicated ? 20 : 8
-          if (event.code !== 1000 && retryCount.current < maxRetries) {
+          const startupIncomplete = !handshakeReceived || (isDedicated && !paintedSession.current)
+          if ((event.code !== 1000 || startupIncomplete) && retryCount.current < maxRetries) {
             const delay = Math.min(
               1000 * Math.pow(1.3, retryCount.current),
               isDedicated ? 8000 : 4000,
@@ -1155,11 +1138,19 @@ export function TaskTerminal({
             setConnection('streaming')
             if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
             reconnectTimer.current = setTimeout(() => {
-              if (!disposed && isTaskActiveRef.current) {
+              if (!disposed && isTaskActiveRef.current && !socket.current) {
                 refreshRef.current?.()
                 connectSocket()
               }
             }, delay)
+            return
+          }
+
+          if (isDedicated) {
+            setBooting(false)
+            setConnection('disconnected')
+            setError(t('Could not load project terminal. Try again.'))
+            if (term.current) term.current.options.disableStdin = true
             return
           }
 
@@ -1298,6 +1289,12 @@ export function TaskTerminal({
         }
         writeQueueRef.current = createTerminalWriteQueue(terminal, {
           isActive: () => !disposed && term.current === terminal,
+          onChunkWritten: () => {
+            if (disposed) return
+            paintedSession.current = outputSessionId
+            retryCount.current = 0
+            setBooting(false)
+          },
           onDrained: () => {
             if (following.current && term.current) {
               term.current.scrollToBottom()

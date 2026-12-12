@@ -97,6 +97,8 @@ const AREA_CAPTURES = {
     'answered-by-footer-1440.png',
   ],
   session: [
+    'project-terminal-first-open-390.png',
+    'project-terminal-first-open-1440.png',
     'session-running-390.png',
     'session-running-1440.png',
     'cancel-modal-390.png',
