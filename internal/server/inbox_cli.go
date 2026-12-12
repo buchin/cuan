@@ -201,6 +201,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		return "", "Provider is unavailable. Your message is saved. Check the CLI installation and agent connection."
 	}
 	if home == "" {
+		if normHarness == agent.HarnessCodex {
+			return "", "Codex requires a connected account profile. Your message is saved."
+		}
 		home, _ = os.UserHomeDir()
 	}
 	if resolvedHome, err := filepath.EvalSymlinks(home); err == nil {
@@ -527,7 +530,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 	case "codex":
 		binary = "codex"
-		args = []string{"exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", system}
+		args = []string{"exec", "--ignore-user-config", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-c", `approval_policy="never"`}
+		args = append(args, agent.CodexFileAuthArgs()...)
+		args = append(args, agent.CodexModelArgs(selectedModel)...)
+		agyStdin = system
 	case "", "agy", "antigravity":
 		timeout := "900s"
 		if v := os.Getenv("INBOX_CLI_TIMEOUT"); v != "" {
@@ -734,6 +740,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 	}
 	if err != nil || path == "" {
+		if binary == agent.HarnessCodex {
+			return "", "Provider is unavailable. Your message is saved. Check the CLI installation and agent connection."
+		}
 		byokType := normHarness
 		switch byokType {
 		case "claude":
@@ -836,14 +845,40 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	// A BYOK brain must run with its own provider, endpoint and model. Without
 	// this the CLI starts on its built-in defaults (OpenCode answered as a
 	// different model entirely), which is a silent misconfiguration.
-	if binary != "agy" && binary != "antigravity" {
+	if binary == agent.HarnessCodex {
+		codexHome, err := agent.PrepareCodexHome(home)
+		if err != nil {
+			return "", "Could not prepare the selected Codex account. Your message is saved."
+		}
+		profileEnv = upsertEnvVar(profileEnv, "CODEX_HOME", codexHome)
+		profileEnv = upsertEnvVar(profileEnv, "SSH_AUTH_SOCK", "")
+		profileEnv = upsertEnvVar(profileEnv, "GIT_SSH_COMMAND", "")
+		accountID, _ := ctx.Value(inboxProviderAccountTraceKey{}).(string)
+		owner, _ := ctx.Value(tasteMemberKey{}).(string)
+		if accountID != "" && owner != "" {
+			brain, err := agent.GetProviderAccount(owner, accountID)
+			if err != nil || brain == nil {
+				return "", "Could not load the selected Codex account. Your message is saved."
+			}
+			key, endpoint, err := brain.CodexAPIConnection()
+			if err != nil {
+				return "", "Could not load the selected Codex account. Your message is saved."
+			}
+			if key != "" {
+				profileEnv = upsertEnvVar(profileEnv, "OPENAI_API_KEY", key)
+				args = append(args, agent.CodexResponsesArgs(endpoint)...)
+			}
+		}
+		if chatSessionAttached && chatSession != "" {
+			args = append(args, agent.CodexMCPArgs(agent.ResolveCuanMCPBinary(), []string{"mcp", "--inbox-chat", chatSession}, nil)...)
+		}
+		args = append(args, "-")
+	} else if binary != "agy" && binary != "antigravity" {
 		store := s.AIProviderStore()
 		provider := binary
 		switch provider {
 		case "claude":
 			provider = agent.ProviderAnthropic
-		case "codex":
-			provider = agent.ProviderOpenAI
 		case "grok":
 			provider = agent.ProviderGrok
 		}
@@ -876,7 +911,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 	}
 
-	if binary != "agy" && binary != "antigravity" && chatSessionAttached && chatSession != "" {
+	if binary != "agy" && binary != "antigravity" && binary != agent.HarnessCodex && chatSessionAttached && chatSession != "" {
 		overlayCleanup, overlayEnv, overlayArgs, overlayErr := prepareInboxNonAgyMCPOverlay(binary, home, chatSession, profileEnv, args)
 		if overlayErr != nil {
 			log.Printf("inbox chat MCP overlay skipped binary=%s err=%v", binary, overlayErr)

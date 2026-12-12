@@ -1,0 +1,76 @@
+package agent
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// CodexModelArgs keeps Auto on the provider's default model.
+func CodexModelArgs(model string) []string {
+	model = strings.TrimSpace(model)
+	if model == "" || model == "default" || model == "auto" {
+		return nil
+	}
+	return []string{"--model", model}
+}
+
+// CodexMCPArgs binds MCP to this invocation. Capability values travel in
+// the child environment, so concurrent sessions never write them into the
+// shared account config or expose them in process arguments.
+func CodexMCPArgs(command string, args []string, envKeys []string) []string {
+	quoteList := func(values []string) string {
+		quoted := make([]string, 0, len(values))
+		for _, value := range values {
+			quoted = append(quoted, strconv.Quote(value))
+		}
+		return "[" + strings.Join(quoted, ",") + "]"
+	}
+	keys := append([]string(nil), envKeys...)
+	sort.Strings(keys)
+	return []string{
+		"-c", "mcp_servers.cuan-inspect.command=" + strconv.Quote(command),
+		"-c", "mcp_servers.cuan-inspect.args=" + quoteList(args),
+		"-c", "mcp_servers.cuan-inspect.env_vars=" + quoteList(keys),
+	}
+}
+
+// CodexAPIConnection reads only credentials persisted on the selected account.
+func (a *ProviderAccount) CodexAPIConnection() (key, endpoint string, err error) {
+	if a == nil || a.EncryptedAPIKey == "" {
+		return "", "", nil
+	}
+	key, err = DecryptCredential(a.EncryptedAPIKey)
+	return key, strings.TrimRight(strings.TrimSpace(a.BaseURL), "/"), err
+}
+
+// CodexFileAuthArgs confines credential lookup to the selected CODEX_HOME.
+func CodexFileAuthArgs() []string {
+	return []string{"-c", `cli_auth_credentials_store="file"`}
+}
+
+// CodexHome pins Codex to the selected account instead of the service's profile.
+func CodexHome(profileHome string) string { return filepath.Join(profileHome, ".codex") }
+
+// PrepareCodexHome creates the explicit profile directory expected by Codex.
+func PrepareCodexHome(profileHome string) (string, error) {
+	home := CodexHome(profileHome)
+	return home, os.MkdirAll(home, 0700)
+}
+
+// CodexResponsesArgs selects an API-key route without invoking login.
+func CodexResponsesArgs(endpoint string) []string {
+	if endpoint == "" {
+		endpoint = "https://api.openai.com/v1"
+	}
+	return []string{
+		"-c", `model_provider="cuan_responses"`,
+		"-c", `model_providers.cuan_responses.name="Cuan"`,
+		"-c", `model_providers.cuan_responses.env_key="OPENAI_API_KEY"`,
+		"-c", `model_providers.cuan_responses.wire_api="responses"`,
+		"-c", `model_providers.cuan_responses.requires_openai_auth=false`,
+		"-c", "model_providers.cuan_responses.base_url=" + strconv.Quote(endpoint),
+	}
+}

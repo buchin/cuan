@@ -22,17 +22,15 @@ func installHarnessStatus(t *testing.T, installed bool) {
 	t.Cleanup(func() { detectHarnessBinary = previous })
 }
 
-// A task terminal is only usable when the harness holds a PTY. CommandCode and
-// OpenCode can run that way (both verified inside a PTY: prompt accepted, session
-// stays alive, stdin keeps working); every other harness still needs print mode,
-// and pretending otherwise would leave the composer dead again.
+// A task terminal is only usable when the harness holds a PTY. This selector handles CLI harnesses with a supported task PTY.
+// Antigravity uses a separate native PTY path.
 func TestInteractiveHarnessOnlyForPtyCapableProviders(t *testing.T) {
 	installHarnessStatus(t, true)
 	dir := t.TempDir()
-	for _, provider := range []string{"claude", "codex", "grok", "agy"} {
+	for _, provider := range []string{"claude", "grok", "agy"} {
 		brain := &agent.ProviderAccount{ID: "byok_" + provider + "_1", Provider: provider}
 		if _, ok := interactiveHarnessForBrain(brain, "do work", dir); ok {
-			t.Fatalf("%s must keep its print-mode path", provider)
+			t.Fatalf("%s must keep its existing execution path", provider)
 		}
 	}
 }

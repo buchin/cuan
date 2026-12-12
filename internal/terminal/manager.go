@@ -325,6 +325,30 @@ func extractCuanMCPEnv(env []string) map[string]string {
 	return out
 }
 
+// codexProjectTerminalEnv delegates only the selected brain's credentials and
+// the project terminal's MCP token. SpawnPTY still filters other secrets.
+func codexProjectTerminalEnv(env []string) map[string]string {
+	selected := false
+	for _, entry := range env {
+		if entry == "CUAN_AGENT_HARNESS=codex" || entry == "CUAN_AGENT_HARNESS=openai" {
+			selected = true
+			break
+		}
+	}
+	if !selected {
+		return nil
+	}
+	delegated := make(map[string]string)
+	for _, entry := range env {
+		key, value, _ := strings.Cut(entry, "=")
+		switch key {
+		case "OPENAI_API_KEY", "CUSTOM_API_KEY", "CUAN_AUTH_TOKEN":
+			delegated[key] = value
+		}
+	}
+	return delegated
+}
+
 // ResolveProjectTerminalExecutable determines the executable path, arguments, and environment
 // for launching an interactive agent CLI (agy, commandcode, claude) or shell in the project terminal.
 func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []string) (string, []string, []string) {
@@ -427,9 +451,36 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 			return resolveAgentArgs(bin, "--add-dir", workDirForArgs(workDir))
 		}
 	case "codex", "openai":
-		if bin := findBinary("codex"); bin != "" {
-			return resolveAgentArgs(bin)
+		bin := findBinary(agent.HarnessCodex)
+		var home string
+		var filtered []string
+		for _, entry := range env {
+			key, value, _ := strings.Cut(entry, "=")
+			switch key {
+			case "HOME":
+				home = value
+			case "CODEX_HOME", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND":
+				continue
+			}
+			filtered = append(filtered, entry)
 		}
+		if bin == "" || home == "" {
+			return "", nil, env
+		}
+		args := append(agent.CodexFileAuthArgs(), agent.CodexModelArgs(envModel)...)
+		mcpEnv := extractCuanMCPEnv(filtered)
+		if len(mcpEnv) > 0 {
+			keys := make([]string, 0, len(mcpEnv))
+			for key := range mcpEnv {
+				keys = append(keys, key)
+			}
+			args = append(args, agent.CodexMCPArgs(agent.ResolveCuanMCPBinary(), []string{"mcp"}, keys)...)
+		}
+		codexHome, err := agent.PrepareCodexHome(home)
+		if err != nil {
+			return "", nil, env
+		}
+		return bin, args, append(filtered, "CODEX_HOME="+codexHome)
 	case "grok", "xai":
 		if bin := findBinary("grok"); bin != "" {
 			return resolveAgentArgs(bin)
@@ -479,9 +530,6 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 	}
 	if bin := findBinary("claude"); bin != "" {
 		return resolveAgentArgs(bin, "--add-dir", workDirForArgs(workDir))
-	}
-	if bin := findBinary("codex"); bin != "" {
-		return bin, nil, env
 	}
 	if bin := findBinary("grok"); bin != "" {
 		return bin, nil, env
@@ -544,18 +592,19 @@ func (m *Manager) GetOrCreateProjectSession(ctx context.Context, projectID, work
 
 	execPath, args, updatedEnv := ResolveProjectTerminalExecutable(workDir, shell, env)
 	if execPath == "" {
-		execPath = FindShell(m.cfg.DefaultShell)
+		return nil, errors.New("the selected project terminal harness is unavailable")
 	}
 
 	sessionID := generateSessionID()
 	ptyCfg := PTYConfig{
-		TaskID:      key,
-		WorkDir:     workDir,
-		Shell:       execPath,
-		Args:        args,
-		InitialCols: cols,
-		InitialRows: rows,
-		Env:         updatedEnv,
+		TaskID:       key,
+		WorkDir:      workDir,
+		Shell:        execPath,
+		Args:         args,
+		InitialCols:  cols,
+		InitialRows:  rows,
+		Env:          updatedEnv,
+		DelegatedEnv: codexProjectTerminalEnv(updatedEnv),
 	}
 
 	// Persistent project terminals outlive any single HTTP/WebSocket connection.

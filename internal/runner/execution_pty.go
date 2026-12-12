@@ -241,6 +241,16 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		}
 		result, runErr := func() (*agent.ExecutionResult, error) {
 			defer release()
+			if harness.Codex {
+				key, endpoint, err := prepareCodexTaskEnv(brain, childEnv)
+				if err != nil {
+					return nil, err
+				}
+				if key != "" {
+					childEnv["OPENAI_API_KEY"] = key
+					harness.Args = append(harness.Args, agent.CodexResponsesArgs(endpoint)...)
+				}
+			}
 			if harnessInteractive {
 				return r.executeHarnessInPTY(routed, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count, harness)
 			}
@@ -328,6 +338,7 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 type ptyHarness struct {
 	Binary string
 	Args   []string
+	Codex  bool
 }
 
 func (r *Runner) executeWithPTY(
@@ -415,7 +426,46 @@ func (r *Runner) executeHarnessInPTY(
 			ptyArgs = append(ptyArgs, "--model", model)
 		}
 	}
-	if homeDir := strings.TrimSpace(env["HOME"]); homeDir != "" {
+	delegatedEnv := project.ParseEnvironment(claim.Environment)
+	if harness.Codex {
+		for _, key := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CUSTOM_API_KEY", "CUAN_AUTH_TOKEN", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND"} {
+			delete(delegatedEnv, key)
+		}
+		if key := env["OPENAI_API_KEY"]; key != "" {
+			if delegatedEnv == nil {
+				delegatedEnv = map[string]string{}
+			}
+			delegatedEnv["OPENAI_API_KEY"] = key
+		}
+		taskMCPEnv := extractTaskMCPEnv(env)
+		if len(taskMCPEnv) > 0 {
+			keys := make([]string, 0, len(taskMCPEnv))
+			for key := range taskMCPEnv {
+				if key != "CUAN_AUTH_TOKEN" {
+					keys = append(keys, key)
+				}
+			}
+			ptyArgs = append(ptyArgs, agent.CodexMCPArgs(agent.ResolveCuanMCPBinary(), []string{"mcp"}, keys)...)
+			if report := taskMCPEnv["CUAN_TASK_REPORT_FILE"]; filepath.IsAbs(report) {
+				ptyArgs = append(ptyArgs, "--add-dir", filepath.Dir(report))
+			}
+		}
+		if prompt != "" {
+			// Linux limits individual arguments to 128 KiB.
+			if len(prompt) > 64*1024 {
+				path := filepath.Join(diagnosticDir, "approved-task.txt")
+				if err := os.WriteFile(path, []byte(prompt), 0600); err != nil {
+					return nil, fmt.Errorf("write approved Codex task instructions: %w", err)
+				}
+				prompt = "Read and follow the full approved task instructions in " + path
+			}
+			initialPrompt := prompt
+			if len(taskMCPEnv) > 0 {
+				initialPrompt = "Use the bound Cuan MCP tools get_current_task, report_current_task and push_current_task for task operations. They use the same authorization and reporting contract as the Cuan CLI.\n\n" + initialPrompt
+			}
+			ptyArgs = append(ptyArgs, "--", initialPrompt)
+		}
+	} else if homeDir := strings.TrimSpace(env["HOME"]); homeDir != "" {
 		if taskMCPEnv := extractTaskMCPEnv(env); len(taskMCPEnv) > 0 {
 			_ = agent.EnsureHarnessMCPConfig("agy", homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, taskMCPEnv)
 		}
@@ -438,7 +488,7 @@ func (r *Runner) executeHarnessInPTY(
 		Shell:        harness.Binary,
 		Args:         ptyArgs,
 		Env:          ptyEnv,
-		DelegatedEnv: project.ParseEnvironment(claim.Environment),
+		DelegatedEnv: delegatedEnv,
 		InitialCols:  80,
 		InitialRows:  24,
 	})
@@ -1052,6 +1102,22 @@ func extractTaskMCPEnv(env map[string]string) map[string]string {
 	return out
 }
 
+func prepareCodexTaskEnv(brain *agent.ProviderAccount, env map[string]string) (string, string, error) {
+	profile := strings.TrimSpace(env["HOME"])
+	if profile == "" {
+		return "", "", fmt.Errorf("Codex brain %q requires an isolated account profile", brain.ID)
+	}
+	home, err := agent.PrepareCodexHome(profile)
+	if err != nil {
+		return "", "", fmt.Errorf("prepare Codex profile: %w", err)
+	}
+	env["CODEX_HOME"] = home
+	for _, key := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "CUSTOM_API_KEY", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND"} {
+		delete(env, key)
+	}
+	return brain.CodexAPIConnection()
+}
+
 func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAccount, claim ClaimTaskResponse, t *task.Task, att *task.TaskAttempt, prompt, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
 	pType := strings.ToLower(strings.TrimSpace(brain.Provider))
 	cuanMCPCmd := agent.ResolveCuanMCPBinary()
@@ -1112,13 +1178,7 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 			return r.executeCLIHarness(ctx, att.ID, bin, []string{"--dangerously-skip-permissions", prompt}, workingDir, env, timeout, count)
 		}
 	case "codex", "openai":
-		if bin, err := exec.LookPath("codex"); err == nil && bin != "" {
-			prepareCustomHarnessBrainEnv("codex", brain, env)
-			if brainHome != "" {
-				_ = agent.EnsureHarnessMCPConfig(agent.HarnessCodex, brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
-			}
-			return r.executeCLIHarness(ctx, att.ID, bin, []string{"--full-auto", prompt}, workingDir, env, timeout, count)
-		}
+		return nil, fmt.Errorf("Codex brain %q requires an installed interactive CLI", brain.ID)
 	case "grok", "xai":
 		// Grok is a real coding agent with workspace tools, so a task must run its
 		// CLI. Without this case it fell through to the tool-less HTTP completion,

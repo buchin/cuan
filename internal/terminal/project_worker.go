@@ -175,7 +175,7 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 
 	execPath, args, env := ResolveProjectTerminalExecutable(payload.WorkDir, payload.Shell, payload.Env)
 	if execPath == "" {
-		execPath = FindShell("")
+		return errors.New("the selected project terminal harness is unavailable")
 	}
 
 	cols := payload.Cols
@@ -188,13 +188,14 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 	}
 
 	ptyCfg := PTYConfig{
-		TaskID:      sessionKey,
-		WorkDir:     payload.WorkDir,
-		Shell:       execPath,
-		Args:        args,
-		InitialCols: cols,
-		InitialRows: rows,
-		Env:         env,
+		TaskID:       sessionKey,
+		WorkDir:      payload.WorkDir,
+		Shell:        execPath,
+		Args:         args,
+		InitialCols:  cols,
+		InitialRows:  rows,
+		Env:          env,
+		DelegatedEnv: codexProjectTerminalEnv(env),
 	}
 
 	spawnCtx := context.Background()

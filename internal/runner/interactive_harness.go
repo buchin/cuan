@@ -30,6 +30,15 @@ func interactiveHarnessForBrain(brain *agent.ProviderAccount, prompt, workingDir
 		return ptyHarness{}, false
 	}
 	switch strings.ToLower(strings.TrimSpace(brain.Provider)) {
+	case agent.HarnessCodex, agent.ProviderOpenAI:
+		bin := resolveHarnessBinary(agent.HarnessCodex)
+		if bin == "" {
+			return ptyHarness{}, false
+		}
+		args := []string{"--no-alt-screen", "--sandbox", "workspace-write", "--ask-for-approval", "never"}
+		args = append(args, agent.CodexFileAuthArgs()...)
+		args = append(args, agent.CodexModelArgs(brain.ExecutionModelID())...)
+		return ptyHarness{Binary: bin, Args: args, Codex: true}, true
 	case agent.ProviderCommandCode:
 		bin := resolveHarnessBinary(agent.HarnessCommandCode)
 		if bin == "" {
