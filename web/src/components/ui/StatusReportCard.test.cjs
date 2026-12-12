@@ -55,6 +55,7 @@ const context = {
       Copy: 'Copy',
     }
     if (mod.endsWith('/utils')) return { cn: (...classes) => classes.filter(Boolean).join(' ') }
+    if (mod.endsWith('/badge') || mod === './badge') return { Badge: 'Badge' }
     throw new Error(`Unexpected require: ${mod}`)
   },
 }
@@ -219,6 +220,66 @@ const parsedDoDBlocked = parseTaskReportMessage(dodFormatBlocked, 'id')
 assert.ok(parsedDoDBlocked)
 assert.equal(parsedDoDBlocked.status, 'blocked')
 assert.equal(parsedDoDBlocked.badgeText, 'Terkendala')
+
+// Test 12: Shared report-form corpus (must mirror internal/task/report_form_test.go
+// exactly — same positive kesar headings and same negatives). Fresh historical
+// headings render as report cards; keyword mentions without heading form do not.
+const sharedCorpusPositives = [
+  '### Status Report\nPekerjaan selesai dan diverifikasi.',
+  '### Task Report: Success\nSemua kriteria terpenuhi.',
+  '## Laporan Tugas\nHasil pekerjaan berikut telah selesai.',
+  '## Laporan Status\nPekerjaan sedang berjalan.',
+  '### Rekap\nPenjualan minggu ini naik 12%.',
+  '## Daftar\nRingkasan tugas yang selesai minggu ini.',
+  '### Ringkasan\nPekerjaan telah selesai tanpa error.',
+  '## Ikhtisar\nHasil audit menunjukkan tiga temuan utama.',
+  '### Summary\nAll checks passed without errors.',
+  '## Summary of work\nThe migration completed cleanly.',
+  // Live producer envelope (agent_report.go): the one opening line both
+  // parsers skip before the recognised heading (mirror of report_form.go
+  // agentReportEnvelope), including the progress-prefixed checkpoint form.
+  'Agent report: review\n\n### Status Report\nPekerjaan selesai dan diverifikasi.',
+  'Agent report: progress\n\n### Status Report\nPekerjaan selesai dan diverifikasi.',
+  'Agent report: review\n\nBelum selesai, masih menunggu pemeriksaan.\n\n### Status Report\nPekerjaan selesai dan diverifikasi.',
+  'Agent report: review\n\nBaris progres 1: memeriksa modul laporan.\nBaris progres 2: menyusun bukti verifikasi.\nBaris progres 3: menjalankan pengujian terarah.\nBaris progres 4: memeriksa fixture Inbox.\nBaris progres 5: meninjau screenshot 390px.\nBaris progres 6: meninjau screenshot 1440px.\nBaris progres 7: membandingkan grup server.\nBaris progres 8: memeriksa baseline bersih.\nBaris progres 9: menyelaraskan batas progres.\nBaris progres 10: menyiapkan checkpoint lokal.\n\n### Status Report\nPekerjaan selesai dan diverifikasi.',
+  'Agent report: review\n\n### Rekap: Success\nPenjualan naik dan stok aman.',
+]
+for (const msg of sharedCorpusPositives) {
+  const parsed = parseTaskReportMessage(msg, 'id')
+  assert.ok(parsed, `Shared corpus positive must parse as report: ${JSON.stringify(msg.slice(0, 40))}`)
+  assert.equal(parsed.isReport, true)
+}
+const taskReportParsed = parseTaskReportMessage('### Task Report: Success\nSemua kriteria terpenuhi.', 'id')
+assert.equal(taskReportParsed.status, 'success', 'Shared corpus: Task Report: Success keeps success status')
+const runningParsed = parseTaskReportMessage('## Laporan Status\nPekerjaan sedang berjalan.', 'id')
+assert.equal(runningParsed.status, 'info', 'Shared corpus: Laporan Status heading without status suffix stays info')
+// Envelope state joins the heading suffix for card status, both sides agree.
+const envelopedCanon = '### Status Report\n\n## Work summary\nPekerjaan selesai.\n\n## Verification\n./scripts/test.sh --fast passed.'
+const envelopedDone = parseTaskReportMessage(`Agent report: done\n\n${envelopedCanon}`, 'id')
+assert.ok(envelopedDone, 'Producer envelope (done) must parse as report')
+assert.equal(envelopedDone.status, 'success', 'Envelope done state must resolve to success')
+assert.equal(envelopedDone.title, 'Laporan Tugas', 'Envelope state must not leak into the card title')
+assert.ok(envelopedDone.body.includes('## Work summary'), 'Enveloped body must keep the Work summary section for the drawer')
+const envelopedProgress = parseTaskReportMessage(`Agent report: progress\n\n${envelopedCanon}`, 'id')
+assert.ok(envelopedProgress, 'Producer envelope (progress) must parse as report')
+assert.equal(envelopedProgress.status, 'running', 'Envelope progress state must resolve to running')
+const envelopedBlocked = parseTaskReportMessage(`Agent report: blocked\n\n${envelopedCanon}`, 'id')
+assert.equal(envelopedBlocked.status, 'blocked', 'Envelope blocked state must resolve to blocked')
+const sharedCorpusNegatives = [
+  'Halo tim, bisakah menambahkan tombol export ke CSV pada halaman report?',
+  'daftar tim:\n- Ana\n- Budi',
+  'Good morning! How is the sprint going?',
+  'Bisakah buatkan laporan penjualan bulan ini?',
+  'Setelah rapat tadi kami membahas rekap anggaran kemarin.',
+  '## Analisis pasar\nTren naik.',
+  '## Analisis pasar\nTren naik.\n\n### Status Report\nPekerjaan selesai.',
+  'Halo tim\n\n### Status Report\nPekerjaan selesai.',
+  'Agent report: review\n\nPekerjaan sedang berjalan tanpa heading laporan.',
+  '',
+]
+for (const msg of sharedCorpusNegatives) {
+  assert.equal(parseTaskReportMessage(msg), null, `Shared corpus negative must stay none: ${JSON.stringify(msg.slice(0, 40))}`)
+}
 
 // Test 11: Theme styling tokens
 const successTheme = getReportStatusTheme('success')

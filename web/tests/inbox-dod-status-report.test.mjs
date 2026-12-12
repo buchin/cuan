@@ -55,6 +55,19 @@ test('4. StatusReportCard truncates 40-character commit hashes to 7 chars and ha
   )
 })
 
+test('6. StatusReportCard heading vocabulary mirrors internal/task/report_form.go shared corpus', () => {
+  const src = fs.readFileSync(statusReportCardPath, 'utf8')
+  // Canonical fresh-producer headings plus the bounded historical archive
+  // fallback (Rekap|Daftar|Ringkasan|Ikhtisar|Summary) — the exact corpus in
+  // internal/task/report_form_test.go sharedReportCorpus, positive side.
+  for (const heading of ['Task Report', 'Status Report', 'Laporan Tugas', 'Laporan Status', 'Rekap', 'Daftar', 'Ringkasan', 'Ikhtisar', 'Summary']) {
+    assert.ok(src.includes(heading), `parseTaskReportMessage must accept heading: ${heading}`)
+  }
+  assert.ok(src.includes('Summary(?:\\s+of\\s+work)?'), 'Summary of work archive form must be accepted')
+  // Cross-reference comment keeps Go and TS heading sets in sync.
+  assert.ok(src.includes('internal/task.ReportFormOf'), 'Must cross-reference the Go classifier')
+})
+
 test('5. InboxView suppresses cuan_work_review and obsolete stopped launch notifications', () => {
   const inboxViewPath = path.resolve(__dirname, '../src/features/inbox/InboxView.tsx')
   const src = fs.readFileSync(inboxViewPath, 'utf8')

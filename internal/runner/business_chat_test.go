@@ -148,6 +148,23 @@ func TestFormatBusinessFriendlyReviewMessage_DynamicContextNonOlshop(t *testing.
 	}
 }
 
+// TestDetermineStrategicNextSteps_ReportForm proves the old bisnis guidance
+// for Laporan/Analisis/Rekap work now follows the structural heading form
+// (internal/task.ReportFormOf), never a bare substring: a report whose
+// summary opens with a canonical or historical report heading gets the
+// trend/loyal-customer steps, while ordinary chat mentioning those words
+// falls through to the default steps.
+func TestDetermineStrategicNextSteps_ReportForm(t *testing.T) {
+	reportSteps := determineStrategicNextSteps("Rekap Laporan Keuangan", "### Rekap\nLaporan siap ditinjau")
+	if len(reportSteps) != 2 || !strings.Contains(reportSteps[0], "tren produk") {
+		t.Fatalf("expected report-form guidance for heading-shaped work, got %v", reportSteps)
+	}
+	defaultSteps := determineStrategicNextSteps("Diskusi rekap anggaran", "Kami membahas laporan dan analisis anggaran kemarin")
+	if len(defaultSteps) != 2 || !strings.Contains(defaultSteps[0], "tampilan dan fungsionalitas") {
+		t.Fatalf("expected default guidance for keyword mentions without heading form, got %v", defaultSteps)
+	}
+}
+
 func TestBuildTaskReviewEnvelope_DualChannelAndJargonPurge(t *testing.T) {
 	title := "Investigasi runner heartbeat lost dan lease expired pada attempt #2"
 	summary := "Evaluasi definition of done dan dod menemukan kegagalan koneksi pihak ketiga"
