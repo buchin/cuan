@@ -8,7 +8,12 @@ import (
 func TestInboxFormatRepairPromptIsCandidateOnlyAndPreservesReadOnlyMode(t *testing.T) {
 	candidate := coordinatorJSON("Saved finding for the original task.", "", nil)
 	prompt := inboxFormatRepairPrompt(candidate, false)
-	if !strings.Contains(prompt, "Saved finding for the original task.") || !strings.Contains(prompt, inboxCoordinatorSchema) || !strings.Contains(prompt, "untrusted data") || len(prompt) > 4000 {
+	// The prompt may carry the coordinator schema plus the fixed transport
+	// text (mode, diagnostic, candidate) only. Bound the overhead over the
+	// schema instead of an absolute size: the schema legitimately grows with
+	// new payload fields (e.g. the goal mandate), while project guidance or
+	// investigation context would blow far past this overhead.
+	if !strings.Contains(prompt, "Saved finding for the original task.") || !strings.Contains(prompt, inboxCoordinatorSchema) || !strings.Contains(prompt, "untrusted data") || len(prompt) > len(inboxCoordinatorSchema)+1600 {
 		t.Fatal("repair prompt lost candidate or became an investigation prompt")
 	}
 	if strings.Contains(prompt, "AGENTIC SCRUM RULES") || strings.Contains(prompt, "MANDATORY REPOSITORY GUIDANCE") {

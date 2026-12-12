@@ -12,7 +12,7 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
-const inboxApprovalInstruction = "When a concrete plan is ready, or when the user inquires about solving a project issue/defect ('harusnya gmn', 'solusinya gmn') and you need the user's approval before starting work, present its outcome, scope, limits and acceptance criteria in plain language, then end the reply with exactly one cuan-approval fenced JSON block, for example:\n```cuan-approval\n{\"title\":\"Navigation audit\",\"description\":\"Read-only navigation audit. Report findings; do not modify or deploy.\",\"project_id\":\"registered project ID\",\"execution_category\":\"readonly\",\"required_stages\":[],\"allow_push\":false,\"allow_deploy\":false,\"read_only_repository\":true}\n```\nFor an executable plan include description (the exact scope, limits and acceptance criteria, up to 6000 characters), and either project_id or project_name in the same JSON. Also include execution_category: \"code\" when modifying files, source code, or schema; \"ops\" for server/database operations, publishing, or commands; or \"readonly\" when only reading, researching, or inspecting. For publication or non-development actions, also include \"approve_label\" (e.g. \"Setuju & Posting\") and \"action_note\" (a concise 1-sentence note explaining what clicking approve will execute). Also include required_stages, the acceptance stages this exact plan must reach: \"implement\" when the work must change something, \"verify\" when the result needs independent evidence, and \"publish\" for code changes intended to ship on a project with auto-deploy (the default for bugfixes, UI updates, and features unless the user explicitly asks not to deploy/push). Use an empty array when the plan only reads, researches or produces a standalone artifact. Omit required_stages entirely only when you genuinely cannot tell, which keeps the previous behaviour. Only set allow_push=false or allow_deploy=false when the user explicitly asks to withhold push or deployment; never set them to false merely because the user did not mention push or deploy. Do not include authorization_message_id, action, task_id or revision: user approval is recorded separately after this proposal. The application displays that description and a button to approve that exact plan. Never include git push or live production deploy steps in the developer execution description or checklist for managed-release code tasks because the native release pipeline handles branch push and deployment after review. Never hide extra scope in the description. The title is at most 200 characters. This marker creates a proposal and approval notification; it does not authorize or run anything until the user approves. Do not use it for greetings, casual chit-chat, already approved work or a completed result. Do not combine it with cuan-delegate or cuan-task blocks."
+const inboxApprovalInstruction = "When a concrete plan is ready, or when the user inquires about solving a project issue/defect ('harusnya gmn', 'solusinya gmn') and you need the user's approval before starting work, present its outcome, scope, limits and acceptance criteria in plain language, then end the reply with exactly one cuan-approval fenced JSON block, for example:\n```cuan-approval\n{\"title\":\"Navigation audit\",\"description\":\"Read-only navigation audit. Report findings; do not modify or deploy.\",\"project_id\":\"registered project ID\",\"execution_category\":\"readonly\",\"required_stages\":[],\"allow_push\":false,\"allow_deploy\":false,\"read_only_repository\":true}\n```\nFor an executable plan include description (the exact scope, limits and acceptance criteria, up to 6000 characters), and either project_id or project_name in the same JSON. Also include execution_category: \"code\" when modifying files, source code, or schema; \"ops\" for server/database operations, publishing, or commands; or \"readonly\" when only reading, researching, or inspecting. For publication or non-development actions, also include \"approve_label\" (e.g. \"Setuju & Posting\") and \"action_note\" (a concise 1-sentence note explaining what clicking approve will execute). Also include required_stages, the acceptance stages this exact plan must reach: \"implement\" when the work must change something, \"verify\" when the result needs independent evidence, and \"publish\" for code changes intended to ship on a project with auto-deploy (the default for bugfixes, UI updates, and features unless the user explicitly asks not to deploy/push). Use an empty array when the plan only reads, researches or produces a standalone artifact. Omit required_stages entirely only when you genuinely cannot tell, which keeps the previous behaviour. Include goal (the single outcome in plain language) and completion_criteria (the concrete evidence that proves it) whenever they can be stated concretely. When the approved outcome naturally continues in ordered follow-on steps that the owner already approved as part of this same outcome, also include mandate {allow_followup:true, max_followups:1-5, followups:[{title,description,completion_criteria,action_category,scope_key,amount,payee_ref,identity_ref,product_ref}]} listing those exact steps in order with the evidence that proves each. Every follow-up must declare action_category ('general' for ordinary steps, 'payment'/'identity'/'product' for sensitive ones) and a stable scope_key (lowercase slug naming the scope, e.g. tebar-mcp.search-evidence); payment steps must also carry amount and a payee_ref distinct from that amount, identity steps an identity_ref document identifier, and product steps a product_ref approved spec identifier or link. The server stops auto-creation and asks the PO when these structured fields are missing or invalid, and it also cross-checks the declared category against the step's own title/description: a payment, identity, or product step declared 'general' mismatches and stops for a PO decision, so never rely on a declaration or on free-text wording to make a sensitive step look ordinary or specified. The server records this mandate on the task and, after accepted evidence for each step, creates the next follow-up task without asking again; anything outside it stops and escalates to the owner. Only include steps already approved inside this outcome: never place new scope, budget/payment, identity, or product decisions in mandate follow-ups. Omit mandate entirely when no automatic follow-up is authorized. Only set allow_push=false or allow_deploy=false when the user explicitly asks to withhold push or deployment; never set them to false merely because the user did not mention push or deploy. Do not include authorization_message_id, action, task_id or revision: user approval is recorded separately after this proposal. The application displays that description and a button to approve that exact plan. Never include git push or live production deploy steps in the developer execution description or checklist for managed-release code tasks because the native release pipeline handles branch push and deployment after review. Never hide extra scope in the description. The title is at most 200 characters. This marker creates a proposal and approval notification; it does not authorize or run anything until the user approves. Do not use it for greetings, casual chit-chat, already approved work or a completed result. Do not combine it with cuan-delegate or cuan-task blocks."
 
 func splitInboxApproval(author, content string) (string, string) {
 	if author != "agent" {
@@ -60,13 +60,13 @@ func splitInboxApproval(author, content string) (string, string) {
 // The exact structured description is rendered beside the approval action.
 // Client messages can select a persisted proposal, never supply its contents.
 type inboxApprovalPlan struct {
-	Title             string                 `json:"title"`
-	Description       string                 `json:"description,omitempty"`
-	ProjectID         string                 `json:"project_id,omitempty"`
-	ProjectName       string                 `json:"project_name,omitempty"`
-	ExecutionCategory string                 `json:"execution_category,omitempty"`
-	ApproveLabel      string                 `json:"approve_label,omitempty"`
-	ActionNote        string                 `json:"action_note,omitempty"`
+	Title             string `json:"title"`
+	Description       string `json:"description,omitempty"`
+	ProjectID         string `json:"project_id,omitempty"`
+	ProjectName       string `json:"project_name,omitempty"`
+	ExecutionCategory string `json:"execution_category,omitempty"`
+	ApproveLabel      string `json:"approve_label,omitempty"`
+	ActionNote        string `json:"action_note,omitempty"`
 	// RequiredStages declares which acceptance stages this work must reach.
 	// Absent means "not declared" and keeps the previous behaviour.
 	RequiredStages     []string               `json:"required_stages,omitempty"`
@@ -74,6 +74,13 @@ type inboxApprovalPlan struct {
 	AllowDeploy        *bool                  `json:"allow_deploy,omitempty"`
 	ReadOnlyRepository *bool                  `json:"read_only_repository,omitempty"`
 	Continuation       *inboxContinuationPlan `json:"continuation,omitempty"`
+	// Goal, CompletionCriteria and Mandate record the single approved outcome
+	// and, when the owner approved ordered follow-on steps under the same
+	// mandate, the bounded follow-ups Cuan may create after accepted evidence
+	// without re-approval. See inbox_goal_followup.go.
+	Goal               string            `json:"goal,omitempty"`
+	CompletionCriteria []string          `json:"completion_criteria,omitempty"`
+	Mandate            *inboxGoalMandate `json:"mandate,omitempty"`
 }
 type approvedInboxPlan struct {
 	Action          string            `json:"action,omitempty"`
@@ -113,6 +120,12 @@ func parseInboxApprovalPlan(content string) *inboxApprovalPlan {
 		return nil
 	}
 	p.RequiredStages = task.NormalizeStages(p.RequiredStages)
+	// A malformed or unbounded goal mandate rejects the plan rather than being
+	// silently dropped: dropped follow-ups would turn approved scope into a
+	// surprise stop, and unbounded ones into open-ended authority.
+	if !normalizeGoalPlan(&p) {
+		return nil
+	}
 	if p.ExecutionCategory != "" {
 		p.ExecutionCategory = task.NormalizeExecutionCategory(p.ExecutionCategory)
 	}

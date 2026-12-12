@@ -913,6 +913,13 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				if _, ok := s.detectNextMultiPhase(ctx, &approved); ok {
 					return s.enqueueInboxAutoDelegation(ctx, q, d, decision.Explanation)
 				}
+				// Goal-driven mandate: this pass already required accepted
+				// evidence for every criterion. Within the approved mandate
+				// the next follow-up starts without re-approval; an exhausted
+				// mandate stops and records that decision on the origin task.
+				if _, state := goalFollowupState(approval, d); state == goalStateNext || state == goalStateExhausted {
+					return s.enqueueInboxAutoDelegation(ctx, q, d, decision.Explanation)
+				}
 			} else if _, hinted := s.detectNextMultiPhase(ctx, d); hinted {
 				return decision.Explanation + "\n\nApproval for the next phase could not be verified. No new phase was started.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			}
