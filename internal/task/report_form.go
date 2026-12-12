@@ -68,8 +68,10 @@ var workUpdatePrefix = regexp.MustCompile(`(?i)^(memeriksa pembaruan pekerjaan t
 
 // agentReportEnvelope matches the single opening line the agent_report
 // producer puts before the canonical heading ("Agent report: <state>",
-// see reportAgent). A recognised report heading anywhere after it (within
-// the opening scan) still classifies as a task report — both here and in
+// see reportAgent). The producer may insert the worker's progress text
+// (bounded by runes, not lines) between the envelope and the canonical
+// heading, so a recognised report heading after any amount of non-heading
+// progress lines still classifies as a task report — both here and in
 // parseTaskReportMessage, which shares this envelope grammar. Any other
 // opening line does not skip: a greeting or a non-report heading before a
 // report heading stays none, exactly as the TS parser sees it.
@@ -100,12 +102,13 @@ func ReportFormOf(text string) ReportForm {
 	// heading in the body, so that one recognised opening line is skipped;
 	// any other non-heading first line ends classification as none — the
 	// same leading-form rule the TS parser applies. A non-report heading
-	// additionally ends it as none wherever it appears first.
+	// additionally ends it as none wherever it appears first. After the
+	// envelope there is no line bound on the worker's progress text before
+	// the heading — the producer bounds progress by runes, not lines, and
+	// the TS parser's envelope branch is likewise unbounded — so both
+	// sides accept the same long-progress form.
 	enveloped := agentReportEnvelope.MatchString(strings.TrimSpace(lines[0]))
 	for i, line := range lines {
-		if i > 4 {
-			break
-		}
 		trimmedLine := strings.TrimSpace(line)
 		if trimmedLine == "" {
 			continue

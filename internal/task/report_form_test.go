@@ -31,6 +31,7 @@ var sharedReportCorpus = []struct {
 	{"agent envelope + canonical heading", "Agent report: review\n\n### Status Report\nPekerjaan selesai dan diverifikasi.", ReportFormTaskReport},
 	{"agent envelope progress + canonical heading", "Agent report: progress\n\n### Status Report\nPekerjaan selesai dan diverifikasi.", ReportFormTaskReport},
 	{"agent envelope + progress text + canonical heading", "Agent report: review\n\nBelum selesai, masih menunggu pemeriksaan.\n\n### Status Report\nPekerjaan selesai dan diverifikasi.", ReportFormTaskReport},
+	{"agent envelope + long progress text + canonical heading", "Agent report: review\n\nBaris progres 1: memeriksa modul laporan.\nBaris progres 2: menyusun bukti verifikasi.\nBaris progres 3: menjalankan pengujian terarah.\nBaris progres 4: memeriksa fixture Inbox.\nBaris progres 5: meninjau screenshot 390px.\nBaris progres 6: meninjau screenshot 1440px.\nBaris progres 7: membandingkan grup server.\nBaris progres 8: memeriksa baseline bersih.\nBaris progres 9: menyelaraskan batas progres.\nBaris progres 10: menyiapkan checkpoint lokal.\n\n### Status Report\nPekerjaan selesai dan diverifikasi.", ReportFormTaskReport},
 	{"agent envelope + historical Rekap heading", "Agent report: review\n\n### Rekap: Success\nPenjualan naik dan stok aman.", ReportFormTaskReport},
 	// Positive: producer envelope already recognised by the web parser.
 	{"verification prefix", "Berdasarkan laporan verifikasi sesi kerja:\nSemua kriteria penerimaan telah terpenuhi.", ReportFormVerification},

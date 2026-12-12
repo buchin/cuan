@@ -37,6 +37,19 @@ const FULL_CAPTURE_NAMES = [
   'composer-tasks-expanded-1440.png',
   'room-card-390.png',
   'room-card-1440.png',
+  // Report-card captures join the established package (replacing the
+  // terminal/search captures that stay curated only in the inbox area
+  // list): historical archive headings (Rekap/Ringkasan) and the live
+  // producer envelope (short and long-progress forms) must keep attached
+  // visual evidence whenever the full package is selected.
+  'report-archive-rekap-390.png',
+  'report-archive-rekap-1440.png',
+  'report-archive-ringkasan-390.png',
+  'report-archive-ringkasan-1440.png',
+  'report-agent-envelope-390.png',
+  'report-agent-envelope-1440.png',
+  'report-agent-long-progress-390.png',
+  'report-agent-long-progress-1440.png',
   'desktop-navigation-active-inbox.png',
   'desktop-navigation-active-studio.png',
   'desktop-navigation-hover.png',
@@ -95,6 +108,16 @@ const AREA_CAPTURES = {
     'inbox-search-open-typed-1440.png',
     'answered-by-footer-390.png',
     'answered-by-footer-1440.png',
+    // Historical archive headings (Rekap/Ringkasan) and the live producer
+    // envelope (short and long-progress forms) render as report cards.
+    'report-archive-rekap-390.png',
+    'report-archive-rekap-1440.png',
+    'report-archive-ringkasan-390.png',
+    'report-archive-ringkasan-1440.png',
+    'report-agent-envelope-390.png',
+    'report-agent-envelope-1440.png',
+    'report-agent-long-progress-390.png',
+    'report-agent-long-progress-1440.png',
   ],
   session: [
     'session-running-390.png',

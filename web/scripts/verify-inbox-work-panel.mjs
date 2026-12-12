@@ -236,7 +236,12 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
  // text, then the canonical heading and the Work summary / Verification
  // sections. Both parsers share this envelope grammar; it must render as a
  // report card, not plain chat.
- message('report-agent-envelope','Agent report: review\n\nPerbaiki bagian yang masih bermasalah, lalu periksa hasilnya.\n\n### Status Report\n\n## Work summary\nPesan berenvelope agen kini tampil sebagai kartu laporan.\n\n## Verification\n./scripts/test.sh --fast passed. Chat biasa tetap teks biasa.')]
+ message('report-agent-envelope','Agent report: review\n\nPerbaiki bagian yang masih bermasalah, lalu periksa hasilnya.\n\n### Status Report\n\n## Work summary\nPesan berenvelope agen kini tampil sebagai kartu laporan.\n\n## Verification\n./scripts/test.sh --fast passed. Chat biasa tetap teks biasa.'),
+ // Same producer envelope with a long worker progress block (10 lines)
+ // before the canonical heading: the shared Go/TS grammar accepts any
+ // amount of non-heading progress lines, so this must render as a report
+ // card too, not plain chat.
+ message('report-agent-long-progress','Agent report: review\n\nBaris progres 1: memeriksa modul laporan.\nBaris progres 2: menyusun bukti verifikasi.\nBaris progres 3: menjalankan pengujian terarah.\nBaris progres 4: memeriksa fixture Inbox.\nBaris progres 5: meninjau screenshot 390px.\nBaris progres 6: meninjau screenshot 1440px.\nBaris progres 7: membandingkan grup server.\nBaris progres 8: memeriksa baseline bersih.\nBaris progres 9: menyelaraskan batas progres.\nBaris progres 10: menyiapkan checkpoint lokal.\n\n### Status Report\n\n## Work summary\nPesan berenvelope agen dengan progres panjang kini tampil sebagai kartu laporan.\n\n## Verification\n./scripts/test.sh --fast passed. Chat biasa tetap teks biasa.')]
 const entry=`import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {BrowserRouter,useLocation} from 'react-router-dom';
@@ -746,7 +751,7 @@ try{
   // render through the report-summary path — the parsed report summary plus
   // its details opener — not as plain chat text, at both widths.
   {
-    for (const archiveId of ['report-archive-rekap', 'report-archive-ringkasan', 'report-agent-envelope']) {
+    for (const archiveId of ['report-archive-rekap', 'report-archive-ringkasan', 'report-agent-envelope', 'report-agent-long-progress']) {
       const archiveBubble = page.locator(`[data-message-id="${archiveId}"]`).first()
       await archiveBubble.scrollIntoViewIfNeeded()
       await archiveBubble.waitFor({ state: 'visible' })

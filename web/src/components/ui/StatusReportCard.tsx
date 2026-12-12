@@ -408,7 +408,9 @@ export function parseTaskReportMessage(content: string, language: string = 'en')
   // worker's progress text before the canonical heading — that exact
   // envelope (+ progress text) is the only thing allowed before the
   // heading, mirroring agentReportEnvelope in report_form.go; ordinary
-  // prose before a heading still returns null. The envelope state joins
+  // prose before a heading still returns null. The producer bounds the
+  // progress text by runes, not lines, so the progress lines here are
+  // unbounded, exactly as ReportFormOf scans them. The envelope state joins
   // the heading suffix when resolving the card status.
   const headerMatch = trimmed.match(
     /^(?:Agent\s+report\s*:\s*(progress|review|blocked|done)\s*\n+(?:(?!(?:###|##)\s)[^\n]*\n)*?)?(?:###|##)\s*(?:Task Report|Status Report|Laporan Tugas|Laporan Status|Rekap|Daftar|Ringkasan|Ikhtisar|Summary(?:\s+of\s+work)?)(?:\s*[:\-]\s*([^\n]+))?\n([\s\S]*)$/i
