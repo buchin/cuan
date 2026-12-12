@@ -295,9 +295,14 @@ func (s *Service) reportAgent(ctx context.Context, taskID, attemptID, author str
 		r.Progress = StagedReportProgress
 	}
 	t.UpdatedAt = time.Now().UTC()
-	message := strings.TrimSpace(r.Progress)
-	if message == "" {
-		message = "Agent report: " + r.State
+	// One-line envelope first so the stored activity always opens with the
+	// structural marker both parsers recognise; the worker's Progress text
+	// follows it (bounded by runes, not lines). A final result whose first
+	// line was raw Progress stayed plain chat in Go and web for identical
+	// reasons — the envelope is the single opening both grammars skip.
+	message := "Agent report: " + r.State
+	if progress := strings.TrimSpace(r.Progress); progress != "" {
+		message += "\n\n" + progress
 	}
 	if r.State == "progress" && r.Summary != nil {
 		message += "\n\n" + t.Summary

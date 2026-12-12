@@ -243,6 +243,16 @@ const sharedCorpusPositives = [
   'Agent report: review\n\nBelum selesai, masih menunggu pemeriksaan.\n\n### Status Report\nPekerjaan selesai dan diverifikasi.',
   'Agent report: review\n\nBaris progres 1: memeriksa modul laporan.\nBaris progres 2: menyusun bukti verifikasi.\nBaris progres 3: menjalankan pengujian terarah.\nBaris progres 4: memeriksa fixture Inbox.\nBaris progres 5: meninjau screenshot 390px.\nBaris progres 6: meninjau screenshot 1440px.\nBaris progres 7: membandingkan grup server.\nBaris progres 8: memeriksa baseline bersih.\nBaris progres 9: menyelaraskan batas progres.\nBaris progres 10: menyiapkan checkpoint lokal.\n\n### Status Report\nPekerjaan selesai dan diverifikasi.',
   'Agent report: review\n\n### Rekap: Success\nPenjualan naik dan stok aman.',
+  'Agent report: review\n\nProgress: memeriksa hasil build.\n\n### Status Report\n\n## Work summary\nPekerjaan selesai.\n\n## Verification\n./scripts/test.sh --fast passed.',
+  '### Status Report: Done\nSelesai.',
+  '### Status Report - Done\nSelesai.',
+  '### Task Report Done\nSelesai.',
+  '### Rekap: Berhasil\nSelesai.',
+  '### Summary of work: Success\nDone.',
+  '## Laporan Tugas: Selesai\nSelesai.',
+  '### Status Report: Perlu Tinjauan Lanjut\nIsi.',
+  '### Status Report: Review Diperlukan Segera\nIsi.',
+  '### Status Report \u2014 Done\nSelesai.',
 ]
 for (const msg of sharedCorpusPositives) {
   const parsed = parseTaskReportMessage(msg, 'id')
@@ -258,7 +268,7 @@ const envelopedCanon = '### Status Report\n\n## Work summary\nPekerjaan selesai.
 const envelopedDone = parseTaskReportMessage(`Agent report: done\n\n${envelopedCanon}`, 'id')
 assert.ok(envelopedDone, 'Producer envelope (done) must parse as report')
 assert.equal(envelopedDone.status, 'success', 'Envelope done state must resolve to success')
-assert.equal(envelopedDone.title, 'Laporan Tugas', 'Envelope state must not leak into the card title')
+assert.equal(envelopedDone.title, 'Status Report', 'Card title is the base heading; envelope state must not leak into it')
 assert.ok(envelopedDone.body.includes('## Work summary'), 'Enveloped body must keep the Work summary section for the drawer')
 const envelopedProgress = parseTaskReportMessage(`Agent report: progress\n\n${envelopedCanon}`, 'id')
 assert.ok(envelopedProgress, 'Producer envelope (progress) must parse as report')
@@ -275,6 +285,10 @@ const sharedCorpusNegatives = [
   '## Analisis pasar\nTren naik.\n\n### Status Report\nPekerjaan selesai.',
   'Halo tim\n\n### Status Report\nPekerjaan selesai.',
   'Agent report: review\n\nPekerjaan sedang berjalan tanpa heading laporan.',
+  '### Laporan Penjualan\nAngka naik.',
+  '### Rekap Anggaran - Final\nIsi.',
+  'Progress: memeriksa hasil build.\n\n### Status Report\nPekerjaan selesai.',
+  'Belum selesai, masih menunggu.\nBaris kedua progres.\n\n### Status Report\nSelesai.',
   '',
 ]
 for (const msg of sharedCorpusNegatives) {

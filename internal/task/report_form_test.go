@@ -33,6 +33,16 @@ var sharedReportCorpus = []struct {
 	{"agent envelope + progress text + canonical heading", "Agent report: review\n\nBelum selesai, masih menunggu pemeriksaan.\n\n### Status Report\nPekerjaan selesai dan diverifikasi.", ReportFormTaskReport},
 	{"agent envelope + long progress text + canonical heading", "Agent report: review\n\nBaris progres 1: memeriksa modul laporan.\nBaris progres 2: menyusun bukti verifikasi.\nBaris progres 3: menjalankan pengujian terarah.\nBaris progres 4: memeriksa fixture Inbox.\nBaris progres 5: meninjau screenshot 390px.\nBaris progres 6: meninjau screenshot 1440px.\nBaris progres 7: membandingkan grup server.\nBaris progres 8: memeriksa baseline bersih.\nBaris progres 9: menyelaraskan batas progres.\nBaris progres 10: menyiapkan checkpoint lokal.\n\n### Status Report\nPekerjaan selesai dan diverifikasi.", ReportFormTaskReport},
 	{"agent envelope + historical Rekap heading", "Agent report: review\n\n### Rekap: Success\nPenjualan naik dan stok aman.", ReportFormTaskReport},
+	{"agent envelope + progress text + canonical heading (final report)", "Agent report: review\n\nProgress: memeriksa hasil build.\n\n### Status Report\n\n## Work summary\nPekerjaan selesai.\n\n## Verification\n./scripts/test.sh --fast passed.", ReportFormTaskReport},
+	{"heading Status Report: Done", "### Status Report: Done\nSelesai.", ReportFormTaskReport},
+	{"heading Status Report - Done", "### Status Report - Done\nSelesai.", ReportFormTaskReport},
+	{"heading Task Report Done bare suffix", "### Task Report Done\nSelesai.", ReportFormTaskReport},
+	{"heading Rekap: Berhasil", "### Rekap: Berhasil\nSelesai.", ReportFormTaskReport},
+	{"heading Summary of work: Success", "### Summary of work: Success\nDone.", ReportFormTaskReport},
+	{"heading Laporan Tugas: Selesai", "## Laporan Tugas: Selesai\nSelesai.", ReportFormTaskReport},
+	{"heading Status Report: Perlu Tinjauan Lanjut", "### Status Report: Perlu Tinjauan Lanjut\nIsi.", ReportFormTaskReport},
+	{"heading Status Report: Review Diperlukan Segera", "### Status Report: Review Diperlukan Segera\nIsi.", ReportFormTaskReport},
+	{"heading Status Report em dash Done", "### Status Report \u2014 Done\nSelesai.", ReportFormTaskReport},
 	// Positive: producer envelope already recognised by the web parser.
 	{"verification prefix", "Berdasarkan laporan verifikasi sesi kerja:\nSemua kriteria penerimaan telah terpenuhi.", ReportFormVerification},
 	{"DoD evaluation heading", "### Evaluasi Kriteria Selesai (Definition of Done)\n**Status:** LULUS", ReportFormTaskReport},
@@ -47,6 +57,10 @@ var sharedReportCorpus = []struct {
 	{"non-report heading before canonical heading", "## Analisis pasar\nTren naik.\n\n### Status Report\nPekerjaan selesai.", ReportFormNone},
 	{"greeting before canonical heading", "Halo tim\n\n### Status Report\nPekerjaan selesai.", ReportFormNone},
 	{"agent envelope without heading", "Agent report: review\n\nPekerjaan sedang berjalan tanpa heading laporan.", ReportFormNone},
+	{"heading Laporan Penjualan is not a report", "### Laporan Penjualan\nAngka naik.", ReportFormNone},
+	{"heading Rekap Anggaran - Final is not a report", "### Rekap Anggaran - Final\nIsi.", ReportFormNone},
+	{"final report starting with Progress without envelope stays none", "Progress: memeriksa hasil build.\n\n### Status Report\nPekerjaan selesai.", ReportFormNone},
+	{"progress lines before heading without envelope stay none", "Belum selesai, masih menunggu.\nBaris kedua progres.\n\n### Status Report\nSelesai.", ReportFormNone},
 	{"empty text", "", ReportFormNone},
 }
 

@@ -231,6 +231,15 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
  // cards, while ordinary keyword mentions stay plain chat.
  message('report-archive-rekap','### Rekap: Success\nPenjualan minggu ini naik 12% dan stok aman.\n\n## Work summary\nSemua order minggu ini terpenuhi tepat waktu.\n\n## Verification\n./scripts/test.sh --fast passed.'),
  message('report-archive-ringkasan','### Ringkasan\nPekerjaan telah selesai tanpa error.\n\n## Work summary\nRingkasan arsip pekerjaan selesai.\n\n## Verification\nManual smoke check passed.'),
+ // Remaining bounded historical headings from the same closed vocabulary
+ // (parseTaskReportMessage / ReportFormOf): Daftar, Ikhtisar, Summary and
+ // Summary of work must render as report cards exactly like Rekap/Ringkasan.
+ message('report-archive-daftar','### Daftar\nPekerjaan selesai dan diverifikasi.\n\n## Work summary\nDaftar arsip pekerjaan selesai.\n\n## Verification\nManual smoke check passed.'),
+ message('report-archive-ikhtisar','### Ikhtisar\nPekerjaan selesai dan diverifikasi.\n\n## Work summary\nIkhtisar arsip pekerjaan selesai.\n\n## Verification\nManual smoke check passed.'),
+ message('report-archive-summary','### Summary\nWork completed and verified.\n\n## Work summary\nArchived summary work completed.\n\n## Verification\nManual smoke check passed.'),
+ message('report-archive-summary-of-work','### Summary of work\nWork completed and verified.\n\n## Work summary\nArchived summary-of-work completed.\n\n## Verification\nManual smoke check passed.'),
+ // Canonical heading without any envelope: the bare body alone is a report.
+ message('report-canonical-bare','### Status Report\n\n## Work summary\nBentuk kanonis tanpa envelope tetap tampil sebagai kartu.\n\n## Verification\n./scripts/test.sh --fast passed.'),
  // Live producer envelope: exactly what reportAgent persists for a final
  // result — the one-line "Agent report: <state>" opener, optional progress
  // text, then the canonical heading and the Work summary / Verification
@@ -241,7 +250,22 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
  // before the canonical heading: the shared Go/TS grammar accepts any
  // amount of non-heading progress lines, so this must render as a report
  // card too, not plain chat.
- message('report-agent-long-progress','Agent report: review\n\nBaris progres 1: memeriksa modul laporan.\nBaris progres 2: menyusun bukti verifikasi.\nBaris progres 3: menjalankan pengujian terarah.\nBaris progres 4: memeriksa fixture Inbox.\nBaris progres 5: meninjau screenshot 390px.\nBaris progres 6: meninjau screenshot 1440px.\nBaris progres 7: membandingkan grup server.\nBaris progres 8: memeriksa baseline bersih.\nBaris progres 9: menyelaraskan batas progres.\nBaris progres 10: menyiapkan checkpoint lokal.\n\n### Status Report\n\n## Work summary\nPesan berenvelope agen dengan progres panjang kini tampil sebagai kartu laporan.\n\n## Verification\n./scripts/test.sh --fast passed. Chat biasa tetap teks biasa.')]
+ message('report-agent-long-progress','Agent report: review\n\nBaris progres 1: memeriksa modul laporan.\nBaris progres 2: menyusun bukti verifikasi.\nBaris progres 3: menjalankan pengujian terarah.\nBaris progres 4: memeriksa fixture Inbox.\nBaris progres 5: meninjau screenshot 390px.\nBaris progres 6: meninjau screenshot 1440px.\nBaris progres 7: membandingkan grup server.\nBaris progres 8: memeriksa baseline bersih.\nBaris progres 9: menyelaraskan batas progres.\nBaris progres 10: menyiapkan checkpoint lokal.\n\n### Status Report\n\n## Work summary\nPesan berenvelope agen dengan progres panjang kini tampil sebagai kartu laporan.\n\n## Verification\n./scripts/test.sh --fast passed. Chat biasa tetap teks biasa.'),
+ // Final producer form after the envelope fix: envelope first, then the
+ // worker's Progress text, then the canonical heading. Before the fix the
+ // stored message opened with raw Progress and stayed plain chat on both
+ // parsers; each envelope state (done/blocked/progress) must now render
+ // as exactly one report card.
+ message('report-agent-final-done','Agent report: done\n\nProgress: memeriksa hasil build.\n\n### Status Report\n\n## Work summary\nLaporan final berenvelope done dengan teks Progress tampil sebagai kartu.\n\n## Verification\n./scripts/test.sh --fast passed.'),
+ message('report-agent-final-blocked','Agent report: blocked\n\nProgress: menunggu akses eksternal.\n\n### Status Report\n\n## Work summary\nLaporan final berenvelope blocked dengan teks Progress tampil sebagai kartu.\n\n## Verification\nBukti akses belum tersedia.'),
+ message('report-agent-final-progress','Agent report: progress\n\nProgress: memeriksa fixture Inbox.\n\n### Status Report\n\n## Work summary\nLaporan berenvelope progress dengan teks Progress tampil sebagai kartu.\n\n## Verification\nPemeriksaan masih berjalan.'),
+ // Negatives: ordinary chat, a mid-sentence mention of the report words,
+ // and a free-form title heading must stay plain chat (no report card).
+ // The request-shaped title "Laporan Penjualan" is user intent for the
+ // coordinator, never this classifier's card.
+ message('report-negative-chat','Halo, nanti saya kirim rekapnya setelah rapat selesai ya. Angka sementara naik tipis.'),
+ message('report-negative-mention','Saya sudah membaca laporan verifikasi kemarin dan rekap tim minggu lalu; hasilnya aman.'),
+ message('report-negative-freedom-title','### Laporan Penjualan\nAngka naik 12% dan stok aman.')]
 const entry=`import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {BrowserRouter,useLocation} from 'react-router-dom';
@@ -746,22 +770,43 @@ try{
     await toggle.click()
     assert.equal(await details.getAttribute('data-open'),'false','Technical details must close again')
   }
-  // Historical archive report headings (Rekap/Ringkasan) and the live
-  // producer envelope ("Agent report: <state>" + canonical heading) must
-  // render through the report-summary path — the parsed report summary plus
-  // its details opener — not as plain chat text, at both widths.
+  // Historical archive report headings (Rekap/Ringkasan/Daftar/Ikhtisar/
+  // Summary/Summary of work), the canonical heading without envelope, and
+  // the live producer envelope in every state ("Agent report: <state>"
+  // + Progress text + canonical heading) must render through the
+  // report-summary path — the parsed report summary plus its details
+  // opener — exactly once, not as plain chat text, at both widths.
   {
-    for (const archiveId of ['report-archive-rekap', 'report-archive-ringkasan', 'report-agent-envelope', 'report-agent-long-progress']) {
+    for (const archiveId of ['report-archive-rekap', 'report-archive-ringkasan', 'report-archive-daftar', 'report-archive-ikhtisar', 'report-archive-summary', 'report-archive-summary-of-work', 'report-canonical-bare', 'report-agent-envelope', 'report-agent-long-progress', 'report-agent-final-done', 'report-agent-final-blocked', 'report-agent-final-progress']) {
       const archiveBubble = page.locator(`[data-message-id="${archiveId}"]`).first()
       await archiveBubble.scrollIntoViewIfNeeded()
       await archiveBubble.waitFor({ state: 'visible' })
       const archiveSummary = archiveBubble.locator('[data-testid="chat-review-summary"]')
       assert.equal(await archiveSummary.count(), 1, `${archiveId} must render as a parsed report card at ${width}px`)
-      assert.ok((await archiveSummary.innerText()).includes('Pemeriksaan ini'), `${archiveId} summary must explain the historical review at ${width}px`)
+      // The review-state summary explains the historical review; other
+      // envelope states present their own status line, so only require the
+      // summary to be non-empty for them (the details opener below is the
+      // common structural proof).
+      if (archiveId !== 'report-agent-final-done' && archiveId !== 'report-agent-final-blocked' && archiveId !== 'report-agent-final-progress') {
+        assert.ok((await archiveSummary.innerText()).includes('Pemeriksaan ini'), `${archiveId} summary must explain the historical review at ${width}px`)
+      }
       const detailsButton = archiveSummary.locator('button')
       assert.ok((await detailsButton.innerText()).includes('Rincian pemeriksaan'), `${archiveId} must keep the calm details opener at ${width}px`)
       assert.ok(await archiveBubble.evaluate(el => el.scrollWidth <= el.clientWidth + 1), `${archiveId} must not overflow horizontally at ${width}px`)
       await page.screenshot({ path: path.join(output, `${archiveId}-${width}.png`) })
+    }
+    // Negatives stay plain chat: classification must never widen into a
+    // substring search. Ordinary chat, a mid-sentence report-word mention,
+    // and the free-form "Laporan Penjualan" title render zero report
+    // cards (and no overflow), with their text still visible as chat.
+    for (const negativeId of ['report-negative-chat', 'report-negative-mention', 'report-negative-freedom-title']) {
+      const negativeBubble = page.locator(`[data-message-id="${negativeId}"]`).first()
+      await negativeBubble.scrollIntoViewIfNeeded()
+      await negativeBubble.waitFor({ state: 'visible' })
+      assert.equal(await negativeBubble.locator('[data-testid="chat-review-summary"]').count(), 0, `${negativeId} must stay plain chat (no report card) at ${width}px`)
+      assert.ok((await negativeBubble.innerText()).trim().length > 0, `${negativeId} text must stay visible as chat at ${width}px`)
+      assert.ok(await negativeBubble.evaluate(el => el.scrollWidth <= el.clientWidth + 1), `${negativeId} must not overflow horizontally at ${width}px`)
+      await page.screenshot({ path: path.join(output, `${negativeId}-${width}.png`) })
     }
   }
   // Verify unified calm navigation styling (Things 3 & Bear Notes)

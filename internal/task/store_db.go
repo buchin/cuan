@@ -921,10 +921,7 @@ func (s *DBStore) LatestProgresses(ctx context.Context, ids []string) (map[strin
 		for rows.Next() {
 			var id, msg string
 			if err := rows.Scan(&id, &msg); err == nil {
-				if idx := strings.Index(msg, "\n"); idx != -1 {
-					msg = msg[:idx]
-				}
-				cleaned := CleanTerminalStatusLine(msg)
+				cleaned := CleanTerminalStatusLine(progressTextOf(msg))
 				if cleaned != "" {
 					result[id] = cleaned
 				}

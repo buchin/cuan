@@ -677,12 +677,26 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 		if twinID, ok := s.completedEquivalentTaskID(ctx, detail); ok {
 			summary := "Equivalent work already completed and verified in this conversation; this queued duplicate was not rerun."
 			note := fmt.Sprintf("Closed without execution: task %s (same title, same conversation, same project) completed after this task was queued, so rerunning would only repeat verified work and consume the lane. Original result stands; see that task for evidence.", twinID)
-			done := task.TaskStatusDone
-			_, uerr := s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &done, Summary: &summary, CompleteNote: &note})
-			if uerr == nil {
-				return finish("stopped", "Equivalent work already completed and verified; this queued duplicate was not rerun.")
+			// UpdateTask only approves from Review, so a direct queued->done
+			// close always failed and its launch kept reconciling forever.
+			// Close through the legal review->done sequence (the same one
+			// applyInboxReviewEvaluation uses). That Done transition itself
+			// stops this task's launches (FinishTaskLaunches in UpdateTask)
+			// and clears the lease, so the outcome is returned directly: a
+			// second FinishLaunch here would always fail with ErrLaunchLease
+			// and report "being reconciled" for a close that already
+			// succeeded. A failed close falls through to the ordinary
+			// execution path rather than stranding the task.
+			review := task.TaskStatusReview
+			if _, uerr := s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &review, Summary: &summary, CompleteNote: &note}); uerr == nil {
+				done := task.TaskStatusDone
+				if _, uerr := s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &done}); uerr == nil {
+					return "Equivalent work already completed and verified; this queued duplicate was not rerun." + link
+				}
+				log.Printf("[TaskLaunch] duplicate done close failed task=%s twin=%s err=%v", detail.ID, twinID, uerr)
+			} else {
+				log.Printf("[TaskLaunch] duplicate close failed task=%s twin=%s err=%v", detail.ID, twinID, uerr)
 			}
-			log.Printf("[TaskLaunch] duplicate close failed task=%s twin=%s err=%v", detail.ID, twinID, uerr)
 		}
 	}
 	if nativeRelease != nil {

@@ -161,7 +161,7 @@ function parseDoDReport(content: string, language: string = 'en'): ParsedTaskRep
     const cleanStatus = statusRaw.toLowerCase()
     if (/\b(?:terkendala|blocked|gagal|failed)\b/i.test(cleanStatus)) {
       status = 'blocked'
-    } else if (/\b(?:belum|revisi|revision|review|tinjau|perlu)\b/i.test(cleanStatus)) {
+    } else if (/\b(?:belum|revisi|revision|review|tinjau|tinjauan|perlu)\b/i.test(cleanStatus)) {
       status = 'review'
     } else if (/\b(?:lulus|pass|passed|selesai|success|sukses)\b/i.test(cleanStatus)) {
       status = 'success'
@@ -403,6 +403,12 @@ export function parseTaskReportMessage(content: string, language: string = 'en')
   // workers already published under those titles. Ordinary chat mentioning
   // those words mid-sentence still returns null below.
   //
+  // The status tail after the base heading shares the closed vocabulary
+  // and 1-3 word bound with reportHeadingSuffix in report_form.go: a
+  // ":" / "-" / em-dash separator (or a bare space, as in "Task Report
+  // Done") followed only by status words. A free-form tail such as
+  // "Rekap Anggaran - Final" stays null on both sides.
+  //
   // The live producer (agent_report.go reportAgent) wraps the body in a
   // one-line envelope "Agent report: <state>", optionally followed by the
   // worker's progress text before the canonical heading — that exact
@@ -413,17 +419,17 @@ export function parseTaskReportMessage(content: string, language: string = 'en')
   // unbounded, exactly as ReportFormOf scans them. The envelope state joins
   // the heading suffix when resolving the card status.
   const headerMatch = trimmed.match(
-    /^(?:Agent\s+report\s*:\s*(progress|review|blocked|done)\s*\n+(?:(?!(?:###|##)\s)[^\n]*\n)*?)?(?:###|##)\s*(?:Task Report|Status Report|Laporan Tugas|Laporan Status|Rekap|Daftar|Ringkasan|Ikhtisar|Summary(?:\s+of\s+work)?)(?:\s*[:\-]\s*([^\n]+))?\n([\s\S]*)$/i
+    /^(?:Agent\s+report\s*:\s*(progress|review|blocked|done)\s*\n+(?:(?!(?:###|##)\s)[^\n]*\n)*?)?(?:###|##)\s*(Task Report|Status Report|Laporan Tugas|Laporan Status|Rekap|Daftar|Ringkasan|Ikhtisar|Summary(?:\s+of\s+work)?)(?:(?:\s*[:\-\u2014]\s*|\s+)((?:(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)\s+){0,2}(?:success|selesai|done|passed|berhasil|failed|gagal|blocked|error|tertahan|review|tinjau|tinjauan|running|doing|progress|berjalan|lulus|pass|sukses|terkendala|revisi|revision|perlu|belum|ditinjau|sedang|lanjut|diperlukan|segera)))?\s*\n([\s\S]*)$/i
   )
   if (headerMatch) {
-    const explicitStatus = `${headerMatch[1] || ''} ${headerMatch[2] || ''}`.trim().toLowerCase()
+    const explicitStatus = `${headerMatch[1] || ''} ${headerMatch[3] || ''}`.trim().toLowerCase()
     let status: ReportStatus = 'info'
     if (/success|selesai|done|passed|berhasil/i.test(explicitStatus)) status = 'success'
     else if (/failed|gagal|blocked|error|tertahan/i.test(explicitStatus)) status = 'blocked'
     else if (/review|tinjau/i.test(explicitStatus)) status = 'review'
     else if (/running|doing|progress|berjalan/i.test(explicitStatus)) status = 'running'
 
-    const body = headerMatch[3].trim()
+    const body = headerMatch[4].trim()
     const title = headerMatch[2]?.trim() || (language === 'id' ? 'Laporan Tugas' : 'Task Report')
     const badgeText = status === 'success'
       ? (language === 'id' ? 'Berhasil' : 'Success')
