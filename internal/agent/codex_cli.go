@@ -51,6 +51,12 @@ func CodexFileAuthArgs() []string {
 	return []string{"-c", `cli_auth_credentials_store="file"`}
 }
 
+// CodexInteractiveArgs keeps browser input and its separate Enter keypress
+// from being coalesced into an unsubmitted multiline paste by the Codex TUI.
+func CodexInteractiveArgs() []string {
+	return append(CodexFileAuthArgs(), "-c", "tui.disable_paste_burst=true")
+}
+
 // CodexHome pins Codex to the selected account instead of the service's profile.
 func CodexHome(profileHome string) string { return filepath.Join(profileHome, ".codex") }
 

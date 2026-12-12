@@ -538,7 +538,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		args = append(args, agent.CodexFileAuthArgs()...)
 		args = append(args, agent.CodexModelArgs(selectedModel)...)
 		if codexSnapshotTurn {
-			args = append(args, "-c", "features.shell_tool=false", "-c", "features.view_image=false", "-c", `web_search="disabled"`)
+			args = append(args, "-c", "features.shell_tool=false", "-c", "features.view_image=false", "-c", "features.apps=false", "-c", `web_search="disabled"`)
 			if snapshotReview && len(attachmentPaths) > 0 {
 				system += "\nThe delivered images are attached directly to this Codex turn. Evaluate those inputs without opening local files. If an expected image is missing, report that gap."
 			}

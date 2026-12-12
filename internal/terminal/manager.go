@@ -467,7 +467,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		if bin == "" || home == "" {
 			return "", nil, env
 		}
-		args := append(agent.CodexFileAuthArgs(), agent.CodexModelArgs(envModel)...)
+		args := append(agent.CodexInteractiveArgs(), agent.CodexModelArgs(envModel)...)
 		mcpEnv := extractCuanMCPEnv(filtered)
 		if len(mcpEnv) > 0 {
 			keys := make([]string, 0, len(mcpEnv))

@@ -129,18 +129,23 @@ func TestCodexNativeInboxReviewUsesAcceptanceGate(t *testing.T) {
 
 func sendCodexFixtureVerdict(w http.ResponseWriter, verdict string) {
 	w.Header().Set("Content-Type", "text/event-stream")
+	itemID := "msg_" + db.GenerateUUID()
+	responseID := "resp_" + db.GenerateUUID()
+	part := map[string]any{"type": "output_text", "text": verdict, "annotations": []string{}}
 	item := map[string]any{
-		"id": "msg_review_fixture", "type": "message", "role": "assistant", "status": "completed",
-		"content": []map[string]any{{"type": "output_text", "text": verdict, "annotations": []string{}}},
+		"id": itemID, "type": "message", "role": "assistant", "status": "completed",
+		"content": []any{part},
 	}
 	response := map[string]any{
-		"id": "resp_review_fixture", "object": "response", "model": "gpt-5",
+		"id": responseID, "object": "response", "model": "gpt-5",
 		"status": "completed", "output": []any{item},
 		"usage": map[string]int{"input_tokens": 10, "output_tokens": 10, "total_tokens": 20},
 	}
-	created := map[string]any{"id": response["id"], "object": "response", "model": "gpt-5", "status": "in_progress", "output": []any{}}
+	created := map[string]any{"id": responseID, "object": "response", "model": "gpt-5", "status": "in_progress", "output": []any{}}
 	for _, event := range []map[string]any{
 		{"type": "response.created", "response": created},
+		{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"id": itemID, "type": "message", "role": "assistant", "status": "in_progress", "content": []any{}}},
+		{"type": "response.output_text.delta", "item_id": itemID, "output_index": 0, "content_index": 0, "delta": verdict},
 		{"type": "response.output_item.done", "output_index": 0, "item": item},
 		{"type": "response.completed", "response": response},
 	} {
