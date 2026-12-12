@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/buchin/cuan/internal/agent"
@@ -124,14 +125,14 @@ func TestCuanRoomContinuityDoesNotOutbidCost(t *testing.T) {
 	})
 
 	chosen, _ := s.cuanPoolPrimary(ctx, owner, facade, accounts, opencode.ID)
-	if chosen == nil || !brainIncludedInSubscription(chosen) {
+	if chosen == nil || strings.HasPrefix(chosen.ID, "byok_") {
 		t.Fatalf("@cuan kept the metered key %v although a subscription had room", chosen)
 	}
 	routes := s.providerRoutes(ctx, owner, facade, "", false)
 	if len(routes) == 0 {
 		t.Fatal("@cuan resolved no routes")
 	}
-	if !routeIncludedInSubscription(routes[0]) {
+	if strings.HasPrefix(routes[0].accountID, "byok_") {
 		t.Fatalf("@cuan ranked the metered key first because it answered the previous turn: %+v", routes)
 	}
 }

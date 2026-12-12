@@ -73,7 +73,7 @@ func TestBrainPoolPreferredBeforeExplicitFallback(t *testing.T) {
 					return TryLeaseProviderAccountForTask(owner, id)
 				}
 			}
-			_, selected, release, err := leaseHealthyBrain("owner", excluded, lease)
+			_, selected, release, err := leaseHealthyBrain("owner", excluded, lease, true)
 			wantFailure := mode == "both limited" || mode == "disabled" || mode == "catalog missing" || mode == "account limited" || mode == "policy revoked"
 			if wantFailure {
 				if release != nil {

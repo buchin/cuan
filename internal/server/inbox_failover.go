@@ -17,6 +17,28 @@ import (
 const inboxQuotaNoBackup = "AI capacity is temporarily full. Your message is saved and will continue automatically."
 
 type inboxModelKey struct{}
+type inboxWorkRouteKey struct{}
+
+func inboxPrefersFree(ctx context.Context) bool {
+	review, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
+	work, _ := ctx.Value(inboxWorkRouteKey{}).(bool)
+	proposal, _ := ctx.Value(inboxProposalDecisionKey{}).(bool)
+	return !review && !work && !proposal
+}
+
+func inboxRoutePriority(profile *agent.ProviderAccount, model string, preferFree bool) int {
+	priority := profile.ModelRoutePriority(model, preferFree)
+	if priority == 2 {
+		return 3
+	}
+	id := agent.NormalizeModelAlias(model)
+	if id != agent.NormalizeModelAlias(profile.ModelID) &&
+		(!profile.AllowModelFallback || id != agent.NormalizeModelAlias(profile.FallbackModelID)) {
+		// Catalog discovery must not supersede the owner's active model.
+		return 2
+	}
+	return priority
+}
 
 var fetchInboxModelUsage = agent.FetchRunnableAccountModelUsage
 
@@ -25,6 +47,8 @@ type inboxAccountRoute struct {
 	remaining                        float64
 	primary                          bool
 	fallback                         bool
+	priority                         int
+	automatic                        bool
 	// sticky marks the route that answered this room's previous turn. It wins
 	// ties inside its own cost class, not across one.
 	sticky bool
@@ -308,7 +332,12 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		}
 		// Try another permitted account before spending the turn on more models
 		// from one failing account. Preserve quota ranking within each group.
-		sort.SliceStable(routes, func(i, j int) bool { return !triedAccounts[routes[i].accountID] && triedAccounts[routes[j].accountID] })
+		sort.SliceStable(routes, func(i, j int) bool {
+			if routes[i].priority != routes[j].priority {
+				return routes[i].priority < routes[j].priority
+			}
+			return !triedAccounts[routes[i].accountID] && triedAccounts[routes[j].accountID]
+		})
 		route := routes[0]
 		routes = routes[1:]
 		key := route.accountID + ":" + route.model
@@ -760,22 +789,6 @@ func poolRunnable(p *agent.ProviderAccount) bool {
 	return true
 }
 
-// brainIncludedInSubscription reports whether a brain costs the owner nothing
-// extra per turn. A "byok_" account was materialised from an API key the owner
-// pays for, so every request bills that key; an "acct_" account signs in through
-// the provider's own login and is already paid for. @cuan must spend the
-// included brain first, or it quietly bills the key while the subscription sits
-// idle.
-func brainIncludedInSubscription(p *agent.ProviderAccount) bool {
-	if p == nil {
-		return false
-	}
-	// A CommandCode subscription signs in through the provider's own login (an
-	// "acct_" style record) and is already paid for, so it lands in the included
-	// class by the same rule as every other subscription brain.
-	return !strings.HasPrefix(p.ID, "byok_")
-}
-
 // cuanPoolPrimary chooses the brain for a @cuan turn. @cuan is a role, not a
 // harness, so the choice must reflect real capacity rather than the account
 // order on disk. It probes the pool and prefers the brain with the most
@@ -825,13 +838,14 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 	// A recorded refusal (quota-limited state or a live model cooldown) removes
 	// the brain entirely: it was refused minutes ago, so it is not a candidate.
 	best := -1
-	bestIncluded := false
+	bestPriority := 3
 	bestTier := -1
 	bestRemaining := 0.0
 	// Per-brain evidence is kept so continuity can only choose a brain that is
 	// runnable on its own measurements.
 	tiers := make([]int, len(runnable))
-	includedFlags := make([]bool, len(runnable))
+	priorities := make([]int, len(runnable))
+	preferFree := inboxPrefersFree(ctx)
 	for i, p := range runnable {
 		usage := usages[i]
 		if p.State == "quota_limited" && usage.Available {
@@ -934,12 +948,14 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 		// subscription each turn and billed the owner's key for capacity they had
 		// already bought. A metered brain answers only when no included brain can
 		// serve this turn.
-		included := brainIncludedInSubscription(p)
+		if !p.AllowsAutomaticModel(p.ModelID) {
+			continue
+		}
+		priority := p.ModelRoutePriority(p.ModelID, preferFree)
 		tiers[i] = tier
-		includedFlags[i] = included
-		if best < 0 || (included && !bestIncluded) ||
-			(included == bestIncluded && (tier > bestTier || (tier == bestTier && score > bestRemaining))) {
-			best, bestIncluded, bestTier, bestRemaining = i, included, tier, score
+		priorities[i] = priority
+		if priority < bestPriority || (priority == bestPriority && (tier > bestTier || (tier == bestTier && score > bestRemaining))) {
+			best, bestPriority, bestTier, bestRemaining = i, priority, tier, score
 		}
 	}
 	if best < 0 {
@@ -953,7 +969,7 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 	// paid-for subscription.
 	if stickyAccountID != "" {
 		for i := range runnable {
-			if runnable[i].ID != stickyAccountID || tiers[i] == 0 || includedFlags[i] != bestIncluded {
+			if runnable[i].ID != stickyAccountID || tiers[i] == 0 || priorities[i] != bestPriority {
 				continue
 			}
 			best = i
@@ -973,6 +989,8 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	probeCtx, cancelProbes := context.WithTimeout(ctx, 8*time.Second)
 	defer cancelProbes()
 	primary, _ := agent.ProviderAccountForConnection(owner, registered.ID, registered.ConnectionID)
+	isCuanFacade := isPublicCuanIdentity(registered)
+	preferFree := inboxPrefersFree(ctx)
 	profiles, err := agent.ListProviderAccounts(owner)
 	if err != nil {
 		profiles = nil
@@ -981,14 +999,13 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		// Fallback order follows the same cost rule as the primary: an included
 		// brain before a metered one, so a failover does not jump to paid capacity
 		// while a paid-for subscription is still usable.
-		left, right := brainIncludedInSubscription(profiles[i]), brainIncludedInSubscription(profiles[j])
+		left, right := profiles[i].ModelRoutePriority(profiles[i].ModelID, preferFree), profiles[j].ModelRoutePriority(profiles[j].ModelID, preferFree)
 		if left != right {
-			return left
+			return left < right
 		}
 		return profiles[i].ID < profiles[j].ID
 	})
 
-	isCuanFacade := isPublicCuanIdentity(registered)
 	// The room's previous brain is a preference, not a lock: it only wins when it
 	// can still serve this turn in the same cost class. A read error or a missing
 	// record just means the turn ranks the pool normally.
@@ -1175,15 +1192,26 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			}
 			accountID := ""
 			provider := ""
+			priority := 0
 			if profile != nil {
+				if isCuanFacade && !profile.AllowsAutomaticModel(id) {
+					return false
+				}
 				accountID = profile.ID
 				provider = profile.Provider
+				if isCuanFacade {
+					priority = inboxRoutePriority(profile, id, preferFree)
+				} else if strings.HasPrefix(accountID, "byok_") {
+					priority = 3
+				}
 			}
 			routes = append(routes, inboxAccountRoute{
 				accountID: accountID,
 				home:      profileHome,
 				model:     normID,
 				provider:  provider,
+				priority:  priority,
+				automatic: isCuanFacade,
 				remaining: remaining,
 				primary:   isPrimary,
 				fallback:  len(fallback) > 0 && fallback[0],
@@ -1449,9 +1477,9 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	// follow-up land on a brain that never saw the earlier answer. Continuity
 	// must never outbid cost, so it is checked after the class, not before it.
 	sort.SliceStable(routes, func(i, j int) bool {
-		left, right := routeIncludedInSubscription(routes[i]), routeIncludedInSubscription(routes[j])
+		left, right := routes[i].priority, routes[j].priority
 		if left != right {
-			return left
+			return left < right
 		}
 		if routes[i].sticky != routes[j].sticky {
 			return routes[i].sticky
@@ -1468,12 +1496,6 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	return routes
 }
 
-// routeIncludedInSubscription mirrors brainIncludedInSubscription for a route:
-// a "byok_" account bills the owner's key, so it yields to an included brain.
-func routeIncludedInSubscription(r inboxAccountRoute) bool {
-	return r.accountID != "" && !strings.HasPrefix(r.accountID, "byok_")
-}
-
 func (s *Server) leaseProviderRoute(ctx context.Context, owner string, registered *db.Agent, route inboxAccountRoute) (func(), error) {
 	lease := agent.TryLeaseProviderAccount
 	if review, _ := ctx.Value(inboxTaskReviewKey{}).(bool); review {
@@ -1488,6 +1510,11 @@ func (s *Server) leaseProviderRoute(ctx context.Context, owner string, registere
 	}
 	profile, err := agent.GetProviderAccount(owner, route.accountID)
 	if err != nil || profile == nil || !profile.CredentialsPresent || profile.State == "login_required" || profile.State == "unavailable" || profile.State == "setup_incomplete" {
+		release()
+		return nil, agent.ErrBrainCapacity
+	}
+	if route.automatic && (!profile.AllowsAutomaticModel(route.model) ||
+		inboxRoutePriority(profile, route.model, inboxPrefersFree(ctx)) != route.priority) {
 		release()
 		return nil, agent.ErrBrainCapacity
 	}

@@ -468,7 +468,7 @@ Usage:
   cuan chat <subcommand> [flags]
   cuan schedule <subcommand> [flags]
   cuan task <subcommand> [flags]
-  cuan account <list|usage|models|model|fallback|verify> [arguments]
+  cuan account <list|usage|models|model|fallback|free-model|metered|verify|reply-check> [arguments]
   cuan maintenance <status|run>
   cuan taste <show|config|add>
   cuan integration github show

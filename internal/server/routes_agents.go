@@ -85,6 +85,7 @@ func (s *Server) registerAgentV1Routes(r chi.Router) {
 		ar.Delete("/{accountID}", s.handleDeleteProviderAccount)
 		ar.Patch("/{accountID}/failover", s.handleProviderAccountFailover)
 		ar.Patch("/{accountID}/model-fallback", s.handleProviderAccountFailover)
+		ar.Patch("/{accountID}/routing", s.handleProviderAccountRouting)
 		ar.Get("/{accountID}/usage", s.handleProviderAccountUsage)
 		ar.Get("/{accountID}/models", s.handleProviderAccountModels)
 	})

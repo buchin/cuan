@@ -38,6 +38,9 @@ type ProviderAccount struct {
 	Email              string               `json:"email,omitempty"`
 	Provider           string               `json:"provider"`
 	AuthMode           string               `json:"auth_mode,omitempty"`
+
+	FreeModelID         string `json:"free_model_id,omitempty"`
+	AllowMeteredRouting bool   `json:"allow_metered_routing,omitempty"`
 	// BaseURL is the API-key brain's own endpoint. It lives on the account, not
 	// on the per-provider config, so two brains of the same provider can point at
 	// two different gateways instead of overwriting each other.
@@ -264,6 +267,11 @@ func UpdateBYOKCredential(owner, id string, apiKey, baseURL *string) (*ProviderA
 			if encErr != nil {
 				return nil, errors.New("The key could not be protected")
 			}
+			previousKey, _, _, _ := a.BYOKCredential()
+			if key != previousKey {
+				a.FreeModelID = ""
+				a.AllowMeteredRouting = false
+			}
 			a.EncryptedAPIKey = enc
 			changed = true
 		}
@@ -272,6 +280,10 @@ func UpdateBYOKCredential(owner, id string, apiKey, baseURL *string) (*ProviderA
 		url := strings.TrimRight(strings.TrimSpace(*baseURL), "/")
 		if url != "" && !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
 			return nil, errors.New("Enter an endpoint starting with http:// or https://")
+		}
+		if a.BaseURL != url {
+			a.FreeModelID = ""
+			a.AllowMeteredRouting = false
 		}
 		a.BaseURL = url
 		changed = true
@@ -315,9 +327,23 @@ func SaveProviderAccountCredential(a *ProviderAccount) error {
 	if err != nil {
 		return err
 	}
+	previousKey, _, _, _ := stored.BYOKCredential()
+	nextKey, _ := DecryptCredential(a.EncryptedAPIKey)
+	if previousKey != nextKey {
+		stored.FreeModelID = ""
+		stored.AllowMeteredRouting = false
+	}
 	stored.EncryptedAPIKey = a.EncryptedAPIKey
-	stored.BaseURL = strings.TrimSpace(a.BaseURL)
+	baseURL := strings.TrimSpace(a.BaseURL)
+	if stored.BaseURL != baseURL {
+		stored.FreeModelID = ""
+		stored.AllowMeteredRouting = false
+	}
+	stored.BaseURL = baseURL
 	if a.ModelID != "" {
+		if stored.ModelID != a.ModelID {
+			stored.FreeModelID = ""
+		}
 		stored.ModelID = a.ModelID
 	}
 	stored.CredentialsPresent = stored.EncryptedAPIKey != "" || stored.CredentialsPresent
@@ -1196,6 +1222,8 @@ func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAcco
 			return current, nil
 		}
 		a.Label, a.ModelID = current.Label, current.ModelID
+		a.FreeModelID = current.FreeModelID
+		a.AllowMeteredRouting = current.AllowMeteredRouting
 		a.AllowFailover = current.AllowFailover
 		a.AllowModelFallback = current.AllowModelFallback
 		a.ModelCooldowns = current.ModelCooldowns
@@ -1409,6 +1437,33 @@ func (a *ProviderAccount) ExecutionModelID() string {
 		return a.RuntimeModelID
 	}
 	return a.ModelID
+}
+
+// SetProviderAccountRouting records pricing for the selected gateway model and
+// explicit permission to use metered models on that gateway automatically.
+func SetProviderAccountRouting(owner, id string, freeModel *string, allowMetered *bool) (*ProviderAccount, error) {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return nil, err
+	}
+	if a.Legacy || !strings.HasPrefix(a.ID, "byok_") || !a.CredentialsPresent {
+		return nil, errors.New("Choose the active model of a connected API-key account")
+	}
+	if freeModel != nil {
+		if *freeModel != "" && *freeModel != a.ModelID {
+			return nil, errors.New("The selected model has changed")
+		}
+		a.FreeModelID = *freeModel
+	}
+	if allowMetered != nil {
+		a.AllowMeteredRouting = *allowMetered
+	}
+	if err := saveProviderAccount(a); err != nil {
+		return nil, errors.New("Could not save account routing settings")
+	}
+	return a, nil
 }
 func RecordProviderModelQuota(owner, id, model string) error {
 	return RecordProviderModelQuotaWithDuration(owner, id, model, 5*time.Minute)
@@ -1652,6 +1707,7 @@ func UpdateProviderAccountModelSettings(ctx context.Context, owner, id, label, m
 	}
 	if a.ModelID != model {
 		a.ReasoningEffort = ""
+		a.FreeModelID = ""
 	}
 	if effort != nil {
 		a.ReasoningEffort = *effort

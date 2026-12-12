@@ -108,6 +108,7 @@ func TestCodexNativeInboxReviewUsesAcceptanceGate(t *testing.T) {
 			if err := agent.SaveProviderAccountCredential(account); err != nil {
 				t.Fatal(err)
 			}
+			allowMeteredBrainForTest(t, review.OwnerID, account.ID)
 			registered := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy"}
 			inference := context.WithValue(ctx, inboxTaskReviewKey{}, true)
 			inference = context.WithValue(inference, inboxTaskReviewDetailKey{}, detail)

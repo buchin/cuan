@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,6 +55,14 @@ func configureOpenCodeBrainForTest(t *testing.T, s *Server) {
 	}
 }
 
+func allowMeteredBrainForTest(t *testing.T, owner, accountID string) {
+	t.Helper()
+	enabled := true
+	if _, err := agent.SetProviderAccountRouting(owner, accountID, nil, &enabled); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // @cuan is the owner's project manager, not a specific harness. When the agy
 // brain is exhausted and a BYOK OpenCode brain still has room, a @cuan turn must
 // be answered by the brain with capacity instead of failing on the agy account.
@@ -66,6 +75,7 @@ func TestCuanPoolRoutesToAvailableBrainAcrossHarnesses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	allowMeteredBrainForTest(t, owner, opencode.ID)
 	opencodeHome, err := agent.ProviderAccountHome(owner, opencode.ID)
 	if err != nil || opencodeHome == "" {
 		t.Fatalf("opencode brain has no home: %v", err)
@@ -111,6 +121,46 @@ func TestCuanPoolRoutesToAvailableBrainAcrossHarnesses(t *testing.T) {
 	}
 }
 
+func TestCuanRoutesFreeModelInInboxAndSubscriptionInReview(t *testing.T) {
+	s, token, _, agy, _, _, _ := setupFailoverFixture(t)
+	configureOpenCodeBrainForTest(t, s)
+	openCode, err := agent.EnsureBYOKProviderAccount(agy.OwnerID, agent.HarnessOpenCode, "OpenCode", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("PATCH", "/api/v1/provider-accounts/"+openCode.ID+"/routing", strings.NewReader(`{"free_model_id":"deepseek-flash"}`))
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.Router().ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("free model setting failed: %d %s", w.Code, w.Body)
+	}
+	oldFetch := fetchInboxModelUsage
+	t.Cleanup(func() { fetchInboxModelUsage = oldFetch })
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		model := "gemini-3.8-flash-medium"
+		if id == openCode.ID {
+			model = openCode.ModelID
+		}
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: model, Remaining: 70}}}
+	}
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", Enabled: true}
+	chat := context.Background()
+	for _, tc := range []struct {
+		ctx      context.Context
+		provider string
+	}{
+		{chat, agent.HarnessOpenCode},
+		{context.WithValue(chat, inboxTaskReviewKey{}, true), agent.HarnessAGY},
+		{context.WithValue(chat, inboxWorkRouteKey{}, true), agent.HarnessAGY},
+	} {
+		routes := s.providerRoutes(tc.ctx, agy.OwnerID, facade, "", false)
+		if len(routes) == 0 || routes[0].provider != tc.provider {
+			t.Fatalf("expected %s first, got %+v", tc.provider, routes)
+		}
+	}
+}
+
 // Both brains can serve, but one is a subscription the owner already pays for
 // and the other bills an API key on every request. The probe reports more room
 // on the key (a metered endpoint always answers, so it reads as ~100%), so
@@ -139,7 +189,7 @@ func TestCuanPrefersIncludedBrainOverMeteredKey(t *testing.T) {
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although both brains had room")
 	}
-	if !brainIncludedInSubscription(primary) {
+	if strings.HasPrefix(primary.ID, "byok_") {
 		t.Fatalf("@cuan spent the metered key %s although an included brain had room", primary.ID)
 	}
 	// The chosen account's own home must travel with it, never another brain's.
@@ -152,7 +202,7 @@ func TestCuanPrefersIncludedBrainOverMeteredKey(t *testing.T) {
 	if len(routes) == 0 {
 		t.Fatal("@cuan resolved no routes")
 	}
-	if !routeIncludedInSubscription(routes[0]) {
+	if strings.HasPrefix(routes[0].accountID, "byok_") {
 		t.Fatalf("@cuan ranked the metered key %s first although an included brain had room: %+v", routes[0].accountID, routes)
 	}
 }
@@ -220,6 +270,7 @@ func TestCuanLeasesUnboundBYOKBrain(t *testing.T) {
 	if stored.AgentID != "" || stored.ConnectionID != "" {
 		t.Fatalf("fixture brain unexpectedly bound: agent=%q conn=%q", stored.AgentID, stored.ConnectionID)
 	}
+	allowMeteredBrainForTest(t, owner, opencode.ID)
 
 	oldFetch := fetchInboxModelUsage
 	defer func() { fetchInboxModelUsage = oldFetch }()
@@ -265,6 +316,7 @@ func TestCuanReadOnlyTurnRunsOnBrainWithRoom(t *testing.T) {
 	if _, err := agent.EnsureBYOKProviderAccount(owner, agent.ProviderAnthropic, "Claude", "claude-sonnet-test"); err != nil {
 		t.Fatal(err)
 	}
+	allowMeteredBrainForTest(t, owner, "byok_anthropic")
 
 	for _, dir := range []string{home, backupHome} {
 		if err := os.WriteFile(filepath.Join(dir, "limited"), nil, 0600); err != nil {
@@ -364,7 +416,7 @@ func TestCuanUsesSubscriptionBrainWithUnmeasuredModel(t *testing.T) {
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although the subscription brains were runnable")
 	}
-	if !brainIncludedInSubscription(primary) {
+	if strings.HasPrefix(primary.ID, "byok_") {
 		t.Fatalf("@cuan spent the metered key %s because the subscription model had no percentage", primary.ID)
 	}
 	ownHome, err := agent.ProviderAccountHome(owner, primary.ID)
@@ -375,7 +427,7 @@ func TestCuanUsesSubscriptionBrainWithUnmeasuredModel(t *testing.T) {
 	if len(routes) == 0 {
 		t.Fatal("@cuan resolved no routes")
 	}
-	if !routeIncludedInSubscription(routes[0]) {
+	if strings.HasPrefix(routes[0].accountID, "byok_") {
 		t.Fatalf("@cuan ranked the metered key %s first although an included brain was runnable: %+v", routes[0].accountID, routes)
 	}
 }
@@ -429,14 +481,14 @@ func TestCuanKeepsSubscriptionBrainWhenPreferredModelIsCooled(t *testing.T) {
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although the subscriptions had other runnable models")
 	}
-	if !brainIncludedInSubscription(primary) {
+	if strings.HasPrefix(primary.ID, "byok_") {
 		t.Fatalf("@cuan billed the metered key %s because two preferred models were cooling down", primary.ID)
 	}
 	routes := s.providerRoutes(context.Background(), owner, facade, "", false)
 	if len(routes) == 0 {
 		t.Fatal("@cuan resolved no routes")
 	}
-	if !routeIncludedInSubscription(routes[0]) {
+	if strings.HasPrefix(routes[0].accountID, "byok_") {
 		t.Fatalf("@cuan ranked the metered key %s first although a subscription could serve: %+v", routes[0].accountID, routes)
 	}
 }
@@ -531,7 +583,7 @@ func TestCuanKeepsCooledBrainWhenProbeHasNoEvidence(t *testing.T) {
 	if primary == nil {
 		t.Fatal("@cuan resolved no brain although the subscription brain was runnable")
 	}
-	if !brainIncludedInSubscription(primary) {
+	if strings.HasPrefix(primary.ID, "byok_") {
 		t.Fatalf("@cuan billed the metered key %s because a probe failed to list the catalog", primary.ID)
 	}
 }
@@ -782,6 +834,8 @@ func TestCuanFailsOverFromNonNativeBrainOnCreditRefusal(t *testing.T) {
 	if _, err := agent.EnsureBYOKProviderAccount(owner, agent.ProviderAnthropic, "Claude", "claude-sonnet-test"); err != nil {
 		t.Fatal(err)
 	}
+	allowMeteredBrainForTest(t, owner, opencode.ID)
+	allowMeteredBrainForTest(t, owner, "byok_anthropic")
 
 	oldFetch := fetchInboxModelUsage
 	defer func() { fetchInboxModelUsage = oldFetch }()

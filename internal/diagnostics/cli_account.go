@@ -170,6 +170,30 @@ func (c *CuanClient) SetProviderAccountFailover(ctx context.Context, id string, 
 	return data.Account, nil
 }
 
+func (c *CuanClient) SetProviderAccountRouting(ctx context.Context, id string, freeModel *string, allowMetered *bool) (*agent.ProviderAccount, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	path := "/api/v1/provider-accounts/" + url.PathEscape(id) + "/routing"
+	resp, err := c.doRequest(ctx, http.MethodPatch, path, map[string]any{"free_model_id": freeModel, "allow_metered_routing": allowMetered})
+	if err != nil {
+		return nil, fmt.Errorf("could not update account routing: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("account routing update failed (HTTP %d)", resp.StatusCode)
+	}
+	var data struct {
+		Account *agent.ProviderAccount `json:"account"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&data) != nil || data.Account == nil || data.Account.ID != id ||
+		(freeModel != nil && data.Account.FreeModelID != *freeModel) ||
+		(allowMetered != nil && data.Account.AllowMeteredRouting != *allowMetered) {
+		return nil, fmt.Errorf("account routing update could not be confirmed; read account settings before retrying")
+	}
+	return data.Account, nil
+}
+
 // Verify probes the existing sign-in and updates readiness, never accepting terms or changing policy.
 func (c *CuanClient) VerifyProviderAccount(ctx context.Context, id string) (*agent.ProviderAccount, error) {
 	if strings.TrimSpace(id) == "" || strings.ContainsAny(id, "/\\?#") {
@@ -230,6 +254,8 @@ Usage:
   cuan account models ACCOUNT_ID
   cuan account model ACCOUNT_ID MODEL_ID|auto
   cuan account fallback ACCOUNT_ID MODEL_ID|off
+  cuan account free-model ACCOUNT_ID MODEL_ID|off
+  cuan account metered ACCOUNT_ID on|off
   cuan account failover ACCOUNT_ID on|off
   cuan account verify ACCOUNT_ID
   cuan account reply-check ACCOUNT_ID [ROOM_ID [REQUEST_ID]]
@@ -271,6 +297,15 @@ Usage reads the provider's availability evidence; it does not change model/fallb
 			model = ""
 		}
 		result, err = GetCuanClient().SetProviderAccountFallbackModel(ctx, args[1], model)
+	case args[0] == "free-model" && len(args) == 3:
+		model := args[2]
+		if model == "off" {
+			model = ""
+		}
+		result, err = GetCuanClient().SetProviderAccountRouting(ctx, args[1], &model, nil)
+	case args[0] == "metered" && len(args) == 3 && (args[2] == "on" || args[2] == "off"):
+		enabled := args[2] == "on"
+		result, err = GetCuanClient().SetProviderAccountRouting(ctx, args[1], nil, &enabled)
 	case args[0] == "failover" && len(args) == 3:
 		enabled := args[2] == "on" || args[2] == "true" || args[2] == "yes" || args[2] == "1"
 		result, err = GetCuanClient().SetProviderAccountFailover(ctx, args[1], enabled)

@@ -1609,6 +1609,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		respondJSONError(w, 503, "Execution is unavailable")
 		return
 	}
+	r = r.WithContext(context.WithValue(r.Context(), inboxWorkRouteKey{}, true))
 	payload.AgentID = strings.TrimSpace(payload.AgentID)
 	if s.agentRepo != nil {
 		if db.ResolveAgentAlias(payload.AgentID) == db.AgentIDCuan || payload.AgentID == "" {
@@ -1960,7 +1961,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				}
 			}
 			if selected == nil && isDedicatedTerminalTask {
-				if home, brain, rel, bErr := agent.LeaseHealthyBrain(ownerID, nil, needsVision); bErr == nil && brain != nil {
+				if home, brain, rel, bErr := agent.LeaseHealthyBrainForTask(ownerID, nil, needsVision); bErr == nil && brain != nil {
 					routeRelease = rel
 					profileHome = home
 					selectedModel = brain.ExecutionModelID()

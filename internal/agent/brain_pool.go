@@ -17,11 +17,11 @@ var ErrBrainCapacity = errors.New("AI capacity is temporarily full. Your work is
 // Cross-process leases prevent oversubscribing a brain; cooldowns prevent repeatedly
 // routing to an exhausted account. Identity and conversation stay in Cuan.
 func LeaseHealthyBrain(owner string, excluded map[string]bool, requiresVision ...bool) (string, *ProviderAccount, func(), error) {
-	return leaseHealthyBrain(owner, excluded, TryLeaseProviderAccount, requiresVision...)
+	return leaseHealthyBrain(owner, excluded, TryLeaseProviderAccount, false, requiresVision...)
 }
 
 func LeaseHealthyBrainForTask(owner string, excluded map[string]bool, requiresVision ...bool) (string, *ProviderAccount, func(), error) {
-	return leaseHealthyBrain(owner, excluded, TryLeaseProviderAccountForTask, requiresVision...)
+	return leaseHealthyBrain(owner, excluded, TryLeaseProviderAccountForTask, true, requiresVision...)
 }
 
 // LeaseHealthyBrainForTaskFailover leases only from accounts the owner allowed
@@ -49,8 +49,7 @@ func LeaseHealthyBrainForTaskFailover(owner string, excluded map[string]bool, re
 		return "", nil, nil, ErrBrainCapacity
 	}
 	sort.Slice(eligible, func(i, j int) bool { return eligible[i].ID < eligible[j].ID })
-	start := int(brainCursor.Add(1)-1) % len(eligible)
-	return leaseHealthyBrainWithStart(owner, eligible, start, excluded, TryLeaseProviderAccountForTask, requiresVision...)
+	return leaseHealthyBrainWithStart(owner, eligible, brainCursor.Add(1)-1, excluded, TryLeaseProviderAccountForTask, true, requiresVision...)
 }
 
 // HasHealthyFailoverBrain reports whether some account other than excludeID
@@ -77,6 +76,9 @@ func HasHealthyFailoverBrain(owner string, excludeID string, requiresVision ...b
 			continue
 		}
 		model := p.ModelID
+		if !p.AllowsAutomaticModel(model) {
+			continue
+		}
 		normModel := NormalizeModelAlias(model)
 		if needVision && model != "" && !AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, model) && !AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normModel) {
 			continue
@@ -184,11 +186,10 @@ func LeaseHealthyBrainForProjectWithOffset(owner, projectID string, offset int, 
 	if offset < 0 {
 		offset = 0
 	}
-	start := (int(seed) + offset) % len(profiles)
-	return leaseHealthyBrainWithStart(owner, profiles, start, excluded, TryLeaseProviderAccountForTask, requiresVision...)
+	return leaseHealthyBrainWithStart(owner, profiles, uint64(seed)+uint64(offset), excluded, TryLeaseProviderAccountForTask, true, requiresVision...)
 }
 
-func leaseHealthyBrain(owner string, excluded map[string]bool, lease func(string, string) (func(), error), requiresVision ...bool) (string, *ProviderAccount, func(), error) {
+func leaseHealthyBrain(owner string, excluded map[string]bool, lease func(string, string) (func(), error), ranked bool, requiresVision ...bool) (string, *ProviderAccount, func(), error) {
 	if owner == "" {
 		return "", nil, nil, ErrBrainCapacity
 	}
@@ -200,8 +201,7 @@ func leaseHealthyBrain(owner string, excluded map[string]bool, lease func(string
 	if len(profiles) == 0 {
 		return "", nil, nil, ErrBrainCapacity
 	}
-	start := int(brainCursor.Add(1)-1) % len(profiles)
-	return leaseHealthyBrainWithStart(owner, profiles, start, excluded, lease, requiresVision...)
+	return leaseHealthyBrainWithStart(owner, profiles, brainCursor.Add(1)-1, excluded, lease, ranked, requiresVision...)
 }
 
 // catalogFallbackCandidates orders one account's catalog for tier-1 fallback
@@ -319,7 +319,7 @@ func catalogFallbackModel(owner string, p *ProviderAccount, needsVision bool) st
 	return pickCatalogFallbackModel(owner, p, models, needsVision)
 }
 
-func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start int, excluded map[string]bool, lease func(string, string) (func(), error), requiresVision ...bool) (string, *ProviderAccount, func(), error) {
+func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, seed uint64, excluded map[string]bool, lease func(string, string) (func(), error), ranked bool, requiresVision ...bool) (string, *ProviderAccount, func(), error) {
 	// Try every preferred-model route before any explicitly configured fallback.
 	// A quota failure excludes a model route, not all models on that account.
 	// Configured fallbacks (tier 1) outrank catalog discovery (tier 2) across
@@ -328,9 +328,28 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 	// the stall watchdog benches it — production 2026-12-12 burned a full
 	// 7-minute stall on a paywalled CommandCode catalog pick while the
 	// owner's own BYOK vision fallback sat unconfigured/unreached.
-	for tier := 0; tier < 3; tier++ {
-		for i := 0; i < len(profiles); i++ {
-			p := profiles[(start+i)%len(profiles)]
+	type routePass struct{ tier, priority int }
+	passes := []routePass{{0, -1}, {1, -1}, {2, -1}}
+	if ranked {
+		// Saved subscription models and explicit fallbacks come first. Discovery
+		// follows known free routes. An API-key model with unknown cost needs
+		// billing permission and must be one of the account's saved choices.
+		passes = []routePass{{0, 0}, {1, 0}, {0, 1}, {1, 1}, {2, -1}, {0, 2}, {1, 2}}
+	}
+	for _, pass := range passes {
+		tier := pass.tier
+		group := make([]*ProviderAccount, 0, len(profiles))
+		for _, p := range profiles {
+			model := p.ModelID
+			if tier == 1 {
+				model = p.FallbackModelID
+			}
+			if pass.priority < 0 || (p.ModelRoutePriority(model, false) == pass.priority && p.AllowsAutomaticModel(model)) {
+				group = append(group, p)
+			}
+		}
+		for i := 0; i < len(group); i++ {
+			p := group[(int(seed%uint64(len(group)))+i)%len(group)]
 			if p.Legacy || p.Provider == "" {
 				continue
 			}
@@ -405,6 +424,9 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 				}
 			}
 			normModel := NormalizeModelAlias(model)
+			if ranked && !p.AllowsAutomaticModel(model) {
+				continue
+			}
 			if p.Legacy || excluded[p.ID] || excluded[BrainRouteKey(p.ID, model)] || excluded[BrainRouteKey(p.ID, normModel)] || !p.CredentialsPresent || p.State == "login_required" || p.State == "unavailable" || p.State == "setup_incomplete" {
 				continue
 			}
@@ -439,6 +461,11 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, start
 				continue
 			}
 			if tier == 0 && current.ModelID != model && current.ModelID != normModel {
+				release()
+				continue
+			}
+			if ranked && ((pass.priority >= 0 && current.ModelRoutePriority(model, false) != pass.priority) ||
+				!current.AllowsAutomaticModel(model)) {
 				release()
 				continue
 			}
@@ -497,24 +524,24 @@ func EarliestHealthyBrainRetryAt(owner string, requiresVision ...bool) (time.Tim
 		}
 		model := p.ModelID
 		normModel := NormalizeModelAlias(model)
-		primaryVision := !needVision || model == "" || AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, model) || AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normModel)
+		primaryUsable := p.AllowsAutomaticModel(model) && (!needVision || model == "" || AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, model) || AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normModel))
 		// A configured vision fallback the owner permitted (AllowModelFallback)
 		// is available capacity for a vision request exactly like the lease's
 		// tier 1 — including when the primary model itself is cooling.
-		fallbackVision := false
-		if needVision && p.AllowModelFallback && p.FallbackModelID != "" && p.FallbackModelID != model {
+		fallbackUsable := false
+		if p.AllowModelFallback && p.FallbackModelID != "" && p.FallbackModelID != model && p.AllowsAutomaticModel(p.FallbackModelID) {
 			fb := p.FallbackModelID
 			normFb := NormalizeModelAlias(fb)
-			if (AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, fb) || AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normFb)) &&
+			if (!needVision || AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, fb) || AccountModelReadsImages(context.Background(), owner, p.ID, p.Provider, normFb)) &&
 				!now.Before(p.ModelCooldowns[fb]) && !now.Before(p.ModelCooldowns[normFb]) {
-				fallbackVision = true
+				fallbackUsable = true
 			}
 		}
-		if needVision && !primaryVision && !fallbackVision {
+		if !primaryUsable && !fallbackUsable {
 			continue
 		}
 		accountBlocked := p.State == "quota_limited" && !p.AllowModelFallback && (p.QuotaRetryAt == nil || now.Before(*p.QuotaRetryAt))
-		modelBlocked := (now.Before(p.ModelCooldowns[model]) || now.Before(p.ModelCooldowns[normModel])) && !fallbackVision
+		modelBlocked := (now.Before(p.ModelCooldowns[model]) || now.Before(p.ModelCooldowns[normModel])) && !fallbackUsable
 		if !accountBlocked && !modelBlocked {
 			return now, true
 		}

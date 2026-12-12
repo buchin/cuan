@@ -225,6 +225,12 @@ func (b *catalogOutput) Write(p []byte) (int, error) {
 // installed CLI's catalog. The quota RPC may include obsolete model IDs that
 // the CLI rejects before starting any runtime session. This never runs inference.
 func FetchRunnableAccountModelUsage(ctx context.Context, owner, id string) AccountModelUsage {
+	if strings.HasPrefix(id, "byok_") {
+		// API-key endpoints generally have no quota RPC. Their readiness probe
+		// performs inference, so leave it to explicit verification or a turn
+		// that has actually been routed to this account.
+		return AccountModelUsage{Message: "API-key quota is not available for routing."}
+	}
 	usage := FetchAccountModelUsage(ctx, owner, id)
 	if !usage.Available {
 		return usage

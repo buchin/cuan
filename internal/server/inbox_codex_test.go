@@ -101,6 +101,11 @@ done
 	if w := connect("fixture-codex-key"); w.Code != http.StatusCreated {
 		t.Fatalf("verified credential returned HTTP %d: %s", w.Code, w.Body.String())
 	}
+	accounts, err := agent.ListProviderAccounts(owner.ID)
+	if err != nil || len(accounts) != 1 {
+		t.Fatalf("expected one connected Codex account, got %d, %v", len(accounts), err)
+	}
+	allowMeteredBrainForTest(t, owner.ID, accounts[0].ID)
 	_, account, release, err := agent.LeaseHealthyBrainForTask(owner.ID, nil)
 	if err != nil {
 		t.Fatal(err)

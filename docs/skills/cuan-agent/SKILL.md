@@ -201,6 +201,8 @@ scope, and inspect the same task after an uncertain response before retrying.
 
 Use `cuan account list` to read owned AI account status, routing permissions and cooldown metadata; `cuan account usage ACCOUNT_ID` reads provider capacity evidence. These commands return JSON without credential contents or native profile paths. Capacity evidence does not prove successful runtime execution.
 
+Task execution, task review, and new Project Terminal sessions prefer available models included in a subscription. Ordinary Inbox turns prefer free models. Automatic metered routes require explicit owner permission. For a custom gateway whose model ID lacks a free marker, `cuan account free-model ACCOUNT_ID MODEL_ID` records the active model as free. `cuan account metered ACCOUNT_ID on|off` controls automatic use of the account's metered routes.
+
 `cuan account verify ACCOUNT_ID` probes an existing sign-in and updates readiness, without accepting provider terms or changing the selected model/fallback permissions. Prefer this over asking users to sign in again after a transient provider outage. Verification does not override provider quota limits.
 
 Read-only MCP equivalents: `list_provider_accounts` and `get_provider_account_usage {account_id}`.

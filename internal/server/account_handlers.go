@@ -373,3 +373,31 @@ func (s *Server) handleUpdateProviderAccountSettings(w http.ResponseWriter, r *h
 	}
 	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(updated)})
 }
+
+func (s *Server) handleProviderAccountRouting(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOwnerRole(w, r) {
+		return
+	}
+	owner := s.accountOwner(w, r)
+	if owner == "" {
+		return
+	}
+	var input struct {
+		FreeModelID  *string `json:"free_model_id"`
+		AllowMetered *bool   `json:"allow_metered_routing"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&input) != nil || (input.FreeModelID == nil && input.AllowMetered == nil) {
+		respondJSONError(w, 400, "Choose a free model or set metered routing permission")
+		return
+	}
+	account, err := agent.SetProviderAccountRouting(owner, chi.URLParam(r, "accountID"), input.FreeModelID, input.AllowMetered)
+	if errors.Is(err, agent.ErrAccountNotFound) {
+		respondJSONError(w, 404, "Account not found")
+		return
+	}
+	if err != nil {
+		respondJSONError(w, 409, err.Error())
+		return
+	}
+	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(account)})
+}
