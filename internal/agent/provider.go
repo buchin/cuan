@@ -121,8 +121,8 @@ func IsModelVisionCapable(provider, modelID string) bool {
 		}
 		return false
 	}
-	if p == "openai" {
-		if strings.Contains(m, "gpt-4o") || strings.Contains(m, "vision") || strings.Contains(m, "o1") || strings.Contains(m, "gpt-6") || strings.Contains(m, "sol") || strings.Contains(m, "astra") || strings.Contains(m, "luna") || strings.Contains(m, "gpt-4.5") {
+	if p == ProviderOpenAI || p == HarnessCodex {
+		if m == "gpt-5" || strings.Contains(m, "gpt-4o") || strings.Contains(m, "vision") || strings.Contains(m, "o1") || strings.Contains(m, "gpt-6") || strings.Contains(m, "sol") || strings.Contains(m, "astra") || strings.Contains(m, "luna") || strings.Contains(m, "gpt-4.5") {
 			return true
 		}
 		return false
@@ -150,10 +150,6 @@ func IsModelVisionCapable(provider, modelID string) bool {
 		// the model behind it, which its own catalog declares. This branch is only
 		// the fallback for a name that carries no signal.
 		return strings.Contains(m, "vision") || strings.Contains(m, "gpt-4o") || strings.Contains(m, "sonnet") || strings.Contains(m, "gemini")
-	}
-	if p == "codex" {
-		// Codex typically executes in code environment without vision
-		return false
 	}
 	return false
 }

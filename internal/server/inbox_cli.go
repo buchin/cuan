@@ -241,6 +241,10 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	// read-only even though it arrives under its own context key. The non-native
 	// harness branch needs that fact to know the attempt can be replayed safely.
 	readOnlyAttempt := directCoordinator || formatRepair || toolFreeReview
+	// Codex receives review images as input. A review needs neither a shell
+	// nor the project checkout, even when its snapshot includes images.
+	codexSnapshotTurn := normHarness == agent.HarnessCodex && (snapshotReview || formatRepair || directCoordinator || answerOnly)
+
 	// Never pin a retired model id here. An empty model means Auto, and Auto is
 	// what survives a CLI release that drops the id this build knows about.
 	if model, _ := ctx.Value(inboxModelKey{}).(string); agent.IsRetiredModelID(model) {
@@ -533,6 +537,12 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		args = []string{"exec", "--ignore-user-config", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-c", `approval_policy="never"`}
 		args = append(args, agent.CodexFileAuthArgs()...)
 		args = append(args, agent.CodexModelArgs(selectedModel)...)
+		if codexSnapshotTurn {
+			args = append(args, "-c", "features.shell_tool=false", "-c", "features.view_image=false", "-c", `web_search="disabled"`)
+			if snapshotReview && len(attachmentPaths) > 0 {
+				system += "\nThe delivered images are attached directly to this Codex turn. Evaluate those inputs without opening local files. If an expected image is missing, report that gap."
+			}
+		}
 		agyStdin = system
 	case "", "agy", "antigravity":
 		timeout := "900s"
@@ -818,6 +828,13 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		return "", "Provider is unavailable. Your message is saved. Check the CLI installation and agent connection."
 	}
 	executionWorkspace := workspace
+	if codexSnapshotTurn {
+		executionWorkspace, err = os.MkdirTemp("", "cuan-codex-review-")
+		if err != nil {
+			return "", "The isolated reply workspace could not be prepared. Your message is saved; no provider process was started."
+		}
+		defer os.RemoveAll(executionWorkspace)
+	}
 	if binary == "agy" && (directCoordinator || formatRepair || snapshotReview) {
 		executionWorkspace, err = prepareInboxReplyWorkspace(home)
 		if err != nil {
@@ -1276,7 +1293,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		return readOnlyStageTimeoutSentinel(toolFreeReview, attachmentsAtEntry), true
 	}
 	if runErr != nil {
-		log.Printf("inbox non-agy failed binary=%s err=%v stdout_len=%d stderr=%q", binary, runErr, len(stdout.String()), truncateProjectText(stderr.String(), 400))
+		if binary == agent.HarnessCodex {
+			log.Printf("inbox Codex failed err=%v stdout_len=%d", runErr, len(stdout.String()))
+		} else {
+			log.Printf("inbox non-agy failed binary=%s err=%v stdout_len=%d stderr=%q", binary, runErr, len(stdout.String()), truncateProjectText(stderr.String(), 400))
+		}
 		if failure, ok := readOnlyTimeoutFailure(stdout.String() + "\n" + stderr.String()); ok {
 			return "", failure
 		}
@@ -1289,7 +1310,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	output := strings.TrimSpace(stdout.String())
 
 	if output == "" {
-		log.Printf("inbox non-agy empty binary=%s stderr=%q", binary, truncateProjectText(stderr.String(), 400))
+		if binary == agent.HarnessCodex {
+			log.Printf("inbox Codex returned no reply")
+		} else {
+			log.Printf("inbox non-agy empty binary=%s stderr=%q", binary, truncateProjectText(stderr.String(), 400))
+		}
 		if failure, ok := readOnlyTimeoutFailure(stderr.String()); ok {
 			return "", failure
 		}
