@@ -737,6 +737,7 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 			env = append(env, fmt.Sprintf("%s=%s", k, v))
 		}
 	}
+	env = upsertEnvVar(env, "CUAN_PROJECT_TERMINAL_GIT", "0")
 
 	ownerID := ""
 	if s.authSvc != nil {
@@ -886,6 +887,12 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 			requestedAgentParam := strings.TrimSpace(r.URL.Query().Get("agent_id"))
 			if mcpEnv := s.projectTerminalMCPEnv(r.Context(), ownerID, home, brain, requestedAgentParam); len(mcpEnv) > 0 {
 				env = append(env, mcpEnv...)
+			}
+			if ownerID != "" && db.NormalizeHarness(brain.Provider, "") == agent.HarnessCodex {
+				if gitEnv, identityErr := s.taskCommitEnvironment(r.Context(), ownerID); identityErr == nil {
+					env = append(env, gitEnv...)
+					env = upsertEnvVar(env, "CUAN_PROJECT_TERMINAL_GIT", "1")
+				}
 			}
 			env = upsertEnvVar(env, "CUAN_PROJECT_TERMINAL_ID", proj.ID)
 			if release != nil {

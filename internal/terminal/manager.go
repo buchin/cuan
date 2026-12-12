@@ -310,11 +310,16 @@ func extractCuanMCPEnv(env []string) map[string]string {
 		"CUAN_AUTH_TOKEN":           true,
 		"CUAN_AGENT_ID":             true,
 		"CUAN_PROJECT_TERMINAL_ID":  true,
+		"CUAN_PROJECT_TERMINAL_GIT": true,
 		"CUAN_TASK_CAPABILITY_FILE": true,
 		"CUAN_TASK_CAPABILITY_JSON": true,
 		"CUAN_TASK_EXECUTABLE":      true,
 		"CUAN_TASK_ARTIFACTS_DIR":   true,
 		"CUAN_TASK_REPORT_FILE":     true,
+		"GIT_AUTHOR_NAME":           true,
+		"GIT_AUTHOR_EMAIL":          true,
+		"GIT_COMMITTER_NAME":        true,
+		"GIT_COMMITTER_EMAIL":       true,
 	}
 	out := make(map[string]string)
 	for _, entry := range env {

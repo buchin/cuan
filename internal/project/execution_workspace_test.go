@@ -66,6 +66,15 @@ func TestExecutionWorkspacesIsolateAndResume(t *testing.T) {
 	if _, err = s.ExecutionWorkspace(ctx, "task-one", p); err == nil {
 		t.Fatal("missing workspace silently recreated")
 	}
+
+	terminal, err := s.ProjectTerminalWorkspace(ctx, "terminal-project", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run("-C", terminal, "switch", "-c", "verify/project-terminal")
+	if resumed, err := restarted.ProjectTerminalWorkspace(ctx, "terminal-project", p); err != nil || resumed != terminal {
+		t.Fatalf("terminal branch switch lost its workspace: %q, %v", resumed, err)
+	}
 }
 
 func TestRelativeExecutionWorkspaceUsesActualGitDirectory(t *testing.T) {

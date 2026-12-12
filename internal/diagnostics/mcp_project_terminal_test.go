@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -62,5 +63,65 @@ func TestProjectTerminalPushBindsProjectAndPreservesBranchConsent(t *testing.T) 
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "/fixture/task")
 	if _, err := pushProjectTerminalBranch(context.Background(), args); err == nil {
 		t.Fatal("bound task obtained Owner push")
+	}
+}
+
+func TestProjectTerminalCommitPreservesOtherStagedFiles(t *testing.T) {
+	t.Chdir(t.TempDir())
+	run := func(args ...string) string {
+		t.Helper()
+		output, err := exec.Command("git", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+	write := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(path+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("init", "-b", "dev")
+	run("config", "user.name", "Fixture")
+	run("config", "user.email", "fixture@example.invalid")
+	write("deleted.txt")
+	run("add", "deleted.txt")
+	run("commit", "-m", "Base")
+	base := run("rev-parse", "HEAD")
+	t.Setenv("CUAN_PROJECT_TERMINAL_ID", "project-a")
+	t.Setenv("CUAN_AUTH_TOKEN", "fixture")
+	t.Setenv("CUAN_PROJECT_TERMINAL_GIT", "1")
+	branch := "verify/terminal"
+	ctx := context.Background()
+	if _, err := createProjectTerminalBranch(ctx, map[string]any{"branch": branch}); err != nil {
+		t.Fatal(err)
+	}
+	write("other.txt")
+	write("draft [1].txt")
+	run("add", "other.txt")
+	if err := os.Remove("deleted.txt"); err != nil {
+		t.Fatal(err)
+	}
+
+	args := map[string]any{"branch": branch, "message": "Verify terminal", "files": []any{"draft [1].txt", "deleted.txt"}}
+	if _, err := commitProjectTerminalFiles(ctx, args); err != nil {
+		t.Fatal(err)
+	}
+	if got := run("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"); got != "deleted.txt\ndraft [1].txt" {
+		t.Fatalf("unexpected files in commit %q", got)
+	}
+	if got := run("diff", "--cached", "--name-only"); got != "other.txt" {
+		t.Fatalf("unexpected staged changes %q", got)
+	}
+	if got := run("rev-parse", "dev"); got != base {
+		t.Fatalf("dev moved to %q", got)
+	}
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "/fixture/task")
+	if _, err := createProjectTerminalBranch(ctx, map[string]any{"branch": "verify/blocked"}); err == nil {
+		t.Fatal("task session obtained Owner branch creation")
+	}
+	if _, err := commitProjectTerminalFiles(ctx, args); err == nil {
+		t.Fatal("task session obtained Owner commit")
 	}
 }

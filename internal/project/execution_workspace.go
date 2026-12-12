@@ -251,13 +251,10 @@ func (s *Service) ProjectTerminalWorkspace(ctx context.Context, projectID string
 		if e != nil || common != expected {
 			return "", errors.New("Project terminal workspace belongs to another repository")
 		}
-		current, e := run("-C", destination, "symbolic-ref", "--short", "HEAD")
-		if e == nil && current == branch {
-			settings := SettingsFromMetadata(p.Metadata)
-			s.configureWorkspaceDeployBranch(ctx, destination, p)
-			_ = syncWorkspaceEnvironment(destination, settings.Environment)
-			return destination, nil
-		}
+		settings := SettingsFromMetadata(p.Metadata)
+		s.configureWorkspaceDeployBranch(ctx, destination, p)
+		_ = syncWorkspaceEnvironment(destination, settings.Environment)
+		return destination, nil
 	} else if !os.IsNotExist(err) {
 		return "", err
 	}

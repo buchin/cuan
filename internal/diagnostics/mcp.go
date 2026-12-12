@@ -1163,6 +1163,9 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		if projectTerminalID() != "" {
 			tools = append(tools, projectTerminalPushDefinition)
 		}
+		if projectTerminalGitEnabled() {
+			tools = append(tools, projectTerminalBranchDefinition, projectTerminalCommitDefinition)
+		}
 		if boundTaskSession() {
 			filtered := make([]mcpToolDefinition, 0, len(nativeMCPTools))
 			for _, tool := range nativeMCPTools {
@@ -1507,6 +1510,10 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			toolResult, toolErr = UpdateBrandMemory(ctx, guidelines)
 		case projectTerminalPushTool:
 			toolResult, toolErr = pushProjectTerminalBranch(ctx, callParams.Arguments)
+		case projectTerminalBranchTool:
+			toolResult, toolErr = createProjectTerminalBranch(ctx, callParams.Arguments)
+		case projectTerminalCommitTool:
+			toolResult, toolErr = commitProjectTerminalFiles(ctx, callParams.Arguments)
 		case "run_task":
 			taskID, _ := callParams.Arguments["task_id"].(string)
 			agentID, _ := callParams.Arguments["agent_id"].(string)

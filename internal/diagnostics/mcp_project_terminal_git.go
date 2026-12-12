@@ -1,0 +1,139 @@
+package diagnostics
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	projectTerminalBranchTool = "create_project_branch"
+	projectTerminalCommitTool = "commit_project_files"
+)
+
+func projectTerminalGit(ctx context.Context, args ...string) (string, error) {
+	output, err := exec.CommandContext(ctx, "git", args...).Output()
+	return strings.TrimSpace(string(output)), err
+}
+
+func projectTerminalGitEnabled() bool {
+	return projectTerminalID() != "" &&
+		os.Getenv("CUAN_PROJECT_TERMINAL_GIT") == "1" &&
+		strings.TrimSpace(os.Getenv("CUAN_AUTH_TOKEN")) != ""
+}
+
+func projectTerminalGitBranch(ctx context.Context, args map[string]any) (string, error) {
+	if !projectTerminalGitEnabled() {
+		return "", errors.New("Git writes are available only in an authenticated Owner Project Terminal")
+	}
+	branch, _ := args["branch"].(string)
+	if branch == "" || strings.HasPrefix(branch, "-") {
+		return "", errors.New("Name the branch authorized by the Owner")
+	}
+	if _, err := projectTerminalGit(ctx, "check-ref-format", "refs/heads/"+branch); err != nil {
+		return "", errors.New("The branch name is invalid")
+	}
+	return branch, nil
+}
+
+func createProjectTerminalBranch(ctx context.Context, args map[string]any) (any, error) {
+	branch, err := projectTerminalGitBranch(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := projectTerminalGit(ctx, "switch", "-c", branch); err != nil {
+		return nil, errors.New("Could not create the branch from the current HEAD. Check whether the branch already exists or a Git operation is in progress")
+	}
+	return map[string]any{"branch": branch}, nil
+}
+
+func commitProjectTerminalFiles(ctx context.Context, args map[string]any) (any, error) {
+	branch, err := projectTerminalGitBranch(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	current, err := projectTerminalGit(ctx, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil || current != "refs/heads/"+branch {
+		return nil, errors.New("The terminal is not on the authorized branch")
+	}
+	message, _ := args["message"].(string)
+	rawFiles, _ := args["files"].([]any)
+	if strings.TrimSpace(message) == "" || len(rawFiles) == 0 {
+		return nil, errors.New("Provide a commit message and the exact files to commit")
+	}
+	files := make([]string, 0, len(rawFiles))
+	var untracked []string
+	for _, raw := range rawFiles {
+		file, _ := raw.(string)
+		if !validProjectTerminalCommitPath(file) {
+			return nil, errors.New("Use individual repository-relative file paths")
+		}
+		if info, statErr := os.Lstat(file); statErr == nil && info.IsDir() {
+			return nil, fmt.Errorf("%q is a directory. List its individual files", file)
+		}
+		tracked, err := exec.CommandContext(ctx, "git", "--literal-pathspecs", "ls-files", "-z", "--", file).Output()
+		if err != nil {
+			return nil, fmt.Errorf("Could not inspect Git index for %q", file)
+		}
+		if len(tracked) == 0 {
+			untracked = append(untracked, file)
+		} else if string(tracked) != file+"\x00" {
+			return nil, fmt.Errorf("%q matches more than one Git index entry or is a directory", file)
+		}
+		files = append(files, file)
+	}
+	if _, err := projectTerminalGit(ctx, append([]string{"--literal-pathspecs", "diff", "--cached", "--quiet", "--"}, files...)...); err != nil {
+		return nil, errors.New("A selected file already has staged changes or the index is unavailable. Inspect the index before committing")
+	}
+	if len(untracked) > 0 {
+		if _, err := projectTerminalGit(ctx, append([]string{"--literal-pathspecs", "add", "--intent-to-add", "--"}, untracked...)...); err != nil {
+			return nil, errors.New("Could not prepare the new files. Check that they exist and are not ignored")
+		}
+	}
+	if _, err := projectTerminalGit(ctx, append([]string{"--literal-pathspecs", "commit", "--only", "-m", message, "--"}, files...)...); err != nil {
+		return nil, errors.New("Git declined the commit. Check the selected changes, commit identity, and Git hook or signing requirements")
+	}
+	head, err := projectTerminalGit(ctx, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return nil, errors.New("Git committed the files but the new HEAD could not be read")
+	}
+	return map[string]any{"branch": branch, "commit": head}, nil
+}
+
+func validProjectTerminalCommitPath(file string) bool {
+	if file == "" || file == "." || filepath.IsAbs(file) || filepath.ToSlash(filepath.Clean(file)) != file || strings.ContainsRune(file, '\x00') {
+		return false
+	}
+	for _, part := range strings.Split(file, "/") {
+		if part == ".." || strings.EqualFold(part, ".git") {
+			return false
+		}
+	}
+	return true
+}
+
+var projectTerminalBranchDefinition = mcpToolDefinition{
+	Name:        projectTerminalBranchTool,
+	Description: "Create and check out a new project branch from the current HEAD when the Owner authorizes its name. Use this in Project Terminal when the Codex shell cannot write Git metadata.",
+	InputSchema: map[string]any{
+		"type": "object", "required": []string{"branch"}, "additionalProperties": false,
+		"properties": map[string]any{"branch": map[string]any{"type": "string"}},
+	},
+}
+
+var projectTerminalCommitDefinition = mcpToolDefinition{
+	Name:        projectTerminalCommitTool,
+	Description: "Commit verified working changes from the exact named files on the Owner-authorized current branch. Preserves staged changes in other files. Use push_project_branch separately to publish.",
+	InputSchema: map[string]any{
+		"type": "object", "required": []string{"branch", "message", "files"}, "additionalProperties": false,
+		"properties": map[string]any{
+			"branch":  map[string]any{"type": "string"},
+			"message": map[string]any{"type": "string"},
+			"files":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1},
+		},
+	},
+}
