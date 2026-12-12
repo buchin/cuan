@@ -28,9 +28,21 @@ func inboxReviewEvidenceDigests(d *task.TaskDetailResponse) []string {
 			result = append(result, digest)
 		}
 	}
-	addDetail := func(detail *task.TaskDetailResponse) {
+	// Every form is offered in the normalized digest (current saves) and the
+	// legacy digest (assessments saved before DoD completion was normalized
+	// out, under either publication policy). The legacy forms only match
+	// while the completion flags still equal their saved state; a saved
+	// assessment whose flags acceptance has since completed is superseded by
+	// a fresh review, which the watchdog queues because no settled verdict
+	// exists for the current evidence.
+	addDetailForm := func(detail *task.TaskDetailResponse) {
 		add(inboxReviewEvidenceDigest(detail))
 		add(inboxReviewEvidenceDigestForPublicationPolicy(detail, previousPublicationReviewPolicy))
+		add(inboxReviewEvidenceDigestLegacyForPublicationPolicy(detail, inboxPublicationReviewPolicy))
+		add(inboxReviewEvidenceDigestLegacyForPublicationPolicy(detail, previousPublicationReviewPolicy))
+	}
+	addDetail := func(detail *task.TaskDetailResponse) {
+		addDetailForm(detail)
 
 		cleanNote := detail.CompleteNote
 		for _, marker := range []string{"🚀 Perubahan telah diverifikasi aktif pada rilis live", "🚀 Perubahan telah berhasil diterapkan"} {
@@ -41,8 +53,7 @@ func inboxReviewEvidenceDigests(d *task.TaskDetailResponse) []string {
 		if cleanNote != detail.CompleteNote && cleanNote != "" {
 			copyClean := *detail
 			copyClean.CompleteNote = cleanNote
-			add(inboxReviewEvidenceDigest(&copyClean))
-			add(inboxReviewEvidenceDigestForPublicationPolicy(&copyClean, previousPublicationReviewPolicy))
+			addDetailForm(&copyClean)
 		}
 
 		if detail.LatestAttempt != nil {
@@ -58,14 +69,12 @@ func inboxReviewEvidenceDigests(d *task.TaskDetailResponse) []string {
 			if len(pubObs) > 0 {
 				copyNoPub := *detail
 				copyNoPub.Activities = otherActivities
-				add(inboxReviewEvidenceDigest(&copyNoPub))
-				add(inboxReviewEvidenceDigestForPublicationPolicy(&copyNoPub, previousPublicationReviewPolicy))
+				addDetailForm(&copyNoPub)
 
 				for _, obs := range pubObs {
 					copyObs := *detail
 					copyObs.Activities = append(append([]*task.TaskActivity{}, otherActivities...), obs)
-					add(inboxReviewEvidenceDigest(&copyObs))
-					add(inboxReviewEvidenceDigestForPublicationPolicy(&copyObs, previousPublicationReviewPolicy))
+					addDetailForm(&copyObs)
 				}
 			}
 		}
@@ -125,7 +134,33 @@ func inboxReviewEvidenceDigestMatches(d *task.TaskDetailResponse, digest string)
 }
 
 func inboxReviewEvidenceDigestForPublicationPolicy(d *task.TaskDetailResponse, publicationPolicy string) string {
-	parts := []any{"owner-continuation-budget-v2", d.Summary, d.CompleteNote, d.DoDChecklist, d.TestSummary}
+	return inboxReviewEvidenceDigestForPolicy(d, publicationPolicy, true)
+}
+
+// inboxReviewEvidenceDigestLegacyForPublicationPolicy reproduces the digest
+// form saved before DoD completion flags were normalized out of the evidence
+// identity. Matching keeps those saved assessments visible; new saves use the
+// normalized form.
+func inboxReviewEvidenceDigestLegacyForPublicationPolicy(d *task.TaskDetailResponse, publicationPolicy string) string {
+	return inboxReviewEvidenceDigestForPolicy(d, publicationPolicy, false)
+}
+
+func inboxReviewEvidenceDigestForPolicy(d *task.TaskDetailResponse, publicationPolicy string, normalizeDoDCompletion bool) string {
+	// DoD completion is acceptance bookkeeping: the completion funnel, the
+	// deploy coordinator and pass finalization complete every item in the
+	// same update that closes the task. Including the flags made the saved
+	// assessment vanish at the moment it was applied, so the visual audit
+	// reopened the finished task and no actor re-reviewed it (production: a
+	// routine audit task flipped done -> review and stranded there). The
+	// item identities and texts remain evidence; only Completed is ignored.
+	checklist := d.DoDChecklist
+	if normalizeDoDCompletion {
+		checklist = make([]task.DoDItem, len(d.DoDChecklist))
+		for i, item := range d.DoDChecklist {
+			checklist[i] = task.DoDItem{Evidence: item.Evidence, ID: item.ID, Text: item.Text}
+		}
+	}
+	parts := []any{"owner-continuation-budget-v2", d.Summary, d.CompleteNote, checklist, d.TestSummary}
 	if d.ExecutionCategory == task.ExecutionCategoryCode {
 		parts = append(parts, inboxIndependentCodeReviewPolicy, publicationPolicy)
 	}

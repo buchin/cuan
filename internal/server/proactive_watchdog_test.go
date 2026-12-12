@@ -1127,14 +1127,22 @@ func TestProactiveWatchdogReviewTaskNeverGeneratesActionCardSpam(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// A real saved verdict always carries the evidence digest it was judged
+	// against; without it the record can never settle and the watchdog would
+	// (correctly) queue a fresh review of the same evidence.
+	fixtureDetail, err := taskSvc.GetTaskDetail(ctx, taskItem.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	assessmentRecord := reviewAssessmentRecord{
 		RequestID:        "req-rev-assessment",
 		InstructionsHash: task.LaunchInstructionsHash(taskItem.Instructions),
+		EvidenceDigest:   inboxReviewEvidenceDigest(fixtureDetail),
 		Assessment: inboxReviewEvaluation{
-			Decision:      "revise",
+			Decision:      "blocked",
 			Finding:       "Internal checks ongoing",
 			Explanation:   "Verifikasi independen sedang berjalan.",
-			RemainingWork: "verification",
+			RemainingWork: "external",
 			ManagerAction: "wait",
 			ManagerReason: "Verifikasi berjalan.",
 		},

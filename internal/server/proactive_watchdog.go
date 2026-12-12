@@ -726,9 +726,16 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			}
 		}
 
-		// Autonomous review queueing if attempt succeeded (without assessment) or was interrupted while in review
+		// Autonomous review queueing if attempt succeeded without a settled
+		// verdict or was interrupted while in review. Settlement is the
+		// digest-bound question (reviewAssessmentSettled): a raw assessment
+		// activity can exist yet no longer match the current evidence (for
+		// example acceptance completed the DoD checklist after the verdict
+		// was saved under the legacy digest), and keying on the raw record
+		// left such tasks in review with no actor at all (production: a
+		// routine audit task the visual audit reopened after completion).
 		if t.Status == task.TaskStatusReview && detail.LatestAttempt != nil &&
-			((latestAssessment == nil && detail.LatestAttempt.Status == task.AttemptStatusSucceeded) ||
+			((!reviewAssessmentSettled(detail) && detail.LatestAttempt.Status == task.AttemptStatusSucceeded) ||
 				detail.LatestAttempt.Status == task.AttemptStatusInterrupted) {
 			watchdogAlertMu.Lock()
 			cooldownUntil := watchdogTaskCooldown[detail.ID]
