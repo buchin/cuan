@@ -25,7 +25,7 @@ func TestRouteLabelAgreesWithTheExecutedPath(t *testing.T) {
 		{"opencode byok", &agent.ProviderAccount{ID: "byok_opencode", Provider: agent.ProviderOpenCode, ModelID: "openrouter/free"}, true},
 		{"agy native", &agent.ProviderAccount{ID: "acct_agy", Provider: "agy"}, true},
 		{"claude harness", &agent.ProviderAccount{ID: "acct_claude", Provider: "claude"}, false},
-		{"codex harness", &agent.ProviderAccount{ID: "acct_codex", Provider: "codex"}, false},
+		{"codex harness", &agent.ProviderAccount{ID: "acct_codex", Provider: "codex"}, true},
 	}
 
 	for _, c := range cases {

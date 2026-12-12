@@ -1849,6 +1849,21 @@ try{
   await page.waitForURL('**/projects/proj-website/tasks/term-website/sessions/att-website?terminal=open',{timeout:setupTimeoutMs})
   await switcherTrigger.locator('h2',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
+  // Cross-check the browser side of the native Codex project-terminal test.
+  // Reuse the dedicated terminal selected through the real session switcher.
+  await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:setupTimeoutMs})
+  const followup = 'Continue approved verification'
+  const beforeFollowup = receivedTerminalInputs.length
+  const projectTerminalScreen = page.locator('.xterm-screen')
+  await projectTerminalScreen.click()
+  const projectTerminalInput = page.locator('.xterm-helper-textarea')
+  await projectTerminalInput.pressSequentially(followup)
+  await projectTerminalInput.press('Enter')
+  const followupFrames = () => receivedTerminalInputs.slice(beforeFollowup).join('')
+  for(let elapsed=0;!followupFrames().includes(followup+'\r')&&elapsed<3000;elapsed+=50){
+    await page.waitForTimeout(50)
+  }
+  assert.ok(followupFrames().includes(followup+'\r'), `Project Terminal must send follow-up text with Enter to the live PTY. Received ${JSON.stringify(followupFrames())}`)
   await page.screenshot({path:path.join(output,`terminal-switcher-switched-${width}.png`)})
   await switcherTrigger.click()
   await switcherMenu.waitFor({state:'visible',timeout:setupTimeoutMs})

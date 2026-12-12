@@ -83,6 +83,13 @@ func FetchAccountModelUsage(ctx context.Context, owner, id string) AccountModelU
 	if err != nil || a.Legacy || !a.CredentialsPresent {
 		return result
 	}
+	if a.Provider == HarnessCodex || a.Provider == ProviderOpenAI {
+		// A successful Codex turn does not reveal remaining quota. Do not
+		// launch paid inference in Inbox preflight or when settings polls.
+		// The routing pool uses saved cooldowns and observes the real turn.
+		result.Message = "Codex does not publish remaining quota for API keys."
+		return result
+	}
 	// An API-key brain has no quota RPC. Its only honest evidence is a real
 	// request, so report the one-token probe instead of a token-refresh error.
 	if strings.HasPrefix(a.ID, "byok_") || IsBYOKProvider(a.Provider) {

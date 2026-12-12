@@ -1049,6 +1049,10 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		provider = "antigravity"
 	}
 
+	if provider == agent.ProviderOpenAI {
+		provider = agent.HarnessCodex
+	}
+
 	ownerID := "default"
 	var profile *agent.ProviderAccount
 	isCommandCode := provider == "commandcode"
@@ -1082,6 +1086,18 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 	role := strings.TrimSpace(req.Role)
 	if role == "" {
 		role = "Development Team (Worker)"
+	}
+
+	if provider == agent.HarnessCodex {
+		if strings.TrimSpace(req.SessionToken) == "" {
+			respondJSONError(w, http.StatusBadRequest, "Enter an API key to connect Codex.")
+			return
+		}
+		probe := agent.ProbeCodexConnection(r.Context(), strings.TrimSpace(req.SessionToken), strings.TrimSpace(req.BaseURL), modelID)
+		if !probe.Available {
+			respondJSONError(w, http.StatusBadGateway, probe.Message)
+			return
+		}
 	}
 
 	// OAuth credentials remain in the CLI-owned credential store; do not invent a token.
@@ -1130,6 +1146,10 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 					Enabled:         true,
 				})
 			}
+		}
+		if provider == agent.HarnessCodex && profile == nil {
+			respondJSONError(w, http.StatusInternalServerError, "Could not save the verified Codex account. Try again.")
+			return
 		}
 	} else if isCLIHarness && (req.AuthType == "subscription" || req.SessionToken == "") {
 		// Subscription connect: no token to encrypt; the CLI signs in through its
@@ -1231,7 +1251,7 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 			case "claude":
 				modelID = "claude-sonnet-5-5"
 			case "codex":
-				modelID = "gpt-6.1-sol"
+				modelID = "default"
 			case "grok", "xai":
 				modelID = "grok-4.7"
 			case "opencode":
@@ -1259,12 +1279,8 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		} else {
 			planHint = "Claude Code subscription"
 		}
-	} else if provider == "codex" {
-		if encryptedToken != "" {
-			planHint = "Codex custom provider (BYOK)"
-		} else {
-			planHint = "Codex subscription"
-		}
+	} else if provider == agent.HarnessCodex {
+		planHint = "Codex custom provider (BYOK)"
 	} else if provider == "grok" || provider == "xai" {
 		if encryptedToken != "" {
 			planHint = "Grok custom provider (BYOK)"
@@ -1542,7 +1558,43 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 		status["runtime_prerequisites"] = onboardingRuntimePrerequisites()
 		respondJSON(w, http.StatusOK, status)
 		return
-	case "claude", "codex", "grok", "xai", agent.HarnessOpenCode:
+	case agent.HarnessCodex:
+		ownerID := s.accountOwner(w, r)
+		if ownerID == "" {
+			return
+		}
+		accounts, err := agent.ListProviderAccounts(ownerID)
+		if err != nil {
+			respondJSONError(w, http.StatusServiceUnavailable, "Could not load Codex connections.")
+			return
+		}
+		installed := agent.DefaultBinaryManager().DetectHarness(agent.HarnessCodex).Installed
+		configured, ready := false, false
+		for _, account := range accounts {
+			if account.Provider != agent.HarnessCodex && account.Provider != agent.ProviderOpenAI {
+				continue
+			}
+			key, _, err := account.CodexAPIConnection()
+			if err == nil && key != "" {
+				configured = true
+				ready = ready || account.State == "verified"
+			}
+		}
+		message := "Enter an API key to connect Codex."
+		if !installed {
+			message = "Codex CLI is unavailable on this server."
+		} else if ready {
+			message = "Codex is connected."
+		} else if configured {
+			message = "Check the saved Codex connection in AI Brain settings."
+		}
+		respondJSON(w, http.StatusOK, map[string]any{
+			"status": "success", "harness": agent.HarnessCodex, "message": message,
+			"cli_available": installed, "credentials_present": configured,
+			"authenticated": installed && ready, "verified": installed && ready,
+		})
+		return
+	case "claude", "grok", "xai", agent.HarnessOpenCode:
 		norm := harness
 		if norm == "xai" {
 			norm = "grok"
@@ -1554,8 +1606,6 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 		byokType := norm
 		if norm == "claude" {
 			byokType = "anthropic"
-		} else if norm == "codex" {
-			byokType = "openai"
 		}
 		key, _ := s.AIProviderStore().GetDecryptedAPIKey(byokType)
 		hasCustomAPI := key != ""
@@ -1563,8 +1613,6 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 		authenticated := cliAvailable || hasCustomAPI
 		displayName := norm
 		switch norm {
-		case "codex":
-			displayName = "Codex"
 		case "grok":
 			displayName = "Grok"
 		case "claude":
@@ -1717,15 +1765,7 @@ func (s *Server) handleInitHarnessAuth(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case "codex":
-		respondJSON(w, http.StatusOK, map[string]interface{}{
-			"status":        "success",
-			"harness":       "codex",
-			"session_id":    "codex_auth_" + db.GenerateUUID(),
-			"expires_at":    time.Now().Add(15 * time.Minute),
-			"auth_url":      "https://platform.openai.com/api-keys",
-			"authenticated": false,
-			"message":       "Hubungkan Codex CLI atau masukkan kunci API",
-		})
+		respondJSONError(w, http.StatusBadRequest, "Enter an API key to connect Codex.")
 		return
 	case "grok", "xai":
 		respondJSON(w, http.StatusOK, map[string]interface{}{
@@ -1896,7 +1936,7 @@ func (s *Server) handleSubmitHarnessAuthCode(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if strings.HasPrefix(req.SessionID, "claude_auth_") || strings.HasPrefix(req.SessionID, "codex_auth_") || strings.HasPrefix(req.SessionID, "grok_auth_") {
+	if strings.HasPrefix(req.SessionID, "claude_auth_") || strings.HasPrefix(req.SessionID, "grok_auth_") {
 		respondJSON(w, http.StatusOK, map[string]any{
 			"status":        "success",
 			"authenticated": true,

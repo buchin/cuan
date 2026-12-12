@@ -138,3 +138,19 @@ acceptance data. A focused review supplement retains ownership rules without
 repeating sprint planning and worker execution procedures. Model, reasoning
 preferences, timeout and native acceptance gates are unchanged. Reduced input and
 workspace scope do not by themselves prove faster or successful provider output.
+
+### Connect Codex
+
+In **Settings → Assistant & AI Brain → Add AI Brain**, choose **OpenAI (Codex)**
+and enter a key from the OpenAI Platform. Cuan starts the official Codex CLI
+in a private workspace and checks that it can get a response before saving the
+encrypted key and admitting the account to the pool. The Codex CLI must be
+installed on the server and runner. If the connection check fails, correct the
+key or, under Advanced, enter a model supported by your Responses API endpoint.
+Clear the model field to use the CLI's default.
+
+Cuan routes the saved account automatically. Inbox replies and assessments use
+Codex in read-only mode. Approved work runs in an interactive task terminal and
+uses the existing Cuan reporting and verification gates. Project Terminal keeps
+the same live session when the browser reconnects. Disconnect a Codex brain from
+its settings to remove it from routing.

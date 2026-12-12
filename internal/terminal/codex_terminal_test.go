@@ -1,0 +1,92 @@
+package terminal
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/buchin/cuan/internal/agent"
+)
+
+func TestProjectTerminalUsesAutomaticallyAssignedCodexProfile(t *testing.T) {
+	bin := t.TempDir()
+	expectedBinary := writeFakeCLI(t, bin, "codex")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	home := t.TempDir()
+	executable, args, env := ResolveProjectTerminalExecutable(t.TempDir(), "", []string{
+		"CUAN_AGENT_HARNESS=openai",
+		"CUAN_AGENT_MODEL=chosen-model",
+		"HOME=" + home,
+		"CODEX_HOME=/other-account",
+		"OPENAI_API_KEY=fixture-key",
+		"CUAN_AUTH_TOKEN=fixture-mcp-token",
+	})
+	if executable != expectedBinary || !strings.Contains(strings.Join(args, " "), "--model chosen-model") {
+		t.Fatalf("expected interactive Codex on assigned model, got %q %v", executable, args)
+	}
+	if !slices.Contains(env, "CODEX_HOME="+agent.CodexHome(home)) || slices.Contains(env, "CODEX_HOME=/other-account") {
+		t.Fatalf("incorrect Codex home: %v", env)
+	}
+	delegated := codexProjectTerminalEnv(env)
+	if delegated["OPENAI_API_KEY"] != "fixture-key" || delegated["CUAN_AUTH_TOKEN"] != "fixture-mcp-token" {
+		t.Fatal("project credentials would be filtered by the PTY")
+	}
+	if _, err := os.Stat(filepath.Join(agent.CodexHome(home), "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("launch must not persist the MCP token: %v", err)
+	}
+}
+
+func TestCodexProjectTerminalKeepsInteractiveSessionOnReconnect(t *testing.T) {
+	bin, home, workDir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cli := `#!/bin/sh
+[ -t 0 ] && [ "$OPENAI_API_KEY" = "fixture-key" ] && [ -d "$CODEX_HOME" ] || exit 1
+while read message; do printf 'processed: %s\n' "$message"; done
+`
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(cli), 0700); err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(ManagerConfig{WorkspacesDir: workDir, DefaultShell: "/bin/sh"})
+	t.Cleanup(func() { _ = manager.CloseAll() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	env := []string{"CUAN_AGENT_HARNESS=codex", "HOME=" + home, "OPENAI_API_KEY=fixture-key"}
+	session, err := manager.GetOrCreateProjectSession(ctx, "codex-reconnect", workDir, "", 80, 24, env...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(client, input string) []byte {
+		t.Helper()
+		sub, history, err := session.Subscribe(client, ModeInteractive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Unsubscribe(client)
+		if _, err := session.WriteInput(client, []byte(input+"\n")); err != nil {
+			t.Fatal(err)
+		}
+		var output strings.Builder
+		for !strings.Contains(output.String(), "processed: "+input) {
+			select {
+			case chunk := <-sub.SendChan:
+				output.Write(chunk)
+			case <-ctx.Done():
+				t.Fatalf("Codex PTY did not process %q: %s", input, output.String())
+			}
+		}
+		return history
+	}
+	send("client-1", "initial turn")
+	reconnected, err := manager.GetOrCreateProjectSession(ctx, "codex-reconnect", workDir, "", 80, 24, env...)
+	if err != nil || reconnected != session {
+		t.Fatalf("project terminal started a different process: %v", err)
+	}
+	if history := send("client-2", "follow-up"); !strings.Contains(string(history), "processed: initial turn") {
+		t.Fatalf("reconnect lost Codex terminal output: %s", history)
+	}
+}

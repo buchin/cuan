@@ -1487,8 +1487,13 @@ func (s *Server) leaseProviderRoute(ctx context.Context, owner string, registere
 		return release, nil
 	}
 	profile, err := agent.GetProviderAccount(owner, route.accountID)
+	if err != nil || profile == nil || !profile.CredentialsPresent || profile.State == "login_required" || profile.State == "unavailable" || profile.State == "setup_incomplete" {
+		release()
+		return nil, agent.ErrBrainCapacity
+	}
 	isCuanFacade := isPublicCuanIdentity(registered)
-	allowed := err == nil && profile.CredentialsPresent && ((route.primary && ((profile.AgentID == registered.ID && profile.ConnectionID == registered.ConnectionID) || isCuanFacade)) || (!route.primary && (profile.AllowFailover || isCuanFacade)))
+	allowed := (route.primary && ((profile.AgentID == registered.ID && profile.ConnectionID == registered.ConnectionID) || isCuanFacade)) ||
+		(!route.primary && (profile.AllowFailover || isCuanFacade))
 	normRouteModel := agent.NormalizeModelAlias(route.model)
 	normProfileModel := agent.NormalizeModelAlias(profile.ModelID)
 	normFallbackModel := agent.NormalizeModelAlias(profile.FallbackModelID)

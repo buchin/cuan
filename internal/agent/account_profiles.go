@@ -652,7 +652,7 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 	if err != nil {
 		if strings.HasPrefix(id, "byok_") && owner != "" {
 			pType := strings.TrimPrefix(id, "byok_")
-			if isBYOKProviderConfigured(pType) {
+			if pType != ProviderOpenAI && pType != HarnessCodex && isBYOKProviderConfigured(pType) {
 				cfg := DefaultAIProviderStore().GetConfig(pType)
 				now := time.Now().UTC()
 				return &ProviderAccount{
@@ -743,6 +743,14 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 			a.VerifiedAt = &now
 			a.Message = "Usage cooldown ended. Ready."
 		}
+	} else if a.Provider == HarnessCodex || a.Provider == ProviderOpenAI {
+		key, _, err := a.CodexAPIConnection()
+		a.CredentialsPresent = err == nil && key != ""
+		if !a.CredentialsPresent {
+			a.State = "login_required"
+			a.Message = "Enter an API key for this Codex brain."
+			a.VerifiedAt = nil
+		}
 	} else {
 		// Non-Google / BYOK providers (OpenAI, Claude, DeepSeek, Groq, Ollama, etc.)
 		// A brain's own credential counts first: the per-provider store can only
@@ -798,7 +806,7 @@ func ListProviderAccounts(owner string) ([]*ProviderAccount, error) {
 	// offered as one. Their key stays in the provider store and is used as the
 	// endpoint behind a harness brain.
 	if owner != "" {
-		for _, pType := range []string{ProviderOpenAI, ProviderAnthropic, "google", ProviderGrok, ProviderOpenCode, ProviderCommandCode} {
+		for _, pType := range []string{ProviderAnthropic, "google", ProviderGrok, ProviderOpenCode, ProviderCommandCode} {
 			byokID := "byok_" + pType
 			if seenIDs[byokID] {
 				continue
@@ -1044,6 +1052,9 @@ func verifyBYOKAccount(ctx context.Context, a *ProviderAccount, owner string) (*
 		// Unreachable or unknown: not proof of a bad key, so keep it out of the pool
 		// without asking the owner to re-enter anything.
 		a.State = "unknown"
+		if a.Provider == HarnessCodex || a.Provider == ProviderOpenAI {
+			a.State = "unavailable"
+		}
 		a.VerifiedAt = nil
 		a.Message = probe.Message
 		if a.Message == "" {
@@ -1058,7 +1069,8 @@ func verifyBYOKAccount(ctx context.Context, a *ProviderAccount, owner string) (*
 		return nil, readErr
 	}
 	// A probe must not overwrite a concurrent preference edit or a newer cooldown.
-	if current.LastCheckedAt != nil && current.LastCheckedAt.After(now) {
+	if current.EncryptedAPIKey != a.EncryptedAPIKey || current.BaseURL != a.BaseURL || current.ModelID != a.ModelID ||
+		(current.LastCheckedAt != nil && current.LastCheckedAt.After(now)) {
 		accountProfileMu.Unlock()
 		return current, nil
 	}

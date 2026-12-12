@@ -9,10 +9,6 @@ import (
 	"strings"
 )
 
-const (
-	codexCatalogFileName = "codex-model-catalog.json"
-)
-
 // ClaudeCustomAPIKeyMask returns the last 20 characters of the key used by Claude Code
 // to recognize pre-approved custom API keys in .claude.json.
 func ClaudeCustomAPIKeyMask(apiKey string) string {
@@ -101,8 +97,7 @@ func mergeJSONFile(path string, fields map[string]any) error {
 	return os.WriteFile(path, data, 0600)
 }
 
-// EnsureCodexCustomConfig materializes ~/.codex/config.toml and codex-model-catalog.json
-// pointing Codex CLI to a custom API provider endpoint.
+// EnsureCodexCustomConfig points Codex CLI to a Responses API endpoint.
 func EnsureCodexCustomConfig(homeDir, apiKey, baseURL, model string, contextWindow int) error {
 	homeDir = strings.TrimSpace(homeDir)
 	if homeDir == "" {
@@ -113,8 +108,9 @@ func EnsureCodexCustomConfig(homeDir, apiKey, baseURL, model string, contextWind
 		return err
 	}
 
-	if model == "" {
-		model = "gpt-4o"
+	modelSetting := ""
+	if len(CodexModelArgs(model)) > 0 {
+		modelSetting = "model = " + strconv.Quote(strings.TrimSpace(model)) + "\n"
 	}
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
@@ -123,36 +119,17 @@ func EnsureCodexCustomConfig(homeDir, apiKey, baseURL, model string, contextWind
 		contextWindow = 128000
 	}
 
-	// Write model catalog JSON
-	catalogPath := filepath.Join(codexDir, codexCatalogFileName)
-	catalogEntry := map[string]any{
-		"models": []map[string]any{
-			{
-				"id":                     model,
-				"name":                   model,
-				"context_window":         contextWindow,
-				"max_output_tokens":      4096,
-				"supports_vision":        true,
-				"supports_function_call": true,
-			},
-		},
-	}
-	if data, err := json.MarshalIndent(catalogEntry, "", "  "); err == nil {
-		_ = os.WriteFile(catalogPath, data, 0644)
-	}
-
 	configPath := filepath.Join(codexDir, "config.toml")
-	tomlContent := fmt.Sprintf(`model = %s
-model_provider = "custom_api"
+	tomlContent := fmt.Sprintf(`%smodel_provider = "custom_api"
 model_context_window = %d
-model_catalog_json = "./%s"
 
 [model_providers.custom_api]
 name = "Custom API"
 base_url = %s
 env_key = "CUSTOM_API_KEY"
+requires_openai_auth = false
 wire_api = "responses"
-`, strconv.Quote(model), contextWindow, codexCatalogFileName, strconv.Quote(baseURL))
+`, modelSetting, contextWindow, strconv.Quote(baseURL))
 
 	return os.WriteFile(configPath, []byte(tomlContent), 0644)
 }

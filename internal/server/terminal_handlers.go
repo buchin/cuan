@@ -865,7 +865,20 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 				// written into the profile it runs as. Without this the CLI starts
 				// with no provider and asks the user to connect one, so a brain
 				// would be "connected" in Cuan but unusable in its own terminal.
-				if customEnv, ok := s.prepareBrainHarnessConfig(brain, home, selectedModel); ok {
+				if db.NormalizeHarness(brain.Provider, "") == agent.HarnessCodex {
+					key, endpoint, err := brain.CodexAPIConnection()
+					if err == nil && key != "" {
+						err = agent.EnsureCodexCustomConfig(home, key, endpoint, selectedModel, 128000)
+						env = append(env, agent.HarnessCustomEnv(agent.HarnessCodex, key, endpoint, selectedModel, home, 128000)...)
+					}
+					if err != nil {
+						if release != nil {
+							release()
+						}
+						respondJSONError(w, http.StatusServiceUnavailable, "Could not prepare the selected Codex account.")
+						return
+					}
+				} else if customEnv, ok := s.prepareBrainHarnessConfig(brain, home, selectedModel); ok {
 					env = append(env, customEnv...)
 				}
 			}
@@ -1398,7 +1411,7 @@ func (s *Server) projectTerminalMCPEnv(ctx context.Context, ownerID, home string
 			out = append(out, "CUAN_AUTH_TOKEN="+token)
 		}
 	}
-	if strings.TrimSpace(home) != "" {
+	if strings.TrimSpace(home) != "" && db.NormalizeHarness(harness, "") != agent.HarnessCodex {
 		cuanBin := agent.ResolveCuanMCPBinary()
 		_ = agent.EnsureHarnessMCPConfig(harness, home, cuanBin, []string{"mcp"}, mcpEnv)
 	}

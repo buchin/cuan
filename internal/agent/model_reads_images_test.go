@@ -46,6 +46,8 @@ func TestKnownProvidersKeepTheirVisionBehaviour(t *testing.T) {
 		{"agy", "gpt-oss-120b", false},
 		{"commandcode", "claude-sonnet-5-5", true},
 		{"claude", "claude-opus-4", true},
+		{"codex", "gpt-5", true},
+		{"codex", "unknown-text-model", false},
 	}
 	for _, c := range cases {
 		if got := ModelReadsImages(c.provider, c.model); got != c.want {
