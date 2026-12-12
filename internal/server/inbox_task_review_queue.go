@@ -43,6 +43,23 @@ func advanceReviewKeyForRelease(key, baseKey string, detail *task.TaskDetailResp
 	return baseKey + ":release:" + release + ":" + inboxReviewEvidenceDigest(detail), true
 }
 
+// launchBlocksReview reports whether a pending launch means the runner is
+// already driving this task, making a review redundant. A queued/claimed
+// launch on a BLOCKED task is stranded, not driving: ClaimLaunch excludes
+// blocked tasks from candidacy, so such a launch can never start while the
+// task stays blocked. Letting it block review deadlocks recovery forever —
+// the launch waits for the task to unblock, the review waits for the launch
+// (observed in production: a routine audit task parked blocked across
+// releases, its queued launch unclaimable, every sweep failing instantly).
+// ClaimLaunch reconciles the stranded launch itself; here it simply must
+// not veto the review.
+func launchBlocksReview(detail *task.TaskDetailResponse) bool {
+	if detail == nil || detail.Launch == nil || detail.Status == task.TaskStatusBlocked {
+		return false
+	}
+	return detail.Launch.State == "queued" || detail.Launch.State == "claimed"
+}
+
 func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *task.TaskDetailResponse, release string) bool {
 	gate := "eligibility"
 	defer func() {
@@ -52,7 +69,7 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 	}()
 	// Accepted work is final until a fresh user instruction reopens it. A late
 	// review or repaired provider must never reject an already accepted result.
-	if detail == nil || detail.LatestAttempt == nil || detail.Status == task.TaskStatusDone || detail.Status == "cancelled" || detail.Status == "canceled" || detail.Status == task.TaskStatusQueued || detail.LatestAttempt.Status == task.AttemptStatusRunning || detail.LatestAttempt.Status == task.AttemptStatusQueued || (detail.Launch != nil && (detail.Launch.State == "queued" || detail.Launch.State == "claimed")) {
+	if detail == nil || detail.LatestAttempt == nil || detail.Status == task.TaskStatusDone || detail.Status == "cancelled" || detail.Status == "canceled" || detail.Status == task.TaskStatusQueued || detail.LatestAttempt.Status == task.AttemptStatusRunning || detail.LatestAttempt.Status == task.AttemptStatusQueued || launchBlocksReview(detail) {
 		return false
 	}
 

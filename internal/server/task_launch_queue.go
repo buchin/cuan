@@ -489,6 +489,18 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 			}
 		}
 	}
+	// Lane-busy is not provider capacity: ClaimLaunch already refuses to
+	// hand out a launch while its project lane is occupied, so the
+	// availability timestamp is not the guard — lane state is. Parking a
+	// lane-busy launch for the generic 30s anti-spin delay only postpones
+	// the automatic start after the lane frees (observed: idle evaluation
+	// kicked the drain, found the launch still cooling down, and queued
+	// work waited out the full delay). Capacity refusals keep their
+	// pool-timed waits above; the drain loop bounds any claim/execute
+	// race to a few cycles.
+	if state == "queued" && (strings.Contains(reason, "Another task is actively running") || strings.Contains(reason, "waiting for the active project task") || strings.Contains(reason, "waiting for its project lane")) {
+		nextAvailable = time.Now().UTC()
+	}
 	if e := s.taskSvc.FinishLaunch(save, job.ID, job.LeaseToken, state, nextAvailable, reason); e != nil {
 		return "The launch status is being reconciled. I have not started a replacement." + link
 	}

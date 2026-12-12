@@ -82,6 +82,14 @@ func (s *DBStore) ClaimLaunch(ctx context.Context, now time.Time, token string, 
 	if _, e := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped',safe_error='Task is in terminal status.',lease_token='',lease_until=NULL,updated_at=$1 WHERE state IN ('queued','claimed','started') AND ($2 = '' OR id != $2) AND task_id IN (SELECT id FROM tasks WHERE status IN ('done','cancelled','failed'))`, now, id); e != nil {
 		return nil, e
 	}
+	// Reconcile launches stranded on blocked tasks. ClaimLaunch excludes
+	// blocked tasks from candidacy, so a queued/claimed launch there can
+	// never start; left alone it also vetoes recovery review forever. The
+	// one-minute grace protects the creation window in which launch
+	// creators save the launch before flipping the task to queued.
+	if _, e := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped',safe_error='Launch stranded on a blocked task; recovery review supersedes it.',lease_token='',lease_until=NULL,updated_at=$1 WHERE state IN ('queued','claimed') AND ($2 = '' OR id != $2) AND created_at < $1::timestamptz - INTERVAL '1 minute' AND task_id IN (SELECT id FROM tasks WHERE status='blocked') AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.id = task_launches.attempt_id AND a.task_id = task_launches.task_id AND a.status IN ('queued','running'))`, now, id); e != nil {
+		return nil, e
+	}
 	// Reconcile zombie started launches without any active running attempt.
 	zombieCutoff := now.Add(-2 * time.Minute)
 	if _, e := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped',safe_error='No active runner process detected.',lease_token='',lease_until=NULL,updated_at=$1 WHERE state = 'started' AND updated_at < $2 AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.id = task_launches.attempt_id AND a.task_id = task_launches.task_id AND a.status IN ('queued','running'))`, now, zombieCutoff); e != nil {

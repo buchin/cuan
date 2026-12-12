@@ -920,3 +920,32 @@ func TestManagedAnswerHandoffRecoveryCandidate(t *testing.T) {
 		t.Fatal("runner-verified code changes must not enter answer saved-evidence recovery")
 	}
 }
+
+// A queued/claimed launch blocks review only while the runner can actually
+// claim it. ClaimLaunch excludes blocked tasks, so on a blocked task the
+// launch is stranded and must not veto the recovery review — that circular
+// wait parked a production task blocked across releases.
+func TestLaunchBlocksReview(t *testing.T) {
+	detail := func(status string, state string) *task.TaskDetailResponse {
+		d := &task.TaskDetailResponse{Task: task.Task{ID: "t", Status: status}}
+		if state != "" {
+			d.Launch = &task.LaunchInfo{State: state}
+		}
+		return d
+	}
+	if launchBlocksReview(detail(task.TaskStatusBlocked, "queued")) {
+		t.Fatal("queued launch on blocked task is stranded and must not block review")
+	}
+	if launchBlocksReview(detail(task.TaskStatusBlocked, "claimed")) {
+		t.Fatal("claimed launch on blocked task is stranded and must not block review")
+	}
+	if !launchBlocksReview(detail(task.TaskStatusReview, "queued")) {
+		t.Fatal("queued launch on a review task means the runner is driving it")
+	}
+	if !launchBlocksReview(detail(task.TaskStatusDoing, "claimed")) {
+		t.Fatal("claimed launch on a doing task means the runner is driving it")
+	}
+	if launchBlocksReview(detail(task.TaskStatusReview, "")) || launchBlocksReview(detail(task.TaskStatusBlocked, "started")) || launchBlocksReview(nil) {
+		t.Fatal("absent or non-pending launches must not block review")
+	}
+}

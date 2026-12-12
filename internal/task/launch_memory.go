@@ -64,6 +64,21 @@ func (m *MemoryStore) ClaimLaunch(_ context.Context, now time.Time, token string
 			j.LeaseUntil = nil
 			continue
 		}
+		// Stranded on a blocked task (parity with DBStore): the candidate
+		// scan must not claim it and review must not wait on it. Grace
+		// period protects creators that flip the task to queued right
+		// after saving the launch.
+		if t := m.tasks[j.TaskID]; t != nil && t.Status == TaskStatusBlocked && (j.State == "queued" || j.State == "claimed") && j.CreatedAt.Before(now.Add(-time.Minute)) && !(len(wanted) > 0 && wanted[0] == j.ID) {
+			bound := m.attempts[attemptRequestID(j.TaskID, j.RequestID)]
+			if bound == nil || (bound.Status != AttemptStatusQueued && bound.Status != AttemptStatusRunning) {
+				j.State = "stopped"
+				j.SafeError = "Launch stranded on a blocked task; recovery review supersedes it."
+				j.UpdatedAt = now
+				j.LeaseToken = ""
+				j.LeaseUntil = nil
+				continue
+			}
+		}
 		if t := m.tasks[j.TaskID]; t != nil && (t.Status == TaskStatusDone || t.Status == "cancelled" || t.Status == "failed") {
 			if j.State == "queued" || j.State == "claimed" || j.State == "started" {
 				if len(wanted) == 0 {
