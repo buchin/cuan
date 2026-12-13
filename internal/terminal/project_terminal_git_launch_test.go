@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -23,7 +24,7 @@ func TestProjectTerminalGitLaunchApproved(t *testing.T) {
 	}{
 		{
 			name: "approvals granted",
-			args: approved,
+			args: append(approved, "-c", "developer_instructions="+strconv.Quote(projectTerminalGitInstructions)),
 			want: true,
 		},
 		{name: "push-only launch", args: []string{projectTerminalGitApprovalArg("push_project_branch")}},

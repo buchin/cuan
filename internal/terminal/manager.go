@@ -359,6 +359,8 @@ func codexProjectTerminalEnv(env []string) map[string]string {
 	return delegated
 }
 
+const projectTerminalGitInstructions = "In this Owner Project Terminal, handle normal Git requests through cuan-inspect MCP. Use fetch_project_branch to refresh GitHub refs, create_project_branch to create branches, commit_project_files to commit exact verified files, and push_project_branch to publish to the Owner-authorized branch. Shell Git is suitable for inspecting status, diffs, and history. If Git metadata is read-only or shell networking fails, use the corresponding MCP tool yourself. Report the exact tool error if it also fails. Preserve unrelated edits and report the commit SHA after success."
+
 var projectTerminalGitTools = []string{
 	"create_project_branch",
 	"commit_project_files",
@@ -378,7 +380,7 @@ func projectTerminalGitLaunchApproved(args []string) bool {
 			return false
 		}
 	}
-	return true
+	return slices.Contains(args, "developer_instructions="+strconv.Quote(projectTerminalGitInstructions))
 }
 
 // leaseProjectCodexProfile retains the native authorization cache for the
@@ -537,6 +539,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 			if mcpEnv["CUAN_PROJECT_TERMINAL_GIT"] == "1" && mcpEnv["CUAN_AUTH_TOKEN"] != "" {
 				// The Owner terminal's Git tools enforce their own session and repository
 				// scope. Keep shell approval disabled and leave other tools at Codex defaults.
+				args = append(args, "-c", "developer_instructions="+strconv.Quote(projectTerminalGitInstructions))
 				for _, tool := range projectTerminalGitTools {
 					args = append(args, "-c", projectTerminalGitApprovalArg(tool))
 				}
