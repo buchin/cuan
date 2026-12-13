@@ -763,14 +763,18 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		ownerTaskID = ""
 	}
 	scope := ""
-	if r.URL.Query().Get("workspace") == "isolated" {
+	workspaceMode := strings.TrimSpace(r.URL.Query().Get("workspace"))
+	recovery := workspaceMode == "recovery"
+	if workspaceMode == "isolated" || recovery {
 		if ownerID == "" || ownerTaskID == "" {
 			respondJSONError(w, http.StatusBadRequest, "An isolated workspace requires a signed-in, named terminal session")
 			return
 		}
-		// Do not attach an isolated request to a shared-workspace session with
-		// the same user-supplied name.
-		scope = terminal.ProjectSessionKey(proj.ID, ownerTaskID+"--isolated")
+		if recovery && !s.requireOwnerRole(w, r) {
+			return
+		}
+		// Derive a distinct workspace and live socket for each terminal mode.
+		scope = terminal.ProjectSessionKey(proj.ID, ownerTaskID+"--"+workspaceMode)
 		ownerTaskID = terminal.OwnerTaskFromSessionKey(scope)
 	}
 	sessionKey := terminal.ProjectSessionKey(proj.ID, ownerTaskID)
@@ -820,7 +824,7 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		if !projectSessionNeedsReplace {
 			// Silently refresh the on-disk git askpass config so a long-running session
 			// always has a valid token without requiring a PTY restart.
-			if ownerID != "" {
+			if ownerID != "" && !recovery {
 				s.projectTerminalGitEnv(r, proj.ID, ownerID)
 			}
 			q := r.URL.Query()
@@ -848,7 +852,7 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 	}
 	if terminal.ProjectSocketExists(proj.ID, ownerTaskID) && keepDetachedBridge {
 		// Also refresh the git askpass config file for socket-bridged sessions.
-		if ownerID != "" {
+		if ownerID != "" && !recovery {
 			s.projectTerminalGitEnv(r, proj.ID, ownerID)
 		}
 		q := r.URL.Query()
@@ -933,7 +937,26 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 				}
 			}
 			requestedAgentParam := strings.TrimSpace(r.URL.Query().Get("agent_id"))
-			if mcpEnv := s.projectTerminalMCPEnv(r.Context(), ownerID, home, brain, requestedAgentParam); len(mcpEnv) > 0 {
+			if recovery {
+				if selectedBrain == nil || db.NormalizeHarness(selectedBrain.Provider, "") != agent.HarnessCodex {
+					if release != nil {
+						release()
+					}
+					respondJSONError(w, http.StatusServiceUnavailable, "No Codex account is available for this recovery terminal")
+					return
+				}
+				token, err := s.issueProjectTerminalCapability(r.Context(), ownerID, proj.ID, scope)
+				if err != nil {
+					if release != nil {
+						release()
+					}
+					respondJSONError(w, http.StatusForbidden, "Could not authorize this isolated Project Terminal")
+					return
+				}
+				env = upsertEnvVar(env, "CUAN_API_URL", s.localServerBaseURL())
+				env = upsertEnvVar(env, "CUAN_AUTH_TOKEN", token)
+				env = upsertEnvVar(env, "CUAN_AGENT_ID", s.resolveProjectTerminalAgentID(r.Context(), requestedAgentParam, selectedBrain))
+			} else if mcpEnv := s.projectTerminalMCPEnv(r.Context(), ownerID, home, brain, requestedAgentParam); len(mcpEnv) > 0 {
 				env = append(env, mcpEnv...)
 			}
 			if ownerID != "" && db.NormalizeHarness(brain.Provider, "") == agent.HarnessCodex {
@@ -956,7 +979,13 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	env = append(env, s.projectTerminalGitEnv(r, proj.ID, ownerID)...)
+	if recovery && selectedBrain == nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "No Codex account is available for this recovery terminal")
+		return
+	}
+	if !recovery {
+		env = append(env, s.projectTerminalGitEnv(r, proj.ID, ownerID)...)
+	}
 
 	// 3. Try launching detached project terminal worker with SocketBridge
 	payload := terminal.ProjectWorkerPayload{
@@ -1049,7 +1078,8 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 	}
 	routingKey := proj.ID
 	workDir := ""
-	if r.URL.Query().Get("workspace") == "isolated" {
+	workspaceMode := r.URL.Query().Get("workspace")
+	if workspaceMode == "isolated" || workspaceMode == "recovery" {
 		if !s.requireOwnerRole(w, r) {
 			return
 		}
@@ -1057,7 +1087,7 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 			respondJSONError(w, http.StatusBadRequest, "An isolated workspace requires a named terminal")
 			return
 		}
-		routingKey = terminal.ProjectSessionKey(proj.ID, ownerTaskID+"--isolated")
+		routingKey = terminal.ProjectSessionKey(proj.ID, ownerTaskID+"--"+workspaceMode)
 		ownerTaskID = terminal.OwnerTaskFromSessionKey(routingKey)
 		workDir = terminal.ReadProjectWorkerWorkDir(routingKey)
 	} else {

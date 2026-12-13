@@ -1143,7 +1143,11 @@ func (c *CuanClient) projectTerminalStatus(ctx context.Context, projectID string
 		query.Set("verify_mcp", "1")
 	}
 	if len(scope) != 0 && scope[0] != "" {
-		query.Set("workspace", "isolated")
+		mode := "isolated"
+		if len(scope) > 1 && scope[1] == "recovery" {
+			mode = "recovery"
+		}
+		query.Set("workspace", mode)
 		query.Set("task_id", scope[0])
 	}
 	if encoded := query.Encode(); encoded != "" {

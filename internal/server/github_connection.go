@@ -31,6 +31,10 @@ func (s *Server) handleGitHubConnection(w http.ResponseWriter, r *http.Request) 
 		respondJSONError(w, 503, "GitHub connection storage is unavailable.")
 		return
 	}
+	if r.Method == http.MethodGet {
+		s.writeGitHubConnectionStatus(w, owner)
+		return
+	}
 	if r.Method == http.MethodDelete || r.Method == http.MethodPut {
 		s.cancelGitHubDeviceOwner(owner)
 	}
@@ -64,19 +68,30 @@ func (s *Server) handleGitHubConnection(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		respondJSON(w, 200, map[string]any{"connected": false})
-	default:
-		account, _, scopes, err := git.LoadConnectionWithScopes(path, s.cfg.AuthSecret)
-		if os.IsNotExist(err) {
-			respondJSON(w, 200, map[string]any{"connected": false})
-			return
-		}
-		if err != nil {
-			respondJSONError(w, 503, "Saved GitHub access is unavailable. Reconnect GitHub.")
-			return
-		}
-		respondJSON(w, 200, map[string]any{"connected": true, "account": account, "issue_scope": git.IssueScopeStatus(scopes)})
 	}
 }
+
+func (s *Server) writeGitHubConnectionStatus(w http.ResponseWriter, owner string) {
+	w.Header().Set("Cache-Control", "no-store")
+	path, err := githubConnectionPath(owner)
+	if err != nil {
+		respondJSONError(w, 503, "GitHub connection storage is unavailable.")
+		return
+	}
+	githubConnectionMu.Lock()
+	defer githubConnectionMu.Unlock()
+	account, _, scopes, err := git.LoadConnectionWithScopes(path, s.cfg.AuthSecret)
+	if os.IsNotExist(err) {
+		respondJSON(w, 200, map[string]any{"connected": false})
+		return
+	}
+	if err != nil {
+		respondJSONError(w, 503, "Saved GitHub access is unavailable. Reconnect GitHub.")
+		return
+	}
+	respondJSON(w, 200, map[string]any{"connected": true, "account": account, "issue_scope": git.IssueScopeStatus(scopes)})
+}
+
 func (s *Server) handleGitHubRepositories(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)
 	if owner == "" {

@@ -32,6 +32,7 @@ func runProjectTerminalCheckCLI(args []string, in io.Reader, out, errOut io.Writ
 	flags := flag.NewFlagSet("project terminal-check", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	expected := flags.String("expect-output", "", "Optional text to verify in the terminal without printing its output")
+	recovery := flags.String("recovery", "", "Open a named Codex recovery workspace with project-scoped credentials")
 	isolated := flags.String("isolated", "", "Open or reconnect to a separate named Project Terminal worktree")
 	promptStdin := flags.Bool("prompt-stdin", false, "Submit one prompt to an active isolated Codex terminal")
 	checkMCP := flags.Bool("codex-mcp", false, "Verify Codex can discover Cuan tools and read the project")
@@ -45,11 +46,19 @@ func runProjectTerminalCheckCLI(args []string, in io.Reader, out, errOut io.Writ
 		fmt.Fprintln(errOut, "Provide at most one expected text value of up to 256 bytes.")
 		return 2
 	}
-	if *isolated != "" && (!terminalVerificationName.MatchString(*isolated) || strings.Contains(*isolated, "--")) {
+	if *isolated != "" && *recovery != "" {
+		fmt.Fprintln(errOut, "Choose one terminal workspace mode.")
+		return 2
+	}
+	name, mode := *isolated, "isolated"
+	if *recovery != "" {
+		name, mode = *recovery, "recovery"
+	}
+	if name != "" && (!terminalVerificationName.MatchString(name) || strings.Contains(name, "--")) {
 		fmt.Fprintln(errOut, "Use a terminal name with up to 48 letters, digits, underscores or single dashes.")
 		return 2
 	}
-	options := projectTerminalCheckOptions{Name: *isolated, Expected: *expected, VerifyMCP: *checkMCP}
+	options := projectTerminalCheckOptions{Name: name, WorkspaceMode: mode, Expected: *expected, VerifyMCP: *checkMCP}
 	timeout := 50 * time.Second
 	if *promptStdin {
 		raw, err := io.ReadAll(io.LimitReader(in, 4097))
@@ -88,8 +97,8 @@ type projectTerminalCheckReport struct {
 }
 
 type projectTerminalCheckOptions struct {
-	Name, Expected, Prompt string
-	VerifyMCP              bool
+	Name, Expected, Prompt, WorkspaceMode string
+	VerifyMCP                             bool
 }
 
 func (c *CuanClient) checkProjectTerminal(ctx context.Context, projectID, expected string, checkMCP bool) (projectTerminalCheckReport, error) {
@@ -108,7 +117,11 @@ func (c *CuanClient) checkProjectTerminalWithOptions(ctx context.Context, projec
 	if options.Name != "" {
 		scope = terminal.ProjectSessionKey(projectID, options.Name)
 	}
-	before, err := c.projectTerminalStatus(ctx, projectID, false, scope)
+	mode := options.WorkspaceMode
+	if mode == "" {
+		mode = "isolated"
+	}
+	before, err := c.projectTerminalStatus(ctx, projectID, false, scope, mode)
 	if err != nil {
 		return report, err
 	}
@@ -128,7 +141,7 @@ func (c *CuanClient) checkProjectTerminalWithOptions(ctx context.Context, projec
 	}
 	if scope != "" {
 		query := endpoint.Query()
-		query.Set("workspace", "isolated")
+		query.Set("workspace", mode)
 		query.Set("task_id", scope)
 		endpoint.RawQuery = query.Encode()
 	}
@@ -161,7 +174,7 @@ func (c *CuanClient) checkProjectTerminalWithOptions(ctx context.Context, projec
 	if attached != report.SessionID {
 		return report, errors.New("Project Terminal returned a different session on reconnect.")
 	}
-	after, err := c.projectTerminalStatus(ctx, projectID, options.VerifyMCP, scope)
+	after, err := c.projectTerminalStatus(ctx, projectID, options.VerifyMCP, scope, mode)
 	if err != nil {
 		return report, err
 	}

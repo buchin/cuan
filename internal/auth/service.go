@@ -384,6 +384,15 @@ func (s *Service) ValidateToken(ctx context.Context, rawToken string) (*Owner, e
 	return owner, nil
 }
 
+// ActiveOwnerByID verifies the current owner behind an independently authenticated capability.
+func (s *Service) ActiveOwnerByID(ctx context.Context, ownerID string) (*Owner, error) {
+	owner, err := s.store.GetOwnerByID(ctx, ownerID)
+	if err != nil || owner == nil || !owner.IsActive || !strings.EqualFold(owner.Role, RoleOwner) {
+		return nil, ErrUnauthorized
+	}
+	return owner, nil
+}
+
 // IssueEphemeralSession creates a short-lived session token scoped to an existing active user.
 func (s *Service) IssueEphemeralSession(ctx context.Context, ownerID string, ttl time.Duration) (string, error) {
 	ownerID = strings.TrimSpace(ownerID)

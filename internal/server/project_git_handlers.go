@@ -395,10 +395,23 @@ func (s *Server) handlePushProjectRepo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if body.TerminalCommit != "" {
-		branch, commit, err = s.projectSvc.PushProjectTerminalBranch(r.Context(), id, body.Branch, body.TerminalCommit, body.TerminalScope, body.AllowDefault)
-	} else {
-		branch, commit, err = s.projectSvc.PushProjectBranch(r.Context(), id, body.Branch, body.AllowDefault)
+		s.publishProjectTerminalCommit(w, r, id, body.Branch, body.TerminalCommit, body.TerminalScope, body.AllowDefault)
+		return
 	}
+	branch, commit, err = s.projectSvc.PushProjectBranch(r.Context(), id, body.Branch, body.AllowDefault)
+	s.respondProjectPush(w, id, branch, commit, err)
+}
+
+func (s *Server) publishProjectTerminalCommit(w http.ResponseWriter, r *http.Request, id, branch, commit, scope string, allowDefault bool) {
+	if s.projectSvc == nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "project service unavailable")
+		return
+	}
+	branch, commit, err := s.projectSvc.PushProjectTerminalBranch(r.Context(), id, branch, commit, scope, allowDefault)
+	s.respondProjectPush(w, id, branch, commit, err)
+}
+
+func (s *Server) respondProjectPush(w http.ResponseWriter, id, branch, commit string, err error) {
 	if err != nil {
 		switch {
 		case errors.Is(err, project.ErrProjectNotFound):
