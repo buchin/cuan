@@ -40,12 +40,45 @@ func TestProjectTerminalUsesAutomaticallyAssignedCodexProfile(t *testing.T) {
 			t.Fatalf("authorized project tool %s would prompt in a non-prompting session", tool)
 		}
 	}
+	if !slices.Contains(args, projectTerminalMCPApproveAllArg) {
+		t.Fatalf("non-Git cuan-inspect tools would prompt in a non-prompting session: %v", args)
+	}
+	if !slices.Contains(args, projectTerminalNetworkAccessArg) {
+		t.Fatalf("sandbox network stayed disabled for the Owner terminal: %v", args)
+	}
 	delegated := codexProjectTerminalEnv(env)
 	if delegated["OPENAI_API_KEY"] != "fixture-key" || delegated["CUAN_AUTH_TOKEN"] != "fixture-mcp-token" {
 		t.Fatal("project credentials would be filtered by the PTY")
 	}
 	if _, err := os.Stat(filepath.Join(agent.CodexHome(home), "config.toml")); !os.IsNotExist(err) {
 		t.Fatalf("launch must not persist the MCP token: %v", err)
+	}
+}
+
+// Without the server-granted Git flag the terminal must stay in the locked
+// down launch: no terminal-wide MCP approvals and no sandbox network.
+func TestCodexProjectTerminalWithoutGitFlagStaysLockedDown(t *testing.T) {
+	bin := t.TempDir()
+	writeFakeCLI(t, bin, "codex")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	home := t.TempDir()
+	_, args, _ := ResolveProjectTerminalExecutable(t.TempDir(), "", []string{
+		"CUAN_AGENT_HARNESS=codex",
+		"HOME=" + home,
+		"OPENAI_API_KEY=fixture-key",
+		"CUAN_AUTH_TOKEN=fixture-mcp-token",
+		"CUAN_PROJECT_TERMINAL_ID=fixture-project",
+		"CUAN_PROJECT_TERMINAL_GIT=0",
+	})
+	if slices.Contains(args, projectTerminalMCPApproveAllArg) {
+		t.Fatalf("terminal-wide MCP approvals leaked into a locked-down launch: %v", args)
+	}
+	if slices.Contains(args, projectTerminalNetworkAccessArg) {
+		t.Fatalf("sandbox network opened in a locked-down launch: %v", args)
+	}
+	if projectTerminalGitLaunchApproved(args) {
+		t.Fatalf("locked-down launch reads as capability-complete: %v", args)
 	}
 }
 

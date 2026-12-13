@@ -17,6 +17,7 @@ func TestProjectTerminalGitLaunchApproved(t *testing.T) {
 	for _, tool := range projectTerminalGitTools {
 		approved = append(approved, "-c", projectTerminalGitApprovalArg(tool))
 	}
+	gitOnly := append(append([]string{}, approved...), "-c", "developer_instructions="+strconv.Quote(projectTerminalGitInstructions))
 	cases := []struct {
 		name string
 		args []string
@@ -24,8 +25,13 @@ func TestProjectTerminalGitLaunchApproved(t *testing.T) {
 	}{
 		{
 			name: "approvals granted",
-			args: append(approved, "-c", "developer_instructions="+strconv.Quote(projectTerminalGitInstructions)),
+			args: append(gitOnly, "-c", projectTerminalMCPApproveAllArg, "-c", projectTerminalNetworkAccessArg),
 			want: true,
+		},
+		{
+			name: "git approvals without terminal-wide MCP and network capability",
+			args: gitOnly,
+			want: false,
 		},
 		{name: "push-only launch", args: []string{projectTerminalGitApprovalArg("push_project_branch")}},
 		{

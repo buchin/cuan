@@ -360,7 +360,7 @@ func codexProjectTerminalEnv(env []string) map[string]string {
 	return delegated
 }
 
-const projectTerminalGitInstructions = "In this Owner Project Terminal, handle normal Git requests through cuan-inspect MCP. Use fetch_project_branch to refresh GitHub refs, create_project_branch to create branches, commit_project_files to commit exact verified files, and push_project_branch to publish to the Owner-authorized branch. Shell Git is suitable for inspecting status, diffs, and history. If Git metadata is read-only or shell networking fails, use the corresponding MCP tool yourself. Report the exact tool error if it also fails. Preserve unrelated edits and report the commit SHA after success. For UI changes call verify_project_ui with the exact files intended for commit. Open the returned screenshots and inspect required sizes. Rerun verification if those files change. Report actual verifier failures before committing."
+const projectTerminalGitInstructions = "In this Owner Project Terminal, handle normal Git requests through cuan-inspect MCP. Use fetch_project_branch to refresh GitHub refs, create_project_branch to create branches, commit_project_files to commit exact verified files, and push_project_branch to publish to the Owner-authorized branch. Shell Git is suitable for inspecting status, diffs, and history. If Git metadata is read-only or shell networking fails, use the corresponding MCP tool yourself. Report the exact tool error if it also fails. Preserve unrelated edits and report the commit SHA after success. For UI changes call verify_project_ui with the exact files intended for commit. Open the returned screenshots and inspect required sizes. Rerun verification if those files change. Report actual verifier failures before committing. All cuan-inspect MCP tools are pre-approved in this Owner terminal; use them directly for Inbox, project, and task work instead of asking for approval. Network access is available for the Cuan API, package registries, and local test servers."
 
 var projectTerminalGitTools = []string{
 	"create_project_branch",
@@ -375,12 +375,27 @@ func projectTerminalGitApprovalArg(tool string) string {
 	return "mcp_servers.cuan-inspect.tools." + tool + `.approval_mode="approve"`
 }
 
-// Require the full tool set so an older launch is replaced on reconnect.
+// Terminal-wide capability markers for the authenticated Owner session: every
+// cuan-inspect MCP tool pre-approved, and sandbox network access. Without
+// them, approval_policy=never rejects every non-Git MCP tool ("approval not
+// available") and the network-less sandbox blocks the Cuan CLI, package
+// registries, and any test fixture that binds a local port — the terminal
+// can edit files but do almost nothing else.
+const (
+	projectTerminalMCPApproveAllArg = `mcp_servers.cuan-inspect.default_tools_approval_mode="approve"`
+	projectTerminalNetworkAccessArg = "sandbox_workspace_write.network_access=true"
+)
+
+// Require the full tool set plus the terminal-wide markers so an older
+// launch is replaced on reconnect.
 func projectTerminalGitLaunchApproved(args []string) bool {
 	for _, tool := range projectTerminalGitTools {
 		if !slices.Contains(args, projectTerminalGitApprovalArg(tool)) {
 			return false
 		}
+	}
+	if !slices.Contains(args, projectTerminalMCPApproveAllArg) || !slices.Contains(args, projectTerminalNetworkAccessArg) {
+		return false
 	}
 	return slices.Contains(args, "developer_instructions="+strconv.Quote(projectTerminalGitInstructions))
 }
@@ -550,9 +565,17 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 			}
 			args = append(args, agent.CodexMCPArgs(agent.ResolveCuanMCPBinary(), []string{"mcp"}, keys)...)
 			if mcpEnv["CUAN_PROJECT_TERMINAL_GIT"] == "1" && mcpEnv["CUAN_AUTH_TOKEN"] != "" {
-				// The Owner terminal's Git tools enforce their own session and repository
-				// scope. Keep shell approval disabled and leave other tools at Codex defaults.
+				// Authenticated Owner terminal: the MCP server enforces the
+				// session token and project scope server-side, so approvals
+				// are granted terminal-wide instead of leaving other tools at
+				// Codex's prompt default — which approval_policy=never turns
+				// into a hard rejection. The explicit Git tool approvals stay
+				// as the documented, individually-auditable subset. Sandbox
+				// network is opened for the same reason: without it the Cuan
+				// CLI cannot reach the local API and fixtures cannot bind
+				// loopback ports. Filesystem access stays workspace-write.
 				args = append(args, "-c", "developer_instructions="+strconv.Quote(projectTerminalGitInstructions), "-c", "mcp_servers.cuan-inspect.tool_timeout_sec=600")
+				args = append(args, "-c", projectTerminalMCPApproveAllArg, "-c", projectTerminalNetworkAccessArg)
 				for _, tool := range projectTerminalGitTools {
 					args = append(args, "-c", projectTerminalGitApprovalArg(tool))
 				}
