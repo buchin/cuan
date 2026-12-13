@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -30,6 +31,9 @@ type taskOutputRecorder struct {
 	onQuota        func()
 	regionDetected bool
 	onRegion       func()
+	rawBytes       int64
+	savedLines     int
+	droppedLines   int
 }
 
 func newTaskOutputRecorder(s *task.Service, id string) *taskOutputRecorder {
@@ -45,6 +49,7 @@ func newTaskOutputRecorder(s *task.Service, id string) *taskOutputRecorder {
 func (r *taskOutputRecorder) append(chunk []byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.rawBytes += int64(len(chunk))
 	if !r.quotaDetected && !r.regionDetected {
 		r.quotaTail += string(chunk)
 		if len(r.quotaTail) > 8192 {
@@ -95,6 +100,27 @@ func (r *taskOutputRecorder) flush() {
 		r.save([]string{string(r.pending)})
 	}
 	r.pending = nil
+	// A process killed before its first complete line (production attempts
+	// att_08ab6ace / att_8b477c5b died by signal in ~0.4s) used to leave a
+	// completely empty attempt log: the only evidence was a bare exit code.
+	// Record that output existed so "no logs" can never again mean both
+	// "nothing happened" and "something was lost".
+	if r.savedLines == 0 && r.rawBytes > 0 {
+		r.save([]string{fmt.Sprintf("[cuan-terminal] %d bytes of terminal output were not retainable as text (%d line(s) dropped)", r.rawBytes, r.droppedLines)})
+	}
+}
+
+// eventf records one lifecycle line (spawn, replace, exit) in the attempt
+// log immediately, redacted like terminal output. Lifecycle lines are what
+// make a dead-on-arrival attempt diagnosable after the fact.
+func (r *taskOutputRecorder) eventf(format string, args ...any) {
+	if r == nil || r.service == nil || r.attemptID == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	line := agent.MaskSecrets("[cuan-terminal] "+fmt.Sprintf(format, args...), r.secrets)
+	r.save([]string{line})
 }
 func (r *taskOutputRecorder) save(lines []string) {
 	logs := []task.LogRecord{}
@@ -108,6 +134,7 @@ func (r *taskOutputRecorder) save(lines []string) {
 		if cleaned := strings.TrimSpace(task.CleanTerminalStatusLine(line)); cleaned != "" {
 			line = cleaned
 		} else if strings.ContainsAny(line, "\x1b\x07") {
+			r.droppedLines++
 			continue
 		}
 		logs = append(logs, task.LogRecord{AttemptID: r.attemptID, Stream: "stdout", Line: line, LoggedAt: time.Now().UTC()})
@@ -119,6 +146,8 @@ func (r *taskOutputRecorder) save(lines []string) {
 	defer cancel()
 	if err := r.service.AppendAttemptLogs(ctx, r.attemptID, logs, 1000); err != nil {
 		r.failed = true
+	} else {
+		r.savedLines += len(logs)
 	}
 }
 func (r *taskOutputRecorder) failureNote() string {

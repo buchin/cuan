@@ -853,6 +853,23 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 			s.terminalHandler.ServeHTTP(w, r)
 			return
 		}
+		// Leave the reason in the replaced attempt's own log: terminating a
+		// just-spawned process on attach is otherwise indistinguishable from
+		// a crash (production attempts 51/52 died here within ~0.4s by
+		// signal with completely empty logs).
+		if ownerTaskID != "" && s.taskSvc != nil {
+			if hist := s.terminalManager.GetTaskHistory(ownerTaskID); len(hist) > 0 && hist[len(hist)-1].AttemptID != "" {
+				replacedAttemptID := hist[len(hist)-1].AttemptID
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = s.taskSvc.AppendAttemptLogs(ctx, replacedAttemptID, []task.LogRecord{{
+					AttemptID: replacedAttemptID,
+					Stream:    "system",
+					Line:      "[cuan-terminal] session replaced on attach (stale launch: missing Git approvals); previous process terminated, spawning an approved replacement",
+					LoggedAt:  time.Now().UTC(),
+				}}, 1000)
+				cancel()
+			}
+		}
 		s.terminalManager.CloseSession(sessionKey)
 	}
 
@@ -1038,6 +1055,9 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 	// silently shared another task's shell; the worker also stayed behind as an
 	// orphan writing into the checkout, so it is stopped before falling back.
 	_, spawnErr := terminal.SpawnDetachedProjectWorker(payload, runnerBin)
+	if spawnErr != nil {
+		log.Printf("[ProjectTerminal] detached worker spawn failed project=%s ownerTask=%s: %v; falling back to in-process session", proj.ID, ownerTaskID, spawnErr)
+	}
 	isolatedReady := !recovery
 	if recovery {
 		meta, ok := terminal.ReadProjectWorkerMeta(sessionKey)
@@ -2799,6 +2819,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				}()
 				if output != nil {
 					output.flush()
+					output.eventf("exit code=%d status=%s reason=%s durationMs=%d", h.ExitCode, h.Status, h.EndReason, h.DurationMs)
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
@@ -2887,6 +2908,23 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				}
 			}
 		}
+		if isDedicatedTerminalTask && expectedBinary == agent.HarnessCodex && projID != "" {
+			// A dedicated "Terminal ·" task is the Owner's interactive
+			// session. Arm the same project-terminal Git capability the
+			// attach-spawned path grants (ephemeral Owner MCP token,
+			// project scope, Git identity already required above) so the
+			// launch carries the Codex approval block and attach accepts
+			// the session instead of terminating it as stale on arrival.
+			// Applied after project settings so they cannot downgrade it.
+			var dedicatedBrain *agent.ProviderAccount
+			if selectedAccountID != "" {
+				dedicatedBrain, _ = agent.GetProviderAccount(ownerID, selectedAccountID)
+			}
+			runCfg.Env = append(runCfg.Env, s.projectTerminalMCPEnv(r.Context(), ownerID, profileHome, dedicatedBrain, agentID)...)
+			runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_GIT", "1")
+			runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_ID", projID)
+			runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_SCOPE", "")
+		}
 		if attempt != nil && routeNote != "" {
 			if err := s.taskSvc.Store().CreateActivity(r.Context(), &task.TaskActivity{ID: "provider-route:" + attempt.ID, TaskID: taskID, AttemptID: &attempt.ID, ActivityType: "provider_route", Author: "runner", Message: routeNote, CreatedAt: time.Now().UTC()}); err != nil {
 				_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Provider route could not be recorded. Execution did not start."})
@@ -2935,6 +2973,9 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		<-launchSettled
 
 		if !quotaHit.Load() {
+			if output != nil {
+				output.eventf("spawned harness=%s model=%s session=%s pid=%d dedicated=%t gitLaunch=%t", expectedBinary, selectedModel, sess.ID(), sess.PTY().PID(), isDedicatedTerminalTask, sess.LaunchGitEnabled())
+			}
 			if sourceRoom != "" {
 				s.publishInbox(sourceRoom)
 			}

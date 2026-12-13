@@ -374,6 +374,26 @@ const (
 	projectTerminalNetworkAccessArg = "sandbox_workspace_write.network_access=true"
 )
 
+// projectTerminalCodexApprovalArgs is the single approval block every
+// Owner-authenticated Codex terminal launch must carry: developer guidance,
+// terminal-wide MCP pre-approval, sandbox network access, and the auditable
+// per-tool Git approvals. The project-terminal worker and an explicitly
+// launched dedicated terminal both use it; when only one path carried it,
+// attach treated the other path's fresh session as stale and terminated it
+// within a fraction of a second of every launch.
+func projectTerminalCodexApprovalArgs() []string {
+	args := []string{
+		"-c", "developer_instructions=" + strconv.Quote(projectTerminalGitInstructions),
+		"-c", "mcp_servers.cuan-inspect.tool_timeout_sec=600",
+		"-c", projectTerminalMCPApproveAllArg,
+		"-c", projectTerminalNetworkAccessArg,
+	}
+	for _, tool := range projectTerminalGitTools {
+		args = append(args, "-c", projectTerminalGitApprovalArg(tool))
+	}
+	return args
+}
+
 // Require the full tool set plus the terminal-wide markers so an older
 // launch is replaced on reconnect.
 func projectTerminalGitLaunchApproved(args []string) bool {
@@ -562,11 +582,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 				// network is opened for the same reason: without it the Cuan
 				// CLI cannot reach the local API and fixtures cannot bind
 				// loopback ports. Filesystem access stays workspace-write.
-				args = append(args, "-c", "developer_instructions="+strconv.Quote(projectTerminalGitInstructions), "-c", "mcp_servers.cuan-inspect.tool_timeout_sec=600")
-				args = append(args, "-c", projectTerminalMCPApproveAllArg, "-c", projectTerminalNetworkAccessArg)
-				for _, tool := range projectTerminalGitTools {
-					args = append(args, "-c", projectTerminalGitApprovalArg(tool))
-				}
+				args = append(args, projectTerminalCodexApprovalArgs()...)
 			}
 		}
 		filtered = projectTerminalBrowserEnvironment(filtered, browserruntime.InstalledEnvironment())
@@ -1209,6 +1225,15 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 		ptyArgs = append(ptyArgs, agent.CodexModelArgs(cfg.Model)...)
 		ptyArgs = append(ptyArgs, agent.CodexReasoningArgs(cfg.ReasoningEffort)...)
 		ptyArgs = append(ptyArgs, agent.CodexWorkspaceTrustArgs(workDir)...)
+		// Explicitly launched dedicated terminals are Owner interactive
+		// sessions like project terminals: when the handler armed the
+		// project-terminal Git capability in the env, carry the same
+		// approval block so the session is attached as-is instead of being
+		// terminated on first attach as a stale launch. Scoped task
+		// executions (no dedicated flag / no capability env) are unchanged.
+		if mcpEnv := extractCuanMCPEnv(cfg.Env); cfg.IsDedicatedTerminal && mcpEnv["CUAN_PROJECT_TERMINAL_GIT"] == "1" && mcpEnv["CUAN_AUTH_TOKEN"] != "" {
+			ptyArgs = append(ptyArgs, projectTerminalCodexApprovalArgs()...)
+		}
 	case "opencode":
 		// OpenCode v2 runs one message with `opencode run <message>` from the
 		// workspace, and rejects --add-dir/--model. A chat turn is a message, not
@@ -1428,10 +1453,10 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 
 	sess := NewSession(sessionID, taskID, proc, mode, cfg.OnOutput)
 	// Record the launch capability honestly from the spawned argv, exactly
-	// like the project-terminal paths. An explicitly launched dedicated
-	// Codex terminal today carries no Git approvals, so attach must see
-	// LaunchGitEnabled=false and replace it with an approved relaunch
-	// instead of mistaking the default for a capable session.
+	// like the project-terminal paths. A dedicated explicitly launched Codex
+	// terminal carries the approval block when its env armed the capability,
+	// so attach accepts it directly; anything else records false and attach
+	// replaces it instead of mistaking the default for a capable session.
 	sess.SetLaunchGitEnabled(commandLabel == "codex" && projectTerminalGitLaunchApproved(ptyArgs))
 
 	history := &TaskRunHistory{

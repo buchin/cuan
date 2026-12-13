@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,6 +33,15 @@ func (s *safeBuffer) String() string {
 }
 
 func TestGetProcessStartTimeStableAndRejectsMissing(t *testing.T) {
+	// GetProcessStartTime is Linux-only by contract (/proc/<pid>/stat);
+	// elsewhere it must report unavailable so callers fall back to a plain
+	// liveness check. Assert that contract instead of failing on Darwin.
+	if runtime.GOOS != "linux" {
+		if _, err := GetProcessStartTime(os.Getpid()); err == nil {
+			t.Fatalf("expected unavailable error on %s", runtime.GOOS)
+		}
+		return
+	}
 	first, err := GetProcessStartTime(os.Getpid())
 	if err != nil {
 		t.Fatalf("start time for self failed: %v", err)
