@@ -1159,6 +1159,21 @@ func (s *Server) handleProjectTerminalSyncUpstream(w http.ResponseWriter, r *htt
 		return
 	}
 
+	if r.URL.Query().Get("mode") == "connected" {
+		if !s.requireOwnerRole(w, r) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		branch, sha, err := s.projectSvc.FetchProjectTerminalBranch(ctx, proj.ID, strings.TrimSpace(r.URL.Query().Get("branch")))
+		if err != nil {
+			respondJSONError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		respondJSON(w, http.StatusOK, map[string]string{"branch": branch, "commit_sha": sha, "ref": "refs/remotes/origin/" + branch})
+		return
+	}
+
 	workDir, err := s.projectSvc.ProjectTerminalWorkspace(r.Context(), proj.ID, proj)
 	if err != nil || workDir == "" {
 		workDir = proj.LocalPath

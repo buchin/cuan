@@ -173,3 +173,31 @@ func (s *Service) pushProjectBranch(ctx context.Context, projectID, branch, term
 	}
 	return targetBranch, commit, nil
 }
+
+// FetchProjectTerminalBranch refreshes a remote tracking ref in the repository
+// shared by the project's terminal worktrees.
+func (s *Service) FetchProjectTerminalBranch(ctx context.Context, projectID, branch string) (string, string, error) {
+	p, err := s.store.GetProject(ctx, projectID)
+	if err != nil || p == nil || p.RepoURL == "" || s.gitClient == nil {
+		return "", "", errors.New("Project repository connection is unavailable")
+	}
+	token, err := s.repositoryToken(ctx, p.EncryptedToken)
+	if err != nil || token == "" {
+		return "", "", ErrGitHubConnectionRequired
+	}
+	if branch == "" {
+		branch = p.DefaultBranch
+	}
+	workDir, err := s.ensureRepositorySource(ctx, p.ToResponse())
+	if err != nil {
+		return "", "", err
+	}
+	if err := s.gitClient.FetchBoundBranch(ctx, workDir, p.RepoURL, branch, token); err != nil {
+		return "", "", err
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", workDir, "rev-parse", "--verify", "refs/remotes/origin/"+branch).Output()
+	if err != nil {
+		return "", "", errors.New("Fetched branch has no readable commit")
+	}
+	return branch, strings.TrimSpace(string(out)), nil
+}

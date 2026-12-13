@@ -2,7 +2,10 @@ package diagnostics
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"strings"
@@ -51,4 +54,45 @@ var projectTerminalPushDefinition = mcpToolDefinition{
 		"required":             []string{"branch"},
 		"additionalProperties": false,
 	},
+}
+
+const projectTerminalFetchTool = "fetch_project_branch"
+
+var projectTerminalFetchDefinition = mcpToolDefinition{
+	Name:        projectTerminalFetchTool,
+	Description: "Fetch a branch from the project's connected GitHub repository and return its fresh SHA and local tracking ref. Leaves HEAD and working files unchanged. Use this before comparing or integrating work when shell GitHub access is unavailable.",
+	InputSchema: map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"branch": map[string]string{"type": "string", "description": "Remote branch. Defaults to the configured project branch."}},
+	},
+}
+
+func fetchProjectTerminalBranch(ctx context.Context, args map[string]any) (any, error) {
+	if !projectTerminalGitEnabled() {
+		return nil, errors.New("Fetch is available only in an authenticated Owner Project Terminal")
+	}
+	branch, _ := args["branch"].(string)
+	query := url.Values{"mode": {"connected"}, "branch": {branch}}
+	client := GetCuanClient()
+	resp, err := client.doRequest(ctx, http.MethodPost, "/api/v1/projects/"+url.PathEscape(projectTerminalID())+"/terminal/sync-upstream?"+query.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var result struct {
+		Branch string `json:"branch"`
+		Commit string `json:"commit_sha"`
+		Ref    string `json:"ref"`
+		Error  string `json:"error,omitempty"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, errors.New("Cuan returned an unreadable fetch response")
+	}
+	if resp.StatusCode != http.StatusOK || result.Commit == "" {
+		if result.Error != "" {
+			return nil, errors.New(result.Error)
+		}
+		return nil, errors.New("Cuan could not verify the fetched branch")
+	}
+	return result, nil
 }

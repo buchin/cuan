@@ -529,7 +529,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 			if mcpEnv["CUAN_PROJECT_TERMINAL_GIT"] == "1" && mcpEnv["CUAN_AUTH_TOKEN"] != "" {
 				// The Owner terminal's Git tools enforce their own session and repository
 				// scope. Keep shell approval disabled and leave other tools at Codex defaults.
-				for _, tool := range []string{"create_project_branch", "commit_project_files", "push_project_branch"} {
+				for _, tool := range []string{"create_project_branch", "commit_project_files", "push_project_branch", "fetch_project_branch"} {
 					args = append(args, "-c", "mcp_servers.cuan-inspect.tools."+tool+".approval_mode=\"approve\"")
 				}
 			}

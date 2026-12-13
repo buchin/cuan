@@ -128,3 +128,36 @@ func TestProjectTerminalCommitPreservesOtherStagedFiles(t *testing.T) {
 		t.Fatal("task session obtained Owner commit")
 	}
 }
+
+func TestProjectTerminalFetchBindsProjectAndRejectsStaleEvidence(t *testing.T) {
+	previousClient, previousConfig := globalCuanClient, cachedCuanConfig
+	t.Cleanup(func() { globalCuanClient, cachedCuanConfig = previousClient, previousConfig })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/projects/project-a/terminal/sync-upstream" || r.URL.Query().Get("mode") != "connected" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("branch") != "dev" {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"GitHub is unavailable","commit_sha":"stale"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"branch":"dev","commit_sha":"fresh","ref":"refs/remotes/origin/dev"}`))
+	}))
+	defer server.Close()
+	SetCuanClientConfig(server.URL, "fixture")
+	t.Setenv("CUAN_PROJECT_TERMINAL_ID", "project-a")
+	t.Setenv("CUAN_PROJECT_TERMINAL_GIT", "1")
+	t.Setenv("CUAN_AUTH_TOKEN", "fixture")
+	ctx := context.Background()
+	if _, err := fetchProjectTerminalBranch(ctx, map[string]any{"project_id": "unrelated", "branch": "dev"}); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := fetchProjectTerminalBranch(ctx, map[string]any{"branch": "missing"}); err == nil || result != nil {
+		t.Fatal("failed fetch returned stale evidence")
+	}
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "/fixture/task")
+	if _, err := fetchProjectTerminalBranch(ctx, nil); err == nil {
+		t.Fatal("bound task obtained Owner fetch")
+	}
+}
