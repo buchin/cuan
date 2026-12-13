@@ -4,6 +4,20 @@
 
 Tujuannya supaya Owner bisa lanjut dari Project Terminal kalau pekerjaan di Inbox macet. Satu sesi Codex harus bisa mengedit proyek, menjalankan tes dan Chromium, commit dan push ke `dev` lewat MCP Cuan, lalu menunjukkan SHA yang live dari deployment otomatis. Setelah alur itu terbukti, lanjutkan pekerjaan AI Brain yang tersimpan di terminal lama.
 
+## Status 14 Desember 2026 — sesi Codex basi tanpa Git approval sudah sembuh sendiri
+
+Commit `9bc8e93a` ("Replace stale Codex project terminals that lack Git approvals") sudah terdeploy; prod terverifikasi live di `38489c92` dengan `healthz` healthy. Ini menutup gejala screenshot 13 Desember ("akses Git lewat Cuan diblokir oleh kebijakan persetujuan sesi" saat push ke `feature/s73-sm-reliability`).
+
+Akar masalahnya: kapabilitas launch sesi persisten dibekukan ke dalam proses agent dan survive deploy, sehingga sesi Codex yang lahir sebelum Git MCP tools di-approve — atau yang diam-diam diturunkan karena pemeriksaan identitas commit saat launch gagal — tidak akan pernah bisa publish. Shell Git terblokir sandbox dan MCP tools tidak ter-approve, tanpa jalan pulih selain idle timeout sampai 12 jam.
+
+Perbaikannya mencatat dari argv launch yang sebenarnya apakah Git tools ter-approve (flag di [`session.go`](../../internal/terminal/session.go) dan field `git_enabled` di meta worker [`project_worker.go`](../../internal/terminal/project_worker.go), termasuk file meta per session-key yang sebelumnya tidak pernah ditulis worker scoped). Saat attach, sesi Codex live yang launch-nya tertinggal — dan identitas owner-nya terbukti bisa diresolusi lagi — diganti lewat jalur replace yang sudah ada, sehingga relaunch membawa approval hari ini. Sesi yang sehat, non-Codex, atau tidak terbukti identitasnya tetap di-attach seperti biasa. Kegagalan identitas saat launch sekarang juga dicatat ke log, bukan lagi downgrade diam-diam.
+
+Efek praktisnya: membuka ulang Project Terminal yang terkena akan mengganti proses agent-nya saja. File dan commit di worktree tidak disentuh, termasuk pekerjaan di `feature/s73-sm-reliability`.
+
+Verifikasi lokal: test baru `TestProjectTerminalGitLaunchStale`/`TestProjectTerminalWantsGitLaunch` (server) dan `TestProjectTerminalGitLaunchApproved`/`TestBuildProjectWorkerMetaRecordsGitCapability`/`TestProjectSessionRecordsGitLaunchCapability` (terminal) lulus; subset `TestProjectTerminal|TestNativeCodexProjectTerminal` di server dan paket terminal lulus. Kegagalan suite penuh di mesin lokal (start-time proses di darwin, beberapa test inbox/BYOK) identik pada tree bersih sebelum commit ini dan tidak terkait perubahan ini.
+
+Yang tetap terbuka dari dokumen di bawah: push perubahan UI Schedules dari sesi recovery (`"Next run:"` di `web/src/locales/id.json` masih `"Jalan berikutnya:"` di HEAD) dan rekonsiliasi pekerjaan AI Brain di worktree lama.
+
 ## Yang sudah terbukti
 
 | Pemeriksaan | Bukti |
