@@ -448,6 +448,11 @@ try{
      return
     }
     socket.send(JSON.stringify({type:'connected',session_id:'project-term-project--term-project-first-open',mode:'interactive'}))
+    if(projectTerminalDials.length===2){
+     // The worker accepts the first attachment but sends no paint. A reload
+     // would replay its output once ready; the panel must recover on its own.
+     return
+    }
     releaseProjectTerminalOutput=()=>{
      if(url.searchParams.get('skip_seed')!=='1'){
       socket.send(Buffer.from('Project terminal ready\r\nWebsite workspace\r\n'))
@@ -777,9 +782,9 @@ try{
    assert.ok(projectTerminalCreated,'Clicking the project terminal must exercise task creation')
    const projectBootLoader=page.locator('[data-terminal-booting]')
    await projectBootLoader.waitFor({state:'visible'})
-   for(let waited=0;!releaseProjectTerminalOutput&&waited<10000;waited+=100)await page.waitForTimeout(100)
-   assert.equal(projectTerminalDials.length,2,'Project terminal must reconnect automatically on first open')
-   assert.equal(projectTerminalDials[1].searchParams.has('skip_seed'),false,'A cold retry needs the initial TUI output')
+   for(let waited=0;!releaseProjectTerminalOutput&&waited<16000;waited+=100)await page.waitForTimeout(100)
+   assert.equal(projectTerminalDials.length,3,'Project terminal must retry a connected socket that never painted')
+   assert.ok(projectTerminalDials.slice(1).every(url=>!url.searchParams.has('skip_seed')),'Cold retries must request the initial TUI output')
    await page.locator('.xterm-helper-textarea:not([readonly])').waitFor({state:'attached'})
    assert.ok(await projectBootLoader.isVisible(),'A handshake alone must not reveal an empty terminal')
    await page.screenshot({path:path.join(output,`project-terminal-preparing-${width}.png`)})

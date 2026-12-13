@@ -149,6 +149,7 @@ export function TaskTerminal({
   const searchIndex = useRef(-1)
   const logs = useRef<TaskLog[]>([])
   const retryCount = useRef(0)
+  const startupTimeouts = useRef(0)
   // How many consecutive probes found no PTY for a still-running attempt. The
   // runner registers the terminal a few seconds into the attempt, so one probe at
   // connect time must not be treated as "this run has no terminal".
@@ -763,6 +764,7 @@ export function TaskTerminal({
     setNotice('')
     if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
     retryCount.current = 0
+    startupTimeouts.current = 0
     isReconnecting.current = true
     if (!paintedSession.current) setBooting(true)
     setConnection(isTaskActiveRef.current ? 'streaming' : 'connecting')
@@ -826,6 +828,16 @@ export function TaskTerminal({
     let fitTimer: ReturnType<typeof setTimeout> | null = null
     const resizeGate = new TerminalResizeGate()
     let outputSessionId = ''
+    let startupTimer: ReturnType<typeof setTimeout> | undefined
+    startupTimeouts.current = 0
+    const clearStartupTimer = () => clearTimeout(startupTimer)
+    const markOutputPainted = () => {
+      clearStartupTimer()
+      paintedSession.current = outputSessionId
+      retryCount.current = 0
+      startupTimeouts.current = 0
+      setBooting(false)
+    }
 
     setConnection('loading')
     setPtyAttached(null)
@@ -844,6 +856,7 @@ export function TaskTerminal({
 
     const connectSocket = () => {
       if (disposed) return
+      clearStartupTimer()
       const currentLiveId = liveIdRef.current
       outputSessionId = ''
 
@@ -938,7 +951,7 @@ export function TaskTerminal({
             // Direct write fallback (e.g. unit test runner without React hook refs)
             t.write(rawBytes, () => {
               if (disposed || socket.current !== ws) return
-              setBooting(false)
+              markOutputPainted()
               if (following.current) t.scrollToBottom()
               if (acknowledgeOutput) {
                 setTimeout(() => {
@@ -967,6 +980,15 @@ export function TaskTerminal({
             }
             acknowledgeOutput = data.output_ack === true
             const sameSession = skipSeed && data.session_id === paintedSession.current
+            if (isDedicated && !sameSession) {
+              // A connected control frame does not mean the harness has painted.
+              // Reattach with replay if startup output never reaches the canvas.
+              startupTimer = setTimeout(() => {
+                if (disposed || socket.current !== ws) return
+                startupTimeouts.current++
+                ws.close(4000, 'Terminal startup output timed out')
+              }, 8000)
+            }
             const retainedInput = sameSession ? t.textarea?.value || '' : ''
             outputSessionId = data.session_id || ''
             if (data.session_id) {
@@ -1048,6 +1070,7 @@ export function TaskTerminal({
 
       ws.onclose = async (event) => {
         if (disposed || socket.current !== ws) return
+        clearStartupTimer()
         socket.current = null
         if (heartbeatTimer.current) {
           clearInterval(heartbeatTimer.current)
@@ -1128,7 +1151,7 @@ export function TaskTerminal({
           // Dedicated project terminals get more retries (20) to handle server restarts gracefully
           const maxRetries = isDedicated ? 20 : 8
           const startupIncomplete = !handshakeReceived || (isDedicated && !paintedSession.current)
-          if ((event.code !== 1000 || startupIncomplete) && retryCount.current < maxRetries) {
+          if ((event.code !== 1000 || startupIncomplete) && retryCount.current < maxRetries && startupTimeouts.current < 3) {
             const delay = Math.min(
               1000 * Math.pow(1.3, retryCount.current),
               isDedicated ? 8000 : 4000,
@@ -1291,9 +1314,7 @@ export function TaskTerminal({
           isActive: () => !disposed && term.current === terminal,
           onChunkWritten: () => {
             if (disposed) return
-            paintedSession.current = outputSessionId
-            retryCount.current = 0
-            setBooting(false)
+            markOutputPainted()
           },
           onDrained: () => {
             if (following.current && term.current) {
@@ -1800,6 +1821,7 @@ export function TaskTerminal({
 
     return () => {
       disposed = true
+      clearStartupTimer()
       cleanupTouch?.()
       resize?.disconnect()
       linkDisposable?.dispose()
