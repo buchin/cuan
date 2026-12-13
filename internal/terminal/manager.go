@@ -191,20 +191,8 @@ func (m *Manager) GetOrCreateSession(ctx context.Context, taskID string, mode Mo
 	defer m.mu.Unlock()
 
 	// 1. Check existing session
-	if sess, exists := m.sessions[taskID]; exists && !sess.IsClosed() {
+	if sess, ok := m.resolveSessionLocked(taskID); ok {
 		return sess, nil
-	}
-	if m.taskAliases != nil {
-		if targetKey, ok := m.taskAliases[taskID]; ok {
-			if aliasedSess, ok := m.sessions[targetKey]; ok && !aliasedSess.IsClosed() {
-				return aliasedSess, nil
-			}
-		}
-	}
-	if !strings.HasPrefix(taskID, "project-term-") {
-		if projSess, ok := m.sessions[ProjectSessionKey(taskID)]; ok && !projSess.IsClosed() {
-			return projSess, nil
-		}
 	}
 
 	// 2. Prepare new session
@@ -683,8 +671,11 @@ func (m *Manager) GetOrCreateProjectSession(ctx context.Context, projectID, work
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// 1. Check existing session
-	if sess, exists := m.sessions[key]; exists && !sess.IsClosed() {
+	// 1. Check existing session. resolveSessionLocked also finds a dedicated
+	// task's explicitly launched PTY, which is stored under its task ID while
+	// this lookup is keyed by the canonical session key; returning it here
+	// prevents spawning a duplicate terminal for the same task.
+	if sess, ok := m.resolveSessionLocked(key); ok {
 		return sess, nil
 	}
 
@@ -839,23 +830,49 @@ func (m *Manager) AliasedTasks(sessionKey string) []string {
 	return res
 }
 
+// resolveSessionLocked returns the live session addressed by a task ID or by
+// a canonical project session key. Callers must hold m.mu (read or write).
+//
+// Resolution order: the key itself, the forward alias (taskID -> sessionKey),
+// the reverse alias (sessionKey -> taskID), then the project-wide fallback
+// for plain task IDs. The reverse direction is load-bearing: an explicitly
+// launched dedicated "Terminal ·" task stores its PTY under the task ID
+// (RunTaskAgent), while project-terminal attach and status look the same
+// session up by its project-term- session key. Without the reverse lookup
+// that session was invisible to attach, which spawned a second, competing
+// Codex process for the same task instead of painting the live one.
+func (m *Manager) resolveSessionLocked(taskID string) (*Session, bool) {
+	if sess, ok := m.sessions[taskID]; ok && !sess.IsClosed() {
+		return sess, true
+	}
+	if m.taskAliases != nil {
+		if targetKey, ok := m.taskAliases[taskID]; ok {
+			if sess, ok := m.sessions[targetKey]; ok && !sess.IsClosed() {
+				return sess, true
+			}
+		}
+		for aliasTaskID, targetKey := range m.taskAliases {
+			if targetKey != taskID {
+				continue
+			}
+			if sess, ok := m.sessions[aliasTaskID]; ok && !sess.IsClosed() {
+				return sess, true
+			}
+		}
+	}
+	if !strings.HasPrefix(taskID, "project-term-") {
+		if sess, ok := m.sessions[ProjectSessionKey(taskID)]; ok && !sess.IsClosed() {
+			return sess, true
+		}
+	}
+	return nil, false
+}
+
 // GetSession returns the active session for a task if present.
 func (m *Manager) GetSession(taskID string) (*Session, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	sess, exists := m.sessions[taskID]
-	if (!exists || sess.IsClosed()) && m.taskAliases != nil {
-		if targetKey, ok := m.taskAliases[taskID]; ok {
-			sess, exists = m.sessions[targetKey]
-		}
-	}
-	if (!exists || sess.IsClosed()) && !strings.HasPrefix(taskID, "project-term-") {
-		sess, exists = m.sessions[ProjectSessionKey(taskID)]
-	}
-	if !exists || sess.IsClosed() {
-		return nil, false
-	}
-	return sess, true
+	return m.resolveSessionLocked(taskID)
 }
 
 // CloseSession terminates and removes a task's terminal session.
@@ -1410,6 +1427,12 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	}
 
 	sess := NewSession(sessionID, taskID, proc, mode, cfg.OnOutput)
+	// Record the launch capability honestly from the spawned argv, exactly
+	// like the project-terminal paths. An explicitly launched dedicated
+	// Codex terminal today carries no Git approvals, so attach must see
+	// LaunchGitEnabled=false and replace it with an approved relaunch
+	// instead of mistaking the default for a capable session.
+	sess.SetLaunchGitEnabled(commandLabel == "codex" && projectTerminalGitLaunchApproved(ptyArgs))
 
 	history := &TaskRunHistory{
 		ID:        generateSessionID(),
@@ -1432,7 +1455,21 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	if cfg.ProjectID != "" && !isDedicatedTerminal {
 		m.projectSessions[cfg.ProjectID] = taskID
 	}
+	// A dedicated "Terminal ·" task is addressed two ways: explicit-launch
+	// bookkeeping by task ID (this session), project-terminal attach/status
+	// by the canonical session key. Record the alias at launch — not only
+	// when a browser first attaches — so every lookup direction resolves
+	// the same PTY and attach never spawns a competing duplicate.
+	if isDedicatedTerminal && cfg.ProjectID != "" {
+		if m.taskAliases == nil {
+			m.taskAliases = make(map[string]string)
+		}
+		m.taskAliases[taskID] = ProjectSessionKey(cfg.ProjectID, taskID)
+	}
 	m.mu.Unlock()
+	if isDedicatedTerminal && cfg.ProjectID != "" {
+		m.persistTaskAliases()
+	}
 
 	// Monitor completion in background to record exit code and duration
 	go func() {

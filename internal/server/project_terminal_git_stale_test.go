@@ -68,4 +68,23 @@ func TestProjectTerminalGitLaunchStale(t *testing.T) {
 	if s.projectTerminalGitLaunchStale(ctx, "proj-never-seen", owner.ID, false) {
 		t.Fatal("session with no recorded brain cannot be proven codex")
 	}
+
+	// The live session's own harness is ground truth when the routing key has
+	// no recorded brain (dedicated task launched explicitly, first attach):
+	// its run history names the spawned harness, and that alone must prove a
+	// Codex launch without Git approvals stale.
+	if !s.projectTerminalSessionGitLaunchStale(ctx, "proj-never-seen", owner.ID, false, "codex") {
+		t.Fatal("codex session proven by its own run history must be stale without git approvals")
+	}
+	if s.projectTerminalSessionGitLaunchStale(ctx, "proj-never-seen", owner.ID, false, "agy") {
+		t.Fatal("non-codex session proven by its own run history must not be stale")
+	}
+	// …and it wins over a recorded brain describing a different terminal:
+	// the project-wide brain must not condemn a dedicated agy session.
+	if s.projectTerminalSessionGitLaunchStale(ctx, "proj-stale-codex", owner.ID, false, "agy") {
+		t.Fatal("session's own non-codex harness must win over the recorded project brain")
+	}
+	if !s.projectTerminalSessionGitLaunchStale(ctx, "proj-agy", owner.ID, false, "codex") {
+		t.Fatal("session's own codex harness must win over the recorded project brain")
+	}
 }

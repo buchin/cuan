@@ -804,15 +804,27 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 	// relaunch carries today's approvals instead of reattaching the dead end.
 	if !projectSessionNeedsReplace {
 		if existing, ok := s.terminalManager.GetSession(sessionKey); ok && existing != nil && !existing.IsClosed() {
-			if s.projectTerminalGitLaunchStale(r.Context(), routingKey, ownerID, existing.LaunchGitEnabled()) {
+			// The live session's own harness is ground truth: a dedicated
+			// task's explicitly launched PTY has no recorded project brain,
+			// and the routing key's brain may describe the project-wide
+			// terminal instead. Its run history names the spawned harness.
+			sessionProvider := ""
+			if ownerTaskID != "" && s.terminalManager != nil {
+				if hist := s.terminalManager.GetTaskHistory(ownerTaskID); len(hist) > 0 {
+					sessionProvider = hist[len(hist)-1].Command
+				}
+			}
+			if s.projectTerminalSessionGitLaunchStale(r.Context(), routingKey, ownerID, existing.LaunchGitEnabled(), sessionProvider) {
 				projectSessionNeedsReplace = true
 			}
 		} else if terminal.ProjectSocketExists(proj.ID, ownerTaskID) {
 			launchedGitEnabled := false
+			sessionProvider := ""
 			if meta, ok := terminal.ReadProjectWorkerMeta(routingKey); ok && meta != nil {
 				launchedGitEnabled = meta.GitEnabled
+				sessionProvider = meta.Provider
 			}
-			if s.projectTerminalGitLaunchStale(r.Context(), routingKey, ownerID, launchedGitEnabled) {
+			if s.projectTerminalSessionGitLaunchStale(r.Context(), routingKey, ownerID, launchedGitEnabled, sessionProvider) {
 				projectSessionNeedsReplace = true
 			}
 		}
@@ -1630,12 +1642,25 @@ func (s *Server) projectTerminalGitIdentityOK(ctx context.Context, ownerID strin
 // Sessions already launched with Git, non-Codex sessions, and moments when
 // the identity cannot be proven are left attached.
 func (s *Server) projectTerminalGitLaunchStale(ctx context.Context, routingKey, ownerID string, launchedGitEnabled bool) bool {
+	return s.projectTerminalSessionGitLaunchStale(ctx, routingKey, ownerID, launchedGitEnabled, "")
+}
+
+// projectTerminalSessionGitLaunchStale is projectTerminalGitLaunchStale with
+// the live session's own harness as ground truth. sessionProvider comes from
+// the session being attached (its run history command, or the worker meta
+// provider) and wins over the brain recorded for the routing key: that record
+// describes the project-wide terminal, so after a restart, or when a
+// dedicated task runs a different harness than the project-wide terminal, it
+// can name the wrong brain for the session actually being attached.
+func (s *Server) projectTerminalSessionGitLaunchStale(ctx context.Context, routingKey, ownerID string, launchedGitEnabled bool, sessionProvider string) bool {
 	if launchedGitEnabled || ownerID == "" {
 		return false
 	}
-	provider := ""
-	if active := s.activeProjectTerminalBrain(routingKey); active != nil {
-		provider = active.Provider
+	provider := strings.TrimSpace(sessionProvider)
+	if provider == "" {
+		if active := s.activeProjectTerminalBrain(routingKey); active != nil {
+			provider = active.Provider
+		}
 	}
 	if db.NormalizeHarness(provider, "") != agent.HarnessCodex {
 		return false

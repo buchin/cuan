@@ -752,6 +752,13 @@ func (s *Server) resetDedicatedProjectTerminalOnCancel(detail *task.TaskDetailRe
 	// worker for this task first, then fall back to the project-wide reset.
 	_ = terminal.TerminateTaskScopedProjectWorker(projID, detail.ID)
 	if s.terminalManager != nil {
+		// An explicitly launched dedicated terminal also lives as an
+		// in-process session under the task ID; ResetProjectSession only
+		// resets the project-wide key, so without this the PTY survived a
+		// cancel until its execution timeout. The attempt is already
+		// terminal here, and UpdateAttemptStatus refuses transitions out of
+		// a finished attempt, so the kill cannot resurrect it as succeeded.
+		_ = s.terminalManager.CloseSession(detail.ID)
 		_ = s.terminalManager.ResetProjectSession(projID)
 	} else {
 		_ = terminal.TerminateProjectWorker(projID)

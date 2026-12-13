@@ -608,3 +608,48 @@ func TestManager_RegisterTaskAlias(t *testing.T) {
 		t.Errorf("expected task-alias-test to be removed after CloseSession")
 	}
 }
+
+// A dedicated "Terminal ·" task launched explicitly stores its PTY under the
+// task ID (RunTaskAgent), while project-terminal attach and status look it up
+// by the canonical project-term- session key. Resolution must work in that
+// direction too; otherwise attach cannot see the live session and spawns a
+// second, competing terminal for the same task — the browser then sits on
+// "Preparing terminal…" attached to a duplicate while the real PTY is
+// unreachable.
+func TestManager_GetSessionResolvesAliasInReverse(t *testing.T) {
+	mgr := NewManager(ManagerConfig{})
+	taskID := "task-dedicated-reverse"
+	key := ProjectSessionKey("proj-reverse", taskID)
+
+	proc, err := SpawnPTY(context.Background(), PTYConfig{Shell: "/bin/sh", WorkDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("SpawnPTY failed: %v", err)
+	}
+	defer proc.Close()
+
+	sess := NewSession("sess-reverse-1", taskID, proc, ModeInteractive)
+	defer sess.Close()
+	mgr.sessions[taskID] = sess
+	mgr.RegisterTaskAlias(taskID, key)
+
+	if resolved, ok := mgr.GetSession(key); !ok || resolved != sess {
+		t.Fatalf("session key must resolve to the task-keyed dedicated session, got ok=%v sess=%v", ok, resolved)
+	}
+	if resolved, ok := mgr.GetSession(taskID); !ok || resolved != sess {
+		t.Fatalf("task ID must still resolve to its session, got ok=%v sess=%v", ok, resolved)
+	}
+
+	// Closing by session key must terminate the task-keyed session and drop
+	// the alias, so a stale-launch replacement on attach cannot leave the
+	// replaced PTY running.
+	_ = mgr.CloseSession(key)
+	if !sess.IsClosed() {
+		t.Fatal("CloseSession(sessionKey) must close the task-keyed session")
+	}
+	if _, ok := mgr.GetSession(key); ok {
+		t.Fatal("closed session must not resolve by session key")
+	}
+	if _, ok := mgr.GetSession(taskID); ok {
+		t.Fatal("closed session must not resolve by task ID")
+	}
+}
