@@ -73,6 +73,13 @@ func visualCaptureContext(parent context.Context) (context.Context, context.Canc
 }
 
 func runNativeVisualVerification(ctx context.Context, root, artifacts, baseline string, recipe *task.VisualRecipe, environment map[string]string) (*task.VisualVerification, error) {
+	return runNativeVisualVerificationWithLauncher(ctx, root, artifacts, baseline, recipe, environment,
+		func(ctx context.Context, root string, env []string, script, output string) verificationResult {
+			return runProjectVerifierCommandEnvironment(ctx, root, env, script, output)
+		})
+}
+
+func runNativeVisualVerificationWithLauncher(ctx context.Context, root, artifacts, baseline string, recipe *task.VisualRecipe, environment map[string]string, launch func(context.Context, string, []string, string, string) verificationResult) (*task.VisualVerification, error) {
 	if !recipe.Valid() {
 		return nil, errors.New("invalid bound visual recipe")
 	}
@@ -109,7 +116,7 @@ func runNativeVisualVerification(ctx context.Context, root, artifacts, baseline 
 	}
 	captureCtx, cancel := visualCaptureContext(ctx)
 	defer cancel()
-	checked := runProjectVerifierCommandEnvironment(captureCtx, root, env, filepath.Join(root, recipe.Script), destination)
+	checked := launch(captureCtx, root, env, filepath.Join(root, recipe.Script), destination)
 	info, statErr := os.Lstat(destination)
 	if statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("native visual output directory changed")

@@ -1,13 +1,17 @@
 package diagnostics
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
@@ -136,4 +140,76 @@ var projectTerminalCommitDefinition = mcpToolDefinition{
 			"files":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1},
 		},
 	},
+}
+
+const projectTerminalVisualTool = "verify_project_ui"
+
+var projectTerminalVisualDefinition = mcpToolDefinition{
+	Name:        projectTerminalVisualTool,
+	Description: "Run the registered UI verifier on a disposable snapshot of the current HEAD plus exactly the listed working files, without committing or publishing terminal changes. Returns a tree SHA and screenshot paths for visual inspection. Pass the complete intended file set and rerun after edits.",
+	InputSchema: map[string]any{
+		"type":                 "object",
+		"required":             []string{"files"},
+		"additionalProperties": false,
+		"properties":           map[string]any{"files": map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "minItems": 1, "maxItems": 80}},
+	},
+}
+
+func verifyProjectTerminalUI(ctx context.Context, args map[string]any) (any, error) {
+	if !projectTerminalGitEnabled() {
+		return nil, errors.New("UI verification is available only in an authenticated Owner Project Terminal")
+	}
+	raw, _ := args["files"].([]any)
+	if len(raw) == 0 || len(raw) > 80 {
+		return nil, errors.New("Provide up to 80 exact repository file paths")
+	}
+	files := make([]string, 0, len(raw))
+	for _, value := range raw {
+		file, _ := value.(string)
+		if !validProjectTerminalCommitPath(file) || strings.ContainsAny(file, "\r\n,") {
+			return nil, errors.New("Use individual repository-relative file paths")
+		}
+		if info, err := os.Lstat(file); err == nil && !info.Mode().IsRegular() {
+			return nil, errors.New("UI verification accepts regular files and tracked deletions")
+		}
+		files = append(files, file)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	root, err := projectTerminalGit(ctx, "rev-parse", "--show-toplevel")
+	if err != nil || root != cwd {
+		return nil, errors.New("UI verification must start at the terminal repository root")
+	}
+	workCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 9*time.Minute)
+	defer cancel()
+	serviceUser, err := user.Current()
+	if err != nil {
+		return nil, errors.New("The Cuan visual worker account is unavailable")
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(files)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(workCtx, bin, "worker-project-visual")
+	cmd.Dir = cwd
+	cmd.Env = []string{"HOME=" + serviceUser.HomeDir, "PATH=" + os.Getenv("PATH")}
+	cmd.Stdin = bytes.NewReader(payload)
+	output, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && len(exit.Stderr) > 0 {
+			return nil, fmt.Errorf("Cuan visual worker: %s", strings.TrimSpace(string(exit.Stderr)))
+		}
+		return nil, fmt.Errorf("Cuan visual worker did not complete: %w", err)
+	}
+	if !json.Valid(output) {
+		return nil, errors.New("Cuan visual worker returned no verification receipt")
+	}
+	return json.RawMessage(output), nil
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/buchin/cuan/internal/config"
 	dbPkg "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/diagnostics"
+	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/server"
 	"github.com/buchin/cuan/internal/sponsorship"
 	"github.com/buchin/cuan/internal/taskcli"
@@ -30,6 +31,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "worker-project-visual" {
+		os.Exit(runner.RunProjectTerminalVisualWorker(os.Stdin, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "worker-project" {
 		os.Exit(terminal.RunProjectWorkerCLI(os.Args[2:]))
 	}
