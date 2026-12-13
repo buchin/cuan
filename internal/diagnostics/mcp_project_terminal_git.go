@@ -12,6 +12,7 @@ import (
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/task"
 	"path/filepath"
 	"strings"
 	"time"
@@ -182,12 +183,23 @@ const projectTerminalVisualTool = "verify_project_ui"
 
 var projectTerminalVisualDefinition = mcpToolDefinition{
 	Name:        projectTerminalVisualTool,
-	Description: "Run the registered UI verifier on a disposable snapshot of the current HEAD plus exactly the listed working files, without committing or publishing terminal changes. Returns a tree SHA and screenshot paths for visual inspection. Pass the complete intended file set and rerun after edits.",
+	Description: "Run the registered UI verifier on a disposable snapshot of the current HEAD plus exactly the listed working files, without committing or publishing terminal changes. Returns a tree SHA and screenshot paths for visual inspection. Pass the complete intended file set and rerun after edits. Set required_captures to the screen fixture paths and widths you must inspect. Optionally use base_branch and base_commit from fetch_project_branch to render only that committed tree; files then select fixture coverage.",
 	InputSchema: map[string]any{
 		"type":                 "object",
 		"required":             []string{"files"},
 		"additionalProperties": false,
-		"properties":           map[string]any{"files": map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "minItems": 1, "maxItems": 80}},
+		"properties": map[string]any{
+			"files":       map[string]any{"type": "array", "items": map[string]string{"type": "string"}, "minItems": 1, "maxItems": 80},
+			"base_branch": map[string]string{"type": "string"},
+			"base_commit": map[string]string{"type": "string"},
+			"required_captures": map[string]any{
+				"type": "array", "maxItems": 8,
+				"items": map[string]any{
+					"type": "object", "required": []string{"path", "width"}, "additionalProperties": false,
+					"properties": map[string]any{"path": map[string]string{"type": "string"}, "width": map[string]string{"type": "integer"}},
+				},
+			},
+		},
 	},
 }
 
@@ -227,7 +239,18 @@ func verifyProjectTerminalUI(ctx context.Context, args map[string]any) (any, err
 	// Detached terminal sessions can outlive a platform release. Start the
 	// verifier from the current managed binary, not the retained MCP process.
 	bin := agent.ResolveCuanMCPBinary()
-	payload, err := json.Marshal(files)
+	baseBranch, _ := args["base_branch"].(string)
+	baseCommit, _ := args["base_commit"].(string)
+	var captures []task.TerminalRequiredCapture
+	if raw, exists := args["required_captures"]; exists {
+		encoded, err := json.Marshal(raw)
+		if err != nil || json.Unmarshal(encoded, &captures) != nil || len(captures) == 0 || len(captures) > 8 {
+			return nil, errors.New("Provide up to eight required screenshot paths and widths")
+		}
+	}
+	payload, err := json.Marshal(task.ProjectTerminalVisualRequest{
+		Files: files, BaseBranch: baseBranch, BaseCommit: baseCommit, RequiredCaptures: captures,
+	})
 	if err != nil {
 		return nil, err
 	}

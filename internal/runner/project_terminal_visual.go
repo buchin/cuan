@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/browserruntime"
+	gitpkg "github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -29,7 +30,7 @@ type ProjectTerminalVisualEvidence struct {
 
 // VerifyProjectTerminalVisual uses the runner's fixed visual recipe and receipt
 // parser on a private copy. The source terminal checkout is only read.
-func VerifyProjectTerminalVisual(ctx context.Context, source string, files []string) (*ProjectTerminalVisualEvidence, error) {
+func VerifyProjectTerminalVisual(ctx context.Context, source string, request task.ProjectTerminalVisualRequest) (*ProjectTerminalVisualEvidence, error) {
 	browser := browserruntime.InstalledEnvironment()
 	if len(browser) == 0 {
 		return nil, errors.New("Cuan's installed browser runtime is unavailable")
@@ -46,7 +47,7 @@ func VerifyProjectTerminalVisual(ctx context.Context, source string, files []str
 		return nil, err
 	}
 	defer os.RemoveAll(storage)
-	root, baseCommit, sourceCommit, tree, err := prepareProjectTerminalVisualSnapshot(ctx, source, storage, files)
+	root, baseCommit, sourceCommit, tree, err := prepareProjectTerminalVisualSnapshot(ctx, source, storage, request.Files, request.BaseBranch, request.BaseCommit)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +66,7 @@ func VerifyProjectTerminalVisual(ctx context.Context, source string, files []str
 	if err != nil {
 		return nil, err
 	}
-	browser["CUAN_UI_CHANGED_FILES"] = strings.Join(files, ",")
+	browser["CUAN_UI_CHANGED_FILES"] = strings.Join(request.Files, ",")
 	receipt, err := runNativeVisualVerificationWithLauncher(ctx, root, artifacts, baseline, recipe, browser,
 		func(ctx context.Context, dir string, env []string, script, output string) verificationResult {
 			return runLoopbackVisualVerifier(ctx, sandbox, dir, env, script, output)
@@ -81,21 +82,57 @@ func VerifyProjectTerminalVisual(ctx context.Context, source string, files []str
 	if err != nil || final != baseline {
 		return nil, errors.New("the visual verifier changed its source snapshot")
 	}
+	if err := requireTerminalVisualCaptures(receipt, request.RequiredCaptures); err != nil {
+		return nil, fmt.Errorf("%w; artifact directory: %s", err, artifacts)
+	}
 	return &ProjectTerminalVisualEvidence{BaseCommit: baseCommit, Tree: tree, Artifacts: artifacts, Result: receipt}, nil
+}
+
+func requireTerminalVisualCaptures(receipt *task.VisualVerification, expected []task.TerminalRequiredCapture) error {
+	for _, want := range expected {
+		found := false
+		for _, actual := range receipt.Captures {
+			if actual.Path == "native-visual/"+want.Path && actual.Width == want.Width {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("visual fixture did not produce %s at %d px", want.Path, want.Width)
+		}
+	}
+	return nil
 }
 
 // prepareProjectTerminalVisualSnapshot seals only the requested differences
 // against HEAD. Its temporary Git index, refs and commit are owned by the copy.
-func prepareProjectTerminalVisualSnapshot(ctx context.Context, source, storage string, files []string) (root, base, commit, tree string, err error) {
-	before, err := repositoryFingerprint(ctx, source)
-	if err != nil {
-		return "", "", "", "", err
+func prepareProjectTerminalVisualSnapshot(ctx context.Context, source, storage string, files []string, baseBranch, exactCommit string) (root, base, commit, tree string, err error) {
+	var before, baseCommit string
+	var observed []byte
+	if exactCommit != "" || baseBranch != "" {
+		ref := "refs/remotes/origin/" + baseBranch
+		if baseBranch == "" || strings.HasPrefix(baseBranch, "-") || !gitpkg.IsCommitHash(exactCommit) {
+			return "", "", "", "", errors.New("use the branch and full SHA from fetch_project_branch")
+		}
+		if _, err := fingerprintGit(ctx, source, "check-ref-format", ref); err != nil {
+			return "", "", "", "", errors.New("invalid remote tracking branch")
+		}
+		observed, err = fingerprintGit(ctx, source, "rev-parse", "--verify", ref+"^{commit}")
+		if err != nil || strings.TrimSpace(string(observed)) != exactCommit {
+			return "", "", "", "", errors.New("the fetched branch does not match the requested commit; fetch it again")
+		}
+		baseCommit = exactCommit
+	} else {
+		before, err = repositoryFingerprint(ctx, source)
+		if err != nil {
+			return "", "", "", "", err
+		}
+		observed, err = fingerprintGit(ctx, source, "rev-parse", "--verify", "HEAD")
+		if err != nil {
+			return "", "", "", "", err
+		}
+		baseCommit = strings.TrimSpace(string(observed))
 	}
-	baseBytes, err := fingerprintGit(ctx, source, "rev-parse", "--verify", "HEAD")
-	if err != nil {
-		return "", "", "", "", err
-	}
-	baseCommit := strings.TrimSpace(string(baseBytes))
 	root = filepath.Join(storage, "candidate")
 	git := func(dir string, input []byte, args ...string) error {
 		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false"}, args...)...)
@@ -107,11 +144,30 @@ func prepareProjectTerminalVisualSnapshot(ctx context.Context, source, storage s
 		return nil
 	}
 	sourceURL := (&url.URL{Scheme: "file", Path: source}).String()
-	if err := git(storage, nil, "clone", "--quiet", "--depth=1", "--no-tags", "--", sourceURL, root); err != nil {
+	// Fetch the pinned object from the local repository, without consulting a
+	// remote URL, including other refs, or switching the source worktree.
+	if err := os.Mkdir(root, 0700); err != nil {
+		return "", "", "", "", err
+	}
+	objectFormat := "sha1"
+	if len(baseCommit) == 64 {
+		objectFormat = "sha256"
+	}
+	if err := git(root, nil, "init", "--quiet", "--object-format="+objectFormat); err != nil {
+		return "", "", "", "", err
+	}
+	if err := git(root, nil, "fetch", "--quiet", "--depth=1", "--no-tags", "--", sourceURL, baseCommit); err != nil {
 		return "", "", "", "", err
 	}
 	if err := git(root, nil, "checkout", "--quiet", "--detach", baseCommit); err != nil {
 		return "", "", "", "", err
+	}
+	if exactCommit != "" {
+		treeBytes, err := fingerprintGit(ctx, root, "rev-parse", "HEAD^{tree}")
+		if err != nil {
+			return "", "", "", "", err
+		}
+		return root, baseCommit, baseCommit, strings.TrimSpace(string(treeBytes)), nil
 	}
 	diffArgs := append([]string{"--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--binary", baseCommit, "--"}, files...)
 	patch, err := fingerprintGit(ctx, source, diffArgs...)
@@ -228,12 +284,30 @@ func runLoopbackVisualVerifier(ctx context.Context, sandbox, root string, env []
 }
 
 func RunProjectTerminalVisualWorker(input io.Reader, out, errOut io.Writer) int {
-	var files []string
-	if err := json.NewDecoder(io.LimitReader(input, 64<<10)).Decode(&files); err != nil || len(files) == 0 || len(files) > 80 {
+	var request task.ProjectTerminalVisualRequest
+	raw, err := io.ReadAll(io.LimitReader(input, (64<<10)+1))
+	if err != nil || len(raw) > 64<<10 {
+		fmt.Fprintln(errOut, "invalid visual snapshot request")
+		return 2
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		// A persistent MCP process from the previous release still sends
+		// only filenames until its terminal is reattached.
+		err = json.Unmarshal(trimmed, &request.Files)
+	} else {
+		decoder := json.NewDecoder(bytes.NewReader(trimmed))
+		decoder.DisallowUnknownFields()
+		err = decoder.Decode(&request)
+		if err == nil && decoder.Decode(new(any)) != io.EOF {
+			err = errors.New("trailing visual snapshot input")
+		}
+	}
+	if err != nil || len(request.Files) == 0 || len(request.Files) > 80 || len(request.RequiredCaptures) > 8 {
 		fmt.Fprintln(errOut, "invalid visual snapshot paths")
 		return 2
 	}
-	for _, path := range files {
+	for _, path := range request.Files {
 		if path == "." || !filepath.IsLocal(path) || filepath.Clean(path) != path || strings.ContainsAny(path, "\r\n,\x00") {
 			fmt.Fprintln(errOut, "invalid visual snapshot path")
 			return 2
@@ -245,6 +319,12 @@ func RunProjectTerminalVisualWorker(input io.Reader, out, errOut io.Writer) int 
 			}
 		}
 	}
+	for _, capture := range request.RequiredCaptures {
+		if !filepath.IsLocal(capture.Path) || filepath.ToSlash(filepath.Clean(capture.Path)) != capture.Path || filepath.Ext(capture.Path) != ".png" || capture.Width <= 0 || capture.Width > 4096 {
+			fmt.Fprintln(errOut, "invalid required screenshot path or width")
+			return 2
+		}
+	}
 	source, err := os.Getwd()
 	if err != nil {
 		fmt.Fprintln(errOut, "visual source directory unavailable")
@@ -252,7 +332,7 @@ func RunProjectTerminalVisualWorker(input io.Reader, out, errOut io.Writer) int 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
-	result, err := VerifyProjectTerminalVisual(ctx, source, files)
+	result, err := VerifyProjectTerminalVisual(ctx, source, request)
 	if err != nil {
 		fmt.Fprintln(errOut, err)
 		return 1
