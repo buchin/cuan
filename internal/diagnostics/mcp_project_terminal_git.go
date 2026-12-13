@@ -11,6 +11,7 @@ import (
 	"os/user"
 
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/git"
 	"path/filepath"
 	"strings"
 	"time"
@@ -51,10 +52,39 @@ func createProjectTerminalBranch(ctx context.Context, args map[string]any) (any,
 	if err != nil {
 		return nil, err
 	}
-	if _, err := projectTerminalGit(ctx, "switch", "-c", branch); err != nil {
-		return nil, errors.New("Could not create the branch from the current HEAD. Check whether the branch already exists or a Git operation is in progress")
+	baseBranch, _ := args["base_branch"].(string)
+	baseCommit, _ := args["base_commit"].(string)
+	switchArgs := []string{"switch", "-c", branch}
+	if baseBranch != "" || baseCommit != "" {
+		if baseBranch == "" || baseCommit == "" ||
+			!git.IsCommitHash(baseCommit) ||
+			strings.HasPrefix(baseBranch, "-") {
+			return nil, errors.New("Provide the branch and exact commit SHA returned by fetch_project_branch")
+		}
+		ref := "refs/remotes/origin/" + baseBranch
+		if _, err := projectTerminalGit(ctx, "check-ref-format", ref); err != nil {
+			return nil, errors.New("The remote base branch is invalid")
+		}
+		current, err := projectTerminalGit(ctx, "rev-parse", "--verify", ref+"^{commit}")
+		if err != nil || current != baseCommit {
+			return nil, errors.New("The remote tracking ref does not match the supplied SHA. Fetch the base branch again")
+		}
+		status, err := projectTerminalGit(ctx, "status", "--porcelain", "--untracked-files=all")
+		if err != nil || status != "" {
+			return nil, errors.New("A new base requires a clean terminal checkout. Use a separate terminal worktree to preserve existing changes")
+		}
+		// --no-track and an immutable object ID avoid starting on a ref that
+		// moves between the equality check and branch creation.
+		switchArgs = []string{"switch", "--no-track", "-c", branch, baseCommit}
 	}
-	return map[string]any{"branch": branch}, nil
+	if _, err := projectTerminalGit(ctx, switchArgs...); err != nil {
+		return nil, errors.New("Could not create the branch. Check whether the branch already exists or a Git operation is in progress")
+	}
+	head, err := projectTerminalGit(ctx, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return nil, errors.New("Branch was created but Git could not confirm its commit")
+	}
+	return map[string]any{"branch": branch, "commit_sha": head}, nil
 }
 
 func commitProjectTerminalFiles(ctx context.Context, args map[string]any) (any, error) {
@@ -124,10 +154,14 @@ func validProjectTerminalCommitPath(file string) bool {
 
 var projectTerminalBranchDefinition = mcpToolDefinition{
 	Name:        projectTerminalBranchTool,
-	Description: "Create and check out a new project branch from the current HEAD when the Owner authorizes its name. Use this in Project Terminal when the Codex shell cannot write Git metadata.",
+	Description: "Create and check out an Owner-authorized local branch. By default use current HEAD. For a clean branch from GitHub, first call fetch_project_branch, then pass its branch and exact commit SHA as base_branch and base_commit from a clean terminal worktree.",
 	InputSchema: map[string]any{
 		"type": "object", "required": []string{"branch"}, "additionalProperties": false,
-		"properties": map[string]any{"branch": map[string]any{"type": "string"}},
+		"properties": map[string]any{
+			"branch":      map[string]any{"type": "string"},
+			"base_branch": map[string]any{"type": "string"},
+			"base_commit": map[string]any{"type": "string"},
+		},
 	},
 }
 

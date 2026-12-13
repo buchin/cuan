@@ -161,3 +161,48 @@ func TestProjectTerminalFetchBindsProjectAndRejectsStaleEvidence(t *testing.T) {
 		t.Fatal("bound task obtained Owner fetch")
 	}
 }
+
+func TestProjectTerminalBranchUsesFetchedCommitAndProtectsDirtyFiles(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("CUAN_PROJECT_TERMINAL_ID", "fixture-project")
+	t.Setenv("CUAN_PROJECT_TERMINAL_GIT", "1")
+	t.Setenv("CUAN_AUTH_TOKEN", "fixture")
+	ctx := context.Background()
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("init", "-b", "dev")
+	run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Old")
+	old := run("rev-parse", "HEAD")
+	run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "Fetched")
+	fetched := run("rev-parse", "HEAD")
+	run("update-ref", "refs/remotes/origin/dev", fetched)
+	run("switch", "-c", "old-work", old)
+
+	wanted := map[string]any{"branch": "fresh-work", "base_branch": "dev", "base_commit": old}
+	if _, err := createProjectTerminalBranch(ctx, wanted); err == nil {
+		t.Fatal("accepted stale remote SHA")
+	}
+	wanted["base_commit"] = fetched
+	if err := os.WriteFile("draft.txt", []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := createProjectTerminalBranch(ctx, wanted); err == nil || run("rev-parse", "HEAD") != old {
+		t.Fatal("moved a checkout with untracked work")
+	}
+	if data, err := os.ReadFile("draft.txt"); err != nil || string(data) != "keep" {
+		t.Fatal("lost untracked work")
+	}
+	if err := os.Remove("draft.txt"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := createProjectTerminalBranch(ctx, wanted)
+	if err != nil || run("rev-parse", "HEAD") != fetched || result.(map[string]any)["commit_sha"] != fetched {
+		t.Fatalf("branch did not start at fetched SHA: %v %v", result, err)
+	}
+}
