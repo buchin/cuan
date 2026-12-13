@@ -289,6 +289,7 @@ import {ProjectWorkView} from '/src/features/projects/ProjectWorkView.tsx';
 import {InboxSubPanel} from '/src/features/inbox/InboxSubPanel.tsx';
 import {StudioView} from '/src/features/inbox/StudioView.tsx';
 import {SettingsView} from '/src/features/settings/SettingsView.tsx';
+import {SchedulesView} from '/src/features/schedules/SchedulesView.tsx';
 import {ContactsView} from '/src/features/contacts/ContactsView.tsx';
 import {ProjectsWorkspace} from '/src/features/projects/ProjectsWorkspace.tsx';
 import {TaskSidePeek} from '/src/features/tasks/TaskSidePeek.tsx';
@@ -299,6 +300,9 @@ const noop=()=>{};
 function Scene({projects,projectFilter,onProjectFilterChange}){
   const location=useLocation();
   const parts=location.pathname.split('/').filter(Boolean);
+  if(location.pathname==='/fixture-schedules'){
+    return React.createElement('main',{className:'h-full w-full overflow-auto px-4 py-6 sm:px-8'},React.createElement(SchedulesView,{embedded:true}))
+  }
   if(parts[0]==='tasks' && parts[1] && parts[2]==='sessions'){
     const tId=decodeURIComponent(parts[1]);
     const sId=decodeURIComponent(parts[3]||'latest');
@@ -351,6 +355,7 @@ function AppFixture(){
   if(isPopout && isSession){
     return React.createElement('main',{className:'h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col'},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
   }
+  if(location.pathname==='/fixture-schedules')return React.createElement(Scene,{projects:inboxProjectsFixture});
   const currentTab=location.pathname.startsWith('/studio')?'studio':location.pathname.startsWith('/contacts')?'contacts':isSession?'tasks':(parts[0]==='projects'&&(parts[2]==='tasks'||parts[2]==='deployments'))?'projects':'inbox';
   return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
 }
@@ -370,7 +375,7 @@ await fs.mkdir(viteCacheDir,{recursive:true,mode:0o700})
 // directory so the terminal is laid out with the same fonts production uses.
 const fsAllowDirs=[webRoot,await fs.realpath(path.join(webRoot,'node_modules')).catch(()=>path.join(webRoot,'node_modules'))]
 const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:viteCacheDir,server:{host:'127.0.0.1',port:0,fs:{allow:fsAllowDirs},},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
- if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||/^\/projects\/[^/]+\/deployments(\?|$)/.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/contacts')||req.url.startsWith('/audit-peek')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
+ if(req.url.startsWith('/fixture-schedules')||req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||/^\/projects\/[^/]+\/deployments(\?|$)/.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/contacts')||req.url.startsWith('/audit-peek')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
 await server.listen()
@@ -387,8 +392,9 @@ try{
  // it (only the media area curates 1920 captures): assertions still run at
  // 390/1440, but the media desktop evidence must actually be produced.
  const projectTerminalOnly=process.env.CUAN_PROJECT_TERMINAL_ONLY==='1'
+ const schedulesOnly=process.env.CUAN_SCHEDULES_ONLY==='1'
  const wants1920Capture=[...(wantedCaptures||[])].some(name=>name.startsWith('media-')&&name.includes('-1920'))
- for(const width of ((projectTerminalOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
+ for(const width of ((projectTerminalOnly||schedulesOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
   browser=process.env.CUAN_REMOTE_BROWSER_URL
     ? await chromium.connectOverCDP(process.env.CUAN_REMOTE_BROWSER_URL)
     : await chromium.launch({headless:true,executablePath:process.env.CUAN_CHROMIUM_EXECUTABLE,args:process.env.CUAN_BROWSER_NO_SANDBOX==='1'?['--no-sandbox']:[]})
@@ -538,7 +544,15 @@ try{
    const pathname=new URL(route.request().url()).pathname
    if(!pathname.startsWith('/api/'))return route.continue()
    let data={}
-   if(pathname.endsWith('/auth/status'))data={setup_required:false}
+   if(pathname==='/api/system/scheduler/tasks'){
+     const nextRun=new Date(Date.now()+19*60_000).toISOString()
+     data={tasks:[
+       {id:'weekly-review',title:'Ringkasan mingguan',prompt:'Rangkum pekerjaan tim.',enabled:true,last_status:'success',next_run_at:nextRun},
+       {id:'support-review',title:'Periksa Inbox dukungan',prompt:'Catat percakapan yang perlu ditinjau.',enabled:true,last_status:'failed',next_run_at:nextRun},
+       {id:'report-paused',title:'Laporan bulanan',prompt:'Buat ringkasan laporan bulanan.',enabled:false,last_status:'success',next_run_at:nextRun},
+     ].map(task=>({...task,created_at:now,schedule_type:'daily',time_of_day:'09:00',timezone:'Asia/Jakarta'}))}
+   }
+   else if(pathname.endsWith('/auth/status'))data={setup_required:false}
    else if(pathname==='/api/v1/chat/attachments/mix-art'){
      return route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#f4f4f5"/><rect x="40" y="40" width="300" height="120" rx="12" fill="#0f766e"/><text x="60" y="112" font-family="sans-serif" font-size="28" fill="#ffffff">Diagram SVG</text><circle cx="520" cy="230" r="70" fill="#f59e0b"/></svg>'})
    }
@@ -815,6 +829,22 @@ try{
    await browser.close()
    browser=null
    continue
+  }
+  if(schedulesOnly||shouldCapture(path.join(output,`schedules-${width}.png`))){
+   await page.goto(new URL('/fixture-schedules',origin).href,{waitUntil:'domcontentloaded'})
+   await page.getByText('Ringkasan mingguan',{exact:true}).waitFor({state:'visible'})
+   await page.getByText('Periksa Inbox dukungan',{exact:true}).waitFor({state:'visible'})
+   await page.getByText('Laporan bulanan',{exact:true}).waitFor({state:'visible'})
+   for(const label of ['Berhasil','Gagal','Dijeda'])await page.locator(`[data-status-dot][title="${label}"]`).waitFor({state:'visible'})
+   assert.equal(await page.getByText(/Jalan berikutnya:.*mnt/).count(),2,'Only active routines show a next run')
+   await page.screenshot({path:path.join(output,`schedules-${width}.png`)})
+   checks.push({width,schedules_status_and_countdown:true})
+   if(schedulesOnly){
+    await context.close()
+    await browser.close()
+    browser=null
+    continue
+   }
   }
   await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
   await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)

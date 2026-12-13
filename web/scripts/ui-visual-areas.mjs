@@ -110,6 +110,8 @@ const AREA_CAPTURES = {
   // settings-bottom is only captured below 1200px; the desktop capture covers
   // the same page at full height.
   settings: [
+    'schedules-390.png',
+    'schedules-1440.png',
     'codex-subscription-usage-390.png',
     'codex-subscription-usage-1440.png',
     'brain-identities-390.png',
@@ -256,6 +258,7 @@ function changedFileAreas(value) {
   if (lower.startsWith('web/src/features/media/')) return ['media']
   if (lower.startsWith('web/src/features/tasks/')) return ['session']
   if (lower === 'web/src/features/agents/agentsettingsview.tsx' || lower === 'web/src/api/accounts.ts') return ['settings']
+  if (lower.startsWith('web/src/features/schedules/')) return ['settings']
   if (lower.startsWith('web/src/features/settings/')) return ['settings', 'account']
   if (lower.startsWith('web/src/features/')) return ['navigation']
   if (lower.startsWith('web/src/')) return ['navigation']
