@@ -328,6 +328,12 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, seed 
 	// the stall watchdog benches it — production 2026-12-12 burned a full
 	// 7-minute stall on a paywalled CommandCode catalog pick while the
 	// owner's own BYOK vision fallback sat unconfigured/unreached.
+	// Auto-selection only: subscription accounts sitting on the last few
+	// percent of their binding quota window are tried after same-provider
+	// accounts with room (see subscription_quota.go). Explicit pins never
+	// reach this function, and explicit user picks inside terminal handlers
+	// lease through LeaseSpecificBrain instead.
+	deprioritized := deprioritizedSubscriptionAccounts(owner, profiles, excluded)
 	type routePass struct{ tier, priority int }
 	passes := []routePass{{0, -1}, {1, -1}, {2, -1}}
 	if ranked {
@@ -348,8 +354,32 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, seed 
 				group = append(group, p)
 			}
 		}
-		for i := 0; i < len(group); i++ {
-			p := group[(int(seed%uint64(len(group)))+i)%len(group)]
+		if len(group) > 0 {
+			rotated := make([]*ProviderAccount, len(group))
+			for i := range group {
+				rotated[i] = group[(int(seed%uint64(len(group)))+i)%len(group)]
+			}
+			if len(deprioritized) > 0 {
+				// Stable partition: seed order is preserved inside each
+				// half; nearly-exhausted subscription accounts simply go
+				// last within this pass. Every health check below still
+				// runs, and the pass still falls through to them.
+				partitioned := make([]*ProviderAccount, 0, len(rotated))
+				for _, candidate := range rotated {
+					if !deprioritized[candidate.ID] {
+						partitioned = append(partitioned, candidate)
+					}
+				}
+				for _, candidate := range rotated {
+					if deprioritized[candidate.ID] {
+						partitioned = append(partitioned, candidate)
+					}
+				}
+				rotated = partitioned
+			}
+			group = rotated
+		}
+		for _, p := range group {
 			if p.Legacy || p.Provider == "" {
 				continue
 			}
