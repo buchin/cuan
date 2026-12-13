@@ -3,6 +3,8 @@ package diagnostics
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -196,8 +198,15 @@ func (c *CuanClient) readProjectTerminal(ctx context.Context, endpoint *url.URL,
 	defer conn.Close()
 	deadline := time.Now().Add(20 * time.Second)
 	sentPrompt := prompt != ""
+	inputMarker := ""
 	if sentPrompt {
 		deadline = time.Now().Add(11 * time.Minute)
+		var nonce [8]byte
+		if _, err := rand.Read(nonce[:]); err != nil {
+			return "", "", err
+		}
+		inputMarker = "CUANINPUT-" + hex.EncodeToString(nonce[:])
+		prompt += " (Internal probe ID, omit from the reply: " + inputMarker + ")"
 	}
 	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
 		deadline = limit
@@ -220,10 +229,7 @@ func (c *CuanClient) readProjectTerminal(ctx context.Context, endpoint *url.URL,
 				if frame.Type == "connected" {
 					sessionID = frame.Session
 					if prompt != "" {
-						if err := conn.WriteMessage(websocket.BinaryMessage, append([]byte{0}, []byte(prompt)...)); err != nil {
-							return "", "", err
-						}
-						if err := conn.WriteMessage(websocket.BinaryMessage, []byte{0, '\r'}); err != nil {
+						if err := conn.WriteJSON(terminal.TerminalMessage{Type: "stdin", Data: prompt}); err != nil {
 							return "", "", err
 						}
 						prompt = ""
@@ -235,6 +241,15 @@ func (c *CuanClient) readProjectTerminal(ctx context.Context, endpoint *url.URL,
 			}
 		} else if kind == websocket.BinaryMessage && sessionID != "" && expected != "" {
 			tail = append(tail, data...)
+			// Wait for a fresh prompt to render. Send an explicit Codex Enter
+			// key event so it cannot be interpreted as pasted line data.
+			if inputMarker != "" && strings.Contains(terminalReceiptText(tail), inputMarker) {
+				if err := conn.WriteJSON(terminal.TerminalMessage{Type: "stdin", Data: "\x1b[13u"}); err != nil {
+					return "", "", err
+				}
+				inputMarker = ""
+				tail = tail[:0]
+			}
 			if match := bytes.Index(tail, []byte(expected)); match >= 0 {
 				if sentPrompt {
 					return sessionID, terminalReceiptText(tail[max(0, match-2200):match]), nil

@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/buchin/cuan/internal/terminal"
 )
 
 func TestProjectTerminalCheckReattachesAndVerifiesBrain(t *testing.T) {
@@ -91,12 +94,15 @@ func TestProjectTerminalCheckSubmitsOnlyToNamedCodexSession(t *testing.T) {
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
-		for _, want := range []string{"\x00Verify fixture", "\x00\r"} {
-			kind, data, err := conn.ReadMessage()
-			if err != nil || kind != websocket.BinaryMessage || string(data) != want {
-				t.Errorf("terminal input %q: %v", data, err)
-				return
-			}
+		var input terminal.TerminalMessage
+		if err := conn.ReadJSON(&input); err != nil || input.Type != "stdin" || !strings.HasPrefix(input.Data, "Verify fixture") || !strings.Contains(input.Data, "CUANINPUT-") {
+			t.Errorf("terminal prompt %+v: %v", input, err)
+			return
+		}
+		_ = conn.WriteMessage(websocket.BinaryMessage, []byte(input.Data))
+		if err := conn.ReadJSON(&input); err != nil || input.Type != "stdin" || input.Data != "\x1b[13u" {
+			t.Errorf("terminal submit %+v: %v", input, err)
+			return
 		}
 		_ = conn.WriteMessage(websocket.BinaryMessage, []byte("\x1b[32mVerified\x1b[0m READY_931"))
 	}))
