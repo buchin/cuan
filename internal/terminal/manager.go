@@ -359,18 +359,26 @@ func codexProjectTerminalEnv(env []string) map[string]string {
 	return delegated
 }
 
-// projectTerminalGitApprovalArg is the exact Codex config entry
-// ResolveProjectTerminalExecutable appends when it approves the authorized
-// Git MCP tools for an Owner project terminal.
-const projectTerminalGitApprovalArg = `mcp_servers.cuan-inspect.tools.push_project_branch.approval_mode="approve"`
+var projectTerminalGitTools = []string{
+	"create_project_branch",
+	"commit_project_files",
+	"push_project_branch",
+	"fetch_project_branch",
+	"get_github_connection",
+}
 
-// projectTerminalGitLaunchApproved reports whether the resolved launch argv
-// actually approved the Git MCP tools. Recording the argv ground truth —
-// not re-deriving it from env — keeps the record honest across binaries:
-// a worker spawned by a build that set the Git flag but did not yet approve
-// the tools reads as not approved, exactly like a legacy launch.
+func projectTerminalGitApprovalArg(tool string) string {
+	return "mcp_servers.cuan-inspect.tools." + tool + `.approval_mode="approve"`
+}
+
+// Require the full tool set so an older launch is replaced on reconnect.
 func projectTerminalGitLaunchApproved(args []string) bool {
-	return slices.Contains(args, projectTerminalGitApprovalArg)
+	for _, tool := range projectTerminalGitTools {
+		if !slices.Contains(args, projectTerminalGitApprovalArg(tool)) {
+			return false
+		}
+	}
+	return true
 }
 
 // leaseProjectCodexProfile retains the native authorization cache for the
@@ -529,8 +537,8 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 			if mcpEnv["CUAN_PROJECT_TERMINAL_GIT"] == "1" && mcpEnv["CUAN_AUTH_TOKEN"] != "" {
 				// The Owner terminal's Git tools enforce their own session and repository
 				// scope. Keep shell approval disabled and leave other tools at Codex defaults.
-				for _, tool := range []string{"create_project_branch", "commit_project_files", "push_project_branch", "fetch_project_branch"} {
-					args = append(args, "-c", "mcp_servers.cuan-inspect.tools."+tool+".approval_mode=\"approve\"")
+				for _, tool := range projectTerminalGitTools {
+					args = append(args, "-c", projectTerminalGitApprovalArg(tool))
 				}
 			}
 		}

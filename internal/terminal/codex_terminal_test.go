@@ -35,7 +35,7 @@ func TestProjectTerminalUsesAutomaticallyAssignedCodexProfile(t *testing.T) {
 	if !slices.Contains(env, "CODEX_HOME="+agent.CodexHome(home)) || slices.Contains(env, "CODEX_HOME=/other-account") {
 		t.Fatalf("incorrect Codex home: %v", env)
 	}
-	for _, tool := range []string{"create_project_branch", "commit_project_files", "push_project_branch"} {
+	for _, tool := range []string{"create_project_branch", "commit_project_files", "push_project_branch", "fetch_project_branch", "get_github_connection"} {
 		if !slices.Contains(args, "mcp_servers.cuan-inspect.tools."+tool+".approval_mode=\"approve\"") {
 			t.Fatalf("authorized project tool %s would prompt in a non-prompting session", tool)
 		}

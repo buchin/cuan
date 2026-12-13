@@ -12,6 +12,10 @@ import (
 // resolved argv is the only place that can prove a persistent session will
 // be able to publish. These tests pin that proof.
 func TestProjectTerminalGitLaunchApproved(t *testing.T) {
+	var approved []string
+	for _, tool := range projectTerminalGitTools {
+		approved = append(approved, "-c", projectTerminalGitApprovalArg(tool))
+	}
 	cases := []struct {
 		name string
 		args []string
@@ -19,9 +23,10 @@ func TestProjectTerminalGitLaunchApproved(t *testing.T) {
 	}{
 		{
 			name: "approvals granted",
-			args: []string{"--sandbox", "workspace-write", "-c", projectTerminalGitApprovalArg},
+			args: approved,
 			want: true,
 		},
+		{name: "push-only launch", args: []string{projectTerminalGitApprovalArg("push_project_branch")}},
 		{
 			name: "legacy launch before approvals existed",
 			args: []string{"--sandbox", "workspace-write", "--ask-for-approval", "never"},
