@@ -1137,6 +1137,16 @@ func runMCP(in io.Reader, out io.Writer, errOut io.Writer, handler func(jsonRPCR
 	return 0
 }
 
+// The host-side recovery MCP process may use its scoped credential and its
+// own worktree. Do not expose host diagnostics or other local tools to it.
+func recoveryMCPToolAllowed(name string) bool {
+	switch name {
+	case "get_project", "get_github_connection", projectTerminalBranchTool, projectTerminalCommitTool, projectTerminalPushTool, projectTerminalFetchTool, projectTerminalVisualTool:
+		return true
+	}
+	return false
+}
+
 func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 	resp := jsonRPCResponse{
 		JSONRPC: "2.0",
@@ -1167,6 +1177,16 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		}
 		if projectTerminalGitEnabled() {
 			tools = append(tools, projectTerminalBranchDefinition, projectTerminalCommitDefinition, projectTerminalFetchDefinition, projectTerminalVisualDefinition)
+		}
+		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {
+			filtered := tools[:0]
+			for _, tool := range tools {
+				if recoveryMCPToolAllowed(tool.Name) {
+					filtered = append(filtered, tool)
+				}
+			}
+			resp.Result = map[string]any{"tools": filtered}
+			break
 		}
 		if boundTaskSession() {
 			filtered := make([]mcpToolDefinition, 0, len(nativeMCPTools))
@@ -1211,6 +1231,11 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		}
 		if err := json.Unmarshal(req.Params, &callParams); err != nil {
 			resp.Error = &jsonRPCError{Code: -32602, Message: "Invalid params: " + err.Error()}
+			break
+		}
+
+		if os.Getenv("CUAN_RECOVERY_MCP") == "1" && !recoveryMCPToolAllowed(callParams.Name) {
+			resp.Error = &jsonRPCError{Code: -32601, Message: "Tool unavailable in this recovery terminal"}
 			break
 		}
 

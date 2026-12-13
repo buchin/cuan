@@ -818,6 +818,11 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		}
 	}
 
+	if recovery && terminal.ProjectSocketExists(proj.ID, ownerTaskID) {
+		meta, ok := terminal.ReadProjectWorkerMeta(routingKey)
+		projectSessionNeedsReplace = projectSessionNeedsReplace || !ok || !meta.RecoverySandbox
+	}
+
 	// 1. If in-memory session already exists, re-attach directly without leasing a new brain or advancing brainCursor!
 	//    Check this FIRST so test harnesses and in-process sessions always win over any stale socket.
 	if existing, ok := s.terminalManager.GetSession(sessionKey); ok && existing != nil && !existing.IsClosed() {
@@ -995,6 +1000,10 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		Env:         env,
 		OwnerID:     ownerID,
 	}
+	if recovery {
+		payload.RecoveryRepository = proj.LocalPath
+	}
+
 	if selectedBrain != nil {
 		payload.AccountID = selectedBrain.ID
 		payload.AccountLabel = selectedBrain.Label
@@ -1016,7 +1025,13 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 	// check an older runner published the project-wide socket instead and the task
 	// silently shared another task's shell; the worker also stayed behind as an
 	// orphan writing into the checkout, so it is stopped before falling back.
-	if _, spawnErr := terminal.SpawnDetachedProjectWorker(payload, runnerBin); spawnErr == nil && terminal.ProjectSocketExists(proj.ID, ownerTaskID) {
+	_, spawnErr := terminal.SpawnDetachedProjectWorker(payload, runnerBin)
+	isolatedReady := !recovery
+	if recovery {
+		meta, ok := terminal.ReadProjectWorkerMeta(sessionKey)
+		isolatedReady = ok && meta.RecoverySandbox
+	}
+	if spawnErr == nil && isolatedReady && terminal.ProjectSocketExists(proj.ID, ownerTaskID) {
 		q := r.URL.Query()
 		q.Set("task_id", sessionKey)
 		q.Set("attach", "1")
@@ -1026,6 +1041,11 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		return
 	} else if spawnErr == nil && ownerTaskID != "" {
 		_ = terminal.TerminateTaskScopedProjectWorker(proj.ID, ownerTaskID)
+	}
+
+	if recovery {
+		respondJSONError(w, http.StatusServiceUnavailable, "Could not start the isolated recovery sandbox. Check the recovery worker log")
+		return
 	}
 
 	// 4. Fallback to in-process terminalManager if detached spawn failed (e.g. mock test harnesses)

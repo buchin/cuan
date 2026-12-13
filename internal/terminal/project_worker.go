@@ -27,17 +27,18 @@ type ProjectWorkerPayload struct {
 	ProjectID string `json:"project_id"`
 	// OwnerTaskID scopes this worker to one dedicated "Terminal ·" task. Empty
 	// keeps the legacy project-wide shell.
-	OwnerTaskID  string   `json:"owner_task_id,omitempty"`
-	WorkDir      string   `json:"work_dir"`
-	Shell        string   `json:"shell,omitempty"`
-	Cols         uint16   `json:"cols,omitempty"`
-	Rows         uint16   `json:"rows,omitempty"`
-	Env          []string `json:"env,omitempty"`
-	OwnerID      string   `json:"owner_id,omitempty"`
-	AccountID    string   `json:"account_id,omitempty"`
-	AccountLabel string   `json:"account_label,omitempty"`
-	ModelID      string   `json:"model_id,omitempty"`
-	Provider     string   `json:"provider,omitempty"`
+	RecoveryRepository string   `json:"recovery_repository,omitempty"`
+	OwnerTaskID        string   `json:"owner_task_id,omitempty"`
+	WorkDir            string   `json:"work_dir"`
+	Shell              string   `json:"shell,omitempty"`
+	Cols               uint16   `json:"cols,omitempty"`
+	Rows               uint16   `json:"rows,omitempty"`
+	Env                []string `json:"env,omitempty"`
+	OwnerID            string   `json:"owner_id,omitempty"`
+	AccountID          string   `json:"account_id,omitempty"`
+	AccountLabel       string   `json:"account_label,omitempty"`
+	ModelID            string   `json:"model_id,omitempty"`
+	Provider           string   `json:"provider,omitempty"`
 }
 
 // ProjectWorkerMeta describes the active brain and session metadata for a detached project worker.
@@ -55,7 +56,8 @@ type ProjectWorkerMeta struct {
 	// replaces them on the next attach instead of reattaching a Codex
 	// session that can never publish.
 	// The old git_enabled bit only proved push approval. Treat it as stale.
-	GitEnabled bool `json:"git_tools_guided_v7,omitempty"`
+	GitEnabled      bool `json:"git_tools_guided_v7,omitempty"`
+	RecoverySandbox bool `json:"recovery_sandbox,omitempty"`
 }
 
 // buildProjectWorkerMeta derives the on-disk worker record from the launch
@@ -63,14 +65,15 @@ type ProjectWorkerMeta struct {
 // projectTerminalGitLaunchApproved), never re-derived from env.
 func buildProjectWorkerMeta(payload ProjectWorkerPayload, sessionID string, gitApproved bool) ProjectWorkerMeta {
 	return ProjectWorkerMeta{
-		ProjectID:    strings.TrimSpace(payload.ProjectID),
-		SessionID:    sessionID,
-		WorkDir:      payload.WorkDir,
-		AccountID:    payload.AccountID,
-		AccountLabel: payload.AccountLabel,
-		ModelID:      payload.ModelID,
-		Provider:     payload.Provider,
-		GitEnabled:   gitApproved,
+		ProjectID:       strings.TrimSpace(payload.ProjectID),
+		SessionID:       sessionID,
+		WorkDir:         payload.WorkDir,
+		AccountID:       payload.AccountID,
+		AccountLabel:    payload.AccountLabel,
+		ModelID:         payload.ModelID,
+		Provider:        payload.Provider,
+		GitEnabled:      gitApproved,
+		RecoverySandbox: payload.RecoveryRepository != "",
 	}
 }
 
@@ -207,6 +210,16 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 	}
 	defer closeCodex()
 
+	gitApproved := projectTerminalGitLaunchApproved(args)
+	if payload.RecoveryRepository != "" {
+		var cleanup func()
+		execPath, args, env, cleanup, err = prepareRecoverySandbox(ctx, payload, execPath, args, env)
+		if err != nil {
+			return fmt.Errorf("prepare recovery sandbox: %w", err)
+		}
+		defer cleanup()
+	}
+
 	cols := payload.Cols
 	if cols == 0 {
 		cols = 80
@@ -246,7 +259,7 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 	}
 	sess := NewSession(sessionID, sessionKey, proc, ModeInteractive, onOutput)
 	sess.SetPersistent(true)
-	sess.SetLaunchGitEnabled(projectTerminalGitLaunchApproved(args))
+	sess.SetLaunchGitEnabled(gitApproved)
 	defer sess.Close()
 
 	bridge, err := NewSocketBridge(sess, sockPath)
@@ -291,11 +304,11 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 	// session key (scoped readers, matching terminateScopedProjectWorker).
 	// Without the session-key record a task-scoped worker overwrote the
 	// project-wide brain info while its own capability stayed invisible.
-	metaFiles := []string{projectWorkerMetaPath(projectID)}
-	if sessionMetaFile := projectWorkerMetaPath(sessionKey); sessionMetaFile != metaFiles[0] {
-		metaFiles = append(metaFiles, sessionMetaFile)
+	metaFiles := []string{projectWorkerMetaPath(sessionKey)}
+	if payload.RecoveryRepository == "" && projectWorkerMetaPath(projectID) != metaFiles[0] {
+		metaFiles = append(metaFiles, projectWorkerMetaPath(projectID))
 	}
-	if metaBytes, mErr := json.Marshal(buildProjectWorkerMeta(payload, sessionID, projectTerminalGitLaunchApproved(args))); mErr == nil {
+	if metaBytes, mErr := json.Marshal(buildProjectWorkerMeta(payload, sessionID, gitApproved)); mErr == nil {
 		for _, metaFile := range metaFiles {
 			_ = os.WriteFile(metaFile, metaBytes, 0600)
 		}
@@ -485,7 +498,13 @@ func SpawnDetachedProjectWorker(payload ProjectWorkerPayload, customBin string) 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if ProjectSocketExists(payload.ProjectID, payload.OwnerTaskID) {
-			break
+			if payload.RecoveryRepository == "" {
+				break
+			}
+			meta, ok := ReadProjectWorkerMeta(ProjectSessionKey(payload.ProjectID, payload.OwnerTaskID))
+			if ok && meta.RecoverySandbox {
+				break
+			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
