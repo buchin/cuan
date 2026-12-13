@@ -20,6 +20,17 @@ function shouldCapture(filePath){
   const name=path.basename(filePath)
   return name.startsWith('failed-')||wantedCaptures.has(name)
 }
+function equivalentCssColor(left,right){
+  const toOklab=value=>{
+    const lab=value.match(/^oklab\(\s*([\d.e+-]+)%?\s+([\d.e+-]+)%?\s+([\d.e+-]+)%?/i)
+    if(lab)return lab.slice(1,4).map(Number)
+    const lch=value.match(/^oklch\(\s*([\d.e+-]+)%?\s+([\d.e+-]+)%?\s+([\d.e+-]+)(?:deg)?/i)
+    if(lch){const [,l,c,h]=lch.map(Number);const angle=h*Math.PI/180;return[l,c*Math.cos(angle),c*Math.sin(angle)]}
+    return null
+  }
+  const a=toOklab(left),b=toOklab(right)
+  return a&&b&&a.every((value,index)=>Math.abs(value-b[index])<0.00001)
+}
 const devnullPreviewPng=await fs.readFile(path.resolve('screenshots/s70-desktop-inbox-mail.png'))
 const now='2026-11-06T05:00:00Z',room='work-fixture'
 const contact={id:room,conversation_id:room,name:'Website pelanggan',type:'customer',email:'customer@example.test',unread_count:0,status:'online',last_message:'The work is queued waiting for the active project task to complete. [View work](/tasks/work)',updated_at:now,task_count:5,active_tasks:1}
@@ -34,7 +45,7 @@ const extraContacts=[
   {id:'c-review',conversation_id:'c-review',name:'Peringatan Kapasitas Server',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Hasil optimasi selesai diperiksa.',updated_at:now,task_count:1,active_tasks:0,review_tasks:1},
   {id:'c-queued',conversation_id:'c-queued',name:'Pindahkan Tombol New Work',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',project_id:'proj-cuan',project_name:'cuan',last_message:'The work is queued waiting for the active project task to complete.',updated_at:now,task_count:1,queued_tasks:1,active_tasks:0},
   {id:'c-queued-review',conversation_id:'c-queued-review',name:'Perbaiki Validasi Respons Review',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Pekerjaan masuk dalam antrean',updated_at:now,task_count:2,queued_tasks:1,review_tasks:1,active_tasks:0,active_substage:'Queued'},
-  {id:'c-blocked',conversation_id:'c-blocked',name:'Perbaiki Login Tertahan',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'The work has stopped.',updated_at:now,task_count:1,active_tasks:0,failed_tasks:1},
+  {id:'c-blocked',conversation_id:'c-blocked',name:'Perbaiki Login Tertahan',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Belum bisa dilanjutkan karena akses repositori belum tersedia.',updated_at:now,task_count:1,active_tasks:0,failed_tasks:1},
   {id:'c-autodone',conversation_id:'c-autodone',name:'Hasil Pemeriksaan Terbaru',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:2,status:'online',last_message:'Hasil pekerjaan sudah selesai dan diverifikasi.',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
   {id:'c-done-reopened',conversation_id:'c-done-reopened',name:'Kontras Ikon Hover Navbar',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Ikonnya masih kurang kontras saat hover',updated_at:now,task_count:1,active_tasks:0,done_tasks:1,has_followup_activity:true},
   // Mirrors the completion envelope the server actually sends
@@ -996,12 +1007,13 @@ try{
       }
       // Discussion is the default: idle chats, approval waits and stopped work.
       assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Discussion must contain the idle customer chat')
-      assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Pekerjaan tertahan")').count()>=1,'Discussion must label stopped work in the preview row')
+      assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Belum bisa dilanjutkan karena akses repositori")').count()>=1,'Discussion must show the specific blocker in the preview row')
+      assert.ok((await inboxList.locator('[data-testid="conversation-item"]:has-text("Perbaiki Login Tertahan") p[title]').getAttribute('title'))?.includes('akses repositori belum tersedia'),'Stopped work preview must retain its full reason for inspection')
       assert.equal(await inboxList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').count(),0,'Discussion must not list queued work')
       assert.ok(await inboxList.locator('[data-testid="task-session-actor-badge"]:has-text("@cuan")').count()>=1,'Mobile list must display generic @cuan actor badge on isolated task-session room')
       assert.equal(await inboxList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count(),0,'Mobile list must not display legacy @qa actor badge')
       await page.waitForTimeout(300)
-      await page.screenshot({path:path.join(output,'inbox-mobile-tabs-discussion-390.png')})
+      await page.screenshot({path:path.join(output,'inbox-discussion-390.png')})
       // Working: queued, running, review and release.
       await tabs.nth(1).click()
       assert.equal(await tabs.nth(1).getAttribute('aria-selected'),'true','Dikerjakan must be selected after clicking it')
@@ -1158,8 +1170,8 @@ try{
         circleBg: studioCircle ? getComputedStyle(studioCircle).backgroundColor : null,
       }
     })
-    assert.equal(studioHoverColors.studioColor, contactsHoverColor, 'Hovered New work (+) button color must match hovered sibling tab')
-    assert.equal(studioHoverColors.studioSvgColor, contactsHoverColor, 'Hovered (+) icon color must match hovered sibling tab foreground')
+    assert.ok(equivalentCssColor(studioHoverColors.studioColor, contactsHoverColor), 'Hovered New work (+) button color must match hovered sibling tab')
+    assert.ok(equivalentCssColor(studioHoverColors.studioSvgColor, contactsHoverColor), 'Hovered (+) icon color must match hovered sibling tab foreground')
     assert.equal(studioHoverColors.studioSvgOpacity, '1', 'Hovered (+) icon opacity must be 1')
     assert.notEqual(studioHoverColors.circleBg, restColors.circleBg, 'Hovered (+) circle background must subtly intensify from rest state')
     await page.mouse.move(0, 0)
@@ -1189,7 +1201,7 @@ try{
     assert.ok(await desktopList.locator('[data-testid="task-session-actor-badge"]:has-text("@cuan")').count()>=1,'Desktop sidebar must display generic @cuan actor badge on isolated task-session room')
     assert.equal(await desktopList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count(),0,'Desktop sidebar must not display legacy @qa actor badge')
     await page.waitForTimeout(300)
-    await page.screenshot({path:path.join(output,`inbox-desktop-tabs-discussion-${width}.png`)})
+    await page.screenshot({path:path.join(output,'inbox-discussion-1440.png')})
     await desktopTabs.nth(1).click()
     await desktopList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first().waitFor({state:'visible'})
     assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("WP")').count()>=1,'Desktop working must display WP monogram')

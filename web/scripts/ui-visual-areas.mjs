@@ -71,6 +71,8 @@ const AREA_CAPTURES = {
   inbox: [
     'inbox-390.png',
     'inbox-1440.png',
+    'inbox-discussion-390.png',
+    'inbox-discussion-1440.png',
     'customer-reply-card-390.png',
     'customer-reply-card-1440.png',
     'customer-reply-sent-390.png',

@@ -51,6 +51,11 @@ export function conversationPreview(message?: string, counts?: ChatContact, t: (
     return t('Siap ditinjau')
   }
   if (resolved.status === 'failed') {
+    const reason = message?.trim()
+    if (reason && !/^(?:the work has stopped\.?|pekerjaan tertahan\.?|work stopped\.?)/i.test(reason)) {
+      const firstLine = reason.split(/\r?\n/).find(line => line.trim() && !/^\s*\[(?:view work|lihat pekerjaan)\]/i.test(line))?.trim()
+      if (firstLine) return firstLine.length > 112 ? `${firstLine.slice(0, 109).trimEnd()}…` : firstLine
+    }
     return t('Pekerjaan tertahan')
   }
 
@@ -515,7 +520,10 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
             </div>
           )}
 
-          <p className="text-sm line-clamp-1 leading-normal font-normal text-muted-foreground dark:text-zinc-400">
+          <p
+            className="text-sm line-clamp-1 leading-normal font-normal text-muted-foreground dark:text-zinc-400"
+            title={hasFailed ? contact.last_message : undefined}
+          >
             {contact.project_name && (
               <>
                 <span

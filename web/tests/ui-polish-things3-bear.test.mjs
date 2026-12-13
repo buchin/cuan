@@ -85,10 +85,12 @@ test('2. Inbox Room List: only the title carries unread weight, with a soft roun
     'ConversationItem must render unread contact name in font-bold text-foreground'
   )
   assert.ok(
-    inboxSubPanelSrc.includes(
-      '<p className="text-sm line-clamp-1 leading-normal font-normal text-muted-foreground dark:text-zinc-400">',
-    ),
+    /<p\s+className="text-sm line-clamp-1 leading-normal font-normal text-muted-foreground dark:text-zinc-400"[\s\S]*?>/.test(inboxSubPanelSrc),
     'ConversationItem preview must keep normal weight and muted tone regardless of unread state'
+  )
+  assert.ok(
+    inboxSubPanelSrc.includes('title={hasFailed ? contact.last_message : undefined}'),
+    'Stopped work preview must expose the complete blocker on hover'
   )
   assert.ok(
     !inboxSubPanelSrc.includes('font-bold text-foreground/90'),
