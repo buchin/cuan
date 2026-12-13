@@ -26,7 +26,7 @@ var terminalVerificationName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,4
 
 func runProjectTerminalCheckCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		fmt.Fprintln(errOut, "Usage: cuan project terminal-check PROJECT_ID [--isolated NAME] [--expect-output TEXT] [--codex-mcp] [--prompt-stdin]")
+		fmt.Fprintln(errOut, "Usage: cuan project terminal-check PROJECT_ID [--isolated NAME | --recovery NAME] [--expect-output TEXT] [--codex-mcp] [--prompt-stdin]")
 		return 2
 	}
 	flags := flag.NewFlagSet("project terminal-check", flag.ContinueOnError)
@@ -256,7 +256,7 @@ func (c *CuanClient) readProjectTerminal(ctx context.Context, endpoint *url.URL,
 			tail = append(tail, data...)
 			// Wait for a fresh prompt to render. Send an explicit Codex Enter
 			// key event so it cannot be interpreted as pasted line data.
-			if inputMarker != "" && strings.Contains(terminalReceiptText(tail), inputMarker) {
+			if inputMarker != "" && strings.Contains(strings.ReplaceAll(terminalReceiptText(tail), " ", ""), inputMarker) {
 				if err := conn.WriteJSON(terminal.TerminalMessage{Type: "stdin", Data: "\x1b[13u"}); err != nil {
 					return "", "", err
 				}

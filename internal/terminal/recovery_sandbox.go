@@ -15,6 +15,27 @@ import (
 	"github.com/buchin/cuan/internal/browserruntime"
 )
 
+const recoveryCodexPath = "/cuan-runtime/codex-bin/codex"
+
+func recoveryCodexMounts(bin string) ([]string, error) {
+	codex, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		return nil, errors.New("recovery Codex binary is unavailable")
+	}
+	binDir := filepath.Dir(codex)
+	host := filepath.Join(binDir, "codex-code-mode-host")
+	info, err := os.Stat(host)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return nil, errors.New("recovery Codex installation is missing its bundled tool host")
+	}
+	root := filepath.Dir(binDir)
+	if filepath.Base(binDir) == "bin" && strings.HasPrefix(filepath.Base(root), ".codex-") {
+		return []string{"--ro-bind", binDir, filepath.Dir(recoveryCodexPath)}, nil
+	}
+	return []string{"--ro-bind", codex, recoveryCodexPath,
+		"--ro-bind", host, filepath.Join(filepath.Dir(recoveryCodexPath), filepath.Base(host))}, nil
+}
+
 func prepareRecoverySandbox(ctx context.Context, payload ProjectWorkerPayload, bin string, args, env []string) (string, []string, []string, func(), error) {
 	fail := func(err error) (string, []string, []string, func(), error) { return "", nil, nil, nil, err }
 	if runtime.GOOS != "linux" || agent.HarnessCodex != payload.Provider {
@@ -73,9 +94,9 @@ func prepareRecoverySandbox(ctx context.Context, payload ProjectWorkerPayload, b
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return fail(errors.New("recovery Codex profile is not private"))
 	}
-	codex, err := filepath.EvalSymlinks(bin)
+	codexMounts, err := recoveryCodexMounts(bin)
 	if err != nil {
-		return fail(errors.New("recovery Codex binary is unavailable"))
+		return fail(err)
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -118,8 +139,9 @@ func prepareRecoverySandbox(ctx context.Context, payload ProjectWorkerPayload, b
 			bwrap = append(bwrap, "--ro-bind", path, path)
 		}
 	}
+	bwrap = append(bwrap, codexMounts...)
 	bwrap = append(bwrap, "--bind", workspace, workspace, "--ro-bind", gitPointer, gitPointer, "--ro-bind", common, common, "--bind", profile, "/cuan-profile",
-		"--ro-bind", codex, "/cuan-runtime/codex", "--ro-bind", executable, "/cuan-runtime/terminal",
+		"--ro-bind", executable, "/cuan-runtime/terminal",
 		"--ro-bind", filepath.Join(scratch, "https.sock"), recoveryProxySocket, "--ro-bind", filepath.Join(scratch, "mcp.sock"), recoveryMCPSocket,
 		"--dir", "/home/codex", "--setenv", "HOME", "/home/codex", "--setenv", "CODEX_HOME", "/cuan-profile",
 		"--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "TERM", "xterm-256color", "--setenv", "TMPDIR", "/tmp",
@@ -146,7 +168,7 @@ func prepareRecoverySandbox(ctx context.Context, payload ProjectWorkerPayload, b
 	}
 	codexArgs = append(codexArgs, agent.CodexMCPArgs("/cuan-runtime/terminal", []string{"worker-recovery-mcp"}, nil)...)
 	codexArgs = append(codexArgs, "-c", "mcp_servers.cuan-inspect.tool_timeout_sec=600")
-	bwrap = append(bwrap, "--chdir", workspace, "--", "/cuan-runtime/terminal", "worker-recovery-guest", "/cuan-runtime/codex")
+	bwrap = append(bwrap, "--chdir", workspace, "--", "/cuan-runtime/terminal", "worker-recovery-guest", recoveryCodexPath)
 	bwrap = append(bwrap, codexArgs...)
 	return sandbox, bwrap, nil, cleanup, nil
 }

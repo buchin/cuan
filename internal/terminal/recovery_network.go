@@ -126,7 +126,7 @@ func RunRecoveryMCPClient(in io.Reader, out io.Writer) error {
 // RunRecoveryGuest starts the loopback side of the HTTPS broker, then runs
 // Codex under the same network and mount namespaces as its shell tools.
 func RunRecoveryGuest(args []string) error {
-	if len(args) == 0 || args[0] != "/cuan-runtime/codex" {
+	if len(args) == 0 || args[0] != recoveryCodexPath {
 		return errors.New("invalid recovery guest command")
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")

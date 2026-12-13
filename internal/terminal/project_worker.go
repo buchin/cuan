@@ -57,7 +57,7 @@ type ProjectWorkerMeta struct {
 	// session that can never publish.
 	// The old git_enabled bit only proved push approval. Treat it as stale.
 	GitEnabled      bool `json:"git_tools_guided_v7,omitempty"`
-	RecoverySandbox bool `json:"recovery_sandbox,omitempty"`
+	RecoverySandbox bool `json:"recovery_runtime_v2,omitempty"`
 }
 
 // buildProjectWorkerMeta derives the on-disk worker record from the launch

@@ -99,7 +99,8 @@ func TestProjectTerminalCheckSubmitsOnlyToNamedCodexSession(t *testing.T) {
 			t.Errorf("terminal prompt %+v: %v", input, err)
 			return
 		}
-		_ = conn.WriteMessage(websocket.BinaryMessage, []byte(input.Data))
+		rendered := strings.Replace(input.Data, "CUANINPUT-", "CUANINPUT-\r\n", 1)
+		_ = conn.WriteMessage(websocket.BinaryMessage, []byte(rendered))
 		if err := conn.ReadJSON(&input); err != nil || input.Type != "stdin" || input.Data != "\x1b[13u" {
 			t.Errorf("terminal submit %+v: %v", input, err)
 			return
