@@ -158,13 +158,13 @@ func (s *Server) heartbeatSweepQueuedInboxRequests(ctx context.Context) {
 }
 
 // orchestrateBlockedInboxTasks inspects tasks in status 'blocked' and 'review', and performs:
-// 1. Autonomous Self-Healing: If within attempt budget (< 5 attempts) and actionable revision
-//    is available with manager continuation allowed, queues a correction attempt immediately.
-// 2. Autonomous Publication Reconciliation: If task changes are verified on an auto_deploy project,
-//    triggers auto-apply and deploy autonomously without freezing idle.
-// 3. 1-Click Action Card (cuan-approval): If human input/decision is needed (or budget threshold reached),
-//    posts a clean, deduplicated continuation proposal card in the conversation room so the user
-//    can unblock work with a single tap (Zero Cognitive Fatigue).
+//  1. Autonomous Self-Healing: If within attempt budget (< 5 attempts) and actionable revision
+//     is available with manager continuation allowed, queues a correction attempt immediately.
+//  2. Autonomous Publication Reconciliation: If task changes are verified on an auto_deploy project,
+//     triggers auto-apply and deploy autonomously without freezing idle.
+//  3. 1-Click Action Card (cuan-approval): If human input/decision is needed (or budget threshold reached),
+//     posts a clean, deduplicated continuation proposal card in the conversation room so the user
+//     can unblock work with a single tap (Zero Cognitive Fatigue).
 func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 	if s.taskSvc == nil || s.projectStudioRepo == nil || !s.executesInbox() {
 		return
@@ -258,54 +258,35 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			requestsByRoom[detail.SourceRoomID] = requests
 		}
 
-		// Resolve the task's root owner authorization request.
-		// System review turns create evaluation context, but never fresh consent.
-		// All continuation paths require the original user authorization lineage.
-		var rootRequest *db.InboxRequest
-		for i := range requests {
-			if requests[i].MessageID == detail.SourceMessageID && requests[i].State != "canceled" && requests[i].State != "cancelled" && requests[i].State != "cancelling" {
-				rootRequest = &requests[i]
-				break
+		// Recovery must use the task's own request. A later conversation
+		// request cannot replace missing or canceled approval.
+		var origin db.InboxRequest
+		for _, request := range requests {
+			if detail.SourceMessageID == "" || request.MessageID != detail.SourceMessageID || request.OwnerID == "" {
+				continue
 			}
+			switch request.State {
+			case "canceled", "cancelled", "cancelling":
+				continue
+			}
+			origin = request
+			break
 		}
-		if rootRequest == nil {
-			for i := range requests {
-				if requests[i].MessageID == detail.SourceMessageID {
-					rootRequest = &requests[i]
-					break
-				}
-			}
-		}
-		if rootRequest == nil && len(requests) > 0 {
-			for i := range requests {
-				if requests[i].State != "canceled" && requests[i].State != "cancelled" && requests[i].State != "cancelling" {
-					rootRequest = &requests[i]
-					break
-				}
-			}
-			if rootRequest == nil {
-				rootRequest = &requests[0]
-			}
-		}
-		if rootRequest == nil {
+		if origin.RequestID == "" {
 			continue
 		}
-
-		origin := *rootRequest
 		if origin.AgentID == "" {
-			if detail.AssignedAgent != "" {
-				origin.AgentID = detail.AssignedAgent
-			} else {
-				origin.AgentID = "agent_cuan"
+			origin.AgentID = detail.AssignedAgent
+			if origin.AgentID == "" {
+				origin.AgentID = db.AgentIDCuan
 			}
 		}
-		if origin.OwnerID == "" {
-			for i := range requests {
-				if requests[i].OwnerID != "" {
-					origin.OwnerID = requests[i].OwnerID
-					break
-				}
-			}
+
+		// Native handoff receipts are sufficient to resume their verified
+		// stage even when there is no coordinator assessment.
+		if s.recoverNativeReleaseHandoff(ctx, detail, requests) {
+			s.kickTaskLaunches()
+			continue
 		}
 
 		attemptCount := taskRevisionAttemptCount(detail)
@@ -318,7 +299,8 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			(latestAssessment.SourceReview == "pass" || latestAssessment.Decision == "pass" || strings.HasPrefix(latestAssessment.Revision, "Native publication reconciliation:")) &&
 			s.projectSvc != nil && detail.ProjectID != "" {
 			if proj, err := s.projectSvc.Get(ctx, detail.ProjectID); err == nil && proj != nil {
-				if project.SettingsFromMetadata(proj.Metadata).IsAutoDeployEnabled() {
+				settings := project.SettingsFromMetadata(proj.Metadata)
+				if settings.IsAutoDeployEnabled() && project.ParseEnvironment(settings.Environment)["CUAN_MANAGED_RELEASE"] != "1" {
 					log.Printf("[Watchdog AI Orchestrator] Autonomously triggering auto-deploy for verified publication task %s", detail.ID)
 					s.autoApplyAndDeployTask(ctx, detail.ID, detail.ProjectID)
 					continue
@@ -364,16 +346,6 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				watchdogAlertMu.Unlock()
 			}
 			continue
-		}
-
-		// Autonomous native release handoff recovery:
-		if latestAssessment != nil && latestAssessment.SourceReview == "pass" &&
-			(latestAssessment.RemainingWork == "publication" || latestAssessment.RemainingWork == "none") {
-			if s.recoverNativeReleaseHandoff(ctx, detail, requests) {
-				s.kickTaskLaunches()
-				log.Printf("[Watchdog AI Orchestrator] Autonomously recovered native release handoff for task %s", detail.ID)
-				continue
-			}
 		}
 
 		// Autonomous review queueing if attempt succeeded but review evaluation is missing

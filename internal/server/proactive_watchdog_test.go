@@ -205,7 +205,12 @@ func TestProactiveWatchdogOrchestrateBlockedTasksActionCard(t *testing.T) {
 		OwnerID:   "owner_1",
 		MessageID: "msg-auth",
 	}
-	_, _, _ = repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{ID: req.MessageID, RoomID: room.ID, AuthorType: "user", Content: "Fixture", CreatedAt: now})
+	unrelated := req
+	unrelated.RequestID = "req-unrelated"
+	unrelated.MessageID = "msg-unrelated"
+	if _, _, err := repo.AcceptInboxRequest(ctx, unrelated, &db.ProjectMessage{ID: unrelated.MessageID, RoomID: room.ID, AuthorType: "user", Content: "Unrelated request", CreatedAt: now.Add(-time.Second)}); err != nil {
+		t.Fatal(err)
+	}
 
 	taskItem := &task.Task{
 		ID:              "task_blocked_test",
@@ -270,16 +275,25 @@ func TestProactiveWatchdogOrchestrateBlockedTasksActionCard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Run watchdog blocked task orchestration
 	srv.orchestrateBlockedInboxTasks(ctx)
-
-	// Check that a 1-click continuation action card was posted in the room
 	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(messages) != 2 {
-		t.Fatalf("expected 2 messages (1 user prompt + 1 action card), got %d", len(messages))
+	if len(messages) != 1 {
+		t.Fatalf("expected only the unrelated request before original approval, got %d messages", len(messages))
+	}
+
+	if _, _, err := repo.AcceptInboxRequest(ctx, req, &db.ProjectMessage{ID: req.MessageID, RoomID: room.ID, AuthorType: "user", Content: "Fixture", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	srv.orchestrateBlockedInboxTasks(ctx)
+	messages, err = repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 3 {
+		t.Fatalf("expected two user prompts and one action card, got %d messages", len(messages))
 	}
 	actionCardMsg := messages[len(messages)-1]
 	if !strings.Contains(actionCardMsg.Content, "```cuan-approval") {
@@ -295,8 +309,8 @@ func TestProactiveWatchdogOrchestrateBlockedTasksActionCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(messages) != 2 {
-		t.Fatalf("expected still 2 messages after deduplication, got %d", len(messages))
+	if len(messages) != 3 {
+		t.Fatalf("expected still 3 messages after deduplication, got %d", len(messages))
 	}
 }
 

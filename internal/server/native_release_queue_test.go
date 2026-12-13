@@ -74,6 +74,9 @@ func TestNativeReleaseHandoffRecoversSourceVerificationAfterTerminalObservation(
 func TestReviewedSourceHandoffSchedulesNativeReleaseWithoutPMModel(t *testing.T) {
 	nativeReleaseQueueContract(t, nil, "schedule reviewed")
 }
+func TestWatchdogRecoversReviewedSourceThroughNativeRelease(t *testing.T) {
+	nativeReleaseQueueContract(t, nil, "schedule reviewed watchdog")
+}
 func TestReviewedSourceHandoffDoesNotRepeatVerifiedPublication(t *testing.T) {
 	nativeReleaseQueueContract(t, nil, "schedule reviewed delivered")
 }
@@ -250,10 +253,14 @@ func nativeReleaseQueueContract(t *testing.T, database *sql.DB, scenario string)
 			}
 			return
 		}
-		if scenario == "schedule reviewed" {
+		if scenario == "schedule reviewed" || scenario == "schedule reviewed watchdog" {
 			before, err := repo.ListInboxRequests(ctx, q.RoomID)
 			must(err)
-			s.queueInboxTaskReview(ctx, detail)
+			if scenario == "schedule reviewed watchdog" {
+				s.orchestrateBlockedInboxTasks(ctx)
+			} else {
+				s.queueInboxTaskReview(ctx, detail)
+			}
 			launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(item.ID, requestID))
 			must(err)
 			if launch == nil || launch.State != "started" {
