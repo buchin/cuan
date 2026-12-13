@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+
+	"github.com/buchin/cuan/internal/agent"
 	"path/filepath"
 	"strings"
 	"time"
@@ -188,10 +190,9 @@ func verifyProjectTerminalUI(ctx context.Context, args map[string]any) (any, err
 	if err != nil {
 		return nil, errors.New("The Cuan visual worker account is unavailable")
 	}
-	bin, err := os.Executable()
-	if err != nil {
-		return nil, err
-	}
+	// Detached terminal sessions can outlive a platform release. Start the
+	// verifier from the current managed binary, not the retained MCP process.
+	bin := agent.ResolveCuanMCPBinary()
 	payload, err := json.Marshal(files)
 	if err != nil {
 		return nil, err
