@@ -329,10 +329,10 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, seed 
 	// 7-minute stall on a paywalled CommandCode catalog pick while the
 	// owner's own BYOK vision fallback sat unconfigured/unreached.
 	// Auto-selection only: subscription accounts sitting on the last few
-	// percent of their binding quota window are tried after same-provider
-	// accounts with room (see subscription_quota.go). Explicit pins never
-	// reach this function, and explicit user picks inside terminal handlers
-	// lease through LeaseSpecificBrain instead.
+	// percent of their binding quota window are tried after subscription
+	// accounts with room, inside each pass (see subscription_quota.go).
+	// Explicit pins never reach this function, and explicit user picks
+	// inside terminal handlers lease through LeaseSpecificBrain instead.
 	deprioritized := deprioritizedSubscriptionAccounts(owner, profiles, excluded)
 	type routePass struct{ tier, priority int }
 	passes := []routePass{{0, -1}, {1, -1}, {2, -1}}

@@ -91,6 +91,13 @@ func FetchAccountModelUsage(ctx context.Context, owner, id string) AccountModelU
 		result.Message = "Codex does not publish remaining quota for API keys."
 		return result
 	}
+	if a.IsCommandCodeSubscription() {
+		// A CLI-sign-in CommandCode brain publishes its billing-period
+		// remaining quota over its own API (see commandcode_usage.go);
+		// the Google token path below would only misreport it as a token
+		// refresh problem.
+		return FetchCommandCodeSubscriptionUsage(ctx, owner, a)
+	}
 	// An API-key brain has no quota RPC. Its only honest evidence is a real
 	// request, so report the one-token probe instead of a token-refresh error.
 	if strings.HasPrefix(a.ID, "byok_") || IsBYOKProvider(a.Provider) {

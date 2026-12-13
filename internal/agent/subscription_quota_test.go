@@ -2,8 +2,13 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"sort"
+	"sync/atomic"
 	"testing"
 )
 
@@ -245,5 +250,116 @@ func TestSubscriptionRemainingCachedBoundsFetches(t *testing.T) {
 	}
 	if _, ok := subscriptionQuotaGroup(&ProviderAccount{ID: "acct_y", Provider: "codex", AuthMode: "api_key"}); ok {
 		t.Fatal("Codex API-key brain entered the subscription quota group")
+	}
+	if _, ok := subscriptionQuotaGroup(&ProviderAccount{ID: "acct_z", Provider: "commandcode"}); !ok {
+		t.Fatal("CLI-sign-in CommandCode brain missing from subscription quota groups")
+	}
+	if _, ok := subscriptionQuotaGroup(&ProviderAccount{ID: "byok_cc", Provider: "commandcode"}); ok {
+		t.Fatal("BYOK-materialised CommandCode brain entered a subscription quota group")
+	}
+}
+
+// Production 2026-12-14: a CommandCode brain at 0% remaining was leased for a
+// new terminal ahead of a Codex brain at 54% because deprioritization only
+// compared accounts inside one provider. Exhaustion is provider-independent
+// evidence; inside a pass the providers already compete, so the comparison
+// is across subscription providers while route priorities stay untouched.
+func TestDeprioritizedSubscriptionAccountsCrossProvider(t *testing.T) {
+	stubSubscriptionRemaining(t, map[string]struct {
+		value float64
+		known bool
+	}{
+		"acct_cc":    {value: 0, known: true},
+		"acct_codex": {value: 54, known: true},
+		"acct_agy":   {value: 0, known: false},
+	})
+	profiles := []*ProviderAccount{
+		{ID: "acct_cc", Provider: "commandcode", CredentialsPresent: true},
+		{ID: "acct_codex", Provider: "codex", AuthMode: "subscription", CredentialsPresent: true},
+		{ID: "acct_agy", Provider: "agy", CredentialsPresent: true},
+	}
+	got := deprioritizedSubscriptionAccounts("owner", profiles, nil)
+	if len(got) != 1 || !got["acct_cc"] {
+		t.Fatalf("cross-provider deprioritization: got %v, want only acct_cc", got)
+	}
+
+	// Excluding the healthy Codex account removes the room evidence, so the
+	// exhausted CommandCode brain fails open instead of being suppressed.
+	got = deprioritizedSubscriptionAccounts("owner", profiles, map[string]bool{"acct_codex": true})
+	if len(got) != 0 {
+		t.Fatalf("excluded healthy account still deprioritized others: %v", got)
+	}
+}
+
+func TestFetchCommandCodeSubscriptionUsage(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fixture := makeSubscriptionQuotaBrain(t, "owner")
+	home, err := ProviderAccountHome("owner", fixture.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".commandcode"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".commandcode", "auth.json"), []byte(`{"apiKey":"test-key","userId":"user-1"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	account := &ProviderAccount{
+		ID: fixture.ID, Provider: "commandcode", CredentialsPresent: true,
+		ModelID: "deepseek/deepseek-v4.1-flash",
+	}
+
+	var sawBearer atomic.Bool
+	run := func(t *testing.T, monthlyRemaining float64, creditsStatus int) AccountModelUsage {
+		t.Helper()
+		sawBearer.Store(false)
+		mux := http.NewServeMux()
+		mux.HandleFunc("/v1/whoami", func(w http.ResponseWriter, r *http.Request) {
+			sawBearer.Store(r.Header.Get("Authorization") == "Bearer test-key")
+			fmt.Fprint(w, `{"org":{"id":"org-1"}}`)
+		})
+		mux.HandleFunc("/v1/billing/credits", func(w http.ResponseWriter, _ *http.Request) {
+			if creditsStatus != http.StatusOK {
+				w.WriteHeader(creditsStatus)
+				return
+			}
+			fmt.Fprintf(w, `{"credits":{"planId":"individual-pro","monthlyCredits":%v,"purchasedCredits":0,"freeCredits":0}}`, monthlyRemaining)
+		})
+		mux.HandleFunc("/v1/billing/subscriptions", func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"data":{"planId":"individual-pro","status":"active","currentPeriodStart":"2026-12-01T00:00:00Z","currentPeriodEnd":"2027-01-01T00:00:00Z"}}`)
+		})
+		mux.HandleFunc("/v1/usage/summary", func(w http.ResponseWriter, _ *http.Request) {
+			fmt.Fprint(w, `{"totalCost":30}`)
+		})
+		server := httptest.NewServer(mux)
+		defer server.Close()
+		original := commandCodeAPIBaseURL
+		commandCodeAPIBaseURL = server.URL
+		defer func() { commandCodeAPIBaseURL = original }()
+		return FetchCommandCodeSubscriptionUsage(context.Background(), "owner", account)
+	}
+
+	// Plan individual-pro totals 30 credits; nothing left reported.
+	usage := run(t, 0, http.StatusOK)
+	if !usage.Available || len(usage.Windows) != 1 || usage.Windows[0].Remaining != 0 {
+		t.Fatalf("exhausted CommandCode usage: %+v", usage)
+	}
+	if !sawBearer.Load() {
+		t.Fatal("billing calls did not carry the auth.json Bearer key")
+	}
+	if len(usage.Models) != 1 || usage.Models[0].Model != account.ModelID || usage.Models[0].Remaining != 0 {
+		t.Fatalf("model remaining not reported: %+v", usage.Models)
+	}
+
+	// Half the plan remaining: capacity is max(plan=30, remaining=15)=30.
+	usage = run(t, 15, http.StatusOK)
+	if !usage.Available || len(usage.Windows) != 1 || usage.Windows[0].Remaining != 50 {
+		t.Fatalf("half-used CommandCode usage: %+v", usage.Windows)
+	}
+
+	// Billing endpoint down: unknown, never a fabricated zero or hundred.
+	usage = run(t, 0, http.StatusInternalServerError)
+	if usage.Available {
+		t.Fatalf("failed credits read reported available: %+v", usage)
 	}
 }

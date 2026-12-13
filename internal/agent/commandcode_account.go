@@ -31,6 +31,14 @@ func IsCommandCodeLoggedInInDir(home string) bool {
 	return readCommandCodeAuth(home).loggedIn()
 }
 
+// IsCommandCodeSubscription reports whether this is a CLI-sign-in CommandCode
+// brain (its own HOME holds the sign-in), as opposed to a BYOK-materialised
+// API-key brain sharing the provider store. Only the subscription form has a
+// billing-period quota window to read.
+func (a *ProviderAccount) IsCommandCodeSubscription() bool {
+	return a != nil && strings.EqualFold(a.Provider, ProviderCommandCode) && !strings.HasPrefix(a.ID, "byok_")
+}
+
 type commandCodeProfileAuth struct {
 	APIKey string `json:"apiKey"`
 	UserID string `json:"userId"`

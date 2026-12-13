@@ -285,6 +285,10 @@ func (s *Server) handleProviderAccountUsage(w http.ResponseWriter, r *http.Reque
 		respondJSON(w, 200, agent.FetchCodexSubscriptionUsage(r.Context(), owner, account))
 		return
 	}
+	if account.IsCommandCodeSubscription() {
+		respondJSON(w, 200, agent.FetchCommandCodeSubscriptionUsage(r.Context(), owner, account))
+		return
+	}
 	usage := fetchSettingsModelUsage(r.Context(), owner, id)
 	_, _ = agent.ReconcileQuotaLimitedFromUsage(owner, id, usage)
 	respondJSON(w, 200, usage)

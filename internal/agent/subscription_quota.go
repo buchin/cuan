@@ -76,6 +76,13 @@ func defaultSubscriptionRemaining(ctx context.Context, owner string, p *Provider
 		}
 		return subscriptionRemainingFromWindows(usage.Windows)
 	}
+	if p.IsCommandCodeSubscription() {
+		usage := FetchCommandCodeSubscriptionUsage(ctx, owner, p)
+		if !usage.Available {
+			return 0, false
+		}
+		return subscriptionRemainingFromWindows(usage.Windows)
+	}
 	if isAntigravitySubscriptionAccount(p) {
 		usage := FetchAccountModelUsage(ctx, owner, p.ID)
 		if !usage.Available {
@@ -134,15 +141,19 @@ func isAntigravitySubscriptionAccount(p *ProviderAccount) bool {
 	return false
 }
 
-// subscriptionQuotaGroup buckets accounts whose remaining quota is honestly
-// comparable. Only subscription brains with a readable quota RPC belong;
-// BYOK/API-key brains (saldo, bukan window) and explicit pins never enter.
+// subscriptionQuotaGroup buckets accounts by the subscription whose quota
+// window is being read. Only subscription brains with a readable quota RPC
+// belong; BYOK/API-key brains (saldo, bukan window) and explicit pins never
+// enter. Deprioritization itself compares across groups (see below).
 func subscriptionQuotaGroup(p *ProviderAccount) (string, bool) {
 	if p == nil {
 		return "", false
 	}
 	if p.IsCodexSubscription() {
 		return "codex-subscription", true
+	}
+	if p.IsCommandCodeSubscription() {
+		return "commandcode-subscription", true
 	}
 	if isAntigravitySubscriptionAccount(p) {
 		return "antigravity-subscription", true
@@ -152,62 +163,67 @@ func subscriptionQuotaGroup(p *ProviderAccount) (string, bool) {
 
 // deprioritizedSubscriptionAccounts returns the subscription accounts that
 // auto-selection should try last within this lease: nearly exhausted on
-// their binding window while another same-group account provably has room
-// (known remaining at or above the threshold). It is an ordering hint only —
-// the lease loop still applies every health, cooldown, vision and capacity
+// their binding window while another subscription account provably has room
+// (known remaining at or above the threshold). The comparison is across
+// subscription providers, not only within one: a pass already competes
+// accounts of different providers by seed order, and quota exhaustion is
+// provider-independent evidence an account cannot serve this spawn —
+// production 2026-12-14 leased a CommandCode brain at 0% remaining ahead of
+// a Codex brain at 54% because the first version compared only inside a
+// provider. Configured route priorities still win: partitioning happens
+// inside each pass, never across passes. It is an ordering hint only — the
+// lease loop still applies every health, cooldown, vision and capacity
 // check, and still falls through to a deprioritized account when nothing
-// else can serve. Unreadable quota, a lone subscription account, or every
-// account below the threshold all fail open to the previous seed order, so
-// single-brain setups and explicit pins (LeaseSpecificBrain never calls
-// this) are behaviour-identical to before.
+// else can serve. Unreadable quota, fewer than two subscription accounts,
+// or every subscription below the threshold all fail open to the previous
+// seed order, so single-brain setups and explicit pins (LeaseSpecificBrain
+// never calls this) are behaviour-identical to before.
 func deprioritizedSubscriptionAccounts(owner string, profiles []*ProviderAccount, excluded map[string]bool) map[string]bool {
-	groups := map[string][]*ProviderAccount{}
+	members := make([]*ProviderAccount, 0, len(profiles))
 	for _, p := range profiles {
 		if p == nil || p.Legacy || p.Provider == "" || !p.CredentialsPresent || excluded[p.ID] {
 			continue
 		}
-		if group, ok := subscriptionQuotaGroup(p); ok {
-			groups[group] = append(groups[group], p)
+		if _, ok := subscriptionQuotaGroup(p); ok {
+			members = append(members, p)
 		}
 	}
 	deprioritized := map[string]bool{}
-	for _, members := range groups {
-		if len(members) < 2 {
-			continue
-		}
-		remaining := make(map[string]float64, len(members))
-		known := make(map[string]bool, len(members))
-		var mu sync.Mutex
-		var wg sync.WaitGroup
-		for _, p := range members {
-			wg.Add(1)
-			go func(p *ProviderAccount) {
-				defer wg.Done()
-				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-				defer cancel()
-				value, ok := subscriptionRemainingCached(ctx, owner, p)
-				mu.Lock()
-				remaining[p.ID], known[p.ID] = value, ok
-				mu.Unlock()
-			}(p)
-		}
-		wg.Wait()
+	if len(members) < 2 {
+		return deprioritized
+	}
+	remaining := make(map[string]float64, len(members))
+	known := make(map[string]bool, len(members))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, p := range members {
+		wg.Add(1)
+		go func(p *ProviderAccount) {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			defer cancel()
+			value, ok := subscriptionRemainingCached(ctx, owner, p)
+			mu.Lock()
+			remaining[p.ID], known[p.ID] = value, ok
+			mu.Unlock()
+		}(p)
+	}
+	wg.Wait()
 
-		hasRoom := false
-		for _, p := range members {
-			if known[p.ID] && remaining[p.ID] >= subscriptionLowQuotaThresholdPercent {
-				hasRoom = true
-				break
-			}
+	hasRoom := false
+	for _, p := range members {
+		if known[p.ID] && remaining[p.ID] >= subscriptionLowQuotaThresholdPercent {
+			hasRoom = true
+			break
 		}
-		if !hasRoom {
-			continue
-		}
-		for _, p := range members {
-			if known[p.ID] && remaining[p.ID] < subscriptionLowQuotaThresholdPercent {
-				deprioritized[p.ID] = true
-				log.Printf("[brain-pool] deprioritizing subscription account %s (%.0f%% remaining) behind a same-provider account with quota in room", p.ID, remaining[p.ID])
-			}
+	}
+	if !hasRoom {
+		return deprioritized
+	}
+	for _, p := range members {
+		if known[p.ID] && remaining[p.ID] < subscriptionLowQuotaThresholdPercent {
+			deprioritized[p.ID] = true
+			log.Printf("[brain-pool] deprioritizing subscription account %s (%s, %.0f%% remaining) behind a subscription account with quota in room", p.ID, p.Provider, remaining[p.ID])
 		}
 	}
 	return deprioritized
