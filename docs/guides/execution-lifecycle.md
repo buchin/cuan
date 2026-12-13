@@ -145,3 +145,9 @@ worker whose tab was closed kept its agent, and whatever build that agent had
 started, running for days on the host that also serves production. Attached
 clients always win: a worker with a client is never released, however quiet the
 agent is, and any output or input restarts the idle clock.
+
+For UI changes, call `verify_project_ui` with the exact files you intend to
+commit. It runs the registered verifier on a disposable snapshot of the current
+HEAD with those working files applied. The returned tree SHA identifies the
+snapshot, and the screenshot paths locate the captures to open and inspect.
+Rerun verification if any of those files change.
