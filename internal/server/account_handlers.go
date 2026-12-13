@@ -276,8 +276,13 @@ func (s *Server) handleProviderAccountUsage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	id := chi.URLParam(r, "accountID")
-	if _, err := agent.GetProviderAccount(owner, id); err != nil {
+	account, err := agent.GetProviderAccount(owner, id)
+	if err != nil {
 		respondJSONError(w, 404, "Account not found")
+		return
+	}
+	if account.IsCodexSubscription() {
+		respondJSON(w, 200, agent.FetchCodexSubscriptionUsage(r.Context(), owner, account))
 		return
 	}
 	usage := fetchSettingsModelUsage(r.Context(), owner, id)

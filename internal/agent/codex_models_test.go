@@ -23,8 +23,10 @@ func TestCodexSubscriptionCatalogUsesTheSelectedAccount(t *testing.T) {
 [ -z "$OPENAI_API_KEY" ] && [ "$*" = '-c cli_auth_credentials_store="file" app-server --listen stdio://' ] || exit 1
 if /usr/bin/grep -q 'account-alpha' "$CODEX_HOME/auth.json"; then
   model=fixture/alpha-coding
+  used=25
 elif /usr/bin/grep -q 'account-beta' "$CODEX_HOME/auth.json"; then
   model=fixture/beta-coding
+  used=100
 else
   exit 2
 fi
@@ -33,6 +35,8 @@ while IFS= read -r message; do
     *'"method":"initialize"'*) echo '{"id":1,"result":{}}';;
     *'"method":"initialized"'*) ;;
     *'"method":"account/read"'*) echo '{"id":2,"result":{"account":{"type":"chatgpt","email":"private-fixture@example.com"}}}';;
+    *'"method":"account/rateLimits/read"'*)
+      printf '{"id":3,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":%s,"windowDurationMins":10080,"resetsAt":1893456000},"secondary":null},"rateLimitsByLimitId":{"codex-other":{"limitName":"Other Codex limit","primary":{"usedPercent":0,"windowDurationMins":300},"secondary":{}}}}}\n' "$used";;
     *'"method":"model/list"'*'"cursor":"second"'*)
       printf '{"id":4,"result":{"data":[{"model":"%s","displayName":"Account model","inputModalities":["text","image"],"isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":[{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]}],"nextCursor":null}}\n' "$model"
       ;;
@@ -63,6 +67,17 @@ done
 		}
 		if _, err := ProviderAccountModels(context.Background(), "other", account.ID); err == nil {
 			t.Fatal("A different user read this account's models")
+		}
+		usage := FetchCodexSubscriptionUsage(context.Background(), "owner", account)
+		expectedRemaining := map[string]float64{"alpha": 75, "beta": 0}[name]
+		if !usage.Available || len(usage.Models) != 0 || len(usage.Windows) != 2 ||
+			usage.Windows[0].DurationMinutes != 10080 || usage.Windows[0].Remaining != expectedRemaining ||
+			usage.Windows[0].ResetAt == nil || usage.Windows[0].ResetAt.Unix() != 1893456000 ||
+			usage.Windows[1].Remaining != 100 {
+			t.Fatalf("unexpected subscription usage: %+v", usage)
+		}
+		if other := FetchCodexSubscriptionUsage(context.Background(), "other", account); other.Available {
+			t.Fatal("A different user read this account's usage")
 		}
 		if models[0].DefaultReasoningEffort != "medium" || len(models[0].SupportedReasoningEfforts) != 2 {
 			t.Fatalf("Codex reasoning catalog lost its options: %+v", models[0])

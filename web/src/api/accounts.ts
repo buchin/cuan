@@ -36,6 +36,14 @@ export interface AccountUsage {
   checked_at: string
   message?: string
   models: { model: string; remaining_percent: number; reset_at?: string }[]
+  windows?: {
+    bucket: string
+    name?: string
+    window: 'primary' | 'secondary'
+    duration_minutes?: number
+    remaining_percent: number
+    reset_at?: string
+  }[]
 }
 const base = '/api/v1/provider-accounts'
 export const accountsApi = {

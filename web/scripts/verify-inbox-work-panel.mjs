@@ -557,7 +557,10 @@ try{
     data={models:[{id:model,name:model}]}
    }
    else if(/^\/api\/v1\/provider-accounts\/acct_(codex|commandcode)\/usage$/.test(pathname)){
-    data={available:false,checked_at:now,models:[]}
+    data=pathname.includes('acct_codex')?{available:true,checked_at:now,models:[],windows:[
+      {bucket:'codex',window:'primary',duration_minutes:10080,remaining_percent:37,reset_at:new Date(Date.parse(now)+5*86400000).toISOString()},
+      {bucket:'codex',window:'secondary',duration_minutes:300,remaining_percent:82,reset_at:new Date(Date.parse(now)+2*3600000).toISOString()},
+    ]}:{available:false,checked_at:now,models:[]}
    }
    else if(pathname==='/api/v1/ai/providers')data={providers:[]}
    else if(pathname.endsWith('/chat/contacts')||pathname.endsWith('/chat/conversations'))data={contacts:contactsList}
@@ -2338,6 +2341,14 @@ try{
   await commandCodeBrain.getByText('cc-user-fixture', { exact: true }).waitFor({ state: 'visible' })
   await apiBrain.getByText(/Koneksi kunci API|API key connection/i).waitFor({ state: 'visible' })
   await page.screenshot({ path: path.join(output, `brain-identities-${width}.png`) })
+  await codexBrain.click()
+  const codexUsageDialog = page.locator('dialog[open]')
+  await codexUsageDialog.getByRole('meter', { name: /7 (hari|days)/ }).waitFor({ state: 'visible' })
+  assert.equal(await codexUsageDialog.getByRole('meter', { name: /7 (hari|days)/ }).getAttribute('aria-valuenow'), '37')
+  assert.equal(await codexUsageDialog.getByRole('meter', { name: /5 (jam|hours)/ }).getAttribute('aria-valuenow'), '82')
+  await codexUsageDialog.getByText(/Terakhir diperiksa|Last checked/i).scrollIntoViewIfNeeded()
+  await page.screenshot({ path: path.join(output, `codex-subscription-usage-${width}.png`) })
+  await codexUsageDialog.getByRole('button', { name: 'Close drawer' }).click()
   await commandCodeBrain.click()
   const brainDialog = page.locator('dialog[open]')
   await brainDialog.getByText('cc-user-fixture', { exact: true }).waitFor({ state: 'visible' })

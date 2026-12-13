@@ -30,7 +30,7 @@ function isNativeBrainAccount(provider: string, id: string) {
 }
 
 function BrainQuotaTag({ account }: { account: ProviderAccount }) {
-  const { t } = useLanguage()
+  const { t, language } = useLanguage()
   const [pct, setPct] = useState<number | null>(null)
   const isNative = isNativeBrainAccount(account.provider, account.id)
   useEffect(() => {
@@ -47,6 +47,12 @@ function BrainQuotaTag({ account }: { account: ProviderAccount }) {
       }).catch(() => {/* silent */})
     return () => { live = false }
   }, [account.id, account.credentials_present, isNative, account.state])
+  if (account.provider === 'codex' && account.state === 'quota_limited' && account.quota_retry_at) {
+    const retryAt = new Date(account.quota_retry_at)
+    if (Number.isFinite(retryAt.getTime())) {
+      return <span className="mt-1 block text-xs tabular-nums text-muted-foreground">{t('Next capacity check')} · {retryAt.toLocaleString(language)}</span>
+    }
+  }
   if (pct === null) return null
   return <span className="mt-1 block text-xs tabular-nums text-muted-foreground">{pct}% {t('remaining')}</span>
 }

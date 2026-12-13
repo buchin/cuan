@@ -41,22 +41,82 @@ func codexSubscriptionModels(ctx context.Context, owner, accountID string) ([]Mo
 }
 
 func readCodexModels(ctx context.Context, binary, profile, home string) ([]ModelInfo, error) {
+	var models []ModelInfo
+	err := withCodexSubscriptionRPC(ctx, binary, profile, home, func(call codexRPCCall) error {
+		seen := make(map[string]bool)
+		params := map[string]any{"limit": 100, "includeHidden": false}
+		for id := 3; id < 13; id++ {
+			var page struct {
+				Data []struct {
+					Model, ID, DisplayName, Description string
+					Hidden, IsDefault                   bool
+					InputModalities                     []string
+					DefaultReasoningEffort              string
+					SupportedReasoningEfforts           []struct{ ReasoningEffort string }
+				}
+				NextCursor string
+			}
+			if err := call(id, "model/list", params, &page); err != nil {
+				return err
+			}
+			for _, entry := range page.Data {
+				modelID := strings.TrimSpace(entry.Model)
+				if modelID == "" {
+					modelID = strings.TrimSpace(entry.ID)
+				}
+				if entry.Hidden || !modelIDPattern.MatchString(modelID) || seen[modelID] {
+					continue
+				}
+				seen[modelID] = true
+				vision := entry.InputModalities == nil || slices.Contains(entry.InputModalities, "image")
+				efforts := make([]string, 0, len(entry.SupportedReasoningEfforts))
+				for _, option := range entry.SupportedReasoningEfforts {
+					if option.ReasoningEffort != "" && !slices.Contains(efforts, option.ReasoningEffort) {
+						efforts = append(efforts, option.ReasoningEffort)
+					}
+				}
+				models = append(models, ModelInfo{
+					ID: modelID, Name: modelID, Provider: HarnessCodex, DisplayName: entry.DisplayName,
+					Description: entry.Description, IsDefault: entry.IsDefault, SupportsVision: vision,
+					Capabilities:           ModelCapabilities{Vision: vision, SupportsVision: vision},
+					DefaultReasoningEffort: entry.DefaultReasoningEffort, SupportedReasoningEfforts: efforts,
+				})
+			}
+			if page.NextCursor == "" {
+				if len(models) == 0 {
+					return errors.New("Codex returned no selectable models")
+				}
+				return nil
+			}
+			params["cursor"] = page.NextCursor
+		}
+		return errors.New("Codex returned too many model catalog pages")
+	})
+	if err != nil {
+		return nil, err
+	}
+	return models, nil
+}
+
+type codexRPCCall func(id int, method string, params, result any) error
+
+func withCodexSubscriptionRPC(ctx context.Context, binary, profile, home string, use func(codexRPCCall) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	args := append(CodexFileAuthArgs(), "app-server", "--listen", "stdio://")
 	cmd := codexPrivateCommand(ctx, binary, profile, home, args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer stdin.Close()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer stdout.Close()
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return err
 	}
 	defer func() {
 		cancel()
@@ -99,73 +159,25 @@ func readCodexModels(ctx context.Context, binary, profile, home string) ([]Model
 		if err := scan.Err(); err != nil {
 			return err
 		}
-		return errors.New("Codex closed the model catalog connection")
+		return errors.New("Codex closed the app-server connection")
 	}
 	if err := call(1, "initialize", map[string]any{
 		"clientInfo": map[string]string{"name": "cuan", "version": "1.0.0"},
 	}, nil); err != nil {
-		return nil, err
+		return err
 	}
 	if err := send.Encode(map[string]string{"method": "initialized"}); err != nil {
-		return nil, err
+		return err
 	}
 	var auth struct {
 		Account struct{ Type string } `json:"account"`
 	}
 	if err := call(2, "account/read", map[string]bool{"refreshToken": false}, &auth); err != nil {
-		return nil, err
+		return err
 	}
 	if auth.Account.Type != "chatgpt" {
-		return nil, errors.New("Sign in to ChatGPT again")
+		return errors.New("Sign in to ChatGPT again")
 	}
 
-	var models []ModelInfo
-	seen := make(map[string]bool)
-	params := map[string]any{"limit": 100, "includeHidden": false}
-	for id := 3; id < 13; id++ {
-		var page struct {
-			Data []struct {
-				Model, ID, DisplayName, Description string
-				Hidden, IsDefault                   bool
-				InputModalities                     []string
-				DefaultReasoningEffort              string
-				SupportedReasoningEfforts           []struct{ ReasoningEffort string }
-			}
-			NextCursor string
-		}
-		if err := call(id, "model/list", params, &page); err != nil {
-			return nil, err
-		}
-		for _, entry := range page.Data {
-			modelID := strings.TrimSpace(entry.Model)
-			if modelID == "" {
-				modelID = strings.TrimSpace(entry.ID)
-			}
-			if entry.Hidden || !modelIDPattern.MatchString(modelID) || seen[modelID] {
-				continue
-			}
-			seen[modelID] = true
-			vision := entry.InputModalities == nil || slices.Contains(entry.InputModalities, "image")
-			efforts := make([]string, 0, len(entry.SupportedReasoningEfforts))
-			for _, option := range entry.SupportedReasoningEfforts {
-				if option.ReasoningEffort != "" && !slices.Contains(efforts, option.ReasoningEffort) {
-					efforts = append(efforts, option.ReasoningEffort)
-				}
-			}
-			models = append(models, ModelInfo{
-				ID: modelID, Name: modelID, Provider: HarnessCodex, DisplayName: entry.DisplayName,
-				Description: entry.Description, IsDefault: entry.IsDefault, SupportsVision: vision,
-				Capabilities:           ModelCapabilities{Vision: vision, SupportsVision: vision},
-				DefaultReasoningEffort: entry.DefaultReasoningEffort, SupportedReasoningEfforts: efforts,
-			})
-		}
-		if page.NextCursor == "" {
-			if len(models) == 0 {
-				return nil, errors.New("Codex returned no selectable models")
-			}
-			return models, nil
-		}
-		params["cursor"] = page.NextCursor
-	}
-	return nil, errors.New("Codex returned too many model catalog pages")
+	return use(call)
 }

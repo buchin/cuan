@@ -181,6 +181,12 @@ configuration still use Codex's consent prompt. Project Terminal keeps the
 same live session when the browser reconnects. Disconnect a Codex brain from its
 settings to remove it from routing.
 
+For a Codex subscription, open the brain's Usage details to see the remaining
+quota and reset time for each window reported by Codex App Server. A missing
+snapshot leaves the remaining quota unknown. The routing cooldown comes from
+the provider's actual response. Codex API-key connections do not use the
+subscription meter.
+
 An Owner can authorize publishing to a named branch from Project Terminal.
 Cuan pushes using the project's existing GitHub connection. Pushing to the
 project's default branch requires explicit authorization from the Owner.

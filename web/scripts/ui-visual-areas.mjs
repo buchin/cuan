@@ -108,6 +108,8 @@ const AREA_CAPTURES = {
   // settings-bottom is only captured below 1200px; the desktop capture covers
   // the same page at full height.
   settings: [
+    'codex-subscription-usage-390.png',
+    'codex-subscription-usage-1440.png',
     'brain-identities-390.png',
     'brain-identities-1440.png',
     'brain-identity-drawer-390.png',

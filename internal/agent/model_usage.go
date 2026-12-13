@@ -29,10 +29,11 @@ type ModelUsage struct {
 	ResetAt   *time.Time `json:"reset_at,omitempty"`
 }
 type AccountModelUsage struct {
-	Available bool         `json:"available"`
-	CheckedAt time.Time    `json:"checked_at"`
-	Models    []ModelUsage `json:"models"`
-	Message   string       `json:"message,omitempty"`
+	Available bool                 `json:"available"`
+	CheckedAt time.Time            `json:"checked_at"`
+	Models    []ModelUsage         `json:"models"`
+	Windows   []AccountUsageWindow `json:"windows,omitempty"`
+	Message   string               `json:"message,omitempty"`
 }
 
 var usageCacheMu sync.Mutex
