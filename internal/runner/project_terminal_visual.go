@@ -71,7 +71,11 @@ func VerifyProjectTerminalVisual(ctx context.Context, source string, files []str
 			return runLoopbackVisualVerifier(ctx, sandbox, dir, env, script, output)
 		})
 	if err != nil {
-		return nil, fmt.Errorf("%w; diagnostic directory: %s", err, artifacts)
+		tail := nativeVisualFailureTail(artifacts)
+		if len(tail) > 5 {
+			tail = tail[len(tail)-5:]
+		}
+		return nil, fmt.Errorf("%w; diagnostic directory: %s\n%s", err, artifacts, strings.Join(tail, "\n"))
 	}
 	final, err := repositoryFingerprint(ctx, root)
 	if err != nil || final != baseline {
@@ -205,7 +209,10 @@ func runLoopbackVisualVerifier(ctx context.Context, sandbox, root string, env []
 			args = append(args, "--ro-bind", path, path)
 		}
 	}
-	args = append(args, "--ro-bind", root, "/candidate", "--bind", output, "/captures", "--dir", "/tmp/visual-home",
+	// The candidate is disposable. Allow the recipe to write ignored build
+	// output while protecting its index and checking its source after capture.
+	args = append(args, "--bind", root, "/candidate", "--ro-bind", filepath.Join(root, ".git"), "/candidate/.git",
+		"--bind", output, "/captures", "--dir", "/tmp/visual-home",
 		"--setenv", "HOME", "/tmp/visual-home", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "CI", "1", "--setenv", "NO_COLOR", "1")
 	for _, entry := range env {
 		key, value, _ := strings.Cut(entry, "=")
