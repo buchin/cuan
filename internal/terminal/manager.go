@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/browserruntime"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/taskprocess"
 	"io"
@@ -359,7 +360,7 @@ func codexProjectTerminalEnv(env []string) map[string]string {
 	return delegated
 }
 
-const projectTerminalGitInstructions = "In this Owner Project Terminal, handle normal Git requests through cuan-inspect MCP. Use fetch_project_branch to refresh GitHub refs, create_project_branch to create branches, commit_project_files to commit exact verified files, and push_project_branch to publish to the Owner-authorized branch. Shell Git is suitable for inspecting status, diffs, and history. If Git metadata is read-only or shell networking fails, use the corresponding MCP tool yourself. Report the exact tool error if it also fails. Preserve unrelated edits and report the commit SHA after success."
+const projectTerminalGitInstructions = "In this Owner Project Terminal, handle normal Git requests through cuan-inspect MCP. Use fetch_project_branch to refresh GitHub refs, create_project_branch to create branches, commit_project_files to commit exact verified files, and push_project_branch to publish to the Owner-authorized branch. Shell Git is suitable for inspecting status, diffs, and history. If Git metadata is read-only or shell networking fails, use the corresponding MCP tool yourself. Report the exact tool error if it also fails. Preserve unrelated edits and report the commit SHA after success. For UI changes, run the approved repository visual verifier using the installed browser environment (CUAN_BROWSER_MODULE and PLAYWRIGHT_BROWSERS_PATH). Use a private temporary output directory and inspect the required screenshots before committing. Report actual browser failures as verification failures."
 
 var projectTerminalGitTools = []string{
 	"create_project_branch",
@@ -381,6 +382,17 @@ func projectTerminalGitLaunchApproved(args []string) bool {
 		}
 	}
 	return slices.Contains(args, "developer_instructions="+strconv.Quote(projectTerminalGitInstructions))
+}
+
+// Browser paths come from the installed runtime, never a project's environment.
+func projectTerminalBrowserEnvironment(env []string, installed map[string]string) []string {
+	for _, key := range []string{"CUAN_BROWSER_CLI", "CUAN_BROWSER_MODULE", "PLAYWRIGHT_BROWSERS_PATH"} {
+		env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, key+"=") })
+		if value := installed[key]; value != "" {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env
 }
 
 // leaseProjectCodexProfile retains the native authorization cache for the
@@ -545,6 +557,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 				}
 			}
 		}
+		filtered = projectTerminalBrowserEnvironment(filtered, browserruntime.InstalledEnvironment())
 		codexHome, err := agent.PrepareCodexHome(home)
 		if err != nil {
 			return "", nil, env

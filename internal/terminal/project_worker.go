@@ -55,7 +55,7 @@ type ProjectWorkerMeta struct {
 	// replaces them on the next attach instead of reattaching a Codex
 	// session that can never publish.
 	// The old git_enabled bit only proved push approval. Treat it as stale.
-	GitEnabled bool `json:"git_tools_guided_v3,omitempty"`
+	GitEnabled bool `json:"git_tools_guided_v4,omitempty"`
 }
 
 // buildProjectWorkerMeta derives the on-disk worker record from the launch

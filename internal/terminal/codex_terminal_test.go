@@ -100,3 +100,30 @@ while read message; do printf 'processed: %s\n' "$message"; done
 		t.Fatalf("reconnect lost Codex terminal output: %s", history)
 	}
 }
+
+func TestProjectTerminalBrowserEnvironmentUsesPlatformPaths(t *testing.T) {
+	input := []string{
+		"HOME=/private-ai-profile",
+		"CUAN_BROWSER_MODULE=/untrusted-project-module",
+		"PLAYWRIGHT_BROWSERS_PATH=/private-ai-profile/browser-cache",
+	}
+	env := projectTerminalBrowserEnvironment(input, map[string]string{
+		"CUAN_BROWSER_MODULE":      "/platform/playwright-core",
+		"PLAYWRIGHT_BROWSERS_PATH": "/platform/ms-playwright",
+	})
+	env = SanitizeEnvironment(env, "project-term-fixture", t.TempDir())
+	for _, want := range []string{
+		"HOME=/private-ai-profile",
+		"CUAN_BROWSER_MODULE=/platform/playwright-core",
+		"PLAYWRIGHT_BROWSERS_PATH=/platform/ms-playwright",
+	} {
+		if !slices.Contains(env, want) {
+			t.Fatalf("missing PTY environment entry %q", want)
+		}
+	}
+	for _, entry := range env {
+		if strings.Contains(entry, "untrusted-project-module") || strings.Contains(entry, "private-ai-profile/browser-cache") {
+			t.Fatal("project replaced a platform browser path")
+		}
+	}
+}

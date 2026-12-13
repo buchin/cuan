@@ -23,7 +23,7 @@ fi
 # When neither CUAN_UI_AREAS nor CUAN_UI_CHANGED_FILES is supplied (e.g. an
 # implementer running verify-ui.sh directly on a task branch), derive changed
 # files from git so unaffected heavy checks like check-mermaid.mjs are skipped.
-if [ -z "${CUAN_UI_AREAS:-}" ] && [ -z "${CUAN_UI_CHANGED_FILES:-}" ] && [ -d "$repository_root/.git" ]; then
+if [ -z "${CUAN_UI_AREAS:-}" ] && [ -z "${CUAN_UI_CHANGED_FILES:-}" ] && git -C "$repository_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   changed_files=$({ git -C "$repository_root" diff --name-only HEAD 2>/dev/null || true; git -C "$repository_root" ls-files --others --exclude-standard 2>/dev/null || true; } | awk 'NF && !seen[$0]++')
   if [ -z "$changed_files" ]; then
     head_sha=$(git -C "$repository_root" rev-parse --verify HEAD 2>/dev/null || true)
