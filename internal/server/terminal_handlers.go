@@ -1043,28 +1043,36 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	workDir, err := s.projectSvc.ProjectTerminalWorkspace(r.Context(), proj.ID, proj)
-	if err != nil || workDir == "" {
-		workDir = proj.LocalPath
-	}
-
-	shouldFetch := r.URL.Query().Get("fetch") == "1" || r.URL.Query().Get("fetch") == "true"
-	var integrity GitIntegrityReport
-	if shouldFetch {
-		integrity = fetchAndInspectUpstream(r.Context(), workDir, "")
-	} else {
-		integrity = inspectGitIntegrity(r.Context(), workDir, "")
-	}
-
-	var sessSummary map[string]interface{}
 	ownerTaskID := terminal.OwnerTaskFromSessionKey(r.URL.Query().Get("task_id"))
 	if strings.HasPrefix(ownerTaskID, "project-term-") {
 		ownerTaskID = ""
 	}
+	routingKey := proj.ID
+	workDir := ""
+	if r.URL.Query().Get("workspace") == "isolated" {
+		if !s.requireOwnerRole(w, r) {
+			return
+		}
+		if ownerTaskID == "" {
+			respondJSONError(w, http.StatusBadRequest, "An isolated workspace requires a named terminal")
+			return
+		}
+		routingKey = terminal.ProjectSessionKey(proj.ID, ownerTaskID+"--isolated")
+		ownerTaskID = terminal.OwnerTaskFromSessionKey(routingKey)
+		workDir = terminal.ReadProjectWorkerWorkDir(routingKey)
+	} else {
+		workDir, err = s.projectSvc.ProjectTerminalWorkspace(r.Context(), proj.ID, proj)
+		if err != nil || workDir == "" {
+			workDir = proj.LocalPath
+		}
+	}
+
+	var sessSummary map[string]interface{}
 	sessionKey := terminal.ProjectSessionKey(proj.ID, ownerTaskID)
 	if s.terminalManager != nil {
 		if sess, ok := s.terminalManager.GetSession(sessionKey); ok && !sess.IsClosed() {
 			cols, rows := sess.PTY().GetSize()
+			workDir = sess.PTY().WorkDir()
 			sessSummary = map[string]interface{}{
 				"active":        true,
 				"session_id":    sess.ID(),
@@ -1079,7 +1087,7 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 		}
 	}
 	if sessSummary == nil && terminal.ProjectSocketExists(proj.ID, ownerTaskID) {
-		activeWorkDir := terminal.ReadProjectWorkerWorkDir(proj.ID)
+		activeWorkDir := terminal.ReadProjectWorkerWorkDir(routingKey)
 		if activeWorkDir == "" {
 			activeWorkDir = workDir
 		}
@@ -1095,6 +1103,14 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 		}
 	}
 
+	var integrity GitIntegrityReport
+	if workDir != "" {
+		if r.URL.Query().Get("fetch") == "1" || r.URL.Query().Get("fetch") == "true" {
+			integrity = fetchAndInspectUpstream(r.Context(), workDir, "")
+		} else {
+			integrity = inspectGitIntegrity(r.Context(), workDir, "")
+		}
+	}
 	resp := map[string]interface{}{
 		"project_id":      proj.ID,
 		"project_name":    proj.Name,
@@ -1104,7 +1120,7 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 		"worker_log_tail": terminal.ProjectWorkerLogTail(proj.ID, 25),
 	}
 	if active, _ := sessSummary["active"].(bool); active {
-		if brainInfo := s.activeProjectTerminalBrain(proj.ID); brainInfo != nil {
+		if brainInfo := s.activeProjectTerminalBrain(routingKey); brainInfo != nil {
 			resp["brain"] = brainInfo
 		}
 	}
@@ -1116,7 +1132,7 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 		if ownerID == "" {
 			return
 		}
-		brain := s.activeProjectTerminalBrain(proj.ID)
+		brain := s.activeProjectTerminalBrain(routingKey)
 		if active, _ := sessSummary["active"].(bool); !active || brain == nil || brain.Provider != agent.HarnessCodex {
 			resp["mcp"] = map[string]any{"ready": false, "error": "No active Codex project terminal"}
 		} else {

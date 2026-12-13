@@ -33,7 +33,7 @@ Usage:
   cuan project deployments PROJECT_ID [--limit N]
   cuan project deployment PROJECT_ID DEPLOY_ID
   cuan project terminal-status PROJECT_ID
-  cuan project terminal-check PROJECT_ID [--expect-output TEXT | --codex-mcp]
+  cuan project terminal-check PROJECT_ID [--isolated NAME] [--expect-output TEXT] [--codex-mcp] [--prompt-stdin]
   cuan project worktree-patch PROJECT_ID [--terminal] [--recover]
   cuan project settings show PROJECT_ID
   cuan project settings set PROJECT_ID [--deploy-script TEXT] [--auto-deploy true|false] [--deploy-branch TEXT]
@@ -73,7 +73,7 @@ Changes apply to new tasks; existing tasks retain their environment snapshot.`
 		return runProjectTerminalStatusCLI(args[1:], out, errOut)
 	}
 	if args[0] == "terminal-check" {
-		return runProjectTerminalCheckCLI(args[1:], out, errOut)
+		return runProjectTerminalCheckCLI(args[1:], in, out, errOut)
 	}
 	if args[0] == "worktree-patch" {
 		return runProjectWorktreePatchCLI(args[1:], out, errOut)

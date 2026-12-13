@@ -1136,10 +1136,18 @@ func (c *CuanClient) GetProjectTerminalStatus(ctx context.Context, projectID str
 	return c.projectTerminalStatus(ctx, projectID, false)
 }
 
-func (c *CuanClient) projectTerminalStatus(ctx context.Context, projectID string, verifyMCP bool) (map[string]any, error) {
+func (c *CuanClient) projectTerminalStatus(ctx context.Context, projectID string, verifyMCP bool, scope ...string) (map[string]any, error) {
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/terminal/status", url.PathEscape(projectID))
+	query := url.Values{}
 	if verifyMCP {
-		endpoint += "?verify_mcp=1"
+		query.Set("verify_mcp", "1")
+	}
+	if len(scope) != 0 && scope[0] != "" {
+		query.Set("workspace", "isolated")
+		query.Set("task_id", scope[0])
+	}
+	if encoded := query.Encode(); encoded != "" {
+		endpoint += "?" + encoded
 	}
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {

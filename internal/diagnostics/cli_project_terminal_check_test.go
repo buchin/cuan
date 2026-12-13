@@ -59,3 +59,55 @@ func TestProjectTerminalCheckReattachesAndVerifiesBrain(t *testing.T) {
 		t.Fatalf("unexpected report %+v, error %v, opens %d", report, err, opens.Load())
 	}
 }
+
+func TestProjectTerminalCheckSubmitsOnlyToNamedCodexSession(t *testing.T) {
+	var opens atomic.Int32
+	upgrader := websocket.Upgrader{Subprotocols: []string{"cuan-terminal"}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if q.Get("workspace") != "isolated" || q.Get("task_id") != "project-term-project--release-proof" {
+			t.Errorf("request lost terminal scope: %s", r.URL.RawQuery)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path == "/api/v1/projects/project/terminal/status" {
+			_, _ = w.Write([]byte(`{"session":{"active":true,"session_id":"named-session"},"brain":{"provider":"codex","model_id":"fixture-model"}}`))
+			return
+		}
+		if q.Get("attach") != "1" || q.Get("session_id") != "named-session" {
+			t.Error("prompt must attach to the observed session")
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		call := opens.Add(1)
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_ = conn.WriteJSON(map[string]string{"type": "connected", "session_id": "named-session"})
+		if call != 1 {
+			return
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+		for _, want := range []string{"\x00Verify fixture", "\x00\r"} {
+			kind, data, err := conn.ReadMessage()
+			if err != nil || kind != websocket.BinaryMessage || string(data) != want {
+				t.Errorf("terminal input %q: %v", data, err)
+				return
+			}
+		}
+		_ = conn.WriteMessage(websocket.BinaryMessage, []byte("\x1b[32mVerified\x1b[0m READY_931"))
+	}))
+	defer server.Close()
+	client := &CuanClient{BaseURL: server.URL, HTTPClient: server.Client(), AuthToken: "fixture-token"}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	result, err := client.checkProjectTerminalWithOptions(ctx, "project", projectTerminalCheckOptions{
+		Name: "release-proof", Expected: "READY_931", Prompt: "Verify fixture",
+	})
+	if err != nil || result.Receipt != "Verified" || !result.Reattached || opens.Load() != 2 {
+		t.Fatalf("scoped prompt receipt: %+v %v", result, err)
+	}
+}
