@@ -49,6 +49,28 @@ type ProjectWorkerMeta struct {
 	AccountLabel string `json:"account_label,omitempty"`
 	ModelID      string `json:"model_id,omitempty"`
 	Provider     string `json:"provider,omitempty"`
+	// GitEnabled records whether the worker was launched with the
+	// Owner-authorized Git tools approved. Workers spawned before that
+	// capability existed carry no field and read as false, so the server
+	// replaces them on the next attach instead of reattaching a Codex
+	// session that can never publish.
+	GitEnabled bool `json:"git_enabled,omitempty"`
+}
+
+// buildProjectWorkerMeta derives the on-disk worker record from the launch
+// payload. gitApproved must come from the resolved launch argv (see
+// projectTerminalGitLaunchApproved), never re-derived from env.
+func buildProjectWorkerMeta(payload ProjectWorkerPayload, sessionID string, gitApproved bool) ProjectWorkerMeta {
+	return ProjectWorkerMeta{
+		ProjectID:    strings.TrimSpace(payload.ProjectID),
+		SessionID:    sessionID,
+		WorkDir:      payload.WorkDir,
+		AccountID:    payload.AccountID,
+		AccountLabel: payload.AccountLabel,
+		ModelID:      payload.ModelID,
+		Provider:     payload.Provider,
+		GitEnabled:   gitApproved,
+	}
 }
 
 var projectQuotaANSI = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
@@ -223,6 +245,7 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 	}
 	sess := NewSession(sessionID, sessionKey, proc, ModeInteractive, onOutput)
 	sess.SetPersistent(true)
+	sess.SetLaunchGitEnabled(projectTerminalGitLaunchApproved(args))
 	defer sess.Close()
 
 	bridge, err := NewSocketBridge(sess, sockPath)
@@ -263,19 +286,24 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 		defer os.Remove(scopeFile)
 	}
 
-	metaFile := projectWorkerMetaPath(projectID)
-	if metaBytes, mErr := json.Marshal(ProjectWorkerMeta{
-		ProjectID:    projectID,
-		SessionID:    sessionID,
-		WorkDir:      payload.WorkDir,
-		AccountID:    payload.AccountID,
-		AccountLabel: payload.AccountLabel,
-		ModelID:      payload.ModelID,
-		Provider:     payload.Provider,
-	}); mErr == nil {
-		_ = os.WriteFile(metaFile, metaBytes, 0600)
+	// Record the meta under both the project id (legacy readers) and the
+	// session key (scoped readers, matching terminateScopedProjectWorker).
+	// Without the session-key record a task-scoped worker overwrote the
+	// project-wide brain info while its own capability stayed invisible.
+	metaFiles := []string{projectWorkerMetaPath(projectID)}
+	if sessionMetaFile := projectWorkerMetaPath(sessionKey); sessionMetaFile != metaFiles[0] {
+		metaFiles = append(metaFiles, sessionMetaFile)
 	}
-	defer os.Remove(metaFile)
+	if metaBytes, mErr := json.Marshal(buildProjectWorkerMeta(payload, sessionID, projectTerminalGitLaunchApproved(args))); mErr == nil {
+		for _, metaFile := range metaFiles {
+			_ = os.WriteFile(metaFile, metaBytes, 0600)
+		}
+	}
+	defer func() {
+		for _, metaFile := range metaFiles {
+			_ = os.Remove(metaFile)
+		}
+	}()
 
 	// Detached project workers survive parent restarts and must ignore stray SIGHUP.
 	signal.Ignore(syscall.SIGHUP)

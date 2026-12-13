@@ -59,6 +59,11 @@ type Session struct {
 	// repaintMu serializes forced repaints so overlapping attach requests
 	// cannot interleave their width changes.
 	repaintMu sync.Mutex
+	// launchGitEnabled records whether this session was spawned with the
+	// Owner-authorized Git tools approved (Codex project terminals only).
+	// Launch capabilities are frozen into the agent process, so a session
+	// spawned before those approvals existed can never gain them in place.
+	launchGitEnabled bool
 }
 
 // NewSession creates and starts a managed terminal session for a spawned PTY process.
@@ -135,6 +140,22 @@ func (s *Session) SetPersistent(p bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.isPersistent = p
+}
+
+// SetLaunchGitEnabled records whether the session was launched with the
+// authorized Codex Git tools approved.
+func (s *Session) SetLaunchGitEnabled(enabled bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.launchGitEnabled = enabled
+}
+
+// LaunchGitEnabled reports whether the session was launched with the
+// authorized Codex Git tools approved.
+func (s *Session) LaunchGitEnabled() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.launchGitEnabled
 }
 
 // Subscribe registers a new subscriber to receive output stream.

@@ -359,6 +359,20 @@ func codexProjectTerminalEnv(env []string) map[string]string {
 	return delegated
 }
 
+// projectTerminalGitApprovalArg is the exact Codex config entry
+// ResolveProjectTerminalExecutable appends when it approves the authorized
+// Git MCP tools for an Owner project terminal.
+const projectTerminalGitApprovalArg = `mcp_servers.cuan-inspect.tools.push_project_branch.approval_mode="approve"`
+
+// projectTerminalGitLaunchApproved reports whether the resolved launch argv
+// actually approved the Git MCP tools. Recording the argv ground truth —
+// not re-deriving it from env — keeps the record honest across binaries:
+// a worker spawned by a build that set the Git flag but did not yet approve
+// the tools reads as not approved, exactly like a legacy launch.
+func projectTerminalGitLaunchApproved(args []string) bool {
+	return slices.Contains(args, projectTerminalGitApprovalArg)
+}
+
 // leaseProjectCodexProfile retains the native authorization cache for the
 // lifetime of the PTY, including while no browser is attached.
 func leaseProjectCodexProfile(env []string) ([]string, func(), error) {
@@ -672,6 +686,7 @@ func (m *Manager) GetOrCreateProjectSession(ctx context.Context, projectID, work
 
 	sess := NewSession(sessionID, key, proc, ModeInteractive)
 	sess.SetPersistent(true)
+	sess.SetLaunchGitEnabled(projectTerminalGitLaunchApproved(args))
 
 	m.sessions[key] = sess
 	return sess, nil

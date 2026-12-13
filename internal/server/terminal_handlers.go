@@ -793,6 +793,26 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 			projectSessionNeedsReplace = active.AccountID != requestedAccountID
 		}
 	}
+	// Brain identity is not the only launch capability that can go stale: a
+	// persistent Codex session launched before the authorized Git tools were
+	// approved (or downgraded by a failed launch-time identity check) can
+	// never publish, however healthy it looks. Replace it on attach so the
+	// relaunch carries today's approvals instead of reattaching the dead end.
+	if !projectSessionNeedsReplace {
+		if existing, ok := s.terminalManager.GetSession(sessionKey); ok && existing != nil && !existing.IsClosed() {
+			if s.projectTerminalGitLaunchStale(r.Context(), routingKey, ownerID, existing.LaunchGitEnabled()) {
+				projectSessionNeedsReplace = true
+			}
+		} else if terminal.ProjectSocketExists(proj.ID, ownerTaskID) {
+			launchedGitEnabled := false
+			if meta, ok := terminal.ReadProjectWorkerMeta(routingKey); ok && meta != nil {
+				launchedGitEnabled = meta.GitEnabled
+			}
+			if s.projectTerminalGitLaunchStale(r.Context(), routingKey, ownerID, launchedGitEnabled) {
+				projectSessionNeedsReplace = true
+			}
+		}
+	}
 
 	// 1. If in-memory session already exists, re-attach directly without leasing a new brain or advancing brainCursor!
 	//    Check this FIRST so test harnesses and in-process sessions always win over any stale socket.
@@ -920,6 +940,12 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 				if gitEnv, identityErr := s.taskCommitEnvironment(r.Context(), ownerID); identityErr == nil {
 					env = append(env, gitEnv...)
 					env = upsertEnvVar(env, "CUAN_PROJECT_TERMINAL_GIT", "1")
+				} else {
+					// Never downgrade silently: the session would persist
+					// without Git publishing and no surface would say why.
+					// The stale-launch check on attach repairs it once the
+					// identity resolves again.
+					log.Printf("[ProjectTerminal] Git tools disabled for project %s: owner commit identity unavailable: %v", proj.ID, identityErr)
 				}
 			}
 			env = upsertEnvVar(env, "CUAN_PROJECT_TERMINAL_ID", proj.ID)
@@ -1490,6 +1516,50 @@ func (s *Server) projectTerminalBrainInfo(projID string) *projectTerminalBrainIn
 		return &copyInfo
 	}
 	return nil
+}
+
+// projectTerminalWantsGitLaunch reports whether a launch today would carry
+// the Owner-authorized Git tools for this brain: a signed-in owner, a Codex
+// brain, and a resolvable owner commit identity (the same conditions the
+// launch path checks before setting CUAN_PROJECT_TERMINAL_GIT=1).
+func projectTerminalWantsGitLaunch(ownerID, provider string, identityOK bool) bool {
+	return ownerID != "" && identityOK && db.NormalizeHarness(provider, "") == agent.HarnessCodex
+}
+
+// projectTerminalGitIdentityOK probes the launch-time identity condition
+// without mutating anything. It fails closed on error: during a database
+// outage the caller keeps the live session instead of churning terminals.
+func (s *Server) projectTerminalGitIdentityOK(ctx context.Context, ownerID string) bool {
+	if s == nil || s.authSvc == nil || ownerID == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err := s.taskCommitEnvironment(ctx, ownerID)
+	return err == nil
+}
+
+// projectTerminalGitLaunchStale reports whether the live session was launched
+// without the Git approvals a Codex launch today would carry. Persistent
+// terminals freeze their launch capabilities into the agent process and
+// survive deploys, so a session started before the Git tools (or downgraded
+// when its launch-time identity check failed) could never publish a branch:
+// shell Git is sandbox-blocked and the MCP tools stay unapproved. Such a
+// session must be replaced on attach so the relaunch gains the approvals.
+// Sessions already launched with Git, non-Codex sessions, and moments when
+// the identity cannot be proven are left attached.
+func (s *Server) projectTerminalGitLaunchStale(ctx context.Context, routingKey, ownerID string, launchedGitEnabled bool) bool {
+	if launchedGitEnabled || ownerID == "" {
+		return false
+	}
+	provider := ""
+	if active := s.activeProjectTerminalBrain(routingKey); active != nil {
+		provider = active.Provider
+	}
+	if db.NormalizeHarness(provider, "") != agent.HarnessCodex {
+		return false
+	}
+	return projectTerminalWantsGitLaunch(ownerID, provider, s.projectTerminalGitIdentityOK(ctx, ownerID))
 }
 
 // projectTerminalBelongsToAnotherBrain reports whether the live project
