@@ -27,10 +27,18 @@ func (s *Server) handleProjectWorktreePatch(w http.ResponseWriter, r *http.Reque
 		respondJSONError(w, 404, "Project checkout is unavailable")
 		return
 	}
+	workDir := project.LocalPath
+	if r.URL.Query().Get("terminal") == "1" {
+		workDir, err = s.projectSvc.ExistingProjectTerminalWorkspace(r.Context(), project.ID, project)
+		if err != nil || workDir == "" {
+			respondJSONError(w, 404, "Project Terminal worktree is unavailable")
+			return
+		}
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	git := func(args ...string) *exec.Cmd {
-		cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "-C", project.LocalPath}, args...)...)
+		cmd := exec.CommandContext(ctx, "git", append([]string{"--no-pager", "-C", workDir}, args...)...)
 		cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")
 		return cmd
 	}
@@ -86,7 +94,7 @@ func (s *Server) handleProjectWorktreePatch(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		since := time.Now().Add(-24 * time.Hour)
-		result["codex_patches"] = agent.RecoverCodexProjectPatches(owner, project.LocalPath, since)
+		result["codex_patches"] = agent.RecoverCodexProjectPatches(owner, workDir, since)
 		var candidates []string
 		if objects, err := git("fsck", "--no-reflogs", "--unreachable", "--no-progress").Output(); err == nil {
 			var commits []string

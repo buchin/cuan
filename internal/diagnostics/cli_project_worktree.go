@@ -14,9 +14,21 @@ import (
 )
 
 func runProjectWorktreePatchCLI(args []string, out, errOut io.Writer) int {
-	if len(args) < 1 || len(args) > 2 || args[0] == "" || (len(args) == 2 && args[1] != "--recover") {
-		fmt.Fprintln(errOut, "Usage: cuan project worktree-patch PROJECT_ID [--recover]")
+	if len(args) < 1 || strings.HasPrefix(args[0], "-") || args[0] == "" {
+		fmt.Fprintln(errOut, "Usage: cuan project worktree-patch PROJECT_ID [--terminal] [--recover]")
 		return 2
+	}
+	query := url.Values{}
+	for _, arg := range args[1:] {
+		switch arg {
+		case "--terminal":
+			query.Set("terminal", "1")
+		case "--recover":
+			query.Set("recover", "1")
+		default:
+			fmt.Fprintln(errOut, "Usage: cuan project worktree-patch PROJECT_ID [--terminal] [--recover]")
+			return 2
+		}
 	}
 	if err := taskSessionOwnerWriteError(); err != nil {
 		fmt.Fprintln(errOut, err)
@@ -30,8 +42,8 @@ func runProjectWorktreePatchCLI(args []string, out, errOut io.Writer) int {
 		return 1
 	}
 	path := "/api/v1/projects/" + url.PathEscape(args[0]) + "/repo/worktree-patch"
-	if len(args) == 2 {
-		path += "?recover=1"
+	if len(query) > 0 {
+		path += "?" + query.Encode()
 	}
 	resp, err := client.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {

@@ -209,6 +209,11 @@ func (s *Service) ScopedProjectTerminalWorkspace(ctx context.Context, projectID 
 	return s.projectTerminalWorkspace(ctx, projectID, p, scope, true)
 }
 
+// ExistingProjectTerminalWorkspace resolves the project-wide terminal without creating a worktree.
+func (s *Service) ExistingProjectTerminalWorkspace(ctx context.Context, projectID string, p *ProjectResponse) (string, error) {
+	return s.projectTerminalWorkspace(ctx, projectID, p, "", false)
+}
+
 func (s *Service) projectTerminalWorkspace(ctx context.Context, projectID string, p *ProjectResponse, scope string, create bool) (string, error) {
 	if p == nil || p.LocalPath == "" {
 		return "", errors.New("Project workspace is unavailable")
