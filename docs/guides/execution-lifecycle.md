@@ -135,7 +135,7 @@ to be honoured in both directions:
   terminal leaked a connection and two goroutines. Workers then accumulated
   thousands of established sockets to themselves and never looked idle again.
 - A worker with no attached client and no terminal activity for longer than
-  `CUAN_PROJECT_TERMINAL_IDLE_TIMEOUT` (default 12h; `0`, `off` or `none` disables)
+  `CUAN_PROJECT_TERMINAL_IDLE_TIMEOUT` (disabled by default; set a positive duration to enable)
   releases itself through the same cleanup as an explicit termination: the PTY
   group, socket, pid file and metadata all go with it. Reattaching starts a fresh
   worker; only the scrollback is lost.
