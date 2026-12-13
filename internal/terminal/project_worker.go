@@ -453,7 +453,7 @@ func SpawnDetachedProjectWorker(payload ProjectWorkerPayload, customBin string) 
 	if WorkerScopeAvailability().Enabled {
 		// Contain the worker and every agent/compiler process it spawns in one
 		// transient scope so the host can cap its memory and kill the whole tree.
-		scopeUnit = NewWorkerScopeUnit(WorkerScopeKindProject, ProjectSessionKey(payload.ProjectID, payload.OwnerTaskID))
+		scopeUnit = NewWorkerScopeUnit(WorkerScopeKindProject, filepath.Base(payloadFile))
 		if scoped, scopedErr := StartWorkerInScope(scopeUnit, "", binPath, workerArgs, os.Environ(), lf, lf); scopedErr == nil {
 			cmd = scoped
 		}
@@ -631,6 +631,11 @@ func ProjectWorkerLogTail(projectID string, maxLines int) []string {
 		lines = lines[len(lines)-maxLines:]
 	}
 	return lines
+}
+
+// TerminateProjectWideWorker stops only the default terminal for this project.
+func TerminateProjectWideWorker(projectID string) error {
+	return terminateScopedProjectWorker(ProjectSessionKey(projectID))
 }
 
 // TerminateTaskScopedProjectWorker stops the worker serving one dedicated

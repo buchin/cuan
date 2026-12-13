@@ -841,7 +841,7 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		// A bridge left by a previous brain would keep answering for the old
 		// harness, so stop it before the requested brain takes over.
 		if ownerTaskID == "" {
-			_ = terminal.TerminateProjectWorker(proj.ID)
+			_ = terminal.TerminateProjectWideWorker(proj.ID)
 		} else {
 			_ = terminal.TerminateTaskScopedProjectWorker(proj.ID, ownerTaskID)
 		}
