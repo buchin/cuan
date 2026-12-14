@@ -75,7 +75,14 @@ func (r *Runner) agentReportSnapshot(ctx context.Context, claim ClaimTaskRespons
 	if claim.TaskAgent == nil || claim.TaskAgent.API == "" || claim.TaskAgent.Token == "" || claim.Attempt == nil || claim.Task == nil {
 		return agentReportSnapshot{}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, claim.TaskAgent.API, nil)
+	targetURL := claim.TaskAgent.API
+	if parsed, parseErr := url.Parse(targetURL); parseErr == nil {
+		q := parsed.Query()
+		q.Set("report_status", "1")
+		parsed.RawQuery = q.Encode()
+		targetURL = parsed.String()
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return agentReportSnapshot{}
 	}

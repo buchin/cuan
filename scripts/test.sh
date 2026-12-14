@@ -148,7 +148,13 @@ if [[ "$MODE" == "all" || "$MODE" == "frontend" ]]; then
     # task re-opened implementation twice for CSS that was already correct.
     # Build first so the assertions see the bundle they describe.
     echo "==> Building frontend bundle required by the unit suite..."
-    (cd "$ROOT_DIR/web" && npm run build)
+    # npm test runs tsc --noEmit (and tsconfig has noEmit: true), so invoke
+    # vite build directly here instead of running tsc twice back-to-back.
+    if [[ -x "$ROOT_DIR/web/node_modules/.bin/vite" ]]; then
+      (cd "$ROOT_DIR/web" && ./node_modules/.bin/vite build)
+    else
+      (cd "$ROOT_DIR/web" && npm run build)
+    fi
     echo "==> Running frontend TypeScript & unit tests in web..."
     (cd "$ROOT_DIR/web" && npm test)
     echo "✓ Frontend TypeScript & unit tests passed."

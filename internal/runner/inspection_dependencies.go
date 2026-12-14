@@ -19,6 +19,43 @@ const (
 	maxWarmNodeModuleSnapshots        = 2
 )
 
+// prepareDeveloperFrontendDependencies replaces any git-ignored shared
+// node_modules symlink created during workspace checkout with an isolated
+// locked install from warm snapshots or the owner's npm cache.
+func prepareDeveloperFrontendDependencies(parent context.Context, root string, managedCache ...string) error {
+	for _, relative := range []string{".", "web"} {
+		directory := filepath.Join(root, relative)
+		if !filepath.IsAbs(directory) {
+			continue
+		}
+		dirInfo, err := os.Lstat(directory)
+		if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(directory)
+		if err != nil {
+			continue
+		}
+		parentResolved, err := filepath.EvalSymlinks(filepath.Dir(directory))
+		if err != nil || resolved != filepath.Join(parentResolved, filepath.Base(directory)) {
+			continue
+		}
+		modulesPath := filepath.Join(directory, "node_modules")
+		modules, modulesErr := os.Lstat(modulesPath)
+		if modulesErr == nil && modules.Mode()&os.ModeSymlink != 0 {
+			if _, lockErr := os.Lstat(filepath.Join(directory, "package-lock.json")); lockErr == nil {
+				tracked := exec.CommandContext(parent, "git", "-C", directory, "ls-files", "--error-unmatch", "--", "node_modules")
+				if tracked.Run() != nil {
+					if err := os.Remove(modulesPath); err != nil {
+						return fmt.Errorf("remove shared dependency symlink: %w", err)
+					}
+				}
+			}
+		}
+	}
+	return prepareInspectionDependencies(parent, root, managedCache...)
+}
+
 // Prepare only known frontend roots in an owned private workspace. npm
 // receives no task capability, provider credentials, user npm config or scripts.
 // Source identity is revalidated by the caller after preparation.

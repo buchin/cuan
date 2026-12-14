@@ -432,6 +432,32 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "GET" {
+		if r.URL.Query().Get("report_status") == "1" {
+			var attemptReports []*task.TaskActivity
+			for _, a := range latest.Activities {
+				if a != nil && a.AttemptID != nil && *a.AttemptID == g.AttemptID && a.ActivityType == "agent_report" {
+					attemptReports = append(attemptReports, a)
+				}
+			}
+			slim := struct {
+				ID           string               `json:"id"`
+				Summary      string               `json:"summary,omitempty"`
+				CompleteNote string               `json:"complete_note,omitempty"`
+				DoDChecklist []task.DoDItem       `json:"dod_checklist,omitempty"`
+				Activities   []*task.TaskActivity `json:"activities,omitempty"`
+			}{
+				ID:         latest.ID,
+				Activities: attemptReports,
+			}
+			checker := task.TaskDetailResponse{Activities: attemptReports}
+			if checker.FinalAgentReportState(g.AttemptID) != "" {
+				slim.Summary = latest.Summary
+				slim.CompleteNote = latest.CompleteNote
+				slim.DoDChecklist = latest.DoDChecklist
+			}
+			respondJSON(w, 200, slim)
+			return
+		}
 		view := *latest
 		view.Instructions = project.TaskPromptInstructions(latest.Instructions)
 		liveReleaseSHA := ""

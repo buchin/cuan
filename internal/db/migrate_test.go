@@ -564,3 +564,26 @@ func TestDryRun(t *testing.T) {
 		t.Errorf("down plan missing baseline header")
 	}
 }
+
+func TestAgentLogsCompositeIndexMigration(t *testing.T) {
+	migs, err := LoadMigrations()
+	if err != nil {
+		t.Fatalf("LoadMigrations() unexpected error: %v", err)
+	}
+	var found *Migration
+	for i := range migs {
+		if migs[i].Version == "000059" {
+			found = &migs[i]
+			break
+		}
+	}
+	if found == nil || found.Name != "agent_logs_attempt_id_desc_idx" {
+		t.Fatalf("expected 000059 agent_logs_attempt_id_desc_idx migration, got %+v", found)
+	}
+	if !strings.Contains(found.UpSQL, "CREATE INDEX IF NOT EXISTS idx_agent_logs_attempt_id_id_desc") || !strings.Contains(found.UpSQL, "ON agent_logs(attempt_id, id DESC)") {
+		t.Errorf("unexpected 000059 UpSQL: %s", found.UpSQL)
+	}
+	if !strings.Contains(found.DownSQL, "DROP INDEX IF EXISTS idx_agent_logs_attempt_id_id_desc") {
+		t.Errorf("unexpected 000059 DownSQL: %s", found.DownSQL)
+	}
+}

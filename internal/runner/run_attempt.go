@@ -370,7 +370,7 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 	verificationRuntimeFingerprint := ""
 	if err == nil && !policy.ReadOnlyRepository && developerFrontendDependenciesRequired(&claim, ws != nil) {
 		r.streamLogLine(ctx, att.ID, "system", "Preparing locked frontend dependencies in the private development workspace.")
-		if setupErr := prepareInspectionDependencies(ctx, workingDir, managedNPMCache); setupErr != nil {
+		if setupErr := prepareDeveloperFrontendDependencies(ctx, workingDir, managedNPMCache); setupErr != nil {
 			r.streamLogLine(ctx, att.ID, "system", "Automatic frontend dependency preparation is incomplete: "+setupErr.Error())
 			prompt += "\nAutomatic frontend preparation did not complete. Inspect this workspace's dependency manifests and the saved setup diagnostic before choosing a project-specific preparation step. Do not borrow node_modules from another workspace or infer that dependencies are installed.\n"
 		} else {

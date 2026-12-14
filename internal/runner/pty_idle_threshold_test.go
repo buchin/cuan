@@ -60,7 +60,9 @@ func TestAgentReportSnapshotCarriesProgressCheckpoint(t *testing.T) {
 		},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			var gotReportStatus string
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotReportStatus = r.URL.Query().Get("report_status")
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(scenario.body))
 			}))
@@ -72,6 +74,9 @@ func TestAgentReportSnapshotCarriesProgressCheckpoint(t *testing.T) {
 				TaskAgent: &TaskAgentCapability{API: api.URL + "/report", Token: "fixture"},
 			}
 			snap := r.agentReportSnapshot(context.Background(), claim)
+			if gotReportStatus != "1" {
+				t.Fatalf("expected report_status=1 query parameter, got %q", gotReportStatus)
+			}
 			if snap.finalState != scenario.wantLive {
 				t.Fatalf("finalState=%q want=%q", snap.finalState, scenario.wantLive)
 			}

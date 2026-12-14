@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,7 +27,7 @@ func TestProjectVerifierReusesOnlyExecutionBuildSettings(t *testing.T) {
 	t.Setenv("CUAN_VERIFIER_PROJECT_SECRET", "")
 	for _, owner := range []string{"owner-a", "owner-b"} {
 		cache := t.TempDir()
-		settings := map[string]string{"GOCACHE": cache, "GOMODCACHE": filepath.Join(cache, "modules"), "GOENV": "off", "CUAN_VERIFIER_PROJECT_SECRET": "must-not-inherit"}
+		settings := map[string]string{"GOCACHE": cache, "GOMODCACHE": filepath.Join(cache, "modules"), "GOENV": "off", "CUAN_TASK_ARTIFACTS_DIR": filepath.Join(cache, "artifacts"), "CUAN_VERIFIER_PROJECT_SECRET": "must-not-inherit"}
 		ctx := withProjectVerifierBuildEnvironment(context.Background(), settings)
 		// A later mutation of the model's environment must not change the checks.
 		settings["GOCACHE"] = "/unavailable-mutated-cache"
@@ -35,6 +36,9 @@ func TestProjectVerifierReusesOnlyExecutionBuildSettings(t *testing.T) {
 			if !got.Passed || !strings.Contains(got.Summary, cache+"\n"+filepath.Join(cache, "modules")) {
 				t.Fatalf("%s native checks lost execution cache: %+v", owner, got)
 			}
+		}
+		if gotEnv := projectVerifierBuildEnvironment(ctx); !slices.Contains(gotEnv, "CUAN_TASK_ARTIFACTS_DIR="+filepath.Join(cache, "artifacts")) {
+			t.Fatalf("%s native checks lost CUAN_TASK_ARTIFACTS_DIR: %v", owner, gotEnv)
 		}
 		raw, err := os.ReadFile(filepath.Join(cache, "checks"))
 		if err != nil || string(raw) != "xx" {
