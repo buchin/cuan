@@ -15,7 +15,7 @@ import {
   useLanguage,
   type LanguagePreference,
 } from '../../context/LanguageContext'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router-dom'
 import type { Project } from '../../api/types'
 import { useTheme } from '../../context/ThemeContext'
@@ -53,6 +53,7 @@ export function SettingsView({
   const location = useLocation()
   const { theme, setTheme } = useTheme()
   const desktop = useMediaQuery('(min-width: 1024px)')
+  const detailRef = useRef<HTMLElement | null>(null)
 
   const rawSubSection = location.pathname.split('/')[2]
   const hasExplicitSection = Boolean(rawSubSection)
@@ -64,8 +65,20 @@ export function SettingsView({
       document
         .getElementById('install-cuan')
         ?.scrollIntoView({ block: 'start' })
+      return
     }
-  }, [location.hash, section])
+    const el = detailRef.current
+    if (!el) return
+    el.scrollTop = 0
+    let parent = el.parentElement
+    while (parent) {
+      const oy = getComputedStyle(parent).overflowY
+      if (oy === 'auto' || oy === 'scroll') {
+        parent.scrollTop = 0
+      }
+      parent = parent.parentElement
+    }
+  }, [location.pathname, location.hash, section])
 
   if (activeProject) {
     return (
@@ -95,12 +108,13 @@ export function SettingsView({
 
       {/* Detail Content (Kanan) - flex-1 min-w-0 max-w-4xl */}
       <main
+        ref={detailRef}
         className={`flex-1 min-w-0 overflow-y-auto p-4 md:p-6 ${
           !hasExplicitSection ? 'hidden lg:block' : 'block'
         }`}
       >
         <DetailLayout
-          description={t(({ general: 'Application status, updates, and installation.', agent: 'One assistant, with AI accounts managed here.', agents: 'One assistant, with AI accounts managed here.', 'ai-providers': 'One assistant, with AI accounts managed here.', memory: 'Review learned brand guidelines, copywriting style, and workflow preferences.', schedules: 'Automated recurring background routines.', appearance: 'Theme modes, interface language, and display.', notifications: 'Choose which updates reach you and when.', profile: 'Manage your profile and sign-in details.', team: 'Manage human staff, members, and collaborators', integrations: 'Connect the services your projects need.', 'apps-skills': 'Apps and capabilities available to your assistant.' } as Record<string,string>)[section] || '')}>
+          description={t(({ general: 'Application status, updates, and installation.', memory: 'Review learned brand guidelines, copywriting style, and workflow preferences.', schedules: 'Automated recurring background routines.', appearance: 'Theme modes, interface language, and display.', notifications: 'Choose which updates reach you and when.', profile: 'Manage your profile and sign-in details.', team: 'Manage human staff, members, and collaborators', integrations: 'Connect the services your projects need.', 'apps-skills': 'Apps and capabilities available to your assistant.' } as Record<string,string>)[section] || '')}>
           {section === 'profile' ? (
             <ProfileSettings />
           ) : section === 'team' ? (

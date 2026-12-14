@@ -269,6 +269,7 @@ export function App() {
         return 'tasks'
       case 'schedules':
         return 'schedules'
+      case 'agent':
       case 'agents':
         return 'settings'
       case 'projects':
@@ -1162,11 +1163,11 @@ export function App() {
   }
   const projectSettings = projectDetail && projectSubSection !== 'tasks'
   const settingTitles: Record<string, string> = {
-    agent: 'Assistant & AI brains',
+    agent: 'Assistant & AI Brain',
     'apps-skills': 'Apps & Skills',
     team: 'Team',
-    agents: 'Assistant & AI brains',
-    'ai-providers': 'Assistant & AI brains',
+    agents: 'Assistant & AI Brain',
+    'ai-providers': 'Assistant & AI Brain',
     memory: 'Agent Memory',
     integrations: 'Integrations',
     appearance: 'Appearance',
