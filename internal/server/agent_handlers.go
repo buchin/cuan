@@ -1198,7 +1198,10 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		clean := strings.ReplaceAll(strings.TrimPrefix(handle, "@"), "-", "_")
 		generic := clean == provider || clean == strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), " ", "_")
 		agentTaken := false
-		if _, takenErr := s.agentRepo.GetAgentByID(r.Context(), "agent_"+clean); takenErr == nil && profile.AgentID != "agent_"+clean {
+		// Existence must be the exact row: GetAgentByID resolves unknown ids
+		// onto @cuan (runtime aliasing), so it reports every persona as taken
+		// and connect could never mint a new brain against the SQL store.
+		if s.agentRepo.HasAgentRow(r.Context(), "agent_"+clean) && profile.AgentID != "agent_"+clean {
 			agentTaken = true
 		}
 		// Only a distinguished brain needs a derived persona: one whose account
@@ -1305,7 +1308,10 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if existing, err := s.agentRepo.GetAgentByID(r.Context(), agentID); err == nil {
+	// Exact-row lookup, not GetAgentByID: the alias-resolving read falls back
+	// to @cuan for unknown ids, which made every brand-new persona look
+	// already taken ("Agent name is already in use") against the SQL store.
+	if existing, err := s.agentRepo.GetAgentByRowID(r.Context(), agentID); err == nil {
 		// A client may retry after the successful response was lost. Reconcile
 		// only the same dedicated binding, never another agent or account.
 		if profile != nil && profile.AgentID == agentID && profile.ConnectionID == existing.ConnectionID {

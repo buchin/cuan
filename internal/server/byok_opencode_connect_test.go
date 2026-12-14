@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/db"
 )
 
 // The user flow is: save an API-key brain in AddBrainModal, then load the
@@ -190,5 +191,90 @@ func TestOpenCodeBYOKSecondGatewayDoesNotReplaceFirstBrain(t *testing.T) {
 	}
 	if opencodeBrains != 2 {
 		t.Fatalf("expected exactly 2 OpenCode brains after resubmission, got %d", opencodeBrains)
+	}
+}
+
+// sqlFallbackAgentRepo mimics the SQL store's GetAgentByID contract: an
+// unknown id resolves onto @cuan instead of returning not-found. The memory
+// repository used by the other connect tests returns ErrAgentNotFound, which
+// hid a production-only failure: against the SQL store every new persona
+// looked already taken, so connect always answered 409 "Agent name is
+// already in use" and no BYOK brain could be added at all. Connect must mint
+// unique personas automatically (no hand-picked unique name/handle) by
+// checking exact rows, not the alias-resolving runtime read.
+type sqlFallbackAgentRepo struct {
+	db.AgentRepository
+}
+
+func (r sqlFallbackAgentRepo) GetAgentByID(ctx context.Context, id string) (*db.Agent, error) {
+	if ag, err := r.AgentRepository.GetAgentByRowID(ctx, id); err == nil {
+		return ag, nil
+	}
+	return &db.Agent{ID: db.AgentIDCuan, Name: db.DefaultAgentHandle, Harness: "agy", Provider: "agy", Enabled: true, Status: db.AgentStatusActive}, nil
+}
+
+func TestOpenCodeBYOKConnectMintsUniquePersonasAgainstSQLFallbackRepo(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, repo, token := setupCommandCodeTestServer(t)
+	srv.SetAgentRepository(sqlFallbackAgentRepo{AgentRepository: repo})
+
+	connect := func(payload map[string]any) (int, map[string]any) {
+		body, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/connect-cli", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		var decoded map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &decoded)
+		if decoded == nil {
+			decoded = map[string]any{"raw": w.Body.String()}
+		}
+		return w.Code, decoded
+	}
+	agentOf := func(resp map[string]any) map[string]any {
+		agent, _ := resp["agent"].(map[string]any)
+		return agent
+	}
+
+	// The Add form defaults name/handle to the provider's own; the server
+	// must derive unique identities itself, not demand a unique name.
+	code, firstResp := connect(map[string]any{
+		"name": "OpenCode", "handle": "@opencode", "provider": "opencode",
+		"auth_type": "byok", "custom_api_key": "fixture-openrouter-key",
+		"base_url": "https://openrouter.ai/api/v1", "custom_model": "openrouter/free",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("first gateway connect against SQL-fallback repo failed: %d %v", code, firstResp)
+	}
+	if got := agentOf(firstResp)["id"]; got != "agent_opencode" {
+		t.Fatalf("first gateway agent = %v, want agent_opencode", got)
+	}
+
+	code, secondResp := connect(map[string]any{
+		"name": "OpenCode", "handle": "@opencode", "provider": "opencode",
+		"auth_type": "byok", "custom_api_key": "fixture-dahono-key",
+		"base_url": "https://gateway.dahono.com/v1", "custom_model": "dahono/qwen4:unfiltered",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("second gateway connect against SQL-fallback repo failed: %d %v", code, secondResp)
+	}
+	if got := agentOf(secondResp)["id"]; got != "agent_opencode_dahono" {
+		t.Fatalf("second gateway must auto-mint its own persona, got agent %v", got)
+	}
+
+	owner, err := srv.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := agent.GetProviderAccount(owner.ID, "byok_opencode_dahono")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.AgentID != "agent_opencode_dahono" {
+		t.Fatalf("second brain not bound to its minted persona: agent=%q", second.AgentID)
+	}
+	if _, err := repo.GetAgentByRowID(context.Background(), "agent_opencode_dahono"); err != nil {
+		t.Fatalf("minted persona row missing: %v", err)
 	}
 }
