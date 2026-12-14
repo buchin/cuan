@@ -393,6 +393,13 @@ try{
  // 390/1440, but the media desktop evidence must actually be produced.
  const projectTerminalOnly=process.env.CUAN_PROJECT_TERMINAL_ONLY==='1'
  const schedulesOnly=process.env.CUAN_SCHEDULES_ONLY==='1'
+ const rawSelectedAreas=process.env.CUAN_UI_SELECTED_AREAS
+   ? process.env.CUAN_UI_SELECTED_AREAS.split(',').map(s=>s.trim()).filter(Boolean)
+   : null
+ const selectedAreaSet=rawSelectedAreas&&rawSelectedAreas.length>0&&!rawSelectedAreas.includes('navigation')
+   ? new Set(rawSelectedAreas)
+   : null
+ const wantsArea=(...areas)=>!selectedAreaSet||areas.some(area=>selectedAreaSet.has(area))
  const wants1920Capture=[...(wantedCaptures||[])].some(name=>name.startsWith('media-')&&name.includes('-1920'))
  for(const width of ((projectTerminalOnly||schedulesOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
   browser=process.env.CUAN_REMOTE_BROWSER_URL
@@ -875,6 +882,8 @@ try{
     continue
    }
   }
+  let terminalBox=null,box=null,menuMetrics=null
+  if(wantsArea('inbox')){
   await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
   await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
   // Concrete user-requested deliverables (5 published URLs) must be immediately
@@ -1885,7 +1894,7 @@ try{
   await heading.click()
   assert.equal(await panel.getByText('Provider preflight selected allowed backup account',{exact:true}).isVisible(),false)
   assert.equal(await panel.locator('[data-work-terminal]').count(),0)
-  const box=await panel.boundingBox()
+  box=await panel.boundingBox()
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false)
   if(width===390){assert.equal(Math.round(box.width),390);await panel.getByRole('button',{name:'Kembali ke percakapan'}).waitFor()}
   else if(width===1920){assert.ok(box.x>1000);assert.ok(await list.isVisible())}
@@ -1967,7 +1976,7 @@ try{
   const inboxHeaderActionBoxes=await panel.locator('header [data-work-terminal-controls] [data-terminal-controls] > div > button, header [data-work-terminal-controls] [data-terminal-controls] > details > summary').evaluateAll(els=>els.filter(el=>el.getBoundingClientRect().width>0).map(el=>el.getBoundingClientRect().width))
   assert.ok(inboxHeaderActionBoxes.length>=1&&inboxHeaderActionBoxes.every(w=>w<=36),`Inbox terminal right-side header buttons must be compact (<=36px, got ${JSON.stringify(inboxHeaderActionBoxes)}) (${width}px)`)
   await panel.locator('.xterm').waitFor({state:'visible'})
-  const terminalBox=await panel.locator('[data-work-terminal]').boundingBox()
+  terminalBox=await panel.locator('[data-work-terminal]').boundingBox()
   assert.ok(terminalBox.height>650)
   await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor()
   await page.screenshot({path:path.join(output,`terminal-${width}.png`)})
@@ -2018,6 +2027,8 @@ try{
   await completionModal.waitFor({state:'visible',timeout:setupTimeoutMs})
   await panel.getByTestId('terminal-completion-back').click()
   await panel.waitFor({state:'detached',timeout:setupTimeoutMs})
+  }
+  if(wantsArea('session')){
   workTaskOverride=null
   sessionStatus='running'
   // Exercise the actual session component across the state transition which
@@ -2340,8 +2351,10 @@ try{
   await page.screenshot({path:path.join(output,`session-result-${width}.png`)})
   assert.equal(await page.getByText('Something went wrong',{exact:true}).count(),0)
   assert.deepEqual(errors,[])
+  }
 
   // Verify StudioView canvas and auto-expand at /studio
+  if(wantsArea('studio')){
   await page.goto(new URL('/studio', origin).href, { waitUntil: 'domcontentloaded' })
   const studioGoal = page.locator('#studio-goal')
   await studioGoal.waitFor({ state: 'visible' })
@@ -2379,12 +2392,14 @@ try{
   const expandedStudioHeight = await studioGoal.evaluate(el => el.getBoundingClientRect().height)
   assert.ok(expandedStudioHeight > initialStudioHeight, 'Studio goal textarea must smoothly auto-expand when typing multiple lines')
   await page.screenshot({ path: path.join(output, `studio-expanded-${width}.png`) })
+  }
 
-  // Verify Settings page: Workspace & System at top, Personal Account & Sign out at bottom, General active on desktop
-  await page.goto(new URL('/settings', origin).href, { waitUntil: 'domcontentloaded' })
   const settingsNav = page.locator('nav[aria-label="Navigasi pengaturan"], nav[aria-label="Settings navigation"]')
-  await settingsNav.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const settingsSignOut = settingsNav.getByTestId('settings-sign-out')
+  // Verify Settings page: Workspace & System at top, Personal Account & Sign out at bottom, General active on desktop
+  if(wantsArea('settings')){
+  await page.goto(new URL('/settings', origin).href, { waitUntil: 'domcontentloaded' })
+  await settingsNav.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await settingsSignOut.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const categoryTitles = await settingsNav.locator('h3').allInnerTexts()
   assert.equal(categoryTitles.length, 4, `Settings must render 4 categories, got ${JSON.stringify(categoryTitles)}`)
@@ -2594,8 +2609,10 @@ try{
   await page.getByTestId('notify-events-toggle').click()
   assert.equal(await page.getByTestId('notify-events-toggle').isChecked(), true, 'Toggle must restore event delivery')
   await page.evaluate(()=>document.documentElement.classList.remove('dark'))
+  }
 
   // Verify standalone /account route continues to show Personal Account without regression
+  if(wantsArea('account')){
   await page.goto(new URL('/account', origin).href, { waitUntil: 'domcontentloaded' })
   await settingsNav.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await settingsSignOut.waitFor({ state: 'visible', timeout:setupTimeoutMs })
@@ -2608,8 +2625,10 @@ try{
     assert.equal(await activeAccountItem.getAttribute('href'), '/account/profile', 'Desktop /account must activate Profile by default')
   }
   await page.screenshot({ path: path.join(output, `account-${width}.png`), fullPage: true })
+  }
 
   // Verify circular TypingDots & bubble-contained InboxActivity (light & dark mode)
+  if(wantsArea('inbox')){
   await page.goto(new URL('/inbox/c-agent', origin).href, { waitUntil: 'domcontentloaded' })
   const activityBubble = page.locator('[data-response-state="running"].wa-message-bubble.wa-incoming[data-bubble-tail="incoming"]')
   await activityBubble.waitFor({ state: 'visible', timeout:setupTimeoutMs })
@@ -2706,7 +2725,7 @@ try{
   await userMsgRow.locator('.wa-message-bubble').click({ button: 'right', timeout: setupTimeoutMs })
   const menuPanel = page.locator('[data-item-menu-panel][role="menu"]')
   await menuPanel.waitFor({ state: 'visible', timeout:setupTimeoutMs })
-  const menuMetrics = await menuPanel.evaluate(el => {
+  menuMetrics = await menuPanel.evaluate(el => {
     const s = getComputedStyle(el)
     const items = Array.from(el.querySelectorAll('[role="menuitem"]'))
     const firstItemRect = items[0]?.getBoundingClientRect()
@@ -2864,9 +2883,11 @@ try{
   await cannedTrigger.click()
   await page.getByText('/followup').waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.keyboard.press('Escape')
+  }
 
   // Verify isolated task-session room header and message actor badge use the
   // generic single-assistant label, never the retired @qa persona.
+  if(wantsArea('inbox','session')){
   await page.goto(new URL('/inbox/c-qa-isolated', origin).href, { waitUntil: 'domcontentloaded' })
   await page.locator('[data-testid="header-task-actor-badge"]:has-text("@cuan")').waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.locator('[data-testid="message-task-actor-label"]:has-text("@cuan")').waitFor({ state: 'visible', timeout:setupTimeoutMs })
@@ -2889,6 +2910,8 @@ try{
   // Project identity: a room bound to a project names that project on the second
   // line, before the status/preview. Unbound rooms keep their existing second line.
   // Runs last so its navigation cannot consume the one-shot system-update toast.
+  }
+  if(wantsArea('inbox')){
   await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
   await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
   {
@@ -3128,9 +3151,10 @@ try{
     await searchInput.press('Escape')
     await searchToolbar.waitFor({state:'detached',timeout:setupTimeoutMs})
   }
+  }
   // Media menu (/media): searchable cross-room file inventory. Fixture
   // observations only — real components/API shape, isolated data.
-  {
+  if(wantsArea('media')){
    await page.goto(new URL('/media',origin).href,{waitUntil:'domcontentloaded'})
    const mediaView=page.locator('[data-testid="media-view"]')
    await mediaView.waitFor({state:'visible',timeout:setupTimeoutMs})
@@ -3202,7 +3226,7 @@ try{
   // Audit pemeliharaan (task_836b4fd3afb7): densest 11px screens. Each
   // capture asserts the real control is visible first; a landing/login or
   // empty shell never counts as coverage.
-  {
+  if(!selectedAreaSet){
    await page.goto(new URL('/contacts?view=broadcast',origin).href,{waitUntil:'domcontentloaded'})
    await page.getByRole('tab',{name:/Tulis Broadcast|Write Broadcast/}).waitFor({state:'visible',timeout:setupTimeoutMs})
    assert.ok((await page.locator('body').innerText()).includes('Broadcast'),'broadcast panel must render its heading')
@@ -3215,7 +3239,23 @@ try{
    await page.locator('[aria-label="Task detail"]').waitFor({state:'visible',timeout:setupTimeoutMs})
    await page.screenshot({path:path.join(output,`audit-task-peek-${width}.png`)})
   }
-  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true,terminal_composer_dark_island:terminalSurfaces,inbox_composer_app_theme:inboxSurfaces,audit_dense_screens:true})
+  checks.push({
+   width,
+   ...(box ? {
+    composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,
+    full_terminal_height:terminalBox?.height,panel_width:box.width,
+    composer_alignment:true,multiline_autoexpand:true,
+    inbox_composer_app_theme:inboxSurfaces,
+   } : {}),
+   ...(wantsArea('session') ? { session_loading_running_completed:true,back_preserves_draft_and_scroll:true,terminal_composer_dark_island:terminalSurfaces } : {}),
+   ...(wantsArea('studio') ? { studio_autoexpand:true } : {}),
+   ...(wantsArea('settings') ? { settings_verified:true } : {}),
+   ...(wantsArea('account') ? { account_verified:true } : {}),
+   ...(wantsArea('media') ? { media_verified:true } : {}),
+   ...(menuMetrics ? { typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true } : {}),
+   ...(wantsArea('inbox','session') ? { task_session_actor_badge:true,publication_held_status_aligned:true } : {}),
+   ...(!selectedAreaSet ? { audit_dense_screens:true } : {}),
+  })
   await context.close()
   await browser.close()
   browser=null

@@ -232,3 +232,19 @@ test('combined area selections never exceed the native receipt budget', () => {
   assert.ok(captureNamesForAreas(areas).length <= 32)
   assert.ok(mermaidCaptureNamesForAreas(areas).length > 0)
 })
+
+test('verify-ui scopes Playwright blocks via CUAN_UI_SELECTED_AREAS only for narrow non-navigation runs', () => {
+  const verifyUiSource = fs.readFileSync(path.join(scripts, 'verify-ui.mjs'), 'utf8')
+  assert.ok(
+    verifyUiSource.includes("CUAN_UI_SELECTED_AREAS: selection.full ? '' : areas.join(',')"),
+    'verify-ui must clear CUAN_UI_SELECTED_AREAS on full selections and forward narrow areas',
+  )
+  assert.ok(
+    fixtureSource.includes("rawSelectedAreas.includes('navigation')"),
+    'verify-inbox-work-panel must still run full checks when navigation chrome is selected',
+  )
+  assert.ok(
+    fixtureSource.includes("wantsArea('settings')") && fixtureSource.includes("wantsArea('account')"),
+    'verify-inbox-work-panel must gate settings and account blocks independently',
+  )
+})
