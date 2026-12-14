@@ -291,6 +291,10 @@ export function TeamView({
   const [lifecycleBusy, setLifecycleBusy] = useState('')
   const [replaceAgentId, setReplaceAgentId] = useState('')
   const [replacementKey, setReplacementKey] = useState('')
+  const [reconnectAgentId, setReconnectAgentId] = useState('')
+  const [reconnectSessionId, setReconnectSessionId] = useState('')
+  const [reconnectCode, setReconnectCode] = useState('')
+  const [reconnectBusy, setReconnectBusy] = useState(false)
   const [now, setNow] = useState(Date.now())
   const [provider, setProvider] = useState<'agy' | 'commandcode'>('agy')
   const [commandcodeMode, setCommandcodeMode] = useState<'subscription' | 'byok'>('byok')
@@ -753,13 +757,58 @@ export function TeamView({
       }
       if (account && (account.provider === 'agy' || account.provider === 'antigravity')) {
         const session = await accountsApi.login(account.id)
-        if (session.auth_url) window.open(session.auth_url, '_blank', 'noopener,noreferrer')
+        if (!session.auth_url || !session.session_id)
+          throw new Error('The Google sign-in link is unavailable. Try again.')
+        // The CLI waits on the server for the authorization code, so opening
+        // the link alone finishes nothing: keep the inline code form (below
+        // the actions) open for the code from the browser redirect.
+        setReconnectAgentId(agent.id)
+        setReconnectSessionId(session.session_id)
+        setReconnectCode('')
+        window.open(session.auth_url, '_blank', 'noopener,noreferrer')
+        setNotice('Sign in with Google in the opened tab, then paste the code from the redirect URL.')
+        return
       }
       await agentsApi.patch(agent.id, { enabled: true, status: 'active' })
       await agentsApi.verifyConnection(agent.id); await load()
       setNotice(`${agent.name} connection check started.`)
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not reconnect. Try again.') }
     finally { setLifecycleBusy('') }
+  }
+  const submitReconnectCode = async (agent: Agent, account: ProviderAccount) => {
+    const codeValue = reconnectCode.trim()
+    if (!codeValue || !reconnectSessionId || reconnectBusy) return
+    setReconnectBusy(true)
+    setError('')
+    try {
+      let updated
+      try {
+        updated = await accountsApi.code(account.id, reconnectSessionId, codeValue, true)
+      } catch (err) {
+        if (!(err instanceof Error) || !/setup is (not complete|incomplete)/i.test(err.message)) throw err
+        updated = await accountsApi.finishSetup(account.id)
+      }
+      if (!updated.credentials_present)
+        throw new Error('Sign-in is incomplete. Open Google and copy the code provided.')
+      setReconnectAgentId('')
+      setReconnectSessionId('')
+      setReconnectCode('')
+      await agentsApi.patch(agent.id, { enabled: true, status: 'active' })
+      await agentsApi.verifyConnection(agent.id)
+      await load()
+      setNotice(`${agent.name} reconnected.`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not reconnect. Try again.')
+    } finally {
+      setReconnectBusy(false)
+    }
+  }
+  const cancelReconnect = async (account: ProviderAccount) => {
+    if (reconnectSessionId)
+      await accountsApi.cancel(account.id, reconnectSessionId).catch(() => {})
+    setReconnectAgentId('')
+    setReconnectSessionId('')
+    setReconnectCode('')
   }
   const replaceBYOK = async (agent: Agent) => {
     const key = replacementKey.trim()
@@ -1222,6 +1271,9 @@ export function TeamView({
           selectAgent(null)
           setReplaceAgentId('')
           setReplacementKey('')
+          setReconnectAgentId('')
+          setReconnectSessionId('')
+          setReconnectCode('')
         }}
         title={activeDrawerAgent ? activeDrawerAgent.name : t('Agent details')}
         description={
@@ -1450,7 +1502,13 @@ export function TeamView({
                     <span>{t('Edit Config')}</span>
                   </button>
                 )}
-                {state.state !== 'verified' && (
+                {/* The bound account's own broken state also offers Reconnect:
+                    the facade (@cuan) state is masked 'verified' whenever any
+                    other pool brain is healthy, which used to hide the only
+                    path back for a dead primary credential. */}
+                {(state.state !== 'verified' ||
+                  (account &&
+                    (account.state === 'unavailable' || account.state === 'login_required'))) && (
                   <button
                     type="button"
                     className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-3.5 py-2 text-xs font-medium text-foreground hover:bg-muted active:scale-[0.98] transition-colors disabled:opacity-50"
@@ -1489,6 +1547,47 @@ export function TeamView({
                 )}
               </div>
             </div>
+
+            {/* Inline Google reconnect code form */}
+            {reconnectAgentId === a.id && account && (
+              <div className="mt-3 flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-3">
+                <p className="text-xs text-muted-foreground">
+                  Sign in with Google in the opened tab, then paste the code from the redirect URL:
+                </p>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <label className="sr-only" htmlFor={`reconnect-code-${a.id}`}>
+                    Google authorization code
+                  </label>
+                  <input
+                    id={`reconnect-code-${a.id}`}
+                    type="text"
+                    autoComplete="off"
+                    value={reconnectCode}
+                    onChange={(e) => setReconnectCode(e.target.value)}
+                    placeholder="Paste authorization code"
+                    className="min-h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className="min-h-11 rounded-md bg-primary px-3 text-xs text-primary-foreground disabled:opacity-50"
+                      disabled={!reconnectCode.trim() || reconnectBusy}
+                      onClick={() => void submitReconnectCode(a, account)}
+                    >
+                      {reconnectBusy ? 'Working…' : 'Reconnect'}
+                    </button>
+                    <button
+                      type="button"
+                      className="min-h-11 rounded-md border border-border bg-background px-3 text-xs text-foreground hover:bg-muted"
+                      disabled={reconnectBusy}
+                      onClick={() => void cancelReconnect(account)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Inline Replace BYOK form */}
             {replaceAgentId === a.id && (a.auth_type === 'byok' || a.provider === 'commandcode') && (

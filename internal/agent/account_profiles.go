@@ -1053,8 +1053,20 @@ func StartProviderAccountAuth(ctx context.Context, owner, id string) (*Antigravi
 	if err != nil {
 		return nil, err
 	}
-	// Existing credentials are never overwritten by a fresh login request.
-	if id == "legacy" || IsAntigravityLoggedInInDir(home) {
+	acct, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return nil, err
+	}
+	// Existing credentials are never overwritten by a fresh login request —
+	// unless the saved credential no longer works. An unavailable or
+	// login-required account is exactly a reconnect: blocking it here left
+	// broken accounts with no path back (the UI hid Reconnect behind the
+	// facade's masked state and this guard refused the auth-init), while
+	// verified and quota-limited accounts keep the protection, since a
+	// quota-limited credential is healthy and simply waiting. The auth
+	// session snapshots the old credential hash, so only a genuinely new
+	// sign-in counts as success on submit.
+	if id == "legacy" || (IsAntigravityLoggedInInDir(home) && acct.State != "unavailable" && acct.State != "login_required") {
 		return nil, errors.New("This account already has credentials. Add a new account for a different sign-in.")
 	}
 	return startAntigravityAuthSession(ctx, home, owner, id)
