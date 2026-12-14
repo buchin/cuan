@@ -206,6 +206,13 @@ func TestRepeatedIdenticalRevisionReturnsToManagerNotOwner(t *testing.T) {
 	q := reviewRequests(t, s, d.SourceRoomID)[0]
 	revision := "Repeat the same unsuccessful check"
 	for i, id := range []string{"earlier-one", "earlier-two"} {
+		// The verdict only counts as executed when the platform actually
+		// dispatched it: a business attempt derived from its request ID
+		// must exist, exactly as a real delegation launch creates one.
+		dispatchID := task.AttemptRequestID(d.ID, id)
+		if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: dispatchID, TaskID: d.ID, Status: task.AttemptStatusFailed, ErrorMessage: "Agent reported a blocker; saved findings require review.", CreatedAt: d.LatestAttempt.CreatedAt.Add(time.Duration(-40+i*10) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
 		raw, _ := json.Marshal(reviewAssessmentRecord{RequestID: id, InstructionsHash: task.LaunchInstructionsHash(d.Instructions), Assessment: inboxReviewEvaluation{Decision: "revise", Revision: revision}})
 		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "old-assessment-" + id, TaskID: d.ID, AttemptID: &id, ActivityType: reviewAssessmentActivity, Author: "coordinator", Message: string(raw), CreatedAt: d.LatestAttempt.CreatedAt.Add(time.Duration(i-3) * time.Minute)}); err != nil {
 			t.Fatal(err)
@@ -239,6 +246,155 @@ func TestRepeatedIdenticalRevisionReturnsToManagerNotOwner(t *testing.T) {
 	launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, manager.RequestID))
 	if err != nil || launch.State != "queued" {
 		t.Fatal("coordinator could not select another in-scope approach", err)
+	}
+}
+
+// seedExecutedManagerHistory records two past coordinator verdicts whose
+// revisions were genuinely dispatched (business attempts derived from their
+// request IDs, as real delegation launches create), so both count toward
+// repetition under the gate's executed-revision invariant.
+func seedExecutedManagerHistory(t *testing.T, s *Server, d *task.TaskDetailResponse, finding, revision string) {
+	t.Helper()
+	ctx := context.Background()
+	for i, reviewedID := range []string{"earlier-one", "earlier-two"} {
+		reqID := []string{"para-req-one", "para-req-two"}[i]
+		dispatchID := task.AttemptRequestID(d.ID, reqID)
+		if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: dispatchID, TaskID: d.ID, Status: task.AttemptStatusFailed, ErrorMessage: "Agent reported a blocker; saved findings require review.", CreatedAt: d.LatestAttempt.CreatedAt.Add(time.Duration(-40+i*10) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(reviewAssessmentRecord{RequestID: reqID, InstructionsHash: task.LaunchInstructionsHash(d.Instructions), Assessment: inboxReviewEvaluation{Decision: "revise", Finding: finding, RemainingWork: "verification", Revision: revision, ManagerAction: "replan", ManagerReason: "Sesi sebelumnya menolak pemeriksaan yang sama"}})
+		reviewed := reviewedID
+		if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{ID: "para-assessment-" + reqID, TaskID: d.ID, AttemptID: &reviewed, ActivityType: reviewAssessmentActivity, Author: "coordinator", Message: string(raw), CreatedAt: d.LatestAttempt.CreatedAt.Add(time.Duration(-35+i*10) * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+const managerParaphraseFindingA = "Versi produksi yang teramati cocok dengan versi repositori yang diperiksa, dan repositori teramati bersih. Uji alur goal-driven di produksi belum terbukti karena pemeriksaan goal dan task sejenis tertahan di Fase 1. Fase 2 belum dijalankan, sehingga urutan fase, satu transisi ke done, serta ketiadaan duplikat, penerus, dan antrean tersisa belum terbukti."
+const managerParaphraseRevisionA = "Lanjutkan verifikasi produksi melalui jalur resmi Cuan dengan sesi yang sudah berwenang. Gunakan bukti versi produksi dan HEAD yang sudah teramati untuk memeriksa inventaris task sejenis, lalu jalankan Fase 2 hanya setelah bukti Fase 1 lengkap dan terverifikasi."
+const managerParaphraseFindingB = "Versi produksi yang berjalan sudah terkonfirmasi cocok dengan repositori yang diperiksa dan repositori terlihat bersih. Uji satu alur goal dari Inbox ke done di produksi belum terbukti karena inventaris task sejenis belum bisa dibaca. Fase 2 belum dimulai, jadi urutan fase, transisi tunggal ke done, dan ketiadaan duplikat atau antrean tersisa belum terverifikasi."
+const managerParaphraseRevisionB = "Teruskan verifikasi produksi lewat jalur resmi Cuan memakai sesi berwenang. Pakai bukti versi produksi dan HEAD yang teramati untuk membaca inventaris task sejenis, kemudian mulai Fase 2 setelah syarat bukti Fase 1 terpenuhi seluruhnya."
+
+// A coordinator that paraphrases the same rejected finding and revision
+// every cycle is repeating itself, even though no two texts are byte-equal
+// (production: 96 failed attempts on msg_e8f01240 under exactly this loop).
+func TestManagerContinuationBlocksParaphrasedRepeat(t *testing.T) {
+	s, d := managerFixture(t)
+	ctx := context.Background()
+	d.ExecutionCategory = task.ExecutionCategoryOps
+	if err := s.taskSvc.Store().UpdateTask(ctx, &d.Task); err != nil {
+		t.Fatal(err)
+	}
+	seedExecutedManagerHistory(t, s, d, managerParaphraseFindingA, managerParaphraseRevisionA)
+	d, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := reviewRequests(t, s, d.SourceRoomID)[0]
+	decision := inboxReviewEvaluation{Decision: "revise", Finding: managerParaphraseFindingB, Explanation: "Bukti Fase 1 masih belum lengkap", RemainingWork: "verification", Revision: managerParaphraseRevisionB, ManagerAction: "replan", ManagerReason: "Pendekatan yang sama masih belum membuktikan Fase 1"}
+	saved, err := s.saveReviewAssessment(ctx, d, q, decision)
+	if err != nil || saved.Revision != decision.Revision {
+		t.Fatal("current assessment not saved", err, saved)
+	}
+	current, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.managerContinuationAllowed(ctx, q, current, decision.Revision) {
+		t.Fatal("paraphrased repeat of an executed revision was authorized as a new strategy")
+	}
+}
+
+// The same gate must still authorize a genuinely different next step: low
+// overlap with every executed verdict, regardless of the shared category.
+func TestManagerContinuationAllowsGenuinelyDifferentStrategy(t *testing.T) {
+	s, d := managerFixture(t)
+	ctx := context.Background()
+	d.ExecutionCategory = task.ExecutionCategoryOps
+	if err := s.taskSvc.Store().UpdateTask(ctx, &d.Task); err != nil {
+		t.Fatal(err)
+	}
+	seedExecutedManagerHistory(t, s, d, managerParaphraseFindingA, managerParaphraseRevisionA)
+	d, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := reviewRequests(t, s, d.SourceRoomID)[0]
+	decision := inboxReviewEvaluation{Decision: "revise", Finding: "Screenshot komponen RoomCard pada lebar 390px menunjukkan kartu booking, bukan dasbor analitik yang diminta owner pada awal percakapan.", Explanation: "Bukti visual salah komponen", RemainingWork: "verification", Revision: "Ambil ulang tangkapan layar fixture RoomCard pada 390px dan desktop, simpan sebagai artefak, lalu laporkan perbedaannya dengan kriteria penerimaan tanpa mengubah kode sumber.", ManagerAction: "replan", ManagerReason: "Pendekatan berbeda memakai fixture komponen yang benar"}
+	if _, err := s.saveReviewAssessment(ctx, d, q, decision); err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.managerContinuationAllowed(ctx, q, current, decision.Revision) {
+		t.Fatal("genuinely different strategy blocked as a repeat")
+	}
+}
+
+// queueManagerReviewForLatestAttempt creates the review request the way
+// queueManagerAssessment does for the current latest attempt and evidence,
+// so inboxReviewedTask binds it after the fixture's original review request
+// (keyed to an older attempt) has gone stale.
+func queueManagerReviewForLatestAttempt(t *testing.T, s *Server, d *task.TaskDetailResponse) db.InboxRequest {
+	t.Helper()
+	ctx := context.Background()
+	key := managerReviewKey(d)
+	now := time.Now().UTC()
+	req := db.InboxRequest{OwnerID: "owner", AgentID: d.AssignedAgent, RoomID: d.SourceRoomID, RequestID: delegationMessageID(key), MessageID: delegationMessageID(key + ":input"), ReplyID: delegationMessageID(key + ":reply"), PayloadHash: delegationMessageID(key), State: "queued", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	content := inboxOwnershipPolicy + "\nReview the current result [Task](" + taskWebPath(d.ProjectID, d.ID) + ").\nReview evidence digest: " + inboxReviewEvidenceDigest(d) + "\nCurrent reported attempt: " + d.LatestAttempt.ID + "."
+	if _, _, err := s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, req, &db.ProjectMessage{ID: req.MessageID, RoomID: req.RoomID, AuthorType: "system", AuthorID: "cuan_work_review", AuthorName: "Cuan", Content: content, CreatedAt: now, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	return req
+}
+
+// Outcome backstop: after managerFailureStreakLimit consecutive business
+// failures with no success in between, no wording novelty authorizes
+// another autonomous cycle; one failure fewer still does.
+func TestManagerContinuationFailureStreakBound(t *testing.T) {
+	for _, streak := range []int{managerFailureStreakLimit - 1, managerFailureStreakLimit} {
+		t.Run(fmt.Sprintf("streak-%d", streak), func(t *testing.T) {
+			s, d := managerFixture(t)
+			ctx := context.Background()
+			d.ExecutionCategory = task.ExecutionCategoryOps
+			if err := s.taskSvc.Store().UpdateTask(ctx, &d.Task); err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < streak; i++ {
+				if err := s.taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{ID: fmt.Sprintf("streak-fail-%d", i), TaskID: d.ID, Status: task.AttemptStatusFailed, ErrorMessage: "Agent reported a blocker; saved findings require review.", CreatedAt: d.LatestAttempt.CreatedAt.Add(time.Duration(i+1) * time.Minute)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			d, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q := queueManagerReviewForLatestAttempt(t, s, d)
+			decision := inboxReviewEvaluation{Decision: "revise", Finding: "Bukti visual RoomCard masih memakai komponen yang salah pada tangkapan layar terakhir", Explanation: "Strategi baru dengan fixture yang benar", RemainingWork: "verification", Revision: "Ambil ulang tangkapan layar fixture RoomCard pada 390px dan desktop memakai harness visual terdaftar, tanpa mengubah kode sumber.", ManagerAction: "replan", ManagerReason: "Strategi baru yang belum pernah dicoba"}
+			savedDecision, err := s.saveReviewAssessment(ctx, d, q, decision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if savedDecision.Revision != decision.Revision {
+				t.Fatalf("saved assessment mismatch: saved %q want %q", savedDecision.Revision, decision.Revision)
+			}
+			current, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := s.managerBusinessFailureStreak(ctx, current); got != streak {
+				t.Fatalf("failure streak = %d, want %d", got, streak)
+			}
+			allowed := s.managerContinuationAllowed(ctx, q, current, decision.Revision)
+			if streak >= managerFailureStreakLimit && allowed {
+				t.Fatal("failure streak authorized another cycle")
+			}
+			if streak < managerFailureStreakLimit && !allowed {
+				t.Fatal("below-limit streak blocked a fresh strategy")
+			}
+		})
 	}
 }
 
