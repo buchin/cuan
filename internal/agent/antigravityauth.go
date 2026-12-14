@@ -57,6 +57,59 @@ type AntigravityAuthSession struct {
 	OwnerID            string        `json:"-"`
 	AccountID          string        `json:"-"`
 	submitMu           sync.Mutex
+	diagMu             sync.Mutex
+	lastError          string
+}
+
+// The session retains at most one sanitized provider error line for failure
+// reporting. Raw terminal output is never stored: the submitted code, URL
+// query strings (state/PKCE challenge), and long token-like runs are redacted
+// before the line is used anywhere.
+var (
+	authURLRedactRe   = regexp.MustCompile(`(https?://[^/\s]+)[^\s]*`)
+	authLongTokenRe   = regexp.MustCompile(`[A-Za-z0-9_\-/\.\+]{64,}`)
+	authErrorLineHint = []string{"error", "failed", "panic"}
+)
+
+func (s *AntigravityAuthSession) noteOutput(chunk string) {
+	plain := setupANSI.ReplaceAllString(chunk, "")
+	for _, line := range strings.Split(plain, "\n") {
+		lower := strings.ToLower(line)
+		matched := false
+		for _, hint := range authErrorLineHint {
+			if strings.Contains(lower, hint) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			s.diagMu.Lock()
+			s.lastError = trimmed
+			s.diagMu.Unlock()
+		}
+	}
+}
+
+func (s *AntigravityAuthSession) authFailureReason(code string) string {
+	s.diagMu.Lock()
+	raw := s.lastError
+	s.diagMu.Unlock()
+	if raw == "" {
+		return ""
+	}
+	if code != "" {
+		raw = strings.ReplaceAll(raw, code, "[code]")
+	}
+	raw = authURLRedactRe.ReplaceAllString(raw, "$1")
+	raw = authLongTokenRe.ReplaceAllString(raw, "[redacted]")
+	raw = strings.Join(strings.Fields(raw), " ")
+	if runes := []rune(raw); len(runes) > 280 {
+		raw = strings.TrimSpace(string(runes[:280]))
+	}
+	return raw
 }
 
 // ConfigHome returns the base configuration directory for the user.
@@ -287,7 +340,9 @@ func startAntigravityAuthSession(ctx context.Context, home, ownerID, accountID s
 			n, readErr := terminal.Read(buf)
 			session.setup.feed(string(buf[:n]))
 			tail += string(buf[:n])
-			// Classify only explicit provider rejection; never retain/log raw CLI errors.
+			session.noteOutput(string(buf[:n]))
+			// Classify only explicit provider rejection; raw CLI output is
+			// never retained beyond the one sanitized error line above.
 			lower := strings.ToLower(tail)
 			if strings.Contains(lower, "invalid_grant") || strings.Contains(lower, "invalid authorization code") {
 				select {
@@ -308,6 +363,7 @@ func startAntigravityAuthSession(ctx context.Context, home, ownerID, accountID s
 				break
 			}
 		}
+		session.noteOutput(tail)
 		_ = cmd.Wait()
 		close(session.Done)
 		cancel()
@@ -399,16 +455,29 @@ func submitAntigravityAuthCode(sessionID, code, ownerID, accountID string, accep
 			// both channels can be ready here and select may pick either.
 			// Prefer the specific rejection: it tells the owner to restart
 			// with a fresh code instead of a bare "authorization failed".
+			reason := session.authFailureReason(code)
 			select {
 			case <-session.Failure:
+				if reason != "" {
+					return fmt.Errorf("Google rejected the authorization code (%s). Restart sign-in to get a new code.", reason)
+				}
 				return errors.New("Google rejected the authorization code. Restart sign-in to get a new code.")
 			default:
+			}
+			if reason != "" {
+				return fmt.Errorf("authorization failed (%s); restart login", reason)
 			}
 			return errors.New("authorization failed; restart login")
 		case <-session.Failure:
 			CancelAntigravityAuthSession(sessionID)
+			if reason := session.authFailureReason(code); reason != "" {
+				return fmt.Errorf("Google rejected the authorization code (%s). Restart sign-in to get a new code.", reason)
+			}
 			return errors.New("Google rejected the authorization code. Restart sign-in to get a new code.")
 		case <-deadline.C:
+			if reason := session.authFailureReason(code); reason != "" {
+				return fmt.Errorf("AI setup is not complete (%s). Your sign-in may be saved; finish the provider setup before using this account.", reason)
+			}
 			return errors.New("AI setup is not complete. Your sign-in may be saved; finish the provider setup before using this account.")
 		}
 	}

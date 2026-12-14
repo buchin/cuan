@@ -1076,7 +1076,30 @@ func SubmitProviderAccountAuth(owner, id, session, code string, acceptTerms ...b
 	if _, err := GetProviderAccount(owner, id); err != nil {
 		return err
 	}
-	return submitAntigravityAuthCode(session, code, owner, id, acceptTerms...)
+	err := submitAntigravityAuthCode(session, code, owner, id, acceptTerms...)
+	if err != nil {
+		// Persist the sanitized failure reason on the account so the drawer
+		// (and CLI diagnostics) show what the provider actually said instead
+		// of a bare "authorization failed". State is untouched: a failed
+		// attempt neither verifies nor condemns the saved credential.
+		recordProviderAccountAuthFailure(owner, id, err.Error())
+	}
+	return err
+}
+
+func recordProviderAccountAuthFailure(owner, id, message string) {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	current, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return
+	}
+	reason := strings.Join(strings.Fields(message), " ")
+	if runes := []rune(reason); len(runes) > 300 {
+		reason = strings.TrimSpace(string(runes[:300]))
+	}
+	current.Message = "Last sign-in attempt failed: " + reason
+	_ = saveProviderAccount(current)
 }
 func CancelProviderAccountAuth(owner, id, sessionID string) error {
 	authSessionsMu.Lock()
