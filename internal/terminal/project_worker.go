@@ -39,6 +39,10 @@ type ProjectWorkerPayload struct {
 	AccountLabel       string   `json:"account_label,omitempty"`
 	ModelID            string   `json:"model_id,omitempty"`
 	Provider           string   `json:"provider,omitempty"`
+	// Prompt, when set, is the brain-handoff summary the replacement
+	// session opens with (same workdir/branch as the outgoing session).
+	// Delivered as argv per harness, mirroring RunTaskAgent.
+	Prompt string `json:"prompt,omitempty"`
 }
 
 // ProjectWorkerMeta describes the active brain and session metadata for a detached project worker.
@@ -75,6 +79,37 @@ func buildProjectWorkerMeta(payload ProjectWorkerPayload, sessionID string, gitA
 		GitEnabled:      gitApproved,
 		RecoverySandbox: payload.RecoveryRepository != "",
 	}
+}
+
+// envHarnessLabel reads the resolved harness the same way
+// ResolveProjectTerminalExecutable does (CUAN_AGENT_HARNESS env wins, then
+// the payload's provider label).
+func envHarnessLabel(env []string, provider string) string {
+	for _, e := range env {
+		if strings.HasPrefix(e, "CUAN_AGENT_HARNESS=") {
+			if label := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(e, "CUAN_AGENT_HARNESS="))); label != "" {
+				return label
+			}
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(provider))
+}
+
+// appendProjectWorkerPromptArgs delivers the handoff prompt as argv using
+// each harness's own initial-prompt surface — the same shapes RunTaskAgent
+// uses for cfg.Prompt. Harnesses without a safe argv prompt surface in
+// interactive mode (opencode's positional is the workspace dir, grok,
+// plain shell) get no injection rather than a launch-breaking guess.
+func appendProjectWorkerPromptArgs(args []string, harness, prompt string) []string {
+	switch harness {
+	case "codex", "openai":
+		return append(args, "--", prompt)
+	case "agy", "antigravity", "gemini":
+		return append(args, "--prompt-interactive", prompt)
+	case "claude", "anthropic", "commandcode":
+		return append(args, prompt)
+	}
+	return args
 }
 
 var projectQuotaANSI = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
@@ -211,6 +246,9 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 	defer closeCodex()
 
 	gitApproved := projectTerminalGitLaunchApproved(args)
+	if payload.RecoveryRepository == "" && strings.TrimSpace(payload.Prompt) != "" {
+		args = appendProjectWorkerPromptArgs(args, envHarnessLabel(env, payload.Provider), strings.TrimSpace(payload.Prompt))
+	}
 	if payload.RecoveryRepository != "" {
 		var cleanup func()
 		execPath, args, env, cleanup, err = prepareRecoverySandbox(ctx, payload, execPath, args, env)

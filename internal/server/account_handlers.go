@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/buchin/cuan/internal/agent"
@@ -70,7 +72,32 @@ func (s *Server) handleListProviderAccounts(w http.ResponseWriter, r *http.Reque
 		respondJSONError(w, 500, "Could not load accounts")
 		return
 	}
-	respondJSON(w, 200, map[string]any{"accounts": sanitizeAccounts(accounts)})
+	out := sanitizeAccounts(accounts)
+	if r.URL.Query().Get("quota") == "1" {
+		// Enrich subscription brains with their binding-window remaining
+		// percent — the exact metric lease-time deprioritization reads
+		// (cached 60s, fetched in parallel, unknown stays nil). The terminal
+		// brain menu orders candidates by it; other list consumers skip the
+		// reads entirely.
+		var wg sync.WaitGroup
+		for _, a := range out {
+			if !agent.IsSubscriptionQuotaAccount(a) {
+				continue
+			}
+			wg.Add(1)
+			go func(a *agent.ProviderAccount) {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+				defer cancel()
+				if v, ok := agent.SubscriptionRemainingPercent(ctx, owner, a); ok {
+					value := v
+					a.QuotaRemainingPercent = &value
+				}
+			}(a)
+		}
+		wg.Wait()
+	}
+	respondJSON(w, 200, map[string]any{"accounts": out})
 }
 func (s *Server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)

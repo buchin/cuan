@@ -110,6 +110,7 @@ type Server struct {
 	inboxAdmission                sync.RWMutex
 	inboxWorkers                  sync.Map
 	taskLaunches                  sync.Map
+	brainHandoffs                 sync.Map
 	taskAgentGrants               sync.Map
 	taskAgentURL                  string
 	inboxCancels                  sync.Map

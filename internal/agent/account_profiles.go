@@ -52,14 +52,20 @@ type ProviderAccount struct {
 	EncryptedAPIKey string `json:"encrypted_api_key,omitempty"`
 	// APIKeyMasked is a display-only hint ("sk-…9ayw"), computed on read so the
 	// owner can tell two brains apart without exposing either key.
-	APIKeyMasked       string     `json:"api_key_masked,omitempty"`
-	Legacy             bool       `json:"legacy"`
-	CredentialsPresent bool       `json:"credentials_present"`
-	State              string     `json:"state"`
-	Message            string     `json:"message,omitempty"`
-	LastCheckedAt      *time.Time `json:"last_checked_at,omitempty"`
-	VerifiedAt         *time.Time `json:"verified_at,omitempty"`
-	CreatedAt          time.Time  `json:"created_at"`
+	APIKeyMasked       string `json:"api_key_masked,omitempty"`
+	Legacy             bool   `json:"legacy"`
+	CredentialsPresent bool   `json:"credentials_present"`
+	// QuotaRemainingPercent is a read-time enrichment: the binding
+	// subscription window's remaining percent (the same metric auto-selection
+	// deprioritizes by). Handlers set it on sanitized copies only when quota
+	// was requested; nil means unknown or not a subscription window — never
+	// persisted, never a real zero.
+	QuotaRemainingPercent *float64   `json:"quota_remaining_percent,omitempty"`
+	State                 string     `json:"state"`
+	Message               string     `json:"message,omitempty"`
+	LastCheckedAt         *time.Time `json:"last_checked_at,omitempty"`
+	VerifiedAt            *time.Time `json:"verified_at,omitempty"`
+	CreatedAt             time.Time  `json:"created_at"`
 }
 
 type storedProviderAccount struct {

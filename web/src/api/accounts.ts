@@ -8,6 +8,9 @@ export interface ProviderAccount {
   allow_model_fallback?: boolean
   fallback_model_id?: string
   quota_retry_at?: string
+  // Binding subscription-window remaining percent, present only when the
+  // list was fetched with quota enrichment. Absent/null = unknown, never 0.
+  quota_remaining_percent?: number | null
   id: string
   label: string
   email?: string
@@ -74,8 +77,8 @@ export const accountsApi = {
         { method: 'PATCH', body: JSON.stringify({ enabled }) },
       )
     ).account,
-  list: async () =>
-    (await apiFetch<{ accounts: ProviderAccount[] }>(base)).accounts,
+  list: async (withQuota = false) =>
+    (await apiFetch<{ accounts: ProviderAccount[] }>(`${base}${withQuota ? '?quota=1' : ''}`)).accounts,
   create: async (label: string) =>
     (
       await apiFetch<{ account: ProviderAccount }>(base, {

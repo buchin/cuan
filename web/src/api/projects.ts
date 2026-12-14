@@ -83,16 +83,25 @@ export const projectsApi = {
     }>(`/api/v1/projects/${encodeURIComponent(id)}/terminal/status${fetch ? '?fetch=1' : ''}`)
   },
 
-  rotateTerminalBrain: async (id: string, accountId?: string) => {
+  rotateTerminalBrain: async (
+    id: string,
+    accountId?: string,
+    opts?: { handoff?: boolean; taskId?: string },
+  ) => {
     return apiFetch<{
       status: string
       account_id: string
       account_label?: string
       model_id?: string
       provider?: string
+      handoff?: boolean
     }>(`/api/v1/projects/${encodeURIComponent(id)}/terminal/rotate-brain`, {
       method: 'POST',
-      body: JSON.stringify(accountId ? { account_id: accountId } : {}),
+      body: JSON.stringify({
+        ...(accountId ? { account_id: accountId } : {}),
+        ...(opts?.handoff ? { handoff: true } : {}),
+        ...(opts?.taskId ? { task_id: opts.taskId } : {}),
+      }),
     })
   },
 

@@ -572,8 +572,8 @@ try{
    else if(pathname==='/api/v1/provider-accounts'){
     const connected={legacy:false,credentials_present:true,state:'verified'}
     data={accounts:[
-      {...connected,id:'acct_codex',label:'Codex Personal',provider:'codex',auth_mode:'subscription',email:'codex@example.test',account_identifier:'workspace-fixture'},
-      {...connected,id:'acct_commandcode',label:'CommandCode Team',provider:'commandcode',account_identifier:'cc-user-fixture'},
+      {...connected,id:'acct_codex',label:'Codex Personal',provider:'codex',auth_mode:'subscription',email:'codex@example.test',account_identifier:'workspace-fixture',quota_remaining_percent:37},
+      {...connected,id:'acct_commandcode',label:'CommandCode Team',provider:'commandcode',account_identifier:'cc-user-fixture',quota_remaining_percent:0},
       {...connected,id:'byok_opencode',label:'OpenCode API',provider:'opencode'},
     ]}
    }
@@ -587,6 +587,11 @@ try{
       {bucket:'codex',window:'secondary',duration_minutes:300,remaining_percent:82,reset_at:new Date(Date.parse(now)+2*3600000).toISOString()},
     ]}:{available:false,checked_at:now,models:[]}
    }
+   else if(pathname==='/api/v1/projects/proj-website/terminal/status'){
+     // Active brain of the dedicated fixture terminal sits at 0% quota:
+     // the urgent-handoff case the brain menu exists for.
+     data={brain:{account_id:'acct_commandcode',account_label:'CommandCode Team',model_id:'deepseek/deepseek-v4.1-flash',provider:'commandcode'}}
+    }
    else if(pathname==='/api/v1/ai/providers')data={providers:[]}
    else if(pathname.endsWith('/chat/contacts')||pathname.endsWith('/chat/conversations'))data={contacts:contactsList}
    else if(pathname.endsWith('/messages')&&route.request().method()==='POST'){
@@ -2082,6 +2087,30 @@ try{
   }
   assert.ok(followupFrames().includes(followup+'\r'), `Project Terminal must send follow-up text with Enter to the live PTY. Received ${JSON.stringify(followupFrames())}`)
   await page.screenshot({path:path.join(output,`terminal-switcher-switched-${width}.png`)})
+  // Brain menu on the dedicated terminal: one quiet icon in the header (no
+  // text label, no duplicate switch buttons), candidates ordered by
+  // remaining quota largest first, active brain marked current. Picking a
+  // brain hands the session off in the same workdir.
+  const brainTrigger=page.locator('[data-brain-menu-trigger]')
+  await brainTrigger.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal((await brainTrigger.innerText()).trim(),'','Brain menu trigger must be icon-only, blending with the other header icons')
+  const brainTriggerBox=await brainTrigger.boundingBox()
+  assert.ok(brainTriggerBox&&brainTriggerBox.width<=36,`Brain menu trigger must stay compact (<=36px, got ${brainTriggerBox?.width}) (${width}px)`)
+  assert.equal(await page.getByText('Ganti Brain',{exact:true}).count(),0,`Duplicate switch-brain text buttons must be gone (${width}px)`)
+  await brainTrigger.click()
+  const brainMenu=page.locator('[data-brain-menu]')
+  await brainMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
+  const brainMenuBox=await brainMenu.boundingBox()
+  assert.ok(brainMenuBox&&brainMenuBox.x>=0&&brainMenuBox.x+brainMenuBox.width<=width,`Brain menu must fit inside ${width}px viewport (got x=${brainMenuBox?.x}, w=${brainMenuBox?.width})`)
+  await brainMenu.locator('[data-brain-item]').first().waitFor({state:'visible',timeout:setupTimeoutMs})
+  const brainItemIds=await brainMenu.locator('[data-brain-item]').evaluateAll(els=>els.map(el=>el.getAttribute('data-brain-item')))
+  assert.deepEqual(brainItemIds,['acct_codex','byok_opencode','acct_commandcode'],`Brains must sort by remaining quota desc, unknown above provably-empty (${width}px)`)
+  assert.equal(await brainMenu.locator('[data-brain-item="acct_commandcode"]').getAttribute('aria-current'),'true',`Active brain must be marked current (${width}px)`)
+  assert.ok((await brainMenu.locator('[data-brain-item="acct_codex"]').innerText()).includes('37%'),`Known quota percent must render (${width}px)`)
+  assert.ok((await brainMenu.locator('[data-brain-item="acct_commandcode"]').innerText()).includes('0%'),`Exhausted quota percent must render (${width}px)`)
+  await page.screenshot({path:path.join(output,`brain-menu-${width}.png`)})
+  await page.keyboard.press('Escape')
+  await brainMenu.waitFor({state:'detached',timeout:setupTimeoutMs})
   await switcherTrigger.click()
   await switcherMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').getAttribute('aria-checked'),'true','Switched session must become marked current')

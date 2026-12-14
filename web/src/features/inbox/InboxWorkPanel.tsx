@@ -149,7 +149,10 @@ export function InboxWorkPanel({
     activeBrain,
     terminalNonce,
     rotatingBrain,
+    brainAccounts,
+    brainLoading,
     handleRotateBrain,
+    loadBrains,
   } = useTerminalSessionControls({
     taskId: task.id,
     detail,
@@ -262,7 +265,11 @@ export function InboxWorkPanel({
             }
             canRotateBrain={Boolean(isDedicatedTerminal && targetProjId)}
             rotatingBrain={rotatingBrain}
-            onRotateBrain={() => void handleRotateBrain()}
+            brainAccounts={brainAccounts}
+            brainLoading={brainLoading}
+            onLoadBrains={() => void loadBrains()}
+            onSelectBrain={(accountId) => void handleRotateBrain(accountId, { handoff: true })}
+            onRotateBrain={() => void handleRotateBrain(undefined, { handoff: true })}
             onStopSession={() => setCancelOpen(true)}
             onOpenDetail={onOpenDetails}
             controlsRef={setControls}

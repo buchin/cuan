@@ -286,12 +286,18 @@ export function useTerminalSessionControls({
   }, [isDedicatedTerminal, targetProjId, loadUpstreamStatus])
 
   const handleRotateBrain = useCallback(
-    async (accountId?: string) => {
+    async (accountId?: string, opts?: { handoff?: boolean }) => {
       if (!targetProjId || rotatingBrain) return
       setRotatingBrain(true)
       onError('')
       try {
-        const rotated = await projectsApi.rotateTerminalBrain(targetProjId, accountId)
+        // Handoff (default from the brain menu): the replacement session
+        // opens in the same workdir/branch with a server-assembled summary
+        // of the outgoing session as its first prompt.
+        const rotated = await projectsApi.rotateTerminalBrain(targetProjId, accountId, {
+          handoff: opts?.handoff ?? true,
+          taskId,
+        })
         setActiveBrain({
           account_id: rotated.account_id,
           account_label: rotated.account_label,
@@ -348,7 +354,7 @@ export function useTerminalSessionControls({
     if (brainLoading) return
     setBrainLoading(true)
     try {
-      setBrainAccounts(await accountsApi.list())
+      setBrainAccounts(await accountsApi.list(true))
     } catch {
       setBrainAccounts([])
     } finally {

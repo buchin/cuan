@@ -93,6 +93,22 @@ func defaultSubscriptionRemaining(ctx context.Context, owner string, p *Provider
 	return 0, false
 }
 
+// SubscriptionRemainingPercent reports one subscription account's remaining
+// quota percent on its binding window (cached like the lease-time reads).
+// ok=false means unreadable/outside the subscription groups; callers must
+// treat it as unknown, never as zero. It backs the terminal brain menu,
+// which orders candidates by the same metric auto-selection deprioritizes by.
+func SubscriptionRemainingPercent(ctx context.Context, owner string, p *ProviderAccount) (float64, bool) {
+	return subscriptionRemainingCached(ctx, owner, p)
+}
+
+// IsSubscriptionQuotaAccount reports whether the account's quota is a
+// readable subscription window (see subscriptionQuotaGroup).
+func IsSubscriptionQuotaAccount(p *ProviderAccount) bool {
+	_, ok := subscriptionQuotaGroup(p)
+	return ok
+}
+
 // subscriptionRemainingFromWindows reduces Codex rate-limit windows to the
 // binding (lowest) remaining percent. Every returned window must clear a
 // turn's work, so the minimum — not the daily 5h window alone — is the
