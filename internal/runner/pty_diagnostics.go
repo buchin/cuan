@@ -140,10 +140,16 @@ func isStaticTUIChrome(clean string) bool {
 	switch trimmed {
 	case "ask your question...", "ask your question…",
 		"permission bypass on [shift+tab]",
-		"processing…", "processing...":
+		"processing…", "processing...",
+		"tip: use /settings to configure your environment.":
 		return true
 	}
-	return strings.HasPrefix(trimmed, "? for shortcuts")
+	if strings.HasPrefix(trimmed, "? for shortcuts") ||
+		strings.HasPrefix(trimmed, "accept-edits mode:") ||
+		strings.HasPrefix(lower, "└ tip:") {
+		return true
+	}
+	return strings.HasPrefix(trimmed, "esc to cancel ") && strings.Contains(trimmed, " · ")
 }
 
 // isStartupChrome reports harness startup notices (update banners, plan

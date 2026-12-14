@@ -87,6 +87,33 @@ func TestPTYDiagnosticsPromptEchoAndChromeAreNotProgress(t *testing.T) {
 	}
 }
 
+func TestPTYDiagnosticsFiltersAGYFooterChrome(t *testing.T) {
+	var c ptyDiagnosticCollector
+	var lines []string
+	chrome := []string{
+		"Accept-edits mode: file edits auto-approved (shift+tab to cycle)\r\n",
+		"└ Tip: Use /settings to configure your environment.\r\n",
+		"esc to cancel       accept-edits · Gemini 4 Hydrogen · high · 1 task(s) · /tasks\r\n",
+		"└ Tip: Press Shift+Tab to cycle modes.\r\n",
+	}
+	for _, frame := range chrome {
+		out, _ := c.Feed([]byte(frame))
+		lines = append(lines, out...)
+	}
+	if c.Progressed() {
+		t.Fatal("AGY footer chrome credited as work progress")
+	}
+	out, _ := c.Feed([]byte("Tip: keep real agent note without tree prefix\n"))
+	lines = append(lines, out...)
+	lines = append(lines, c.Flush()...)
+	if !c.Progressed() {
+		t.Fatal("real work note should still credit progress")
+	}
+	if len(lines) != 1 || lines[0] != "Tip: keep real agent note without tree prefix" {
+		t.Fatalf("unexpected diagnostic lines: %q", lines)
+	}
+}
+
 func TestPTYDiagnosticsDetectsQuotaSplitAcrossFrames(t *testing.T) {
 	for _, signal := range []string{
 		"Individual quota reached",
