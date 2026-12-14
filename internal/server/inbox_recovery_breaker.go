@@ -204,6 +204,8 @@ func recoveryCauseOwnerMessage(cause inboxRecoveryCause) string {
 		return "Kapasitas AI sedang habis: akun yang tersedia terkena batas pemakaian, jadi pekerjaan berhenti sementara. Pekerjaan tersimpan dan bisa dilanjutkan saat kapasitas kembali."
 	case recoveryCauseTransport:
 		return "Koneksi ke penyedia AI sempat gagal, dan percobaan otomatis belum berhasil."
+	case recoveryCausePlatformSetup:
+		return "Lingkungan eksekusi sempat gagal disiapkan sebelum pekerjaan berjalan, dan percobaan otomatis belum berhasil."
 	}
 	return "Cuan menghentikan percobaan otomatis karena kendalanya belum bisa diselesaikan sendiri."
 }

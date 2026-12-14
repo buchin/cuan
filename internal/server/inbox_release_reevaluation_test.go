@@ -949,3 +949,104 @@ func TestLaunchBlocksReview(t *testing.T) {
 		t.Fatal("absent or non-pending launches must not block review")
 	}
 }
+
+func TestPlatformSetupFailureClassifiesAndRecoversOncePerRelease(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	s.inboxStopping.Store(true)
+	ctx := context.Background()
+	ownerID, err := s.authSvc.OwnerID(ctx)
+	if err != nil || ownerID == "" {
+		t.Fatalf("owner unavailable: %v", err)
+	}
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	repo, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+	if !ok {
+		t.Fatal("expected InboxRequestRepository")
+	}
+	now := time.Now().UTC()
+	origin := db.InboxRequest{
+		OwnerID:     ownerID,
+		AgentID:     "agent_lifecycle",
+		RoomID:      room.RoomID,
+		RequestID:   db.GenerateUUID(),
+		MessageID:   db.GenerateUUID(),
+		ReplyID:     db.GenerateUUID(),
+		PayloadHash: db.GenerateUUID(),
+		State:       "completed",
+		CreatedAt:   now.Add(-time.Hour),
+		Deadline:    now.Add(time.Hour),
+	}
+	if _, _, err := repo.AcceptInboxRequest(ctx, origin, &db.ProjectMessage{
+		ID:         origin.MessageID,
+		RoomID:     room.RoomID,
+		AuthorType: "user",
+		Content:    "Buat repo GitHub",
+		CreatedAt:  origin.CreatedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.taskSvc.CreateTask(ctx, ownerID, task.CreateTaskRequest{
+		ProjectID:       "default",
+		SourceRoomID:    room.RoomID,
+		SourceMessageID: origin.MessageID,
+		AssignedAgent:   origin.AgentID,
+		Title:           "Buat repo GitHub",
+		Instructions:    "Cuan managed delegation v1.\nBuat repo GitHub",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockedStatus := task.TaskStatusBlocked
+	if _, err := s.taskSvc.UpdateTask(ctx, created.ID, ownerID, task.UpdateTaskRequest{Status: &blockedStatus}); err != nil {
+		t.Fatal(err)
+	}
+	exitOne := 1
+	for i := 0; i < 2; i++ {
+		att, err := s.taskSvc.CreateAttempt(ctx, created.ID, ownerID, task.CreateAttemptRequest{
+			AgentName: origin.AgentID,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		finished := now.Add(time.Duration(i-10) * time.Minute)
+		att.Status = task.AttemptStatusFailed
+		att.ExitCode = &exitOne
+		att.ErrorMessage = "open task Codex profile: Codex runtime profile is not private"
+		att.FinishedAt = &finished
+		if err := s.taskSvc.Store().UpdateAttempt(ctx, att); err != nil {
+			t.Fatal(err)
+		}
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil || detail == nil {
+		t.Fatal(err)
+	}
+	if got := s.classifyInboxRecoveryCause(ctx, detail); got != recoveryCausePlatformSetup || !isRetryableRecoveryCause(got) {
+		t.Fatalf("classifyInboxRecoveryCause = %q (retryable=%v), want %q (true)", got, isRetryableRecoveryCause(got), recoveryCausePlatformSetup)
+	}
+	if got := taskRevisionAttemptCount(detail); got != 0 {
+		t.Fatalf("taskRevisionAttemptCount = %d, want 0 for pre-execution setup failures", got)
+	}
+
+	const releaseA = "rel_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	s.cfg.CommitSHA = releaseA
+	s.sweepReleaseReEvaluations(ctx)
+
+	expectedLaunchID := task.LaunchID(created.ID, delegationMessageID("task-platform-setup-recovery:"+detail.LatestAttempt.ID+":"+releaseA))
+	launch, err := s.taskSvc.GetLaunch(ctx, expectedLaunchID)
+	if err != nil || launch == nil {
+		t.Fatalf("expected recovery launch for releaseA, err=%v", err)
+	}
+	if launch.State != "queued" && launch.State != "claimed" && launch.State != "started" {
+		t.Fatalf("expected active launch state, got %q", launch.State)
+	}
+
+	// Second sweep on the same release must not mint a duplicate launch.
+	const releaseB = "rel_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	s.sweepReleaseReEvaluations(ctx)
+	sameLaunch, err := s.taskSvc.LatestLaunch(ctx, created.ID)
+	if err != nil || sameLaunch == nil || sameLaunch.ID != launch.ID {
+		t.Fatalf("expected second sweep on same release not to replace launch %q", launch.ID)
+	}
+	_ = releaseB
+}

@@ -227,6 +227,16 @@ func (s *Server) recoverInterruptedInboxTask(ctx context.Context, d *task.TaskDe
 	// always fit the store's revision limit or the resume is rejected and the
 	// owner is asked to approve already-approved work again.
 	revision := recoveryRevisionText("Gap: "+gap+"; completion and verification are not established. Area: this task's existing project workspace and original approved deliverables. Inspect and preserve existing files before making changes; do not rebuild in provider HOME or another workspace. Reconcile uncertain external effects before repeating them. Continue only unfinished approved work. Verify every original acceptance criterion with targeted checks and report actual evidence and user-accessible results. Finish only when the original scope and verification are complete.", taskRecoveryContext(d))
+	return s.launchRecoveredAttempt(ctx, d, origin, key, revision, notice)
+}
+
+// launchRecoveredAttempt dispatches a bounded recovery execution from an
+// existing authorized origin (Inbox delegation or owner launch) and records
+// its transient notice.
+func (s *Server) launchRecoveredAttempt(ctx context.Context, d *task.TaskDetailResponse, origin db.InboxRequest, key, revision, notice string) bool {
+	if d == nil || key == "" || s.taskSvc == nil {
+		return false
+	}
 	if !inboxDelegationLineage(d) {
 		// Owner-launched work (scheduled routine, direct owner run) has no Inbox
 		// message for the launch path to revalidate. Resume it through the very
@@ -421,6 +431,12 @@ func taskRevisionAttemptCount(d *task.TaskDetailResponse) int {
 		// A provider transport/DNS failure stopped the run before any answer was
 		// produced, so it is infrastructure as well, not a business revision.
 		if task.TransportStoppedVerification(a) {
+			continue
+		}
+		// A pre-execution route-launch setup error (e.g. broken Codex runtime
+		// profile permissions) stopped before running the task; never charge it
+		// against the owner's business revision budget.
+		if runner.IsRouteLaunchSetupMessage(a.ErrorMessage) {
 			continue
 		}
 		count++

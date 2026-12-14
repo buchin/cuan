@@ -356,6 +356,36 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
 }
 
+var routeLaunchSetupErrorRules = []struct {
+	needle      string
+	accountWide bool
+}{
+	{"open task codex profile:", true},
+	{"prepare codex profile:", true},
+	{"requires an isolated account profile", true},
+	{"requires an installed interactive cli", true},
+	{"requires the opencode cli harness", true},
+	{"requires the commandcode cli", true},
+	{"is an api endpoint without an agent runtime", true},
+	{"no credentials found for brain provider", true},
+	{"resolve agy binary:", false},
+}
+
+// IsRouteLaunchSetupMessage reports whether errorMessage describes a platform
+// brain-route or runtime-profile setup failure before workspace execution.
+func IsRouteLaunchSetupMessage(errorMessage string) bool {
+	lower := strings.ToLower(strings.TrimSpace(errorMessage))
+	if lower == "" {
+		return false
+	}
+	for _, rule := range routeLaunchSetupErrorRules {
+		if strings.Contains(lower, rule.needle) {
+			return true
+		}
+	}
+	return false
+}
+
 // classifyRouteLaunchSetupError reports whether err is a brain-route launch or
 // runtime-profile failure before workspace execution (and whether it disables the
 // entire account rather than a single model).
@@ -364,21 +394,7 @@ func classifyRouteLaunchSetupError(err error) (setupErr bool, accountWide bool) 
 		return false, false
 	}
 	lower := strings.ToLower(err.Error())
-	rules := []struct {
-		needle      string
-		accountWide bool
-	}{
-		{"open task codex profile:", true},
-		{"prepare codex profile:", true},
-		{"requires an isolated account profile", true},
-		{"requires an installed interactive cli", true},
-		{"requires the opencode cli harness", true},
-		{"requires the commandcode cli", true},
-		{"is an api endpoint without an agent runtime", true},
-		{"no credentials found for brain provider", true},
-		{"resolve agy binary:", false},
-	}
-	for _, rule := range rules {
+	for _, rule := range routeLaunchSetupErrorRules {
 		if strings.Contains(lower, rule.needle) {
 			return true, rule.accountWide
 		}

@@ -867,7 +867,7 @@ func isAutoApplyMergeConflict(completeNote string) bool {
 // that fails again after an earlier card was posted can never tell the owner it
 // is blocked, and the room resolves nothing. The attempt-less external
 // notification dedupes on identical text because it carries no attempt id.
-func continuationPayloadPosted(messages []db.ProjectMessage, content, attemptID string) bool {
+func continuationPayloadPosted(messages []db.ProjectMessage, content, attemptID, taskPath string, cutoff time.Time) bool {
 	for _, m := range messages {
 		if m.AuthorType != "agent" {
 			continue
@@ -877,6 +877,10 @@ func continuationPayloadPosted(messages []db.ProjectMessage, content, attemptID 
 		}
 		if attemptID != "" && strings.Contains(m.Content, attemptID) &&
 			(strings.Contains(m.Content, "```cuan-approval") || strings.Contains(m.Content, "Tandai Tuntas")) {
+			return true
+		}
+		if attemptID == "" && taskPath != "" && strings.Contains(m.Content, taskPath) &&
+			!strings.Contains(m.Content, "```cuan-approval") && (cutoff.IsZero() || !m.CreatedAt.Before(cutoff)) {
 			return true
 		}
 	}
@@ -895,13 +899,26 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 		return
 	}
 	// attemptID scopes an executable card to the exact evidence it re-runs. A
-	// question is not evidence-scoped: identical wording is one question.
+	// notification or question is scoped by taskPath + latest attempt/user cutoff
+	// so coordinator rewordings on the same blocked attempt do not spam the room.
 	attemptID := ""
+	var cutoff time.Time
 	if detail.LatestAttempt != nil {
 		attemptID = detail.LatestAttempt.ID
+		if detail.LatestAttempt.FinishedAt != nil && !detail.LatestAttempt.FinishedAt.IsZero() {
+			cutoff = *detail.LatestAttempt.FinishedAt
+		} else if !detail.LatestAttempt.CreatedAt.IsZero() {
+			cutoff = detail.LatestAttempt.CreatedAt
+		}
 	}
+	for _, m := range messages {
+		if m.AuthorType == "user" && m.CreatedAt.After(cutoff) {
+			cutoff = m.CreatedAt
+		}
+	}
+	taskPath := taskWebPath(detail.ProjectID, detail.ID)
 	post := func(content, dedupeAttemptID, kind string) {
-		if continuationPayloadPosted(messages, content, dedupeAttemptID) {
+		if continuationPayloadPosted(messages, content, dedupeAttemptID, taskPath, cutoff) {
 			s.recordWatchdogDiagnostic(ctx, detail.ID, dedupeAttemptID, "card_suppressed_duplicate:"+kind)
 			return
 		}
@@ -940,10 +957,26 @@ func (s *Server) postContinuationActionCard(ctx context.Context, detail *task.Ta
 
 	// 1. If blocked by external work (e.g. cuan-landing without VPS deployment, GitHub PR merge needed),
 	// never fabricate a cuan-approval card because external actions cannot be performed by the local code runner.
-	// Instead, post an informative, actionable message with direct resolution links.
+	// Only state that code is ready on GitHub/repository when verified work or a commit exists; when blocked
+	// before producing verified deliverables, report the blocker honestly without suggesting completion.
 	if assessment.RemainingWork == "external" {
-		content := fmt.Sprintf("%s\n\nPerubahan kode telah siap di GitHub/repositori. Anda dapat menandai tugas ini selesai jika deployment dilakukan terpisah, atau memeriksa konfigurasi deployment proyek:\n\n• [Tandai Tuntas](%s)\n• [Pengaturan Proyek](/projects/%s/settings)",
-			finding, taskWebPath(detail.ProjectID, detail.ID), detail.ProjectID)
+		hasPreparedResult := assessment.Decision != "blocked" && (strings.TrimSpace(detail.CommitSHA) != "" || assessment.SourceReview == "pass")
+		if hasPreparedResult {
+			content := fmt.Sprintf("%s\n\nPerubahan kode telah siap di GitHub/repositori. Anda dapat menandai tugas ini selesai jika deployment dilakukan terpisah, atau memeriksa konfigurasi deployment proyek:\n\n• [Tandai Tuntas](%s)\n• [Pengaturan Proyek](/projects/%s/settings)",
+				finding, taskWebPath(detail.ProjectID, detail.ID), detail.ProjectID)
+			post(content, "", "external blocker notification")
+			return
+		}
+		explanation := strings.TrimSpace(assessment.Explanation)
+		content := finding
+		if explanation != "" && explanation != finding {
+			content += "\n\n" + explanation
+		}
+		if detail.ProjectID != "" {
+			content += fmt.Sprintf("\n\n• [Pengaturan Proyek](/projects/%s/settings)\n• [View work](%s)", detail.ProjectID, taskWebPath(detail.ProjectID, detail.ID))
+		} else {
+			content += fmt.Sprintf("\n\n[View work](%s)", taskWebPath(detail.ProjectID, detail.ID))
+		}
 		post(content, "", "external blocker notification")
 		return
 	}

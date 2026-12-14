@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/task"
 )
@@ -26,6 +27,7 @@ const (
 	recoveryCauseStorage        inboxRecoveryCause = "storage"
 	recoveryCauseCapacity       inboxRecoveryCause = "ai_capacity"
 	recoveryCauseVerification   inboxRecoveryCause = "project_verification"
+	recoveryCausePlatformSetup  inboxRecoveryCause = "platform_setup"
 	recoveryCauseOwnerBlocker   inboxRecoveryCause = "owner_blocker"
 	recoveryCauseOwnerCancelled inboxRecoveryCause = "owner_cancelled"
 	recoveryCauseUnclassified   inboxRecoveryCause = "unclassified"
@@ -95,6 +97,9 @@ func (s *Server) classifyInboxRecoveryCause(ctx context.Context, d *task.TaskDet
 	}
 	if diagnosedStorageInterruption(d, a) {
 		return recoveryCauseStorage
+	}
+	if a.Status == task.AttemptStatusFailed && runner.IsRouteLaunchSetupMessage(a.ErrorMessage) {
+		return recoveryCausePlatformSetup
 	}
 	// The project verification suite is platform-owned: the runner executes the
 	// repository's own gate against the checked-out task source. A defect in that
@@ -178,7 +183,7 @@ func nativeReleaseLaneFailure(a *task.TaskAttempt) bool {
 // change the outcome.
 func isRetryableRecoveryCause(cause inboxRecoveryCause) bool {
 	switch cause {
-	case recoveryCausePublication, recoveryCauseTransport, recoveryCauseInterruption, recoveryCauseStorage, recoveryCauseVerification:
+	case recoveryCausePublication, recoveryCauseTransport, recoveryCauseInterruption, recoveryCauseStorage, recoveryCauseVerification, recoveryCausePlatformSetup:
 		return true
 	}
 	return false
@@ -358,6 +363,10 @@ func (s *Server) sweepReleaseReEvaluations(ctx context.Context) {
 			if !s.recoverLiveResultInspectionFromRoom(ctx, detail, "") {
 				s.queueInboxTaskReviewWithRelease(ctx, detail, release)
 			}
+		case recoveryCausePlatformSetup:
+			if s.recoverPlatformSetupRelease(ctx, detail, release) {
+				s.kickTaskLaunches()
+			}
 		default:
 			// Transport, interruption and storage all have dedicated immutable-source
 			// recovery contracts; reuse the review queue rather than inventing one.
@@ -382,6 +391,51 @@ func (s *Server) activePlatformRelease() string {
 		return ""
 	}
 	return strings.TrimSpace(s.cfg.CommitSHA)
+}
+
+// recoverPlatformSetupRelease resumes once per release a blocked task whose
+// latest attempt failed before workspace execution due to a platform runtime or
+// route-launch setup error (for example Codex runtime profile permission checks).
+func (s *Server) recoverPlatformSetupRelease(ctx context.Context, d *task.TaskDetailResponse, release string) bool {
+	if s == nil || d == nil || d.LatestAttempt == nil || release == "" || s.taskSvc == nil || s.projectStudioRepo == nil {
+		return false
+	}
+	a := d.LatestAttempt
+	if d.Status != task.TaskStatusBlocked || a.Status != task.AttemptStatusFailed || a.CancelRequested || a.CanceledAt != nil || !runner.IsRouteLaunchSetupMessage(a.ErrorMessage) {
+		return false
+	}
+	if taskRevisionAttemptCount(d) >= 3 {
+		return false
+	}
+	var origin *db.InboxRequest
+	if inboxDelegationLineage(d) {
+		repo, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+		if !ok || d.SourceRoomID == "" || d.SourceMessageID == "" {
+			return false
+		}
+		requests, err := repo.ListInboxRequests(ctx, d.SourceRoomID)
+		if err != nil {
+			return false
+		}
+		for i := range requests {
+			if matchMessageID(requests[i].MessageID, d.SourceMessageID) {
+				origin = &requests[i]
+				break
+			}
+		}
+	} else if synthetic, ok := s.ownerLaunchedOrigin(ctx, d); ok {
+		origin = &synthetic
+	}
+	if origin == nil || !s.sameRuntimeAgent(ctx, origin.AgentID, d.AssignedAgent) || !s.inboxContinuationRecoveryAuthorized(ctx, d, *origin) {
+		return false
+	}
+	key := "task-platform-setup-recovery:" + a.ID + ":" + release
+	revision := recoveryRevisionText(
+		"Gap: the previous attempt failed before workspace execution due to a platform runtime setup error ("+strings.TrimSpace(a.ErrorMessage)+") that a newer platform release addressed; completion and verification are not established. Area: this task's existing project workspace and original approved deliverables. Run the original approved task from the start, inspect existing project and connection state first, verify every original acceptance criterion, and report actual evidence.",
+		taskRecoveryContext(d),
+	)
+	notice := "Lingkungan eksekusi telah diperbarui. Pekerjaan dilanjutkan secara otomatis."
+	return s.launchRecoveredAttempt(ctx, d, *origin, key, revision, notice)
 }
 
 // hasReleaseReEvaluationSinceAttempt reports whether a release_reevaluation for

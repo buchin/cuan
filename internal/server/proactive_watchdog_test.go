@@ -2057,6 +2057,93 @@ func TestPostContinuationActionCardBlockedAsksOwnerInsteadOfExecuting(t *testing
 	}
 }
 
+func TestPostContinuationActionCardExternalBlockedNoRepoReadyClaimAndDedupesRewordings(t *testing.T) {
+	ctx := context.Background()
+	repo := db.NewMemoryProjectStudioRepository()
+	room := &db.ProjectRoom{
+		ID:        db.GenerateUUID(),
+		ProjectID: "proj_external_blocked",
+		Title:     "External Blocked",
+	}
+	if err := repo.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{projectStudioRepo: repo}
+	finished := time.Now().UTC().Add(-time.Minute)
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "msg_external_blocked",
+			ProjectID:    "proj_external_blocked",
+			SourceRoomID: room.ID,
+			Status:       task.TaskStatusBlocked,
+		},
+		LatestAttempt: &task.TaskAttempt{
+			ID:         "att_external_blocked",
+			TaskID:     "msg_external_blocked",
+			Status:     task.AttemptStatusFailed,
+			FinishedAt: &finished,
+		},
+	}
+
+	first := inboxReviewEvaluation{
+		Decision:      "blocked",
+		RemainingWork: "external",
+		Finding:       "Pembuatan repositori GitHub privat belum terlaksana.",
+		Explanation:   "Lingkungan belum mengizinkan akses tulis.",
+	}
+	reworded := inboxReviewEvaluation{
+		Decision:      "blocked",
+		RemainingWork: "external",
+		Finding:       "Repositori GitHub belum terbuat karena sesi gagal.",
+		Explanation:   "Coba lagi setelah izin siap.",
+	}
+
+	srv.postContinuationActionCard(ctx, detail, "req_1", first)
+	srv.postContinuationActionCard(ctx, detail, "req_2", reworded)
+
+	messages, err := repo.ListMessagesByRoomID(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected 1 deduplicated external blocker message across rewordings, got %d", len(messages))
+	}
+	if strings.Contains(messages[0].Content, "Perubahan kode telah siap") || strings.Contains(messages[0].Content, "Tandai Tuntas") {
+		t.Fatalf("blocked external message falsely claimed code is ready on GitHub: %s", messages[0].Content)
+	}
+	if !strings.Contains(messages[0].Content, first.Finding) || !strings.Contains(messages[0].Content, taskWebPath(detail.ProjectID, detail.ID)) {
+		t.Fatalf("blocked external message missing finding or task link: %s", messages[0].Content)
+	}
+
+	// Positive control: a non-blocked task with a verified commit still links code-ready + Tandai Tuntas.
+	readyRoom := &db.ProjectRoom{ID: db.GenerateUUID(), ProjectID: "proj_external_ready", Title: "External Ready"}
+	if err := repo.CreateRoom(ctx, readyRoom); err != nil {
+		t.Fatal(err)
+	}
+	readyDetail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "msg_external_ready",
+			ProjectID:    "proj_external_ready",
+			SourceRoomID: readyRoom.ID,
+			Status:       task.TaskStatusBlocked,
+			CommitSHA:    "1234567890abcdef1234567890abcdef12345678",
+		},
+		LatestAttempt: &task.TaskAttempt{ID: "att_ready", TaskID: "msg_external_ready", Status: task.AttemptStatusSucceeded},
+	}
+	srv.postContinuationActionCard(ctx, readyDetail, "req_ready", inboxReviewEvaluation{
+		Decision:      "revise",
+		RemainingWork: "external",
+		Finding:       "Deployment dilakukan manual.",
+	})
+	readyMsgs, err := repo.ListMessagesByRoomID(ctx, readyRoom.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(readyMsgs) != 1 || !strings.Contains(readyMsgs[0].Content, "Perubahan kode telah siap di GitHub/repositori") || !strings.Contains(readyMsgs[0].Content, "Tandai Tuntas") {
+		t.Fatalf("expected repo-ready prompt when commit exists and not blocked, got %+v", readyMsgs)
+	}
+}
+
 func TestAutoApplyAndDeployTaskIdempotentFailure(t *testing.T) {
 	ctx := context.Background()
 	taskStore := task.NewMemoryStore()
