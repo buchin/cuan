@@ -103,13 +103,28 @@ func (s *AntigravityAuthSession) authFailureReason(code string) string {
 	if code != "" {
 		raw = strings.ReplaceAll(raw, code, "[code]")
 	}
-	raw = authURLRedactRe.ReplaceAllString(raw, "$1")
+	// Replace whole URLs instead of keeping scheme+host: leaving
+	// "(https://accounts.google.com)" behind read as broken UI text.
+	raw = authURLRedactRe.ReplaceAllString(raw, "[link]")
 	raw = authLongTokenRe.ReplaceAllString(raw, "[redacted]")
 	raw = strings.Join(strings.Fields(raw), " ")
+	raw = strings.ReplaceAll(raw, " ( [link] )", " [link]")
+	raw = strings.ReplaceAll(raw, "([link])", "[link]")
 	if runes := []rune(raw); len(runes) > 280 {
 		raw = strings.TrimSpace(string(runes[:280]))
 	}
 	return raw
+}
+
+// antigravityIneligibleMessage is the single owner-facing wording for a
+// Google account-standing refusal. It is deliberately free of raw provider
+// output: owners saw multi-line agy dumps (truncated URLs, "restart login"
+// directives) that neither explained the blocker nor named the remedy.
+const antigravityIneligibleMessage = "This Google account is not eligible for Antigravity. Your saved sign-in is valid — Google is refusing this account, not the sign-in. Verify the account with Google, or sign in with a different personal Google account. Credentials are saved."
+
+func isAntigravityEligibilityRefusal(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "not eligible") || strings.Contains(lower, "eligibility check failed")
 }
 
 // ConfigHome returns the base configuration directory for the user.
@@ -449,6 +464,9 @@ func submitAntigravityAuthCode(sessionID, code, ownerID, accountID string, accep
 				return nil
 			}
 			if sessionCredentialsSaved(session) {
+				if isAntigravityEligibilityRefusal(session.authFailureReason(code)) {
+					return errors.New(antigravityIneligibleMessage)
+				}
 				return errors.New("Google sign-in was saved, but AI setup is incomplete. Finish the provider setup before using this account.")
 			}
 			// A rejected code both signals Failure and ends the process, so
@@ -456,6 +474,12 @@ func submitAntigravityAuthCode(sessionID, code, ownerID, accountID string, accep
 			// Prefer the specific rejection: it tells the owner to restart
 			// with a fresh code instead of a bare "authorization failed".
 			reason := session.authFailureReason(code)
+			// An eligibility refusal is not a code problem: restarting
+			// sign-in with the same account loops forever. Name the real
+			// blocker and remedy instead of dumping provider output.
+			if isAntigravityEligibilityRefusal(reason) {
+				return errors.New(antigravityIneligibleMessage)
+			}
 			select {
 			case <-session.Failure:
 				if reason != "" {
@@ -470,12 +494,16 @@ func submitAntigravityAuthCode(sessionID, code, ownerID, accountID string, accep
 			return errors.New("authorization failed; restart login")
 		case <-session.Failure:
 			CancelAntigravityAuthSession(sessionID)
-			if reason := session.authFailureReason(code); reason != "" {
+			if reason := session.authFailureReason(code); isAntigravityEligibilityRefusal(reason) {
+				return errors.New(antigravityIneligibleMessage)
+			} else if reason != "" {
 				return fmt.Errorf("Google rejected the authorization code (%s). Restart sign-in to get a new code.", reason)
 			}
 			return errors.New("Google rejected the authorization code. Restart sign-in to get a new code.")
 		case <-deadline.C:
-			if reason := session.authFailureReason(code); reason != "" {
+			if reason := session.authFailureReason(code); isAntigravityEligibilityRefusal(reason) {
+				return errors.New(antigravityIneligibleMessage)
+			} else if reason != "" {
 				return fmt.Errorf("AI setup is not complete (%s). Your sign-in may be saved; finish the provider setup before using this account.", reason)
 			}
 			return errors.New("AI setup is not complete. Your sign-in may be saved; finish the provider setup before using this account.")
@@ -613,8 +641,8 @@ func antigravityProbeError(output string) error {
 	// Google refuses inference for this account until it is verified.
 	// Classifying it as a generic outage sent owners into reconnect loops
 	// that could never succeed with the same account.
-	if strings.Contains(lower, "not eligible") || strings.Contains(lower, "eligibility check failed") {
-		return errors.New("This Google account is not eligible for Antigravity. The saved sign-in is valid, but Google refuses inference for this account. Verify the account with Google, or reconnect with another personal Google account. Credentials are saved.")
+	if isAntigravityEligibilityRefusal(lower) {
+		return errors.New(antigravityIneligibleMessage)
 	}
 	if strings.Contains(lower, "429") || strings.Contains(lower, "resource_exhausted") || strings.Contains(lower, "quota") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "limit reached") {
 		if dur, resetStr, ok := ParseProviderQuotaResetDuration(output); ok && dur > 0 {

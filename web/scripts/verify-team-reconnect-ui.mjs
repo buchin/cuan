@@ -118,6 +118,11 @@ const server = await createServer({
           if (url === '/api/v1/provider-accounts/acct_pin5/auth-code' && req.method === 'POST') {
             const body = await readJsonBody(req)
             authCodeCalls.push(body)
+            if (body.code === 'fixture-eligibility-code') {
+              return json({
+                error: 'This Google account is not eligible for Antigravity. Your saved sign-in is valid — Google is refusing this account, not the sign-in. Verify the account with Google, or sign in with a different personal Google account. Credentials are saved.',
+              }, 409)
+            }
             const account = accounts.find((a) => a.id === 'acct_pin5')
             account.state = 'verified'
             account.message = 'Provider connection verified'
@@ -192,6 +197,19 @@ try {
     check(`Google sign-in URL opened at ${width}px`, opened.some((u) => u.includes('accounts.google.com')), JSON.stringify(opened))
     check(`auth-init called exactly once at ${width}px`, authInitCalls.length === initsBefore + 1, `${initsBefore} -> ${authInitCalls.length}`)
     await page.screenshot({ path: path.join(outputDir, `team-reconnect-code-form-${width}.png`), fullPage: false })
+
+    // Eligibility refusal: guidance must appear inside the open form (where
+    // the owner is looking), in plain language — not behind the drawer.
+    await codeInput.fill('fixture-eligibility-code')
+    await page.getByRole('button', { name: 'Reconnect', exact: true }).click()
+    const eligibilityAlert = page.locator('#reconnect-code-agent_cuan').locator('xpath=ancestor::*[contains(@class,"rounded-lg")][1]').getByRole('alert')
+    await eligibilityAlert.waitFor({ state: 'visible', timeout: 10000 })
+    const eligibilityText = await eligibilityAlert.innerText()
+    check(`Eligibility refusal shows plain guidance inside the form at ${width}px`,
+      eligibilityText.includes('Akun Google ini belum bisa dipakai untuk Antigravity') &&
+      !eligibilityText.includes('accounts.google.com') &&
+      !eligibilityText.includes('restart login'), eligibilityText)
+    await page.screenshot({ path: path.join(outputDir, `team-reconnect-eligibility-${width}.png`), fullPage: false })
 
     await codeInput.fill('fixture-auth-code')
     const codesBefore = authCodeCalls.length

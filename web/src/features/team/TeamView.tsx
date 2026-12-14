@@ -810,6 +810,15 @@ export function TeamView({
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not reconnect. Try again.') }
     finally { setLifecycleBusy('') }
   }
+  // Same plain-language rendering as the AI brains settings drawer: an
+  // Antigravity eligibility refusal is a valid sign-in on a refused account,
+  // and owners should read the remedy, not the provider's raw wording.
+  const friendlyAccountText = (text: string) =>
+    /not eligible for Antigravity/i.test(text)
+      ? t(
+          'This Google account cannot be used for Antigravity yet. Your sign-in itself is fine — Google is refusing this account, not the login. Verify the account with Google, or reconnect with a different personal Google account.'
+        )
+      : text
   const submitReconnectCode = async (agent: Agent, account: ProviderAccount) => {
     const codeValue = reconnectCode.trim()
     if (!codeValue || !reconnectSessionId || reconnectBusy) return
@@ -1033,9 +1042,9 @@ export function TeamView({
                 {notice}
               </p>
             )}
-            {error && (
-              <div role="alert" className="text-sm text-destructive">
-                {error}{' '}
+            {error && !reconnectAgentId && (
+              <div role="alert" className="whitespace-pre-wrap break-words text-sm leading-6 text-destructive">
+                {friendlyAccountText(error)}{' '}
                 <button onClick={load} className="underline">
                   {t('Try again')}
                 </button>
@@ -1600,7 +1609,7 @@ export function TeamView({
             {reconnectAgentId === a.id && account && (
               <div className="mt-3 flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-3">
                 <p className="text-xs text-muted-foreground">
-                  Sign in with Google in the opened tab, then paste the code from the redirect URL:
+                  {t('Sign in with Google in the opened tab, then paste the code from the redirect URL:')}
                 </p>
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <label className="sr-only" htmlFor={`reconnect-code-${a.id}`}>
@@ -1634,6 +1643,13 @@ export function TeamView({
                     </button>
                   </div>
                 </div>
+                {/* Submit failures must land where the owner is looking: the
+                    page-level alert sits behind this drawer. */}
+                {error && (
+                  <p role="alert" className="whitespace-pre-wrap break-words text-sm leading-6 text-destructive">
+                    {friendlyAccountText(error)}
+                  </p>
+                )}
               </div>
             )}
 

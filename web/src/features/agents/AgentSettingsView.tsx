@@ -522,6 +522,17 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     (!!selected.byok ||
       (!!selected.account && selected.account.id.startsWith('byok_')))
 
+  // Server account/error strings are operational English; an Antigravity
+  // eligibility refusal (valid sign-in, Google refuses the account) is shown
+  // as one plain sentence naming the remedy instead of the raw provider
+  // wording owners were copying out of the drawer.
+  const friendlyAccountText = (text: string) =>
+    /not eligible for Antigravity/i.test(text)
+      ? t(
+          'This Google account cannot be used for Antigravity yet. Your sign-in itself is fine — Google is refusing this account, not the login. Verify the account with Google, or reconnect with a different personal Google account.'
+        )
+      : text
+
   // A broken Antigravity credential reconnects by signing in again; the server
   // only permits that for unavailable/login_required accounts, so the action
   // is offered exactly then — beside Check connection, where owners look.
@@ -1121,7 +1132,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
               {selected.account?.message &&
                 !/^Provider connection verified/i.test(selected.account.message) && (
                   <p className="break-words text-xs leading-6 text-muted-foreground">
-                    {selected.account.message}
+                    {friendlyAccountText(selected.account.message)}
                   </p>
                 )}
               {selected.account?.quota_retry_at && (
@@ -1215,6 +1226,13 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                         {t('Cancel')}
                       </button>
                     </div>
+                    {/* Reconnect failures land under the form where the owner
+                        is working; the drawer's main alert sits far below. */}
+                    {drawerError && (
+                      <p role="alert" className="whitespace-pre-wrap break-words text-sm leading-6 text-destructive">
+                        {friendlyAccountText(drawerError)}
+                      </p>
+                    )}
                   </div>
                 )}
             </div>
@@ -1329,9 +1347,9 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   )}
                 </div>
               )}
-              {drawerError && (
-                <p role="alert" className="text-sm text-destructive">
-                  {drawerError}
+              {drawerError && !reconnectSessionId && (
+                <p role="alert" className="whitespace-pre-wrap break-words text-sm leading-6 text-destructive">
+                  {friendlyAccountText(drawerError)}
                 </p>
               )}
               {drawerNotice && (
@@ -1388,8 +1406,8 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
             {selected?.account?.email || selected?.label}
           </p>
           {drawerError && (
-            <p role="alert" className="text-sm text-destructive">
-              {drawerError}
+            <p role="alert" className="whitespace-pre-wrap break-words text-sm leading-6 text-destructive">
+              {friendlyAccountText(drawerError)}
             </p>
           )}
           {disconnectBusy && (

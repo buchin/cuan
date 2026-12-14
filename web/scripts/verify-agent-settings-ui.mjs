@@ -173,6 +173,11 @@ const server = await createServer({
               req.on('end', () => resolve(raw ? JSON.parse(raw) : {}))
             })
             reconnectCalls.push({ kind: 'code', body })
+            if (body.code === 'fixture-eligibility-code') {
+              return json({
+                error: 'This Google account is not eligible for Antigravity. Your saved sign-in is valid — Google is refusing this account, not the sign-in. Verify the account with Google, or sign in with a different personal Google account. Credentials are saved.',
+              }, 409)
+            }
             const found = accounts.find((a) => a.id === 'acct_pin5')
             found.state = 'verified'
             found.message = 'Provider connection verified'
@@ -541,11 +546,26 @@ try {
   check('Reconnect code form survives a page refresh', true)
   check('Refresh restore does not start a second sign-in session',
     reconnectCalls.filter((c) => c.kind === 'init').length === 1, JSON.stringify(reconnectCalls))
+  // An eligibility refusal must read as guidance, never as a raw provider
+  // dump: the drawer translates the canonical server message into one plain
+  // sentence and keeps the form (and session) alive for another attempt.
+  await restoredInput.fill('fixture-eligibility-code')
+  await page.locator('dialog[open]').getByRole('button', { name: 'Sambungkan Ulang', exact: true }).click()
+  await page.locator('dialog[open]').getByRole('alert').waitFor({ state: 'visible', timeout: 10000 })
+  const eligibilityAlert = await page.locator('dialog[open]').getByRole('alert').innerText()
+  check('Eligibility refusal shows plain-language guidance in the drawer',
+    eligibilityAlert.includes('Akun Google ini belum bisa dipakai untuk Antigravity'), eligibilityAlert)
+  check('Eligibility refusal hides raw provider wording and restart directives',
+    !eligibilityAlert.includes('accounts.google.com') &&
+    !eligibilityAlert.includes('authorization failed') &&
+    !eligibilityAlert.includes('restart login'), eligibilityAlert)
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-reconnect-eligibility-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-reconnect-eligibility-1440.png')
   await restoredInput.fill('fixture-settings-code')
   await page.locator('dialog[open]').getByRole('button', { name: 'Sambungkan Ulang', exact: true }).click()
   await page.getByText('@pin5 reconnected.', { exact: true }).waitFor({ timeout: 10000 })
   check('Settings reconnect completes with a notice', true)
-  const codeCall = reconnectCalls.find((c) => c.kind === 'code')
+  const codeCall = reconnectCalls.find((c) => c.kind === 'code' && c.body.code === 'fixture-settings-code')
   check('Settings reconnect submitted the session code to the API',
     reconnectCalls.filter((c) => c.kind === 'init').length === 1 &&
     !!codeCall && codeCall.body.session_id === 'sess-settings-pin5' && codeCall.body.code === 'fixture-settings-code',
