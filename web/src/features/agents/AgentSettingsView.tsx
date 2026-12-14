@@ -1,8 +1,8 @@
 import { ActionDialog } from '../../components/dialogs/ActionDialog'
-import { ListRowContent } from '../../components/layout/ListControls'
+import { ListRowContent, ListTab, ListTabs } from '../../components/layout/ListControls'
 import { ItemActions } from '../../components/ui/ItemActions'
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Bot, LogIn, Play, Plus, RefreshCw, Terminal } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { useAuth } from '../../context/AuthContext'
@@ -149,6 +149,15 @@ function getProviderBadge(provider: string) {
 export function AgentSettingsView({ showHeading = true }: { showHeading?: boolean }) {
   const { t } = useLanguage()
   const { isOwner } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab = searchParams.get('tab') === 'assistant' ? 'assistant' : 'brain'
+
+  const selectTab = (tab: 'brain' | 'assistant') => {
+    if (tab === activeTab) return
+    const next = new URLSearchParams(searchParams)
+    next.set('tab', tab)
+    setSearchParams(next)
+  }
   const [primary, setPrimary] = useState<Agent | null>(null)
   const [name, setName] = useState(getStoredAssistantName)
   const [baselineName, setBaselineName] = useState('')
@@ -939,15 +948,16 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   return (
     <div className="mx-auto w-full max-w-2xl space-y-8 pb-8">
       {showHeading && (
-        <div className="space-y-2">
-          <h2 className="text-lg font-semibold">{t('Assistant & AI brains')}</h2>
-          <p className="text-sm leading-6 text-muted-foreground">
-            {t(
-              'One assistant for your conversations and work. AI capacity and coding harnesses are managed automatically.'
-            )}
-          </p>
-        </div>
+        <h2 className="text-lg font-semibold">{t('Assistant & AI Brain')}</h2>
       )}
+      <ListTabs aria-label={t('Assistant & AI Brain')}>
+        <ListTab id="agent-brain-tab" aria-controls="agent-brain-panel" selected={activeTab === 'brain'} onClick={() => selectTab('brain')}>
+          {t('AI Brain')}
+        </ListTab>
+        <ListTab id="agent-assistant-tab" aria-controls="agent-assistant-panel" selected={activeTab === 'assistant'} onClick={() => selectTab('assistant')}>
+          {t('Assistant')}
+        </ListTab>
+      </ListTabs>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}{' '}
@@ -957,7 +967,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         </p>
       )}
       {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
-      <section className="space-y-4" aria-label={t('Assistant identity')}>
+      <section id="agent-assistant-panel" role="tabpanel" aria-labelledby="agent-assistant-tab" hidden={activeTab !== 'assistant'} className="space-y-4">
         <div className="flex items-center gap-3">
           <Bot className="h-5 w-5 text-muted-foreground" />
           <div>
@@ -973,7 +983,6 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
           <FormField
             label={t('Assistant name')}
             htmlFor="assistant-name-input"
-            helperText={t('Used in new replies and conversations across your workspace.')}
           >
             <div className="flex flex-col gap-2 sm:flex-row">
               <Input
@@ -999,7 +1008,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         </form>
       </section>
 
-      <section className="space-y-3" aria-label={t('AI brains')}>
+      <section id="agent-brain-panel" role="tabpanel" aria-labelledby="agent-brain-tab" hidden={activeTab !== 'brain'} className="space-y-3">
         <div className="flex items-center justify-between gap-3">
           <h3 className="text-base font-semibold">{t('AI brains')}</h3>
           {isOwner && (
@@ -1012,11 +1021,6 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
             </button>
           )}
         </div>
-        <p className="text-sm leading-6 text-muted-foreground">
-          {t(
-            'Cuan uses available capacity automatically. Open a connection to edit its model, check connection status, or run an interactive terminal test.'
-          )}
-        </p>
         {loading ? (
           <p role="status" className="py-5 text-sm text-muted-foreground">
             {t('Loading…')}
@@ -1102,7 +1106,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       </section>
 
       <SlideDrawer
-        isOpen={!!selected}
+        isOpen={activeTab === 'brain' && !!selected}
         onClose={closeDrawer}
         title={t('Brain settings')}
         description={selected?.label}
@@ -1406,7 +1410,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       </SlideDrawer>
 
       <ActionDialog
-        open={disconnectOpen}
+        open={activeTab === 'brain' && disconnectOpen}
         onClose={() => {
           if (!busy) {
             setDisconnectOpen(false)
@@ -1475,7 +1479,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       </ActionDialog>
 
       <ActionDialog
-        open={!!projectPickerBrain}
+        open={activeTab === 'brain' && !!projectPickerBrain}
         onClose={() => {
           if (!terminalLaunching) setProjectPickerBrain(null)
         }}
@@ -1537,7 +1541,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       </ActionDialog>
 
       <AddBrainModal
-        open={addOpen}
+        open={activeTab === 'brain' && addOpen}
         onClose={() => setAddOpen(false)}
         onBrainAdded={load}
         existingProviders={providers}

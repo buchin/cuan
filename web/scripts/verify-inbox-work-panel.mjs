@@ -540,6 +540,14 @@ try{
    }
    return {messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,requests:activeRequests}
   }
+  let settingsRole='owner'
+  let assistantName=agents[0].name
+    const connected={legacy:false,credentials_present:true,state:'verified'}
+    let settingsAccounts=[
+      {...connected,id:'acct_codex',label:'Codex Personal',provider:'codex',auth_mode:'subscription',email:'codex@example.test',account_identifier:'workspace-fixture',quota_remaining_percent:37},
+      {...connected,id:'acct_commandcode',label:'CommandCode Team',provider:'commandcode',account_identifier:'cc-user-fixture',quota_remaining_percent:0},
+      {...connected,id:'byok_opencode',label:'OpenCode API',provider:'opencode'},
+    ]
   await page.route('**/api/**',async route=>{
    const pathname=new URL(route.request().url()).pathname
    if(!pathname.startsWith('/api/'))return route.continue()
@@ -568,20 +576,32 @@ try{
     else if(pathname==='/api/v1/media'){
      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(mediaFixtureList(route.request().url()))})
     }
-    else if(pathname.endsWith('/auth/me'))data={user:{id:'owner',email:'owner@example.test',name:'Owner',role:'owner'}}
-   else if(pathname==='/api/v1/provider-accounts'){
-    const connected={legacy:false,credentials_present:true,state:'verified'}
-    data={accounts:[
-      {...connected,id:'acct_codex',label:'Codex Personal',provider:'codex',auth_mode:'subscription',email:'codex@example.test',account_identifier:'workspace-fixture',quota_remaining_percent:37},
-      {...connected,id:'acct_commandcode',label:'CommandCode Team',provider:'commandcode',account_identifier:'cc-user-fixture',quota_remaining_percent:0},
-      {...connected,id:'byok_opencode',label:'OpenCode API',provider:'opencode'},
-    ]}
+    else if(pathname.endsWith('/auth/me'))data={user:{id:settingsRole,email:settingsRole+'@example.test',name:settingsRole==='owner'?'Owner':'Member',role:settingsRole}}
+   else if(pathname==='/api/v1/provider-accounts')data={accounts:settingsAccounts}
+   else if(pathname==='/api/v1/provider-accounts/acct_codex/verify'){
+    assert.equal(route.request().method(),'POST')
+    data={account:settingsAccounts.find(account=>account.id==='acct_codex')}
    }
-   else if(/^\/api\/v1\/provider-accounts\/acct_(codex|commandcode)\/models$/.test(pathname)){
-    const model=pathname.includes('commandcode')?'deepseek/deepseek-v4.1-flash':'gpt-6.2-sol'
+   else if(pathname==='/api/v1/provider-accounts/acct_codex/failover'){
+    assert.equal(route.request().method(),'PATCH')
+    const account=settingsAccounts.find(account=>account.id==='acct_codex')
+    account.allow_failover=route.request().postDataJSON().enabled
+    data={account}
+   }
+   else if(pathname==='/api/v1/provider-accounts/acct_codex'&&route.request().method()==='PATCH'){
+    const account=settingsAccounts.find(account=>account.id==='acct_codex')
+    Object.assign(account,route.request().postDataJSON())
+    data={account}
+   }
+   else if(pathname==='/api/v1/provider-accounts/byok_opencode'&&route.request().method()==='DELETE'){
+    settingsAccounts=settingsAccounts.filter(account=>account.id!=='byok_opencode')
+    data={status:'deleted',id:'byok_opencode'}
+   }
+   else if(/^\/api\/v1\/provider-accounts\/(acct_codex|acct_commandcode|byok_opencode)\/models$/.test(pathname)){
+    const model=pathname.includes('commandcode')?'deepseek/deepseek-v4.1-flash':pathname.includes('byok_opencode')?'openrouter/auto':'gpt-6.2-sol'
     data={models:[{id:model,name:model}]}
    }
-   else if(/^\/api\/v1\/provider-accounts\/acct_(codex|commandcode)\/usage$/.test(pathname)){
+   else if(/^\/api\/v1\/provider-accounts\/(acct_codex|acct_commandcode|byok_opencode)\/usage$/.test(pathname)){
     data=pathname.includes('acct_codex')?{available:true,checked_at:now,models:[],windows:[
       {bucket:'codex',window:'primary',duration_minutes:10080,remaining_percent:37,reset_at:new Date(Date.parse(now)+5*86400000).toISOString()},
       {bucket:'codex',window:'secondary',duration_minutes:300,remaining_percent:82,reset_at:new Date(Date.parse(now)+2*3600000).toISOString()},
@@ -731,7 +751,11 @@ try{
     data={history:[],live_session:sessionStatus==='running'?{session_id:'fixture-session',attempt_id:liveAttemptId,agent_id:'agent_cuan',started_at:now}:null}
    }
    else if(pathname.endsWith('/logs'))data={logs:[{id:1,line:'Isolated terminal fixture output',stream:'stdout',logged_at:now}]}
-   else if(pathname.includes('/agents'))data=pathname==='/api/v1/agents'?{agents}:agents[0]
+   else if(pathname==='/api/v1/agents/agent_cuan'&&route.request().method()==='PATCH'){
+    assistantName=route.request().postDataJSON().name
+    data={agent:{...agents[0],name:assistantName}}
+   }
+   else if(pathname.includes('/agents'))data=pathname==='/api/v1/agents'?{agents:[{...agents[0],name:assistantName}]}:agents[0]
    else if(pathname.includes('preferences'))data={items:{}}
    else if(pathname.includes('/chat/attachments/'))return route.fulfill({status:200,contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64')})
    else if(pathname==='/api/v1/projects/project'){
@@ -2403,7 +2427,29 @@ try{
     await page.screenshot({ path: path.join(output, `settings-bottom-${width}.png`), fullPage: true })
   }
 
-  await page.goto(new URL('/settings/agent', origin).href, { waitUntil: 'domcontentloaded' })
+  const agentSettingsLink = settingsNav.getByRole('link', { name: /Asisten & Otak AI/ })
+  await agentSettingsLink.click()
+  const brainTab = page.getByRole('tab', { name: 'AI Brain', exact: true })
+  const assistantTab = page.getByRole('tab', { name: 'Asisten', exact: true })
+  const brainPanel = page.getByRole('tabpanel', { name: 'AI Brain', exact: true })
+  const assistantPanel = page.getByRole('tabpanel', { name: 'Asisten', exact: true })
+  const addBrain = brainPanel.getByRole('button', { name: 'Tambah otak AI', exact: true })
+  const assistantInput = assistantPanel.getByRole('textbox', { name: 'Nama asisten' })
+  const saveAssistant = assistantPanel.getByRole('button', { name: 'Simpan perubahan' })
+  const settingsTabs = page.getByRole('tablist', { name: 'Asisten & Otak AI' })
+  const assertAgentTab = async (tab, panel) => {
+    await settingsTabs.waitFor({ state: 'visible' })
+    assert.deepEqual(await settingsTabs.getByRole('tab').allTextContents(), ['AI Brain', 'Asisten'])
+    await page.locator('header').getByText('Asisten & Otak AI', { exact: true }).waitFor({ state: 'visible' })
+    await panel.waitFor({ state: 'visible' })
+    assert.equal(await tab.getAttribute('aria-selected'), 'true')
+    assert.equal(await page.getByRole('tabpanel').count(), 1)
+    const headerBox = await page.locator('header').first().boundingBox()
+    const tabsBox = await settingsTabs.boundingBox()
+    assert.ok(headerBox && tabsBox && tabsBox.y >= headerBox.y + headerBox.height - 1, `Tabs must sit unobstructed below header (tabs=${JSON.stringify(tabsBox)}, header=${JSON.stringify(headerBox)})`)
+  }
+  await assertAgentTab(brainTab, brainPanel)
+  await addBrain.waitFor({ state: 'visible' })
   const codexBrain = page.getByRole('button', { name: /^Edit (?:otak AI|brain): Codex Personal$/ })
   const commandCodeBrain = page.getByRole('button', { name: /^Edit (?:otak AI|brain): CommandCode Team$/ })
   const apiBrain = page.getByRole('button', { name: /^Edit (?:otak AI|brain): OpenCode API$/ })
@@ -2424,6 +2470,101 @@ try{
   const brainDialog = page.locator('dialog[open]')
   await brainDialog.getByText('cc-user-fixture', { exact: true }).waitFor({ state: 'visible' })
   await page.screenshot({ path: path.join(output, `brain-identity-drawer-${width}.png`) })
+
+  await brainDialog.getByRole('button', { name: 'Close drawer' }).click()
+
+  await addBrain.click()
+  const addDrawer = page.getByTestId('add-brain-drawer')
+  for (const provider of ['OpenAI (Codex)', 'Google Gemini', 'Claude Code', 'CommandCode', 'OpenCode']) {
+    await addDrawer.getByRole('button', { name: provider, exact: true }).waitFor({ state: 'visible' })
+  }
+  await addDrawer.getByRole('button', { name: 'Close drawer' }).click()
+
+  await codexBrain.click()
+  await codexUsageDialog.getByRole('button', { name: 'Uji balasan', exact: true }).waitFor({ state: 'visible' })
+  await codexUsageDialog.getByRole('button', { name: 'Uji coba di terminal', exact: true }).waitFor({ state: 'visible' })
+  const connectionCheck = page.waitForResponse(response => response.url().endsWith('/acct_codex/verify') && response.ok())
+  await codexUsageDialog.getByRole('button', { name: 'Periksa koneksi', exact: true }).click()
+  await connectionCheck
+  const preferredModel = codexUsageDialog.getByLabel('Model pilihan', { exact: true })
+  assert.equal(await preferredModel.locator('option[value=""]').textContent(), 'Otomatis')
+  await preferredModel.selectOption('gpt-6.2-sol')
+  const saveBrain = codexUsageDialog.getByRole('button', { name: 'Simpan perubahan', exact: true })
+  await saveBrain.click()
+  await saveBrain.and(page.locator(':disabled')).waitFor({ state: 'visible' })
+  assert.equal(await preferredModel.inputValue(), 'gpt-6.2-sol')
+  const failover = codexUsageDialog.getByRole('checkbox', { name: /Gunakan sebagai cadangan/ })
+  const failoverSave = page.waitForResponse(response => response.url().endsWith('/acct_codex/failover') && response.ok())
+  await failover.click()
+  await failoverSave
+  await failover.and(page.locator(':checked:enabled')).waitFor({ state: 'visible' })
+  assert.equal(await failover.isChecked(), true)
+  await codexUsageDialog.getByRole('button', { name: 'Close drawer' }).click()
+
+  // Deep links exercise App.tsx redirects and the real settings detail branch.
+  for (const [route, target] of [
+    ['/agent', '/settings/agent'],
+    ['/agents', '/settings/agent'],
+    ['/settings/agents', '/settings/agents'],
+    ['/settings/ai-providers', '/settings/ai-providers'],
+    ['/account/agent', '/settings/agent'],
+  ]) {
+    await page.goto(new URL(route + '?tab=assistant', origin).href)
+    await assertAgentTab(assistantTab, assistantPanel)
+    assert.equal(new URL(page.url()).pathname, target)
+    assert.equal(new URL(page.url()).searchParams.get('tab'), 'assistant')
+  }
+  await page.goto(new URL('/settings/agent?tab=unknown&keep=1', origin).href)
+  await assertAgentTab(brainTab, brainPanel)
+  await brainTab.press('ArrowRight')
+  await assertAgentTab(assistantTab, assistantPanel)
+  assert.equal(new URL(page.url()).search, '?tab=assistant&keep=1')
+  await page.reload()
+  await assertAgentTab(assistantTab, assistantPanel)
+  await assistantInput.and(page.locator(':enabled')).waitFor({ state: 'visible' })
+  await assistantPanel.getByText('3 terhubung · 0 menunggu kapasitas', { exact: true }).waitFor({ state: 'visible' })
+  assert.equal(await assistantInput.inputValue(), 'cuan')
+  assert.equal(await codexBrain.count(), 0)
+  await page.screenshot({ path: path.join(output, `assistant-settings-${width}.png`) })
+  await assistantInput.fill('Cuan Demo')
+  await saveAssistant.click()
+  await assistantPanel.getByRole('heading', { name: '@Cuan Demo', exact: true }).waitFor({ state: 'visible' })
+  await page.reload()
+  await assistantPanel.getByRole('heading', { name: '@Cuan Demo', exact: true }).waitFor({ state: 'visible' })
+  assert.equal(await assistantInput.inputValue(), 'Cuan Demo')
+  await page.goBack()
+  await assertAgentTab(brainTab, brainPanel)
+  assert.equal(new URL(page.url()).search, '?tab=unknown&keep=1')
+  await apiBrain.click()
+  await brainDialog.getByRole('button', { name: 'Putuskan koneksi', exact: true }).click()
+  const disconnectDialog = page.getByRole('dialog', { name: 'Putuskan koneksi', exact: true })
+  await disconnectDialog.getByRole('button', { name: 'Putuskan koneksi', exact: true }).click()
+  await apiBrain.waitFor({ state: 'hidden' })
+
+  // Fresh app load under an isolated Member identity.
+  settingsRole = 'member'
+  await page.goto(new URL('/settings/agent', origin).href)
+  await assertAgentTab(brainTab, brainPanel)
+  await codexBrain.waitFor({ state: 'visible' })
+  assert.equal(await addBrain.count(), 0)
+  await page.screenshot({ path: path.join(output, `brain-member-${width}.png`) })
+  await codexBrain.click()
+  await brainDialog.getByText('Cadangan & pengalihan', { exact: true }).waitFor({ state: 'visible' })
+  assert.equal(await preferredModel.isDisabled(), true)
+  assert.equal(await failover.isDisabled(), true)
+  for (const name of ['Uji balasan', 'Simpan perubahan', 'Putuskan koneksi']) {
+    assert.equal(await brainDialog.getByRole('button', { name, exact: true }).count(), 0)
+  }
+  await brainDialog.getByRole('button', { name: 'Close drawer' }).click()
+  await assistantTab.click()
+  await assertAgentTab(assistantTab, assistantPanel)
+  assert.equal(await assistantInput.inputValue(), 'Cuan Demo')
+  assert.equal(await assistantInput.isDisabled(), true)
+  assert.equal(await saveAssistant.isDisabled(), true)
+  await page.screenshot({ path: path.join(output, `assistant-settings-member-${width}.png`) })
+  settingsRole = 'owner'
+  assistantName = agents[0].name
+  console.log(`Assistant & AI Brain: Owner/Member, aliases and tab history verified at ${width}px`)
 
   // Verify project notification settings: channel list, event toggle, and test action
   await page.evaluate(()=>document.documentElement.classList.remove('dark'))
