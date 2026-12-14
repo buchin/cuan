@@ -283,7 +283,7 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 		Args:         args,
 		InitialCols:  cols,
 		InitialRows:  rows,
-		Env:          env,
+		Env:          ensureResourceGuardrailEnv(env),
 		DelegatedEnv: delegated,
 	}
 

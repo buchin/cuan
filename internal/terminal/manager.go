@@ -960,6 +960,7 @@ func (m *Manager) GetSession(taskID string) (*Session, bool) {
 func (m *Manager) CloseSession(taskID string) error {
 	m.mu.Lock()
 	var toClose []*Session
+	var scopedKeysToTerminate []string
 	if sess, exists := m.sessions[taskID]; exists {
 		toClose = append(toClose, sess)
 		delete(m.sessions, taskID)
@@ -969,6 +970,9 @@ func (m *Manager) CloseSession(taskID string) error {
 			if sess, exists := m.sessions[targetKey]; exists {
 				toClose = append(toClose, sess)
 				delete(m.sessions, targetKey)
+			}
+			if OwnerTaskFromSessionKey(targetKey) != "" {
+				scopedKeysToTerminate = append(scopedKeysToTerminate, targetKey)
 			}
 			delete(m.taskAliases, taskID)
 		}
@@ -990,6 +994,11 @@ func (m *Manager) CloseSession(taskID string) error {
 	m.mu.Unlock()
 
 	var firstErr error
+	for _, key := range scopedKeysToTerminate {
+		if err := terminateScopedProjectWorker(key); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	for _, sess := range toClose {
 		if err := sess.Close(); err != nil && firstErr == nil {
 			firstErr = err

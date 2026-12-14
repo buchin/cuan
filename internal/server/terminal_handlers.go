@@ -792,7 +792,15 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 	if requestedAccountID == "" {
 		requestedAccountID = strings.TrimSpace(r.URL.Query().Get("brain_id"))
 	}
-	projectSessionNeedsReplace := s.projectTerminalBelongsToAnotherBrain(routingKey, requestedAccountID)
+	brainRoutingKey := routingKey
+	if scope == "" && ownerTaskID != "" {
+		if meta, ok := terminal.ReadProjectWorkerMeta(sessionKey); ok && meta != nil && (meta.AccountID != "" || meta.ModelID != "") {
+			brainRoutingKey = sessionKey
+		} else if info := s.projectTerminalBrainInfo(sessionKey); info != nil {
+			brainRoutingKey = sessionKey
+		}
+	}
+	projectSessionNeedsReplace := s.projectTerminalBelongsToAnotherBrain(brainRoutingKey, requestedAccountID)
 	if scope != "" && requestedAccountID != "" {
 		if active := s.activeProjectTerminalBrain(scope); active != nil {
 			projectSessionNeedsReplace = active.AccountID != requestedAccountID
@@ -821,11 +829,17 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		} else if terminal.ProjectSocketExists(proj.ID, ownerTaskID) {
 			launchedGitEnabled := false
 			sessionProvider := ""
-			if meta, ok := terminal.ReadProjectWorkerMeta(routingKey); ok && meta != nil {
+			metaKey := routingKey
+			if scope == "" && ownerTaskID != "" {
+				if _, ok := terminal.ReadProjectWorkerMeta(sessionKey); ok {
+					metaKey = sessionKey
+				}
+			}
+			if meta, ok := terminal.ReadProjectWorkerMeta(metaKey); ok && meta != nil {
 				launchedGitEnabled = meta.GitEnabled
 				sessionProvider = meta.Provider
 			}
-			if s.projectTerminalSessionGitLaunchStale(r.Context(), routingKey, ownerID, launchedGitEnabled, sessionProvider) {
+			if s.projectTerminalSessionGitLaunchStale(r.Context(), metaKey, ownerID, launchedGitEnabled, sessionProvider) {
 				projectSessionNeedsReplace = true
 			}
 		}
@@ -1935,14 +1949,14 @@ func (s *Server) projectTerminalSessionGitLaunchStale(ctx context.Context, routi
 
 // projectTerminalBelongsToAnotherBrain reports whether the live project
 // terminal belongs to a brain other than the requested one. A terminal with no
-// recorded brain (e.g. after a restart) cannot be proven to belong to the
+// recorded brain (e.g. an unowned session) cannot be proven to belong to the
 // requested brain, so it is replaced too. An empty request keeps the default
 // attach behaviour.
 func (s *Server) projectTerminalBelongsToAnotherBrain(projID, requestedAccountID string) bool {
 	if requestedAccountID == "" {
 		return false
 	}
-	active := s.projectTerminalBrainInfo(projID)
+	active := s.activeProjectTerminalBrain(projID)
 	if active == nil || active.AccountID == "" {
 		return true
 	}
@@ -2205,6 +2219,10 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 	}
 	isDedicatedTerminalTask := (cleanTaskTitle != "" && (strings.HasPrefix(cleanTaskTitle, "Terminal ") || strings.HasPrefix(cleanTaskTitle, "Terminal·") || strings.HasPrefix(cleanTaskTitle, "Terminal:") || strings.HasPrefix(cleanTaskTitle, "Terminal-") || strings.Contains(cleanTaskTitle, "Terminal ·"))) ||
 		strings.HasPrefix(payload.Prompt, "Terminal")
+	if isDedicatedTerminalTask && payload.ownerInteractive && projID != "" && terminal.ProjectSocketExists(projID, taskID) {
+		respondJSONError(w, 409, "This task already has an active session. Open its terminal.")
+		return
+	}
 	if !isDedicatedTerminalTask && projID != "" && s.isProjectLaneActive(r.Context(), projID, taskCategory, taskID) {
 		status := task.TaskStatusQueued
 		if s.taskSvc != nil {
@@ -3204,6 +3222,36 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 			}
 		}
 		close(launchSettled)
+		if isOwnerInteractiveTerminal && projID != "" && repositoryBaseline == "" && len(attachmentPaths) == 0 {
+			if sessionKey, pid, ok := s.launchDetachedDedicatedTerminal(projID, taskID, ownerID, expectedBinary, selectedAccountID, selectedModel, reasoningEffort, codexProfile, workDir, taskPrompt, payload.Cols, payload.Rows, runCfg.Env); ok {
+				if output != nil {
+					output.eventf("spawned detached harness=%s model=%s session=%s pid=%d dedicated=true", expectedBinary, selectedModel, sessionKey, pid)
+				}
+				if sourceRoom != "" {
+					s.publishInbox(sourceRoom)
+				}
+				launched = true
+				routeLaunched = true
+				// A detached worker outlives this server process; do not hold an in-memory slot across its lifetime.
+				routeRelease()
+				reportCleanup()
+				if handoffSummary != "" {
+					s.clearBrainHandoff(sessionKey)
+				}
+				respondJSON(w, http.StatusOK, map[string]interface{}{
+					"status":       "running",
+					"session_id":   sessionKey,
+					"task_id":      taskID,
+					"pid":          pid,
+					"terminal_url": fmt.Sprintf("/api/v1/tasks/%s/terminal", taskID),
+					"agent_id":     agentID,
+					"agent_name":   agentName,
+					"attempt":      attempt,
+					"detached":     true,
+				})
+				return
+			}
+		}
 		sess, err := s.terminalManager.RunTaskAgent(r.Context(), runCfg)
 		if err != nil {
 			if errors.Is(err, taskprocess.ErrActive) {
@@ -3316,6 +3364,88 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		_ = s.projectStudioRepo.UpdateTaskExecution(context.Background(), taskID, "failed", "Provider quota reached on all available accounts.")
 	}
 	respondJSON(w, 409, map[string]string{"error": "All available agents reached usage limits. Your message is saved. Try again after the limit resets.", "code": "provider_quota_exhausted"})
+}
+
+// launchDetachedDedicatedTerminal spawns a dedicated Owner interactive terminal
+// inside a detached project worker (SocketBridge + cgroup scope) so it survives
+// cuan-server restarts during deploys.
+func (s *Server) launchDetachedDedicatedTerminal(
+	projID, taskID, ownerID, expectedBinary, selectedAccountID, selectedModel, reasoningEffort, codexProfile, workDir, taskPrompt string,
+	cols, rows uint16,
+	baseEnv []string,
+) (string, int, bool) {
+	sessionKey := terminal.ProjectSessionKey(projID, taskID)
+	workerEnv := append([]string{}, baseEnv...)
+	workerShell := ""
+	if expectedBinary == "shell" {
+		workerShell = terminal.FindShell("")
+	} else {
+		if expectedBinary != "" {
+			workerEnv = upsertEnvVar(workerEnv, "CUAN_AGENT_HARNESS", expectedBinary)
+			workerEnv = upsertEnvVar(workerEnv, "CUAN_AGENT_PROVIDER", expectedBinary)
+		}
+		if selectedModel != "" {
+			workerEnv = upsertEnvVar(workerEnv, "CUAN_AGENT_MODEL", selectedModel)
+		}
+		if reasoningEffort != "" {
+			workerEnv = upsertEnvVar(workerEnv, "CUAN_CODEX_REASONING_EFFORT", reasoningEffort)
+		}
+		if expectedBinary == agent.HarnessCodex && codexProfile != "" {
+			workerEnv = upsertEnvVar(workerEnv, "HOME", codexProfile)
+			workerEnv = upsertEnvVar(workerEnv, "OPENAI_API_KEY", "")
+			workerEnv = upsertEnvVar(workerEnv, "CODEX_API_KEY", "")
+			workerEnv = upsertEnvVar(workerEnv, "CUSTOM_API_KEY", "")
+		}
+	}
+
+	var selectedBrain *agent.ProviderAccount
+	if selectedAccountID != "" && ownerID != "" {
+		selectedBrain, _ = agent.GetProviderAccount(ownerID, selectedAccountID)
+	}
+
+	workerPayload := terminal.ProjectWorkerPayload{
+		ProjectID:    projID,
+		OwnerTaskID:  taskID,
+		WorkDir:      workDir,
+		Shell:        workerShell,
+		Cols:         cols,
+		Rows:         rows,
+		Env:          workerEnv,
+		OwnerID:      ownerID,
+		Prompt:       strings.TrimSpace(taskPrompt),
+		AccountID:    selectedAccountID,
+		ModelID:      selectedModel,
+		Provider:     expectedBinary,
+	}
+	if selectedBrain != nil {
+		workerPayload.AccountID = selectedBrain.ID
+		workerPayload.AccountLabel = selectedBrain.Label
+		workerPayload.Provider = selectedBrain.Provider
+	}
+
+	s.recordProjectTerminalBrain(projID, selectedBrain, selectedModel)
+	s.recordProjectTerminalBrain(sessionKey, selectedBrain, selectedModel)
+
+	runnerBin := ""
+	if s.cfg != nil {
+		runnerBin = s.cfg.RunnerBinPath
+	}
+	cmd, spawnErr := terminal.SpawnDetachedProjectWorker(workerPayload, runnerBin)
+	if spawnErr == nil && terminal.ProjectSocketExists(projID, taskID) {
+		if s.terminalManager != nil {
+			s.terminalManager.RegisterTaskAlias(taskID, sessionKey)
+		}
+		pid := 0
+		if cmd != nil && cmd.Process != nil {
+			pid = cmd.Process.Pid
+		}
+		return sessionKey, pid, true
+	}
+	if spawnErr == nil {
+		_ = terminal.TerminateTaskScopedProjectWorker(projID, taskID)
+	}
+	log.Printf("[ProjectTerminal] detached dedicated terminal spawn failed project=%s task=%s: %v; falling back to in-process session", projID, taskID, spawnErr)
+	return "", 0, false
 }
 
 // handleGetTaskRunHistory returns execution history of an agent runner on a task.

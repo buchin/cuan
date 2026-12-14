@@ -682,7 +682,7 @@ func (s *Service) ReconcileZombieAttemptTasks(ctx context.Context, tasks []*Task
 
 		// Interactive project terminal sessions remain active as long as their
 		// underlying host process or socket is alive. They must not be reaped by batch execution timeouts.
-		if strings.HasPrefix(t.Title, "Terminal ·") {
+		if IsDedicatedTerminalTitle(t.Title) {
 			if isTaskActiveOnHost != nil && isTaskActiveOnHost(t.ID) {
 				continue
 			}
