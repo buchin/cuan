@@ -275,6 +275,12 @@ func StartWorkerInScope(unit, dir, bin string, args []string, env []string, stdo
 	if !WorkerScopeAvailability().Enabled {
 		return nil, fmt.Errorf("worker scope is not available on this host")
 	}
+	// A transient unit whose previous process was SIGKILLed can linger in a
+	// failed/loaded state; starting the same unit name then fails with
+	// "already loaded" and the worker silently never runs (every later spawn
+	// repeats it). Clear any stale state first; best effort, since a fresh
+	// name or an inactive unit makes this a no-op.
+	resetFailedScopeUnit(unit)
 	command, argv := workerScopeCommandWithConfig(WorkerScopeAvailability(), WorkerScopeSpec{Unit: unit}, env, bin, args)
 	cmd := exec.Command(command, argv...)
 	if dir != "" {
@@ -317,6 +323,34 @@ func CurrentWorkerScope() string {
 	return ""
 }
 
+// resetFailedScopeUnit clears a stale failed/loaded transient unit so its
+// name can be started again. Best effort with a bounded wait.
+func resetFailedScopeUnit(unit string) {
+	unit = strings.TrimSpace(unit)
+	if unit == "" {
+		return
+	}
+	cfg := WorkerScopeAvailability()
+	command := "systemctl"
+	args := []string{"reset-failed", unit}
+	if cfg.UseSudo {
+		command = "sudo"
+		args = append([]string{"-n", "systemctl"}, args...)
+	}
+	cmd := exec.Command(command, args...)
+	cmd.Env = os.Environ()
+	done := make(chan error, 1)
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	go func() { done <- cmd.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+	}
+}
+
 // KillWorkerScope terminates every process in the transient scope. Because the
 // scope is a cgroup, agent children that detached with setsid() (go test,
 // compilers, background shells) are killed too, which a process-group signal
@@ -357,6 +391,9 @@ func KillWorkerScope(unit string) error {
 			}
 			return err
 		}
+		// Free the unit name so the next spawn for this session can start a
+		// scope instead of failing with "already loaded".
+		resetFailedScopeUnit(unit)
 		return nil
 	case <-time.After(5 * time.Second):
 		_ = cmd.Process.Kill()

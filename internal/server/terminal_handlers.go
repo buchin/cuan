@@ -850,6 +850,11 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		projectSessionNeedsReplace = projectSessionNeedsReplace || !ok || !meta.RecoverySandbox
 	}
 
+	if projectSessionNeedsReplace && !s.projectTerminalReplaceAllowed(sessionKey) {
+		log.Printf("[ProjectTerminal] suppressing rapid session replace for %s; attaching to the live session instead", sessionKey)
+		projectSessionNeedsReplace = false
+	}
+
 	// 1. If in-memory session already exists, re-attach directly without leasing a new brain or advancing brainCursor!
 	//    Check this FIRST so test harnesses and in-process sessions always win over any stale socket.
 	if existing, ok := s.terminalManager.GetSession(sessionKey); ok && existing != nil && !existing.IsClosed() {
@@ -1084,7 +1089,13 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		meta, ok := terminal.ReadProjectWorkerMeta(sessionKey)
 		isolatedReady = ok && meta.RecoverySandbox
 	}
-	if spawnErr == nil && isolatedReady && terminal.ProjectSocketExists(proj.ID, ownerTaskID) {
+	// A worker that is still booting (socket not yet published on a loaded
+	// host) is not a failed spawn: terminating it orphans its half-started
+	// harness and the next attach respawns — a churn loop. Attach instead;
+	// if the socket is not dialable yet the client retries and reaches the
+	// ready socket. Only a verifiably dead worker is cleaned up here.
+	workerAlive := spawnErr == nil && terminal.ProjectWorkerAlive(proj.ID, ownerTaskID)
+	if spawnErr == nil && isolatedReady && (terminal.ProjectSocketExists(proj.ID, ownerTaskID) || (!recovery && workerAlive)) {
 		q := r.URL.Query()
 		q.Set("task_id", sessionKey)
 		q.Set("attach", "1")
@@ -1092,7 +1103,7 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 
 		s.terminalHandler.ProxySocketToWebSocket(w, r, sessionKey, nil)
 		return
-	} else if spawnErr == nil && ownerTaskID != "" {
+	} else if spawnErr == nil && ownerTaskID != "" && !workerAlive {
 		_ = terminal.TerminateTaskScopedProjectWorker(proj.ID, ownerTaskID)
 	}
 
@@ -1945,6 +1956,30 @@ func (s *Server) projectTerminalSessionGitLaunchStale(ctx context.Context, routi
 		return false
 	}
 	return projectTerminalWantsGitLaunch(ownerID, provider, s.projectTerminalGitIdentityOK(ctx, ownerID))
+}
+
+// projectTerminalReplaceAllowed is a churn circuit breaker for session
+// replacement on attach. A requested-vs-recorded brain mismatch that the
+// spawn path cannot satisfy (the requested brain is unleaseable, so every
+// spawn legitimately lands on another brain) would otherwise replace the
+// session on every attach: each cycle terminates and respawns the harness,
+// which never paints and leaks processes while the terminal sits on
+// "Preparing" forever. Legitimate Owner-driven switches are human-paced
+// and unaffected by a 3s window.
+func (s *Server) projectTerminalReplaceAllowed(sessionKey string) bool {
+	if sessionKey == "" {
+		return true
+	}
+	s.projectTerminalReplaceMu.Lock()
+	defer s.projectTerminalReplaceMu.Unlock()
+	if s.projectTerminalLastReplace == nil {
+		s.projectTerminalLastReplace = make(map[string]time.Time)
+	}
+	if last, ok := s.projectTerminalLastReplace[sessionKey]; ok && time.Since(last) < 3*time.Second {
+		return false
+	}
+	s.projectTerminalLastReplace[sessionKey] = time.Now()
+	return true
 }
 
 // projectTerminalBelongsToAnotherBrain reports whether the live project
@@ -3404,18 +3439,18 @@ func (s *Server) launchDetachedDedicatedTerminal(
 	}
 
 	workerPayload := terminal.ProjectWorkerPayload{
-		ProjectID:    projID,
-		OwnerTaskID:  taskID,
-		WorkDir:      workDir,
-		Shell:        workerShell,
-		Cols:         cols,
-		Rows:         rows,
-		Env:          workerEnv,
-		OwnerID:      ownerID,
-		Prompt:       strings.TrimSpace(taskPrompt),
-		AccountID:    selectedAccountID,
-		ModelID:      selectedModel,
-		Provider:     expectedBinary,
+		ProjectID:   projID,
+		OwnerTaskID: taskID,
+		WorkDir:     workDir,
+		Shell:       workerShell,
+		Cols:        cols,
+		Rows:        rows,
+		Env:         workerEnv,
+		OwnerID:     ownerID,
+		Prompt:      strings.TrimSpace(taskPrompt),
+		AccountID:   selectedAccountID,
+		ModelID:     selectedModel,
+		Provider:    expectedBinary,
 	}
 	if selectedBrain != nil {
 		workerPayload.AccountID = selectedBrain.ID
@@ -3441,7 +3476,7 @@ func (s *Server) launchDetachedDedicatedTerminal(
 		}
 		return sessionKey, pid, true
 	}
-	if spawnErr == nil {
+	if spawnErr == nil && !terminal.ProjectWorkerAlive(projID, taskID) {
 		_ = terminal.TerminateTaskScopedProjectWorker(projID, taskID)
 	}
 	log.Printf("[ProjectTerminal] detached dedicated terminal spawn failed project=%s task=%s: %v; falling back to in-process session", projID, taskID, spawnErr)

@@ -431,11 +431,55 @@ func RunProjectWorkerCLI(args []string) int {
 	return 0
 }
 
+// waitForProjectSocket polls for the worker's socket until it appears, the
+// worker exits, or the timeout elapses. A nil exited channel waits the full
+// timeout.
+func waitForProjectSocket(payload ProjectWorkerPayload, timeout time.Duration, exited <-chan struct{}) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if ProjectSocketExists(payload.ProjectID, payload.OwnerTaskID) {
+			if payload.RecoveryRepository == "" {
+				return true
+			}
+			if meta, ok := ReadProjectWorkerMeta(ProjectSessionKey(payload.ProjectID, payload.OwnerTaskID)); ok && meta.RecoverySandbox {
+				return true
+			}
+		}
+		if exited != nil {
+			select {
+			case <-exited:
+				return ProjectSocketExists(payload.ProjectID, payload.OwnerTaskID)
+			default:
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return ProjectSocketExists(payload.ProjectID, payload.OwnerTaskID)
+}
+
 // SpawnDetachedProjectWorker spawns a background, detached project worker process that serves
 // the project terminal PTY over a Unix domain socket bridge.
 func SpawnDetachedProjectWorker(payload ProjectWorkerPayload, customBin string) (*exec.Cmd, error) {
 	if payload.ProjectID == "" {
 		return nil, errors.New("project_id is required")
+	}
+
+	// Self-heal the host before stacking another worker: harness processes
+	// whose worker died (reparented to init) burn CPU on a dead PTY forever.
+	ReapOrphanedTerminalHarnesses()
+
+	// A previous spawn for this session may still be starting (slow host) or
+	// wedged before its socket appeared. Adopt the starting worker instead
+	// of stacking a second one on the same socket; only reap it when it
+	// stayed alive without ever publishing a socket well past its boot
+	// window, then fall through and spawn a replacement.
+	if ProjectWorkerAlive(payload.ProjectID, payload.OwnerTaskID) && !ProjectSocketExists(payload.ProjectID, payload.OwnerTaskID) {
+		if waitForProjectSocket(payload, 5*time.Second, nil) {
+			return nil, nil
+		}
+		if ProjectWorkerAlive(payload.ProjectID, payload.OwnerTaskID) {
+			_ = terminateScopedProjectWorker(ProjectSessionKey(payload.ProjectID, payload.OwnerTaskID))
+		}
 	}
 
 	binPath := customBin
@@ -535,32 +579,88 @@ func SpawnDetachedProjectWorker(payload ProjectWorkerPayload, customBin string) 
 	}
 	_ = lf.Close()
 	// Asynchronously reap worker process on exit
+	exited := make(chan struct{})
 	go func() {
+		defer close(exited)
 		_ = cmd.Wait()
 		_ = os.Remove(payloadFile)
 	}()
 
-	// Wait for socket to become active
+	// Wait for the socket to become active. On a loaded host the worker can
+	// take well over the old 3s to boot its PTY and publish the socket; the
+	// caller decides what a still-slow socket means based on worker
+	// liveness, so wait long enough for a healthy-but-slow boot instead of
+	// churning it.
 	sockPath := ProjectSocketPath(payload.ProjectID, payload.OwnerTaskID)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if ProjectSocketExists(payload.ProjectID, payload.OwnerTaskID) {
-			if payload.RecoveryRepository == "" {
-				break
-			}
-			meta, ok := ReadProjectWorkerMeta(ProjectSessionKey(payload.ProjectID, payload.OwnerTaskID))
-			if ok && meta.RecoverySandbox {
-				break
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-
-	if !ProjectSocketExists(payload.ProjectID, payload.OwnerTaskID) {
-		log.Printf("[ProjectWorker] Notice: socket %s not yet responsive after 3s", sockPath)
+	if !waitForProjectSocket(payload, 10*time.Second, exited) {
+		log.Printf("[ProjectWorker] Notice: socket %s not yet responsive after 10s", sockPath)
 	}
 
 	return cmd, nil
+}
+
+// waitForPIDExit polls until pid no longer exists or the timeout elapses.
+func waitForPIDExit(pid int, timeout time.Duration) bool {
+	if pid <= 0 {
+		return true
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := syscall.Kill(pid, 0); err == syscall.ESRCH {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+// signalWorkerGroupGracefully terminates a detached project worker's process
+// group, giving the worker's own SIGTERM handler time to close its PTY child
+// before escalating to SIGKILL. A fixed short grace SIGKILLed the worker
+// mid-cleanup on every terminate: the PTY harness runs in its own session
+// (creack/pty setsid), outside the worker's group, so it survived as an
+// orphan reparented to init — one leaked, CPU-burning agent process per
+// stop/refresh/replace, which saturated the production host.
+func signalWorkerGroupGracefully(pid int) {
+	if pid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	_ = syscall.Kill(pid, syscall.SIGTERM)
+	if waitForPIDExit(pid, 3*time.Second) {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+}
+
+// ProjectWorkerPID returns the pid recorded for the worker serving this
+// session key (project-wide, or task-scoped when ownerTaskID is given), or 0
+// when no live record exists.
+func ProjectWorkerPID(projectID string, ownerTaskID ...string) int {
+	key := ProjectSessionKey(projectID, ownerTaskID...)
+	safeID := safeSocketNameRegex.ReplaceAllString(key, "_")
+	pidFile := filepath.Join(socketDir(), "cuan-workers", fmt.Sprintf("project_%s.pid", safeID))
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		return 0
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+
+// ProjectWorkerAlive reports whether the recorded worker process still exists.
+func ProjectWorkerAlive(projectID string, ownerTaskID ...string) bool {
+	pid := ProjectWorkerPID(projectID, ownerTaskID...)
+	if pid == 0 {
+		return false
+	}
+	return syscall.Kill(pid, 0) != syscall.ESRCH
 }
 
 // TerminateProjectWorker terminates the detached project worker process if running and removes its socket.
@@ -603,11 +703,7 @@ func TerminateProjectWorker(projectID string) error {
 					}
 				}
 				if pid, aerr := strconv.Atoi(strings.TrimSpace(string(data))); aerr == nil && pid > 0 && pid != os.Getpid() {
-					_ = syscall.Kill(-pid, syscall.SIGTERM)
-					_ = syscall.Kill(pid, syscall.SIGTERM)
-					time.Sleep(30 * time.Millisecond)
-					_ = syscall.Kill(-pid, syscall.SIGKILL)
-					_ = syscall.Kill(pid, syscall.SIGKILL)
+					signalWorkerGroupGracefully(pid)
 				}
 			}
 			_ = os.Remove(filepath.Join(statusDir, name))
@@ -660,12 +756,7 @@ func terminateScopedProjectWorker(key string) error {
 			if pid == os.Getpid() {
 				_ = syscall.Kill(pid, syscall.SIGTERM)
 			} else {
-				// Signal entire process group first (Setsid creates a process group with PGID == PID)
-				_ = syscall.Kill(-pid, syscall.SIGTERM)
-				_ = syscall.Kill(pid, syscall.SIGTERM)
-				time.Sleep(30 * time.Millisecond)
-				_ = syscall.Kill(-pid, syscall.SIGKILL)
-				_ = syscall.Kill(pid, syscall.SIGKILL)
+				signalWorkerGroupGracefully(pid)
 			}
 		}
 		_ = os.Remove(pidFile)

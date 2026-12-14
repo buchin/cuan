@@ -127,6 +127,8 @@ type Server struct {
 	terminalHandler               *terminal.Handler
 	projectTerminalMu             sync.Mutex
 	projectTerminalState          map[string]*projectTerminalBrainState
+	projectTerminalReplaceMu      sync.Mutex
+	projectTerminalLastReplace    map[string]time.Time
 	projectDeploymentRepo         cuanDB.ProjectDeploymentRepository
 	cuanCurrentPath               string
 	projectIntegrationRepo        cuanDB.ProjectIntegrationRepository
