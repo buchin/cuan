@@ -137,3 +137,56 @@ func TestNativeVerificationRepairRemainingSkipsVerifierReadOnlyAndExpired(t *tes
 		t.Fatal("expired session must never repair in place")
 	}
 }
+
+type dirtyAutoDeployAdapter struct {
+	t *testing.T
+}
+
+func (a *dirtyAutoDeployAdapter) Name() string             { return "dirty-fixture" }
+func (a *dirtyAutoDeployAdapter) Version() (string, error) { return "1", nil }
+func (a *dirtyAutoDeployAdapter) Execute(ctx context.Context, req agent.ExecutionRequest) (*agent.ExecutionResult, error) {
+	if err := os.WriteFile(filepath.Join(req.WorkingDir, "feature.txt"), []byte("uncommitted\n"), 0600); err != nil {
+		a.t.Fatal(err)
+	}
+	return &agent.ExecutionResult{Status: "SUCCEEDED", ExitCode: 0}, nil
+}
+
+func TestDirtyAutoDeployWorktreeSkipsExpensiveProjectVerification(t *testing.T) {
+	root := nativeRepairFixture(t)
+	// Replace scripts/test.sh with a verifier that leaves a marker if invoked.
+	ranMarker := filepath.Join(t.TempDir(), "verifier-ran")
+	script := "#!/bin/sh\ntouch " + ranMarker + "\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(root, "scripts", "test.sh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "scripts/test.sh"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Add marker script"}} {
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	t.Setenv("HOME", t.TempDir())
+	var completion CompleteAttemptRequest
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if req.URL.Path == "/report" {
+			w.Write([]byte(`{"summary":"Fixture work","complete_note":"Edited locally","activities":[{"attempt_id":"dirty-attempt","activity_type":"agent_report","new_status":"review"}]}`))
+			return
+		}
+		if strings.HasSuffix(req.URL.Path, "/complete") {
+			if err := json.NewDecoder(req.Body).Decode(&completion); err != nil {
+				t.Error(err)
+			}
+		}
+		w.Write([]byte(`{}`))
+	}))
+	defer api.Close()
+	r := NewRunner(&config.Config{RunnerID: "fixture", RunnerServerURL: api.URL, WorkspacesDir: filepath.Join(t.TempDir(), "workspaces")}, &dirtyAutoDeployAdapter{t: t}, api.Client())
+	r.runAttempt(context.Background(), ClaimTaskResponse{Claimed: true, OwnerID: "owner", WorkingDir: root, DefaultBranch: "dev", AutoDeploy: true, Task: &task.Task{ID: "dirty", ProjectID: "project", BranchName: "dirty-branch", Title: "Implement approved feature", Instructions: "Implement the approved source correction", ExecutionCategory: task.ExecutionCategoryCode}, Attempt: &task.TaskAttempt{ID: "dirty-attempt", TaskID: "dirty", AttemptNumber: 1}, TaskAgent: &TaskAgentCapability{API: api.URL + "/report", Token: "fixture"}})
+	if _, err := os.Stat(ranMarker); err == nil {
+		t.Fatal("dirty auto_deploy worktree must fail fast without running expensive project verification")
+	}
+	if completion.Status != task.AttemptStatusFailed || !strings.Contains(completion.ErrorMessage, "Kepatuhan auto_deploy:") {
+		t.Fatalf("expected clean auto_deploy compliance failure, got %+v", completion)
+	}
+}

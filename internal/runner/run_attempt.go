@@ -629,6 +629,21 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 					compReq.Status, compReq.ExitCode, compReq.ErrorMessage = task.AttemptStatusFailed, 1, err.Error()
 				}
 			}
+			if compReq.Status == task.AttemptStatusSucceeded && claim.AutoDeploy && lane == task.ExecutionCategoryCode && !policy.ReadOnlyRepository && r.gitClient != nil {
+				if hasCodeChanges, diffSummary, comparisonErr := r.detectRepoCodeChanges(ctx, ws, claim.DefaultBranch); comparisonErr == nil && hasCodeChanges {
+					if dirty, cleanErr := r.gitClient.WorktreeHasForeignChanges(ctx, workingDir); cleanErr == nil && dirty {
+						requiresDeploy := true
+						compReq.HasCodeChanges = &hasCodeChanges
+						compReq.RequiresDeploy = &requiresDeploy
+						if diffSummary != "" && compReq.DiffSummary == "" {
+							compReq.DiffSummary = diffSummary
+						}
+						compReq.Status = task.AttemptStatusFailed
+						compReq.ErrorMessage = "Kepatuhan auto_deploy: deployment evidence must match the committed repository state; uncommitted files are preserved for continuation"
+						r.streamLogLine(ctx, att.ID, "system", "Auto-deploy requires a clean committed checkpoint before project verification; uncommitted files are preserved for continuation.")
+					}
+				}
+			}
 			if compReq.Status == task.AttemptStatusSucceeded {
 				verificationStarted := time.Now()
 				r.streamLogLine(ctx, att.ID, "system", "Project verification started; the runner is checking the reported result.")
