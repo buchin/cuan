@@ -72,6 +72,9 @@ if [[ -d "$ROOT_DIR/.git" ]]; then
     if [[ -n "$CHANGED_FRONTEND" && -z "$CHANGED_NON_FRONTEND" ]]; then
       echo "==> Change detection: only web/ changed, skipping Go backend test suites."
       MODE="frontend"
+    elif [[ "$FAST_MODE" == "true" && -z "$CHANGED_FRONTEND" && -n "$CHANGED_NON_FRONTEND" ]] && ! printf '%s\n' "$CHANGED_FILES" | grep -qE '^(scripts/test\.sh|package\.json|package-lock\.json)$'; then
+      echo "==> Change detection: no web/ files changed, skipping frontend build & tests."
+      MODE="backend"
     fi
   fi
 fi
@@ -105,6 +108,8 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
       # them with nothing.
       if [[ ${#CHANGED_GO_PKGS[@]} -gt 0 ]]; then
         FAST_PKGS=("${CHANGED_GO_PKGS[@]}")
+      elif [[ "$SERVER_TOUCHED" == "true" ]]; then
+        FAST_PKGS=()
       fi
     fi
     if [[ ${#FAST_PKGS[@]} -gt 0 ]]; then
