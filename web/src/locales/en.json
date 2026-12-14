@@ -998,6 +998,8 @@
   "Open active terminal": "Open active terminal",
   "Active terminals": "Active terminals",
   "Project terminal": "Project terminal",
+  "Task": "Task",
+  "Recovered work": "Recovered work",
   "{count} capabilities": "{count} capabilities",
   "Connection Details": "Connection Details",
   "Connector Type": "Connector Type",

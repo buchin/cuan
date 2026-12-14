@@ -45,6 +45,7 @@ import {
 import { Badge } from '../../components/ui/badge'
 import { attemptLabel, taskRef, relativeTime, workStatusBadgeClass, taskDetailUrl, taskSessionUrl } from './task-ui'
 import { cn } from '../../lib/utils'
+import { humanBranchLabel } from '../../lib/branch-label'
 import { useLanguage } from '../../context/LanguageContext'
 
 export function TaskSessionPage({
@@ -1228,8 +1229,8 @@ export function TaskSessionPage({
                     {upstreamStatus.upstream || 'origin/main'} · {upstreamStatus.sync_status || 'in sync'}
                   </span>
                   {upstreamStatus.branch && (
-                    <span className="text-muted-foreground font-mono">
-                      ({upstreamStatus.branch})
+                    <span className="text-muted-foreground">
+                      ({humanBranchLabel(upstreamStatus.branch, t)})
                     </span>
                   )}
                 </div>
