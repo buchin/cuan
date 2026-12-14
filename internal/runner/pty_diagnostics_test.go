@@ -94,6 +94,8 @@ func TestPTYDiagnosticsFiltersAGYFooterChrome(t *testing.T) {
 		"Accept-edits mode: file edits auto-approved (shift+tab to cycle)\r\n",
 		"└ Tip: Use /settings to configure your environment.\r\n",
 		"esc to cancel       accept-edits · Gemini 4 Hydrogen · high · 1 task(s) · /tasks\r\n",
+		"esc to cancelaccept-edits · Gemini 4 Hydrogen · high\r\n",
+		"Start your message with ! to run a shell command.\r\n",
 		"└ Tip: Press Shift+Tab to cycle modes.\r\n",
 	}
 	for _, frame := range chrome {
