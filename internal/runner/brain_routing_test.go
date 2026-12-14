@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -278,5 +279,20 @@ func TestCodexTaskApprovedMCPToolsIncludesReadOnlyInspectAndGatesPush(t *testing
 	rw := codexTaskApprovedMCPTools(executionpolicy.PublicationPolicy{})
 	if !contains(rw, "push_current_task") {
 		t.Fatal("writable policy should pre-approve push_current_task")
+	}
+}
+
+func TestCodexTaskSandboxArgsUnlockGitForWritableTasksAndKeepReadOnlyProtected(t *testing.T) {
+	base := []string{"--no-alt-screen", "--sandbox", "workspace-write", "--ask-for-approval", "never"}
+	rw := strings.Join(codexTaskSandboxArgs(base, false), " ")
+	if !strings.Contains(rw, "--sandbox danger-full-access") {
+		t.Fatalf("writable developer task must not lock .git read-only under workspace-write, got %q", rw)
+	}
+	if strings.Contains(rw, "workspace-write") {
+		t.Fatalf("writable developer task still kept workspace-write: %q", rw)
+	}
+	ro := strings.Join(codexTaskSandboxArgs(base, true), " ")
+	if !strings.Contains(ro, "--sandbox workspace-write") || !strings.Contains(ro, "sandbox_workspace_write.network_access=true") {
+		t.Fatalf("read-only verification task must retain workspace-write + loopback network, got %q", ro)
 	}
 }

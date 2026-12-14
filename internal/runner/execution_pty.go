@@ -386,6 +386,41 @@ func classifyRouteLaunchSetupError(err error) (setupErr bool, accountWide bool) 
 	return false, false
 }
 
+// codexTaskSandboxArgs scopes Codex's sandbox to the task's repository policy.
+// Writable developer tasks run in isolated Cuan task clones and must be able
+// to write .git/index.lock for normal `git add`/`git commit` (which
+// workspace-write blocks read-only, causing Kepatuhan auto_deploy rejections);
+// read-only verification tasks keep workspace-write (protecting .git) with
+// loopback network enabled for UI fixtures and sub-processes.
+func codexTaskSandboxArgs(args []string, readOnlyRepo bool) []string {
+	out := make([]string, 0, len(args)+4)
+	sawSandbox := false
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--sandbox" && i+1 < len(args) {
+			mode := args[i+1]
+			if !readOnlyRepo && mode == "workspace-write" {
+				mode = "danger-full-access"
+			}
+			out = append(out, "--sandbox", mode)
+			sawSandbox = true
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	if !sawSandbox {
+		if readOnlyRepo {
+			out = append(out, "--sandbox", "workspace-write")
+		} else {
+			out = append(out, "--sandbox", "danger-full-access")
+		}
+	}
+	if readOnlyRepo {
+		out = append(out, "-c", "sandbox_workspace_write.network_access=true")
+	}
+	return out
+}
+
 // codexTaskApprovedMCPTools returns the bound task tools and read-only
 // cuan-inspect tools pre-approved for Codex task sessions running with
 // --ask-for-approval=never. Mutation tools remain excluded unless explicitly
@@ -528,8 +563,8 @@ func (r *Runner) executeHarnessInPTY(
 	}
 	delegatedEnv := project.ParseEnvironment(claim.Environment)
 	if harness.Codex {
+		ptyArgs = codexTaskSandboxArgs(ptyArgs, claim.PublicationLimits.ReadOnlyRepository)
 		ptyArgs = append(ptyArgs, agent.CodexWorkspaceTrustArgs(workingDir)...)
-		ptyArgs = append(ptyArgs, "-c", "sandbox_workspace_write.network_access=true")
 		codexHome, closeCodex, err := agent.OpenCodexRunHome(env["HOME"])
 		if err != nil {
 			return nil, fmt.Errorf("open task Codex profile: %w", err)
