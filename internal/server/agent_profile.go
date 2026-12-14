@@ -20,21 +20,25 @@ func (s *Server) agentProfileHome(ctx context.Context, a *db.Agent) (string, err
 		return "", nil
 	}
 	harness := db.NormalizeHarness(a.Harness, a.Provider)
-	if harness != "agy" && harness != "antigravity" && harness != "commandcode" {
-		return "", errors.New("Agent type does not match its connection")
-	}
 	conn, err := s.agentRepo.GetConnectionByID(ctx, a.ConnectionID)
 	if err != nil {
 		return "", errors.New("Agent connection not found. Reconnect this agent")
 	}
-	if conn.Provider != "agy" && conn.Provider != "antigravity" && conn.Provider != "commandcode" {
+	// The binding must agree on one harness after alias normalization
+	// (anthropic->claude, openai->codex, google->agy). This used to be a
+	// hard whitelist of agy/antigravity/commandcode from when only those
+	// brains minted conn_profile_ connections; connect now binds every CLI
+	// harness (claude, codex, grok, opencode, ...) the same way, so the
+	// whitelist rejected every such persona at execution time even though
+	// its account, connection and credentials were perfectly consistent.
+	if db.NormalizeHarness(conn.Provider, "") != harness {
 		return "", errors.New("Connection type does not match the agent")
 	}
 	profile, err := agent.ProviderAccountForConnection(conn.UserID, a.ID, conn.ID)
 	if err != nil || !profile.CredentialsPresent {
 		return "", errors.New("The agent needs to sign in again")
 	}
-	if profile.Provider != "agy" && profile.Provider != "antigravity" && profile.Provider != "commandcode" {
+	if db.NormalizeHarness(profile.Provider, "") != harness {
 		return "", errors.New("Profile type does not match the agent")
 	}
 	return agent.ProviderAccountHome(conn.UserID, profile.ID)

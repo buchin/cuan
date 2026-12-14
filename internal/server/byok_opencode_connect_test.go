@@ -278,3 +278,53 @@ func TestOpenCodeBYOKConnectMintsUniquePersonasAgainstSQLFallbackRepo(t *testing
 		t.Fatalf("minted persona row missing: %v", err)
 	}
 }
+
+// A minted OpenCode persona must be executable, not just storable:
+// agentProfileHome is the gate every inbox turn, terminal launch and task
+// run passes through, and it used to whitelist only agy/commandcode
+// profile bindings, so opencode (and every other CLI harness) personas
+// could connect but never run.
+func TestOpenCodeBYOKPersonaResolvesProfileHome(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, repo, token := setupCommandCodeTestServer(t)
+	srv.SetAgentRepository(sqlFallbackAgentRepo{AgentRepository: repo})
+
+	body, _ := json.Marshal(map[string]any{
+		"name": "OpenCode", "handle": "@opencode", "provider": "opencode",
+		"auth_type": "byok", "custom_api_key": "fixture-openrouter-key",
+		"base_url": "https://openrouter.ai/api/v1", "custom_model": "openrouter/free",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/connect-cli", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("connect failed: %d %s", w.Code, w.Body.String())
+	}
+
+	owner, err := srv.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persona, err := repo.GetAgentByRowID(context.Background(), "agent_opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := srv.agentProfileHome(context.Background(), persona)
+	if err != nil {
+		t.Fatalf("opencode persona rejected at profile-home gate: %v", err)
+	}
+	expected, err := agent.ProviderAccountHome(owner.ID, "byok_opencode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home != expected {
+		t.Fatalf("profile home = %q, want account home %q", home, expected)
+	}
+
+	persona.Harness = "codex"
+	if _, err := srv.agentProfileHome(context.Background(), persona); err == nil {
+		t.Fatal("mismatched harness accepted at profile-home gate")
+	}
+}
