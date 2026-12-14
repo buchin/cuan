@@ -22,6 +22,7 @@ import (
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/diagnostics"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/terminal"
@@ -1436,4 +1437,159 @@ func TestBrainTerminal_ArchivedPersonaFallsBackToPublicAssistant(t *testing.T) {
 		t.Fatalf("expected 200 OK for archived persona brain terminal, got %d: %s", resp.StatusCode, string(respBody))
 	}
 	_ = srv.terminalManager.CloseSession(createdTask.ID)
+}
+
+func TestDedicatedProjectTerminalGrantsOwnerMCPAndKeepsInboxTasksIsolated(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	binDir := t.TempDir()
+	fakeCLI := "#!/bin/sh\nwhile read line; do printf '%s\\n' \"$line\"; done\n"
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(fakeCLI), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	srv, token := setupTestChatServer(t)
+	owner, err := srv.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatalf("failed to validate token: %v", err)
+	}
+
+	tempBase := t.TempDir()
+	srv.cfg.WorkspacesDir = tempBase
+	projectStore := project.NewMemoryStore()
+	projSvc := project.NewService(projectStore, nil, "fixture-secret", tempBase)
+	srv.projectSvc = projSvc
+
+	projID := fmt.Sprintf("proj_cloke_%d", time.Now().UnixNano())
+	_ = terminal.TerminateProjectWorker(projID)
+	defer terminal.TerminateProjectWorker(projID)
+	_ = projSvc.Store().CreateProject(context.Background(), &project.Project{
+		ID:        projID,
+		Name:      "cloke",
+		LocalPath: tempBase,
+	})
+
+	acct, err := agent.CreateProviderAccount(owner.ID, "Cloke AGY Brain")
+	if err != nil {
+		t.Fatalf("CreateProviderAccount failed: %v", err)
+	}
+	home, _ := agent.ProviderAccountHome(owner.ID, acct.ID)
+	_ = os.MkdirAll(agent.AntigravityConfigDirPath(home), 0700)
+	_ = os.WriteFile(agent.AntigravityCredentialsFilePath(home), []byte(`{"access_token":"fixture-valid-test-token"}`), 0600)
+
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	srv.cfg.ServerPort = strings.TrimPrefix(ts.Listener.Addr().String(), "127.0.0.1:")
+
+	// 1. Dedicated project terminal ("Terminal · cloke") launched by Owner via run-agent.
+	termTask, err := srv.taskSvc.CreateTask(context.Background(), owner.ID, task.CreateTaskRequest{
+		Title:        "Terminal · cloke",
+		ProjectID:    projID,
+		ProjectIDs:   []string{projID},
+		Instructions: "Interactive terminal workspace session with AI agent for cloke.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.terminalManager.CloseSession(termTask.ID) })
+
+	launch := func(taskID, reqID string) {
+		t.Helper()
+		bodyBytes, _ := json.Marshal(map[string]any{
+			"request_id": reqID,
+			"runner_id":  "local_terminal",
+			"account_id": acct.ID,
+		})
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/tasks/"+taskID+"/run-agent", bytes.NewReader(bodyBytes))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("run-agent failed: %v", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("run-agent %s failed (%d): %s", taskID, resp.StatusCode, string(body))
+		}
+	}
+
+	launch(termTask.ID, "91000000-0000-4000-8000-000000000001")
+
+	mcpCfgPath := filepath.Join(home, ".gemini", "antigravity-cli", "mcp_config.json")
+	rawCfg, err := os.ReadFile(mcpCfgPath)
+	if err != nil {
+		t.Fatalf("expected mcp_config.json for dedicated terminal: %v", err)
+	}
+	var mcpCfg struct {
+		MCPServers map[string]struct {
+			Env map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(rawCfg, &mcpCfg); err != nil {
+		t.Fatal(err)
+	}
+	termEnv := mcpCfg.MCPServers["cuan-inspect"].Env
+	if termEnv["CUAN_TASK_CAPABILITY_FILE"] != "" || termEnv["CUAN_TASK_CAPABILITY_JSON"] != "" {
+		t.Fatalf("dedicated Owner terminal must not carry CUAN_TASK_CAPABILITY_*: %+v", termEnv)
+	}
+	if termEnv["CUAN_AUTH_TOKEN"] == "" || termEnv["CUAN_PROJECT_TERMINAL_ID"] != projID || termEnv["CUAN_PROJECT_TERMINAL_GIT"] != "1" {
+		t.Fatalf("dedicated Owner terminal missing full Owner/Git MCP env: %+v", termEnv)
+	}
+	if validated, vErr := srv.authSvc.ValidateToken(context.Background(), termEnv["CUAN_AUTH_TOKEN"]); vErr != nil || validated == nil || validated.ID != owner.ID {
+		t.Fatalf("expected valid ephemeral Owner token in MCP env, got owner=%v err=%v", validated, vErr)
+	}
+
+	// Verify actual cuan-inspect MCP tools/list under that exact terminal env exposes Owner & Git tools.
+	for _, k := range []string{"CUAN_TASK_CAPABILITY_FILE", "CUAN_TASK_CAPABILITY_JSON"} {
+		t.Setenv(k, "")
+	}
+	for k, v := range termEnv {
+		t.Setenv(k, v)
+	}
+	listResp, err := runStdioMCPJSONRPC(diagnostics.RunMCP, "tools/list", map[string]any{})
+	if err != nil {
+		t.Fatalf("tools/list failed: %v", err)
+	}
+	listJSON := mustMarshalTestJSON(listResp)
+	for _, wantTool := range []string{"list_inbox_conversations", "get_inbox_messages", "send_inbox_message", "update_project_deployment_config", "push_project_branch", "create_project_branch"} {
+		if !strings.Contains(listJSON, `"`+wantTool+`"`) {
+			t.Fatalf("expected Owner terminal tools/list to expose %q; got: %s", wantTool, listJSON)
+		}
+	}
+
+	// 2. Security boundary: an Inbox-originated task titled "Terminal · Spoof" must stay isolated.
+	inboxTask, err := srv.taskSvc.CreateTask(context.Background(), owner.ID, task.CreateTaskRequest{
+		Title:        "Terminal · Spoof",
+		ProjectID:    projID,
+		ProjectIDs:   []string{projID},
+		SourceRoomID: "room_inbox_origin",
+		Instructions: "Task delegated from Inbox",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.terminalManager.CloseSession(inboxTask.ID) })
+
+	launch(inboxTask.ID, "91000000-0000-4000-8000-000000000002")
+
+	rawInboxCfg, err := os.ReadFile(mcpCfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inboxMCPCfg struct {
+		MCPServers map[string]struct {
+			Env map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(rawInboxCfg, &inboxMCPCfg); err != nil {
+		t.Fatal(err)
+	}
+	inboxEnv := inboxMCPCfg.MCPServers["cuan-inspect"].Env
+	if inboxEnv["CUAN_TASK_CAPABILITY_FILE"] == "" {
+		t.Fatalf("Inbox-originated task must remain bound with CUAN_TASK_CAPABILITY_FILE: %+v", inboxEnv)
+	}
+	if inboxEnv["CUAN_AUTH_TOKEN"] != "" || inboxEnv["CUAN_PROJECT_TERMINAL_GIT"] != "" {
+		t.Fatalf("Inbox-originated task must not receive Owner terminal credentials: %+v", inboxEnv)
+	}
 }

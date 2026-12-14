@@ -994,11 +994,11 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 			} else if mcpEnv := s.projectTerminalMCPEnv(r.Context(), ownerID, home, brain, requestedAgentParam); len(mcpEnv) > 0 {
 				env = append(env, mcpEnv...)
 			}
-			if ownerID != "" && db.NormalizeHarness(brain.Provider, "") == agent.HarnessCodex {
+			if !recovery && ownerID != "" {
 				if gitEnv, identityErr := s.taskCommitEnvironment(r.Context(), ownerID); identityErr == nil {
 					env = append(env, gitEnv...)
 					env = upsertEnvVar(env, "CUAN_PROJECT_TERMINAL_GIT", "1")
-				} else {
+				} else if brain != nil && db.NormalizeHarness(brain.Provider, "") == agent.HarnessCodex {
 					// Never downgrade silently: the session would persist
 					// without Git publishing and no surface would say why.
 					// The stale-launch check on attach repairs it once the
@@ -2053,16 +2053,19 @@ type runTaskAgentPayload struct {
 	RecoverySourceAttemptID string `json:"-"`
 	// OwnerAuthorized is set only by orchestration that verified a later user
 	// turn authorized this continuation.
-	OwnerAuthorized bool   `json:"-"`
-	RequestID       string `json:"request_id"`
-	Revision        string `json:"revision"`
-	AgentID         string `json:"agent_id"`
-	AccountID       string `json:"account_id,omitempty"`
-	Prompt          string `json:"prompt"`
-	Binary          string `json:"binary"`
-	RunnerID        string `json:"runner_id,omitempty"`
-	Cols            uint16 `json:"cols"`
-	Rows            uint16 `json:"rows"`
+	OwnerAuthorized bool `json:"-"`
+	// ownerInteractive is set only by handleRunTaskAgent for direct Owner HTTP
+	// launches, never by JSON input or background queue/Inbox dispatchers.
+	ownerInteractive bool   `json:"-"`
+	RequestID        string `json:"request_id"`
+	Revision         string `json:"revision"`
+	AgentID          string `json:"agent_id"`
+	AccountID        string `json:"account_id,omitempty"`
+	Prompt           string `json:"prompt"`
+	Binary           string `json:"binary"`
+	RunnerID         string `json:"runner_id,omitempty"`
+	Cols             uint16 `json:"cols"`
+	Rows             uint16 `json:"rows"`
 }
 
 // handleRunTaskAgent spawns an autonomous or interactive agent process bound to the task PTY.
@@ -2099,6 +2102,7 @@ func (s *Server) handleRunTaskAgent(w http.ResponseWriter, r *http.Request) {
 	if ownerID == "" {
 		return
 	}
+	payload.ownerInteractive = true
 	s.runTaskAgent(w, r, taskID, payload, ownerID)
 }
 
@@ -2893,6 +2897,7 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		return
 	}
 
+	isOwnerInteractiveTerminal := isDedicatedTerminalTask && payload.ownerInteractive && sourceRoom == ""
 	var reportEnv []string
 	reportToken := ""
 	reportCleanup := func() {}
@@ -2915,12 +2920,14 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 		}
 		sessionContext += "\n## Workspace\n" + workDir + "\n"
 		var extra string
-		reportEnv, extra, reportToken, reportCleanup, err = s.issueTaskAgent(context.WithValue(r.Context(), taskAgentWorkspaceKey{}, workDir), taskID, attempt.ID, agentID, sessionContext)
-		if err != nil {
-			_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Task reporting tools could not be prepared. Execution did not start."})
-			_ = s.taskSvc.ReconcileLocalTask(context.Background(), taskID, attempt.ID)
-			respondJSONError(w, 503, "Task reporting tools unavailable. The process has not started.")
-			return
+		if !isOwnerInteractiveTerminal {
+			reportEnv, extra, reportToken, reportCleanup, err = s.issueTaskAgent(context.WithValue(r.Context(), taskAgentWorkspaceKey{}, workDir), taskID, attempt.ID, agentID, sessionContext)
+			if err != nil {
+				_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Task reporting tools could not be prepared. Execution did not start."})
+				_ = s.taskSvc.ReconcileLocalTask(context.Background(), taskID, attempt.ID)
+				respondJSONError(w, 503, "Task reporting tools unavailable. The process has not started.")
+				return
+			}
 		}
 		reportEnv = append(reportEnv, gitEnv...)
 		if commandCodeKey != "" {
@@ -3171,22 +3178,22 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				}
 			}
 		}
-		if isDedicatedTerminalTask && expectedBinary == agent.HarnessCodex && projID != "" {
-			// A dedicated "Terminal ·" task is the Owner's interactive
-			// session. Arm the same project-terminal Git capability the
-			// attach-spawned path grants (ephemeral Owner MCP token,
-			// project scope, Git identity already required above) so the
-			// launch carries the Codex approval block and attach accepts
-			// the session instead of terminating it as stale on arrival.
-			// Applied after project settings so they cannot downgrade it.
+		if isOwnerInteractiveTerminal {
+			// A dedicated "Terminal ·" task is the Owner's interactive last-resort
+			// session. Grant the same ephemeral Owner MCP access and project-terminal
+			// capabilities as the WebSocket attach path across every harness—without
+			// CUAN_TASK_CAPABILITY_FILE, which would lock out Owner Inbox/tools.
 			var dedicatedBrain *agent.ProviderAccount
 			if selectedAccountID != "" {
 				dedicatedBrain, _ = agent.GetProviderAccount(ownerID, selectedAccountID)
 			}
 			runCfg.Env = append(runCfg.Env, s.projectTerminalMCPEnv(r.Context(), ownerID, profileHome, dedicatedBrain, agentID)...)
-			runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_GIT", "1")
-			runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_ID", projID)
-			runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_SCOPE", "")
+			if projID != "" {
+				runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_GIT", "1")
+				runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_ID", projID)
+				runCfg.Env = upsertEnvVar(runCfg.Env, "CUAN_PROJECT_TERMINAL_SCOPE", "")
+				runCfg.Env = append(runCfg.Env, s.projectTerminalGitEnv(r, projID, ownerID)...)
+			}
 		}
 		if attempt != nil && routeNote != "" {
 			if err := s.taskSvc.Store().CreateActivity(r.Context(), &task.TaskActivity{ID: "provider-route:" + attempt.ID, TaskID: taskID, AttemptID: &attempt.ID, ActivityType: "provider_route", Author: "runner", Message: routeNote, CreatedAt: time.Now().UTC()}); err != nil {

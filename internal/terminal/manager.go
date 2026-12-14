@@ -772,6 +772,13 @@ func (m *Manager) GetOrCreateProjectSession(ctx context.Context, projectID, work
 	}
 
 	sessionID := generateSessionID()
+	delegated := codexProjectTerminalEnv(updatedEnv)
+	if mcpEnv := extractCuanMCPEnv(updatedEnv); mcpEnv["CUAN_AUTH_TOKEN"] != "" {
+		if delegated == nil {
+			delegated = make(map[string]string)
+		}
+		delegated["CUAN_AUTH_TOKEN"] = mcpEnv["CUAN_AUTH_TOKEN"]
+	}
 	ptyCfg := PTYConfig{
 		TaskID:       key,
 		WorkDir:      workDir,
@@ -780,7 +787,7 @@ func (m *Manager) GetOrCreateProjectSession(ctx context.Context, projectID, work
 		InitialCols:  cols,
 		InitialRows:  rows,
 		Env:          updatedEnv,
-		DelegatedEnv: codexProjectTerminalEnv(updatedEnv),
+		DelegatedEnv: delegated,
 	}
 
 	// Persistent project terminals outlive any single HTTP/WebSocket connection.
@@ -1248,7 +1255,7 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 		}
 	}
 	mcpEnv := extractCuanMCPEnv(cfg.Env)
-	if taskHomeDir != "" && commandLabel != "agy" {
+	if taskHomeDir != "" && commandLabel != "agy" && !(commandLabel == "codex" && cfg.IsDedicatedTerminal) {
 		_ = agent.EnsureHarnessMCPConfig(commandLabel, taskHomeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, mcpEnv)
 	}
 	var executable string
@@ -1284,13 +1291,21 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 		ptyArgs = append(ptyArgs, agent.CodexReasoningArgs(cfg.ReasoningEffort)...)
 		ptyArgs = append(ptyArgs, agent.CodexWorkspaceTrustArgs(workDir)...)
 		// Explicitly launched dedicated terminals are Owner interactive
-		// sessions like project terminals: when the handler armed the
-		// project-terminal Git capability in the env, carry the same
+		// sessions like project terminals: carry cuan-inspect MCP env keys via
+		// argv (never persisting CUAN_AUTH_TOKEN to config.toml) and, when the
+		// handler armed the project-terminal Git capability, carry the same
 		// approval block so the session is attached as-is instead of being
 		// terminated on first attach as a stale launch. Scoped task
 		// executions (no dedicated flag / no capability env) are unchanged.
-		if mcpEnv := extractCuanMCPEnv(cfg.Env); cfg.IsDedicatedTerminal && mcpEnv["CUAN_PROJECT_TERMINAL_GIT"] == "1" && mcpEnv["CUAN_AUTH_TOKEN"] != "" {
-			ptyArgs = append(ptyArgs, projectTerminalCodexApprovalArgs(workDir)...)
+		if cfg.IsDedicatedTerminal && len(mcpEnv) > 0 {
+			keys := make([]string, 0, len(mcpEnv))
+			for key := range mcpEnv {
+				keys = append(keys, key)
+			}
+			ptyArgs = append(ptyArgs, agent.CodexMCPArgs(agent.ResolveCuanMCPBinary(), []string{"mcp"}, keys)...)
+			if mcpEnv["CUAN_PROJECT_TERMINAL_GIT"] == "1" && mcpEnv["CUAN_AUTH_TOKEN"] != "" {
+				ptyArgs = append(ptyArgs, projectTerminalCodexApprovalArgs(workDir)...)
+			}
 		}
 	case "opencode":
 		// OpenCode v2 runs one message with `opencode run <message>` from the
@@ -1485,13 +1500,22 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 		}
 		cfg.Env = append(cfg.Env, "HOME="+cfg.CodexProfile, "CODEX_HOME="+codexHome, "OPENAI_API_KEY=", "CODEX_API_KEY=", "CUSTOM_API_KEY=")
 	}
+	delegatedEnv := make(map[string]string, len(cfg.DelegatedEnv))
+	for k, v := range cfg.DelegatedEnv {
+		delegatedEnv[k] = v
+	}
+	if cfg.IsDedicatedTerminal {
+		if token := mcpEnv["CUAN_AUTH_TOKEN"]; token != "" {
+			delegatedEnv["CUAN_AUTH_TOKEN"] = token
+		}
+	}
 	ptyCfg := PTYConfig{
 		TaskID:       taskID,
 		WorkDir:      workDir,
 		Shell:        supervisor,
 		Args:         supervisedArgs,
 		Env:          ensureResourceGuardrailEnv(cfg.Env),
-		DelegatedEnv: cfg.DelegatedEnv,
+		DelegatedEnv: delegatedEnv,
 		InitialCols:  cols,
 		InitialRows:  rows,
 	}

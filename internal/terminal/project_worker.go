@@ -267,6 +267,15 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 		rows = 24
 	}
 
+	delegated := codexProjectTerminalEnv(env)
+	if payload.RecoveryRepository == "" {
+		if mcpEnv := extractCuanMCPEnv(env); mcpEnv["CUAN_AUTH_TOKEN"] != "" {
+			if delegated == nil {
+				delegated = make(map[string]string)
+			}
+			delegated["CUAN_AUTH_TOKEN"] = mcpEnv["CUAN_AUTH_TOKEN"]
+		}
+	}
 	ptyCfg := PTYConfig{
 		TaskID:       sessionKey,
 		WorkDir:      payload.WorkDir,
@@ -275,7 +284,7 @@ func RunProjectWorker(ctx context.Context, payload ProjectWorkerPayload) error {
 		InitialCols:  cols,
 		InitialRows:  rows,
 		Env:          env,
-		DelegatedEnv: codexProjectTerminalEnv(env),
+		DelegatedEnv: delegated,
 	}
 
 	spawnCtx := context.Background()
