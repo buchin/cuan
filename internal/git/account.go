@@ -1,13 +1,42 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 )
+
+var (
+	ErrRepoInvalid    = errors.New("enter a valid GitHub repository name")
+	ErrRepoPermission = errors.New("the saved GitHub connection cannot create repositories; reconnect GitHub with repo scope")
+	ErrRepoConflict   = errors.New("a GitHub repository with this name already exists or could not be created")
+)
+
+var validGitHubRepoName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+
+type CreateRepositoryRequest struct {
+	Name        string
+	Description string
+	Private     bool
+	AutoInit    bool
+	Token       string
+}
+
+type CreatedRepository struct {
+	ID            int64  `json:"id,omitempty"`
+	Name          string `json:"name"`
+	FullName      string `json:"full_name"`
+	HTMLURL       string `json:"html_url"`
+	CloneURL      string `json:"clone_url"`
+	DefaultBranch string `json:"default_branch"`
+	Private       bool   `json:"private"`
+}
 
 // Account identifies the authenticated GitHub user without exposing credentials.
 type Account struct {
@@ -25,24 +54,43 @@ type AccountRepository struct {
 	} `json:"permissions"`
 }
 
-func (c *Client) accountRequest(ctx context.Context, path, token string, target any) error {
+func (c *Client) doGitHubAPI(ctx context.Context, method, path, token string, payload any) (*http.Response, error) {
 	if strings.TrimSpace(token) == "" {
-		return ErrAccessDenied
+		return nil, ErrAccessDenied
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiBaseURL+path, nil)
+	var body io.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.apiBaseURL+path, body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	req.Header.Set("User-Agent", "Cuan")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	// Credentials must never follow redirects to a different endpoint.
 	client := *c.httpClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("GitHub is unavailable. Try again.")
+		return nil, fmt.Errorf("GitHub is unavailable. Try again.")
+	}
+	return response, nil
+}
+
+func (c *Client) accountRequest(ctx context.Context, path, token string, target any) error {
+	response, err := c.doGitHubAPI(ctx, http.MethodGet, path, token, nil)
+	if err != nil {
+		return err
 	}
 	defer response.Body.Close()
 	if response.StatusCode == 401 || response.StatusCode == 403 {
@@ -55,6 +103,44 @@ func (c *Client) accountRequest(ctx context.Context, path, token string, target 
 		return fmt.Errorf("GitHub returned an unreadable response. Try again.")
 	}
 	return nil
+}
+
+// CreateRepository creates a repository under the authenticated GitHub user's
+// account using the stored connection token without exposing credentials.
+func (c *Client) CreateRepository(ctx context.Context, req CreateRepositoryRequest) (*CreatedRepository, error) {
+	name := strings.TrimSpace(req.Name)
+	if name == "." || name == ".." || !validGitHubRepoName.MatchString(name) {
+		return nil, ErrRepoInvalid
+	}
+	payload := map[string]any{
+		"name":      name,
+		"private":   req.Private,
+		"auto_init": req.AutoInit,
+	}
+	if desc := strings.TrimSpace(req.Description); desc != "" {
+		payload["description"] = desc
+	}
+	response, err := c.doGitHubAPI(ctx, http.MethodPost, "/user/repos", req.Token, payload)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusCreated, http.StatusOK:
+		var created CreatedRepository
+		if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&created) != nil || created.FullName == "" || created.HTMLURL == "" {
+			return nil, fmt.Errorf("GitHub created the repository but its response was unreadable.")
+		}
+		return &created, nil
+	case http.StatusUnauthorized:
+		return nil, ErrAccessDenied
+	case http.StatusForbidden:
+		return nil, ErrRepoPermission
+	case http.StatusUnprocessableEntity:
+		return nil, ErrRepoConflict
+	default:
+		return nil, fmt.Errorf("GitHub could not create the repository (HTTP %d). Try again.", response.StatusCode)
+	}
 }
 func (c *Client) Account(ctx context.Context, token string) (Account, error) {
 	var account Account

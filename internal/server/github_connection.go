@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"github.com/buchin/cuan/internal/git"
 	"net/http"
 	"os"
@@ -132,6 +133,69 @@ func (s *Server) listSavedGitHubRepositories(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	respondJSON(w, 200, map[string]any{"repositories": repos, "page": page, "has_more": len(repos) == 50})
+}
+
+func (s *Server) handleGitHubRepositoryCreate(w http.ResponseWriter, r *http.Request) {
+	owner := s.accountOwner(w, r)
+	if owner == "" {
+		return
+	}
+	s.createSavedGitHubRepository(w, r, owner)
+}
+
+func (s *Server) createSavedGitHubRepository(w http.ResponseWriter, r *http.Request, owner string) {
+	w.Header().Set("Cache-Control", "no-store")
+	var request struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Private     *bool  `json:"private"`
+		AutoInit    bool   `json:"auto_init"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil {
+		respondJSONError(w, 400, "Enter a valid GitHub repository name.")
+		return
+	}
+	isPrivate := true
+	if request.Private != nil {
+		isPrivate = *request.Private
+	}
+	path, err := githubConnectionPath(owner)
+	if err != nil {
+		respondJSONError(w, 503, "GitHub connection storage is unavailable.")
+		return
+	}
+	githubConnectionMu.Lock()
+	_, token, err := git.LoadConnection(path, s.cfg.AuthSecret)
+	githubConnectionMu.Unlock()
+	if err != nil {
+		respondJSONError(w, 409, "Connect GitHub in Settings first.")
+		return
+	}
+	client := git.NewClient()
+	client.SetAPIBaseURL(githubAPIBase)
+	repo, err := client.CreateRepository(r.Context(), git.CreateRepositoryRequest{
+		Name:        request.Name,
+		Description: request.Description,
+		Private:     isPrivate,
+		AutoInit:    request.AutoInit,
+		Token:       token,
+	})
+	if err != nil {
+		status := http.StatusBadGateway
+		switch {
+		case errors.Is(err, git.ErrRepoInvalid):
+			status = http.StatusBadRequest
+		case errors.Is(err, git.ErrAccessDenied), errors.Is(err, git.ErrRepoPermission):
+			status = http.StatusForbidden
+		case errors.Is(err, git.ErrRepoConflict):
+			status = http.StatusConflict
+		}
+		respondJSONError(w, status, err.Error())
+		return
+	}
+	respondJSON(w, 201, map[string]any{"repository": repo})
 }
 
 func (s *Server) configureSharedGitHubAccess() {

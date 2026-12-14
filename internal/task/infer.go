@@ -241,6 +241,7 @@ func IsAccountOperation(title, instructions string) bool {
 
 var accountSupportIdentity = regexp.MustCompile(`(?i)\b(akun|account|customer|member|pelanggan|pengguna)\b`)
 var accountSupportAuthentication = regexp.MustCompile(`(?i)\b(login|log in|sign in|authentication|autentikasi)\b`)
+var repoChangeForOperation = regexp.MustCompile(`(?i)\b(?:buat|create|init|inisialisasi|push|connect|konek|sambung|hubungkan)\b[^\n.]{0,40}\b(?:repo|repositori|repository|github|branch|origin)\b|\b(?:gh\s+repo|git\s+push|git\s+init|repo_url)\b`)
 
 // Operational login diagnosis shares account-outcome verification, never the
 // source-publication pipeline. Require the saved ops lane so historical code
@@ -265,9 +266,12 @@ func SupportsAccountOutcomeInspection(t *Task) bool {
 	if t == nil {
 		return false
 	}
+	if executionpolicy.HasExplicitPushGrant(t.Instructions) {
+		return false
+	}
 	if IsAccountOperation(t.Title, t.Instructions) {
 		return true
 	}
 	scope := operationProhibition.ReplaceAllString(t.Title+"\n"+project.TaskScopeInstructions(t.Instructions), " ")
-	return accountSupportIdentity.MatchString(scope) && accountSupportAuthentication.MatchString(scope) && !sourceChangeForOperation.MatchString(scope) && !IsSchemaMigrationPrompt(t.Title, scope)
+	return accountSupportIdentity.MatchString(scope) && accountSupportAuthentication.MatchString(scope) && !sourceChangeForOperation.MatchString(scope) && !repoChangeForOperation.MatchString(scope) && !IsSchemaMigrationPrompt(t.Title, scope)
 }

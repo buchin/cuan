@@ -119,3 +119,44 @@ func (c *CuanClient) CreateGitHubIssue(ctx context.Context, ownerName, repoName,
 	}
 	return result, nil
 }
+
+// CreateGitHubRepository creates a repository under the owner's saved Cuan
+// GitHub connection without exposing credentials or accepting a raw token.
+func (c *CuanClient) CreateGitHubRepository(ctx context.Context, name, description string, private, autoInit bool) (map[string]any, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	if !c.IsConfigured() {
+		return nil, fmt.Errorf("configure Cuan API URL and auth token first")
+	}
+	payload := map[string]any{
+		"name":        strings.TrimSpace(name),
+		"description": strings.TrimSpace(description),
+		"private":     private,
+		"auto_init":   autoInit,
+	}
+	response, err := c.doRequest(ctx, http.MethodPost, "/api/v1/integrations/github/repositories", payload)
+	if err != nil {
+		return nil, fmt.Errorf("GitHub repository request failed: %w", err)
+	}
+	defer response.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		message := strings.TrimSpace(string(raw))
+		var wire struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &wire) == nil && wire.Error != "" {
+			message = wire.Error
+		}
+		if message == "" {
+			message = fmt.Sprintf("GitHub repository creation failed (HTTP %d)", response.StatusCode)
+		}
+		return nil, fmt.Errorf("%s", message)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("invalid GitHub repository response")
+	}
+	return result, nil
+}

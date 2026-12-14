@@ -64,7 +64,7 @@ func RunInboxChatMCP(path string, in io.Reader, out, errOut io.Writer) int {
 
 	// Pin client to this turn's scoped token and disable ambient DB/env fallback.
 	DisablePlatformDB()
-	for _, key := range []string{"CUAN_AUTH_TOKEN", "CUAN_API_TOKEN", "CUAN_API_URL", "DATABASE_URL"} {
+	for _, key := range []string{"CUAN_AUTH_TOKEN", "CUAN_API_TOKEN", "CUAN_API_URL", "DATABASE_URL", "CUAN_PROJECT_TERMINAL_ID", "CUAN_PROJECT_TERMINAL_GIT", "CUAN_PROJECT_TERMINAL_SCOPE"} {
 		_ = os.Unsetenv(key)
 	}
 	SetCuanClientConfig(session.APIURL, session.AuthToken)

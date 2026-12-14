@@ -661,7 +661,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		if len(detail.Attempts) >= 2 {
 			prev := detail.Attempts[len(detail.Attempts)-2]
 			curr := detail.LatestAttempt
-			if prev != nil && curr != nil && curr.Status == task.AttemptStatusFailed && prev.Status == task.AttemptStatusFailed {
+			if prev != nil && curr != nil && (curr.Status == task.AttemptStatusFailed || curr.Status == task.AttemptStatusInterrupted) && prev.Status == curr.Status {
 				prevReason := strings.TrimSpace(prev.ErrorMessage)
 				currReason := strings.TrimSpace(curr.ErrorMessage)
 				if prevReason != "" && prevReason == currReason {
@@ -707,7 +707,8 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				}
 			}
 		}
-		if !policyConflict && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && latestAssessment != nil && (cycleAttemptCount < 3 || retryAutoDeployScript || retryReleaseVerification || managerContinuation) &&
+		infraCapReached := taskInfrastructureAttemptCount(detail) >= 5
+		if !policyConflict && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && (!infraCapReached || retryReleaseVerification) && latestAssessment != nil && (cycleAttemptCount < 3 || retryAutoDeployScript || retryReleaseVerification || managerContinuation) &&
 			latestAssessment.RemainingWork != "external" &&
 			(!strings.HasPrefix(latestAssessment.Revision, "Native publication reconciliation:") || retryAutoDeployScript) &&
 			(latestAssessment.ManagerAction == "continue" || latestAssessment.ManagerAction == "replan") &&

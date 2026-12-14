@@ -74,6 +74,14 @@ var mismatchCondition = regexp.MustCompile(`(?i)\b(?:tidak\s+(?:cocok|sesuai|ide
 
 var publicationContractLine = regexp.MustCompile(`(?m)^Publication policy contract:\s*allow_push=(true|false)\s+allow_deploy=(true|false)\s+read_only_repository=(true|false)\s*$`)
 
+// HasExplicitPushGrant reports whether instructions include an explicit
+// machine-readable policy contract granting push on a writable repository.
+func HasExplicitPushGrant(instructions string) bool {
+	instructions = publicationScope(instructions)
+	match := publicationContractLine.FindStringSubmatch(instructions)
+	return len(match) == 4 && match[1] == "true" && match[3] == "false"
+}
+
 // FormatContract formats an explicit machine-readable publication policy
 // contract emitted by the AI Coordinator or approved plan.
 func FormatContract(allowPush, allowDeploy, readOnly bool) string {

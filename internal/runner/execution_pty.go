@@ -1079,11 +1079,14 @@ func (r *Runner) executeHarnessInPTY(
 		res.Error = "Agent reported a blocker; saved findings require review."
 	}
 	res.SawWorkOutput = sawWorkOutput.Load()
-	if waitErr != nil && stalled.Load() {
-		// The agent stopped producing work before the ceiling was reached. Report
-		// the real cause so the retry can continue the saved progress.
+	if waitErr != nil && stalled.Load() && finalState == "" {
+		// The agent stopped producing work before the ceiling was reached and had
+		// not filed a final report. Report the real cause so retry can continue.
 		res.Status = "STALLED"
 		res.Error = task.ProgressStalledMessage
+	} else if waitErr != nil && stalled.Load() && finalState == task.TaskStatusBlocked {
+		res.Status = "BLOCKED"
+		res.Error = "Agent reported a blocker; saved findings require review."
 	} else if waitErr != nil && errors.Is(execCtx.Err(), context.DeadlineExceeded) {
 		res.Status = "TIMEOUT"
 		res.Error = "execution timed out"
@@ -1126,7 +1129,7 @@ func (r *Runner) executeHarnessInPTY(
 }
 
 func reportedStopExit(code int) bool {
-	return code == -1 || code == 128+int(syscall.SIGTERM) || code == 128+int(syscall.SIGKILL)
+	return code == -1 || code == 128+int(syscall.SIGHUP) || code == 128+int(syscall.SIGTERM) || code == 128+int(syscall.SIGKILL)
 }
 
 // prepareCustomHarnessBrainEnv points a coding-agent CLI at the brain's own

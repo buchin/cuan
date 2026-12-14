@@ -98,3 +98,49 @@ func TestCreateGitHubIssueRejectedForBoundTaskSession(t *testing.T) {
 		t.Fatal("bound task session reached the owner API")
 	}
 }
+
+func TestCreateGitHubRepositoryMCPUsesSavedConnection(t *testing.T) {
+	var payload map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/integrations/github/repositories" || r.Header.Get("Authorization") != "Bearer owner_fixture" {
+			t.Errorf("wrong repository request: %s %s", r.Method, r.URL.Path)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &payload)
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"repository":{"full_name":"buchin/hypeshift","html_url":"https://github.com/buchin/hypeshift","private":true}}`))
+	}))
+	defer api.Close()
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: api.URL, AuthToken: "owner_fixture", HTTPClient: api.Client()}
+	t.Cleanup(func() { globalCuanClient = previous })
+
+	var out, errs bytes.Buffer
+	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_github_repository","arguments":{"name":"hypeshift"}}}` + "\n"
+	if code := RunMCP(strings.NewReader(request), &out, &errs); code != 0 {
+		t.Fatal(code, errs.String())
+	}
+	if payload["name"] != "hypeshift" || payload["private"] != true {
+		t.Fatalf("unexpected repository payload: %+v", payload)
+	}
+	if !strings.Contains(out.String(), "buchin/hypeshift") || strings.Contains(out.String()+errs.String(), "owner_fixture") {
+		t.Fatal("repository result missing or owner token leaked")
+	}
+}
+
+func TestCreateGitHubRepositoryRejectedForBoundTaskSession(t *testing.T) {
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "/tmp/not-read-by-this-test")
+	var calls int
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++ }))
+	defer api.Close()
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: api.URL, AuthToken: "owner_fixture", HTTPClient: api.Client()}
+	t.Cleanup(func() { globalCuanClient = previous })
+
+	if _, err := globalCuanClient.CreateGitHubRepository(t.Context(), "hypeshift", "", true, false); err == nil {
+		t.Fatal("bound task session created a repository as Owner")
+	}
+	if calls != 0 {
+		t.Fatal("bound task session reached the owner API")
+	}
+}

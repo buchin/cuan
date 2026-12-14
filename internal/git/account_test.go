@@ -49,3 +49,31 @@ func TestAccountDiscoveryRejectsRedirect(t *testing.T) {
 		t.Fatal("credential request followed redirect")
 	}
 }
+
+func TestCreateRepository(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/user/repos" || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"id":42,"name":"hypeshift","full_name":"buchin/hypeshift","html_url":"https://github.com/buchin/hypeshift","clone_url":"https://github.com/buchin/hypeshift.git","default_branch":"main","private":true}`))
+	}))
+	defer server.Close()
+	client := NewClient()
+	client.SetAPIBaseURL(server.URL)
+
+	repo, err := client.CreateRepository(context.Background(), CreateRepositoryRequest{
+		Name:    "hypeshift",
+		Private: true,
+		Token:   "fixture",
+	})
+	if err != nil || repo.FullName != "buchin/hypeshift" || !repo.Private || repo.HTMLURL != "https://github.com/buchin/hypeshift" {
+		t.Fatalf("unexpected result: repo=%+v err=%v", repo, err)
+	}
+	if _, err := client.CreateRepository(context.Background(), CreateRepositoryRequest{Name: "../bad", Private: true, Token: "fixture"}); !errors.Is(err, ErrRepoInvalid) {
+		t.Fatalf("expected ErrRepoInvalid, got %v", err)
+	}
+	if _, err := client.CreateRepository(context.Background(), CreateRepositoryRequest{Name: "hypeshift", Private: true, Token: ""}); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("expected ErrAccessDenied, got %v", err)
+	}
+}

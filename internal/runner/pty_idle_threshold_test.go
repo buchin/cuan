@@ -89,3 +89,16 @@ func TestAgentReportSnapshotCarriesProgressCheckpoint(t *testing.T) {
 		})
 	}
 }
+
+func TestReportedStopExitIncludesSIGHUP(t *testing.T) {
+	for _, code := range []int{-1, 129, 137, 143} {
+		if !reportedStopExit(code) {
+			t.Fatalf("expected reportedStopExit(%d)=true", code)
+		}
+	}
+	for _, code := range []int{0, 1, 2, 124} {
+		if reportedStopExit(code) {
+			t.Fatalf("expected reportedStopExit(%d)=false", code)
+		}
+	}
+}

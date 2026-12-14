@@ -2899,3 +2899,123 @@ func TestProactiveWatchdogContinuationStartFailureFallsThroughToCard(t *testing.
 		t.Fatalf("task must stay blocked awaiting the owner tap, got %q", updatedTask.Status)
 	}
 }
+
+func TestOrchestrateBlockedInboxTasksStopsLoopingPastInfraCap(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	s.inboxStopping.Store(true)
+	ctx := context.Background()
+	ownerID, err := s.authSvc.OwnerID(ctx)
+	if err != nil || ownerID == "" {
+		t.Fatal(err)
+	}
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+	now := time.Now().UTC()
+	origin := db.InboxRequest{
+		OwnerID:     ownerID,
+		AgentID:     "agent_lifecycle",
+		RoomID:      room.RoomID,
+		RequestID:   db.GenerateUUID(),
+		MessageID:   db.GenerateUUID(),
+		ReplyID:     db.GenerateUUID(),
+		PayloadHash: db.GenerateUUID(),
+		State:       "completed",
+		CreatedAt:   now.Add(-time.Hour),
+		Deadline:    now.Add(time.Hour),
+	}
+	if _, _, err := repo.AcceptInboxRequest(ctx, origin, &db.ProjectMessage{
+		ID:         origin.MessageID,
+		RoomID:     room.RoomID,
+		AuthorType: "user",
+		Content:    "Run long job",
+		CreatedAt:  origin.CreatedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	taskItem, err := s.taskSvc.CreateTask(ctx, ownerID, task.CreateTaskRequest{
+		ProjectID:       "default",
+		SourceRoomID:    room.RoomID,
+		SourceMessageID: origin.MessageID,
+		AssignedAgent:   origin.AgentID,
+		Title:           "Interrupted Loop Guard",
+		Instructions:    "Cuan managed delegation v1.\nRun long job",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := task.TaskStatusBlocked
+	if _, err := s.taskSvc.UpdateTask(ctx, taskItem.ID, ownerID, task.UpdateTaskRequest{Status: &blocked}); err != nil {
+		t.Fatal(err)
+	}
+	exitStalled := 124
+	for i := 0; i < 5; i++ {
+		att, err := s.taskSvc.CreateAttempt(ctx, taskItem.ID, ownerID, task.CreateAttemptRequest{AgentName: origin.AgentID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		finished := now.Add(time.Duration(i-10) * time.Minute)
+		att.Status = task.AttemptStatusInterrupted
+		att.ExitCode = &exitStalled
+		att.ErrorMessage = task.ProgressStalledMessage
+		att.FinishedAt = &finished
+		if err := s.taskSvc.Store().UpdateAttempt(ctx, att); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watchdogAlertMu.Lock()
+	delete(watchdogTaskCooldown, taskItem.ID)
+	watchdogAlertMu.Unlock()
+
+	detail, err := s.taskSvc.GetTaskDetail(ctx, taskItem.ID)
+	if err != nil || detail == nil {
+		t.Fatal(err)
+	}
+	baseKey := "task-review:interrupted:" + inboxReviewEvidenceDigest(detail)
+	reviewReq := db.InboxRequest{
+		OwnerID:     origin.OwnerID,
+		AgentID:     origin.AgentID,
+		RoomID:      room.RoomID,
+		RequestID:   delegationMessageID(baseKey),
+		MessageID:   delegationMessageID(baseKey + ":input"),
+		ReplyID:     delegationMessageID(baseKey + ":reply"),
+		PayloadHash: delegationMessageID(baseKey),
+		State:       "completed",
+		CreatedAt:   now,
+		Deadline:    now.Add(time.Hour),
+	}
+	reviewMsg := &db.ProjectMessage{
+		ID:         reviewReq.MessageID,
+		RoomID:     room.RoomID,
+		AuthorType: "system",
+		AuthorID:   "cuan_work_review",
+		AuthorName: "Cuan",
+		Content:    "Review the result.\nReview evidence digest: " + inboxReviewEvidenceDigest(detail) + "\n" + inboxReviewPolicyBundleMarker(),
+		CreatedAt:  now,
+	}
+	if _, _, err := repo.AcceptInboxRequest(ctx, reviewReq, reviewMsg); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.recordWatchdogRecoveryAssessment(ctx, detail); !ok {
+		t.Fatal("expected watchdog recovery assessment to record")
+	}
+
+	s.orchestrateBlockedInboxTasks(ctx)
+
+	latestLaunch, err := s.taskSvc.LatestLaunch(ctx, taskItem.ID)
+	if err == nil && latestLaunch != nil {
+		t.Fatalf("watchdog must not autonomously launch past 5 infra/interrupted attempts, got launch %+v", latestLaunch)
+	}
+	msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, room.RoomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundApproval := false
+	for _, m := range msgs {
+		if strings.Contains(m.Content, "```cuan-approval") {
+			foundApproval = true
+		}
+	}
+	if !foundApproval {
+		t.Fatal("expected owner 1-click approval card once infra retry cap is reached")
+	}
+}
