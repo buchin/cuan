@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/terminal"
@@ -385,6 +386,51 @@ func classifyRouteLaunchSetupError(err error) (setupErr bool, accountWide bool) 
 	return false, false
 }
 
+// codexTaskApprovedMCPTools returns the bound task tools and read-only
+// cuan-inspect tools pre-approved for Codex task sessions running with
+// --ask-for-approval=never. Mutation tools remain excluded unless explicitly
+// authorized by publication policy.
+func codexTaskApprovedMCPTools(limits executionpolicy.PublicationPolicy) []string {
+	tools := []string{
+		"get_current_task",
+		"prepare_current_task_report",
+		"report_current_task",
+		"inspect_deployment_status",
+		"list_project_deployments",
+		"get_project_deployment",
+		"get_project_deployment_config",
+		"probe_endpoint_health",
+		"browser_fetch",
+		"http_request",
+		"web_fetch",
+		"verify_project_ui",
+		"get_task",
+		"list_tasks",
+		"get_project",
+		"list_projects",
+		"get_project_environment",
+		"inspect_system_health",
+		"inspect_app_logs",
+		"get_inbox_messages",
+		"list_inbox_conversations",
+		"get_system_settings",
+		"list_provider_accounts",
+		"get_provider_account_usage",
+		"get_github_connection",
+		"inspect_git_status",
+		"inspect_git_log",
+		"inspect_git_diff",
+		"inspect_git_branches",
+		"inspect_typecheck",
+		"inspect_database_schema",
+		"inspect_database_query",
+	}
+	if !limits.DenyPush && !limits.ReadOnlyRepository {
+		tools = append(tools, "push_current_task")
+	}
+	return tools
+}
+
 // ptyHarness describes the CLI an attempt should run inside a pseudo-terminal.
 // A PTY is what makes a task terminal attachable and lets the owner type into the
 // running turn, so any harness that accepts a prompt argument can use this path —
@@ -483,6 +529,7 @@ func (r *Runner) executeHarnessInPTY(
 	delegatedEnv := project.ParseEnvironment(claim.Environment)
 	if harness.Codex {
 		ptyArgs = append(ptyArgs, agent.CodexWorkspaceTrustArgs(workingDir)...)
+		ptyArgs = append(ptyArgs, "-c", "sandbox_workspace_write.network_access=true")
 		codexHome, closeCodex, err := agent.OpenCodexRunHome(env["HOME"])
 		if err != nil {
 			return nil, fmt.Errorf("open task Codex profile: %w", err)
@@ -514,13 +561,9 @@ func (r *Runner) executeHarnessInPTY(
 				binary = agent.ResolveCuanMCPBinary()
 			}
 			ptyArgs = append(ptyArgs, agent.CodexMCPArgs(binary, []string{"mcp"}, keys)...)
-			// These tools already enforce the claimed attempt's capability.
-			// Codex must not ask for another consent to record its report.
-			boundTools := []string{"get_current_task", "prepare_current_task_report", "report_current_task"}
-			if !claim.PublicationLimits.DenyPush && !claim.PublicationLimits.ReadOnlyRepository {
-				boundTools = append(boundTools, "push_current_task")
-			}
-			for _, tool := range boundTools {
+			// Bound task tools and read-only inspection tools must not be
+			// rejected under --ask-for-approval=never.
+			for _, tool := range codexTaskApprovedMCPTools(claim.PublicationLimits) {
 				ptyArgs = append(ptyArgs, "-c", "mcp_servers.cuan-inspect.tools."+tool+`.approval_mode="approve"`)
 			}
 			if report := taskMCPEnv["CUAN_TASK_REPORT_FILE"]; filepath.IsAbs(report) {

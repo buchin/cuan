@@ -14,6 +14,7 @@ import (
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -253,5 +254,29 @@ func TestRunnerCodexProfileSetupErrorCoolsDownAndFailsOver(t *testing.T) {
 	updatedCodex, err := agent.GetProviderAccount("owner", codexAcct.ID)
 	if err != nil || len(updatedCodex.ModelCooldowns) == 0 {
 		t.Fatalf("expected broken Codex route to record a cooldown, got %+v err=%v", updatedCodex, err)
+	}
+}
+
+func TestCodexTaskApprovedMCPToolsIncludesReadOnlyInspectAndGatesPush(t *testing.T) {
+	contains := func(list []string, target string) bool {
+		for _, item := range list {
+			if item == target {
+				return true
+			}
+		}
+		return false
+	}
+	ro := codexTaskApprovedMCPTools(executionpolicy.PublicationPolicy{ReadOnlyRepository: true})
+	for _, want := range []string{"get_current_task", "report_current_task", "inspect_deployment_status", "browser_fetch", "verify_project_ui"} {
+		if !contains(ro, want) {
+			t.Fatalf("read-only tool list missing %q", want)
+		}
+	}
+	if contains(ro, "push_current_task") {
+		t.Fatal("read-only policy must not pre-approve push_current_task")
+	}
+	rw := codexTaskApprovedMCPTools(executionpolicy.PublicationPolicy{})
+	if !contains(rw, "push_current_task") {
+		t.Fatal("writable policy should pre-approve push_current_task")
 	}
 }
