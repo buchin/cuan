@@ -2,13 +2,19 @@ package server
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/buchin/cuan/internal/auth"
+	"github.com/buchin/cuan/internal/diagnostics"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/terminal"
+	_ "modernc.org/sqlite"
 )
 
 func TestProjectTerminalCapabilityRestrictsOwnerAPIAccess(t *testing.T) {
@@ -188,5 +194,222 @@ func TestProjectTerminalCapabilitySendEmailAndResendStatus(t *testing.T) {
 	got = call("POST", sendPath, `{"to":["user@example.com"],"subject":"Halo","text":"Isi pesan"}`)
 	if got.Code != 400 || len(mock.sentRequests) != 2 {
 		t.Fatalf("unconnected resend send returned %d with %d sent: %s", got.Code, len(mock.sentRequests), got.Body.String())
+	}
+}
+
+func TestOwnerProjectTerminalSendEmailRouteAndResendLogs(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+	s, login := setupTestChatServer(t)
+	owner, err := s.authSvc.ValidateToken(ctx, login)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	database, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	_, err = database.Exec(`CREATE TABLE resend_email_logs (
+		id VARCHAR(64) PRIMARY KEY,
+		room_id VARCHAR(64) NOT NULL,
+		recipient_email VARCHAR(255) NOT NULL,
+		subject VARCHAR(255) NOT NULL,
+		resend_email_id VARCHAR(128) NOT NULL DEFAULT '',
+		message_count INT NOT NULL DEFAULT 1,
+		status VARCHAR(32) NOT NULL DEFAULT 'sent',
+		error_message TEXT NOT NULL DEFAULT '',
+		sent_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.db = database
+
+	const projID = "proj_757dd6a3741548c49e0dd073deb4725f"
+	if err := s.projectSvc.Store().CreateProject(ctx, &project.Project{
+		ID:        projID,
+		Name:      "Owner Terminal Project",
+		LocalPath: t.TempDir(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.cfg.WorkspacesDir = filepath.Join(t.TempDir(), "workspaces")
+	if err := s.SaveResendSettings(ctx, &ResendSettings{
+		APIKey:    "re_test_fixture",
+		FromEmail: "noreply@dojo.cc",
+		FromName:  "Cuan",
+		Enabled:   true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mock := &mockBroadcastResendClient{failEmail: "fail@example.com"}
+	s.SetResendClient(mock)
+
+	ts := httptest.NewServer(s.Router())
+	defer ts.Close()
+
+	// Build exact Owner Project Terminal MCP environment (ephemeral Owner token, not cuan-pt-v1.*).
+	termEnv := s.projectTerminalMCPEnv(ctx, owner.ID, t.TempDir(), nil, "")
+	var termToken string
+	for _, kv := range termEnv {
+		if strings.HasPrefix(kv, "CUAN_AUTH_TOKEN=") {
+			termToken = strings.TrimPrefix(kv, "CUAN_AUTH_TOKEN=")
+		}
+	}
+	if termToken == "" || strings.HasPrefix(termToken, terminalCapabilityPrefix) {
+		t.Fatalf("expected ephemeral Owner token, got %q", termToken)
+	}
+
+	t.Setenv("CUAN_API_URL", ts.URL)
+	t.Setenv("CUAN_AUTH_TOKEN", termToken)
+	t.Setenv("CUAN_PROJECT_TERMINAL_ID", projID)
+	t.Setenv("CUAN_PROJECT_TERMINAL_GIT", "1")
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
+	diagnostics.SetCuanClientConfig(ts.URL, termToken)
+	t.Cleanup(func() { diagnostics.SetCuanClientConfig("", "") })
+
+	// 1. Happy path via actual MCP tool send_project_email
+	mcpResp, err := runStdioMCPJSONRPC(diagnostics.RunMCP, "tools/call", map[string]any{
+		"name": "send_project_email",
+		"arguments": map[string]any{
+			"to":      []string{"user@example.com"},
+			"subject": "Halo dari Terminal",
+			"text":    "Isi pesan",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunMCP send_project_email failed: %v", err)
+	}
+	mcpJSON := mustMarshalTestJSON(mcpResp)
+	if strings.Contains(mcpJSON, `"isError":true`) || !strings.Contains(mcpJSON, "re_msg_1") {
+		t.Fatalf("expected send_project_email to succeed, got: %s", mcpJSON)
+	}
+	if len(mock.sentRequests) != 1 || mock.sentRequests[0].From != "Cuan <noreply@dojo.cc>" {
+		t.Fatalf("unexpected Resend request: %+v", mock.sentRequests)
+	}
+
+	// Verify resend_email_logs recorded the sent email
+	var logRoom, logRecipient, logSubject, logResendID, logStatus, logErrMsg string
+	var logCount int
+	err = database.QueryRow(`SELECT room_id, recipient_email, subject, resend_email_id, message_count, status, error_message FROM resend_email_logs ORDER BY sent_at ASC LIMIT 1`).
+		Scan(&logRoom, &logRecipient, &logSubject, &logResendID, &logCount, &logStatus, &logErrMsg)
+	if err != nil {
+		t.Fatalf("expected sent row in resend_email_logs: %v", err)
+	}
+	if logRoom != "project:"+projID || logRecipient != "user@example.com" || logSubject != "Halo dari Terminal" || logResendID != "re_msg_1" || logCount != 1 || logStatus != "sent" || logErrMsg != "" {
+		t.Fatalf("unexpected sent log row: room=%q recipient=%q subject=%q resend_id=%q count=%d status=%q err=%q", logRoom, logRecipient, logSubject, logResendID, logCount, logStatus, logErrMsg)
+	}
+
+	// 2. Provider failure via MCP tool returns readable error and logs failed row
+	failResp, err := runStdioMCPJSONRPC(diagnostics.RunMCP, "tools/call", map[string]any{
+		"name": "send_project_email",
+		"arguments": map[string]any{
+			"to":      []string{"fail@example.com"},
+			"subject": "Gagal Kirim",
+			"text":    "Isi pesan gagal",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunMCP failure case failed: %v", err)
+	}
+	failJSON := mustMarshalTestJSON(failResp)
+	if !strings.Contains(failJSON, `"isError":true`) || !strings.Contains(failJSON, "simulated provider rejection") || strings.Contains(failJSON, "unreadable send response") {
+		t.Fatalf("expected readable Resend error from MCP, got: %s", failJSON)
+	}
+
+	err = database.QueryRow(`SELECT room_id, recipient_email, subject, resend_email_id, status, error_message FROM resend_email_logs WHERE status='failed' LIMIT 1`).
+		Scan(&logRoom, &logRecipient, &logSubject, &logResendID, &logStatus, &logErrMsg)
+	if err != nil {
+		t.Fatalf("expected failed row in resend_email_logs: %v", err)
+	}
+	if logRoom != "project:"+projID || logRecipient != "fail@example.com" || logSubject != "Gagal Kirim" || logResendID != "" || logStatus != "failed" || !strings.Contains(logErrMsg, "simulated provider rejection") {
+		t.Fatalf("unexpected failed log row: room=%q recipient=%q subject=%q resend_id=%q status=%q err=%q", logRoom, logRecipient, logSubject, logResendID, logStatus, logErrMsg)
+	}
+
+	// 3. Invalid / non-existent project returns readable JSON 404 (not generic chi 404 plain text)
+	reqMissing, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/projects/proj_missing/terminal/send-email", strings.NewReader(`{"to":["user@example.com"],"subject":"Halo","text":"Isi"}`))
+	reqMissing.Header.Set("Authorization", "Bearer "+termToken)
+	reqMissing.Header.Set("Content-Type", "application/json")
+	respMissing, err := http.DefaultClient.Do(reqMissing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respMissing.Body.Close()
+	var errPayload map[string]any
+	if respMissing.StatusCode != http.StatusNotFound || json.NewDecoder(respMissing.Body).Decode(&errPayload) != nil || errPayload["error"] != "Project not found" {
+		t.Fatalf("expected JSON 404 Project not found, got status=%d payload=%v", respMissing.StatusCode, errPayload)
+	}
+	// Also verify send_project_email surfaces the JSON 404 error cleanly rather than "unreadable send response".
+	t.Setenv("CUAN_PROJECT_TERMINAL_ID", "proj_missing")
+	missingMCPResp, err := runStdioMCPJSONRPC(diagnostics.RunMCP, "tools/call", map[string]any{
+		"name": "send_project_email",
+		"arguments": map[string]any{
+			"to":      []string{"user@example.com"},
+			"subject": "Halo",
+			"text":    "Isi",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunMCP missing project failed: %v", err)
+	}
+	missingMCPJSON := mustMarshalTestJSON(missingMCPResp)
+	if !strings.Contains(missingMCPJSON, `"isError":true`) || !strings.Contains(missingMCPJSON, "Project not found") || strings.Contains(missingMCPJSON, "unreadable send response") {
+		t.Fatalf("expected readable Project not found error from MCP, got: %s", missingMCPJSON)
+	}
+	t.Setenv("CUAN_PROJECT_TERMINAL_ID", projID)
+
+	// Bound task sessions remain blocked from send_project_email.
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", filepath.Join(t.TempDir(), "task-cap.json"))
+	boundMCPResp, err := runStdioMCPJSONRPC(diagnostics.RunMCP, "tools/call", map[string]any{
+		"name": "send_project_email",
+		"arguments": map[string]any{
+			"to":      []string{"user@example.com"},
+			"subject": "Halo",
+			"text":    "Isi",
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunMCP bound task failed: %v", err)
+	}
+	boundMCPJSON := mustMarshalTestJSON(boundMCPResp)
+	if !strings.Contains(boundMCPJSON, `"isError":true`) {
+		t.Fatalf("expected bound task session to be denied send_project_email, got: %s", boundMCPJSON)
+	}
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+
+	// 4. Unauthenticated request returns JSON 401
+	reqUnauth, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/projects/"+projID+"/terminal/send-email", strings.NewReader(`{"to":["user@example.com"],"subject":"Halo","text":"Isi"}`))
+	reqUnauth.Header.Set("Content-Type", "application/json")
+	respUnauth, err := http.DefaultClient.Do(reqUnauth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respUnauth.Body.Close()
+	if respUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without auth, got %d", respUnauth.StatusCode)
+	}
+
+	// 5. Member role cannot use Owner terminal send-email route
+	inviteResp, err := s.authSvc.CreateInvite(ctx, owner.ID, "member@example.com", auth.RoleMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memberResp, err := s.authSvc.AcceptInvite(ctx, inviteResp.Token, "Member", "memberPassword123!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqMember, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/projects/"+projID+"/terminal/send-email", strings.NewReader(`{"to":["user@example.com"],"subject":"Halo","text":"Isi"}`))
+	reqMember.Header.Set("Authorization", "Bearer "+memberResp.Token)
+	reqMember.Header.Set("Content-Type", "application/json")
+	respMember, err := http.DefaultClient.Do(reqMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respMember.Body.Close()
+	if respMember.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for member role, got %d", respMember.StatusCode)
 	}
 }
