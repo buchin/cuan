@@ -289,7 +289,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		var cancel context.CancelFunc
 		ctx, cancel = inboxFormatRepairContext(ctx)
 		defer cancel()
-	} else if directCoordinator || toolFreeReview {
+	} else if directCoordinator || snapshotReview {
 		var cancel context.CancelFunc
 		ctx, cancel = inboxToolFreeContext(ctx)
 		defer cancel()
@@ -455,6 +455,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			// blocked/not_checked verdict that no later release could clear.
 			system += "\nThis review is text-only: delivered_images in the supplied data are metadata only (existence, dimensions and capture provenance); this turn cannot open those files, and that overrides any instruction elsewhere to inspect the exact image files. Do not announce a future inspection and do not return prose. Return exactly one evaluation JSON object now, judging visual criteria from the visual evidence already supplied as data (the reported observations in reported_summary, reported_verification and delivered_text, plus native_visual_verification provenance). In visual_inspection, record the specific supplied observations you relied on, attributed to the supplied report; leave visual_inspection empty only when no visual observations were supplied. Never claim you personally viewed a file this turn could not open.\n"
 		}
+	} else if snapshotReview {
+		system += "\nThis review evaluates ONLY the supplied snapshot and the listed delivered attachment image files. All necessary saved guidance and evidence are already included as data. Do not read AGENTS.md, source files, repositories, account sessions, MCP tools, or run commands. Use image/file read tools ONLY for the exact delivered attachment paths listed below, then return only the evaluation JSON."
 	}
 	selectedModel, _ := ctx.Value(inboxModelKey{}).(string)
 	rejectionReason := ""
@@ -589,7 +591,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		if v := os.Getenv("INBOX_CLI_TIMEOUT"); v != "" {
 			timeout = v
 		}
-		if directCoordinator || toolFreeReview {
+		if directCoordinator || snapshotReview {
 			timeout = strconv.FormatFloat(inboxToolFreeBudget(ctx).Seconds(), 'f', -1, 64) + "s"
 		}
 		if formatRepair {
@@ -976,7 +978,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	}
 
 	if binary == "agy" {
-		path, args, err = sandboxInboxCommandWithChat(path, args, profileEnv, home, executionWorkspace, attachmentPaths, crmSnapshot, chatSession)
+		disableMCP := !coordinator || formatRepair || directCoordinator
+		path, args, err = sandboxInboxCommandWithMode(path, args, profileEnv, home, executionWorkspace, attachmentPaths, crmSnapshot, chatSession, disableMCP)
 		if err == nil {
 			// Probe the same namespace/mount setup before starting paid inference.
 			// A blocked kernel policy must produce a setup error, not a fake

@@ -918,3 +918,39 @@ func TestApplyReviewEvaluationSkipsDuplicateManagerAssessmentWhenAlreadyDecided(
 		t.Fatalf("expected no duplicate queueManagerAssessment request when manager_action/manager_reason already decided, got %d requests", got)
 	}
 }
+
+func TestInboxReviewDataOmitsEmptyOptionalKeysAndBoundsOriginalRequest(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	longScope := strings.Repeat("Approved scope detail. ", 1000) + "TAIL_MARKER"
+	d := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "compact-review-task",
+			Instructions: longScope,
+			Status:       task.TaskStatusReview,
+		},
+		LatestAttempt: &task.TaskAttempt{
+			ID:     "compact-review-attempt",
+			Status: task.AttemptStatusSucceeded,
+		},
+	}
+	raw := s.inboxReviewData(context.Background(), d)
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
+		t.Fatal(err)
+	}
+	if string(data["approved_phase_context"]) != "null" {
+		t.Fatalf("expected approved_phase_context null, got %s", string(data["approved_phase_context"]))
+	}
+	for _, omitted := range []string{"native_release_failure", "live_result_context", "account_outcome_context", "delivered_text", "delivered_images", "historical_report", "execution_limitation"} {
+		if _, exists := data[omitted]; exists {
+			t.Fatalf("expected empty optional key %q to be omitted, got %s", omitted, string(data[omitted]))
+		}
+	}
+	var original string
+	if err := json.Unmarshal(data["original_request"], &original); err != nil {
+		t.Fatal(err)
+	}
+	if len(original) > 16100 || strings.Contains(original, "TAIL_MARKER") {
+		t.Fatalf("expected original_request bounded near 16000 bytes, got len=%d", len(original))
+	}
+}

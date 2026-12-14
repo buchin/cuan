@@ -917,6 +917,12 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 		if item.SourceRoomID == "" || !strings.HasPrefix(item.Instructions, "Cuan managed delegation v1.\n") {
 			continue
 		}
+		if item.Status == task.TaskStatusCancelled || item.Status == "canceled" {
+			launch, lErr := s.taskSvc.LatestLaunch(ctx, item.ID)
+			if lErr == nil && !s.cancelledLaunchNeedsOutcomeDelivery(ctx, launch) {
+				continue
+			}
+		}
 		examined++
 		detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
 		stage = "task_recovery"
@@ -948,19 +954,8 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 						shouldReport = false
 					}
 				}
-				if launch.State == "stopped" {
-					errLower := strings.ToLower(launch.SafeError)
-					if errLower == "" ||
-						strings.Contains(errLower, "orphan launch") ||
-						strings.Contains(errLower, "reconciled") ||
-						strings.Contains(errLower, "terminal status") ||
-						strings.Contains(errLower, "release activation") ||
-						strings.Contains(errLower, "completed release") ||
-						strings.Contains(errLower, "recorded execution") ||
-						strings.Contains(errLower, "authorization is unavailable") ||
-						strings.Contains(errLower, "authorization") {
-						shouldReport = false
-					}
+				if launch.State == "stopped" && isSuppressedStoppedLaunchReason(launch.SafeError) {
+					shouldReport = false
 				}
 				if shouldReport {
 					text := "Pekerjaan telah dihentikan: " + launch.SafeError + "\n\n[View work](" + taskWebPath(item.ProjectID, item.ID) + ")"
@@ -994,6 +989,22 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 
 	}
 	stage, currentTask = "completed", ""
+}
+
+// cancelledLaunchNeedsOutcomeDelivery reports whether a cancelled task still needs
+// GetTaskDetail because its latest stopped/cancelled launch has an unposted outcome.
+func (s *Server) cancelledLaunchNeedsOutcomeDelivery(ctx context.Context, launch *task.TaskLaunch) bool {
+	if launch == nil || (launch.State != "stopped" && launch.State != "cancelled") {
+		return false
+	}
+	if launch.State == "stopped" && isSuppressedStoppedLaunchReason(launch.SafeError) {
+		return false
+	}
+	msgID := delegationMessageID("launch-outcome:" + launch.ID + ":" + launch.State)
+	if existing, err := s.projectStudioRepo.GetMessageByID(ctx, msgID); err == nil && existing != nil {
+		return false
+	}
+	return true
 }
 
 // Bind replayed initial delegation to its first stored scope and action. This

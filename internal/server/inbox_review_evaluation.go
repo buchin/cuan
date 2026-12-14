@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -322,13 +323,9 @@ func (s *Server) inboxReviewData(ctx context.Context, d *task.TaskDetailResponse
 	}
 	approvedScope, approvedContinuation := s.inboxApprovedTaskScope(ctx, d)
 	ownership := s.executionAcceptanceOwnership(ctx, d)
-	raw, _ := json.Marshal(map[string]any{
-		"owner_followups":                  s.inboxReviewOwnerFollowups(ctx, d),
+	payload := map[string]any{
 		"approved_phase_context":           phaseContext,
 		"approved_task_scope":              approvedScope,
-		"account_outcome_context":          s.accountOutcomeReviewContext(ctx, d),
-		"current_execution_revision":       truncateProjectText(continuation, 9000),
-		"original_scope_requirements":      originalScopeRequirements,
 		"github_connection_observation":    githubReviewObservation(d),
 		"registered_project":               s.registeredReviewProject(ctx, d),
 		"manager_context":                  managerReviewContext(d),
@@ -336,46 +333,87 @@ func (s *Server) inboxReviewData(ctx context.Context, d *task.TaskDetailResponse
 		"saved_execution_intent":           s.managerExecutionIntent(ctx, d),
 		"running_project_release":          s.runningProjectRelease(ctx, d),
 		"publication_context":              s.inboxReviewPublication(ctx, d),
-		"native_preparation_history":       s.inboxNativePreparationHistory(ctx, d),
-		"native_release_failure":           s.inboxNativeReleaseFailure(ctx, d),
-		"live_result_context":              s.liveInspectionReviewContext(ctx, d),
-		"delivered_text":                   deliveredText,
-		"staged_outputs_recovered":         recoveredVerificationOutputs(d),
-		"delivered_images":                 s.inboxReviewImages(ctx, d),
-		"native_visual_verification":       nativeVisualReviewData(d),
-		"verification_context":             s.verificationReviewContext(ctx, d),
-		"verifier_correction_context":      s.verifierCorrectionContext(ctx, d),
 		"execution_scope":                  scope,
-		"repository_scope_verified":        scope.ReadOnlyRepository && scopeVerified,
-		"failed_repository_observation":    failedRepositoryObservation(d, scope.ReadOnlyRepository),
-		"failed_project_check_paths":       task.FailedCheckRevalidationPaths(d),
-		"approved_continuation":            truncateProjectText(approvedContinuation, 9000),
-		"delivered_files":                  files,
-		"original_request":                 project.TaskScopeInstructions(d.Instructions),
-		"saved_project_goal":               goal,
-		"saved_project_instructions":       guidance,
-		"project_guidance_error":           guidanceError,
+		"original_request":                 truncateProjectText(project.TaskScopeInstructions(d.Instructions), 16000),
+		"saved_project_goal":               truncateProjectText(goal, 2000),
+		"saved_project_instructions":       truncateProjectText(guidance, 4000),
 		"task_status":                      d.Status,
 		"execution_status":                 d.LatestAttempt.Status,
 		"reported_summary":                 truncateProjectText(reported.Summary, 6000),
-		"reported_deliverables":            task.AttemptDeliverables(d),
 		"reported_verification":            truncateProjectText(reported.Verification, 6000),
-		"historical_report":                truncateProjectText(reported.HistoricalReport, 3000),
-		"historical_report_attempt_id":     reported.HistoricalAttemptID,
 		"reported_attempt_id":              reported.AttemptID,
 		"report_provenance":                reported.Provenance,
-		"historical_summary":               truncateProjectText(reported.HistoricalSummary, 3000),
-		"historical_verification":          truncateProjectText(reported.HistoricalVerification, 3000),
 		"acceptance_checklist":             checklist,
-		"coordinator_publication_criteria": coordinatorPublicationCriteria(d, ownership),
-		"execution_limitation":             truncateProjectText(d.LatestAttempt.ErrorMessage, 1000),
 		"runner_verification":              truncateProjectText(verification.Current, 6000),
 		"change_evidence":                  task.AttemptChangeEvidence(d),
 		"scope_acceptance_audit":           scopeAcceptanceReviewData(d),
 		"runner_verification_attempt_id":   verification.AttemptID,
 		"runner_verification_provenance":   verification.Provenance,
-		"historical_runner_verification":   truncateProjectText(verification.Historical, 6000),
-	})
+	}
+	setIfNonEmpty := func(key, val string) {
+		if val != "" {
+			payload[key] = val
+		}
+	}
+	setIfNonNil := func(key string, val any) {
+		if val == nil {
+			return
+		}
+		rv := reflect.ValueOf(val)
+		switch rv.Kind() {
+		case reflect.Ptr, reflect.Interface, reflect.Map, reflect.Slice:
+			if rv.IsNil() {
+				return
+			}
+		}
+		payload[key] = val
+	}
+	if followups := s.inboxReviewOwnerFollowups(ctx, d); len(followups) > 0 {
+		payload["owner_followups"] = followups
+	}
+	setIfNonNil("account_outcome_context", s.accountOutcomeReviewContext(ctx, d))
+	setIfNonEmpty("current_execution_revision", truncateProjectText(continuation, 9000))
+	if len(originalScopeRequirements) > 0 {
+		payload["original_scope_requirements"] = originalScopeRequirements
+	}
+	setIfNonNil("native_preparation_history", s.inboxNativePreparationHistory(ctx, d))
+	setIfNonNil("native_release_failure", s.inboxNativeReleaseFailure(ctx, d))
+	setIfNonNil("live_result_context", s.liveInspectionReviewContext(ctx, d))
+	if len(deliveredText) > 0 {
+		payload["delivered_text"] = deliveredText
+	}
+	if recoveredVerificationOutputs(d) {
+		payload["staged_outputs_recovered"] = true
+	}
+	if imgs := s.inboxReviewImages(ctx, d); len(imgs) > 0 {
+		payload["delivered_images"] = imgs
+	}
+	setIfNonNil("native_visual_verification", nativeVisualReviewData(d))
+	setIfNonNil("verification_context", s.verificationReviewContext(ctx, d))
+	setIfNonNil("verifier_correction_context", s.verifierCorrectionContext(ctx, d))
+	if scope.ReadOnlyRepository && scopeVerified {
+		payload["repository_scope_verified"] = true
+	}
+	setIfNonNil("failed_repository_observation", failedRepositoryObservation(d, scope.ReadOnlyRepository))
+	if failedPaths := task.FailedCheckRevalidationPaths(d); len(failedPaths) > 0 {
+		payload["failed_project_check_paths"] = failedPaths
+	}
+	setIfNonEmpty("approved_continuation", truncateProjectText(approvedContinuation, 9000))
+	if len(files) > 0 {
+		payload["delivered_files"] = files
+	}
+	setIfNonEmpty("project_guidance_error", guidanceError)
+	if deliv := task.AttemptDeliverables(d); len(deliv) > 0 {
+		payload["reported_deliverables"] = deliv
+	}
+	setIfNonEmpty("historical_report", truncateProjectText(reported.HistoricalReport, 3000))
+	setIfNonEmpty("historical_report_attempt_id", reported.HistoricalAttemptID)
+	setIfNonEmpty("historical_summary", truncateProjectText(reported.HistoricalSummary, 3000))
+	setIfNonEmpty("historical_verification", truncateProjectText(reported.HistoricalVerification, 3000))
+	setIfNonNil("coordinator_publication_criteria", coordinatorPublicationCriteria(d, ownership))
+	setIfNonEmpty("execution_limitation", truncateProjectText(d.LatestAttempt.ErrorMessage, 1000))
+	setIfNonEmpty("historical_runner_verification", truncateProjectText(verification.Historical, 6000))
+	raw, _ := json.Marshal(payload)
 	return string(raw)
 }
 

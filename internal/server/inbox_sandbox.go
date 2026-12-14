@@ -23,6 +23,10 @@ func inboxSandboxArgs(binary, home, workspace string, attachments []string, crmS
 }
 
 func inboxSandboxArgsWithChat(binary, home, workspace string, attachments []string, crmSnapshot, chatSession string) ([]string, error) {
+	return inboxSandboxArgsWithMode(binary, home, workspace, attachments, crmSnapshot, chatSession, false)
+}
+
+func inboxSandboxArgsWithMode(binary, home, workspace string, attachments []string, crmSnapshot, chatSession string, disableMCP bool) ([]string, error) {
 	absolute := func(path string) (string, error) {
 		p, err := filepath.Abs(path)
 		if err != nil {
@@ -179,7 +183,9 @@ func inboxSandboxArgsWithChat(binary, home, workspace string, attachments []stri
 		bindRO(path, "/cuan-inbox-chat.json")
 	}
 	var mcpFile string
-	if hasChat {
+	if disableMCP && !hasChat && !hasCRM {
+		mcpFile, err = prepareInboxEmptyMCPBoundary(home)
+	} else if hasChat {
 		mcpFile, err = prepareInboxChatMCPBoundary(home)
 	} else {
 		mcpFile, err = prepareInboxMCPBoundary(home, hasCRM)
@@ -235,6 +241,10 @@ func sandboxInboxCommand(binary string, args, env []string, home, workspace stri
 }
 
 func sandboxInboxCommandWithChat(binary string, args, env []string, home, workspace string, attachments []string, crmSnapshot, chatSession string) (string, []string, error) {
+	return sandboxInboxCommandWithMode(binary, args, env, home, workspace, attachments, crmSnapshot, chatSession, false)
+}
+
+func sandboxInboxCommandWithMode(binary string, args, env []string, home, workspace string, attachments []string, crmSnapshot, chatSession string, disableMCP bool) (string, []string, error) {
 	binary, err := filepath.EvalSymlinks(binary)
 	if err != nil {
 		return "", nil, err
@@ -251,7 +261,7 @@ func sandboxInboxCommandWithChat(binary string, args, env []string, home, worksp
 	if err != nil {
 		return "", nil, fmt.Errorf("external chat sandbox unavailable")
 	}
-	mounts, err := inboxSandboxArgsWithChat(binary, home, workspace, attachments, crmSnapshot, chatSession)
+	mounts, err := inboxSandboxArgsWithMode(binary, home, workspace, attachments, crmSnapshot, chatSession, disableMCP)
 	if err != nil {
 		return "", nil, err
 	}
@@ -267,6 +277,11 @@ func sandboxInboxCommandWithChat(binary string, args, env []string, home, worksp
 
 const inboxPublicWebMCPConfig = "{\"mcpServers\":{\"cuan-inspect\":{\"command\":\"/cuan-public-web-mcp\",\"args\":[\"mcp\",\"--public-web\"]}}}\n"
 const inboxChatMCPConfig = "{\"mcpServers\":{\"cuan-inspect\":{\"command\":\"/cuan-public-web-mcp\",\"args\":[\"mcp\",\"--inbox-chat\",\"/cuan-inbox-chat.json\"]}}}\n"
+const inboxEmptyMCPConfig = "{\"mcpServers\":{}}\n"
+
+func prepareInboxEmptyMCPBoundary(home string) (string, error) {
+	return writeInboxMCPBoundary(home, ".cuan-chat-sandbox-empty-v1", inboxEmptyMCPConfig)
+}
 
 func prepareInboxChatMCPBoundary(home string) (string, error) {
 	return writeInboxMCPBoundary(home, ".cuan-chat-sandbox-chat-v1", inboxChatMCPConfig)

@@ -1629,3 +1629,28 @@ func TestInboxDelegationNormalTurnNormalizesReconcileFlag(t *testing.T) {
 		t.Fatalf("expected 1 task to be launched, got %d (err: %v)", len(tasks), err)
 	}
 }
+
+func TestCancelledLaunchNeedsOutcomeDeliverySkipsSettledWork(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+
+	if s.cancelledLaunchNeedsOutcomeDelivery(ctx, nil) {
+		t.Fatal("expected nil launch not to require outcome delivery")
+	}
+	if s.cancelledLaunchNeedsOutcomeDelivery(ctx, &task.TaskLaunch{ID: "l-queued", RoomID: room.RoomID, State: "queued"}) {
+		t.Fatal("expected queued launch not to require cancelled outcome delivery")
+	}
+	if s.cancelledLaunchNeedsOutcomeDelivery(ctx, &task.TaskLaunch{ID: "l-suppressed", RoomID: room.RoomID, State: "stopped", SafeError: "Task is in terminal status."}) {
+		t.Fatal("expected suppressed stopped launch not to require outcome delivery")
+	}
+
+	pending := &task.TaskLaunch{ID: "l-cancelled", TaskID: "t-cancelled", RoomID: room.RoomID, AgentID: "agent_lifecycle", State: "cancelled"}
+	if !s.cancelledLaunchNeedsOutcomeDelivery(ctx, pending) {
+		t.Fatal("expected unposted cancelled launch to require outcome delivery")
+	}
+	s.publishTaskLaunchOutcome(ctx, *pending, "cancelled", "Pekerjaan dalam antrean dibatalkan.")
+	if s.cancelledLaunchNeedsOutcomeDelivery(ctx, pending) {
+		t.Fatal("expected already-posted cancelled launch to be skipped without GetTaskDetail")
+	}
+}

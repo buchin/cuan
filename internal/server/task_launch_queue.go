@@ -1067,6 +1067,29 @@ func (s *Server) drainTaskLaunches(ctx context.Context, now time.Time) {
 		cancel()
 	}
 }
+// isSuppressedStoppedLaunchReason reports whether a stopped launch's SafeError is an
+// internal reconciliation/authorization state that should not be posted to Inbox chat.
+func isSuppressedStoppedLaunchReason(safeError string) bool {
+	errLower := strings.ToLower(safeError)
+	if errLower == "" {
+		return true
+	}
+	for _, needle := range []string{
+		"orphan launch",
+		"reconciled",
+		"terminal status",
+		"release activation",
+		"completed release",
+		"recorded execution",
+		"authorization",
+	} {
+		if strings.Contains(errLower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) publishTaskLaunchOutcome(ctx context.Context, job task.TaskLaunch, state, text string) {
 	// Customer / visitor rooms must NEVER receive internal intermediate status dumps or execution errors.
 	if s.isCustomerRoom(ctx, job.RoomID) {
@@ -1078,18 +1101,7 @@ func (s *Server) publishTaskLaunchOutcome(ctx context.Context, job task.TaskLaun
 		// A deduped duplicate closes as done; the completion delivery posts
 		// the real outcome. Publishing the launch stop too would tell the
 		// room the work "could not start" right before it says "done".
-		if strings.Contains(errLower, "already completed and verified") {
-			return
-		}
-		if errLower == "" ||
-			strings.Contains(errLower, "orphan launch") ||
-			strings.Contains(errLower, "reconciled") ||
-			strings.Contains(errLower, "terminal status") ||
-			strings.Contains(errLower, "release activation") ||
-			strings.Contains(errLower, "completed release") ||
-			strings.Contains(errLower, "recorded execution") ||
-			strings.Contains(errLower, "authorization is unavailable") ||
-			strings.Contains(errLower, "authorization") {
+		if strings.Contains(errLower, "already completed and verified") || isSuppressedStoppedLaunchReason(job.SafeError) {
 			return
 		}
 	}
