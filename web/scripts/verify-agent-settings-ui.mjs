@@ -521,8 +521,34 @@ try {
     window.__openedUrls = []
     window.open = (...args) => { window.__openedUrls.push(String(args[0] || '')); return null }
   })
+  // Stale-tab recovery: while this tab sits open on its load-time snapshot,
+  // the account gets verified elsewhere (unlock + server probe). Opening the
+  // drawer must refresh silently and drop the stale "needs checking" state
+  // and Reconnect offer instead of presenting yesterday's failure as current.
+  const pin5Fixture = accounts.find((a) => a.id === 'acct_pin5')
+  pin5Fixture.state = 'verified'
+  pin5Fixture.message = 'Provider connection verified'
+  await page.getByText('@pin5', { exact: true }).first().click()
+  await page.waitForFunction(
+    () => ![...document.querySelectorAll('button')].some((b) => (b.getAttribute('aria-label') || '').includes('@pin5') && (b.getAttribute('aria-label') || '').includes('Sambungkan')),
+    null, { timeout: 10000 })
+  check('Stale tab refreshes to verified on drawer open (Reconnect offer gone)', true)
+  check('Stale tab shows Connected status after silent refresh',
+    (await page.locator('dialog[open]').innerText()).includes('Terhubung'))
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-stale-refresh-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-stale-refresh-1440.png')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  // Restore the broken shape (with the stale failed-attempt message owners
+  // actually saw) for the reconnect flow below.
+  pin5Fixture.state = 'unavailable'
+  pin5Fixture.message = 'Last sign-in attempt failed: authorization failed; restart login'
   await page.getByText('@pin5', { exact: true }).first().click()
   await page.waitForTimeout(700)
+  const staleMessageText = await page.locator('dialog[open]').innerText()
+  check('Stale failed-attempt message renders as calm guidance, not raw error',
+    staleMessageText.includes('Percobaan masuk terakhir gagal') &&
+    !staleMessageText.includes('authorization failed; restart login'), staleMessageText.slice(0, 400))
   // The fixture runs in Indonesian: t('Reconnect') renders "Sambungkan Ulang".
   const reconnectButton = page.getByRole('button', { name: 'Sambungkan Ulang @pin5' })
   check('Broken agy brain offers Reconnect in its settings drawer', await reconnectButton.isVisible())

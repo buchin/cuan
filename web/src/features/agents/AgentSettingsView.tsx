@@ -531,7 +531,11 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       ? t(
           'This Google account cannot be used for Antigravity yet. Your sign-in itself is fine — Google is refusing this account, not the login. Verify the account with Google, or reconnect with a different personal Google account.'
         )
-      : text
+      : /last sign-in attempt failed|authorization failed/i.test(text)
+        ? t(
+            'The last sign-in attempt failed, but your saved login did not change. Use Check connection to see the current status.'
+          )
+        : text
 
   // A broken Antigravity credential reconnects by signing in again; the server
   // only permits that for unavailable/login_required accounts, so the action
@@ -553,6 +557,23 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     !isNativeBrainAccount(selected.account.provider, selected.account.id)
 
   const openBrain = (brain: Brain) => {
+    // This page is a snapshot taken at load: an account verified elsewhere
+    // (CLI, another tab, a background probe) would keep showing its old
+    // "needs checking" state here. Refresh silently on open and sync the
+    // drawer to the fresh account row when it lands.
+    void accountsApi
+      .list()
+      .then((list) => {
+        if (!list?.length) return
+        setAccounts(list)
+        const fresh = brain.account ? list.find((a) => a.id === brain.account?.id) : undefined
+        if (fresh) {
+          setSelected((prev) =>
+            prev && prev.id === brain.id ? { ...prev, account: fresh, state: fresh.state } : prev
+          )
+        }
+      })
+      .catch(() => {})
     setSelected(brain)
     setReplyCheckID('')
     setReasoningEffort(brain.account?.reasoning_effort || '')

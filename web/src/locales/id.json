@@ -1110,6 +1110,7 @@
   "Reload application and refresh cache": "Muat ulang aplikasi dan bersihkan cache",
   "Terminal disconnected. The task is still running in the background.": "Koneksi terminal terputus. Task tetap berjalan di latar belakang.",
   "Reconnect": "Sambungkan Ulang",
+  "The last sign-in attempt failed, but your saved login did not change. Use Check connection to see the current status.": "Percobaan masuk terakhir gagal, tetapi data login yang tersimpan tidak berubah. Gunakan Periksa koneksi untuk melihat status terkini.",
   "Sign in with Google in the opened tab, then paste the code from the redirect URL:": "Masuk dengan Google di tab yang terbuka, lalu tempel kode dari URL pengalihan:",
   "This Google account cannot be used for Antigravity yet. Your sign-in itself is fine — Google is refusing this account, not the login. Verify the account with Google, or reconnect with a different personal Google account.": "Akun Google ini belum bisa dipakai untuk Antigravity. Loginnya sendiri sehat — Google yang menolak akun ini, bukan loginnya. Verifikasi akunnya lewat Google, atau sambungkan ulang dengan akun Google personal lain.",
   "Sambungkan Ulang": "Sambungkan Ulang",

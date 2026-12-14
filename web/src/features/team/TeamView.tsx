@@ -818,7 +818,11 @@ export function TeamView({
       ? t(
           'This Google account cannot be used for Antigravity yet. Your sign-in itself is fine — Google is refusing this account, not the login. Verify the account with Google, or reconnect with a different personal Google account.'
         )
-      : text
+      : /last sign-in attempt failed|authorization failed/i.test(text)
+        ? t(
+            'The last sign-in attempt failed, but your saved login did not change. Use Check connection to see the current status.'
+          )
+        : text
   const submitReconnectCode = async (agent: Agent, account: ProviderAccount) => {
     const codeValue = reconnectCode.trim()
     if (!codeValue || !reconnectSessionId || reconnectBusy) return
