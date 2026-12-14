@@ -70,6 +70,16 @@ const accounts = [
     agent_id: 'agent_tim5', connection_id: 'conn_profile_tim5',
   },
   {
+    // The production pin5 shape: agy account bound to the @cuan facade whose
+    // saved credential stopped working. The AI brains page must offer an
+    // inline Reconnect for it (it previously offered only Check connection,
+    // which can never repair a dead credential).
+    id: 'acct_pin5', label: '@pin5', provider: 'agy', legacy: false,
+    credentials_present: true, state: 'unavailable',
+    message: 'Could not verify the Antigravity provider connection. Credentials are saved. Verify again.',
+    agent_id: 'agent_cuan', connection_id: 'conn_profile_pin5',
+  },
+  {
     id: 'acct_cc', label: 'CC Brain', provider: 'commandcode', legacy: false,
     credentials_present: true, state: 'verified', model_id: 'deepseek/deepseek-v4.1-flash',
     agent_id: 'agent_livecc', connection_id: 'conn_livecc',
@@ -96,6 +106,7 @@ const agents = [
 ]
 const terminalLaunches = []
 const replyChecks = []
+const reconnectCalls = []
 
 const server = await createServer({
   root: webRoot,
@@ -146,6 +157,26 @@ const server = await createServer({
             for await (const chunk of req) raw += chunk
             replyChecks.push(JSON.parse(raw))
             return json({ room_id: 'codex-check-room' }, 202)
+          }
+          if (url === '/api/v1/provider-accounts/acct_pin5/auth-init' && req.method === 'POST') {
+            reconnectCalls.push({ kind: 'init' })
+            return json({
+              account_id: 'acct_pin5', session_id: 'sess-settings-pin5',
+              auth_url: 'https://accounts.google.com/o/oauth2/v2/auth?fixture=settings-reconnect',
+              authenticated: false, verified: false,
+            })
+          }
+          if (url === '/api/v1/provider-accounts/acct_pin5/auth-code' && req.method === 'POST') {
+            const body = await new Promise((resolve) => {
+              let raw = ''
+              req.on('data', (chunk) => { raw += chunk })
+              req.on('end', () => resolve(raw ? JSON.parse(raw) : {}))
+            })
+            reconnectCalls.push({ kind: 'code', body })
+            const found = accounts.find((a) => a.id === 'acct_pin5')
+            found.state = 'verified'
+            found.message = 'Provider connection verified'
+            return json({ account: found })
           }
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/usage')) {
             const id = url.split('/')[4]
@@ -473,6 +504,43 @@ try {
     quotaDrawerText.includes('bukan ketersediaan saat ini'))
   await page.screenshot({ path: path.join(outputDir, 'agent-usage-quota-limited-1440.png'), fullPage: false })
   console.log('Saved agent-usage-quota-limited-1440.png')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+
+  // Reconnect for a broken agy brain, on this page's own drawer: the button
+  // appears beside Check connection, opens the Google sign-in URL, and the
+  // authorization code is pasted inline (opening the tab alone completes
+  // nothing — the CLI waits on the server for the code). This runs before
+  // the terminal-launch step below because that step navigates away.
+  await page.evaluate(() => {
+    window.__openedUrls = []
+    window.open = (...args) => { window.__openedUrls.push(String(args[0] || '')); return null }
+  })
+  await page.getByText('@pin5', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  // The fixture runs in Indonesian: t('Reconnect') renders "Sambungkan Ulang".
+  const reconnectButton = page.getByRole('button', { name: 'Sambungkan Ulang @pin5' })
+  check('Broken agy brain offers Reconnect in its settings drawer', await reconnectButton.isVisible())
+  await reconnectButton.click()
+  const reconnectInput = page.locator('#brain-reconnect-code')
+  await reconnectInput.waitFor({ state: 'visible', timeout: 10000 })
+  check('Reconnect opens the inline authorization code form', true)
+  const openedUrls = await page.evaluate(() => window.__openedUrls || [])
+  check('Google sign-in URL opened from the settings drawer',
+    openedUrls.some((u) => u.includes('accounts.google.com')), JSON.stringify(openedUrls))
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-reconnect-code-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-reconnect-code-1440.png')
+  await reconnectInput.fill('fixture-settings-code')
+  await page.locator('dialog[open]').getByRole('button', { name: 'Sambungkan Ulang', exact: true }).click()
+  await page.getByText('@pin5 reconnected.', { exact: true }).waitFor({ timeout: 10000 })
+  check('Settings reconnect completes with a notice', true)
+  const codeCall = reconnectCalls.find((c) => c.kind === 'code')
+  check('Settings reconnect submitted the session code to the API',
+    reconnectCalls.filter((c) => c.kind === 'init').length === 1 &&
+    !!codeCall && codeCall.body.session_id === 'sess-settings-pin5' && codeCall.body.code === 'fixture-settings-code',
+    JSON.stringify(reconnectCalls))
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-reconnect-done-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-reconnect-done-1440.png')
   await page.keyboard.press('Escape')
   await page.waitForTimeout(400)
   await page.getByRole('button', { name: /Uji coba terminal: @tim5/i }).click()

@@ -3,7 +3,7 @@ import { ListRowContent } from '../../components/layout/ListControls'
 import { ItemActions } from '../../components/ui/ItemActions'
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Bot, Play, Plus, RefreshCw, Terminal } from 'lucide-react'
+import { Bot, LogIn, Play, Plus, RefreshCw, Terminal } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { useAuth } from '../../context/AuthContext'
 import { aiProvidersApi, type AIProviderDTO } from '../../api/aiProviders'
@@ -136,6 +136,10 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const [drawerError, setDrawerError] = useState('')
   const [drawerNotice, setDrawerNotice] = useState('')
   const [checking, setChecking] = useState(false)
+  const [reconnectAccountId, setReconnectAccountId] = useState('')
+  const [reconnectSessionId, setReconnectSessionId] = useState('')
+  const [reconnectCode, setReconnectCode] = useState('')
+  const [reconnectBusy, setReconnectBusy] = useState(false)
   const [policyBusy, setPolicyBusy] = useState(false)
   const [fallbackModelDraft, setFallbackModelDraft] = useState('')
   const [disconnectOpen, setDisconnectOpen] = useState(false)
@@ -482,6 +486,16 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     (!!selected.byok ||
       (!!selected.account && selected.account.id.startsWith('byok_')))
 
+  // A broken Antigravity credential reconnects by signing in again; the server
+  // only permits that for unavailable/login_required accounts, so the action
+  // is offered exactly then — beside Check connection, where owners look.
+  const canReconnect =
+    !!selected?.account &&
+    !selected.account.legacy &&
+    isOwner &&
+    (selected.account.provider === 'agy' || selected.account.provider === 'antigravity') &&
+    (selected.account.state === 'unavailable' || selected.account.state === 'login_required')
+
   // A brain whose usage list is not a model catalog needs the owner to name a
   // fallback explicitly: an API-key endpoint, or a subscription brain whose
   // provider reports no per-model quota. agy is different — its usage list does
@@ -690,6 +704,77 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     }
   }
 
+  const startReconnect = async () => {
+    if (!selected?.account || reconnectBusy) return
+    const account = selected.account
+    setReconnectBusy(true)
+    setDrawerError('')
+    setDrawerNotice('')
+    try {
+      const session = await accountsApi.login(account.id)
+      if (!session.auth_url || !session.session_id)
+        throw new Error(t('The Google sign-in link is unavailable. Try again.'))
+      // The CLI waits on the server for the authorization code, so opening
+      // the link alone finishes nothing: keep the inline code form open.
+      setReconnectAccountId(account.id)
+      setReconnectSessionId(session.session_id)
+      setReconnectCode('')
+      window.open(session.auth_url, '_blank', 'noopener,noreferrer')
+      setDrawerNotice(
+        t('Sign in with Google in the opened tab, then paste the code from the redirect URL.')
+      )
+    } catch (e) {
+      setDrawerError(
+        e instanceof Error ? e.message : t('Could not reconnect. Try again.')
+      )
+    } finally {
+      setReconnectBusy(false)
+    }
+  }
+
+  const submitReconnect = async () => {
+    if (!selected?.account || selected.account.id !== reconnectAccountId) return
+    const codeValue = reconnectCode.trim()
+    if (!codeValue || !reconnectSessionId || reconnectBusy) return
+    const account = selected.account
+    setReconnectBusy(true)
+    setDrawerError('')
+    try {
+      let saved
+      try {
+        saved = await accountsApi.code(account.id, reconnectSessionId, codeValue, true)
+      } catch (err) {
+        if (!(err instanceof Error) || !/setup is (not complete|incomplete)/i.test(err.message)) throw err
+        saved = await accountsApi.finishSetup(account.id)
+      }
+      if (!saved.credentials_present)
+        throw new Error(t('Sign-in is incomplete. Open Google and copy the code provided.'))
+      const verified = await accountsApi.verify(account.id).catch(() => saved)
+      setAccounts((old) =>
+        old.map((item) => (item.id === verified.id ? verified : item))
+      )
+      setSelected({ ...selected, state: verified.state, account: verified })
+      setReconnectAccountId('')
+      setReconnectSessionId('')
+      setReconnectCode('')
+      setDrawerNotice(t('{name} reconnected.').replace('{name}', selected.label))
+    } catch (e) {
+      setDrawerError(
+        e instanceof Error ? e.message : t('Could not reconnect. Try again.')
+      )
+    } finally {
+      setReconnectBusy(false)
+    }
+  }
+
+  const cancelReconnect = async () => {
+    if (reconnectSessionId && reconnectAccountId)
+      await accountsApi.cancel(reconnectAccountId, reconnectSessionId).catch(() => {})
+    setReconnectAccountId('')
+    setReconnectSessionId('')
+    setReconnectCode('')
+  }
+
   const disconnect = async (force = false) => {
     if (!selected || !isOwner || busy) return
     setBusy(true)
@@ -743,6 +828,11 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const closeDrawer = () => {
     if (busy || checking || checkingReply) return
     if (dirty && !confirm(t('Discard unsaved changes?'))) return
+    if (reconnectSessionId && reconnectAccountId)
+      void accountsApi.cancel(reconnectAccountId, reconnectSessionId).catch(() => {})
+    setReconnectAccountId('')
+    setReconnectSessionId('')
+    setReconnectCode('')
     setSelected(null)
   }
 
@@ -1003,6 +1093,18 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   <RefreshCw className={`h-4 w-4 ${checking ? 'animate-spin' : ''}`} />
                   {t(checking ? 'Checking…' : 'Check connection')}
                 </button>
+                {canReconnect && (
+                  <button
+                    type="button"
+                    className="action-secondary inline-flex items-center gap-2"
+                    aria-label={`${t('Reconnect')} ${selected.label}`}
+                    disabled={checking || busy || reconnectBusy}
+                    onClick={() => void startReconnect()}
+                  >
+                    <LogIn className="h-4 w-4 text-primary" />
+                    {t('Reconnect')}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="action-secondary inline-flex items-center gap-2"
@@ -1023,6 +1125,46 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   </button>
                 )}
               </div>
+              {reconnectSessionId &&
+                selected.account &&
+                selected.account.id === reconnectAccountId && (
+                  <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {t(
+                        'Sign in with Google in the opened tab, then paste the code from the redirect URL:'
+                      )}
+                    </p>
+                    <FormField label={t('Google authorization code')} htmlFor="brain-reconnect-code">
+                      <Input
+                        id="brain-reconnect-code"
+                        type="text"
+                        autoComplete="off"
+                        value={reconnectCode}
+                        onChange={(event) => setReconnectCode(event.target.value)}
+                        placeholder={t('Paste authorization code')}
+                        disabled={reconnectBusy}
+                      />
+                    </FormField>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        className="action-secondary inline-flex items-center gap-2"
+                        disabled={!reconnectCode.trim() || reconnectBusy}
+                        onClick={() => void submitReconnect()}
+                      >
+                        {t(reconnectBusy ? 'Working…' : 'Reconnect')}
+                      </button>
+                      <button
+                        type="button"
+                        className="action-secondary inline-flex items-center gap-2"
+                        disabled={reconnectBusy}
+                        onClick={() => void cancelReconnect()}
+                      >
+                        {t('Cancel')}
+                      </button>
+                    </div>
+                  </div>
+                )}
             </div>
 
             <form onSubmit={saveBrain} className="space-y-5">
