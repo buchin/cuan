@@ -74,8 +74,17 @@ func TestS26AccountPersistenceOwnerAndPaths(t *testing.T) {
 func TestProviderAccountAuthAllowsReconnectOnlyWhenCredentialBroken(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	bin := t.TempDir()
+	// Faithful to real agy: bare invocation only shows the interactive
+	// login-method selector (and blocks); `login --no-browser` prints the
+	// sign-in URL plus a paste-the-code prompt. A fixture that prints the
+	// URL unconditionally hid the production timeout this rebuild fixes.
 	script := "#!/bin/sh\n" +
-		"printf 'https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture&redirect_uri=http://localhost/fixture&response_type=code\\n'\n" +
+		"if [ \"$1\" != \"login\" ] || [ \"$2\" != \"--no-browser\" ]; then\n" +
+		"  printf 'Select login method:\\n > 1. Continue with Google\\n2. Use enterprise SSO\\n'\n" +
+		"  read ignored\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"printf 'Open this URL in a browser to sign in with Google:\\n\\n  https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture&redirect_uri=http://localhost/fixture&response_type=code\\n\\nPaste the authorization code (or full callback URL) and press Enter:\\n'\n" +
 		"read authcode\n" +
 		"printf '{\"token\":{\"access_token\":\"fixture-reconnected-token\"}}' > \"$ANTIGRAVITY_TOKEN_PATH\"\n" +
 		"sleep 2\n"

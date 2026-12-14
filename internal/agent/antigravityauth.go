@@ -237,7 +237,15 @@ func startAntigravityAuthSession(ctx context.Context, home, ownerID, accountID s
 		return nil, err
 	}
 	lifetime, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	cmd := exec.CommandContext(lifetime, bin)
+	// Drive the provider's explicit headless login, never the bare TUI: the
+	// old flow launched `agy` with no args and screen-scraped its interactive
+	// login-method selector to press Enter. When agy reworded that menu
+	// ("1. Google OAuth" -> "1. Continue with Google") the match never fired,
+	// no OAuth URL was ever triggered, and every sign-in/reconnect timed out
+	// after 15s. `agy login --no-browser` always prints the sign-in URL and
+	// a paste-the-code prompt — including over an existing credential file —
+	// which is exactly the server-side flow this session implements.
+	cmd := exec.CommandContext(lifetime, bin, "login", "--no-browser")
 	cmd.Env = AntigravityProfileEnvironment(home)
 	if home != "" {
 		cmd.Dir = home
@@ -267,7 +275,6 @@ func startAntigravityAuthSession(ctx context.Context, home, ownerID, accountID s
 		var tail string
 		buf := make([]byte, 4096)
 		found := false
-		selectedGoogle := false
 		for {
 			n, readErr := terminal.Read(buf)
 			session.setup.feed(string(buf[:n]))
@@ -279,10 +286,6 @@ func startAntigravityAuthSession(ctx context.Context, home, ownerID, accountID s
 				case session.Failure <- struct{}{}:
 				default:
 				}
-			}
-			if !selectedGoogle && strings.Contains(tail, "Select login method:") && strings.Contains(tail, "1. Google OAuth") {
-				selectedGoogle = true
-				_, _ = terminal.Write([]byte("\r"))
 			}
 			if !found {
 				if match := googleOAuthURLRegex.FindString(tail); validGoogleAuthURL(match) && len(tail) > strings.Index(tail, match)+len(match) {
