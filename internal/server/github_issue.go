@@ -22,6 +22,13 @@ func (s *Server) handleGitHubIssue(w http.ResponseWriter, r *http.Request) {
 	if owner == "" {
 		return
 	}
+	s.createSavedGitHubIssue(w, r, owner)
+}
+
+// createSavedGitHubIssue is the shared core behind the Owner API and the
+// project-terminal capability dispatch (which supplies the already-verified
+// owner instead of re-validating a login token).
+func (s *Server) createSavedGitHubIssue(w http.ResponseWriter, r *http.Request, owner string) {
 	w.Header().Set("Cache-Control", "no-store")
 	var request struct {
 		Owner string `json:"owner"`

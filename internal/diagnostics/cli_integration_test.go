@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -88,5 +90,91 @@ func TestResendCLIChangesEnabledOnlyExplicitly(t *testing.T) {
 				t.Fatal(code, errs.String())
 			}
 		})
+	}
+}
+
+func TestResendSendCLIProjectTerminalOnly(t *testing.T) {
+	hits := make(chan map[string]any, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/projects/project-a/terminal/send-email" || r.Header.Get("Authorization") != "Bearer fixture" {
+			http.NotFound(w, r)
+			return
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		hits <- payload
+		w.Write([]byte(`{"status":"sent","resend_email_id":"re_msg_7","recipients":["user@example.com"]}`))
+	}))
+	defer server.Close()
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: server.URL, AuthToken: "fixture", HTTPClient: server.Client()}
+	t.Cleanup(func() { globalCuanClient = previous })
+
+	bodyFile := filepath.Join(t.TempDir(), "body.txt")
+	if err := os.WriteFile(bodyFile, []byte("Isi pesan dari terminal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CUAN_PROJECT_TERMINAL_ID", "project-a")
+	t.Setenv("CUAN_AUTH_TOKEN", "fixture")
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
+	sendArgs := []string{"resend", "send", "--to", "user@example.com", "--subject", "Halo", "--text-file", bodyFile}
+
+	t.Setenv("CUAN_PROJECT_TERMINAL_GIT", "0")
+	var out, errs bytes.Buffer
+	if code := RunIntegrationCLI(sendArgs, &out, &errs); code == 0 {
+		t.Fatal("send succeeded outside an authenticated project terminal")
+	}
+	select {
+	case <-hits:
+		t.Fatal("send reached the server outside a project terminal")
+	default:
+	}
+
+	t.Setenv("CUAN_PROJECT_TERMINAL_GIT", "1")
+	out.Reset()
+	errs.Reset()
+	if code := RunIntegrationCLI(sendArgs, &out, &errs); code != 0 {
+		t.Fatal(code, errs.String())
+	}
+	payload := <-hits
+	to, _ := payload["to"].([]any)
+	if len(to) != 1 || to[0] != "user@example.com" || payload["subject"] != "Halo" || payload["text"] != "Isi pesan dari terminal" {
+		t.Fatalf("unexpected send payload: %v", payload)
+	}
+	if !strings.Contains(out.String(), "re_msg_7") {
+		t.Fatalf("send result missing provider id: %s", out.String())
+	}
+
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "/fixture/task")
+	out.Reset()
+	errs.Reset()
+	if code := RunIntegrationCLI(sendArgs, &out, &errs); code == 0 {
+		t.Fatal("bound task obtained Owner email send")
+	}
+}
+
+func TestInstaboxShowCLI(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/api/v1/settings/instabox" || r.Header.Get("Authorization") != "Bearer fixture" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{"status":"success","settings":{"has_api_key":true,"masked_api_key":"re_****fixture","endpoint_url":"https://instabox.example.com","enabled":true,"validation_status":"valid"}}`))
+	}))
+	defer server.Close()
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: server.URL, AuthToken: "fixture", HTTPClient: server.Client()}
+	t.Cleanup(func() { globalCuanClient = previous })
+	var out, errs bytes.Buffer
+	if code := RunIntegrationCLI([]string{"instabox", "show"}, &out, &errs); code != 0 {
+		t.Fatal(code, errs.String())
+	}
+	if !strings.Contains(out.String(), `"endpoint_url":"https://instabox.example.com"`) || !json.Valid(out.Bytes()) {
+		t.Fatalf("unexpected instabox show output: %s", out.String())
 	}
 }

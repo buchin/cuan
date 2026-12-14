@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"strings"
@@ -453,5 +455,100 @@ func (s *Server) handleTestResendEmail(w http.ResponseWriter, r *http.Request) {
 		"message":         "Email pengujian berhasil dikirim ke " + recipient,
 		"resend_email_id": resp.ID,
 		"recipient":       recipient,
+	})
+}
+
+// handleProjectTerminalSendEmail sends one email through Cuan's connected
+// Resend integration for an authenticated Owner Project Terminal.
+// Route (terminal-capability token only, dispatched by
+// projectTerminalCapabilityMiddleware):
+// POST /api/v1/projects/{id}/terminal/send-email
+//
+// This is the one deliberate write carve-out for integrations: a project
+// terminal previously had no way to use the Resend connection at all (every
+// settings route stayed Owner-login-only and there was no agent send path),
+// so "send an email from this terminal" always dead-ended. The capability
+// token scopes it to the terminal's own project, the sender is forced from
+// server settings (the payload cannot spoof it, unknown fields are rejected),
+// recipients must be plain addresses, and the Resend credential itself never
+// leaves the server. Settings changes remain Owner-only.
+func (s *Server) handleProjectTerminalSendEmail(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		To      []string `json:"to"`
+		Subject string   `json:"subject"`
+		Text    string   `json:"text"`
+		HTML    string   `json:"html"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF {
+		respondJSONError(w, http.StatusBadRequest, "Invalid email request.")
+		return
+	}
+	subject := strings.TrimSpace(input.Subject)
+	if subject == "" || len([]rune(subject)) > 200 || strings.ContainsAny(subject, "\r\n") {
+		respondJSONError(w, http.StatusBadRequest, "Provide a subject without line breaks (max 200 characters).")
+		return
+	}
+	if len(input.To) == 0 || len(input.To) > 5 {
+		respondJSONError(w, http.StatusBadRequest, "Provide between 1 and 5 recipients.")
+		return
+	}
+	recipients := make([]string, 0, len(input.To))
+	for _, raw := range input.To {
+		addr := strings.TrimSpace(raw)
+		parsed, err := mail.ParseAddress(addr)
+		if err != nil || parsed.Address != addr || strings.ContainsAny(addr, "\r\n") {
+			respondJSONError(w, http.StatusBadRequest, "Each recipient must be a plain email address.")
+			return
+		}
+		recipients = append(recipients, addr)
+	}
+	if strings.TrimSpace(input.Text) == "" && strings.TrimSpace(input.HTML) == "" {
+		respondJSONError(w, http.StatusBadRequest, "Provide email text or HTML content.")
+		return
+	}
+	if len(input.Text) > 100_000 || len(input.HTML) > 200_000 {
+		respondJSONError(w, http.StatusBadRequest, "Email content is too large.")
+		return
+	}
+
+	settings, err := s.GetResendSettings(r.Context())
+	if err != nil {
+		respondJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if strings.TrimSpace(settings.APIKey) == "" {
+		respondJSONError(w, http.StatusBadRequest, "Resend belum terhubung. Simpan API Key Resend di Settings terlebih dahulu.")
+		return
+	}
+	fromName := strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(settings.FromName))
+	if fromName == "" {
+		fromName = "Cuan"
+	}
+	fromEmail := strings.TrimSpace(settings.FromEmail)
+	if fromEmail == "" {
+		fromEmail = "onboarding@resend.dev"
+	}
+	client, err := s.ResendClient(r.Context())
+	if err != nil {
+		respondJSONError(w, http.StatusInternalServerError, "Gagal menginisialisasi client Resend: "+err.Error())
+		return
+	}
+	resp, err := client.SendEmail(r.Context(), resend.EmailRequest{
+		From:    fmt.Sprintf("%s <%s>", fromName, fromEmail),
+		To:      recipients,
+		Subject: subject,
+		HTML:    input.HTML,
+		Text:    input.Text,
+	})
+	if err != nil {
+		respondJSONError(w, http.StatusBadGateway, "Gagal mengirim email via Resend: "+err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{
+		"status":          "sent",
+		"resend_email_id": resp.ID,
+		"recipients":      recipients,
 	})
 }

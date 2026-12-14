@@ -97,6 +97,13 @@ func (s *Server) handleGitHubRepositories(w http.ResponseWriter, r *http.Request
 	if owner == "" {
 		return
 	}
+	s.listSavedGitHubRepositories(w, r, owner)
+}
+
+// listSavedGitHubRepositories is the shared core behind the Owner API and the
+// project-terminal capability dispatch (which supplies the already-verified
+// owner instead of re-validating a login token).
+func (s *Server) listSavedGitHubRepositories(w http.ResponseWriter, r *http.Request, owner string) {
 	w.Header().Set("Cache-Control", "no-store")
 	page := 1
 	if raw := r.URL.Query().Get("page"); raw != "" {

@@ -1176,7 +1176,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			tools = append(tools, projectTerminalPushDefinition)
 		}
 		if projectTerminalGitEnabled() {
-			tools = append(tools, projectTerminalBranchDefinition, projectTerminalCommitDefinition, projectTerminalFetchDefinition, projectTerminalVisualDefinition)
+			tools = append(tools, projectTerminalBranchDefinition, projectTerminalCommitDefinition, projectTerminalFetchDefinition, projectTerminalVisualDefinition, projectTerminalEmailDefinition)
 		}
 		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {
 			filtered := tools[:0]
@@ -1545,6 +1545,8 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			toolResult, toolErr = createProjectTerminalBranch(ctx, callParams.Arguments)
 		case projectTerminalCommitTool:
 			toolResult, toolErr = commitProjectTerminalFiles(ctx, callParams.Arguments)
+		case projectTerminalEmailTool:
+			toolResult, toolErr = sendProjectTerminalEmail(ctx, callParams.Arguments)
 		case "run_task":
 			taskID, _ := callParams.Arguments["task_id"].(string)
 			agentID, _ := callParams.Arguments["agent_id"].(string)

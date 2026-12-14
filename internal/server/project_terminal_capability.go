@@ -88,6 +88,38 @@ func (s *Server) projectTerminalCapabilityMiddleware(next http.Handler) http.Han
 			respondJSON(w, http.StatusOK, map[string]any{"id": p.ID, "name": p.Name, "default_branch": p.DefaultBranch})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/integrations/github":
 			s.writeGitHubConnectionStatus(w, owner.ID)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/settings/resend":
+			// Status DTO only (masked key, no secrets), mirroring the GitHub
+			// status carve-out above, so a project terminal can diagnose the
+			// Resend connection it is about to send through.
+			s.handleGetResendSettings(w, r)
+		case r.Method == http.MethodPost && r.URL.Path == projectPath+"/terminal/send-email":
+			s.handleProjectTerminalSendEmail(w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/settings/resend/test":
+			s.handleTestResendEmail(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/integrations/github/repositories":
+			s.listSavedGitHubRepositories(w, r, owner.ID)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/integrations/github/pulls":
+			if ownerName, repoName, ok := githubReadTarget(w, r); ok {
+				s.listSavedGitHubPulls(w, r, owner.ID, ownerName, repoName)
+			}
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/integrations/github/open-issues":
+			if ownerName, repoName, ok := githubReadTarget(w, r); ok {
+				s.listSavedGitHubIssues(w, r, owner.ID, ownerName, repoName)
+			}
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/integrations/github/issues":
+			s.createSavedGitHubIssue(w, r, owner.ID)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/settings/instabox":
+			// Status DTO only (masked key), same carve-out shape as Resend/GitHub.
+			s.handleGetInstaboxSettings(w, r)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mcp/remote-tools":
+			// The project's connected remote MCP integrations (e.g. Tebar)
+			// belong to the terminal's usable integrations: listing and
+			// calling their tools is allowed, connecting/disconnecting
+			// them stays Owner-only below.
+			s.handleListRemoteMCPTools(w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/mcp/remote-tools/call":
+			s.handleExecuteRemoteMCPTool(w, r)
 		case r.Method == http.MethodPost && r.URL.Path == projectPath+"/terminal/sync-upstream" && r.URL.Query().Get("mode") == "connected":
 			for key, values := range r.URL.Query() {
 				if (key != "mode" && key != "branch") || len(values) != 1 {

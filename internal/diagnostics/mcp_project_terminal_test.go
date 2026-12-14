@@ -206,3 +206,60 @@ func TestProjectTerminalBranchUsesFetchedCommitAndProtectsDirtyFiles(t *testing.
 		t.Fatalf("branch did not start at fetched SHA: %v %v", result, err)
 	}
 }
+
+func TestProjectTerminalSendEmailBindsOwnProjectAndStaysOutOfBoundTasks(t *testing.T) {
+	previousClient, previousConfig := globalCuanClient, cachedCuanConfig
+	t.Cleanup(func() { globalCuanClient, cachedCuanConfig = previousClient, previousConfig })
+	hits := make(chan map[string]any, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" || r.URL.Path != "/api/v1/projects/project-a/terminal/send-email" || r.Header.Get("Authorization") != "Bearer fixture" {
+			http.NotFound(w, r)
+			return
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		hits <- payload
+		w.Write([]byte(`{"status":"sent","resend_email_id":"re_msg_9","recipients":["user@example.com"]}`))
+	}))
+	defer server.Close()
+	SetCuanClientConfig(server.URL, "fixture")
+	t.Setenv("CUAN_PROJECT_TERMINAL_ID", "project-a")
+	t.Setenv("CUAN_AUTH_TOKEN", "fixture")
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
+	ctx := context.Background()
+	args := map[string]any{"to": []any{"user@example.com"}, "subject": "Halo", "text": "Isi pesan", "project_id": "unrelated", "from": "evil@example.com"}
+
+	t.Setenv("CUAN_PROJECT_TERMINAL_GIT", "0")
+	if _, err := sendProjectTerminalEmail(ctx, args); err == nil {
+		t.Fatal("email sent outside an authenticated project terminal")
+	}
+	t.Setenv("CUAN_PROJECT_TERMINAL_GIT", "1")
+	result, err := sendProjectTerminalEmail(ctx, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := <-hits
+	to, _ := payload["to"].([]any)
+	if len(to) != 1 || to[0] != "user@example.com" || payload["subject"] != "Halo" || payload["text"] != "Isi pesan" {
+		t.Fatalf("unexpected send payload: %v", payload)
+	}
+	if _, leaked := payload["from"]; leaked {
+		t.Fatal("agent-supplied sender reached the capability endpoint")
+	}
+	if _, leaked := payload["project_id"]; leaked {
+		t.Fatal("agent-supplied project reached the capability endpoint")
+	}
+	if result.(map[string]any)["resend_email_id"] != "re_msg_9" {
+		t.Fatalf("unexpected send result: %v", result)
+	}
+
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "/fixture/task")
+	if _, err := sendProjectTerminalEmail(ctx, args); err == nil {
+		t.Fatal("bound task obtained Owner email send")
+	}
+}
