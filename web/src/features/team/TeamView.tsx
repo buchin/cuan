@@ -158,6 +158,40 @@ function AgentActions({
 
 type Step = 'name' | 'google' | 'save'
 
+// Same refresh-survival contract as the AI brains settings drawer: a reconnect
+// session lives server-side for up to 10 minutes, so its id is persisted per
+// agent in sessionStorage and restored when the agent drawer reopens.
+const AGENT_RECONNECT_WINDOW_MS = 10 * 60_000
+const agentReconnectStorageKey = (agentId: string) => `cuan-agent-reconnect:${agentId}`
+
+function storeAgentReconnectSession(agentId: string, accountId: string, sessionId: string) {
+  try {
+    sessionStorage.setItem(
+      agentReconnectStorageKey(agentId),
+      JSON.stringify({ accountId, sessionId, startedAt: Date.now() })
+    )
+  } catch { /* storage unavailable: the in-memory form still works */ }
+}
+
+function readAgentReconnectSession(agentId: string): { accountId: string; sessionId: string } | null {
+  try {
+    const raw = sessionStorage.getItem(agentReconnectStorageKey(agentId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { accountId?: string; sessionId?: string; startedAt?: number }
+    if (!parsed.accountId || !parsed.sessionId || Date.now() - (parsed.startedAt || 0) > AGENT_RECONNECT_WINDOW_MS) {
+      clearAgentReconnectSession(agentId)
+      return null
+    }
+    return { accountId: parsed.accountId, sessionId: parsed.sessionId }
+  } catch {
+    return null
+  }
+}
+
+function clearAgentReconnectSession(agentId: string) {
+  try { sessionStorage.removeItem(agentReconnectStorageKey(agentId)) } catch { /* ignore */ }
+}
+
 export function TeamView({
   selectedRole: _selectedRole = 'all',
   showHeading: _showHeading = true,
@@ -765,6 +799,7 @@ export function TeamView({
         setReconnectAgentId(agent.id)
         setReconnectSessionId(session.session_id)
         setReconnectCode('')
+        storeAgentReconnectSession(agent.id, account.id, session.session_id)
         window.open(session.auth_url, '_blank', 'noopener,noreferrer')
         setNotice('Sign in with Google in the opened tab, then paste the code from the redirect URL.')
         return
@@ -790,6 +825,7 @@ export function TeamView({
       }
       if (!updated.credentials_present)
         throw new Error('Sign-in is incomplete. Open Google and copy the code provided.')
+      clearAgentReconnectSession(agent.id)
       setReconnectAgentId('')
       setReconnectSessionId('')
       setReconnectCode('')
@@ -806,6 +842,7 @@ export function TeamView({
   const cancelReconnect = async (account: ProviderAccount) => {
     if (reconnectSessionId)
       await accountsApi.cancel(account.id, reconnectSessionId).catch(() => {})
+    if (reconnectAgentId) clearAgentReconnectSession(reconnectAgentId)
     setReconnectAgentId('')
     setReconnectSessionId('')
     setReconnectCode('')
@@ -911,6 +948,16 @@ export function TeamView({
   const activeDrawerExpiry = activeDrawerAgent?.verified_at
     ? Date.parse(activeDrawerAgent.verified_at) + 5 * 60_000
     : NaN
+  // Restore a refresh-orphaned reconnect form for the agent being opened.
+  useEffect(() => {
+    if (!activeDrawerAgent || !activeDrawerAccount || reconnectSessionId) return
+    const restored = readAgentReconnectSession(activeDrawerAgent.id)
+    if (restored && restored.accountId === activeDrawerAccount.id) {
+      setReconnectAgentId(activeDrawerAgent.id)
+      setReconnectSessionId(restored.sessionId)
+      setReconnectCode('')
+    }
+  }, [activeDrawerAgent?.id, activeDrawerAccount?.id, reconnectSessionId])
   const activeDrawerState = activeDrawerAgent ? connectionStatus(activeDrawerAgent, now) : null
   const activeDrawerA =
     activeDrawerAgent && activeDrawerState
@@ -1271,6 +1318,7 @@ export function TeamView({
           selectAgent(null)
           setReplaceAgentId('')
           setReplacementKey('')
+          if (reconnectAgentId) clearAgentReconnectSession(reconnectAgentId)
           setReconnectAgentId('')
           setReconnectSessionId('')
           setReconnectCode('')

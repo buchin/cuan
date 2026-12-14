@@ -21,6 +21,42 @@ import { GroupedSection } from '../../components/layout/GroupedSection'
 import { FormField, Input } from '../../components/ui/forms'
 import { BrandLogo, isCommandCodeProvider } from '../../components/ui/BrandLogo'
 
+// A reconnect session lives server-side for up to 10 minutes, but its id used
+// to exist only in this component's memory: refreshing the settings page
+// mid-sign-in orphaned a still-live session and the pasted code had nowhere
+// to go ("login session expired or cancelled"). Persisting the id per account
+// in sessionStorage lets a refresh restore the code form for the same session.
+const RECONNECT_SESSION_WINDOW_MS = 10 * 60_000
+const reconnectStorageKey = (accountId: string) => `cuan-brain-reconnect:${accountId}`
+
+function storeReconnectSession(accountId: string, sessionId: string) {
+  try {
+    sessionStorage.setItem(
+      reconnectStorageKey(accountId),
+      JSON.stringify({ sessionId, startedAt: Date.now() })
+    )
+  } catch { /* storage unavailable: the in-memory form still works */ }
+}
+
+function readReconnectSession(accountId: string): string {
+  try {
+    const raw = sessionStorage.getItem(reconnectStorageKey(accountId))
+    if (!raw) return ''
+    const parsed = JSON.parse(raw) as { sessionId?: string; startedAt?: number }
+    if (!parsed.sessionId || Date.now() - (parsed.startedAt || 0) > RECONNECT_SESSION_WINDOW_MS) {
+      clearReconnectSession(accountId)
+      return ''
+    }
+    return parsed.sessionId
+  } catch {
+    return ''
+  }
+}
+
+function clearReconnectSession(accountId: string) {
+  try { sessionStorage.removeItem(reconnectStorageKey(accountId)) } catch { /* ignore */ }
+}
+
 function isNativeBrainAccount(provider: string, id: string) {
   return (
     provider === 'agy' ||
@@ -719,6 +755,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       setReconnectAccountId(account.id)
       setReconnectSessionId(session.session_id)
       setReconnectCode('')
+      storeReconnectSession(account.id, session.session_id)
       window.open(session.auth_url, '_blank', 'noopener,noreferrer')
       setDrawerNotice(
         t('Sign in with Google in the opened tab, then paste the code from the redirect URL.')
@@ -754,6 +791,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         old.map((item) => (item.id === verified.id ? verified : item))
       )
       setSelected({ ...selected, state: verified.state, account: verified })
+      clearReconnectSession(account.id)
       setReconnectAccountId('')
       setReconnectSessionId('')
       setReconnectCode('')
@@ -770,10 +808,23 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const cancelReconnect = async () => {
     if (reconnectSessionId && reconnectAccountId)
       await accountsApi.cancel(reconnectAccountId, reconnectSessionId).catch(() => {})
+    if (reconnectAccountId) clearReconnectSession(reconnectAccountId)
     setReconnectAccountId('')
     setReconnectSessionId('')
     setReconnectCode('')
   }
+
+  // Restore a refresh-orphaned reconnect form for the brain being opened.
+  useEffect(() => {
+    const accountId = selected?.account?.id
+    if (!accountId || reconnectSessionId) return
+    const restored = readReconnectSession(accountId)
+    if (restored) {
+      setReconnectAccountId(accountId)
+      setReconnectSessionId(restored)
+      setReconnectCode('')
+    }
+  }, [selected?.account?.id, reconnectSessionId])
 
   const disconnect = async (force = false) => {
     if (!selected || !isOwner || busy) return
@@ -830,6 +881,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     if (dirty && !confirm(t('Discard unsaved changes?'))) return
     if (reconnectSessionId && reconnectAccountId)
       void accountsApi.cancel(reconnectAccountId, reconnectSessionId).catch(() => {})
+    if (reconnectAccountId) clearReconnectSession(reconnectAccountId)
     setReconnectAccountId('')
     setReconnectSessionId('')
     setReconnectCode('')

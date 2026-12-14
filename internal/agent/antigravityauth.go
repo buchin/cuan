@@ -29,6 +29,14 @@ var (
 	authSessions   = make(map[string]*AntigravityAuthSession)
 )
 
+// AntigravityAuthSessionLifetime bounds one headless sign-in. It was 5
+// minutes, which real owners routinely exceed: choosing the Google account,
+// consent, possible 2FA, and copying the code back all happen at human pace
+// (and a page refresh mid-flow used to orphan the session entirely). Google
+// authorization codes themselves expire in about 10 minutes, so the session
+// lifetime now matches the code's own validity instead of racing it.
+const AntigravityAuthSessionLifetime = 10 * time.Minute
+
 const (
 	credentialsFileName       = "antigravity-oauth-token"
 	legacyCredentialsFileName = "google_credentials"
@@ -224,7 +232,7 @@ func startAntigravityAuthSession(ctx context.Context, home, ownerID, accountID s
 			continue
 		default:
 		}
-		if existing.ProfileHome == home && existing.OwnerID == ownerID && existing.AccountID == accountID && time.Since(existing.CreatedAt) < 5*time.Minute {
+		if existing.ProfileHome == home && existing.OwnerID == ownerID && existing.AccountID == accountID && time.Since(existing.CreatedAt) < AntigravityAuthSessionLifetime {
 			return existing, nil
 		}
 	}
@@ -236,7 +244,7 @@ func startAntigravityAuthSession(ctx context.Context, home, ownerID, accountID s
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	lifetime, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	lifetime, cancel := context.WithTimeout(context.Background(), AntigravityAuthSessionLifetime)
 	// Drive the provider's explicit headless login, never the bare TUI: the
 	// old flow launched `agy` with no args and screen-scraped its interactive
 	// login-method selector to press Enter. When agy reworded that menu
@@ -352,7 +360,7 @@ func submitAntigravityAuthCode(sessionID, code, ownerID, accountID string, accep
 	}
 	session.submitMu.Lock()
 	defer session.submitMu.Unlock()
-	if time.Since(session.CreatedAt) >= 5*time.Minute {
+	if time.Since(session.CreatedAt) >= AntigravityAuthSessionLifetime {
 		CancelAntigravityAuthSession(sessionID)
 		return errors.New("login session expired; start login again")
 	}
@@ -386,6 +394,15 @@ func submitAntigravityAuthCode(sessionID, code, ownerID, accountID string, accep
 			}
 			if sessionCredentialsSaved(session) {
 				return errors.New("Google sign-in was saved, but AI setup is incomplete. Finish the provider setup before using this account.")
+			}
+			// A rejected code both signals Failure and ends the process, so
+			// both channels can be ready here and select may pick either.
+			// Prefer the specific rejection: it tells the owner to restart
+			// with a fresh code instead of a bare "authorization failed".
+			select {
+			case <-session.Failure:
+				return errors.New("Google rejected the authorization code. Restart sign-in to get a new code.")
+			default:
 			}
 			return errors.New("authorization failed; restart login")
 		case <-session.Failure:

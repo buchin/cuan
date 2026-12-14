@@ -530,7 +530,18 @@ try {
     openedUrls.some((u) => u.includes('accounts.google.com')), JSON.stringify(openedUrls))
   await page.screenshot({ path: path.join(outputDir, 'agent-settings-reconnect-code-1440.png'), fullPage: false })
   console.log('Saved agent-settings-reconnect-code-1440.png')
-  await reconnectInput.fill('fixture-settings-code')
+  // A mid-sign-in page refresh must not orphan the live server session: the
+  // code form comes back for the same session without a second auth-init.
+  await page.reload()
+  await page.getByText('@pin5', { exact: true }).first().waitFor({ timeout: 10000 })
+  await page.getByText('@pin5', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const restoredInput = page.locator('#brain-reconnect-code')
+  await restoredInput.waitFor({ state: 'visible', timeout: 10000 })
+  check('Reconnect code form survives a page refresh', true)
+  check('Refresh restore does not start a second sign-in session',
+    reconnectCalls.filter((c) => c.kind === 'init').length === 1, JSON.stringify(reconnectCalls))
+  await restoredInput.fill('fixture-settings-code')
   await page.locator('dialog[open]').getByRole('button', { name: 'Sambungkan Ulang', exact: true }).click()
   await page.getByText('@pin5 reconnected.', { exact: true }).waitFor({ timeout: 10000 })
   check('Settings reconnect completes with a notice', true)

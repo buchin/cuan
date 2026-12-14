@@ -23,7 +23,7 @@ func TestS25RejectCredentialInjection(t *testing.T) {
 func TestS25ExpiredSession(t *testing.T) {
 	id := "expired-test"
 	authSessionsMu.Lock()
-	authSessions[id] = &AntigravityAuthSession{ID: id, CreatedAt: time.Now().Add(-6 * time.Minute)}
+	authSessions[id] = &AntigravityAuthSession{ID: id, CreatedAt: time.Now().Add(-AntigravityAuthSessionLifetime - time.Minute)}
 	authSessionsMu.Unlock()
 	if err := SubmitAntigravityAuthCode(id, "code"); err == nil {
 		t.Fatal("expired session accepted")

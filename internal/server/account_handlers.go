@@ -133,7 +133,7 @@ func (s *Server) handleProviderAccountAuthInit(w http.ResponseWriter, r *http.Re
 		respondJSONError(w, 409, err.Error())
 		return
 	}
-	respondJSON(w, 200, map[string]any{"account_id": id, "session_id": session.ID, "auth_url": session.AuthURL, "expires_at": session.CreatedAt.Add(5 * time.Minute), "authenticated": false, "verified": false})
+	respondJSON(w, 200, map[string]any{"account_id": id, "session_id": session.ID, "auth_url": session.AuthURL, "expires_at": session.CreatedAt.Add(agent.AntigravityAuthSessionLifetime), "authenticated": false, "verified": false})
 }
 func (s *Server) handleProviderAccountAuthCode(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)

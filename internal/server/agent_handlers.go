@@ -1737,7 +1737,7 @@ func (s *Server) handleInitHarnessAuth(w http.ResponseWriter, r *http.Request) {
 			"status":        "success",
 			"harness":       "agy",
 			"session_id":    session.ID,
-			"expires_at":    session.CreatedAt.Add(5 * time.Minute),
+			"expires_at":    session.CreatedAt.Add(agent.AntigravityAuthSessionLifetime),
 			"auth_url":      session.AuthURL,
 			"authenticated": false,
 			"message":       "Buka link Google OAuth dan tempel kode otorisasi dari browser",
