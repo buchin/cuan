@@ -87,4 +87,14 @@ func TestS25ProbeErrorsDoNotExposeProviderOutput(t *testing.T) {
 	if !strings.Contains(antigravityProbeError("quota 429").Error(), "quota") {
 		t.Fatal("quota not classified")
 	}
+	// Eligibility refusals (observed verbatim from agy 1.5.30 against a valid
+	// pin5 credential) must not collapse into the generic outage message:
+	// reconnecting the same account can never fix account standing.
+	eligibility := antigravityProbeError("error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.")
+	if !strings.Contains(eligibility.Error(), "not eligible") || !strings.Contains(eligibility.Error(), "Credentials are saved") {
+		t.Fatalf("eligibility not classified distinctly: %v", eligibility)
+	}
+	if strings.Contains(eligibility.Error(), "provider outage") {
+		t.Fatalf("eligibility misclassified as outage: %v", eligibility)
+	}
 }

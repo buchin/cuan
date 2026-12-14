@@ -608,6 +608,14 @@ func modelNotRecognized(output string) bool {
 // Never return raw CLI output: it can contain account or authorization material.
 func antigravityProbeError(output string) error {
 	lower := strings.ToLower(output)
+	// Eligibility is an account-standing refusal, not an outage and not a
+	// broken credential: the token refreshes and models are listed, but
+	// Google refuses inference for this account until it is verified.
+	// Classifying it as a generic outage sent owners into reconnect loops
+	// that could never succeed with the same account.
+	if strings.Contains(lower, "not eligible") || strings.Contains(lower, "eligibility check failed") {
+		return errors.New("This Google account is not eligible for Antigravity. The saved sign-in is valid, but Google refuses inference for this account. Verify the account with Google, or reconnect with another personal Google account. Credentials are saved.")
+	}
 	if strings.Contains(lower, "429") || strings.Contains(lower, "resource_exhausted") || strings.Contains(lower, "quota") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "limit reached") {
 		if dur, resetStr, ok := ParseProviderQuotaResetDuration(output); ok && dur > 0 {
 			return fmt.Errorf("Antigravity provider quota is limited (Resets in %s). Credentials are saved. Wait for the quota to reset and verify again. Signing in to Google again does not increase quota.", resetStr)
