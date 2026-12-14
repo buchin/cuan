@@ -989,7 +989,7 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 		}
 		if detail.LatestAttempt.Status != "running" && detail.LatestAttempt.Status != "queued" {
 			stage = "coordinator_review"
-			s.queueInboxTaskReviewWithRelease(ctx, detail, s.activePlatformRelease())
+			s.queueInboxTaskReview(ctx, detail)
 		}
 
 	}

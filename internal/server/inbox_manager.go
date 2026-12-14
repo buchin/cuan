@@ -387,7 +387,7 @@ func (s *Server) queueManagerFromConversation(ctx context.Context, q db.InboxReq
 			return s.queueManagerAssessment(ctx, candidate, d)
 		}
 	}
-	s.queueInboxTaskReviewWithRelease(ctx, d, s.activePlatformRelease())
+	s.queueInboxTaskReview(ctx, d)
 	return false
 }
 

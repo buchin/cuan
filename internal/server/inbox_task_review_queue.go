@@ -276,8 +276,15 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 	defer s.inboxSingleFlightRelease("review-queue:" + detail.LatestAttempt.ID)
 
 	gate = "verdict_current"
-	if release == "" && recoverSnapshot && s.reviewBundleVerdictCurrent(ctx, detail, requests) && s.inboxReviewVerdictExists(ctx, detail) {
-		return false
+	if recoverSnapshot && s.reviewBundleVerdictCurrent(ctx, detail, requests) && s.inboxReviewVerdictExists(ctx, detail) {
+		if release == "" {
+			return false
+		}
+		// Never re-review a current-bundle verdict that already terminated in
+		// blocked/pass, or whose cause is not a retryable platform fault.
+		if s.settledBundleVerdictBlocksReleaseReview(ctx, detail) {
+			return false
+		}
 	}
 
 	key := baseKey
@@ -452,6 +459,28 @@ func (s *Server) queueInboxTaskReviewWithRelease(ctx context.Context, detail *ta
 		return true
 	}
 	return false
+}
+
+// settledBundleVerdictBlocksReleaseReview stops release sweeps and delivery
+// retries from minting a fresh review on top of an already-current verdict when
+// the verdict already terminated in blocked/pass or the failure is not a
+// platform-retryable fault.
+func (s *Server) settledBundleVerdictBlocksReleaseReview(ctx context.Context, detail *task.TaskDetailResponse) bool {
+	if detail == nil {
+		return false
+	}
+	current := detail
+	saved, hasSaved := reviewAssessment(current, "")
+	if !hasSaved && s.taskSvc != nil && current.ID != "" {
+		if fresh, err := s.taskSvc.GetTaskDetail(ctx, current.ID); err == nil && fresh != nil {
+			current = fresh
+			saved, hasSaved = reviewAssessment(current, "")
+		}
+	}
+	if hasSaved && (saved.Decision == "blocked" || saved.Decision == "pass") {
+		return true
+	}
+	return !isRetryableRecoveryCause(s.classifyInboxRecoveryCause(ctx, current))
 }
 
 const reviewProviderRecoveryCooldown = 15 * time.Minute

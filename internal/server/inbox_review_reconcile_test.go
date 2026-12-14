@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -589,5 +590,78 @@ func TestQueueInboxTaskReviewBreaksPolicyHeaderCycle(t *testing.T) {
 	}
 	if s.queueInboxTaskReview(ctx, d) {
 		t.Fatal("a completed policy migration must not queue another review")
+	}
+}
+
+func TestBlockedBundleVerdictStopsReleaseReReview(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	s.inboxStopping.Store(true)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+	origin := db.InboxRequest{OwnerID: "owner", AgentID: "agent_lifecycle", RoomID: room.RoomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), PayloadHash: db.GenerateUUID(), State: "completed", CreatedAt: now.Add(-time.Hour), Deadline: now.Add(time.Hour)}
+	if _, _, err := repo.AcceptInboxRequest(ctx, origin, &db.ProjectMessage{ID: origin.MessageID, RoomID: room.RoomID, AuthorType: "user", Content: "Split settings tabs", CreatedAt: origin.CreatedAt}); err != nil {
+		t.Fatal(err)
+	}
+	item := &task.Task{ID: "blocked-verdict-task", ProjectID: "default", SourceRoomID: room.RoomID, SourceMessageID: origin.MessageID, AssignedAgent: origin.AgentID, Title: "Split settings tabs", Instructions: "Cuan managed delegation v1.\nSplit settings tabs", Status: task.TaskStatusBlocked, CreatedAt: now, UpdatedAt: now}
+	if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	exitOne := 1
+	attempt := &task.TaskAttempt{ID: "blocked-verdict-attempt", TaskID: item.ID, RunnerID: "runner-01", AgentName: origin.AgentID, Status: task.AttemptStatusFailed, ExitCode: &exitOne, ErrorMessage: "open task Codex profile: Codex runtime profile is not private", CreatedAt: now}
+	if err := s.taskSvc.Store().CreateAttempt(ctx, attempt); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseKey := "task-review:" + attempt.ID
+	req := db.InboxRequest{OwnerID: origin.OwnerID, AgentID: origin.AgentID, RoomID: room.RoomID, RequestID: delegationMessageID(baseKey), MessageID: delegationMessageID(baseKey + ":input"), ReplyID: delegationMessageID(baseKey + ":reply"), PayloadHash: delegationMessageID(baseKey), State: "completed", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	msg := &db.ProjectMessage{ID: req.MessageID, RoomID: room.RoomID, AuthorType: "system", AuthorID: "cuan_work_review", AuthorName: "Cuan", Content: "Review the result for [Task](/tasks/" + item.ID + ").\nReview evidence digest: " + inboxReviewEvidenceDigest(d) + "\n" + inboxReviewPolicyBundleMarker(), CreatedAt: now}
+	if _, _, err := repo.AcceptInboxRequest(ctx, req, msg); err != nil {
+		t.Fatal(err)
+	}
+	rawAssessment, _ := json.Marshal(reviewAssessmentRecord{
+		RequestID:        req.RequestID,
+		InstructionsHash: task.LaunchInstructionsHash(d.Instructions),
+		EvidenceDigest:   inboxReviewEvidenceDigest(d),
+		Assessment: inboxReviewEvaluation{
+			Decision:         "blocked",
+			Finding:          "Codex runtime profile is not private",
+			Explanation:      "Execution stopped before modifying workspace.",
+			RemainingWork:    "external",
+			RequestedOutcome: "unfinished",
+			ManagerAction:    "wait",
+			ManagerReason:    "Runtime profile permission check failed.",
+		},
+	})
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		ID:           "act-blocked-assessment",
+		TaskID:       item.ID,
+		AttemptID:    &attempt.ID,
+		ActivityType: reviewAssessmentActivity,
+		Author:       "coordinator",
+		Message:      string(rawAssessment),
+		CreatedAt:    now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	d, err = s.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.queueInboxTaskReview(ctx, d) {
+		t.Fatal("expected settled blocked verdict to suppress plain review")
+	}
+	if s.queueInboxTaskReviewWithRelease(ctx, d, strings.Repeat("a", 40)) {
+		t.Fatal("expected settled blocked verdict to suppress release A re-review")
+	}
+	if s.queueInboxTaskReviewWithRelease(ctx, d, strings.Repeat("b", 40)) {
+		t.Fatal("expected settled blocked verdict to suppress release B re-review")
+	}
+	if got := len(reviewRequests(t, s, room.RoomID)); got != 1 {
+		t.Fatalf("expected only the 1 original review request, got %d", got)
 	}
 }

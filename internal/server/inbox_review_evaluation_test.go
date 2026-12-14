@@ -863,3 +863,58 @@ func TestParseInboxReviewEvaluation_DetailedAuditFindingAccepted(t *testing.T) {
 		t.Fatal("expected finding > 6000 bytes to be rejected")
 	}
 }
+
+func TestApplyReviewEvaluationSkipsDuplicateManagerAssessmentWhenAlreadyDecided(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	s.inboxStopping.Store(true)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+	origin := db.InboxRequest{OwnerID: "owner", AgentID: "agent_lifecycle", RoomID: room.RoomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), PayloadHash: db.GenerateUUID(), State: "completed", CreatedAt: now.Add(-time.Hour), Deadline: now.Add(time.Hour)}
+	if _, _, err := repo.AcceptInboxRequest(ctx, origin, &db.ProjectMessage{ID: origin.MessageID, RoomID: room.RoomID, AuthorType: "user", Content: "Implement feature", CreatedAt: origin.CreatedAt}); err != nil {
+		t.Fatal(err)
+	}
+	item := &task.Task{ID: "skip-dup-manager-task", ProjectID: "default", SourceRoomID: room.RoomID, SourceMessageID: origin.MessageID, AssignedAgent: origin.AgentID, Title: "Implement feature", Instructions: "Cuan managed delegation v1.\nImplement feature", Status: task.TaskStatusReview, CreatedAt: now, UpdatedAt: now}
+	if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < managerFailureStreakLimit; i++ {
+		att := &task.TaskAttempt{
+			ID:           "skip-dup-att-" + string(rune('1'+i)),
+			TaskID:       item.ID,
+			RunnerID:     "runner-01",
+			AgentName:    origin.AgentID,
+			Status:       task.AttemptStatusFailed,
+			ErrorMessage: "Project verification failed",
+			CreatedAt:    now.Add(time.Duration(i+1) * time.Minute),
+		}
+		if err := s.taskSvc.Store().CreateAttempt(ctx, att); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "task-review:" + d.LatestAttempt.ID
+	reviewReq := db.InboxRequest{OwnerID: origin.OwnerID, AgentID: origin.AgentID, RoomID: room.RoomID, RequestID: delegationMessageID(key), MessageID: delegationMessageID(key + ":input"), ReplyID: delegationMessageID(key + ":reply"), PayloadHash: delegationMessageID(key), State: "running", CreatedAt: now.Add(10 * time.Minute), Deadline: now.Add(time.Hour)}
+	if _, _, err := repo.AcceptInboxRequest(ctx, reviewReq, &db.ProjectMessage{ID: reviewReq.MessageID, RoomID: room.RoomID, AuthorType: "system", AuthorID: "cuan_work_review", AuthorName: "Cuan", Content: "Review the result for [Task](/tasks/" + item.ID + ").", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(inboxReviewEvaluation{
+		Decision:         "revise",
+		Finding:          "Test suite failed on pre-existing check.",
+		Explanation:      "Need different verification strategy.",
+		RemainingWork:    "implementation",
+		RequestedOutcome: "unfinished",
+		Revision:         "Fix the failing check.",
+		ManagerAction:    "replan",
+		ManagerReason:    "Repeated failure requires reassessment without launching another duplicate review.",
+	})
+	_ = s.applyInboxReviewEvaluation(ctx, reviewReq, string(raw))
+
+	if got := len(reviewRequests(t, s, room.RoomID)); got != 1 {
+		t.Fatalf("expected no duplicate queueManagerAssessment request when manager_action/manager_reason already decided, got %d requests", got)
+	}
+}

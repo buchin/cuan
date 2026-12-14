@@ -1005,9 +1005,12 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			review := task.TaskStatusBlocked
 			_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &review})
 			taskLink := "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
-			// Repeated failures require the coordinator's own fresh decision.
-			// They are not a new approval requirement for the user.
-			queued := s.queueManagerAssessment(ctx, q, d)
+			// Only request a separate manager assessment when this review did not
+			// already produce one and the failure streak still permits continuation.
+			queued := false
+			if (decision.ManagerAction == "" || decision.ManagerReason == "") && s.managerBusinessFailureStreak(ctx, d) < managerFailureStreakLimit {
+				queued = s.queueManagerAssessment(ctx, q, d)
+			}
 			if finding := strings.TrimSpace(decision.Finding); finding != "" && !strings.Contains(finding, "akan melanjutkan") {
 				return finding + taskLink
 			}

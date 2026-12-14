@@ -125,6 +125,7 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	// this path never read AllowFailover at all.
 	assignedDone := false
 	failoverOnly := false
+	var lastSetupErr error
 	for len(tried) < 16 && routed.Err() == nil {
 		// Honour the task's assigned brain. Leasing "any healthy brain" made a
 		// task assigned to a CommandCode agent run on an unrelated provider's
@@ -170,6 +171,9 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			}
 		}
 		if err != nil {
+			if lastSetupErr != nil {
+				return nil, lastSetupErr
+			}
 			return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
 		}
 		activeModel := brain.ExecutionModelID()
@@ -259,6 +263,23 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			}
 			return r.executeBrainTask(routed, brain, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count)
 		}()
+		if setupErr, accountWide := classifyRouteLaunchSetupError(runErr); setupErr && routed.Err() == nil {
+			lastSetupErr = runErr
+			_ = agent.RecordProviderRouteStall(claim.OwnerID, brain.ID, activeModel, stallRouteCooldownDuration)
+			if accountWide {
+				tried[brain.ID] = true
+			}
+			r.streamLogLine(routed, att.ID, "system", fmt.Sprintf("The AI route could not start (%v); cooling it down before trying available capacity.", runErr))
+			if claim.AssignedAccountID != "" && claim.AssignedAccountID == brain.ID {
+				if brain.AllowFailover {
+					assignedDone = true
+					failoverOnly = true
+					continue
+				}
+				return result, runErr
+			}
+			continue
+		}
 		if runErr != nil || result == nil || routed.Err() != nil {
 			return result, runErr
 		}
@@ -328,7 +349,40 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	if routed.Err() != nil {
 		return nil, routed.Err()
 	}
+	if lastSetupErr != nil {
+		return nil, lastSetupErr
+	}
 	return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
+}
+
+// classifyRouteLaunchSetupError reports whether err is a brain-route launch or
+// runtime-profile failure before workspace execution (and whether it disables the
+// entire account rather than a single model).
+func classifyRouteLaunchSetupError(err error) (setupErr bool, accountWide bool) {
+	if err == nil {
+		return false, false
+	}
+	lower := strings.ToLower(err.Error())
+	rules := []struct {
+		needle      string
+		accountWide bool
+	}{
+		{"open task codex profile:", true},
+		{"prepare codex profile:", true},
+		{"requires an isolated account profile", true},
+		{"requires an installed interactive cli", true},
+		{"requires the opencode cli harness", true},
+		{"requires the commandcode cli", true},
+		{"is an api endpoint without an agent runtime", true},
+		{"no credentials found for brain provider", true},
+		{"resolve agy binary:", false},
+	}
+	for _, rule := range rules {
+		if strings.Contains(lower, rule.needle) {
+			return true, rule.accountWide
+		}
+	}
+	return false, false
 }
 
 // ptyHarness describes the CLI an attempt should run inside a pseudo-terminal.
