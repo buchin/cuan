@@ -112,6 +112,14 @@ func codexRuntimeBase() string {
 	return os.TempDir()
 }
 
+func isOwnedRuntimeDir(info os.FileInfo) bool {
+	if info == nil || !info.IsDir() {
+		return false
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && stat.Uid == uint32(os.Getuid())
+}
+
 // OpenCodexRunHome shares the native token refresh cache among concurrent
 // Codex processes of the same account. Linux keeps plaintext runtime files on
 // tmpfs. The last user of the cache encrypts any rotated tokens and removes it.
@@ -155,10 +163,26 @@ func OpenCodexRunHome(profile string) (string, func(), error) {
 		return fail(err)
 	}
 	info, err := os.Lstat(home)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
+	if err != nil || !isOwnedRuntimeDir(info) {
 		return fail(errors.New("Codex runtime profile is not private"))
 	}
 	authFile := filepath.Join(home, "auth.json")
+	if info.Mode().Perm() != 0700 {
+		// Codex CLI background maintenance can recreate $CODEX_HOME (plugins/,
+		// skills/, .sqlite-maintenance.lock) with umask 0755 after release().
+		// Tighten permissions back to 0700 only when it is our own real
+		// directory and no plaintext auth.json exists inside it.
+		if _, authErr := os.Lstat(authFile); !errors.Is(authErr, os.ErrNotExist) {
+			return fail(errors.New("Codex runtime profile is not private"))
+		}
+		if err := os.Chmod(home, 0700); err != nil {
+			return fail(errors.New("Codex runtime profile is not private"))
+		}
+		info, err = os.Lstat(home)
+		if err != nil || !isOwnedRuntimeDir(info) || info.Mode().Perm() != 0700 {
+			return fail(errors.New("Codex runtime profile is not private"))
+		}
+	}
 	if _, err := os.Lstat(authFile); errors.Is(err, os.ErrNotExist) {
 		raw, err := openSavedCodexSubscription(dir)
 		if err != nil {
