@@ -374,19 +374,71 @@ const (
 	projectTerminalNetworkAccessArg = "sandbox_workspace_write.network_access=true"
 )
 
+// projectTerminalWritableDirs returns the extra directories an Owner
+// terminal's Codex sandbox must be able to write besides its own worktree:
+// the Cuan-managed worktrees root (so a sibling worktree the agent creates
+// for integration is accessible — production 2026-12-14: the agent prepared
+// a dev-based patch in a tool-created worktree but the terminal sandbox
+// denied access to it, stranding the result) and the main checkout
+// (git worktree administration lives in its .git directory).
+func projectTerminalWritableDirs(workDir string) []string {
+	workDir = strings.TrimSpace(workDir)
+	if workDir == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || dir == string(filepath.Separator) {
+			return
+		}
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = resolved
+		}
+		if seen[dir] {
+			return
+		}
+		seen[dir] = true
+		out = append(out, dir)
+	}
+	resolvedWork := workDir
+	if resolved, err := filepath.EvalSymlinks(workDir); err == nil {
+		resolvedWork = resolved
+	}
+	add(filepath.Dir(resolvedWork))
+	// Main checkout via the shared git common dir (same derivation as
+	// CodexWorkspaceTrustArgs). Best-effort: a non-repo workDir simply
+	// contributes only its parent.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", workDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	if common, err := cmd.Output(); err == nil {
+		if checkout := filepath.Dir(strings.TrimSpace(string(common))); checkout != "" && checkout != resolvedWork {
+			add(checkout)
+		}
+	}
+	return out
+}
+
 // projectTerminalCodexApprovalArgs is the single approval block every
 // Owner-authenticated Codex terminal launch must carry: developer guidance,
-// terminal-wide MCP pre-approval, sandbox network access, and the auditable
-// per-tool Git approvals. The project-terminal worker and an explicitly
-// launched dedicated terminal both use it; when only one path carried it,
-// attach treated the other path's fresh session as stale and terminated it
-// within a fraction of a second of every launch.
-func projectTerminalCodexApprovalArgs() []string {
+// terminal-wide MCP pre-approval, sandbox network access, the writable
+// worktree roots, and the auditable per-tool Git approvals. The
+// project-terminal worker and an explicitly launched dedicated terminal
+// both use it; when only one path carried it, attach treated the other
+// path's fresh session as stale and terminated it within a fraction of a
+// second of every launch.
+func projectTerminalCodexApprovalArgs(workDir string) []string {
 	args := []string{
 		"-c", "developer_instructions=" + strconv.Quote(projectTerminalGitInstructions),
 		"-c", "mcp_servers.cuan-inspect.tool_timeout_sec=600",
 		"-c", projectTerminalMCPApproveAllArg,
 		"-c", projectTerminalNetworkAccessArg,
+	}
+	for _, dir := range projectTerminalWritableDirs(workDir) {
+		args = append(args, "--add-dir", dir)
 	}
 	for _, tool := range projectTerminalGitTools {
 		args = append(args, "-c", projectTerminalGitApprovalArg(tool))
@@ -403,6 +455,12 @@ func projectTerminalGitLaunchApproved(args []string) bool {
 		}
 	}
 	if !slices.Contains(args, projectTerminalMCPApproveAllArg) || !slices.Contains(args, projectTerminalNetworkAccessArg) {
+		return false
+	}
+	// Writable worktree roots are part of capability completeness: a launch
+	// frozen before they existed can see sibling worktrees denied by its
+	// sandbox and strands integration work there, so attach replaces it.
+	if !slices.Contains(args, "--add-dir") {
 		return false
 	}
 	return slices.Contains(args, "developer_instructions="+strconv.Quote(projectTerminalGitInstructions))
@@ -582,7 +640,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 				// network is opened for the same reason: without it the Cuan
 				// CLI cannot reach the local API and fixtures cannot bind
 				// loopback ports. Filesystem access stays workspace-write.
-				args = append(args, projectTerminalCodexApprovalArgs()...)
+				args = append(args, projectTerminalCodexApprovalArgs(workDir)...)
 			}
 		}
 		filtered = projectTerminalBrowserEnvironment(filtered, browserruntime.InstalledEnvironment())
@@ -1232,7 +1290,7 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 		// terminated on first attach as a stale launch. Scoped task
 		// executions (no dedicated flag / no capability env) are unchanged.
 		if mcpEnv := extractCuanMCPEnv(cfg.Env); cfg.IsDedicatedTerminal && mcpEnv["CUAN_PROJECT_TERMINAL_GIT"] == "1" && mcpEnv["CUAN_AUTH_TOKEN"] != "" {
-			ptyArgs = append(ptyArgs, projectTerminalCodexApprovalArgs()...)
+			ptyArgs = append(ptyArgs, projectTerminalCodexApprovalArgs(workDir)...)
 		}
 	case "opencode":
 		// OpenCode v2 runs one message with `opencode run <message>` from the

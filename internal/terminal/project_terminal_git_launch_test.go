@@ -3,6 +3,7 @@ package terminal
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"testing"
@@ -25,8 +26,13 @@ func TestProjectTerminalGitLaunchApproved(t *testing.T) {
 	}{
 		{
 			name: "approvals granted",
-			args: append(gitOnly, "-c", projectTerminalMCPApproveAllArg, "-c", projectTerminalNetworkAccessArg),
+			args: append(gitOnly, "-c", projectTerminalMCPApproveAllArg, "-c", projectTerminalNetworkAccessArg, "--add-dir", "/tmp/workspaces"),
 			want: true,
+		},
+		{
+			name: "approvals granted before writable roots existed",
+			args: append(gitOnly, "-c", projectTerminalMCPApproveAllArg, "-c", projectTerminalNetworkAccessArg),
+			want: false,
 		},
 		{
 			name: "git approvals without terminal-wide MCP and network capability",
@@ -56,6 +62,63 @@ func TestProjectTerminalGitLaunchApproved(t *testing.T) {
 				t.Fatalf("git launch approved = %v, want %v (args %v)", got, tc.want, tc.args)
 			}
 		})
+	}
+}
+
+// Production 2026-12-14: an agent in the cuan terminal prepared a
+// dev-based integration patch in a tool-created worktree, but the terminal
+// could not access that worktree (Codex workspace-write only allowed its
+// own checkout), so the result could not be committed or pushed. The
+// launch must open the Cuan worktrees root and the main checkout.
+func TestProjectTerminalWritableDirsCoverSiblingWorktreesAndMainCheckout(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "main-checkout")
+	worktree := filepath.Join(root, "terminal-workspaces", "abc123")
+	for _, dir := range []string{main, worktree} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+		}
+	}
+	runGit(main, "init", "-b", "dev")
+	runGit(main, "config", "user.email", "fixture@example.test")
+	runGit(main, "config", "user.name", "Fixture")
+	if err := os.WriteFile(filepath.Join(main, "README.md"), []byte("fixture\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(main, "add", "README.md")
+	runGit(main, "commit", "-m", "initial")
+	runGit(main, "worktree", "add", worktree, "-b", "cuan/terminal-fixture")
+
+	dirs := projectTerminalWritableDirs(worktree)
+	contains := func(want string) bool {
+		for _, d := range dirs {
+			if d == want {
+				return true
+			}
+		}
+		return false
+	}
+	resolvedRoot := root
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		resolvedRoot = resolved
+	}
+	if !contains(filepath.Join(resolvedRoot, "terminal-workspaces")) {
+		t.Fatalf("writable dirs %v missing worktrees root", dirs)
+	}
+	if !contains(filepath.Join(resolvedRoot, "main-checkout")) {
+		t.Fatalf("writable dirs %v missing main checkout", dirs)
+	}
+	for _, d := range dirs {
+		if d == worktree {
+			t.Fatalf("writable dirs must not duplicate the workspace itself: %v", dirs)
+		}
 	}
 }
 

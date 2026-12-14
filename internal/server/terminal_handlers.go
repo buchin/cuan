@@ -1104,6 +1104,26 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 	s.terminalHandler.ServeHTTP(w, r)
 }
 
+// terminalBranchState classifies the workspace branch a project terminal
+// opened on: the project default, a Cuan-managed terminal branch (the
+// expected isolated-workspace branch), or anything else the owner/agent
+// checked out by hand. Production 2026-12-14: a long-lived terminal had
+// silently been moved onto feature/s73-sm-reliability months earlier, so
+// work kept landing somewhere other than the default branch dev.
+func terminalBranchState(branch, defaultBranch string) string {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return "unknown"
+	}
+	if defaultBranch != "" && branch == strings.TrimSpace(defaultBranch) {
+		return "default"
+	}
+	if strings.HasPrefix(branch, "cuan/terminal-") {
+		return "terminal"
+	}
+	return "other"
+}
+
 // handleGetProjectTerminalStatus returns status and upstream tracking for the project terminal.
 // GET /api/projects/{id}/terminal/status or GET /api/v1/projects/{id}/terminal/status
 func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.Request) {
@@ -1200,10 +1220,17 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 			integrity = inspectGitIntegrity(r.Context(), workDir, "")
 		}
 	}
+	integrity.DefaultBranch = proj.DefaultBranch
+	branchState := terminalBranchState(integrity.Branch, proj.DefaultBranch)
+	if branchState == "other" {
+		integrity.Warnings = append(integrity.Warnings, "WORKSPACE BRANCH: this terminal workspace is on "+integrity.Branch+", not the project default branch "+proj.DefaultBranch+". Work done here does not land on the default branch unless it is explicitly switched or merged.")
+	}
 	resp := map[string]interface{}{
 		"project_id":      proj.ID,
 		"project_name":    proj.Name,
 		"work_dir":        workDir,
+		"default_branch":  proj.DefaultBranch,
+		"branch_state":    branchState,
 		"session":         sessSummary,
 		"upstream":        integrity,
 		"worker_log_tail": terminal.ProjectWorkerLogTail(proj.ID, 25),

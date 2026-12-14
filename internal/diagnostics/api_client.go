@@ -1091,6 +1091,18 @@ func (c *CuanClient) ListProjectDeployments(ctx context.Context, projectID strin
 	if limit <= 0 {
 		limit = 20
 	}
+	if boundTaskSession() {
+		subPath := "/reads/deployments?limit=" + fmt.Sprintf("%d", limit)
+		if strings.TrimSpace(projectID) != "" {
+			subPath += "&project_id=" + url.QueryEscape(strings.TrimSpace(projectID))
+		}
+		result, err := doTaskSessionReadRequest(ctx, subPath)
+		if err != nil {
+			return nil, fmt.Errorf("list project deployments: %w", err)
+		}
+		mapped, _ := result.(map[string]any)
+		return mapped, nil
+	}
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/deployments?limit=%d", url.PathEscape(projectID), limit)
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -1112,6 +1124,20 @@ func (c *CuanClient) ListProjectDeployments(ctx context.Context, projectID strin
 
 // GetProjectDeployment queries a single deployment (including build/deploy logs) from the Cuan API.
 func (c *CuanClient) GetProjectDeployment(ctx context.Context, projectID, deploymentID string) (map[string]any, error) {
+	if boundTaskSession() {
+		// Scoped capability read: compact deployment + step summaries for
+		// the bound project only; raw logs and webhook secrets stay Owner-side.
+		subPath := "/reads/deployments/" + url.PathEscape(strings.TrimSpace(deploymentID))
+		if strings.TrimSpace(projectID) != "" {
+			subPath += "?project_id=" + url.QueryEscape(strings.TrimSpace(projectID))
+		}
+		result, err := doTaskSessionReadRequest(ctx, subPath)
+		if err != nil {
+			return nil, fmt.Errorf("get project deployment: %w", err)
+		}
+		mapped, _ := result.(map[string]any)
+		return mapped, nil
+	}
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/deployments/%s", url.PathEscape(projectID), url.PathEscape(deploymentID))
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {

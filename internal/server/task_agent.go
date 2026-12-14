@@ -168,6 +168,17 @@ production databases, provider profiles or credential stores for GitHub tokens,
 Owner API credentials or signing keys. Never use sudo/psql or invent an Owner
 token to bypass a missing scoped operation. Report the exact scoped-tool error
 and preserve your workspace if the necessary operation is unavailable.
+Read-only platform context for THIS task's project is available through the
+same official CLI/MCP surfaces (list_tasks, get_task, list_projects,
+get_project, list_project_deployments, get_project_deployment): a bound
+session sees only its own project's tasks/projects/deployments in
+compact form — never other projects, Owner credentials, or the host database.
+task get also carries live_release_commit_sha, the running server release.
+Use these for inventory/duplicate checks and previous-phase status instead of
+reporting blocked on reads that are in fact scoped-available. Writes remain
+Owner/coordinator operations: prepare the result, report it, and let the
+coordinator execute and verify external steps (sending, creating projects,
+posting) through its own session.
 
 ## Task reporting
 The built-in command is "$CUAN_TASK_EXECUTABLE" task.
@@ -423,12 +434,20 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" {
 		view := *latest
 		view.Instructions = project.TaskPromptInstructions(latest.Instructions)
+		liveReleaseSHA := ""
+		if s.cfg != nil {
+			liveReleaseSHA = strings.TrimSpace(s.cfg.CommitSHA)
+		}
 		respondJSON(w, 200, struct {
 			*task.TaskDetailResponse
 			GitHubConnection         map[string]any      `json:"github_connection"`
 			PublicationConfiguration string              `json:"publication_configuration"`
 			DeliveredArtifacts       []map[string]string `json:"delivered_artifacts,omitempty"`
-		}{&view, s.boundTaskGitHubConnection(r.Context(), latest), s.publicationConfigurationForTask(r.Context(), latest), s.taskDeliveredContext(r.Context(), latest)})
+			// The running server's own release identity, so a bound worker
+			// can prove which release is live without Owner credentials or
+			// guessing from its checkout HEAD.
+			LiveReleaseCommitSHA string `json:"live_release_commit_sha,omitempty"`
+		}{&view, s.boundTaskGitHubConnection(r.Context(), latest), s.publicationConfigurationForTask(r.Context(), latest), s.taskDeliveredContext(r.Context(), latest), liveReleaseSHA})
 		return
 	}
 	var report struct {

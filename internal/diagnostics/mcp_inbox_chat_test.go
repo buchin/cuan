@@ -384,7 +384,8 @@ func TestInboxChatMCP_IsolationRejectsBoundTaskSessionAndPublicWeb(t *testing.T)
 		}
 	}
 
-	// 2. Bound task session cannot read Owner Inbox rooms, cross-project Owner tasks, or host DB.
+	// 2. Bound task session cannot read Owner Inbox rooms or the host DB, and
+	// its task reads are scoped to its own project by the server.
 	ownerRequests := 0
 	ownerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ownerRequests++
@@ -419,6 +420,10 @@ func TestInboxChatMCP_IsolationRejectsBoundTaskSessionAndPublicWeb(t *testing.T)
 			_, _ = w.Write([]byte(`{"contacts":[{"conversation_id":"iso-room-1","name":"QA Room","created_by_task_id":"task-ext-1"}]}`))
 		case "/api/v1/task-agent/task-ext-1/chat/conversations/owner-room-secret/messages":
 			http.Error(w, `{"error":"bound task sessions can only access isolated test rooms they created; access to Owner rooms is denied"}`, http.StatusForbidden)
+		case "/api/v1/task-agent/task-ext-1/reads/tasks":
+			_, _ = w.Write([]byte(`{"tasks":[{"id":"task-ext-1","title":"External Project Task","status":"doing"}],"total":1,"scope":"bound_project"}`))
+		case "/api/v1/task-agent/task-ext-1/reads/tasks/foreign-owner-task":
+			http.Error(w, `{"error":"A bound task session can only read tasks in its own project"}`, http.StatusForbidden)
 		default:
 			http.NotFound(w, r)
 		}
@@ -459,13 +464,15 @@ func TestInboxChatMCP_IsolationRejectsBoundTaskSessionAndPublicWeb(t *testing.T)
 	if !strings.Contains(lines[1], `"isError":true`) || !strings.Contains(lines[1], "403") {
 		t.Fatalf("expected 403 rejecting Owner room in bound task session, got: %s", lines[1])
 	}
-	// list_tasks blocked in bound task session
-	if !strings.Contains(lines[2], `"isError":true`) || !strings.Contains(lines[2], "bound task sessions") {
-		t.Fatalf("expected list_tasks blocked in bound task session, got: %s", lines[2])
+	// list_tasks in a bound task session reads the scoped capability
+	// endpoint (bound project only) instead of an Owner-wide listing.
+	if strings.Contains(lines[2], `"isError":true`) || !strings.Contains(lines[2], "task-ext-1") {
+		t.Fatalf("expected scoped list_tasks success in bound task session, got: %s", lines[2])
 	}
-	// get_task on foreign task blocked in bound task session
-	if !strings.Contains(lines[3], `"isError":true`) || !strings.Contains(lines[3], "bound task sessions") {
-		t.Fatalf("expected foreign get_task blocked in bound task session, got: %s", lines[3])
+	// get_task on a foreign (cross-project) task is rejected by the scoped
+	// endpoint with 403.
+	if !strings.Contains(lines[3], `"isError":true`) || !strings.Contains(lines[3], "403") || !strings.Contains(lines[3], "bound task session") {
+		t.Fatalf("expected foreign get_task rejected by scoped read, got: %s", lines[3])
 	}
 	// get_task on own bound task delegates to get_current_task capability
 	if strings.Contains(lines[4], `"isError":true`) || !strings.Contains(lines[4], "task-ext-1") {

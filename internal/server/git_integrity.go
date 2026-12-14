@@ -12,6 +12,7 @@ import (
 
 type GitIntegrityReport struct {
 	Branch           string   `json:"branch"`
+	DefaultBranch    string   `json:"default_branch,omitempty"`
 	HeadSHA          string   `json:"head_sha"`
 	ShortHeadSHA     string   `json:"short_head_sha"`
 	StatusSummary    string   `json:"status_summary"`
@@ -28,6 +29,9 @@ type GitIntegrityReport struct {
 func (r GitIntegrityReport) Summary() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Git Working State: branch=%s, status=%s\n", r.Branch, r.StatusSummary)
+	if r.DefaultBranch != "" && r.Branch != r.DefaultBranch && !strings.HasPrefix(r.Branch, "cuan/terminal-") {
+		fmt.Fprintf(&b, "- Project default branch: %s (workspace is on a different branch; results land there unless switched/merged)\n", r.DefaultBranch)
+	}
 	b.WriteString("Git & Deployment Integrity:\n")
 	fmt.Fprintf(&b, "- HEAD Commit: %s\n", r.ShortHeadSHA)
 

@@ -98,6 +98,9 @@ type ProjectSummary struct {
 
 // ListProjects lists projects managed by Cuan.
 func ListProjects(ctx context.Context, limit int) (any, error) {
+	if boundTaskSession() {
+		return listTaskSessionProjects(ctx, limit)
+	}
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -145,6 +148,9 @@ func GetProject(ctx context.Context, projectID string) (any, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return nil, fmt.Errorf("project_id is required")
+	}
+	if boundTaskSession() {
+		return getTaskSessionProject(ctx, projectID)
 	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
 		result, err := client.GetProject(ctx, projectID)
@@ -230,7 +236,10 @@ func ListTasks(ctx context.Context, projectID, status string, limit int) (any, e
 // ListTasksWithOptions lists tasks with optional project, status, pagination, and full-payload options.
 func ListTasksWithOptions(ctx context.Context, opts ListTasksOptions) (any, error) {
 	if boundTaskSession() {
-		return nil, fmt.Errorf("bound task sessions cannot list cross-project Owner tasks or access the host database; use get_current_task for the bound task")
+		// Scoped capability read: only the bound task's own project(s),
+		// compact previews, enforced server-side. Owner-wide listing and
+		// host-database access stay denied.
+		return listTaskSessionTasks(ctx, opts)
 	}
 	limit := opts.Limit
 	if limit <= 0 {
@@ -382,10 +391,15 @@ func GetTaskWithOptions(ctx context.Context, taskID string, opts GetTaskOptions)
 	}
 	if boundTaskSession() {
 		capData, err := loadTaskSessionCapability()
-		if err != nil || strings.TrimSpace(capData.TaskID) != taskID {
-			return nil, fmt.Errorf("bound task sessions can only inspect their own bound task via get_current_task; access to cross-project Owner tasks and the host database is denied")
+		if err != nil {
+			return nil, err
 		}
-		return callTaskSessionTool("get_current_task", nil)
+		if strings.TrimSpace(capData.TaskID) == taskID {
+			return callTaskSessionTool("get_current_task", nil)
+		}
+		// Same-project tasks only (server-enforced): previous phases and
+		// duplicate checks are legitimate bound-worker context.
+		return getTaskSessionTask(ctx, taskID)
 	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
 		result, err := client.GetTask(ctx, taskID)
@@ -1886,6 +1900,12 @@ func GetProjectDeploymentConfig(ctx context.Context, projectID string) (any, err
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return nil, fmt.Errorf("project_id is required")
+	}
+	if boundTaskSession() {
+		// Scoped read: bound project facts including auto_deploy and
+		// deploy_branch. The deploy script (potentially credential-bearing)
+		// is never exposed to a bound worker.
+		return getTaskSessionProject(ctx, projectID)
 	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
 		return client.GetProjectDeploymentConfig(ctx, projectID)

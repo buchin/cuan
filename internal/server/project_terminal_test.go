@@ -118,7 +118,9 @@ func TestProjectTerminal_WorktreeIsolationAndUpstreamDetection(t *testing.T) {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
 	var initialStatus struct {
-		Upstream GitIntegrityReport `json:"upstream"`
+		BranchState   string             `json:"branch_state"`
+		DefaultBranch string             `json:"default_branch"`
+		Upstream      GitIntegrityReport `json:"upstream"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&initialStatus); err != nil {
 		t.Fatalf("decode status failed: %v", err)
@@ -127,6 +129,44 @@ func TestProjectTerminal_WorktreeIsolationAndUpstreamDetection(t *testing.T) {
 
 	if initialStatus.Upstream.BehindCount != 0 {
 		t.Fatalf("expected behind_count 0 initially, got %d", initialStatus.Upstream.BehindCount)
+	}
+	// Production 2026-12-14: a long-lived terminal silently sat on an old
+	// feature branch for months, so work never landed on the default
+	// branch. Status must classify the workspace branch against the
+	// project default and flag drift loudly.
+	if initialStatus.BranchState != "terminal" || initialStatus.DefaultBranch != "main" {
+		t.Fatalf("expected branch_state=terminal default_branch=main, got state=%q default=%q", initialStatus.BranchState, initialStatus.DefaultBranch)
+	}
+	if out, err := exec.Command("git", "-C", workDir, "checkout", "-b", "feature/drift-fixture").CombinedOutput(); err != nil {
+		t.Fatalf("drift checkout failed: %v\n%s", err, out)
+	}
+	driftReq, _ := http.NewRequest("GET", ts.URL+"/api/v1/projects/"+projID+"/terminal/status", nil)
+	driftResp, err := http.DefaultClient.Do(driftReq)
+	if err != nil {
+		t.Fatalf("GET drifted terminal status failed: %v", err)
+	}
+	var driftStatus struct {
+		BranchState string             `json:"branch_state"`
+		Upstream    GitIntegrityReport `json:"upstream"`
+	}
+	if err := json.NewDecoder(driftResp.Body).Decode(&driftStatus); err != nil {
+		t.Fatalf("decode drifted status failed: %v", err)
+	}
+	driftResp.Body.Close()
+	if driftStatus.BranchState != "other" {
+		t.Fatalf("expected branch_state=other on drifted branch, got %q", driftStatus.BranchState)
+	}
+	foundDriftWarning := false
+	for _, warning := range driftStatus.Upstream.Warnings {
+		if strings.Contains(warning, "WORKSPACE BRANCH") && strings.Contains(warning, "feature/drift-fixture") {
+			foundDriftWarning = true
+		}
+	}
+	if !foundDriftWarning {
+		t.Fatalf("expected WORKSPACE BRANCH drift warning, got %v", driftStatus.Upstream.Warnings)
+	}
+	if out, err := exec.Command("git", "-C", workDir, "checkout", expectedBranch).CombinedOutput(); err != nil {
+		t.Fatalf("restore terminal branch failed: %v\n%s", err, out)
 	}
 
 	// 4. Simulate a new commit pushed to upstream (origin/main)
@@ -1365,9 +1405,9 @@ func TestBrainTerminal_ArchivedPersonaFallsBackToPublicAssistant(t *testing.T) {
 	_ = os.WriteFile(acctPath, updatedAcct, 0600)
 
 	createdTask, err := srv.taskSvc.CreateTask(context.Background(), owner.ID, task.CreateTaskRequest{
-		Title:        "Terminal · @tim5",
-		ProjectID:    projID,
-		ProjectIDs:   []string{projID},
+		Title:         "Terminal · @tim5",
+		ProjectID:     projID,
+		ProjectIDs:    []string{projID},
 		Instructions:  "Interactive terminal session to test and evaluate AI brain: @tim5.",
 		AssignedAgent: "agent_tim5",
 	})

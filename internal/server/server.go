@@ -883,6 +883,12 @@ func (s *Server) routes() {
 	s.router.Post("/api/v1/task-agent/{id}/chat/conversations/{roomID}/messages", s.handleTaskAgentChatSendMessage)
 	s.router.Get("/api/v1/task-agent/{id}/mcp/remote-tools", s.handleTaskAgentRemoteMCPTools)
 	s.router.Post("/api/v1/task-agent/{id}/mcp/remote-tools/call", s.handleTaskAgentRemoteMCPToolCall)
+	s.router.Get("/api/v1/task-agent/{id}/reads/tasks", s.handleTaskAgentReadTasks)
+	s.router.Get("/api/v1/task-agent/{id}/reads/tasks/{otherID}", s.handleTaskAgentReadTask)
+	s.router.Get("/api/v1/task-agent/{id}/reads/projects", s.handleTaskAgentReadProjects)
+	s.router.Get("/api/v1/task-agent/{id}/reads/projects/{projectID}", s.handleTaskAgentReadProject)
+	s.router.Get("/api/v1/task-agent/{id}/reads/deployments", s.handleTaskAgentReadDeployments)
+	s.router.Get("/api/v1/task-agent/{id}/reads/deployments/{depID}", s.handleTaskAgentReadDeployment)
 	s.router.Get("/api/v1/projects/{id}/terminal/git-credentials", s.handleProjectTerminalGitCredentials)
 	s.router.With(auth.Middleware(s.authSvc)).Post("/api/v1/projects/{id}/terminal/rotate-git-token", s.handleProjectTerminalRotateGitToken)
 
