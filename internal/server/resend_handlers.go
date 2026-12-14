@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/mail"
 	"os"
@@ -12,11 +14,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/crypto"
 	cuanDB "github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/resend"
+	"github.com/go-chi/chi/v5"
 )
 
 var resendSettingsMu sync.RWMutex
@@ -460,19 +465,42 @@ func (s *Server) handleTestResendEmail(w http.ResponseWriter, r *http.Request) {
 
 // handleProjectTerminalSendEmail sends one email through Cuan's connected
 // Resend integration for an authenticated Owner Project Terminal.
-// Route (terminal-capability token only, dispatched by
-// projectTerminalCapabilityMiddleware):
+// Route:
 // POST /api/v1/projects/{id}/terminal/send-email
+// (Dispatched either via auth.Middleware for Owner Project Terminals or via
+// projectTerminalCapabilityMiddleware for terminal-capability tokens.)
 //
 // This is the one deliberate write carve-out for integrations: a project
 // terminal previously had no way to use the Resend connection at all (every
 // settings route stayed Owner-login-only and there was no agent send path),
 // so "send an email from this terminal" always dead-ended. The capability
-// token scopes it to the terminal's own project, the sender is forced from
-// server settings (the payload cannot spoof it, unknown fields are rejected),
-// recipients must be plain addresses, and the Resend credential itself never
-// leaves the server. Settings changes remain Owner-only.
+// token or Owner session scopes it to the requested project, the sender is
+// forced from server settings (the payload cannot spoof it, unknown fields are
+// rejected), recipients must be plain addresses, and the Resend credential
+// itself never leaves the server. Settings changes remain Owner-only.
 func (s *Server) handleProjectTerminalSendEmail(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOwnerRole(w, r) {
+		return
+	}
+	projectID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if projectID == "" {
+		respondJSONError(w, http.StatusBadRequest, "project id is required")
+		return
+	}
+	if s.projectSvc == nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "project service unavailable")
+		return
+	}
+	proj, err := s.projectSvc.Get(r.Context(), projectID)
+	if err != nil || proj == nil {
+		if err != nil && !errors.Is(err, project.ErrProjectNotFound) {
+			respondJSONError(w, http.StatusInternalServerError, "Gagal memuat project: "+err.Error())
+			return
+		}
+		respondJSONError(w, http.StatusNotFound, "Project not found")
+		return
+	}
+
 	var input struct {
 		To      []string `json:"to"`
 		Subject string   `json:"subject"`
@@ -515,11 +543,14 @@ func (s *Server) handleProjectTerminalSendEmail(w http.ResponseWriter, r *http.R
 
 	settings, err := s.GetResendSettings(r.Context())
 	if err != nil {
+		s.recordProjectTerminalEmailLog(r.Context(), proj.ID, recipients, subject, "", "failed", err.Error())
 		respondJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if strings.TrimSpace(settings.APIKey) == "" {
-		respondJSONError(w, http.StatusBadRequest, "Resend belum terhubung. Simpan API Key Resend di Settings terlebih dahulu.")
+		const msg = "Resend belum terhubung. Simpan API Key Resend di Settings terlebih dahulu."
+		s.recordProjectTerminalEmailLog(r.Context(), proj.ID, recipients, subject, "", "failed", msg)
+		respondJSONError(w, http.StatusBadRequest, msg)
 		return
 	}
 	fromName := strings.NewReplacer("\r", " ", "\n", " ").Replace(strings.TrimSpace(settings.FromName))
@@ -532,7 +563,9 @@ func (s *Server) handleProjectTerminalSendEmail(w http.ResponseWriter, r *http.R
 	}
 	client, err := s.ResendClient(r.Context())
 	if err != nil {
-		respondJSONError(w, http.StatusInternalServerError, "Gagal menginisialisasi client Resend: "+err.Error())
+		msg := "Gagal menginisialisasi client Resend: " + err.Error()
+		s.recordProjectTerminalEmailLog(r.Context(), proj.ID, recipients, subject, "", "failed", msg)
+		respondJSONError(w, http.StatusInternalServerError, msg)
 		return
 	}
 	resp, err := client.SendEmail(r.Context(), resend.EmailRequest{
@@ -543,12 +576,55 @@ func (s *Server) handleProjectTerminalSendEmail(w http.ResponseWriter, r *http.R
 		Text:    input.Text,
 	})
 	if err != nil {
-		respondJSONError(w, http.StatusBadGateway, "Gagal mengirim email via Resend: "+err.Error())
+		msg := "Gagal mengirim email via Resend: " + err.Error()
+		s.recordProjectTerminalEmailLog(r.Context(), proj.ID, recipients, subject, "", "failed", msg)
+		respondJSONError(w, http.StatusBadGateway, msg)
 		return
 	}
+	if resp == nil || strings.TrimSpace(resp.ID) == "" {
+		const msg = "Provider tidak mengembalikan konfirmasi ID email"
+		s.recordProjectTerminalEmailLog(r.Context(), proj.ID, recipients, subject, "", "failed", msg)
+		respondJSONError(w, http.StatusBadGateway, msg)
+		return
+	}
+	s.recordProjectTerminalEmailLog(r.Context(), proj.ID, recipients, subject, resp.ID, "sent", "")
 	respondJSON(w, http.StatusOK, map[string]any{
 		"status":          "sent",
 		"resend_email_id": resp.ID,
 		"recipients":      recipients,
 	})
+}
+
+func (s *Server) recordProjectTerminalEmailLog(ctx context.Context, projectID string, recipients []string, subject, resendEmailID, status, errMsg string) {
+	if s.db == nil {
+		return
+	}
+	scopeID := truncateUTF8("project:"+strings.TrimSpace(projectID), 64)
+	recipientSummary := truncateUTF8(strings.Join(recipients, ", "), 255)
+	subjectSummary := truncateUTF8(subject, 255)
+	emailID := truncateUTF8(strings.TrimSpace(resendEmailID), 128)
+	count := len(recipients)
+	if count < 1 {
+		count = 1
+	}
+	if _, err := s.db.ExecContext(ctx, `
+		INSERT INTO resend_email_logs (id, room_id, recipient_email, subject, resend_email_id, message_count, status, error_message, sent_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+	`, cuanDB.GenerateUUID(), scopeID, recipientSummary, subjectSummary, emailID, count, status, errMsg, time.Now().UTC()); err != nil {
+		log.Printf("[Resend] failed to persist project terminal email log for project %s: %v", projectID, err)
+	}
+}
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	for len(s) > maxBytes {
+		_, size := utf8.DecodeLastRuneInString(s)
+		if size <= 0 {
+			return s[:maxBytes]
+		}
+		s = s[:len(s)-size]
+	}
+	return s
 }
