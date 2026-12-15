@@ -328,20 +328,37 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, seed 
 	// the stall watchdog benches it — production 2026-12-12 burned a full
 	// 7-minute stall on a paywalled CommandCode catalog pick while the
 	// owner's own BYOK vision fallback sat unconfigured/unreached.
-	// Auto-selection only: subscription accounts sitting on the last few
-	// percent of their binding quota window are tried after subscription
-	// accounts with room, inside each pass (see subscription_quota.go).
-	// Explicit pins never reach this function, and explicit user picks
-	// inside terminal handlers lease through LeaseSpecificBrain instead.
-	deprioritized := deprioritizedSubscriptionAccounts(owner, profiles, excluded)
-	type routePass struct{ tier, priority int }
-	passes := []routePass{{0, -1}, {1, -1}, {2, -1}}
+	// Auto-selection only: subscription accounts provably on the last few
+	// percent of their binding quota window are deferred behind every
+	// non-low candidate across all passes and providers, and lease only
+	// when nothing else can serve (see subscription_quota.go). The earlier
+	// within-pass partition let a 0% priority-0 subscription brain beat a
+	// healthy priority-1 free brain on every terminal rotation
+	// (production 2026-12-15). Explicit pins never reach this function, and
+	// explicit user picks inside terminal handlers lease through
+	// LeaseSpecificBrain instead.
+	lowQuota := lowSubscriptionQuotaAccounts(owner, profiles, excluded)
+	type routePass struct {
+		tier, priority int
+		// includeLow marks the second round of passes, reached only when
+		// the first round found nothing leasable among non-low candidates.
+		includeLow bool
+	}
+	basePasses := []routePass{{0, -1, true}, {1, -1, true}, {2, -1, true}}
 	if ranked {
 		// Saved subscription models and explicit fallbacks come first. Discovery
 		// follows known free routes. An API-key model with unknown cost needs
 		// billing permission and must be one of the account's saved choices.
-		passes = []routePass{{0, 0}, {1, 0}, {0, 1}, {1, 1}, {2, -1}, {0, 2}, {1, 2}}
+		basePasses = []routePass{{0, 0, true}, {1, 0, true}, {0, 1, true}, {1, 1, true}, {2, -1, true}, {0, 2, true}, {1, 2, true}}
 	}
+	passes := make([]routePass, 0, len(basePasses)*2)
+	if len(lowQuota) > 0 {
+		for _, pass := range basePasses {
+			pass.includeLow = false
+			passes = append(passes, pass)
+		}
+	}
+	passes = append(passes, basePasses...)
 	for _, pass := range passes {
 		tier := pass.tier
 		group := make([]*ProviderAccount, 0, len(profiles))
@@ -359,28 +376,18 @@ func leaseHealthyBrainWithStart(owner string, profiles []*ProviderAccount, seed 
 			for i := range group {
 				rotated[i] = group[(int(seed%uint64(len(group)))+i)%len(group)]
 			}
-			if len(deprioritized) > 0 {
-				// Stable partition: seed order is preserved inside each
-				// half; nearly-exhausted subscription accounts simply go
-				// last within this pass. Every health check below still
-				// runs, and the pass still falls through to them.
-				partitioned := make([]*ProviderAccount, 0, len(rotated))
-				for _, candidate := range rotated {
-					if !deprioritized[candidate.ID] {
-						partitioned = append(partitioned, candidate)
-					}
-				}
-				for _, candidate := range rotated {
-					if deprioritized[candidate.ID] {
-						partitioned = append(partitioned, candidate)
-					}
-				}
-				rotated = partitioned
-			}
 			group = rotated
 		}
 		for _, p := range group {
 			if p.Legacy || p.Provider == "" {
+				continue
+			}
+			// First round of passes serves only candidates that are not
+			// provably near-exhausted; the repeated passes below (reached
+			// only when the first round found nothing leasable) run the
+			// full pool unchanged, so a low-quota account still leases
+			// when it is the only option that can serve.
+			if !pass.includeLow && lowQuota[p.ID] {
 				continue
 			}
 			model := p.ModelID

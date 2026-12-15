@@ -196,6 +196,68 @@ func TestLeaseHealthyBrainSingleLowSubscriptionStillLeases(t *testing.T) {
 	}
 }
 
+// Production 2026-12-15: clicking "Ganti ke brain sehat berikutnya" in the
+// project-terminal brain menu kept re-leasing the owner's CommandCode brain
+// at ~0% remaining, even though the menu showed it last at 0%. The rotate
+// path leases by project with the current brain excluded, which left the
+// exhausted subscription account as the only subscription member the quota
+// check considered (the healthy BYOK free brain has no subscription window,
+// and the other subscription peers were login-required, quota-limited, an
+// empty-model Auto route with unreadable binding quota, or the excluded
+// current brain). With no subscription peer provably at >=10% the old
+// evidence check failed open, and the exhausted account won its priority-0
+// pass on every click, ahead of the priority-1 free brain the seed rotation
+// never reached. A provably low binding window must defer behind every
+// non-low candidate across passes and providers — and still lease when
+// nothing else can serve.
+func TestLeaseHealthyBrainForProjectDefersExhaustedBehindFreeBYOK(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CUAN_ACCOUNT_MAX_SESSIONS", "1")
+	exhausted := makeSubscriptionQuotaBrain(t, "owner")
+	current := makeSubscriptionQuotaBrain(t, "owner")
+	free, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "Gateway", "openrouter/free")
+	if err != nil {
+		t.Fatal(err)
+	}
+	free.EncryptedAPIKey, err = EncryptCredential("fixture-gateway-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveProviderAccountCredential(free); err != nil {
+		t.Fatal(err)
+	}
+	stubSubscriptionRemaining(t, map[string]struct {
+		value float64
+		known bool
+	}{
+		exhausted.ID: {value: 0, known: true},
+	})
+	excluded := map[string]bool{current.ID: true}
+	for offset := 0; offset < 4; offset++ {
+		_, selected, release, err := LeaseHealthyBrainForProjectWithOffset("owner", "proj-rotate", offset, excluded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if selected.ID != free.ID {
+			release()
+			t.Fatalf("offset %d: exhausted subscription brain %s leased ahead of healthy free brain %s", offset, exhausted.ID, free.ID)
+		}
+		release()
+	}
+
+	// Fail-open: with the free brain excluded too, the exhausted account is
+	// the only candidate that can serve, so it leases rather than starving.
+	excluded[free.ID] = true
+	_, selected, release, err := LeaseHealthyBrainForProjectWithOffset("owner", "proj-rotate", 0, excluded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if selected.ID != exhausted.ID {
+		t.Fatalf("sole remaining candidate not leased: got %s want %s", selected.ID, exhausted.ID)
+	}
+}
+
 func TestSubscriptionRemainingHelpers(t *testing.T) {
 	if got, ok := subscriptionRemainingFromWindows([]AccountUsageWindow{
 		{Window: "primary", DurationMinutes: 300, Remaining: 100},
@@ -261,10 +323,14 @@ func TestSubscriptionRemainingCachedBoundsFetches(t *testing.T) {
 
 // Production 2026-12-14: a CommandCode brain at 0% remaining was leased for a
 // new terminal ahead of a Codex brain at 54% because deprioritization only
-// compared accounts inside one provider. Exhaustion is provider-independent
-// evidence; inside a pass the providers already compete, so the comparison
-// is across subscription providers while route priorities stay untouched.
-func TestDeprioritizedSubscriptionAccountsCrossProvider(t *testing.T) {
+// compared accounts inside one provider — exhaustion is provider-independent
+// evidence. Production 2026-12-15: the peer-relative fix then failed open
+// whenever no remaining subscription peer provably had room (the healthy
+// peer excluded as the current brain, or unreadable), even though other
+// candidates existed outside the subscription groups. Known-low is now
+// absolute: it is reported with or without a healthy subscription peer,
+// and unreadable quota is never reported low.
+func TestLowSubscriptionQuotaAccountsCrossProvider(t *testing.T) {
 	stubSubscriptionRemaining(t, map[string]struct {
 		value float64
 		known bool
@@ -278,16 +344,17 @@ func TestDeprioritizedSubscriptionAccountsCrossProvider(t *testing.T) {
 		{ID: "acct_codex", Provider: "codex", AuthMode: "subscription", CredentialsPresent: true},
 		{ID: "acct_agy", Provider: "agy", CredentialsPresent: true},
 	}
-	got := deprioritizedSubscriptionAccounts("owner", profiles, nil)
+	got := lowSubscriptionQuotaAccounts("owner", profiles, nil)
 	if len(got) != 1 || !got["acct_cc"] {
-		t.Fatalf("cross-provider deprioritization: got %v, want only acct_cc", got)
+		t.Fatalf("cross-provider low-quota set: got %v, want only acct_cc", got)
 	}
 
-	// Excluding the healthy Codex account removes the room evidence, so the
-	// exhausted CommandCode brain fails open instead of being suppressed.
-	got = deprioritizedSubscriptionAccounts("owner", profiles, map[string]bool{"acct_codex": true})
-	if len(got) != 0 {
-		t.Fatalf("excluded healthy account still deprioritized others: %v", got)
+	// Excluding the healthy Codex account (terminal rotation excludes the
+	// current brain) must not clear the exhausted account: its own known
+	// 0% is the evidence. The unreadable agy account stays out either way.
+	got = lowSubscriptionQuotaAccounts("owner", profiles, map[string]bool{"acct_codex": true})
+	if len(got) != 1 || !got["acct_cc"] {
+		t.Fatalf("excluded healthy peer cleared exhausted account: got %v, want only acct_cc", got)
 	}
 }
 
