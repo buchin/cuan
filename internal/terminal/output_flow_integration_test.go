@@ -83,6 +83,14 @@ func TestRunnerOutputCreditDoesNotBlockKeyboardOrLeakIntoPTY(t *testing.T) {
 	}
 	select {
 	case msg := <-input:
+		if msg.Type != "repaint" {
+			t.Fatal("expected an attach repaint request")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("attach repaint missing")
+	}
+	select {
+	case msg := <-input:
 		if msg.Type != "stdin" || msg.Data != "typing while rendering" {
 			t.Fatal("paint credit leaked into PTY", msg.Type)
 		}

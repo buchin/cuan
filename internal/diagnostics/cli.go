@@ -39,6 +39,14 @@ func RunRepoCLI(args []string, out, errOut io.Writer) int {
 		return runRepoPush(extraArgs, out, errOut)
 	}
 
+	if subcommand == "prs" || subcommand == "issues" {
+		return runRepoGitHubList(subcommand, extraArgs, out, errOut)
+	}
+
+	if subcommand == "close-pr" {
+		return runRepoGitHubClosePR(extraArgs, out, errOut)
+	}
+
 	if err := ValidateSafeArgs(subcommand, extraArgs); err != nil {
 		fmt.Fprintf(errOut, "Security Error: %v\n", err)
 		return 2
@@ -258,6 +266,9 @@ Subcommands:
   tsc            Run static typecheck (tsc --noEmit or go vet)
   health         Inspect full host health (disk, memory, load, uptime)
   push           Push current (or specified) branch via Cuan server
+  prs            List open pull requests via the saved GitHub connection (--repo owner/repo or origin remote)
+  issues         List open issues (pull requests excluded) via the saved GitHub connection
+  close-pr       Close an open pull request via the saved GitHub connection (--number N [--repo owner/repo])
 
 Flags:
   --path <dir>      Target directory (default: current working directory)

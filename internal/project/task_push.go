@@ -75,47 +75,134 @@ func (s *Service) PushNativeTaskBranch(ctx context.Context, taskID, projectID, i
 	return commit, pr, nil
 }
 
+// TaskPushResult describes the commit and destination ref pushed by PushTaskBranchWithDetails.
+type TaskPushResult struct {
+	CommitSHA string
+	Branch    string
+	RemoteRef string
+	RepoURL   string
+}
+
 func (s *Service) PushTaskBranch(ctx context.Context, taskID, projectID, instructions string) (string, error) {
+	res, err := s.PushTaskBranchWithDetails(ctx, taskID, projectID, instructions)
+	return res.CommitSHA, err
+}
+
+// PushTaskBranchWithDetails pushes the bound task work (or initial default branch commit for a newly created blank repo) and returns the pushed commit SHA, branch, and canonical remote ref.
+func (s *Service) PushTaskBranchWithDetails(ctx context.Context, taskID, projectID, instructions string) (TaskPushResult, error) {
 	if executionpolicy.FromInstructions(instructions).DenyPush {
-		return "", errors.New("This task scope forbids pushing. Local work is preserved")
+		return TaskPushResult{}, errors.New("This task scope forbids pushing. Local work is preserved")
 	}
 	p, err := s.TaskContext(ctx, projectID, instructions)
 	if err != nil {
-		return "", err
+		return TaskPushResult{}, err
 	}
 	if p.RepoURL == "" {
-		return "", errors.New("This task has no connected repository")
+		return TaskPushResult{}, errors.New("This task has no connected repository")
 	}
 	workspace, err := s.TaskExecutionWorkspace(ctx, taskID, instructions, p)
 	if err != nil {
-		return "", err
+		return TaskPushResult{}, err
+	}
+	defaultBranch := strings.TrimSpace(p.DefaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = "main"
 	}
 	if isLocalRepositoryURL(p.RepoURL) {
-		return s.gitClient.GetLatestCommitSHA(ctx, workspace)
+		sha, shaErr := s.gitClient.GetLatestCommitSHA(ctx, workspace)
+		if shaErr != nil {
+			return TaskPushResult{}, shaErr
+		}
+		return TaskPushResult{CommitSHA: sha, Branch: defaultBranch, RemoteRef: "refs/heads/" + defaultBranch, RepoURL: p.RepoURL}, nil
 	}
 	source, err := filepath.EvalSymlinks(p.LocalPath)
 	if err != nil {
-		return "", err
+		return TaskPushResult{}, err
 	}
-	digest := sha256.Sum256([]byte(taskID + "\x00" + source))
-	branch := "cuan/task-" + hex.EncodeToString(digest[:])
+	branch := "cuan/task-" + func() string {
+		sum := sha256.Sum256([]byte(taskID + "\x00" + source))
+		return hex.EncodeToString(sum[:])
+	}()
 	current, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
-		return "", err
+		return TaskPushResult{}, err
 	}
 	token, err := s.repositoryToken(ctx, current.EncryptedToken)
 	if err != nil {
-		return "", err
+		return TaskPushResult{}, err
 	}
 	if token == "" {
-		return "", ErrGitHubConnectionRequired
+		return TaskPushResult{}, ErrGitHubConnectionRequired
 	}
-	return s.gitClient.PushBoundBranch(ctx, workspace, p.RepoURL, branch, token)
+	if workspace == p.LocalPath && p.DefaultBranch != "" {
+		headBranch, bErr := exec.CommandContext(ctx, "git", "-C", workspace, "symbolic-ref", "--short", "HEAD").Output()
+		if bErr == nil && strings.TrimSpace(string(headBranch)) == p.DefaultBranch {
+			sha, pushErr := s.gitClient.PushInitialDefaultBranch(ctx, workspace, p.RepoURL, p.DefaultBranch, token)
+			if pushErr != nil {
+				return TaskPushResult{}, pushErr
+			}
+			return TaskPushResult{CommitSHA: sha, Branch: p.DefaultBranch, RemoteRef: "refs/heads/" + p.DefaultBranch, RepoURL: p.RepoURL}, nil
+		}
+	}
+	sha, pushErr := s.gitClient.PushBoundBranch(ctx, workspace, p.RepoURL, branch, token)
+	if pushErr != nil {
+		return TaskPushResult{}, pushErr
+	}
+	return TaskPushResult{CommitSHA: sha, Branch: branch, RemoteRef: "refs/heads/" + branch, RepoURL: p.RepoURL}, nil
+}
+
+// ConnectEmptyRepository binds a newly created/empty GitHub repository to a
+// blank project without changing its WorkspaceRevision so in-flight bound tasks
+// immediately see the connected repository.
+func (s *Service) ConnectEmptyRepository(ctx context.Context, projectID, repoURL, defaultBranch string) (*ProjectResponse, error) {
+	owner, repo, err := git.ParseGitHubURL(repoURL)
+	if err != nil {
+		return nil, err
+	}
+	canonical := fmt.Sprintf("https://github.com/%s/%s", owner, repo)
+	current, err := s.store.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if existing := strings.TrimSuffix(strings.TrimSpace(current.RepoURL), ".git"); existing != "" && !strings.EqualFold(existing, canonical) {
+		return nil, ErrProjectAlreadyExists
+	}
+	branch := strings.TrimSpace(defaultBranch)
+	if branch == "" {
+		branch = current.DefaultBranch
+	}
+	if branch == "" {
+		branch = "main"
+	}
+	current.RepoURL = canonical
+	current.RepoOwner = owner
+	current.RepoName = repo
+	current.DefaultBranch = branch
+	current.CloneStatus = "connected"
+	current.LastError = ""
+	if err := s.store.UpdateProject(ctx, current); err != nil {
+		return nil, err
+	}
+	if current.LocalPath != "" {
+		_ = s.gitClient.BindReleaseOrigin(ctx, current.LocalPath, canonical)
+	}
+	return current.ToResponse(), nil
 }
 
 // PushProjectBranch pushes a branch from the project's local workspace
 // using the server-stored GitHub connection token.
 func (s *Service) PushProjectBranch(ctx context.Context, projectID, branch string, allowDefault bool) (string, string, error) {
+	return s.pushProjectBranch(ctx, projectID, branch, "", "", allowDefault)
+}
+
+func (s *Service) PushProjectTerminalBranch(ctx context.Context, projectID, branch, commit, scope string, allowDefault bool) (string, string, error) {
+	if !git.IsCommitHash(commit) || strings.TrimSpace(branch) == "" {
+		return "", "", errors.New("An exact terminal commit and destination branch are required")
+	}
+	return s.pushProjectBranch(ctx, projectID, branch, commit, scope, allowDefault)
+}
+
+func (s *Service) pushProjectBranch(ctx context.Context, projectID, branch, terminalCommit, scope string, allowDefault bool) (string, string, error) {
 	current, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
 		return "", "", err
@@ -127,9 +214,11 @@ func (s *Service) PushProjectBranch(ctx context.Context, projectID, branch strin
 		return "", "", errors.New("This project has no connected repository")
 	}
 	workDir := strings.TrimSpace(current.LocalPath)
-	if workDir == "" {
-		if wd, wdErr := s.ProjectTerminalWorkspace(ctx, projectID, current.ToResponse()); wdErr == nil {
+	if workDir == "" || terminalCommit != "" {
+		if wd, wdErr := s.projectTerminalWorkspace(ctx, projectID, current.ToResponse(), scope, scope == ""); wdErr == nil {
 			workDir = strings.TrimSpace(wd)
+		} else if scope != "" {
+			return "", "", wdErr
 		}
 	}
 	if workDir == "" {
@@ -150,9 +239,41 @@ func (s *Service) PushProjectBranch(ctx context.Context, projectID, branch strin
 		}
 		targetBranch = strings.TrimSpace(string(out))
 	}
+	if terminalCommit != "" {
+		err := s.gitClient.PushProjectTerminalHead(ctx, workDir, current.RepoURL, targetBranch, current.DefaultBranch, terminalCommit, token, allowDefault)
+		return targetBranch, terminalCommit, err
+	}
 	commit, err := s.gitClient.PushProjectBranch(ctx, workDir, current.RepoURL, targetBranch, current.DefaultBranch, token, allowDefault)
 	if err != nil {
 		return targetBranch, "", err
 	}
 	return targetBranch, commit, nil
+}
+
+// FetchProjectTerminalBranch refreshes a remote tracking ref in the repository
+// shared by the project's terminal worktrees.
+func (s *Service) FetchProjectTerminalBranch(ctx context.Context, projectID, branch string) (string, string, error) {
+	p, err := s.store.GetProject(ctx, projectID)
+	if err != nil || p == nil || p.RepoURL == "" || s.gitClient == nil {
+		return "", "", errors.New("Project repository connection is unavailable")
+	}
+	token, err := s.repositoryToken(ctx, p.EncryptedToken)
+	if err != nil || token == "" {
+		return "", "", ErrGitHubConnectionRequired
+	}
+	if branch == "" {
+		branch = p.DefaultBranch
+	}
+	workDir, err := s.ensureRepositorySource(ctx, p.ToResponse())
+	if err != nil {
+		return "", "", err
+	}
+	if err := s.gitClient.FetchBoundBranch(ctx, workDir, p.RepoURL, branch, token); err != nil {
+		return "", "", err
+	}
+	out, err := exec.CommandContext(ctx, "git", "-C", workDir, "rev-parse", "--verify", "refs/remotes/origin/"+branch).Output()
+	if err != nil {
+		return "", "", errors.New("Fetched branch has no readable commit")
+	}
+	return branch, strings.TrimSpace(string(out)), nil
 }

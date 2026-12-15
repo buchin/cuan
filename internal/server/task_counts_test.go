@@ -42,8 +42,15 @@ func TestTaskProgressCountsThousandsAndMirrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := taskCounts{Total: 7001, Done: 1001, Review: 1000, Active: 1000, Queued: 1000, Failed: 1000, Canceled: 2000}
-	if counts.Rooms[room] != want || counts.Projects["large"] != want {
-		t.Fatalf("room=%+v project=%+v want=%+v", counts.Rooms[room], counts.Projects["large"], want)
+	roomCounts := counts.Rooms[room]
+	projectCounts := counts.Projects["large"]
+	if roomCounts.LatestUpdatedAt.IsZero() || !roomCounts.LatestUpdatedAt.Equal(projectCounts.LatestUpdatedAt) {
+		t.Fatalf("latest activity not mirrored: room=%+v project=%+v", roomCounts, projectCounts)
+	}
+	roomCounts.LatestUpdatedAt = time.Time{}
+	projectCounts.LatestUpdatedAt = time.Time{}
+	if roomCounts != want || projectCounts != want {
+		t.Fatalf("room=%+v project=%+v want=%+v", roomCounts, projectCounts, want)
 	}
 	if c := counts.Projects["shared"]; c.Total != 7000 || c.Done != 1000 || c.Canceled != 2000 {
 		t.Fatalf("linked project: %+v", c)
@@ -298,7 +305,9 @@ func activeLaunchCountsContract(t *testing.T, s *Server, project string) {
 	want := before.Projects[project]
 	want.Total++
 	want.Active++
-	if got := after.Projects[project]; got != want {
+	got := after.Projects[project]
+	want.LatestUpdatedAt = got.LatestUpdatedAt
+	if got != want {
 		t.Fatalf("duplicate launch changed active counts: got=%+v want=%+v", got, want)
 	}
 }
@@ -437,5 +446,3 @@ func TestReadRoomTaskCounts_Cached(t *testing.T) {
 		t.Fatalf("expected 0 for empty room, got %+v (err: %v)", empty, err)
 	}
 }
-
-

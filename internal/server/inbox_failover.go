@@ -17,6 +17,28 @@ import (
 const inboxQuotaNoBackup = "AI capacity is temporarily full. Your message is saved and will continue automatically."
 
 type inboxModelKey struct{}
+type inboxWorkRouteKey struct{}
+
+func inboxPrefersFree(ctx context.Context) bool {
+	review, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
+	work, _ := ctx.Value(inboxWorkRouteKey{}).(bool)
+	proposal, _ := ctx.Value(inboxProposalDecisionKey{}).(bool)
+	return !review && !work && !proposal
+}
+
+func inboxRoutePriority(profile *agent.ProviderAccount, model string, preferFree bool) int {
+	priority := profile.ModelRoutePriority(model, preferFree)
+	if priority == 2 {
+		return 3
+	}
+	id := agent.NormalizeModelAlias(model)
+	if id != agent.NormalizeModelAlias(profile.ModelID) &&
+		(!profile.AllowModelFallback || id != agent.NormalizeModelAlias(profile.FallbackModelID)) {
+		// Catalog discovery must not supersede the owner's active model.
+		return 2
+	}
+	return priority
+}
 
 var fetchInboxModelUsage = agent.FetchRunnableAccountModelUsage
 
@@ -25,6 +47,8 @@ type inboxAccountRoute struct {
 	remaining                        float64
 	primary                          bool
 	fallback                         bool
+	priority                         int
+	automatic                        bool
 	// sticky marks the route that answered this room's previous turn. It wins
 	// ties inside its own cost class, not across one.
 	sticky bool
@@ -34,14 +58,64 @@ type inboxAccountRoute struct {
 // is judged by its own provider: asking the "agy" table about a CommandCode model
 // applied Gemini rules to a different provider, so vision-capable models were
 // dropped and a text-only fallback could look acceptable.
-func filterVisionCapableRoutes(routes []inboxAccountRoute) []inboxAccountRoute {
+// autoRouteCooledDown reports whether a route is blocked by its own recorded
+// cooldown.
+//
+// The empty key is evidence about the Auto route specifically: it is where a
+// refusal of the provider's default route is recorded when no model was named.
+// It must therefore block the Auto route — the exact route just refused — and
+// nothing else. The earlier blanket reading ("" blocks every model on the
+// brain) removed healthy brains from the pool: three verified agy accounts sat
+// out an inbox turn because their "" cooldown ran to the next day and the room
+// reported "no alternate brain remained (routes=0)" while the owner had
+// several brains connected. The opposite reading ("" blocks nothing, not even
+// Auto) was just as wasteful: a location/quota refusal recorded under ""
+// relaunched the same refused default route on the next turn, every turn.
+// A concrete model honours only its own key; the Auto route honours only "".
+// The native task pool (agent.LeaseHealthyBrainForTask) already applies this
+// rule; inbox routing now matches it.
+func autoRouteCooledDown(cooldowns map[string]time.Time, model string, now time.Time) bool {
+	return now.Before(cooldowns[model])
+}
+
+// accountQuotaWindowLive reports whether an account-level usage limit still
+// applies. The state alone is sticky: it survives the reset time until a probe
+// certifies the account again. Routing must follow the deadline, never the flag,
+// or a brain that recovered overnight stays excluded until someone re-verifies
+// it by hand.
+func accountQuotaWindowLive(a *agent.ProviderAccount, now time.Time) bool {
+	if a == nil || a.State != "quota_limited" {
+		return false
+	}
+	return a.QuotaRetryAt == nil || now.Before(*a.QuotaRetryAt)
+}
+
+func filterVisionCapableRoutes(ctx context.Context, owner string, routes []inboxAccountRoute) []inboxAccountRoute {
+	review, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
 	filtered := make([]inboxAccountRoute, 0, len(routes))
 	for _, r := range routes {
 		// An Auto route names no model, so the provider's own default decides.
-		if r.model != "" && !routeReadsImages(r.provider, r.model) {
+		if r.model == "" {
+			filtered = append(filtered, r)
 			continue
 		}
-		filtered = append(filtered, r)
+		// A CommandCode review turn is text-only by design: executeInboxCLIWithSafety
+		// strips its attachments and judges from the delivered report, which already
+		// carries the observed visual evidence. Dropping its text-only routes here
+		// (e.g. stealth/crux-alpha:free in prod) left a review whose only vision route
+		// was the openrouter/free alias, whose behind-the-router model repeatedly
+		// returned no verdict — while a healthy free brain sat unused.
+		if review && strings.EqualFold(r.provider, "commandcode") {
+			filtered = append(filtered, r)
+			continue
+		}
+		// AccountModelReadsImages falls back to a BYOK brain's own endpoint
+		// catalog when the generic catalog cannot name the model, so a
+		// gateway/router id declaring image input there ("openrouter/free")
+		// survives instead of stranding the turn on a false capacity wait.
+		if routeReadsImages(r.provider, r.model) || agent.AccountModelReadsImages(ctx, owner, r.accountID, r.provider, r.model) {
+			filtered = append(filtered, r)
+		}
 	}
 	return filtered
 }
@@ -174,7 +248,12 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			}
 			return agent.IsModelVisionCapable(brainProvider, model)
 		}
-		if hasImageAttachment && !visionCapable(modelID) {
+		// A CommandCode review turn is text-only by design (see
+		// filterVisionCapableRoutes): executeInboxCLIWithSafety strips its
+		// attachments, so rejecting it here for lacking image input stranded
+		// every image-carrying review on the dedicated-agent path.
+		snapshotReview, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
+		if hasImageAttachment && !visionCapable(modelID) && !(snapshotReview && normHarness == "commandcode") {
 			if chosen := pickVisionFallback(owner, registered.ID, registered.ConnectionID, brainProvider, modelID, strings.TrimSpace(registered.FallbackModelID), step); chosen != "" {
 				modelID = chosen
 			} else {
@@ -212,7 +291,12 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		// Fall through to the pool so another permitted brain can answer instead
 		// of stranding the room on a fast provider exit. CommandCode inbox turns
 		// run in --permission-mode plan, so an empty fast exit is replay-safe.
-		if !((safe || normHarness == "commandcode") && isRetryableProviderFailure(fail)) {
+		// A reply that failed validation was never applied (validateReply is the
+		// gate), so re-asking another permitted brain cannot duplicate an action
+		// even when the harness-safety flag could not prove the attempt read-only.
+		// The capacity/review sentinels belong here too: executeInboxCLIWithSafety
+		// only emits them for a proven tool-free stage, never for a mutating turn.
+		if !(replyFailureCanFailover(ctx, fail) || fail == inboxProviderCapacityWait || fail == inboxReviewProviderWaiting || ((safe || normHarness == "commandcode") && isRetryableProviderFailure(fail))) {
 			return out, fail
 		}
 		if step != nil {
@@ -221,7 +305,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 	}
 	routes := s.providerRoutes(ctx, owner, registered, home, limited)
 	if hasImageAttachment {
-		routes = filterVisionCapableRoutes(routes)
+		routes = filterVisionCapableRoutes(ctx, owner, routes)
 	}
 	attempts := 0
 	busyRoutes := 0
@@ -248,7 +332,12 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		}
 		// Try another permitted account before spending the turn on more models
 		// from one failing account. Preserve quota ranking within each group.
-		sort.SliceStable(routes, func(i, j int) bool { return !triedAccounts[routes[i].accountID] && triedAccounts[routes[j].accountID] })
+		sort.SliceStable(routes, func(i, j int) bool {
+			if routes[i].priority != routes[j].priority {
+				return routes[i].priority < routes[j].priority
+			}
+			return !triedAccounts[routes[i].accountID] && triedAccounts[routes[j].accountID]
+		})
 		route := routes[0]
 		routes = routes[1:]
 		key := route.accountID + ":" + route.model
@@ -317,6 +406,14 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				step("account_failover_complete", "The reply is ready.")
 			}
 			brainStep(targetHarness, route.model)
+			if route.accountID != "" {
+				// Real inference answered on this account. When an earlier
+				// route on the same account was refused at account level
+				// (Auto quota), that state must not keep reporting the whole
+				// account exhausted while a named model just served the turn
+				// — but the Auto deadline itself survives in the "" cooldown.
+				_ = agent.RecordProviderRouteSuccess(owner, route.accountID, route.model)
+			}
 			if isPublicCuanIdentity(registered) {
 				// The room remembers this brain, so the next turn continues on it
 				// instead of on whichever brain happens to probe higher.
@@ -366,49 +463,89 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				// A brain that started, finished cleanly and produced a reply that
 				// still failed the reply contract is not evidence that the turn is
 				// unanswerable: another brain in the same pool may answer correctly.
-				// Only read-only attempts qualify, and the bounded budget stops the
-				// pool from being walked on every malformed reply.
-				if safe && isRetryableReplyFailure(failure) && replyRetries < maxReplyRetries && len(routes) > 1 {
-					replyRetries++
-					if step != nil {
-						step("response_recovery", "This brain's reply did not match the chat contract. Trying another available brain for a read-only reply.")
+				// A validation failure qualifies on its own: the rejected reply was
+				// never applied, so replaying cannot duplicate an action — the
+				// harness-safety flag only ever proved this for native/read-only
+				// attempts, and its absence (e.g. a non-native review with images,
+				// safe=false in prod traces) stranded the turn on one bad reply.
+				// The bounded budget stops the pool from being walked on every
+				// malformed reply.
+				if replyFailureCanFailover(ctx, failure) && replyRetries < maxReplyRetries {
+					remainingRoutes := filterOutAccountRoutes(routes, route.accountID)
+					if len(remainingRoutes) > 0 {
+						replyRetries++
+						if step != nil {
+							step("response_recovery", "This brain's reply did not match the chat contract. Trying another available brain for a read-only reply.")
+						}
+						routes = remainingRoutes
+						continue
 					}
-					routes = filterOutAccountRoutes(routes, route.accountID)
-					continue
 				}
 				// A read-only attempt that produced no output did no work by
 				// contract. A generic provider failure (fast exit, empty response,
 				// auth hiccup) is therefore safe to replay on another permitted
-				// brain instead of stranding the room.
-				if safe && isRetryableProviderFailure(failure) && replyRetries < maxReplyRetries && len(routes) > 1 {
-					replyRetries++
-					if step != nil {
-						step("response_recovery", "This brain could not answer this read-only turn. Trying another available brain.")
+				// brain instead of stranding the room. CommandCode inbox runs in
+				// --permission-mode plan, so an empty fast exit is replay-safe.
+				cmdSafe := safe || (routeLaunchHarness(route.provider) == "commandcode" && isRetryableProviderFailure(failure))
+				if cmdSafe && isRetryableProviderFailure(failure) && replyRetries < maxReplyRetries {
+					remainingRoutes := filterOutAccountRoutes(routes, route.accountID)
+					if len(remainingRoutes) > 0 {
+						replyRetries++
+						if step != nil {
+							step("response_recovery", "This brain could not answer this read-only turn. Trying another available brain.")
+						}
+						routes = remainingRoutes
+						continue
 					}
-					routes = filterOutAccountRoutes(routes, route.accountID)
-					continue
+					if step != nil {
+						step("failover_exhausted", fmt.Sprintf("No alternate brain remained after %s failed (safe=%v cmdSafe=%v retryable=%v routes=%d).", route.provider, safe, cmdSafe, isRetryableProviderFailure(failure), len(routes)))
+					}
+				} else if isRetryableProviderFailure(failure) && step != nil {
+					step("failover_skipped", fmt.Sprintf("Provider %s failed but failover not taken (safe=%v cmdSafe=%v retries=%d/%d routes=%d).", route.provider, safe, cmdSafe, replyRetries, maxReplyRetries, len(routes)))
+				} else if step != nil {
+					step("failover_skipped", fmt.Sprintf("Provider %s failed (non-retryable-class) safe=%v hadQuota=%v retries=%d/%d routes=%d failure=%q", route.provider, safe, hadQuotaFailure, replyRetries, maxReplyRetries, len(routes), failure[:min(120, len(failure))]))
 				}
 				return "", failure
 			}
-			if !safe {
+			// A validation failure is replay-safe even here: hadQuota must not
+			// turn one brain's malformed review reply into a dead end while
+			// other permitted routes remain (prod: quota on CommandCode muse,
+			// then openrouter/free answered invalid JSON and the room stopped).
+			if !safe && !replyFailureCanFailover(ctx, failure) {
+				if step != nil {
+					step("failover_skipped", fmt.Sprintf("Provider %s failed after quota failover but attempt not replay-safe (hadQuota=%v routes=%d).", route.provider, hadQuotaFailure, len(routes)))
+				}
 				return "", failure
 			}
-			// When failover to a backup account fails with a non-quota error,// When failover to a backup account fails with a non-quota error,
+			// When failover to a backup account fails with a non-quota error,
 			// drop remaining routes for this same account so we don't repeat
 			// the same technical issue on different models of the same profile.
 			routes = filterOutAccountRoutes(routes, route.accountID)
 			if len(routes) > 0 {
+				if step != nil {
+					step("response_recovery", "This brain could not answer after quota failover. Trying another available brain.")
+				}
 				continue
+			}
+			if step != nil {
+				step("failover_exhausted", fmt.Sprintf("No alternate brain remained after %s failed post-quota.", route.provider))
 			}
 			return "", failure
 		}
 		hadQuotaFailure = true
 		if route.accountID != "" {
-			dur, _, _ := agent.ParseProviderQuotaResetDuration(failure)
-			if dur > 24*time.Hour {
-				dur = 24 * time.Hour
+			dur, reset, _ := agent.ParseProviderQuotaResetDuration(failure)
+			var coolErr error
+			if route.model == "" {
+				// The provider refused this account's own default route, which
+				// is account-level evidence. A per-model "" backoff is advisory
+				// and routing deliberately ignores it, so recording only that
+				// would relaunch the same exhausted route on the next attempt.
+				coolErr = agent.RecordProviderAutoRouteQuotaWithDuration(owner, route.accountID, dur, reset)
+			} else {
+				coolErr = agent.RecordProviderModelQuotaWithDuration(owner, route.accountID, route.model, dur)
 			}
-			if err := agent.RecordProviderModelQuotaWithDuration(owner, route.accountID, route.model, dur); err != nil {
+			if coolErr != nil {
 				return "", "The provider reached a usage limit, but its cooldown could not be saved. Your message is saved. Check the account status."
 			}
 		}
@@ -470,15 +607,39 @@ func autoDefaultModel(provider string) string {
 // isRetryableReplyFailure reports failures where the brain ran and finished but
 // its reply did not satisfy the chat contract. Those are safe to re-ask of
 // another brain; transport, quota and timeout failures have their own handling.
+// The task-review prefix belongs here for the same reason: validateReply is
+// the only gate before a verdict is applied, so an unvalidated review reply
+// changed nothing. Omitting it made the pool log "non-retryable-class" and
+// return immediately — no other brain was ever asked — in the prod traces.
 func isRetryableReplyFailure(failure string) bool {
 	switch {
 	case strings.HasPrefix(failure, "The agent's response could not be validated"),
 		strings.HasPrefix(failure, "The coordinator response could not be validated"),
+		strings.HasPrefix(failure, "The task review response could not be validated"),
+		strings.HasPrefix(failure, "The regenerated draft could not be validated"),
+		strings.HasPrefix(failure, "The retry response could not be validated"),
 		strings.HasPrefix(failure, "Could not read the agent's result"),
 		strings.HasPrefix(failure, "Invalid runtime final result"):
 		return true
 	}
 	return false
+}
+
+// replyFailureCanFailover gates reply-contract failover by stage. A retry
+// reconciliation that already produced a reply, failed format repair, and
+// still cannot be validated must end there: failing over re-runs the whole
+// reconciliation evaluation on another brain, which is exactly the replay of
+// uncertain actions the stage exists to prevent (one evaluation + one format
+// repair, then the saved request waits for the owner). Other reply failures
+// keep the bounded pool retry.
+func replyFailureCanFailover(ctx context.Context, failure string) bool {
+	if !isRetryableReplyFailure(failure) {
+		return false
+	}
+	if reconcile, _ := ctx.Value(inboxRetryReconcileKey{}).(bool); reconcile && strings.HasPrefix(failure, "The retry response could not be validated") {
+		return false
+	}
+	return true
 }
 
 // isRetryableProviderFailure reports a generic provider failure from a turn the
@@ -487,7 +648,7 @@ func isRetryableReplyFailure(failure string) bool {
 // surface a dead end.
 func isRetryableProviderFailure(failure string) bool {
 	switch {
-	case failure == "The provider could not reply. Your message is saved. Check the agent's status and refresh history. The request will not be rerun automatically.",
+	case strings.HasPrefix(failure, "The provider could not reply"),
 		strings.HasPrefix(failure, "The provider returned an empty response"),
 		strings.HasPrefix(failure, "The provider reported a failure"),
 		strings.HasPrefix(failure, "Runtime process failed"),
@@ -495,6 +656,10 @@ func isRetryableProviderFailure(failure string) bool {
 		strings.HasPrefix(failure, "The runtime returned no final result"),
 		strings.HasPrefix(failure, "Could not validate runtime events"),
 		strings.HasPrefix(failure, "Runtime activity size limit reached"),
+		// The direct BYOK inference path is tool-free by construction (its
+		// retrySafe flag is set before generation), so its generic error
+		// string is a proven-safe failure the pool may re-ask elsewhere.
+		strings.HasPrefix(failure, "AI provider ("),
 		strings.HasPrefix(failure, "Check the provider's sign-in status"):
 		return true
 	}
@@ -539,9 +704,14 @@ func isInboxCreditFailure(lower string) bool {
 // inference, so no workspace action can have happened.
 func isInboxQuotaDiagnostic(raw string) bool {
 	lower := strings.ToLower(raw)
-	return strings.Contains(lower, "quota") ||
+	return agent.IsQuotaRefusal(raw) ||
+		strings.Contains(lower, "quota") ||
 		strings.Contains(lower, "429") ||
 		strings.Contains(lower, "resource_exhausted") ||
+		strings.Contains(lower, "usage limit") ||
+		strings.Contains(lower, "rate limit") ||
+		strings.Contains(lower, "rate_limit") ||
+		strings.Contains(lower, "too many requests") ||
 		isInboxCreditFailure(lower)
 }
 
@@ -619,22 +789,6 @@ func poolRunnable(p *agent.ProviderAccount) bool {
 	return true
 }
 
-// brainIncludedInSubscription reports whether a brain costs the owner nothing
-// extra per turn. A "byok_" account was materialised from an API key the owner
-// pays for, so every request bills that key; an "acct_" account signs in through
-// the provider's own login and is already paid for. @cuan must spend the
-// included brain first, or it quietly bills the key while the subscription sits
-// idle.
-func brainIncludedInSubscription(p *agent.ProviderAccount) bool {
-	if p == nil {
-		return false
-	}
-	// A CommandCode subscription signs in through the provider's own login (an
-	// "acct_" style record) and is already paid for, so it lands in the included
-	// class by the same rule as every other subscription brain.
-	return !strings.HasPrefix(p.ID, "byok_")
-}
-
 // cuanPoolPrimary chooses the brain for a @cuan turn. @cuan is a role, not a
 // harness, so the choice must reflect real capacity rather than the account
 // order on disk. It probes the pool and prefers the brain with the most
@@ -684,15 +838,22 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 	// A recorded refusal (quota-limited state or a live model cooldown) removes
 	// the brain entirely: it was refused minutes ago, so it is not a candidate.
 	best := -1
-	bestIncluded := false
+	bestPriority := 3
 	bestTier := -1
 	bestRemaining := 0.0
 	// Per-brain evidence is kept so continuity can only choose a brain that is
 	// runnable on its own measurements.
 	tiers := make([]int, len(runnable))
-	includedFlags := make([]bool, len(runnable))
+	priorities := make([]int, len(runnable))
+	preferFree := inboxPrefersFree(ctx)
 	for i, p := range runnable {
 		usage := usages[i]
+		if p.State == "quota_limited" && usage.Available {
+			if reconciled, recErr := agent.ReconcileQuotaLimitedFromUsage(owner, p.ID, usage); recErr == nil && reconciled != nil && reconciled.State != "quota_limited" {
+				p = reconciled
+				runnable[i] = reconciled
+			}
+		}
 		measured := false
 		hasRoom := false
 		unmeasured := false
@@ -787,12 +948,14 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 		// subscription each turn and billed the owner's key for capacity they had
 		// already bought. A metered brain answers only when no included brain can
 		// serve this turn.
-		included := brainIncludedInSubscription(p)
+		if !p.AllowsAutomaticModel(p.ModelID) {
+			continue
+		}
+		priority := p.ModelRoutePriority(p.ModelID, preferFree)
 		tiers[i] = tier
-		includedFlags[i] = included
-		if best < 0 || (included && !bestIncluded) ||
-			(included == bestIncluded && (tier > bestTier || (tier == bestTier && score > bestRemaining))) {
-			best, bestIncluded, bestTier, bestRemaining = i, included, tier, score
+		priorities[i] = priority
+		if priority < bestPriority || (priority == bestPriority && (tier > bestTier || (tier == bestTier && score > bestRemaining))) {
+			best, bestPriority, bestTier, bestRemaining = i, priority, tier, score
 		}
 	}
 	if best < 0 {
@@ -806,7 +969,7 @@ func (s *Server) cuanPoolPrimary(ctx context.Context, owner string, registered *
 	// paid-for subscription.
 	if stickyAccountID != "" {
 		for i := range runnable {
-			if runnable[i].ID != stickyAccountID || tiers[i] == 0 || includedFlags[i] != bestIncluded {
+			if runnable[i].ID != stickyAccountID || tiers[i] == 0 || priorities[i] != bestPriority {
 				continue
 			}
 			best = i
@@ -826,6 +989,8 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	probeCtx, cancelProbes := context.WithTimeout(ctx, 8*time.Second)
 	defer cancelProbes()
 	primary, _ := agent.ProviderAccountForConnection(owner, registered.ID, registered.ConnectionID)
+	isCuanFacade := isPublicCuanIdentity(registered)
+	preferFree := inboxPrefersFree(ctx)
 	profiles, err := agent.ListProviderAccounts(owner)
 	if err != nil {
 		profiles = nil
@@ -834,14 +999,13 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		// Fallback order follows the same cost rule as the primary: an included
 		// brain before a metered one, so a failover does not jump to paid capacity
 		// while a paid-for subscription is still usable.
-		left, right := brainIncludedInSubscription(profiles[i]), brainIncludedInSubscription(profiles[j])
+		left, right := profiles[i].ModelRoutePriority(profiles[i].ModelID, preferFree), profiles[j].ModelRoutePriority(profiles[j].ModelID, preferFree)
 		if left != right {
-			return left
+			return left < right
 		}
 		return profiles[i].ID < profiles[j].ID
 	})
 
-	isCuanFacade := isPublicCuanIdentity(registered)
 	// The room's previous brain is a preference, not a lock: it only wins when it
 	// can still serve this turn in the same cost class. A read error or a missing
 	// record just means the turn ranks the pool normally.
@@ -994,6 +1158,13 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		}()
 	}
 	probes.Wait()
+	for i := range candidates {
+		if candidates[i].profile != nil && candidates[i].profile.State == "quota_limited" && usages[i].Available {
+			if reconciled, recErr := agent.ReconcileQuotaLimitedFromUsage(owner, candidates[i].profile.ID, usages[i]); recErr == nil && reconciled != nil {
+				candidates[i].profile = reconciled
+			}
+		}
+	}
 	routes := []inboxAccountRoute{}
 	add := func(profile *agent.ProviderAccount, profileHome string, isPrimary bool, usage agent.AccountModelUsage) {
 		model := registered.ModelID
@@ -1008,23 +1179,39 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 			// model that means nothing to an OpenCode account.
 			model = profile.ModelID
 		}
-		blocked := (isPrimary && limited) || (profile != nil && profile.State == "quota_limited" && !profile.AllowModelFallback && (profile.QuotaRetryAt == nil || time.Now().Before(*profile.QuotaRetryAt)))
+		quotaLive := accountQuotaWindowLive(profile, time.Now())
+		blocked := (isPrimary && limited) || (quotaLive && !profile.AllowModelFallback)
+		// The provider's default route was refused. Even when the account is
+		// allowed to fall back to a named model, Auto must not be offered again
+		// until its reset window passes; the explicit models below still are.
+		autoBlocked := quotaLive
 		addModel := func(id string, remaining float64, fallback ...bool) bool {
 			normID := agent.NormalizeModelAlias(id)
-			if profile != nil && (time.Now().Before(profile.ModelCooldowns[id]) || time.Now().Before(profile.ModelCooldowns[normID])) {
+			if profile != nil && (autoRouteCooledDown(profile.ModelCooldowns, id, time.Now()) || (id != "" && time.Now().Before(profile.ModelCooldowns[normID]))) {
 				return false
 			}
 			accountID := ""
 			provider := ""
+			priority := 0
 			if profile != nil {
+				if isCuanFacade && !profile.AllowsAutomaticModel(id) {
+					return false
+				}
 				accountID = profile.ID
 				provider = profile.Provider
+				if isCuanFacade {
+					priority = inboxRoutePriority(profile, id, preferFree)
+				} else if strings.HasPrefix(accountID, "byok_") {
+					priority = 3
+				}
 			}
 			routes = append(routes, inboxAccountRoute{
 				accountID: accountID,
 				home:      profileHome,
 				model:     normID,
 				provider:  provider,
+				priority:  priority,
+				automatic: isCuanFacade,
 				remaining: remaining,
 				primary:   isPrimary,
 				fallback:  len(fallback) > 0 && fallback[0],
@@ -1083,6 +1270,59 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 					}
 				}
 			}
+			if !addedPrimary && !addedFallback && profile.AllowModelFallback && !usage.Available {
+				// Both pinned routes are gone (typically the pinned model is in
+				// cooldown) and this brain has no usage RPC, so usage.Models is
+				// empty — the enumeration above never runs and the account
+				// silently vanishes from the pool even though its catalog holds
+				// usable (including free) models. Prod: CommandCode pinned to a
+				// quota-cooled muse model, usage probe unavailable, other brains
+				// quota-limited, and the room reported no capacity. Catalog
+				// membership is not quota evidence, so these routes carry the
+				// unmeasured -1 and rank below every measured route.
+				if catalogCtx, cancel := context.WithTimeout(ctx, 5*time.Second); cancel != nil {
+					defer cancel()
+					if catalog, catErr := agent.ProviderAccountModels(catalogCtx, owner, profile.ID); catErr == nil && len(catalog) > 0 {
+						ids := make([]string, 0, len(catalog))
+						for _, m := range catalog {
+							ids = append(ids, m.ID)
+						}
+						agent.SortModelsForUse(ids)
+						// Free models first: this enumeration runs precisely
+						// because the pinned routes are gone and no usage
+						// evidence exists, and a subscription catalog can hold
+						// a hundred paid ids ahead of its ":free" entries in
+						// alphabetical order. The owner already permitted
+						// catalog fallback on this brain; within the route
+						// cap the free models are the ones that can still
+						// answer while paid quotas are exhausted.
+						freeFirst := make([]string, 0, len(ids))
+						for _, id := range ids {
+							if agent.IsFreeModelID(id) {
+								freeFirst = append(freeFirst, id)
+							}
+						}
+						for _, id := range ids {
+							if !agent.IsFreeModelID(id) {
+								freeFirst = append(freeFirst, id)
+							}
+						}
+						ids = freeFirst
+						added := 0
+						for _, id := range ids {
+							if added >= 8 {
+								break
+							}
+							if id == profile.ModelID || id == profile.FallbackModelID || !agent.IsTextModel(id) || agent.IsRetiredModelID(id) {
+								continue
+							}
+							if addModel(id, -1, true) {
+								added++
+							}
+						}
+					}
+				}
+			}
 			return
 		}
 		// Auto delegates initial model choice to the CLI/provider: omit --model.
@@ -1091,7 +1331,7 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		// one within its own harness; across the @cuan pool it must not beat a
 		// brain that was actually observed with room to spare.
 		if model == "" {
-			if !blocked {
+			if !blocked && !autoBlocked {
 				score := 101.0
 				if isCuanFacade && profile != nil {
 					// The pool already probed this brain, so its Auto route must
@@ -1101,15 +1341,20 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 					score = -1
 					if usage.Available {
 						positive := 0.0
+						hasUnmeasured := false
 						for _, item := range usage.Models {
 							if item.Remaining > positive {
 								positive = item.Remaining
+							} else if item.Remaining == -1 {
+								hasUnmeasured = true
 							}
 						}
-						if positive <= 0 {
+						if len(usage.Models) > 0 && positive <= 0 && !hasUnmeasured {
 							return
 						}
-						score = positive
+						if positive > 0 {
+							score = positive
+						}
 					}
 				}
 				addModel("", score)
@@ -1142,14 +1387,17 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 		if blocked {
 			return
 		}
-		if usage.Available && model == "" {
+		if usage.Available && model == "" && len(usage.Models) > 0 {
 			positive := false
+			hasUnmeasured := false
 			for _, item := range usage.Models {
 				if item.Remaining > 0 {
 					positive = true
+				} else if item.Remaining == -1 {
+					hasUnmeasured = true
 				}
 			}
-			if !positive {
+			if !positive && !hasUnmeasured {
 				return
 			}
 		}
@@ -1229,9 +1477,9 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	// follow-up land on a brain that never saw the earlier answer. Continuity
 	// must never outbid cost, so it is checked after the class, not before it.
 	sort.SliceStable(routes, func(i, j int) bool {
-		left, right := routeIncludedInSubscription(routes[i]), routeIncludedInSubscription(routes[j])
+		left, right := routes[i].priority, routes[j].priority
 		if left != right {
-			return left
+			return left < right
 		}
 		if routes[i].sticky != routes[j].sticky {
 			return routes[i].sticky
@@ -1248,12 +1496,6 @@ func (s *Server) providerRoutes(ctx context.Context, owner string, registered *d
 	return routes
 }
 
-// routeIncludedInSubscription mirrors brainIncludedInSubscription for a route:
-// a "byok_" account bills the owner's key, so it yields to an included brain.
-func routeIncludedInSubscription(r inboxAccountRoute) bool {
-	return r.accountID != "" && !strings.HasPrefix(r.accountID, "byok_")
-}
-
 func (s *Server) leaseProviderRoute(ctx context.Context, owner string, registered *db.Agent, route inboxAccountRoute) (func(), error) {
 	lease := agent.TryLeaseProviderAccount
 	if review, _ := ctx.Value(inboxTaskReviewKey{}).(bool); review {
@@ -1267,8 +1509,18 @@ func (s *Server) leaseProviderRoute(ctx context.Context, owner string, registere
 		return release, nil
 	}
 	profile, err := agent.GetProviderAccount(owner, route.accountID)
+	if err != nil || profile == nil || !profile.CredentialsPresent || profile.State == "login_required" || profile.State == "unavailable" || profile.State == "setup_incomplete" {
+		release()
+		return nil, agent.ErrBrainCapacity
+	}
+	if route.automatic && (!profile.AllowsAutomaticModel(route.model) ||
+		inboxRoutePriority(profile, route.model, inboxPrefersFree(ctx)) != route.priority) {
+		release()
+		return nil, agent.ErrBrainCapacity
+	}
 	isCuanFacade := isPublicCuanIdentity(registered)
-	allowed := err == nil && profile.CredentialsPresent && ((route.primary && ((profile.AgentID == registered.ID && profile.ConnectionID == registered.ConnectionID) || isCuanFacade)) || (!route.primary && (profile.AllowFailover || isCuanFacade)))
+	allowed := (route.primary && ((profile.AgentID == registered.ID && profile.ConnectionID == registered.ConnectionID) || isCuanFacade)) ||
+		(!route.primary && (profile.AllowFailover || isCuanFacade))
 	normRouteModel := agent.NormalizeModelAlias(route.model)
 	normProfileModel := agent.NormalizeModelAlias(profile.ModelID)
 	normFallbackModel := agent.NormalizeModelAlias(profile.FallbackModelID)
@@ -1289,11 +1541,20 @@ func (s *Server) leaseProviderRoute(ctx context.Context, owner string, registere
 	if allowed && !isCuanFacade && route.model != "" && route.model != registered.ModelID && normRouteModel != agent.NormalizeModelAlias(registered.ModelID) && route.model != registered.FallbackModelID && normRouteModel != agent.NormalizeModelAlias(registered.FallbackModelID) && agent.IsTextModel(registered.ModelID) && !profile.AllowModelFallback {
 		allowed = false
 	}
-	if allowed && (time.Now().Before(profile.ModelCooldowns[route.model]) || time.Now().Before(profile.ModelCooldowns[normRouteModel])) {
+	// A route honours its own cooldown key only: a named model is vetoed by
+	// its own entry (or its alias), and the Auto route by the "" entry that
+	// records a refused provider default. Neither vetoes the other. See
+	// autoRouteCooledDown above.
+	if allowed && (autoRouteCooledDown(profile.ModelCooldowns, route.model, time.Now()) || (route.model != "" && time.Now().Before(profile.ModelCooldowns[normRouteModel]))) {
 		allowed = false
 	}
-	if allowed && profile.State == "quota_limited" && !profile.AllowModelFallback && (profile.QuotaRetryAt == nil || time.Now().Before(*profile.QuotaRetryAt)) {
-		allowed = false
+	if allowed && accountQuotaWindowLive(profile, time.Now()) {
+		// A confirmed account-level limit blocks every route by default. When the
+		// account may fall back to a named model, that model can still serve the
+		// turn, but Auto (the provider default that was refused) must not.
+		if route.model == "" || !profile.AllowModelFallback {
+			allowed = false
+		}
 	}
 	if allowed {
 		home, e := s.inboxAccountProfileHome(ctx, owner, registered, profile)
@@ -1353,7 +1614,8 @@ func (s *Server) inboxAccountProfileHome(ctx context.Context, owner string, regi
 		cleanID := strings.TrimPrefix(profile.AgentID, "@")
 		bound, err = s.agentRepo.GetAgentByID(ctx, "agent_"+cleanID)
 	}
-	if err != nil || bound == nil || !(bound.Enabled || bound.Status == db.AgentStatusActive || bound.Status == "") || (bound.ConnectionID != "" && bound.ConnectionID != profile.ConnectionID) {
+	boundRunnable := bound != nil && (bound.Enabled || bound.Status == db.AgentStatusActive || bound.Status == "" || (isFacade && bound.Status == db.AgentStatusArchived))
+	if err != nil || !boundRunnable || (bound.ConnectionID != "" && bound.ConnectionID != profile.ConnectionID) {
 		return "", errors.New("Account binding is not runnable")
 	}
 	boundHarness := db.NormalizeHarness(bound.Harness, bound.Provider)

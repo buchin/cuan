@@ -8,12 +8,18 @@ export interface ProviderAccount {
   allow_model_fallback?: boolean
   fallback_model_id?: string
   quota_retry_at?: string
+  // Binding subscription-window remaining percent, present only when the
+  // list was fetched with quota enrichment. Absent/null = unknown, never 0.
+  quota_remaining_percent?: number | null
   id: string
   label: string
   email?: string
+  account_identifier?: string
   provider: string
   auth_type?: 'subscription' | 'byok' | 'oauth' | 'cli_login' | string
+  auth_mode?: string
   model_id?: string
+  reasoning_effort?: string
   base_url?: string
   api_key_masked?: string
   legacy: boolean
@@ -33,12 +39,25 @@ export interface AccountUsage {
   checked_at: string
   message?: string
   models: { model: string; remaining_percent: number; reset_at?: string }[]
+  windows?: {
+    bucket: string
+    name?: string
+    window: 'primary' | 'secondary'
+    duration_minutes?: number
+    remaining_percent: number
+    reset_at?: string
+  }[]
 }
 const base = '/api/v1/provider-accounts'
 export const accountsApi = {
+  checkCodexReply: (id: string, requestID: string) =>
+    apiFetch<{ room_id: string }>(`${base}/${encodeURIComponent(id)}/reply-check`, {
+      method: 'POST',
+      body: JSON.stringify({ request_id: requestID }),
+    }),
   models: async (id: string): Promise<ModelInfo[]> =>
     (await apiFetch<{ models: ModelInfo[] }>(`${base}/${encodeURIComponent(id)}/models`)).models,
-  update: async (id: string, data: { label: string; model_id: string; api_key?: string; base_url?: string }) => (await apiFetch<{ account: ProviderAccount }>(`${base}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) })).account,
+  update: async (id: string, data: { label: string; model_id: string; reasoning_effort?: string; api_key?: string; base_url?: string }) => (await apiFetch<{ account: ProviderAccount }>(`${base}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(data) })).account,
   usage: (id: string) =>
     apiFetch<AccountUsage>(`${base}/${encodeURIComponent(id)}/usage`),
   // `model` undefined leaves the saved fallback alone; an empty string clears it.
@@ -58,8 +77,8 @@ export const accountsApi = {
         { method: 'PATCH', body: JSON.stringify({ enabled }) },
       )
     ).account,
-  list: async () =>
-    (await apiFetch<{ accounts: ProviderAccount[] }>(base)).accounts,
+  list: async (withQuota = false) =>
+    (await apiFetch<{ accounts: ProviderAccount[] }>(`${base}${withQuota ? '?quota=1' : ''}`)).accounts,
   create: async (label: string) =>
     (
       await apiFetch<{ account: ProviderAccount }>(base, {

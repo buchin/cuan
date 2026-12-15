@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -41,6 +43,9 @@ func TestPlatformMCPToolsList(t *testing.T) {
 
 	expectedTools := []string{
 		"get_github_connection",
+		"create_github_repository",
+		"create_github_issue",
+		"close_github_pull_request",
 		"inspect_git_status",
 		"inspect_git_log",
 		"inspect_git_diff",
@@ -103,7 +108,59 @@ func TestPlatformMCPToolsList(t *testing.T) {
 	}
 }
 
+func TestRecoveryMCPDiscoveryAndDispatch(t *testing.T) {
+	t.Setenv("CUAN_RECOVERY_MCP", "1")
+	t.Setenv("CUAN_PROJECT_TERMINAL_ID", "project")
+	t.Setenv("CUAN_PROJECT_TERMINAL_GIT", "1")
+	t.Setenv("CUAN_AUTH_TOKEN", "scoped-token")
+	input := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect_system_health"}}` + "\n")
+	var output, stderr bytes.Buffer
+	if code := RunMCP(input, &output, &stderr); code != 0 {
+		t.Fatalf("RunMCP exited %d: %s", code, stderr.String())
+	}
+	decoder := json.NewDecoder(&output)
+	var discovery struct {
+		Result struct{ Tools []mcpToolDefinition }
+	}
+	if err := decoder.Decode(&discovery); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"get_project": true, "get_github_connection": true, projectTerminalBranchTool: true,
+		projectTerminalCommitTool: true, projectTerminalPushTool: true, projectTerminalFetchTool: true, projectTerminalVisualTool: true}
+	for _, tool := range discovery.Result.Tools {
+		if !want[tool.Name] {
+			t.Errorf("unexpected recovery tool %s", tool.Name)
+		}
+		delete(want, tool.Name)
+	}
+	if len(want) > 0 {
+		t.Errorf("missing recovery tools: %v", want)
+	}
+	var denied jsonRPCResponse
+	if err := decoder.Decode(&denied); err != nil || denied.Error == nil || denied.Error.Code != -32601 {
+		t.Fatalf("unexpected direct call response: %+v (%v)", denied, err)
+	}
+}
+
 func TestPlatformMCPToolsExecution(t *testing.T) {
+	// This test dispatches every mutating MCP tool (create_inbox_conversation,
+	// create_project, create_task_draft, ...). The ambient MCP client resolves
+	// to the production API from ~/.cuan/config.json (and defaults to
+	// https://app.cuan.work), so executing against it minted a new empty
+	// "Test Conversation" room in the owner's inbox on every full test run.
+	// Pin the client to a local stub: dispatch and result-envelope shape are
+	// what this test proves, never production state.
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"id":"stub","name":"stub","title":"stub","rooms":[],"projects":[],"tasks":[],"items":[],"messages":[],"conversations":[],"contacts":[],"team_members":[],"jobs":[],"accounts":[],"apps":[],"skills":[],"settings":{},"result":{},"content":"stub"}`))
+	}))
+	defer stub.Close()
+	orig := GetCuanConfig()
+	SetCuanClientConfig(stub.URL, "mcp-platform-test")
+	defer SetCuanClientConfig(orig.BaseURL, orig.AuthToken)
+	t.Setenv("DATABASE_URL", "")
+
 	testCalls := []struct {
 		name string
 		args string

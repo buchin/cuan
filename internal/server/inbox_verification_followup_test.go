@@ -76,6 +76,14 @@ func TestVerificationFollowupDoesNotReuseAnotherSourceAtSameCommit(t *testing.T)
 }
 func verificationFollowupQueueContract(t *testing.T, s *Server, d *task.TaskDetailResponse, q db.InboxRequest, commits ...string) {
 	t.Helper()
+	// The in-memory fixture's default project has no repository, which the
+	// production gate treats as "no source to review" (fc7b9cce). This
+	// contract exercises verifier scheduling for a retained exact commit, so
+	// seed the repo-backed project it assumes. Postgres setups carry their
+	// own project and are left untouched.
+	if d.ProjectID == "default" {
+		seedCodeVerificationProject(t, s)
+	}
 	ctx := context.Background()
 	store := s.taskSvc.Store()
 	row, err := store.GetTask(ctx, d.ID)

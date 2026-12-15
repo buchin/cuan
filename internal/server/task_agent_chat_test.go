@@ -108,8 +108,8 @@ func TestTaskAgentIsolatedChatLifecycleAndOwnerIsolation(t *testing.T) {
 	if err != nil || len(msgs) != 1 {
 		t.Fatalf("expected 1 stored message, got %d (err=%v)", len(msgs), err)
 	}
-	if msgs[0].AuthorID != "task_qa:"+taskA.ID || msgs[0].AuthorName != "@qa" {
-		t.Fatalf("expected @qa author, got id=%q name=%q", msgs[0].AuthorID, msgs[0].AuthorName)
+	if msgs[0].AuthorID != "task_qa:"+taskA.ID || msgs[0].AuthorName != db.TaskSessionActorHandle {
+		t.Fatalf("expected task-session author %q, got id=%q name=%q", db.TaskSessionActorHandle, msgs[0].AuthorID, msgs[0].AuthorName)
 	}
 	if msgs[0].ActorType != db.ActorTypeTaskSession || msgs[0].ActorHandle != db.TaskSessionActorHandle || msgs[0].SourceTaskID != taskA.ID {
 		t.Fatalf("stored message missing task actor metadata: %+v", msgs[0])

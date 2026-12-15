@@ -85,6 +85,20 @@ func (s *Server) handleConversationResolution(w http.ResponseWriter, r *http.Req
 			return
 		}
 
+		// Align the observation with the resolver's stricter message check:
+		// internal review/lifecycle notices are invisible to the owner, so they
+		// may be stepped over, but a visible newer message still blocks.
+		if req.ObservedAt != nil {
+			if messages, err := s.projectStudioRepo.ListMessagesByRoomID(r.Context(), id); err == nil {
+				advanced, aErr := advanceObservedPastInternalNotices(messages, id, *req.ObservedAt)
+				if aErr != nil {
+					respondJSONError(w, 409, "New messages arrived. Review them before resolving this conversation.")
+					return
+				}
+				req.ObservedAt = &advanced
+			}
+		}
+
 		at = req.ObservedAt
 	}
 	if err = s.projectStudioRepo.SetRoomResolved(r.Context(), room.ID, at); err != nil {
@@ -100,6 +114,80 @@ func (s *Server) handleConversationResolution(w http.ResponseWriter, r *http.Req
 		s.requestStorageMaintenance()
 	}
 	respondJSON(w, 200, map[string]any{"id": room.ID, "resolved": *req.Resolved, "resolved_at": at})
+}
+
+// conversationHasLiveWork reports whether anything in the conversation can
+// still produce a result: a queued/running attempt, an admitted launch, or an
+// inbox reply in flight. Tasks that ended unsuccessfully are not live work.
+// An unreadable observation counts as live so an unknown state is never
+// resolved away.
+func (s *Server) conversationHasLiveWork(ctx context.Context, id string) (bool, error) {
+	items, err := s.taskSvc.Store().ListTasks(ctx, task.TaskFilter{SourceRoomID: id})
+	if err != nil {
+		return true, err
+	}
+	for _, item := range items {
+		attempts, err := s.taskSvc.Store().ListAttempts(ctx, item.ID)
+		if err != nil {
+			return true, err
+		}
+		for _, attempt := range attempts {
+			if attempt.Status == "queued" || attempt.Status == "running" {
+				return true, nil
+			}
+		}
+	}
+	store, ok := s.taskSvc.Store().(task.InboxLaunchRefStore)
+	if !ok {
+		return true, nil
+	}
+	launches, err := store.InboxLaunchRefs(ctx, id)
+	if err != nil {
+		return true, err
+	}
+	for _, launch := range launches {
+		if launch.State == "queued" || launch.State == "claimed" || launch.State == "running" {
+			return true, nil
+		}
+	}
+	if requests, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
+		pending, err := requests.ListInboxRequests(ctx, id)
+		if err != nil {
+			return true, err
+		}
+		for _, request := range pending {
+			if request.State == "queued" || request.State == "running" || request.State == "cancelling" {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// advanceObservedPastInternalNotices reconciles two rules that disagreed: the
+// contacts observer ignores internal review/lifecycle notices when it computes
+// resolution_observed_at, while SetRoomResolved still compares against every
+// stored message. Without this, a room whose newest messages are internal can
+// never be resolved ("Status change was not confirmed").
+//
+// It returns the newest message time when everything after observed is an
+// internal notice, and an error when an owner-visible message arrived later:
+// that one must be reviewed, not resolved away.
+func advanceObservedPastInternalNotices(messages []db.ProjectMessage, roomID string, observed time.Time) (time.Time, error) {
+	latest := observed
+	for _, m := range messages {
+		if m.RoomID != roomID || !m.CreatedAt.After(observed) {
+			continue
+		}
+		if internalInboxReviewInput(m) || isSystemLifecycleNotice(m) {
+			if m.CreatedAt.After(latest) {
+				latest = m.CreatedAt
+			}
+			continue
+		}
+		return observed, errors.New("conversation has newer messages; review them before resolving")
+	}
+	return latest, nil
 }
 
 // Read all attempts and admitted launches, not just the newest projection. A

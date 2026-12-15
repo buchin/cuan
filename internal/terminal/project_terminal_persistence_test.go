@@ -304,3 +304,41 @@ func TestProjectTerminal_DecoupledFromRunnerLock(t *testing.T) {
 		t.Fatal("closing automated task session killed the interactive project terminal!")
 	}
 }
+
+// An explicitly launched dedicated terminal must be findable by its canonical
+// session key from the moment RunTaskAgent installs it — before any browser
+// attach registers an alias. Project-terminal attach and status address the
+// session by that key; if the launch does not record the link, attach spawns
+// a duplicate terminal instead of painting this one.
+func TestRunTaskAgentDedicatedTerminalRegistersSessionKeyAlias(t *testing.T) {
+	ctx := context.Background()
+	workDir := t.TempDir()
+	mgr := NewManager(ManagerConfig{WorkspacesDir: workDir, DefaultShell: "/bin/sh"})
+	defer func() { _ = mgr.CloseAll() }()
+
+	projectID := "proj_dedicated_alias"
+	taskID := "task_dedicated_alias_1"
+	sess, err := mgr.RunTaskAgent(ctx, TaskAgentRunConfig{
+		TaskID:              taskID,
+		ProjectID:           projectID,
+		ExecutionCategory:   task.ExecutionCategoryCode,
+		Command:             "shell",
+		WorkDir:             workDir,
+		IsDedicatedTerminal: true,
+	})
+	if err != nil {
+		t.Fatalf("RunTaskAgent dedicated failed: %v", err)
+	}
+	defer func() { _ = mgr.CloseSession(taskID) }()
+
+	sessionKey := ProjectSessionKey(projectID, taskID)
+	if alias, ok := mgr.TaskAlias(taskID); !ok || alias != sessionKey {
+		t.Fatalf("dedicated launch must register alias %q for task %q, got %q ok=%v", sessionKey, taskID, alias, ok)
+	}
+	if resolved, ok := mgr.GetSession(sessionKey); !ok || resolved != sess {
+		t.Fatalf("session key must resolve to the launched dedicated session, got ok=%v", ok)
+	}
+	if sess.LaunchGitEnabled() {
+		t.Fatal("a shell launch must not claim Codex Git launch approval")
+	}
+}

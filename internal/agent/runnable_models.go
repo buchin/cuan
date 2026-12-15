@@ -40,6 +40,16 @@ func ProviderAccountModels(ctx context.Context, owner, id string) ([]ModelInfo, 
 	if account.Legacy || !account.CredentialsPresent {
 		return nil, errors.New("Connect this account before choosing a model")
 	}
+	if account.IsCodexSubscription() {
+		return codexSubscriptionModels(ctx, owner, id)
+	}
+	if (account.Provider == HarnessCodex || account.Provider == ProviderOpenAI) && account.EncryptedAPIKey != "" {
+		key, endpoint, err := account.CodexAPIConnection()
+		if err != nil {
+			return nil, err
+		}
+		return FetchEndpointModels(ctx, account.Provider, endpoint, key)
+	}
 	if account.Provider != "agy" {
 		// API-key (BYOK) brains have no quota RPC, but their model catalog is
 		// the endpoint's own /models list. Without this, a connected OpenCode /
@@ -86,6 +96,68 @@ func ProviderAccountModels(ctx context.Context, owner, id string) ([]ModelInfo, 
 	return models, nil
 }
 
+var accountVisionCache = struct {
+	sync.Mutex
+	entries map[string]accountVisionEntry
+}{entries: map[string]accountVisionEntry{}}
+
+type accountVisionEntry struct {
+	at     time.Time
+	vision bool
+}
+
+// AccountModelReadsImages answers the vision question for one concrete
+// account. The generic provider catalog is asked first; when it cannot name
+// the model — gateway and router ids such as "openrouter/free" declare image
+// input only in their own endpoint's model list — an API-key brain's endpoint
+// catalog is authoritative. Without this fallback every image-carrying turn
+// skipped the BYOK brain while reporting that no capacity existed.
+func AccountModelReadsImages(ctx context.Context, owner, accountID, provider, modelID string) bool {
+	if modelID == "" {
+		return true
+	}
+	if ModelReadsImages(provider, modelID) {
+		return true
+	}
+	if owner == "" || accountID == "" {
+		return false
+	}
+	account, err := GetProviderAccount(owner, accountID)
+	if err != nil || account.Legacy || !account.CredentialsPresent {
+		return false
+	}
+	if !strings.HasPrefix(account.ID, "byok_") && !IsBYOKProvider(account.Provider) {
+		return false
+	}
+	norm := NormalizeModelAlias(modelID)
+	key := owner + "\x00" + account.ID + "\x00" + norm
+	accountVisionCache.Lock()
+	if entry, ok := accountVisionCache.entries[key]; ok && time.Since(entry.at) < 5*time.Minute {
+		accountVisionCache.Unlock()
+		return entry.vision
+	}
+	accountVisionCache.Unlock()
+	fetchCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	models, err := ProviderAccountModels(fetchCtx, owner, account.ID)
+	if err != nil {
+		return false
+	}
+	for _, m := range models {
+		if m.ID == modelID || NormalizeModelAlias(m.ID) == norm {
+			vision := m.SupportsVision || m.Capabilities.Vision || m.Capabilities.SupportsVision
+			accountVisionCache.Lock()
+			if len(accountVisionCache.entries) >= 128 {
+				accountVisionCache.entries = map[string]accountVisionEntry{}
+			}
+			accountVisionCache.entries[key] = accountVisionEntry{at: time.Now(), vision: vision}
+			accountVisionCache.Unlock()
+			return vision
+		}
+	}
+	return false
+}
+
 // IsBYOKProvider reports whether a provider is backed by a user API key stored
 // in the AI provider store instead of a CLI/Google sign-in profile.
 func IsBYOKProvider(provider string) bool {
@@ -117,6 +189,20 @@ func byokAccountModels(ctx context.Context, account *ProviderAccount) ([]ModelIn
 			return nil, fmt.Errorf("%w: %s has no model catalog", ErrProviderNotFound, pType)
 		}
 	}
+	// The OpenCode CLI also serves its own provider (free hosted models) that the
+	// configured endpoint knows nothing about. Without them in this catalog the
+	// settings picker refuses the model the CLI can actually run.
+	if pType == ProviderOpenCode {
+		seen := make(map[string]bool, len(models))
+		for _, m := range models {
+			seen[m.ID] = true
+		}
+		for _, builtin := range DefaultBYOKModels(ProviderOpenCode) {
+			if !seen[builtin.ID] {
+				models = append(models, builtin)
+			}
+		}
+	}
 	for i := range models {
 		NormalizeModelInfo(&models[i], pType)
 		models[i].Provider = account.Provider
@@ -139,12 +225,19 @@ func (b *catalogOutput) Write(p []byte) (int, error) {
 // installed CLI's catalog. The quota RPC may include obsolete model IDs that
 // the CLI rejects before starting any runtime session. This never runs inference.
 func FetchRunnableAccountModelUsage(ctx context.Context, owner, id string) AccountModelUsage {
+	if strings.HasPrefix(id, "byok_") {
+		// API-key endpoints generally have no quota RPC. Their readiness probe
+		// performs inference, so leave it to explicit verification or a turn
+		// that has actually been routed to this account.
+		return AccountModelUsage{Message: "API-key quota is not available for routing."}
+	}
 	usage := FetchAccountModelUsage(ctx, owner, id)
 	if !usage.Available {
 		return usage
 	}
 	models, ok := nativeAccountModelCatalog(ctx, owner, id)
 	if !ok {
+		usage.Available = false
 		usage.Models = []ModelUsage{}
 		usage.Message = "The installed AI model catalog could not be checked. Try again when the account is idle."
 		return usage
@@ -161,6 +254,26 @@ func FetchRunnableAccountModelUsage(ctx context.Context, owner, id string) Accou
 			byID[norm] = model
 		}
 	}
+	familyRemaining := func(catalogID string) (ModelUsage, bool) {
+		lower := strings.ToLower(strings.TrimSpace(catalogID))
+		var prefix string
+		for _, suffix := range []string{"-xhigh", "-high", "-medium", "-low"} {
+			if strings.HasSuffix(lower, suffix) {
+				prefix = strings.TrimSuffix(lower, suffix) + "-"
+				break
+			}
+		}
+		if prefix == "" {
+			return ModelUsage{}, false
+		}
+		for _, model := range usage.Models {
+			mLower := strings.ToLower(strings.TrimSpace(model.Model))
+			if strings.HasPrefix(mLower, prefix) {
+				return ModelUsage{Model: catalogID, Remaining: model.Remaining, ResetAt: model.ResetAt}, true
+			}
+		}
+		return ModelUsage{}, false
+	}
 	ids := make([]string, 0, len(models))
 	for id := range models {
 		ids = append(ids, id)
@@ -173,6 +286,8 @@ func FetchRunnableAccountModelUsage(ctx context.Context, owner, id string) Accou
 	for _, id := range ids {
 		if known, ok := byID[id]; ok {
 			filtered = append(filtered, known)
+		} else if fam, ok := familyRemaining(id); ok {
+			filtered = append(filtered, fam)
 		} else {
 			filtered = append(filtered, ModelUsage{Model: id, Remaining: -1})
 		}
@@ -212,7 +327,7 @@ func nativeAccountModelCatalog(ctx context.Context, owner, id string) (map[strin
 		return nil, false
 	}
 	defer release()
-	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
+	probe, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probe, binary, "models")
 	cmd.Env = AntigravityProfileEnvironment(home)

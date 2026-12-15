@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-var resetsInRegex = regexp.MustCompile(`(?i)resets\s+in\s+([0-9a-zA-Z\s]+?)(?:[.,;\n\r)]|\z)`)
+var resetsInRegex = regexp.MustCompile(`(?i)resets\s+in\s+([0-9a-zA-Z\s]+?)(?:[.,;\n\r()]|\z)`)
 var daysRegex = regexp.MustCompile(`(?i)(\d+)\s*d`)
 var hoursRegex = regexp.MustCompile(`(?i)(\d+)\s*h`)
 var minsRegex = regexp.MustCompile(`(?i)(\d+)\s*m`)
@@ -56,4 +56,18 @@ func ParseProviderQuotaResetDuration(raw string) (time.Duration, string, bool) {
 	}
 	dur := time.Duration(totalSeconds) * time.Second
 	return dur, s, true
+}
+
+// quotaAccountBackoff is the shortest limit that is treated as account-wide.
+// A provider resets a single model (or one usage bucket) in hours, so a limit
+// measured in days is the plan itself: weekly/monthly quotas apply to every
+// model, and retrying a fallback model just repeats the same refusal. Anything
+// shorter stays model-scoped, otherwise one busy model benches an account that
+// can still serve its other models.
+const quotaAccountBackoff = 24 * time.Hour
+
+// QuotaBacksOffAccount reports whether a usage-limit duration should bench the
+// whole AI account instead of only the model that reported it.
+func QuotaBacksOffAccount(d time.Duration) bool {
+	return d >= quotaAccountBackoff
 }

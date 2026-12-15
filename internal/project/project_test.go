@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -59,8 +60,40 @@ func setupMockGitHub(t *testing.T) (*httptest.Server, *git.Client) {
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
+	baseRemotes := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Tester",
+			"GIT_AUTHOR_EMAIL=tester@example.com",
+			"GIT_COMMITTER_NAME=Tester",
+			"GIT_COMMITTER_EMAIL=tester@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("fixture git %v: %v\n%s", args, err, string(out))
+		}
+	}
+	seedRemote := filepath.Join(baseRemotes, "buchin", "cuan.git")
+	if err := os.MkdirAll(filepath.Dir(seedRemote), 0755); err != nil {
+		t.Fatal(err)
+	}
+	runGit("init", "--bare", seedRemote)
+	seedWork := t.TempDir()
+	runGit("init", "--initial-branch=main", seedWork)
+	if err := os.WriteFile(filepath.Join(seedWork, "README.md"), []byte("# cuan fixture\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("-C", seedWork, "add", "README.md")
+	runGit("-C", seedWork, "commit", "-m", "init fixture")
+	runGit("-C", seedWork, "push", seedRemote, "HEAD:refs/heads/main")
+	privRemote := filepath.Join(baseRemotes, "buchin", "private-repo.git")
+	runGit("init", "--bare", privRemote)
+	runGit("-C", seedWork, "push", privRemote, "HEAD:refs/heads/main")
+
 	client := git.NewClient()
 	client.SetAPIBaseURL(server.URL)
+	client.SetGitBaseURL(baseRemotes)
 
 	return server, client
 }

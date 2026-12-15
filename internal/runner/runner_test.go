@@ -307,6 +307,150 @@ func TestRunner_TaskAffinity_AtomicBundleRunToCompletion(t *testing.T) {
 	t.Logf("✓ Backlog attempt %s claimed immediately after preferred task reached terminal 'done'", a1.ID)
 }
 
+func TestRunner_TaskAffinityDoesNotStarveOtherLanesOrProjects(t *testing.T) {
+	taskStore := task.NewMemoryStore()
+	runnerStore := NewMemoryStore(taskStore)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Running ops task on Project B must NOT hold back queued code task on Project A or same project.
+	opsTask := &task.Task{
+		ID:                "ops_running_task",
+		ProjectID:         "proj_ops",
+		Title:             "Create coupon",
+		Status:            task.TaskStatusDoing,
+		AssignedAgent:     "agy",
+		ExecutionCategory: task.ExecutionCategoryOps,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	codeTask := &task.Task{
+		ID:                "code_queued_task",
+		ProjectID:         "proj_code",
+		Title:             "Fix frontend bug",
+		Status:            task.TaskStatusQueued,
+		AssignedAgent:     "agy",
+		ExecutionCategory: task.ExecutionCategoryCode,
+		CreatedAt:         now.Add(-time.Minute),
+		UpdatedAt:         now.Add(-time.Minute),
+	}
+	codeAttempt := &task.TaskAttempt{
+		ID:        "att_code_queued",
+		TaskID:    codeTask.ID,
+		Status:    task.AttemptStatusQueued,
+		CreatedAt: now.Add(-time.Minute),
+	}
+	_ = taskStore.CreateTask(ctx, opsTask)
+	_ = taskStore.CreateTask(ctx, codeTask)
+	_ = taskStore.CreateAttempt(ctx, codeAttempt)
+
+	// In-review code task on Project C must NOT hold back queued code task on Project A.
+	reviewCodeOtherProj := &task.Task{
+		ID:                "code_review_other_proj",
+		ProjectID:         "proj_other",
+		Title:             "Other project review",
+		Status:            task.TaskStatusReview,
+		AssignedAgent:     "agy",
+		ExecutionCategory: task.ExecutionCategoryCode,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	_ = taskStore.CreateTask(ctx, reviewCodeOtherProj)
+
+	for _, tc := range []struct {
+		name string
+		pref string
+	}{
+		{name: "active ops task on another project", pref: opsTask.ID},
+		{name: "in-review code task on another project", pref: reviewCodeOtherProj.ID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claimCtx := context.WithValue(ctx, preferredTaskClaimKey{}, tc.pref)
+			claimed, claimedTask, err := runnerStore.ClaimNextQueuedAttempt(claimCtx, "runner_test", 10*time.Second, []string{task.ExecutionCategoryCode})
+			if err != nil {
+				t.Fatalf("Claim failed: %v", err)
+			}
+			if claimed == nil || claimedTask == nil || claimed.ID != codeAttempt.ID {
+				t.Fatalf("expected %s to claim %s cleanly without cross-lane/project starvation, got %+v", tc.name, codeAttempt.ID, claimed)
+			}
+			// Reset attempt back to queued for the next subtest.
+			codeAttempt.Status = task.AttemptStatusQueued
+			_ = taskStore.UpdateAttempt(ctx, codeAttempt)
+			codeTask.Status = task.TaskStatusQueued
+			_ = taskStore.UpdateTask(ctx, codeTask)
+		})
+	}
+}
+
+// Lane affinity exists so a task bundle's follow-up (verifier/publisher) is
+// not interleaved behind unrelated work. It must not hold the lane while the
+// preferred task itself cannot run: production CV quota-failed at 21:28+08
+// and its 15-minute affinity kept the runner idle beside a queued ready task
+// in the same project until the affinity expired at 21:44.
+func TestRunner_TaskAffinityReleasesLaneWhilePreferredWaitsOnBackoff(t *testing.T) {
+	quotaExit := 75
+	stallExit := 124
+	ordinaryExit := 1
+	cases := []struct {
+		name       string
+		exit       int
+		errMsg     string
+		wantLeased bool
+	}{
+		{name: "quota refusal releases the lane", exit: quotaExit, errMsg: "The AI provider reported a usage limit.", wantLeased: true},
+		{name: "watchdog stall releases the lane", exit: stallExit, errMsg: task.ProgressStalledMessage, wantLeased: true},
+		{name: "adaptive timeout releases the lane", exit: stallExit, errMsg: "Execution timed out after adaptive timeout (59m59s)", wantLeased: true},
+		{name: "ordinary failure keeps the hold", exit: ordinaryExit, errMsg: "build failed", wantLeased: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			taskStore := task.NewMemoryStore()
+			runnerStore := NewMemoryStore(taskStore)
+			ctx := context.Background()
+			now := time.Now().UTC()
+
+			pref := &task.Task{
+				ID: "pref_backoff_task", ProjectID: "proj_affinity_backoff",
+				Title: "Preferred task waiting on capacity", Status: task.TaskStatusQueued,
+				AssignedAgent: "agy", ExecutionCategory: task.ExecutionCategoryCode,
+				CreatedAt: now.Add(-10 * time.Minute), UpdatedAt: now,
+			}
+			prefAttempt := &task.TaskAttempt{
+				ID: "att_pref_backoff", TaskID: pref.ID, AgentName: "agy",
+				Status: task.AttemptStatusFailed, AttemptNumber: 1,
+				ExitCode: &tc.exit, ErrorMessage: tc.errMsg, CreatedAt: now.Add(-time.Minute),
+			}
+			other := &task.Task{
+				ID: "other_ready_task", ProjectID: "proj_affinity_backoff",
+				Title: "Ready queued task", Status: task.TaskStatusQueued,
+				AssignedAgent: "agy", ExecutionCategory: task.ExecutionCategoryCode,
+				CreatedAt: now.Add(-5 * time.Minute), UpdatedAt: now.Add(-5 * time.Minute),
+			}
+			otherAttempt := &task.TaskAttempt{
+				ID: "att_other_ready", TaskID: other.ID, AgentName: "agy",
+				Status: task.AttemptStatusQueued, AttemptNumber: 1, CreatedAt: now.Add(-5 * time.Minute),
+			}
+			_ = taskStore.CreateTask(ctx, pref)
+			_ = taskStore.CreateTask(ctx, other)
+			_ = taskStore.CreateAttempt(ctx, prefAttempt)
+			_ = taskStore.CreateAttempt(ctx, otherAttempt)
+
+			claimCtx := context.WithValue(ctx, preferredTaskClaimKey{}, pref.ID)
+			claimed, _, err := runnerStore.ClaimNextQueuedAttempt(claimCtx, "runner_affinity_backoff", 10*time.Second, []string{task.ExecutionCategoryCode})
+			if err != nil {
+				t.Fatalf("claim failed: %v", err)
+			}
+			if tc.wantLeased {
+				if claimed == nil || claimed.ID != otherAttempt.ID {
+					t.Fatalf("ready task not leased while preferred task waits on backoff: %+v", claimed)
+				}
+			} else if claimed != nil {
+				t.Fatalf("lane affinity hold broken by ordinary failure: claimed %s", claimed.ID)
+			}
+		})
+	}
+}
+
 func TestRunner_DuplicateClaimProtection(t *testing.T) {
 	taskStore := task.NewMemoryStore()
 	runnerStore := NewMemoryStore(taskStore)

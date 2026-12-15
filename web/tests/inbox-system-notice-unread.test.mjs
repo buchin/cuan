@@ -63,15 +63,15 @@ test('1. Inbox unread computation: System lifecycle notices with unread_count=0 
   assert.equal(badgeCount, 0, 'Inbox unread badge must remain 0 after background system update notices')
 })
 
-test('2. Filter "Belum tuntas" (unresolvedOnly) in InboxSubPanel excludes conversations with only system notices', () => {
+test('2. Discussion tab in InboxSubPanel excludes conversations that only carry system notices', () => {
   const subPanelPath = path.join(webRoot, 'src', 'features', 'inbox', 'InboxSubPanel.tsx')
   const subPanelSource = fs.readFileSync(subPanelPath, 'utf8')
 
-  // Verify InboxSubPanel filters out resolved or only_system_notices conversations in unresolvedOnly mode
+  // Verify InboxSubPanel keeps system-notice-only rooms out of the active
+  // workflow tabs unless the owner already resolved the room.
   assert.ok(
-    subPanelSource.includes('(c.resolved || c.only_system_notices)') ||
-    subPanelSource.includes('unresolvedOnly && (c.resolved || c.only_system_notices)'),
-    'InboxSubPanel.tsx must exclude conversations with only system notices when unresolvedOnly is active'
+    subPanelSource.includes('c.only_system_notices && !c.resolved'),
+    'InboxSubPanel.tsx must exclude conversations with only system notices from active work'
   )
 
   // Simulation of InboxSubPanel filteredContacts logic
@@ -99,15 +99,14 @@ test('2. Filter "Belum tuntas" (unresolvedOnly) in InboxSubPanel excludes conver
     },
   ]
 
-  const showArchived = false
-  const unresolvedOnly = true
-
   const filtered = contacts.filter((c) => {
-    if (showArchived ? !c.resolved : unresolvedOnly && (c.resolved || c.only_system_notices)) return false
+    if (c.only_system_notices && !c.resolved) return false
+    // Resolved history lives in the Selesai tab, not in active discussion.
+    if (c.resolved) return false
     return true
   })
 
-  assert.equal(filtered.length, 1, 'Only genuine uncompleted conversation must remain in Belum tuntas')
+  assert.equal(filtered.length, 1, 'Only genuine uncompleted conversation must remain in Discussion')
   assert.equal(filtered[0].id, 'c_normal_unresolved')
 })
 

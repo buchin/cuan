@@ -45,6 +45,9 @@ func nativeVisualLifecycleRecord(t *testing.T, s *Server, d *task.TaskDetailResp
 		t.Fatal(err)
 	}
 	claim.RequiresVision = true
+	// This protocol fixture has no inspection diff to classify, so the task's
+	// original scope is the production fallback that authorizes the capture.
+	claim.Task.Instructions = "Perbaiki tampilan UI Inbox: sesuaikan layout panel dan tipografi."
 	if err := s.bindRunnerVisualRecipe(ctx, claim, root); err != nil {
 		t.Fatal(err)
 	}

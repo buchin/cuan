@@ -45,106 +45,121 @@ import (
 )
 
 type Server struct {
-	instanceID                  string
-	publicationVerifier         func(context.Context, publication.Config, string) error
-	publicationObserver         func(context.Context, publication.Config) (string, error)
-	releaseObservations         sync.Map
-	broadcastUnsubscribes       sync.Map
-	deployCancels               sync.Map
-	deployEnqueueLocks          sync.Map
-	deployWatchLastErr          sync.Map
-	scopeAuditNext              atomic.Int64
-	inboxDeliveryDiagnosticNext atomic.Int64
-	extensions                  *extensionSDK.Registry
-	crm                         *crmStore
-	broadcastHistory            *broadcastHistoryStore
-	canned                      *cannedStore
-	taste                       *tasteStore
-	cfg                         *config.Config
-	db                          *sql.DB
-	authSvc                     *auth.Service
-	projectSvc                  *project.Service
-	taskSvc                     *task.Service
-	runnerSvc                   *runner.RunnerService
-	runnerSupervisor            *RunnerSupervisor
-	sponsorshipSvc              *sponsorship.Service
-	deployerDriver              deployer.DeployDriver
-	serverRepo                  cuanDB.ServerRepository
-	domainRepo                  cuanDB.DomainRepository
-	dnsVerifier                 *domain.DNSVerifier
-	dnsPoller                   *domain.DNSHealthPoller
-	keyVault                    *crypto.KeyVault
-	sshManager                  deployer.SSHManager
-	healthPoller                *deployer.ProcessHealthPoller
-	caddyRouter                 *deployer.CaddyRouter
-	obsRepo                     cuanDB.ObservabilityRepository
-	obsHealthPoller             *observability.HealthPoller
-	obsMetricsCollector         *observability.MetricsCollector
-	obsAlertDispatcher          *observability.AlertDispatcher
-	projectStudioRepo           cuanDB.ProjectStudioRepository
-	batchCampaignRepo           cuanDB.BatchCampaignRepository
-	agentRepo                   cuanDB.AgentRepository
-	blueprintEngine             *creator.BlueprintEngine
-	taskExecutionEngine         *creator.TaskExecutionEngine
-	inspectorEngine             *inspector.Engine
-	providerRegistry            *agent.ProviderRegistry
-	catalogCache                *agent.ModelCatalogCache
-	aiProviderStore             *agent.AIProviderStore
-	binaryManager               *agent.BinaryManager
-	distillerEngine             *studio.DistillerEngine
-	agentExecutionHook          studio.AgentExecutionHook
-	campaignDecompiler          *campaign.DecompilerEngine
-	campaignRunner              *campaign.MultiProjectRunner
-	campaignAggregator          *campaign.RollupAggregator
-	inboxSlots                     chan struct{}
-	inboxStopping                  atomic.Bool
+	instanceID                    string
+	publicationVerifier           func(context.Context, publication.Config, string) error
+	publicationObserver           func(context.Context, publication.Config) (string, error)
+	releaseObservations           sync.Map
+	broadcastUnsubscribes         sync.Map
+	deployCancels                 sync.Map
+	deployEnqueueLocks            sync.Map
+	reviewAssessmentLocks         sync.Map
+	deployWatchLastErr            sync.Map
+	deployWatchRetryLogged        sync.Map
+	deployPipelineStarter         func(func())
+	deploymentEventsPublished     sync.Map
+	scopeAuditNext                atomic.Int64
+	inboxDeliveryDiagnosticNext   atomic.Int64
+	inboxLegacyAuditNext          atomic.Int64
+	inboxReconcileNext            atomic.Int64
+	extensions                    *extensionSDK.Registry
+	extensionStateRepo            cuanDB.ExtensionStateRepository
+	crm                           *crmStore
+	broadcastHistory              *broadcastHistoryStore
+	canned                        *cannedStore
+	taste                         *tasteStore
+	cfg                           *config.Config
+	db                            *sql.DB
+	authSvc                       *auth.Service
+	projectSvc                    *project.Service
+	taskSvc                       *task.Service
+	runnerSvc                     *runner.RunnerService
+	runnerSupervisor              *RunnerSupervisor
+	sponsorshipSvc                *sponsorship.Service
+	deployerDriver                deployer.DeployDriver
+	serverRepo                    cuanDB.ServerRepository
+	domainRepo                    cuanDB.DomainRepository
+	dnsVerifier                   *domain.DNSVerifier
+	dnsPoller                     *domain.DNSHealthPoller
+	keyVault                      *crypto.KeyVault
+	sshManager                    deployer.SSHManager
+	healthPoller                  *deployer.ProcessHealthPoller
+	caddyRouter                   *deployer.CaddyRouter
+	obsRepo                       cuanDB.ObservabilityRepository
+	obsHealthPoller               *observability.HealthPoller
+	obsMetricsCollector           *observability.MetricsCollector
+	obsAlertDispatcher            *observability.AlertDispatcher
+	projectStudioRepo             cuanDB.ProjectStudioRepository
+	mediaRepo                     cuanDB.MediaAttachmentRepository
+	batchCampaignRepo             cuanDB.BatchCampaignRepository
+	agentRepo                     cuanDB.AgentRepository
+	blueprintEngine               *creator.BlueprintEngine
+	taskExecutionEngine           *creator.TaskExecutionEngine
+	inspectorEngine               *inspector.Engine
+	providerRegistry              *agent.ProviderRegistry
+	catalogCache                  *agent.ModelCatalogCache
+	aiProviderStore               *agent.AIProviderStore
+	binaryManager                 *agent.BinaryManager
+	distillerEngine               *studio.DistillerEngine
+	agentExecutionHook            studio.AgentExecutionHook
+	campaignDecompiler            *campaign.DecompilerEngine
+	campaignRunner                *campaign.MultiProjectRunner
+	campaignAggregator            *campaign.RollupAggregator
+	inboxSlots                    chan struct{}
+	inboxStopping                 atomic.Bool
 	disableBackgroundInboxUpdates atomic.Bool
-	inboxAdmission                 sync.RWMutex
-	inboxWorkers                sync.Map
-	taskLaunches                sync.Map
-	taskAgentGrants             sync.Map
-	taskAgentURL                string
-	inboxCancels                sync.Map
-	messageGrounding            sync.Map
-	secretVault                 sync.Map
-	githubDeviceMu              sync.Mutex
-	githubDeviceJobs            map[string]*githubDeviceLogin
-	roomEventBroker             *RoomEventBroker
-	systemNoticesMu             sync.Mutex
-	systemNotices               map[string][]SystemNoticeEvent
-	terminalManager             *terminal.Manager
-	terminalHandler             *terminal.Handler
-	projectTerminalMu           sync.Mutex
-	projectTerminalState        map[string]*projectTerminalBrainState
-	projectDeploymentRepo       cuanDB.ProjectDeploymentRepository
-	cuanCurrentPath             string
-	projectIntegrationRepo      cuanDB.ProjectIntegrationRepository
-	publisherEngine             *publisher.Engine
-	defaultAgentRoomsOnce       sync.Once
-	scriptDeployRepo            cuanDB.ScriptDeploymentRepository
-	provisionedDBRepo           cuanDB.ProvisionedDatabaseRepository
-	provisionerEngine           *deployer.DatabaseProvisioner
-	scriptRunner                *deployer.ScriptRunner
-	processSupervisor           *deployer.ProcessSupervisor
-	wordpressRepo               cuanDB.WordPressRepository
-	wordpressOrchestrator       *wordpress.Orchestrator
-	wordpressWebmaster          *wordpress.WebmasterEngine
-	projectRepo                 cuanDB.ProjectRepository
-	taskProjectRepo             cuanDB.TaskProjectRepository
-	agentSessionStore           agent.SessionStore
-	mcpRegistry                 *mcp.Registry
-	remoteMCPRepo               cuanDB.RemoteMCPConnectorRepository
-	agentSkillPermRepo          cuanDB.AgentSkillPermissionRepository
-	scheduler                   *scheduler.Scheduler
-	taskManager                 *scheduler.TaskManager
-	updater                     *updater.Service
-	resendClient                resend.Client
-	deployCoordinator           *DeployCoordinator
-	taskCountsMu                sync.RWMutex
-	taskCountsCached            scopedTaskCounts
-	taskCountsExpires           time.Time
-	taskCountsTTL               time.Duration
-	router                      *chi.Mux
+	inboxAdmission                sync.RWMutex
+	inboxWorkers                  sync.Map
+	taskLaunches                  sync.Map
+	brainHandoffs                 sync.Map
+	taskAgentGrants               sync.Map
+	taskAgentURL                  string
+	inboxCancels                  sync.Map
+	messageGrounding              sync.Map
+	secretVault                   sync.Map
+	githubDeviceMu                sync.Mutex
+	githubDeviceJobs              map[string]*githubDeviceLogin
+	codexDeviceMu                 sync.Mutex
+	codexDeviceJobs               map[string]*codexDeviceJob
+	roomEventBroker               *RoomEventBroker
+	systemNoticesMu               sync.Mutex
+	systemNotices                 map[string][]SystemNoticeEvent
+	terminalManager               *terminal.Manager
+	terminalHandler               *terminal.Handler
+	projectTerminalMu             sync.Mutex
+	projectTerminalState          map[string]*projectTerminalBrainState
+	projectTerminalReplaceMu      sync.Mutex
+	projectTerminalLastReplace    map[string]time.Time
+	projectDeploymentRepo         cuanDB.ProjectDeploymentRepository
+	cuanCurrentPath               string
+	projectIntegrationRepo        cuanDB.ProjectIntegrationRepository
+	publisherEngine               *publisher.Engine
+	defaultAgentRoomsOnce         sync.Once
+	scriptDeployRepo              cuanDB.ScriptDeploymentRepository
+	provisionedDBRepo             cuanDB.ProvisionedDatabaseRepository
+	provisionerEngine             *deployer.DatabaseProvisioner
+	scriptRunner                  *deployer.ScriptRunner
+	processSupervisor             *deployer.ProcessSupervisor
+	wordpressRepo                 cuanDB.WordPressRepository
+	wordpressOrchestrator         *wordpress.Orchestrator
+	wordpressWebmaster            *wordpress.WebmasterEngine
+	projectRepo                   cuanDB.ProjectRepository
+	taskProjectRepo               cuanDB.TaskProjectRepository
+	agentSessionStore             agent.SessionStore
+	mcpRegistry                   *mcp.Registry
+	mcpSyncMu                     sync.Mutex
+	syncedRemoteMCP               map[string]syncedRemoteMCPRecord
+	remoteMCPRepo                 cuanDB.RemoteMCPConnectorRepository
+	agentSkillPermRepo            cuanDB.AgentSkillPermissionRepository
+	scheduler                     *scheduler.Scheduler
+	taskManager                   *scheduler.TaskManager
+	updater                       *updater.Service
+	resendClient                  resend.Client
+	deployCoordinator             *DeployCoordinator
+	taskCountsMu                  sync.RWMutex
+	taskCountsCached              scopedTaskCounts
+	taskCountsExpires             time.Time
+	taskCountsTTL                 time.Duration
+	router                        *chi.Mux
 }
 
 func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server {
@@ -185,6 +200,9 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 	}
 	if _, err := pSvc.EnsureDefault(context.Background()); err != nil {
 		log.Print("Default project initialization unavailable")
+	}
+	if _, err := pSvc.EnsureOps(context.Background()); err != nil {
+		log.Print("Ops project initialization unavailable")
 	}
 
 	var tStore task.Store
@@ -294,6 +312,12 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		obsRepo = cuanDB.NewSQLObservabilityRepository(db)
 	} else {
 		obsRepo = cuanDB.NewMemoryObservabilityRepository()
+	}
+	var extensionStateRepo cuanDB.ExtensionStateRepository
+	if db != nil {
+		extensionStateRepo = cuanDB.NewSQLExtensionStateRepository(db)
+	} else {
+		extensionStateRepo = cuanDB.NewMemoryExtensionStateRepository()
 	}
 	obsHealthPoller := observability.NewHealthPoller(obsRepo)
 	defaultSSHRunner := observability.NewDefaultSSHRunner(vault, sshMgr)
@@ -566,6 +590,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 	s = &Server{
 		instanceID:             cuanDB.GenerateUUID(),
 		extensions:             extensionSDK.New(),
+		extensionStateRepo:     extensionStateRepo,
 		crm:                    &crmStore{contacts: make(map[string]CRMContact)},
 		broadcastHistory:       &broadcastHistoryStore{logs: make(map[string][]CRMBroadcastLog)},
 		canned:                 newCannedStore(),
@@ -591,6 +616,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 		obsMetricsCollector:    obsMetricsCollector,
 		obsAlertDispatcher:     obsAlertDispatcher,
 		projectStudioRepo:      studioRepo,
+		mediaRepo:              mediaRepoFor(db),
 		batchCampaignRepo:      batchRepo,
 		agentRepo:              agentRepo,
 		blueprintEngine:        bpEngine,
@@ -633,7 +659,7 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 			}
 			return 2 * time.Second
 		}(),
-		router:                 r,
+		router: r,
 	}
 
 	s.wireTaskService(tSvc)
@@ -667,10 +693,14 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 	_ = sched.Register(&scheduler.Job{
 		ID:           "gc_task_workspaces",
 		Name:         "GC: Task Workspace Cleanup",
-		Description:  "Menghapus git worktrees task yang sudah selesai dan tidak aktif (>48 jam, max 10 workspace)",
+		Description:  "Menghapus worktree dan workspace task yang sudah selesai (terminal, >48 jam; agresif >6 jam saat disk >80%)",
 		ScheduleType: scheduler.ScheduleInterval,
-		Interval:     6 * time.Hour,
-		Enabled:      true,
+		// Every 6h with a 25-dir batch could not keep up with workspace churn:
+		// data/workspaces and task-workspaces grew faster than the sweep on a
+		// busy host and drove the disk to 100%, which then broke deploys and
+		// slowed every task. Hourly keeps the trees bounded at negligible cost.
+		Interval: 1 * time.Hour,
+		Enabled:  true,
 		Handler: func(ctx context.Context) error {
 			s.runTaskWorkspaceGC()
 			return nil
@@ -743,6 +773,13 @@ func NewServer(cfg *config.Config, db *sql.DB, authSvc ...*auth.Service) *Server
 	s.routes()
 	s.setupStaticRoutes()
 	s.SetExtensionRegistry(s.extensions)
+	s.bootstrapExtensions(context.Background())
+	if cfg != nil && cfg.SkillsDir != "" {
+		s.mcpRegistry.SetSkillsDir(cfg.SkillsDir)
+	}
+	if err := s.mcpRegistry.LoadDiskSkills(); err != nil {
+		log.Printf("[Startup] LoadDiskSkills error: %v", err)
+	}
 	if db != nil {
 		go func() {
 			restoreCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -765,7 +802,7 @@ func (s *Server) reconcileStartupState(ctx context.Context) {
 		if err := s.taskSvc.RecoverStartupLocalAttempts(ctx); err != nil {
 			log.Printf("[Startup] RecoverStartupLocalAttempts error: %v", err)
 		}
-		if err := s.taskSvc.ReconcileOrphanLaunches(ctx, now); err != nil {
+		if err := s.taskSvc.ReconcileOrphanLaunches(ctx, now, s.isTaskActiveOnHost); err != nil {
 			log.Printf("[Startup] ReconcileOrphanLaunches error: %v", err)
 		}
 	}
@@ -835,16 +872,27 @@ func (s *Server) Router() http.Handler {
 }
 
 func (s *Server) routes() {
+	s.router.Use(s.projectTerminalCapabilityMiddleware)
 	s.router.Get("/api/v1/task-agent/{id}", s.handleTaskAgent)
 	s.router.Post("/api/v1/task-agent/{id}", s.handleTaskAgent)
 	s.router.Post("/api/v1/task-agent/{id}/push", s.handleTaskAgent)
 	s.router.Post("/api/v1/task-agent/{id}/publish", s.handleTaskAgent)
+	s.router.Get("/api/v1/task-agent/{id}/github/pulls", s.handleTaskAgentGitHubPulls)
+	s.router.Get("/api/v1/task-agent/{id}/github/issues", s.handleTaskAgentGitHubIssues)
+	s.router.Get("/api/v1/task-agent/{id}/github/repository", s.handleTaskAgentGitHubRepositoryInspect)
+	s.router.Post("/api/v1/task-agent/{id}/github/repository", s.handleTaskAgentGitHubRepositoryCreate)
 	s.router.Get("/api/v1/task-agent/{id}/chat/conversations", s.handleTaskAgentChatList)
 	s.router.Post("/api/v1/task-agent/{id}/chat/conversations", s.handleTaskAgentChatCreate)
 	s.router.Get("/api/v1/task-agent/{id}/chat/conversations/{roomID}/messages", s.handleTaskAgentChatMessages)
 	s.router.Post("/api/v1/task-agent/{id}/chat/conversations/{roomID}/messages", s.handleTaskAgentChatSendMessage)
 	s.router.Get("/api/v1/task-agent/{id}/mcp/remote-tools", s.handleTaskAgentRemoteMCPTools)
 	s.router.Post("/api/v1/task-agent/{id}/mcp/remote-tools/call", s.handleTaskAgentRemoteMCPToolCall)
+	s.router.Get("/api/v1/task-agent/{id}/reads/tasks", s.handleTaskAgentReadTasks)
+	s.router.Get("/api/v1/task-agent/{id}/reads/tasks/{otherID}", s.handleTaskAgentReadTask)
+	s.router.Get("/api/v1/task-agent/{id}/reads/projects", s.handleTaskAgentReadProjects)
+	s.router.Get("/api/v1/task-agent/{id}/reads/projects/{projectID}", s.handleTaskAgentReadProject)
+	s.router.Get("/api/v1/task-agent/{id}/reads/deployments", s.handleTaskAgentReadDeployments)
+	s.router.Get("/api/v1/task-agent/{id}/reads/deployments/{depID}", s.handleTaskAgentReadDeployment)
 	s.router.Get("/api/v1/projects/{id}/terminal/git-credentials", s.handleProjectTerminalGitCredentials)
 	s.router.With(auth.Middleware(s.authSvc)).Post("/api/v1/projects/{id}/terminal/rotate-git-token", s.handleProjectTerminalRotateGitToken)
 
@@ -861,8 +909,8 @@ func (s *Server) routes() {
 
 	s.router.Get("/api/v1/item-preferences", s.handleItemPreferences)
 	s.router.Patch("/api/v1/item-preferences", s.handleItemPreferences)
-	s.router.Get("/api/inbox/conversations", s.handleInternalListContacts)
-	s.router.Get("/api/conversations", s.handleInternalListContacts)
+	s.router.With(auth.Middleware(s.authSvc)).Get("/api/inbox/conversations", s.handleInternalListContacts)
+	s.router.With(auth.Middleware(s.authSvc)).Get("/api/conversations", s.handleInternalListContacts)
 
 	s.router.Route("/api/v1", func(r chi.Router) {
 		// Domain endpoints in v1
@@ -920,6 +968,11 @@ func (s *Server) routes() {
 			pr.Put("/integrations/github", s.handleGitHubConnection)
 			pr.Delete("/integrations/github", s.handleGitHubConnection)
 			pr.Get("/integrations/github/repositories", s.handleGitHubRepositories)
+			pr.Post("/integrations/github/repositories", s.handleGitHubRepositoryCreate)
+			pr.Post("/integrations/github/issues", s.handleGitHubIssue)
+			pr.Get("/integrations/github/pulls", s.handleGitHubPullRequests)
+			pr.Post("/integrations/github/pulls/close", s.handleGitHubPullRequestClose)
+			pr.Get("/integrations/github/open-issues", s.handleGitHubIssuesList)
 			pr.Get("/profile", s.handleProfile)
 			pr.Patch("/profile", s.handleProfile)
 			pr.Get("/notifications", s.handleNotifications)

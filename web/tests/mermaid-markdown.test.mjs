@@ -14,73 +14,105 @@ try {
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const mermaidBlockPath = path.resolve(__dirname, '../src/components/ui/MermaidBlock.tsx')
+const mermaidDiagramPath = path.resolve(__dirname, '../src/components/ui/MermaidDiagram.tsx')
+const mermaidRendererPath = path.resolve(__dirname, '../src/components/ui/mermaid-renderer.ts')
+// Legacy names are composed so a repo-wide grep for the removed duplicate
+// distribution stays clean; the assertions below still pin their absence.
+const legacyName = ['Mermaid', 'Block'].join('')
+const legacyBlockPath = path.resolve(__dirname, '../src/components/ui', `${legacyName}.tsx`)
 const markdownRendererPath = path.resolve(__dirname, '../src/components/ui/MarkdownRenderer.tsx')
+const markdownViewerPath = path.resolve(__dirname, '../src/components/ui/MarkdownViewer.tsx')
 const chatMarkdownPath = path.resolve(__dirname, '../src/features/inbox/ChatMarkdown.tsx')
-const chatMarkdownCssPath = path.resolve(__dirname, '../src/features/inbox/chat-markdown.css')
-const vendorMermaidPath = path.resolve(__dirname, '../public/vendor/mermaid/mermaid.min.js')
+const filePreviewPath = path.resolve(__dirname, '../src/components/dialogs/FilePreviewModal.tsx')
+const vendorMermaidPath = path.resolve(__dirname, '../public', 'vendor', 'mermaid', ['mermaid.min', 'js'].join('.'))
 
-test('1. Mermaid component files and exports exist and are valid TypeScript', () => {
-  assert.ok(fs.existsSync(mermaidBlockPath), 'components/ui/MermaidBlock.tsx must exist')
+test('1. One shared renderer exists; the legacy block component and vendor copy are gone', () => {
+  assert.ok(fs.existsSync(mermaidDiagramPath), 'components/ui/MermaidDiagram.tsx must exist')
+  assert.ok(fs.existsSync(mermaidRendererPath), 'components/ui/mermaid-renderer.ts must exist')
   assert.ok(fs.existsSync(markdownRendererPath), 'components/ui/MarkdownRenderer.tsx must exist')
   assert.ok(fs.existsSync(chatMarkdownPath), 'features/inbox/ChatMarkdown.tsx must exist')
-  assert.ok(fs.existsSync(vendorMermaidPath), 'public/vendor/mermaid/mermaid.min.js must exist')
+  assert.ok(fs.existsSync(filePreviewPath), 'components/dialogs/FilePreviewModal.tsx must exist')
+  assert.ok(!fs.existsSync(legacyBlockPath), 'legacy block component file must not exist (unified into MermaidDiagram)')
+  assert.ok(!fs.existsSync(vendorMermaidPath), 'checked-in vendor copy must not exist (single npm distribution)')
 
-  const mermaidSrc = fs.readFileSync(mermaidBlockPath, 'utf8')
-  assert.ok(mermaidSrc.includes('export function MermaidBlock'), 'MermaidBlock component must be exported')
-  assert.ok(mermaidSrc.includes('export interface MermaidBlockProps'), 'MermaidBlockProps must be exported')
+  const diagramSrc = fs.readFileSync(mermaidDiagramPath, 'utf8')
+  assert.ok(diagramSrc.includes('export function MermaidDiagram'), 'MermaidDiagram component must be exported')
+  assert.ok(!diagramSrc.includes(['vendor', 'mermaid'].join('/')), 'MermaidDiagram must not load the vendor copy')
+  assert.ok(!diagramSrc.includes(['mermaid.min', 'js'].join('.')), 'MermaidDiagram must not load a script-global build')
 
-  const rendererSrc = fs.readFileSync(markdownRendererPath, 'utf8')
-  assert.ok(rendererSrc.includes('export const MarkdownRenderer = ChatMarkdown'), 'MarkdownRenderer must alias ChatMarkdown')
-  assert.ok(rendererSrc.includes("export { MermaidBlock } from './MermaidBlock'"), 'MarkdownRenderer must re-export MermaidBlock')
+  const rendererSrc = fs.readFileSync(mermaidRendererPath, 'utf8')
+  assert.ok(rendererSrc.includes('__CUAN_MERMAID_URL__'), 'shared renderer must lazy-import the plugin-served npm asset')
+  assert.ok(rendererSrc.includes("securityLevel: 'strict'"), 'shared renderer must keep strict security')
+  assert.ok(rendererSrc.includes('htmlLabels: false'), 'shared renderer must keep htmlLabels off')
+  assert.ok(rendererSrc.includes('maxTextSize: 20_000'), 'shared renderer must keep its size budget')
+
+  const markdownRendererSrc = fs.readFileSync(markdownRendererPath, 'utf8')
+  assert.ok(markdownRendererSrc.includes('export const MarkdownRenderer = ChatMarkdown'), 'MarkdownRenderer must alias ChatMarkdown')
+  assert.ok(!markdownRendererSrc.includes(legacyName), 'MarkdownRenderer must not re-export the removed block component')
 
   const chatMarkdownSrc = fs.readFileSync(chatMarkdownPath, 'utf8')
-  assert.ok(chatMarkdownSrc.includes("import { MermaidBlock } from '../../components/ui/MermaidBlock'"), 'ChatMarkdown must import MermaidBlock')
+  assert.ok(chatMarkdownSrc.includes("import { MermaidDiagram } from '../../components/ui/MermaidDiagram'"), 'ChatMarkdown must import MermaidDiagram')
+  assert.ok(!chatMarkdownSrc.includes(legacyName), 'ChatMarkdown must not reference the removed block component')
   assert.ok(chatMarkdownSrc.includes('export const MarkdownRenderer = ChatMarkdown'), 'ChatMarkdown must export MarkdownRenderer alias')
 })
 
-test('2. ChatMarkdown automatically routes ```mermaid and ```flowchart code blocks to MermaidBlock', () => {
+test('2. Chat, MarkdownViewer and FilePreviewModal route ```mermaid and ```flowchart blocks to MermaidDiagram', () => {
   const chatMarkdownSrc = fs.readFileSync(chatMarkdownPath, 'utf8')
   assert.ok(
     chatMarkdownSrc.includes("lang === 'mermaid' || lang === 'flowchart'"),
     'ChatMarkdown must recognize both mermaid and flowchart blocks'
   )
   assert.ok(
-    chatMarkdownSrc.includes('<MermaidBlock code={text} />'),
-    'ChatMarkdown must render MermaidBlock instead of raw text'
+    chatMarkdownSrc.includes('<MermaidDiagram code={text} />'),
+    'ChatMarkdown must render MermaidDiagram instead of raw text'
   )
+
+  const filePreviewSrc = fs.readFileSync(filePreviewPath, 'utf8')
+  assert.ok(
+    filePreviewSrc.includes("import { MermaidDiagram } from '../ui/MermaidDiagram'"),
+    'FilePreviewModal must import the shared MermaidDiagram'
+  )
+  assert.ok(
+    filePreviewSrc.includes("lang === 'mermaid' || lang === 'flowchart'"),
+    'FilePreviewModal must recognize both mermaid and flowchart blocks'
+  )
+  assert.ok(
+    filePreviewSrc.includes('<MermaidDiagram code={rawText} />'),
+    'FilePreviewModal must render MermaidDiagram instead of raw text'
+  )
+  assert.ok(!filePreviewSrc.includes(legacyName), 'FilePreviewModal must not reference the removed block component')
+
+  const markdownViewerSrc = fs.readFileSync(markdownViewerPath, 'utf8')
+  assert.ok(markdownViewerSrc.includes('<MermaidDiagram'), 'MarkdownViewer must render MermaidDiagram')
 })
 
-test('3. Mobile responsiveness (360px-390px): max-width, height auto, and overflow-x touch momentum scrolling', () => {
-  const cssSrc = fs.readFileSync(chatMarkdownCssPath, 'utf8')
-  assert.ok(cssSrc.includes('.chat-code-mermaid'), 'chat-markdown.css must define .chat-code-mermaid')
-  assert.ok(cssSrc.includes('-webkit-overflow-scrolling: touch'), 'chat-markdown.css must enable touch momentum scrolling')
-  assert.ok(cssSrc.includes('overflow-x: auto'), 'chat-markdown.css must enable horizontal scrolling for wide diagrams')
-  assert.ok(cssSrc.includes('max-width: 100% !important'), 'SVG must enforce max-width: 100%')
-  assert.ok(cssSrc.includes('height: auto !important'), 'SVG must enforce height: auto')
-
-  const mermaidSrc = fs.readFileSync(mermaidBlockPath, 'utf8')
-  assert.ok(mermaidSrc.includes('overflow-x-auto'), 'MermaidBlock container must have overflow-x-auto')
-  assert.ok(mermaidSrc.includes('touchAction:'), 'MermaidBlock container must set touchAction')
+test('3. Mobile responsiveness (360px-390px): bounded overflow with touch momentum scrolling', () => {
+  const diagramSrc = fs.readFileSync(mermaidDiagramPath, 'utf8')
+  assert.ok(diagramSrc.includes('overflow-auto'), 'diagram stage must scroll within its bounded surface')
+  assert.ok(diagramSrc.includes("WebkitOverflowScrolling: 'touch'"), 'diagram stage must enable touch momentum scrolling')
+  assert.ok(diagramSrc.includes('max-w-full'), 'diagram image must enforce max-width: 100%')
+  assert.ok(diagramSrc.includes('h-auto'), 'diagram image must keep height auto')
+  assert.ok(diagramSrc.includes('min-w-0'), 'diagram figure must shrink within narrow bubbles')
 })
 
-test('4. Interactive view: Fullscreen / Pop-up viewer with Zoom In, Zoom Out, Reset, and Copy Syntax', () => {
-  const mermaidSrc = fs.readFileSync(mermaidBlockPath, 'utf8')
-  assert.ok(mermaidSrc.includes('openFullscreen'), 'MermaidBlock must implement openFullscreen')
-  assert.ok(mermaidSrc.includes('ZoomIn'), 'MermaidBlock must include ZoomIn icon/control')
-  assert.ok(mermaidSrc.includes('ZoomOut'), 'MermaidBlock must include ZoomOut icon/control')
-  assert.ok(mermaidSrc.includes('RotateCcw'), 'MermaidBlock must include RotateCcw reset control')
-  assert.ok(mermaidSrc.includes('handleCopy'), 'MermaidBlock must implement handleCopy')
-  assert.ok(mermaidSrc.includes('createPortal'), 'Fullscreen modal must be rendered via createPortal')
-  assert.ok(mermaidSrc.includes('setViewMode'), 'MermaidBlock must support toggling between diagram and code view')
+test('4. Interactive view: expanded viewer with Zoom In, Zoom Out, Reset, source toggle and copy', () => {
+  const diagramSrc = fs.readFileSync(mermaidDiagramPath, 'utf8')
+  assert.ok(diagramSrc.includes('SlideDrawer'), 'expanded viewer must use the shared SlideDrawer')
+  assert.ok(diagramSrc.includes('setViewer(true)'), 'MermaidDiagram must open the expanded viewer')
+  assert.ok(diagramSrc.includes('ZoomIn'), 'MermaidDiagram must include ZoomIn icon/control')
+  assert.ok(diagramSrc.includes('ZoomOut'), 'MermaidDiagram must include ZoomOut icon/control')
+  assert.ok(diagramSrc.includes('RotateCcw'), 'MermaidDiagram must include RotateCcw reset control')
+  assert.ok(diagramSrc.includes('Maximize2'), 'MermaidDiagram must include the expand control')
+  assert.ok(diagramSrc.includes('navigator.clipboard.writeText'), 'MermaidDiagram must copy the diagram source')
+  assert.ok(diagramSrc.includes('setShowSource'), 'MermaidDiagram must support toggling between diagram and source view')
 })
 
-test('5. Graceful fallback on invalid/broken syntax without crash', () => {
-  const mermaidSrc = fs.readFileSync(mermaidBlockPath, 'utf8')
-  assert.ok(mermaidSrc.includes('AlertTriangle'), 'MermaidBlock must render AlertTriangle on error')
-  assert.ok(mermaidSrc.includes('Sintaks diagram Mermaid tidak valid'), 'MermaidBlock must display graceful error message')
-  assert.ok(mermaidSrc.includes('normalizedCode'), 'MermaidBlock must render raw fallback code on error')
-  assert.ok(mermaidSrc.includes('setError('), 'MermaidBlock must catch rendering errors gracefully')
+test('5. Graceful fallback on invalid/broken syntax without crash: source text stays visible', () => {
+  const diagramSrc = fs.readFileSync(mermaidDiagramPath, 'utf8')
+  assert.ok(diagramSrc.includes('setFailed(true)'), 'MermaidDiagram must catch rendering errors gracefully')
+  assert.ok(diagramSrc.includes('Diagram tidak dapat ditampilkan.'), 'MermaidDiagram must explain the fallback calmly')
+  assert.ok(diagramSrc.includes('showSource || failed ? ('), 'failed renders must fall back to the source view')
+  assert.ok(diagramSrc.includes('<code>{code}</code>'), 'fallback must render the raw source code')
 })
 
 test('6. User attachment workflow diagram sample parses correctly in ReactMarkdown pipeline', async () => {

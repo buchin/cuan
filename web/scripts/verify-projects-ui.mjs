@@ -101,12 +101,43 @@ function AppFixture() {
   return React.createElement(AppShell, {
     currentTab: 'projects',
     onSelectTab: noop,
+    contentHeader: true,
+    projectWorkspace: true,
   }, React.createElement(ProjectsWorkspace, {
     projects,
     loading: false,
     error: '',
     onRetry: noop,
   }));
+}
+
+createRoot(document.getElementById('root')).render(
+  React.createElement(BrowserRouter, null,
+    React.createElement(LanguageProvider, null,
+      React.createElement(AuthProvider, null,
+        React.createElement(AppFixture)
+      )
+    )
+  )
+);
+`
+
+// Second isolated entry rendering the real activity view directly: the
+// workspace list fixture never passes a selected project prop, so the
+// detail pane (and its branch pill) cannot be reached through it.
+const activityEntry = `import React from 'react';
+import {createRoot} from 'react-dom/client';
+import {BrowserRouter} from 'react-router-dom';
+import {LanguageProvider} from '/src/context/LanguageContext.tsx';
+import {AuthProvider} from '/src/context/AuthContext.tsx';
+import {ProjectActivityView} from '/src/features/projects/ProjectActivityView.tsx';
+import '/src/index.css';
+
+function AppFixture() {
+  return React.createElement('div', { style: { height: '100dvh' } },
+    React.createElement(ProjectActivityView, {
+      project: { id: 'proj_2', name: 'cuan-landing', default_branch: 'dev' },
+    }));
 }
 
 createRoot(document.getElementById('root')).render(
@@ -132,15 +163,18 @@ const server = await createServer({
     enforce: 'pre',
     resolveId(id) {
       if (id === '/__projects_entry.jsx') return '\0projects-fixture-entry.jsx'
+      if (id === '/__activity_entry.jsx') return '\0activity-fixture-entry.jsx'
     },
     load(id) {
       if (id === '\0projects-fixture-entry.jsx') return entry
+      if (id === '\0activity-fixture-entry.jsx') return activityEntry
     },
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        if (req.url.startsWith('/projects')) {
+        if (req.url.startsWith('/projects') || req.url.startsWith('/activity-fixture')) {
+          const script = req.url.startsWith('/activity-fixture') ? '/__activity_entry.jsx' : '/__projects_entry.jsx'
           res.setHeader('Content-Type', 'text/html')
-          res.end(await server.transformIndexHtml(req.url, '<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body class="dark"><div id="root"></div><script type="module" src="/__projects_entry.jsx"></script></body></html>'))
+          res.end(await server.transformIndexHtml(req.url, `<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body class="dark"><div id="root"></div><script type="module" src="${script}"></script></body></html>`))
         } else next()
       })
     }
@@ -221,11 +255,104 @@ try {
       assert.ok(!classAttr.includes('bg-muted'), `Icon at row ${i} must not have heavy "bg-muted"`)
     }
 
-    // Capture screenshot
+    // Capture default collapsed screenshot
     const screenshotName = width === 390 ? 'projects-mobile-390.png' : 'projects-desktop-1440.png'
     const screenshotPath = path.join(output, screenshotName)
     await page.screenshot({ path: screenshotPath })
     console.log(`Saved screenshot: ${screenshotPath}`)
+
+    // 5. Verify collapsible search toggle, inner clear button, and Esc close behavior
+    const searchToggle = page.locator('aside[aria-label="Daftar project"] button[aria-controls="projects-search-toolbar"]')
+    assert.equal(await searchToggle.count(), 1, 'Projects header must render Search toggle button')
+    assert.equal(await searchToggle.getAttribute('aria-expanded'), 'false', 'Search must be collapsed by default')
+    assert.equal(await page.locator('#projects-search-toolbar').count(), 0, 'Search toolbar must not be rendered when collapsed')
+
+    // Open search via header toggle
+    await searchToggle.click()
+    assert.equal(await searchToggle.getAttribute('aria-expanded'), 'true', 'Search toggle must set aria-expanded=true when open')
+    const searchInput = page.locator('#projects-search-toolbar input')
+    await searchInput.waitFor({ state: 'visible' })
+    assert.equal(await page.locator('#projects-search-toolbar button').count(), 0, 'Must not render redundant outer close or clear button when input is empty')
+
+    // Type query -> filters rows and shows inner clear button
+    await searchInput.fill('dojo')
+    assert.equal(await page.locator('[data-project-row]').count(), 1, 'Typing "dojo" must filter to 1 project')
+    const innerClearBtn = page.locator('#projects-search-toolbar [data-list-search] button')
+    assert.equal(await innerClearBtn.count(), 1, 'Inner clear button must appear inside input when text is entered')
+
+    // Capture search-open screenshot
+    const searchOpenName = width === 390 ? 'projects-search-open-mobile-390.png' : 'projects-search-open-desktop-1440.png'
+    const searchOpenPath = path.join(output, searchOpenName)
+    await page.screenshot({ path: searchOpenPath })
+    console.log(`Saved screenshot: ${searchOpenPath}`)
+
+    // Clear query via inner clear button -> restores all 7 rows and hides clear button
+    await innerClearBtn.click()
+    assert.equal(await searchInput.inputValue(), '', 'Inner clear button must clear search input')
+    assert.equal(await page.locator('[data-project-row]').count(), 7, 'Clearing search must restore all 7 projects')
+    assert.equal(await innerClearBtn.count(), 0, 'Inner clear button must hide when input is empty')
+
+    // Type query again and press Escape -> closes toolbar, keeps consistent filtered list, keeps active dot indicator
+    await searchInput.fill('dojo')
+    assert.equal(await page.locator('[data-project-row]').count(), 1, 'Typing "dojo" again must filter to 1 project')
+    await searchInput.press('Escape')
+    assert.equal(await searchToggle.getAttribute('aria-expanded'), 'false', 'Pressing Escape must close search toolbar')
+    assert.equal(await page.locator('#projects-search-toolbar').count(), 0, 'Search toolbar must unmount after Escape')
+    assert.equal(await page.locator('[data-project-row]').count(), 1, 'Filtered list must remain consistent when search bar is closed')
+    assert.equal(await searchToggle.locator('span.bg-primary').count(), 1, 'Search toggle must keep active dot indicator when filter is active')
+
+    // Reopen and clear, then close via toggle button
+    await searchToggle.click()
+    await page.locator('#projects-search-toolbar [data-list-search] button').click()
+    await searchToggle.click()
+    assert.equal(await searchToggle.getAttribute('aria-expanded'), 'false', 'Clicking search toggle must close search toolbar')
+    assert.equal(await page.locator('[data-project-row]').count(), 7, 'All 7 projects restored after clearing and closing')
+    assert.equal(await searchToggle.locator('span.bg-primary').count(), 0, 'Active dot indicator must disappear when query is empty')
+
+    // 6. Activity branch pill must humanize internal workspace branch names.
+    // The git-log API legitimately returns the machine name
+    // (cuan/terminal-proj_<hash>); the UI must show a plain label instead of
+    // leaking the raw internal branch to non-technical users.
+    await page.route('**/api/v1/projects/*/git-log*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          project_id: 'proj_2',
+          branch: 'cuan/terminal-proj_4978b0b914eaaf0d588df037977fb652',
+          total: 1,
+          commits: [{
+            sha: 'e8c0eca6174bf1b90a023c9aeb4b384ec64fe7f6',
+            short_sha: 'e8c0eca6',
+            message: 'Stop project-terminal orphan processes from saturating the host',
+            author_name: 'Cuan Dev',
+            date: new Date().toISOString(),
+            relative_date: 'Baru saja',
+          }],
+        }),
+      })
+    })
+    await page.route('**/api/v1/projects/*/deployments*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          live_sha: 'e8c0eca6174bf1b90a023c9aeb4b384ec64fe7f6',
+          deployments: [],
+          total: 0,
+          branch: 'dev',
+        }),
+      })
+    })
+    await page.goto(new URL('/activity-fixture', origin).href, { waitUntil: 'domcontentloaded' })
+    await page.waitForSelector('text=Terminal project', { state: 'visible' })
+    const activityText = await page.locator('body').innerText()
+    assert.ok(!activityText.includes('cuan/terminal-proj_'), 'Activity branch pill must not leak the raw internal branch name')
+    assert.ok(activityText.includes('Stop project-terminal orphan'), 'Mocked commit must render in the activity list')
+    const activityName = width === 390 ? 'project-activity-branch-mobile-390.png' : 'project-activity-branch-desktop-1440.png'
+    const activityPath = path.join(output, activityName)
+    await page.screenshot({ path: activityPath })
+    console.log(`Saved screenshot: ${activityPath}`)
 
     await context.close()
     await browser.close()

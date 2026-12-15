@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/db"
 )
 
 // Account diagnostics use the same authenticated owner boundary as Settings.
@@ -169,6 +170,30 @@ func (c *CuanClient) SetProviderAccountFailover(ctx context.Context, id string, 
 	return data.Account, nil
 }
 
+func (c *CuanClient) SetProviderAccountRouting(ctx context.Context, id string, freeModel *string, allowMetered *bool) (*agent.ProviderAccount, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	path := "/api/v1/provider-accounts/" + url.PathEscape(id) + "/routing"
+	resp, err := c.doRequest(ctx, http.MethodPatch, path, map[string]any{"free_model_id": freeModel, "allow_metered_routing": allowMetered})
+	if err != nil {
+		return nil, fmt.Errorf("could not update account routing: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("account routing update failed (HTTP %d)", resp.StatusCode)
+	}
+	var data struct {
+		Account *agent.ProviderAccount `json:"account"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&data) != nil || data.Account == nil || data.Account.ID != id ||
+		(freeModel != nil && data.Account.FreeModelID != *freeModel) ||
+		(allowMetered != nil && data.Account.AllowMeteredRouting != *allowMetered) {
+		return nil, fmt.Errorf("account routing update could not be confirmed; read account settings before retrying")
+	}
+	return data.Account, nil
+}
+
 // Verify probes the existing sign-in and updates readiness, never accepting terms or changing policy.
 func (c *CuanClient) VerifyProviderAccount(ctx context.Context, id string) (*agent.ProviderAccount, error) {
 	if strings.TrimSpace(id) == "" || strings.ContainsAny(id, "/\\?#") {
@@ -182,6 +207,27 @@ func (c *CuanClient) VerifyProviderAccount(ctx context.Context, id string) (*age
 }
 func (c *CuanClient) readAccountJSON(ctx context.Context, endpoint string, out any) error {
 	return c.accountJSON(ctx, http.MethodGet, endpoint, out)
+}
+
+func (c *CuanClient) StartCodexReplyCheck(ctx context.Context, id, roomID, requestID string) (map[string]string, error) {
+	if err := taskSessionOwnerWriteError(); err != nil {
+		return nil, err
+	}
+	if requestID == "" {
+		requestID = db.GenerateUUID()
+	}
+	path := "/api/v1/provider-accounts/" + url.PathEscape(id) + "/reply-check"
+	resp, err := c.doRequest(ctx, http.MethodPost, path, map[string]string{"room_id": roomID, "request_id": requestID})
+	if err != nil {
+		return nil, fmt.Errorf("start Codex reply check: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		return nil, fmt.Errorf("Codex reply check was not accepted (HTTP %d)", resp.StatusCode)
+	}
+	var result map[string]string
+	err = json.NewDecoder(io.LimitReader(resp.Body, 16<<10)).Decode(&result)
+	return result, err
 }
 func (c *CuanClient) accountJSON(ctx context.Context, method, endpoint string, out any) error {
 	if !c.IsConfigured() {
@@ -208,8 +254,11 @@ Usage:
   cuan account models ACCOUNT_ID
   cuan account model ACCOUNT_ID MODEL_ID|auto
   cuan account fallback ACCOUNT_ID MODEL_ID|off
+  cuan account free-model ACCOUNT_ID MODEL_ID|off
+  cuan account metered ACCOUNT_ID on|off
   cuan account failover ACCOUNT_ID on|off
   cuan account verify ACCOUNT_ID
+  cuan account reply-check ACCOUNT_ID [ROOM_ID [REQUEST_ID]]
 Output is JSON metadata only. Credentials and native profile paths are never returned.
 Verify probes an existing sign-in and updates readiness without accepting terms.
 Usage reads the provider's availability evidence; it does not change model/fallback policy.`
@@ -238,12 +287,25 @@ Usage reads the provider's availability evidence; it does not change model/fallb
 		result, err = GetCuanClient().SetProviderAccountModel(ctx, args[1], model)
 	case args[0] == "verify" && len(args) == 2:
 		result, err = GetCuanClient().VerifyProviderAccount(ctx, args[1])
+	case args[0] == "reply-check" && len(args) >= 2 && len(args) <= 4:
+		params := [2]string{}
+		copy(params[:], args[2:])
+		result, err = GetCuanClient().StartCodexReplyCheck(ctx, args[1], params[0], params[1])
 	case args[0] == "fallback" && len(args) == 3:
 		model := args[2]
 		if model == "off" {
 			model = ""
 		}
 		result, err = GetCuanClient().SetProviderAccountFallbackModel(ctx, args[1], model)
+	case args[0] == "free-model" && len(args) == 3:
+		model := args[2]
+		if model == "off" {
+			model = ""
+		}
+		result, err = GetCuanClient().SetProviderAccountRouting(ctx, args[1], &model, nil)
+	case args[0] == "metered" && len(args) == 3 && (args[2] == "on" || args[2] == "off"):
+		enabled := args[2] == "on"
+		result, err = GetCuanClient().SetProviderAccountRouting(ctx, args[1], nil, &enabled)
 	case args[0] == "failover" && len(args) == 3:
 		enabled := args[2] == "on" || args[2] == "true" || args[2] == "yes" || args[2] == "1"
 		result, err = GetCuanClient().SetProviderAccountFailover(ctx, args[1], enabled)

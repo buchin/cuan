@@ -3,6 +3,7 @@ package task
 import (
 	"context"
 	"database/sql"
+	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"strings"
 	"time"
@@ -33,8 +34,9 @@ func UnstartedLaunchRecoveryKind(j TaskLaunch, tasks ...*Task) string {
 		return isolatedWorkspaceRecoveryKey
 	}
 	if j.SafeError == "create attempt: Invalid task input" {
-		switch strings.ToLower(strings.TrimPrefix(j.AgentID, "@")) {
-		case "sm", "agent_sm", "dev", "agent_dev", "support", "agent_support":
+		// Canonical alias source: any legacy persona spelling (or @cuan) routes
+		// through the single public assistant.
+		if db.ResolveAgentAlias(j.AgentID) == db.AgentIDCuan {
 			return "legacy-agent-routing-v1"
 		}
 	}

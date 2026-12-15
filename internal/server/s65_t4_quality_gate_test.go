@@ -117,7 +117,8 @@ func TestQualityGate_DualPath_CodeFixRequiresLiveDeploy(t *testing.T) {
 		ID:        "proj_qg_autodeploy",
 		Name:      "Cuan Shop",
 		RepoName:  "cuan-shop",
-		Metadata:  json.RawMessage(`{"auto_deploy":true,"deploy_provider":"script"}`),
+		RepoURL:   "https://github.com/owner/cuan-shop",
+		Metadata:  json.RawMessage(`{"cuan_settings":{"auto_deploy":true}}`),
 		CreatedAt: time.Now().UTC(),
 		UpdatedAt: time.Now().UTC(),
 	}

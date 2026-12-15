@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/mcp"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 )
@@ -147,6 +148,8 @@ func (s *Server) inboxContext(ctx context.Context, q db.InboxRequest, reconcilia
 		b.WriteString(facts)
 	} else {
 		b.WriteString(s.inboxActiveProjectAndTaskContext(ctx, q))
+		b.WriteString(s.inboxActiveSkillsContext(ctx, q))
+		b.WriteString(s.inboxRemoteMCPContext(ctx, q))
 	}
 	// Reconciliation delegates external identity checks to the original task.
 	// A Cuan contact directory is neither Dojo membership nor payment evidence.
@@ -187,7 +190,7 @@ func (s *Server) inboxActiveProjectAndTaskContext(ctx context.Context, q db.Inbo
 	}
 	var b strings.Builder
 	var boundProjectID string
-	if room.ProjectID != "" && room.ProjectID != "default" {
+	if room.ProjectID != "" && !project.IsSystemProjectID(room.ProjectID) {
 		boundProjectID = room.ProjectID
 	}
 	if boundProjectID != "" && s.projectSvc != nil {
@@ -220,63 +223,249 @@ func (s *Server) inboxActiveProjectAndTaskContext(ctx context.Context, q db.Inbo
 
 	if s.taskSvc != nil {
 		var tasks []*task.TaskItemResponse
-		seenTaskIDs := make(map[string]bool)
-		if tasksResp, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: q.RoomID}); err == nil {
-			for _, t := range tasksResp {
-				if t != nil && !seenTaskIDs[t.ID] {
-					seenTaskIDs[t.ID] = true
-					tasks = append(tasks, t)
+		seenTaskIDs := map[string]bool{}
+		addTasks := func(list []*task.TaskItemResponse) {
+			for _, t := range list {
+				if t == nil || t.ID == "" || seenTaskIDs[t.ID] {
+					continue
 				}
+				seenTaskIDs[t.ID] = true
+				tasks = append(tasks, t)
 			}
 		}
-		if len(tasks) < 8 && boundProjectID != "" {
+		if tasksResp, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: q.RoomID}); err == nil {
+			addTasks(tasksResp)
+		}
+		if boundProjectID != "" {
 			if tasksResp, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: boundProjectID}); err == nil {
-				for _, t := range tasksResp {
-					if t != nil && !seenTaskIDs[t.ID] {
-						seenTaskIDs[t.ID] = true
-						tasks = append(tasks, t)
-					}
-				}
+				addTasks(tasksResp)
 			}
 		}
 		if len(tasks) > 0 {
-			sort.SliceStable(tasks, func(i, j int) bool {
-				iOpen := tasks[i].Status != task.TaskStatusDone && tasks[i].Status != task.TaskStatusCancelled
-				jOpen := tasks[j].Status != task.TaskStatusDone && tasks[j].Status != task.TaskStatusCancelled
-				if iOpen != jOpen {
-					return iOpen
+			var activeTasks, recentTasks []*task.TaskItemResponse
+			for _, t := range tasks {
+				if isActiveOrPendingTaskStatus(t.Status) {
+					activeTasks = append(activeTasks, t)
+				} else {
+					recentTasks = append(recentTasks, t)
 				}
-				return tasks[i].CreatedAt.After(tasks[j].CreatedAt)
-			})
-			b.WriteString("\n## Recent Tasks in this Room / Project\n")
-			limit := 10
-			if len(tasks) < limit {
-				limit = len(tasks)
 			}
-			for i := 0; i < limit; i++ {
-				t := tasks[i]
-				b.WriteString(fmt.Sprintf("- Task ID: %s | Status: %s | Title: %s\n", t.ID, t.Status, t.Title))
-				if t.LatestProgress != "" {
-					b.WriteString(fmt.Sprintf("  Latest progress: %s\n", truncateProjectText(t.LatestProgress, 200)))
+			sort.SliceStable(activeTasks, func(i, j int) bool {
+				pi := activeTaskStatusPriority(activeTasks[i].Status)
+				pj := activeTaskStatusPriority(activeTasks[j].Status)
+				if pi != pj {
+					return pi < pj
 				}
-				if t.CompleteNote != "" {
-					b.WriteString(fmt.Sprintf("  Outcome note: %s\n", truncateProjectText(t.CompleteNote, 200)))
+				return activeTasks[i].UpdatedAt.After(activeTasks[j].UpdatedAt)
+			})
+			sort.SliceStable(recentTasks, func(i, j int) bool {
+				iInRoom := recentTasks[i].SourceRoomID == q.RoomID
+				jInRoom := recentTasks[j].SourceRoomID == q.RoomID
+				if iInRoom != jInRoom {
+					return iInRoom
 				}
-				var unfulfilledDoD []string
-				for _, dod := range t.DoDChecklist {
-					if !dod.Completed && strings.TrimSpace(dod.Text) != "" {
-						unfulfilledDoD = append(unfulfilledDoD, dod.Text)
-					}
+				return recentTasks[i].CreatedAt.After(recentTasks[j].CreatedAt)
+			})
+			if len(activeTasks) > 0 {
+				b.WriteString("\n## Active & Pending Tasks in Project\n")
+				for _, t := range activeTasks {
+					writeTaskContextEntry(&b, t, q.RoomID)
 				}
-				if len(unfulfilledDoD) > 0 {
-					b.WriteString("  Unfulfilled Definition of Done (DoD gaps to address):\n")
-					for _, dod := range unfulfilledDoD {
-						b.WriteString(fmt.Sprintf("    * %s\n", truncateProjectText(dod, 150)))
-					}
+			}
+			if len(recentTasks) > 0 {
+				b.WriteString("\n## Recent Tasks in this Room / Project\n")
+				limit := 3
+				if len(recentTasks) < limit {
+					limit = len(recentTasks)
+				}
+				for i := 0; i < limit; i++ {
+					writeTaskContextEntry(&b, recentTasks[i], q.RoomID)
 				}
 			}
 		}
 	}
 
+	return b.String()
+}
+
+func isActiveOrPendingTaskStatus(status string) bool {
+	switch status {
+	case task.TaskStatusDoing, "working", task.TaskStatusBlocked, task.TaskStatusReview, task.TaskStatusQueued, "pending":
+		return true
+	default:
+		return false
+	}
+}
+
+func activeTaskStatusPriority(status string) int {
+	switch status {
+	case task.TaskStatusDoing, "working":
+		return 0
+	case task.TaskStatusBlocked:
+		return 1
+	case task.TaskStatusReview:
+		return 2
+	case task.TaskStatusQueued, "pending":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func writeTaskContextEntry(b *strings.Builder, t *task.TaskItemResponse, currentRoomID string) {
+	roomHint := ""
+	if t.SourceRoomID != "" && t.SourceRoomID != currentRoomID {
+		roomHint = fmt.Sprintf(" | SourceRoom: %s", t.SourceRoomID)
+	}
+	b.WriteString(fmt.Sprintf("- Task ID: %s | Status: %s%s | Title: %s\n", t.ID, t.Status, roomHint, t.Title))
+	if t.LatestProgress != "" {
+		b.WriteString(fmt.Sprintf("  Latest progress: %s\n", truncateProjectText(t.LatestProgress, 200)))
+	}
+	if t.CompleteNote != "" {
+		b.WriteString(fmt.Sprintf("  Outcome note: %s\n", truncateProjectText(t.CompleteNote, 200)))
+	}
+	var unfulfilledDoD []string
+	for _, dod := range t.DoDChecklist {
+		if !dod.Completed && strings.TrimSpace(dod.Text) != "" {
+			unfulfilledDoD = append(unfulfilledDoD, dod.Text)
+		}
+	}
+	if len(unfulfilledDoD) > 0 {
+		b.WriteString("  Unfulfilled Definition of Done (DoD gaps to address):\n")
+		for _, dod := range unfulfilledDoD {
+			b.WriteString(fmt.Sprintf("    * %s\n", truncateProjectText(dod, 150)))
+		}
+	}
+}
+
+func (s *Server) inboxRemoteMCPContext(ctx context.Context, q db.InboxRequest) string {
+	if s == nil || s.mcpRegistry == nil {
+		return ""
+	}
+	s.syncMCPRegistryState(ctx)
+	apps := s.MCPRegistry().ListApps()
+	var custom []*struct {
+		id, name, baseURL, transport, status, errMsg string
+		tools                                        []string
+	}
+	for _, app := range apps {
+		if app == nil || !app.IsCustom {
+			continue
+		}
+		custom = append(custom, &struct {
+			id, name, baseURL, transport, status, errMsg string
+			tools                                        []string
+		}{
+			id:        app.ID,
+			name:      app.Name,
+			baseURL:   app.BaseURL,
+			transport: app.Transport,
+			status:    app.Status,
+			errMsg:    app.Error,
+			tools:     app.Capabilities,
+		})
+	}
+	if len(custom) == 0 {
+		return ""
+	}
+	agentID := strings.TrimSpace(q.AgentID)
+	if agentID == "" {
+		agentID = "agent_cuan"
+	}
+	remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgent(agentID)
+	toolsByApp := make(map[string][]mcp.ToolDefinition)
+	for _, t := range remoteTools {
+		toolsByApp[t.AppID] = append(toolsByApp[t.AppID], t)
+	}
+
+	var b strings.Builder
+	b.WriteString("\n## Connected External MCP Services\n")
+	remainingToolBudget := 8000
+	for _, c := range custom {
+		skillID := "skill_" + c.id
+		permittedTools := toolsByApp[c.id]
+		allowedCount := len(permittedTools)
+		access := "enabled_for_current_agent"
+		if c.status != "connected" {
+			access = "unavailable_" + c.status
+		} else if len(c.tools) > 0 && allowedCount == 0 {
+			access = "disabled_for_current_agent"
+		}
+		b.WriteString(fmt.Sprintf("- %s (app_id: %s, skill_id: %s, status: %s, access: %s, transport: %s, url: %s, tools: %d)\n",
+			c.name, c.id, skillID, c.status, access, c.transport, c.baseURL, len(c.tools)))
+		if access == "enabled_for_current_agent" && len(permittedTools) > 0 && remainingToolBudget > 0 {
+			perAppBudget := 3500
+			if remainingToolBudget < perAppBudget {
+				perAppBudget = remainingToolBudget
+			}
+			var toolLabels []string
+			used := 0
+			omitted := 0
+			for i, t := range permittedTools {
+				label := t.Name
+				if t.RemoteName != "" && t.RemoteName != t.Name {
+					label = t.Name + " (" + t.RemoteName + ")"
+				}
+				addedLen := len(label)
+				if i > 0 {
+					addedLen += 2
+				}
+				if used+addedLen > perAppBudget && len(toolLabels) > 0 {
+					omitted = len(permittedTools) - i
+					break
+				}
+				toolLabels = append(toolLabels, label)
+				used += addedLen
+			}
+			remainingToolBudget -= used
+			line := "  cuan-inspect tools: " + strings.Join(toolLabels, ", ")
+			if omitted > 0 {
+				line += fmt.Sprintf(", ... (+%d more on cuan-inspect)", omitted)
+			}
+			b.WriteString(line + "\n")
+		}
+		if c.errMsg != "" {
+			b.WriteString(fmt.Sprintf("  error: %s\n", truncateProjectText(c.errMsg, 200)))
+		}
+	}
+	return b.String()
+}
+
+func (s *Server) inboxActiveSkillsContext(ctx context.Context, q db.InboxRequest) string {
+	if s == nil || s.mcpRegistry == nil {
+		return ""
+	}
+	s.syncMCPRegistryState(ctx)
+	agentID := strings.TrimSpace(q.AgentID)
+	if agentID == "" {
+		agentID = "agent_cuan"
+	}
+	skills := s.MCPRegistry().ActiveSkillsForAgent(agentID)
+	var activeWithContent []*mcp.Skill
+	for _, sk := range skills {
+		if sk != nil && strings.TrimSpace(sk.Content) != "" {
+			activeWithContent = append(activeWithContent, sk)
+		}
+	}
+	if len(activeWithContent) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n## Active Agent Skills\n")
+	totalBudget := 16000
+	for _, sk := range activeWithContent {
+		if totalBudget <= 0 {
+			break
+		}
+		content := strings.TrimSpace(sk.Content)
+		if len(content) > 6000 {
+			content = truncateProjectText(content, 6000)
+		}
+		if len(content) > totalBudget {
+			content = truncateProjectText(content, totalBudget)
+		}
+		totalBudget -= len(content)
+		b.WriteString(fmt.Sprintf("### %s (skill_id: %s)\n%s\n\n", sk.Name, sk.ID, content))
+	}
 	return b.String()
 }

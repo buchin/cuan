@@ -18,6 +18,13 @@ var literalVerificationPath = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 var snapshotObjectID = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var ErrVerificationCommitUnavailable = errors.New("verification source or target commit is unavailable in the project cache")
 
+// ErrVerificationTargetLacksSource means the exact source commit is not an
+// ancestor of the target commit, so no snapshot can represent both. It is a
+// property of the requested pair, not a transient repository failure: retrying
+// the same pair can never succeed. Callers must send the owner an honest
+// diagnosis instead of treating it as infrastructure preparation to retry.
+var ErrVerificationTargetLacksSource = errors.New("verification target does not contain the task source commit")
+
 type verificationSnapshotBinding struct {
 	Source       string `json:"source"`
 	SourceCommit string `json:"source_commit"`
@@ -164,8 +171,19 @@ func (c *Client) PrepareVerificationSnapshot(ctx context.Context, source, destin
 			return "", ErrVerificationCommitUnavailable
 		}
 	}
-	if _, err := c.snapshotGit(ctx, source, "merge-base", "--is-ancestor", sourceCommit, targetCommit); err != nil {
-		return "", errors.New("verification target does not contain the task source commit")
+	_, ancestryErr := c.snapshotGit(ctx, source, "merge-base", "--is-ancestor", sourceCommit, targetCommit)
+	if ancestryErr != nil {
+		var exit *exec.ExitError
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		// Exit 1 is git's "not an ancestor" answer: no snapshot can ever hold
+		// this pair. Any other failure is a repository problem that a retry may
+		// still resolve, so it must not be reported as permanent.
+		if errors.As(ancestryErr, &exit) && exit.ExitCode() == 1 {
+			return "", ErrVerificationTargetLacksSource
+		}
+		return "", errors.New("verification snapshot ancestry could not be verified: " + ancestryErr.Error())
 	}
 	parent := filepath.Dir(destination)
 	if err := os.MkdirAll(parent, 0700); err != nil {
@@ -306,10 +324,85 @@ func (c *Client) verifySnapshotCommitState(ctx context.Context, root, sourceComm
 		return bad
 	}
 	status, err := c.snapshotGit(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-	if err != nil || len(status) != 0 || ValidatePrivateBuildOutput(root) != nil {
+	if err != nil || ValidatePrivateBuildOutput(root) != nil {
+		return bad
+	}
+	if snapshotHasForeignChanges(status) {
 		return bad
 	}
 	return nil
+}
+
+// agentToolStateDirs are written by agent tooling (CommandCode, Gemini) inside
+// whatever working directory it runs in. They are never part of the verified
+// source, and a snapshot pinned at a commit whose .gitignore predates these
+// entries would otherwise read as "changed" forever — which permanently fails
+// every read-only audit that uses that snapshot (production: a review task
+// retried 6 times in 0.3s each because .commandcode/taste/taste.md appeared in
+// an older-commit snapshot).
+var agentToolStateDirs = []string{".commandcode/", ".agents/", ".gemini/", ".opencode/", ".wrangler/"}
+
+// IsUntrackedAgentToolState reports whether a worktree path is state written by
+// agent tooling rather than project source. Callers must only apply this to
+// untracked paths: a tracked .commandcode/ file is real source at that commit.
+func IsUntrackedAgentToolState(path string) bool {
+	clean := strings.TrimPrefix(strings.TrimPrefix(path, "./"), "/")
+	for _, dir := range agentToolStateDirs {
+		if strings.HasPrefix(clean, dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasForeignWorktreeChanges reports whether porcelain output contains any change
+// outside untracked agent-tool state. Only untracked ("??") entries under the
+// agent tool directories are ignored: a tracked .commandcode/skills file is real
+// source at that commit, so modifying or deleting it must still fail the check.
+//
+// This is the one definition of "the worktree still has work to settle".
+// Everything that gates on a clean tree (snapshot validation, auto-deploy
+// compliance, local source identity, DoD, local merge) must use it: inconsistent
+// definitions made a platform-written .agents/ or .gemini/ config look like
+// unfinished agent work, which failed otherwise complete attempts.
+func HasForeignWorktreeChanges(porcelain []byte) bool {
+	if len(strings.TrimSpace(string(porcelain))) == 0 {
+		return false
+	}
+	// Accept both porcelain encodings: -z uses NUL separators, plain porcelain
+	// uses newlines. Entries look like "XY <path>".
+	for _, entry := range strings.FieldsFunc(string(porcelain), func(r rune) bool {
+		return r == 0 || r == '\n' || r == '\r'
+	}) {
+		if len(entry) < 3 {
+			return true
+		}
+		status, path := entry[:2], strings.TrimPrefix(entry[3:], "./")
+		if status != "??" {
+			return true
+		}
+		if !IsUntrackedAgentToolState(path) {
+			return true
+		}
+	}
+	return false
+}
+
+// WorktreeHasForeignChanges inspects a working tree with the shared definition of
+// real uncommitted work. Agent tool state is never attributable to the source.
+func (c *Client) WorktreeHasForeignChanges(ctx context.Context, dir string) (bool, error) {
+	if strings.TrimSpace(dir) == "" {
+		return false, errors.New("worktree path is unavailable")
+	}
+	out, err := exec.CommandContext(ctx, c.gitBinary, "-C", dir, "status", "--porcelain", "--untracked-files=normal").Output()
+	if err != nil {
+		return false, err
+	}
+	return HasForeignWorktreeChanges(out), nil
+}
+
+func snapshotHasForeignChanges(porcelain []byte) bool {
+	return HasForeignWorktreeChanges(porcelain)
 }
 
 // VerificationPathsChanged checks literal paths and Go assertion package repairs against two immutable
@@ -406,4 +499,125 @@ func (c *Client) CommittedPathsChanged(parent context.Context, root, source, tar
 		}
 	}
 	return false, nil
+}
+
+// HasGitDir reports whether path is a Git work tree root. A read-only audit may
+// only be moved into a snapshot when there is a real repository to snapshot.
+func HasGitDir(path string) bool {
+	if path == "" {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(path, ".git")); err != nil {
+		return false
+	}
+	return true
+}
+
+// SnapshotHead resolves the commit a work tree currently has checked out. It is
+// used to give a read-only audit its own snapshot of that exact commit.
+func (c *Client) SnapshotHead(ctx context.Context, root string) (string, error) {
+	raw, err := c.snapshotGit(ctx, root, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
+func parseNullSeparatedPaths(raw []byte) []string {
+	var paths []string
+	seen := map[string]bool{}
+	for _, entry := range strings.Split(string(raw), "\x00") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" || seen[entry] {
+			continue
+		}
+		seen[entry] = true
+		paths = append(paths, entry)
+	}
+	return paths
+}
+
+func (c *Client) commitOwnChangedFiles(ctx context.Context, root, commit string) ([]string, error) {
+	raw, err := c.snapshotGit(ctx, root, "rev-list", "--parents", "-n", "1", commit)
+	if err != nil {
+		return nil, err
+	}
+	parts := strings.Fields(string(raw))
+	args := []string{"diff-tree", "--root", "--no-commit-id", "--no-ext-diff", "--no-textconv", "--no-renames", "-r", "--name-only", "-z"}
+	if len(parts) > 2 {
+		// Merge commits produce empty output in diff-tree unless -m is passed.
+		args = append(args, "-m")
+	}
+	args = append(args, commit)
+	out, diffErr := c.snapshotGit(ctx, root, args...)
+	if diffErr != nil {
+		return nil, diffErr
+	}
+	return parseNullSeparatedPaths(out), nil
+}
+
+// ChangedFilesForInspection returns the file paths changed by the inspected
+// task commit (sourceCommit) itself inside an exact-commit snapshot without
+// mutating git state. Inspecting sourceCommit directly keeps the delta
+// accurate across fast-forward releases (sourceCommit == targetCommit) and
+// merge releases (targetCommit moved ahead), instead of diffing source..target.
+func (c *Client) ChangedFilesForInspection(parent context.Context, root, sourceCommit, targetCommit string) ([]string, error) {
+	if root == "" || !HasGitDir(root) || !snapshotObjectID.MatchString(sourceCommit) || !snapshotObjectID.MatchString(targetCommit) {
+		return nil, ErrVerificationCommitUnavailable
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", targetCommit+"^{commit}"); err != nil {
+		return nil, ErrVerificationCommitUnavailable
+	}
+	if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", sourceCommit+"^{commit}"); err != nil {
+		return nil, ErrVerificationCommitUnavailable
+	}
+	if _, err := c.snapshotGit(ctx, root, "merge-base", "--is-ancestor", sourceCommit, targetCommit); err != nil {
+		return nil, err
+	}
+	return c.commitOwnChangedFiles(ctx, root, sourceCommit)
+}
+
+// ChangedFilesForCommit returns files changed by commit relative to baseBranch
+// (if commit is not yet contained on baseBranch) or commit's own parent delta.
+func (c *Client) ChangedFilesForCommit(parent context.Context, root, baseBranch, commit string) ([]string, error) {
+	if root == "" || !HasGitDir(root) || !snapshotObjectID.MatchString(commit) {
+		return nil, nil
+	}
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", commit+"^{commit}"); err != nil {
+		return nil, ErrVerificationCommitUnavailable
+	}
+	if baseBranch != "" && !strings.HasPrefix(baseBranch, "-") {
+		refs := []string{"refs/remotes/origin/" + baseBranch, "refs/heads/" + baseBranch}
+		alreadyOnBase := false
+		for _, ref := range refs {
+			if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", ref+"^{commit}"); err != nil {
+				continue
+			}
+			if _, err := c.snapshotGit(ctx, root, "merge-base", "--is-ancestor", commit, ref); err == nil {
+				alreadyOnBase = true
+				break
+			}
+		}
+		if !alreadyOnBase {
+			for _, ref := range refs {
+				if _, err := c.snapshotGit(ctx, root, "cat-file", "-e", ref+"^{commit}"); err != nil {
+					continue
+				}
+				if mb, err := c.snapshotGit(ctx, root, "merge-base", ref, commit); err == nil {
+					base := strings.TrimSpace(string(mb))
+					if snapshotObjectID.MatchString(base) && base != commit {
+						out, diffErr := c.snapshotGit(ctx, root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", base, commit)
+						if diffErr == nil {
+							return parseNullSeparatedPaths(out), nil
+						}
+					}
+				}
+			}
+		}
+	}
+	return c.commitOwnChangedFiles(ctx, root, commit)
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -98,7 +99,7 @@ func (s *Server) handleCreateAgentTopic(w http.ResponseWriter, r *http.Request) 
 				} else if projects, err := s.projectSvc.List(r.Context()); err == nil {
 					candidate := ""
 					for _, p := range projects {
-						if !p.IsArchived && !strings.EqualFold(p.ID, "default") {
+						if !p.IsArchived && !project.IsSystemProjectID(p.ID) {
 							if candidate != "" {
 								candidate = ""
 								break
@@ -121,7 +122,7 @@ func (s *Server) handleCreateAgentTopic(w http.ResponseWriter, r *http.Request) 
 			s.markRoomTitleManual(owner, room.ID, title)
 		}
 	}
-	respondJSON(w, 200, ChatContact{ID: "topic_" + room.ID, AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, ActorType: room.ActorType, ActorHandle: room.ActorHandle, CreatedByTaskID: room.CreatedByTaskID, UpdatedAt: room.UpdatedAt})
+	respondJSON(w, 200, ChatContact{ID: "topic_" + room.ID, ProjectID: room.ProjectID, ProjectName: s.boundProjectName(r.Context(), room.ProjectID), AgentID: a.ID, AgentName: a.Name, Type: "agent", Name: room.Title, Avatar: a.Avatar, Status: "idle", ConversationID: room.ID, ActorType: room.ActorType, ActorHandle: room.ActorHandle, CreatedByTaskID: room.CreatedByTaskID, UpdatedAt: room.UpdatedAt})
 }
 
 func (s *Server) nameAgentTopic(ctx context.Context, roomID, text string) {

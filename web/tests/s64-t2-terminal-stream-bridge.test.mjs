@@ -68,14 +68,21 @@ test('2. S64-T2: Calm Status Badge ("• Berjalan" / "• Live") Things 3 Standa
     'TaskTerminal status badge must use shared borderless pill Badge with success variant',
   )
 
-  // Status badge in TaskSessionPage header synchronization
+  // Status badge in TaskSessionPage / InboxWorkPanel shared terminal helpers synchronization
+  const helpersPath = path.resolve(path.dirname(taskSessionPagePath), 'terminal/terminal-session-helpers.tsx')
+  const helpersContent = fs.readFileSync(helpersPath, 'utf8')
   assert.ok(
-    sessionContent.includes("terminalConnection === 'connected' || terminalConnection === 'streaming'"),
-    'TaskSessionPage must consider streaming as connected for live status badge',
+    sessionContent.includes('computeTerminalSessionStatus'),
+    'TaskSessionPage must use computeTerminalSessionStatus helper',
   )
   assert.ok(
-    sessionContent.includes("language === 'id' ? 'Berjalan' : 'Live'"),
-    'TaskSessionPage must format live status label as Berjalan or Live',
+    helpersContent.includes("terminalConnection === 'connected'") &&
+      helpersContent.includes("terminalConnection === 'streaming'"),
+    'Shared terminal status helper must consider streaming as connected for live status badge',
+  )
+  assert.ok(
+    helpersContent.includes("'Berjalan'") && helpersContent.includes("'Live'"),
+    'Shared terminal status helper must format live status label as Berjalan or Live',
   )
 
   // Localization dictionaries

@@ -3,6 +3,7 @@ package executionpolicy
 import (
 	"fmt"
 	"regexp"
+	"strings"
 )
 
 // PublicationPolicy can only restrict project defaults, never grant publication
@@ -20,7 +21,11 @@ var publicationProhibition = regexp.MustCompile(`(?i)\b(?:jangan|dilarang|tanpa|
 // An explicit subsequent imperative starts a new clause. In particular,
 // "tidak tertimpa ... lalu lanjutkan deploy" does not prohibit deployment.
 // Any prohibition before the transition is still evaluated independently.
-var publicationClauseTransition = regexp.MustCompile(`(?i)\b(?:(?:lalu|kemudian)\s+(?:lakukan|jalankan|lanjutkan)|then\s+(?:perform|execute|run|continue))\b`)
+// The connector alone marks the boundary: a scope that ends with "tanpa
+// project, ... lalu commit dan push ke branch task" describes the next step,
+// and letting the earlier "tanpa" reach across it turned an approved push into
+// a prohibition. The observed task lost its publication stage this way.
+var publicationClauseTransition = regexp.MustCompile(`(?i)\b(?:(?:lalu|kemudian|selanjutnya)\s+(?:lakukan|jalankan|lanjutkan|commit|push|deploy|selesaikan|kerjakan)|then\s+(?:perform|execute|run|continue|commit|push|deploy))\b`)
 
 // This exact native header describes a completed predecessor. It is not the
 // new attempt's scope. Keep explicit owner/attempt bans elsewhere untouched.
@@ -69,6 +74,14 @@ var mismatchCondition = regexp.MustCompile(`(?i)\b(?:tidak\s+(?:cocok|sesuai|ide
 
 var publicationContractLine = regexp.MustCompile(`(?m)^Publication policy contract:\s*allow_push=(true|false)\s+allow_deploy=(true|false)\s+read_only_repository=(true|false)\s*$`)
 
+// HasExplicitPushGrant reports whether instructions include an explicit
+// machine-readable policy contract granting push on a writable repository.
+func HasExplicitPushGrant(instructions string) bool {
+	instructions = publicationScope(instructions)
+	match := publicationContractLine.FindStringSubmatch(instructions)
+	return len(match) == 4 && match[1] == "true" && match[3] == "false"
+}
+
 // FormatContract formats an explicit machine-readable publication policy
 // contract emitted by the AI Coordinator or approved plan.
 func FormatContract(allowPush, allowDeploy, readOnly bool) string {
@@ -76,6 +89,31 @@ func FormatContract(allowPush, allowDeploy, readOnly bool) string {
 		allowPush, allowDeploy = false, false
 	}
 	return fmt.Sprintf("Publication policy contract: allow_push=%t allow_deploy=%t read_only_repository=%t", allowPush, allowDeploy, readOnly)
+}
+
+// UpsertContract replaces an existing structured publication policy contract
+// line in instructions, or inserts it into the managed delegation header when
+// absent, so authorized owner revisions can update publication limits cleanly.
+func UpsertContract(instructions string, allowPush, allowDeploy, readOnly bool) string {
+	line := FormatContract(allowPush, allowDeploy, readOnly)
+	if publicationContractLine.MatchString(instructions) {
+		return publicationContractLine.ReplaceAllString(instructions, line)
+	}
+	const managedPrefix = "Cuan managed delegation v1.\n"
+	if strings.HasPrefix(instructions, managedPrefix) {
+		rest := strings.TrimPrefix(instructions, managedPrefix)
+		if strings.HasPrefix(rest, "Approved scope digest: ") {
+			if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+				return managedPrefix + rest[:nl+1] + line + rest[nl:]
+			}
+			return managedPrefix + rest + "\n" + line
+		}
+		return managedPrefix + line + "\n" + rest
+	}
+	if strings.TrimSpace(instructions) == "" {
+		return line
+	}
+	return line + "\n" + instructions
 }
 
 func FromInstructions(instructions string) PublicationPolicy {
@@ -136,4 +174,24 @@ func (p PublicationPolicy) Restrict(other PublicationPolicy) PublicationPolicy {
 	p.DenyPush = p.DenyPush || other.DenyPush || p.ReadOnlyRepository
 	p.DenyDeploy = p.DenyDeploy || other.DenyDeploy || p.ReadOnlyRepository
 	return p
+}
+
+// Acceptance criteria are prose, so this classifier answers exactly one
+// question and answers it narrowly: does the criterion demand that the result
+// reach a publication destination? It never grants publication and never waives
+// a criterion; callers use it only to decide who is graded on that criterion.
+// Artifact and product nouns that merely contain the same word ("push
+// notification", "release notes", "deploy script") are excluded first so they
+// cannot be mistaken for a publication requirement.
+var publicationRequirementAction = regexp.MustCompile(`(?i)\b(?:push(?:ed|es|ing)?|mendorong|dorong|merge[sd]?|merging|menggabungkan|digabungkan|deploy(?:ed|s|ing|ment)?|release[sd]?|released|publish(?:ed|es|ing)?|terbitkan|merilis|dirilis|riliskan|pull[ -]?request)\b`)
+
+var publicationRequirementArtifact = regexp.MustCompile(`(?i)(?:push[ -]?notifications?|notifikasi\s+push|release[ -]?notes?|catatan\s+rilis|deploy(?:ment)?[ -]?(?:script|skrip|guide|panduan|docs?|documentation|dokumentasi)|skrip\s+deploy|pull[ -]?request\s+template)`)
+
+var publicationRequirementTarget = regexp.MustCompile(`(?i)\b(?:branch|remote|origin|upstream|github|gitlab|main|master|production|produksi|staging|release|rilis|pull[ -]?request|pr)\b`)
+
+// RequiresPublication reports whether acceptance text demands that the result
+// actually reach a publication destination.
+func RequiresPublication(text string) bool {
+	text = publicationRequirementArtifact.ReplaceAllString(text, " ")
+	return publicationRequirementAction.MatchString(text) && publicationRequirementTarget.MatchString(text)
 }

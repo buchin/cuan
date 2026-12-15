@@ -16,7 +16,7 @@ func (s *Server) recoverCapacityInspection(ctx context.Context, d *task.TaskDeta
 		}
 		return false
 	}
-	return s.startLiveResultInspection(ctx, d, origin, proof, true)
+	return s.startLiveResultInspection(ctx, d, origin, proof, proof.Purpose == task.CurrentOutcomeInspection)
 }
 
 // Shared read-only planning keeps execution and Owner diagnostics on the same gates.
@@ -25,12 +25,29 @@ func (s *Server) planCapacityInspection(ctx context.Context, d *task.TaskDetailR
 		return nil, "capacity_authorization_unavailable"
 	}
 	previous, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
-	if err != nil || previous == nil || previous.Purpose != task.CurrentOutcomeInspection || previous.CapacityRecoveryAttemptID != "" || previous.OwnerID != origin.OwnerID || previous.RoomID != origin.RoomID || previous.SourceRequestID != origin.RequestID || !s.liveInspectionReadScopeAllowed(ctx, d, previous.SourceAttemptID) {
+	if err != nil || previous == nil || (previous.Purpose != task.CurrentOutcomeInspection && previous.Purpose != task.NativeReleaseInspection) || previous.CapacityRecoveryAttemptID != "" || previous.OwnerID != origin.OwnerID || previous.RoomID != origin.RoomID || previous.SourceRequestID != origin.RequestID || !s.liveInspectionReadScopeAllowed(ctx, d, previous.SourceAttemptID) {
+		return nil, "capacity_parent_intent_invalid"
+	}
+	// Native capacity recovery is single-use on a plain native intent: it must
+	// not stack on a reporting/verifier allowance or a revalidation binding
+	// (the saved-intent shape already forbids those combinations). A moved
+	// running target must contain the previously inspected target, mirroring
+	// native reporting/verifier recovery.
+	if previous.Purpose == task.NativeReleaseInspection && (previous.ReportingRecoveryAttemptID != "" || previous.VerifierRecoveryAttemptID != "" || previous.PreviousAttemptID != "" || previous.RevalidationKind != "") {
 		return nil, "capacity_parent_intent_invalid"
 	}
 	observed := s.runningProjectRelease(ctx, d)
 	if observed == nil || observed.Repository != previous.Repository {
 		return nil, "capacity_running_release_unavailable"
+	}
+	if previous.Purpose == task.NativeReleaseInspection && observed.Commit != previous.TargetCommit {
+		if s.projectSvc == nil {
+			return nil, "capacity_running_release_unavailable"
+		}
+		contained, cErr := s.projectSvc.PublishedCommitContained(ctx, d.ProjectID, previous.TargetCommit, observed.Commit)
+		if cErr != nil || !contained {
+			return nil, "capacity_target_not_contained"
+		}
 	}
 	if observed.Commit != previous.TargetCommit && previous.PreparedPublicationAttemptID != "" && !s.preparedSourceAlreadyPublished(ctx, d) {
 		return nil, "capacity_prepared_publication_unverified"

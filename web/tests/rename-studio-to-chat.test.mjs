@@ -119,7 +119,7 @@ test('5. Localization: Indonesian dictionary (id.json) includes Chat translation
   const idJson = JSON.parse(fs.readFileSync(idJsonPath, 'utf8'))
 
   assert.equal(idJson['Chat'], 'Chat', 'id.json must include translation for Chat')
-  assert.equal(idJson['New work'], 'New work', 'Keep the compact New work label in Indonesian')
+  assert.equal(idJson['New work'], 'Kerja baru', 'Translate the compact New work label into consistent Indonesian')
   assert.equal(idJson['Go to Chat'], 'Ke Chat', 'id.json must include translation for Go to Chat')
   assert.equal(idJson['Start new work'], 'Mulai pekerjaan baru', 'Translate the accessible action description')
   assert.equal(idJson['← Back to Chat'], '← Kembali ke Chat', 'id.json must include translation for ← Back to Chat')

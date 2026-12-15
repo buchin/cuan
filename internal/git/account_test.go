@@ -49,3 +49,71 @@ func TestAccountDiscoveryRejectsRedirect(t *testing.T) {
 		t.Fatal("credential request followed redirect")
 	}
 }
+
+func TestCreateRepository(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/user/repos" || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusCreated)
+		w.Write([]byte(`{"id":42,"name":"hypeshift","full_name":"buchin/hypeshift","html_url":"https://github.com/buchin/hypeshift","clone_url":"https://github.com/buchin/hypeshift.git","default_branch":"main","private":true}`))
+	}))
+	defer server.Close()
+	client := NewClient()
+	client.SetAPIBaseURL(server.URL)
+
+	repo, err := client.CreateRepository(context.Background(), CreateRepositoryRequest{
+		Name:    "hypeshift",
+		Private: true,
+		Token:   "fixture",
+	})
+	if err != nil || repo.FullName != "buchin/hypeshift" || !repo.Private || repo.HTMLURL != "https://github.com/buchin/hypeshift" {
+		t.Fatalf("unexpected result: repo=%+v err=%v", repo, err)
+	}
+	if _, err := client.CreateRepository(context.Background(), CreateRepositoryRequest{Name: "../bad", Private: true, Token: "fixture"}); !errors.Is(err, ErrRepoInvalid) {
+		t.Fatalf("expected ErrRepoInvalid, got %v", err)
+	}
+	if _, err := client.CreateRepository(context.Background(), CreateRepositoryRequest{Name: "hypeshift", Private: true, Token: ""}); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("expected ErrAccessDenied, got %v", err)
+	}
+}
+
+func TestInspectRepository(t *testing.T) {
+	const headSHA = "c521b8e1eef7ca7e178fbb638be748e66a01fe94"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Fatalf("missing bearer token")
+		}
+		switch r.URL.Path {
+		case "/repos/buchin/hypeshift":
+			w.Write([]byte(`{"id":1,"name":"hypeshift","full_name":"buchin/hypeshift","html_url":"https://github.com/buchin/hypeshift","default_branch":"main","private":true,"size":0}`))
+		case "/repos/buchin/hypeshift/git/ref/heads/main":
+			w.Write([]byte(`{"ref":"refs/heads/main","object":{"sha":"` + headSHA + `"}}`))
+		case "/repos/buchin/missing":
+			w.WriteHeader(http.StatusNotFound)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	client := NewClient()
+	client.SetAPIBaseURL(server.URL)
+
+	got, err := client.InspectRepository(context.Background(), "buchin", "hypeshift", "main", "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Exists || got.Empty || !got.Private || got.DefaultBranch != "main" || got.RemoteRef != "refs/heads/main" || got.RemoteHeadSHA != headSHA {
+		t.Fatalf("unexpected inspection: %+v", got)
+	}
+
+	gotUnpushed, err := client.InspectRepository(context.Background(), "buchin", "hypeshift", "unborn", "fixture")
+	if err != nil || !gotUnpushed.Exists || !gotUnpushed.Empty || gotUnpushed.RemoteHeadSHA != "" {
+		t.Fatalf("unexpected unborn-branch inspection: %+v err=%v", gotUnpushed, err)
+	}
+
+	missing, err := client.InspectRepository(context.Background(), "buchin", "missing", "main", "fixture")
+	if err != nil || missing.Exists || !missing.Empty {
+		t.Fatalf("unexpected missing repo inspection: %+v err=%v", missing, err)
+	}
+}

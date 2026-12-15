@@ -40,7 +40,7 @@ func projectVerifierActivityCallback(ctx context.Context) func() {
 // settings: task/provider credentials and project secrets are not inherited here.
 func withProjectVerifierBuildEnvironment(ctx context.Context, settings map[string]string) context.Context {
 	build := make(map[string]string)
-	for _, key := range []string{"GOPATH", "GOMODCACHE", "GOCACHE", "GOENV", "GOTOOLCHAIN", "NPM_CONFIG_CACHE", "COMPOSER_CACHE_DIR"} {
+	for _, key := range []string{"GOPATH", "GOMODCACHE", "GOCACHE", "GOENV", "GOTOOLCHAIN", "NPM_CONFIG_CACHE", "COMPOSER_CACHE_DIR", "CUAN_TASK_ARTIFACTS_DIR"} {
 		if value := settings[key]; value != "" {
 			build[key] = value
 		}
@@ -143,15 +143,22 @@ func runProjectVerifierCommandWithWatchdog(parent context.Context, root string, 
 	cmd.Stderr = &output
 
 	var stalled atomic.Bool
+	if err := cmd.Start(); err != nil {
+		summary := fmt.Sprintf("Project verification: %s %s (exit %d)\n%s", filepath.Base(command), strings.Join(args, " "), -1, strings.TrimSpace(output.String()))
+		return verificationResult{Summary: summary + "\nNative verifier result: Project verifier could not start", Error: "Project verifier could not start"}
+	}
 	done := make(chan struct{})
 	if idleTimeout > 0 {
 		poll := min(idleTimeout/4, 5*time.Second)
 		if poll <= 0 {
 			poll = 20 * time.Millisecond
 		}
+		rootPID := cmd.Process.Pid
 		go func() {
 			ticker := time.NewTicker(poll)
 			defer ticker.Stop()
+			var countedTicks uint64
+			countedInit := false
 			for {
 				select {
 				case <-done:
@@ -159,6 +166,18 @@ func runProjectVerifierCommandWithWatchdog(parent context.Context, root string, 
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
+					// Silent is not the same as stalled: a verifier tree
+					// that keeps consuming CPU (compiling a large test
+					// binary, for example) is making progress even when
+					// it prints nothing.
+					if total, ok := processTreeCPU(rootPID); ok {
+						if !countedInit {
+							countedTicks, countedInit = total, true
+						} else if total >= countedTicks+projectVerifierCPUProgressTicks {
+							countedTicks = total
+							output.lastActivity.Store(time.Now().UnixNano())
+						}
+					}
 					if time.Since(time.Unix(0, output.lastActivity.Load())) >= idleTimeout {
 						stalled.Store(true)
 						cancel()
@@ -169,7 +188,7 @@ func runProjectVerifierCommandWithWatchdog(parent context.Context, root string, 
 		}()
 	}
 
-	err = cmd.Run()
+	err = cmd.Wait()
 	close(done)
 	// Also clean up descendants left behind by an exited verifier script.
 	if cmd.Process != nil {

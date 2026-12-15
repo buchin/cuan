@@ -138,3 +138,55 @@ acceptance data. A focused review supplement retains ownership rules without
 repeating sprint planning and worker execution procedures. Model, reasoning
 preferences, timeout and native acceptance gates are unchanged. Reduced input and
 workspace scope do not by themselves prove faster or successful provider output.
+
+### Connect Codex
+
+In **Settings → Assistant & AI Brain → Add AI Brain**, choose **OpenAI (Codex)**
+and **Sign in with ChatGPT** to use your subscription. Enter the displayed
+one-time code on the official ChatGPT sign-in page. The login stays available
+while you reload the settings. Cancel it in the drawer if you change your mind.
+ChatGPT may require you to enable **Device code login** under Security first.
+Workspace administrators can manage this setting for their team.
+
+Cuan prepares the official Codex CLI automatically when you start ChatGPT sign-in
+on a supported server. Cuan verifies the download before use and checks the
+private profile with `codex login status` before saving the encrypted sign-in.
+The CLI handles token
+refresh. Active Codex processes of one account share its private runtime cache.
+Linux keeps the active cache in memory. Disconnect the brain under AI Brain
+settings to remove its saved authorization. If a server restart interrupts an
+unfinished login, start again from the same settings drawer.
+
+**API key** is also available for users who want usage-based billing or a custom
+Responses endpoint. Cuan checks that Codex can get a response before saving the
+key. The Codex CLI must be installed on the server and runner. Under Advanced,
+clear the model field to use the CLI's default.
+
+The model picker reads the connected subscription's catalog from Codex
+App Server. API-key connections read their configured endpoint's model list.
+The picker keeps your saved selection if discovery temporarily fails.
+For ChatGPT subscriptions, choose a reasoning effort offered by the selected
+model, or select Auto to follow Codex's default. New Inbox turns, tasks, and
+terminal sessions use the saved effort. A fallback model uses its own default.
+**Test reply** queues one short message for that subscription through the Inbox
+worker and opens the result. The check uses the saved model and effort and
+allows no tools or task actions.
+
+Cuan routes the saved account automatically. Inbox replies and assessments use
+Codex in read-only mode. Approved work runs in an interactive task terminal and
+uses the existing Cuan reporting and verification gates. Tasks can edit the
+workspace without pausing for per-command approval. An ordinary Git workspace
+gets a trust decision for the current launch. Workspaces with repository Codex
+configuration still use Codex's consent prompt. Project Terminal keeps the
+same live session when the browser reconnects. Disconnect a Codex brain from its
+settings to remove it from routing.
+
+For a Codex subscription, open the brain's Usage details to see the remaining
+quota and reset time for each window reported by Codex App Server. A missing
+snapshot leaves the remaining quota unknown. The routing cooldown comes from
+the provider's actual response. Codex API-key connections do not use the
+subscription meter.
+
+An Owner can authorize publishing to a named branch from Project Terminal.
+Cuan pushes using the project's existing GitHub connection. Pushing to the
+project's default branch requires explicit authorization from the Owner.

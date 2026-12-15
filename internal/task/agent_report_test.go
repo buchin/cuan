@@ -375,3 +375,87 @@ func TestAgentReviewAllowsFactualUnmetCriteriaAndBlockers(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentReportDeliverablesAreAttemptScopedAndValidated(t *testing.T) {
+	ctx := context.Background()
+	svc := NewService(NewMemoryStore(), nil)
+	created, err := svc.CreateTask(ctx, "owner", CreateTaskRequest{Title: "Publish 5 posts", Instructions: "Publish and record all URLs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := TaskStatusDoing
+	if _, err = svc.UpdateTask(ctx, created.ID, "owner", UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	a1, err := svc.CreateAttempt(ctx, created.ID, "owner", CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.UpdateAttemptStatus(ctx, a1.ID, "fixture", UpdateAttemptRequest{Status: AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	s1, n1 := "First try", "Partial evidence"
+	if _, err = svc.ReportAgent(ctx, created.ID, a1.ID, "fixture", AgentReport{
+		State:        "review",
+		Summary:      &s1,
+		CompleteNote: &n1,
+		Deliverables: []string{"https://example.test/stale"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.UpdateAttemptStatus(ctx, a1.ID, "fixture", UpdateAttemptRequest{Status: AttemptStatusFailed}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second attempt without deliverables must not inherit stale attempt deliverables.
+	a2, err := svc.CreateAttempt(ctx, created.ID, "owner", CreateAttemptRequest{RunnerID: "local_terminal", AgentName: "fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.UpdateAttemptStatus(ctx, a2.ID, "fixture", UpdateAttemptRequest{Status: AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	detail2, err := svc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail2.Deliverables) != 0 {
+		t.Fatalf("expected stale attempt deliverables to be isolated, got %v", detail2.Deliverables)
+	}
+
+	// Placeholder deliverable must be rejected.
+	s2, n2 := "Second try", "Verified all URLs"
+	if _, err = svc.ReportAgent(ctx, created.ID, a2.ID, "fixture", AgentReport{
+		State:        "review",
+		Summary:      &s2,
+		CompleteNote: &n2,
+		Deliverables: []string{"<deliverable>"},
+	}); err == nil {
+		t.Fatal("expected placeholder deliverable to be rejected")
+	}
+
+	// Valid deliverables are normalized, deduplicated, and surfaced on GetTaskDetail.
+	if _, err = svc.ReportAgent(ctx, created.ID, a2.ID, "fixture", AgentReport{
+		State:        "review",
+		Summary:      &s2,
+		CompleteNote: &n2,
+		Deliverables: []string{
+			"  **Threads**: https://www.threads.com/@buchin.co/post/1  ",
+			"",
+			"**Threads**: https://www.threads.com/@buchin.co/post/1",
+			"**LinkedIn**: https://www.linkedin.com/feed/update/urn:li:share:2/",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detailAfter, err := svc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detailAfter.Deliverables) != 2 {
+		t.Fatalf("expected 2 deduplicated deliverables, got %v", detailAfter.Deliverables)
+	}
+	if detailAfter.Deliverables[0] != "**Threads**: https://www.threads.com/@buchin.co/post/1" {
+		t.Fatalf("unexpected first deliverable: %q", detailAfter.Deliverables[0])
+	}
+}

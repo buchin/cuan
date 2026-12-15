@@ -28,6 +28,9 @@ func (s *Server) recoverNativeReleaseVerification(ctx context.Context, d *task.T
 		if s.recoverNativeInspectionReporting(ctx, d, requests) {
 			return true
 		}
+		if s.recoverNativeVisualCheckFailure(ctx, d, requests) {
+			return true
+		}
 		return s.recoverNativeReleaseVerifier(ctx, d, requests)
 	}
 	if d == nil || d.LatestAttempt == nil || d.LatestAttempt.Status != task.AttemptStatusSucceeded || d.Status != task.TaskStatusReview || s.projectSvc == nil {
@@ -88,6 +91,41 @@ func (s *Server) recoverNativeInspectionReporting(ctx context.Context, d *task.T
 	}
 	proof := *previous
 	proof.ReportingRecoveryAttemptID = d.LatestAttempt.ID
+	proof.TargetCommit, proof.ObservedAt = observed.Commit, observed.ObservedAt
+	if task.ValidateLiveInspectionSource(ctx, s.taskSvc.Store(), &d.Task, &proof) != nil {
+		return false
+	}
+	for _, origin := range requests {
+		if origin.RequestID == proof.SourceRequestID && origin.OwnerID == proof.OwnerID && origin.RoomID == proof.RoomID && s.reviewSnapshotRecoveryAuthorized(ctx, d, origin) && s.taskContinuationAfterCancel(ctx, origin, d) && s.liveInspectionReadScopeAllowed(ctx, d, proof.SourceAttemptID) {
+			return s.startLiveResultInspection(ctx, d, origin, &proof, false)
+		}
+	}
+	return false
+}
+
+// A native inspection that died in the runner-owned registered visual
+// checks before any model started has no report to review and no other
+// bounded recovery lane. One fresh inspection is permitted when a newer
+// release supersedes the inspected target and contains it; the single-use
+// verifier-recovery slot is validated again at claim time.
+func (s *Server) recoverNativeVisualCheckFailure(ctx context.Context, d *task.TaskDetailResponse, requests []db.InboxRequest) bool {
+	if s.projectSvc == nil || (d.Status != task.TaskStatusReview && d.Status != task.TaskStatusBlocked) || !task.NativeVisualCheckFailure(d.LatestAttempt, d.Activities) {
+		return false
+	}
+	previous, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
+	if err != nil || previous == nil || previous.Purpose != task.NativeReleaseInspection || previous.VerifierRecoveryAttemptID != "" || previous.ReportingRecoveryAttemptID != "" {
+		return false
+	}
+	observed := s.runningProjectRelease(ctx, d)
+	if observed == nil || observed.Repository != previous.Repository || observed.Commit == previous.TargetCommit {
+		return false
+	}
+	contained, err := s.projectSvc.PublishedCommitContained(ctx, d.ProjectID, previous.TargetCommit, observed.Commit)
+	if err != nil || !contained {
+		return false
+	}
+	proof := *previous
+	proof.VerifierRecoveryAttemptID = d.LatestAttempt.ID
 	proof.TargetCommit, proof.ObservedAt = observed.Commit, observed.ObservedAt
 	if task.ValidateLiveInspectionSource(ctx, s.taskSvc.Store(), &d.Task, &proof) != nil {
 		return false

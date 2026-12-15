@@ -52,13 +52,13 @@ test('4. ProjectsWorkspace: standardized second line displaying concise update t
   assert.match(content, /'Baru saja'/, 'formatProjectActivity must render concise Indonesian relative timestamp without truncation')
 })
 
-test('5. ProjectsWorkspace: TaskProgress is placed in trailing position on the right of the row', () => {
+test('5. ProjectsWorkspace: TaskProgress overlays the project icon (bottom-right)', () => {
   const workspacePath = path.join(srcDir, 'features/projects/ProjectsWorkspace.tsx')
   const content = fs.readFileSync(workspacePath, 'utf8')
 
   assert.match(
     content,
-    /hasProgress\s*&&\s*\(\s*<div className="shrink-0 pr-1">\s*<TaskProgress \{\.\.\.item\.task_progress\} \/>\s*<\/div>\s*\)/,
-    'ProjectsWorkspace must place TaskProgress cleanly on the trailing right side of the row'
+    /<TaskProgress compact \{\.\.\.item\.task_progress\} className="absolute -bottom-1 -right-1" \/>/,
+    'ProjectsWorkspace must overlay the compact TaskProgress on the project icon corner'
   )
 })

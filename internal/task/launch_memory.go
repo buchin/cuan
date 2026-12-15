@@ -16,6 +16,10 @@ func copyLaunch(j *TaskLaunch) *TaskLaunch {
 		v := *j.LeaseUntil
 		c.LeaseUntil = &v
 	}
+	if j.PublicationAuthority != nil {
+		v := *j.PublicationAuthority
+		c.PublicationAuthority = &v
+	}
 	return &c
 }
 func (m *MemoryStore) SaveLaunch(_ context.Context, j TaskLaunch) (*TaskLaunch, error) {
@@ -59,6 +63,21 @@ func (m *MemoryStore) ClaimLaunch(_ context.Context, now time.Time, token string
 			j.LeaseToken = ""
 			j.LeaseUntil = nil
 			continue
+		}
+		// Stranded on a blocked task (parity with DBStore): the candidate
+		// scan must not claim it and review must not wait on it. Grace
+		// period protects creators that flip the task to queued right
+		// after saving the launch.
+		if t := m.tasks[j.TaskID]; t != nil && t.Status == TaskStatusBlocked && (j.State == "queued" || j.State == "claimed") && j.CreatedAt.Before(now.Add(-time.Minute)) && !(len(wanted) > 0 && wanted[0] == j.ID) {
+			bound := m.attempts[attemptRequestID(j.TaskID, j.RequestID)]
+			if bound == nil || (bound.Status != AttemptStatusQueued && bound.Status != AttemptStatusRunning) {
+				j.State = "stopped"
+				j.SafeError = "Launch stranded on a blocked task; recovery review supersedes it."
+				j.UpdatedAt = now
+				j.LeaseToken = ""
+				j.LeaseUntil = nil
+				continue
+			}
 		}
 		if t := m.tasks[j.TaskID]; t != nil && (t.Status == TaskStatusDone || t.Status == "cancelled" || t.Status == "failed") {
 			if j.State == "queued" || j.State == "claimed" || j.State == "started" {
@@ -215,6 +234,41 @@ func (m *MemoryStore) FinishTaskLaunches(_ context.Context, taskID string, final
 	}
 	return nil
 }
+func (m *MemoryStore) StopActiveLaunches(_ context.Context, taskID string, finalState string) error {
+	if !validLaunchFinish(finalState) && finalState != "cancelled" {
+		finalState = "stopped"
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	for _, j := range m.launches {
+		if j.TaskID == taskID && (j.State == "claimed" || j.State == "started") {
+			j.State = finalState
+			j.LeaseToken = ""
+			j.LeaseUntil = nil
+			j.UpdatedAt = now
+		}
+	}
+	return nil
+}
+func (m *MemoryStore) SupersedeStaleQueuedLaunches(_ context.Context, taskID string, currentHash string) error {
+	if currentHash == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	for _, j := range m.launches {
+		if j.TaskID == taskID && j.State == "queued" && j.InstructionsHash != currentHash {
+			j.State = "stopped"
+			j.SafeError = "The saved task scope has changed; superseded by updated instructions."
+			j.LeaseToken = ""
+			j.LeaseUntil = nil
+			j.UpdatedAt = now
+		}
+	}
+	return nil
+}
 
 func (m *MemoryStore) CancelLaunches(_ context.Context, taskID string, now time.Time) (int64, error) {
 	m.mu.Lock()
@@ -253,7 +307,11 @@ func (m *MemoryStore) LatestLaunch(_ context.Context, taskID string) (*TaskLaunc
 	return copyLaunch(latest), nil
 }
 
-func (m *MemoryStore) ReconcileOrphanLaunches(_ context.Context, now time.Time) error {
+func (m *MemoryStore) ReconcileOrphanLaunches(_ context.Context, now time.Time, terminalActive ...func(string) bool) error {
+	terminalAlive := func(string) bool { return false }
+	if len(terminalActive) > 0 && terminalActive[0] != nil {
+		terminalAlive = terminalActive[0]
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, j := range m.launches {
@@ -282,18 +340,81 @@ func (m *MemoryStore) ReconcileOrphanLaunches(_ context.Context, now time.Time) 
 			}
 			j.UpdatedAt = now
 		}
-		// Auto-cancel abandoned interactive terminal tasks queued or blocked > 5 min
-		if t != nil && (t.Status == TaskStatusQueued || t.Status == TaskStatusBlocked || t.Status == TaskStatusBacklog) && strings.HasPrefix(t.Title, "Terminal · ") && (t.CreatedAt.Before(now.Add(-5*time.Minute)) || t.UpdatedAt.Before(now.Add(-5*time.Minute))) {
-			t.Status = "cancelled"
-			t.UpdatedAt = now
-			if j.State == "queued" || j.State == "claimed" || j.State == "started" {
-				j.State = "stopped"
-				j.SafeError = "Interactive terminal session expired while waiting in queue."
-				j.UpdatedAt = now
-				j.LeaseToken = ""
-				j.LeaseUntil = nil
+		// Auto-cancel abandoned interactive terminal tasks. A terminal task in
+		// 'doing' used to escape both this rule and the zombie heal below, so an
+		// abandoned session stayed in 'doing' indefinitely. Reap it only when
+		// nothing can still be running it.
+		if t != nil && strings.HasPrefix(t.Title, "Terminal · ") {
+			// Staleness is last activity, not creation: creating a terminal hours
+			// ago says nothing about whether its session is still in use. A
+			// live PTY keeps it fresh regardless of the last agent attempt.
+			stale := t.UpdatedAt.Before(now.Add(-5*time.Minute)) && !terminalAlive(t.ID)
+			queuedStatus := t.Status == TaskStatusQueued || t.Status == TaskStatusBlocked || t.Status == TaskStatusBacklog
+			orphanDoing := t.Status == TaskStatusDoing || t.Status == "working"
+			if orphanDoing {
+				for _, a := range m.attempts {
+					if a.TaskID == t.ID && (a.Status == AttemptStatusQueued || a.Status == AttemptStatusRunning) {
+						orphanDoing = false
+						break
+					}
+				}
+			}
+			if orphanDoing && j.LeaseUntil != nil && j.LeaseUntil.After(now) && (j.State == "claimed" || j.State == "started") {
+				orphanDoing = false
+			}
+			if stale && (queuedStatus || orphanDoing) {
+				t.Status = "cancelled"
+				t.UpdatedAt = now
+				if j.State == "queued" || j.State == "claimed" || j.State == "started" {
+					j.State = "stopped"
+					j.SafeError = "Interactive terminal session expired while waiting in queue."
+					j.UpdatedAt = now
+					j.LeaseToken = ""
+					j.LeaseUntil = nil
+				}
 			}
 		}
+	}
+	// Reap abandoned interactive terminal tasks whose launch is already gone or
+	// stopped. The loop above only visits tasks that still have a launch row, so a
+	// terminal task left behind without one would never be seen. The Postgres
+	// reconciler drives this straight off the tasks table; keep both stores
+	// equivalent.
+	for _, t := range m.tasks {
+		if t == nil || !strings.HasPrefix(t.Title, "Terminal · ") {
+			continue
+		}
+		if t.Status != TaskStatusQueued && t.Status != TaskStatusBlocked && t.Status != TaskStatusBacklog && t.Status != TaskStatusDoing && t.Status != "working" {
+			continue
+		}
+		if !t.UpdatedAt.Before(now.Add(-5 * time.Minute)) {
+			continue
+		}
+		if terminalAlive(t.ID) {
+			continue
+		}
+		if t.Status == TaskStatusDoing || t.Status == "working" {
+			alive := false
+			for _, a := range m.attempts {
+				if a.TaskID == t.ID && (a.Status == AttemptStatusQueued || a.Status == AttemptStatusRunning) {
+					alive = true
+					break
+				}
+			}
+			if !alive {
+				for _, l := range m.launches {
+					if l.TaskID == t.ID && (l.State == "claimed" || l.State == "started") && l.LeaseUntil != nil && l.LeaseUntil.After(now) {
+						alive = true
+						break
+					}
+				}
+			}
+			if alive {
+				continue
+			}
+		}
+		t.Status = "cancelled"
+		t.UpdatedAt = now
 	}
 	// Reconcile zombie tasks in 'doing' status without any active running attempt or active launch lease
 	zombieCutoff := now.Add(-2 * time.Minute)

@@ -17,10 +17,9 @@ import ReactMarkdown, { defaultUrlTransform } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy } from 'lucide-react'
 import { MermaidDiagram } from '../../components/ui/MermaidDiagram'
-import { MermaidBlock } from '../../components/ui/MermaidBlock'
-export { MermaidBlock }
 import { TaskCard } from './TaskCard'
 import { RoomCard } from './RoomCard'
+import { ChatTechnicalDetails, parseChatTechnicalDetails } from './ChatTechnicalDetails'
 import type { Task } from '../../api/types'
 import {
   extractConversationRoomId,
@@ -46,6 +45,10 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     : null
   const text = String(element?.props.children ?? '').replace(/\n$/, '')
   const language = element?.props.className?.replace(/^language-/, '') || 'text'
+  const details = useMemo(
+    () => (language.toLowerCase() === 'cuan-details' ? parseChatTechnicalDetails(text) : null),
+    [language, text],
+  )
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
   const timer = useRef<ReturnType<typeof setTimeout>>()
   useEffect(() => () => clearTimeout(timer.current), [])
@@ -76,6 +79,15 @@ function CodeBlock({ children }: { children?: ReactNode }) {
     timer.current = setTimeout(() => setStatus('idle'), 2500)
   }
 
+  if (details) {
+    return (
+      <ChatTechnicalDetails
+        data={details}
+        renderNote={(note) => <ChatMarkdown content={note} />}
+      />
+    )
+  }
+
   const Renderer = fenceRenderer(language)
   if (Renderer)
     return (
@@ -95,7 +107,6 @@ function CodeBlock({ children }: { children?: ReactNode }) {
   const isMermaid = lang === 'mermaid' || lang === 'flowchart'
   if (isMermaid) {
     // Render MermaidDiagram with shared lazy SVG previews.
-    // MermaidBlock reference: <MermaidBlock code={text} />
     return <MermaidDiagram code={text} />
   }
   return (
@@ -185,7 +196,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       ),
       a: ({ href, children }: any) => {
         if (!href) return <span>{children}</span>
-        const taskMatch = href.split(/[?#]/)[0].match(/^\/tasks\/([A-Za-z0-9_-]+)$/)
+        const taskMatch = href.split(/[?#]/)[0].match(/^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/([A-Za-z0-9_-]+)$/)
         const taskId = taskMatch ? taskMatch[1] : extractTaskId(href)
         if (taskId) {
           if (!hideTaskCard) {

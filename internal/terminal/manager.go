@@ -3,10 +3,12 @@ package terminal
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/browserruntime"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/taskprocess"
 	"io"
@@ -14,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +51,8 @@ type TaskRunHistory struct {
 // TaskAgentRunConfig specifies parameters for launching an agent process in a task workspace.
 type TaskAgentRunConfig struct {
 	Model               string
+	ReasoningEffort     string
+	CodexProfile        string
 	AttachmentPaths     []string
 	AttemptID           string
 	TaskID              string
@@ -119,6 +124,11 @@ func NewManager(cfg ManagerConfig) *Manager {
 		stopChan:        make(chan struct{}),
 	}
 
+	// Restore task->session attachments persisted by a previous process. Without
+	// this a restart retired attempts that were still streaming, because the
+	// reaper uses the alias as its proof of attachment.
+	m.loadTaskAliases()
+
 	// Background sweeper for idle sessions
 	go m.idleSweeper()
 
@@ -181,20 +191,8 @@ func (m *Manager) GetOrCreateSession(ctx context.Context, taskID string, mode Mo
 	defer m.mu.Unlock()
 
 	// 1. Check existing session
-	if sess, exists := m.sessions[taskID]; exists && !sess.IsClosed() {
+	if sess, ok := m.resolveSessionLocked(taskID); ok {
 		return sess, nil
-	}
-	if m.taskAliases != nil {
-		if targetKey, ok := m.taskAliases[taskID]; ok {
-			if aliasedSess, ok := m.sessions[targetKey]; ok && !aliasedSess.IsClosed() {
-				return aliasedSess, nil
-			}
-		}
-	}
-	if !strings.HasPrefix(taskID, "project-term-") {
-		if projSess, ok := m.sessions[ProjectSessionKey(taskID)]; ok && !projSess.IsClosed() {
-			return projSess, nil
-		}
 	}
 
 	// 2. Prepare new session
@@ -243,12 +241,46 @@ func (m *Manager) GetOrCreateSession(ctx context.Context, taskID string, mode Mo
 }
 
 // ProjectSessionKey returns the canonical session map key for a project terminal.
-func ProjectSessionKey(projectID string) string {
+//
+// A dedicated "Terminal ·" task passes its own task id as ownerTaskID so each such
+// task drives its own PTY. Without it, two differently titled task terminals in
+// the same project shared one session: production showed "Terminal · cuan" and
+// "Terminal · CommandCode (@cc)" both resolving to project-term-proj_4978…, so an
+// owner opened one task's panel and typed into the other's shell.
+func ProjectSessionKey(projectID string, ownerTaskID ...string) string {
 	p := strings.TrimSpace(projectID)
-	if strings.HasPrefix(p, "project-term-") {
+	if !strings.HasPrefix(p, "project-term-") {
+		p = "project-term-" + p
+	}
+	if len(ownerTaskID) == 0 {
 		return p
 	}
-	return "project-term-" + p
+	owner := safeSocketKey(strings.TrimSpace(ownerTaskID[0]))
+	if owner == "" {
+		return p
+	}
+	return p + "--" + owner
+}
+
+// OwnerTaskFromSessionKey returns the task a keyed terminal belongs to, or "" for
+// the project-wide terminal that predates per-task sessions.
+func OwnerTaskFromSessionKey(sessionKey string) string {
+	key := strings.TrimSpace(sessionKey)
+	if i := strings.Index(key, "--"); i >= 0 {
+		return key[i+2:]
+	}
+	return ""
+}
+
+// safeSocketKey keeps a task id usable inside a socket name.
+func safeSocketKey(v string) string {
+	safe := safeSocketNameRegex.ReplaceAllString(v, "_")
+	if len(safe) > 40 {
+		if h := sha256.Sum256([]byte(v)); len(h) > 0 {
+			safe = fmt.Sprintf("%s_%s", safe[:24], hex.EncodeToString(h[:4]))
+		}
+	}
+	return safe
 }
 
 // ProjectIDFromSessionKey returns the project ID a project terminal session key
@@ -259,6 +291,211 @@ func ProjectIDFromSessionKey(sessionKey string) string {
 		return ""
 	}
 	return strings.TrimPrefix(key, "project-term-")
+}
+
+func extractCuanMCPEnv(env []string) map[string]string {
+	keys := map[string]bool{
+		"CUAN_API_URL":                true,
+		"CUAN_AUTH_TOKEN":             true,
+		"CUAN_AGENT_ID":               true,
+		"CUAN_PROJECT_TERMINAL_ID":    true,
+		"CUAN_PROJECT_TERMINAL_SCOPE": true,
+		"CUAN_PROJECT_TERMINAL_GIT":   true,
+		"CUAN_TASK_CAPABILITY_FILE":   true,
+		"CUAN_TASK_CAPABILITY_JSON":   true,
+		"CUAN_TASK_EXECUTABLE":        true,
+		"CUAN_TASK_ARTIFACTS_DIR":     true,
+		"CUAN_TASK_REPORT_FILE":       true,
+		"GIT_AUTHOR_NAME":             true,
+		"GIT_AUTHOR_EMAIL":            true,
+		"GIT_COMMITTER_NAME":          true,
+		"GIT_COMMITTER_EMAIL":         true,
+	}
+	out := make(map[string]string)
+	for _, entry := range env {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && keys[k] && strings.TrimSpace(v) != "" {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// codexProjectTerminalEnv delegates only the selected brain's credentials and
+// the project terminal's MCP token. SpawnPTY still filters other secrets.
+func codexProjectTerminalEnv(env []string) map[string]string {
+	selected := false
+	for _, entry := range env {
+		if entry == "CUAN_AGENT_HARNESS=codex" || entry == "CUAN_AGENT_HARNESS=openai" {
+			selected = true
+			break
+		}
+	}
+	if !selected {
+		return nil
+	}
+	delegated := make(map[string]string)
+	for _, entry := range env {
+		key, value, _ := strings.Cut(entry, "=")
+		switch key {
+		case "OPENAI_API_KEY", "CUSTOM_API_KEY", "CUAN_AUTH_TOKEN":
+			delegated[key] = value
+		}
+	}
+	return delegated
+}
+
+const projectTerminalGitInstructions = "In this Owner Project Terminal, handle normal Git requests through cuan-inspect MCP. Use fetch_project_branch to refresh GitHub refs, create_project_branch to create branches, commit_project_files to commit exact verified files, and push_project_branch to publish to the Owner-authorized branch. Shell Git is suitable for inspecting status, diffs, and history. If Git metadata is read-only or shell networking fails, use the corresponding MCP tool yourself. Report the exact tool error if it also fails. Preserve unrelated edits and report the commit SHA after success. For UI changes call verify_project_ui with the exact files intended for commit. Open the returned screenshots and inspect required sizes. Rerun verification if those files change. Report actual verifier failures before committing. All cuan-inspect MCP tools are pre-approved in this Owner terminal; use them directly for Inbox, project, and task work instead of asking for approval. Network access is available for the Cuan API, package registries, and local test servers."
+
+var projectTerminalGitTools = []string{
+	"create_project_branch",
+	"commit_project_files",
+	"push_project_branch",
+	"fetch_project_branch",
+	"verify_project_ui",
+	"get_github_connection",
+}
+
+func projectTerminalGitApprovalArg(tool string) string {
+	return "mcp_servers.cuan-inspect.tools." + tool + `.approval_mode="approve"`
+}
+
+// Terminal-wide capability markers for the authenticated Owner session: every
+// cuan-inspect MCP tool pre-approved, and sandbox network access. Without
+// them, approval_policy=never rejects every non-Git MCP tool ("approval not
+// available") and the network-less sandbox blocks the Cuan CLI, package
+// registries, and any test fixture that binds a local port — the terminal
+// can edit files but do almost nothing else.
+const (
+	projectTerminalMCPApproveAllArg = `mcp_servers.cuan-inspect.default_tools_approval_mode="approve"`
+	projectTerminalNetworkAccessArg = "sandbox_workspace_write.network_access=true"
+)
+
+// projectTerminalWritableDirs returns the extra directories an Owner
+// terminal's Codex sandbox must be able to write besides its own worktree:
+// the Cuan-managed worktrees root (so a sibling worktree the agent creates
+// for integration is accessible — production 2026-12-14: the agent prepared
+// a dev-based patch in a tool-created worktree but the terminal sandbox
+// denied access to it, stranding the result) and the main checkout
+// (git worktree administration lives in its .git directory).
+func projectTerminalWritableDirs(workDir string) []string {
+	workDir = strings.TrimSpace(workDir)
+	if workDir == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" || dir == string(filepath.Separator) {
+			return
+		}
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			dir = resolved
+		}
+		if seen[dir] {
+			return
+		}
+		seen[dir] = true
+		out = append(out, dir)
+	}
+	resolvedWork := workDir
+	if resolved, err := filepath.EvalSymlinks(workDir); err == nil {
+		resolvedWork = resolved
+	}
+	add(filepath.Dir(resolvedWork))
+	// Main checkout via the shared git common dir (same derivation as
+	// CodexWorkspaceTrustArgs). Best-effort: a non-repo workDir simply
+	// contributes only its parent.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", workDir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	if common, err := cmd.Output(); err == nil {
+		if checkout := filepath.Dir(strings.TrimSpace(string(common))); checkout != "" && checkout != resolvedWork {
+			add(checkout)
+		}
+	}
+	return out
+}
+
+// projectTerminalCodexApprovalArgs is the single approval block every
+// Owner-authenticated Codex terminal launch must carry: developer guidance,
+// terminal-wide MCP pre-approval, sandbox network access, the writable
+// worktree roots, and the auditable per-tool Git approvals. The
+// project-terminal worker and an explicitly launched dedicated terminal
+// both use it; when only one path carried it, attach treated the other
+// path's fresh session as stale and terminated it within a fraction of a
+// second of every launch.
+func projectTerminalCodexApprovalArgs(workDir string) []string {
+	args := []string{
+		"-c", "developer_instructions=" + strconv.Quote(projectTerminalGitInstructions),
+		"-c", "mcp_servers.cuan-inspect.tool_timeout_sec=600",
+		"-c", projectTerminalMCPApproveAllArg,
+		"-c", projectTerminalNetworkAccessArg,
+	}
+	for _, dir := range projectTerminalWritableDirs(workDir) {
+		args = append(args, "--add-dir", dir)
+	}
+	for _, tool := range projectTerminalGitTools {
+		args = append(args, "-c", projectTerminalGitApprovalArg(tool))
+	}
+	return args
+}
+
+// Require the full tool set plus the terminal-wide markers so an older
+// launch is replaced on reconnect.
+func projectTerminalGitLaunchApproved(args []string) bool {
+	for _, tool := range projectTerminalGitTools {
+		if !slices.Contains(args, projectTerminalGitApprovalArg(tool)) {
+			return false
+		}
+	}
+	if !slices.Contains(args, projectTerminalMCPApproveAllArg) || !slices.Contains(args, projectTerminalNetworkAccessArg) {
+		return false
+	}
+	// Writable worktree roots are part of capability completeness: a launch
+	// frozen before they existed can see sibling worktrees denied by its
+	// sandbox and strands integration work there, so attach replaces it.
+	if !slices.Contains(args, "--add-dir") {
+		return false
+	}
+	return slices.Contains(args, "developer_instructions="+strconv.Quote(projectTerminalGitInstructions))
+}
+
+// Browser paths come from the installed runtime, never a project's environment.
+func projectTerminalBrowserEnvironment(env []string, installed map[string]string) []string {
+	for _, key := range []string{"CUAN_BROWSER_CLI", "CUAN_BROWSER_MODULE", "PLAYWRIGHT_BROWSERS_PATH"} {
+		env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, key+"=") })
+		if value := installed[key]; value != "" {
+			env = append(env, key+"="+value)
+		}
+	}
+	return env
+}
+
+// leaseProjectCodexProfile retains the native authorization cache for the
+// lifetime of the PTY, including while no browser is attached.
+func leaseProjectCodexProfile(env []string) ([]string, func(), error) {
+	selectedCodex := slices.Contains(env, "CUAN_AGENT_HARNESS=codex") || slices.Contains(env, "CUAN_AGENT_HARNESS=openai")
+	if !selectedCodex {
+		return env, func() {}, nil
+	}
+	for i, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok && key == "CODEX_HOME" {
+			home, release, err := agent.OpenCodexRunHome(filepath.Dir(value))
+			if err != nil {
+				return nil, nil, err
+			}
+			env[i] = "CODEX_HOME=" + home
+			return env, release, nil
+		}
+	}
+	return env, func() {}, nil
 }
 
 // ResolveProjectTerminalExecutable determines the executable path, arguments, and environment
@@ -304,12 +541,15 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 				break
 			}
 		}
+		mcpEnv := extractCuanMCPEnv(env)
 		if homeDir != "" {
 			_ = agent.PrepareAntigravitySettings(homeDir, workDir)
 			_ = agent.EnsureAntigravityOnboarding(homeDir)
-			if requestedHarness != "" && requestedHarness != "agy" && requestedHarness != "antigravity" && requestedHarness != "gemini" {
-				_ = agent.EnsureHarnessMCPConfig(requestedHarness, homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, nil)
+			harnessForMCP := requestedHarness
+			if harnessForMCP == "" {
+				harnessForMCP = "agy"
 			}
+			_ = agent.EnsureHarnessMCPConfig(harnessForMCP, homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, mcpEnv)
 		}
 		return bin, args, env
 	}
@@ -325,7 +565,7 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 			}
 		}
 		if homeDir != "" {
-			_ = agent.EnsureHarnessMCPConfig(requestedHarness, homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, nil)
+			_ = agent.EnsureHarnessMCPConfig(requestedHarness, homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, extractCuanMCPEnv(env))
 		}
 		return bin, append([]string{}, baseArgs...), env
 	}
@@ -360,9 +600,55 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 			return resolveAgentArgs(bin, "--add-dir", workDirForArgs(workDir))
 		}
 	case "codex", "openai":
-		if bin := findBinary("codex"); bin != "" {
-			return resolveAgentArgs(bin)
+		bin := agent.ResolveHarnessExecutable(agent.HarnessCodex)
+		var home string
+		var reasoningEffort string
+		var filtered []string
+		for _, entry := range env {
+			key, value, _ := strings.Cut(entry, "=")
+			switch key {
+			case "HOME":
+				home = value
+			case "CUAN_CODEX_REASONING_EFFORT":
+				reasoningEffort = value
+				continue
+			case "CODEX_HOME", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND":
+				continue
+			}
+			filtered = append(filtered, entry)
 		}
+		if bin == "" || home == "" {
+			return "", nil, env
+		}
+		args := append(agent.CodexInteractiveArgs(), agent.CodexModelArgs(envModel)...)
+		args = append(args, agent.CodexReasoningArgs(reasoningEffort)...)
+		args = append(args, agent.CodexWorkspaceTrustArgs(workDirForArgs(workDir))...)
+		mcpEnv := extractCuanMCPEnv(filtered)
+		if len(mcpEnv) > 0 {
+			keys := make([]string, 0, len(mcpEnv))
+			for key := range mcpEnv {
+				keys = append(keys, key)
+			}
+			args = append(args, agent.CodexMCPArgs(agent.ResolveCuanMCPBinary(), []string{"mcp"}, keys)...)
+			if mcpEnv["CUAN_PROJECT_TERMINAL_GIT"] == "1" && mcpEnv["CUAN_AUTH_TOKEN"] != "" {
+				// Authenticated Owner terminal: the MCP server enforces the
+				// session token and project scope server-side, so approvals
+				// are granted terminal-wide instead of leaving other tools at
+				// Codex's prompt default — which approval_policy=never turns
+				// into a hard rejection. The explicit Git tool approvals stay
+				// as the documented, individually-auditable subset. Sandbox
+				// network is opened for the same reason: without it the Cuan
+				// CLI cannot reach the local API and fixtures cannot bind
+				// loopback ports. Filesystem access stays workspace-write.
+				args = append(args, projectTerminalCodexApprovalArgs(workDir)...)
+			}
+		}
+		filtered = projectTerminalBrowserEnvironment(filtered, browserruntime.InstalledEnvironment())
+		codexHome, err := agent.PrepareCodexHome(home)
+		if err != nil {
+			return "", nil, env
+		}
+		return bin, args, append(filtered, "CODEX_HOME="+codexHome)
 	case "grok", "xai":
 		if bin := findBinary("grok"); bin != "" {
 			return resolveAgentArgs(bin)
@@ -371,7 +657,13 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		// OpenCode v2 takes an optional positional directory and rejects
 		// --add-dir/--model, so the workspace is passed positionally and the
 		// model is fixed by the generated opencode.json at launch.
-		var positional []string
+		// --standalone runs a private server for this session instead of the
+		// shared background service keyed by the brain HOME: Cuan opens
+		// several sessions (and restarts them) against one HOME, and the
+		// shared service's ensure/start race surfaced in the terminal as
+		// "Failed to start server. Is port N in use?" — a dead terminal for a
+		// brain that was perfectly healthy.
+		positional := []string{"--standalone"}
 		if workDir != "" {
 			positional = append(positional, workDir)
 		}
@@ -393,7 +685,9 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 		return resolveHomeAndArgs(agyBin, []string{"--dangerously-skip-permissions"}, true, true)
 	}
 	if bin := findBinary("opencode"); bin != "" {
-		var positional []string
+		// --standalone for the same reason as the explicit-harness branch:
+		// never the shared per-HOME background service.
+		positional := []string{"--standalone"}
 		if workDir != "" {
 			positional = append(positional, workDir)
 		}
@@ -404,9 +698,6 @@ func ResolveProjectTerminalExecutable(workDir, requestedShell string, env []stri
 	}
 	if bin := findBinary("claude"); bin != "" {
 		return resolveAgentArgs(bin, "--add-dir", workDirForArgs(workDir))
-	}
-	if bin := findBinary("codex"); bin != "" {
-		return bin, nil, env
 	}
 	if bin := findBinary("grok"); bin != "" {
 		return bin, nil, env
@@ -426,18 +717,39 @@ func workDirForArgs(workDir string) string {
 }
 
 // GetOrCreateProjectSession retrieves an active persistent session for the project, or spawns a new one.
+// projectOwnerKey{} carries the dedicated task that scopes an in-process project
+// session. It travels in the context so the variadic env signature stays intact.
+type projectOwnerKey struct{}
+
+// WithProjectOwnerTask scopes a project session to one "Terminal ·" task.
+func WithProjectOwnerTask(ctx context.Context, taskID string) context.Context {
+	if strings.TrimSpace(taskID) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, projectOwnerKey{}, strings.TrimSpace(taskID))
+}
+
 func (m *Manager) GetOrCreateProjectSession(ctx context.Context, projectID, workDir, shell string, cols, rows uint16, env ...string) (*Session, error) {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return nil, errors.New("project id is required")
 	}
-	key := ProjectSessionKey(projectID)
+	ownerTaskID := ""
+	if ctx != nil {
+		if v, ok := ctx.Value(projectOwnerKey{}).(string); ok {
+			ownerTaskID = v
+		}
+	}
+	key := ProjectSessionKey(projectID, ownerTaskID)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// 1. Check existing session
-	if sess, exists := m.sessions[key]; exists && !sess.IsClosed() {
+	// 1. Check existing session. resolveSessionLocked also finds a dedicated
+	// task's explicitly launched PTY, which is stored under its task ID while
+	// this lookup is keyed by the canonical session key; returning it here
+	// prevents spawning a duplicate terminal for the same task.
+	if sess, ok := m.resolveSessionLocked(key); ok {
 		return sess, nil
 	}
 
@@ -451,18 +763,31 @@ func (m *Manager) GetOrCreateProjectSession(ctx context.Context, projectID, work
 
 	execPath, args, updatedEnv := ResolveProjectTerminalExecutable(workDir, shell, env)
 	if execPath == "" {
-		execPath = FindShell(m.cfg.DefaultShell)
+		return nil, errors.New("the selected project terminal harness is unavailable")
+	}
+
+	updatedEnv, closeCodex, err := leaseProjectCodexProfile(updatedEnv)
+	if err != nil {
+		return nil, fmt.Errorf("open project Codex profile: %w", err)
 	}
 
 	sessionID := generateSessionID()
+	delegated := codexProjectTerminalEnv(updatedEnv)
+	if mcpEnv := extractCuanMCPEnv(updatedEnv); mcpEnv["CUAN_AUTH_TOKEN"] != "" {
+		if delegated == nil {
+			delegated = make(map[string]string)
+		}
+		delegated["CUAN_AUTH_TOKEN"] = mcpEnv["CUAN_AUTH_TOKEN"]
+	}
 	ptyCfg := PTYConfig{
-		TaskID:      key,
-		WorkDir:     workDir,
-		Shell:       execPath,
-		Args:        args,
-		InitialCols: cols,
-		InitialRows: rows,
-		Env:         updatedEnv,
+		TaskID:       key,
+		WorkDir:      workDir,
+		Shell:        execPath,
+		Args:         args,
+		InitialCols:  cols,
+		InitialRows:  rows,
+		Env:          updatedEnv,
+		DelegatedEnv: delegated,
 	}
 
 	// Persistent project terminals outlive any single HTTP/WebSocket connection.
@@ -473,11 +798,15 @@ func (m *Manager) GetOrCreateProjectSession(ctx context.Context, projectID, work
 	}
 	proc, err := SpawnPTY(spawnCtx, ptyCfg)
 	if err != nil {
+		closeCodex()
 		return nil, fmt.Errorf("spawn project terminal pty for project %s: %w", projectID, err)
 	}
 
+	go func() { <-proc.Done(); closeCodex() }()
+
 	sess := NewSession(sessionID, key, proc, ModeInteractive)
 	sess.SetPersistent(true)
+	sess.SetLaunchGitEnabled(projectTerminalGitLaunchApproved(args))
 
 	m.sessions[key] = sess
 	return sess, nil
@@ -527,6 +856,8 @@ func (m *Manager) ResetProjectSession(projectID string) error {
 	if projectID == "" {
 		return nil
 	}
+	// Scoped task terminals are workers too; leaving them behind keeps them
+	// writing into the checkout after the session is gone.
 	_ = TerminateProjectWorker(projectID)
 	return m.CloseProjectSession(projectID)
 }
@@ -539,11 +870,13 @@ func (m *Manager) RegisterTaskAlias(taskID, sessionKey string) {
 		return
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.taskAliases == nil {
 		m.taskAliases = make(map[string]string)
 	}
 	m.taskAliases[taskID] = sessionKey
+	m.mu.Unlock()
+	// A restart used to forget this, retiring attempts that were still live.
+	m.persistTaskAliases()
 }
 
 // TaskAlias returns the session key this task is attached to, if any. Aliases
@@ -578,29 +911,56 @@ func (m *Manager) AliasedTasks(sessionKey string) []string {
 	return res
 }
 
+// resolveSessionLocked returns the live session addressed by a task ID or by
+// a canonical project session key. Callers must hold m.mu (read or write).
+//
+// Resolution order: the key itself, the forward alias (taskID -> sessionKey),
+// the reverse alias (sessionKey -> taskID), then the project-wide fallback
+// for plain task IDs. The reverse direction is load-bearing: an explicitly
+// launched dedicated "Terminal ·" task stores its PTY under the task ID
+// (RunTaskAgent), while project-terminal attach and status look the same
+// session up by its project-term- session key. Without the reverse lookup
+// that session was invisible to attach, which spawned a second, competing
+// Codex process for the same task instead of painting the live one.
+func (m *Manager) resolveSessionLocked(taskID string) (*Session, bool) {
+	if sess, ok := m.sessions[taskID]; ok && !sess.IsClosed() {
+		return sess, true
+	}
+	if m.taskAliases != nil {
+		if targetKey, ok := m.taskAliases[taskID]; ok {
+			if sess, ok := m.sessions[targetKey]; ok && !sess.IsClosed() {
+				return sess, true
+			}
+		}
+		for aliasTaskID, targetKey := range m.taskAliases {
+			if targetKey != taskID {
+				continue
+			}
+			if sess, ok := m.sessions[aliasTaskID]; ok && !sess.IsClosed() {
+				return sess, true
+			}
+		}
+	}
+	if !strings.HasPrefix(taskID, "project-term-") {
+		if sess, ok := m.sessions[ProjectSessionKey(taskID)]; ok && !sess.IsClosed() {
+			return sess, true
+		}
+	}
+	return nil, false
+}
+
 // GetSession returns the active session for a task if present.
 func (m *Manager) GetSession(taskID string) (*Session, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	sess, exists := m.sessions[taskID]
-	if (!exists || sess.IsClosed()) && m.taskAliases != nil {
-		if targetKey, ok := m.taskAliases[taskID]; ok {
-			sess, exists = m.sessions[targetKey]
-		}
-	}
-	if (!exists || sess.IsClosed()) && !strings.HasPrefix(taskID, "project-term-") {
-		sess, exists = m.sessions[ProjectSessionKey(taskID)]
-	}
-	if !exists || sess.IsClosed() {
-		return nil, false
-	}
-	return sess, true
+	return m.resolveSessionLocked(taskID)
 }
 
 // CloseSession terminates and removes a task's terminal session.
 func (m *Manager) CloseSession(taskID string) error {
 	m.mu.Lock()
 	var toClose []*Session
+	var scopedKeysToTerminate []string
 	if sess, exists := m.sessions[taskID]; exists {
 		toClose = append(toClose, sess)
 		delete(m.sessions, taskID)
@@ -610,6 +970,9 @@ func (m *Manager) CloseSession(taskID string) error {
 			if sess, exists := m.sessions[targetKey]; exists {
 				toClose = append(toClose, sess)
 				delete(m.sessions, targetKey)
+			}
+			if OwnerTaskFromSessionKey(targetKey) != "" {
+				scopedKeysToTerminate = append(scopedKeysToTerminate, targetKey)
 			}
 			delete(m.taskAliases, taskID)
 		}
@@ -631,6 +994,11 @@ func (m *Manager) CloseSession(taskID string) error {
 	m.mu.Unlock()
 
 	var firstErr error
+	for _, key := range scopedKeysToTerminate {
+		if err := terminateScopedProjectWorker(key); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	for _, sess := range toClose {
 		if err := sess.Close(); err != nil && firstErr == nil {
 			firstErr = err
@@ -895,8 +1263,9 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 			break
 		}
 	}
-	if taskHomeDir != "" && commandLabel != "agy" {
-		_ = agent.EnsureHarnessMCPConfig(commandLabel, taskHomeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, nil)
+	mcpEnv := extractCuanMCPEnv(cfg.Env)
+	if taskHomeDir != "" && commandLabel != "agy" && !(commandLabel == "codex" && cfg.IsDedicatedTerminal) {
+		_ = agent.EnsureHarnessMCPConfig(commandLabel, taskHomeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, mcpEnv)
 	}
 	var executable string
 	var ptyArgs []string
@@ -921,24 +1290,50 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 			if homeDir != "" {
 				_ = agent.PrepareAntigravitySettings(homeDir, workDir)
 				_ = agent.EnsureAntigravityOnboarding(homeDir)
+				_ = agent.EnsureHarnessMCPConfig("agy", homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, mcpEnv)
 			}
 		}
 	case "codex":
-		executable, err = exec.LookPath("codex")
-		ptyArgs = []string{"--full-auto", cfg.Prompt}
+		executable = agent.ResolveHarnessExecutable(agent.HarnessCodex)
+		ptyArgs = agent.CodexInteractiveArgs()
+		ptyArgs = append(ptyArgs, agent.CodexModelArgs(cfg.Model)...)
+		ptyArgs = append(ptyArgs, agent.CodexReasoningArgs(cfg.ReasoningEffort)...)
+		ptyArgs = append(ptyArgs, agent.CodexWorkspaceTrustArgs(workDir)...)
+		// Explicitly launched dedicated terminals are Owner interactive
+		// sessions like project terminals: carry cuan-inspect MCP env keys via
+		// argv (never persisting CUAN_AUTH_TOKEN to config.toml) and, when the
+		// handler armed the project-terminal Git capability, carry the same
+		// approval block so the session is attached as-is instead of being
+		// terminated on first attach as a stale launch. Scoped task
+		// executions (no dedicated flag / no capability env) are unchanged.
+		if cfg.IsDedicatedTerminal && len(mcpEnv) > 0 {
+			keys := make([]string, 0, len(mcpEnv))
+			for key := range mcpEnv {
+				keys = append(keys, key)
+			}
+			ptyArgs = append(ptyArgs, agent.CodexMCPArgs(agent.ResolveCuanMCPBinary(), []string{"mcp"}, keys)...)
+			if mcpEnv["CUAN_PROJECT_TERMINAL_GIT"] == "1" && mcpEnv["CUAN_AUTH_TOKEN"] != "" {
+				ptyArgs = append(ptyArgs, projectTerminalCodexApprovalArgs(workDir)...)
+			}
+		}
 	case "opencode":
 		// OpenCode v2 runs one message with `opencode run <message>` from the
 		// workspace, and rejects --add-dir/--model. A chat turn is a message, not
-		// a new interactive TUI, so it must use the run subcommand.
-		if p, lookErr := exec.LookPath("opencode"); lookErr == nil && agent.IsRealAgentCLI(p) {
-			executable, err = p, nil
-		} else {
-			executable, err = "", fmt.Errorf("task harness opencode is not installed")
+		// a new interactive TUI, so it must use the run subcommand. --standalone
+		// keeps the turn on a private server: parallel turns against one brain
+		// HOME otherwise race the shared background service's port.
+		// Resolve through the shared harness search, not PATH alone: the official
+		// installer puts the CLI in ~/.opencode/bin, which a service's PATH usually
+		// lacks. PATH-only lookup made a brain that Settings reported as installed
+		// fail with "Could not start the CLI".
+		executable = agent.ResolveHarnessExecutable("opencode")
+		if executable == "" {
+			err = fmt.Errorf("task harness opencode is not installed")
 		}
 		if cfg.Prompt != "" {
-			ptyArgs = []string{"run", cfg.Prompt}
+			ptyArgs = []string{"run", "--standalone", cfg.Prompt}
 		} else {
-			ptyArgs = []string{}
+			ptyArgs = []string{"--standalone"}
 		}
 	case "commandcode":
 		executable, err = exec.LookPath("commandcode")
@@ -984,6 +1379,9 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 				ptyArgs = append(ptyArgs, "--image", file)
 			}
 		}
+	}
+	if commandLabel == "codex" && cfg.Prompt != "" {
+		ptyArgs = append(ptyArgs, "--", cfg.Prompt)
 	}
 	if err != nil || executable == "" {
 		return nil, fmt.Errorf("task harness %s is not installed", commandLabel)
@@ -1095,13 +1493,38 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	supervisedArgs := append([]string{taskprocess.Command, lockPath, strconv.Itoa(os.Getpid()), "--", executable}, ptyArgs...)
 	sessionID := generateSessionID()
 
+	closeCodex := func() {}
+	if commandLabel == "codex" && cfg.CodexProfile != "" {
+		codexHome, release, err := agent.OpenCodexRunHome(cfg.CodexProfile)
+		if err != nil {
+			if projLease != nil {
+				_ = projLease.Close()
+			}
+			m.mu.Unlock()
+			return nil, fmt.Errorf("open task Codex profile: %w", err)
+		}
+		closeCodex = release
+		for _, key := range []string{"HOME", "CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CUSTOM_API_KEY"} {
+			delete(cfg.DelegatedEnv, key)
+		}
+		cfg.Env = append(cfg.Env, "HOME="+cfg.CodexProfile, "CODEX_HOME="+codexHome, "OPENAI_API_KEY=", "CODEX_API_KEY=", "CUSTOM_API_KEY=")
+	}
+	delegatedEnv := make(map[string]string, len(cfg.DelegatedEnv))
+	for k, v := range cfg.DelegatedEnv {
+		delegatedEnv[k] = v
+	}
+	if cfg.IsDedicatedTerminal {
+		if token := mcpEnv["CUAN_AUTH_TOKEN"]; token != "" {
+			delegatedEnv["CUAN_AUTH_TOKEN"] = token
+		}
+	}
 	ptyCfg := PTYConfig{
 		TaskID:       taskID,
 		WorkDir:      workDir,
 		Shell:        supervisor,
 		Args:         supervisedArgs,
 		Env:          ensureResourceGuardrailEnv(cfg.Env),
-		DelegatedEnv: cfg.DelegatedEnv,
+		DelegatedEnv: delegatedEnv,
 		InitialCols:  cols,
 		InitialRows:  rows,
 	}
@@ -1110,6 +1533,7 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	runContext, cancel := context.WithTimeout(context.Background(), 8*time.Hour)
 	proc, err := SpawnPTY(runContext, ptyCfg)
 	if err != nil {
+		closeCodex()
 		if projLease != nil {
 			_ = projLease.Close()
 		}
@@ -1119,6 +1543,12 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	}
 
 	sess := NewSession(sessionID, taskID, proc, mode, cfg.OnOutput)
+	// Record the launch capability honestly from the spawned argv, exactly
+	// like the project-terminal paths. A dedicated explicitly launched Codex
+	// terminal carries the approval block when its env armed the capability,
+	// so attach accepts it directly; anything else records false and attach
+	// replaces it instead of mistaking the default for a capable session.
+	sess.SetLaunchGitEnabled(commandLabel == "codex" && projectTerminalGitLaunchApproved(ptyArgs))
 
 	history := &TaskRunHistory{
 		ID:        generateSessionID(),
@@ -1141,10 +1571,25 @@ func (m *Manager) RunTaskAgent(ctx context.Context, cfg TaskAgentRunConfig) (*Se
 	if cfg.ProjectID != "" && !isDedicatedTerminal {
 		m.projectSessions[cfg.ProjectID] = taskID
 	}
+	// A dedicated "Terminal ·" task is addressed two ways: explicit-launch
+	// bookkeeping by task ID (this session), project-terminal attach/status
+	// by the canonical session key. Record the alias at launch — not only
+	// when a browser first attaches — so every lookup direction resolves
+	// the same PTY and attach never spawns a competing duplicate.
+	if isDedicatedTerminal && cfg.ProjectID != "" {
+		if m.taskAliases == nil {
+			m.taskAliases = make(map[string]string)
+		}
+		m.taskAliases[taskID] = ProjectSessionKey(cfg.ProjectID, taskID)
+	}
 	m.mu.Unlock()
+	if isDedicatedTerminal && cfg.ProjectID != "" {
+		m.persistTaskAliases()
+	}
 
 	// Monitor completion in background to record exit code and duration
 	go func() {
+		defer closeCodex()
 		defer func() {
 			if projLease != nil {
 				_ = projLease.Close()

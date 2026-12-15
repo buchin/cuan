@@ -113,6 +113,12 @@ func businessAttempts(attempts []*TaskAttempt) (count int, latest, previous *Tas
 		if a.Status == AttemptStatusInterrupted {
 			continue
 		}
+		// A progress-watchdog stall stopped the agent, not the work: its saved
+		// progress is continued by the next attempt, so it is infrastructure and
+		// must not consume the owner's business correction budget.
+		if ProgressStalledAttempt(a) {
+			continue
+		}
 		if a.ExitCode != nil && (*a.ExitCode == 137 || *a.ExitCode == 143) {
 			continue
 		}

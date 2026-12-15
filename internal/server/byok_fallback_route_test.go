@@ -2,9 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
@@ -148,6 +152,11 @@ func signedInCommandCodeBrain(t *testing.T, owner string) *agent.ProviderAccount
 // including free models that make an ideal fallback.
 func TestSubscriptionBrainListsItsCatalog(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	// An empty isolated PATH keeps this test from running the host account's real
+	// CLI. That binary would install/lookup its npm package inside the temporary
+	// HOME and leave a ~370 MB npm cache behind, so the test would depend on, and
+	// pollute, the machine it runs on. The built-in catalog is what is under test.
+	t.Setenv("PATH", t.TempDir())
 	account := signedInCommandCodeBrain(t, "owner")
 	models, err := agent.ProviderAccountModels(context.Background(), "owner", account.ID)
 	if err != nil {
@@ -273,6 +282,61 @@ func TestSubscriptionFallbackRouteSurvivesLease(t *testing.T) {
 	release()
 }
 
+// When a subscription brain's pinned model and its configured fallback are
+// both cooling down and the brain has no usage RPC, the account must not
+// vanish from the pool: its catalog is enumerated instead, free models first
+// (a live CommandCode catalog lists a hundred paid ids ahead of its ":free"
+// entries alphabetically, so a plain sort buried the very models that can
+// still answer).
+func TestCooledSubscriptionBrainEnumeratesFreeCatalogModelsFirst(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	s, _, _, primary, _, _, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	brain := signedInCommandCodeBrain(t, owner)
+	brain, err := agent.SetProviderAccountFallbackModel(owner, brain.ID, "deepseek/deepseek-v4.1-pro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	brain, err = agent.SetProviderAccountModelFallback(owner, brain.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{brain.ModelID, brain.FallbackModelID} {
+		if err := agent.RecordProviderModelQuotaWithDuration(owner, brain.ID, model, 6*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldFetch := fetchInboxModelUsage
+	defer func() { fetchInboxModelUsage = oldFetch }()
+	fetchInboxModelUsage = func(_ context.Context, _ string, id string) agent.AccountModelUsage {
+		if id == brain.ID {
+			return agent.AccountModelUsage{Available: false}
+		}
+		return agent.AccountModelUsage{Available: true, Models: []agent.ModelUsage{{Model: "gemini-3.8-flash-medium", Remaining: 50}}}
+	}
+	registered := &db.Agent{
+		ID: db.AgentIDCuan, Name: db.DefaultAgentHandle, Harness: "agy", Provider: "agy",
+		Enabled: true, ModelID: "gemini-1.5-pro", Status: db.AgentStatusActive,
+	}
+	var brainRoutes []inboxAccountRoute
+	for _, r := range s.providerRoutes(context.Background(), owner, registered, "", false) {
+		if r.accountID == brain.ID {
+			brainRoutes = append(brainRoutes, r)
+		}
+	}
+	if len(brainRoutes) == 0 {
+		t.Fatal("a cooled CommandCode brain with a catalog produced no routes at all")
+	}
+	if !agent.IsFreeModelID(brainRoutes[0].model) {
+		t.Fatalf("first catalog route = %q, want a free model ahead of the paid catalog", brainRoutes[0].model)
+	}
+	release, err := s.leaseProviderRoute(context.Background(), owner, registered, brainRoutes[0])
+	if err != nil {
+		t.Fatalf("the enumerated free route was refused at lease: %v", err)
+	}
+	release()
+}
+
 // An image turn whose primary model cannot read images must consider the brain
 // fallback the owner named, not only the agent-level fallback. The drawer stores
 // its fallback on the brain, so a text-only primary with a vision-capable brain
@@ -317,7 +381,7 @@ func TestImageTurnUsesTheBrainFallbackWhenTheAgentHasNone(t *testing.T) {
 // The filter asked the "agy" table about every route, so a CommandCode route was
 // judged by Gemini rules instead of its own provider's.
 func TestImageTurnKeepsOnlyVisionCapableRoutes(t *testing.T) {
-	if got := filterVisionCapableRoutes([]inboxAccountRoute{
+	if got := filterVisionCapableRoutes(context.Background(), "", []inboxAccountRoute{
 		{accountID: "a", provider: "commandcode", model: "deepseek/deepseek-v4.1-flash"},
 		{accountID: "a", provider: "commandcode", model: "reflection/beam:free"},
 		{accountID: "b", provider: "agy", model: "gemini-3.8-flash-medium"},
@@ -341,8 +405,52 @@ func TestImageTurnKeepsOnlyVisionCapableRoutes(t *testing.T) {
 		}
 	}
 	// An Auto route carries no model and is left to the provider.
-	if got := filterVisionCapableRoutes([]inboxAccountRoute{{accountID: "a", provider: "commandcode", model: ""}}); len(got) != 1 {
+	if got := filterVisionCapableRoutes(context.Background(), "", []inboxAccountRoute{{accountID: "a", provider: "commandcode", model: ""}}); len(got) != 1 {
 		t.Fatal("an Auto route should survive the vision filter")
+	}
+}
+
+// A BYOK route whose model the generic catalog cannot name ("openrouter/free"
+// declares vision only in its endpoint's architecture block) must be judged by
+// its own endpoint catalog. Judged generically it reads text-only, the image
+// turn drops the only verified brain, and the room strands on a misleading
+// "AI capacity is temporarily full" while that brain sits idle.
+func TestImageTurnKeepsBYOKRouteDeclaredVisionByItsEndpoint(t *testing.T) {
+	_, _, _, primary, _, _, _ := setupFailoverFixture(t)
+	owner := primary.OwnerID
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": []map[string]any{
+				{"id": "openrouter/free", "architecture": map[string]any{"modality": "text+image->text", "input_modalities": []string{"text", "image"}}},
+				{"id": "textonly/router", "architecture": map[string]any{"modality": "text->text", "input_modalities": []string{"text"}}},
+			},
+		})
+	}))
+	defer endpoint.Close()
+	enc, err := agent.EncryptCredential("fixture-router-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.DefaultAIProviderStore().SaveConfig(agent.AIProviderConfig{
+		ID: agent.ProviderOpenCode, Mode: "byok", EncryptedAPIKey: enc,
+		BaseURL: endpoint.URL + "/v1", DefaultModel: "openrouter/free", Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	brain, err := agent.EnsureBYOKProviderAccount(owner, agent.ProviderOpenCode, "OpenCode", "openrouter/free")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := filterVisionCapableRoutes(context.Background(), owner, []inboxAccountRoute{
+		{accountID: brain.ID, provider: "opencode", model: "openrouter/free"},
+		{accountID: brain.ID, provider: "opencode", model: "textonly/router"},
+	})
+	if len(got) != 1 || got[0].model != "openrouter/free" {
+		t.Fatalf("endpoint-declared vision route must survive the image filter: %+v", got)
 	}
 }
 

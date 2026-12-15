@@ -169,7 +169,12 @@ func TestInboxQuotaFailover(t *testing.T) {
 			}
 			var trace []string
 			out, failure := s.executeInboxWithFailover(ctx, owner, registered, "Analyze this project", home, t.TempDir(), scenario == "primary-known-quota", func(k, v string) { trace = append(trace, k+":"+v) })
-			success := scenario == "success" || scenario == "read-only" || scenario == "native-read-only" || scenario == "primary-known-quota" || scenario == "primary-credit"
+			// "auth" succeeds through the backup: a sign-in failure is a
+			// proven-safe, retryable provider failure (isRetryableProviderFailure
+			// deliberately carries the "Check the provider's sign-in status"
+			// prefix), so when the backup is opted in it answers instead of
+			// surfacing a dead sign-in error for a healthy second brain.
+			success := scenario == "success" || scenario == "read-only" || scenario == "native-read-only" || scenario == "primary-known-quota" || scenario == "primary-credit" || scenario == "auth"
 			if success && (out != "Same agent backup answer" || failure != "") {
 				t.Fatal(out, failure)
 			}
@@ -1076,6 +1081,104 @@ func TestRouteLaunchHarness_MatchesThePoolThatHandlesTurns(t *testing.T) {
 	for provider, want := range cases {
 		if got := routeLaunchHarness(provider); got != want {
 			t.Fatalf("routeLaunchHarness(%q) = %q, want %q", provider, got, want)
+		}
+	}
+}
+
+// A cooldown stored under "" is evidence about the Auto route itself: the
+// provider's default route was refused when no model was named. It must block
+// that exact route, and it must never block a concrete model that has no entry
+// of its own — treating it as a blanket ban silently removed healthy brains
+// from the pool (three verified agy accounts sat out an inbox turn because
+// their "" cooldowns ran to the next day). Conversely, ignoring "" entirely
+// relaunched the just-refused default route on every following turn. The
+// native task pool already applies this scoped rule; inbox routing matches it.
+//
+// This pins the routing predicate directly so it cannot regress.
+func TestAutoRouteIgnoresEmptyModelCooldown(t *testing.T) {
+	now := time.Now().UTC()
+	cooldowns := map[string]time.Time{"": now.Add(12 * time.Hour)}
+	if !autoRouteCooledDown(cooldowns, "", now) {
+		t.Fatal("the Auto route must honour the \"\" cooldown recorded for it")
+	}
+	if autoRouteCooledDown(cooldowns, "gemini-test", now) {
+		t.Fatal("a concrete model without its own cooldown entry must not be reported cooled by the \"\" entry")
+	}
+	perModel := map[string]time.Time{"gemini-test": now.Add(time.Hour)}
+	if !autoRouteCooledDown(perModel, "gemini-test", now) {
+		t.Fatal("a concrete model under its own cooldown must be excluded")
+	}
+	if autoRouteCooledDown(perModel, "", now) {
+		t.Fatal("an unrelated per-model cooldown must not exclude the Auto route")
+	}
+	if autoRouteCooledDown(map[string]time.Time{"gemini-test": now.Add(-time.Hour)}, "gemini-test", now) {
+		t.Fatal("an expired cooldown must not exclude the model")
+	}
+	if autoRouteCooledDown(map[string]time.Time{"": now.Add(-time.Hour)}, "", now) {
+		t.Fatal("an expired \"\" cooldown must not exclude the Auto route")
+	}
+}
+
+// A confirmed Auto refusal is account-level evidence. The Auto route must leave
+// the pool until the provider's own reset deadline, while a lapsed deadline
+// restores it without waiting for a manual re-verify.
+func TestConfirmedAutoQuotaExcludesTheAutoRouteUntilItsReset(t *testing.T) {
+	s, _, _, primary, _, _, _ := setupFailoverFixture(t)
+	ctx := context.Background()
+	owner := primary.OwnerID
+	facade := &db.Agent{ID: db.AgentIDCuan, Name: "@cuan", Provider: "agy", Harness: "agy", Enabled: true}
+
+	findAuto := func() bool {
+		for _, route := range s.providerRoutes(ctx, owner, facade, "", false) {
+			if route.accountID == primary.ID && route.model == "" {
+				return true
+			}
+		}
+		return false
+	}
+
+	if !findAuto() {
+		t.Fatal("fixture must offer the Auto route before any usage limit")
+	}
+	if err := agent.RecordProviderAutoRouteQuotaWithDuration(owner, primary.ID, 40*time.Hour, "40h"); err != nil {
+		t.Fatal(err)
+	}
+	if findAuto() {
+		t.Fatal("a confirmed Auto refusal must remove the Auto route until the provider's reset")
+	}
+	if err := agent.RecordProviderAutoRouteQuotaWithDuration(owner, primary.ID, 85*time.Hour, "85h"); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := agent.GetProviderAccount(owner, primary.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blocked.QuotaRetryAt == nil || time.Until(*blocked.QuotaRetryAt) < 84*time.Hour {
+		t.Fatalf("a later observation must not shorten the live reset window: %v", blocked.QuotaRetryAt)
+	}
+	if blocked.State != "quota_limited" || blocked.Message == "" {
+		t.Fatalf("account status must explain the limit, got state=%q message=%q", blocked.State, blocked.Message)
+	}
+}
+
+func TestAccountQuotaWindowFollowsTheDeadlineNotTheStickyFlag(t *testing.T) {
+	now := time.Now().UTC()
+	past := now.Add(-time.Minute)
+	future := now.Add(time.Hour)
+	cases := []struct {
+		name   string
+		acct   *agent.ProviderAccount
+		expect bool
+	}{
+		{"nil account", nil, false},
+		{"verified account", &agent.ProviderAccount{State: "verified", QuotaRetryAt: &future}, false},
+		{"live limit", &agent.ProviderAccount{State: "quota_limited", QuotaRetryAt: &future}, true},
+		{"unknown reset", &agent.ProviderAccount{State: "quota_limited", QuotaRetryAt: nil}, true},
+		{"lapsed limit", &agent.ProviderAccount{State: "quota_limited", QuotaRetryAt: &past}, false},
+	}
+	for _, tc := range cases {
+		if got := accountQuotaWindowLive(tc.acct, now); got != tc.expect {
+			t.Fatalf("%s: accountQuotaWindowLive = %v, want %v", tc.name, got, tc.expect)
 		}
 	}
 }

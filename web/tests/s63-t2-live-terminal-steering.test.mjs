@@ -127,7 +127,7 @@ test('4. S63-T2: TerminalComposer & Action Controls Unlocked (No Legacy liveId P
 
   // TerminalComposer must not be gated behind legacy liveId
   assert.ok(
-    content.includes('(isTaskActive || Boolean(activeSessionId || live?.session_id))'),
+    content.includes('(isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id)))'),
     'TerminalComposer must be active during active task attempts regardless of legacy liveId',
   )
 

@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,7 @@ import (
 // Credentials stay CLI-owned; no token or filesystem path is part of the DTO.
 type ProviderAccount struct {
 	ModelID            string               `json:"model_id,omitempty"`
+	ReasoningEffort    string               `json:"reasoning_effort,omitempty"`
 	FallbackModelID    string               `json:"fallback_model_id,omitempty"`
 	RuntimeModelID     string               `json:"-"`
 	AllowModelFallback bool                 `json:"allow_model_fallback"`
@@ -33,7 +36,12 @@ type ProviderAccount struct {
 	OwnerID            string               `json:"-"`
 	Label              string               `json:"label"`
 	Email              string               `json:"email,omitempty"`
+	AccountIdentifier  string               `json:"account_identifier,omitempty"`
 	Provider           string               `json:"provider"`
+	AuthMode           string               `json:"auth_mode,omitempty"`
+
+	FreeModelID         string `json:"free_model_id,omitempty"`
+	AllowMeteredRouting bool   `json:"allow_metered_routing,omitempty"`
 	// BaseURL is the API-key brain's own endpoint. It lives on the account, not
 	// on the per-provider config, so two brains of the same provider can point at
 	// two different gateways instead of overwriting each other.
@@ -44,14 +52,20 @@ type ProviderAccount struct {
 	EncryptedAPIKey string `json:"encrypted_api_key,omitempty"`
 	// APIKeyMasked is a display-only hint ("sk-…9ayw"), computed on read so the
 	// owner can tell two brains apart without exposing either key.
-	APIKeyMasked       string     `json:"api_key_masked,omitempty"`
-	Legacy             bool       `json:"legacy"`
-	CredentialsPresent bool       `json:"credentials_present"`
-	State              string     `json:"state"`
-	Message            string     `json:"message,omitempty"`
-	LastCheckedAt      *time.Time `json:"last_checked_at,omitempty"`
-	VerifiedAt         *time.Time `json:"verified_at,omitempty"`
-	CreatedAt          time.Time  `json:"created_at"`
+	APIKeyMasked       string `json:"api_key_masked,omitempty"`
+	Legacy             bool   `json:"legacy"`
+	CredentialsPresent bool   `json:"credentials_present"`
+	// QuotaRemainingPercent is a read-time enrichment: the binding
+	// subscription window's remaining percent (the same metric auto-selection
+	// deprioritizes by). Handlers set it on sanitized copies only when quota
+	// was requested; nil means unknown or not a subscription window — never
+	// persisted, never a real zero.
+	QuotaRemainingPercent *float64   `json:"quota_remaining_percent,omitempty"`
+	State                 string     `json:"state"`
+	Message               string     `json:"message,omitempty"`
+	LastCheckedAt         *time.Time `json:"last_checked_at,omitempty"`
+	VerifiedAt            *time.Time `json:"verified_at,omitempty"`
+	CreatedAt             time.Time  `json:"created_at"`
 }
 
 type storedProviderAccount struct {
@@ -72,6 +86,10 @@ func accountDirectory(id string) (string, error) {
 }
 
 func CreateProviderAccount(owner, label string) (*ProviderAccount, error) {
+	return createProviderAccount(owner, label, HarnessAGY, nil)
+}
+
+func createProviderAccount(owner, label, provider string, initialize func(*ProviderAccount, string) error) (*ProviderAccount, error) {
 	label = strings.TrimSpace(label)
 	if owner == "" || label == "" || len(label) > 100 || strings.ContainsAny(label, "\r\n") {
 		return nil, errors.New("Enter an account name of up to 100 characters")
@@ -82,7 +100,7 @@ func CreateProviderAccount(owner, label string) (*ProviderAccount, error) {
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
 	}
-	a := &ProviderAccount{ID: "acct_" + hex.EncodeToString(nonce[:]), OwnerID: owner, Label: label, Provider: "agy", State: "login_required", CreatedAt: time.Now().UTC()}
+	a := &ProviderAccount{ID: "acct_" + hex.EncodeToString(nonce[:]), OwnerID: owner, Label: label, Provider: provider, State: "login_required", CreatedAt: time.Now().UTC()}
 	dir, _ := accountDirectory(a.ID)
 	if err := os.MkdirAll(filepath.Join(dir, "home"), 0700); err != nil {
 		return nil, err
@@ -90,7 +108,14 @@ func CreateProviderAccount(owner, label string) (*ProviderAccount, error) {
 	if err := os.Chmod(accountRoot(), 0700); err != nil {
 		return nil, err
 	}
+	if initialize != nil {
+		if err := initialize(a, dir); err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, err
+		}
+	}
 	if err := saveProviderAccount(a); err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, err
 	}
 	return a, nil
@@ -249,6 +274,11 @@ func UpdateBYOKCredential(owner, id string, apiKey, baseURL *string) (*ProviderA
 			if encErr != nil {
 				return nil, errors.New("The key could not be protected")
 			}
+			previousKey, _, _, _ := a.BYOKCredential()
+			if key != previousKey {
+				a.FreeModelID = ""
+				a.AllowMeteredRouting = false
+			}
 			a.EncryptedAPIKey = enc
 			changed = true
 		}
@@ -257,6 +287,10 @@ func UpdateBYOKCredential(owner, id string, apiKey, baseURL *string) (*ProviderA
 		url := strings.TrimRight(strings.TrimSpace(*baseURL), "/")
 		if url != "" && !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
 			return nil, errors.New("Enter an endpoint starting with http:// or https://")
+		}
+		if a.BaseURL != url {
+			a.FreeModelID = ""
+			a.AllowMeteredRouting = false
 		}
 		a.BaseURL = url
 		changed = true
@@ -300,9 +334,23 @@ func SaveProviderAccountCredential(a *ProviderAccount) error {
 	if err != nil {
 		return err
 	}
+	previousKey, _, _, _ := stored.BYOKCredential()
+	nextKey, _ := DecryptCredential(a.EncryptedAPIKey)
+	if previousKey != nextKey {
+		stored.FreeModelID = ""
+		stored.AllowMeteredRouting = false
+	}
 	stored.EncryptedAPIKey = a.EncryptedAPIKey
-	stored.BaseURL = strings.TrimSpace(a.BaseURL)
+	baseURL := strings.TrimSpace(a.BaseURL)
+	if stored.BaseURL != baseURL {
+		stored.FreeModelID = ""
+		stored.AllowMeteredRouting = false
+	}
+	stored.BaseURL = baseURL
 	if a.ModelID != "" {
+		if stored.ModelID != a.ModelID {
+			stored.FreeModelID = ""
+		}
 		stored.ModelID = a.ModelID
 	}
 	stored.CredentialsPresent = stored.EncryptedAPIKey != "" || stored.CredentialsPresent
@@ -374,6 +422,92 @@ func SeedLegacyBYOKAccountForTest(owner, providerType, label, model string) *Pro
 // byok_<provider> when no label is given. Using the bare provider id for every
 // call is what made a second brain silently overwrite the first.
 func EnsureBYOKProviderAccount(owner, providerType, label, model string) (*ProviderAccount, error) {
+	return ensureBYOKProviderAccount(owner, providerType, label, model, "", "")
+}
+
+// EnsureBYOKProviderAccountWithCredential is the Add-brain identity path. The
+// Add form defaults the brain's name to the provider's own name ("OpenCode"),
+// so the label-derived id of a second gateway collides with the first brain's
+// bare byok_<provider> id even though it is a different brain: the existing
+// record was reused, SaveProviderAccountCredential then overwrote its key and
+// endpoint, and the first gateway silently ceased to exist. When the incoming
+// credential, endpoint or model differs from the record the derived id points
+// at, a distinct account is allocated instead (suffixed from the gateway host
+// or the model prefix, e.g. byok_opencode_dahono), leaving the first brain
+// untouched. An exact resubmission — a retry after a lost response — resolves
+// to the same account, so Add stays idempotent.
+func EnsureBYOKProviderAccountWithCredential(owner, providerType, label, model, baseURL, apiKey string) (*ProviderAccount, error) {
+	return ensureBYOKProviderAccount(owner, providerType, label, model, baseURL, apiKey)
+}
+
+// byokLabelIsGeneric reports whether a label names the provider itself rather
+// than distinguishing one brain from another ("OpenCode" for provider
+// opencode, "" when the caller supplies no label at all).
+func byokLabelIsGeneric(pType, label string) bool {
+	slug := slugifyLabel(label)
+	return slug == "" || slug == pType || slug == slugifyLabel(defaultProviderName(pType))
+}
+
+// byokCredentialMatches reports whether an existing account already runs the
+// incoming key, endpoint and model. A dimension the caller did not supply
+// does not distinguish a brain; a dimension the account cannot evidence
+// (no key or endpoint on record) never matches a supplied value, so adding
+// never adopts — and thereby overwrites — a brain it cannot prove is the
+// same one.
+func byokCredentialMatches(a *ProviderAccount, apiKey, baseURL, model string) bool {
+	if a == nil {
+		return false
+	}
+	key, base, effectiveModel, _ := a.BYOKCredential()
+	if k := strings.TrimSpace(apiKey); k != "" && k != key {
+		return false
+	}
+	if u := strings.TrimRight(strings.TrimSpace(baseURL), "/"); u != "" && u != base {
+		return false
+	}
+	if m := strings.TrimSpace(model); m != "" && effectiveModel != "" && m != effectiveModel {
+		return false
+	}
+	return true
+}
+
+// byokDiscriminatorSlug derives the distinguishing part of a second brain's
+// account id from what actually differs: the gateway host ("gateway.dahono.com"
+// -> "dahono", "openrouter.ai" -> "openrouter"), else the model's vendor
+// prefix ("dahono/qwen4:unfiltered" -> "dahono").
+func byokDiscriminatorSlug(baseURL, model string) string {
+	if parsed, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+		parts := strings.Split(parsed.Hostname(), ".")
+		if len(parts) > 1 {
+			parts = parts[:len(parts)-1] // drop the TLD
+		}
+		for _, part := range parts {
+			slug := slugifyLabel(part)
+			if slug == "" || slug == "api" || slug == "gateway" || slug == "www" {
+				continue
+			}
+			numeric := true
+			for _, r := range slug {
+				if r < '0' || r > '9' {
+					numeric = false
+					break
+				}
+			}
+			if numeric {
+				continue
+			}
+			return slug
+		}
+	}
+	if i := strings.Index(model, "/"); i > 0 {
+		if slug := slugifyLabel(model[:i]); slug != "" {
+			return slug
+		}
+	}
+	return ""
+}
+
+func ensureBYOKProviderAccount(owner, providerType, label, model, baseURL, apiKey string) (*ProviderAccount, error) {
 	pType := strings.ToLower(strings.TrimSpace(providerType))
 	if owner == "" || pType == "" {
 		return nil, errors.New("an owner and provider are required")
@@ -390,16 +524,64 @@ func EnsureBYOKProviderAccount(owner, providerType, label, model string) (*Provi
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
 	if existing, err := GetProviderAccount(owner, id); err == nil && existing != nil && !existing.Legacy {
-		if label != "" {
-			existing.Label = label
+		if strings.TrimSpace(apiKey) == "" && strings.TrimSpace(baseURL) == "" {
+			if label != "" {
+				existing.Label = label
+			}
+			if model != "" {
+				existing.ModelID = model
+			}
+			if err := saveProviderAccount(existing); err != nil {
+				return nil, err
+			}
+			return existing, nil
 		}
-		if model != "" {
-			existing.ModelID = model
+		if byokCredentialMatches(existing, apiKey, baseURL, model) {
+			if label != "" && (!byokLabelIsGeneric(pType, label) || byokLabelIsGeneric(pType, existing.Label)) {
+				existing.Label = label
+			}
+			if model != "" {
+				existing.ModelID = model
+			}
+			if err := saveProviderAccount(existing); err != nil {
+				return nil, err
+			}
+			return existing, nil
 		}
-		if err := saveProviderAccount(existing); err != nil {
-			return nil, err
+		// A different key, endpoint or model under the same derived id is a new
+		// brain, not an edit of the existing one: allocate a distinct account
+		// instead of letting the caller overwrite the first brain's credential.
+		slug := byokDiscriminatorSlug(baseURL, model)
+		for n := 0; ; n++ {
+			suffix := slug
+			switch {
+			case suffix == "":
+				suffix = fmt.Sprintf("%d", n+2)
+			case n > 0:
+				suffix = fmt.Sprintf("%s-%d", slug, n+1)
+			}
+			cid := "byok_" + pType + "_" + suffix
+			if cid == id {
+				continue
+			}
+			if other, oErr := GetProviderAccount(owner, cid); oErr == nil && other != nil && !other.Legacy {
+				if byokCredentialMatches(other, apiKey, baseURL, model) {
+					if model != "" {
+						other.ModelID = model
+					}
+					if err := saveProviderAccount(other); err != nil {
+						return nil, err
+					}
+					return other, nil
+				}
+				continue
+			}
+			id = cid
+			if byokLabelIsGeneric(pType, label) && slug != "" {
+				label = defaultProviderName(pType) + " (" + slug + ")"
+			}
+			break
 		}
-		return existing, nil
 	}
 	a := &ProviderAccount{
 		ID:                 id,
@@ -517,7 +699,7 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 	if err != nil {
 		if strings.HasPrefix(id, "byok_") && owner != "" {
 			pType := strings.TrimPrefix(id, "byok_")
-			if isBYOKProviderConfigured(pType) {
+			if pType != ProviderOpenAI && pType != HarnessCodex && isBYOKProviderConfigured(pType) {
 				cfg := DefaultAIProviderStore().GetConfig(pType)
 				now := time.Now().UTC()
 				return &ProviderAccount{
@@ -591,7 +773,9 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 			a.CredentialsPresent = isBYOKProviderConfigured(a.Provider) || key != ""
 		} else {
 			accountHome := filepath.Join(dir, "home")
-			a.CredentialsPresent = IsCommandCodeLoggedInInDir(accountHome)
+			auth := readCommandCodeAuth(accountHome)
+			a.CredentialsPresent = auth.loggedIn()
+			a.AccountIdentifier = displayAccountIdentifier(auth.UserID)
 		}
 		if !a.CredentialsPresent {
 			a.State = "login_required"
@@ -607,6 +791,26 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 			now := time.Now().UTC()
 			a.VerifiedAt = &now
 			a.Message = "Usage cooldown ended. Ready."
+		}
+	} else if a.Provider == HarnessCodex || a.Provider == ProviderOpenAI {
+		key, _, err := a.CodexAPIConnection()
+		a.CredentialsPresent = err == nil && key != ""
+		if a.IsCodexSubscription() {
+			info, err := os.Stat(filepath.Join(dir, codexSubscriptionFile))
+			a.CredentialsPresent = err == nil && info.Mode().IsRegular() && info.Size() > 0
+			if !a.CredentialsPresent {
+				a.Email, a.AccountIdentifier = "", ""
+			} else if a.Email == "" && a.AccountIdentifier == "" {
+				// Existing connections predate identity metadata on the account.
+				if raw, err := openSavedCodexSubscription(dir); err == nil {
+					a.Email, a.AccountIdentifier = codexSubscriptionIdentity(raw)
+				}
+			}
+		}
+		if !a.CredentialsPresent {
+			a.State = "login_required"
+			a.Message = "Connect this Codex brain in AI Brain settings."
+			a.VerifiedAt = nil
 		}
 	} else {
 		// Non-Google / BYOK providers (OpenAI, Claude, DeepSeek, Groq, Ollama, etc.)
@@ -663,7 +867,7 @@ func ListProviderAccounts(owner string) ([]*ProviderAccount, error) {
 	// offered as one. Their key stays in the provider store and is used as the
 	// endpoint behind a harness brain.
 	if owner != "" {
-		for _, pType := range []string{ProviderOpenAI, ProviderAnthropic, "google", ProviderGrok, ProviderOpenCode, ProviderCommandCode} {
+		for _, pType := range []string{ProviderAnthropic, "google", ProviderGrok, ProviderOpenCode, ProviderCommandCode} {
 			byokID := "byok_" + pType
 			if seenIDs[byokID] {
 				continue
@@ -714,12 +918,18 @@ func DeleteProviderAccount(owner, id string, force bool) error {
 	}
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
-	if _, err := GetProviderAccount(owner, id); err != nil {
+	acct, err := GetProviderAccount(owner, id)
+	if err != nil {
 		return err
 	}
-	if strings.HasPrefix(id, "byok_") {
-		pType := strings.TrimPrefix(id, "byok_")
-		cfg := DefaultAIProviderStore().GetConfig(pType)
+	if strings.HasPrefix(id, "byok_") && acct.Provider != "" && IsSoleBYOKBrain(owner, acct.Provider) {
+		// Only the provider's sole brain may clear the shared per-provider
+		// store; clearing it for one of several brains would strip the
+		// credential a sibling's legacy fallback resolves through. The
+		// provider comes from the account, not the id: a distinguished
+		// brain's id is byok_<provider>_<slug>, so parsing the provider off
+		// it cleared a config that does not exist and left the real one.
+		cfg := DefaultAIProviderStore().GetConfig(acct.Provider)
 		cfg.EncryptedAPIKey = ""
 		cfg.Enabled = false
 		_ = DefaultAIProviderStore().SaveConfig(cfg)
@@ -805,7 +1015,25 @@ func AntigravityProfileEnvironment(home string) []string {
 	if legacy {
 		home = ConfigHome()
 	}
-	env = append(env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_DATA_HOME="+filepath.Join(home, ".local", "share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"), "GEMINI_CLI_HOME="+home, "ANTIGRAVITY_CONFIG_DIR="+AntigravityConfigDirPath(home), "ANTIGRAVITY_TOKEN_PATH="+AntigravityCredentialsFilePath(home), "SSH_CONNECTION=127.0.0.1 22 127.0.0.1 22", "SSH_CLIENT=127.0.0.1 22 22", "SSH_TTY=/dev/pts/0", "TERM=xterm-256color", "CI=", "DBUS_SESSION_BUS_ADDRESS=", "GNOME_KEYRING_CONTROL=")
+	env = append(env, "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"), "XDG_DATA_HOME="+filepath.Join(home, ".local", "share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"), "GEMINI_CLI_HOME="+home, "ANTIGRAVITY_CONFIG_DIR="+AntigravityConfigDirPath(home), "ANTIGRAVITY_TOKEN_PATH="+AntigravityCredentialsFilePath(home), "SSH_CONNECTION=127.0.0.1 22 127.0.0.1 22", "SSH_CLIENT=127.0.0.1 22 22", "SSH_TTY=/dev/pts/0", "TERM=xterm-256color", "DBUS_SESSION_BUS_ADDRESS=", "GNOME_KEYRING_CONTROL=")
+	// HOME is the AI account profile so one brain's credential store never sees
+	// another's. That isolation is correct and stays. It also means $HOME/.ssh
+	// points at the profile, not at the machine's keys, so a task asked to sign or
+	// fetch with the owner's GitHub identity finds nothing and blocks.
+	//
+	// Point the SSH client at the real key directory and agent instead of copying
+	// keys into the profile: a copy is a second copy of a private key, and these
+	// tools only read. Paths are only exported when they actually exist, so a host
+	// without keys keeps the previous behaviour rather than inheriting a broken
+	// pointer.
+	if !legacy {
+		if sock := strings.TrimSpace(os.Getenv("SSH_AUTH_SOCK")); sock != "" {
+			env = append(env, "SSH_AUTH_SOCK="+sock)
+		}
+		if sshDir := ownerSSHDirectory(); sshDir != "" {
+			env = append(env, "GIT_SSH_COMMAND=ssh -i "+filepath.Join(sshDir, "id_ed25519")+" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new")
+		}
+	}
 	// CommandCode keeps its sign-in in <home>/.commandcode/auth.json and resolves
 	// that directory from HOME only (verified: COMMAND_CODE_HOME is ignored), so
 	// the HOME above is what isolates one account's store from the service login.
@@ -825,8 +1053,20 @@ func StartProviderAccountAuth(ctx context.Context, owner, id string) (*Antigravi
 	if err != nil {
 		return nil, err
 	}
-	// Existing credentials are never overwritten by a fresh login request.
-	if id == "legacy" || IsAntigravityLoggedInInDir(home) {
+	acct, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return nil, err
+	}
+	// Existing credentials are never overwritten by a fresh login request —
+	// unless the saved credential no longer works. An unavailable or
+	// login-required account is exactly a reconnect: blocking it here left
+	// broken accounts with no path back (the UI hid Reconnect behind the
+	// facade's masked state and this guard refused the auth-init), while
+	// verified and quota-limited accounts keep the protection, since a
+	// quota-limited credential is healthy and simply waiting. The auth
+	// session snapshots the old credential hash, so only a genuinely new
+	// sign-in counts as success on submit.
+	if id == "legacy" || (IsAntigravityLoggedInInDir(home) && acct.State != "unavailable" && acct.State != "login_required") {
 		return nil, errors.New("This account already has credentials. Add a new account for a different sign-in.")
 	}
 	return startAntigravityAuthSession(ctx, home, owner, id)
@@ -836,7 +1076,30 @@ func SubmitProviderAccountAuth(owner, id, session, code string, acceptTerms ...b
 	if _, err := GetProviderAccount(owner, id); err != nil {
 		return err
 	}
-	return submitAntigravityAuthCode(session, code, owner, id, acceptTerms...)
+	err := submitAntigravityAuthCode(session, code, owner, id, acceptTerms...)
+	if err != nil {
+		// Persist the sanitized failure reason on the account so the drawer
+		// (and CLI diagnostics) show what the provider actually said instead
+		// of a bare "authorization failed". State is untouched: a failed
+		// attempt neither verifies nor condemns the saved credential.
+		recordProviderAccountAuthFailure(owner, id, err.Error())
+	}
+	return err
+}
+
+func recordProviderAccountAuthFailure(owner, id, message string) {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	current, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return
+	}
+	reason := strings.Join(strings.Fields(message), " ")
+	if runes := []rune(reason); len(runes) > 300 {
+		reason = strings.TrimSpace(string(runes[:300]))
+	}
+	current.Message = "Last sign-in attempt failed: " + reason
+	_ = saveProviderAccount(current)
 }
 func CancelProviderAccountAuth(owner, id, sessionID string) error {
 	authSessionsMu.Lock()
@@ -885,6 +1148,9 @@ func verifyBYOKAccount(ctx context.Context, a *ProviderAccount, owner string) (*
 		// Unreachable or unknown: not proof of a bad key, so keep it out of the pool
 		// without asking the owner to re-enter anything.
 		a.State = "unknown"
+		if a.Provider == HarnessCodex || a.Provider == ProviderOpenAI {
+			a.State = "unavailable"
+		}
 		a.VerifiedAt = nil
 		a.Message = probe.Message
 		if a.Message == "" {
@@ -899,7 +1165,8 @@ func verifyBYOKAccount(ctx context.Context, a *ProviderAccount, owner string) (*
 		return nil, readErr
 	}
 	// A probe must not overwrite a concurrent preference edit or a newer cooldown.
-	if current.LastCheckedAt != nil && current.LastCheckedAt.After(now) {
+	if current.EncryptedAPIKey != a.EncryptedAPIKey || current.BaseURL != a.BaseURL || current.ModelID != a.ModelID ||
+		(current.LastCheckedAt != nil && current.LastCheckedAt.After(now)) {
 		accountProfileMu.Unlock()
 		return current, nil
 	}
@@ -929,6 +1196,10 @@ func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAcco
 	if err != nil {
 		return nil, err
 	}
+	if a.IsCodexSubscription() {
+		return verifyCodexAccount(ctx, owner, a, home)
+	}
+
 	if strings.EqualFold(a.Provider, ProviderCommandCode) {
 		// A CommandCode brain verifies against its own HOME: the CLI sign-in and
 		// the model catalog both come from there, so the Google profile probe
@@ -1003,6 +1274,8 @@ func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAcco
 			return current, nil
 		}
 		a.Label, a.ModelID = current.Label, current.ModelID
+		a.FreeModelID = current.FreeModelID
+		a.AllowMeteredRouting = current.AllowMeteredRouting
 		a.AllowFailover = current.AllowFailover
 		a.AllowModelFallback = current.AllowModelFallback
 		a.ModelCooldowns = current.ModelCooldowns
@@ -1217,8 +1490,43 @@ func (a *ProviderAccount) ExecutionModelID() string {
 	}
 	return a.ModelID
 }
+
+// SetProviderAccountRouting records pricing for the selected gateway model and
+// explicit permission to use metered models on that gateway automatically.
+func SetProviderAccountRouting(owner, id string, freeModel *string, allowMetered *bool) (*ProviderAccount, error) {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return nil, err
+	}
+	if a.Legacy || !strings.HasPrefix(a.ID, "byok_") || !a.CredentialsPresent {
+		return nil, errors.New("Choose the active model of a connected API-key account")
+	}
+	if freeModel != nil {
+		if *freeModel != "" && *freeModel != a.ModelID {
+			return nil, errors.New("The selected model has changed")
+		}
+		a.FreeModelID = *freeModel
+	}
+	if allowMetered != nil {
+		a.AllowMeteredRouting = *allowMetered
+	}
+	if err := saveProviderAccount(a); err != nil {
+		return nil, errors.New("Could not save account routing settings")
+	}
+	return a, nil
+}
+
+// defaultProviderQuotaCooldown benches a route whose limit was observed
+// without a stated reset. Thirty minutes mirrors Fural's usage-limit-exit
+// cooldown: five minutes expired before the review ladder's next tick, so a
+// fast-exiting exhausted brain was relaunched every cycle instead of being
+// skipped until its window plausibly rolled over.
+const defaultProviderQuotaCooldown = 30 * time.Minute
+
 func RecordProviderModelQuota(owner, id, model string) error {
-	return RecordProviderModelQuotaWithDuration(owner, id, model, 5*time.Minute)
+	return RecordProviderModelQuotaWithDuration(owner, id, model, defaultProviderQuotaCooldown)
 }
 
 // A quota reset belongs to the attempted route, not every model on its account.
@@ -1228,7 +1536,7 @@ func RecordProviderModelQuotaWithDuration(owner, id, model string, duration time
 		return errors.New("a supported text model or Auto is required")
 	}
 	if duration <= 0 {
-		duration = 5 * time.Minute
+		duration = defaultProviderQuotaCooldown
 	}
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
@@ -1247,7 +1555,153 @@ func RecordProviderModelQuotaWithDuration(owner, id, model string, duration time
 			delete(a.ModelCooldowns, key)
 		}
 	}
-	a.ModelCooldowns[model] = time.Now().Add(duration)
+	candidate := time.Now().Add(duration)
+	if existing, ok := a.ModelCooldowns[model]; ok && existing.After(candidate) {
+		// A proven limit window is never shortened by a later, weaker
+		// observation — the same extend-only rule RecordProviderRouteStall
+		// and the Auto-route recorder already apply. Without it the shortest
+		// recording won and the exhausted route returned early.
+		return saveProviderAccount(a)
+	}
+	a.ModelCooldowns[model] = candidate
+	return saveProviderAccount(a)
+}
+
+// A usage limit reported on an Auto route is evidence about the account itself,
+// not about one named model: the provider refused the account's own default
+// route. The empty ModelCooldowns key stays advisory (an unknown-route failure
+// alone must never veto every model on a brain), so a confirmed Auto refusal
+// also moves the account into its real reset window. Without this the same
+// exhausted route was relaunched seconds later: three owner taps in six
+// minutes, three doomed runs, and nothing on the board said why.
+//
+// The provider's stated reset time is honored as-is. Clamping it to 24h retried
+// a confirmed multi-day exhaustion every morning, which is the same waste with
+// a slower clock.
+func RecordProviderAutoRouteQuotaWithDuration(owner, id string, duration time.Duration, resetStr string) error {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return err
+	}
+	if a.Legacy {
+		return nil
+	}
+	now := time.Now().UTC()
+	if duration <= 0 {
+		duration = defaultProviderQuotaCooldown
+	}
+	retry := now.Add(duration)
+	// Only ever extend a live account-level window. A later observation from a
+	// different route must not shorten the provider's own reset deadline, and
+	// the message must keep describing the deadline that is actually enforced.
+	keptEarlier := false
+	if a.State == "quota_limited" && a.QuotaRetryAt != nil && a.QuotaRetryAt.After(retry) {
+		retry = *a.QuotaRetryAt
+		keptEarlier = true
+	}
+	if a.ModelCooldowns == nil {
+		a.ModelCooldowns = map[string]time.Time{}
+	}
+	for key, until := range a.ModelCooldowns {
+		if !now.Before(until) {
+			delete(a.ModelCooldowns, key)
+		}
+	}
+	a.ModelCooldowns[""] = retry
+	a.State = "quota_limited"
+	a.VerifiedAt = nil
+	a.LastCheckedAt = &now
+	a.QuotaRetryAt = &retry
+	if keptEarlier && a.Message != "" {
+		return saveProviderAccount(a)
+	}
+	if resetStr != "" {
+		a.Message = fmt.Sprintf("Provider usage limit reached on the default route. Resets in %s.", resetStr)
+	} else {
+		a.Message = "Provider usage limit reached on the default route. This account is cooling down before another attempt."
+	}
+	return saveProviderAccount(a)
+}
+
+// RecordProviderRouteSuccess clears an account-level quota state after real
+// inference succeeded on this account. A usage meter must never clear a live
+// provider refusal (it measures a different quota dimension), but a turn that
+// actually answered is stronger evidence than the meter: the account can
+// serve. The success is scoped to the route that ran — when a named model
+// answered while the Auto/default route is inside its provider reset window,
+// the "" cooldown keeps that deadline so routing does not relaunch the refused
+// default next turn; when Auto itself answered, its cooldown is stale and
+// goes. Per-model cooldowns of other routes are untouched. Accounts not in
+// quota_limited state are left completely alone (no write on the hot path).
+func RecordProviderRouteSuccess(owner, id, model string) error {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return err
+	}
+	if a.Legacy || a.State != "quota_limited" {
+		return nil
+	}
+	if a.ModelCooldowns == nil {
+		a.ModelCooldowns = map[string]time.Time{}
+	}
+	if model == "" {
+		delete(a.ModelCooldowns, "")
+		a.Message = "The provider default route answered successfully. Connection readiness has not been rechecked."
+	} else {
+		// Keep the Auto deadline: the default route was refused with a reset
+		// window, and this named success says nothing about it.
+		if a.QuotaRetryAt != nil && a.ModelCooldowns[""].Before(*a.QuotaRetryAt) {
+			a.ModelCooldowns[""] = *a.QuotaRetryAt
+		}
+		a.Message = "A named model on this account answered successfully. The default (Auto) route remains in its provider reset window."
+	}
+	now := time.Now().UTC()
+	a.State = "unknown"
+	a.QuotaRetryAt = nil
+	a.VerifiedAt = nil
+	a.LastCheckedAt = &now
+	return saveProviderAccount(a)
+}
+
+// RecordProviderRouteStall benches one route after an attempt stalled having
+// produced no work output at all: the provider hung before doing any work,
+// which is evidence about this route right now, not about the task. The
+// cooldown is scoped to the attempted model (empty key for Auto) exactly like
+// a quota cooldown, and it only ever extends a live window — a stall observed
+// on one route must never shorten a provider reset recorded earlier for the
+// same route. Callers record this only for zero-output stalls; a stall after
+// real work earns no cooldown and resumes immediately.
+func RecordProviderRouteStall(owner, id, model string, duration time.Duration) error {
+	if duration <= 0 {
+		duration = 5 * time.Minute
+	}
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return err
+	}
+	if a.Legacy {
+		return nil
+	}
+	now := time.Now()
+	candidate := now.Add(duration)
+	if a.ModelCooldowns == nil {
+		a.ModelCooldowns = map[string]time.Time{}
+	}
+	for key, until := range a.ModelCooldowns {
+		if !now.Before(until) {
+			delete(a.ModelCooldowns, key)
+		}
+	}
+	if existing, ok := a.ModelCooldowns[model]; ok && existing.After(candidate) {
+		return saveProviderAccount(a)
+	}
+	a.ModelCooldowns[model] = candidate
 	return saveProviderAccount(a)
 }
 
@@ -1278,6 +1732,10 @@ func RecordProviderModelRestriction(owner, id, model string) error {
 
 // UpdateProviderAccountSettings edits metadata only; credentials and bindings stay intact.
 func UpdateProviderAccountSettings(owner, id, label, model string) (*ProviderAccount, error) {
+	return UpdateProviderAccountModelSettings(context.Background(), owner, id, label, model, nil)
+}
+
+func UpdateProviderAccountModelSettings(ctx context.Context, owner, id, label, model string, effort *string) (*ProviderAccount, error) {
 	label = strings.TrimSpace(label)
 	model = strings.TrimSpace(model)
 	if label == "" || len([]rune(label)) > 100 || strings.ContainsAny(label, "\r\n\x00") {
@@ -1285,6 +1743,26 @@ func UpdateProviderAccountSettings(owner, id, label, model string) (*ProviderAcc
 	}
 	if len(model) > 200 || (model != "" && !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*$`).MatchString(model)) {
 		return nil, errors.New("Enter a valid model ID or leave it empty for Auto")
+	}
+	if effort != nil && *effort != "" {
+		account, err := GetProviderAccount(owner, id)
+		if err != nil {
+			return nil, err
+		}
+		if !account.IsCodexSubscription() || model == "" {
+			return nil, errors.New("Choose a Codex subscription model before setting reasoning effort")
+		}
+		if model != account.ModelID || *effort != account.ReasoningEffort {
+			models, err := ProviderAccountModels(ctx, owner, id)
+			if err != nil {
+				return nil, err
+			}
+			if !slices.ContainsFunc(models, func(entry ModelInfo) bool {
+				return entry.ID == model && slices.Contains(entry.SupportedReasoningEfforts, *effort)
+			}) {
+				return nil, errors.New("Choose a reasoning effort supported by this Codex model")
+			}
+		}
 	}
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
@@ -1295,9 +1773,34 @@ func UpdateProviderAccountSettings(owner, id, label, model string) (*ProviderAcc
 	if a.Legacy {
 		return nil, errors.New("Legacy connection settings are managed by the server")
 	}
+	if a.ModelID != model {
+		a.ReasoningEffort = ""
+		a.FreeModelID = ""
+	}
+	if effort != nil {
+		a.ReasoningEffort = *effort
+	}
 	a.Label, a.ModelID = label, model
 	if err := saveProviderAccount(a); err != nil {
 		return nil, err
 	}
 	return a, nil
+}
+
+// ownerSSHDirectory returns the machine's SSH directory when it actually holds a
+// usable key. It deliberately reads the real user home, not a profile home: the
+// owner's GitHub identity lives with the account that owns the host, and a bound
+// task has to use it without receiving a copy of the private key.
+func ownerSSHDirectory() string {
+	base := ConfigHome()
+	if base == "" {
+		return ""
+	}
+	dir := filepath.Join(base, ".ssh")
+	for _, name := range []string{"id_ed25519", "id_rsa"} {
+		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && !info.IsDir() {
+			return dir
+		}
+	}
+	return ""
 }

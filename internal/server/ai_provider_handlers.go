@@ -478,7 +478,7 @@ func (s *Server) handleInstallHarnessBinary(w http.ResponseWriter, r *http.Reque
 // verified source instead of writing a stand-in script.
 func bmInstallerAvailable(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case agent.HarnessOpenCode, agent.HarnessCommandCode:
+	case agent.HarnessOpenCode, agent.HarnessCommandCode, agent.HarnessCodex:
 		return true
 	default:
 		return false

@@ -276,6 +276,51 @@ type endpointModel struct {
 	ContextWindow int    `json:"context_window"`
 	ContextLength int    `json:"context_length"`
 	MaxContext    int    `json:"max_context"`
+	// Image input is a declared fact, not something to infer from a name. This
+	// gateway publishes `"supports_vision": true` for models whose vision tag its
+	// own model list shows, and the struct had no field for it, so every model
+	// came back text-only: 44 models, all vision=false.
+	SupportsVision bool `json:"supports_vision"`
+	Vision         bool `json:"vision"`
+	// Nested shapes some gateways use.
+	Capabilities struct {
+		Vision         bool `json:"vision"`
+		SupportsVision bool `json:"supports_vision"`
+	} `json:"capabilities"`
+	InputModalities []string `json:"input_modalities"`
+	Modalities      []string `json:"modalities"`
+	// OpenRouter nests the same declaration under architecture:
+	// {"architecture":{"modality":"text+image->text","input_modalities":["text","image"]}}.
+	// Without this block the router model "openrouter/free" reads as text-only
+	// here even though the provider accepts images for it.
+	Architecture struct {
+		Modality        string   `json:"modality"`
+		InputModalities []string `json:"input_modalities"`
+	} `json:"architecture"`
+}
+
+// readsImages reports the provider's own declaration, falling back to name
+// inference only when it declares nothing.
+func (m endpointModel) readsImages(providerID string) bool {
+	if m.SupportsVision || m.Vision || m.Capabilities.Vision || m.Capabilities.SupportsVision {
+		return true
+	}
+	for _, list := range [][]string{m.InputModalities, m.Modalities, m.Architecture.InputModalities} {
+		for _, v := range list {
+			if strings.EqualFold(strings.TrimSpace(v), "image") {
+				return true
+			}
+		}
+	}
+	// "text+image->text" declares image input without a modalities list.
+	if in, _, found := strings.Cut(m.Architecture.Modality, "->"); found {
+		for _, v := range strings.Split(in, "+") {
+			if strings.EqualFold(strings.TrimSpace(v), "image") {
+				return true
+			}
+		}
+	}
+	return IsModelVisionCapable(providerID, m.ID)
 }
 
 // parseEndpointModelList accepts the OpenAI {data:[{id}]} shape, the Anthropic
@@ -317,7 +362,7 @@ func parseEndpointModelList(body []byte, providerID string) []ModelInfo {
 		if display == "" {
 			display = id
 		}
-		vision := IsModelVisionCapable(providerID, id)
+		vision := it.readsImages(providerID)
 		models = append(models, ModelInfo{
 			ID:              id,
 			Name:            id,
@@ -1365,6 +1410,16 @@ func DefaultBYOKModels(providerType string) []ModelInfo {
 				Provider:    ProviderOpenCode, InputTokenLimit: 256000, OutputTokenLimit: 16384,
 				IsDefault: false, SupportsVision: false,
 				Capabilities: ModelCapabilities{Vision: false, SupportsVision: false},
+			},
+			{
+				// Served by the OpenCode CLI's own provider, not the account endpoint,
+				// so it is listed here with its real capability instead of being
+				// judged by its name. Free, so it is a capacity fallback.
+				ID: "subq-savant-1.4-free", Name: "subq-savant-1.4-free", DisplayName: "OpenCode · SubQ Savant (free)",
+				Description: "Free OpenCode-hosted model; reads images and text",
+				Provider:    ProviderOpenCode, InputTokenLimit: 128000, OutputTokenLimit: 8192,
+				IsDefault: false, SupportsVision: true,
+				Capabilities: ModelCapabilities{Vision: true, SupportsVision: true},
 			},
 		}
 	case ProviderGroq:

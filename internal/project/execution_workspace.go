@@ -154,6 +154,26 @@ func (s *Service) ExecutionWorkspace(ctx context.Context, taskID string, p *Proj
 	return destination, nil
 }
 
+// TaskWorkspaceDir returns the existing isolated worktree for a task without
+// creating, fetching or repairing anything. Callers must hold execution
+// ownership before mutating the returned directory.
+func (s *Service) TaskWorkspaceDir(taskID string, p *ProjectResponse) (string, bool) {
+	if p == nil || p.LocalPath == "" || strings.TrimSpace(taskID) == "" {
+		return "", false
+	}
+	source, err := filepath.EvalSymlinks(p.LocalPath)
+	if err != nil {
+		return "", false
+	}
+	digest := sha256.Sum256([]byte(taskID + "\x00" + source))
+	dir := filepath.Join(s.baseDir, "task-workspaces", hex.EncodeToString(digest[:]))
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", false
+	}
+	return dir, true
+}
+
 // TaskExecutionWorkspace preserves pre-isolation task bindings. Only newly
 // snapshotted tasks opt in, so an upgrade cannot abandon older pending edits.
 func (s *Service) TaskExecutionWorkspace(ctx context.Context, taskID, instructions string, p *ProjectResponse) (string, error) {
@@ -180,10 +200,28 @@ func (s *Service) TaskExecutionWorkspace(ctx context.Context, taskID, instructio
 // ProjectTerminalWorkspace prepares a dedicated, isolated Git worktree for interactive project terminal sessions.
 // Uncommitted edits, scratch scripts, and local work are preserved and isolated from runner tasks.
 func (s *Service) ProjectTerminalWorkspace(ctx context.Context, projectID string, p *ProjectResponse) (string, error) {
+	return s.ScopedProjectTerminalWorkspace(ctx, projectID, p, "")
+}
+
+// ScopedProjectTerminalWorkspace keeps a named terminal's edits separate from
+// the project-wide terminal, using a server-derived worktree in the same repo.
+func (s *Service) ScopedProjectTerminalWorkspace(ctx context.Context, projectID string, p *ProjectResponse, scope string) (string, error) {
+	return s.projectTerminalWorkspace(ctx, projectID, p, scope, true)
+}
+
+// ExistingProjectTerminalWorkspace resolves the project-wide terminal without creating a worktree.
+func (s *Service) ExistingProjectTerminalWorkspace(ctx context.Context, projectID string, p *ProjectResponse) (string, error) {
+	return s.projectTerminalWorkspace(ctx, projectID, p, "", false)
+}
+
+func (s *Service) projectTerminalWorkspace(ctx context.Context, projectID string, p *ProjectResponse, scope string, create bool) (string, error) {
 	if p == nil || p.LocalPath == "" {
 		return "", errors.New("Project workspace is unavailable")
 	}
 	if p.RepoURL == "" {
+		if scope != "" {
+			return "", errors.New("An isolated terminal requires a connected repository")
+		}
 		return p.LocalPath, nil
 	}
 	projectID = strings.TrimSpace(projectID)
@@ -199,7 +237,11 @@ func (s *Service) ProjectTerminalWorkspace(ctx context.Context, projectID string
 		return "", err
 	}
 
-	digest := sha256.Sum256([]byte("terminal:" + projectID + "\x00" + source))
+	identity := "terminal:" + projectID + "\x00" + source
+	if scope != "" {
+		identity += "\x00" + scope
+	}
+	digest := sha256.Sum256([]byte(identity))
 	key := hex.EncodeToString(digest[:])
 
 	root := filepath.Join(s.baseDir, "terminal-workspaces")
@@ -212,6 +254,9 @@ func (s *Service) ProjectTerminalWorkspace(ctx context.Context, projectID string
 	}
 
 	branch := "cuan/terminal-" + projectID
+	if scope != "" {
+		branch = "cuan/terminal-" + key
+	}
 	run := func(args ...string) (string, error) {
 		out, err := exec.CommandContext(ctx, "git", args...).Output()
 		return strings.TrimSpace(string(out)), err
@@ -231,15 +276,15 @@ func (s *Service) ProjectTerminalWorkspace(ctx context.Context, projectID string
 		if e != nil || common != expected {
 			return "", errors.New("Project terminal workspace belongs to another repository")
 		}
-		current, e := run("-C", destination, "symbolic-ref", "--short", "HEAD")
-		if e == nil && current == branch {
-			settings := SettingsFromMetadata(p.Metadata)
-			s.configureWorkspaceDeployBranch(ctx, destination, p)
-			_ = syncWorkspaceEnvironment(destination, settings.Environment)
-			return destination, nil
-		}
+		settings := SettingsFromMetadata(p.Metadata)
+		s.configureWorkspaceDeployBranch(ctx, destination, p)
+		_ = syncWorkspaceEnvironment(destination, settings.Environment)
+		return destination, nil
 	} else if !os.IsNotExist(err) {
 		return "", err
+	}
+	if !create {
+		return "", errors.New("The isolated terminal workspace is no longer available")
 	}
 
 	// 2. Determine base commit

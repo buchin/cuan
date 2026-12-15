@@ -53,7 +53,7 @@ func TestNativeProjectCheckFailurePrecedesPublication(t *testing.T) {
 			if got.RemainingWork != "implementation" || got.ManagerAction != "replan" || got.SourceReview != "not_checked" || !strings.Contains(got.Revision, "TestSupplementalVerifierUsesPrivateExactCommitWorkspace") {
 				t.Fatal("concrete test failure became publication reconciliation", got)
 			}
-			if again := s.requirePublicationReview(context.Background(), d, got); again != got {
+			if again := s.requirePublicationReview(context.Background(), d, got); !again.Equal(got) {
 				t.Fatal("reapplying changed continuation identity")
 			}
 			input.Decision = "pass"

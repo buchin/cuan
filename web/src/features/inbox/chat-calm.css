@@ -31,6 +31,22 @@
   --wa-pattern: transparent;
 }
 
+/* The terminal canvas is permanently dark, so its composer is an explicit dark
+   island: it resolves the dark palette in both app themes instead of painting a
+   light band under an always-dark terminal. */
+.wa-chat[data-terminal-composer] {
+  --wa-bg: #141414;
+  --wa-header: #18181a;
+  --wa-incoming: #1b1c1f;
+  --wa-outgoing: #25272c;
+  --wa-text: #ededed;
+  --wa-meta: #8e8e93;
+  --wa-outgoing-meta: #8e8e93;
+  --wa-send: #ededed;
+  --wa-send-text: #141414;
+  --wa-pattern: transparent;
+}
+
 .dark .calm-chat {
   --wa-bg: #141416;
   --wa-header: #18181a;
@@ -477,6 +493,36 @@
 .calm-message-bubble:has([data-testid="approval-card"]) .calm-markdown-footer .calm-message-meta {
   float: right;
   margin: 4px 0 0 10px;
+}
+
+/* Answered-by attribution shares the reply footer row with the time,
+   left of it. The row becomes static flow below the last paragraph so a
+   long brain name can never sit over the answer text: the label truncates
+   inside the row while the time keeps its own unshrunk width. The old
+   last-line spacer only exists for the absolute footer, so it is off here. */
+.wa-message-bubble:has(.wa-answered-by) .wa-markdown-footer {
+  position: static !important;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  min-height: 16px;
+  margin-top: 2px;
+}
+.wa-message-bubble:has(.wa-answered-by) .wa-markdown-footer .wa-message-meta {
+  float: none;
+  margin: 0;
+  min-width: 0;
+  max-width: 100%;
+}
+.wa-message-bubble:has(.wa-answered-by) > .chat-markdown > p:last-child::after {
+  content: none;
+}
+.wa-message-bubble:has(.wa-answered-by) .wa-message-meta > time {
+  flex: none;
+}
+.wa-answered-by {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Prompt Choices: Pure transparent surface blending into chat canvas (Bear Notes & Things 3) */

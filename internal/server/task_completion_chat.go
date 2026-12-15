@@ -23,9 +23,14 @@ func matchesTaskSourceMessage(replyTo *string, sourceMessageID string) bool {
 	return replyTo != nil && *replyTo == sourceMessageID
 }
 
-// taskDeliveredImageAttachmentIDs collects unique image attachment IDs delivered by
-// this task's attempts (newest first, up to 5) so Inbox completion messages render
-// inline image previews directly in the chat bubble.
+// taskDeliveredImageAttachmentIDs collects unique image attachment IDs from
+// this task's genuine file deliveries (newest first, up to 5) so Inbox
+// completion messages render inline image previews directly in the chat
+// bubble. Native visual-verification captures ("task-visual-delivery:") are
+// deliberately excluded: they are verification evidence that belongs in the
+// task details/artifacts view, and inlining up to five of them into the
+// completion bubble produced a repeated screenshot mosaic in chat. The
+// underlying delivery messages stay available to the task-detail projection.
 func (s *Server) taskDeliveredImageAttachmentIDs(ctx context.Context, t *task.Task, detail *task.TaskDetailResponse) []string {
 	if s.projectStudioRepo == nil {
 		return nil
@@ -68,7 +73,7 @@ func (s *Server) taskDeliveredImageAttachmentIDs(ctx context.Context, t *task.Ta
 		if attempt == nil {
 			continue
 		}
-		for _, prefix := range []string{"task-visual-delivery:", "task-delivery:"} {
+		for _, prefix := range []string{"task-delivery:"} {
 			m, err := s.projectStudioRepo.GetMessageByID(ctx, delegationMessageID(prefix+attempt.ID))
 			if err != nil || m == nil || m.RoomID != detail.SourceRoomID || m.AuthorType != "agent" || !matchesTaskSourceMessage(m.ReplyToID, detail.SourceMessageID) {
 				continue
@@ -234,7 +239,7 @@ func formatDevNullProposalForInbox(d *task.TaskDetailResponse, hasImages bool) s
 		rawPlan, _ := json.Marshal(plan)
 		out := strings.TrimSpace(prose) + "\n\n```cuan-approval\n" + string(rawPlan) + "\n```"
 		if d.ID != "" && !strings.Contains(out, "/tasks/"+d.ID) {
-			out += fmt.Sprintf("\n\n[Lihat rincian](/tasks/%s)", d.ID)
+			out += fmt.Sprintf("\n\n[Lihat rincian](%s)", taskWebPath(d.ProjectID, d.ID))
 		}
 		return strings.TrimSpace(out)
 	}
@@ -273,7 +278,7 @@ func formatDevNullProposalForInbox(d *task.TaskDetailResponse, hasImages bool) s
 	sb.Write(rawPlan)
 	sb.WriteString("\n```")
 	if d.ID != "" {
-		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian](/tasks/%s)", d.ID))
+		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian](%s)", taskWebPath(d.ProjectID, d.ID)))
 	}
 	return strings.TrimSpace(sb.String())
 }
@@ -297,40 +302,50 @@ func isInvestigationTask(d *task.TaskDetailResponse) bool {
 	if d.ExecutionCategory == task.ExecutionCategoryReadOnly || task.ScopePublicationPolicy(&d.Task).ReadOnlyRepository {
 		return true
 	}
-	lowerTitle := strings.ToLower(d.Title)
+	lowerTitle := strings.ToLower(strings.TrimSpace(d.Title))
 	return strings.Contains(lowerTitle, "analisis mandiri") ||
 		strings.Contains(lowerTitle, "sesi analisis") ||
 		strings.Contains(lowerTitle, "investigasi") ||
 		strings.Contains(lowerTitle, "audit") ||
 		strings.Contains(lowerTitle, "pemeriksaan") ||
-		strings.Contains(lowerTitle, "diagnostic")
+		strings.Contains(lowerTitle, "diagnostic") ||
+		strings.Contains(lowerTitle, "evaluasi") ||
+		strings.Contains(lowerTitle, "penelusuran") ||
+		strings.Contains(lowerTitle, "code review") ||
+		strings.Contains(lowerTitle, "ui review") ||
+		strings.HasPrefix(lowerTitle, "review:") ||
+		strings.HasPrefix(lowerTitle, "review ") ||
+		strings.HasPrefix(lowerTitle, "cek:") ||
+		strings.HasPrefix(lowerTitle, "cek ")
 }
 
 func hasActionableFindingsOrGaps(d *task.TaskDetailResponse) bool {
 	if d == nil {
 		return false
 	}
-	combined := strings.ToLower(d.Summary + "\n" + d.CompleteNote)
+	combined := strings.ToLower(strings.TrimSpace(d.Summary + "\n" + d.CompleteNote))
 	if combined == "" {
 		return false
 	}
-	// Check negative indicators first: if it explicitly states no issues/no gaps found, or all clear
+	// Strip explicit negative-only clauses before scanning positive indicators so a
+	// partial negative ("Di modul A tidak ada celah, namun di modul B ditemukan celah")
+	// does not suppress real findings, while a purely clean report ("tidak ada celah")
+	// does not trigger a false positive on the substring "celah".
 	negativeIndicators := []string{
 		"tidak ditemukan celah", "tidak ada celah",
-		"tidak ditemukan kendala", "tidak ada kendala",
-		"tidak ditemukan masalah", "tidak ada masalah",
+		"tidak ditemukan temuan", "tidak ada temuan",
+		"tidak ditemukan kendala", "tidak ada kendala", "tanpa kendala",
+		"tidak ditemukan masalah", "tidak ada masalah", "tanpa masalah",
 		"tidak ada perbaikan yang diperlukan", "tidak perlu perbaikan",
 		"semua berfungsi normal", "seluruh fungsi normal",
 		"berjalan dengan baik tanpa kendala", "berjalan normal tanpa kendala",
 		"no issues found", "no gaps found", "no defects found",
 	}
+	cleaned := combined
 	for _, neg := range negativeIndicators {
-		if strings.Contains(combined, neg) {
-			return false
-		}
+		cleaned = strings.ReplaceAll(cleaned, neg, " ")
 	}
 
-	// Check positive indicators:
 	positiveIndicators := []string{
 		"celah", "temuan", "rekomendasi perbaikan", "daftar perbaikan",
 		"perbaikan konkret", "langkah perbaikan", "langkah lanjutan",
@@ -340,7 +355,7 @@ func hasActionableFindingsOrGaps(d *task.TaskDetailResponse) bool {
 		"usulan perbaikan", "perlu diperbaiki", "harus diperbaiki",
 	}
 	for _, pos := range positiveIndicators {
-		if strings.Contains(combined, pos) {
+		if strings.Contains(cleaned, pos) {
 			return true
 		}
 	}
@@ -405,6 +420,10 @@ func derivePostInvestigationPlanTitle(rawTitle string) string {
 		"audit -",
 		"pemeriksaan:",
 		"pemeriksaan -",
+		"evaluasi:",
+		"evaluasi -",
+		"penelusuran:",
+		"penelusuran -",
 	}
 	for _, p := range prefixes {
 		if strings.HasPrefix(lower, p) {
@@ -436,12 +455,17 @@ func generatePostInvestigationApprovalPlan(d *task.TaskDetailResponse) inboxAppr
 		projectID = "default"
 	}
 
+	execCat := task.ExecutionCategoryCode
+	if d.ExecutionCategory == task.ExecutionCategoryOps {
+		execCat = task.ExecutionCategoryOps
+	}
+
 	return inboxApprovalPlan{
 		Title:             planTitle,
 		Description:       desc,
 		ProjectID:         projectID,
 		ProjectName:       projectName,
-		ExecutionCategory: task.ExecutionCategoryCode,
+		ExecutionCategory: execCat,
 		RequiredStages:    []string{"implement", "verify"},
 	}
 }
@@ -451,7 +475,6 @@ func formatPostInvestigationProposalForInbox(d *task.TaskDetailResponse) string 
 		return ""
 	}
 	summary := strings.TrimSpace(d.Summary)
-	completeNote := strings.TrimSpace(d.CompleteNote)
 	title := strings.TrimSpace(d.Title)
 
 	var sb strings.Builder
@@ -467,9 +490,16 @@ func formatPostInvestigationProposalForInbox(d *task.TaskDetailResponse) string 
 		sb.WriteString("\n\n")
 	}
 
-	if completeNote != "" && completeNote != summary {
-		sb.WriteString("### Bukti Verifikasi\n")
-		sb.WriteString(completeNote)
+	if deliverablesBlock := formatTaskCompletionDeliverables(task.TaskDeliverables(d), sb.String()); deliverablesBlock != "" {
+		if summary == "" && !strings.Contains(sb.String(), "### Ringkasan Hasil") {
+			sb.WriteString("### Ringkasan Hasil\n")
+		}
+		sb.WriteString(deliverablesBlock)
+		sb.WriteString("\n\n")
+	}
+
+	if details := formatChatTechnicalDetails(d, true); details != "" {
+		sb.WriteString(details)
 		sb.WriteString("\n\n")
 	}
 
@@ -482,9 +512,237 @@ func formatPostInvestigationProposalForInbox(d *task.TaskDetailResponse) string 
 	sb.WriteString("\n```")
 
 	if d.ID != "" {
-		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian pekerjaan](/tasks/%s)", d.ID))
+		sb.WriteString(fmt.Sprintf("\n\n[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, d.ID)))
 	}
 	return strings.TrimSpace(sb.String())
+}
+
+// chatTechnicalDetailsPayload is the structured contract for the collapsible
+// technical details block in a task completion chat bubble. The web renderer
+// formats every field, so commit ids, checks and file lists never have to be
+// re-parsed from prose inside the bubble.
+type chatTechnicalDetailsPayload struct {
+	Commit string   `json:"commit,omitempty"`
+	Checks []string `json:"checks,omitempty"`
+	Files  []string `json:"files,omitempty"`
+	Note   string   `json:"note,omitempty"`
+}
+
+// Bounds for the chat-bubble technical details: the completion message
+// shows a concise verdict (commit, a few checks/files, short note). Raw
+// test logs and large diffstats stay in the task details view instead of
+// being dumped into chat. The web parser applies matching caps so legacy
+// oversized payloads already stored in chat cannot re-expand either.
+const (
+	maxChatDetailChecks = 5
+	maxChatDetailFiles  = 8
+	maxChatDetailLine   = 200 // runes per check/file line
+	maxChatDetailNote   = 600 // runes for the verification note
+)
+
+func truncateChatDetailRunes(value string, max int) string {
+	runes := []rune(value)
+	if len(runes) <= max {
+		return value
+	}
+	return string(runes[:max-1]) + "…"
+}
+
+func chatDetailLines(raw string, limit int) []string {
+	raw = strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	if raw == "" {
+		return nil
+	}
+	lines := make([]string, 0, limit+1)
+	omitted := 0
+	for _, line := range strings.Split(raw, "\n") {
+		if line = strings.TrimSpace(line); line == "" {
+			continue
+		}
+		if len(lines) >= limit {
+			omitted++
+			continue
+		}
+		lines = append(lines, truncateChatDetailRunes(line, maxChatDetailLine))
+	}
+	if omitted > 0 {
+		lines = append(lines, fmt.Sprintf("… (+%d more in task details)", omitted))
+	}
+	return lines
+}
+
+// formatChatTechnicalDetails builds the collapsed technical details fence for
+// completion messages from the task's structured evidence fields.
+func formatChatTechnicalDetails(d *task.TaskDetailResponse, includeNote bool) string {
+	if d == nil {
+		return ""
+	}
+	checks := chatDetailLines(d.TestSummary, maxChatDetailChecks)
+	for i, line := range checks {
+		checks[i] = normalizeChatDetailCheckLine(line)
+	}
+	payload := chatTechnicalDetailsPayload{
+		Commit: strings.TrimSpace(d.CommitSHA),
+		Checks: checks,
+		Files:  chatDetailLines(d.DiffSummary, maxChatDetailFiles),
+	}
+	if note := strings.TrimSpace(d.CompleteNote); includeNote && note != "" && note != strings.TrimSpace(d.Summary) {
+		payload.Note = truncateChatDetailRunes(note, maxChatDetailNote)
+	}
+	if payload.Commit == "" && len(payload.Checks) == 0 && len(payload.Files) == 0 && payload.Note == "" {
+		return ""
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return "```cuan-details\n" + string(raw) + "\n```"
+}
+
+// formatTaskCompletionDeliverables formats user-requested concrete outputs
+// (e.g. published URLs, created links/IDs, key answers) into a clean bulleted
+// list for the closing chat bubble, omitting items already present in visible text.
+func formatTaskCompletionDeliverables(deliverables []string, existingVisibleText string) string {
+	if len(deliverables) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(deliverables))
+	seen := make(map[string]bool, len(deliverables))
+	for _, raw := range deliverables {
+		item := strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+		if item == "" {
+			continue
+		}
+		core := trimDeliverableBulletPrefix(item)
+		if core == "" || seen[core] {
+			continue
+		}
+		seen[core] = true
+		if deliverableAlreadyVisible(core, existingVisibleText) {
+			continue
+		}
+		if hasExplicitListPrefix(item) {
+			lines = append(lines, item)
+		} else {
+			lines = append(lines, "- "+core)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func trimDeliverableBulletPrefix(item string) string {
+	trimmed := strings.TrimSpace(item)
+	for _, prefix := range []string{"- ", "* ", "• "} {
+		if strings.HasPrefix(trimmed, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+		}
+	}
+	return trimmed
+}
+
+func hasExplicitListPrefix(item string) bool {
+	trimmed := strings.TrimSpace(item)
+	if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
+		return true
+	}
+	i := 0
+	for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+		i++
+	}
+	return i > 0 && i+1 < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') && trimmed[i+1] == ' '
+}
+
+func normalizeChatDetailCheckLine(line string) string {
+	switch strings.TrimSpace(line) {
+	case "No supported project verifier was available; agent report evidence retained.":
+		return "Tidak ada suite test otomatis pada proyek ini; hasil diverifikasi melalui pemeriksaan langsung."
+	case "Lane 'ops' executed operational/read-only task without modifying git deployment branch.":
+		return "Tugas operasional dijalankan tanpa mengubah branch deploy."
+	default:
+		return line
+	}
+}
+
+func deliverableAlreadyVisible(core, existingVisibleText string) bool {
+	if strings.TrimSpace(existingVisibleText) == "" {
+		return false
+	}
+	if strings.Contains(existingVisibleText, core) {
+		return true
+	}
+	urls := extractDeliverableURLs(core)
+	shas := extractDeliverableCommitSHAs(core)
+	if len(urls) == 0 && len(shas) == 0 {
+		return false
+	}
+	for _, u := range urls {
+		if !strings.Contains(existingVisibleText, u) {
+			return false
+		}
+	}
+	lowerExisting := strings.ToLower(existingVisibleText)
+	for _, sha := range shas {
+		if !strings.Contains(lowerExisting, sha) {
+			return false
+		}
+	}
+	if len(shas) > 0 {
+		for _, label := range extractDeliverableNonSHALabels(core) {
+			if !strings.Contains(lowerExisting, strings.ToLower(label)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func extractDeliverableNonSHALabels(text string) []string {
+	var labels []string
+	for _, field := range strings.Fields(text) {
+		cleaned := strings.Trim(field, `"'()[]<>.,;:`)
+		if cleaned == "" || strings.HasPrefix(cleaned, "https://") || strings.HasPrefix(cleaned, "http://") {
+			continue
+		}
+		if len(extractDeliverableCommitSHAs(cleaned)) > 0 {
+			continue
+		}
+		labels = append(labels, cleaned)
+	}
+	return labels
+}
+
+func extractDeliverableCommitSHAs(text string) []string {
+	var shas []string
+	for _, field := range strings.Fields(text) {
+		cleaned := strings.ToLower(strings.Trim(field, `"'()[]<>.,;:`))
+		if len(cleaned) != 40 {
+			continue
+		}
+		isHex := true
+		for i := 0; i < len(cleaned); i++ {
+			c := cleaned[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				isHex = false
+				break
+			}
+		}
+		if isHex {
+			shas = append(shas, cleaned)
+		}
+	}
+	return shas
+}
+
+func extractDeliverableURLs(text string) []string {
+	fields := strings.Fields(text)
+	var urls []string
+	for _, field := range fields {
+		cleaned := strings.Trim(field, `"'()[]<>.,;:`)
+		if strings.HasPrefix(cleaned, "https://") || strings.HasPrefix(cleaned, "http://") {
+			urls = append(urls, cleaned)
+		}
+	}
+	return urls
 }
 
 func formatTaskCompletionForInbox(d *task.TaskDetailResponse, hasImages bool) string {
@@ -502,7 +760,7 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 	if parseInboxApprovalPlan(summary) != nil {
 		out := summary
 		if d.ID != "" && !strings.Contains(out, "/tasks/"+d.ID) {
-			out += fmt.Sprintf("\n\n[Lihat rincian](/tasks/%s)", d.ID)
+			out += fmt.Sprintf("\n\n[Lihat rincian](%s)", taskWebPath(d.ProjectID, d.ID))
 		}
 		return strings.TrimSpace(out)
 	}
@@ -532,13 +790,18 @@ func formatTaskCompletionForInboxWithOptions(d *task.TaskDetailResponse, hasImag
 		sb.WriteString(summary)
 		sb.WriteString("\n\n")
 	}
-	completeNote := strings.TrimSpace(d.CompleteNote)
-	if completeNote != "" && completeNote != summary {
-		sb.WriteString("### Bukti Verifikasi\n")
-		sb.WriteString(completeNote)
+	if deliverablesBlock := formatTaskCompletionDeliverables(task.TaskDeliverables(d), sb.String()); deliverablesBlock != "" {
+		if summary == "" {
+			sb.WriteString("### Ringkasan Hasil\n")
+		}
+		sb.WriteString(deliverablesBlock)
 		sb.WriteString("\n\n")
 	}
-	sb.WriteString(fmt.Sprintf("[Lihat rincian pekerjaan](/tasks/%s)", d.ID))
+	if details := formatChatTechnicalDetails(d, true); details != "" {
+		sb.WriteString(details)
+		sb.WriteString("\n\n")
+	}
+	sb.WriteString(fmt.Sprintf("[Lihat rincian pekerjaan](%s)", taskWebPath(d.ProjectID, d.ID)))
 	return strings.TrimSpace(sb.String())
 }
 
@@ -651,6 +914,13 @@ func isTaskCompletionChatMessage(content, taskID string) bool {
 	if isHeldPublicationChatMessage(content) {
 		return false
 	}
+	// A marker has to be completion language. An approval card or reply draft
+	// that merely references the task (previously matched via "cuan-approval")
+	// is still actionable work in progress, not evidence that a completion
+	// bubble already exists: treating it as one suppressed the real completion
+	// message for the rest of the room history window (production msg_36036dc9
+	// finished with no completion bubble because a stale card from an earlier
+	// revise cycle sat in the last ten messages).
 	for _, marker := range []string{
 		"Hasil pekerjaan memenuhi kriteria",
 		"Pekerjaan ditandai selesai",
@@ -661,7 +931,6 @@ func isTaskCompletionChatMessage(content, taskID string) bool {
 		"telah selesai, diverifikasi",
 		"sudah aktif berjalan di produksi",
 		"sudah diterima",
-		"cuan-approval",
 		"Draf balasan untuk pengunjung",
 		"Customer reply draft",
 	} {

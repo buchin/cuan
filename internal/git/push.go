@@ -25,9 +25,42 @@ func repositoryEnvironment(token string) []string {
 }
 
 // PushBoundBranch pushes exactly one managed branch, with no force or arbitrary refspec.
+// PushBoundBranch publishes only the task's bound branch through the stored GitHub connection.
 func (c *Client) PushBoundBranch(ctx context.Context, path, repoURL, branch, token string) (string, error) {
 	if !regexp.MustCompile(`^cuan/task-[a-f0-9]{64}$`).MatchString(branch) {
 		return "", errors.New("Only the bound task branch can be pushed")
+	}
+	return c.pushExactBranch(ctx, path, repoURL, branch, token)
+}
+
+// PushInitialDefaultBranch pushes an initial local commit on defaultBranch when
+// the remote repository has no commits on that branch yet.
+func (c *Client) PushInitialDefaultBranch(ctx context.Context, path, repoURL, branch, token string) (string, error) {
+	owner, repo, err := ParseGitHubURL(repoURL)
+	if err != nil {
+		return "", err
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" || strings.HasPrefix(branch, "-") {
+		branch = "main"
+	}
+	if err := exec.CommandContext(ctx, c.gitBinary, "check-ref-format", "--branch", branch).Run(); err != nil {
+		return "", errors.New("The destination branch is invalid")
+	}
+	lsCmd := exec.CommandContext(ctx, c.gitBinary, "-C", path, "ls-remote", "--heads", "--", c.repoURL(owner, repo), "refs/heads/"+branch)
+	lsCmd.Env = repositoryEnvironment(token)
+	remoteOut, lsErr := lsCmd.CombinedOutput()
+	if lsErr != nil {
+		return "", classifyPushFailure(ctx, remoteOut)
+	}
+	if strings.TrimSpace(string(remoteOut)) != "" {
+		fields := strings.Fields(string(remoteOut))
+		if len(fields) > 0 && IsCommitHash(fields[0]) {
+			if headOut, headErr := exec.CommandContext(ctx, c.gitBinary, "-C", path, "rev-parse", "refs/heads/"+branch).Output(); headErr == nil && strings.TrimSpace(string(headOut)) == fields[0] {
+				return fields[0], nil
+			}
+		}
+		return "", ErrDefaultBranchProtected
 	}
 	return c.pushExactBranch(ctx, path, repoURL, branch, token)
 }
@@ -47,22 +80,42 @@ func (c *Client) PushProjectBranch(ctx context.Context, path, repoURL, branch, d
 }
 
 func (c *Client) pushCheckedBranch(ctx context.Context, path, repoURL, branch, defaultBranch, token string, allowDefault bool) (string, error) {
+	if err := c.checkPushTarget(ctx, path, repoURL, branch, defaultBranch, allowDefault); err != nil {
+		return "", err
+	}
+	return c.pushExactBranch(ctx, path, repoURL, branch, token)
+}
+
+// PushProjectTerminalHead publishes the exact terminal commit to an authorized
+// destination. A terminal's local worktree branch can differ from that target.
+func (c *Client) PushProjectTerminalHead(ctx context.Context, path, repoURL, branch, defaultBranch, commit, token string, allowDefault bool) error {
+	if err := c.checkPushTarget(ctx, path, repoURL, branch, defaultBranch, allowDefault); err != nil {
+		return err
+	}
+	head, err := exec.CommandContext(ctx, c.gitBinary, "-C", path, "rev-parse", "--verify", "HEAD").Output()
+	if err != nil || strings.TrimSpace(string(head)) != commit {
+		return errors.New("The project terminal HEAD changed. Inspect the current commit before pushing")
+	}
+	return c.PushCommitToBranch(ctx, path, repoURL, branch, commit, token)
+}
+
+func (c *Client) checkPushTarget(ctx context.Context, path, repoURL, branch, defaultBranch string, allowDefault bool) error {
 	if branch == "" || (!allowDefault && (branch == defaultBranch || branch == "main" || branch == "master")) {
-		return "", ErrDefaultBranchProtected
+		return ErrDefaultBranchProtected
 	}
 	if err := exec.CommandContext(ctx, c.gitBinary, "check-ref-format", "--branch", branch).Run(); err != nil {
-		return "", errors.New("The bound task branch is invalid")
+		return errors.New("The destination branch is invalid")
 	}
 	origin, err := exec.CommandContext(ctx, c.gitBinary, "-C", path, "remote", "get-url", "origin").Output()
 	if err != nil {
-		return "", errors.New("The execution repository identity is unavailable")
+		return errors.New("The execution repository identity is unavailable")
 	}
 	wantOwner, wantRepo, wantErr := ParseGitHubURL(repoURL)
 	owner, repo, err := ParseGitHubURL(strings.TrimSpace(string(origin)))
 	if err != nil || wantErr != nil || !strings.EqualFold(owner, wantOwner) || !strings.EqualFold(repo, wantRepo) {
-		return "", errors.New("The execution repository differs from the saved task repository. Local work is preserved")
+		return errors.New("The execution repository differs from the saved task repository. Local work is preserved")
 	}
-	return c.pushExactBranch(ctx, path, repoURL, branch, token)
+	return nil
 }
 
 func (c *Client) pushExactBranch(ctx context.Context, path, repoURL, branch, token string) (string, error) {
@@ -107,6 +160,11 @@ func (c *Client) PushCommitToBranch(ctx context.Context, path, repoURL, branch, 
 // secrets. Stable categories let the coordinator choose a concrete recovery.
 var ErrRemoteBranchDiverged = errors.New("GitHub push was not confirmed: remote branch has diverged; compare existing commits and preserve both histories; do not force push. Local commits are preserved")
 
+// ErrWorkflowScopeRequired is a terminal authorization outcome, not a transient
+// push failure: GitHub OAuth App tokens can never update .github/workflows
+// files without the workflow scope, so retrying the same push cannot succeed.
+var ErrWorkflowScopeRequired = errors.New("GitHub rejected the push: the saved connection lacks the `workflow` scope required to add or update .github/workflows files; reconnect GitHub with workflow access, or keep workflow files out of this task. Local commits are preserved")
+
 func classifyPushFailure(ctx context.Context, output []byte) error {
 	text := strings.ToLower(string(output))
 	reason := "unknown remote outcome; inspect the remote branch before retrying"
@@ -115,6 +173,8 @@ func classifyPushFailure(ctx context.Context, output []byte) error {
 		reason = "request interrupted; inspect the remote branch before retrying"
 	case strings.Contains(text, "non-fast-forward"), strings.Contains(text, "fetch first"):
 		return ErrRemoteBranchDiverged
+	case strings.Contains(text, "without `workflow` scope"), strings.Contains(text, "workflow scope"):
+		return ErrWorkflowScopeRequired
 	case strings.Contains(text, "protected branch"), strings.Contains(text, "repository rule"), strings.Contains(text, "gh013"), strings.Contains(text, "gh006"):
 		reason = "repository policy rejected the update; inspect the registered repository rules"
 	case strings.Contains(text, "authentication failed"), strings.Contains(text, "permission to"), strings.Contains(text, "could not read username"), strings.Contains(text, "repository not found"), strings.Contains(text, "returned error: 403"), strings.Contains(text, "returned error: 401"):

@@ -36,7 +36,11 @@ func TestInspectionVisionUsesOriginalScopeInsteadOfGenericTransport(t *testing.T
 		{"visual task without screenshot keyword", "Fix the task card UI layout", nil, true, true},
 		{"original visual scope", "Verify actual mobile screenshots", nil, true, true},
 		{"original visual criterion", "Improve task detail", []task.DoDItem{{Text: "Inspect screenshots at 390px and desktop"}}, true, true},
-		{"ordinary explicit visual revision", "Improve task detail", nil, false, true},
+		// Generic screenshot guidance in a revision is verification-stage
+		// boilerplate, not an execution input: an implementing text brain
+		// produces the code (and runs verify-ui.sh), the inspection stage
+		// judges the pixels. See taskExecutionRequiresVision.
+		{"ordinary explicit visual revision", "Improve task detail", nil, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			d := &task.TaskDetailResponse{Task: task.Task{Title: "Work", Instructions: tc.scope, DoDChecklist: tc.criteria}}

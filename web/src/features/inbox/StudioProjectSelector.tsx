@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { FolderGit2, ChevronDown, Check, Plus, ExternalLink, GitBranch } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { type Project } from '../../api/types'
+import { isSelectableProject } from '../../lib/system-project'
 
 export function StudioProjectSelector({
   projects,
@@ -23,7 +24,7 @@ export function StudioProjectSelector({
 
   // Normalize project list: filter out any archived, neutral default placeholder, or invalid projects
   const validProjects = projects.filter(
-    (p) => !p.is_archived && p.id !== 'default' && p.name?.toLowerCase() !== 'default'
+    isSelectableProject
   )
 
   // Close when clicking outside or pressing Escape
@@ -46,14 +47,13 @@ export function StudioProjectSelector({
   }, [isOpen])
 
   // Derive trigger pill label
+  const hasSelection = selectedProjectIds.length > 0
   let pillLabel = t('Select project')
   if (selectedProjectIds.length === 1) {
     const p = validProjects.find((item) => item.id === selectedProjectIds[0])
     pillLabel = p ? p.name : selectedProjectIds[0]
   } else if (selectedProjectIds.length > 1) {
     pillLabel = `${selectedProjectIds.length} ${t('Projects')}`
-  } else if (validProjects.length > 0) {
-    pillLabel = validProjects[0].name
   }
 
   return (
@@ -66,9 +66,14 @@ export function StudioProjectSelector({
         aria-haspopup="listbox"
         aria-expanded={isOpen}
         aria-label={t('Select Project')}
-        className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border/80 bg-muted/40 px-3 py-1.5 text-xs font-medium text-foreground transition-all hover:bg-muted/80 hover:border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+        className={`inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border/80 bg-muted/40 px-3 py-1.5 text-xs font-medium transition-all hover:bg-muted/80 hover:border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${
+          hasSelection ? 'text-foreground' : 'text-muted-foreground'
+        }`}
       >
-        <FolderGit2 className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+        <FolderGit2
+          className={`h-3.5 w-3.5 ${hasSelection ? 'text-primary' : 'text-muted-foreground'}`}
+          aria-hidden="true"
+        />
         <span className="truncate max-w-[130px] sm:max-w-[180px]">{pillLabel}</span>
         <ChevronDown
           className={`h-3 w-3 text-muted-foreground transition-transform duration-150 ${

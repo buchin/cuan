@@ -10,12 +10,26 @@ import (
 const InspectionPublicationPreparationError = "verification snapshot could not be published; existing files were preserved"
 const InspectionPredecessorPreparationError = "The saved inspection is no longer current. Existing results and work were preserved."
 const InspectionScopePreparationError = "The live result inspection scope could not be validated."
+const InspectionSnapshotPreparationError = "The inspection snapshot could not be prepared. Existing results and work were preserved."
+
+// Launches written before ancestry became an admission check stored the runner's
+// raw repository error as the stop reason. It names the same impossible
+// source/target pair, so recovery may revalidate it instead of leaving the task
+// with an unreadable, permanent stop. internal/git owns the message; a test in
+// internal/server keeps this legacy copy identical to that sentinel.
+const InspectionLegacySnapshotPreparationError = "verification target does not contain the task source commit"
 
 // Only known failures before attempt reservation may use this single repair.
 // Eligibility alone is not authorization: the original intent must parse now,
 // source/owner/scope must still validate, and no attempt may exist for its request.
 func IsInspectionPreparationFailure(parent *TaskLaunch) bool {
-	return parent != nil && parent.State == "stopped" && (parent.SafeError == InspectionPublicationPreparationError || parent.SafeError == InspectionScopePreparationError || parent.SafeError == InspectionPredecessorPreparationError)
+	return parent != nil && IsInspectionPreparationStop(parent.State, parent.SafeError)
+}
+
+// IsInspectionPreparationStop is the same contract for projections that only
+// retain the persisted state and safe reason.
+func IsInspectionPreparationStop(state, safeError string) bool {
+	return state == "stopped" && (safeError == InspectionPublicationPreparationError || safeError == InspectionScopePreparationError || safeError == InspectionPredecessorPreparationError || safeError == InspectionSnapshotPreparationError || safeError == InspectionLegacySnapshotPreparationError)
 }
 
 // A failed preparation has no execution to retry. Preserve that durable intent

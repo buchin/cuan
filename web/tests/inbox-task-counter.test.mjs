@@ -8,11 +8,13 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
 const subPanelPath = path.join(__dirname, '../src/features/inbox/InboxSubPanel.tsx')
+const conversationStatusPath = path.join(__dirname, '../src/features/inbox/conversation-status.ts')
 const chatApiPath = path.join(__dirname, '../src/api/chat.ts')
 const inboxApiPath = path.join(__dirname, '../src/api/inbox.ts')
 const inboxViewPath = path.join(__dirname, '../src/features/inbox/InboxView.tsx')
 
 const subPanelSource = fs.readFileSync(subPanelPath, 'utf8')
+const conversationStatusSource = fs.readFileSync(conversationStatusPath, 'utf8')
 const chatApiSource = fs.readFileSync(chatApiPath, 'utf8')
 const inboxApiSource = fs.readFileSync(inboxApiPath, 'utf8')
 const inboxViewSource = fs.readFileSync(inboxViewPath, 'utf8')
@@ -93,8 +95,9 @@ test('2. S59-T6: InboxSubPanel eliminates noisy badge stack; Things 3 dynamic in
     'InboxSubPanel integrates task progress and workflow indicator in single left indicator'
   )
   assert.ok(
-    subPanelSource.includes('taskProgressModel(progress)'),
-    'InboxSubPanel computes task progress model'
+    subPanelSource.includes('resolveConversationStatus(contact)') &&
+      conversationStatusSource.includes('taskProgressModel(progress)'),
+    'InboxSubPanel computes task progress model via resolveConversationStatus'
   )
 })
 

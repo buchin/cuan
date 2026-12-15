@@ -26,8 +26,8 @@ func TestAgentArgsAcceptedByInstalledOpenCodeCLI(t *testing.T) {
 			t.Fatalf("opencode would reject %q and exit: %v", arg, args)
 		}
 	}
-	if strings.Join(args, " ") != workDir {
-		t.Fatalf("expected a single positional workspace argument, got %v", args)
+	if strings.Join(args, " ") != "--standalone "+workDir {
+		t.Fatalf("expected --standalone plus a single positional workspace argument, got %v", args)
 	}
 
 	// The CLI must parse these arguments without falling back to its usage text.

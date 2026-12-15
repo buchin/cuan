@@ -31,7 +31,11 @@ export const accept = '.png,.jpg,.jpeg,.gif,.pdf,.txt,.md,.csv'
 export const docAccept = '.pdf,.txt,.md,.csv'
 
 export function isImageAttachment(a: { name: string; type?: string }): boolean {
-  return /\.(png|jpe?g|gif|webp)$/i.test(a.name) || Boolean(a.type?.startsWith('image/'))
+  // One definition of "image" everywhere: the preview modal treats every
+  // isImageFile (raster and SVG alike) as a gallery item, so the gallery
+  // must classify attachments with the same predicate or an SVG with an
+  // empty MIME type would fall out of the gallery as a document.
+  return isImageFile(a.name, a.type)
 }
 
 export function useAttachments(storageKey: string, options?: { disableImages?: boolean }) {
@@ -559,7 +563,7 @@ export function AttachmentGalleryCell({
         onClick()
       }}
       className={cn(
-        'group/cell relative flex h-full w-full min-h-0 min-w-0 items-center justify-center overflow-hidden bg-muted/40 text-left cursor-pointer transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
+        'relative flex h-full w-full min-h-0 min-w-0 items-center justify-center overflow-hidden bg-muted/40 text-left cursor-pointer transition-opacity hover:opacity-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset',
         className,
       )}
       aria-label={`${t('Preview')} ${a.name}`}
@@ -568,7 +572,7 @@ export function AttachmentGalleryCell({
         <img
           src={url}
           alt={a.name}
-          className="h-full w-full object-cover transition-transform duration-200 group-hover/cell:scale-105"
+          className="h-full w-full object-cover"
         />
       ) : loading && !failed ? (
         <LoaderCircle className="h-5 w-5 animate-spin text-muted-foreground/60" />
@@ -589,9 +593,11 @@ export function AttachmentGallery({
   attachments: Attachment[]
   internal?: boolean
 }) {
-  const [previewAttachment, setPreviewAttachment] = useState<Attachment | null>(null)
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null)
 
   const images = attachments.filter(isImageAttachment)
+  const previewAttachment =
+    previewIndex != null ? (images[previewIndex] ?? null) : null
   const docs = attachments.filter((a) => !isImageAttachment(a))
   const isMultiImage = attachments.filter(isImageAttachment).length > 1
 
@@ -635,40 +641,9 @@ export function AttachmentGallery({
   }
 
   const count = images.length
-  let gridLayoutClass = 'grid gap-1.5 h-[220px] sm:h-[240px] w-full max-w-[320px] rounded-xl overflow-hidden bg-muted/20 border border-border/30'
-
-  if (count === 2) {
-    gridLayoutClass = 'grid grid-cols-2 gap-1.5 h-[160px] sm:h-[180px] w-full max-w-[320px] rounded-xl overflow-hidden bg-muted/20 border border-border/30'
-  } else if (count === 3) {
-    gridLayoutClass = 'grid grid-cols-2 grid-rows-2 gap-1.5 h-[220px] sm:h-[240px] w-full max-w-[320px] rounded-xl overflow-hidden bg-muted/20 border border-border/30'
-  } else if (count === 4) {
-    gridLayoutClass = 'grid grid-cols-2 grid-rows-2 gap-1.5 h-[220px] sm:h-[240px] w-full max-w-[320px] rounded-xl overflow-hidden bg-muted/20 border border-border/30'
-  } else if (count === 5) {
-    gridLayoutClass = 'grid grid-cols-6 grid-rows-2 gap-1.5 h-[220px] sm:h-[240px] w-full max-w-[320px] rounded-xl overflow-hidden bg-muted/20 border border-border/30'
-  } else {
-    gridLayoutClass = 'grid grid-cols-3 gap-1.5 auto-rows-[100px] w-full max-w-[320px] rounded-xl overflow-hidden bg-muted/20 border border-border/30'
-  }
-
-  const getItemClass = (index: number) => {
-    if (count === 2) {
-      return 'col-span-1 row-span-1 h-full'
-    }
-    if (count === 3) {
-      if (index === 0) return 'col-span-1 row-span-2 h-full'
-      return 'col-span-1 row-span-1 h-full'
-    }
-    if (count === 4) {
-      return 'col-span-1 row-span-1 h-full'
-    }
-    if (count === 5) {
-      if (index < 2) return 'col-span-3 row-span-1 h-full'
-      return 'col-span-2 row-span-1 h-full'
-    }
-    return 'col-span-1 h-full'
-  }
 
   return (
-    <div className="w-full max-w-[320px]">
+    <div className="w-full">
       <div className="relative">
         {internal && (
           <InternalVisibility className="absolute left-1.5 top-1.5 z-10 rounded-full bg-background/80" />
@@ -676,14 +651,14 @@ export function AttachmentGallery({
         <div
           data-testid="attachment-gallery"
           data-image-count={count}
-          className={gridLayoutClass}
+          className="grid w-full grid-cols-2 gap-1.5"
         >
           {images.map((img, idx) => (
             <AttachmentGalleryCell
               key={img.id || idx}
               attachment={img}
-              className={getItemClass(idx)}
-              onClick={() => setPreviewAttachment(img)}
+              className="aspect-[4/3] rounded-lg"
+              onClick={() => setPreviewIndex(idx)}
             />
           ))}
         </div>
@@ -695,13 +670,16 @@ export function AttachmentGallery({
           ))}
         </div>
       )}
-      {previewAttachment && (
+      {previewAttachment && previewIndex != null && (
         <Suspense fallback={null}>
           <FilePreviewModal
             internal={internal}
             open={Boolean(previewAttachment)}
             attachment={previewAttachment}
-            onClose={() => setPreviewAttachment(null)}
+            galleryItems={images}
+            galleryIndex={previewIndex}
+            onGalleryNavigate={setPreviewIndex}
+            onClose={() => setPreviewIndex(null)}
             onDownload={() => download(previewAttachment)}
           />
         </Suspense>

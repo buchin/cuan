@@ -52,3 +52,21 @@ func TestSavedLaunchRequiresPersistedOwnerAuthorization(t *testing.T) {
 		})
 	}
 }
+
+// An empty message id is not a message. Treating two empty values as a match let
+// a synthesized origin look like a real source message and sent recovery paths
+// to look up "" instead of recognizing that the task has no Inbox lineage.
+func TestMatchMessageIDRequiresBothSides(t *testing.T) {
+	if matchMessageID("", "") {
+		t.Fatal("two empty ids must not match")
+	}
+	if matchMessageID("", "msg_abc") || matchMessageID("msg_abc", "") {
+		t.Fatal("an empty id must not match a real message")
+	}
+	if !matchMessageID("msg_abc", "abc") || !matchMessageID("abc", "msg_abc") {
+		t.Fatal("the historical msg_ prefix must still match")
+	}
+	if matchMessageID("abc", "abd") {
+		t.Fatal("different ids must not match")
+	}
+}

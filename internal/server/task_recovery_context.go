@@ -4,9 +4,38 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/buchin/cuan/internal/task"
 )
+
+// recoveryRevisionText joins a fixed recovery instruction with the saved
+// checkpoint, bounded to what the launch store accepts.
+//
+// The instruction is short and must survive intact; the checkpoint grows with
+// every report, verification output and acceptance item. Composing them without
+// a bound made the platform reject its own continuation: production logged
+// "revision_too_large ... revision_runes=8463 limit=6000" and 10332 against the
+// same limit, the automatic resume failed, and an already-approved task fell
+// through to a fresh owner approval card. The owner had to approve the same
+// scope again because a diagnostic string was too long.
+func recoveryRevisionText(instruction, contextText string) string {
+	limit := task.MaxTaskFeedbackRunes
+	room := limit - utf8.RuneCountInString(instruction)
+	if room <= 0 {
+		return truncateProjectText(instruction, limit)
+	}
+	contextRunes := []rune(contextText)
+	if len(contextRunes) <= room {
+		return instruction + contextText
+	}
+	const note = "\n[checkpoint truncated to fit the execution revision limit; inspect the saved workspace and reports for the rest]\n"
+	keep := room - utf8.RuneCountInString(note)
+	if keep < 0 {
+		return instruction
+	}
+	return instruction + string(contextRunes[:keep]) + note
+}
 
 // taskRecoveryContext carries reported evidence, never additional authorization.
 // It deliberately excludes terminal output and provider reasoning.

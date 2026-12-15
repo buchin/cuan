@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"github.com/buchin/cuan/internal/browserruntime"
 	"github.com/buchin/cuan/internal/task"
 	"os"
 	"os/exec"
@@ -13,36 +14,13 @@ import (
 // Browser binaries are platform tooling outside task repositories and private
 // AI account profiles. Setup performs the real browser rendering readiness check.
 func browserRuntimeEnvironment(env map[string]string, requiresVision bool) string {
-	cli, err := exec.LookPath("cuan-browser")
-	if err != nil {
+	browserEnv := browserruntime.InstalledEnvironment()
+	if len(browserEnv) == 0 {
 		return ""
 	}
-	resolved, err := filepath.EvalSymlinks(cli)
-	if err != nil || filepath.Base(resolved) != "cli.js" {
-		return ""
+	for key, value := range browserEnv {
+		env[key] = value
 	}
-	module := filepath.Dir(resolved)
-	raw, err := os.ReadFile(filepath.Join(module, "package.json"))
-	if err != nil {
-		return ""
-	}
-	var pkg struct {
-		Name string `json:"name"`
-	}
-	if json.Unmarshal(raw, &pkg) != nil || pkg.Name != "playwright-core" {
-		return ""
-	}
-	cache := os.Getenv("XDG_CACHE_HOME")
-	if cache == "" {
-		var err error
-		cache, err = os.UserCacheDir()
-		if err != nil {
-			return ""
-		}
-	}
-	env["PLAYWRIGHT_BROWSERS_PATH"] = filepath.Join(cache, "ms-playwright")
-	env["CUAN_BROWSER_CLI"] = cli
-	env["CUAN_BROWSER_MODULE"] = module
 	if !requiresVision {
 		return ""
 	}
@@ -114,20 +92,30 @@ func quickVerifyBrowserRuntime(expectedVersion string) bool {
 }
 
 func (r *Runner) browserRuntimeEvidence(ctx context.Context) *task.VerificationRuntime {
-	r.browserMu.Lock()
+	// Heartbeat must never queue behind browser work. The probe and the package
+	// integrity check both hold this lock, and a busy runner then reports the
+	// last verified receipt (or nothing for one cycle) instead of stalling.
+	if !r.browserMu.TryLock() {
+		if snapshot := r.browserSnapshot.Load(); snapshot != nil && snapshot.Fresh(time.Now()) {
+			copy := *snapshot
+			return &copy
+		}
+		return nil
+	}
 	defer r.browserMu.Unlock()
 	now := time.Now()
+	r.storeBrowserSnapshotLocked()
 
 	// If verified evidence exists and was confirmed recently by full probe,
 	// fast-path: verify package integrity without re-launching Chromium.
 	if r.browserEvidence != nil && !r.browserLastFullProbe.IsZero() && now.Sub(r.browserLastFullProbe) < browserFullProbeInterval {
 		if quickVerifyBrowserRuntime(r.browserEvidence.Version) {
 			r.browserEvidence.CheckedAt = now.UTC()
-			copy := *r.browserEvidence
-			return &copy
+			return r.browserEvidenceCopyLocked()
 		}
 		// Browser uninstalled or corrupted; invalidate cache
 		r.browserEvidence = nil
+		r.browserSnapshot.Store(nil)
 	}
 
 	if !r.browserProbing && !now.Before(r.browserNextProbe) {
@@ -141,14 +129,32 @@ func (r *Runner) browserRuntimeEvidence(ctx context.Context) *task.VerificationR
 				r.browserLastFullProbe = time.Now()
 			}
 			r.browserProbing = false
+			r.storeBrowserSnapshotLocked()
 			r.browserMu.Unlock()
 		}()
 	}
 	if !r.browserEvidence.Fresh(now) {
 		return nil
 	}
+	return r.browserEvidenceCopyLocked()
+}
+
+// browserEvidenceCopyLocked publishes an immutable copy for heartbeats that
+// cannot take the lock and returns a separate copy to this caller, so neither
+// path can mutate the cache.
+func (r *Runner) browserEvidenceCopyLocked() *task.VerificationRuntime {
+	r.storeBrowserSnapshotLocked()
 	copy := *r.browserEvidence
 	return &copy
+}
+
+func (r *Runner) storeBrowserSnapshotLocked() {
+	if r.browserEvidence == nil {
+		r.browserSnapshot.Store(nil)
+		return
+	}
+	copy := *r.browserEvidence
+	r.browserSnapshot.Store(&copy)
 }
 func (s *RunnerService) BrowserRuntime(ctx context.Context, runnerID string) *task.VerificationRuntime {
 	info, err := s.store.GetRunner(ctx, runnerID)

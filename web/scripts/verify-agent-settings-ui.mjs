@@ -55,8 +55,29 @@ const compiledCss = await fs.readFile(path.join(distAssets, mainCss), 'utf8')
 // read as "CommandCode", not the raw provider id.
 const accounts = [
   {
+    id: 'acct_codex', label: 'Codex ChatGPT', provider: 'codex', legacy: false,
+    credentials_present: true, state: 'verified', model_id: '', auth_mode: 'subscription',
+  },
+  {
     id: 'acct_agy', label: 'Primary Google', provider: 'agy', legacy: false,
     credentials_present: true, state: 'verified', model_id: 'gemini-3.8-flash-medium',
+  },
+  {
+    id: 'acct_tim5', label: '@tim5', provider: 'agy', legacy: false,
+    credentials_present: true, state: 'quota_limited',
+    message: 'Provider usage limit reached on the default route. Resets in 71h37m22s.',
+    quota_retry_at: '2026-12-12T00:13:50Z',
+    agent_id: 'agent_tim5', connection_id: 'conn_profile_tim5',
+  },
+  {
+    // The production pin5 shape: agy account bound to the @cuan facade whose
+    // saved credential stopped working. The AI brains page must offer an
+    // inline Reconnect for it (it previously offered only Check connection,
+    // which can never repair a dead credential).
+    id: 'acct_pin5', label: '@pin5', provider: 'agy', legacy: false,
+    credentials_present: true, state: 'unavailable',
+    message: 'Could not verify the Antigravity provider connection. Credentials are saved. Verify again.',
+    agent_id: 'agent_cuan', connection_id: 'conn_profile_pin5',
   },
   {
     id: 'acct_cc', label: 'CC Brain', provider: 'commandcode', legacy: false,
@@ -80,8 +101,12 @@ const policyCalls = []
 
 const agents = [
   { id: 'agent_cuan', name: '@cuan', provider: 'agy', harness: 'agy', status: 'active' },
+  { id: 'agent_tim5', name: '@tim5', provider: 'agy', harness: 'agy', status: 'archived', enabled: false },
   { id: 'agent_livecc', name: 'CommandCode Agent', provider: 'commandcode', harness: 'commandcode', connection_id: 'conn_livecc', status: 'active', model_id: 'deepseek/deepseek-v4.1-flash' },
 ]
+const terminalLaunches = []
+const replyChecks = []
+const reconnectCalls = []
 
 const server = await createServer({
   root: webRoot,
@@ -107,17 +132,78 @@ const server = await createServer({
           if (url === '/api/v1/auth/status') return json({ setup_required: false })
           if (url === '/api/v1/auth/me') return json({ user: { id: 'owner_admin', email: 'owner@example.com', role: 'owner' } })
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/models')) {
+            if (url.endsWith('/acct_codex/models')) {
+              return json({ models: [
+                { id: 'gpt-6.3-astra', name: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', supported_reasoning_efforts: ['high', 'xhigh'], default_reasoning_effort: 'high' },
+                { id: 'gpt-6.1-terra', name: 'gpt-6.1-terra', display_name: 'GPT-6.1 Terra', supported_reasoning_efforts: ['low', 'medium'], default_reasoning_effort: 'medium' },
+              ] })
+            }
             return json({ models: [
               { id: 'deepseek/deepseek-v4.1-flash', name: 'deepseek/deepseek-v4.1-flash', display_name: 'DeepSeek V4.1 Flash' },
               { id: 'google/gemini-4-neon', name: 'google/gemini-4-neon', display_name: 'Gemini 4 Neon' },
             ] })
           }
+          if (url === '/api/v1/provider-accounts/acct_codex' && req.method === 'PATCH') {
+            let raw = ''
+            for await (const chunk of req) raw += chunk
+            const account = accounts.find(({ id }) => id === 'acct_codex')
+            const settings = JSON.parse(raw)
+            account.model_id = settings.model_id
+            account.reasoning_effort = settings.reasoning_effort
+            return json({ account })
+          }
+          if (url === '/api/v1/provider-accounts/acct_codex/reply-check' && req.method === 'POST') {
+            let raw = ''
+            for await (const chunk of req) raw += chunk
+            replyChecks.push(JSON.parse(raw))
+            return json({ room_id: 'codex-check-room' }, 202)
+          }
+          if (url === '/api/v1/provider-accounts/acct_pin5/auth-init' && req.method === 'POST') {
+            reconnectCalls.push({ kind: 'init' })
+            return json({
+              account_id: 'acct_pin5', session_id: 'sess-settings-pin5',
+              auth_url: 'https://accounts.google.com/o/oauth2/v2/auth?fixture=settings-reconnect',
+              authenticated: false, verified: false,
+            })
+          }
+          if (url === '/api/v1/provider-accounts/acct_pin5/auth-code' && req.method === 'POST') {
+            const body = await new Promise((resolve) => {
+              let raw = ''
+              req.on('data', (chunk) => { raw += chunk })
+              req.on('end', () => resolve(raw ? JSON.parse(raw) : {}))
+            })
+            reconnectCalls.push({ kind: 'code', body })
+            if (body.code === 'fixture-eligibility-code') {
+              return json({
+                error: 'This Google account is not eligible for Antigravity. Your saved sign-in is valid — Google is refusing this account, not the sign-in. Verify the account with Google, or sign in with a different personal Google account. Credentials are saved.',
+              }, 409)
+            }
+            const found = accounts.find((a) => a.id === 'acct_pin5')
+            found.state = 'verified'
+            found.message = 'Provider connection verified'
+            return json({ account: found })
+          }
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/usage')) {
+            const id = url.split('/')[4]
+            if (id === 'acct_tim5') {
+              return json({
+                available: true,
+                checked_at: new Date().toISOString(),
+                models: [{ model: 'gemini-4-hydrogen-sonar', remaining_percent: 100 }],
+              })
+            }
             return json({ available: true, checked_at: new Date().toISOString(), models: [{ model: 'gemini-3.8-flash-medium', remaining_percent: 82 }] })
           }
           if (url.startsWith('/api/v1/provider-accounts') && url.endsWith('/verify')) {
             const id = url.split('/')[4]
             const found = accounts.find((a) => a.id === id) || accounts[0]
+            if (id === 'acct_tim5') {
+              // A real Antigravity probe returns 429 while its per-model meter
+              // still reads 100%. Verification must not fabricate recovery.
+              found.state = 'quota_limited'
+              found.message = 'Provider usage limit reached on the default route. Resets in 71h37m22s.'
+              found.quota_retry_at = '2026-12-12T00:13:50Z'
+            }
             return json({ account: found })
           }
           if (url.match(/\/provider-accounts\/[^/]+\/(failover|model-fallback)$/)) {
@@ -150,6 +236,29 @@ const server = await createServer({
           if (url.startsWith('/api/v1/provider-accounts')) return json({ accounts: accounts.map((a) => ({ ...a, ...(policyState.get(a.id) ? { allow_failover: policyState.get(a.id).failover, allow_model_fallback: policyState.get(a.id).modelFallback } : {}) })) })
           if (url.startsWith('/api/v1/ai/providers')) return json({ status: 'success', providers: [] })
           if (url.startsWith('/api/v1/agents')) return json({ status: 'success', agents, count: agents.length })
+          if (url.startsWith('/api/v1/projects')) {
+            return json({ status: 'success', projects: [{ id: 'proj_cuan', name: 'cuan', is_archived: false }] })
+          }
+          if (url.startsWith('/api/v1/tasks') && req.method === 'GET') {
+            return json({ tasks: [], total: 0 })
+          }
+          if (url === '/api/v1/tasks' && req.method === 'POST') {
+            const body = await new Promise((resolve) => {
+              let raw = ''
+              req.on('data', (chunk) => { raw += chunk })
+              req.on('end', () => resolve(raw ? JSON.parse(raw) : {}))
+            })
+            return json({ id: 'task_tim5_term', title: body.title, status: 'backlog', assignee_id: body.assignee_id }, 201)
+          }
+          if (url.match(/^\/api\/v1\/tasks\/[^/]+\/run-agent$/) && req.method === 'POST') {
+            const body = await new Promise((resolve) => {
+              let raw = ''
+              req.on('data', (chunk) => { raw += chunk })
+              req.on('end', () => resolve(raw ? JSON.parse(raw) : {}))
+            })
+            terminalLaunches.push(body)
+            return json({ status: 'running', attempt: { id: 'att_tim5_live', status: 'running' } })
+          }
           if (url === '/' || url.startsWith('/?')) {
             res.setHeader('Content-Type', 'text/html')
             res.end(
@@ -193,6 +302,30 @@ try {
     return { context, page }
   }
 
+  async function checkCodexModelPicker(page, width) {
+    await page.getByText('Codex ChatGPT', { exact: true }).click()
+    const picker = page.locator('dialog[open] #brain-model')
+    const replyCheck = page.locator('dialog[open]').getByRole('button', { name: /Uji balasan|Test reply/i })
+    await replyCheck.waitFor()
+    check(`Codex has a reply check action at ${width}px`, await replyCheck.isVisible())
+    await picker.locator('option[value="gpt-6.1-terra"]').waitFor({ state: 'attached' })
+    const options = await picker.locator('option').allTextContents()
+    check(`Codex picker renders the account catalog at ${width}px`,
+      options.includes('GPT-6.3 Astra') && options.includes('GPT-6.1 Terra') && !options.includes('DeepSeek V4.1 Flash'),
+      options.join(', '))
+    await picker.selectOption('gpt-6.1-terra')
+    check(`Codex model from the account catalog is selectable at ${width}px`, await picker.inputValue() === 'gpt-6.1-terra')
+    const effort = page.locator('dialog[open] #brain-reasoning-effort')
+    await effort.selectOption('low')
+    check(`Codex effort uses only the selected model's options at ${width}px`,
+      (await effort.locator('option').evaluateAll(options => options.map(option => option.value))).join(',') === ',low,medium')
+    await picker.selectOption('gpt-6.3-astra')
+    check(`Changing models clears the previous reasoning effort at ${width}px`, await effort.inputValue() === '')
+    await picker.selectOption('gpt-6.1-terra')
+    await effort.selectOption('low')
+    await page.screenshot({ path: path.join(outputDir, `codex-model-picker-${width}.png`), fullPage: false })
+  }
+
   // Desktop 1440
   const { context: dctx, page } = await render(1440, 900, false)
   const consoleErrors = []
@@ -210,6 +343,21 @@ try {
 
   await page.screenshot({ path: path.join(outputDir, 'agent-settings-1440.png'), fullPage: false })
   console.log('Saved agent-settings-1440.png')
+  await checkCodexModelPicker(page, 1440)
+  const savedModelResponse = page.waitForResponse(response =>
+    response.url().endsWith('/provider-accounts/acct_codex') && response.request().method() === 'PATCH')
+  await page.locator('dialog[open]').getByRole('button', { name: /Simpan perubahan|Save changes/i }).click()
+  const codexSave = await savedModelResponse
+  const savedCodex = (await codexSave.json()).account
+  check('Codex saves the model and effort on its account', savedCodex.model_id === 'gpt-6.1-terra' && savedCodex.reasoning_effort === 'low')
+  await page.getByText(/Perubahan tersimpan|Changes saved/i).waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('dialog[open]').waitFor({ state: 'detached' })
+  await page.getByText('Codex ChatGPT', { exact: true }).click()
+  await page.locator('#brain-reasoning-effort option[value="low"]').waitFor({ state: 'attached' })
+  check('Codex restores saved effort on reopening the connection', await page.locator('#brain-reasoning-effort').inputValue() === 'low')
+  await page.keyboard.press('Escape')
+  await page.locator('dialog[open]').waitFor({ state: 'detached' })
 
   // Open the CommandCode brain drawer by clicking the row title.
   await page.getByText('CC Brain', { exact: true }).first().click()
@@ -345,12 +493,130 @@ try {
 
   await page.screenshot({ path: path.join(outputDir, 'agent-settings-byok-drawer-1440.png'), fullPage: false })
   console.log('Saved agent-settings-byok-drawer-1440.png')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+
+  // The provider can report 100% model quota while still refusing inference
+  // with an account-level 429. The drawer must show both, with the refusal
+  // stated plainly instead of leaving only a 100% meter that reads available.
+  await page.getByText('@tim5', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const quotaDrawerText = await page.locator('body').innerText()
+  check('Quota-limited agy brain still shows its provider-reported 100%',
+    quotaDrawerText.includes('100% tersisa') || quotaDrawerText.includes('100% remaining'))
+  check('A quota-limited brain explains the refusal beside the meters',
+    quotaDrawerText.includes('Penyedia sedang menolak permintaan untuk akun ini.') &&
+    quotaDrawerText.includes('bukan ketersediaan saat ini'))
+  await page.screenshot({ path: path.join(outputDir, 'agent-usage-quota-limited-1440.png'), fullPage: false })
+  console.log('Saved agent-usage-quota-limited-1440.png')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+
+  // Reconnect for a broken agy brain, on this page's own drawer: the button
+  // appears beside Check connection, opens the Google sign-in URL, and the
+  // authorization code is pasted inline (opening the tab alone completes
+  // nothing — the CLI waits on the server for the code). This runs before
+  // the terminal-launch step below because that step navigates away.
+  await page.evaluate(() => {
+    window.__openedUrls = []
+    window.open = (...args) => { window.__openedUrls.push(String(args[0] || '')); return null }
+  })
+  // Stale-tab recovery: while this tab sits open on its load-time snapshot,
+  // the account gets verified elsewhere (unlock + server probe). Opening the
+  // drawer must refresh silently and drop the stale "needs checking" state
+  // and Reconnect offer instead of presenting yesterday's failure as current.
+  const pin5Fixture = accounts.find((a) => a.id === 'acct_pin5')
+  pin5Fixture.state = 'verified'
+  pin5Fixture.message = 'Provider connection verified'
+  await page.getByText('@pin5', { exact: true }).first().click()
+  await page.waitForFunction(
+    () => ![...document.querySelectorAll('button')].some((b) => (b.getAttribute('aria-label') || '').includes('@pin5') && (b.getAttribute('aria-label') || '').includes('Sambungkan')),
+    null, { timeout: 10000 })
+  check('Stale tab refreshes to verified on drawer open (Reconnect offer gone)', true)
+  check('Stale tab shows Connected status after silent refresh',
+    (await page.locator('dialog[open]').innerText()).includes('Terhubung'))
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-stale-refresh-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-stale-refresh-1440.png')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  // Restore the broken shape (with the stale failed-attempt message owners
+  // actually saw) for the reconnect flow below.
+  pin5Fixture.state = 'unavailable'
+  pin5Fixture.message = 'Last sign-in attempt failed: authorization failed; restart login'
+  await page.getByText('@pin5', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const staleMessageText = await page.locator('dialog[open]').innerText()
+  check('Stale failed-attempt message renders as calm guidance, not raw error',
+    staleMessageText.includes('Percobaan masuk terakhir gagal') &&
+    !staleMessageText.includes('authorization failed; restart login'), staleMessageText.slice(0, 400))
+  // The fixture runs in Indonesian: t('Reconnect') renders "Sambungkan Ulang".
+  const reconnectButton = page.getByRole('button', { name: 'Sambungkan Ulang @pin5' })
+  check('Broken agy brain offers Reconnect in its settings drawer', await reconnectButton.isVisible())
+  await reconnectButton.click()
+  const reconnectInput = page.locator('#brain-reconnect-code')
+  await reconnectInput.waitFor({ state: 'visible', timeout: 10000 })
+  check('Reconnect opens the inline authorization code form', true)
+  const openedUrls = await page.evaluate(() => window.__openedUrls || [])
+  check('Google sign-in URL opened from the settings drawer',
+    openedUrls.some((u) => u.includes('accounts.google.com')), JSON.stringify(openedUrls))
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-reconnect-code-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-reconnect-code-1440.png')
+  // A mid-sign-in page refresh must not orphan the live server session: the
+  // code form comes back for the same session without a second auth-init.
+  await page.reload()
+  await page.getByText('@pin5', { exact: true }).first().waitFor({ timeout: 10000 })
+  await page.getByText('@pin5', { exact: true }).first().click()
+  await page.waitForTimeout(700)
+  const restoredInput = page.locator('#brain-reconnect-code')
+  await restoredInput.waitFor({ state: 'visible', timeout: 10000 })
+  check('Reconnect code form survives a page refresh', true)
+  check('Refresh restore does not start a second sign-in session',
+    reconnectCalls.filter((c) => c.kind === 'init').length === 1, JSON.stringify(reconnectCalls))
+  // An eligibility refusal must read as guidance, never as a raw provider
+  // dump: the drawer translates the canonical server message into one plain
+  // sentence and keeps the form (and session) alive for another attempt.
+  await restoredInput.fill('fixture-eligibility-code')
+  await page.locator('dialog[open]').getByRole('button', { name: 'Sambungkan Ulang', exact: true }).click()
+  await page.locator('dialog[open]').getByRole('alert').waitFor({ state: 'visible', timeout: 10000 })
+  const eligibilityAlert = await page.locator('dialog[open]').getByRole('alert').innerText()
+  check('Eligibility refusal shows plain-language guidance in the drawer',
+    eligibilityAlert.includes('Akun Google ini belum bisa dipakai untuk Antigravity'), eligibilityAlert)
+  check('Eligibility refusal hides raw provider wording and restart directives',
+    !eligibilityAlert.includes('accounts.google.com') &&
+    !eligibilityAlert.includes('authorization failed') &&
+    !eligibilityAlert.includes('restart login'), eligibilityAlert)
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-reconnect-eligibility-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-reconnect-eligibility-1440.png')
+  await restoredInput.fill('fixture-settings-code')
+  await page.locator('dialog[open]').getByRole('button', { name: 'Sambungkan Ulang', exact: true }).click()
+  await page.getByText('@pin5 reconnected.', { exact: true }).waitFor({ timeout: 10000 })
+  check('Settings reconnect completes with a notice', true)
+  const codeCall = reconnectCalls.find((c) => c.kind === 'code' && c.body.code === 'fixture-settings-code')
+  check('Settings reconnect submitted the session code to the API',
+    reconnectCalls.filter((c) => c.kind === 'init').length === 1 &&
+    !!codeCall && codeCall.body.session_id === 'sess-settings-pin5' && codeCall.body.code === 'fixture-settings-code',
+    JSON.stringify(reconnectCalls))
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-reconnect-done-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-reconnect-done-1440.png')
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  await page.getByRole('button', { name: /Uji coba terminal: @tim5/i }).click()
+  await page.waitForFunction(() => window.location.pathname.includes('/sessions/att_tim5_live'), null, { timeout: 5000 }).catch(() => {})
+  check('Terminal launch for archived-persona agy brain uses active agent_cuan',
+    terminalLaunches.some((l) => l.agent_id === 'agent_cuan' && l.account_id === 'acct_tim5'),
+    JSON.stringify(terminalLaunches))
+  check('Terminal launch produces no red alert banner',
+    (await page.locator('[role="alert"]').count()) === 0)
   await dctx.close()
 
   // Mobile 390
   const { context: mctx, page: mpage } = await render(390, 844, true)
   await mpage.screenshot({ path: path.join(outputDir, 'agent-settings-390.png'), fullPage: false })
   console.log('Saved agent-settings-390.png')
+  await checkCodexModelPicker(mpage, 390)
+  await mpage.locator('dialog[open]').getByRole('button', { name: /Uji balasan|Test reply/i }).click()
+  await mpage.waitForURL('**/inbox/codex-check-room')
+  check('Reply check queues exactly once and opens Inbox', replyChecks.length === 1 && !!replyChecks[0].request_id)
   await mctx.close()
 
   const failed = results.filter((r) => !r.ok)

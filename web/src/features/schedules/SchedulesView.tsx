@@ -53,7 +53,13 @@ export const fieldControlClass =
   'h-11 min-h-11 w-full rounded-xl border border-border/60 bg-background/80 px-3.5 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-ring transition-colors'
 
 export function SchedulesView({ embedded = false }: SchedulesViewProps) {
-  const { t } = useLanguage()
+  const { language, t } = useLanguage()
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const relativeTime = new Intl.RelativeTimeFormat(language, { style: 'short' })
   const [searchParams, setSearchParams] = useSearchParams()
   const [tasks, setTasks] = useState<ScheduledTask[]>([])
   const [projects, setProjects] = useState<ProjectOption[]>([])
@@ -419,6 +425,22 @@ export function SchedulesView({ embedded = false }: SchedulesViewProps) {
             {tasks.map((task) => {
               const isExpanded = expandedId === task.id
               const isTriggering = triggeringId === task.id
+              const status = !task.enabled ? 'neutral' : isTriggering || task.last_status === 'running'
+                ? 'running' : task.last_status === 'failed' ? 'error' : task.last_status === 'success' ? 'healthy' : 'idle'
+              const statusLabel = {
+                neutral: t('Paused'),
+                running: t('Running...'),
+                error: t('Gagal'),
+                healthy: t('Berhasil'),
+                idle: t('Active'),
+              }[status]
+              const remaining = Math.max(0, Date.parse(task.next_run_at ?? '') - now)
+              const minutes = Math.ceil(remaining / 60_000)
+              const countdown = task.enabled && Number.isFinite(minutes) && minutes > 0
+                ? minutes >= 1440 ? relativeTime.format(Math.floor(minutes / 1440), 'day')
+                  : minutes >= 60 ? relativeTime.format(Math.floor(minutes / 60), 'hour')
+                    : relativeTime.format(minutes, 'minute')
+                : null
               const projectName = task.project_id
                 ? projects.find((p) => p.id === task.project_id)?.name || null
                 : null
@@ -452,15 +474,8 @@ export function SchedulesView({ embedded = false }: SchedulesViewProps) {
                     <div className="min-w-0 flex-1 flex items-start gap-2.5">
                       <div className="pt-0.5 shrink-0">
                         <StatusDot
-                          status={
-                            isTriggering
-                              ? 'running'
-                              : task.enabled
-                                ? 'healthy'
-                                : 'neutral'
-                          }
-                          pulse={isTriggering}
-                          title={task.enabled ? t('Active') : t('Paused')}
+                          status={status}
+                          label={statusLabel}
                         />
                       </div>
                       <div className="min-w-0 flex-1">
@@ -485,17 +500,11 @@ export function SchedulesView({ embedded = false }: SchedulesViewProps) {
                               </span>
                             </>
                           )}
-                          {task.next_run_at && task.enabled && (
+                          {countdown && (
                             <>
-                              <span className="text-muted-foreground/40">·</span>
-                              <span className="text-muted-foreground/80">
-                                {t('Next run:')}{' '}
-                                <span className="font-mono">
-                                  {new Date(task.next_run_at).toLocaleTimeString([], {
-                                    hour: '2-digit',
-                                    minute: '2-digit',
-                                  })}
-                                </span>
+                              <span className="inline-flex items-center gap-1.5 text-muted-foreground/80 tabular-nums">
+                                <span className="text-muted-foreground/40" aria-hidden="true">·</span>
+                                {t('Next run:')} {countdown}
                               </span>
                             </>
                           )}

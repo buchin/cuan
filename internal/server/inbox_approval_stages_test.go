@@ -20,9 +20,9 @@ func TestApprovalInstructionDescribesStageDeclaration(t *testing.T) {
 	if !strings.Contains(inboxApprovalInstruction, "empty array") {
 		t.Fatal("prompt does not explain the empty declaration for read-only work")
 	}
-	// The prompt must not encourage publishing just because a project deploys.
-	if !strings.Contains(inboxApprovalInstruction, "Never add") {
-		t.Fatal("prompt lacks the guidance against defaulting to publish")
+	// The prompt must treat push/deploy restrictions as opt-out, never default false.
+	if !strings.Contains(inboxApprovalInstruction, "Only set allow_push=false or allow_deploy=false when the user explicitly asks") {
+		t.Fatal("prompt lacks opt-out guidance for publication restrictions")
 	}
 }
 

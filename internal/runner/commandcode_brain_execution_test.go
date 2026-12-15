@@ -65,7 +65,10 @@ func TestExecuteBrainTaskRunsCommandCodeHarness(t *testing.T) {
 	}
 	args := strings.Fields(strings.TrimSpace(string(recorded)))
 	joined := " " + strings.Join(args, " ") + " "
-	for _, required := range []string{" -p ", " --yolo ", " --output-format text ", " --no-session "} {
+	// "json" is CommandCode's NDJSON event stream. "text" prints one blob when
+	// the run ends, so a long attempt showed nothing in the task terminal until
+	// it finished; the stream is what lets the terminal stay live.
+	for _, required := range []string{" -p ", " --yolo ", " --max-turns 1000 ", " --output-format json ", " --no-session "} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("commandcode brain lost required flag %q: %v", required, args)
 		}
@@ -86,6 +89,12 @@ func TestExecuteBrainTaskRunsCommandCodeHarness(t *testing.T) {
 func TestExecuteBrainTaskFailsClosedWhenCommandCodeHarnessMissing(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", t.TempDir())
+
+	previous := detectHarnessBinary
+	detectHarnessBinary = func(harness string) agent.HarnessBinaryStatus {
+		return agent.HarnessBinaryStatus{Name: harness, Installed: false, Source: "missing"}
+	}
+	t.Cleanup(func() { detectHarnessBinary = previous })
 
 	brain := &agent.ProviderAccount{
 		ID:       "acct_commandcode",

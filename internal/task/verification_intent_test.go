@@ -123,3 +123,110 @@ func TestProjectChecksPassedRejectsUntrustedEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectVerificationUnavailableRequiresRunnerEvidence(t *testing.T) {
+	id := "attempt"
+	succeeded := &TaskAttempt{ID: id, TaskID: "task", RunnerID: "runner", Status: AttemptStatusSucceeded}
+	failed := &TaskAttempt{ID: id, TaskID: "task", RunnerID: "runner", Status: AttemptStatusFailed}
+	for _, c := range []struct {
+		name    string
+		attempt *TaskAttempt
+		author  string
+		summary string
+		want    bool
+		passed  bool
+		settled bool
+	}{
+		{"supported verifier unavailable", succeeded, "runner", NoSupportedProjectVerifierSummary, true, false, true},
+		{"legacy verifier unavailable", succeeded, "runner", NoProjectVerifierSummary, true, false, true},
+		{"checks passed is not unavailable", succeeded, "runner", "Project verification: test.sh --fast (exit 0)", false, true, true},
+		{"failed attempt is not settled", failed, "runner", NoSupportedProjectVerifierSummary, false, false, false},
+		{"agent prose cannot manufacture it", succeeded, "agent", NoSupportedProjectVerifierSummary, false, false, false},
+		{"missing runner identity", succeeded, "", NoSupportedProjectVerifierSummary, false, false, false},
+		{"partial text is not the contract", succeeded, "runner", "No supported project verifier was available", false, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			raw, _ := json.Marshal(RunnerVerificationRecord{Summary: c.summary})
+			d := &TaskDetailResponse{Task: Task{ID: "task"}, LatestAttempt: c.attempt, Activities: []*TaskActivity{{TaskID: "task", AttemptID: &id, ActivityType: ActivityTypeRunnerVerification, Author: c.author, Message: string(raw)}}}
+			if got := ProjectVerificationUnavailable(d); got != c.want {
+				t.Fatalf("unavailable=%v, want %v", got, c.want)
+			}
+			if got := ProjectChecksPassed(d); got != c.passed {
+				t.Fatalf("passed=%v, want %v", got, c.passed)
+			}
+			if got := ProjectChecksSettled(d); got != c.settled {
+				t.Fatalf("settled=%v, want %v", got, c.settled)
+			}
+			if got := VerificationSourceSettled(d); got != c.settled {
+				t.Fatalf("source settled=%v, want %v", got, c.settled)
+			}
+			if c.want && VerificationSourceChecksPassed(d) {
+				t.Fatal("unavailable evidence was admitted as a tested source")
+			}
+		})
+	}
+}
+
+// A typed marker only counts when it heads the revision. Execution prose that
+// quotes marker text (owner-continuation basis wraps, recovery context,
+// agent reports) must parse as no intent, or the launch is permanently
+// poisoned: every recovery gate that consults the parsers refuses the task
+// forever (production: a progress-stalled execution whose basis-wrapped
+// revision quoted the verification marker parked blocked with no recovery).
+// Anchored malformed intents stay errors so genuine typed launches keep
+// their strict contract.
+func TestAnchoredIntentParsingIgnoresQuotedMarkers(t *testing.T) {
+	item := &Task{ID: "task", ProjectID: "project", SourceRoomID: "room", Instructions: "approved scope"}
+	quoted := map[string]string{
+		"verification marker in basis prose": VerificationIntentMarker + `{}`,
+		"verification phrase in prose":       "Cuan verification-only intent",
+		"live inspection marker in prose":    LiveInspectionMarker + `{}`,
+		"live inspection phrase in prose":    "Cuan live-result inspection",
+		"native release marker in prose":     NativeReleaseIntentMarker + `{}`,
+		"native release phrase in prose":     "Cuan native-release intent",
+	}
+	for name, leak := range quoted {
+		t.Run(name, func(t *testing.T) {
+			revision := "Owner continuation basis:\n" + readOnlyIntentScope + leak + "\nContinue the implementation."
+			launch := &TaskLaunch{TaskID: item.ID, ProjectID: item.ProjectID, Revision: revision}
+			if proof, err := VerificationIntentForLaunch(item, launch); proof != nil || err != nil {
+				t.Fatalf("verification intent=%+v err=%v, want inert", proof, err)
+			}
+			if proof, err := LiveInspectionForLaunch(item, launch); proof != nil || err != nil {
+				t.Fatalf("live inspection=%+v err=%v, want inert", proof, err)
+			}
+			if proof, err := NativeReleaseIntentForLaunch(item, launch); proof != nil || err != nil {
+				t.Fatalf("native release=%+v err=%v, want inert", proof, err)
+			}
+			if ReadOnlyLaunchRevision(revision) {
+				t.Fatal("quoted marker reclassified a writable launch as read-only")
+			}
+		})
+	}
+	for name, marker := range map[string]string{
+		"verification":   VerificationIntentMarker,
+		"live inspection": LiveInspectionMarker,
+		"native release":  NativeReleaseIntentMarker,
+	} {
+		t.Run("anchored malformed "+name, func(t *testing.T) {
+			launch := &TaskLaunch{TaskID: item.ID, ProjectID: item.ProjectID, Revision: readOnlyIntentScope + marker + `{}`}
+			var err error
+			switch name {
+			case "verification":
+				_, err = VerificationIntentForLaunch(item, launch)
+			case "live inspection":
+				_, err = LiveInspectionForLaunch(item, launch)
+			default:
+				_, err = NativeReleaseIntentForLaunch(item, launch)
+			}
+			if err == nil {
+				t.Fatal("anchored malformed intent must stay an error")
+			}
+		})
+	}
+	// Anchored duplicate markers stay errors in every parser.
+	dup := &TaskLaunch{TaskID: item.ID, ProjectID: item.ProjectID, Revision: VerificationIntentMarker + `{}` + "\n" + VerificationIntentMarker + `{}`}
+	if _, err := VerificationIntentForLaunch(item, dup); err == nil {
+		t.Fatal("anchored duplicate verification marker must stay an error")
+	}
+}

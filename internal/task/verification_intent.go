@@ -11,6 +11,40 @@ import (
 
 const VerificationIntentMarker = "Cuan verification-only intent v1: "
 
+// readOnlyIntentScope is the exact system envelope prefix typed launches carry
+// before their intent marker. It must stay byte-identical with the server's
+// readOnlyLaunchScope construction.
+const readOnlyIntentScope = "Scope: read-only repository. Do not push. Do not deploy.\n"
+
+// AnchoredIntentOffset returns the offset of marker when it heads a launch
+// revision: at the very start, or immediately after the read-only scope
+// banner every typed construction puts before it. A marker quoted later in
+// execution prose (basis continuations, recovery context, agent reports) is
+// content, not intent: recognizing it there made an ordinary execution launch
+// permanently unparseable, so every recovery path that consulted the intent
+// parsers refused the task forever (production: a progress-stalled execution
+// whose basis-wrapped revision quoted the marker text).
+func AnchoredIntentOffset(revision, marker string) int {
+	if strings.HasPrefix(revision, marker) {
+		return 0
+	}
+	if strings.HasPrefix(revision, readOnlyIntentScope+marker) {
+		return len(readOnlyIntentScope)
+	}
+	return -1
+}
+
+// HasAnchoredIntent reports whether marker heads the revision.
+func HasAnchoredIntent(revision, marker string) bool {
+	return AnchoredIntentOffset(revision, marker) >= 0
+}
+
+// anchoredIntentPhrase reports whether a (possibly malformed) intent phrase
+// heads the revision at a position where a genuine intent would stand.
+func anchoredIntentPhrase(revision, phrase string) bool {
+	return strings.HasPrefix(revision, phrase) || strings.HasPrefix(revision, readOnlyIntentScope+phrase)
+}
+
 // VerificationIntent permits one immutable-source evidence run, not another
 // implementation cycle or publication permission. It lives in its exact launch.
 type VerificationIntent struct {
@@ -20,6 +54,7 @@ type VerificationIntent struct {
 	RepositoryBaseline     string `json:"repository_baseline,omitempty"`
 	RecoveryAttemptID      string `json:"recovery_attempt_id,omitempty"`
 	RecoveryCause          string `json:"recovery_cause,omitempty"`
+	ScopeAuditFingerprint  string `json:"scope_audit_fingerprint,omitempty"`
 	RuntimeFingerprint     string `json:"runtime_fingerprint,omitempty"`
 	SourceAttemptID        string `json:"source_attempt_id"`
 	SourceCommit           string `json:"source_commit"`
@@ -63,9 +98,9 @@ func VerificationIntentForLaunch(t *Task, j *TaskLaunch) (*VerificationIntent, e
 	if j == nil {
 		return nil, nil
 	}
-	at := strings.Index(j.Revision, VerificationIntentMarker)
+	at := AnchoredIntentOffset(j.Revision, VerificationIntentMarker)
 	if at < 0 {
-		if strings.Contains(j.Revision, "Cuan verification-only intent") {
+		if anchoredIntentPhrase(j.Revision, "Cuan verification-only intent") {
 			return nil, ErrInvalidTaskInput
 		}
 		return nil, nil
@@ -80,16 +115,23 @@ func VerificationIntentForLaunch(t *Task, j *TaskLaunch) (*VerificationIntent, e
 	}
 	expected := VerificationRequestID(t.ID, proof.SourceCommit)
 	bound := VerificationRequestID(t.ID, proof.SourceCommit, proof.SourceAttemptID)
-	if proof.RecoveryAttemptID != "" || proof.RuntimeFingerprint != "" || proof.RecoveryCause != "" {
+	if proof.RecoveryAttemptID != "" || proof.RuntimeFingerprint != "" || proof.ScopeAuditFingerprint != "" || proof.RecoveryCause != "" {
 		if proof.RecoveryAttemptID == "" || proof.RecoveryAttemptID == proof.SourceAttemptID {
 			return nil, ErrInvalidTaskInput
 		}
-		if proof.RecoveryCause == "capacity" || proof.RecoveryCause == "php_preparation" || proof.RecoveryCause == "interrupted" {
-			if proof.RuntimeFingerprint != "" || proof.FinalizeAttemptID != "" {
+		switch proof.RecoveryCause {
+		case "capacity", "php_preparation", "interrupted", "provider_transport", "reporting_timeout", "snapshot_unavailable":
+			if proof.RuntimeFingerprint != "" || proof.ScopeAuditFingerprint != "" || proof.FinalizeAttemptID != "" {
 				return nil, ErrInvalidTaskInput
 			}
-		} else {
-			if proof.RecoveryCause != "" || len(proof.RuntimeFingerprint) != 64 {
+		case "scope_audit":
+			if proof.RuntimeFingerprint != "" || proof.FinalizeAttemptID != "" || !validVerificationHash(proof.ScopeAuditFingerprint) {
+				return nil, ErrInvalidTaskInput
+			}
+		default:
+			// Legacy browser-runtime recovery: no cause, bound to a runtime
+			// fingerprint, and never a scope audit capability.
+			if proof.RecoveryCause != "" || proof.ScopeAuditFingerprint != "" || len(proof.RuntimeFingerprint) != 64 {
 				return nil, ErrInvalidTaskInput
 			}
 			if _, err := hex.DecodeString(proof.RuntimeFingerprint); err != nil {
@@ -140,11 +182,54 @@ func ProjectChecksPassed(d *TaskDetailResponse) bool {
 	return evidence.Author != "" && evidence.Author == d.LatestAttempt.RunnerID && PassingProjectCheckSummary(evidence.Current)
 }
 
+// These are the exact summaries the runner writes when its native verification
+// stage finished and detected no project-local verifier. The attempt only
+// succeeds when the stage is accepted, so the text is authoritative evidence
+// that no native check exists for this source, never that checks passed.
+const (
+	NoSupportedProjectVerifierSummary = "No supported project verifier was available; agent report evidence retained."
+	NoProjectVerifierSummary          = "No project verifier was available; agent report evidence retained."
+)
+
+// ProjectVerificationUnavailable recognizes runner-authored evidence that the
+// native stage settled because no supported project verifier was detected. It
+// is admission evidence for the independent read-only verifier, not acceptance
+// and not a passed check.
+func ProjectVerificationUnavailable(d *TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil || d.LatestAttempt.Status != AttemptStatusSucceeded || d.LatestAttempt.CancelRequested || d.LatestAttempt.CanceledAt != nil {
+		return false
+	}
+	evidence := AttemptVerificationEvidence(d)
+	if evidence.AttemptID != d.LatestAttempt.ID {
+		return false
+	}
+	if evidence.Author == "" || evidence.Author != d.LatestAttempt.RunnerID {
+		return false
+	}
+	return evidence.Current == NoSupportedProjectVerifierSummary || evidence.Current == NoProjectVerifierSummary
+}
+
+// ProjectChecksSettled reports an accepted terminal state for the native
+// verification stage: registered checks passed, or the runner authoritatively
+// established that no project verifier exists. The latter still requires
+// independent verification; settled is not approval.
+func ProjectChecksSettled(d *TaskDetailResponse) bool {
+	return ProjectChecksPassed(d) || ProjectVerificationUnavailable(d)
+}
+
 // VerificationSourceChecksPassed admits a clean, natively tested source whose
 // only failed completion gate was publication, after a saved verification review.
 // This never changes the failed attempt or establishes deployment/acceptance.
 func VerificationSourceChecksPassed(d *TaskDetailResponse) bool {
 	return ProjectChecksPassed(d) || (d != nil && IsPublicationReconciliationOutcome(&d.Task, d.LatestAttempt, d.Activities))
+}
+
+// VerificationSourceSettled extends the exact-source admission to a source
+// whose native stage authoritatively found no supported verifier. Demanding a
+// project-check summary that can never exist for such a stack would strand the
+// independent verifier forever; this admits that verifier, never accepts work.
+func VerificationSourceSettled(d *TaskDetailResponse) bool {
+	return VerificationSourceChecksPassed(d) || ProjectVerificationUnavailable(d)
 }
 
 func PassingProjectCheckSummary(summary string) bool {
@@ -184,7 +269,7 @@ func ValidateVerificationSource(ctx context.Context, store Store, t *Task, attem
 		return nil, err
 	}
 	d := &TaskDetailResponse{Task: *t, LatestAttempt: source, Activities: activities}
-	if !VerificationSourceChecksPassed(d) || VerificationSummaryHash(AttemptVerificationEvidence(d).Current) != proof.SourceVerificationHash {
+	if !VerificationSourceSettled(d) || VerificationSummaryHash(AttemptVerificationEvidence(d).Current) != proof.SourceVerificationHash {
 		return nil, ErrInvalidTaskInput
 	}
 	if proof.RecoveryAttemptID != "" {

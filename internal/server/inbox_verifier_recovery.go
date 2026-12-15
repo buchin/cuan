@@ -11,7 +11,12 @@ func (s *Server) recoverInspectionVerifier(ctx context.Context, d *task.TaskDeta
 		return false
 	}
 	previous, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
-	if err != nil || previous == nil || previous.Purpose != task.CurrentOutcomeInspection || previous.VerifierRecoveryAttemptID != "" || previous.OwnerID != origin.OwnerID || previous.RoomID != origin.RoomID || previous.SourceRequestID != origin.RequestID {
+	// Both inspection purposes share this bounded exact-result recovery: each
+	// validator admits only its own proven shapes (infrastructure failure,
+	// platform interruption, stale succeeded/claim). Refusing the native
+	// purpose here left interrupted native-release inspections with no driver
+	// at all, although the watchdog routes them here by design.
+	if err != nil || previous == nil || (previous.Purpose != "" && previous.Purpose != task.CurrentOutcomeInspection && previous.Purpose != task.NativeReleaseInspection) || previous.VerifierRecoveryAttemptID != "" || previous.OwnerID != origin.OwnerID || previous.RoomID != origin.RoomID || previous.SourceRequestID != origin.RequestID {
 		return false
 	}
 	proof := *previous
@@ -21,7 +26,7 @@ func (s *Server) recoverInspectionVerifier(ctx context.Context, d *task.TaskDeta
 		return false
 	}
 	if observed.Commit != proof.TargetCommit {
-		if !task.InspectionInfrastructureFailure(d.LatestAttempt, d.Activities) {
+		if !task.InspectionInfrastructureFailure(d.LatestAttempt, d.Activities) && !task.PlatformInterruptedAttempt(d.LatestAttempt) {
 			return false
 		}
 		if proof.PreparedPublicationAttemptID != "" && !s.preparedSourceAlreadyPublished(ctx, d) {
@@ -33,5 +38,5 @@ func (s *Server) recoverInspectionVerifier(ctx context.Context, d *task.TaskDeta
 	if task.ValidateLiveInspectionSource(ctx, s.taskSvc.Store(), &d.Task, &proof) != nil || !s.liveInspectionReadScopeAllowed(ctx, d, proof.SourceAttemptID) || !s.taskContinuationAfterCancel(ctx, origin, d) {
 		return false
 	}
-	return s.startLiveResultInspection(ctx, d, origin, &proof, true)
+	return s.startLiveResultInspection(ctx, d, origin, &proof, proof.Purpose != task.NativeReleaseInspection)
 }

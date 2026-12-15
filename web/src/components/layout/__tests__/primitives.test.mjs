@@ -19,6 +19,8 @@ test('Layout Primitives Component Architecture and Props Contract', () => {
   assert.ok(slideDrawerSrc.includes('export function SlideDrawer'), 'SlideDrawer must be exported')
   assert.ok(slideDrawerSrc.includes('export const SideDrawer = SlideDrawer'), 'SideDrawer must be aliased')
   assert.ok(slideDrawerSrc.includes('backdrop:backdrop-blur-sm'), 'Must have backdrop blur')
+  assert.ok(slideDrawerSrc.includes('<IconButton'), 'SlideDrawer close action must use IconButton')
+  assert.ok(slideDrawerSrc.includes('tabIndex={-1}'), 'SlideDrawer dialog must accept initial container focus without focusing close button')
 
   const groupedSectionSrc = fs.readFileSync(path.resolve(layoutDir, 'GroupedSection.tsx'), 'utf8')
   assert.ok(groupedSectionSrc.includes('export const GroupedSection'), 'GroupedSection must be exported')

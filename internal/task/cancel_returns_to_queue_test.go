@@ -92,7 +92,12 @@ func TestCancelIdempotentOnFailedAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Cancelling an already-failed attempt must be idempotent and succeed without error
+	// Cancelling an already-failed attempt must be idempotent and move the task to cancelled
+	blocked := TaskStatusBlocked
+	if _, err := svc.UpdateTask(ctx, created.ID, "runner", UpdateTaskRequest{Status: &blocked}); err != nil {
+		t.Fatal(err)
+	}
+
 	cancelledAtt, err := svc.CancelTask(ctx, created.ID, "owner")
 	if err != nil {
 		t.Fatalf("expected cancel to succeed idempotently on failed attempt, got error: %v", err)
@@ -104,7 +109,19 @@ func TestCancelIdempotentOnFailedAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if detail.Status != TaskStatusBacklog {
-		t.Fatalf("cancelled task should return to backlog, got %q", detail.Status)
+	if detail.Status != TaskStatusCancelled {
+		t.Fatalf("cancelled task should be recorded as cancelled, got %q", detail.Status)
+	}
+	if eff := EffectiveStatus(detail.Status, detail.LatestAttempt.Status, ""); eff != "canceled" {
+		t.Fatalf("expected effective status canceled, got %q", eff)
+	}
+	backlogItems, err := svc.ListTasks(ctx, TaskFilter{Status: TaskStatusBacklog})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range backlogItems {
+		if item.ID == created.ID {
+			t.Fatalf("cancelled task %s must not appear in backlog", created.ID)
+		}
 	}
 }

@@ -565,10 +565,46 @@ export function parseNdjsonLine(rawLine: string, index = 0): VisualStep | null {
 }
 
 /**
+ * Wrap one plain-text log line at word boundaries for a terminal grid.
+ *
+ * The app writes its own prose (runner/agent log lines) into xterm's fixed
+ * character grid. A narrow mobile terminal has ~50 columns, so a whole sentence
+ * placed on one logical line is hard-split in the middle of words by the grid
+ * ("attem / pt #2"). App-owned plain text can be broken at spaces instead, which
+ * reads naturally. Raw PTY/ANSI output is never touched: control frames and
+ * cursor-addressed redraws must reach the terminal byte-for-byte, and a long
+ * identifier (hash, URL) has no space to break at, so it is left intact for the
+ * grid to wrap rather than being chopped here.
+ */
+export function wrapPlainLogLine(line: string, columns: number): string {
+  if (!Number.isFinite(columns) || columns < 20) return line
+  if (line.includes('\x1b')) return line
+  if (line.length <= columns) return line
+
+  const width = columns - 1
+  const out: string[] = []
+  let current = ''
+  for (const word of line.split(' ')) {
+    if (current === '') {
+      current = word
+    } else if (current.length + 1 + word.length <= width) {
+      current += ' ' + word
+    } else {
+      out.push(current)
+      current = word
+    }
+  }
+  if (current !== '') out.push(current)
+  return out.join('\r\n')
+}
+
+/**
  * Format a log line into a clean ANSI line for terminal output.
  * If the line is NDJSON, it replaces the raw JSON dump with a Things 3 styled ANSI line.
+ * `columns` is the terminal's current column count; plain prose is wrapped to it
+ * so a sentence is not split mid-word, while ANSI output is returned unchanged.
  */
-export function formatLogLineForTerminal(line: string): string {
+export function formatLogLineForTerminal(line: string, columns = 0): string {
   if (
     line.includes('"type":"stdin"') ||
     line.includes('"type": "stdin"') ||
@@ -584,7 +620,7 @@ export function formatLogLineForTerminal(line: string): string {
 
   const step = parseNdjsonLine(line)
   if (!step) {
-    return line
+    return wrapPlainLogLine(line, columns)
   }
 
   // Things 3 inspired calm ANSI colors:

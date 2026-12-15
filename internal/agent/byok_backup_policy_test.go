@@ -136,11 +136,15 @@ func TestModelSwitchingRequiresANamedFallback(t *testing.T) {
 // Name inference got several real models wrong: deepseek-v4-pro and the Grok
 // entries matched no keyword and were treated as text-only.
 func TestDeclaredVisionMatchesTheCatalog(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	DefaultCatalogCache().Invalidate("commandcode")
+	t.Cleanup(func() { DefaultCatalogCache().Invalidate("commandcode") })
 	cases := []struct {
 		model string
 		want  bool
 	}{
-		{"deepseek/deepseek-v4.1-flash", true},
+		{"deepseek/deepseek-v4-flash-vision-exp", true},
 		{"reflection/beam:free", false},
 		{"deepseek/deepseek-v4-pro", false},
 		{"xai/grok-4.5", false},

@@ -9,7 +9,7 @@ import (
 )
 
 func TestInspectionPreparationRecoveryRequiresUnstartedApprovedParent(t *testing.T) {
-	for _, scenario := range []string{"valid", "valid scope repair", "malformed scope parent", "reserved failed attempt", "active attempt", "wrong error", "stale without verifier", "cancelled parent", "expired parent", "foreign owner", "changed scope", "changed source", "changed repository", "changed purpose", "foreign parent", "chained recovery", "earlier observation", "parent revalidation"} {
+	for _, scenario := range []string{"valid", "valid scope repair", "valid snapshot repair", "valid legacy snapshot repair", "malformed scope parent", "reserved failed attempt", "active attempt", "wrong error", "stale without verifier", "cancelled parent", "expired parent", "foreign owner", "changed scope", "changed source", "changed repository", "changed purpose", "foreign parent", "chained recovery", "earlier observation", "parent revalidation"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := context.Background()
 			store := NewMemoryStore()
@@ -44,6 +44,10 @@ func TestInspectionPreparationRecoveryRequiresUnstartedApprovedParent(t *testing
 			switch scenario {
 			case "valid scope repair":
 				saved.SafeError = InspectionScopePreparationError
+			case "valid snapshot repair":
+				saved.SafeError = InspectionSnapshotPreparationError
+			case "valid legacy snapshot repair":
+				saved.SafeError = InspectionLegacySnapshotPreparationError
 			case "malformed scope parent":
 				saved.SafeError = InspectionScopePreparationError
 				saved.Revision = LiveInspectionMarker + "invalid"
@@ -77,7 +81,7 @@ func TestInspectionPreparationRecoveryRequiresUnstartedApprovedParent(t *testing
 				proof.ObservedAt = now.Add(-time.Hour)
 			}
 			err = ValidateInspectionPreparationRecovery(ctx, store, item, &proof)
-			if (err == nil) != (scenario == "valid" || scenario == "valid scope repair") {
+			if (err == nil) != (scenario == "valid" || scenario == "valid scope repair" || scenario == "valid snapshot repair" || scenario == "valid legacy snapshot repair") {
 				t.Fatalf("invalid preparation recovery: %v", err)
 			}
 		})

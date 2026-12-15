@@ -1,6 +1,9 @@
 package task
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestFinalAgentReportStateRequiresCurrentDurableEvidence(t *testing.T) {
 	for _, scenario := range []string{"review", "done", "blocked", "progress", "missing-summary", "missing-evidence", "historical", "new-progress", "nil-activity", "missing-attempt", "no-report"} {
@@ -51,5 +54,42 @@ func TestFinalAgentReportStateRequiresCurrentDurableEvidence(t *testing.T) {
 	var empty *TaskDetailResponse
 	if empty.FinalAgentReportState("attempt") != "" {
 		t.Fatal("nil evidence accepted")
+	}
+}
+
+func TestLatestProgressReportAt(t *testing.T) {
+	attempt := "current"
+	other := "previous"
+	at := func(hour int) time.Time { return time.Date(2026, 12, 10, hour, 41, 55, 0, time.UTC) }
+	report := func(who *string, status string, created time.Time) *TaskActivity {
+		return &TaskActivity{AttemptID: who, ActivityType: "agent_report", NewStatus: status, CreatedAt: created}
+	}
+	for _, scenario := range []struct {
+		name       string
+		activities []*TaskActivity
+		want       time.Time
+	}{
+		{"latest is progress", []*TaskActivity{report(&attempt, "progress", at(6))}, at(6)},
+		{"newest progress wins", []*TaskActivity{report(&attempt, "progress", at(1)), report(&attempt, "progress", at(6))}, at(6)},
+		{"superseded by final review", []*TaskActivity{report(&attempt, "progress", at(1)), report(&attempt, "review", at(6))}, time.Time{}},
+		{"superseded by final done", []*TaskActivity{report(&attempt, "progress", at(1)), report(&attempt, "done", at(6))}, time.Time{}},
+		{"historical attempt only", []*TaskActivity{report(&other, "progress", at(6))}, time.Time{}},
+		{"no agent report", []*TaskActivity{{AttemptID: &attempt, ActivityType: "status_change", NewStatus: "progress", CreatedAt: at(6)}}, time.Time{}},
+		{"nil activity skipped", []*TaskActivity{nil, report(&attempt, "progress", at(6))}, at(6)},
+		{"progress without summary still counts", []*TaskActivity{report(&attempt, "progress", at(6))}, at(6)},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			d := &TaskDetailResponse{Activities: scenario.activities}
+			if got := d.LatestProgressReportAt(attempt); !got.Equal(scenario.want) {
+				t.Fatalf("at=%v want=%v", got, scenario.want)
+			}
+			if got := d.LatestProgressReportAt(""); !got.IsZero() {
+				t.Fatalf("unbound attempt accepted: %v", got)
+			}
+		})
+	}
+	var empty *TaskDetailResponse
+	if got := empty.LatestProgressReportAt(attempt); !got.IsZero() {
+		t.Fatalf("nil detail accepted: %v", got)
 	}
 }

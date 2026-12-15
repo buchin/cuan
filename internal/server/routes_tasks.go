@@ -265,7 +265,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		}
 		var active []*project.ProjectResponse
 		for _, p := range projects {
-			if !p.IsArchived && p.ID != "default" && !strings.EqualFold(p.Name, "default") {
+			if !p.IsArchived && !project.IsSystemProjectID(p.ID) && !strings.EqualFold(p.Name, "default") {
 				active = append(active, p)
 			}
 		}
@@ -588,8 +588,6 @@ func (s *Server) handleUpdateAttempt(w http.ResponseWriter, r *http.Request) {
 	respondJSON(w, http.StatusOK, att)
 }
 
-
-
 func (s *Server) handleGetAttemptLogs(w http.ResponseWriter, r *http.Request) {
 	attemptID := chi.URLParam(r, "attemptId")
 	if _, err := s.taskSvc.AttemptForTask(r.Context(), chi.URLParam(r, "id"), attemptID); err != nil {
@@ -656,6 +654,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 			_ = s.projectStudioRepo.UpdateTaskStatus(r.Context(), taskID, "cancelled")
 		}
 		if detail, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil {
+			s.closeOpenTaskPullRequestAsync(r.Context(), author, detail)
 			s.publishInbox(detail.SourceRoomID)
 		}
 		respondJSON(w, 200, map[string]string{"status": "cancelled"})
@@ -685,6 +684,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 			}
 			if detail, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil && detail != nil {
 				s.resetDedicatedProjectTerminalOnCancel(detail, nil)
+				s.closeOpenTaskPullRequestAsync(r.Context(), author, detail)
 				if detail.SourceRoomID != "" {
 					s.publishInbox(detail.SourceRoomID)
 				}
@@ -715,6 +715,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if detail, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil && detail != nil {
 		s.resetDedicatedProjectTerminalOnCancel(detail, att)
+		s.closeOpenTaskPullRequestAsync(r.Context(), author, detail)
 		if detail.SourceRoomID != "" {
 			s.publishInbox(detail.SourceRoomID)
 		}
@@ -746,7 +747,21 @@ func (s *Server) resetDedicatedProjectTerminalOnCancel(detail *task.TaskDetailRe
 		return
 	}
 	s.markProjectTerminalStopped(projID)
+	// A dedicated "Terminal ·" task runs its own worker/socket keyed
+	// project-term-<proj>--<taskID>. ResetProjectSession only terminates the
+	// project-wide worker, so without also stopping the task-scoped one the
+	// Stop button marked the task cancelled while its PTY kept running — the
+	// shell stayed alive and typing still reached it. Stop the exact scoped
+	// worker for this task first, then fall back to the project-wide reset.
+	_ = terminal.TerminateTaskScopedProjectWorker(projID, detail.ID)
 	if s.terminalManager != nil {
+		// An explicitly launched dedicated terminal also lives as an
+		// in-process session under the task ID; ResetProjectSession only
+		// resets the project-wide key, so without this the PTY survived a
+		// cancel until its execution timeout. The attempt is already
+		// terminal here, and UpdateAttemptStatus refuses transitions out of
+		// a finished attempt, so the kill cannot resurrect it as succeeded.
+		_ = s.terminalManager.CloseSession(detail.ID)
 		_ = s.terminalManager.ResetProjectSession(projID)
 	} else {
 		_ = terminal.TerminateProjectWorker(projID)
@@ -830,5 +845,3 @@ func (s *Server) handleTaskSteer(w http.ResponseWriter, r *http.Request) {
 
 	respondJSON(w, http.StatusOK, resp)
 }
-
-

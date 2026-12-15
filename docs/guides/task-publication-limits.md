@@ -113,3 +113,27 @@ repository rules still apply. Unknown push outcomes do not authorize this path.
 Saving a Git source is separate from independent verification, deployment and
 acceptance. Repeated observation of the same immutable source does not establish
 that any of those later stages completed.
+
+## Acceptance ownership
+
+An attempt is graded only on acceptance evidence it is authorized to produce.
+Publication belongs to the coordinator whenever the approved task scope permits
+it but the exact attempt may not publish: an independent read-only verifier, a
+live current-outcome inspection, a native release stage, or a managed-release
+developer session that prepares a local checkpoint only. Their unfinished
+publication criterion stays in the checklist and remains enforced by the native
+publication gate; it is not that attempt's defect.
+
+Ownership comes from the saved launch policy and the canonical managed-release
+admission, never from report prose or a model's claim. A criterion is classified
+as a publication requirement only when it names a publication destination
+(branch, remote, origin, main, production, release, pull request) together with
+a publication action; product nouns such as "push notification", "release notes"
+and "deploy script" are excluded. This classification never grants publication
+and never waives a criterion.
+
+When a review finds no gap this exact attempt can close and only coordinator
+publication remains, the remaining work is publication: the coordinator's native
+release path runs. It must never become another implementation or verification
+attempt. A missing independent code review is the verifier's authorized work and
+is never reclassified as publication.

@@ -18,6 +18,12 @@ type TaskLaunch struct {
 	AvailableAt, ExpiresAt, CreatedAt, UpdatedAt                                time.Time
 	LeaseUntil                                                                  *time.Time
 	Checks                                                                      int
+	// PublicationAuthority is the owner-authorized publication scope for this
+	// exact launch. Revision also carries execution feedback (coordinator or
+	// reviewer prose), so it must never be read as an owner push/deploy ban.
+	// Nil means the row predates provenance tracking; readers then fall back to
+	// Revision for compatibility.
+	PublicationAuthority *string
 }
 
 var ErrLaunchLease = errors.New("launch lease is no longer owned")
@@ -45,13 +51,20 @@ type LaunchStore interface {
 	GetLaunch(context.Context, string) (*TaskLaunch, error)
 	LatestLaunch(context.Context, string) (*TaskLaunch, error)
 	FinishTaskLaunches(context.Context, string, string) error
-	ReconcileOrphanLaunches(context.Context, time.Time) error
+	StopActiveLaunches(context.Context, string, string) error
+	SupersedeStaleQueuedLaunches(context.Context, string, string) error
+	ReconcileOrphanLaunches(context.Context, time.Time, ...func(string) bool) error
 	ReconcileStartupLaunches(context.Context, time.Time) error
 }
 
 func LaunchID(taskID, requestID string) string {
 	return fmt.Sprintf("launch_%x", sha256.Sum256([]byte(taskID+"\x00"+requestID)))
 }
+
+// sameLaunch treats publication authority as derived metadata: a row written
+// before provenance tracking must not conflict with its own re-dispatch, and an
+// unchanged revision already carries the same execution intent. The stored
+// authority of an existing row is never silently replaced by a retry.
 func sameLaunch(a, b TaskLaunch) bool {
 	return a.ID == b.ID && a.TaskID == b.TaskID && a.ProjectID == b.ProjectID && a.RequestID == b.RequestID && a.OwnerID == b.OwnerID && a.RoomID == b.RoomID && a.SourceRequestID == b.SourceRequestID && a.AgentID == b.AgentID && a.Revision == b.Revision && a.InstructionsHash == b.InstructionsHash
 }
@@ -111,12 +124,32 @@ func (s *Service) FinishTaskLaunches(ctx context.Context, taskID string, finalSt
 	return store.FinishTaskLaunches(ctx, taskID, finalState)
 }
 
-func (s *Service) ReconcileOrphanLaunches(ctx context.Context, now time.Time) error {
+// StopActiveLaunches transitions active ('claimed', 'started') launches for taskID
+// without cancelling pending 'queued' launches (such as newer owner revisions).
+func (s *Service) StopActiveLaunches(ctx context.Context, taskID string, finalState string) error {
 	store, e := launchStore(s)
 	if e != nil {
 		return e
 	}
-	return store.ReconcileOrphanLaunches(ctx, now)
+	return store.StopActiveLaunches(ctx, taskID, finalState)
+}
+
+// SupersedeStaleQueuedLaunches stops pending 'queued' launches for taskID whose
+// instructions_hash differs from currentHash so outdated scope revisions do not execute.
+func (s *Service) SupersedeStaleQueuedLaunches(ctx context.Context, taskID string, currentHash string) error {
+	store, e := launchStore(s)
+	if e != nil {
+		return e
+	}
+	return store.SupersedeStaleQueuedLaunches(ctx, taskID, currentHash)
+}
+
+func (s *Service) ReconcileOrphanLaunches(ctx context.Context, now time.Time, terminalActive ...func(string) bool) error {
+	store, e := launchStore(s)
+	if e != nil {
+		return e
+	}
+	return store.ReconcileOrphanLaunches(ctx, now, terminalActive...)
 }
 
 func (s *Service) ReconcileStartupLaunches(ctx context.Context, now time.Time) error {

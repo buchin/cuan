@@ -8,6 +8,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from './context/AuthContext'
 import { useLanguage } from './context/LanguageContext'
 import { reloadApp } from './lib/reload'
+import { isSelectableProject, isSystemProjectId } from './lib/system-project'
 import { AppShell, AppTab } from './components/layout/AppShell'
 import { Button } from './components/ui/button'
 import { agentsApi, type Agent } from './api/agents'
@@ -18,8 +19,8 @@ import { InboxSubPanel, ContactFilterTab } from './features/inbox/InboxSubPanel'
 import { getRoomActiveSubstage } from './features/inbox/task-substage'
 import { readInboxContactsCache, writeInboxContactsCache } from './features/inbox/contacts-cache'
 import { Project, Task, CreateTaskRequest, ProjectType } from './api/types'
+import { taskTargetUrl, taskTerminalUrl, taskProjectId } from './features/tasks/task-ui'
 import { useMediaQuery } from './hooks/useMediaQuery'
-import { useArchivedItems } from './hooks/useArchivedItems'
 import { Loader2 } from 'lucide-react'
 
 // Code-splitting via dynamic imports for heavy routes and dialogs
@@ -48,6 +49,11 @@ const ContactsView = lazy(() =>
     default: m.ContactsView,
   })),
 )
+const MediaView = lazy(() =>
+  import('./features/media/MediaView').then((m) => ({
+    default: m.MediaView,
+  })),
+)
 const TaskStartingPage = lazy(() =>
   import('./features/tasks/TaskStartingPage').then((m) => ({
     default: m.TaskStartingPage,
@@ -56,11 +62,6 @@ const TaskStartingPage = lazy(() =>
 const TaskSessionPage = lazy(() =>
   import('./features/tasks/TaskSessionPage').then((m) => ({
     default: m.TaskSessionPage,
-  })),
-)
-const TaskBoardView = lazy(() =>
-  import('./features/tasks/TaskBoardView').then((m) => ({
-    default: m.TaskBoardView,
   })),
 )
 const ProjectsWorkspace = lazy(() =>
@@ -114,10 +115,12 @@ function preloadRouteChunk(pathname: string) {
       void import('./features/projects/ProjectsWorkspace')
       break
     case 'tasks':
-      void import('./features/tasks/TaskBoardView')
       break
     case 'contacts':
       void import('./features/contacts/ContactsView')
+      break
+    case 'media':
+      void import('./features/media/MediaView')
       break
     case 'schedules':
       void import('./features/schedules/SchedulesView')
@@ -203,7 +206,8 @@ function isContactEqual(a: ChatContact, b: ChatContact): boolean {
       a.canceled_tasks === b.canceled_tasks &&
       a.failed_tasks === b.failed_tasks &&
       a.active_substage === b.active_substage &&
-      a.resolved === b.resolved)
+      a.resolved === b.resolved &&
+      Boolean(a.has_followup_activity) === Boolean(b.has_followup_activity))
   )
 }
 
@@ -259,10 +263,13 @@ export function App() {
         return 'notifications'
       case 'contacts':
         return 'contacts'
+      case 'media':
+        return 'media'
       case 'tasks':
         return 'tasks'
       case 'schedules':
         return 'schedules'
+      case 'agent':
       case 'agents':
         return 'settings'
       case 'projects':
@@ -288,14 +295,19 @@ export function App() {
   const [projects, setProjects] = useState<Project[]>([])
   const [projectsLoading, setProjectsLoading] = useState(true)
   const [projectsError, setProjectsError] = useState('')
-  const [contacts, setContacts] = useState<ChatContact[]>(() => readInboxContactsCache(user?.id) ?? [])
+  const [contacts, setContacts] = useState<ChatContact[]>(() => readInboxContactsCache(user?.id, 'discussion') ?? [])
   const contactsRef = useRef<ChatContact[]>(contacts)
   contactsRef.current = contacts
   const [directoryAgents, setDirectoryAgents] = useState<Agent[]>([])
   const [agentsLoaded, setAgentsLoaded] = useState(false)
   const [agentsError, setAgentsError] = useState(false)
-  const [contactsLoading, setContactsLoading] = useState<boolean>(() => readInboxContactsCache(user?.id) === undefined)
+  const [contactsLoading, setContactsLoading] = useState<boolean>(() => readInboxContactsCache(user?.id, 'discussion') === undefined)
   const [contactsError, setContactsError] = useState('')
+  const [hasMoreContacts, setHasMoreContacts] = useState(false)
+  const [contactTabCounts, setContactTabCounts] = useState<Record<string, number>>({})
+  const [inboxProjectFilter, setInboxProjectFilter] = useState('')
+  const inboxProjectFilterRef = useRef(inboxProjectFilter)
+  inboxProjectFilterRef.current = inboxProjectFilter
 
   useLayoutEffect(() => {
     if (!user?.id) {
@@ -304,7 +316,7 @@ export function App() {
       setContactsError('')
       return
     }
-    const cached = readInboxContactsCache(user.id)
+    const cached = readInboxContactsCache(user.id, 'discussion')
     if (cached !== undefined) {
       setContacts(cached)
       setContactsLoading(false)
@@ -314,26 +326,9 @@ export function App() {
       setContactsLoading(true)
     }
   }, [user?.id])
-  const conversationArchive = useArchivedItems('conversation')
-  const inboxUnread = useMemo(() => {
-    return contacts.filter((contact) => {
-      if (contact.has_messages === false || contact.resolved || contact.only_system_notices) return false
-      const id = contact.conversation_id || contact.id
-      let count = conversationArchive.unreadCount(
-        id,
-        Number(contact.unread_count) || 0,
-        contact.last_message_at || contact.updated_at,
-      )
-      if (count > 0 && contact.conversation_id && contact.id && contact.conversation_id !== contact.id) {
-        count = conversationArchive.unreadCount(
-          contact.id,
-          count,
-          contact.last_message_at || contact.updated_at,
-        )
-      }
-      return count > 0
-    }).length
-  }, [contacts, conversationArchive])
+  // Global unread comes from the server (stable across tab switches); the tab
+  // page only carries its own subset, which previously made this badge flicker.
+  const [inboxUnread, setInboxUnread] = useState(0)
   useEffect(() => {
     if (rootSegment === 'team')
       navigate('/settings/team' + location.search, { replace: true })
@@ -408,9 +403,8 @@ export function App() {
   }
 
   // Filters & Mobile
-  const [contactTab, setContactTab] = useState<ContactFilterTab>('all')
+  const [contactTab, setContactTab] = useState<ContactFilterTab>('discussion')
   const [contactSearch, setContactSearch] = useState('')
-  const [selectedTaskStatus, setSelectedTaskStatus] = useState('all')
   const [isMobileChatActive, setIsMobileChatActive] = useState(false)
 
   // Chat is the default entry point.
@@ -453,9 +447,15 @@ export function App() {
     window.dispatchEvent(new Event('cuan:tasks-changed'))
   }, [])
 
-  const refreshContacts = useCallback(async () => {
+  const contactTabRef = useRef(contactTab)
+  contactTabRef.current = contactTab
+  const refreshContacts = useCallback(async (tabOverride?: string) => {
+    const tab = tabOverride || contactTabRef.current
     try {
-      const list = await chatApi.listContacts()
+      const { contacts: list, tabCounts, unreadTotal } = await chatApi.listContactsPage({ tab, limit: 50, projectId: inboxProjectFilterRef.current || undefined })
+      if (tabCounts && Object.keys(tabCounts).length) setContactTabCounts(tabCounts)
+      setInboxUnread(unreadTotal)
+      setHasMoreContacts(list.length >= 50)
       setContacts(previous => {
         const prevMap = new Map<string, ChatContact>()
         for (const p of previous) {
@@ -478,7 +478,7 @@ export function App() {
             active_substage: substage,
           }
         })
-        writeInboxContactsCache(userIdRef.current, merged)
+        writeInboxContactsCache(userIdRef.current, merged, tab)
         return areContactsEqual(previous, merged) ? previous : merged
       })
       setContactsError('')
@@ -488,6 +488,82 @@ export function App() {
       }
     } finally { setContactsLoading(false) }
   }, [])
+
+  const loadMoreContacts = useCallback(async () => {
+    if (!hasMoreContacts) return
+    try {
+      const list = await chatApi.listContacts({ tab: contactTab, limit: 50, offset: contactsRef.current.length, projectId: inboxProjectFilter || undefined })
+      if (list.length < 50) setHasMoreContacts(false)
+      setContacts(previous => {
+        const prevMap = new Map<string, ChatContact>()
+        for (const p of previous) {
+          if (p.id) prevMap.set(p.id, p)
+          if (p.conversation_id) prevMap.set(p.conversation_id, p)
+        }
+        const merged = list.map(c => {
+          const id = c.conversation_id || c.id
+          const prev = (c.id ? prevMap.get(c.id) : undefined) || (c.conversation_id ? prevMap.get(c.conversation_id) : undefined)
+          const cachedSubstage = id ? getRoomActiveSubstage(id) : undefined
+          const substage = c.active_substage || prev?.active_substage || cachedSubstage
+          const cQueued = typeof c.queued_tasks === 'number' ? c.queued_tasks : Number(c.queued_tasks) || 0
+          const prevQueued = typeof prev?.queued_tasks === 'number' ? prev.queued_tasks : Number(prev?.queued_tasks) || 0
+          const queued = cQueued > 0
+            ? cQueued
+            : (prevQueued > 0 && (c.active_tasks || 0) === 0 && (c.review_tasks || 0) === 0 && (c.task_count || 0) > (c.done_tasks || 0) + (c.canceled_tasks || 0) ? prevQueued : cQueued)
+          return { ...c, queued_tasks: queued, active_substage: substage }
+        })
+        const existingIds = new Set(previous.map(p => p.id || p.conversation_id))
+        const appended = merged.filter(c => !existingIds.has(c.id) && !existingIds.has(c.conversation_id))
+        return [...previous, ...appended]
+      })
+    } catch {}
+  }, [contactTab, hasMoreContacts])
+
+  // Inbox is a workflow board: work that finished, failed, or was resumed
+  // elsewhere changes a conversation's tab. Only the active conversation used
+  // to refresh, so a Done room stayed in Done after a customer or owner reply
+  // until the page was reloaded. Poll the list while visible and refresh as
+  // soon as the operator returns to the window.
+  useEffect(() => {
+    if (!isAuthenticated) return
+    const refreshIfVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
+      void refreshContacts()
+    }
+    const timer = setInterval(refreshIfVisible, 30000)
+    const onVisible = () => refreshIfVisible()
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+    }
+  }, [isAuthenticated, refreshContacts])
+
+  useEffect(() => {
+    if (!isAuthenticated) return
+    setHasMoreContacts(false)
+    void refreshContacts(contactTab)
+  }, [contactTab, isAuthenticated, refreshContacts])
+
+  useEffect(() => {
+    if (!isAuthenticated) return
+    setHasMoreContacts(false)
+    void refreshContacts()
+  }, [inboxProjectFilter, isAuthenticated, refreshContacts])
+
+  // Marking a conversation read/archived updates the server unread total; refresh
+  // it so the sidebar badge reflects the change immediately.
+  useEffect(() => {
+    const onPrefs = (event: Event) => {
+      const detail = (event as CustomEvent<{ kind?: string }>).detail
+      if (detail?.kind === 'conversation') void refreshContacts()
+    }
+    window.addEventListener('cuan-item-preferences', onPrefs)
+    return () => window.removeEventListener('cuan-item-preferences', onPrefs)
+  }, [refreshContacts])
+
   useEffect(() => {
     const changed = (e?: Event) => {
       const custom = e as CustomEvent<{ roomId?: string; title?: string }> | undefined
@@ -530,7 +606,7 @@ export function App() {
             return c
           })
           if (changedAny) {
-            writeInboxContactsCache(userIdRef.current, next)
+            writeInboxContactsCache(userIdRef.current, next, contactTabRef.current)
             return next
           }
           return prev
@@ -624,6 +700,17 @@ export function App() {
           c.name.toLowerCase() === subParam.toLowerCase(),
       )
       if (found) return found
+      if (
+        activeContact &&
+        (activeContact.conversation_id === subParam ||
+          activeContact.id === subParam ||
+          activeContact.id === 'contact_' + subParam ||
+          activeContact.id === 'topic_' + subParam ||
+          activeContact.id === 'cust_' + subParam ||
+          activeContact.name.toLowerCase() === subParam.toLowerCase())
+      ) {
+        return activeContact
+      }
       // Fallback placeholder contact derived from subParam so deep-links directly render chat and load messages
       return {
         id: subParam,
@@ -640,7 +727,7 @@ export function App() {
     return wide && rootSegment === 'inbox'
       ? contacts.find((c) => c.id === activeContact?.id) || contacts[0]
       : undefined
-  }, [subParam, rootSegment, contacts, wide, activeContact?.id])
+  }, [subParam, rootSegment, contacts, wide, activeContact])
 
   // Listen for service worker notification click navigation events
   useEffect(() => {
@@ -662,9 +749,6 @@ export function App() {
 
   // URL drives the SidePeek so refresh/back/forward cannot leave a stale panel.
   const activeDetailTaskId = useMemo(() => {
-    if (rootSegment === 'tasks' && subParam && !sessionRoute) {
-      return subParam
-    }
     if (
       rootSegment === 'projects' &&
       pathSegments[2] === 'tasks' &&
@@ -779,19 +863,6 @@ export function App() {
         state: location.state,
       })
     }
-    // Canonical Route Consolidation: /projects/:projectId/tasks/:taskId -> /tasks/:taskId
-    if (rootSegment === 'projects' && pathSegments[2] === 'tasks' && pathSegments[3]) {
-      const taskId = pathSegments[3]
-      const rest = pathSegments.slice(4).join('/')
-      const target = `/tasks/${encodeURIComponent(taskId)}${rest ? '/' + rest : ''}${location.search}${location.hash}`
-      navigate(target, {
-        replace: true,
-        state: {
-          taskReturnTo: `/projects/${encodeURIComponent(subParam)}/tasks`,
-          ...location.state,
-        },
-      })
-    }
     if (rootSegment === 'account' && ['general', 'team', 'ai-providers', 'memory', 'agent', 'agents', 'apps-skills', 'integrations', 'schedules'].includes(subParam)) {
       navigate('/settings/' + encodeURIComponent(subParam) + location.search + location.hash, {
         replace: true,
@@ -799,6 +870,59 @@ export function App() {
       })
     }
   }, [rootSegment, subParam, location.search, location.hash, location.state, navigate])
+
+  // Compatibility redirect for saved /tasks links only. New navigation never
+  // produces /tasks URLs: project tasks live under /projects/:pid/tasks/:tid,
+  // room-only tasks open the Inbox work panel, and bare /tasks goes to /projects.
+  useEffect(() => {
+    if (rootSegment !== 'tasks' || !isAuthenticated) return
+    if (!subParam) {
+      navigate('/projects' + location.search + location.hash, { replace: true, state: location.state })
+      return
+    }
+    let active = true
+    const taskId = subParam
+    const rest = pathSegments.slice(2).join('/')
+    const params = new URLSearchParams(location.search)
+    tasksApi
+      .get(taskId)
+      .then((task) => {
+        if (!active) return
+        const projectId = taskProjectId(task)
+        if (projectId) {
+          const target =
+            `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(task.id)}` +
+            (rest ? '/' + rest : '') +
+            location.search +
+            location.hash
+          navigate(target, { replace: true, state: location.state })
+          return
+        }
+        const roomId = (task.source_room_id || '').trim()
+        if (roomId) {
+          params.set('work', task.id)
+          if (rest.startsWith('sessions/') || params.get('terminal') === 'open') {
+            params.set('work_view', 'terminal')
+            params.delete('terminal')
+          } else if (params.get('view') === 'detail' || params.get('view') === 'full') {
+            params.set('work_view', 'details')
+            params.delete('view')
+          }
+          navigate(`/inbox/${encodeURIComponent(roomId)}?${params.toString()}${location.hash}`, {
+            replace: true,
+            state: location.state,
+          })
+          return
+        }
+        navigate('/projects' + location.search + location.hash, { replace: true, state: location.state })
+      })
+      .catch(() => {
+        if (active) navigate('/projects' + location.search + location.hash, { replace: true, state: location.state })
+      })
+    return () => {
+      active = false
+    }
+  }, [rootSegment, subParam, isAuthenticated, pathSegments, location.search, location.hash, location.state, navigate])
 
   // Navigation handlers
   const handleSelectTab = (tab: AppTab) => {
@@ -811,15 +935,15 @@ export function App() {
           : '/inbox',
       )
     } else if (tab === 'tasks') {
-      navigate(
-        selectedTask && isSidePeekOpen ? `/tasks/${selectedTask.id}` : '/tasks',
-      )
+      navigate(selectedTask && isSidePeekOpen ? taskTargetUrl(selectedTask) : '/projects')
     } else if (tab === 'projects') {
       navigate(activeProject ? `/projects/${activeProject.id}` : '/projects')
     } else if (tab === 'schedules') {
       navigate('/settings/schedules')
     } else if (tab === 'contacts') {
       navigate('/contacts')
+    } else if (tab === 'media') {
+      navigate('/media')
     } else if (tab === 'agents') {
       navigate('/settings/agent')
     } else if (tab === 'team') {
@@ -854,13 +978,11 @@ export function App() {
       ? location.pathname + suffix
       : typeof location.state?.taskReturnTo === 'string'
         ? location.state.taskReturnTo
-        : '/tasks' + suffix
-    navigate(
-      `/tasks/${encodeURIComponent(t.id)}${suffix}`,
-      {
-        state: { taskReturnTo: returnTo },
-      },
-    )
+        : '/projects' + suffix
+    const target = taskTargetUrl(t)
+    navigate(target + (suffix ? (target.includes('?') ? '&' + suffix.slice(1) : suffix) : ''), {
+      state: { taskReturnTo: returnTo },
+    })
   }
   const handleCloseSidePeek = () => {
     setIsSidePeekOpen(false)
@@ -893,15 +1015,18 @@ export function App() {
             ).test(target)) &&
           !/[?&]view=/.test(target)
           ? target
-          : '/tasks/' +
-              encodeURIComponent(subParam) +
-              (search.toString() ? '?' + search.toString() : ''),
+          : (selectedTask && selectedTask.id === subParam
+              ? taskTargetUrl(selectedTask) +
+                (search.toString()
+                  ? (taskTargetUrl(selectedTask).includes('?') ? '&' : '?') + search.toString()
+                  : '')
+              : '/projects' + (search.toString() ? '?' + search.toString() : '')),
         { state: location.state },
       )
       return
     }
     const fallback =
-      '/tasks' + (search.toString() ? '?' + search.toString() : '')
+      '/projects' + (search.toString() ? '?' + search.toString() : '')
     const target = location.state?.taskReturnTo
     navigate(
       typeof target === 'string' &&
@@ -960,13 +1085,15 @@ export function App() {
     const suffix = next.toString() ? '?' + next.toString() : ''
     const returnTo = location.pathname.startsWith('/projects/')
       ? location.pathname + suffix
-      : '/tasks' + suffix
+      : '/projects' + suffix
     setIsSidePeekOpen(false)
     setSelectedTask(null)
-    navigate(
-      `/tasks/${encodeURIComponent(created.id)}/sessions/start${suffix}`,
-      { state: { taskReturnTo: returnTo, startRequestId: payload.request_id } },
-    )
+    const startTarget = taskProjectId(created)
+      ? `${taskTargetUrl(created)}/sessions/start`
+      : taskTerminalUrl(created)
+    navigate(startTarget + (suffix ? (startTarget.includes('?') ? '&' + suffix.slice(1) : suffix) : ''), {
+      state: { taskReturnTo: returnTo, startRequestId: payload.request_id },
+    })
   }
 
   const handleUpdateTask = async (taskId: string, updates: Partial<Task>) => {
@@ -1036,11 +1163,11 @@ export function App() {
   }
   const projectSettings = projectDetail && projectSubSection !== 'tasks'
   const settingTitles: Record<string, string> = {
-    agent: 'Assistant & AI brains',
+    agent: 'Assistant & AI Brain',
     'apps-skills': 'Apps & Skills',
     team: 'Team',
-    agents: 'Assistant & AI brains',
-    'ai-providers': 'Assistant & AI brains',
+    agents: 'Assistant & AI Brain',
+    'ai-providers': 'Assistant & AI Brain',
     memory: 'Agent Memory',
     integrations: 'Integrations',
     appearance: 'Appearance',
@@ -1174,7 +1301,11 @@ export function App() {
                   ),
               }
         }
-        contentHeader={projectDetail && !!headerProject}
+        contentHeader={
+          (currentTab === 'projects' && (!subParam || !!headerProject)) ||
+          currentTab === 'contacts' ||
+          ((currentTab === 'settings' || currentTab === 'account') && subParam === 'contacts')
+        }
         projectWorkspace={currentTab === 'projects' && !isProjectTaskSession}
         sessionWorkspace={isTerminalSession}
         hideBottomNav={
@@ -1196,6 +1327,12 @@ export function App() {
             onSelectContact={handleSelectContact}
             selectedTab={contactTab}
             onTabChange={setContactTab}
+            hasMore={hasMoreContacts}
+            onLoadMore={loadMoreContacts}
+            tabCounts={contactTabCounts}
+            projects={projects}
+            projectFilter={inboxProjectFilter}
+            onProjectFilterChange={setInboxProjectFilter}
             searchQuery={contactSearch}
             onSearchChange={setContactSearch}
           />
@@ -1213,10 +1350,10 @@ export function App() {
                   directoryAgents.some((a) => a.enabled !== false && a.status !== 'inactive')
                     ? 'ready' : 'needed'
                 }
-                firstGoal={!projectsLoading && !projectsError && projects.filter((p) => !p.is_archived && p.id !== 'default').every(project => project.task_progress?.total === 0)}
+                firstGoal={!projectsLoading && !projectsError && projects.filter(isSelectableProject).every(project => project.task_progress?.total === 0)}
                 hasProject={
                   projectsLoading || !!projectsError ||
-                  projects.some((p) => !p.is_archived && p.id !== 'default')
+                  projects.some(isSelectableProject)
                 }
                 onAgentConnected={() => void refreshContacts()}
                 onCreateProject={() => setIsCreateProjectOpen(true)}
@@ -1226,7 +1363,7 @@ export function App() {
                   ['codex', 'claude'].includes(a.harness || a.provider || '')
                 )}
                 autoFocus={true}
-                projects={projects.filter((p) => !p.is_archived && p.id !== 'default')}
+                projects={projects.filter(isSelectableProject)}
               />
             </div>
           )}
@@ -1247,6 +1384,12 @@ export function App() {
               onContactUpdated={refreshContacts}
               contactTab={contactTab}
               onContactTabChange={setContactTab}
+              hasMore={hasMoreContacts}
+              onLoadMore={loadMoreContacts}
+              tabCounts={contactTabCounts}
+              projects={projects}
+              projectFilter={inboxProjectFilter}
+              onProjectFilterChange={setInboxProjectFilter}
               contactSearch={contactSearch}
               onContactSearchChange={setContactSearch}
               onBackToContacts={() => {
@@ -1267,7 +1410,7 @@ export function App() {
               firstGoal={!projectsLoading && !projectsError && projects.every(project => project.task_progress?.total === 0)}
               hasProject={
                 projectsLoading || !!projectsError ||
-                projects.some((p) => p.id !== 'default' || !!p.repo_url)
+                projects.some((p) => !isSystemProjectId(p.id) || !!p.repo_url)
               }
               onAgentConnected={() => void refreshContacts()}
               onCreateProject={() => setIsCreateProjectOpen(true)}
@@ -1292,6 +1435,12 @@ export function App() {
               onContactUpdated={refreshContacts}
               contactTab={contactTab}
               onContactTabChange={setContactTab}
+              hasMore={hasMoreContacts}
+              onLoadMore={loadMoreContacts}
+              tabCounts={contactTabCounts}
+              projects={projects}
+              projectFilter={inboxProjectFilter}
+              onProjectFilterChange={setInboxProjectFilter}
               contactSearch={contactSearch}
               onContactSearchChange={setContactSearch}
               onBackToContacts={() => {
@@ -1312,7 +1461,7 @@ export function App() {
               firstGoal={!projectsLoading && !projectsError && projects.every(project => project.task_progress?.total === 0)}
               hasProject={
                 projectsLoading || !!projectsError ||
-                projects.some((p) => p.id !== 'default' || !!p.repo_url)
+                projects.some((p) => !isSystemProjectId(p.id) || !!p.repo_url)
               }
               onAgentConnected={() => void refreshContacts()}
               onCreateProject={() => setIsCreateProjectOpen(true)}
@@ -1326,6 +1475,7 @@ export function App() {
               subParam === 'contacts')) && (
             <ContactsView refreshKey={contactRevision} onNewContact={() => openNew('contact')} />
           )}
+          {currentTab === 'media' && <MediaView />}
           {sessionRoute && pathSegments[3] === 'start' && (
             <TaskStartingPage key={subParam} taskId={subParam} />
           )}
@@ -1336,25 +1486,10 @@ export function App() {
               sessionId={pathSegments[3] || 'latest'}
             />
           )}
-          {currentTab === 'tasks' && !sessionRoute && (
-            <div className="h-full overflow-hidden">
-              {taskRouteError && (
-                <p role="alert" className="mb-3 text-sm text-destructive">
-                  {taskRouteError}
-                </p>
-              )}
-              <TaskBoardView
-                projects={projects}
-                selectedStatusFilter={selectedTaskStatus}
-                onStatusFilterChange={setSelectedTaskStatus}
-                onSelectTask={handleSelectTask}
-                onUpdateTaskStatus={(taskId, status) =>
-                  handleUpdateTask(taskId, { status })
-                }
-                onDeleteTask={handleDeleteTask}
-                onRunAgent={handleRunAgent}
-              />
-            </div>
+          {currentTab === 'tasks' && !sessionRoute && taskRouteError && (
+            <p role="alert" className="mb-3 text-sm text-destructive">
+              {taskRouteError}
+            </p>
           )}
 
           {/* 3. Projects Workspace & Repositories */}

@@ -163,8 +163,15 @@ func testInspectionCapacityContinuation(t *testing.T, s *Server, origin db.Inbox
 	if err != nil || queued == nil || queued.State != "queued" {
 		t.Fatal("missing durable capacity wait", err)
 	}
-	if len(longContext) > 0 && longContext[0] && len([]rune(queued.Revision)) <= task.MaxTaskFeedbackRunes {
-		t.Fatal("long-context regression did not exercise the internal execution envelope")
+	if len(longContext) > 0 && longContext[0] {
+		// Typed system launches are never wrapped with the owner's continuation
+		// basis (599cf350): the anchored read-only envelope carries its own
+		// immutable scope and publication authority, so a long owner revision
+		// must neither inflate nor corrupt it. The envelope stays within the
+		// internal execution storage limit reserved for marker revisions.
+		if !strings.HasPrefix(queued.Revision, readOnlyLaunchScope) || len([]rune(queued.Revision)) > task.MaxTaskExecutionRevisionRunes {
+			t.Fatal("long-context capacity continuation is not a bounded typed envelope")
+		}
 	}
 	bound, err := task.LiveInspectionForLaunch(&d.Task, queued)
 	if err != nil || bound.CapacityRecoveryAttemptID != parentID || bound.VerifierRecoveryAttemptID != previous.VerifierRecoveryAttemptID || bound.SourceAttemptID != previous.SourceAttemptID || bound.PredecessorAttemptID() != parentID {

@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -349,5 +350,49 @@ func TestMergePullRequest(t *testing.T) {
 	}
 	if result.SHA != "sha1234567890abcdef" {
 		t.Errorf("expected SHA 'sha1234567890abcdef', got '%s'", result.SHA)
+	}
+}
+
+func TestClosePullRequestAndForBranch(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repos/buchin/cuan/pulls", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer saved-owner" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Query().Get("head") == "buchin:task/open-pr" {
+			_, _ = w.Write([]byte(`[{"number":84,"html_url":"https://github.com/buchin/cuan/pull/84","title":"Stale task","state":"open","head":{"ref":"task/open-pr"},"base":{"ref":"dev"}}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	})
+	mux.HandleFunc("/repos/buchin/cuan/pulls/84", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPatch || r.Header.Get("Authorization") != "Bearer saved-owner" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["state"] != "closed" {
+			t.Fatalf("expected state=closed, got %+v", body)
+		}
+		_, _ = w.Write([]byte(`{"number":84,"html_url":"https://github.com/buchin/cuan/pull/84","title":"Stale task","state":"closed","head":{"ref":"task/open-pr"},"base":{"ref":"dev"}}`))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	client := NewClient()
+	client.SetAPIBaseURL(server.URL)
+
+	closed, found, err := client.ClosePullRequestForBranch(context.Background(), "buchin", "cuan", "task/open-pr", "saved-owner")
+	if err != nil || !found || closed == nil || closed.State != "closed" || closed.Number != 84 {
+		t.Fatalf("expected PR #84 closed, got closed=%+v found=%v err=%v", closed, found, err)
+	}
+	none, foundNone, err := client.ClosePullRequestForBranch(context.Background(), "buchin", "cuan", "task/no-pr", "saved-owner")
+	if err != nil || foundNone || none != nil {
+		t.Fatalf("expected clean no-op when no PR open, got none=%+v found=%v err=%v", none, foundNone, err)
+	}
+	if _, err := client.ClosePullRequest(context.Background(), "buchin", "cuan", 84, ""); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("expected ErrAccessDenied for empty token, got %v", err)
 	}
 }

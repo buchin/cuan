@@ -15,6 +15,9 @@ var ErrInboxRetryUnavailable = errors.New("request cannot be safely retried")
 
 // Recovery decisions use recorded server evidence, never a client-provided flag.
 func InboxRecoveryAction(q InboxRequest) string {
+	if len(q.Steps) > 0 && q.Steps[0].Kind == InboxCodexReplyCheckKind {
+		return ""
+	}
 	if q.State != "failed" {
 		if q.State == "interrupted" || q.State == "cancelled" {
 			return "check_status"

@@ -2,12 +2,14 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Resolve identity only within this account's explicit private provider profile.
@@ -67,4 +69,62 @@ func lookupGoogleAccountEmail(ctx context.Context, home string, client *http.Cli
 		return ""
 	}
 	return identity.Email
+}
+
+// Identity claims are for display. The Codex CLI verifies the sign-in.
+func codexSubscriptionIdentity(raw []byte) (email, identifier string) {
+	var saved struct {
+		Tokens struct {
+			IDToken   string `json:"id_token"`
+			AccountID string `json:"account_id"`
+		} `json:"tokens"`
+	}
+	if json.Unmarshal(raw, &saved) != nil {
+		return "", ""
+	}
+	identifier = displayAccountIdentifier(saved.Tokens.AccountID)
+	parts := strings.Split(saved.Tokens.IDToken, ".")
+	if len(parts) != 3 {
+		return "", identifier
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", identifier
+	}
+	var claims struct {
+		Email   string `json:"email"`
+		Profile struct {
+			Email string `json:"email"`
+		} `json:"https://api.openai.com/profile"`
+		Auth struct {
+			AccountID string `json:"chatgpt_account_id"`
+			UserID    string `json:"chatgpt_user_id"`
+			LegacyID  string `json:"user_id"`
+		} `json:"https://api.openai.com/auth"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return "", identifier
+	}
+	for _, value := range []string{claims.Email, claims.Profile.Email} {
+		if value = displayAccountIdentifier(value); strings.Contains(value, "@") {
+			email = value
+			break
+		}
+	}
+	for _, value := range []string{identifier, claims.Auth.AccountID, claims.Auth.UserID, claims.Auth.LegacyID} {
+		if value = displayAccountIdentifier(value); value != "" {
+			return email, value
+		}
+	}
+	return email, ""
+}
+
+func displayAccountIdentifier(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) > 254 || strings.ContainsFunc(value, func(r rune) bool {
+		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
+	}) {
+		return ""
+	}
+	return value
 }

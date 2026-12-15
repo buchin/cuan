@@ -5,17 +5,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
 	"github.com/buchin/cuan/internal/taskcli"
 )
 
+// RunBoundTaskMCP serves the regular MCP protocol within a claimed task.
+// The runner never uses this entry point to fall back to an Owner session.
+func RunBoundTaskMCP(in io.Reader, out io.Writer, errOut io.Writer) int {
+	if !boundTaskSession() {
+		fmt.Fprintln(errOut, "This MCP server requires a bound task capability.")
+		return 1
+	}
+	return RunMCP(in, out, errOut)
+}
+
 var taskSessionMCPTools = []mcpToolDefinition{
 	{Name: "prepare_current_task_report", Description: "Read the bound current task and prepare review JSON with unchanged original acceptance IDs/text/order and empty evidence. This does not submit a report or accept work. Fill factual observations and leave unmet criteria false before report_current_task. No task IDs or Owner credentials are accepted.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 	{Name: "get_current_task", Description: "Read the task and attempt bound to this worker session using its private task capability. No task ID or Owner credentials are accepted.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 	{Name: "report_current_task", Description: "Report progress or verified results for the bound task attempt. Use state progress for checkpoints; final reports need actual summary, verification and unchanged acceptance criteria with evidence. Attach deliverables using workspace-relative artifacts, or session:PATH for files under CUAN_TASK_ARTIFACTS_DIR outside the repository. This is a worker report, not an Owner message or coordinator acceptance.", InputSchema: taskSessionReportSchema()},
 	{Name: "push_current_task", Description: "Publish only the bound task branch through its scoped capability when approved scope allows it. Does not prove deployment or complete the task. Never use for no-push work.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
+	{Name: "create_current_project_repository", Description: "Create a GitHub repository (defaults to private) using the Owner's saved GitHub connection and connect it to this task's unbound project when approved scope allows pushing (never exposes tokens and never replaces an existing connected repo_url).", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string", "description": "Optional repository name (defaults to project name)"}, "description": map[string]any{"type": "string", "description": "Optional repository description"}, "private": map[string]any{"type": "boolean", "description": "Whether the repository is private (default: true)"}}, "additionalProperties": false}},
+	{Name: "inspect_current_project_repository", Description: "Read-only check of this bound task's GitHub repository state (existence, empty status, private flag, default_branch, remote_ref, and remote_head_sha) via the Owner's saved GitHub connection without exposing tokens.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string", "description": "Optional single repository name to inspect when the project is not yet connected"}}, "additionalProperties": false}},
 }
 
 func taskSessionReportSchema() map[string]any {
@@ -26,6 +39,7 @@ func taskSessionReportSchema() map[string]any {
 	properties["state"] = map[string]any{"type": "string", "enum": []string{"progress", "review", "blocked", "done"}}
 	properties["result_kind"] = map[string]any{"type": "string", "enum": []string{"answer", "implementation"}}
 	properties["artifacts"] = map[string]any{"type": "array", "maxItems": 8, "items": map[string]any{"type": "string"}}
+	properties["deliverables"] = map[string]any{"type": "array", "maxItems": 30, "items": map[string]any{"type": "string"}}
 	properties["dod_checklist"] = map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}, "completed": map[string]any{"type": "boolean"}, "evidence": map[string]any{"type": "string"}}, "additionalProperties": false}}
 	return map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
 }
@@ -44,6 +58,7 @@ type taskSessionReport struct {
 	State        string   `json:"state"`
 	ResultKind   string   `json:"result_kind"`
 	Artifacts    []string `json:"artifacts"`
+	Deliverables []string `json:"deliverables"`
 	Checklist    []struct {
 		ID        string `json:"id"`
 		Text      string `json:"text"`
@@ -63,7 +78,26 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 	case "get_current_task":
 		args = []string{"get"}
 	case "push_current_task":
+		if len(arguments) > 0 {
+			return nil, errors.New("current-task tools do not accept task IDs or other arguments")
+		}
 		args = []string{"push"}
+	case "inspect_current_project_repository":
+		args = []string{"inspect-repo"}
+		if repoName, ok := arguments["name"].(string); ok && strings.TrimSpace(repoName) != "" {
+			args = append(args, "--name", strings.TrimSpace(repoName))
+		}
+	case "create_current_project_repository":
+		args = []string{"create-repo"}
+		if name, ok := arguments["name"].(string); ok && strings.TrimSpace(name) != "" {
+			args = append(args, "--name", strings.TrimSpace(name))
+		}
+		if desc, ok := arguments["description"].(string); ok && strings.TrimSpace(desc) != "" {
+			args = append(args, "--description", strings.TrimSpace(desc))
+		}
+		if priv, ok := arguments["private"].(bool); ok {
+			args = append(args, fmt.Sprintf("--private=%t", priv))
+		}
 	case "report_current_task":
 		if len(arguments) == 0 {
 			return nil, errors.New("provide a progress checkpoint or a final report with actual evidence")
@@ -87,6 +121,9 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 		if len(report.Artifacts) > 8 {
 			return nil, errors.New("at most eight workspace-relative artifacts may be attached")
 		}
+		if len(report.Deliverables) > 30 {
+			return nil, errors.New("at most thirty deliverables may be listed")
+		}
 		// Reuse the CLI transport, validation and redirect policy. The private file
 		// holds only this report, never the session capability, and is always removed.
 		file, err := os.CreateTemp("", "cuan-mcp-report-*.json")
@@ -103,7 +140,7 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 	default:
 		return nil, errors.New("unknown task session tool")
 	}
-	if name != "report_current_task" && len(arguments) > 0 {
+	if name != "report_current_task" && name != "create_current_project_repository" && name != "inspect_current_project_repository" && name != "push_current_task" && len(arguments) > 0 {
 		return nil, errors.New("current-task tools do not accept task IDs or other arguments")
 	}
 	var out, errOut bytes.Buffer

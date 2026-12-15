@@ -171,8 +171,31 @@ func nativeReleaseDiagnostic(output string, environment []string) string {
 		}
 		return r
 	}, output)
-	if len(output) > 6000 {
-		output = "[earlier output omitted]\n" + output[len(output)-6000:]
+	const maxDiagnosticBytes = 6000
+	if len(output) > maxDiagnosticBytes {
+		const tailHeader = "\n\n=== Output tail ===\n"
+		if strings.HasPrefix(output, "=== Failing lines ===\n") {
+			if idx := strings.Index(output, tailHeader); idx > 0 {
+				failures := output[:idx]
+				if len(failures) > 3000 {
+					failures = failures[:3000]
+				}
+				tail := output[idx+len(tailHeader):]
+				const omitPrefix = "\n\n=== Output tail (truncated) ===\n"
+				budget := maxDiagnosticBytes - len(failures) - len(omitPrefix)
+				if budget > 0 && len(tail) > budget {
+					tail = tail[len(tail)-budget:]
+				} else if budget <= 0 {
+					tail = ""
+				}
+				if tail != "" {
+					return failures + omitPrefix + tail
+				}
+				return failures
+			}
+		}
+		const omit = "[earlier output omitted]\n"
+		output = omit + output[len(output)-(maxDiagnosticBytes-len(omit)):]
 	}
 	return output
 }

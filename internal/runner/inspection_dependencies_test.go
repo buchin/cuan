@@ -151,3 +151,49 @@ func TestInspectionDependenciesInstallFromWarmCacheWithoutNetworkOrScripts(t *te
 		}
 	}
 }
+
+func TestDeveloperDependenciesReplaceSharedIgnoredSymlink(t *testing.T) {
+	root := t.TempDir()
+	webDir := filepath.Join(root, "web")
+	if err := os.MkdirAll(webDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", root).CombinedOutput(); err != nil {
+		t.Fatal(err, string(out))
+	}
+	if err := os.WriteFile(filepath.Join(webDir, ".gitignore"), []byte("node_modules/\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "package.json"), []byte(`{"name":"fixture","version":"1.0.0"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "package-lock.json"), []byte(`{"lockfileVersion":3,"packages":{}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	shared := t.TempDir()
+	sentinel := filepath.Join(shared, "shared-marker.txt")
+	if err := os.WriteFile(sentinel, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(webDir, "node_modules")
+	if err := os.Symlink(shared, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	npmScript := "#!/bin/sh\nmkdir -p node_modules\nprintf '%s\\n' \"$@\" > setup-arguments\n"
+	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(npmScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if err := prepareDeveloperFrontendDependencies(context.Background(), root); err != nil {
+		t.Fatalf("expected developer setup to replace ignored symlink, got: %v", err)
+	}
+	info, err := os.Lstat(linkPath)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("expected private node_modules directory, got info=%v err=%v", info, err)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatalf("replacing symlink must not delete shared target contents: %v", err)
+	}
+}

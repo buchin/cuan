@@ -62,6 +62,11 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 	var managedBinding *ManagedReleaseClaim
 	var managedHandoff *task.TaskActivity
 	var nativeDelivery *task.TaskActivity
+	// An attempt is only graded on acceptance evidence it is authorized to
+	// produce. A managed-release developer owns implementation and a local
+	// checkpoint; a read-only verifier owns inspection. Publication stays with
+	// the coordinator, so a publication criterion cannot requeue this attempt.
+	var acceptanceOwnership task.AcceptanceOwnership
 	status := req.Status
 	if IsInfraFault(status, req.ErrorMessage, req.ExitCode) {
 		status = task.AttemptStatusInterrupted
@@ -95,6 +100,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 		if err != nil {
 			return nil, err
 		}
+		acceptanceOwnership.CoordinatorOwnsPublication = managedBinding != nil || task.PublicationOwnedByCoordinator(current, limits)
 		activities, readErr := s.taskStore.ListActivities(ctx, att.TaskID)
 		if readErr != nil {
 			return nil, readErr
@@ -172,7 +178,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 		managedHandoff, handoffErr = s.prepareManagedReleaseHandoff(ctx, managedBinding, currentTask, att, req, now)
 		if handoffErr != nil {
 			status = task.AttemptStatusFailed
-			att.ErrorMessage = "Managed release handoff could not be verified; source remains unpublished"
+			att.ErrorMessage = task.ManagedReleaseHandoffFailureMessage
 		}
 	}
 	if status == task.AttemptStatusSucceeded {
@@ -335,6 +341,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 			}
 			valReq := DoDValidationRequest{
 				RepositoryReadOnlyVerified: readOnlyVerified,
+				CoordinatorOwnsPublication: acceptanceOwnership.CoordinatorOwnsPublication,
 				Checklist:                  t.DoDChecklist, TaskID: t.ID,
 				AttemptID:     att.ID,
 				AttemptNumber: att.AttemptNumber,
@@ -349,7 +356,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 		}
 
 		if dodVal != nil && dodVal.Passed {
-			if gaps := task.AcceptanceGaps(t); len(gaps) > 0 {
+			if gaps := task.AcceptanceGapsFor(t, acceptanceOwnership); len(gaps) > 0 {
 				dodVal = &DoDValidationResult{Passed: false, Action: "review", Gaps: gaps}
 			}
 		}
@@ -376,13 +383,15 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 					}
 					for _, rID := range uniqueRooms(t.SourceRoomID, req.RoomID) {
 						if pn, ok := s.chatNotifier.(ProjectAwareNotifier); ok && pName != "" {
-							effects = append(effects, func() { _ = pn.SendTaskCompletedBusinessMessageWithContext(ctx, rID, t.ID, t.Title, t.Summary, pName) })
+							effects = append(effects, func() {
+								_ = pn.SendTaskCompletedBusinessMessageWithContext(ctx, rID, t.ID, t.ProjectID, t.Title, t.Summary, pName)
+							})
 						} else {
 							effects = append(effects, func() { _ = s.chatNotifier.SendTaskCompletedBusinessMessage(ctx, rID, t.ID, t.Title, t.Summary) })
 						}
 					}
 				}
-			} else if intent == nil && dodVal != nil && dodVal.Action == "auto_requeue" && dodVal.Fixable && req.AgentReportConfirmed && len(task.AcceptanceGaps(t)) == 0 && CanRequeue(att.AttemptNumber) {
+			} else if intent == nil && dodVal != nil && dodVal.Action == "auto_requeue" && dodVal.Fixable && req.AgentReportConfirmed && len(task.AcceptanceGapsFor(t, acceptanceOwnership)) == 0 && CanRequeue(att.AttemptNumber) {
 				// Ada gap fixable & attempt < 3: Requeue otomatis dengan alokasi waktu adaptif
 				t.Status = task.TaskStatusQueued
 				autoRequeued = true
@@ -425,7 +434,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 				// Inbox owns acceptance and can supply pending evidence through
 				// its separate verifier. A successful handoff awaits that review;
 				// incomplete criteria alone do not mean execution is blocked.
-				if t.SourceRoomID == "" && len(task.AcceptanceGaps(t)) > 0 {
+				if t.SourceRoomID == "" && len(task.AcceptanceGapsFor(t, acceptanceOwnership)) > 0 {
 					t.Status = task.TaskStatusBlocked
 				}
 				if s.chatNotifier != nil && t.SourceRoomID == "" {
@@ -442,7 +451,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 					for _, rID := range uniqueRooms(t.SourceRoomID, req.RoomID) {
 						if pn, ok := s.chatNotifier.(ProjectAwareNotifier); ok && pName != "" {
 							effects = append(effects, func() {
-								_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.Title, t.Summary, pName, gaps, att.AttemptNumber)
+								_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.ProjectID, t.Title, t.Summary, pName, gaps, att.AttemptNumber)
 							})
 						} else {
 							effects = append(effects, func() {
@@ -468,7 +477,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 				for _, rID := range uniqueRooms(t.SourceRoomID, req.RoomID) {
 					if pn, ok := s.chatNotifier.(ProjectAwareNotifier); ok && pName != "" {
 						effects = append(effects, func() {
-							_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.Title, t.Summary, pName, []string{errMsg}, att.AttemptNumber)
+							_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.ProjectID, t.Title, t.Summary, pName, []string{errMsg}, att.AttemptNumber)
 						})
 					} else {
 						effects = append(effects, func() {
@@ -493,7 +502,7 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 				for _, rID := range uniqueRooms(t.SourceRoomID, req.RoomID) {
 					if pn, ok := s.chatNotifier.(ProjectAwareNotifier); ok && pName != "" {
 						effects = append(effects, func() {
-							_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.Title, t.Summary, pName, []string{errMsg}, att.AttemptNumber)
+							_ = pn.SendTaskReviewBusinessMessageWithContext(ctx, rID, t.ID, t.ProjectID, t.Title, t.Summary, pName, []string{errMsg}, att.AttemptNumber)
 						})
 					} else {
 						effects = append(effects, func() {
@@ -603,6 +612,93 @@ func (s *RunnerService) Complete(ctx context.Context, attemptID string, req Comp
 	return att, nil
 }
 
+// FailRejectedCompletion cleanly settles an active running/queued attempt when
+// runner completion is rejected due to a changed execution context (e.g. stale
+// instructions hash on 409 Conflict) so the attempt does not remain stuck
+// until lease expiry and any pending valid queued launch can start immediately.
+func (s *RunnerService) FailRejectedCompletion(ctx context.Context, attemptID string, req CompleteAttemptRequest, reason string) (bool, error) {
+	if s == nil || s.taskStore == nil {
+		return false, nil
+	}
+	att, err := s.taskStore.GetAttempt(ctx, attemptID)
+	if err != nil {
+		return false, err
+	}
+	if att.RunnerID != req.RunnerID {
+		return false, nil
+	}
+	if att.Status != task.AttemptStatusRunning && att.Status != task.AttemptStatusQueued {
+		return false, nil
+	}
+	latest, err := s.taskStore.GetLatestAttempt(ctx, att.TaskID)
+	if err != nil {
+		return false, err
+	}
+	if latest == nil || latest.ID != att.ID {
+		return false, nil
+	}
+	t, err := s.taskStore.GetTask(ctx, att.TaskID)
+	if err != nil {
+		return false, err
+	}
+	completionStore, ok := s.taskStore.(task.CompletionStore)
+	if !ok {
+		return false, fmt.Errorf("atomic execution completion unavailable")
+	}
+
+	now := time.Now().UTC()
+	expectedUpdatedAt := t.UpdatedAt
+	msg := strings.TrimSpace(reason)
+	if msg == "" {
+		msg = "Execution context changed before completion acceptance."
+	}
+	att.Status = task.AttemptStatusInterrupted
+	att.FinishedAt = &now
+	att.InterruptedAt = &now
+	att.ExitCode = &req.ExitCode
+	att.ErrorMessage = msg
+
+	ls, hasLaunchStore := s.taskStore.(task.LaunchStore)
+	hasValidQueuedLaunch := false
+	if hasLaunchStore {
+		if latestLaunch, lErr := ls.LatestLaunch(ctx, t.ID); lErr == nil && latestLaunch != nil && latestLaunch.State == "queued" && latestLaunch.InstructionsHash == task.LaunchInstructionsHash(t.Instructions) {
+			hasValidQueuedLaunch = true
+		}
+	}
+	if t.Status != task.TaskStatusDone && t.Status != "cancelled" && t.Status != "canceled" && t.Status != "failed" {
+		if hasValidQueuedLaunch {
+			t.Status = task.TaskStatusQueued
+		} else {
+			t.Status = task.TaskStatusBlocked
+		}
+		t.UpdatedAt = now
+	}
+
+	act := &task.TaskActivity{
+		ID:           generateRandomID("act"),
+		TaskID:       t.ID,
+		AttemptID:    &att.ID,
+		ActivityType: task.ActivityTypeInterrupted,
+		Author:       "system",
+		OldStatus:    task.AttemptStatusRunning,
+		NewStatus:    task.AttemptStatusInterrupted,
+		Message:      fmt.Sprintf("Attempt %s interrupted cleanly on stale completion rejection (%s); task moved to '%s'.", att.ID, msg, t.Status),
+		CreatedAt:    now,
+	}
+	if err := completionStore.CompleteExecution(ctx, att, t, nil, expectedUpdatedAt, req.RunnerID, true, act); err != nil {
+		return false, err
+	}
+	if hasLaunchStore {
+		_ = ls.StopActiveLaunches(ctx, t.ID, "stopped")
+	}
+	if assignments, ok := s.store.(interface {
+		ReleaseAssignment(context.Context, string, string) error
+	}); ok {
+		_ = assignments.ReleaseAssignment(ctx, req.RunnerID, att.ID)
+	}
+	return true, nil
+}
+
 func isInvestigationOrNonCode(texts ...string) bool {
 	combined := strings.ToLower(strings.Join(texts, " "))
 	for _, term := range []string{
@@ -633,10 +729,22 @@ func uniqueRooms(rooms ...string) []string {
 // an infrastructure or technical connection issue (runner disconnected, heartbeat lost,
 // lease expired, runner killed/restarted) rather than a business task criteria failure.
 func IsInfraFault(status, errorMessage string, exitCode int) bool {
+	// A guardrail stop is a resource decision, not a lost lease. Its signal exit
+	// must not be replayed automatically as a platform interruption.
+	if strings.HasPrefix(errorMessage, AgentMemoryGuardrailPrefix) {
+		return false
+	}
 	if status == task.AttemptStatusInterrupted {
 		return true
 	}
 	if exitCode == 137 || exitCode == 143 {
+		return true
+	}
+	// The progress watchdog stops an attempt that produced no new output and
+	// explicitly preserves its work for the next attempt. That is the platform's
+	// own resume signal, not a business failure, so it must classify as an
+	// infrastructure interruption everywhere (budget, recovery, release sweeps).
+	if exitCode == 124 && strings.TrimSpace(errorMessage) == task.ProgressStalledMessage {
 		return true
 	}
 	lower := strings.ToLower(errorMessage)

@@ -66,17 +66,6 @@ func prepareInboxNonAgyMCPOverlay(binary, home, chatSession string, env, args []
 		}
 		nextArgs = append(nextArgs, "--mcp-config", mcpFile, "--strict-mcp-config")
 
-	case "codex":
-		if err := copyDirContents(filepath.Join(home, ".codex"), filepath.Join(overlayDir, ".codex")); err != nil {
-			cleanup()
-			return noop, env, args, err
-		}
-		if err := agent.EnsureHarnessMCPConfig(agent.HarnessCodex, overlayDir, cuanBin, mcpArgs, nil); err != nil {
-			cleanup()
-			return noop, env, args, err
-		}
-		nextEnv = upsertEnvVar(nextEnv, "CODEX_HOME", filepath.Join(overlayDir, ".codex"))
-
 	case "grok":
 		if err := copyDirContents(filepath.Join(home, ".grok"), filepath.Join(overlayDir, ".grok")); err != nil {
 			cleanup()

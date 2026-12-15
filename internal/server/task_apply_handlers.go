@@ -106,7 +106,10 @@ func (s *Server) handleApplyTask(w http.ResponseWriter, r *http.Request) {
 		Status:       &doneStatus,
 		CompleteNote: &note,
 	}
-	if appliedSHA != "" {
+	// Preserve the exact source identity a read-only verifier was bound to;
+	// the merge commit stays recorded in the note (see autoApplyAndDeployTask).
+	verifiesOtherSource, verifiesErr := s.attemptVerifiesAnotherSource(r.Context(), taskDetail)
+	if appliedSHA != "" && !(verifiesErr == nil && verifiesOtherSource) {
 		updateReq.CommitSHA = &appliedSHA
 	}
 	updated, err := s.taskSvc.UpdateTask(r.Context(), taskID, "owner", updateReq)
@@ -349,6 +352,16 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s: latest attempt not succeeded", taskID)
 		return false // Never publish from an unverified agent report or failed attempt.
 	}
+	if s.taskSvc != nil && s.taskSvc.Store() != nil {
+		if delivery, dErr := task.NativeReleaseDeliveryForAttempt(ctx, s.taskSvc.Store(), &taskDetail.Task, taskDetail.LatestAttempt.ID); dErr == nil && delivery != nil {
+			log.Printf("[AutoDeploy] Skipping auto-apply for task %s: already published by native release attempt %s", taskID, taskDetail.LatestAttempt.ID)
+			return false
+		}
+		if liveProof, lErr := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &taskDetail.Task, taskDetail.LatestAttempt.ID); lErr == nil && liveProof != nil && liveProof.Purpose == task.NativeReleaseInspection {
+			log.Printf("[AutoDeploy] Skipping auto-apply for task %s: latest attempt %s is already a native-release live inspection", taskID, taskDetail.LatestAttempt.ID)
+			return false
+		}
+	}
 	policy, err := s.taskPublicationPolicy(ctx, taskDetail)
 	if err != nil {
 		log.Printf("[AutoDeploy] Skipping auto-apply and deploy for task %s: policy error: %v", taskID, err)
@@ -417,7 +430,13 @@ func (s *Server) autoApplyAndDeployTask(ctx context.Context, taskID, projectID s
 		Status:       &doneStatus,
 		CompleteNote: &note,
 	}
-	if appliedSHA != "" {
+	// A read-only verifier's bound source identity is immutable: recording
+	// the merge commit over it breaks the native source receipt and strands
+	// the task behind contradicting reviews (production: msg_be911c00...
+	// verified aa9825f2, auto-apply overwrote it with merge commit 19065fa2).
+	// The applied commit stays recorded in the note above.
+	verifiesOtherSource, verifiesErr := s.attemptVerifiesAnotherSource(ctx, taskDetail)
+	if appliedSHA != "" && !(verifiesErr == nil && verifiesOtherSource) {
 		autoUpdateReq.CommitSHA = &appliedSHA
 	}
 	_, _ = s.taskSvc.UpdateTask(ctx, taskID, "system", autoUpdateReq)

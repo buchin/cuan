@@ -21,6 +21,8 @@ import (
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/diagnostics"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/terminal"
@@ -117,7 +119,9 @@ func TestProjectTerminal_WorktreeIsolationAndUpstreamDetection(t *testing.T) {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)
 	}
 	var initialStatus struct {
-		Upstream GitIntegrityReport `json:"upstream"`
+		BranchState   string             `json:"branch_state"`
+		DefaultBranch string             `json:"default_branch"`
+		Upstream      GitIntegrityReport `json:"upstream"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&initialStatus); err != nil {
 		t.Fatalf("decode status failed: %v", err)
@@ -126,6 +130,44 @@ func TestProjectTerminal_WorktreeIsolationAndUpstreamDetection(t *testing.T) {
 
 	if initialStatus.Upstream.BehindCount != 0 {
 		t.Fatalf("expected behind_count 0 initially, got %d", initialStatus.Upstream.BehindCount)
+	}
+	// Production 2026-12-14: a long-lived terminal silently sat on an old
+	// feature branch for months, so work never landed on the default
+	// branch. Status must classify the workspace branch against the
+	// project default and flag drift loudly.
+	if initialStatus.BranchState != "terminal" || initialStatus.DefaultBranch != "main" {
+		t.Fatalf("expected branch_state=terminal default_branch=main, got state=%q default=%q", initialStatus.BranchState, initialStatus.DefaultBranch)
+	}
+	if out, err := exec.Command("git", "-C", workDir, "checkout", "-b", "feature/drift-fixture").CombinedOutput(); err != nil {
+		t.Fatalf("drift checkout failed: %v\n%s", err, out)
+	}
+	driftReq, _ := http.NewRequest("GET", ts.URL+"/api/v1/projects/"+projID+"/terminal/status", nil)
+	driftResp, err := http.DefaultClient.Do(driftReq)
+	if err != nil {
+		t.Fatalf("GET drifted terminal status failed: %v", err)
+	}
+	var driftStatus struct {
+		BranchState string             `json:"branch_state"`
+		Upstream    GitIntegrityReport `json:"upstream"`
+	}
+	if err := json.NewDecoder(driftResp.Body).Decode(&driftStatus); err != nil {
+		t.Fatalf("decode drifted status failed: %v", err)
+	}
+	driftResp.Body.Close()
+	if driftStatus.BranchState != "other" {
+		t.Fatalf("expected branch_state=other on drifted branch, got %q", driftStatus.BranchState)
+	}
+	foundDriftWarning := false
+	for _, warning := range driftStatus.Upstream.Warnings {
+		if strings.Contains(warning, "WORKSPACE BRANCH") && strings.Contains(warning, "feature/drift-fixture") {
+			foundDriftWarning = true
+		}
+	}
+	if !foundDriftWarning {
+		t.Fatalf("expected WORKSPACE BRANCH drift warning, got %v", driftStatus.Upstream.Warnings)
+	}
+	if out, err := exec.Command("git", "-C", workDir, "checkout", expectedBranch).CombinedOutput(); err != nil {
+		t.Fatalf("restore terminal branch failed: %v\n%s", err, out)
 	}
 
 	// 4. Simulate a new commit pushed to upstream (origin/main)
@@ -512,7 +554,10 @@ func TestProjectTerminal_DedicatedTaskWebSocketAutoRoute(t *testing.T) {
 		t.Fatal("expected PROJECT_TERMINAL_AUTO_ROUTE_OK in output stream")
 	}
 
-	// Verify task detail status is doing and running
+	// Opening a terminal activates the workspace, but it is not work: an attempt
+	// is only created by an explicit launch that owns a process. Attaching used
+	// to fabricate a "running" attempt with no process behind it, so the board
+	// reported progress that never happened.
 	detail, err := srv.taskSvc.GetTaskDetail(context.Background(), createdTask.ID)
 	if err != nil {
 		t.Fatalf("GetTaskDetail failed: %v", err)
@@ -520,8 +565,11 @@ func TestProjectTerminal_DedicatedTaskWebSocketAutoRoute(t *testing.T) {
 	if detail.Status != task.TaskStatusDoing {
 		t.Fatalf("expected task status doing, got %s", detail.Status)
 	}
-	if detail.LatestAttempt == nil || detail.LatestAttempt.Status != task.AttemptStatusRunning {
-		t.Fatalf("expected attempt status running, got %v", detail.LatestAttempt)
+	if detail.LatestAttempt != nil {
+		t.Fatalf("a viewer attach must not create an attempt, got %v", detail.LatestAttempt)
+	}
+	if len(detail.Attempts) != 0 {
+		t.Fatalf("a viewer attach must not create attempts, got %d", len(detail.Attempts))
 	}
 }
 
@@ -1203,5 +1251,540 @@ func TestCancelDedicatedProjectTerminalTask_ResetsSessionAndRotatesBrain(t *test
 	rel()
 	if nextBrain.ID != acct2.ID {
 		t.Fatalf("expected rotated brain %s after stop, got %s", acct2.ID, nextBrain.ID)
+	}
+}
+
+// Reopening a dedicated terminal must never fabricate work. Every reconnect used
+// to create (or revive) a "running" attempt with no process behind it, inflating
+// the board and renewing a lease for a run that did not exist.
+func TestProjectTerminal_RepeatedAttachCreatesNoAttempts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, token := setupTestChatServer(t)
+
+	tempBase := t.TempDir()
+	srv.cfg.WorkspacesDir = tempBase
+	projSvc := project.NewService(project.NewMemoryStore(), nil, "fixture-secret", tempBase)
+	srv.projectSvc = projSvc
+
+	projID := fmt.Sprintf("proj_no_fabrication_%d", time.Now().UnixNano())
+	_ = terminal.TerminateProjectWorker(projID)
+	defer terminal.TerminateProjectWorker(projID)
+
+	if err := projSvc.Store().CreateProject(context.Background(), &project.Project{
+		ID:        projID,
+		Name:      "No Fabrication Project",
+		LocalPath: tempBase,
+	}); err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
+	}
+
+	createdTask, err := srv.taskSvc.CreateTask(context.Background(), "owner", task.CreateTaskRequest{
+		Title:        "Terminal · No Fabrication",
+		ProjectID:    projID,
+		ProjectIDs:   []string{projID},
+		Instructions: "Interactive terminal session",
+	})
+	if err != nil {
+		t.Fatalf("failed to create task: %v", err)
+	}
+
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/tasks/" + createdTask.ID + "/terminal"
+
+	openTerminal := func() {
+		headers := http.Header{}
+		headers.Set("Authorization", "Bearer "+token)
+		conn, resp, err := websocket.DefaultDialer.Dial(wsURL, headers)
+		if err != nil {
+			if resp != nil {
+				body, _ := io.ReadAll(resp.Body)
+				t.Fatalf("dial terminal failed: %v, status: %d, body: %s", err, resp.StatusCode, string(body))
+			}
+			t.Fatalf("dial terminal failed: %v", err)
+		}
+		defer conn.Close()
+
+		cmd := append([]byte{0x00}, []byte("echo 'ATTACH_WORKS'\n")...)
+		if err := conn.WriteMessage(websocket.BinaryMessage, cmd); err != nil {
+			t.Fatalf("write command failed: %v", err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+			_, payload, err := conn.ReadMessage()
+			if err != nil {
+				var netErr net.Error
+				if errors.As(err, &netErr) && netErr.Timeout() {
+					continue
+				}
+				break
+			}
+			if strings.Contains(string(payload), "ATTACH_WORKS") {
+				return
+			}
+		}
+		t.Fatal("terminal did not echo the command; the PTY must still open on attach")
+	}
+
+	openTerminal()
+	openTerminal()
+	openTerminal()
+
+	detail, err := srv.taskSvc.GetTaskDetail(context.Background(), createdTask.ID)
+	if err != nil {
+		t.Fatalf("GetTaskDetail failed: %v", err)
+	}
+	if detail.LatestAttempt != nil {
+		t.Fatalf("attach created a fabricated attempt: %v", detail.LatestAttempt)
+	}
+	if len(detail.Attempts) != 0 {
+		t.Fatalf("attach fabricated %d attempts", len(detail.Attempts))
+	}
+}
+
+func TestBrainTerminal_ArchivedPersonaFallsBackToPublicAssistant(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, token := setupTestChatServer(t)
+	owner, err := srv.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	_ = os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\nsleep 1\n"), 0700)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	projID := "proj_archived_persona_term"
+	if err := srv.projectSvc.Store().CreateProject(context.Background(), &project.Project{
+		ID:        projID,
+		Name:      "cuan",
+		LocalPath: t.TempDir(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.agentRepo.GetAgentByID(context.Background(), db.AgentIDCuan); err != nil {
+		if err := srv.agentRepo.CreateAgent(context.Background(), &db.Agent{
+			ID:       db.AgentIDCuan,
+			Name:     "@cuan",
+			Harness:  "agy",
+			Provider: "agy",
+			Enabled:  true,
+			Status:   db.AgentStatusActive,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archivedAgent := &db.Agent{
+		ID:           "agent_tim5",
+		Name:         "@tim5",
+		Harness:      "agy",
+		Provider:     "agy",
+		ConnectionID: "conn_profile_tim5",
+		Enabled:      false,
+		Status:       db.AgentStatusArchived,
+	}
+	if err := srv.agentRepo.CreateAgent(context.Background(), archivedAgent); err != nil {
+		t.Fatal(err)
+	}
+
+	acct, err := agent.CreateProviderAccount(owner.ID, "@tim5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := agent.ProviderAccountHome(owner.ID, acct.ID)
+	_ = os.MkdirAll(agent.AntigravityConfigDirPath(home), 0700)
+	_ = os.WriteFile(agent.AntigravityCredentialsFilePath(home), []byte(`{"access_token":"fixture-valid-test-token"}`), 0600)
+	acctPath := filepath.Join(agent.ConfigHome(), ".local", "share", "cuan", "accounts", acct.ID, "account.json")
+	rawAcct, _ := os.ReadFile(acctPath)
+	var meta map[string]any
+	_ = json.Unmarshal(rawAcct, &meta)
+	meta["credentials_present"] = true
+	meta["state"] = "verified"
+	meta["agent_id"] = "agent_tim5"
+	meta["connection_id"] = "conn_profile_tim5"
+	updatedAcct, _ := json.Marshal(meta)
+	_ = os.WriteFile(acctPath, updatedAcct, 0600)
+
+	createdTask, err := srv.taskSvc.CreateTask(context.Background(), owner.ID, task.CreateTaskRequest{
+		Title:         "Terminal · @tim5",
+		ProjectID:     projID,
+		ProjectIDs:    []string{projID},
+		Instructions:  "Interactive terminal session to test and evaluate AI brain: @tim5.",
+		AssignedAgent: "agent_tim5",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	bodyBytes, _ := json.Marshal(map[string]any{
+		"request_id": "81000000-0000-4000-8000-000000000001",
+		"agent_id":   "agent_tim5",
+		"account_id": acct.ID,
+		"runner_id":  "local_terminal",
+	})
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/tasks/"+createdTask.ID+"/run-agent", bytes.NewReader(bodyBytes))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	respBody, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK for archived persona brain terminal, got %d: %s", resp.StatusCode, string(respBody))
+	}
+	_ = srv.terminalManager.CloseSession(createdTask.ID)
+}
+
+func TestDedicatedProjectTerminalGrantsOwnerMCPAndKeepsInboxTasksIsolated(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	binDir := t.TempDir()
+	fakeCLI := "#!/bin/sh\nwhile read line; do printf '%s\\n' \"$line\"; done\n"
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(fakeCLI), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	srv, token := setupTestChatServer(t)
+	owner, err := srv.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatalf("failed to validate token: %v", err)
+	}
+
+	tempBase := t.TempDir()
+	srv.cfg.WorkspacesDir = tempBase
+	projectStore := project.NewMemoryStore()
+	projSvc := project.NewService(projectStore, nil, "fixture-secret", tempBase)
+	srv.projectSvc = projSvc
+
+	projID := fmt.Sprintf("proj_cloke_%d", time.Now().UnixNano())
+	_ = terminal.TerminateProjectWorker(projID)
+	defer terminal.TerminateProjectWorker(projID)
+	_ = projSvc.Store().CreateProject(context.Background(), &project.Project{
+		ID:        projID,
+		Name:      "cloke",
+		LocalPath: tempBase,
+	})
+
+	acct, err := agent.CreateProviderAccount(owner.ID, "Cloke AGY Brain")
+	if err != nil {
+		t.Fatalf("CreateProviderAccount failed: %v", err)
+	}
+	home, _ := agent.ProviderAccountHome(owner.ID, acct.ID)
+	_ = os.MkdirAll(agent.AntigravityConfigDirPath(home), 0700)
+	_ = os.WriteFile(agent.AntigravityCredentialsFilePath(home), []byte(`{"access_token":"fixture-valid-test-token"}`), 0600)
+
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	srv.cfg.ServerPort = strings.TrimPrefix(ts.Listener.Addr().String(), "127.0.0.1:")
+
+	// 1. Dedicated project terminal ("Terminal · cloke") launched by Owner via run-agent.
+	termTask, err := srv.taskSvc.CreateTask(context.Background(), owner.ID, task.CreateTaskRequest{
+		Title:        "Terminal · cloke",
+		ProjectID:    projID,
+		ProjectIDs:   []string{projID},
+		Instructions: "Interactive terminal workspace session with AI agent for cloke.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.terminalManager.CloseSession(termTask.ID) })
+
+	launch := func(taskID, reqID string) {
+		t.Helper()
+		bodyBytes, _ := json.Marshal(map[string]any{
+			"request_id": reqID,
+			"runner_id":  "local_terminal",
+			"account_id": acct.ID,
+		})
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/tasks/"+taskID+"/run-agent", bytes.NewReader(bodyBytes))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("run-agent failed: %v", err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("run-agent %s failed (%d): %s", taskID, resp.StatusCode, string(body))
+		}
+	}
+
+	launch(termTask.ID, "91000000-0000-4000-8000-000000000001")
+
+	mcpCfgPath := filepath.Join(home, ".gemini", "antigravity-cli", "mcp_config.json")
+	rawCfg, err := os.ReadFile(mcpCfgPath)
+	if err != nil {
+		t.Fatalf("expected mcp_config.json for dedicated terminal: %v", err)
+	}
+	var mcpCfg struct {
+		MCPServers map[string]struct {
+			Env map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(rawCfg, &mcpCfg); err != nil {
+		t.Fatal(err)
+	}
+	termEnv := mcpCfg.MCPServers["cuan-inspect"].Env
+	if termEnv["CUAN_TASK_CAPABILITY_FILE"] != "" || termEnv["CUAN_TASK_CAPABILITY_JSON"] != "" {
+		t.Fatalf("dedicated Owner terminal must not carry CUAN_TASK_CAPABILITY_*: %+v", termEnv)
+	}
+	if termEnv["CUAN_AUTH_TOKEN"] == "" || termEnv["CUAN_PROJECT_TERMINAL_ID"] != projID || termEnv["CUAN_PROJECT_TERMINAL_GIT"] != "1" {
+		t.Fatalf("dedicated Owner terminal missing full Owner/Git MCP env: %+v", termEnv)
+	}
+	if validated, vErr := srv.authSvc.ValidateToken(context.Background(), termEnv["CUAN_AUTH_TOKEN"]); vErr != nil || validated == nil || validated.ID != owner.ID {
+		t.Fatalf("expected valid ephemeral Owner token in MCP env, got owner=%v err=%v", validated, vErr)
+	}
+
+	// Verify actual cuan-inspect MCP tools/list under that exact terminal env exposes Owner & Git tools.
+	for _, k := range []string{"CUAN_TASK_CAPABILITY_FILE", "CUAN_TASK_CAPABILITY_JSON"} {
+		t.Setenv(k, "")
+	}
+	for k, v := range termEnv {
+		t.Setenv(k, v)
+	}
+	listResp, err := runStdioMCPJSONRPC(diagnostics.RunMCP, "tools/list", map[string]any{})
+	if err != nil {
+		t.Fatalf("tools/list failed: %v", err)
+	}
+	listJSON := mustMarshalTestJSON(listResp)
+	for _, wantTool := range []string{"list_inbox_conversations", "get_inbox_messages", "send_inbox_message", "update_project_deployment_config", "push_project_branch", "create_project_branch"} {
+		if !strings.Contains(listJSON, `"`+wantTool+`"`) {
+			t.Fatalf("expected Owner terminal tools/list to expose %q; got: %s", wantTool, listJSON)
+		}
+	}
+
+	// 2. Security boundary: an Inbox-originated task titled "Terminal · Spoof" must stay isolated.
+	inboxTask, err := srv.taskSvc.CreateTask(context.Background(), owner.ID, task.CreateTaskRequest{
+		Title:        "Terminal · Spoof",
+		ProjectID:    projID,
+		ProjectIDs:   []string{projID},
+		SourceRoomID: "room_inbox_origin",
+		Instructions: "Task delegated from Inbox",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.terminalManager.CloseSession(inboxTask.ID) })
+
+	launch(inboxTask.ID, "91000000-0000-4000-8000-000000000002")
+
+	rawInboxCfg, err := os.ReadFile(mcpCfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inboxMCPCfg struct {
+		MCPServers map[string]struct {
+			Env map[string]string `json:"env"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(rawInboxCfg, &inboxMCPCfg); err != nil {
+		t.Fatal(err)
+	}
+	inboxEnv := inboxMCPCfg.MCPServers["cuan-inspect"].Env
+	if inboxEnv["CUAN_TASK_CAPABILITY_FILE"] == "" {
+		t.Fatalf("Inbox-originated task must remain bound with CUAN_TASK_CAPABILITY_FILE: %+v", inboxEnv)
+	}
+	if inboxEnv["CUAN_AUTH_TOKEN"] != "" || inboxEnv["CUAN_PROJECT_TERMINAL_GIT"] != "" {
+		t.Fatalf("Inbox-originated task must not receive Owner terminal credentials: %+v", inboxEnv)
+	}
+}
+
+func TestDedicatedProjectTerminalRunAgent_SurvivesServerRestartAndReattaches(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+
+	binDir := t.TempDir()
+	fakeCLI := "#!/bin/sh\necho 'DETACHED_CLI_BOOTED'\nwhile read line; do printf '%s\\n' \"$line\"; done\n"
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(fakeCLI), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	srv1, token := setupTestChatServer(t)
+	owner, err := srv1.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatalf("failed to validate token: %v", err)
+	}
+
+	tempBase := t.TempDir()
+	srv1.cfg.WorkspacesDir = tempBase
+	projSvc := project.NewService(project.NewMemoryStore(), nil, "fixture-secret", tempBase)
+	srv1.projectSvc = projSvc
+
+	projID := fmt.Sprintf("proj_restart_survive_%d", time.Now().UnixNano())
+	_ = terminal.TerminateProjectWorker(projID)
+	defer terminal.TerminateProjectWorker(projID)
+
+	if err := projSvc.Store().CreateProject(context.Background(), &project.Project{
+		ID:        projID,
+		Name:      "Restart Survive Project",
+		LocalPath: tempBase,
+	}); err != nil {
+		t.Fatalf("CreateProject failed: %v", err)
+	}
+
+	acct, err := agent.CreateProviderAccount(owner.ID, "Survive AGY Brain")
+	if err != nil {
+		t.Fatalf("CreateProviderAccount failed: %v", err)
+	}
+	home, _ := agent.ProviderAccountHome(owner.ID, acct.ID)
+	_ = os.MkdirAll(agent.AntigravityConfigDirPath(home), 0700)
+	_ = os.WriteFile(agent.AntigravityCredentialsFilePath(home), []byte(`{"access_token":"fixture-valid-test-token"}`), 0600)
+
+	termTask, err := srv1.taskSvc.CreateTask(context.Background(), owner.ID, task.CreateTaskRequest{
+		Title:        "Terminal · Restart Survive",
+		ProjectID:    projID,
+		ProjectIDs:   []string{projID},
+		Instructions: "Interactive terminal workspace session with AI agent for Restart Survive.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ts1 := httptest.NewServer(srv1.Router())
+	bodyBytes, _ := json.Marshal(map[string]any{
+		"request_id": "92000000-0000-4000-8000-000000000001",
+		"runner_id":  "local_terminal",
+		"account_id": acct.ID,
+	})
+	req, _ := http.NewRequest(http.MethodPost, ts1.URL+"/api/v1/tasks/"+termTask.ID+"/run-agent", bytes.NewReader(bodyBytes))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		ts1.Close()
+		t.Fatalf("run-agent failed: %v", err)
+	}
+	respBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		ts1.Close()
+		t.Fatalf("expected 200 OK, got %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var runRes map[string]any
+	if err := json.Unmarshal(respBody, &runRes); err != nil {
+		ts1.Close()
+		t.Fatalf("decode run-agent response failed: %v", err)
+	}
+	expectedSessionKey := terminal.ProjectSessionKey(projID, termTask.ID)
+	if detached, _ := runRes["detached"].(bool); !detached {
+		ts1.Close()
+		t.Fatalf("expected detached=true for dedicated Owner terminal, got: %s", string(respBody))
+	}
+	if runRes["session_id"] != expectedSessionKey {
+		ts1.Close()
+		t.Fatalf("expected session_id %q, got %v", expectedSessionKey, runRes["session_id"])
+	}
+	if active := srv1.terminalManager.ActiveSessions(); len(active) != 0 {
+		ts1.Close()
+		t.Fatalf("expected no in-process session in server terminalManager, got %d", len(active))
+	}
+	if !terminal.ProjectSocketExists(projID, termTask.ID) {
+		ts1.Close()
+		t.Fatalf("expected detached project socket %q to exist", expectedSessionKey)
+	}
+
+	// Simulate cuan-server graceful shutdown during deploy (calls CloseAll on in-memory sessions).
+	srv1.PrepareGracefulShutdown(0)
+	ts1.Close()
+
+	if !terminal.ProjectSocketExists(projID, termTask.ID) {
+		t.Fatalf("detached project terminal socket %q was killed during server shutdown", expectedSessionKey)
+	}
+
+	// Boot a fresh Server instance (post-deploy cuan-server with empty in-memory terminalManager).
+	srv2 := NewServer(srv1.cfg, nil, srv1.authSvc)
+	srv2.projectSvc = srv1.projectSvc
+	srv2.taskSvc = srv1.taskSvc
+	srv2.agentRepo = srv1.agentRepo
+	srv2.SetProjectStudioRepository(srv1.projectStudioRepo)
+	defer func() { _ = srv2.terminalManager.CloseSession(termTask.ID) }()
+
+	if !srv2.isTaskActiveOnHost(termTask.ID) {
+		t.Fatalf("expected restarted server to recognize active detached terminal via persisted alias + live socket")
+	}
+	if srv2.projectTerminalBelongsToAnotherBrain(expectedSessionKey, acct.ID) {
+		t.Fatalf("expected restarted server to prove brain ownership from worker metadata on disk")
+	}
+
+	ts2 := httptest.NewServer(srv2.Router())
+	defer ts2.Close()
+
+	// Re-calling run-agent while the detached worker is alive must not overwrite it.
+	dupBody, _ := json.Marshal(map[string]any{
+		"request_id": "92000000-0000-4000-8000-000000000002",
+		"runner_id":  "local_terminal",
+		"account_id": acct.ID,
+	})
+	dupReq, _ := http.NewRequest(http.MethodPost, ts2.URL+"/api/v1/tasks/"+termTask.ID+"/run-agent", bytes.NewReader(dupBody))
+	dupReq.Header.Set("Authorization", "Bearer "+token)
+	dupReq.Header.Set("Content-Type", "application/json")
+	dupResp, err := http.DefaultClient.Do(dupReq)
+	if err != nil {
+		t.Fatalf("duplicate run-agent request failed: %v", err)
+	}
+	dupResp.Body.Close()
+	if dupResp.StatusCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict when detached session is already live, got %d", dupResp.StatusCode)
+	}
+
+	// Attach over WebSocket on the restarted server and prove the surviving worker still answers.
+	wsURL := "ws" + strings.TrimPrefix(ts2.URL, "http") + "/api/v1/tasks/" + termTask.ID + "/terminal?account_id=" + acct.ID
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+token)
+	conn, wsResp, err := websocket.DefaultDialer.Dial(wsURL, headers)
+	if err != nil {
+		if wsResp != nil {
+			b, _ := io.ReadAll(wsResp.Body)
+			t.Fatalf("ws dial after restart failed: %v (status %d): %s", err, wsResp.StatusCode, string(b))
+		}
+		t.Fatalf("ws dial after restart failed: %v", err)
+	}
+	defer conn.Close()
+
+	cmd := append([]byte{0x00}, []byte("SURVIVED_DEPLOY_TOKEN\n")...)
+	if err := conn.WriteMessage(websocket.BinaryMessage, cmd); err != nil {
+		t.Fatalf("ws write failed: %v", err)
+	}
+
+	var captured strings.Builder
+	deadline := time.Now().Add(5 * time.Second)
+	foundBoot := false
+	foundEcho := false
+	for time.Now().Before(deadline) && (!foundBoot || !foundEcho) {
+		_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		_, msg, rErr := conn.ReadMessage()
+		if rErr != nil {
+			var netErr net.Error
+			if errors.As(rErr, &netErr) && netErr.Timeout() {
+				continue
+			}
+			break
+		}
+		captured.Write(msg)
+		text := captured.String()
+		if strings.Contains(text, "DETACHED_CLI_BOOTED") {
+			foundBoot = true
+		}
+		if strings.Contains(text, "SURVIVED_DEPLOY_TOKEN") {
+			foundEcho = true
+		}
+	}
+	if !foundBoot || !foundEcho {
+		t.Fatalf("expected surviving detached worker scrollback + live echo after restart; got: %q", captured.String())
+	}
+
+	// Explicit CloseSession on the dedicated task stops the scoped detached worker.
+	if err := srv2.terminalManager.CloseSession(termTask.ID); err != nil {
+		t.Fatalf("CloseSession failed: %v", err)
+	}
+	if terminal.ProjectSocketExists(projID, termTask.ID) {
+		t.Fatalf("expected CloseSession to terminate task-scoped detached worker socket %q", expectedSessionKey)
 	}
 }

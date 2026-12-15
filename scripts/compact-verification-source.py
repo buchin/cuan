@@ -135,12 +135,16 @@ def candidate(root, now, minimum):
     if cache.git(root, 'rev-parse', 'HEAD').decode().strip() != binding['target_commit']:
         return None, 0, 'changed'
     cache.git(root, 'merge-base', '--is-ancestor', binding['source_commit'], binding['target_commit'])
-    if not generated_defaults(root, accepted, cache.git(root, 'status', '--porcelain=v1', '--ignored')):
+    # status and ls-files walk the whole materialized worktree (including ignored
+    # trees such as vendor/ and node_modules/). A large cold snapshot can exceed
+    # the short default used for metadata commands, so give the read-only tree
+    # inspection a bounded but realistic budget.
+    if not generated_defaults(root, accepted, cache.git(root, 'status', '--porcelain=v1', '--ignored', timeout=90)):
         return None, 0, 'unique_files'
     if cache.mounted_dependency(root):
         return None, 0, 'mounted'
     materialized = 0
-    for entry in cache.git(root, 'ls-files', '--stage', '-z').split(b'\0'):
+    for entry in cache.git(root, 'ls-files', '--stage', '-z', timeout=90).split(b'\0'):
         if not entry:
             continue
         mode, rest = entry.split(b' ', 1)
@@ -249,6 +253,10 @@ def compact(snapshots, apply=False, minimum=None, now=None, proc=Path('/proc')):
             report['busy'] += 1
         except FileNotFoundError:
             report['retained']['unaccepted_or_missing'] = report['retained'].get('unaccepted_or_missing', 0) + 1
+        except subprocess.TimeoutExpired:
+            # An inconclusive tree read cannot prove the snapshot safe to compact.
+            # Retain it without mutation instead of failing the maintenance unit.
+            report['retained']['inspection_timeout'] = report['retained'].get('inspection_timeout', 0) + 1
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
             report['failed'] += 1
     return report

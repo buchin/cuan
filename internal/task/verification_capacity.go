@@ -10,6 +10,9 @@ import (
 const ActivityVerificationCapacityRecovery = "verification_capacity_recovery"
 const ActivityVerificationPreparationRecovery = "verification_setup_recovery"
 const ActivityVerificationInterruptionRecovery = "verification_interruption_recovery"
+const ActivityVerificationTransportRecovery = "verification_transport_recovery"
+const ActivityVerificationReportingRecovery = "verification_reporting_recovery"
+const ActivityVerificationSnapshotRecovery = "verification_snapshot_recovery"
 const PHPPreparationPolicy = "locked-php-owner-cache-v1"
 
 type DependencyPreparationRuntime struct {
@@ -41,6 +44,32 @@ func QuotaStoppedVerification(a *TaskAttempt) bool {
 	return a != nil && a.Status == AttemptStatusFailed && !a.CancelRequested && a.CanceledAt == nil && a.FinishedAt != nil && a.ExitCode != nil && *a.ExitCode == 75 && strings.HasPrefix(a.ErrorMessage, "The AI provider reported a usage limit. The run was stopped;")
 }
 
+// TransportStoppedVerification reports whether an attempt failed solely due to
+// a transient provider transport or DNS error before producing a model answer.
+func TransportStoppedVerification(a *TaskAttempt) bool {
+	if a == nil || a.Status != AttemptStatusFailed || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || a.ExitCode == nil || *a.ExitCode != 1 {
+		return false
+	}
+	msg := strings.ToLower(a.ErrorMessage)
+	if !strings.Contains(msg, "stream failed:") {
+		return false
+	}
+	for _, pattern := range []string{
+		"dial tcp:",
+		"no such host",
+		"connection refused",
+		"connection reset by peer",
+		"unexpected eof",
+		"tls handshake timeout",
+		"context deadline exceeded",
+	} {
+		if strings.Contains(msg, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
 // ValidateVerificationCapacityRecovery shares the one-per-source identity with
 // runtime repair. It cannot chain, change source/scope or accept its failed parent.
 func ValidateVerificationCapacityRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
@@ -53,6 +82,38 @@ func ValidateVerificationPreparationRecovery(ctx context.Context, store Store, t
 
 func ValidateVerificationInterruptionRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
 	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, "interrupted")
+}
+
+func ValidateVerificationTransportRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
+	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, "provider_transport")
+}
+
+func ValidateVerificationReportingRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
+	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, "reporting_timeout")
+}
+
+func ValidateVerificationSnapshotRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity) error {
+	return validateVerificationAdmissionRecovery(ctx, store, t, proof, activities, "snapshot_unavailable")
+}
+
+// VerificationSnapshotUnavailableMessage is the exact runner-persisted error
+// for git.ErrVerificationCommitUnavailable. The runner records err.Error() on
+// the attempt, so this text is the durable identity of a verifier that died
+// while preparing its isolated snapshot because the exact source commit was
+// not present in the task workspace it snapshots from.
+const VerificationSnapshotUnavailableMessage = "verification source or target commit is unavailable in the project cache"
+
+// SnapshotStoppedVerification reports whether a verifier failed solely because
+// its exact source commit was unavailable in the snapshot source repository,
+// before any model execution. That is a platform preparation fault, not a
+// business revision: the verifier produced nothing, so one typed recovery
+// under the same source and scope is honest once a newer platform release can
+// fetch the commit from the project repository.
+func SnapshotStoppedVerification(a *TaskAttempt) bool {
+	if a == nil || a.Status != AttemptStatusFailed || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || a.ExitCode == nil || *a.ExitCode != 1 {
+		return false
+	}
+	return strings.HasPrefix(a.ErrorMessage, VerificationSnapshotUnavailableMessage)
 }
 
 func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *Task, proof *VerificationIntent, activities []*TaskActivity, cause string) error {
@@ -72,6 +133,15 @@ func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *
 	case "interrupted":
 		eligible = parent != nil && parent.Status == AttemptStatusInterrupted
 		eventType, eventID = ActivityVerificationInterruptionRecovery, "interruption-recovery:"
+	case "provider_transport":
+		eligible = TransportStoppedVerification(parent)
+		eventType, eventID = ActivityVerificationTransportRecovery, "transport-recovery:"
+	case "reporting_timeout":
+		eligible = InspectionReportingFailure(parent, activities)
+		eventType, eventID = ActivityVerificationReportingRecovery, "reporting-recovery:"
+	case "snapshot_unavailable":
+		eligible = SnapshotStoppedVerification(parent)
+		eventType, eventID = ActivityVerificationSnapshotRecovery, "snapshot-recovery:"
 	}
 	if !eligible || parent.TaskID != t.ID {
 		return ErrInvalidTaskInput
@@ -99,13 +169,72 @@ func validateVerificationAdmissionRecovery(ctx context.Context, store Store, t *
 			continue
 		}
 		var receipt VerificationCapacity
-		if json.Unmarshal([]byte(event.Message), &receipt) != nil || receipt.OwnerID != proof.OwnerID || !strings.HasPrefix(receipt.AccountID, "acct_") || len(receipt.AccountID) <= 5 || receipt.CheckedAt.Before(*parent.FinishedAt) || receipt.CheckedAt.After(time.Now().UTC().Add(5*time.Second)) || event.CreatedAt.After(time.Now().UTC().Add(5*time.Second)) || event.CreatedAt.Before(receipt.CheckedAt) || event.CreatedAt.Sub(receipt.CheckedAt) > time.Minute {
+		if json.Unmarshal([]byte(event.Message), &receipt) != nil || receipt.OwnerID != proof.OwnerID {
 			continue
 		}
-		if (cause == "php_preparation" && receipt.PreparationPolicy != PHPPreparationPolicy) || (cause == "capacity" && receipt.PreparationPolicy != "") {
+		validAccountID := (strings.HasPrefix(receipt.AccountID, "acct_") || strings.HasPrefix(receipt.AccountID, "byok_")) && len(receipt.AccountID) > 5
+		if !validAccountID || receipt.CheckedAt.Before(*parent.FinishedAt) || receipt.CheckedAt.After(time.Now().UTC().Add(5*time.Second)) || event.CreatedAt.After(time.Now().UTC().Add(5*time.Second)) || event.CreatedAt.Before(receipt.CheckedAt) || event.CreatedAt.Sub(receipt.CheckedAt) > time.Minute {
+			continue
+		}
+		if (cause == "php_preparation" && receipt.PreparationPolicy != PHPPreparationPolicy) || ((cause == "capacity" || cause == "snapshot_unavailable") && receipt.PreparationPolicy != "") {
 			continue
 		}
 		return nil
 	}
 	return ErrInvalidTaskInput
+}
+
+// ReadOnlyScopeStoppedVerification reports whether an attempt failed solely
+// because the read-only audit could not prove its own workspace was unchanged.
+//
+// That is a runner/workspace fault, not a business revision: the agent's answer
+// may have been perfectly good. Counting it against the revision budget is what
+// permanently locked two production audits after three attempts, when a later
+// release had already fixed the underlying cause.
+//
+// Both typed failures come from the same read-only workspace contract:
+//   - the audit finished and then its scope check found the snapshot changed;
+//   - the private snapshot could not be prepared, so no agent ever ran.
+//
+// The second one used to be omitted, so every retry of a broken snapshot still
+// spent the owner's correction budget and production audits locked at seven
+// attempts (msg_c848687d) without a single business revision.
+func ReadOnlyScopeStoppedVerification(a *TaskAttempt) bool {
+	if a == nil || a.Status != AttemptStatusFailed {
+		return false
+	}
+	if a.CancelRequested || a.CanceledAt != nil {
+		return false
+	}
+	return strings.HasPrefix(a.ErrorMessage, "Read-only scope verification failed:") ||
+		strings.HasPrefix(a.ErrorMessage, "read-only audit snapshot could not be prepared:")
+}
+
+// ReadOnlyVerificationAttemptCompleted reports whether an attempt actually ran
+// and produced its result, failing afterwards only because the platform could
+// not prove its read-only workspace was unchanged.
+//
+// The agent's answer may be perfectly good; the failure describes the local
+// checkout, not the delivered work. For a non-publishing task whose report and
+// DoD are complete this is an approvable result. Snapshot-preparation failures
+// are deliberately excluded: no agent ran, so there is no result to approve.
+func ReadOnlyVerificationAttemptCompleted(a *TaskAttempt) bool {
+	return a != nil && a.Status == AttemptStatusFailed && !a.CancelRequested && a.CanceledAt == nil &&
+		a.ExitCode != nil && *a.ExitCode == 0 &&
+		strings.HasPrefix(a.ErrorMessage, "Read-only scope verification failed:")
+}
+
+// ReadOnlyObservationAttempt reports whether an attempt only observed an
+// isolated snapshot (typed verification or live inspection) instead of
+// producing approved work.
+//
+// A verification belongs to the revision it checks. Counting it as its own
+// business revision made every correction cycle cost two budget units
+// (implementation + verification), so the third authorized correction was
+// unreachable and tasks were blocked after ~1.5 real revisions.
+func ReadOnlyObservationAttempt(a *TaskAttempt) bool {
+	if a == nil {
+		return false
+	}
+	return a.Kind == "verification" || a.Kind == "inspection"
 }

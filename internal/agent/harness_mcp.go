@@ -13,6 +13,12 @@ import (
 // ResolveCuanMCPBinary finds the executable to launch `cuan mcp`, preferring PATH
 // ("cuan") or standard server install locations, falling back to "cuan".
 func ResolveCuanMCPBinary() string {
+	// A detached project worker is a runner binary, which cannot serve MCP.
+	// Prefer the maintained server entry point on managed deployments.
+	const managedServer = "/opt/cuan/current/bin/cuan-server"
+	if info, err := os.Stat(managedServer); err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
+		return managedServer
+	}
 	if p, err := exec.LookPath("cuan"); err == nil && strings.TrimSpace(p) != "" {
 		return p
 	}

@@ -54,7 +54,10 @@ func (s *Server) queueGitHubRecovery(ctx context.Context, detail *task.TaskDetai
 			continue
 		}
 		now := time.Now().UTC()
-		_, err = s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{TaskID: detail.ID, ProjectID: detail.ProjectID, RequestID: githubRecoveryRequestID(event.ID), OwnerID: owner, RoomID: detail.SourceRoomID, SourceRequestID: request.RequestID, AgentID: detail.AssignedAgent, Revision: githubContinuation, InstructionsHash: task.LaunchInstructionsHash(detail.Instructions), CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(24 * time.Hour)})
+		// Recovery prose is execution copy, not owner publication authority: the
+		// waiting task's approved scope still governs what may be pushed or deployed.
+		authority := ""
+		_, err = s.taskSvc.SaveLaunch(ctx, task.TaskLaunch{TaskID: detail.ID, ProjectID: detail.ProjectID, RequestID: githubRecoveryRequestID(event.ID), OwnerID: owner, RoomID: detail.SourceRoomID, SourceRequestID: request.RequestID, AgentID: detail.AssignedAgent, Revision: githubContinuation, InstructionsHash: task.LaunchInstructionsHash(detail.Instructions), CreatedAt: now, AvailableAt: now, ExpiresAt: now.Add(24 * time.Hour), PublicationAuthority: &authority})
 		return err
 	}
 	return nil

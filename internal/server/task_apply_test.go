@@ -427,6 +427,20 @@ func TestAutoApplyDoesNotDuplicateAppliedNote(t *testing.T) {
 	if !foundClean {
 		t.Fatalf("expected digests to include cleaned note digest %q, got: %v", cleanDigest, digests)
 	}
+
+	// Verify Watchdog live verification marker + auto-apply marker both normalize cleanly
+	bothMarkersNote := initialNote + "\n\n🚀 Perubahan telah diverifikasi aktif pada rilis live (3eb07b2c).\n\n🚀 Perubahan telah berhasil diterapkan (Commit c57825ce). Verifikasi deployment production belum dikonfirmasi."
+	_, err = svc.UpdateTask(ctx, created.ID, "system", task.UpdateTaskRequest{CompleteNote: &bothMarkersNote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err = svc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !inboxReviewEvidenceDigestMatches(detail, cleanDigest) {
+		t.Fatal("expected inboxReviewEvidenceDigestMatches to normalize both live verification and applied markers")
+	}
 }
 
 // A no-deploy scope forbids the release, not the verified merge. When the
@@ -572,4 +586,230 @@ func applyRequestFor(taskID string) *http.Request {
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", taskID)
 	return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+}
+
+type nativeInspLaunchStore struct {
+	task.Store
+	attemptID string
+	launch    *task.TaskLaunch
+}
+
+func (s *nativeInspLaunchStore) LaunchForAttempt(ctx context.Context, attemptID string) (*task.TaskLaunch, error) {
+	if attemptID == s.attemptID {
+		return s.launch, nil
+	}
+	if reader, ok := s.Store.(task.AttemptLaunchStore); ok {
+		return reader.LaunchForAttempt(ctx, attemptID)
+	}
+	return nil, nil
+}
+
+func TestAutoApplySkipsNativeReleaseInspectionAttempt(t *testing.T) {
+	srv, taskSvc, taskID, merges := newNoDeployApplyFixture(t, true)
+	ctx := context.Background()
+
+	allowDeploy := "Publication policy contract: allow_push=true allow_deploy=true read_only_repository=false\nDeployable task."
+	if _, err := taskSvc.UpdateTask(ctx, taskID, "owner", task.UpdateTaskRequest{Instructions: &allowDeploy}); err != nil {
+		t.Fatal(err)
+	}
+
+	sourceCommit := strings.Repeat("b", 40)
+	targetCommit := strings.Repeat("c", 40)
+	srcAttempt, err := taskSvc.CreateAttempt(ctx, taskID, "owner", task.CreateAttemptRequest{RunnerID: "runner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	zero := 0
+	if _, err := taskSvc.UpdateAttemptStatus(ctx, srcAttempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusSucceeded, ExitCode: &zero}); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Task.SourceRoomID = "room-1"
+	if err := taskSvc.Store().UpdateTask(ctx, &d.Task); err != nil {
+		t.Fatal(err)
+	}
+	proof := task.LiveInspectionIntent{
+		Purpose:          task.NativeReleaseInspection,
+		SourceAttemptID:  srcAttempt.ID,
+		SourceCommit:     sourceCommit,
+		TargetCommit:     targetCommit,
+		Repository:       "buchin/cuan",
+		OwnerID:          "owner",
+		RoomID:           "room-1",
+		SourceRequestID:  "req-1",
+		InstructionsHash: task.LaunchInstructionsHash(d.Instructions),
+		ObservedAt:       now.Add(-2 * time.Minute),
+	}
+	proofRaw, _ := json.Marshal(proof)
+	reqID := proof.RequestID(taskID)
+	now = time.Now().UTC().Add(-time.Minute)
+	inspLaunch := &task.TaskLaunch{
+		ID:               task.LaunchID(taskID, reqID),
+		TaskID:           taskID,
+		ProjectID:        d.ProjectID,
+		RequestID:        reqID,
+		OwnerID:          "owner",
+		RoomID:           "room-1",
+		SourceRequestID:  "req-1",
+		AgentID:          "agent",
+		InstructionsHash: proof.InstructionsHash,
+		Revision:         "Scope: read-only repository. Do not push. Do not deploy.\n" + task.LiveInspectionMarker + string(proofRaw),
+		State:            "succeeded",
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
+	}
+	attID := "att_native_insp"
+	if err := taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{
+		ID:        attID,
+		TaskID:    taskID,
+		AgentName: "agent",
+		RunnerID:  "runner",
+		Status:    task.AttemptStatusSucceeded,
+		ExitCode:  &zero,
+		CreatedAt: time.Now().UTC().Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv.taskSvc = task.NewService(&nativeInspLaunchStore{
+		Store:     taskSvc.Store(),
+		attemptID: attID,
+		launch:    inspLaunch,
+	}, nil)
+	td, _ := srv.taskSvc.GetTaskDetail(ctx, taskID)
+	liveProof, liveErr := task.LiveInspectionForAttempt(ctx, srv.taskSvc.Store(), &td.Task, td.LatestAttempt.ID)
+	if liveErr != nil || liveProof == nil || liveProof.Purpose != task.NativeReleaseInspection {
+		t.Fatalf("fixture did not wire NativeReleaseInspection: proof=%v err=%v", liveProof, liveErr)
+	}
+
+	if srv.autoApplyAndDeployTask(ctx, taskID, d.ProjectID) {
+		t.Fatal("autoApplyAndDeployTask must not re-apply a NativeReleaseInspection attempt")
+	}
+	if merges.Load() != 0 {
+		t.Fatalf("expected 0 PR merges when LatestAttempt is NativeReleaseInspection, got %d", merges.Load())
+	}
+}
+
+// Production regression (msg_be911c00...): the latest attempt is a read-only
+// verifier bound to source commit bbbb.... Auto-apply must still merge the
+// verified branch, but recording the merge commit over task.CommitSHA breaks
+// the verifier's native source receipt and strands the task blocked behind
+// contradicting reviews. The source identity is preserved; the applied
+// commit stays in the completion note.
+func TestAutoApplyPreservesSourceCommitForVerificationAttempt(t *testing.T) {
+	srv, taskSvc, taskID, merges := newNoDeployApplyFixture(t, true)
+	ctx := context.Background()
+
+	allowDeploy := "Publication policy contract: allow_push=true allow_deploy=true read_only_repository=false\nDeployable task."
+	if _, err := taskSvc.UpdateTask(ctx, taskID, "owner", task.UpdateTaskRequest{Instructions: &allowDeploy}); err != nil {
+		t.Fatal(err)
+	}
+
+	sourceCommit := strings.Repeat("b", 40)
+	srcAttempt, err := taskSvc.CreateAttempt(ctx, taskID, "owner", task.CreateAttemptRequest{RunnerID: "runner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	zero := 0
+	if _, err := taskSvc.UpdateAttemptStatus(ctx, srcAttempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusSucceeded, ExitCode: &zero}); err != nil {
+		t.Fatal(err)
+	}
+	checksSummary := "Project verification: go test ./... (exit 0)"
+	rawChecks, _ := json.Marshal(task.RunnerVerificationRecord{Summary: checksSummary})
+	if err := taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		ID: "verification:" + srcAttempt.ID, TaskID: taskID, AttemptID: &srcAttempt.ID,
+		Author: "runner", ActivityType: task.ActivityTypeRunnerVerification,
+		Message: string(rawChecks), CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Task.SourceRoomID = "room-1"
+	if err := taskSvc.Store().UpdateTask(ctx, &d.Task); err != nil {
+		t.Fatal(err)
+	}
+	proof := task.VerificationIntent{
+		SourceAttemptID:        srcAttempt.ID,
+		SourceCommit:           sourceCommit,
+		InstructionsHash:       task.LaunchInstructionsHash(d.Instructions),
+		OwnerID:                "owner",
+		RoomID:                 "room-1",
+		SourceRequestID:        "req-1",
+		AssessmentRequestID:    "req-assess",
+		SourceVerificationHash: task.VerificationSummaryHash(checksSummary),
+	}
+	proofRaw, _ := json.Marshal(proof)
+	reqID := task.VerificationRequestID(taskID, sourceCommit, srcAttempt.ID)
+	now := time.Now().UTC()
+	verifLaunch := &task.TaskLaunch{
+		ID:               task.LaunchID(taskID, reqID),
+		TaskID:           taskID,
+		ProjectID:        d.ProjectID,
+		RequestID:        reqID,
+		OwnerID:          "owner",
+		RoomID:           "room-1",
+		SourceRequestID:  "req-1",
+		AgentID:          "agent",
+		InstructionsHash: proof.InstructionsHash,
+		Revision:         "Scope: read-only repository. Do not push. Do not deploy.\n" + task.VerificationIntentMarker + string(proofRaw),
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
+	}
+	attID := "att_verifier"
+	if err := taskSvc.Store().CreateAttempt(ctx, &task.TaskAttempt{
+		ID:        attID,
+		TaskID:    taskID,
+		AgentName: "agent",
+		RunnerID:  "runner",
+		Status:    task.AttemptStatusSucceeded,
+		ExitCode:  &zero,
+		CreatedAt: time.Now().UTC().Add(time.Second),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, act := range []*task.TaskActivity{
+		{ID: "verification-source:" + attID, TaskID: taskID, AttemptID: &attID, Author: "runner", ActivityType: "verification_source_verified", Message: sourceCommit, CreatedAt: time.Now().UTC()},
+		{ID: "repository-scope:" + attID, TaskID: taskID, AttemptID: &attID, Author: "runner", ActivityType: "repository_scope_verified", NewStatus: "read_only", Message: "Runner verified unchanged repository state", CreatedAt: time.Now().UTC()},
+	} {
+		if err := taskSvc.Store().CreateActivity(ctx, act); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv.taskSvc = task.NewService(&nativeInspLaunchStore{
+		Store:     taskSvc.Store(),
+		attemptID: attID,
+		launch:    verifLaunch,
+	}, nil)
+	td, _ := srv.taskSvc.GetTaskDetail(ctx, taskID)
+	verifProof, verifErr := task.VerificationIntentForAttempt(ctx, srv.taskSvc.Store(), &td.Task, td.LatestAttempt.ID)
+	if verifErr != nil || verifProof == nil || verifProof.SourceCommit != sourceCommit {
+		t.Fatalf("fixture did not wire verification intent: proof=%v err=%v", verifProof, verifErr)
+	}
+
+	if !srv.autoApplyAndDeployTask(ctx, taskID, d.ProjectID) {
+		t.Fatal("autoApplyAndDeployTask must merge the verified branch for a verification attempt")
+	}
+	if merges.Load() != 1 {
+		t.Fatalf("expected 1 PR merge, got %d", merges.Load())
+	}
+	after, err := srv.taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.CommitSHA != sourceCommit {
+		t.Fatalf("auto-apply overwrote the verifier's source identity: CommitSHA=%s want %s", after.CommitSHA, sourceCommit)
+	}
+	if !strings.Contains(after.CompleteNote, "Perubahan telah berhasil diterapkan (Commit sha_no_deploy_123456)") {
+		t.Fatalf("applied merge commit must stay recorded in the note, got: %q", after.CompleteNote)
+	}
 }

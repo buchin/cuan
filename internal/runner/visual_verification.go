@@ -58,7 +58,28 @@ func VisualRecipeAt(directory, commit string) (*task.VisualRecipe, error) {
 	return recipe, nil
 }
 
+// visualCaptureContext bounds the registered visual script by the attempt
+// deadline already on ctx, falling back to the shared project-verifier
+// ceiling when the caller carries none. The script is a project verifier
+// command like any other (5m idle-stall watchdog, 30m ceiling inside
+// runProjectVerifierCommandEnvironment); a flat 4m capture cap used to kill
+// productive cold or host-contended runs regardless of the 45m verification
+// budget, and mislabelled the stop as the task deadline.
+func visualCaptureContext(parent context.Context) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := parent.Deadline(); hasDeadline {
+		return context.WithCancel(parent)
+	}
+	return context.WithTimeout(parent, projectVerifierMaxTimeout)
+}
+
 func runNativeVisualVerification(ctx context.Context, root, artifacts, baseline string, recipe *task.VisualRecipe, environment map[string]string) (*task.VisualVerification, error) {
+	return runNativeVisualVerificationWithLauncher(ctx, root, artifacts, baseline, recipe, environment,
+		func(ctx context.Context, root string, env []string, script, output string) verificationResult {
+			return runProjectVerifierCommandEnvironment(ctx, root, env, script, output)
+		})
+}
+
+func runNativeVisualVerificationWithLauncher(ctx context.Context, root, artifacts, baseline string, recipe *task.VisualRecipe, environment map[string]string, launch func(context.Context, string, []string, string, string) verificationResult) (*task.VisualVerification, error) {
 	if !recipe.Valid() {
 		return nil, errors.New("invalid bound visual recipe")
 	}
@@ -88,9 +109,14 @@ func runNativeVisualVerification(ctx context.Context, root, artifacts, baseline 
 			env = append(env, key+"="+value)
 		}
 	}
-	captureCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	for _, key := range []string{"CUAN_UI_CHANGED_FILES", "CUAN_UI_AREAS"} {
+		if value := strings.TrimSpace(environment[key]); value != "" {
+			env = append(env, key+"="+value)
+		}
+	}
+	captureCtx, cancel := visualCaptureContext(ctx)
 	defer cancel()
-	checked := runProjectVerifierCommandEnvironment(captureCtx, root, env, filepath.Join(root, recipe.Script), destination)
+	checked := launch(captureCtx, root, env, filepath.Join(root, recipe.Script), destination)
 	info, statErr := os.Lstat(destination)
 	if statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("native visual output directory changed")
@@ -170,6 +196,48 @@ func runNativeVisualVerification(ctx context.Context, root, artifacts, baseline 
 	}
 	return receipt, nil
 }
+
+// nativeVisualFailureTail returns the bounded tail of the retained check
+// output so a failed registered visual check is diagnosable from the task
+// logs instead of an uninspectable session file. It grants no credit: the
+// attempt still fails closed on the same evidence.
+func nativeVisualFailureTail(artifacts string) []string {
+	root, err := os.OpenRoot(filepath.Join(artifacts, "native-visual"))
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	file, err := root.OpenFile("check-output.log", os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 10<<20 {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(file, 1<<20))
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) > 20 {
+		lines = lines[len(lines)-20:]
+	}
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if len(line) > 500 {
+			line = line[:500]
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
 func readNativeCapture(root *os.Root, path string) ([]byte, error) {
 	info, err := root.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {

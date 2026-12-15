@@ -451,11 +451,62 @@ func TestRepositories_AgentIntegration(t *testing.T) {
 	}
 }
 
+// The archival loop must read the legacy row raw: GetAgentByID resolves every
+// legacy ID onto @cuan, so a loop built on the projection sees agent_cuan and
+// archives nothing (the SQL-path bug). Rows stay present, @cuan stays active,
+// and a second run never re-activates an archived persona.
+func TestEnsureBuiltinAgentsArchivesLegacyRowsRaw(t *testing.T) {
+	ctx := context.Background()
+	repo := NewMemoryAgentRepository()
+	for _, id := range []string{"agent_sm", "agent_dev", "agent_support"} {
+		if err := repo.CreateAgent(ctx, &Agent{ID: id, Name: "@" + id, Status: AgentStatusActive, Enabled: true}); err != nil {
+			t.Fatalf("seed legacy %s: %v", id, err)
+		}
+	}
+	if err := EnsureBuiltinAgents(ctx, repo); err != nil {
+		t.Fatalf("EnsureBuiltinAgents: %v", err)
+	}
+	for _, id := range []string{"agent_sm", "agent_dev", "agent_support"} {
+		raw, err := repo.GetAgentByRowID(ctx, id)
+		if err != nil {
+			t.Fatalf("legacy row %s must be kept, not deleted: %v", id, err)
+		}
+		if raw.Status != AgentStatusArchived {
+			t.Fatalf("legacy persona %s must be archived by the raw-row loop, got %q", id, raw.Status)
+		}
+		// Historical readability: the retained row itself stays readable, and
+		// the canonical alias maps the ID onto @cuan for every runtime path
+		// that does not load the row directly.
+		got, err := repo.GetAgentByID(ctx, id)
+		if err != nil || got == nil || got.ID != id {
+			t.Fatalf("legacy %s row must stay readable: %+v, err: %v", id, got, err)
+		}
+		if ResolveAgentAlias(id) != AgentIDCuan {
+			t.Fatalf("legacy %s must alias onto @cuan at runtime", id)
+		}
+	}
+	cuan, err := repo.GetAgentByRowID(ctx, AgentIDCuan)
+	if err != nil || cuan == nil || cuan.Status != AgentStatusActive {
+		t.Fatalf("@cuan must exist and be active: %+v, err: %v", cuan, err)
+	}
+	// Restart must not re-activate archived personas.
+	if err := EnsureBuiltinAgents(ctx, repo); err != nil {
+		t.Fatalf("second EnsureBuiltinAgents: %v", err)
+	}
+	for _, id := range []string{"agent_sm", "agent_dev", "agent_support"} {
+		raw, _ := repo.GetAgentByRowID(ctx, id)
+		if raw == nil || raw.Status != AgentStatusArchived {
+			t.Fatalf("restart re-activated legacy persona %s: %+v", id, raw)
+		}
+	}
+}
+
 func TestAgent_ModelConfigAndBuiltins(t *testing.T) {
 	ctx := context.Background()
 	repo := NewMemoryAgentRepository()
 
-	// 1. Test EnsureBuiltinAgents seeds @cuan, @sm, @dev, @support with model configs
+	// 1. EnsureBuiltinAgents seeds only @cuan; legacy persona rows resolve to
+	// @cuan at runtime through db.ResolveAgentAlias instead of being seeded.
 	if err := EnsureBuiltinAgents(ctx, repo); err != nil {
 		t.Fatalf("EnsureBuiltinAgents failed: %v", err)
 	}
@@ -467,32 +518,27 @@ func TestAgent_ModelConfigAndBuiltins(t *testing.T) {
 	if cuan.Name != "@cuan" || cuan.ModelID != "gemini-1.5-pro" || cuan.Role != "Cuan Universal Assistant" {
 		t.Errorf("unexpected agent_cuan config: %+v", cuan)
 	}
-
-	sm, err := repo.GetAgentByID(ctx, "agent_sm")
-	if err != nil {
-		t.Fatalf("failed to get agent_sm: %v", err)
-	}
-	if sm.Name != "@sm" || sm.ModelID != "gemini-1.5-pro" || sm.FallbackModelID != "gemini-1.5-flash" {
-		t.Errorf("unexpected agent_sm config: %+v", sm)
-	}
-	if sm.Temperature == nil || *sm.Temperature != 0.7 || sm.TokenBudget == nil || *sm.TokenBudget != 8192 {
-		t.Errorf("unexpected agent_sm temp/budget: %+v", sm)
+	if cuan.Temperature == nil || *cuan.Temperature != 0.7 || cuan.TokenBudget == nil || *cuan.TokenBudget != 8192 {
+		t.Errorf("unexpected agent_cuan temp/budget: %+v", cuan)
 	}
 
-	dev, err := repo.GetAgentByID(ctx, "agent_dev")
-	if err != nil {
-		t.Fatalf("failed to get agent_dev: %v", err)
-	}
-	if dev.Name != "@dev" || dev.FallbackModelID != "gemini-1.5-flash" {
-		t.Errorf("unexpected agent_dev config: %+v", dev)
+	// Every legacy spelling stays runtime-readable through the canonical alias.
+	for _, legacy := range []string{"agent_sm", "agent_dev", "agent_support"} {
+		got, err := repo.GetAgentByID(ctx, legacy)
+		if err != nil || got == nil || got.ID != AgentIDCuan {
+			t.Fatalf("legacy %s must resolve to @cuan at runtime: %+v, err: %v", legacy, got, err)
+		}
 	}
 
-	support, err := repo.GetAgentByID(ctx, "agent_support")
+	// Archived legacy rows leave the public roster when no status filter is set.
+	list, err := repo.ListAgents(ctx, AgentFilter{})
 	if err != nil {
-		t.Fatalf("failed to get agent_support: %v", err)
+		t.Fatalf("ListAgents failed: %v", err)
 	}
-	if support.Name != "@support" || support.Role != "Customer Support" || support.FallbackModelID != "gemini-1.5-pro" {
-		t.Errorf("unexpected agent_support config: %+v", support)
+	for _, a := range list {
+		if IsArchivedBuiltinAgent(a.ID) && a.Status == AgentStatusArchived {
+			t.Errorf("archived legacy persona %s must not appear in public roster: %+v", a.ID, a)
+		}
 	}
 
 	// 2. Test Custom Agent with Model Config

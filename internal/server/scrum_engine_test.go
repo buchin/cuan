@@ -372,8 +372,11 @@ func TestPromptInjection_DirectContentVerification(t *testing.T) {
 	if !strings.Contains(runnerPrompt, "=== MANDATORY REPOSITORY GUIDANCE (AGENTS.md) ===") {
 		t.Errorf("expected runner prompt to contain AGENTS.md banner")
 	}
-	if !strings.Contains(runnerPrompt, "=== AGENTIC SCRUM RULES FOR DEVELOPMENT TEAM (§1–§13) ===") {
-		t.Errorf("expected runner prompt to contain Scrum rules banner")
+	// The runner prompt deliberately does not inject the coordinator Scrum
+	// Rules banner (see TestBuildRunnerPrompt); Scrum rules belong to the
+	// chat/coordinator prompt, checked below.
+	if strings.Contains(runnerPrompt, "=== AGENTIC SCRUM RULES FOR DEVELOPMENT TEAM (§1–§13) ===") {
+		t.Errorf("runner prompt must not contain coordinator Scrum rules banner")
 	}
 
 	// Verify Chat prompt additions
@@ -658,11 +661,11 @@ func TestEnsureTaskCompletionDelivered_PostInvestigationEmitsProposalOnce(t *tes
 	roomID := cuanDB.GenerateUUID()
 	detail := &task.TaskDetailResponse{
 		Task: task.Task{
-			ID:                 "t_inv_1",
-			Title:              "Sesi Analisis Mandiri: Audit MCP",
-			Status:             task.TaskStatusDone,
-			ProjectID:          "cuan",
-			SourceRoomID:       roomID,
+			ID:                "t_inv_1",
+			Title:             "Sesi Analisis Mandiri: Audit MCP",
+			Status:            task.TaskStatusDone,
+			ProjectID:         "cuan",
+			SourceRoomID:      roomID,
 			Summary:           "Ditemukan 7 celah nyata dan daftar perbaikan konkret.",
 			ExecutionCategory: task.ExecutionCategoryReadOnly,
 			CreatedAt:         time.Now().UTC().Add(-time.Minute),
@@ -680,5 +683,46 @@ func TestEnsureTaskCompletionDelivered_PostInvestigationEmitsProposalOnce(t *tes
 	}
 	if plan := parseInboxApprovalPlan(msgs[0].Content); plan == nil {
 		t.Fatalf("expected cuan-approval card in delivered completion message, got: %s", msgs[0].Content)
+	}
+}
+
+// A completion recovered by the repair sweep must say the same thing a normal
+// completion says. This path used to hand-roll its own plain bubble, so a code
+// task that was already merged and live reached the owner as a bare "sudah
+// selesai dan diverifikasi" with none of the publication status or structured
+// evidence the canonical formatter carries (production msg_36036dc9).
+func TestEnsureTaskCompletionDeliveredReportsLivePublication(t *testing.T) {
+	srv, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	roomID := cuanDB.GenerateUUID()
+	commit := strings.Repeat("a", 40)
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:                "t_live_1",
+			Title:             "Rilis ulang demo",
+			Status:            task.TaskStatusDone,
+			ProjectID:         "cuan",
+			SourceRoomID:      roomID,
+			Summary:           "Demo kini menyajikan versi main terbaru.",
+			CompleteNote:      "🚀 Perubahan telah berhasil diterapkan (Commit " + commit + ").",
+			CommitSHA:         commit,
+			ExecutionCategory: task.ExecutionCategoryCode,
+		},
+	}
+	srv.ensureTaskCompletionDelivered(ctx, detail, roomID)
+	srv.ensureTaskCompletionDelivered(ctx, detail, roomID)
+
+	msgs, err := srv.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("expected exactly one completion bubble, got %d", len(msgs))
+	}
+	if !strings.Contains(msgs[0].Content, "sudah aktif berjalan di produksi") {
+		t.Fatalf("expected live publication status, got: %s", msgs[0].Content)
+	}
+	if !strings.Contains(msgs[0].Content, "```cuan-details") {
+		t.Fatalf("expected structured technical details, got: %s", msgs[0].Content)
 	}
 }

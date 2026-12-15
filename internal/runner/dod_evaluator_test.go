@@ -307,3 +307,43 @@ func TestDoDEvaluatorTieredVerificationSkipsRedundantFrontendSuite(t *testing.T)
 		t.Fatalf("expected non-negative duration, got: %v", dur)
 	}
 }
+
+func TestDoDEvaluatorDefersCoordinatorOwnedPublication(t *testing.T) {
+	passingRunner := func(_ context.Context, _ string, name string, args ...string) ([]byte, error) {
+		if name == "git" && len(args) > 0 && args[0] == "status" {
+			return []byte(""), nil
+		}
+		return []byte("PASS"), nil
+	}
+	req := DoDValidationRequest{
+		TaskID: "task_pub", AttemptID: "att_pub", AttemptNumber: 1,
+		WorkingDir: t.TempDir(), TaskTitle: "Deliver the approved feature",
+		Summary: "Feature implemented", CompleteNote: "go test ./... passed",
+		Checklist: []task.DoDItem{
+			{ID: "impl", Text: "Implementasikan fitur dan pastikan pengujian lulus.", Completed: true, Evidence: "go test ./... lulus"},
+			{ID: "pub", Text: "Perubahan di-commit dan di-push ke branch task.", Completed: false},
+		},
+	}
+
+	evaluator := NewDoDEvaluator()
+	evaluator.CustomCommandRunner = passingRunner
+	result, err := evaluator.EvaluateDoD(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Passed || len(result.Gaps) == 0 {
+		t.Fatalf("a publishing attempt must still be graded on its publication criterion: %+v", result)
+	}
+
+	// The same attempt, as a read-only verifier or managed-release developer,
+	// cannot satisfy the publication criterion; the native publication gate owns
+	// it. Grading it here is what created an unreachable gap.
+	req.CoordinatorOwnsPublication = true
+	result, err = evaluator.EvaluateDoD(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Passed || len(result.Gaps) != 0 {
+		t.Fatalf("coordinator-owned publication was graded against the attempt: %+v", result)
+	}
+}

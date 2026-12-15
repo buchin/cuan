@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -63,11 +64,20 @@ var commandCodeLookPath = func() (string, error) {
 	if bin, err := exec.LookPath("commandcode"); err == nil {
 		return bin, nil
 	}
-	for _, candidate := range []string{
+	// The current user's own install is consulted before any absolute host path.
+	// A caller that isolated HOME (tests, per-owner profiles) must never pick up
+	// the host account's binary: running it would act as that account, and the
+	// CLI writes its npm cache inside whatever HOME it inherits.
+	candidates := []string{filepath.Join(ConfigHome(), ".local", "bin", "commandcode")}
+	candidates = append(candidates,
 		"/home/dev/.local/bin/commandcode",
 		"/home/ubuntu/.local/bin/commandcode",
 		"/usr/local/bin/commandcode",
-	} {
+	)
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
 		if _, statErr := exec.LookPath(candidate); statErr == nil {
 			return candidate, nil
 		}
@@ -394,20 +404,7 @@ func ParseCommandCodeModelsOutput(output string) []ModelInfo {
 }
 
 func (p *CommandCodeProvider) ListModels(ctx context.Context, credentials string) ([]ModelInfo, error) {
-	bin, err := exec.LookPath("commandcode")
-	if err != nil {
-		for _, candidate := range []string{
-			"/home/dev/.local/bin/commandcode",
-			"/home/ubuntu/.local/bin/commandcode",
-			"/usr/local/bin/commandcode",
-		} {
-			if _, statErr := exec.LookPath(candidate); statErr == nil {
-				bin = candidate
-				err = nil
-				break
-			}
-		}
-	}
+	bin, err := commandCodeLookPath()
 
 	if err == nil && bin != "" {
 		probeCtx, cancel := context.WithTimeout(ctx, 4*time.Second)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -131,5 +132,137 @@ echo CUAN_AUTH_OK
 		if until.After(now) {
 			t.Fatalf("passing probe left %q cooled until %s; the pool still has no route", model, until)
 		}
+	}
+}
+
+func TestRecordProviderModelQuotaSupportsSlashedProviderModels(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	acct, err := EnsureCommandCodeAccount("owner", "CommandCode", "deepseek/deepseek-v4.1-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{
+		"deepseek/deepseek-v4.1-flash",
+		"reflection/beam:free",
+		"apimurah/deepseek-v4.1-flash-1017",
+	} {
+		if !IsTextModel(model) {
+			t.Fatalf("expected IsTextModel(%q) to be true", model)
+		}
+		if err := RecordProviderModelQuotaWithDuration("owner", acct.ID, model, 2*time.Hour); err != nil {
+			t.Fatalf("RecordProviderModelQuotaWithDuration(%q) failed: %v", model, err)
+		}
+	}
+	if IsTextModel("openai/dall-e-3") || IsTextModel("google/image-gen") || IsTextModel("bad model!") {
+		t.Fatal("non-text or malformed model id unexpectedly accepted")
+	}
+}
+
+// An Auto route names no model, so its refusal is evidence about the account's
+// own default route. The per-model "" backoff stays advisory (routing ignores it
+// by design), which is why a confirmed refusal must also move the account into
+// its real reset window. Clamping the provider's stated reset is the same waste
+// with a slower clock.
+func TestAutoRouteQuotaIsAccountEvidenceNotAModelBackoff(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	p, err := CreateProviderAccount("owner", "Auto brain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := ProviderAccountHome("owner", p.ID)
+	if err := os.MkdirAll(AntigravityConfigDirPath(home), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(AntigravityCredentialsFilePath(home), []byte(`{"access_token":"fixture-credential"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.State = "unknown"
+	if err := saveProviderAccount(p); err != nil {
+		t.Fatal(err)
+	}
+
+	// The advisory per-model call must not turn into an account block.
+	if err := RecordProviderModelQuotaWithDuration("owner", p.ID, "", 85*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	advisory, err := GetProviderAccount("owner", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if advisory.State == "quota_limited" || advisory.QuotaRetryAt != nil {
+		t.Fatalf("an empty-model backoff must stay advisory, got state=%q retry=%v", advisory.State, advisory.QuotaRetryAt)
+	}
+
+	if err := RecordProviderAutoRouteQuotaWithDuration("owner", p.ID, 85*time.Hour+37*time.Minute, "85h37m19s"); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := GetProviderAccount("owner", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blocked.State != "quota_limited" || blocked.QuotaRetryAt == nil {
+		t.Fatalf("a confirmed Auto refusal must become account state, got state=%q retry=%v", blocked.State, blocked.QuotaRetryAt)
+	}
+	remaining := time.Until(*blocked.QuotaRetryAt)
+	if remaining < 84*time.Hour || remaining > 86*time.Hour {
+		t.Fatalf("the provider's real reset was clamped: remaining=%v", remaining)
+	}
+	if !strings.Contains(blocked.Message, "85h37m19s") {
+		t.Fatalf("account message must state the real reset, got %q", blocked.Message)
+	}
+}
+
+// A limit observed without a stated reset benches the route for thirty
+// minutes (Fural's usage-limit-exit cooldown), not five: five expired before
+// the review ladder's next tick and the exhausted brain was relaunched every
+// cycle. A later weaker observation must never shorten a proven window.
+func TestRecordProviderModelQuotaDefaultsToThirtyMinutesAndNeverShortens(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	p, err := CreateProviderAccount("owner", "Quota default brain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	homePath, _ := ProviderAccountHome("owner", p.ID)
+	if err := os.MkdirAll(AntigravityConfigDirPath(homePath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(AntigravityCredentialsFilePath(homePath), []byte(`{"access_token":"fixture-credential"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.State = "unknown"
+	if err := saveProviderAccount(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = UpdateProviderAccountSettings("owner", p.ID, p.Label, "gemini-test"); err != nil {
+		t.Fatal(err)
+	}
+
+	before := time.Now()
+	if err := RecordProviderModelQuotaWithDuration("owner", p.ID, "gemini-test", 0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetProviderAccount("owner", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if until := got.ModelCooldowns["gemini-test"]; until.Before(before.Add(25*time.Minute)) || until.After(before.Add(35*time.Minute)) {
+		t.Fatalf("unspecified-reset cooldown = %v, want ~30m", time.Until(until))
+	}
+
+	if err := RecordProviderModelQuotaWithDuration("owner", p.ID, "gemini-test", 40*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordProviderModelQuotaWithDuration("owner", p.ID, "gemini-test", 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordProviderModelQuota("owner", p.ID, "gemini-test"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = GetProviderAccount("owner", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if until := got.ModelCooldowns["gemini-test"]; time.Until(until) < 39*time.Hour {
+		t.Fatalf("a weaker observation shortened a proven window: remaining=%v", time.Until(until))
 	}
 }

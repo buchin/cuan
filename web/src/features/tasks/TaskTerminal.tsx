@@ -16,22 +16,25 @@ import {
   Maximize2,
   Minimize2,
   ExternalLink,
-  Keyboard,
   MessageSquare,
   LoaderCircle,
+  Info,
 } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { Badge } from '../../components/ui/badge'
 import { getAuthToken } from '../../api/client'
 import { tasksApi, type LiveTaskSession, type TaskLog } from '../../api/tasks'
-import type { TaskAttempt } from '../../api/types'
+import type { TaskAttempt, TaskDetail } from '../../api/types'
 import type { Terminal } from '@xterm/xterm'
-import { terminalGrid, TerminalResizeGate } from './terminal/terminal-geometry'
+import { terminalGrid, terminalGutter, TerminalResizeGate } from './terminal/terminal-geometry'
+import { workspacePath } from './workspacePath'
 import '@xterm/xterm/css/xterm.css'
 import './task-workspace.css'
 import { MobileTerminalKeyboard } from './terminal/MobileTerminalKeyboard'
+import { hasPrimaryTouchInput } from './terminal/mobile-keyboard'
 import { TerminalContextMenu } from './terminal/TerminalContextMenu'
 import { TerminalDisconnectBanner, TerminalPopoutBanner } from './terminal/TerminalBanners'
+import { TerminalCompletionModal } from './terminal/TerminalCompletionModal'
 import { TerminalComposer, type TerminalComposerHandle } from './terminal/TerminalComposer'
 import { formatLogLineForTerminal } from './terminal/ndjsonFormatter'
 import { FilePreviewModal } from '../../components/dialogs/FilePreviewModal'
@@ -49,6 +52,7 @@ import { TerminalStreamDecoder } from './terminal/stream-decoder'
 
 export function TaskTerminal({
   taskId,
+  task,
   attempt,
   live,
   onRefresh,
@@ -58,8 +62,11 @@ export function TaskTerminal({
   isPopout,
   hideStatus = false,
   reconnectNonce = 0,
+  onOpenDetail,
+  onBack,
 }: {
   taskId: string
+  task?: TaskDetail | null
   attempt: TaskAttempt
   live: LiveTaskSession | null
   onRefresh: () => void
@@ -69,6 +76,8 @@ export function TaskTerminal({
   isPopout?: boolean
   hideStatus?: boolean
   reconnectNonce?: number
+  onOpenDetail?: () => void
+  onBack?: () => void
 }) {
   const { t, language } = useLanguage()
   const [searchParams] = useSearchParams()
@@ -88,6 +97,11 @@ export function TaskTerminal({
   inputQueue.current.bind(taskId)
 
   const [connection, setConnection] = useState('loading')
+  // null = not known yet. A PTY may be in watch mode until the first keystroke
+  // and is still perfectly writable, so only an affirmative "no PTY" is a reason
+  // to tell the owner their message becomes a follow-up.
+  const [ptyAttached, setPtyAttached] = useState<boolean | null>(null)
+  const [booting, setBooting] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [follow, setFollow] = useState(true)
@@ -135,6 +149,11 @@ export function TaskTerminal({
   const searchIndex = useRef(-1)
   const logs = useRef<TaskLog[]>([])
   const retryCount = useRef(0)
+  const startupTimeouts = useRef(0)
+  // How many consecutive probes found no PTY for a still-running attempt. The
+  // runner registers the terminal a few seconds into the attempt, so one probe at
+  // connect time must not be treated as "this run has no terminal".
+  const ptyAbsenceProbes = useRef(0)
   const isReconnecting = useRef(false)
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -143,14 +162,51 @@ export function TaskTerminal({
   const heartbeatTimer = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const isDedicated = Boolean(isDedicatedTerminal)
+  const isTaskTerminalStatusDone =
+    !isDedicated &&
+    Boolean(task?.status && ['done', 'cancelled', 'canceled'].includes(task.status as string))
   const isCancelledOrFinished = isDedicated
     ? Boolean(attempt?.status === 'canceled')
-    : Boolean(attempt && ['canceled', 'failed', 'succeeded', 'interrupted'].includes(attempt.status))
+    : isTaskTerminalStatusDone ||
+      Boolean(attempt && ['canceled', 'failed', 'succeeded', 'interrupted'].includes(attempt.status))
   const isTaskActive = isDedicated
     ? !isCancelledOrFinished
     : !isCancelledOrFinished && ['running', 'queued'].includes(attempt?.status || '')
   const isTaskActiveRef = useRef(isTaskActive)
   isTaskActiveRef.current = isTaskActive
+
+  const [dismissedCompletionForKey, setDismissedCompletionForKey] = useState<string | null>(null)
+  const completionKey = `${taskId}:${attempt?.id || ''}`
+  const showCompletionModal =
+    !isDedicated &&
+    isCancelledOrFinished &&
+    dismissedCompletionForKey !== completionKey
+
+  useEffect(() => {
+    if (isTaskActive || isDedicated) return
+    if (reconnectNoticeTimer.current) {
+      clearTimeout(reconnectNoticeTimer.current)
+      reconnectNoticeTimer.current = null
+    }
+    if (reconnectTimer.current) {
+      clearTimeout(reconnectTimer.current)
+      reconnectTimer.current = null
+    }
+    isReconnecting.current = false
+    interactive.current = false
+    setInput(false)
+    setIsMobileKeyboardActive(false)
+    setAttachedSession((prev) => (prev.id ? { generation: taskId, id: '' } : prev))
+    setNotice((prev) =>
+      prev === t('Reconnecting. Unsent input will wait for this terminal session.') ||
+      prev === t('Connection paused. Reconnect to send pending input to this session.')
+        ? ''
+        : prev,
+    )
+    if (term.current) {
+      term.current.options.disableStdin = true
+    }
+  }, [isTaskActive, isDedicated, taskId, t])
 
   const isLive =
     !!live &&
@@ -161,7 +217,7 @@ export function TaskTerminal({
     : activeSessionId || (isDedicated ? (live?.session_id || 'project-terminal') : isTaskActive ? attempt?.id || 'active' : '')
   const liveIdRef = useRef(liveId)
   liveIdRef.current = liveId
-  const everConnected = useRef(false)
+  const paintedSession = useRef('')
 
   const refreshRef = useRef(onRefresh)
   refreshRef.current = onRefresh
@@ -246,8 +302,13 @@ export function TaskTerminal({
     const ws = socket.current
     const terminal = term.current
     if (terminalInputInvalidatesHelperTextarea(normalizedKey)) mobileInputFilter.current?.reset()
-    if (!interactive.current && ws?.readyState !== WebSocket.OPEN) return
-    if (ws?.readyState === WebSocket.OPEN && !interactive.current) {
+    if (ws?.readyState !== WebSocket.OPEN) {
+      // No live PTY: the attempt ended, or this provider only streams logs. The
+      // composer already states that up front, so do not raise a second
+      // alarming banner for a keystroke the owner was warned about.
+      return
+    }
+    if (!interactive.current) {
       if (terminal) terminal.options.disableStdin = false
       interactive.current = true
       setInput(true)
@@ -530,10 +591,25 @@ export function TaskTerminal({
   }, [])
 
   const handlePopout = useCallback(() => {
-    const popoutUrl = new URL(
-      `/tasks/${encodeURIComponent(taskId)}/sessions/${encodeURIComponent(attempt?.id || 'latest')}`,
-      window.location.href,
-    )
+    const attemptId = attempt?.id || 'latest'
+    const pathname = window.location.pathname
+    const inboxMatch = pathname.match(/^\/inbox\/([A-Za-z0-9_-]+)$/)
+    let popoutPath: string
+    if (inboxMatch) {
+      popoutPath = `/inbox/${inboxMatch[1]}?work=${encodeURIComponent(taskId)}&work_view=terminal`
+    } else {
+      const base = workspacePath(taskId, pathname)
+      popoutPath = base.startsWith('/projects/')
+        ? `${base}/sessions/${encodeURIComponent(attemptId)}`
+        : pathname.startsWith('/tasks/')
+          ? // Preserve a saved historic session route already open in this
+            // window; the /tasks compatibility redirect resolves it to the
+            // canonical project/Inbox destination. Never mint /tasks anew
+            // from a canonical route.
+            `/tasks/${encodeURIComponent(taskId)}/sessions/${encodeURIComponent(attemptId)}`
+          : '/projects'
+    }
+    const popoutUrl = new URL(popoutPath, window.location.href)
     popoutUrl.searchParams.set('terminal', 'open')
     popoutUrl.searchParams.set('popout', 'true')
     const winName = `cuan_terminal_${taskId.replace(/[^a-zA-Z0-9_]/g, '_')}`
@@ -631,11 +707,16 @@ export function TaskTerminal({
       const active = document.activeElement
       const isTerminalHelper = active === term.current?.textarea
       const editing = active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement || (active instanceof HTMLElement && active.isContentEditable)
-      const isTouchMobile = navigator.maxTouchPoints > 0 || (typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches)
+      const isTouchMobile = hasPrimaryTouchInput()
       const isKeyboardShrunk = baseline - height > Math.max(100, baseline * 0.15)
       const isWithinTerminal = Boolean(active && terminalRoot.current?.contains(active))
+      // Only the command composer is a typing surface here. The quick-reply and
+      // slash-command search fields live inside the terminal section too, but
+      // opening their keyboard would unnecessarily shove the composer upward.
+      const isComposerInput = active instanceof HTMLTextAreaElement && active.id === 'terminal_composer_input'
       const open = isTouchMobile && (
         isTerminalHelper ||
+        isComposerInput ||
         (isKeyboardShrunk && (editing || isWithinTerminal || !active || active === document.body))
       )
 
@@ -683,7 +764,9 @@ export function TaskTerminal({
     setNotice('')
     if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
     retryCount.current = 0
+    startupTimeouts.current = 0
     isReconnecting.current = true
+    if (!paintedSession.current) setBooting(true)
     setConnection(isTaskActiveRef.current ? 'streaming' : 'connecting')
     onRefresh()
     connectSocketRef.current()
@@ -691,7 +774,8 @@ export function TaskTerminal({
 
   useEffect(() => {
     if (!reconnectNonce) return
-    term.current?.clear()
+    paintedSession.current = ''
+    setBooting(true)
     handleReconnect()
   }, [reconnectNonce, handleReconnect])
 
@@ -743,19 +827,38 @@ export function TaskTerminal({
     let ptyResizeTimer: ReturnType<typeof setTimeout> | null = null
     let fitTimer: ReturnType<typeof setTimeout> | null = null
     const resizeGate = new TerminalResizeGate()
+    let outputSessionId = ''
+    let startupTimer: ReturnType<typeof setTimeout> | undefined
+    startupTimeouts.current = 0
+    const clearStartupTimer = () => clearTimeout(startupTimer)
+    const markOutputPainted = () => {
+      clearStartupTimer()
+      paintedSession.current = outputSessionId
+      retryCount.current = 0
+      startupTimeouts.current = 0
+      setBooting(false)
+    }
 
     setConnection('loading')
+    setPtyAttached(null)
+    setBooting(true)
+    paintedSession.current = ''
     setError('')
     setNotice('')
     setInput(false)
     interactive.current = false
     logs.current = []
     following.current = true
+    // A fresh mount gets its own patience window for a PTY that is still being
+    // registered by the runner.
+    ptyAbsenceProbes.current = 0
     setFollow(true)
 
     const connectSocket = () => {
       if (disposed) return
+      clearStartupTimer()
       const currentLiveId = liveIdRef.current
+      outputSessionId = ''
 
       // If task is not active and we don't have a liveId, nothing to attach to
       if (!isTaskActiveRef.current && !currentLiveId && !isDedicated) return
@@ -785,8 +888,10 @@ export function TaskTerminal({
         url.searchParams.set('attach', '1')
         url.searchParams.set('session_id', currentLiveId)
       }
-      if (isReconnecting.current || everConnected.current) {
-        url.searchParams.set('reconnect', '1')
+      if (isReconnecting.current) url.searchParams.set('reconnect', '1')
+      // Only a canvas that has parsed output from this PTY can skip replay.
+      const skipSeed = Boolean(currentLiveId && paintedSession.current === currentLiveId)
+      if (skipSeed) {
         url.searchParams.set('skip_seed', '1')
         url.searchParams.set('seed', '0')
       } else {
@@ -823,26 +928,14 @@ export function TaskTerminal({
         }
       }, 15000)
 
-      ws.onopen = () => {
-        if (!disposed && socket.current === ws) {
-          everConnected.current = true
-          isReconnecting.current = false
-          retryCount.current = 0
-          setConnection('connected')
-          setNotice('')
-          setError('')
-        }
-      }
-
       ws.onmessage = (event) => {
         if (disposed || socket.current !== ws || !term.current) return
         const t = term.current
 
         if (event.data instanceof ArrayBuffer) {
-          if (typeof everConnected !== 'undefined') everConnected.current = true
           if (typeof isReconnecting !== 'undefined') isReconnecting.current = false
-          if (typeof retryCount !== 'undefined') retryCount.current = 0
           if (typeof setConnection === 'function') setConnection('connected')
+          setPtyAttached(true)
           const sequence = ++outputSequence
           const rawBytes = new Uint8Array(event.data)
           if (typeof writeQueueRef !== 'undefined' && writeQueueRef.current && typeof streamDecoderRef !== 'undefined' && streamDecoderRef.current) {
@@ -857,6 +950,8 @@ export function TaskTerminal({
           } else {
             // Direct write fallback (e.g. unit test runner without React hook refs)
             t.write(rawBytes, () => {
+              if (disposed || socket.current !== ws) return
+              markOutputPainted()
               if (following.current) t.scrollToBottom()
               if (acknowledgeOutput) {
                 setTimeout(() => {
@@ -884,38 +979,35 @@ export function TaskTerminal({
               reconnectNoticeTimer.current = null
             }
             acknowledgeOutput = data.output_ack === true
-            const sameSession = Boolean(
-              everConnected.current ||
-              (data.session_id &&
-               (data.session_id === liveIdRef.current ||
-                (isDedicated && (
-                  liveIdRef.current === 'project-terminal' ||
-                  liveIdRef.current?.startsWith('project-term-') ||
-                  liveIdRef.current?.startsWith('proj-sess-') ||
-                  data.session_id?.startsWith('project-term-') ||
-                  data.session_id?.startsWith('proj-sess-')
-                )) ||
-                data.session_id === live?.session_id ||
-                (activeSessionId && data.session_id === activeSessionId)))
-            )
+            const sameSession = skipSeed && data.session_id === paintedSession.current
+            if (isDedicated && !sameSession) {
+              // A connected control frame does not mean the harness has painted.
+              // Reattach with replay if startup output never reaches the canvas.
+              startupTimer = setTimeout(() => {
+                if (disposed || socket.current !== ws) return
+                startupTimeouts.current++
+                ws.close(4000, 'Terminal startup output timed out')
+              }, 8000)
+            }
             const retainedInput = sameSession ? t.textarea?.value || '' : ''
+            outputSessionId = data.session_id || ''
             if (data.session_id) {
               liveIdRef.current = data.session_id
               setAttachedSession({ generation: inputGeneration, id: data.session_id })
             }
 
-            // Reset terminal only on initial connect or different session so no stale ghost lines remain.
-            // On reconnect to the same persistent PTY session, preserve screen buffer to prevent wipeouts.
+            // Start replay with a clean canvas. A soft reconnect keeps the
+            // rendered buffer and mobile input context for the same PTY.
             if (!sameSession) {
               t.reset()
+              paintedSession.current = ''
               mobileInputFilter.current?.reset()
             } else {
               if (t.textarea) t.textarea.value = retainedInput
               mobileInputFilter.current?.sync()
             }
-            everConnected.current = true
             isReconnecting.current = false
-            retryCount.current = 0
+            if (sameSession || !isDedicated) retryCount.current = 0
 
             // Disarm incremental database log poller while live PTY is connected
             if (pollTimerRef.current) {
@@ -929,6 +1021,11 @@ export function TaskTerminal({
             if (t.options.disableStdin !== !enabled) t.options.disableStdin = !enabled
             if (t.options.cursorBlink !== enabled) t.options.cursorBlink = enabled
             if (enabled) inputQueue.current.flush(inputGenerationRef.current, data => ws.send(encodeTerminalDataFrame(data)))
+            // A live PTY answered: forget the probes that found none, so a later
+            // reconnect starts its own patient window instead of inheriting an
+            // exhausted budget.
+            ptyAbsenceProbes.current = 0
+            setPtyAttached(true)
             setConnection('connected')
             setNotice('')
             setError('')
@@ -954,9 +1051,9 @@ export function TaskTerminal({
             !raw.includes('", "data": "}{') &&
             !raw.includes('{"type":')
           ) {
-            if (typeof everConnected !== 'undefined') everConnected.current = true
-            if (typeof setConnection === 'function') setConnection('connected')
-            term.current?.write(raw)
+              if (typeof setConnection === 'function') setConnection('connected')
+            setPtyAttached(true)
+            writeQueueRef.current?.enqueue(raw)
           }
         }
       }
@@ -973,6 +1070,8 @@ export function TaskTerminal({
 
       ws.onclose = async (event) => {
         if (disposed || socket.current !== ws) return
+        clearStartupTimer()
+        socket.current = null
         if (heartbeatTimer.current) {
           clearInterval(heartbeatTimer.current)
           heartbeatTimer.current = null
@@ -990,19 +1089,47 @@ export function TaskTerminal({
           // only appears if reconnect actually takes a noticeable amount of time.
           if (reconnectNoticeTimer.current) clearTimeout(reconnectNoticeTimer.current)
           reconnectNoticeTimer.current = setTimeout(() => {
-            if (!disposed) {
+            if (!disposed && isTaskActiveRef.current) {
               setNotice(t('Reconnecting. Unsent input will wait for this terminal session.'))
             }
           }, 900)
         }
 
         if (isTaskActiveRef.current) {
-          // Check if interactive endpoint returned 404 (decoupled runner daemon)
-          const httpStatus = await probeTerminalAvailability()
-          if (disposed || socket.current !== ws) return
+          // Dedicated attaches start their own PTY. A plain HTTP probe would
+          // re-enter that startup path without a WebSocket upgrade.
+          const httpStatus = isDedicated ? null : await probeTerminalAvailability()
+          if (disposed || socket.current) return
           if (httpStatus === 404) {
+            // A missing PTY is not always final. The runner registers the terminal
+            // session a few seconds after the attempt starts (workspace prep and
+            // brain leasing come first), so probing once at start made the client
+            // give up forever: it fell into the log-polling view for the rest of a
+            // 60-minute run and typing stayed dead, even though the PTY existed by
+            // then. Keep watching for it while the attempt is alive, at a calm
+            // cadence, instead of concluding "no session" from a single probe.
+            const ptyWaitAttempts = ptyAbsenceProbes.current + 1
+            ptyAbsenceProbes.current = ptyWaitAttempts
+            if (ptyWaitAttempts <= 20) {
+              setConnection('streaming')
+              setNotice('')
+              setError('')
+              isReconnecting.current = false
+              retryCount.current = 0
+              if (!pollTimerRef.current) {
+                pollTimerRef.current = setTimeout(() => pollNextLogsRef.current(), 300)
+              }
+              if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
+              reconnectTimer.current = setTimeout(() => {
+                if (!disposed && isTaskActiveRef.current && socket.current === null) {
+                  connectSocket()
+                }
+              }, Math.min(3000 * ptyWaitAttempts, 15000))
+              return
+            }
             interactive.current = false
             setInput(false)
+            setPtyAttached(false)
             if (term.current) term.current.options.disableStdin = true
             // Decoupled runner daemon: quiet live log stream fallback without panicky reconnect loop or banner
             setConnection('streaming')
@@ -1023,7 +1150,8 @@ export function TaskTerminal({
           // If unexpected drop or initial startup on active task, retry quietly while maintaining streaming view
           // Dedicated project terminals get more retries (20) to handle server restarts gracefully
           const maxRetries = isDedicated ? 20 : 8
-          if (event.code !== 1000 && retryCount.current < maxRetries) {
+          const startupIncomplete = !handshakeReceived || (isDedicated && !paintedSession.current)
+          if ((event.code !== 1000 || startupIncomplete) && retryCount.current < maxRetries && startupTimeouts.current < 3) {
             const delay = Math.min(
               1000 * Math.pow(1.3, retryCount.current),
               isDedicated ? 8000 : 4000,
@@ -1033,7 +1161,7 @@ export function TaskTerminal({
             setConnection('streaming')
             if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
             reconnectTimer.current = setTimeout(() => {
-              if (!disposed && isTaskActiveRef.current) {
+              if (!disposed && isTaskActiveRef.current && !socket.current) {
                 refreshRef.current?.()
                 connectSocket()
               }
@@ -1041,9 +1169,18 @@ export function TaskTerminal({
             return
           }
 
+          if (isDedicated) {
+            setBooting(false)
+            setConnection('disconnected')
+            setError(t('Could not load project terminal. Try again.'))
+            if (term.current) term.current.options.disableStdin = true
+            return
+          }
+
           // Fallback to streaming polling view only after retries exhausted
           interactive.current = false
           setInput(false)
+          setPtyAttached(false)
           if (term.current) term.current.options.disableStdin = true
           setConnection('streaming')
           setNotice(retainInput ? t('Connection paused. Reconnect to send pending input to this session.') : '')
@@ -1175,6 +1312,10 @@ export function TaskTerminal({
         }
         writeQueueRef.current = createTerminalWriteQueue(terminal, {
           isActive: () => !disposed && term.current === terminal,
+          onChunkWritten: () => {
+            if (disposed) return
+            markOutputPainted()
+          },
           onDrained: () => {
             if (following.current && term.current) {
               term.current.scrollToBottom()
@@ -1254,27 +1395,72 @@ export function TaskTerminal({
 
         // Match Fural's single measured-cell path. Mixing fit() with a
         // second manual resize alternates the PTY grid and triggers TUI redraws.
+        //
+        // One coalescing timer owns the PTY report. It is never cancelled
+        // outright: a burst of observer notifications (a mobile keyboard opening,
+        // a panel settling after paint) used to clear a pending resize and then
+        // re-run the fit, which saw the grid already matched and skipped the send.
+        // The PTY then stayed at its provisional size while xterm drew at the new
+        // one, so the TUI's frame was wider than the screen: each status redraw
+        // wrapped and left a stale '*Thinking…' line, and the right edge was
+        // clipped. Re-arming against the latest grid makes the report converge.
+        const flushGrid = () => {
+          const ws = socket.current
+          if (disposed || ws?.readyState !== WebSocket.OPEN || !terminal) return
+          resizeGate.send(ws, { cols: terminal.cols, rows: terminal.rows }, grid =>
+            ws.send(JSON.stringify({ type: 'resize', ...grid })),
+          )
+        }
+        const scheduleGridReport = () => {
+          if (ptyResizeTimer) clearTimeout(ptyResizeTimer)
+          ptyResizeTimer = setTimeout(flushGrid, 120)
+        }
         const fitTerminal = () => {
           if (disposed || !terminal || !mount.current?.clientWidth || !mount.current?.clientHeight) return
           try {
             const cell = (terminal as any)._core?._renderService?.dimensions?.css?.cell
-            const measured = cell ? terminalGrid(mount.current.clientWidth, mount.current.clientHeight, cell.width, cell.height) : null
+            // xterm lays its canvas inside the scrollable element, and a platform
+            // that renders a space-taking scrollbar shrinks that content box.
+            // Dividing the outer container width assumed the full width was
+            // drawable, so the PTY was told about one or two columns that then sat
+            // under the scrollbar. Measure the box the canvas is laid out in.
+            const canvasBox = mount.current.querySelector<HTMLElement>(
+              '.xterm-scrollable-element, .xterm-screen',
+            )
+            // xterm 6 also overlays a vertical scrollbar lane on the right edge of
+            // the canvas. It takes no layout space, so offset/client widths cannot
+            // reveal it; mirroring FitAddon's reservation is the only way the last
+            // columns stay drawable. The lane is display:none on mobile, where it
+            // must reserve nothing.
+            const scroller = mount.current.querySelector<HTMLElement>('.xterm-scrollable-element')
+            const lane = scroller?.querySelector<HTMLElement>('.scrollbar.vertical')
+            const overlayScrollbar = lane
+              ? getComputedStyle(lane).display === 'none'
+                ? 0
+                : lane.getBoundingClientRect().width || 0
+              : scroller
+                ? 0
+                : (terminal.options.scrollback ?? 0) > 0
+                  ? terminal.options.overviewRuler?.width || 14
+                  : 0
+            const style = terminal.element ? window.getComputedStyle(terminal.element) : null
+            const gutter = terminalGutter(mount.current, canvasBox, {
+              left: parseFloat(style?.paddingLeft || '0') || 0,
+              right: parseFloat(style?.paddingRight || '0') || 0,
+            }, overlayScrollbar)
+            const measured = cell
+              ? terminalGrid(mount.current.clientWidth, mount.current.clientHeight, cell.width, cell.height, gutter)
+              : null
             const next = measured || fit.proposeDimensions()
             if (!next || next.cols < 2 || next.rows < 1) return
             if (terminal.cols !== next.cols || terminal.rows !== next.rows) {
               terminal.resize(next.cols, next.rows)
-              if (ptyResizeTimer) clearTimeout(ptyResizeTimer)
-              ptyResizeTimer = setTimeout(() => {
-                const ws = socket.current
-                if (disposed || ws?.readyState !== WebSocket.OPEN || !terminal) return
-                resizeGate.send(ws, { cols: terminal.cols, rows: terminal.rows }, grid => ws.send(JSON.stringify({ type: 'resize', ...grid })))
-              }, 120)
+              scheduleGridReport()
             }
           } catch {}
         }
         const scheduleFit = () => {
           if (fitTimer) clearTimeout(fitTimer)
-          if (ptyResizeTimer) clearTimeout(ptyResizeTimer)
           fitTimer = setTimeout(fitTerminal, 100)
         }
         fitTerminalRef.current = scheduleFit
@@ -1367,6 +1553,16 @@ export function TaskTerminal({
             // Focus xterm helper textarea synchronously with preventScroll so soft keyboard opens cleanly on single tap
             const tapDuration = Date.now() - touchStartTime
             if (tapDuration < 450) {
+              // A tap is a request to type here. xterm suppresses onData
+              // entirely while disableStdin is true, so focusing the helper
+              // textarea alone left the cursor blinking with no input ever
+              // reaching the PTY. Re-enable stdin and promote the live socket
+              // to interactive, matching the composer path.
+              if (!terminal.options.disableStdin) {
+                // already writable
+              } else if (socket.current?.readyState === WebSocket.OPEN) {
+                terminal.options.disableStdin = false
+              }
               if (terminal.textarea) {
                 terminal.textarea.setAttribute('inputmode', 'text')
                 terminal.textarea.setAttribute('enterkeyhint', 'send')
@@ -1377,6 +1573,13 @@ export function TaskTerminal({
                 }
               } else {
                 terminal.focus()
+              }
+              if (socket.current?.readyState === WebSocket.OPEN && !interactive.current) {
+                interactive.current = true
+                setInput(true)
+                try {
+                  socket.current.send(JSON.stringify({ type: 'mode', mode: 'interactive' }))
+                } catch {}
               }
               setIsMobileKeyboardActive(true)
               setTimeout(() => {
@@ -1435,6 +1638,29 @@ export function TaskTerminal({
           passive: true,
         })
 
+        // A click (mouse or trackpad) is the desktop equivalent of the mobile
+        // tap: it means "I want to type here". Re-enable stdin and promote the
+        // socket to interactive so a click in the terminal body starts echoing
+        // keystrokes instead of only the composer working.
+        const onTerminalClick = () => {
+          if (disposed || !terminal) return
+          if (terminal.options.disableStdin) terminal.options.disableStdin = false
+          // xterm only emits onData while its helper textarea has focus, so a
+          // click must move focus into the terminal first; otherwise the body
+          // looks clickable but swallows every key.
+          try {
+            terminal.focus()
+          } catch {}
+          if (socket.current?.readyState === WebSocket.OPEN && !interactive.current) {
+            interactive.current = true
+            setInput(true)
+            try {
+              socket.current.send(JSON.stringify({ type: 'mode', mode: 'interactive' }))
+            } catch {}
+          }
+        }
+        mountEl.addEventListener('click', onTerminalClick)
+
         cleanupTouch = () => {
           mountEl.removeEventListener('touchstart', onTouchStart, {
             capture: true,
@@ -1448,6 +1674,7 @@ export function TaskTerminal({
           mountEl.removeEventListener('touchcancel', onTouchEnd, {
             capture: true,
           } as EventListenerOptions)
+          mountEl.removeEventListener('click', onTerminalClick)
           cancelMomentum()
         }
 
@@ -1464,11 +1691,30 @@ export function TaskTerminal({
 
         terminal.onData((data) => {
           const ws = socket.current
-          if (!interactive.current) return
+          if (ws?.readyState !== WebSocket.OPEN) return
           if (isXtermJsAutoResponse(data)) return
+          // Typing directly in the terminal must behave like typing in the
+          // composer: if the session is still in watch mode, promote it to
+          // interactive instead of silently dropping the keystroke. Dropping
+          // here made the terminal look dead — the user tapped it, typed, and
+          // nothing appeared — while the composer (which calls sendKey and
+          // promotes the mode) worked fine. Do it once per socket handshake.
+          if (!interactive.current) {
+            interactive.current = true
+            setInput(true)
+            const active = term.current
+            if (active) active.options.disableStdin = false
+            try {
+              ws.send(JSON.stringify({ type: 'mode', mode: 'interactive' }))
+            } catch {
+              interactive.current = false
+              setInput(false)
+              return
+            }
+          }
           const payload = mobileInputFilter.current ? mobileInputFilter.current.filter(data) : data
           if (payload === null) return
-          const send = ws?.readyState === WebSocket.OPEN ? (value: string) => ws.send(encodeTerminalDataFrame(value)) : undefined
+          const send = (value: string) => ws.send(encodeTerminalDataFrame(value))
           if (!inputQueue.current.write(inputGenerationRef.current, payload, send)) {
             setError(t('Terminal input is pending. Reconnect to the same session before typing more.'))
           }
@@ -1480,6 +1726,7 @@ export function TaskTerminal({
           if (disposed) return
           if (!isTaskActiveRef.current) {
             setConnection('saved')
+            setBooting(false)
             return
           }
           // Do NOT poll or write database logs while pure PTY WebSocket is actively streaming
@@ -1491,11 +1738,12 @@ export function TaskTerminal({
             if (!attId) return
             const result = await tasksApi.logs(taskId, attId, after)
             if (disposed) return
+            setBooting(false)
             const next = result.logs || []
             const activeTerm = term.current || terminal
             if (next.length > 0 && activeTerm && socket.current?.readyState !== WebSocket.OPEN) {
               logs.current.push(...next)
-              activeTerm.write(next.map((l) => formatLogLineForTerminal(l.line)).join('\r\n') + '\r\n')
+              activeTerm.write(next.map((l) => formatLogLineForTerminal(l.line, activeTerm.cols)).join('\r\n') + '\r\n')
               if (following.current) activeTerm.scrollToBottom()
               after = next[next.length - 1].id
             }
@@ -1532,8 +1780,9 @@ export function TaskTerminal({
           connectSocket()
           setConnection('streaming')
         } else {
-          // Task is finished: load saved historical output from database
-          setConnection('saved')
+          // Task is finished: load saved historical output from database. Keep the
+          // calm loading indicator up until the first page of output is painted so
+          // opening a finished session never flashes an empty dark canvas.
           for (let page = 0; page < 8 && !disposed; page++) {
             const attId = attemptRef.current?.id
             if (!attId) break
@@ -1542,7 +1791,8 @@ export function TaskTerminal({
             const next = result.logs || []
             logs.current.push(...next)
             if (next.length) {
-              terminal.write(next.map((l) => formatLogLineForTerminal(l.line)).join('\r\n') + '\r\n')
+              const cols = terminal.cols
+              terminal.write(next.map((l) => formatLogLineForTerminal(l.line, cols)).join('\r\n') + '\r\n')
               if (following.current) terminal.scrollToBottom()
               after = next[next.length - 1].id
             }
@@ -1551,9 +1801,14 @@ export function TaskTerminal({
           if (!logs.current.length) {
             setNotice(t('No output was saved for this session.'))
           }
+          if (!disposed) {
+            setConnection('saved')
+            setBooting(false)
+          }
         }
       } catch (e) {
         if (!disposed) {
+          setBooting(false)
           setConnection('error')
           setError(
             e instanceof Error ? e.message : 'Could not load saved output.',
@@ -1566,6 +1821,7 @@ export function TaskTerminal({
 
     return () => {
       disposed = true
+      clearStartupTimer()
       cleanupTouch?.()
       resize?.disconnect()
       linkDisposable?.dispose()
@@ -1623,6 +1879,7 @@ export function TaskTerminal({
   // When runner daemon executes decoupled, xterm gracefully consumes the live log stream without disruption.
   const showDisconnectBanner =
     !isTaskActive &&
+    !isCancelledOrFinished &&
     (connection === 'disconnected' || connection === 'connecting') &&
     retryCount.current > 0 &&
     !logs.current.length
@@ -1630,13 +1887,14 @@ export function TaskTerminal({
   const isInline = !controlsTarget || isFullscreen
   const btnClass = isInline
     ? 'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors'
-    : 'icon-action'
+    : 'icon-action h-8 w-8 rounded-md'
 
   const controls = (
     <div
+      data-terminal-controls
       className={
         controlsTarget && !isFullscreen
-          ? 'flex items-center gap-1'
+          ? 'flex min-w-0 items-center gap-0.5'
           : 'flex shrink-0 items-center justify-between gap-1.5 border-b border-border/40 bg-background/95 px-2.5 py-1 text-xs'
       }
     >
@@ -1694,7 +1952,7 @@ export function TaskTerminal({
       )}
 
       {/* Action Toolbar: Clean Calm Design without redundant header clutter */}
-      <div className="flex items-center gap-1 ml-auto">
+      <div className="flex items-center gap-0.5 ml-auto">
         {/* Detach / Popout Window */}
         {!isPopoutMode && (
           <button
@@ -1708,35 +1966,14 @@ export function TaskTerminal({
           </button>
         )}
 
-        {/* Mobile Keyboard Accessory Bar Toggle */}
-        <button
-          type="button"
-          className={`${btnClass} sm:hidden ${isMobileKeyboardActive ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'}`}
-          aria-label={t('Toggle mobile keyboard')}
-          title={t('Toggle mobile keyboard accessory keys')}
-          onClick={() => {
-            const next = !isMobileKeyboardActive
-            setIsMobileKeyboardActive(next)
-            if (next && term.current?.textarea) {
-              term.current.textarea.setAttribute('inputmode', 'text')
-              term.current.textarea.setAttribute('enterkeyhint', 'send')
-              try {
-                term.current.textarea.focus({ preventScroll: true })
-              } catch {}
-            } else if (!next) {
-              term.current?.textarea?.blur()
-              term.current?.blur()
-            }
-          }}
-        >
-          <Keyboard className="h-3.5 w-3.5" />
-        </button>
-
-        {/* Toggle Composer button */}
-        {(isTaskActive || Boolean(activeSessionId || live?.session_id)) && (
+        {/* Mobile keeps only the essentials in the header. The keyboard appears
+            naturally when the terminal or composer is tapped, so a manual
+            toggle would only consume space. */}
+        {/* Toggle Composer button (desktop inline; mobile lives in the tools menu) */}
+        {(isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
           <button
             type="button"
-            className={`${btnClass} ${showComposer ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'}`}
+            className={`${btnClass} ${showComposer ? 'text-primary bg-primary/10' : 'text-muted-foreground hover:text-foreground hover:bg-muted/40'} hidden sm:inline-flex`}
             aria-label={t('Toggle input composer')}
             title={showComposer ? (language === 'id' ? 'Sembunyikan bar input' : 'Hide composer') : (language === 'id' ? 'Tampilkan bar input' : 'Show composer')}
             onClick={() => setShowComposer((prev) => !prev)}
@@ -1745,10 +1982,10 @@ export function TaskTerminal({
           </button>
         )}
 
-        {/* Fullscreen / Maximize toggle */}
+        {/* Fullscreen / Maximize toggle (desktop inline; mobile lives in the tools menu) */}
         <button
           type="button"
-          className={`${btnClass} text-muted-foreground hover:text-foreground hover:bg-muted/40`}
+          className={`${btnClass} text-muted-foreground hover:text-foreground hover:bg-muted/40 hidden sm:inline-flex`}
           aria-label={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}
           title={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}
           onClick={() => setIsFullscreen((prev) => !prev)}
@@ -1762,7 +1999,7 @@ export function TaskTerminal({
       </div>
 
       {/* Details dropdown for extra tools */}
-      <details ref={menu} className="static sm:relative shrink-0">
+      <details ref={menu} className="relative shrink-0">
           <summary
             aria-label={t('Terminal tools')}
             title={t('Terminal tools')}
@@ -1796,6 +2033,46 @@ export function TaskTerminal({
                 }}
               >
                 <ExternalLink className="h-4 w-4" />
+              </button>
+            )}
+            {(isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
+              <button
+                type="button"
+                className="icon-action sm:hidden"
+                aria-label={t('Toggle input composer')}
+                title={showComposer ? (language === 'id' ? 'Sembunyikan bar input' : 'Hide composer') : (language === 'id' ? 'Tampilkan bar input' : 'Show composer')}
+                onClick={() => {
+                  setShowComposer((prev) => !prev)
+                  if (menu.current) menu.current.open = false
+                }}
+              >
+                <MessageSquare className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              className="icon-action sm:hidden"
+              aria-label={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}
+              title={isFullscreen ? t('Exit fullscreen') : t('Fullscreen')}
+              onClick={() => {
+                setIsFullscreen((prev) => !prev)
+                if (menu.current) menu.current.open = false
+              }}
+            >
+              {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            </button>
+            {onOpenDetail && (
+              <button
+                type="button"
+                className="icon-action sm:hidden"
+                aria-label={t('Detail')}
+                title={t('Detail')}
+                onClick={() => {
+                  onOpenDetail()
+                  if (menu.current) menu.current.open = false
+                }}
+              >
+                <Info className="h-4 w-4" />
               </button>
             )}
             <button
@@ -1982,7 +2259,7 @@ export function TaskTerminal({
           </div>
         )}
 
-        {notice && !uploadingFiles && (
+        {notice && !uploadingFiles && !showCompletionModal && (
           <div
             role="status"
             className="pointer-events-none absolute top-3 right-3 z-30 inline-flex items-center gap-1.5 rounded-full border border-neutral-700 bg-neutral-900/90 px-3 py-1 text-xs text-neutral-300 backdrop-blur-md shadow-md transition-all animate-in fade-in"
@@ -1991,9 +2268,44 @@ export function TaskTerminal({
             <span>{notice}</span>
           </div>
         )}
+        {!isDedicated && isCancelledOrFinished && !showCompletionModal && (
+          <button
+            type="button"
+            data-testid="terminal-reopen-summary"
+            onClick={() => setDismissedCompletionForKey(null)}
+            className="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 rounded-full border border-neutral-700/80 bg-neutral-900/90 px-3 py-1.5 text-xs font-medium text-neutral-200 backdrop-blur-md shadow-md hover:bg-neutral-800 transition-colors cursor-pointer"
+          >
+            <Info className="h-3.5 w-3.5 text-emerald-400" aria-hidden />
+            <span>{language === 'id' ? 'Ringkasan' : 'Summary'}</span>
+          </button>
+        )}
+        {showCompletionModal && (
+          <TerminalCompletionModal
+            task={task}
+            attempt={attempt}
+            language={language}
+            onBack={onBack}
+            onViewLogs={() => setDismissedCompletionForKey(completionKey)}
+            onOpenDetail={onOpenDetail}
+          />
+        )}
+        {booting && !showCompletionModal && (
+          <div
+            role="status"
+            aria-label={t('Preparing terminal…')}
+            data-terminal-booting
+            className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-2.5 bg-[#141414] text-xs text-neutral-400"
+          >
+            <LoaderCircle className="h-5 w-5 animate-spin text-neutral-500" aria-hidden />
+            <span>{t('Preparing terminal…')}</span>
+          </div>
+        )}
         <div
           ref={mount}
-          className="task-terminal-viewport h-full w-full overscroll-contain touch-none block"
+          data-terminal-blurred={showCompletionModal ? 'true' : undefined}
+          className={`task-terminal-viewport h-full w-full overscroll-contain touch-none block transition-all duration-200 ${
+            showCompletionModal ? 'blur-[4px] opacity-55 pointer-events-none select-none' : ''
+          }`}
         />
       </div>
 
@@ -2032,7 +2344,7 @@ export function TaskTerminal({
       )}
 
       {/* Universal Modern Terminal Composer Capsule (Desktop & Mobile) - Toggleable & Default Hidden */}
-      {showComposer && (isTaskActive || Boolean(activeSessionId || live?.session_id)) && (
+      {showComposer && (isTaskActive || (isDedicated && Boolean(activeSessionId || live?.session_id))) && (
         <TerminalComposer
           composerRef={composerRef}
           taskId={taskId}
@@ -2042,13 +2354,29 @@ export function TaskTerminal({
           onStop={handleStop}
           onClearScreen={handleClear}
           onInterrupt={handleInterrupt}
+          // A harness without a PTY only streams logs: there is nothing to type
+          // into. Leaving the composer active made keystrokes vanish and the
+          // terminal look broken. Steering still reaches the running attempt
+          // through the question/answer path, so the composer stays usable —
+          // it just must not pretend to be a shell prompt. PTY-backed harnesses
+          // (Antigravity, CommandCode, OpenCode) attach for real.
           disabled={false}
+          // A missing PTY means only that this panel cannot attach a terminal; it
+          // does not mean typing is lost. The composer delivers the message through
+          // the steering API, which the runner forwards to the agent whether it is
+          // in a PTY or in print mode. Say which one is the case instead of
+          // implying the message is discarded.
+          readOnlyReason={
+            ptyAttached === false && isTaskActive
+              ? t('This session streams output only. Your message is delivered to the agent as a follow-up.')
+              : undefined
+          }
           className="pb-[max(0.75rem,env(safe-area-inset-bottom))]"
         />
       )}
 
       {/* Mobile Accessory Keyboard Bar (Blink & Developer style) */}
-      {isMobileKeyboardActive && (
+      {isMobileKeyboardActive && isTaskActive && (
         <MobileTerminalKeyboard
           onInject={sendKey}
           onCopy={handleCopy}

@@ -51,7 +51,7 @@ func (s *Server) prepareInboxChatSession(ctx context.Context, workspace, crmSnap
 		return "", noop, err
 	}
 
-	apiURL := "http://127.0.0.1:8080"
+	apiURL := s.localServerBaseURL()
 	if s.cfg != nil && strings.TrimSpace(s.cfg.RunnerServerURL) != "" {
 		apiURL = strings.TrimRight(strings.TrimSpace(s.cfg.RunnerServerURL), "/")
 	}
@@ -70,6 +70,30 @@ func (s *Server) prepareInboxChatSession(ctx context.Context, workspace, crmSnap
 	if agentID == "" {
 		agentID = "agent_cuan"
 	}
+	var remoteConnectors []diagnostics.InboxChatRemoteConnector
+	if s.mcpRegistry != nil {
+		s.syncMCPRegistryState(ctx)
+		remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgent(agentID)
+		toolsByApp := make(map[string][]string)
+		for _, rt := range remoteTools {
+			toolsByApp[rt.AppID] = append(toolsByApp[rt.AppID], rt.Name)
+		}
+		for _, app := range s.MCPRegistry().ListApps() {
+			if app == nil || !app.IsCustom || app.Status != "connected" {
+				continue
+			}
+			exposed := toolsByApp[app.ID]
+			if len(exposed) == 0 {
+				continue
+			}
+			remoteConnectors = append(remoteConnectors, diagnostics.InboxChatRemoteConnector{
+				AppID:   app.ID,
+				AppName: app.Name,
+				SkillID: "skill_" + app.ID,
+				Tools:   exposed,
+			})
+		}
+	}
 	session := diagnostics.InboxChatSession{
 		OwnerID:          owner,
 		AgentID:          agentID,
@@ -77,6 +101,7 @@ func (s *Server) prepareInboxChatSession(ctx context.Context, workspace, crmSnap
 		RequestID:        trace.RequestID,
 		Workspace:        workspace,
 		CurrentContactID: currentContactID,
+		RemoteConnectors: remoteConnectors,
 		APIURL:           apiURL,
 		AuthToken:        token,
 		ObservedAt:       time.Now().UTC(),

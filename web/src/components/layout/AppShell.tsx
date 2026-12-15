@@ -19,6 +19,7 @@ import {
   Users,
   Settings,
   Plus,
+  Images,
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 
@@ -31,6 +32,7 @@ export type AppTab =
   | 'schedules'
   | 'projects'
   | 'contacts'
+  | 'media'
   | 'agents'
   | 'team'
   | 'skills'
@@ -84,6 +86,7 @@ export const NAV_GROUPS: NavGroupConfig[] = [
       { id: 'inbox', label: 'Inbox', icon: Inbox, to: '/inbox', description: 'Chat & pesan masuk' },
       { id: 'projects', label: 'Projects', icon: FolderGit2, to: '/projects', description: 'Workspaces & repo' },
       { id: 'contacts', label: 'Contacts', icon: Users, to: '/contacts', description: 'CRM & memori pelanggan' },
+      { id: 'media', label: 'Media', icon: Images, to: '/media', description: 'Semua file dari chat & task' },
     ],
   },
 ]
@@ -126,6 +129,7 @@ export function AppShell({
     currentTab === 'inbox' ||
     currentTab === 'projects' ||
     currentTab === 'contacts' ||
+    currentTab === 'media' ||
     currentTab === 'settings' ||
     currentTab === 'account' ||
     location.pathname.startsWith('/account/contacts') ||
@@ -209,6 +213,8 @@ export function AppShell({
             ? t('Account')
             : currentTab === 'contacts'
               ? t('Contacts')
+              : currentTab === 'media'
+                ? t('Media')
               : currentTab === 'schedules'
                 ? t('Schedules')
                 : currentTab === 'projects'
@@ -242,7 +248,7 @@ export function AppShell({
         aria-current={active ? 'page' : undefined}
         onClick={() => navigate(id)}
         className={cn(
-          'nav-action transition-colors',
+          'group nav-action transition-colors',
           active
             ? 'bg-sidebar-accent text-primary font-semibold'
             : 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-foreground',
@@ -258,7 +264,12 @@ export function AppShell({
             <span
               data-testid="inbox-unread-badge-rail"
               aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
-              className="absolute -right-2 -top-1.5 notification-count min-w-4 rounded-full bg-primary px-1 text-[9px] font-bold font-mono leading-4 text-primary-foreground"
+              className={cn(
+                'absolute -right-2 -top-1.5 notification-count min-w-4 rounded-full px-1 text-[9px] font-bold font-mono leading-4 transition-colors',
+                active
+                  ? 'bg-primary text-primary-foreground'
+                  : 'bg-muted-foreground text-background group-hover:bg-foreground group-focus-visible:bg-foreground',
+              )}
             >
               {effectiveInboxUnread > 99 ? '99+' : effectiveInboxUnread}
             </span>
@@ -269,7 +280,12 @@ export function AppShell({
           <span
             data-testid="inbox-unread-badge-rail"
             aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
-            className="notification-count ml-auto self-center inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold font-mono leading-none tabular-nums text-primary-foreground"
+            className={cn(
+              'notification-count ml-auto self-center inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-[10px] font-bold font-mono leading-none tabular-nums transition-colors',
+              active
+                ? 'bg-primary text-primary-foreground'
+                : 'bg-muted-foreground text-background group-hover:bg-foreground group-focus-visible:bg-foreground',
+            )}
           >
             {effectiveInboxUnread > 99 ? '99+' : effectiveInboxUnread}
           </span>
@@ -359,9 +375,12 @@ export function AppShell({
       <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <PageHeader
           className={cn(
-            currentTab === 'studio' || sessionWorkspace || contentHeader || currentTab === 'inbox' || currentTab === 'chat'
+            currentTab === 'studio' || sessionWorkspace || contentHeader || currentTab === 'inbox' || currentTab === 'chat' || currentTab === 'contacts' || currentTab === 'media'
               ? 'hidden'
               : hideBottomNav && 'hidden md:flex',
+            // Projects list panes own the title on wide screens; hide the
+            // otherwise-empty global header band there. Mobile keeps it.
+            (currentTab === 'projects' && !contentHeader) && 'min-[1200px]:hidden',
           )}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -468,7 +487,7 @@ export function AppShell({
         <>
           <nav
             aria-label={t('Bottom navigation')}
-            className="bottom-navigation fixed bottom-0 left-0 right-0 z-30 flex items-center border-t border-border bg-sidebar md:hidden"
+            className="bottom-navigation fixed bottom-0 left-0 right-0 z-30 flex items-stretch border-t border-border bg-sidebar md:hidden"
           >
             {/* Pillar 1: Inbox */}
             <button
@@ -483,7 +502,7 @@ export function AppShell({
                 navigate('inbox')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                'group flex min-h-14 min-w-0 flex-1 flex-col items-center justify-end gap-1 pb-1.5 text-xs transition-colors',
                 isTabActive('inbox')
                   ? 'font-semibold text-primary'
                   : 'text-muted-foreground hover:text-foreground',
@@ -495,7 +514,12 @@ export function AppShell({
                   <span
                     data-testid="inbox-unread-badge-bottom"
                     aria-label={`${effectiveInboxUnread} ${t('unread messages')}`}
-                    className="absolute -right-3 -top-2 notification-count min-w-4 rounded-full bg-primary px-1 text-[10px] font-bold font-mono leading-4 text-primary-foreground"
+                    className={cn(
+                      'absolute -right-3 -top-2 notification-count min-w-4 rounded-full px-1 text-[10px] font-bold font-mono leading-4 transition-colors',
+                      isTabActive('inbox')
+                        ? 'bg-primary text-primary-foreground'
+                        : 'bg-muted-foreground text-background group-hover:bg-foreground group-focus-visible:bg-foreground',
+                    )}
                   >
                     {effectiveInboxUnread > 99 ? '99+' : effectiveInboxUnread}
                   </span>
@@ -517,7 +541,7 @@ export function AppShell({
                 navigate('projects')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-end gap-1 pb-1.5 text-xs transition-colors',
                 isTabActive('projects')
                   ? 'font-semibold text-primary'
                   : 'text-muted-foreground hover:text-foreground',
@@ -542,7 +566,7 @@ export function AppShell({
                 navigate('studio')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                'group flex min-h-14 min-w-0 flex-1 flex-col items-center justify-end gap-1 pb-1.5 text-xs transition-colors',
                 currentTab === 'studio'
                   ? 'font-semibold text-primary'
                   : 'text-muted-foreground hover:text-foreground',
@@ -552,13 +576,13 @@ export function AppShell({
                 data-action-trigger="true"
                 data-testid="bottom-nav-studio-accent"
                 className={cn(
-                  'action-trigger-circle flex h-8 w-8 items-center justify-center rounded-full transition-colors',
+                  'action-trigger-circle flex h-9 w-9 items-center justify-center rounded-full transition-colors',
                   currentTab === 'studio'
-                    ? 'bg-primary/20 text-primary shadow-xs'
-                    : 'bg-primary/10 text-primary hover:bg-primary/15',
+                    ? 'bg-primary text-primary-foreground shadow-xs ring-2 ring-primary/25'
+                    : 'bg-foreground/[0.07] text-inherit group-hover:bg-foreground/[0.12] group-focus-visible:bg-foreground/[0.12]',
                 )}
               >
-                <Plus aria-hidden="true" className="h-4.5 w-4.5 text-inherit" />
+                <Plus aria-hidden="true" className="h-5 w-5 text-inherit" strokeWidth={2.25} />
               </span>
               <span className="truncate max-w-full px-0.5">{t('New work')}</span>
             </button>
@@ -576,7 +600,7 @@ export function AppShell({
                 navigate('contacts')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-end gap-1 pb-1.5 text-xs transition-colors',
                 isTabActive('contacts')
                   ? 'font-semibold text-primary'
                   : 'text-muted-foreground hover:text-foreground',
@@ -601,7 +625,7 @@ export function AppShell({
                 navigate('settings')
               }}
               className={cn(
-                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-xs transition-colors',
+                'flex min-h-14 min-w-0 flex-1 flex-col items-center justify-end gap-1 pb-1.5 text-xs transition-colors',
                 isTabActive('settings')
                   ? 'font-semibold text-primary'
                   : 'text-muted-foreground hover:text-foreground',
@@ -691,6 +715,33 @@ export function AppShell({
                       <div className={cn("font-medium", currentTab === 'contacts' ? 'text-primary font-semibold' : 'text-foreground')}>{t('Contacts')}</div>
                       <div className="text-xs text-muted-foreground truncate">
                         {t('CRM & memori pelanggan')}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="menu-drawer-link-media"
+                    onClick={() => {
+                      setMobileMenuOpen(false)
+                      navigate('media')
+                    }}
+                    className={cn(
+                      'flex min-h-12 w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-colors',
+                      currentTab === 'media'
+                        ? 'bg-primary/10 text-primary font-semibold'
+                        : 'text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+                    )}
+                  >
+                    <div className={cn(
+                      "flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors",
+                      currentTab === 'media' ? 'bg-primary/15 text-primary' : 'bg-muted/60 text-muted-foreground'
+                    )}>
+                      <Images className="h-4 w-4 text-inherit" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className={cn("font-medium", currentTab === 'media' ? 'text-primary font-semibold' : 'text-foreground')}>{t('Media')}</div>
+                      <div className="text-xs text-muted-foreground truncate">
+                        {t('Semua file dari chat & task')}
                       </div>
                     </div>
                   </button>

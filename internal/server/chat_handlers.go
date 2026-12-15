@@ -136,18 +136,24 @@ func (s *Server) initDefaultAgentRooms(ctx context.Context) {
 }
 
 func isLegacyInternalAgent(id string) bool {
-	switch id {
-	case "", "agent_main", "agent_sm", "agent_dev", "agent_support", "agent_lifecycle", "agent_queued", db.AgentIDCuan:
+	if id == "" || id == "agent_main" || id == "agent_queued" || strings.HasPrefix(id, "system:") {
 		return true
-	default:
-		return strings.HasPrefix(id, "system:")
 	}
+	return db.ResolveAgentAlias(id) == db.AgentIDCuan
 }
 
 // isLegacyInternalAgentOrEmpty also treats a missing recipient as legacy, so a
 // conversation without an explicit agent resolves to the public identity.
 func isLegacyInternalAgentOrEmpty(id string) bool {
 	return strings.TrimSpace(id) == "" || isLegacyInternalAgent(id)
+}
+
+// isLegacyTurnAgent reports whether a resolved turn target must be transplanted
+// onto the public identity. It is broader than isLegacyInternalAgent on
+// purpose: agent_lifecycle is a real dedicated brain for room creation, but
+// its existing rooms keep their history while new turns run on @cuan.
+func isLegacyTurnAgent(id string) bool {
+	return id == "agent_lifecycle" || isLegacyInternalAgent(id)
 }
 
 // ============================================================================
@@ -255,6 +261,13 @@ func (s *Server) handleInternalGetConversationMessages(w http.ResponseWriter, r 
 			ConversationID: resolved.RoomID,
 		}
 	}
+
+	if contact.ProjectID == "" && s.projectStudioRepo != nil {
+		if rm, err := s.projectStudioRepo.GetRoomByID(r.Context(), resolved.RoomID); err == nil && rm != nil {
+			contact.ProjectID = rm.ProjectID
+		}
+	}
+	contact.ProjectName = s.boundProjectName(r.Context(), contact.ProjectID)
 
 	product := contact.Product
 	var requests []db.InboxRequest
@@ -605,14 +618,20 @@ func ClassifyMessageContext(msg string) ChatContextRole {
 	return RoleFriendly
 }
 
-// extractMentionHandle finds the first @handle mention in the message, e.g. "@dev" -> "@dev".
+// extractMentionHandle finds the first public or legacy assistant mention in
+// the message (e.g. "@cuan", "@sm"), e.g. "@dev" -> "@dev". Any other @handle
+// is a plain word, never an agent mention.
 func extractMentionHandle(msg string) string {
 	msg, _ = decodeAttachmentMessage(msg)
 	parts := strings.Fields(msg)
 	for _, p := range parts {
 		clean := strings.Trim(p, ",!?:;\"'()[]{}")
 		if strings.HasPrefix(clean, "@") && len(clean) > 1 {
-			return clean
+			lower := strings.ToLower(clean)
+			switch lower {
+			case "@cuan", "@sm", "@dev", "@support", "@team":
+				return clean
+			}
 		}
 	}
 	return ""
@@ -635,12 +654,16 @@ func (s *Server) executeAgentInboxResponse(ctx context.Context, agentName string
 
 func safeInboxProviderFailure(ctxErr error, raw string) string {
 	lower := strings.ToLower(raw)
-	if ctxErr != nil || strings.Contains(lower, "timeout") {
-		return "Provider timed out. Your message is saved, but the result is unknown. Refresh history. The request will not be rerun automatically."
-	}
-	if strings.Contains(lower, "user location is not supported for the api use") {
-		return "The provider rejected AI execution from this environment because of a location restriction. Google sign-in may still be saved. Your message is saved; signing in again will not resolve this restriction. No automatic retry was started."
-	}
+	// A quota/credit refusal outranks a timeout word sharing the same
+	// diagnostic: providers routinely append "timed out" guidance to a refusal
+	// ("You've hit your usage limit... request timed out"). Checking timeout
+	// first turned that proven refusal into a generic timeout, so the pool
+	// never recorded the route cooldown and relaunched the exhausted brain on
+	// every retry tick. Limit phrases win over generic failure words — the
+	// same precedence Fural's terminal-log classification applies before it
+	// marks the binding cooldown. A bare timeout (no limit phrase anywhere in
+	// the diagnostic) still classifies as a timeout below.
+	//
 	// A credit/billing refusal is a quota failure even when the endpoint never
 	// says "quota" and never returns 429. OpenRouter-compatible routers answer
 	// an unaffordable request with 402 "insufficient credits", and a harness
@@ -648,7 +671,7 @@ func safeInboxProviderFailure(ctxErr error, raw string) string {
 	// "provider could not reply": the pool then kept the broke brain as the
 	// healthy route instead of cooling it down and failing over.
 	creditFailure := isInboxCreditFailure(lower)
-	if strings.Contains(lower, "quota") || strings.Contains(lower, "429") || strings.Contains(lower, "resource_exhausted") || creditFailure {
+	if isInboxQuotaDiagnostic(raw) {
 		if dur, resetStr, ok := agent.ParseProviderQuotaResetDuration(raw); ok && dur > 0 {
 			return fmt.Sprintf("Provider quota is limited (Resets in %s). Your message is saved. Wait for the quota to reset; accounts will not be switched automatically.", resetStr)
 		}
@@ -659,6 +682,12 @@ func safeInboxProviderFailure(ctxErr error, raw string) string {
 			return "Provider quota is limited. The provider's credit balance is empty, so this account cannot answer until it is topped up. Your message is saved."
 		}
 		return "Provider quota is limited. Your message is saved. Wait for the quota to reset; accounts will not be switched automatically."
+	}
+	if ctxErr != nil || strings.Contains(lower, "timeout") {
+		return "Provider timed out. Your message is saved, but the result is unknown. Refresh history. The request will not be rerun automatically."
+	}
+	if strings.Contains(lower, "user location is not supported for the api use") {
+		return "The provider rejected AI execution from this environment because of a location restriction. Google sign-in may still be saved. Your message is saved; signing in again will not resolve this restriction. No automatic retry was started."
 	}
 	if strings.Contains(lower, "unauthorized") || strings.Contains(lower, "login") || strings.Contains(lower, "401") || strings.Contains(lower, "invalid_grant") {
 		return "Check the provider's sign-in status. Your message is saved. Open the agent's status. The request will not be rerun automatically."

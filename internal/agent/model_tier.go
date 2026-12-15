@@ -86,6 +86,50 @@ var retiredModelAliases = map[string]bool{
 	"gemini-2.5-flash":        true,
 }
 
+// IsFreeModelID reports whether a catalog id names a provider-hosted free
+// model: a ":free" variant suffix (OpenRouter and CommandCode style), a
+// "/free" router alias ("openrouter/free"), or a "-free" suffix. It is a
+// naming convention of the published catalogs, not a quota promise — callers
+// use it only to order otherwise-unmeasured fallback candidates.
+func IsFreeModelID(id string) bool {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	return lower == "free" ||
+		strings.HasSuffix(lower, ":free") ||
+		strings.HasSuffix(lower, "/free") ||
+		strings.HasSuffix(lower, "-free")
+}
+
+// ModelRoutePriority orders an account's actual model, including a custom
+// gateway model the owner has identified as free. Auto remains on the signed-in
+// plan for native accounts and has unknown cost on API-key accounts.
+func (a *ProviderAccount) ModelRoutePriority(model string, preferFree bool) int {
+	free := IsFreeModelID(model) || (a.FreeModelID != "" && a.FreeModelID == a.ModelID && NormalizeModelAlias(model) == NormalizeModelAlias(a.FreeModelID))
+	if free {
+		if preferFree {
+			return 0
+		}
+		return 1
+	}
+	if strings.HasPrefix(a.ID, "byok_") {
+		return 2
+	}
+	if preferFree {
+		return 1
+	}
+	return 0
+}
+
+// AllowsAutomaticModel requires billing consent for metered routes. Only a
+// saved primary (including Auto) or fallback can spend against an API key.
+func (a *ProviderAccount) AllowsAutomaticModel(model string) bool {
+	if a.ModelRoutePriority(model, false) != 2 {
+		return true
+	}
+	id := NormalizeModelAlias(model)
+	return a.AllowMeteredRouting &&
+		(id == NormalizeModelAlias(a.ModelID) || (a.AllowModelFallback && id == NormalizeModelAlias(a.FallbackModelID)))
+}
+
 // IsRetiredModelID reports whether a model id is one of the ids above. Callers
 // that would otherwise pin a default model use it to choose Auto instead, so a
 // release that drops an id can never be re-introduced by Cuan itself.

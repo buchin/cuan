@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -94,5 +96,48 @@ func TestUserAccountListDoesNotExposeInstallationLogin(t *testing.T) {
 	}
 	if len(accounts) != 0 {
 		t.Fatal("installation login appeared as user-connected AI account")
+	}
+}
+
+func TestCodexSubscriptionAccountIdentity(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("VAULT_MASTER_KEY", "fixture-vault")
+	for _, tc := range []struct {
+		name, claims, accountID, wantEmail, wantID string
+	}{
+		{"email", `{"email":"codex@example.test"}`, "workspace-a", "codex@example.test", "workspace-a"},
+		{"profile", `{"https://api.openai.com/profile":{"email":"profile@example.test"}}`, "", "profile@example.test", ""},
+		{"user ID", `{"https://api.openai.com/auth":{"chatgpt_user_id":"user-fixture"}}`, "", "", "user-fixture"},
+		{"invalid token", "", "workspace-b", "", "workspace-b"},
+		{"no identity", `{}`, "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := "invalid"
+			if tc.claims != "" {
+				token = "e30." + base64.RawURLEncoding.EncodeToString([]byte(tc.claims)) + ".fixture"
+			}
+			raw := fmt.Sprintf(`{"auth_mode":"chatgpt","tokens":{"access_token":"fixture-access","refresh_token":"fixture-refresh","id_token":%q,"account_id":%q}}`, token, tc.accountID)
+			account, err := SaveCodexSubscription("owner-a", []byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if account.Email != tc.wantEmail || account.AccountIdentifier != tc.wantID {
+				t.Fatalf("new connection returned %q, %q", account.Email, account.AccountIdentifier)
+			}
+			account.Email, account.AccountIdentifier = "", ""
+			if err := saveProviderAccount(account); err != nil {
+				t.Fatal(err)
+			}
+			got, err := GetProviderAccount("owner-a", account.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Email != tc.wantEmail || got.AccountIdentifier != tc.wantID || !got.CredentialsPresent {
+				t.Fatalf("existing connection returned %q, %q (connected: %v)", got.Email, got.AccountIdentifier, got.CredentialsPresent)
+			}
+			if _, err := GetProviderAccount("owner-b", account.ID); err != ErrAccountNotFound {
+				t.Fatalf("another owner gained access: %v", err)
+			}
+		})
 	}
 }

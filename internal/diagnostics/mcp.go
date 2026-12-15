@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/buchin/cuan/internal/mcp"
 )
 
 type jsonRPCRequest struct {
@@ -34,14 +36,59 @@ type jsonRPCError struct {
 }
 
 type mcpToolDefinition struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	InputSchema map[string]any  `json:"inputSchema"`
+	Annotations map[string]bool `json:"annotations,omitempty"`
 }
 
 // Registered tools available over MCP
 var nativeMCPTools = []mcpToolDefinition{
 	{Name: "get_github_connection", Description: "Read the saved Cuan GitHub connection through the Owner API or this session's exact task capability. Does not read host gh credentials, expose tokens, change sign-in or prove repository permission. No IDs or credentials are accepted.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
+	{
+		Name:        "create_github_repository",
+		Description: "Create a new repository under the Owner's connected GitHub account using the stored Cuan GitHub connection (defaults to private). Uses the stored Cuan connection only; never accepts tokens or reads host gh credentials.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name":        map[string]any{"type": "string", "description": "Repository name"},
+				"description": map[string]any{"type": "string", "description": "Optional repository description"},
+				"private":     map[string]any{"type": "boolean", "description": "Whether the repository is private (default: true)"},
+				"auto_init":   map[string]any{"type": "boolean", "description": "Initialize with an initial README commit (default: false)"},
+			},
+			"required":             []string{"name"},
+			"additionalProperties": false,
+		},
+	},
+	{
+		Name:        "create_github_issue",
+		Description: "Create a GitHub issue on any repository the saved Cuan GitHub connection can reach, including public repositories the owner does not administer. Uses the stored Cuan connection only; never accepts a token or host gh credentials. Confirm the exact target, title and body with the user before calling.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"owner": map[string]any{"type": "string", "description": "Repository owner or organization login"},
+				"repo":  map[string]any{"type": "string", "description": "Repository name"},
+				"title": map[string]any{"type": "string", "description": "Issue title"},
+				"body":  map[string]any{"type": "string", "description": "Optional issue body in GitHub markdown"},
+			},
+			"required":             []string{"owner", "repo", "title"},
+			"additionalProperties": false,
+		},
+	},
+	{
+		Name:        "close_github_pull_request",
+		Description: "Close an open GitHub pull request via the Owner's saved Cuan GitHub connection (never accepts raw tokens or reads host gh credentials; intended for closing superseded or cancelled task PRs).",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"owner":  map[string]any{"type": "string", "description": "Repository owner or organization login"},
+				"repo":   map[string]any{"type": "string", "description": "Repository name"},
+				"number": map[string]any{"type": "integer", "description": "Open pull request number"},
+			},
+			"required":             []string{"owner", "repo", "number"},
+			"additionalProperties": false,
+		},
+	},
 	{Name: "list_provider_accounts", Description: "Read connected AI account readiness, cooldown and fallback policy through the authenticated Cuan API; no credential contents or native paths.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}},
 	{Name: "get_provider_account_usage", Description: "Read provider model capacity evidence for an owned account without changing routing policy.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"account_id": map[string]any{"type": "string"}}, "required": []string{"account_id"}}},
 	{
@@ -160,6 +207,7 @@ var nativeMCPTools = []mcpToolDefinition{
 	{
 		Name:        "get_project",
 		Description: "Get details of a specific project by project ID or name, including repo URL, branch, local path, and active tasks count.",
+		Annotations: map[string]bool{"readOnlyHint": true, "openWorldHint": false},
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -410,24 +458,37 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "list_inbox_conversations",
-		Description: "List customer chat conversations and project rooms in Cuan Inbox, including room ID, project ID, title, and topic.",
+		Description: "List or search customer chat conversations and project rooms in Cuan Inbox. Use query to find rooms by title, contact name/email, project, or message content (including older messages), and status to filter by workflow (done/working/discussion/all). Returns room ID, title/contact, workflow status, timestamps, matching snippet (search_snippet), related tasks, task counts, and pagination metadata. An empty result honestly means no matching conversation; do not ask the user for a room ID/link as a substitute for searching.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"project_id": map[string]any{
 					"type":        "string",
-					"description": "Optional project ID filter",
+					"description": "Optional project ID or name filter",
+				},
+				"query": map[string]any{
+					"type":        "string",
+					"description": "Optional search text matched against room title/subject, contact name/email, project name, and message content",
+				},
+				"status": map[string]any{
+					"type":        "string",
+					"enum":        []string{"all", "done", "working", "discussion"},
+					"description": "Optional workflow status filter (default: all). done includes resolved rooms and rooms whose tasks are all done/canceled with no follow-up activity.",
 				},
 				"limit": map[string]any{
 					"type":        "integer",
-					"description": "Maximum conversations to return (default: 20)",
+					"description": "Maximum conversations to return (default: 20, max: 100)",
+				},
+				"offset": map[string]any{
+					"type":        "integer",
+					"description": "Number of conversations to skip for pagination (default: 0)",
 				},
 			},
 		},
 	},
 	{
 		Name:        "get_inbox_messages",
-		Description: "Get message history for a specific inbox room or visitor session UUID.",
+		Description: "Get message history, request failure traces, and linked task summary for a specific inbox room or visitor session UUID.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -459,13 +520,13 @@ var nativeMCPTools = []mcpToolDefinition{
 	},
 	{
 		Name:        "create_inbox_conversation",
-		Description: "Create a new discussion room or agent conversation in Cuan Inbox, optionally bound to an agent (@sm, @dev, @support) and project.",
+		Description: "Create a new discussion room or agent conversation in Cuan Inbox, optionally bound to the single assistant (@cuan; legacy aliases such as @sm, @dev, @support resolve to it) and project.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"agent_id": map[string]any{
 					"type":        "string",
-					"description": "Agent persona ID or alias (@sm, @dev, @support, agent_sm, agent_dev). Default: agent_sm",
+					"description": "Agent ID or alias. The single public assistant is @cuan (agent_cuan); legacy aliases (@sm, @dev, @support) resolve to it. Default: agent_cuan",
 				},
 				"project_id": map[string]any{
 					"type":        "string",
@@ -841,7 +902,7 @@ var nativeMCPTools = []mcpToolDefinition{
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"agent_id": map[string]any{"type": "string", "description": "Agent ID (e.g. agent_sm, agent_dev, agent_support)"},
+				"agent_id": map[string]any{"type": "string", "description": "Agent ID (e.g. agent_cuan)"},
 				"skill_id": map[string]any{"type": "string", "description": "Skill ID (e.g. vision_receipt_extractor, google_sheets_sync)"},
 				"enabled":  map[string]any{"type": "boolean", "description": "True to activate, false to deactivate"},
 			},
@@ -986,6 +1047,54 @@ func activeMCPAgentID() string {
 	return strings.TrimSpace(os.Getenv("CUAN_AGENT_ID"))
 }
 
+func appendRemoteMCPTools(tools []mcpToolDefinition, remoteTools []mcp.ToolDefinition) []mcpToolDefinition {
+	existing := make(map[string]bool, len(tools))
+	for _, t := range tools {
+		existing[t.Name] = true
+	}
+	for _, rt := range remoteTools {
+		name := strings.TrimSpace(rt.Name)
+		if name == "" {
+			continue
+		}
+		if existing[name] {
+			prefix := mcp.ConnectorToolPrefix(rt.AppName, rt.AppID)
+			if prefix == "" {
+				continue
+			}
+			candidate := prefix + "__" + name
+			if existing[candidate] {
+				continue
+			}
+			name = candidate
+		}
+		existing[name] = true
+		schema := rt.InputSchema
+		if schema == nil {
+			schema = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		desc := strings.TrimSpace(rt.Description)
+		if rt.AppName != "" && !strings.HasPrefix(desc, "["+rt.AppName) {
+			tag := "[" + rt.AppName
+			if rt.AppID != "" {
+				tag += " (" + rt.AppID + ")"
+			}
+			tag += "]"
+			if desc != "" {
+				desc = tag + " " + desc
+			} else {
+				desc = tag
+			}
+		}
+		tools = append(tools, mcpToolDefinition{
+			Name:        name,
+			Description: desc,
+			InputSchema: schema,
+		})
+	}
+	return tools
+}
+
 // RunMCP implements a Stdio MCP (Model Context Protocol) JSON-RPC 2.0 server.
 func RunMCP(in io.Reader, out io.Writer, errOut io.Writer) int {
 	return runMCP(in, out, errOut, handleMCPRequest)
@@ -1057,6 +1166,16 @@ func runMCP(in io.Reader, out io.Writer, errOut io.Writer, handler func(jsonRPCR
 	return 0
 }
 
+// The host-side recovery MCP process may use its scoped credential and its
+// own worktree. Do not expose host diagnostics or other local tools to it.
+func recoveryMCPToolAllowed(name string) bool {
+	switch name {
+	case "get_project", "get_github_connection", projectTerminalBranchTool, projectTerminalCommitTool, projectTerminalPushTool, projectTerminalFetchTool, projectTerminalVisualTool:
+		return true
+	}
+	return false
+}
+
 func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 	resp := jsonRPCResponse{
 		JSONRPC: "2.0",
@@ -1082,11 +1201,27 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 	case "tools/list":
 		tools := make([]mcpToolDefinition, len(nativeMCPTools))
 		copy(tools, nativeMCPTools)
+		if projectTerminalID() != "" {
+			tools = append(tools, projectTerminalPushDefinition)
+		}
+		if projectTerminalGitEnabled() {
+			tools = append(tools, projectTerminalBranchDefinition, projectTerminalCommitDefinition, projectTerminalFetchDefinition, projectTerminalVisualDefinition, projectTerminalEmailDefinition)
+		}
+		if os.Getenv("CUAN_RECOVERY_MCP") == "1" {
+			filtered := tools[:0]
+			for _, tool := range tools {
+				if recoveryMCPToolAllowed(tool.Name) {
+					filtered = append(filtered, tool)
+				}
+			}
+			resp.Result = map[string]any{"tools": filtered}
+			break
+		}
 		if boundTaskSession() {
 			filtered := make([]mcpToolDefinition, 0, len(nativeMCPTools))
 			for _, tool := range nativeMCPTools {
 				switch tool.Name {
-				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task":
+				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task", "create_github_issue", "create_github_repository", "close_github_pull_request":
 					continue
 				}
 				filtered = append(filtered, tool)
@@ -1096,44 +1231,14 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			remoteTools, err := listTaskSessionRemoteMCPTools(listCtx)
 			listCancel()
 			if err == nil && len(remoteTools) > 0 {
-				existing := make(map[string]bool, len(tools))
-				for _, t := range tools {
-					existing[t.Name] = true
-				}
-				for _, rt := range remoteTools {
-					if !existing[rt.Name] {
-						tools = append(tools, mcpToolDefinition{
-							Name:        rt.Name,
-							Description: rt.Description,
-							InputSchema: rt.InputSchema,
-						})
-					}
-				}
+				tools = appendRemoteMCPTools(tools, remoteTools)
 			}
 		} else if client := GetCuanClient(); client != nil && client.IsConfigured() {
 			listCtx, listCancel := context.WithTimeout(context.Background(), 3*time.Second)
 			remoteTools, err := client.ListRemoteMCPToolsForAgent(listCtx, activeMCPAgentID())
 			listCancel()
 			if err == nil && len(remoteTools) > 0 {
-				existing := make(map[string]bool, len(tools))
-				for _, t := range tools {
-					existing[t.Name] = true
-				}
-				for _, rt := range remoteTools {
-					if rt.Name == "" || existing[rt.Name] {
-						continue
-					}
-					existing[rt.Name] = true
-					schema := rt.InputSchema
-					if schema == nil {
-						schema = map[string]any{"type": "object", "properties": map[string]any{}}
-					}
-					tools = append(tools, mcpToolDefinition{
-						Name:        rt.Name,
-						Description: rt.Description,
-						InputSchema: schema,
-					})
-				}
+				tools = appendRemoteMCPTools(tools, remoteTools)
 			}
 		}
 		resp.Result = map[string]any{"tools": tools}
@@ -1158,7 +1263,12 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			break
 		}
 
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		if os.Getenv("CUAN_RECOVERY_MCP") == "1" && !recoveryMCPToolAllowed(callParams.Name) {
+			resp.Error = &jsonRPCError{Code: -32601, Message: "Tool unavailable in this recovery terminal"}
+			break
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 
 		pathVal, _ := callParams.Arguments["path"].(string)
@@ -1166,7 +1276,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		var toolErr error
 
 		switch callParams.Name {
-		case "get_current_task", "prepare_current_task_report", "report_current_task", "push_current_task":
+		case "get_current_task", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository":
 			toolResult, toolErr = callTaskSessionTool(callParams.Name, callParams.Arguments)
 		case "inspect_git_status":
 			toolResult, toolErr = InspectGitStatus(ctx, pathVal)
@@ -1197,6 +1307,39 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 				toolErr = fmt.Errorf("GitHub connection inspection accepts no IDs or credentials")
 			} else {
 				toolResult, toolErr = GetCuanClient().GitHubConnection(ctx)
+			}
+		case "create_github_repository":
+			name, _ := callParams.Arguments["name"].(string)
+			desc, _ := callParams.Arguments["description"].(string)
+			isPrivate := true
+			if v, ok := callParams.Arguments["private"].(bool); ok {
+				isPrivate = v
+			}
+			autoInit, _ := callParams.Arguments["auto_init"].(bool)
+			if strings.TrimSpace(name) == "" {
+				toolErr = fmt.Errorf("name is required to create a GitHub repository")
+			} else {
+				toolResult, toolErr = GetCuanClient().CreateGitHubRepository(ctx, name, desc, isPrivate, autoInit)
+			}
+		case "create_github_issue":
+			owner, _ := callParams.Arguments["owner"].(string)
+			repo, _ := callParams.Arguments["repo"].(string)
+			title, _ := callParams.Arguments["title"].(string)
+			body, _ := callParams.Arguments["body"].(string)
+			if strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" || strings.TrimSpace(title) == "" {
+				toolErr = fmt.Errorf("owner, repo and title are required to create a GitHub issue")
+			} else {
+				toolResult, toolErr = GetCuanClient().CreateGitHubIssue(ctx, owner, repo, title, body)
+			}
+		case "close_github_pull_request":
+			owner, _ := callParams.Arguments["owner"].(string)
+			repo, _ := callParams.Arguments["repo"].(string)
+			numFloat, _ := callParams.Arguments["number"].(float64)
+			prNum := int(numFloat)
+			if strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" || prNum < 1 {
+				toolErr = fmt.Errorf("owner, repo and number (>= 1) are required to close a GitHub pull request")
+			} else {
+				toolResult, toolErr = GetCuanClient().CloseGitHubPullRequest(ctx, owner, repo, prNum)
 			}
 		case "get_provider_account_usage":
 			id, _ := callParams.Arguments["account_id"].(string)
@@ -1281,11 +1424,26 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			toolResult, toolErr = CreateTaskDraftWithRoom(ctx, projectID, title, instructions, priority, roomID, dodList)
 		case "list_inbox_conversations":
 			projectID, _ := callParams.Arguments["project_id"].(string)
+			query, _ := callParams.Arguments["query"].(string)
+			if query == "" {
+				query, _ = callParams.Arguments["q"].(string)
+			}
+			if query == "" {
+				query, _ = callParams.Arguments["search"].(string)
+			}
+			status, _ := callParams.Arguments["status"].(string)
+			if status == "" {
+				status, _ = callParams.Arguments["tab"].(string)
+			}
 			limit := 20
 			if rawLimit, ok := callParams.Arguments["limit"].(float64); ok {
 				limit = int(rawLimit)
 			}
-			toolResult, toolErr = ListInboxConversations(ctx, projectID, limit)
+			offset := 0
+			if rawOffset, ok := callParams.Arguments["offset"].(float64); ok {
+				offset = int(rawOffset)
+			}
+			toolResult, toolErr = ListInboxConversationsWithSearch(ctx, projectID, query, status, limit, offset)
 		case "get_inbox_messages":
 			roomID, _ := callParams.Arguments["room_id"].(string)
 			limit := 30
@@ -1429,6 +1587,18 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 		case "update_brand_memory":
 			guidelines, _ := callParams.Arguments["guidelines"].(string)
 			toolResult, toolErr = UpdateBrandMemory(ctx, guidelines)
+		case projectTerminalVisualTool:
+			toolResult, toolErr = verifyProjectTerminalUI(ctx, callParams.Arguments)
+		case projectTerminalFetchTool:
+			toolResult, toolErr = fetchProjectTerminalBranch(ctx, callParams.Arguments)
+		case projectTerminalPushTool:
+			toolResult, toolErr = pushProjectTerminalBranch(ctx, callParams.Arguments)
+		case projectTerminalBranchTool:
+			toolResult, toolErr = createProjectTerminalBranch(ctx, callParams.Arguments)
+		case projectTerminalCommitTool:
+			toolResult, toolErr = commitProjectTerminalFiles(ctx, callParams.Arguments)
+		case projectTerminalEmailTool:
+			toolResult, toolErr = sendProjectTerminalEmail(ctx, callParams.Arguments)
 		case "run_task":
 			taskID, _ := callParams.Arguments["task_id"].(string)
 			agentID, _ := callParams.Arguments["agent_id"].(string)
@@ -1513,7 +1683,14 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 					}
 					break
 				}
-				toolResult = callResp
+				if callResp != nil {
+					resp.Result = map[string]any{
+						"content": callResp.Content,
+						"isError": callResp.IsError,
+					}
+					sendResponse(out, resp)
+					return
+				}
 				break
 			}
 			if !boundTaskSession() {
@@ -1527,7 +1704,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 						sendResponse(out, resp)
 						return
 					}
-					if callErr != nil && callErr != errRemoteMCPToolNotFound {
+					if callErr != nil && !errors.Is(callErr, errRemoteMCPToolNotFound) {
 						resp.Result = map[string]any{
 							"content": []map[string]any{
 								{

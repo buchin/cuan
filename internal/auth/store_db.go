@@ -431,6 +431,95 @@ func (s *DBStore) DeleteExpiredSessions(ctx context.Context) error {
 	return nil
 }
 
+func (s *DBStore) CreateRefreshToken(ctx context.Context, session *Session) error {
+	query := `
+		INSERT INTO owner_refresh_tokens (token_hash, owner_id, expires_at, created_at)
+		VALUES ($1, $2, $3, $4)
+	`
+	_, err := s.db.ExecContext(ctx, query,
+		session.TokenHash,
+		session.OwnerID,
+		session.ExpiresAt,
+		session.CreatedAt,
+	)
+	if err != nil {
+		return fmt.Errorf("create refresh token: %w", err)
+	}
+	return nil
+}
+
+func (s *DBStore) GetRefreshToken(ctx context.Context, tokenHash string) (*Session, *Owner, error) {
+	query := `
+		SELECT
+			s.token_hash, s.owner_id, s.expires_at, s.created_at,
+			o.id, o.email, COALESCE(o.username, 'admin'), o.password_hash, o.is_setup, o.created_at, o.updated_at,
+			COALESCE(o.name, ''), COALESCE(o.role, 'owner'), COALESCE(o.is_active, true)
+		FROM owner_refresh_tokens s
+		JOIN owners o ON s.owner_id = o.id
+		WHERE s.token_hash = $1
+	`
+	var sess Session
+	var o Owner
+
+	err := s.db.QueryRowContext(ctx, query, tokenHash).Scan(
+		&sess.TokenHash,
+		&sess.OwnerID,
+		&sess.ExpiresAt,
+		&sess.CreatedAt,
+		&o.ID,
+		&o.Email,
+		&o.Username,
+		&o.PasswordHash,
+		&o.IsSetup,
+		&o.CreatedAt,
+		&o.UpdatedAt,
+		&o.Name,
+		&o.Role,
+		&o.IsActive,
+	)
+	if err != nil && (strings.Contains(err.Error(), "no such column") || strings.Contains(err.Error(), "does not exist")) {
+		err = s.db.QueryRowContext(ctx, `
+			SELECT
+				s.token_hash, s.owner_id, s.expires_at, s.created_at,
+				o.id, o.email, COALESCE(o.username, 'admin'), o.password_hash, o.is_setup, o.created_at, o.updated_at
+			FROM owner_refresh_tokens s
+			JOIN owners o ON s.owner_id = o.id
+			WHERE s.token_hash = $1
+		`, tokenHash).Scan(
+			&sess.TokenHash,
+			&sess.OwnerID,
+			&sess.ExpiresAt,
+			&sess.CreatedAt,
+			&o.ID,
+			&o.Email,
+			&o.Username,
+			&o.PasswordHash,
+			&o.IsSetup,
+			&o.CreatedAt,
+			&o.UpdatedAt,
+		)
+		o.Role = RoleOwner
+		o.IsActive = true
+	}
+	if err == sql.ErrNoRows {
+		return nil, nil, ErrUnauthorized
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("get refresh token: %w", err)
+	}
+
+	return &sess, &o, nil
+}
+
+func (s *DBStore) DeleteRefreshToken(ctx context.Context, tokenHash string) error {
+	query := "DELETE FROM owner_refresh_tokens WHERE token_hash = $1"
+	_, err := s.db.ExecContext(ctx, query, tokenHash)
+	if err != nil {
+		return fmt.Errorf("delete refresh token: %w", err)
+	}
+	return nil
+}
+
 func (s *DBStore) CreateInvitation(ctx context.Context, inv *UserInvitation) error {
 	query := `
 		INSERT INTO user_invitations (id, token_hash, email, role, created_by, expires_at, accepted_at, created_at)

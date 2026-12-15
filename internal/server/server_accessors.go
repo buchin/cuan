@@ -251,6 +251,10 @@ func (s *Server) SetProjectStudioRepository(repo cuanDB.ProjectStudioRepository)
 	s.projectStudioRepo = repo
 }
 
+func (s *Server) SetMediaAttachmentRepository(repo cuanDB.MediaAttachmentRepository) {
+	s.mediaRepo = repo
+}
+
 func (s *Server) BatchCampaignRepository() cuanDB.BatchCampaignRepository {
 	return s.batchCampaignRepo
 }

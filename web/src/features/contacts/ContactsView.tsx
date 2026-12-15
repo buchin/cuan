@@ -1,10 +1,9 @@
-import { BackAction } from '../../components/layout/DetailLayout'
 import { ListSearch, ListRowContent } from '../../components/layout/ListControls'
+import { PageHeader, PageHeaderBrand, PageTitle } from '../../components/layout/PageHeader'
 import { IconButton } from '../../components/ui/IconButton'
 import { Badge } from '../../components/ui/badge'
 import { Button } from '../../components/ui/button'
 import { Avatar } from '../../components/ui/Avatar'
-import { ListCreateAction } from '../../components/layout/ListCreateAction'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
 import { useArchivedItems, ArchiveNotice } from '../../hooks/useArchivedItems'
 import { ContactMemoryPanel } from './ContactMemoryPanel'
@@ -13,14 +12,21 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   Archive,
+  Check,
+  ChevronLeft,
+  Plus,
   SlidersHorizontal,
   Users,
   MessageSquare,
+  Search,
   X,
   FileText,
   Tag,
   Radio,
+  MoreHorizontal,
+  Link2,
 } from 'lucide-react'
+import { cn } from '../../lib/utils'
 import { useLanguage } from '../../context/LanguageContext'
 import { apiFetch } from '../../api/client'
 import { Input, Select } from '../../components/ui/forms'
@@ -52,6 +58,8 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
   const [showArchived, setShowArchived] = useState(false)
   const label = (c: Contact) => c.name || c.email || t('Anonymous visitor')
   const [filtersOpen, setFiltersOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement>(null)
   const [contacts, setContacts] = useState<Contact[]>([])
   const [loading, setLoading] = useState(true),
     [error, setError] = useState('')
@@ -137,7 +145,7 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
     [saved, setSaved] = useState(false),
     [saving, setSaving] = useState(false)
   const noteDirty = useRef(false)
-  const detailRef = useRef<HTMLElement>(null),
+  const detailRef = useRef<HTMLDivElement>(null),
     lastOpened = useRef<HTMLButtonElement | null>(null)
   const selectedIdRef = useRef(selectedId)
   selectedIdRef.current = selectedId
@@ -153,7 +161,14 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
     (c) =>
       archive.isArchived(c.id) === showArchived && (!tag || c.tags.includes(tag)) && (!product || source(c) === product),
   )
-  const filteredActive = !!(query.trim() || tag || product)
+  const hasActiveFilters = Boolean(tag || product || showArchived)
+  const hasActiveSearchOrFilter = Boolean(query.trim() || hasActiveFilters)
+  const filteredActive = hasActiveSearchOrFilter
+  useEffect(() => {
+    if (!searchOpen) return
+    const frameId = window.requestAnimationFrame(() => searchInputRef.current?.focus())
+    return () => window.cancelAnimationFrame(frameId)
+  }, [searchOpen])
   const draft = selected ? drafts[selected.id] || selected.tags : []
   const dirty =
     !!selected &&
@@ -290,6 +305,7 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
     setQuery('')
     setTag('')
     setProduct('')
+    setShowArchived(false)
   }
   return (
     <section
@@ -301,61 +317,110 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
         aria-label={t('Contact list')}
         className={`min-h-0 min-w-0 w-full flex-col min-[1200px]:w-80 min-[1200px]:shrink-0 min-[1200px]:border-r border-border/40 ${selectedId || isBroadcast ? 'hidden min-[1200px]:flex' : 'flex'}`}
       >
-        <div className="shrink-0 border-b border-border/40 p-4">
-          <ListCreateAction label="New contact" kind="contacts" onClick={onNewContact} />
-          <div className="space-y-3">
-            <div className="flex items-center gap-2">
-              <ListSearch trailing={loading ? undefined : <span role="status" aria-label={t('Contacts')}>{filtered.length}</span>} aria-label={t('Search contacts and notes')} placeholder={t('Search contacts…')} value={query} onChange={event=>setQuery(event.target.value)} />
+        <PageHeader className="relative">
+          <div className="flex min-w-0 items-center gap-2">
+            <PageHeaderBrand />
+            <PageTitle>{t('Contacts')}</PageTitle>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <IconButton
+              type="button"
+              active={searchOpen || hasActiveSearchOrFilter}
+              aria-expanded={searchOpen}
+              aria-pressed={searchOpen}
+              aria-controls="contacts-search-toolbar"
+              onClick={() => setSearchOpen((open) => !open)}
+              label={t('Search contacts')}
+              className={cn('relative rounded-md', searchOpen && 'bg-muted')}
+            >
+              <Search className="h-4 w-4" />
+              {hasActiveSearchOrFilter && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-primary"
+                />
+              )}
+            </IconButton>
+            <IconButton
+              type="button"
+              active={isBroadcast}
+              label={t('Broadcast')}
+              title={t('Broadcast')}
+              aria-pressed={isBroadcast}
+              onClick={toggleBroadcast}
+            >
+              <Radio className="h-4 w-4" />
+            </IconButton>
+            {onNewContact && (
               <IconButton
                 type="button"
-                className="relative"
+                onClick={onNewContact}
+                label={t('New contact')}
+                title={t('New contact')}
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+              </IconButton>
+            )}
+          </div>
+        </PageHeader>
+
+        {searchOpen && (
+          <div className="shrink-0 space-y-2.5 border-b border-border/40 px-4 py-3">
+            <div id="contacts-search-toolbar" className="flex min-w-0 items-center gap-2">
+              <ListSearch
+                ref={searchInputRef}
+                aria-label={t('Search contacts and notes')}
+                placeholder={t('Search contacts…')}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    setSearchOpen(false)
+                  }
+                }}
+                containerClassName="flex-1"
+                className="[&::-webkit-search-cancel-button]:hidden"
+                trailing={
+                  query ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuery('')
+                        searchInputRef.current?.focus()
+                      }}
+                      aria-label={t('Clear search')}
+                      title={t('Clear search')}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  ) : undefined
+                }
+              />
+              <IconButton
+                type="button"
+                active={filtersOpen || hasActiveFilters}
+                className={cn('relative shrink-0 rounded-md', filtersOpen && 'bg-muted')}
                 label={t('Filters')}
+                title={t('Filters')}
                 aria-expanded={filtersOpen}
+                aria-pressed={filtersOpen}
                 aria-controls="contact-filters"
-                onClick={() => setFiltersOpen(!filtersOpen)}
+                onClick={() => setFiltersOpen((open) => !open)}
               >
                 <SlidersHorizontal className="h-4 w-4" />
-                {(tag || product) && (
+                {hasActiveFilters && (
                   <span
                     aria-hidden="true"
-                    className="absolute right-1 top-1 h-2 w-2 rounded-full bg-primary"
+                    className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-primary"
                   />
                 )}
               </IconButton>
-              <IconButton
-                type="button"
-                active={showArchived}
-                label={t(showArchived ? 'Active contacts' : 'Archived contacts')}
-                title={t(showArchived ? 'Active contacts' : 'Archived contacts')}
-                aria-pressed={showArchived}
-                onClick={() => setShowArchived((value) => !value)}
-              >
-                <Archive className="h-4 w-4" aria-hidden="true" />
-              </IconButton>
-              <IconButton
-                type="button"
-                active={isBroadcast}
-                label={t('Broadcast')}
-                title={t('Broadcast')}
-                aria-pressed={isBroadcast}
-                onClick={toggleBroadcast}
-              >
-                <Radio className="h-4 w-4" />
-              </IconButton>
             </div>
 
-            {(tag || product) && !filtersOpen && (
-              <button
-                type="button"
-                className="min-h-11 text-xs text-primary underline"
-                onClick={() => setFiltersOpen(true)}
-              >
-                {t('Filters applied')}
-              </button>
-            )}
-
             {filtersOpen && (
-              <div id="contact-filters" className="grid grid-cols-2 gap-2 pt-1">
+              <div id="contact-filters" className="grid grid-cols-2 gap-2 pt-0.5">
                 <Select
                   aria-label={t('Filter by tag')}
                   value={tag}
@@ -376,8 +441,26 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                     <option key={s}>{s}</option>
                   ))}
                 </Select>
+                <button
+                  type="button"
+                  aria-pressed={showArchived}
+                  onClick={() => setShowArchived((value) => !value)}
+                  className={cn(
+                    'col-span-2 flex min-h-10 items-center justify-between rounded-lg border border-border/40 px-3 text-xs font-medium transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    showArchived
+                      ? 'border-primary/40 bg-primary/5 text-foreground'
+                      : 'bg-background text-muted-foreground',
+                  )}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+                    {t('Archived contacts')}
+                  </span>
+                  {showArchived && <Check className="h-3.5 w-3.5 text-primary" aria-hidden="true" />}
+                </button>
                 {filteredActive && (
                   <button
+                    type="button"
                     className="action-secondary col-span-2 text-xs"
                     onClick={clear}
                   >
@@ -387,7 +470,19 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
               </div>
             )}
           </div>
-        </div>
+        )}
+
+        {!loading && hasActiveSearchOrFilter && (
+          <div className="flex shrink-0 items-center justify-between border-b border-border/40 px-4 py-1.5">
+            <span
+              role="status"
+              aria-label={t('Contacts')}
+              className="text-xs font-medium tabular-nums text-muted-foreground"
+            >
+              {filtered.length}
+            </span>
+          </div>
+        )}
 
         {archive.error && (
           <div role="alert" className="px-3 py-2 text-xs text-destructive">
@@ -517,90 +612,97 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
 
       {/* Right Detail: Serene Bear Note Pad Canvas (65-80ch Typographic Constraint, Zero Nested Cards) */}
       <div
-        className={`min-h-0 min-w-0 flex-1 overflow-y-auto p-4 md:p-6 bg-background ${
-          selectedId || isBroadcast ? '' : 'hidden min-[1200px]:block'
+        className={`min-h-0 min-w-0 flex-1 flex flex-col bg-background ${
+          selectedId || isBroadcast ? '' : 'hidden min-[1200px]:flex'
         }`}
       >
         {isBroadcast ? (
-          <BroadcastAudiencePanel
-            onClose={closeBroadcast}
-            initialTags={tag ? [tag] : []}
-          />
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+            <BroadcastAudiencePanel
+              onClose={closeBroadcast}
+              initialTags={tag ? [tag] : []}
+            />
+          </div>
         ) : selectedId ? (
-          <aside
-            ref={detailRef}
-            tabIndex={-1}
-            aria-label={t('Contact details')}
-            className="mx-auto min-w-0 w-full max-w-[75ch] outline-none space-y-6"
-          >
-            <BackAction className="min-[1200px]:hidden" disabled={saving} onClick={() => select('')}>{t('Back to contacts')}</BackAction>
+          selected ? (
+            <>
+              <div className="flex shrink-0 h-14 md:h-13 items-center justify-between gap-2 border-b border-border/40 px-3 sm:px-5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <button
+                    type="button"
+                    className="icon-action min-[1200px]:hidden"
+                    aria-label={t('Back to contacts')}
+                    disabled={saving}
+                    onClick={() => select('')}
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <Avatar name={label(selected)} avatar={selected.avatar} type={selected.type} size="sm" />
+                  <h2 className="truncate text-sm font-semibold">{label(selected)}</h2>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {!selected.is_manual && (
+                    <Link
+                      className="action-secondary text-xs px-2.5 py-1 inline-flex items-center gap-1.5"
+                      to={`/inbox/${encodeURIComponent(selected.conversation_id)}`}
+                    >
+                      <MessageSquare className="h-3.5 w-3.5" />
+                      <span>{t('Open conversation')}</span>
+                    </Link>
+                  )}
+                  <details className="relative">
+                    <summary
+                      className="icon-action cursor-pointer list-none [&::-webkit-details-marker]:hidden"
+                      aria-label={t('Contact actions')}
+                    >
+                      <MoreHorizontal className="h-4 w-4" />
+                    </summary>
+                    <div className="absolute right-0 top-full z-20 mt-1 min-w-56 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+                      <button
+                        type="button"
+                        className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer"
+                        onClick={() => void copyItemLink('/contacts?contact=' + encodeURIComponent(selected.id))}
+                      >
+                        <Link2 className="h-4 w-4 text-muted-foreground" />
+                        {t('Copy link')}
+                      </button>
+                      <button
+                        type="button"
+                        className="flex min-h-11 w-full items-center gap-2 rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer disabled:opacity-50"
+                        disabled={!archive.loaded}
+                        onClick={() => void archive.archive(selected.id, !archive.isArchived(selected.id))}
+                      >
+                        <Archive className="h-4 w-4 text-muted-foreground" />
+                        {t(archive.isArchived(selected.id) ? 'Restore contact' : 'Archive contact')}
+                      </button>
+                    </div>
+                  </details>
+                </div>
+              </div>
 
-            {selected ? (
-              <article className="space-y-5">
+              <div ref={detailRef} tabIndex={-1} aria-label={t('Contact details')} className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6 outline-none">
+              <article className="mx-auto min-w-0 w-full max-w-[75ch] space-y-5">
                 {/* Bear Note Header: Serene Title & Understated Metadata */}
                 <header className="border-b border-border/40 pb-5">
-                  <div className="flex items-start justify-between gap-4">
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <h2 className="break-words text-lg sm:text-xl font-semibold tracking-tight text-foreground font-sans">
-                        {label(selected)}
-                      </h2>
-                      {selected.email && (
-                        <p className="break-all text-sm text-muted-foreground">
-                          {selected.email}
-                        </p>
-                      )}
-                      <div className="flex flex-wrap items-center gap-2 pt-1">
-                        <Badge
-                          variant="neutral"
-                          className="font-normal text-muted-foreground"
-                          title={t('Source')}
-                        >
-                          {t(source(selected))}
-                        </Badge>
-                        <span className="text-xs text-muted-foreground/60">·</span>
-                        <span className="text-xs text-muted-foreground">
-                          {t('Updated')} {dateLabel(selected.updated_at, language)}
-                        </span>
-                        {!selected.is_manual && (
-                          <>
-                            <span className="text-xs text-muted-foreground/60">·</span>
-                            <Link
-                              className="text-xs text-primary hover:underline inline-flex items-center gap-1"
-                              to={`/inbox/${encodeURIComponent(selected.conversation_id)}`}
-                            >
-                              <MessageSquare className="h-3 w-3" />
-                              <span>{t('Open conversation')}</span>
-                            </Link>
-                          </>
-                        )}
-                      </div>
+                  <div className="min-w-0 space-y-1.5">
+                    {selected.email && (
+                      <p className="break-all text-sm text-muted-foreground">
+                        {selected.email}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <Badge
+                        variant="neutral"
+                        className="font-normal text-muted-foreground"
+                        title={t('Source')}
+                      >
+                        {t(source(selected))}
+                      </Badge>
+                      <span className="text-xs text-muted-foreground/60">·</span>
+                      <span className="text-xs text-muted-foreground">
+                        {t('Updated')} {dateLabel(selected.updated_at, language)}
+                      </span>
                     </div>
-
-                    <ItemActions
-                      label={t('Contact details')}
-                      actions={[
-                        {
-                          label: 'Copy link',
-                          run: () =>
-                            copyItemLink(
-                              '/contacts?contact=' + encodeURIComponent(selected.id),
-                            ),
-                        },
-                        {
-                          label: archive.isArchived(selected.id)
-                            ? 'Restore contact'
-                            : 'Archive contact',
-                          disabled: !archive.loaded,
-                          run: () =>
-                            archive.archive(
-                              selected.id,
-                              !archive.isArchived(selected.id),
-                            ),
-                        },
-                      ]}
-                    >
-                      <span />
-                    </ItemActions>
                   </div>
 
                   <details className="mt-3 text-xs text-muted-foreground">
@@ -738,7 +840,10 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                   </section>
                 </div>
               </article>
-            ) : (
+              </div>
+            </>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
               <div className="py-12 text-center">
                 <h2 className="text-base font-semibold">{t('Contact not found')}</h2>
                 <p className="mt-1 text-xs text-muted-foreground">
@@ -748,8 +853,8 @@ export function ContactsView({ refreshKey = 0, onNewContact }: { refreshKey?: nu
                   {t('View contacts')}
                 </button>
               </div>
-            )}
-          </aside>
+            </div>
+          )
         ) : (
           <aside className="flex h-full flex-col items-center justify-center p-6 text-center text-sm text-muted-foreground max-w-[75ch] mx-auto">
             <div className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-muted/30 text-muted-foreground/60 mb-3">

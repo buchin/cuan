@@ -43,6 +43,10 @@ func TestCommandCodeAccountReadsCredentialFromHome(t *testing.T) {
 		t.Fatalf("signed-in brain must be runnable, got %#v", got)
 	}
 
+	if got.AccountIdentifier != "fixture" || got.Email != "" {
+		t.Fatalf("expected the account's user ID, got %q and email %q", got.AccountIdentifier, got.Email)
+	}
+
 	// A brain with a CLI sign-in is a candidate the pool can lease.
 	if err := os.MkdirAll(AntigravityConfigDirPath(home), 0700); err != nil {
 		t.Fatal(err)
@@ -71,8 +75,10 @@ func TestCommandCodeAccountReadsCredentialFromHome(t *testing.T) {
 	}
 }
 
-// Connecting twice must reuse the same CommandCode brain: spawning a new account
-// each retry would abandon a completed sign-in and split the brain across homes.
+// Connecting twice with the same identity must reuse the same CommandCode
+// brain: spawning a new account each retry would abandon a completed sign-in
+// and split the brain across homes. A reconnect that only changes the model
+// still edits the same brain.
 func TestEnsureCommandCodeAccountReusesBrain(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	first, err := EnsureCommandCodeAccount("owner-reuse", "CommandCode", "")
@@ -88,5 +94,13 @@ func TestEnsureCommandCodeAccountReusesBrain(t *testing.T) {
 	}
 	if second.ModelID != "google/gemini-4-neon" {
 		t.Fatalf("reconnect did not update the model: %q", second.ModelID)
+	}
+	// And the first brain now carries that model too — it is the same brain.
+	reloaded, err := GetProviderAccount("owner-reuse", first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.ModelID != "google/gemini-4-neon" {
+		t.Fatalf("reconnect did not persist the model on the shared brain: %q", reloaded.ModelID)
 	}
 }

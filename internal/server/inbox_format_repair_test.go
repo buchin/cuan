@@ -110,6 +110,128 @@ sleep 10
 	}
 }
 
+// An image-carrying snapshot review whose reply carries a decision but fails
+// transport validation must be repaired from the candidate, not by repeating
+// the full review prompt on the same brain: production re-ran the ~90KB
+// review, got the identical malformed reply, and parked the task in review.
+// Only a reply with no verdict at all ("I will inspect the images now") is
+// re-run with its delivered images.
+func TestReviewVerdictCandidateUsesFormatRepairNotFullRedo(t *testing.T) {
+	for _, item := range []struct {
+		name        string
+		firstReply  string
+		wantRepair  bool
+		wantRedoCtx bool
+	}{
+		{
+			name:       "verdict with broken transport is repaired",
+			firstReply: `{"decision":"pass","source_review":"pass","finding":"Gallery verified.","deliverables":[{"url":"https://example.invalid/shot.png"}],"remaining_work":"none","explanation":"Galeri sudah benar.","revision":"","visual_inspection":"two columns seen"}`,
+			wantRepair: true,
+		},
+		{
+			name:        "reply without verdict is re-run with images",
+			firstReply:  "Saya akan memeriksa gambar yang dikirim sekarang.",
+			wantRedoCtx: true,
+		},
+	} {
+		t.Run(item.name, func(t *testing.T) {
+			home, workspace, bin := t.TempDir(), t.TempDir(), t.TempDir()
+			imgPath := filepath.Join(t.TempDir(), "shot.png")
+			if err := os.WriteFile(imgPath, []byte("png-fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			valid := `{"decision":"pass","source_review":"pass","finding":"Gallery verified.","remaining_work":"none","explanation":"Galeri sudah benar.","revision":"","visual_inspection":"two columns seen"}`
+			script := "#!/bin/sh\n" +
+				"printf x >> \"$HOME/review-calls\"\n" +
+				"if [ ! -e \"$HOME/review-first\" ]; then\n" +
+				" touch \"$HOME/review-first\"\n" +
+				" cat <<'REPLY'\n" + item.firstReply + "\nREPLY\n" +
+				"else\n"
+			if item.wantRepair {
+				script += " case \"$*\" in *\"REVIEW TRANSPORT FORMAT REPAIR ONLY\"*) ;; *) exit 23;; esac\n" +
+					" case \"$*\" in *\"PRIVATE_REVIEW_CONTEXT\"*) exit 24;; esac\n"
+			} else {
+				script += " case \"$*\" in *\"Review retry: the previous reply contained no verdict\"*) ;; *) exit 23;; esac\n" +
+					" case \"$*\" in *\"PRIVATE_REVIEW_CONTEXT\"*) ;; *) exit 24;; esac\n"
+			}
+			script += " cat <<'REPLY'\n" + valid + "\nREPLY\nfi\n"
+			if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			installInboxSandboxStub(t, bin)
+			t.Setenv("PATH", bin+":/usr/bin:/bin")
+			s := &Server{cfg: &config.Config{Environment: "staging"}}
+			ctx := context.WithValue(context.Background(), inboxTaskReviewKey{}, true)
+			out, failure := s.executeInboxCLI(ctx, "Reviewer", "opencode", "PRIVATE_REVIEW_CONTEXT: judge the delivered gallery screenshots", home, workspace, nil, imgPath)
+			if failure != "" {
+				t.Fatalf("review turn failed (%s): %q", item.name, failure)
+			}
+			var decision struct {
+				Decision string `json:"decision"`
+			}
+			if err := json.Unmarshal([]byte(out), &decision); err != nil || decision.Decision != "pass" {
+				t.Fatalf("unexpected review output (%s): %q err=%v", item.name, out, err)
+			}
+			calls, _ := os.ReadFile(filepath.Join(home, "review-calls"))
+			if string(calls) != "xx" {
+				t.Fatal("expected exactly one recovery turn", item.name, string(calls))
+			}
+		})
+	}
+}
+
+// A CommandCode review arrives with delivered images but runs text-only: its
+// attachments are stripped before the turn. The review contract still told it
+// to inspect those exact files, so production answered "I will check the
+// screenshots now" with no verdict; the no-verdict re-run keyed on the
+// post-strip attachment list, never fired, and format repair converted the
+// intent sentence into a permanent blocked/not_checked verdict that every
+// later release re-judged identically. The text-only turn must now be told
+// the images are metadata it cannot open, judge the supplied report evidence,
+// and a no-verdict reply must re-run the full review (keyed on the pre-strip
+// count) instead of format repair.
+func TestCommandCodeTextOnlyReviewReturnsVerdictInsteadOfAnnouncingInspection(t *testing.T) {
+	home, workspace, bin := t.TempDir(), t.TempDir(), t.TempDir()
+	imgPath := filepath.Join(t.TempDir(), "secret-form-mobile.png")
+	if err := os.WriteFile(imgPath, []byte("png-fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	valid := `{"decision":"pass","source_review":"pass","finding":"Gallery verified.","remaining_work":"none","explanation":"Galeri sudah benar.","revision":"","visual_inspection":"two columns seen"}`
+	script := "#!/bin/sh\n" +
+		"printf x >> \"$HOME/review-calls\"\n" +
+		"if [ ! -e \"$HOME/review-first\" ]; then\n" +
+		" touch \"$HOME/review-first\"\n" +
+		" case \"$2\" in *\"cannot open those files\"*) ;; *) exit 23;; esac\n" +
+		" case \"$2\" in *\"Do not announce a future inspection\"*) ;; *) exit 24;; esac\n" +
+		" echo 'Ane periksa langsung dua tangkapan layar form secret-nya di mobile dan desktop sebelum kasih verdict — biar evaluasinya berbasis yang benar-benar terlihat, bukan klaim laporan.'\n" +
+		"else\n" +
+		" case \"$*\" in *\"REVIEW TRANSPORT FORMAT REPAIR ONLY\"*) exit 25;; esac\n" +
+		" case \"$*\" in *\"Review retry: the previous reply contained no verdict\"*) ;; *) exit 26;; esac\n" +
+		" case \"$*\" in *\"PRIVATE_REVIEW_CONTEXT\"*) ;; *) exit 27;; esac\n" +
+		" cat <<'REPLY'\n" + valid + "\nREPLY\nfi\n"
+	if err := os.WriteFile(filepath.Join(bin, "commandcode"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	installInboxSandboxStub(t, bin)
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	s := &Server{cfg: &config.Config{Environment: "staging"}}
+	ctx := context.WithValue(context.Background(), inboxTaskReviewKey{}, true)
+	out, failure := s.executeInboxCLI(ctx, "Reviewer", "commandcode", "PRIVATE_REVIEW_CONTEXT: judge the delivered gallery screenshots", home, workspace, nil, imgPath)
+	if failure != "" {
+		t.Fatalf("text-only review turn failed: %q", failure)
+	}
+	var decision struct {
+		Decision string `json:"decision"`
+	}
+	if err := json.Unmarshal([]byte(out), &decision); err != nil || decision.Decision != "pass" {
+		t.Fatalf("unexpected review output: %q err=%v", out, err)
+	}
+	calls, _ := os.ReadFile(filepath.Join(home, "review-calls"))
+	if string(calls) != "xx" {
+		t.Fatal("expected exactly one full-review recovery turn", string(calls))
+	}
+}
+
 func TestInboxChoiceFormatRepairUsesExistingNamedOptions(t *testing.T) {
 	home, workspace, bin := t.TempDir(), t.TempDir(), t.TempDir()
 	reply := "Saya merekomendasikan laravel-traffic-guardian; alternatifnya laravel-botbuster. Silakan pilih nama repositori di bawah ini."

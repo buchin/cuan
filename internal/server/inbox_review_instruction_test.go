@@ -27,7 +27,7 @@ func TestReviewInstructionKeepsEveryAcceptanceRuleWhenObservationsAbsent(t *test
 }
 
 func TestReviewInstructionRetainsPresentNativeObservationsVerbatim(t *testing.T) {
-	keys := []string{"native_release_failure", "native_visual_verification", "verification_context", "native_preparation_history", "account_outcome_context", "publication_context", "running_project_release", "github_connection_observation", "live_result_context", "failed_repository_observation"}
+	keys := []string{"native_release_failure", "native_visual_verification", "verification_context", "native_preparation_history", "account_outcome_context", "publication_context", "running_project_release", "github_connection_observation", "live_result_context", "failed_repository_observation", "coordinator_publication_criteria"}
 	data := map[string]any{}
 	for _, key := range keys {
 		data[key] = map[string]any{"state": "unavailable"}

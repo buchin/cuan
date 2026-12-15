@@ -47,20 +47,46 @@ test('2. Studio integrates StudioProjectSelector and preserves explicit project 
 })
 
 test('3. StudioProjectSelector and StudioView eliminate Default redundancy and filter to active registered projects', () => {
+  // The filter rule lives in one shared helper (web/src/lib/system-project.ts);
+  // assert that both views use it instead of re-encoding its literals here.
+  // The helper's own behaviour is covered by system-project.test.mjs.
   assert.ok(
-    selectorSource.includes("p.id !== 'default'"),
-    'StudioProjectSelector must filter out neutral default placeholder'
+    selectorSource.includes('isSelectableProject'),
+    'StudioProjectSelector must filter with the shared isSelectableProject rule'
   )
   assert.ok(
-    selectorSource.includes('!p.is_archived'),
-    'StudioProjectSelector must filter out archived projects'
+    studioViewSource.includes('isSelectableProject'),
+    'StudioView must filter with the shared isSelectableProject rule'
   )
   assert.ok(
-    studioViewSource.includes("p.id !== 'default'"),
-    'StudioView must filter out neutral default placeholder from its projects state'
+    selectorSource.includes("from '../../lib/system-project'"),
+    'StudioProjectSelector must import the shared project filter'
   )
   assert.ok(
-    studioViewSource.includes('!p.is_archived'),
-    'StudioView must filter out archived projects from its projects state'
+    studioViewSource.includes("from '../../lib/system-project'"),
+    'StudioView must import the shared project filter'
+  )
+})
+
+test('4. StudioView and StudioProjectSelector allow unselecting all projects and keep Send enabled', () => {
+  assert.ok(
+    !studioViewSource.includes('if (next.length === 0 && projects.length > 0)'),
+    'handleToggleProject must NOT force-reselect the last project when unselecting'
+  )
+  assert.ok(
+    studioViewSource.includes('hasExplicitSelection'),
+    'StudioView must preserve explicit empty selection state when projects load'
+  )
+  assert.ok(
+    !selectorSource.includes('else if (validProjects.length > 0) {\n    pillLabel = validProjects[0].name'),
+    'StudioProjectSelector must fall back to neutral Select project label instead of validProjects[0].name when nothing is selected'
+  )
+  assert.ok(
+    selectorSource.includes("hasSelection ? 'text-foreground' : 'text-muted-foreground'"),
+    'StudioProjectSelector must show muted neutral styling when no project is selected'
+  )
+  assert.ok(
+    studioViewSource.includes('...(selectedProjectId ? { project_id: selectedProjectId } : {})'),
+    'StudioView submit must omit project_id when no project is selected'
   )
 })

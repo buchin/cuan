@@ -14,8 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/executionpolicy"
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/dodeval"
 )
@@ -60,6 +62,30 @@ type inboxDelegation struct {
 	ReadOnlyRepository *bool    `json:"read_only_repository,omitempty"`
 }
 
+// stripInboxActionFences removes machine-action fences (```cuan-... blocks)
+// from owner-visible prose. A reply carries a single application action, so
+// any other cuan-* fence beside the delegation block is not executed by this
+// path; its raw JSON must never reach the owner as part of the claim.
+func stripInboxActionFences(text string) string {
+	var kept []string
+	inFence := false
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !inFence && strings.HasPrefix(trimmed, "```cuan-") {
+			inFence = true
+			continue
+		}
+		if inFence {
+			if trimmed == "```" {
+				inFence = false
+			}
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
 func parseInboxDelegation(content string) (string, *inboxDelegation, error) {
 	const marker = "```cuan-delegate\n"
 	normalized := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
@@ -91,7 +117,7 @@ func parseInboxDelegation(content string) (string, *inboxDelegation, error) {
 			return "", nil, bad
 		}
 		prose := strings.TrimSpace(normalized[:start] + "\n" + strings.TrimSpace(tail[endFence+3:]))
-		return prose, &d, nil
+		return strings.TrimSpace(stripInboxActionFences(prose)), &d, nil
 	}
 	if d.TaskID != "" && d.ProjectName != "" {
 		return "", nil, bad
@@ -115,7 +141,7 @@ func parseInboxDelegation(content string) (string, *inboxDelegation, error) {
 		return "", nil, bad
 	}
 	prose := strings.TrimSpace(normalized[:start] + "\n" + strings.TrimSpace(tail[endFence+3:]))
-	return prose, &d, nil
+	return strings.TrimSpace(stripInboxActionFences(prose)), &d, nil
 }
 
 // Internal response buffer lets both chat and the owner UI use the same durable
@@ -135,30 +161,52 @@ func (w *delegationResponse) Write(p []byte) (int, error) {
 	return w.body.Write(p)
 }
 
+// delegationFailureCause renders the underlying creation error for the
+// owner-visible failure reply: single-line, secret-masked and bounded, so
+// the real cause reaches the owner instead of being swallowed into a generic
+// log-only failure.
+func delegationFailureCause(err error) string {
+	if err == nil {
+		return ""
+	}
+	cause := agent.MaskSecrets(strings.Join(strings.Fields(err.Error()), " "), nil)
+	return truncateRunes(cause, 200)
+}
+
 func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, content string) string {
 	cleanText, d, err := parseInboxDelegation(content)
+	fail := func(message string) string {
+		return "I could not start the work: " + message + " No new execution was started."
+	}
 	if err != nil {
-		clean := strings.TrimSpace(content)
-		if cleanText != "" {
-			clean = strings.TrimSpace(cleanText)
-		} else {
-			const marker = "```cuan-delegate"
-			if idx := strings.Index(clean, marker); idx != -1 {
-				before := strings.TrimSpace(clean[:idx])
-				after := ""
-				tail := clean[idx+len(marker):]
-				if endIdx := strings.Index(tail, "```"); endIdx != -1 {
-					after = strings.TrimSpace(tail[endIdx+3:])
-				}
-				clean = strings.TrimSpace(before + "\n" + after)
-			}
-		}
-		if clean == "" {
-			return err.Error()
-		}
-		return clean + "\n\n*(Catatan: Rencana delegasi otomatis tidak dapat divalidasi. Anda dapat memberikan instruksi klarifikasi untuk memulai pekerjaan.)*"
+		// The reply referenced a delegation but its payload could not be
+		// validated. Returning the model's prose would keep a success claim that
+		// the application never backed with a stored task, so report the
+		// concrete failure instead of shipping the claim with a footnote.
+		log.Printf("inbox delegation payload rejected room=%s message=%s", q.RoomID, q.MessageID)
+		return fail("the delegation request could not be validated; please restate the approved scope so a task can be created")
 	}
 	if d == nil {
+		// No application action was applied for this turn. An owner instruction
+		// to execute approved work must never be answered with a claim that the
+		// application did not back with a stored task. The invariant must not
+		// depend on a fixed phrase list of approval wording: a natural execution
+		// order outside that list must be caught just the same. So trigger on
+		// either (a) an owner execution-approval turn, or (b) a reply that
+		// itself claims delegation, and only when no other application action
+		// was applied.
+		isApprovalTurn := s.inboxExecutionApprovalTurn(ctx, q)
+		isDelegationClaim := claimsTaskDelegatedWithoutAction(content)
+		// d == nil means no cuan-delegate block was parsed or applied for this
+		// turn (an invalid block already failed above), so a delegation claim
+		// can never be backed by a stored task — whichever other action fence
+		// the reply also carries. An approval turn without a claim may still
+		// legitimately answer with another action (e.g. a prompt choice), so
+		// only the claim triggers regardless of other fences.
+		if isDelegationClaim || (isApprovalTurn && !inboxContentCarriesAction(content)) {
+			log.Printf("inbox delegation approval without action room=%s message=%s", q.RoomID, q.MessageID)
+			return fail("the approval was received but no task was stored; please send the instruction again so the work can be created")
+		}
 		return deduplicateWorkLinks(content)
 	}
 	wrapResult := func(res string) string {
@@ -171,9 +219,6 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			return deduplicateWorkLinks(clean)
 		}
 		return deduplicateWorkLinks(clean + "\n\n" + trimmedRes)
-	}
-	fail := func(message string) string {
-		return wrapResult("I could not start the work: " + message + " No new execution was started.")
 	}
 	if db.InboxRetryNeedsReconciliation(q) {
 		if !d.Reconcile {
@@ -188,6 +233,12 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 	if s.taskSvc == nil || s.projectSvc == nil || s.projectStudioRepo == nil || q.OwnerID == "" || q.AgentID == "" {
 		return fail("delegation is unavailable")
 	}
+	// An explicitly cited authorization that no lookup can authenticate must
+	// fail closed below. The latest-user-message fallback further down may
+	// only rescue a delegation that cited none: silently rebinding a forged
+	// or foreign id to the owner's latest message would spend that approval
+	// on a scope it never authorized (and then dedupe as "already handled").
+	explicitAuthorizationID := d.AuthorizationID
 	if d.TaskID != "" && d.AuthorizationID == "" {
 		d.AuthorizationID = q.MessageID
 	}
@@ -303,8 +354,9 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			}
 		}
 	}
-	// Fallback to the latest authentic user message in the room
-	if authorization == nil || !authenticatedApproval {
+	// Fallback to the latest authentic user message in the room. Only for a
+	// delegation that cited no authorization at all (see explicitAuthorizationID).
+	if explicitAuthorizationID == "" && (authorization == nil || !authenticatedApproval) {
 		for i := len(messages) - 1; i >= 0; i-- {
 			if messages[i].AuthorType == "user" && !messages[i].CreatedAt.After(q.CreatedAt) {
 				if store, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
@@ -341,13 +393,16 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			return fail("the proposal reference does not match this owner's current saved plan")
 		}
 		*d = inboxDelegation{
-			Title:             approvedPlan.Plan.Title,
-			Description:       approvedPlan.Plan.Description,
-			ProjectID:         approvedPlan.Plan.ProjectID,
-			ProjectName:       approvedPlan.Plan.ProjectName,
-			AuthorizationID:   q.MessageID,
-			ExecutionCategory: approvedPlan.Plan.ExecutionCategory,
-			RequiredStages:    approvedPlan.Plan.RequiredStages,
+			Title:              approvedPlan.Plan.Title,
+			Description:        approvedPlan.Plan.Description,
+			ProjectID:          approvedPlan.Plan.ProjectID,
+			ProjectName:        approvedPlan.Plan.ProjectName,
+			AuthorizationID:    q.MessageID,
+			ExecutionCategory:  approvedPlan.Plan.ExecutionCategory,
+			RequiredStages:     approvedPlan.Plan.RequiredStages,
+			AllowPush:          approvedPlan.Plan.AllowPush,
+			AllowDeploy:        approvedPlan.Plan.AllowDeploy,
+			ReadOnlyRepository: approvedPlan.Plan.ReadOnlyRepository,
 		}
 	}
 	if plan := approvedPlan; plan != nil && plan.Plan.Continuation != nil {
@@ -357,8 +412,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		}
 	}
 	if plan := approvedPlan; plan != nil && d.TaskID == "" {
-		expected := inboxDelegation{Title: plan.Plan.Title, Description: plan.Plan.Description, ProjectID: plan.Plan.ProjectID, ProjectName: plan.Plan.ProjectName}
-		if d.Action == "save" || d.Title != expected.Title || d.Description != expected.Description || d.ProjectID != expected.ProjectID || d.ProjectName != expected.ProjectName {
+		if d.Action == "save" || !s.matchesApprovedPlan(ctx, d, plan.Plan) {
 			return fail("the delegation differs from the approved plan")
 		}
 		if d.ExecutionCategory == "" && plan.Plan.ExecutionCategory != "" {
@@ -366,6 +420,18 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		}
 		if len(d.RequiredStages) == 0 && len(plan.Plan.RequiredStages) > 0 {
 			d.RequiredStages = append([]string{}, plan.Plan.RequiredStages...)
+		}
+		if d.AllowPush == nil && plan.Plan.AllowPush != nil {
+			v := *plan.Plan.AllowPush
+			d.AllowPush = &v
+		}
+		if d.AllowDeploy == nil && plan.Plan.AllowDeploy != nil {
+			v := *plan.Plan.AllowDeploy
+			d.AllowDeploy = &v
+		}
+		if d.ReadOnlyRepository == nil && plan.Plan.ReadOnlyRepository != nil {
+			v := *plan.Plan.ReadOnlyRepository
+			d.ReadOnlyRepository = &v
 		}
 	}
 	if d.Reconcile {
@@ -416,7 +482,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		if d.ProjectID == "" || d.ProjectID != t.ProjectID {
 			d.ProjectID = t.ProjectID
 		}
-	} else if roomAgentID(room.Topic) == "" && !s.isCustomerRoom(ctx, q.RoomID) && room.ProjectID != "" && room.ProjectID != "default" && room.ProjectID != d.ProjectID {
+	} else if roomAgentID(room.Topic) == "" && !s.isCustomerRoom(ctx, q.RoomID) && room.ProjectID != "" && !project.IsSystemProjectID(room.ProjectID) && !project.IsSystemProjectID(d.ProjectID) && room.ProjectID != d.ProjectID {
 		return fail("the plan belongs to another project")
 	}
 	if d.ProjectID == "" {
@@ -434,7 +500,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 					return fail("the registered projects could not be read; retry project selection before starting work")
 				}
 				for _, p := range projects {
-					if !p.IsArchived && !strings.EqualFold(p.ID, "default") {
+					if !p.IsArchived && !project.IsSystemProjectID(p.ID) {
 						if d.ProjectID != "" {
 							return fail("the project is ambiguous; select the matching registered project from the approved context before starting work")
 						}
@@ -450,7 +516,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			id := "proj_" + strings.ReplaceAll(delegationMessageID("project:"+q.RoomID+":"+d.AuthorizationID+":"+d.ProjectName), "-", "")
 			project, e := s.projectSvc.CreateManagedWorkspace(ctx, id, d.ProjectName)
 			if e != nil {
-				return fail("the project could not be prepared; clarify its name or restore the archived project")
+				return fail("the project could not be prepared (" + delegationFailureCause(e) + "); clarify its name or restore the archived project")
 			}
 			d.ProjectID = project.ID
 		}
@@ -468,7 +534,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			}
 		}
 	}
-	if err != nil || p == nil || (p.IsArchived && p.ID != "default") {
+	if err != nil || p == nil || (p.IsArchived && !project.IsSystemProjectID(p.ID)) {
 		return fail("the selected project is unavailable or archived")
 	}
 	if d.ProjectName == "" && p.Name != "" {
@@ -504,7 +570,6 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			_, _ = s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{AssignedAgent: &targetAgent})
 			t.AssignedAgent = targetAgent
 		}
-		isOriginalApproval := strings.Contains(t.Instructions, "Approval message: "+d.AuthorizationID)
 		if !s.taskContinuationAfterCancel(ctx, q, t) {
 			return fail("the work was cancelled; a new user instruction is required to continue")
 		}
@@ -513,22 +578,64 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 				return wrapResult(acceptedCustomerTaskResult(t, t.Summary))
 			}
 
-			return wrapResult(fmt.Sprintf("Pekerjaan telah berhasil diselesaikan dan diverifikasi.\n\n[View work](/tasks/%s)", t.ID))
+			return wrapResult(fmt.Sprintf("Pekerjaan telah berhasil diselesaikan dan diverifikasi.\n\n[View work](%s)", taskWebPath(t.ProjectID, t.ID)))
 		}
 		freshOwnerContinuation := currentUserTurn && authenticatedCurrentTurn && q.MessageID != t.SourceMessageID
-		if !freshOwnerContinuation && strings.TrimSpace(d.Revision) != "" && taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, t)) >= 3 && isOriginalApproval && authorization != nil && authorization.ID == t.SourceMessageID && !s.managerContinuationAllowed(ctx, q, t, d.Revision) {
+		// Autonomous revision cycles must stop at the correction budget. Do not
+		// gate this on a resolved user authorization message: internal manager
+		// and review turns are system-authored, so authorization is routinely
+		// nil (or not the source message) for exactly the continuations this
+		// budget exists to bound. A genuine owner turn is exempt above and
+		// starts a fresh cycle; everything else parks for reassessment.
+		if !freshOwnerContinuation && strings.TrimSpace(d.Revision) != "" && taskRevisionAttemptCount(s.reviewBudgetDetail(ctx, t)) >= 3 && !s.managerContinuationAllowed(ctx, q, t, d.Revision) {
 			reviewStatus := task.TaskStatusBlocked
 			_, _ = s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{Status: &reviewStatus})
 			t.Status = task.TaskStatusBlocked
 			if s.queueManagerFromConversation(ctx, q, t) {
-				return wrapResult("Cuan menilai langkah berikutnya dari hasil terakhir.\n\n[View work](/tasks/" + t.ID + ")")
+				return wrapResult("Cuan menilai langkah berikutnya dari hasil terakhir.\n\n[View work](" + taskWebPath(t.ProjectID, t.ID) + ")")
 			}
-			return wrapResult("Hasil pekerjaan belum bisa dipastikan.\n\n[View work](/tasks/" + t.ID + ")")
+			return wrapResult("Hasil pekerjaan belum bisa dipastikan.\n\n[View work](" + taskWebPath(t.ProjectID, t.ID) + ")")
 		}
 		if t.Status == task.TaskStatusDone {
 			review := task.TaskStatusReview
 			if _, err = s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", task.UpdateTaskRequest{Status: &review}); err != nil {
 				return fail("the task could not be returned for correction")
+			}
+		}
+		if currentUserTurn && authenticatedCurrentTurn && (d.AllowPush != nil || d.AllowDeploy != nil || d.ReadOnlyRepository != nil || d.RequiredStages != nil) {
+			if invalid := task.InvalidStages(d.RequiredStages); len(invalid) > 0 {
+				return fail("the requested stages are invalid")
+			}
+			var pubReq task.UpdateTaskRequest
+			if d.AllowPush != nil || d.AllowDeploy != nil || d.ReadOnlyRepository != nil {
+				curPolicy := executionpolicy.FromInstructions(t.Instructions)
+				allowPush := !curPolicy.DenyPush
+				if d.AllowPush != nil {
+					allowPush = *d.AllowPush
+				}
+				allowDeploy := !curPolicy.DenyDeploy
+				if d.AllowDeploy != nil {
+					allowDeploy = *d.AllowDeploy
+				}
+				readOnly := curPolicy.ReadOnlyRepository
+				if d.ReadOnlyRepository != nil {
+					readOnly = *d.ReadOnlyRepository
+				}
+				updatedInstructions := executionpolicy.UpsertContract(t.Instructions, allowPush, allowDeploy, readOnly)
+				pubReq.Instructions = &updatedInstructions
+			}
+			if d.RequiredStages != nil {
+				normalized := task.NormalizeStages(d.RequiredStages)
+				pubReq.RequiredStages = &normalized
+			}
+			if _, upErr := s.taskSvc.UpdateTask(ctx, t.ID, "coordinator", pubReq); upErr != nil {
+				return fail("the task publication policy could not be updated")
+			}
+			if refreshed, getErr := s.taskSvc.GetTaskDetail(ctx, t.ID); getErr == nil && refreshed != nil {
+				t = refreshed
+				if pubReq.Instructions != nil {
+					_ = s.taskSvc.SupersedeStaleQueuedLaunches(ctx, t.ID, task.LaunchInstructionsHash(t.Instructions))
+				}
 			}
 		}
 		// Revision feedback belongs to the launch/checkpoint, not approved criteria.
@@ -553,17 +660,27 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			instructions += "\n\n" + inboxReconciliationExecutionContract
 		}
 		dodChecklist := extractDoDFromDescription(d.Description)
-		taskTitle := d.Title
+		taskTitle := truncateRunes(strings.TrimSpace(d.Title), 200)
 		if plan := approvedPlan; plan != nil {
 			if phase, outcome, ok := approvedPhaseStart(plan.Plan); ok {
 				taskTitle = phaseTaskTitle(phase, outcome)
-				dodChecklist = []task.DoDItem{{Text: outcome}}
+				dodChecklist = []task.DoDItem{{Text: truncateRunes(strings.TrimSpace(outcome), 500)}}
 				instructions += fmt.Sprintf("\n\nActive Phase: %d\nApproved active outcome: %s\nExecute and verify ONLY this active phase. The complete approved plan above preserves context and limits; later phases are not this task's deliverables. The coordinator starts the next phase after this result is accepted.", phase, outcome)
 			}
 		}
-		if len([]rune(instructions)) > 20000 {
-			runes := []rune(instructions)
-			instructions = string(runes[:19997]) + "..."
+		maxInstructionsRunes := 20000
+		if p != nil {
+			if snapshotLen := len([]rune(project.SnapshotProjectGuidance("", p))); snapshotLen > 0 {
+				if budget := 24000 - snapshotLen - 64; budget < maxInstructionsRunes {
+					maxInstructionsRunes = budget
+				}
+				if maxInstructionsRunes < 1000 {
+					maxInstructionsRunes = 1000
+				}
+			}
+		}
+		if len([]rune(instructions)) > maxInstructionsRunes {
+			instructions = truncateRunes(instructions, maxInstructionsRunes)
 		}
 		// Lane inference must see the same final text the worker receives, not
 		// only the reconcile description; otherwise explicit artifact/read-only
@@ -584,12 +701,12 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		})
 		if e != nil {
 			log.Printf("inbox delegation failed to create task room=%s auth=%s: %v", q.RoomID, d.AuthorizationID, e)
-			return fail("the task could not be saved")
+			return fail("the task could not be saved: " + delegationFailureCause(e))
 		}
 		_, _ = s.syncRoomTitleOnTaskCreated(ctx, q.RoomID, taskTitle, q.OwnerID)
 		t, err = s.taskSvc.GetTaskDetail(ctx, created.ID)
 		if err != nil {
-			return fail("the saved task could not be loaded")
+			return fail("the saved task could not be loaded: " + delegationFailureCause(err))
 		}
 	}
 	if d.TaskID == "" {
@@ -601,7 +718,7 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		}
 	}
 	if d.Action == "save" {
-		return wrapResult("The work is saved and has not been started.\n\n[View work](/tasks/" + t.ID + ")")
+		return wrapResult("The work is saved and has not been started.\n\n[View work](" + taskWebPath(t.ProjectID, t.ID) + ")")
 	}
 	s.publishInbox(q.RoomID)
 	launchID := q.RequestID
@@ -641,8 +758,79 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 	if s.verifiedImplementationCorrectionAllowed(ctx, q, t, d.Revision) {
 		d.Revision += s.verifiedCorrectionExecutionContext(ctx, t)
 	}
-	return wrapResult(s.startAuthorizedLaunch(ctx, q, t, launchID, sourceRequestID, d.Revision))
+	launchResult := s.startAuthorizedLaunch(ctx, q, t, launchID, sourceRequestID, d.Revision)
+	if strings.Contains(launchResult, "No new execution was started.") || strings.Contains(launchResult, "No execution was started.") {
+		return deduplicateWorkLinks(launchResult)
+	}
+	return wrapResult(launchResult)
 
+}
+
+// inboxNeedsDelegationRepair reports whether a coordinator reply asserts that
+// execution already started while carrying no cuan-delegate action. The
+// strict schema path accepts action:null with such a claim, so the
+// no-claim-without-task invariant in applyInboxDelegation would otherwise be
+// the first place it surfaces — as a user-visible failure asking the owner to
+// resend an instruction they already gave. The lifecycle repairs this once
+// with full conversation context before that invariant runs; the invariant
+// remains the last-resort guard if the repair still produces no action. Only
+// a cuan-delegate fence exempts the reply: any other action fence beside the
+// claim still leaves no stored task behind it.
+func inboxNeedsDelegationRepair(output string) bool {
+	if strings.TrimSpace(output) == "" || strings.Contains(output, "```cuan-delegate") {
+		return false
+	}
+	return claimsTaskDelegatedWithoutAction(output)
+}
+
+// inboxExecutionApprovalTurn reports whether this request is an explicit owner
+// instruction to execute previously discussed work. It reads only the owner's
+// stored message, never the model's reply, so the no-claim-without-task
+// invariant does not depend on guessing reply wording.
+func (s *Server) inboxExecutionApprovalTurn(ctx context.Context, q db.InboxRequest) bool {
+	if s.projectStudioRepo == nil || q.MessageID == "" {
+		return false
+	}
+	message, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+	if err != nil || message == nil || message.RoomID != q.RoomID || message.AuthorType != "user" {
+		return false
+	}
+	if decodeInboxPlanDecision(message.Content) != nil {
+		// Button approvals carry a saved plan and have their own delegation path.
+		return false
+	}
+	text, _ := decodeAttachmentMessage(message.Content)
+	return isExecutionApprovalAffirmation(text)
+}
+
+// isExecutionApprovalAffirmation keeps pure acknowledgements ("oke", "siap",
+// "yes") as conversation while treating an unambiguous order to run work as an
+// execution approval.
+func isExecutionApprovalAffirmation(text string) bool {
+	clean := strings.ToLower(strings.TrimSpace(text))
+	clean = strings.Trim(clean, ".!?,:;")
+	switch clean {
+	case "oke", "ok", "siap", "yes", "go":
+		return false
+	}
+	return isApprovalAffirmation(clean)
+}
+
+// inboxContentCarriesAction reports whether the reply already carries a
+// non-delegation application action. A topic-title fence is metadata, not an
+// action, so it must not exempt a claim from the invariant.
+func inboxContentCarriesAction(content string) bool {
+	for _, marker := range []string{
+		"cuan-delegate", "cuan-approval", "cuan-memory", "cuan-search", "cuan-task",
+		"cuan-task-cancel", "cuan-task-reopen", "cuan-task-link", "cuan-prompt",
+		"cuan-secret", "cuan-customer-reply", "cuan-schedule", "cuan-project",
+		"cuan-skill", "cuan-team", "cuan-brain", "cuan-brand-memory",
+	} {
+		if strings.Contains(content, "```"+marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func delegationMessageID(key string) string {
@@ -654,10 +842,34 @@ func delegationMessageID(key string) string {
 // notifications; the dispatcher never restarts a terminal attempt.
 type inboxDeliveryDiagnosticKey struct{}
 
+// inboxLegacyAuditInterval bounds the historical-acceptance repair sweeps to one
+// pass per interval. They repair already-recorded task history and have
+// candidates that never converge, so running them on the 5s delivery tick
+// re-reads the same rows indefinitely and starves live delivery.
+const inboxLegacyAuditInterval = 60
+
+func (s *Server) inboxLegacyAuditDue(now int64) bool {
+	due := s.inboxLegacyAuditNext.Load()
+	if due > now {
+		return false
+	}
+	return s.inboxLegacyAuditNext.CompareAndSwap(due, now+inboxLegacyAuditInterval)
+}
+
 func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 	if !s.executesInbox() || s.taskSvc == nil || s.projectStudioRepo == nil {
 		return
 	}
+	// Single-flight guard: overlap between watchdog and kickInboxTaskUpdates
+	// multiplies expensive Git publication checks under load. The in-process
+	// mutex only covers one server; every live worker generation (including a
+	// stale one left running across deploys) otherwise runs its own copy of
+	// this scan. A database advisory lock bounds the whole cluster to one scan.
+	release, ok := s.acquireInboxDeliveryLease(ctx)
+	if !ok {
+		return
+	}
+	defer release()
 	started := time.Now()
 	stage, currentTask := "scope_audit", ""
 	candidates, examined := 0, 0
@@ -675,12 +887,19 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 	s.reconcileLegacyScopeAcceptances(ctx)
 	stage = "phase_handoffs"
 	s.recoverPhaseHandoffs(ctx)
-	stage = "operational_audit"
-	s.reconcileOperationalAcceptances(ctx)
-	stage = "visual_audit"
-	s.reconcileVisualAcceptances(ctx)
-	stage = "publication_audit"
-	s.reconcileLegacyPublicationAcceptances(ctx)
+	// These re-evaluate already-recorded task history under a corrected policy,
+	// not live work. Their candidates do not converge (e.g. 184 visual-audit
+	// rows, 50 re-fetched per pass via GetTaskDetail), so running them on the 5s
+	// delivery tick re-reads the same rows forever and starves live delivery.
+	// Bound them to the same cadence the scope audit already uses.
+	if s.inboxLegacyAuditDue(time.Now().Unix()) {
+		stage = "operational_audit"
+		s.reconcileOperationalAcceptances(ctx)
+		stage = "visual_audit"
+		s.reconcileVisualAcceptances(ctx)
+		stage = "publication_audit"
+		s.reconcileLegacyPublicationAcceptances(ctx)
+	}
 	stage = "customer_replies"
 	s.queueAcceptedCustomerReplies(ctx)
 	stage = "candidate_discovery"
@@ -697,6 +916,12 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 		}
 		if item.SourceRoomID == "" || !strings.HasPrefix(item.Instructions, "Cuan managed delegation v1.\n") {
 			continue
+		}
+		if item.Status == task.TaskStatusCancelled || item.Status == "canceled" {
+			launch, lErr := s.taskSvc.LatestLaunch(ctx, item.ID)
+			if lErr == nil && !s.cancelledLaunchNeedsOutcomeDelivery(ctx, launch) {
+				continue
+			}
 		}
 		examined++
 		detail, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
@@ -729,24 +954,13 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 						shouldReport = false
 					}
 				}
-				if launch.State == "stopped" {
-					errLower := strings.ToLower(launch.SafeError)
-					if errLower == "" ||
-						strings.Contains(errLower, "orphan launch") ||
-						strings.Contains(errLower, "reconciled") ||
-						strings.Contains(errLower, "terminal status") ||
-						strings.Contains(errLower, "release activation") ||
-						strings.Contains(errLower, "completed release") ||
-						strings.Contains(errLower, "recorded execution") ||
-						strings.Contains(errLower, "authorization is unavailable") ||
-						strings.Contains(errLower, "authorization") {
-						shouldReport = false
-					}
+				if launch.State == "stopped" && isSuppressedStoppedLaunchReason(launch.SafeError) {
+					shouldReport = false
 				}
 				if shouldReport {
-					text := "Pekerjaan telah dihentikan: " + launch.SafeError + "\n\n[View work](/tasks/" + item.ID + ")"
+					text := "Pekerjaan telah dihentikan: " + launch.SafeError + "\n\n[View work](" + taskWebPath(item.ProjectID, item.ID) + ")"
 					if launch.State == "cancelled" {
-						text = "Pekerjaan dalam antrean dibatalkan. Tidak ada proses yang dijalankan.\n\n[View work](/tasks/" + item.ID + ")"
+						text = "Pekerjaan dalam antrean dibatalkan. Tidak ada proses yang dijalankan.\n\n[View work](" + taskWebPath(item.ProjectID, item.ID) + ")"
 					}
 					s.publishTaskLaunchOutcome(ctx, *launch, launch.State, text)
 				}
@@ -759,7 +973,7 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 			id := delegationMessageID("recorded-completion:" + detail.ID + ":" + detail.UpdatedAt.UTC().Format(time.RFC3339Nano))
 			if existing, _ := s.projectStudioRepo.GetMessageByID(ctx, id); existing == nil {
 				now := time.Now().UTC()
-				message := &db.ProjectMessage{ID: id, RoomID: detail.SourceRoomID, AuthorType: "system", AuthorName: "Cuan", Content: "Pekerjaan ditandai selesai.\n\n" + detail.Summary + "\n\n[View work](/tasks/" + detail.ID + ")", CreatedAt: now, UpdatedAt: now}
+				message := &db.ProjectMessage{ID: id, RoomID: detail.SourceRoomID, AuthorType: "system", AuthorName: "Cuan", Content: "Pekerjaan ditandai selesai.\n\n" + detail.Summary + "\n\n[View work](" + taskWebPath(detail.ProjectID, detail.ID) + ")", CreatedAt: now, UpdatedAt: now}
 				if s.projectStudioRepo.CreateMessage(ctx, message) == nil {
 					s.publishInbox(detail.SourceRoomID)
 				}
@@ -775,6 +989,22 @@ func (s *Server) deliverInboxTaskUpdates(ctx context.Context) {
 
 	}
 	stage, currentTask = "completed", ""
+}
+
+// cancelledLaunchNeedsOutcomeDelivery reports whether a cancelled task still needs
+// GetTaskDetail because its latest stopped/cancelled launch has an unposted outcome.
+func (s *Server) cancelledLaunchNeedsOutcomeDelivery(ctx context.Context, launch *task.TaskLaunch) bool {
+	if launch == nil || (launch.State != "stopped" && launch.State != "cancelled") {
+		return false
+	}
+	if launch.State == "stopped" && isSuppressedStoppedLaunchReason(launch.SafeError) {
+		return false
+	}
+	msgID := delegationMessageID("launch-outcome:" + launch.ID + ":" + launch.State)
+	if existing, err := s.projectStudioRepo.GetMessageByID(ctx, msgID); err == nil && existing != nil {
+		return false
+	}
+	return true
 }
 
 // Bind replayed initial delegation to its first stored scope and action. This
@@ -798,13 +1028,83 @@ func isDoDSectionHeader(text string) bool {
 	return dodSectionHeaderRegex.MatchString(t)
 }
 
+func normalizeDelegationText(s string) string {
+	return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+}
+
+func (s *Server) matchesApprovedPlan(ctx context.Context, d *inboxDelegation, expected inboxApprovalPlan) bool {
+	if d == nil {
+		return false
+	}
+	if normalizeDelegationText(d.Description) != normalizeDelegationText(expected.Description) {
+		return false
+	}
+	normTitle := normalizeDelegationText(d.Title)
+	titleMatches := normTitle == normalizeDelegationText(expected.Title)
+	if !titleMatches {
+		if phase, outcome, ok := approvedPhaseStart(expected); ok && normTitle == normalizeDelegationText(phaseTaskTitle(phase, outcome)) {
+			titleMatches = true
+		}
+	}
+	if !titleMatches {
+		return false
+	}
+	if !s.matchesApprovedPlanProject(ctx, d, expected) {
+		return false
+	}
+	d.Title = expected.Title
+	d.Description = expected.Description
+	d.ProjectID = expected.ProjectID
+	d.ProjectName = expected.ProjectName
+	return true
+}
+
+func (s *Server) matchesApprovedPlanProject(ctx context.Context, d *inboxDelegation, expected inboxApprovalPlan) bool {
+	gotID := strings.TrimSpace(d.ProjectID)
+	gotName := strings.TrimSpace(d.ProjectName)
+	expID := strings.TrimSpace(expected.ProjectID)
+	expName := strings.TrimSpace(expected.ProjectName)
+	if expID != "" {
+		if gotID == expID {
+			if gotName == "" || expName == "" || strings.EqualFold(gotName, expName) {
+				return true
+			}
+			if s.projectSvc != nil {
+				if p, err := s.projectSvc.Get(ctx, expID); err == nil && p != nil && (strings.EqualFold(gotName, p.Name) || strings.EqualFold(gotName, p.RepoName)) {
+					return true
+				}
+			}
+			return false
+		}
+		if gotID == "" && gotName != "" && s.projectSvc != nil {
+			if p, err := s.projectSvc.Get(ctx, expID); err == nil && p != nil && (strings.EqualFold(gotName, p.Name) || strings.EqualFold(gotName, p.RepoName)) {
+				return true
+			}
+		}
+		return false
+	}
+	if gotID == "" {
+		return strings.EqualFold(gotName, expName)
+	}
+	if expName != "" && s.projectSvc != nil {
+		if p, err := s.projectSvc.Get(ctx, gotID); err == nil && p != nil && (strings.EqualFold(expName, p.Name) || strings.EqualFold(expName, p.RepoName)) {
+			return true
+		}
+	}
+	return false
+}
+
 func extractDoDFromDescription(description string) []task.DoDItem {
 	var items []task.DoDItem
 	for _, criterion := range dodeval.ParseRequirements(description) {
 		if isDoDSectionHeader(criterion.Text) {
 			continue
 		}
-		items = append(items, task.DoDItem{Text: criterion.Text, Completed: false})
+		text := truncateRunes(strings.TrimSpace(criterion.Text), 500)
+		if text == "" {
+			continue
+		}
+		items = append(items, task.DoDItem{Text: text, Completed: false})
 		if len(items) == 25 {
 			break
 		}
@@ -848,6 +1148,12 @@ func formatConversationHistoryContext(messages []db.ProjectMessage, authMsgID st
 	}
 	var collected []turnItem
 	usedRunes := 0
+	// Identical long system/coordinator lines are the same information repeated
+	// (review-ladder inputs embed the full scope per step). Keeping every copy
+	// burns the 6000-rune budget on duplicates and crowds out unique turns, so
+	// only the newest copy of an exact long line is kept. Short repeats are
+	// genuine conversational turns and are never deduped.
+	seenLongLines := make(map[string]bool)
 
 	for i := endIdx; i >= startIdx; i-- {
 		m := messages[i]
@@ -875,6 +1181,13 @@ func formatConversationHistoryContext(messages []db.ProjectMessage, authMsgID st
 			continue
 		}
 		truncated := truncateRunes(text, maxAllowed)
+		if (m.AuthorType == "system" || m.AuthorType == "agent") && len([]rune(truncated)) >= 200 {
+			key := author + "\x00" + truncated
+			if seenLongLines[key] {
+				continue
+			}
+			seenLongLines[key] = true
+		}
 		line := fmt.Sprintf("- **%s**: %s\n", author, truncated)
 		lineRunes := len([]rune(line))
 
@@ -896,4 +1209,3 @@ func formatConversationHistoryContext(messages []db.ProjectMessage, authMsgID st
 	}
 	return sb.String()
 }
-

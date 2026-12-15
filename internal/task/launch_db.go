@@ -6,18 +6,22 @@ import (
 	"time"
 )
 
-const launchColumns = `id,task_id,request_id,owner_id,room_id::text,source_request_id,agent_id,revision,instructions_hash,state,available_at,expires_at,lease_token,lease_until,checks,safe_error,created_at,updated_at,project_id`
+const launchColumns = `id,task_id,request_id,owner_id,room_id::text,source_request_id,agent_id,revision,instructions_hash,state,available_at,expires_at,lease_token,lease_until,checks,safe_error,created_at,updated_at,project_id,publication_authority`
 
 type launchScanner interface{ Scan(...any) error }
 
 func scanLaunch(row launchScanner) (*TaskLaunch, error) {
 	var j TaskLaunch
-	e := row.Scan(&j.ID, &j.TaskID, &j.RequestID, &j.OwnerID, &j.RoomID, &j.SourceRequestID, &j.AgentID, &j.Revision, &j.InstructionsHash, &j.State, &j.AvailableAt, &j.ExpiresAt, &j.LeaseToken, &j.LeaseUntil, &j.Checks, &j.SafeError, &j.CreatedAt, &j.UpdatedAt, &j.ProjectID)
+	var authority sql.NullString
+	e := row.Scan(&j.ID, &j.TaskID, &j.RequestID, &j.OwnerID, &j.RoomID, &j.SourceRequestID, &j.AgentID, &j.Revision, &j.InstructionsHash, &j.State, &j.AvailableAt, &j.ExpiresAt, &j.LeaseToken, &j.LeaseUntil, &j.Checks, &j.SafeError, &j.CreatedAt, &j.UpdatedAt, &j.ProjectID, &authority)
 	if e == sql.ErrNoRows {
 		return nil, nil
 	}
 	if e != nil {
 		return nil, e
+	}
+	if authority.Valid {
+		j.PublicationAuthority = &authority.String
 	}
 	return &j, nil
 }
@@ -26,7 +30,7 @@ func (s *DBStore) SaveLaunch(ctx context.Context, j TaskLaunch) (*TaskLaunch, er
 	if e != nil {
 		return nil, e
 	}
-	_, e = s.db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,revision,instructions_hash,available_at,expires_at,created_at,updated_at,project_id) VALUES($1,$2,$3,$13,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$14) ON CONFLICT(id) DO NOTHING`, j.ID, j.TaskID, j.RequestID, j.OwnerID, j.RoomID, j.SourceRequestID, j.AgentID, j.Revision, j.InstructionsHash, j.AvailableAt, j.ExpiresAt, j.CreatedAt, attemptRequestID(j.TaskID, j.RequestID), j.ProjectID)
+	_, e = s.db.ExecContext(ctx, `INSERT INTO task_launches(id,task_id,request_id,attempt_id,owner_id,room_id,source_request_id,agent_id,revision,instructions_hash,available_at,expires_at,created_at,updated_at,project_id,publication_authority) VALUES($1,$2,$3,$13,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12,$14,$15) ON CONFLICT(id) DO NOTHING`, j.ID, j.TaskID, j.RequestID, j.OwnerID, j.RoomID, j.SourceRequestID, j.AgentID, j.Revision, j.InstructionsHash, j.AvailableAt, j.ExpiresAt, j.CreatedAt, attemptRequestID(j.TaskID, j.RequestID), j.ProjectID, j.PublicationAuthority)
 	if e != nil {
 		return nil, e
 	}
@@ -76,6 +80,14 @@ func (s *DBStore) ClaimLaunch(ctx context.Context, now time.Time, token string, 
 	}
 	// Reconcile orphan launches whose task is already completed or inactive (unless explicitly wanted for drain).
 	if _, e := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped',safe_error='Task is in terminal status.',lease_token='',lease_until=NULL,updated_at=$1 WHERE state IN ('queued','claimed','started') AND ($2 = '' OR id != $2) AND task_id IN (SELECT id FROM tasks WHERE status IN ('done','cancelled','failed'))`, now, id); e != nil {
+		return nil, e
+	}
+	// Reconcile launches stranded on blocked tasks. ClaimLaunch excludes
+	// blocked tasks from candidacy, so a queued/claimed launch there can
+	// never start; left alone it also vetoes recovery review forever. The
+	// one-minute grace protects the creation window in which launch
+	// creators save the launch before flipping the task to queued.
+	if _, e := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped',safe_error='Launch stranded on a blocked task; recovery review supersedes it.',lease_token='',lease_until=NULL,updated_at=$1 WHERE state IN ('queued','claimed') AND ($2 = '' OR id != $2) AND created_at < $1::timestamptz - INTERVAL '1 minute' AND task_id IN (SELECT id FROM tasks WHERE status='blocked') AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.id = task_launches.attempt_id AND a.task_id = task_launches.task_id AND a.status IN ('queued','running'))`, now, id); e != nil {
 		return nil, e
 	}
 	// Reconcile zombie started launches without any active running attempt.
@@ -164,7 +176,7 @@ func (s *DBStore) ClaimLaunch(ctx context.Context, now time.Time, token string, 
 		FOR UPDATE SKIP LOCKED LIMIT 1
 	) UPDATE task_launches SET state='claimed',lease_token=$2,lease_until=$1::timestamptz+INTERVAL '1 minute',checks=checks+1,updated_at=$1 WHERE id=(SELECT id FROM candidate) RETURNING `+launchColumns, now, token, id))
 }
-func (s *DBStore) ReconcileOrphanLaunches(ctx context.Context, now time.Time) error {
+func (s *DBStore) ReconcileOrphanLaunches(ctx context.Context, now time.Time, terminalActive ...func(string) bool) error {
 	// A launch response can be lost/deferred after reserving its exact attempt.
 	// Once that attempt is terminal, keeping the launch queued suppresses result
 	// review and authorized recovery forever. Close only that original intent;
@@ -238,15 +250,89 @@ func (s *DBStore) ReconcileOrphanLaunches(ctx context.Context, now time.Time) er
 	`, now, zombieCutoff); err != nil {
 		return err
 	}
-	// 3. Auto-cancel abandoned interactive terminal tasks queued or blocked for > 5 minutes
+	// 3. Auto-cancel abandoned interactive terminal tasks.
+	//
+	// An interactive terminal task is abandoned once its session is gone: the
+	// user closed the tab, the PTY died, or the process was interrupted. Rules 2b
+	// and this one each excluded it for good reasons — 2b must not "heal" a
+	// terminal task into review/blocked because its completion is the session
+	// ending, not a report — but together they left a hole: a terminal task that
+	// had reached 'doing' and then lost its execution was never reaped. Four such
+	// rows sat in 'doing' for 8 to 187 hours with no running attempt and no active
+	// launch, and because they also hold the code lane check's attention they
+	// distort queue accounting.
+	//
+	// The guard is decisive: a terminal task is reaped only when nothing can
+	// still be running it. A task whose attempt is genuinely alive keeps its
+	// status; a blank 'updated_at' can never satisfy the cutoff.
+	//
+	// The cutoff is last activity, not creation. `LEAST(updated_at, created_at)`
+	// always evaluates to created_at, so any terminal task older than five
+	// minutes was treated as abandoned regardless of fresh activity: a terminal
+	// whose agent attempt merely ended (quota, interruption, restart) was
+	// cancelled seconds later while its PTY was still alive, and the UI then
+	// reported "terminal session stopped" for a session the owner could keep
+	// using. Only a socket-less candidate is actually abandoned, which the
+	// caller decides through terminalActive because liveness lives outside SQL.
 	staleCutoff := now.Add(-5 * time.Minute)
-	if _, err := s.db.ExecContext(ctx, `UPDATE tasks SET status = 'cancelled', updated_at = $1 WHERE status IN ('queued', 'blocked', 'backlog') AND title LIKE 'Terminal · %' AND (created_at < $2 OR updated_at < $2)`, now, staleCutoff); err != nil {
-		return err
+	candidates, e := s.abandonedTerminalTaskIDs(ctx, now, staleCutoff)
+	if e != nil {
+		return e
+	}
+	if len(candidates) > 0 {
+		activeCheck := func(string) bool { return false }
+		if len(terminalActive) > 0 && terminalActive[0] != nil {
+			activeCheck = terminalActive[0]
+		}
+		abandoned := make([]string, 0, len(candidates))
+		for _, id := range candidates {
+			if !activeCheck(id) {
+				abandoned = append(abandoned, id)
+			}
+		}
+		if len(abandoned) > 0 {
+			if _, e := s.db.ExecContext(ctx, `UPDATE tasks SET status='cancelled', updated_at=$1 WHERE id = ANY($2::text[]) AND status NOT IN ('done','cancelled','canceled')`, now, abandoned); e != nil {
+				return e
+			}
+		}
 	}
 	// 4. Mark launches for cancelled tasks as stopped
 	_, err := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped',safe_error='Task was cancelled.',lease_token='',lease_until=NULL,updated_at=$1 WHERE state IN ('queued','claimed','started') AND task_id IN (SELECT id FROM tasks WHERE status = 'cancelled')`, now)
 	return err
 }
+
+// abandonedTerminalTaskIDs returns interactive terminal tasks that no live
+// attempt or active launch is driving and whose last activity predates the
+// cutoff. Callers filter the result against PTY liveness; this query only knows
+// the database.
+func (s *DBStore) abandonedTerminalTaskIDs(ctx context.Context, now, cutoff time.Time) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id
+		FROM tasks t
+		WHERE t.title LIKE 'Terminal · %'
+		  AND (
+			t.status IN ('queued', 'blocked', 'backlog')
+			OR (
+				t.status IN ('doing', 'working')
+				AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.task_id = t.id AND a.status IN ('queued', 'running'))
+				AND NOT EXISTS (SELECT 1 FROM task_launches l WHERE l.task_id = t.id AND l.state IN ('queued', 'claimed', 'started') AND (l.lease_until IS NULL OR l.lease_until > $1))
+			)
+		  )
+		  AND COALESCE(t.updated_at, t.created_at) < $2`, now, cutoff)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (s *DBStore) ReconcileStartupLaunches(ctx context.Context, now time.Time) error {
 	// A recorded detached execution survives API restart. Its admission receipt
 	// must not be requeued or reported as a failed execution.
@@ -265,6 +351,20 @@ func (s *DBStore) FinishTaskLaunches(ctx context.Context, taskID string, finalSt
 		finalState = "stopped"
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE task_launches SET state=$2, lease_token='', lease_until=NULL, updated_at=NOW() WHERE task_id=$1 AND state IN ('queued', 'claimed', 'started')`, taskID, finalState)
+	return err
+}
+func (s *DBStore) StopActiveLaunches(ctx context.Context, taskID string, finalState string) error {
+	if !validLaunchFinish(finalState) && finalState != "cancelled" {
+		finalState = "stopped"
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE task_launches SET state=$2, lease_token='', lease_until=NULL, updated_at=NOW() WHERE task_id=$1 AND state IN ('claimed', 'started')`, taskID, finalState)
+	return err
+}
+func (s *DBStore) SupersedeStaleQueuedLaunches(ctx context.Context, taskID string, currentHash string) error {
+	if currentHash == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE task_launches SET state='stopped', safe_error='The saved task scope has changed; superseded by updated instructions.', lease_token='', lease_until=NULL, updated_at=NOW() WHERE task_id=$1 AND state='queued' AND instructions_hash <> $2`, taskID, currentHash)
 	return err
 }
 func (s *DBStore) FinishLaunch(ctx context.Context, id, token, state string, next time.Time, safeError string) error {

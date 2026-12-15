@@ -1049,6 +1049,10 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		provider = "antigravity"
 	}
 
+	if provider == agent.ProviderOpenAI {
+		provider = agent.HarnessCodex
+	}
+
 	ownerID := "default"
 	var profile *agent.ProviderAccount
 	isCommandCode := provider == "commandcode"
@@ -1084,6 +1088,18 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		role = "Development Team (Worker)"
 	}
 
+	if provider == agent.HarnessCodex {
+		if strings.TrimSpace(req.SessionToken) == "" {
+			respondJSONError(w, http.StatusBadRequest, "Enter an API key to connect Codex.")
+			return
+		}
+		probe := agent.ProbeCodexConnection(r.Context(), strings.TrimSpace(req.SessionToken), strings.TrimSpace(req.BaseURL), modelID)
+		if !probe.Available {
+			respondJSONError(w, http.StatusBadGateway, probe.Message)
+			return
+		}
+	}
+
 	// OAuth credentials remain in the CLI-owned credential store; do not invent a token.
 	var encryptedToken string
 	if isCLIHarness && (req.AuthType == "byok" || req.SessionToken != "") {
@@ -1111,7 +1127,7 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		if req.ModelID != "" && req.ModelID != "default" {
 			modelHint = req.ModelID
 		}
-		if byokAccount, accErr := agent.EnsureBYOKProviderAccount(ownerID, provider, name, modelHint); accErr == nil && byokAccount != nil {
+		if byokAccount, accErr := agent.EnsureBYOKProviderAccountWithCredential(ownerID, provider, name, modelHint, strings.TrimSpace(req.BaseURL), apiKey); accErr == nil && byokAccount != nil {
 			byokAccount.EncryptedAPIKey = encryptedToken
 			byokAccount.BaseURL = strings.TrimSpace(req.BaseURL)
 			if modelHint != "" {
@@ -1131,19 +1147,33 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 		}
+		if provider == agent.HarnessCodex && profile == nil {
+			respondJSONError(w, http.StatusInternalServerError, "Could not save the verified Codex account. Try again.")
+			return
+		}
 	} else if isCLIHarness && (req.AuthType == "subscription" || req.SessionToken == "") {
-		// Subscription connect: no token to encrypt; CLI handles auth. CommandCode
-		// signs in through its own CLI into a private HOME, so bind that sign-in to
-		// a real brain account: without one the agent existed but never joined the
-		// pool, so nothing could be run on it from chat, tasks or terminals.
+		// Subscription connect: no token to encrypt; the CLI signs in through its
+		// own login into the brain's private HOME. Every subscription brain still
+		// gets a real account bound 1:1 (CommandCode reuses the owner's existing
+		// brain; CLI harnesses materialize a fresh acct_ account), so the agent
+		// joins the pool and chat, tasks and terminals can lease it. Without the
+		// binding the agent existed but never joined the pool.
+		modelHint := ""
+		if req.ModelID != "" && req.ModelID != "default" {
+			modelHint = req.ModelID
+		}
+		var subAccount *agent.ProviderAccount
+		var subErr error
 		if isCommandCode {
-			modelHint := ""
-			if req.ModelID != "" && req.ModelID != "default" {
-				modelHint = req.ModelID
+			subAccount, subErr = agent.EnsureCommandCodeAccount(ownerID, name, modelHint)
+		} else {
+			subAccount, subErr = agent.EnsureCLIHarnessSubscriptionAccount(ownerID, provider, name, modelHint)
+		}
+		if subErr == nil && subAccount != nil {
+			if subAccount.ModelID == "" && modelHint != "" {
+				subAccount.ModelID = modelHint
 			}
-			if ccAccount, accErr := agent.EnsureCommandCodeAccount(ownerID, name, modelHint); accErr == nil && ccAccount != nil {
-				profile = ccAccount
-			}
+			profile = subAccount
 		}
 	} else if req.SessionToken != "" && provider != "agy" && provider != "antigravity" {
 		var err error
@@ -1151,6 +1181,59 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			respondJSONError(w, http.StatusInternalServerError, "Failed to protect credential")
 			return
+		}
+	}
+
+	// A brain whose account had to be distinguished from another brain of the
+	// same provider (a second gateway added under the provider's default name,
+	// or a second subscription brain) must not reuse the existing persona
+	// either. The Add form defaults the handle to the provider's own name, and
+	// reusing agent_opencode overwrote that agent's connection with the new
+	// gateway's credential — the first brain disappeared from both the account
+	// list and its agent while looking like a successful "update". A
+	// distinguished brain gets a persona derived from its account id suffix; an
+	// exact retry re-derives the same persona and is reconciled by the
+	// existing-agent path below.
+	if profile != nil && strings.Contains(profile.ID, "_") {
+		clean := strings.ReplaceAll(strings.TrimPrefix(handle, "@"), "-", "_")
+		generic := clean == provider || clean == strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), " ", "_")
+		agentTaken := false
+		// Existence must be the exact row: GetAgentByID resolves unknown ids
+		// onto @cuan (runtime aliasing), so it reports every persona as taken
+		// and connect could never mint a new brain against the SQL store.
+		if s.agentRepo.HasAgentRow(r.Context(), "agent_"+clean) && profile.AgentID != "agent_"+clean {
+			agentTaken = true
+		}
+		// Only a distinguished brain needs a derived persona: one whose account
+		// id carries a discriminator (byok_<provider>_<slug>, or any acct_
+		// subscription account, which is always its own brain), or one whose
+		// generic handle is already taken by another brain's persona. The
+		// first, undifferentiated BYOK brain (byok_<provider>, no slug, handle
+		// free) keeps the plain persona agent_<provider> — deriving one from
+		// the absence of a slug turned it into agent_<provider>_subscription
+		// on its very first connect. Generic-ness alone is not a reason to
+		// rename: the Add form defaults every brain to the provider's name.
+		suffix := accountPersonaSuffix(profile.ID)
+		distinguished := suffix != "" || strings.HasPrefix(profile.ID, "acct_")
+		if (generic && distinguished) || agentTaken {
+			if suffix == "" && strings.HasPrefix(profile.ID, "acct_") {
+				suffix = strings.TrimPrefix(profile.ID, "acct_")
+				if len(suffix) > 8 {
+					suffix = suffix[:8]
+				}
+			}
+			base := clean
+			if suffix != "" {
+				if base == suffix {
+					base = provider + "_" + suffix
+				}
+				if !strings.HasSuffix(base, "_"+suffix) {
+					base = base + "_" + suffix
+				}
+			} else if base == provider {
+				base = provider + "_subscription"
+			}
+			handle = "@" + base
 		}
 	}
 
@@ -1181,7 +1264,7 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 			case "claude":
 				modelID = "claude-sonnet-5-5"
 			case "codex":
-				modelID = "gpt-6.1-sol"
+				modelID = "default"
 			case "grok", "xai":
 				modelID = "grok-4.7"
 			case "opencode":
@@ -1209,12 +1292,8 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		} else {
 			planHint = "Claude Code subscription"
 		}
-	} else if provider == "codex" {
-		if encryptedToken != "" {
-			planHint = "Codex custom provider (BYOK)"
-		} else {
-			planHint = "Codex subscription"
-		}
+	} else if provider == agent.HarnessCodex {
+		planHint = "Codex custom provider (BYOK)"
 	} else if provider == "grok" || provider == "xai" {
 		if encryptedToken != "" {
 			planHint = "Grok custom provider (BYOK)"
@@ -1229,7 +1308,10 @@ func (s *Server) handleConnectCLIAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if existing, err := s.agentRepo.GetAgentByID(r.Context(), agentID); err == nil {
+	// Exact-row lookup, not GetAgentByID: the alias-resolving read falls back
+	// to @cuan for unknown ids, which made every brand-new persona look
+	// already taken ("Agent name is already in use") against the SQL store.
+	if existing, err := s.agentRepo.GetAgentByRowID(r.Context(), agentID); err == nil {
 		// A client may retry after the successful response was lost. Reconcile
 		// only the same dedicated binding, never another agent or account.
 		if profile != nil && profile.AgentID == agentID && profile.ConnectionID == existing.ConnectionID {
@@ -1492,7 +1574,43 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 		status["runtime_prerequisites"] = onboardingRuntimePrerequisites()
 		respondJSON(w, http.StatusOK, status)
 		return
-	case "claude", "codex", "grok", "xai", agent.HarnessOpenCode:
+	case agent.HarnessCodex:
+		ownerID := s.accountOwner(w, r)
+		if ownerID == "" {
+			return
+		}
+		accounts, err := agent.ListProviderAccounts(ownerID)
+		if err != nil {
+			respondJSONError(w, http.StatusServiceUnavailable, "Could not load Codex connections.")
+			return
+		}
+		installed := agent.DefaultBinaryManager().DetectHarness(agent.HarnessCodex).Installed
+		configured, ready := false, false
+		for _, account := range accounts {
+			if account.Provider != agent.HarnessCodex && account.Provider != agent.ProviderOpenAI {
+				continue
+			}
+			key, _, err := account.CodexAPIConnection()
+			if (err == nil && key != "") || (account.IsCodexSubscription() && account.CredentialsPresent) {
+				configured = true
+				ready = ready || account.State == "verified"
+			}
+		}
+		message := "Enter an API key to connect Codex."
+		if !installed {
+			message = "Codex CLI is unavailable on this server."
+		} else if ready {
+			message = "Codex is connected."
+		} else if configured {
+			message = "Check the saved Codex connection in AI Brain settings."
+		}
+		respondJSON(w, http.StatusOK, map[string]any{
+			"status": "success", "harness": agent.HarnessCodex, "message": message,
+			"cli_available": installed, "credentials_present": configured,
+			"authenticated": installed && ready, "verified": installed && ready,
+		})
+		return
+	case "claude", "grok", "xai", agent.HarnessOpenCode:
 		norm := harness
 		if norm == "xai" {
 			norm = "grok"
@@ -1504,8 +1622,6 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 		byokType := norm
 		if norm == "claude" {
 			byokType = "anthropic"
-		} else if norm == "codex" {
-			byokType = "openai"
 		}
 		key, _ := s.AIProviderStore().GetDecryptedAPIKey(byokType)
 		hasCustomAPI := key != ""
@@ -1513,8 +1629,6 @@ func (s *Server) handleGetHarnessAuthStatus(w http.ResponseWriter, r *http.Reque
 		authenticated := cliAvailable || hasCustomAPI
 		displayName := norm
 		switch norm {
-		case "codex":
-			displayName = "Codex"
 		case "grok":
 			displayName = "Grok"
 		case "claude":
@@ -1623,7 +1737,7 @@ func (s *Server) handleInitHarnessAuth(w http.ResponseWriter, r *http.Request) {
 			"status":        "success",
 			"harness":       "agy",
 			"session_id":    session.ID,
-			"expires_at":    session.CreatedAt.Add(5 * time.Minute),
+			"expires_at":    session.CreatedAt.Add(agent.AntigravityAuthSessionLifetime),
 			"auth_url":      session.AuthURL,
 			"authenticated": false,
 			"message":       "Buka link Google OAuth dan tempel kode otorisasi dari browser",
@@ -1667,15 +1781,7 @@ func (s *Server) handleInitHarnessAuth(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case "codex":
-		respondJSON(w, http.StatusOK, map[string]interface{}{
-			"status":        "success",
-			"harness":       "codex",
-			"session_id":    "codex_auth_" + db.GenerateUUID(),
-			"expires_at":    time.Now().Add(15 * time.Minute),
-			"auth_url":      "https://platform.openai.com/api-keys",
-			"authenticated": false,
-			"message":       "Hubungkan Codex CLI atau masukkan kunci API",
-		})
+		respondJSONError(w, http.StatusBadRequest, "Enter an API key to connect Codex.")
 		return
 	case "grok", "xai":
 		respondJSON(w, http.StatusOK, map[string]interface{}{
@@ -1846,7 +1952,7 @@ func (s *Server) handleSubmitHarnessAuthCode(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if strings.HasPrefix(req.SessionID, "claude_auth_") || strings.HasPrefix(req.SessionID, "codex_auth_") || strings.HasPrefix(req.SessionID, "grok_auth_") {
+	if strings.HasPrefix(req.SessionID, "claude_auth_") || strings.HasPrefix(req.SessionID, "grok_auth_") {
 		respondJSON(w, http.StatusOK, map[string]any{
 			"status":        "success",
 			"authenticated": true,

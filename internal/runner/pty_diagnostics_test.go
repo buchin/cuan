@@ -3,8 +3,19 @@ package runner
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
+
+// frozenClock keeps a replayed transcript inside one redraw group. These
+// content tests assert which sentence survives deduplication, not how fast the
+// host processes 333 KB: a slow machine used to outlive the live-stream hold
+// and emit the same sentence twice.
+func frozenClock(c *ptyDiagnosticCollector) *ptyDiagnosticCollector {
+	fixed := time.Unix(0, 0)
+	c.now = func() time.Time { return fixed }
+	return c
+}
 
 func TestPTYDiagnosticsReassemblesArbitraryFrames(t *testing.T) {
 	input := "\x1b[31mfatal: workspace unavailable\x1b[0m\r\nEvidence: café verified\n"
@@ -20,8 +31,16 @@ func TestPTYDiagnosticsReassemblesArbitraryFrames(t *testing.T) {
 			lines = append(lines, out...)
 		}
 		lines = append(lines, c.Flush()...)
-		if len(lines) != 2 || lines[0] != "\x1b[31mfatal: workspace unavailable\x1b[0m" || lines[1] != "Evidence: café verified" {
+		// Persisted lines are cleaned text. Keeping the colour codes here made the
+		// collector's own cleaning dead code: real captures leaked 11 and 35 lines
+		// still carrying OSC titles and CSI frames into the task log.
+		if len(lines) != 2 || lines[0] != "fatal: workspace unavailable" || lines[1] != "Evidence: café verified" {
 			t.Fatalf("width %d fragmented diagnostic: %q", width, lines)
+		}
+		for _, line := range lines {
+			if strings.ContainsRune(line, 0x1b) {
+				t.Fatalf("width %d persisted escape bytes: %q", width, line)
+			}
 		}
 	}
 }
@@ -39,6 +58,64 @@ func TestPTYDiagnosticsBoundsSpinnerNoiseWithoutDroppingErrors(t *testing.T) {
 		t.Fatalf("spinner evicted factual evidence: %q", lines)
 	}
 }
+
+// The harness renders the submitted prompt and its own startup notices
+// into the transcript before the model answers. Neither is work output:
+// crediting them made every hung CommandCode route look productive, so
+// stall benching never fired and the same dead route relaunched forever
+// (production 2026-12-12).
+func TestPTYDiagnosticsPromptEchoAndChromeAreNotProgress(t *testing.T) {
+	prompt := "Selesaikan tugas Menu Media dan tangkap screenshot verifikasi UI di desktop dan mobile sebelum selesai."
+	c := &ptyDiagnosticCollector{promptEcho: normalizeEchoText(prompt)}
+	c.Feed([]byte("Selesaikan tugas Menu Media dan tangkap\r\n"))
+	if c.Progressed() {
+		t.Fatal("prompt echo fragment credited as work output")
+	}
+	c.Feed([]byte("screenshot verifikasi UI di desktop dan mobile\r\n"))
+	if c.Progressed() {
+		t.Fatal("prompt echo credited as work output")
+	}
+	c.Feed([]byte("◼ [update-notice] update available: v1.96.1 (installing in the background)\n"))
+	c.Feed([]byte("Claude Opus 4.7 available in Provider and above plans or extra on demand usage\n"))
+	c.Feed([]byte("⚠ taste learning failed: POST /alpha/generate → 403 error: MODEL_NOT_IN_PLAN\n"))
+	if c.Progressed() {
+		t.Fatal("startup chrome credited as work output")
+	}
+	c.Feed([]byte("Membuat komponen MediaMenu di web/src/components\n"))
+	if !c.Progressed() {
+		t.Fatal("real work output not credited")
+	}
+}
+
+func TestPTYDiagnosticsFiltersAGYFooterChrome(t *testing.T) {
+	var c ptyDiagnosticCollector
+	var lines []string
+	chrome := []string{
+		"Accept-edits mode: file edits auto-approved (shift+tab to cycle)\r\n",
+		"└ Tip: Use /settings to configure your environment.\r\n",
+		"esc to cancel       accept-edits · Gemini 4 Hydrogen · high · 1 task(s) · /tasks\r\n",
+		"esc to cancelaccept-edits · Gemini 4 Hydrogen · high\r\n",
+		"Start your message with ! to run a shell command.\r\n",
+		"└ Tip: Press Shift+Tab to cycle modes.\r\n",
+	}
+	for _, frame := range chrome {
+		out, _ := c.Feed([]byte(frame))
+		lines = append(lines, out...)
+	}
+	if c.Progressed() {
+		t.Fatal("AGY footer chrome credited as work progress")
+	}
+	out, _ := c.Feed([]byte("Tip: keep real agent note without tree prefix\n"))
+	lines = append(lines, out...)
+	lines = append(lines, c.Flush()...)
+	if !c.Progressed() {
+		t.Fatal("real work note should still credit progress")
+	}
+	if len(lines) != 1 || lines[0] != "Tip: keep real agent note without tree prefix" {
+		t.Fatalf("unexpected diagnostic lines: %q", lines)
+	}
+}
+
 func TestPTYDiagnosticsDetectsQuotaSplitAcrossFrames(t *testing.T) {
 	for _, signal := range []string{
 		"Individual quota reached",
@@ -50,11 +127,13 @@ func TestPTYDiagnosticsDetectsQuotaSplitAcrossFrames(t *testing.T) {
 		"capacity available for model",
 		"high traffic right now",
 		"UNAVAILABLE (code 503)",
+		"reached your 5-hour usage limit",
+		"reached your weekly usage limit",
 	} {
 		for split := 1; split < len(signal); split++ {
 			var c ptyDiagnosticCollector
 			if _, hit := c.Feed([]byte(signal[:split])); hit != "" {
-				t.Fatal("detected incomplete quota signal")
+				t.Fatalf("detected incomplete quota signal %q at split %d", signal, split)
 			}
 			if _, hit := c.Feed([]byte(signal[split:])); !strings.Contains(hit, signal) {
 				t.Fatalf("missed quota split %d for %q", split, signal)
@@ -141,7 +220,7 @@ func TestPTYDiagnosticsShortRedrawsAcrossTransportFramesPreserveEvidence(t *test
 	}
 	input += "⣯ Running command npm test\nERROR: test failed\nERROR: test failed\n"
 	for _, width := range []int{1, 7, 64, len(input)} {
-		var c ptyDiagnosticCollector
+		c := frozenClock(&ptyDiagnosticCollector{})
 		var lines []string
 		for at := 0; at < len(input); at += width {
 			end := min(at+width, len(input))
@@ -158,14 +237,16 @@ func TestPTYDiagnosticsShortRedrawsAcrossTransportFramesPreserveEvidence(t *test
 func TestPTYDiagnosticsRetainsCompleteAnimatedProgressAndRealOutput(t *testing.T) {
 	full := "Analyzing workspace setup reveals repeated dependency installation"
 	input := ""
-	for cycle := 0; cycle < 100; cycle++ {
+	// 6 cycles (~19 KB) already exceeds maxPTYDiagnosticFragment (16 KiB) while
+	// keeping 1-byte chunk replay fast instead of repeating 500k regex scans.
+	for cycle := 0; cycle < 6; cycle++ {
 		for length := 1; length <= len(full); length++ {
 			input += "\x1b[3A⣷ \x1b[94m" + full[:length] + "\x1b[m\r"
 		}
 	}
 	input += "Ran npm test\nERROR: rejected\nERROR: rejected\n"
 	for _, width := range []int{1, 73, len(input)} {
-		var c ptyDiagnosticCollector
+		c := frozenClock(&ptyDiagnosticCollector{})
 		var output []string
 		for at := 0; at < len(input); at += width {
 			lines, _ := c.Feed([]byte(input[at:min(at+width, len(input))]))
@@ -194,5 +275,54 @@ func TestPTYDiagnosticsFlushesDistinctAnimatedStatementsAndQuota(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(c.Flush(), "\n"), "Resource has been exhausted") {
 		t.Fatal("quota diagnostic lost on final flush")
+	}
+}
+
+func TestPTYDiagnosticsPreservesQuotaResetAcrossPeriod(t *testing.T) {
+	var c ptyDiagnosticCollector
+	_, quota := c.Feed([]byte("◼ You've reached your weekly usage limit. Resets in 1d 11h (Tue 11:18 AM).\n"))
+	if !strings.Contains(quota, "Resets in 1d 11h") {
+		t.Fatalf("expected reset window to survive period in quota message, got %q", quota)
+	}
+}
+
+func TestPTYDiagnosticsFiltersTUIChromeAndDoesNotFakeProgress(t *testing.T) {
+	now := time.Unix(100, 0)
+	c := &ptyDiagnosticCollector{now: func() time.Time { return now }}
+	var lines []string
+	// Simulate 50 rapid TUI screen repaints (~20ms each) during an idle spinner.
+	for i := 0; i < 50; i++ {
+		now = now.Add(20 * time.Millisecond)
+		frame := strings.Join([]string{
+			"────────────────────────────────────────────────────────────────────────────────",
+			"❯ Ask your question...",
+			"────────────────────────────────────────────────────────────────────────────────",
+			"» permission bypass on [shift+tab]",
+			"? for shortcuts · taste on",
+			"└  Processing…",
+			"⌘ Aligning…  esc to interrupt • 8m 43s • ↓ 38.1k",
+			"◇ Hocuspocusing…  87.5k",
+			"Philosophizing…  83.2k",
+			"✻Thinking… (28 lines) [ctrl+o to expan]",
+		}, "\n") + "\n"
+		out, _ := c.Feed([]byte(frame))
+		if c.Progressed() {
+			t.Fatalf("TUI chrome/spinner redraw falsely signaled real work progress on iteration %d", i)
+		}
+		lines = append(lines, out...)
+	}
+	// 50 rapid repaints (~1s) must collapse to at most 4 status lines (Aligning + Hocuspocusing + Philosophizing + Thinking), zero chrome.
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 collapsed spinner lines without TUI chrome, got %d: %q", len(lines), lines)
+	}
+	// Real work output must still emit and set Progressed() = true.
+	out, _ := c.Feed([]byte("All four criteria verified independently.\n"))
+	if !c.Progressed() {
+		t.Fatal("real work output did not signal progress")
+	}
+	lines = append(lines, out...)
+	lines = append(lines, c.Flush()...)
+	if len(lines) != 5 || lines[4] != "All four criteria verified independently." {
+		t.Fatalf("unexpected diagnostic lines: %q", lines)
 	}
 }

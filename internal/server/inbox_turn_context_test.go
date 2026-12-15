@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
 	cuanPrompt "github.com/buchin/cuan/internal/prompt"
+	"github.com/buchin/cuan/internal/task"
 )
 
 func TestReviewTurnUsesBoundSnapshotAndRepositoryWithoutConversationInspection(t *testing.T) {
@@ -56,5 +59,75 @@ func TestReviewTurnUsesBoundSnapshotAndRepositoryWithoutConversationInspection(t
 	turn, err = s.prepareInboxTurnContext(ctx, q)
 	if err != nil || turn.Review || !strings.Contains(turn.Prompt, "Conversation history") {
 		t.Fatal("user text spoofed snapshot review", err)
+	}
+}
+
+func TestPrepareInboxTurnContextPreservesRunnerStateAndRecentCommitsOver24KB(t *testing.T) {
+	ctx := context.Background()
+	root := canonicalTempDir(t)
+	repo := filepath.Join(root, "repo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+	runGit("init", "-q")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# Protected Context Test\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("-c", "user.name=test", "-c", "user.email=test@test.local", "commit", "-m", "feat: preserve critical sections")
+
+	s, _ := setupTestChatServer(t)
+	s.cfg.Environment = "staging"
+	store := project.NewMemoryStore()
+	s.projectSvc = project.NewService(store, nil, "", root)
+	meta, _ := json.Marshal(map[string]any{
+		"cuan_settings": project.Settings{
+			Goal:         "Protect runner state and commits",
+			Instructions: strings.Repeat("Long project standing instruction line. ", 700), // >26KB before runner state
+		},
+	})
+	if err := store.CreateProject(ctx, &project.Project{ID: "proj_24k", Name: "Proj24K", LocalPath: repo, Metadata: meta}); err != nil {
+		t.Fatal(err)
+	}
+	s.taskSvc = task.NewService(task.NewMemoryStore(), nil)
+	if err := s.taskSvc.Store().CreateTask(ctx, &task.Task{
+		ID:                "doing-task-protected",
+		ProjectID:         "proj_24k",
+		Title:             "Doing Task Protected From Truncation",
+		Instructions:      "Work",
+		Status:            task.TaskStatusDoing,
+		ExecutionCategory: task.ExecutionCategoryCode,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	room := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: room, ProjectID: "proj_24k", Title: "SM Room", Topic: "discussion"}); err != nil {
+		t.Fatal(err)
+	}
+	msg := db.ProjectMessage{ID: db.GenerateUUID(), RoomID: room, AuthorType: "user", Content: "Cek runner dan commit terbaru"}
+	if err := s.projectStudioRepo.CreateMessage(ctx, &msg); err != nil {
+		t.Fatal(err)
+	}
+
+	turn, err := s.prepareInboxTurnContext(ctx, db.InboxRequest{RoomID: room, MessageID: msg.ID})
+	if err != nil {
+		t.Fatalf("prepareInboxTurnContext failed: %v", err)
+	}
+	if !strings.Contains(turn.Prompt, "Project Runner State & Concurrency Lock:") {
+		t.Fatalf("expected Project Runner State & Concurrency Lock to survive 24KB truncation, prompt len=%d", len(turn.Prompt))
+	}
+	if !strings.Contains(turn.Prompt, "doing-task-protected") {
+		t.Fatalf("expected active doing task to survive 24KB truncation")
+	}
+	if !strings.Contains(turn.Prompt, "Recent commits (local snapshot, not fetched from GitHub):") || !strings.Contains(turn.Prompt, "feat: preserve critical sections") {
+		t.Fatalf("expected Recent commits to survive 24KB truncation")
 	}
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/buchin/cuan/internal/config"
 	"github.com/buchin/cuan/internal/task"
+	"github.com/buchin/cuan/internal/terminal"
 )
 
 // DetachedWorkerRecord holds persistent state of a detached worker executing a task attempt.
@@ -289,27 +290,16 @@ func (l *DetachedLauncher) Spawn(ctx context.Context, cfg *config.Config, claim 
 	var cmd *exec.Cmd
 	scopeUnit := ""
 
-	// Try systemd-run --scope if privileged/available
-	if os.Geteuid() == 0 {
-		if _, lookErr := exec.LookPath("systemd-run"); lookErr == nil {
-			unit := fmt.Sprintf("cuan-worker-%s.scope", strings.ReplaceAll(attemptID, "_", "-"))
-			sysArgs := []string{
-				"--scope",
-				"--unit=" + unit,
-				"--description=Cuan Detached Worker " + attemptID,
-				"--quiet",
-				binPath,
-			}
-			sysArgs = append(sysArgs, workerArgs...)
-			sysCmd := exec.Command("systemd-run", sysArgs...)
-			sysCmd.Dir = l.registry.Dir()
-			sysCmd.Stdout = logFile
-			sysCmd.Stderr = logFile
-			sysCmd.Env = os.Environ()
-			if sErr := sysCmd.Start(); sErr == nil {
-				cmd = sysCmd
-				scopeUnit = unit
-			}
+	// Prefer a transient systemd scope: the whole worker tree (agent CLI,
+	// compiler, tests) shares one cgroup, so it can be capped and killed as a
+	// unit even when descendants call setsid().
+	if terminal.WorkerScopeAvailability().Enabled {
+		unit := terminal.NewWorkerScopeUnit(terminal.WorkerScopeKindTask, attemptID)
+		if scoped, scopedErr := terminal.StartWorkerInScope(unit, l.registry.Dir(), binPath, workerArgs, os.Environ(), logFile, logFile); scopedErr == nil {
+			cmd = scoped
+			scopeUnit = unit
+		} else {
+			log.Printf("[DetachedLauncher] Transient scope unavailable for attempt %s, falling back to process group: %v", attemptID, scopedErr)
 		}
 	}
 

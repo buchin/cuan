@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -401,14 +403,14 @@ Balas "Setuju (pakai gambar)", "Setuju (text-only)", atau sertakan revisi sebelu
 	exitZero := 0
 	now := time.Now().UTC()
 	att := &task.TaskAttempt{
-		ID:        db.GenerateUUID(),
-		TaskID:    created.ID,
-		RunnerID:  "runner-01",
-		AgentName: "agent_cuan",
-		Status:    task.AttemptStatusSucceeded,
-		ExitCode:  &exitZero,
-		CreatedAt: now,
-		StartedAt: &now,
+		ID:         db.GenerateUUID(),
+		TaskID:     created.ID,
+		RunnerID:   "runner-01",
+		AgentName:  "agent_cuan",
+		Status:     task.AttemptStatusSucceeded,
+		ExitCode:   &exitZero,
+		CreatedAt:  now,
+		StartedAt:  &now,
 		FinishedAt: &now,
 	}
 	if err := taskStore.CreateAttempt(ctx, att); err != nil {
@@ -795,6 +797,146 @@ func TestPostTaskCompletionMessage_PostsAfterHeldPublicationNotice(t *testing.T)
 	}
 }
 
+func TestFormatTaskCompletionForInbox_CollapsibleTechnicalDetails(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	d := &task.TaskDetailResponse{Task: task.Task{
+		ID:           "task-details",
+		Title:        "Audit Optimasi & Paginasi Tool cuan-inspect",
+		Summary:      "Audit read-only selesai: temuan utama sudah tersusun rapi.",
+		CompleteNote: "Verifikasi lengkap pada commit " + commit + ".",
+		CommitSHA:    commit,
+		TestSummary:  "go test ./internal/server/... (exit 0)\nnpm run typecheck (exit 0)",
+		DiffSummary:  "internal/server/task_completion_chat.go | 20 +\nweb/src/features/inbox/ChatTechnicalDetails.tsx | 60 +",
+	}}
+
+	out := formatTaskCompletionForInbox(d, false)
+	if strings.Contains(out, "### Bukti Verifikasi") {
+		t.Fatalf("completion message must not dump the raw verification heading, got:\n%s", out)
+	}
+	summaryAt := strings.Index(out, "Audit read-only selesai: temuan utama sudah tersusun rapi.")
+	fenceAt := strings.Index(out, "```cuan-details")
+	if summaryAt < 0 || fenceAt < 0 || summaryAt > fenceAt {
+		t.Fatalf("result summary must appear above the technical details fence, got:\n%s", out)
+	}
+	raw := out[fenceAt+len("```cuan-details\n"):]
+	end := strings.Index(raw, "\n```")
+	if end < 0 {
+		t.Fatalf("technical details fence must be closed, got:\n%s", out)
+	}
+	var payload chatTechnicalDetailsPayload
+	if err := json.Unmarshal([]byte(raw[:end]), &payload); err != nil {
+		t.Fatalf("technical details payload must be structured JSON: %v\n%s", err, raw[:end])
+	}
+	if payload.Commit != commit {
+		t.Fatalf("expected full commit in payload, got %q", payload.Commit)
+	}
+	if len(payload.Checks) != 2 || len(payload.Files) != 2 {
+		t.Fatalf("expected two checks and two files, got checks=%v files=%v", payload.Checks, payload.Files)
+	}
+	if !strings.Contains(payload.Note, "Verifikasi lengkap") {
+		t.Fatalf("expected verification note to stay available in the collapsed payload, got %q", payload.Note)
+	}
+}
+
+// The chat bubble must stay concise: raw test logs and large diffstats belong
+// in the task details view. Oversized evidence is bounded in the payload
+// (line counts, line length, note length) with an explicit overflow marker.
+func TestFormatTaskCompletionForInbox_BoundsTechnicalDetails(t *testing.T) {
+	longLine := strings.Repeat("x", 500)
+	checkLines := make([]string, 0, 20)
+	for i := 0; i < 20; i++ {
+		checkLines = append(checkLines, "go test ./... "+longLine)
+	}
+	fileLines := make([]string, 0, 20)
+	for i := 0; i < 20; i++ {
+		fileLines = append(fileLines, "web/src/features/inbox/file-"+strings.Repeat("y", 300)+" | 1 +")
+	}
+	d := &task.TaskDetailResponse{Task: task.Task{
+		ID:           "task-bounded",
+		Title:        "Audit besar",
+		Summary:      "Hasil singkat.",
+		CompleteNote: strings.Repeat("catatan verifikasi mentah ", 100),
+		CommitSHA:    strings.Repeat("b", 40),
+		TestSummary:  strings.Join(checkLines, "\n"),
+		DiffSummary:  strings.Join(fileLines, "\n"),
+	}}
+
+	out := formatTaskCompletionForInbox(d, false)
+	fenceAt := strings.Index(out, "```cuan-details")
+	if fenceAt < 0 {
+		t.Fatalf("expected technical details fence, got:\n%s", out)
+	}
+	raw := out[fenceAt+len("```cuan-details\n"):]
+	end := strings.Index(raw, "\n```")
+	var payload chatTechnicalDetailsPayload
+	if err := json.Unmarshal([]byte(raw[:end]), &payload); err != nil {
+		t.Fatalf("payload must parse: %v", err)
+	}
+	if len(payload.Checks) > maxChatDetailChecks+1 {
+		t.Fatalf("checks must be bounded, got %d lines", len(payload.Checks))
+	}
+	if len(payload.Files) > maxChatDetailFiles+1 {
+		t.Fatalf("files must be bounded, got %d lines", len(payload.Files))
+	}
+	for _, line := range append(append([]string{}, payload.Checks...), payload.Files...) {
+		if len([]rune(line)) > maxChatDetailLine {
+			t.Fatalf("detail line exceeds %d runes: %q", maxChatDetailLine, line)
+		}
+	}
+	if len([]rune(payload.Note)) > maxChatDetailNote {
+		t.Fatalf("note must be bounded to %d runes, got %d", maxChatDetailNote, len([]rune(payload.Note)))
+	}
+	if !strings.Contains(payload.Checks[len(payload.Checks)-1], "more in task details") {
+		t.Fatalf("truncated checks must point at task details, got %q", payload.Checks[len(payload.Checks)-1])
+	}
+}
+
+// Native visual-verification captures are evidence for the task details view,
+// not chat attachments: the completion bubble must not inline them (that
+// produced repeated screenshot mosaics). Genuine file deliveries published
+// for the user (e.g. a DevNull preview image) still render inline.
+func TestTaskDeliveredImageAttachmentIDs_ExcludesVisualCaptures(t *testing.T) {
+	s, d, _ := stalledReviewFixture(t, "completed")
+	t.Setenv("HOME", t.TempDir())
+	ctx := context.Background()
+	dir := t.TempDir()
+	for _, name := range []string{"visual-a.png", "visual-b.png", "preview.png"} {
+		file, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(file, image.NewRGBA(image.Rect(0, 0, 390, 844))); err != nil {
+			t.Fatal(err)
+		}
+		file.Close()
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	visualFiles, err := readTaskArtifacts(root, d.ID, d.LatestAttempt.ID, []string{"visual-a.png", "visual-b.png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.publishTaskArtifactsWithKey(ctx, d, "owner", visualFiles, "task-visual-delivery:"+d.LatestAttempt.ID); err != nil {
+		t.Fatal(err)
+	}
+	previewFiles, err := readTaskArtifacts(root, d.ID, d.LatestAttempt.ID, []string{"preview.png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.publishTaskArtifacts(ctx, d, "owner", previewFiles); err != nil {
+		t.Fatal(err)
+	}
+
+	ids := s.taskDeliveredImageAttachmentIDs(ctx, &d.Task, d)
+	if len(ids) != 1 || ids[0] != previewFiles[0].attachment.ID {
+		t.Fatalf("expected only the genuine deliverable image inline, got %v (preview %s)", ids, previewFiles[0].attachment.ID)
+	}
+}
+
 func TestSanitizePublicationJargon(t *testing.T) {
 	input := "Perbaikan akses skema MCP cuan-inspect pada mode sandbox serta pencatatan diagnostik sesi inbox chat sudah lolos pemeriksaan kode dan pengujian, tetapi perubahannya belum masuk ke branch tugas dan rilis aktif sehingga belum berjalan di produksi."
 	got := sanitizePublicationJargon(input)
@@ -843,5 +985,379 @@ func TestProjectTaskPublicationStatus_AutoDeployHeldAndPending(t *testing.T) {
 	}
 	if items[2].PublicationStatus != "live" {
 		t.Fatalf("expected live, got %q", items[2].PublicationStatus)
+	}
+}
+
+func TestHasActionableFindingsOrGaps_PartialNegativeAndExpandedInvestigation(t *testing.T) {
+	// Partial negative ("tidak ada celah" in module A) + real finding in module B must return true.
+	partial := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:        "Evaluasi sikap proaktif Cuan",
+			Summary:      "Di modul A tidak ada celah, namun di modul B ditemukan celah dan perlu diperbaiki.",
+			CompleteNote: "Rekomendasi perbaikan tersedia.",
+		},
+	}
+	if !isInvestigationTask(partial) {
+		t.Fatalf("expected 'Evaluasi ...' to be recognized as investigation task")
+	}
+	if !hasActionableFindingsOrGaps(partial) {
+		t.Fatalf("expected partial negative + real gap to return true")
+	}
+
+	// Purely clean report must still return false.
+	clean := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:        "Audit keamanan modul A",
+			Summary:      "Tidak ditemukan celah dan semua berfungsi normal.",
+			CompleteNote: "Tidak perlu perbaikan.",
+		},
+	}
+	if hasActionableFindingsOrGaps(clean) {
+		t.Fatalf("expected clean report without findings to return false")
+	}
+
+	cleanTemuan := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:        "Evaluasi alur checkout",
+			Summary:      "Tidak ada temuan dan proses berjalan tanpa kendala.",
+			CompleteNote: "Tidak perlu perbaikan.",
+		},
+	}
+	if hasActionableFindingsOrGaps(cleanTemuan) {
+		t.Fatalf("expected clean report saying 'Tidak ada temuan' and 'tanpa kendala' to return false")
+	}
+
+	partialTemuan := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:        "Evaluasi alur checkout",
+			Summary:      "Di modul A tidak ada temuan, namun di modul B ditemukan temuan bug validasi.",
+			CompleteNote: "Perlu diperbaiki.",
+		},
+	}
+	if !hasActionableFindingsOrGaps(partialTemuan) {
+		t.Fatalf("expected partial negative with real temuan in module B to return true")
+	}
+
+	// Non-investigation code task with "review" substring in object name must not be misclassified.
+	nonInv := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:             "Fix review card alignment",
+			ExecutionCategory: task.ExecutionCategoryCode,
+		},
+	}
+	if isInvestigationTask(nonInv) {
+		t.Fatalf("expected 'Fix review card alignment' not to be classified as investigation task")
+	}
+
+	// Ops investigation preserves ExecutionCategoryOps in generated proposal.
+	opsInv := &task.TaskDetailResponse{
+		Task: task.Task{
+			Title:             "Penelusuran konfigurasi webhook",
+			ExecutionCategory: task.ExecutionCategoryOps,
+			ProjectID:         "default",
+			Summary:           "Ditemukan celah konfigurasi webhook.",
+		},
+	}
+	if !isInvestigationTask(opsInv) {
+		t.Fatalf("expected 'Penelusuran ...' to be recognized as investigation task")
+	}
+	plan := generatePostInvestigationApprovalPlan(opsInv)
+	if plan.ExecutionCategory != task.ExecutionCategoryOps {
+		t.Fatalf("expected ops execution category to be preserved, got %q", plan.ExecutionCategory)
+	}
+}
+
+// A stale approval card from an earlier revise cycle is work in progress, not a
+// completed-task bubble. Treating any message that merely contains an approval
+// block as the completion message suppressed the real completion notice while
+// that card sat inside the last-ten-messages window (production msg_36036dc9
+// reached done with no completion bubble in the room).
+func TestPostTaskCompletionMessage_PostsAfterStaleApprovalCard(t *testing.T) {
+	ctx := context.Background()
+	studioRepo := db.NewMemoryProjectStudioRepository()
+	s := &Server{taskSvc: task.NewService(task.NewMemoryStore(), nil), projectStudioRepo: studioRepo}
+	s.wireTaskService(s.taskSvc)
+
+	roomID := db.GenerateUUID()
+	taskID := "task-stale-approval-card"
+	past := time.Now().UTC().Add(-4 * time.Hour)
+	staleCard := "Hasil kode belum diperiksa dalam sesi verifikasi terpisah. Untuk melanjutkan, silakan konfirmasi.\n\n" +
+		"```cuan-approval\n{\"plan\":{\"title\":\"Lanjutkan\"}}\n```\n\n[View work](/tasks/" + taskID + ")"
+	if err := studioRepo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     roomID,
+		AuthorType: "agent",
+		AuthorID:   "agent_cuan",
+		Content:    staleCard,
+		CreatedAt:  past,
+		UpdatedAt:  past,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := &task.Task{
+		ID:           taskID,
+		Title:        "Satukan perubahan",
+		Status:       task.TaskStatusDone,
+		SourceRoomID: roomID,
+		Summary:      "Perubahan sudah menyatu dan terverifikasi.",
+		CompleteNote: "🚀 Perubahan telah berhasil diterapkan (Commit " + strings.Repeat("1", 40) + ").",
+	}
+	if err := s.PostTaskCompletionMessage(ctx, done); err != nil {
+		t.Fatalf("PostTaskCompletionMessage: %v", err)
+	}
+
+	msgs, err := studioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 2 {
+		t.Fatalf("expected the stale approval card plus one completion bubble, got %d messages", len(msgs))
+	}
+	if !isTaskCompletionChatMessage(msgs[len(msgs)-1].Content, taskID) {
+		t.Fatalf("last message is not a task completion bubble: %s", msgs[len(msgs)-1].Content)
+	}
+
+	// The deterministic message id keeps a second call from duplicating it.
+	if err := s.PostTaskCompletionMessage(ctx, done); err != nil {
+		t.Fatalf("second PostTaskCompletionMessage: %v", err)
+	}
+	after, err := studioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 2 {
+		t.Fatalf("completion bubble must stay single, got %d messages", len(after))
+	}
+}
+
+// A genuine completion bubble written by another path still suppresses the
+// duplicate.
+func TestPostTaskCompletionMessage_RespectsExistingCompletionBubble(t *testing.T) {
+	ctx := context.Background()
+	studioRepo := db.NewMemoryProjectStudioRepository()
+	s := &Server{taskSvc: task.NewService(task.NewMemoryStore(), nil), projectStudioRepo: studioRepo}
+	s.wireTaskService(s.taskSvc)
+
+	roomID := db.GenerateUUID()
+	taskID := "task-existing-completion"
+	past := time.Now().UTC().Add(-time.Minute)
+	existing := "Pekerjaan **Satukan perubahan** telah selesai dan diverifikasi.\n\n[View work](/tasks/" + taskID + ")"
+	if err := studioRepo.CreateMessage(ctx, &db.ProjectMessage{
+		ID:         db.GenerateUUID(),
+		RoomID:     roomID,
+		AuthorType: "agent",
+		AuthorID:   "agent_cuan",
+		Content:    existing,
+		CreatedAt:  past,
+		UpdatedAt:  past,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := &task.Task{
+		ID:           taskID,
+		Title:        "Satukan perubahan",
+		Status:       task.TaskStatusDone,
+		SourceRoomID: roomID,
+		Summary:      "Perubahan sudah menyatu dan terverifikasi.",
+		CompleteNote: "Bukti.",
+	}
+	if err := s.PostTaskCompletionMessage(ctx, done); err != nil {
+		t.Fatalf("PostTaskCompletionMessage: %v", err)
+	}
+	msgs, err := studioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("existing completion bubble must suppress a duplicate, got %d messages", len(msgs))
+	}
+}
+
+func TestFormatTaskCompletionDeliverables_SurfacesConcreteOutputsWithoutDuplicates(t *testing.T) {
+	urls := []string{
+		"**Threads (`@buchin.co`)**: https://www.threads.com/@buchin.co/post/Dgohg6AGlXC",
+		"**LinkedIn (`Mohammad Masbuchin`)**: https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/",
+		"**Instagram (`@buchin.co`)**: https://www.instagram.com/p/DgohhJHGjAZ/",
+		"**Facebook (`@waini.cx`)**: https://www.facebook.com/1781673193962518/posts/1789046699891834",
+		"**TikTok (`@curhat.co`)**: https://www.tiktok.com/@curhat.co/video/7716407404111400213",
+	}
+
+	// Case 1: Narrative summary + structured deliverables -> all 5 URLs rendered cleanly above cuan-details.
+	attemptID := "att-publish-1"
+	encodedDeliverables, _ := json.Marshal(urls)
+	detail := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:                "msg_19ad53d1-34dc-48cf-b9a7-16494cdee921",
+			Title:             "Publish Post Update Cuan x Tebar ke 5 Akun & Catat URL",
+			ExecutionCategory: task.ExecutionCategoryOps,
+			Summary:           "Seluruh post pembaruan telah terbit dan kelima URL permanen telah diverifikasi.",
+			CompleteNote:      "Post ID 01c0b43c-8f96-4967-b42c-8c6520597fa1 diverifikasi via tebar__get_post dan tebar__list_posts.",
+		},
+		LatestAttempt: &task.TaskAttempt{ID: attemptID, Status: task.AttemptStatusSucceeded},
+		Activities: []*task.TaskActivity{
+			{
+				ID:           "act-deliv-1",
+				TaskID:       "msg_19ad53d1-34dc-48cf-b9a7-16494cdee921",
+				AttemptID:    &attemptID,
+				ActivityType: task.ActivityTypeAgentDeliverables,
+				Author:       "agent_cuan",
+				Message:      string(encodedDeliverables),
+				CreatedAt:    time.Now().UTC(),
+			},
+		},
+	}
+
+	out := formatUnifiedTaskCompletionMessage(detail, inboxReviewEvaluation{
+		Decision:     "pass",
+		Finding:      "Seluruh post pembaruan telah terbit pada kelima akun target.",
+		Explanation:  "Seluruh post pembaruan telah terbit pada kelima akun target.",
+		Deliverables: urls,
+	})
+	for _, u := range []string{
+		"https://www.threads.com/@buchin.co/post/Dgohg6AGlXC",
+		"https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/",
+		"https://www.instagram.com/p/DgohhJHGjAZ/",
+		"https://www.facebook.com/1781673193962518/posts/1789046699891834",
+		"https://www.tiktok.com/@curhat.co/video/7716407404111400213",
+	} {
+		if strings.Count(out, u) != 1 {
+			t.Fatalf("expected URL %s exactly once in completion message, got %d:\n%s", u, strings.Count(out, u), out)
+		}
+	}
+	detailsAt := strings.Index(out, "```cuan-details")
+	firstURLAt := strings.Index(out, "https://www.threads.com")
+	if detailsAt < 0 || firstURLAt < 0 || firstURLAt > detailsAt {
+		t.Fatalf("deliverables must appear above collapsed technical details, got:\n%s", out)
+	}
+	if !strings.Contains(out, "[Lihat rincian pekerjaan](/tasks/msg_19ad53d1-34dc-48cf-b9a7-16494cdee921)") {
+		t.Fatalf("expected task details link, got:\n%s", out)
+	}
+
+	// Case 2: If explanation already lists the URLs, deliverables must NOT duplicate them.
+	outAlreadyVisible := formatUnifiedTaskCompletionMessage(detail, inboxReviewEvaluation{
+		Decision:     "pass",
+		Explanation:  "Post terbit:\n- **Threads**: https://www.threads.com/@buchin.co/post/Dgohg6AGlXC\n- **LinkedIn**: https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/\n- **Instagram**: https://www.instagram.com/p/DgohhJHGjAZ/\n- **Facebook**: https://www.facebook.com/1781673193962518/posts/1789046699891834\n- **TikTok**: https://www.tiktok.com/@curhat.co/video/7716407404111400213",
+		Deliverables: urls,
+	})
+	if count := strings.Count(outAlreadyVisible, "https://www.threads.com/@buchin.co/post/Dgohg6AGlXC"); count != 1 {
+		t.Fatalf("expected no duplicate URL when already in explanation, got %d:\n%s", count, outAlreadyVisible)
+	}
+
+	// Case 3: PostTaskCompletionMessage / formatTaskCompletionForInbox renders agent_deliverables cleanly.
+	outInbox := formatTaskCompletionForInbox(detail, false)
+	for _, u := range urls {
+		if !strings.Contains(outInbox, u) {
+			t.Fatalf("expected formatTaskCompletionForInbox to include deliverable %q, got:\n%s", u, outInbox)
+		}
+	}
+
+	// Case 4: Ordinary task without deliverables stays concise with no extra headings or bullet lists.
+	ordinary := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "task-ordinary",
+			Title:        "Perbaiki spacing tombol kirim",
+			Summary:      "Jarak tombol kirim pada tampilan mobile sudah dirapikan.",
+			CompleteNote: "Lolos cek visual 390px dan 1440px.",
+		},
+	}
+	outOrdinary := formatUnifiedTaskCompletionMessage(ordinary, inboxReviewEvaluation{
+		Decision:    "pass",
+		Explanation: "Jarak tombol kirim pada tampilan mobile sudah dirapikan.",
+	})
+	if strings.Contains(outOrdinary, "\n- ") {
+		t.Fatalf("ordinary task without deliverables must stay concise without bullet lists, got:\n%s", outOrdinary)
+	}
+
+	// Case 5: Branch+SHA deliverables do not duplicate when SHA is already visible in summary,
+	// and runner verifier fallback text is localized inside cuan-details.
+	sha := "c521b8e1eef7ca7e178fbb638be748e66a01fe94"
+	repoTask := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "task-repo-clean",
+			Title:        "Buat repo GitHub buchin/hypeshift",
+			Summary:      "Repo privat https://github.com/buchin/hypeshift terhubung ke Cuan dan branch main terverifikasi pada " + sha + ".",
+			CommitSHA:    sha,
+			TestSummary:  "No supported project verifier was available; agent report evidence retained.",
+			CompleteNote: "Repo dibuat via koneksi GitHub tersimpan.",
+		},
+	}
+	outRepo := formatUnifiedTaskCompletionMessage(repoTask, inboxReviewEvaluation{
+		Decision:     "pass",
+		Deliverables: []string{"https://github.com/buchin/hypeshift", "main " + sha, "dev " + sha},
+	})
+	if strings.Contains(outRepo, "\n- main "+sha) {
+		t.Fatalf("must not duplicate commit deliverable when branch+SHA is already visible, got:\n%s", outRepo)
+	}
+	if !strings.Contains(outRepo, "\n- dev "+sha) {
+		t.Fatalf("must preserve distinct branch+SHA deliverable when branch label is absent from summary, got:\n%s", outRepo)
+	}
+	if strings.Contains(outRepo, "No supported project verifier was available") || !strings.Contains(outRepo, "Tidak ada suite test otomatis pada proyek ini") {
+		t.Fatalf("runner verifier fallback should be localized in cuan-details, got:\n%s", outRepo)
+	}
+}
+
+func TestApplyInboxReviewEvaluation_PersistsDeliverablesAndIncludesInChat(t *testing.T) {
+	s, d, q := stalledReviewFixture(t, "queued")
+	ctx := context.Background()
+	s.inboxStopping.Store(false)
+	s.wireTaskService(s.taskSvc)
+
+	d.ExecutionCategory = task.ExecutionCategoryOps
+	d.Summary = "Seluruh post berhasil diterbitkan dan diverifikasi."
+	d.CompleteNote = "Terverifikasi via tebar__get_post."
+	if err := s.taskSvc.Store().UpdateTask(ctx, &d.Task); err != nil {
+		t.Fatal(err)
+	}
+	finished := time.Now().UTC()
+	d.LatestAttempt.FinishedAt = &finished
+	if err := s.taskSvc.Store().UpdateAttempt(ctx, d.LatestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+		ID:           "act-report-ops",
+		TaskID:       d.ID,
+		AttemptID:    &d.LatestAttempt.ID,
+		ActivityType: "agent_report",
+		Author:       d.AssignedAgent,
+		NewStatus:    task.TaskStatusReview,
+		Message:      d.Summary + "\n" + d.CompleteNote,
+		CreatedAt:    finished,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	evalPayload, _ := json.Marshal(map[string]any{
+		"visual_inspection": "",
+		"decision":          "pass",
+		"source_review":     "not_checked",
+		"requested_outcome": "completed",
+		"finding":           "Post pembaruan telah terbit pada seluruh akun target.",
+		"deliverables": []string{
+			"**Threads (`@buchin.co`)**: https://www.threads.com/@buchin.co/post/Dgohg6AGlXC",
+			"**LinkedIn (`Mohammad Masbuchin`)**: https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/",
+		},
+		"remaining_work": "none",
+		"explanation":    "Post pembaruan telah terbit pada seluruh akun target.",
+		"revision":       "",
+	})
+
+	out := s.applyInboxReviewEvaluation(ctx, q, string(evalPayload))
+	if !strings.Contains(out, "https://www.threads.com/@buchin.co/post/Dgohg6AGlXC") || !strings.Contains(out, "https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/") {
+		t.Fatalf("expected applyInboxReviewEvaluation output to include concrete deliverables, got:\n%s", out)
+	}
+
+	// Subsequent done-path formatting must also retain persisted coordinator_deliverables.
+	after, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Status != task.TaskStatusDone || len(after.Deliverables) != 2 {
+		t.Fatalf("expected done task with 2 persisted deliverables, got status=%s deliverables=%v", after.Status, after.Deliverables)
+	}
+	doneFallback := s.applyInboxReviewEvaluation(ctx, q, string(evalPayload))
+	if !strings.Contains(doneFallback, "https://www.threads.com/@buchin.co/post/Dgohg6AGlXC") {
+		t.Fatalf("expected done-path formatter to surface persisted deliverables, got:\n%s", doneFallback)
 	}
 }

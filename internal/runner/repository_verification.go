@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,14 +15,41 @@ import (
 
 	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/task"
 )
 
 // RepositoryVerification is runner evidence, not an agent's completion claim.
 // Hashes cover HEAD, refs, local Git config, index/worktree differences and
-// nonignored untracked files.
+// nonignored untracked project files. Untracked agent-tool state is excluded
+// through the shared git.IsUntrackedAgentToolState definition: the harness
+// writes .commandcode/, .agents/ and .gemini/ into the very worktree it is
+// auditing, so counting those bytes made an unchanged source read as mutated.
 type RepositoryVerification struct {
 	Baseline string `json:"baseline"`
 	Final    string `json:"final"`
+	// Policy is the audit contract that produced these digests, so a later
+	// release can prove it is not repeating the capability that just failed.
+	Policy string `json:"policy,omitempty"`
+}
+
+// The runner advertises the read-only audit contract it actually executes. The
+// server authorizes one retry only when this is not the capability that failed,
+// so a known-broken audit is never repeated and a fixed one is reachable.
+func (r *Runner) scopeAuditEvidence() *task.ScopeAuditRuntime {
+	return &task.ScopeAuditRuntime{Policy: task.ScopeAuditPolicy, CheckedAt: time.Now().UTC()}
+}
+
+func (s *RunnerService) ScopeAuditRuntime(ctx context.Context, runnerID string) *task.ScopeAuditRuntime {
+	info, err := s.store.GetRunner(ctx, runnerID)
+	if err != nil || info == nil || info.LastHeartbeatAt.Before(time.Now().Add(-45*time.Second)) || info.LastHeartbeatAt.After(time.Now().Add(5*time.Second)) {
+		return nil
+	}
+	evidence := info.RuntimeEvidence.ScopeAudit
+	if !evidence.Fresh(time.Now()) {
+		return nil
+	}
+	copy := *evidence
+	return &copy
 }
 
 // ObserveRepositoryScope is shared by native and local terminal execution.
@@ -148,13 +176,13 @@ func repositoryFingerprint(parent context.Context, root string) (string, error) 
 			{"for-each-ref", "--format=%(refname)%00%(objectname)"},
 			{"config", "--local", "--null", "--list"},
 			{"diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"},
-			{"status", "--porcelain=v1", "-z", "--untracked-files=all"},
+			{"status", "--porcelain=v1", "-z", "--untracked-files=no"},
 		}
 	} else {
 		commandList = [][]string{
 			{"for-each-ref", "--format=%(refname)%00%(objectname)"},
 			{"config", "--local", "--null", "--list"},
-			{"status", "--porcelain=v1", "-z", "--untracked-files=all"},
+			{"status", "--porcelain=v1", "-z", "--untracked-files=no"},
 		}
 	}
 	for _, args := range commandList {
@@ -175,38 +203,43 @@ func repositoryFingerprint(parent context.Context, root string) (string, error) 
 		if name == "" {
 			continue
 		}
+		// The agent harness writes its own untracked state while the audit runs.
+		// It is not project work, so it cannot count as a read-only mutation.
+		if git.IsUntrackedAgentToolState(name) {
+			continue
+		}
 		count++
 		clean := filepath.Clean(name)
 		if count > 4096 || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			return "", fmt.Errorf("untracked verification boundary exceeded")
+			return "", fmt.Errorf("untracked verification boundary exceeded (%d: %s)", count, clean)
 		}
 		path := filepath.Join(root, clean)
 		info, err := os.Lstat(path)
 		if err != nil {
-			return "", fmt.Errorf("untracked state unavailable")
+			return "", fmt.Errorf("untracked state unavailable (%s): %w", clean, err)
 		}
 		fmt.Fprintf(digest, "%d:%s:%d:", len(name), name, info.Mode())
 		if info.Mode()&os.ModeSymlink != 0 {
 			target, err := os.Readlink(path)
 			if err != nil {
-				return "", fmt.Errorf("symlink state unavailable")
+				return "", fmt.Errorf("symlink state unavailable (%s): %w", clean, err)
 			}
 			fmt.Fprintf(digest, "%d:%s", len(target), target)
 			continue
 		}
 		total += info.Size()
 		if !info.Mode().IsRegular() || info.Size() > 32<<20 || total > 64<<20 {
-			return "", fmt.Errorf("untracked verification budget exceeded")
+			return "", fmt.Errorf("untracked verification budget exceeded (%s: size=%d total=%d)", clean, info.Size(), total)
 		}
 		f, err := os.Open(path)
 		if err != nil {
-			return "", fmt.Errorf("untracked file unavailable")
+			return "", fmt.Errorf("untracked file unavailable (%s): %w", clean, err)
 		}
 		fmt.Fprintf(digest, "%d:", info.Size())
 		n, copyErr := io.Copy(digest, io.LimitReader(f, info.Size()+1))
 		f.Close()
 		if copyErr != nil || n != info.Size() || ctx.Err() != nil {
-			return "", fmt.Errorf("untracked file changed during verification")
+			return "", fmt.Errorf("untracked file changed during verification (%s)", clean)
 		}
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
@@ -228,11 +261,44 @@ func verifyTaskRepository(ctx context.Context, root, branch string, policy execu
 		return result, nil
 	}
 	final, err := ObserveRepositoryScope(ctx, root)
-	evidence := &RepositoryVerification{Baseline: baseline, Final: final}
+	evidence := &RepositoryVerification{Baseline: baseline, Final: final, Policy: task.ScopeAuditPolicy}
 	if err != nil || !evidence.Unchanged() {
+		if err != nil {
+			return verificationResult{Error: fmt.Sprintf("Read-only scope verification failed (%v): repository state changed or could not be verified. Preserve existing work; do not repair unrelated tests or publish changes.", err)}, evidence
+		}
 		return verificationResult{Error: "Read-only scope verification failed: repository state changed or could not be verified. Preserve existing work; do not repair unrelated tests or publish changes."}, evidence
 	}
 	return verificationResult{Passed: true, Summary: "Read-only repository scope verified against the runner baseline: HEAD, tracked/index changes and nonignored untracked files unchanged. Project implementation tests are outside this audit; task report evidence still requires acceptance."}, evidence
+}
+
+// prepareVerificationSnapshot snapshots the exact source commit, preferring
+// the task workspace that produced it. A commit minted outside that workspace
+// (a server-applied commit on the project branch) may only exist in the
+// project repository, so when the workspace lacks the object the runner
+// imports it locally from the project repository — object data only, no
+// network, no credentials, no refs or worktree changes — and retries once. A
+// missing workspace snapshots straight from the project repository.
+func prepareVerificationSnapshot(ctx context.Context, client *git.Client, sourceDir, baseRepoDir, targetDir, commit string) (string, error) {
+	if sourceDir != "" && git.HasGitDir(sourceDir) {
+		path, err := client.PrepareVerificationSnapshot(ctx, sourceDir, targetDir, commit, commit)
+		if err == nil {
+			return path, nil
+		}
+		if !errors.Is(err, git.ErrVerificationCommitUnavailable) {
+			return "", err
+		}
+		if baseRepoDir == "" || baseRepoDir == sourceDir || !git.HasGitDir(baseRepoDir) {
+			return "", err
+		}
+		if fetchErr := client.FetchLocalCommit(ctx, sourceDir, baseRepoDir, commit); fetchErr == nil {
+			return client.PrepareVerificationSnapshot(ctx, sourceDir, targetDir, commit, commit)
+		}
+		return client.PrepareVerificationSnapshot(ctx, baseRepoDir, targetDir, commit, commit)
+	}
+	if baseRepoDir != "" && git.HasGitDir(baseRepoDir) {
+		return client.PrepareVerificationSnapshot(ctx, baseRepoDir, targetDir, commit, commit)
+	}
+	return client.PrepareVerificationSnapshot(ctx, sourceDir, targetDir, commit, commit)
 }
 
 // Supplemental verification never prepares, checks out or repairs a workspace.
@@ -247,14 +313,28 @@ func verifySourceRepository(parent context.Context, root, commit string) error {
 		return fmt.Errorf("verification source commit differs from the approved implementation")
 	}
 	status, err := fingerprintGit(ctx, root, "status", "--porcelain=v1", "-z", "--untracked-files=all")
-	if err != nil || len(status) != 0 {
+	if err != nil || git.HasForeignWorktreeChanges(status) {
 		return fmt.Errorf("verification requires the unchanged clean implementation workspace; saved work was preserved")
 	}
 	return nil
 }
 func verificationDeadline(existing, started time.Time, enabled bool) time.Time {
-	if enabled && started.Add(25*time.Minute).Before(existing) {
-		return started.Add(25 * time.Minute)
+	if enabled && started.Add(verificationBudget()).Before(existing) {
+		return started.Add(verificationBudget())
 	}
 	return existing
+}
+
+// verificationBudget caps a read-only verification attempt. It was a flat 25
+// minutes, and every observed failure stopped at 24.5 minutes: successful
+// verifications averaged 8 minutes but reached 24.1, so the ceiling was below
+// what a real project check plus a browser fixture needs on a shared host.
+// CUAN_VERIFICATION_TIMEOUT raises it deliberately.
+func verificationBudget() time.Duration {
+	if value := strings.TrimSpace(os.Getenv("CUAN_VERIFICATION_TIMEOUT")); value != "" {
+		if parsed, err := time.ParseDuration(value); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return task.DefaultVerificationTimeout
 }

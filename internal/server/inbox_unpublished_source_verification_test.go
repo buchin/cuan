@@ -23,6 +23,12 @@ func unpublishedSourceVerificationFixture(t *testing.T, failure ...string) (*Ser
 func unpublishedSourceVerificationDecisionFixture(t *testing.T, failure string, assessment *inboxReviewEvaluation) (*Server, *task.TaskDetailResponse, db.InboxRequest, inboxReviewEvaluation) {
 	t.Helper()
 	s, d := managerFixture(t)
+	// This scenario is a repo-backed code task with an exact retained commit
+	// whose publication receipt is missing. The bare manager fixture\'s
+	// repo-less default project deliberately reports no missing independent
+	// code review (fc7b9cce), which would block the receipt-only recovery
+	// branch before it can schedule the read-only verifier.
+	seedCodeVerificationProject(t, s)
 	ctx := context.Background()
 	store := s.taskSvc.Store()
 	now := time.Now().UTC()

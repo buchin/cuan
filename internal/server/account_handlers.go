@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/buchin/cuan/internal/agent"
@@ -70,7 +72,32 @@ func (s *Server) handleListProviderAccounts(w http.ResponseWriter, r *http.Reque
 		respondJSONError(w, 500, "Could not load accounts")
 		return
 	}
-	respondJSON(w, 200, map[string]any{"accounts": sanitizeAccounts(accounts)})
+	out := sanitizeAccounts(accounts)
+	if r.URL.Query().Get("quota") == "1" {
+		// Enrich subscription brains with their binding-window remaining
+		// percent — the exact metric lease-time deprioritization reads
+		// (cached 60s, fetched in parallel, unknown stays nil). The terminal
+		// brain menu orders candidates by it; other list consumers skip the
+		// reads entirely.
+		var wg sync.WaitGroup
+		for _, a := range out {
+			if !agent.IsSubscriptionQuotaAccount(a) {
+				continue
+			}
+			wg.Add(1)
+			go func(a *agent.ProviderAccount) {
+				defer wg.Done()
+				ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+				defer cancel()
+				if v, ok := agent.SubscriptionRemainingPercent(ctx, owner, a); ok {
+					value := v
+					a.QuotaRemainingPercent = &value
+				}
+			}(a)
+		}
+		wg.Wait()
+	}
+	respondJSON(w, 200, map[string]any{"accounts": out})
 }
 func (s *Server) handleCreateProviderAccount(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)
@@ -106,7 +133,7 @@ func (s *Server) handleProviderAccountAuthInit(w http.ResponseWriter, r *http.Re
 		respondJSONError(w, 409, err.Error())
 		return
 	}
-	respondJSON(w, 200, map[string]any{"account_id": id, "session_id": session.ID, "auth_url": session.AuthURL, "expires_at": session.CreatedAt.Add(5 * time.Minute), "authenticated": false, "verified": false})
+	respondJSON(w, 200, map[string]any{"account_id": id, "session_id": session.ID, "auth_url": session.AuthURL, "expires_at": session.CreatedAt.Add(agent.AntigravityAuthSessionLifetime), "authenticated": false, "verified": false})
 }
 func (s *Server) handleProviderAccountAuthCode(w http.ResponseWriter, r *http.Request) {
 	owner := s.accountOwner(w, r)
@@ -276,11 +303,22 @@ func (s *Server) handleProviderAccountUsage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	id := chi.URLParam(r, "accountID")
-	if _, err := agent.GetProviderAccount(owner, id); err != nil {
+	account, err := agent.GetProviderAccount(owner, id)
+	if err != nil {
 		respondJSONError(w, 404, "Account not found")
 		return
 	}
-	respondJSON(w, 200, agent.FetchAccountModelUsage(r.Context(), owner, id))
+	if account.IsCodexSubscription() {
+		respondJSON(w, 200, agent.FetchCodexSubscriptionUsage(r.Context(), owner, account))
+		return
+	}
+	if account.IsCommandCodeSubscription() {
+		respondJSON(w, 200, agent.FetchCommandCodeSubscriptionUsage(r.Context(), owner, account))
+		return
+	}
+	usage := fetchSettingsModelUsage(r.Context(), owner, id)
+	_, _ = agent.ReconcileQuotaLimitedFromUsage(owner, id, usage)
+	respondJSON(w, 200, usage)
 }
 
 func (s *Server) handleProviderAccountModels(w http.ResponseWriter, r *http.Request) {
@@ -335,8 +373,9 @@ func (s *Server) handleUpdateProviderAccountSettings(w http.ResponseWriter, r *h
 		return
 	}
 	var input struct {
-		Label string `json:"label"`
-		Model string `json:"model_id"`
+		Label           string  `json:"label"`
+		Model           string  `json:"model_id"`
+		ReasoningEffort *string `json:"reasoning_effort,omitempty"`
 		// An API-key brain can point somewhere else: a new key or a different
 		// gateway is a normal edit, not a reconnect. Both are optional so the model
 		// picker keeps working without touching the credential.
@@ -347,7 +386,7 @@ func (s *Server) handleUpdateProviderAccountSettings(w http.ResponseWriter, r *h
 		respondJSONError(w, 400, "Enter valid brain settings")
 		return
 	}
-	updated, err := agent.UpdateProviderAccountSettings(owner, id, input.Label, input.Model)
+	updated, err := agent.UpdateProviderAccountModelSettings(r.Context(), owner, id, input.Label, input.Model, input.ReasoningEffort)
 	if err != nil {
 		respondJSONError(w, 400, err.Error())
 		return
@@ -369,4 +408,32 @@ func (s *Server) handleUpdateProviderAccountSettings(w http.ResponseWriter, r *h
 		}
 	}
 	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(updated)})
+}
+
+func (s *Server) handleProviderAccountRouting(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOwnerRole(w, r) {
+		return
+	}
+	owner := s.accountOwner(w, r)
+	if owner == "" {
+		return
+	}
+	var input struct {
+		FreeModelID  *string `json:"free_model_id"`
+		AllowMetered *bool   `json:"allow_metered_routing"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&input) != nil || (input.FreeModelID == nil && input.AllowMetered == nil) {
+		respondJSONError(w, 400, "Choose a free model or set metered routing permission")
+		return
+	}
+	account, err := agent.SetProviderAccountRouting(owner, chi.URLParam(r, "accountID"), input.FreeModelID, input.AllowMetered)
+	if errors.Is(err, agent.ErrAccountNotFound) {
+		respondJSONError(w, 404, "Account not found")
+		return
+	}
+	if err != nil {
+		respondJSONError(w, 409, err.Error())
+		return
+	}
+	respondJSON(w, 200, map[string]any{"account": sanitizeAccount(account)})
 }

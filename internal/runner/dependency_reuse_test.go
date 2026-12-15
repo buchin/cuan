@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDependencyReuseLockfileWarmAndInvalidation(t *testing.T) {
@@ -513,5 +514,83 @@ func TestWarmMustValidateChangedManifest(t *testing.T) {
 	err := prepareInspectionDependencies(context.Background(), dir)
 	if err == nil {
 		t.Fatalf("FAIL: expected invalidation because package.json dependencies changed relative to lockfile/fingerprint, but got nil")
+	}
+}
+
+func TestPrepareInspectionDependenciesReusesSharedWarmNodeModulesAcrossWorkspaces(t *testing.T) {
+	bin := t.TempDir()
+	callsFile := filepath.Join(bin, "calls.txt")
+	fakeNPM := filepath.Join(bin, "npm")
+	script := "#!/bin/sh\necho x >> " + callsFile + "\nmkdir -p node_modules/example\necho 'ok' > node_modules/example/index.js\n"
+	if err := os.WriteFile(fakeNPM, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	cacheBase := t.TempDir()
+	managedCache := filepath.Join(cacheBase, "npm-cache")
+
+	initWorkspace := func() string {
+		ws := t.TempDir()
+		if out, err := exec.Command("git", "init", ws).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		if err := os.WriteFile(filepath.Join(ws, ".gitignore"), []byte("node_modules/\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "package.json"), []byte(`{"name":"fixture","version":"1.0.0"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(ws, "package-lock.json"), []byte(`{"name":"fixture","version":"1.0.0","lockfileVersion":3,"packages":{"node_modules/example":{"resolved":"https://registry.npmjs.org/example/-/example-1.0.0.tgz"}}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return ws
+	}
+
+	ws1 := initWorkspace()
+	if err := prepareInspectionDependencies(context.Background(), ws1, managedCache); err != nil {
+		t.Fatalf("first workspace prepare failed: %v", err)
+	}
+
+	ws2 := initWorkspace()
+	if err := prepareInspectionDependencies(context.Background(), ws2, managedCache); err != nil {
+		t.Fatalf("second workspace prepare failed: %v", err)
+	}
+
+	data, err := os.ReadFile(callsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls := len(strings.Fields(string(data))); calls != 1 {
+		t.Fatalf("expected second fresh workspace to reuse shared warm node_modules without running npm ci, got %d npm calls", calls)
+	}
+	if _, err := os.Stat(filepath.Join(ws2, "node_modules", "example", "index.js")); err != nil {
+		t.Fatalf("expected seeded dependency file in second workspace: %v", err)
+	}
+}
+
+func TestPruneWarmNodeModuleSnapshotsBoundsDiskUsage(t *testing.T) {
+	warmBase := t.TempDir()
+	now := time.Now()
+	for idx, name := range []string{"fp-oldest", "fp-middle", "fp-newest"} {
+		dir := filepath.Join(warmBase, name, "node_modules")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		ts := now.Add(time.Duration(idx) * time.Minute)
+		if err := os.Chtimes(filepath.Join(warmBase, name), ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pruneWarmNodeModuleSnapshots(warmBase, "fp-newest", 2)
+
+	if _, err := os.Stat(filepath.Join(warmBase, "fp-oldest")); !os.IsNotExist(err) {
+		t.Fatalf("expected oldest warm snapshot to be pruned, stat err=%v", err)
+	}
+	for _, kept := range []string{"fp-middle", "fp-newest"} {
+		if _, err := os.Stat(filepath.Join(warmBase, kept)); err != nil {
+			t.Fatalf("expected %s to be retained: %v", kept, err)
+		}
 	}
 }

@@ -22,6 +22,23 @@ an authorized recipient when needed. Resend's official HTTP API is used because
 this integration needs web application email delivery, rather than an interactive
 provider CLI sign-in.
 
+From an **Owner Project Terminal**, the terminal agent can also send through
+this connection without ever seeing the key: the `send_project_email` MCP tool
+or `cuan integration resend send --to EMAIL --subject "..." --text-file PATH`.
+The terminal's capability token scopes sending to its own project, the sender
+is forced to the configured from-address server-side, and unknown payload
+fields are rejected. Resend status (`cuan integration resend show`) is
+readable there too.
+
+The same holds for the other integrations from a project terminal: GitHub
+status, repository/PR/issue reads and issue creation, Instabox status
+(`cuan integration instabox show`), and listing/calling the project's
+connected remote MCP tools all work through the terminal capability, which
+never exposes the underlying credentials. What stays Owner-only is changing
+connections themselves — API keys, tokens, OAuth flows, and connector
+settings remain in Settings, and task-bound worker sessions cannot use any
+of this.
+
 Production Cuan uses the user-authorized organization `RESEND_KEY`, sender
 `Cuan <noreply@dojo.cc>`. The key was validated and the `dojo.cc` domain confirmed
 verified through Resend. Idle automatic notifications remain disabled until

@@ -91,3 +91,29 @@ func TestFrozenAccountOperationScopeDoesNotRequireSourcePublication(t *testing.T
 		t.Fatal("legacy lane granted source publication", policy)
 	}
 }
+
+func TestExplicitPushContractRepositoryWorkIsNotHijackedByAccountOutcome(t *testing.T) {
+	instructions := "Cuan managed delegation v1.\nApproved scope digest: 336afcee1880f415db92c0aa30b7f645c87c5510e5681d799881c1e5467125c0\nPublication policy contract: allow_push=true allow_deploy=false read_only_repository=false\n### Scope of Work\nCek dulu apakah buchin/hypeshift sudah ada. Gunakan gh ter-login atau kapabilitas GitHub di akun @buchin. Buat repo PRIVATE buchin/hypeshift lalu commit dan push branch main."
+	item := &Task{
+		Title:             "Buat repo GitHub buchin/hypeshift dan konekkan project hypeshift",
+		Instructions:      instructions,
+		ExecutionCategory: ExecutionCategoryOps,
+	}
+	if IsAccountOutcome(item) || SupportsAccountOutcomeInspection(item) {
+		t.Fatal("repository creation/push task with allow_push=true was misclassified as account outcome")
+	}
+	policy := ScopePublicationPolicy(item)
+	if policy.ReadOnlyRepository || policy.DenyPush || !policy.DenyDeploy {
+		t.Fatalf("unexpected publication policy: %+v", policy)
+	}
+
+	// Even without the contract header, repo creation/push phrasing must not turn read-only.
+	noHeader := &Task{
+		Title:             "Buat repo GitHub buchin/hypeshift",
+		Instructions:      "Cek gh ter-login di akun @buchin lalu buat repo baru dan push branch main.",
+		ExecutionCategory: ExecutionCategoryOps,
+	}
+	if IsAccountOutcome(noHeader) || ScopePublicationPolicy(noHeader).ReadOnlyRepository {
+		t.Fatal("repo creation task without contract header was forced read-only")
+	}
+}

@@ -184,7 +184,12 @@ func TestProfileLoginPreparesSettingsBeforeLaunchingCLI(t *testing.T) {
  test -f "$ANTIGRAVITY_CONFIG_DIR/settings.json" || exit 31
  grep -q '"colorScheme": "terminal"' "$ANTIGRAVITY_CONFIG_DIR/settings.json" || exit 32
  grep -q '"enableTelemetry": false' "$ANTIGRAVITY_CONFIG_DIR/settings.json" || exit 33
- printf 'https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture&redirect_uri=http://localhost/fixture&response_type=code\n'
+ if [ "$1" != "login" ] || [ "$2" != "--no-browser" ]; then
+  printf 'Select login method:\n > 1. Continue with Google\n2. Use enterprise SSO\n'
+  read ignored
+  exit 0
+ fi
+ printf 'Open this URL in a browser to sign in with Google:\n\n  https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture&redirect_uri=http://localhost/fixture&response_type=code\n\nPaste the authorization code (or full callback URL) and press Enter:\n'
  read ignored
  `
 	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0700); err != nil {

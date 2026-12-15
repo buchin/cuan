@@ -97,6 +97,37 @@ func (m *MemoryStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 	return list, nil
 }
 
+// preferredTaskWaitingOnBackoff reports whether the preferred task's latest
+// attempt ended on a capacity refusal (exit 75) or a silence death (exit 124
+// watchdog stall or adaptive timeout) and no newer attempt is queued yet:
+// its next runnable work sits behind a future launch, so lane affinity must
+// not hold the lane for it. A preferred task mid-review or mid-transition
+// (no terminal attempt, or a queued successor already created) keeps the
+// hold exactly as before.
+func preferredTaskWaitingOnBackoff(ctx context.Context, store task.Store, taskID string) bool {
+	attempts, err := store.ListAttempts(ctx, taskID)
+	if err != nil || len(attempts) == 0 {
+		return false
+	}
+	var latest *task.TaskAttempt
+	for _, a := range attempts {
+		if a.Status == task.AttemptStatusQueued {
+			return false
+		}
+		if latest == nil || a.AttemptNumber > latest.AttemptNumber {
+			latest = a
+		}
+	}
+	if latest == nil || latest.ExitCode == nil {
+		return false
+	}
+	if *latest.ExitCode == 75 {
+		return true
+	}
+	return *latest.ExitCode == 124 && (task.ProgressStalledAttempt(latest) ||
+		strings.HasPrefix(latest.ErrorMessage, "Execution timed out after adaptive timeout"))
+}
+
 func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, leaseDuration time.Duration, availableLanes ...[]string) (*task.TaskAttempt, *task.Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -136,14 +167,22 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 		if tLane == "" {
 			tLane = task.ExecutionCategoryCode
 		}
+		// A running read-only observation borrows the task's code category but
+		// never writes the repository, so it occupies a reader slot instead.
+		observationOnly := false
+		if tLane == task.ExecutionCategoryCode {
+			observationOnly = taskObservationRunning(ctx, m.taskStore, t.ID)
+		}
 		for _, a := range attempts {
 			if a.RunnerID == runnerID && a.Status == task.AttemptStatusRunning {
-				switch tLane {
-				case task.ExecutionCategoryCode:
+				switch {
+				case observationOnly:
+					activeReadCount++
+				case tLane == task.ExecutionCategoryCode:
 					activeCodeCount++
-				case task.ExecutionCategoryOps:
+				case tLane == task.ExecutionCategoryOps:
 					activeOpsCount++
-				case task.ExecutionCategoryReadOnly:
+				case tLane == task.ExecutionCategoryReadOnly:
 					activeReadCount++
 				}
 			}
@@ -152,7 +191,7 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 
 	canClaimCode := activeCodeCount == 0
 	canClaimOps := activeOpsCount == 0
-	canClaimRead := activeReadCount < 4
+	canClaimRead := activeReadCount < task.MaxObservationSlots()
 
 	// If caller specified availableLanes, filter by that
 	if len(availableLanes) > 0 && len(availableLanes[0]) > 0 {
@@ -176,17 +215,25 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 	preferredTaskID, _ := ctx.Value(preferredTaskClaimKey{}).(string)
 
 	for _, t := range tasks {
+		candidateLane := task.NormalizeExecutionCategory(t.ExecutionCategory)
 		if preferredTaskID != "" && t.ID != preferredTaskID {
 			if prefT, err := m.taskStore.GetTask(ctx, preferredTaskID); err == nil && prefT != nil {
-				if !isTerminalTaskStatus(prefT.Status) && time.Since(prefT.UpdatedAt) < 15*time.Minute {
-					// Full sticky affinity on active task bundle: hold until preferred task reaches terminal status
-					continue
+				prefLane := task.NormalizeExecutionCategory(prefT.ExecutionCategory)
+				if prefT.ProjectID == t.ProjectID && prefLane == candidateLane && !isTerminalTaskStatus(prefT.Status) && time.Since(prefT.UpdatedAt) < 15*time.Minute {
+					// Full sticky affinity on active task bundle: hold only matching project+lane until preferred task reaches terminal status.
+					// A preferred task whose latest attempt died on capacity or
+					// silence has no runnable work until its backoff launch
+					// fires, so the hold is released: idling beside ready
+					// queued work is pure waste (production: a quota failure
+					// held the lane for the full 15 minutes). The DB store
+					// expresses the same exemption through its future launch
+					// row; this store has no launch rows, so the terminal
+					// attempt outcome is the signal.
+					if !preferredTaskWaitingOnBackoff(ctx, m.taskStore, prefT.ID) {
+						continue
+					}
 				}
 			}
-		}
-		candidateLane := t.ExecutionCategory
-		if candidateLane == "" {
-			candidateLane = task.ExecutionCategoryCode
 		}
 
 		switch candidateLane {
@@ -265,8 +312,20 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 						break
 					}
 
-					// Git deployment lock: code tasks cannot run concurrently with other code tasks
-					if candidateLane == task.ExecutionCategoryCode && otherLane == task.ExecutionCategoryCode {
+					// Git deployment lock: code tasks cannot run concurrently with
+					// another code task that writes the repository. A read-only
+					// observation lends the lane back instead of holding it, and also
+					// never waits behind an implementation lock of its own.
+					candidateObservation := false
+					if candidateAttempts, err := m.taskStore.ListAttempts(ctx, t.ID); err == nil {
+						for _, a := range candidateAttempts {
+							if a.Status == task.AttemptStatusQueued && attemptReadOnly(ctx, m.taskStore, a.ID) {
+								candidateObservation = true
+								break
+							}
+						}
+					}
+					if !candidateObservation && candidateLane == task.ExecutionCategoryCode && otherLane == task.ExecutionCategoryCode && !taskObservationRunning(ctx, m.taskStore, otherTask.ID) {
 						projectBusy = true
 						break
 					}
@@ -333,16 +392,10 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 						isBetterCandidate = true
 					} else if !aIsPreferred && bestIsPreferred {
 						isBetterCandidate = false
-					} else {
-						aIsContinuation := a.AttemptNumber > 1
-						bestIsContinuation := oldestQueued.AttemptNumber > 1
-						if aIsContinuation && !bestIsContinuation {
-							isBetterCandidate = true
-						} else if aIsContinuation == bestIsContinuation {
-							if a.CreatedAt.Before(oldestQueued.CreatedAt) {
-								isBetterCandidate = true
-							}
-						}
+					} else if QueueOrderTime(a.CreatedAt, a.AttemptNumber).Before(QueueOrderTime(oldestQueued.CreatedAt, oldestQueued.AttemptNumber)) {
+						// A continuation gets a bounded head start, not an absolute
+						// priority, so compare the instant each attempt competes on.
+						isBetterCandidate = true
 					}
 				}
 
@@ -516,7 +569,13 @@ func (m *MemoryStore) MarkInterruptedLeases(ctx context.Context) ([]*task.TaskAt
 				a.ErrorMessage = "Runner heartbeat lost and lease expired; marked interrupted and recoverable without auto-rerun."
 
 				expected := t.UpdatedAt
-				t.Status = task.TaskStatusBlocked
+				nextStatus := task.TaskStatusBlocked
+				if ls, ok := m.taskStore.(task.LaunchStore); ok {
+					if latestLaunch, lErr := ls.LatestLaunch(ctx, t.ID); lErr == nil && latestLaunch != nil && latestLaunch.State == "queued" && latestLaunch.InstructionsHash == task.LaunchInstructionsHash(t.Instructions) {
+						nextStatus = task.TaskStatusQueued
+					}
+				}
+				t.Status = nextStatus
 				t.UpdatedAt = now
 				completion, ok := m.taskStore.(task.CompletionStore)
 				if !ok {
@@ -527,7 +586,7 @@ func (m *MemoryStore) MarkInterruptedLeases(ctx context.Context) ([]*task.TaskAt
 				}
 
 				if ls, ok := m.taskStore.(task.LaunchStore); ok {
-					_ = ls.FinishTaskLaunches(ctx, t.ID, "stopped")
+					_ = ls.StopActiveLaunches(ctx, t.ID, "stopped")
 				}
 
 				// Update runner

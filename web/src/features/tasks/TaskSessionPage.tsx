@@ -5,7 +5,6 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import {
   ArrowLeft,
   Info,
-  Square,
   Send,
   Bot,
   CheckCircle2,
@@ -18,17 +17,13 @@ import {
   AlertCircle,
   Ban,
   RefreshCw,
-  Pin,
-  PinOff,
   ExternalLink,
-  GitBranch,
   X,
   Play,
+  LoaderCircle,
 } from 'lucide-react'
-import { tasksApi, type LiveTaskSession } from '../../api/tasks'
+import { tasksApi, type ActiveTerminalSession, type LiveTaskSession } from '../../api/tasks'
 import type { TaskDetail } from '../../api/types'
-import { agentsApi } from '../../api/agents'
-import { projectsApi } from '../../api/projects'
 import { TaskReadyPage } from './TaskReadyPage'
 const TaskTerminal = lazy(() =>
   import('./TaskTerminal').then((m) => ({
@@ -38,12 +33,20 @@ const TaskTerminal = lazy(() =>
 import { ChatMarkdown } from '../inbox/ChatMarkdown'
 import { AttachmentFile } from '../inbox/Attachments'
 import { ActionDialog } from '../../components/dialogs/ActionDialog'
-import { StatusDot, type StatusDotVariant } from '../../components/ui/StatusDot'
+import { TerminalSessionHeader } from './terminal/TerminalSessionHeader'
+import { TerminalStopDialog } from './terminal/TerminalStopDialog'
+import {
+  computeTerminalSessionStatus,
+  isDedicatedTerminalSession,
+  resolveTerminalAttempt,
+  TerminalStatusBadge,
+  useTerminalSessionControls,
+} from './terminal/terminal-session-helpers'
 import { Badge } from '../../components/ui/badge'
-import { attemptLabel, taskRef, workStatus, relativeTime, workStatusBadgeClass } from './task-ui'
+import { attemptLabel, taskRef, relativeTime, workStatusBadgeClass, taskDetailUrl, taskSessionUrl } from './task-ui'
 import { cn } from '../../lib/utils'
+import { humanBranchLabel } from '../../lib/branch-label'
 import { useLanguage } from '../../context/LanguageContext'
-import { useMediaQuery } from '../../hooks/useMediaQuery'
 
 export function TaskSessionPage({
   taskId,
@@ -55,7 +58,6 @@ export function TaskSessionPage({
   isPopout?: boolean
 }) {
   const { t, language } = useLanguage()
-  const isDesktop = useMediaQuery('(min-width: 640px)')
   const location = useLocation(),
     navigate = useNavigate()
   const [detail, setDetail] = useState<TaskDetail | null>(null),
@@ -70,7 +72,6 @@ export function TaskSessionPage({
     [terminalConnection, setTerminalConnection] = useState(''),
     [followup, setFollowup] = useState(''),
     [cancel, setCancel] = useState(false),
-    [cancelError, setCancelError] = useState(''),
     [busy, setBusy] = useState(false),
     [pinTerminal, setPinTerminal] = useState(false),
     [showTerminal, setShowTerminal] = useState(false),
@@ -78,16 +79,7 @@ export function TaskSessionPage({
     [acceptNote, setAcceptNote] = useState(''),
     [applying, setApplying] = useState(false),
     [applied, setApplied] = useState(false),
-    [assistantName, setAssistantName] = useState('@cuan')
-
-  useEffect(() => {
-    let alive = true
-    agentsApi.list().then(list => {
-      const assistant = list.find(a => a.id === 'agent_cuan')
-      if (alive && assistant) setAssistantName(assistant.name)
-    }).catch(() => {})
-    return () => { alive = false }
-  }, [])
+    [activeTerminals, setActiveTerminals] = useState<ActiveTerminalSession[]>([])
 
   const handleApply = async () => {
     if (applying || applied || !detail) return
@@ -173,13 +165,40 @@ export function TaskSessionPage({
       )
     }
   }, [taskId])
+  const loadActiveTerminals = useCallback(async () => {
+    try {
+      const list = await tasksApi.activeTerminals()
+      setActiveTerminals((prev) => {
+        if (
+          prev.length === list.length &&
+          prev.every(
+            (p, idx) =>
+              p.task_id === list[idx]?.task_id &&
+              p.attempt_id === list[idx]?.attempt_id &&
+              p.title === list[idx]?.title &&
+              p.project_name === list[idx]?.project_name &&
+              p.is_dedicated === list[idx]?.is_dedicated,
+          )
+        ) {
+          return prev
+        }
+        return list
+      })
+    } catch {
+      // Keep prior list on transient polling errors
+    }
+  }, [])
   useEffect(() => {
     void refresh()
+    void loadActiveTerminals()
     const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') void refresh()
+      if (document.visibilityState === 'visible') {
+        void refresh()
+        void loadActiveTerminals()
+      }
     }, 4000)
     return () => clearInterval(timer)
-  }, [refresh])
+  }, [refresh, loadActiveTerminals])
 
   useEffect(() => {
     document.documentElement.classList.add('terminal-active')
@@ -193,38 +212,15 @@ export function TaskSessionPage({
     sessionId === 'latest'
       ? detail?.latest_attempt || detail?.attempts[0]
       : detail?.attempts.find((a) => a.id === sessionId)
-  const isDedicatedTerminal = Boolean(
-    detail?.title?.startsWith('Terminal ') ||
-    detail?.title?.startsWith('Terminal·') ||
-    detail?.title?.startsWith('Terminal:') ||
-    detail?.title?.startsWith('Terminal-') ||
-    detail?.title?.includes('Terminal ·') ||
-    resolvedAttempt?.runner_id === 'local_terminal'
-  )
-  const attempt =
-    resolvedAttempt ||
-    (isDedicatedTerminal && detail
-      ? {
-          id: 'terminal-' + detail.id,
-          task_id: detail.id,
-          runner_id: 'local_terminal',
-          agent_name: detail.assignee_id || 'local_terminal',
-          status: 'running' as const,
-          attempt_number: 1,
-          created_at: detail.created_at || new Date().toISOString(),
-        }
-      : undefined)
-  const isTerminalSessionCancelled = Boolean(
-    isDedicatedTerminal
-      ? (attempt && ['canceled', 'cancelled'].includes(attempt.status)) ||
-        (detail && ['cancelled', 'canceled'].includes(detail.status))
-      : (attempt && ['canceled', 'cancelled', 'failed', 'succeeded', 'interrupted'].includes(attempt.status)) ||
-        (detail && ['cancelled', 'done'].includes(detail.status))
-  )
-  const active = Boolean(
-    !isTerminalSessionCancelled &&
-    (isDedicatedTerminal || (attempt && ['running', 'queued'].includes(attempt.status)))
-  )
+  const isDedicatedTerminal = isDedicatedTerminalSession(detail, resolvedAttempt)
+  const attempt = resolveTerminalAttempt(detail, sessionId, isDedicatedTerminal)
+  const { active } = computeTerminalSessionStatus({
+    detail,
+    attempt,
+    isDedicatedTerminal,
+    terminalConnection,
+    language,
+  })
 
   // Auto-close prevention: keep terminal open on task completion when pinned
   const prevActiveRef = useRef(active)
@@ -253,22 +249,27 @@ export function TaskSessionPage({
   }, [])
 
   const waitingLaunch = detail?.launch?.state === 'queued' || detail?.launch?.state === 'claimed'
-  const basePath = workspacePath(taskId, location.pathname)
+  const basePath = workspacePath(taskId, location.pathname, detail)
   const suffix = location.search,
     state = location.state
   const detailParams = new URLSearchParams(suffix)
   detailParams.set('view', 'detail')
-  const taskURL =
-    '/tasks/' + encodeURIComponent(taskId) + '?' + detailParams.toString()
+  const taskURL = (() => {
+    const base = detail ? taskDetailUrl(detail) : basePath.startsWith('/projects/') ? basePath : '/projects'
+    const extra = new URLSearchParams(detailParams.toString())
+    extra.delete('view')
+    const qs = extra.toString()
+    return base + (qs ? (base.includes('?') ? '&' : '?') + qs : '')
+  })()
   const backURL =
     typeof state?.taskReturnTo === 'string' &&
-    /^\/(?:tasks|projects\/[^/?#]+(?:\/tasks)?|inbox\/[^/?#]+)(?:\?[^#]*)?$/.test(
+    /^\/(?:tasks(?:\/[A-Za-z0-9_-]+(?:\/sessions\/[A-Za-z0-9_-]+)?)?|projects\/[A-Za-z0-9_-]+(?:\/tasks(?:\/[A-Za-z0-9_-]+(?:\/sessions\/[A-Za-z0-9_-]+)?)?)?|inbox\/[A-Za-z0-9_-]+)(?:\?[^#]*)?$/.test(
       state.taskReturnTo,
     )
       ? state.taskReturnTo
       : basePath.startsWith('/projects/')
         ? basePath.split('/tasks/')[0] + '/tasks'
-        : '/tasks' + suffix
+        : '/projects' + suffix
   const backState = state
     ? (() => {
         const { openTerminal, ...rest } = state as Record<string, unknown>
@@ -297,9 +298,11 @@ export function TaskSessionPage({
       if (stored) payload = JSON.parse(stored)
     } catch {}
     if (!payload || !payload.runner_id) {
+      const requestedAccountId = searchParams.get('account_id') || undefined
       payload = {
         request_id: crypto.randomUUID(),
         agent_id: detail.assignee_id || 'agent_cuan',
+        ...(requestedAccountId ? { account_id: requestedAccountId } : {}),
         runner_id: 'local_terminal',
       }
     }
@@ -322,95 +325,60 @@ export function TaskSessionPage({
     following.current = false
   }, [sessionId, pinTerminal, isDedicatedTerminal])
 
-  const [upstreamStatus, setUpstreamStatus] = useState<{
-    sync_status?: string
-    upstream?: string
-    branch?: string
-    behind_count?: number
-    ahead_count?: number
-    status_summary?: string
-  } | null>(null)
-  const [activeBrain, setActiveBrain] = useState<{
-    account_id?: string
-    account_label?: string
-    model_id?: string
-    provider?: string
-  } | null>(null)
-  const [terminalNonce, setTerminalNonce] = useState(0)
-  const [rotatingBrain, setRotatingBrain] = useState(false)
-  const [upstreamLoading, setUpstreamLoading] = useState(false)
-
-  const targetProjId = detail?.project_id || detail?.project_ids?.[0]
-  const loadUpstreamStatus = useCallback(async (fetchRemote = false) => {
-    if (!targetProjId) return
-    setUpstreamLoading(true)
-    try {
-      const res = await projectsApi.getTerminalStatus(targetProjId, fetchRemote)
-      if (res?.upstream) {
-        setUpstreamStatus(res.upstream)
-      }
-      setActiveBrain(res?.brain || null)
-    } catch {}
-    finally {
-      setUpstreamLoading(false)
-    }
-  }, [targetProjId])
-
-  const handleRotateBrain = useCallback(async (accountId?: string) => {
-    if (!targetProjId || rotatingBrain) return
-    setRotatingBrain(true)
-    setError('')
-    try {
-      const rotated = await projectsApi.rotateTerminalBrain(targetProjId, accountId)
-      setActiveBrain({
-        account_id: rotated.account_id,
-        account_label: rotated.account_label,
-        model_id: rotated.model_id,
-        provider: rotated.provider,
-      })
-      if (
-        detail?.status === 'done' ||
-        (detail?.status as string) === 'cancelled' ||
-        (detail?.status as string) === 'canceled'
-      ) {
-        await tasksApi.updateStatus(taskId, 'todo')
-      }
-      if (!active) {
-        const runRes = await tasksApi.runAgent(taskId, {
-          request_id: crypto.randomUUID(),
-          agent_id: detail?.assignee_id || 'default',
-          runner_id: 'local_terminal',
-          account_id: rotated.account_id,
-        })
-        if (runRes.attempt?.id) {
-          navigate(
-            basePath + '/sessions/' + encodeURIComponent(runRes.attempt.id) + suffix,
-            { replace: true, state },
-          )
-        }
-      }
-      setTerminalNonce((n) => n + 1)
-      await refresh()
-    } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : (language === 'id'
-              ? 'Tidak ada brain lain yang tersedia saat ini.'
-              : 'No other healthy brain is available right now.'),
+  const handleAttemptCreated = useCallback(
+    (attemptId: string) => {
+      navigate(
+        basePath + '/sessions/' + encodeURIComponent(attemptId) + suffix,
+        { replace: true, state },
       )
-    } finally {
-      setRotatingBrain(false)
-    }
-  }, [targetProjId, rotatingBrain, detail?.status, detail?.assignee_id, taskId, active, navigate, basePath, suffix, state, refresh, language])
+    },
+    [navigate, basePath, suffix, state],
+  )
+  const {
+    assistantName,
+    targetProjId,
+    upstreamStatus,
+    upstreamLoading,
+    activeBrain,
+    terminalNonce,
+    setTerminalNonce,
+    rotatingBrain,
+    brainAccounts,
+    brainLoading,
+    loadUpstreamStatus,
+    handleRotateBrain,
+    loadBrains,
+  } = useTerminalSessionControls({
+    taskId,
+    detail,
+    isDedicatedTerminal,
+    active,
+    language,
+    onAttemptCreated: handleAttemptCreated,
+    onRefresh: refresh,
+    onError: setError,
+  })
 
-  const upstreamFetchedProjRef = useRef<string>('')
-  useEffect(() => {
-    if (isDedicatedTerminal && targetProjId && upstreamFetchedProjRef.current !== targetProjId) {
-      upstreamFetchedProjRef.current = targetProjId
-      void loadUpstreamStatus(false)
-    }
-  }, [isDedicatedTerminal, targetProjId, loadUpstreamStatus])
+  const handleSwitchTerminal = useCallback(
+    (target: ActiveTerminalSession) => {
+      if (!target.task_id || target.task_id === taskId) return
+      const nextParams = new URLSearchParams(location.search)
+      nextParams.delete('panel')
+      if (isPopout) {
+        nextParams.set('popout', 'true')
+      }
+      if (target.is_dedicated) {
+        nextParams.set('terminal', 'open')
+      }
+      const nextQuery = nextParams.toString()
+      const targetAttempt = target.attempt_id || 'latest'
+      const sessionBase = taskSessionUrl(target, targetAttempt)
+      const targetUrl =
+        sessionBase + (nextQuery ? (sessionBase.includes('?') ? '&' : '?') + nextQuery : '')
+      navigate(targetUrl, { state })
+    },
+    [taskId, location.search, isPopout, navigate, state],
+  )
 
   const reports =
     detail?.activities.filter(
@@ -470,8 +438,8 @@ export function TaskSessionPage({
                   <RefreshCw className="h-3 w-3" />
                   <span>{t('Try again')}</span>
                 </button>
-                <Link to="/tasks" className="action-secondary text-xs px-3 py-1.5">
-                  {t('All tasks')}
+                <Link to="/projects" className="action-secondary text-xs px-3 py-1.5">
+                  {t('All projects')}
                 </Link>
               </div>
             )}
@@ -586,58 +554,61 @@ export function TaskSessionPage({
     }
   }
 
-  const status = workStatus(detail)
-  const isWorking = status === 'Working'
-  const isConnected = terminalConnection === 'connected' || terminalConnection === 'streaming'
-  const isConnecting = (terminalConnection === 'connecting' || terminalConnection === 'loading') && !isConnected
-  const isStoppedOrCancelled = isDedicatedTerminal
-    ? isTerminalSessionCancelled
-    : isTerminalSessionCancelled || attempt?.status === 'canceled' || (detail?.status as string) === 'cancelled'
-  const statusLabel = isDedicatedTerminal
-    ? (isStoppedOrCancelled
-        ? (language === 'id' ? 'Sesi dihentikan' : 'Session stopped')
-        : isConnected
-          ? (language === 'id' ? 'Berjalan' : 'Live')
-          : (language === 'id' ? 'Menghubungkan…' : 'Connecting…'))
-    : answer
-      ? 'Answered'
-      : !latest
-        ? attemptLabel(attempt)
-        : isWorking
-          ? (language === 'id' ? 'Berjalan' : 'Live')
-          : status
-
-  const dotVariant: StatusDotVariant = isDedicatedTerminal
-    ? (isStoppedOrCancelled ? 'neutral' : isConnected ? 'healthy' : isConnecting ? 'warning' : 'neutral')
-    : isWorking
-      ? 'working'
-      : status === 'Completed' || status === 'Answered'
-        ? 'success'
-        : status === 'Needs attention'
-          ? 'exception'
-          : status === 'Queued'
-            ? 'warning'
-            : status === 'Ready for review'
-              ? 'review'
-              : 'neutral'
+  const {
+    status,
+    isStoppedOrCancelled,
+    showStatusBadge,
+    statusLabel,
+    dotVariant,
+    badgeClassName,
+  } = computeTerminalSessionStatus({
+    detail,
+    attempt,
+    isDedicatedTerminal,
+    terminalConnection,
+    answer,
+    latest,
+    language,
+  })
 
   const statusBadge = (
-    <Badge
-      className={cn(
-        'shrink-0 gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-0.5 text-[11px] sm:text-xs font-semibold',
-        isDedicatedTerminal
-          ? isConnected && !isStoppedOrCancelled
-            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-            : isConnecting
-              ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
-              : 'bg-muted/80 text-muted-foreground'
-          : workStatusBadgeClass(status)
-      )}
-      title={terminalConnection ? `${statusLabel} (${terminalConnection})` : statusLabel}
+    <TerminalStatusBadge
+      statusLabel={statusLabel}
+      dotVariant={dotVariant}
+      badgeClassName={badgeClassName}
+      terminalConnection={terminalConnection}
+      visible={showStatusBadge}
+    />
+  )
+
+  const headerLeading = !isPopout ? (
+    <Link
+      to={backURL}
+      state={backState}
+      className="icon-action shrink-0 -ml-1 text-muted-foreground hover:text-foreground"
+      aria-label={
+        backURL.startsWith('/inbox/')
+          ? 'Back to conversation'
+          : 'Back to tasks'
+      }
+      title={
+        backURL.startsWith('/inbox/')
+          ? 'Back to conversation'
+          : 'Back to tasks'
+      }
     >
-      <StatusDot status={dotVariant} size="sm" aria-hidden />
-      <span className="truncate max-w-[70px] min-[380px]:max-w-[100px] min-[440px]:max-w-none">{statusLabel}</span>
-    </Badge>
+      <ArrowLeft className="h-4 w-4" />
+    </Link>
+  ) : (
+    <button
+      type="button"
+      onClick={() => window.close()}
+      className="icon-action shrink-0 -ml-1 text-muted-foreground hover:text-foreground cursor-pointer"
+      aria-label={t('Close window')}
+      title={t('Close window')}
+    >
+      <X className="h-4 w-4" />
+    </button>
   )
 
   return (
@@ -646,141 +617,36 @@ export function TaskSessionPage({
       className="flex h-full min-h-0 flex-col bg-background overscroll-contain"
     >
       <GitHubPrerequisite task={detail} />
-      <header className="flex h-11 sm:h-12 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3 gap-1.5 sm:gap-2 select-none">
-        {/* Navigation & Task Title */}
-        <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
-          {!isPopout ? (
-            <Link
-              to={backURL}
-              state={backState}
-              className="icon-action shrink-0 -ml-1 text-muted-foreground hover:text-foreground"
-              aria-label={
-                backURL.startsWith('/inbox/')
-                  ? 'Back to conversation'
-                  : 'Back to tasks'
-              }
-              title={
-                backURL.startsWith('/inbox/')
-                  ? 'Back to conversation'
-                  : 'Back to tasks'
-              }
-            >
-              <ArrowLeft className="h-4 w-4" />
-            </Link>
-          ) : (
-            <button
-              type="button"
-              onClick={() => window.close()}
-              className="icon-action shrink-0 -ml-1 text-muted-foreground hover:text-foreground cursor-pointer"
-              aria-label={t('Close window')}
-              title={t('Close window')}
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
-            <span className="flex h-5 w-5 sm:h-6 sm:w-6 shrink-0 items-center justify-center rounded bg-muted/60 text-muted-foreground">
-              <Terminal className="h-3 w-3 sm:h-3.5 sm:w-3.5 text-foreground/80" />
-            </span>
-            <div className="flex items-center gap-1.5 min-w-0">
-              <h2
-                className="truncate text-xs sm:text-sm font-semibold text-foreground min-w-0 tracking-tight"
-                title={detail.title}
-              >
-                {detail.title.startsWith('Terminal ·')
-                  ? detail.title.replace(/^Terminal\s*·\s*/, '')
-                  : detail.title}
-              </h2>
-              {detail.branch_name && (
-                <span className="hidden xs:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono bg-muted/80 text-muted-foreground shrink-0 max-w-[120px] truncate border border-border/40">
-                  <GitBranch className="h-2.5 w-2.5 shrink-0" />
-                  <span className="truncate">{detail.branch_name}</span>
-                </span>
-              )}
-              {(assistantName) && (
-                <span
-                  className="hidden xs:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-primary/10 text-primary shrink-0 border border-primary/20 max-w-[110px] truncate"
-                  title={`Agent: ${assistantName}`}
-                >
-                  <Bot className="h-2.5 w-2.5 shrink-0" />
-                  <span className="truncate">{assistantName}</span>
-                </span>
-              )}
-              {isDedicatedTerminal && !isStoppedOrCancelled && activeBrain && (activeBrain.account_label || activeBrain.model_id) && (
-                <span
-                  className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-muted/80 text-muted-foreground shrink-0 max-w-[160px] truncate border border-border/40"
-                  title={[activeBrain.account_label, activeBrain.model_id].filter(Boolean).join(' · ')}
-                >
-                  <span className="truncate">{activeBrain.account_label || activeBrain.model_id}</span>
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Action and status controls: clean single row, mobile-safe (< 360px) */}
-        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-          {statusBadge}
-          <div ref={setTerminalControls} className="hidden sm:flex shrink-0 items-center gap-1" />
-          <button
-            type="button"
-            className={cn(
-              'icon-action shrink-0 transition-colors hidden sm:inline-flex',
-              pinTerminal
-                ? 'text-emerald-500 dark:text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20'
-                : 'text-muted-foreground hover:text-foreground'
-            )}
-            aria-label={pinTerminal ? t('Terminal pinned (Active)') : t('Pin terminal')}
-            title={
-              pinTerminal
-                ? t('Terminal pinned: do not auto-close when completed')
-                : t('Pin terminal: keep open when completed')
-            }
-            onClick={handleTogglePin}
-          >
-            {pinTerminal ? (
-              <Pin className="h-4 w-4 fill-emerald-500/20 dark:fill-emerald-400/20" />
-            ) : (
-              <PinOff className="h-4 w-4" />
-            )}
-          </button>
-          {isDedicatedTerminal && targetProjId && (
-            <button
-              type="button"
-              className="icon-action shrink-0 text-muted-foreground hover:text-foreground transition-colors"
-              aria-label={language === 'id' ? 'Ganti brain' : 'Switch brain'}
-              title={language === 'id' ? 'Ganti brain & mulai sesi baru' : 'Switch brain & start new session'}
-              disabled={rotatingBrain || busy}
-              onClick={() => void handleRotateBrain()}
-            >
-              <RefreshCw className={cn('h-3.5 w-3.5', rotatingBrain && 'animate-spin')} />
-            </button>
-          )}
-          {active && (
-            <button
-              type="button"
-              className="icon-action shrink-0 text-rose-500 hover:bg-rose-500/15 hover:text-rose-400 active:bg-rose-600 active:text-white transition-colors"
-              aria-label={t('Stop session')}
-              title={t('Stop session')}
-              onClick={() => {
-                setCancelError('')
-                setCancel(true)
-              }}
-            >
-              <Square className="h-4 w-4 fill-current" />
-            </button>
-          )}
-          <button
-            type="button"
-            className="icon-action shrink-0 text-muted-foreground hover:text-foreground"
-            aria-label="Detail"
-            title={t('Detail')}
-            onClick={() => setShowDetail(true)}
-          >
-            <Info className="h-4 w-4" />
-          </button>
-        </div>
-      </header>
+      <TerminalSessionHeader
+        taskId={taskId}
+        title={detail.title}
+        branchName={detail.branch_name}
+        assistantName={assistantName}
+        activeBrain={activeBrain}
+        isDedicatedTerminal={isDedicatedTerminal}
+        isStoppedOrCancelled={isStoppedOrCancelled}
+        active={active}
+        activeTerminals={activeTerminals}
+        onSelectTerminal={handleSwitchTerminal}
+        onRefreshTerminals={() => void loadActiveTerminals()}
+        leading={headerLeading}
+        statusBadge={statusBadge}
+        pinTerminal={pinTerminal}
+        onTogglePin={handleTogglePin}
+        canRotateBrain={Boolean(isDedicatedTerminal && targetProjId)}
+        rotatingBrain={rotatingBrain}
+        busy={busy}
+        brainAccounts={brainAccounts}
+        brainLoading={brainLoading}
+        onLoadBrains={() => void loadBrains()}
+        onSelectBrain={(accountId) => void handleRotateBrain(accountId, { handoff: true })}
+        onRotateBrain={() => void handleRotateBrain(undefined, { handoff: true })}
+        onStopSession={() => setCancel(true)}
+        onOpenDetail={() => setShowDetail(true)}
+        controlsRef={setTerminalControls}
+        t={t}
+        language={language}
+      />
       {(error || runtimeError) && (
         <p role="alert" className="shrink-0 px-3 text-xs text-destructive">
           {error || runtimeError}
@@ -798,34 +664,50 @@ export function TaskSessionPage({
       {active || showTerminal || isDedicatedTerminal ? (
         <div className="flex min-h-0 flex-1 flex-col overscroll-contain">
           {!active && (
-            <div className="flex shrink-0 items-center justify-between border-b border-border/60 bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground backdrop-blur-xs">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="flex h-2 w-2 shrink-0 rounded-full bg-muted-foreground/50" />
-                <span className="truncate font-medium text-foreground">
-                  {isDedicatedTerminal
-                    ? isStoppedOrCancelled
-                      ? (language === 'id' ? 'Terminal proyek · Sesi dihentikan' : 'Project terminal · Session stopped')
-                      : t('Project terminal · Live with agent')
-                    : pinTerminal
-                      ? (language === 'id' ? 'Terminal disematkan · Sesi berakhir' : 'Terminal pinned · Session ended')
-                      : (language === 'id' ? 'Sesi berakhir' : 'Session ended')}
-                  {attempt?.status && !isDedicatedTerminal ? ` (${attempt.status})` : ''}
-                </span>
-                <span className="hidden sm:inline text-muted-foreground/60">·</span>
-                <span className="hidden sm:inline text-muted-foreground">{t('Terminal output saved')}</span>
+            <div className="flex shrink-0 flex-col gap-1.5 border-b border-border/60 bg-muted/40 px-3 py-2 text-xs text-muted-foreground backdrop-blur-xs sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 items-start gap-2">
+                <span className="mt-1 flex h-2 w-2 shrink-0 rounded-full bg-muted-foreground/50" />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-1.5">
+                    <span className="truncate font-medium text-foreground">
+                      {isDedicatedTerminal
+                        ? isStoppedOrCancelled
+                          ? (language === 'id' ? 'Sesi terminal dihentikan' : 'Terminal session stopped')
+                          : t('Project terminal · Live with agent')
+                        : pinTerminal
+                          ? (language === 'id' ? 'Terminal disematkan · Sesi berakhir' : 'Terminal pinned · Session ended')
+                          : (language === 'id' ? 'Sesi berakhir' : 'Session ended')}
+                      {attempt?.status && !isDedicatedTerminal ? ` (${attempt.status})` : ''}
+                    </span>
+                    <span className="text-muted-foreground/60">·</span>
+                    <span className="text-muted-foreground">
+                      {isDedicatedTerminal && isStoppedOrCancelled
+                        ? (language === 'id' ? 'Output tetap tersimpan — mulai sesi baru atau kembali ke project.' : 'Output is saved — start a new session or return to the project.')
+                        : t('Terminal output saved')}
+                    </span>
+                  </div>
+                  {isDedicatedTerminal && isStoppedOrCancelled && attempt?.error_message && (
+                    <p className="mt-0.5 line-clamp-2 break-words text-[11px] text-muted-foreground/80" title={attempt.error_message}>
+                      {attempt.error_message}
+                    </p>
+                  )}
+                </div>
               </div>
               {isDedicatedTerminal ? (
-                <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                  {targetProjId && (
-                    <button
-                      type="button"
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0 sm:ml-2">
+                  {isStoppedOrCancelled && (
+                    <Link
+                      to={backURL}
+                      state={backState}
                       className="action-secondary shrink-0 text-xs py-1 px-2.5 inline-flex items-center gap-1.5"
-                      disabled={busy || rotatingBrain}
-                      onClick={() => void handleRotateBrain()}
                     >
-                      <RefreshCw className={cn('h-3 w-3', rotatingBrain && 'animate-spin')} />
-                      <span>{language === 'id' ? 'Ganti Brain' : 'Switch brain'}</span>
-                    </button>
+                      <ArrowLeft className="h-3 w-3" />
+                      <span>
+                        {backURL.startsWith('/projects/')
+                          ? (language === 'id' ? 'Kembali ke project' : 'Back to project')
+                          : (language === 'id' ? 'Kembali' : 'Back')}
+                      </span>
+                    </Link>
                   )}
                   <button
                     type="button"
@@ -842,9 +724,11 @@ export function TaskSessionPage({
                         ) {
                           await tasksApi.updateStatus(taskId, 'todo')
                         }
+                        const requestedAccountId = searchParams.get('account_id') || activeBrain?.account_id || undefined
                         const request = {
                           request_id: crypto.randomUUID(),
                           agent_id: detail?.assignee_id || 'default',
+                          ...(requestedAccountId ? { account_id: requestedAccountId } : {}),
                           runner_id: 'local_terminal',
                         }
                         const runRes = await tasksApi.runAgent(taskId, request)
@@ -887,18 +771,32 @@ export function TaskSessionPage({
             </div>
           )}
           <div className="min-h-0 flex-1 overscroll-contain">
-            <Suspense fallback={<div className="h-full w-full bg-black/90 flex items-center justify-center text-xs font-mono text-muted-foreground">Connecting terminal...</div>}>
+            <Suspense
+              fallback={
+                <div
+                  role="status"
+                  aria-label="Preparing terminal"
+                  className="flex h-full w-full flex-col items-center justify-center gap-2.5 bg-[#141414] text-xs text-neutral-400"
+                >
+                  <LoaderCircle className="h-5 w-5 animate-spin text-neutral-500" aria-hidden />
+                  <span>{t('Preparing terminal…')}</span>
+                </div>
+              }
+            >
               <TaskTerminal
                 key={isDedicatedTerminal ? taskId : taskId}
                 reconnectNonce={terminalNonce}
                 taskId={taskId}
+                task={detail}
                 attempt={attempt}
                 live={live}
                 onRefresh={refresh}
-                controlsTarget={isDesktop ? terminalControls : null}
+                controlsTarget={terminalControls}
                 onConnectionChange={setTerminalConnection}
                 isDedicatedTerminal={isDedicatedTerminal}
                 isPopout={isPopout}
+                onOpenDetail={() => setShowDetail(true)}
+                onBack={isPopout ? () => window.close() : () => navigate(backURL, { state: backState })}
                 hideStatus
               />
             </Suspense>
@@ -1331,8 +1229,8 @@ export function TaskSessionPage({
                     {upstreamStatus.upstream || 'origin/main'} · {upstreamStatus.sync_status || 'in sync'}
                   </span>
                   {upstreamStatus.branch && (
-                    <span className="text-muted-foreground font-mono">
-                      ({upstreamStatus.branch})
+                    <span className="text-muted-foreground">
+                      ({humanBranchLabel(upstreamStatus.branch, t)})
                     </span>
                   )}
                 </div>
@@ -1346,17 +1244,8 @@ export function TaskSessionPage({
                       : t('Brain Failover: Automatic healthy model rotation on quota limit (429)')}
                   </span>
                 </div>
-                {targetProjId && (
-                  <button
-                    type="button"
-                    disabled={rotatingBrain || busy}
-                    onClick={() => void handleRotateBrain()}
-                    className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-foreground hover:text-primary transition-colors"
-                  >
-                    <RefreshCw className={cn('h-3 w-3', rotatingBrain && 'animate-spin')} />
-                    <span>{language === 'id' ? 'Ganti Brain' : 'Switch brain'}</span>
-                  </button>
-                )}
+{/* Brain switching lives in the header brain menu (icon only);
+                    this card only reports the active brain. */}
               </div>
             </div>
           )}
@@ -1524,69 +1413,13 @@ export function TaskSessionPage({
           </button>
         </form>
       </ActionDialog>
-      <ActionDialog
+      <TerminalStopDialog
         open={cancel}
-        title={t('Stop session?')}
-        busy={busy}
-        onClose={() => {
-          setCancelError('')
-          setCancel(false)
-        }}
-      >
-        <p className="mb-4 text-sm">
-          {t('Stop the active process? Saved output and existing file changes are retained.')}
-        </p>
-        {cancelError && (
-          <p role="alert" className="mb-3 text-sm text-destructive">
-            {cancelError}
-          </p>
-        )}
-        <div className="flex justify-end gap-2">
-          <button
-            className="action-secondary"
-            disabled={busy}
-            onClick={() => {
-              setCancelError('')
-              setCancel(false)
-            }}
-          >
-            {t('Keep running')}
-          </button>
-          <button
-            className="action-primary"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true)
-              setCancelError('')
-              try {
-                await tasksApi.cancel(taskId)
-                setCancel(false)
-                await refresh()
-              } catch (e) {
-                const message =
-                  e instanceof Error
-                    ? e.message
-                    : 'Could not stop the session.'
-                if (
-                  message.includes('cannot cancel an attempt with status') ||
-                  message.includes('cannot stop an attempt with status') ||
-                  message.includes('no attempt is available to cancel')
-                ) {
-                  setCancel(false)
-                  setCancelError('')
-                  await refresh()
-                } else {
-                  setCancelError(message)
-                }
-              } finally {
-                setBusy(false)
-              }
-            }}
-          >
-            {busy ? t('Stopping…') : t('Stop session')}
-          </button>
-        </div>
-      </ActionDialog>
+        taskId={taskId}
+        onClose={() => setCancel(false)}
+        onStopped={refresh}
+        t={t}
+      />
     </section>
   )
 }

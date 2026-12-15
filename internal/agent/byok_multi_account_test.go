@@ -77,6 +77,78 @@ func TestBYOKBrainsKeepTheirOwnCredential(t *testing.T) {
 	}
 }
 
+// The Add-brain form defaults the name to the provider's own ("OpenCode"), so
+// a second gateway added with that default label derived the first brain's
+// bare byok_opencode id and overwrote its key, endpoint and model: production
+// lost its OpenRouter brain the moment a Dahono gateway was added under the
+// same default name. A different credential/endpoint/model under a generic
+// label is a new brain (byok_opencode_dahono); the first stays untouched, and
+// resubmitting the identical brain resolves to itself instead of minting a
+// third copy.
+func TestSecondBYOKBrainWithGenericLabelDoesNotOverwriteFirst(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	first, err := EnsureBYOKProviderAccountWithCredential("owner", ProviderOpenCode, "OpenCode", "openrouter/free", "https://openrouter.ai/api/v1", "sk-openrouter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ID != "byok_opencode" {
+		t.Fatalf("first brain must keep the historical bare id, got %q", first.ID)
+	}
+	key, _ := EncryptCredential("sk-openrouter")
+	first.EncryptedAPIKey = key
+	first.BaseURL = "https://openrouter.ai/api/v1"
+	if err := SaveProviderAccountCredential(first); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := EnsureBYOKProviderAccountWithCredential("owner", ProviderOpenCode, "OpenCode", "dahono/qwen4:unfiltered", "https://gateway.dahono.com/v1", "sk-dahono")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID != "byok_opencode_dahono" {
+		t.Fatalf("second gateway must be distinguished from the first brain, got %q", second.ID)
+	}
+	if second.Label != "OpenCode (dahono)" {
+		t.Fatalf("distinguished brain label must say which gateway it is, got %q", second.Label)
+	}
+	key2, _ := EncryptCredential("sk-dahono")
+	second.EncryptedAPIKey = key2
+	second.BaseURL = "https://gateway.dahono.com/v1"
+	if err := SaveProviderAccountCredential(second); err != nil {
+		t.Fatal(err)
+	}
+
+	reFirst, _ := GetProviderAccount("owner", first.ID)
+	fk, fb, fm, _ := reFirst.BYOKCredential()
+	if fk != "sk-openrouter" || fb != "https://openrouter.ai/api/v1" || fm != "openrouter/free" {
+		t.Fatalf("adding the second gateway overwrote the first: key=%q base=%q model=%q", fk, fb, fm)
+	}
+
+	// An identical resubmission (retry after a lost response) is the same brain.
+	again, err := EnsureBYOKProviderAccountWithCredential("owner", ProviderOpenCode, "OpenCode", "dahono/qwen4:unfiltered", "https://gateway.dahono.com/v1", "sk-dahono")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ID != second.ID {
+		t.Fatalf("identical resubmission minted a new brain: %q != %q", again.ID, second.ID)
+	}
+
+	all, err := ListProviderAccounts("owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opencode := 0
+	for _, a := range all {
+		if a.Provider == ProviderOpenCode {
+			opencode++
+		}
+	}
+	if opencode != 2 {
+		t.Fatalf("expected both OpenCode brains to coexist, got %d", opencode)
+	}
+}
+
 // Verifying an API-key brain must ask its own endpoint. It used to run the
 // Antigravity probe, so an OpenCode brain stored the message "Google login
 // required" and its card asked the owner to sign in to a provider it does not

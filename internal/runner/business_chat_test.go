@@ -61,7 +61,7 @@ func TestDefaultBusinessChatNotifier_SendTaskCompletedBusinessMessage(t *testing
 	if sentRoomID != "room_shop_123" {
 		t.Fatalf("expected roomID room_shop_123, got %s", sentRoomID)
 	}
-	if !strings.Contains(sentContent, "Lihat rincian pekerjaan") || !strings.Contains(sentContent, "/tasks/task_abc") {
+	if !strings.Contains(sentContent, "Lihat rincian pekerjaan") || !strings.Contains(sentContent, "/inbox/room_shop_123?work=task_abc") {
 		t.Fatalf("expected task link in sent content, got:\n%s", sentContent)
 	}
 }
@@ -109,7 +109,7 @@ func TestDefaultBusinessChatNotifier_SendTaskReviewBusinessMessage(t *testing.T)
 	if sentRoomID != "room_shop_review" {
 		t.Fatalf("expected roomID room_shop_review, got %s", sentRoomID)
 	}
-	if !strings.Contains(sentContent, "Tinjau rincian pekerjaan") || !strings.Contains(sentContent, "/tasks/task_xyz") {
+	if !strings.Contains(sentContent, "Tinjau rincian pekerjaan") || !strings.Contains(sentContent, "/inbox/room_shop_review?work=task_xyz") {
 		t.Fatalf("expected task link in review content, got:\n%s", sentContent)
 	}
 }
@@ -145,6 +145,23 @@ func TestFormatBusinessFriendlyReviewMessage_DynamicContextNonOlshop(t *testing.
 	}
 	if !strings.Contains(msg, "Halo! Pembaruan penting untuk dracin") {
 		t.Fatalf("expected project name review intro for dracin, got:\n%s", msg)
+	}
+}
+
+// TestDetermineStrategicNextSteps_ReportForm proves the old bisnis guidance
+// for Laporan/Analisis/Rekap work now follows the structural heading form
+// (internal/task.ReportFormOf), never a bare substring: a report whose
+// summary opens with a canonical or historical report heading gets the
+// trend/loyal-customer steps, while ordinary chat mentioning those words
+// falls through to the default steps.
+func TestDetermineStrategicNextSteps_ReportForm(t *testing.T) {
+	reportSteps := determineStrategicNextSteps("Rekap Laporan Keuangan", "### Rekap\nLaporan siap ditinjau")
+	if len(reportSteps) != 2 || !strings.Contains(reportSteps[0], "tren produk") {
+		t.Fatalf("expected report-form guidance for heading-shaped work, got %v", reportSteps)
+	}
+	defaultSteps := determineStrategicNextSteps("Diskusi rekap anggaran", "Kami membahas laporan dan analisis anggaran kemarin")
+	if len(defaultSteps) != 2 || !strings.Contains(defaultSteps[0], "tampilan dan fungsionalitas") {
+		t.Fatalf("expected default guidance for keyword mentions without heading form, got %v", defaultSteps)
 	}
 }
 

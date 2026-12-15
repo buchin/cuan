@@ -47,24 +47,24 @@ func TestPrepareBrainHarnessConfigWritesOpenCodeEndpoint(t *testing.T) {
 	var cfg struct {
 		Model    string `json:"model"`
 		Provider map[string]struct {
-			Options struct {
+			Settings struct {
 				BaseURL string `json:"baseURL"`
 				APIKey  string `json:"apiKey"`
-			} `json:"options"`
-		} `json:"provider"`
+			} `json:"settings"`
+		} `json:"providers"`
 	}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	cuan, ok := cfg.Provider["cuan"]
+	custom, ok := cfg.Provider[agent.OpenCodeCustomProviderID]
 	if !ok {
-		t.Fatalf("cuan provider missing, CLI would ask to connect: %s", raw)
+		t.Fatalf("%s provider missing, CLI would ask to connect: %s", agent.OpenCodeCustomProviderID, raw)
 	}
-	if cuan.Options.BaseURL != "https://router.example.com/v1" || cuan.Options.APIKey != "fixture-router-key" {
-		t.Fatalf("endpoint not applied: %+v", cuan.Options)
+	if custom.Settings.BaseURL != "https://router.example.com/v1" || custom.Settings.APIKey != "fixture-router-key" {
+		t.Fatalf("endpoint not applied: %+v", custom.Settings)
 	}
-	if cfg.Model != "cuan/deepseek-flash" {
-		t.Fatalf("model not applied: %q", cfg.Model)
+	if want := agent.OpenCodeCustomProviderID + "/deepseek-flash"; cfg.Model != want {
+		t.Fatalf("model = %q, want %q", cfg.Model, want)
 	}
 
 	joined := strings.Join(env, "\n")
@@ -77,7 +77,7 @@ func TestPrepareBrainHarnessConfigWritesOpenCodeEndpoint(t *testing.T) {
 			t.Fatalf("environment missing %q:\n%s", want, joined)
 		}
 	}
-	// The custom provider's key lives in the config's options.apiKey (asserted
+	// The custom provider's key lives in the config's settings.apiKey (asserted
 	// above), not in OPENCODE_API_KEY — that variable belongs to OpenCode's own
 	// hosted provider. Verified against the installed CLI: a config-only key
 	// reaches the endpoint with no OPENCODE_API_KEY set.

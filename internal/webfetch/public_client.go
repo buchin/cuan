@@ -98,3 +98,14 @@ func newPublicClient(timeout time.Duration) *http.Client {
 		DisableKeepAlives: true,
 	}}
 }
+
+// DialPublicHTTPS establishes a connection only after all DNS answers pass the
+// public address policy. It never dials through the ambient HTTP proxy.
+func DialPublicHTTPS(ctx context.Context, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || host == "" || port != "443" {
+		return nil, fmt.Errorf("only public HTTPS destinations are allowed")
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	return publicDialer(net.DefaultResolver, dialer.DialContext)(ctx, "tcp", address)
+}

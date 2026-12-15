@@ -150,6 +150,10 @@ func SanitizeEnvironment(customEnv []string, taskID, workDir string) []string {
 			continue
 		}
 		k, v := parts[0], parts[1]
+		if k == "CI" && v == "" {
+			delete(safeVars, k)
+			continue
+		}
 		if !IsSensitiveKey(k) {
 			safeVars[k] = v
 		}
@@ -266,14 +270,18 @@ func SpawnPTY(ctx context.Context, cfg PTYConfig) (*PTYProcess, error) {
 		waitDone: make(chan struct{}),
 	}
 
-	// Asynchronously wait for the process to exit to avoid zombie processes
+	// Asynchronously wait for the process to exit to avoid zombie processes.
+	//
+	// Do not close the master descriptor here. The child's exit does not mean its
+	// output is gone: bytes already written to the PTY are only readable from the
+	// master, and the session reader drains them next. Closing the descriptor the
+	// moment cmd.Wait returns raced that reader, so a fast-exiting harness lost
+	// its whole transcript while the attempt still reported success. The read
+	// side closes on its own EOF, or in Kill for callers that never read.
 	go func() {
 		proc.waitErr = cmd.Wait()
 		proc.mu.Lock()
 		proc.closed = true
-		if proc.ptyFile != nil {
-			_ = proc.ptyFile.Close()
-		}
 		proc.mu.Unlock()
 		// The leader can exit while commands that ignored TERM/HUP remain in
 		// its owned group. Clean that group before publishing execution completion.
@@ -305,14 +313,19 @@ func (p *PTYProcess) ExitCode() int {
 }
 
 // Read reads output from the master PTY descriptor.
+//
+// A finished process still has readable output: the child wrote it before it
+// exited, and only this master descriptor can deliver it. Gating reads on the
+// process-exited flag discarded that final transcript (a fast harness lost its
+// whole answer while the attempt reported success). Only a descriptor that was
+// really closed ends the read; reaching EOF then closes the session.
 func (p *PTYProcess) Read(buf []byte) (int, error) {
 	p.mu.Lock()
-	if p.closed || p.ptyFile == nil {
-		p.mu.Unlock()
-		return 0, ErrPTYClosed
-	}
 	f := p.ptyFile
 	p.mu.Unlock()
+	if f == nil {
+		return 0, ErrPTYClosed
+	}
 
 	return f.Read(buf)
 }
@@ -352,6 +365,34 @@ func (p *PTYProcess) NudgeRepaint() error {
 		return fmt.Errorf("pty nudge repaint: %w", err)
 	}
 	return nil
+}
+
+// repaintSettleDelay gives the program time to lay out the intermediate frame
+// before the real width is restored.
+const repaintSettleDelay = 120 * time.Millisecond
+
+// ForceRepaint makes a TUI paint its whole frame again by narrowing the terminal
+// by one column and restoring it.
+//
+// SIGWINCH is not enough on its own: Ink-based CLIs (Command Code) compare the
+// reported size against what they last drew, so a signal that leaves the size
+// unchanged produces no output at all. A real width change does force a full
+// redraw, and restoring the width leaves the final layout correct.
+func (p *PTYProcess) ForceRepaint() error {
+	cols, rows := p.GetSize()
+	if cols < 2 || rows == 0 {
+		return nil
+	}
+	if err := p.SetSize(cols-1, rows); err != nil {
+		return err
+	}
+	time.Sleep(repaintSettleDelay)
+	// A client resize during the wait is authoritative: it already asks the
+	// program to redraw, and restoring the old width would undo it.
+	if current, currentRows := p.GetSize(); current != cols-1 || currentRows != rows {
+		return nil
+	}
+	return p.SetSize(cols, rows)
 }
 
 // SetSize updates the pseudo-terminal window dimensions and emits SIGWINCH.
@@ -422,16 +463,25 @@ func (p *PTYProcess) Done() <-chan struct{} {
 // Kill terminates the process group gracefully with SIGINT/SIGTERM, followed by SIGKILL if required.
 func (p *PTYProcess) Kill() error {
 	p.mu.Lock()
-	if p.closed {
-		p.mu.Unlock()
-		<-p.waitDone
-		return nil
-	}
+	alreadyExited := p.closed
 	p.closed = true
 
 	cmd := p.cmd
 	ptyFile := p.ptyFile
+	// The descriptor outlives the process on purpose (a finished child's output
+	// is still readable), so it must be released exactly once here. Neither the
+	// wait goroutine nor a second Kill may close it.
+	p.ptyFile = nil
 	p.mu.Unlock()
+
+	if alreadyExited {
+		// The process already reaped itself; only release the descriptor.
+		if ptyFile != nil {
+			_ = ptyFile.Close()
+		}
+		<-p.waitDone
+		return nil
+	}
 
 	// 1. Signal process group with SIGINT and SIGTERM
 	if cmd != nil && cmd.Process != nil {

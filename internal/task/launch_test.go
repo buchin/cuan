@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -524,6 +525,7 @@ func TestReconcileStaleQueuedTerminalTasks(t *testing.T) {
 	store.mu.Lock()
 	if tt := store.tasks[terminalTask.ID]; tt != nil {
 		tt.CreatedAt = now.Add(-6 * time.Minute)
+		tt.UpdatedAt = now.Add(-6 * time.Minute)
 	}
 	store.mu.Unlock()
 
@@ -545,6 +547,69 @@ func TestReconcileStaleQueuedTerminalTasks(t *testing.T) {
 	}
 	if updatedLaunch.State != "stopped" {
 		t.Fatalf("expected launch state 'stopped', got '%s'", updatedLaunch.State)
+	}
+}
+
+// An interactive terminal task that reached 'doing' and then lost its execution
+// was never reaped: the zombie heal excludes terminal titles and the stale
+// terminal rule only covered queued/blocked/backlog. Four such rows sat in
+// 'doing' for 8 to 187 hours in production with no running attempt and no active
+// launch. Reap the orphan, but never a session that is still alive.
+func TestReconcileOrphanedDoingTerminalTask(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		running     bool
+		wantStatus  string
+		description string
+	}{
+		{"orphan doing is reaped", false, "cancelled", "abandoned session left in doing"},
+		{"live session is preserved", true, TaskStatusDoing, "attempt still running"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := NewMemoryStore()
+			svc := NewService(store, nil)
+			now := time.Now().UTC()
+
+			created, err := svc.CreateTask(ctx, "user", CreateTaskRequest{
+				Title:        "Terminal · cuan",
+				ProjectIDs:   []string{"p_terminal"},
+				Instructions: "Interactive terminal session",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			doing := TaskStatusDoing
+			if _, err = svc.UpdateTask(ctx, created.ID, "user", UpdateTaskRequest{Status: &doing}); err != nil {
+				t.Fatal(err)
+			}
+			attemptStatus := AttemptStatusInterrupted
+			if tc.running {
+				attemptStatus = AttemptStatusRunning
+			}
+			if err = store.CreateAttempt(ctx, &TaskAttempt{ID: "att-" + tc.name, TaskID: created.ID, Status: attemptStatus, CreatedAt: now.Add(-3 * time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
+
+			store.mu.Lock()
+			if tk := store.tasks[created.ID]; tk != nil {
+				tk.CreatedAt = now.Add(-3 * time.Hour)
+				tk.UpdatedAt = now.Add(-3 * time.Hour)
+				tk.UpdatedAt = now.Add(-3 * time.Hour)
+			}
+			store.mu.Unlock()
+
+			if err := svc.ReconcileOrphanLaunches(ctx, now); err != nil {
+				t.Fatalf("ReconcileOrphanLaunches failed: %v", err)
+			}
+			after, err := svc.GetTaskDetail(ctx, created.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Status != tc.wantStatus {
+				t.Fatalf("%s: expected status %q, got %q", tc.description, tc.wantStatus, after.Status)
+			}
+		})
 	}
 }
 
@@ -589,6 +654,7 @@ func TestBlockedTerminalTaskAutoCancelled(t *testing.T) {
 	store.mu.Lock()
 	if tt := store.tasks[terminalTask.ID]; tt != nil {
 		tt.CreatedAt = now.Add(-10 * time.Minute)
+		tt.UpdatedAt = now.Add(-10 * time.Minute)
 		tt.UpdatedAt = now.Add(-10 * time.Minute)
 	}
 	store.mu.Unlock()
@@ -1037,7 +1103,10 @@ func TestRequestConflictLaunchRemainsStoppedDuringRecovery(t *testing.T) {
 	if err = svc.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "stopped", now, ErrRequestConflict.Error()); err != nil {
 		t.Fatal(err)
 	}
-	for _, recover := range []func(context.Context, time.Time) error{svc.ReconcileOrphanLaunches, svc.ReconcileStartupLaunches} {
+	for _, recover := range []func(context.Context, time.Time) error{
+		func(ctx context.Context, now time.Time) error { return svc.ReconcileOrphanLaunches(ctx, now) },
+		svc.ReconcileStartupLaunches,
+	} {
 		if err = recover(ctx, now); err != nil {
 			t.Fatal(err)
 		}
@@ -1179,4 +1248,218 @@ func TestZombieTaskDoesNotBlockNextQueuedTask(t *testing.T) {
 	if !activeLive {
 		t.Fatalf("expected IsProjectLaneActive to return true when running attempt exists, got false")
 	}
+}
+
+func TestStopActiveLaunchesPreservesQueuedRevision(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	svc := NewService(store, nil)
+	now := time.Now().UTC()
+
+	created, err := svc.CreateTask(ctx, "user", CreateTaskRequest{
+		Title:        "Preserve newer queued launch",
+		ProjectIDs:   []string{"proj_1"},
+		Instructions: "initial scope",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activeLaunch, err := svc.SaveLaunch(ctx, TaskLaunch{
+		ID:               "launch_active",
+		TaskID:           created.ID,
+		ProjectID:        "proj_1",
+		RequestID:        "req_active",
+		OwnerID:          "owner",
+		RoomID:           "room",
+		SourceRequestID:  "src_1",
+		AgentID:          "agent_cuan",
+		InstructionsHash: LaunchInstructionsHash("initial scope"),
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := svc.ClaimLaunch(ctx, now, "worker-1", activeLaunch.ID)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim active: %v, %v", claimed, err)
+	}
+	if err := svc.FinishLaunch(ctx, claimed.ID, claimed.LeaseToken, "started", now, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	queuedLaunch, err := svc.SaveLaunch(ctx, TaskLaunch{
+		ID:               "launch_queued_rev",
+		TaskID:           created.ID,
+		ProjectID:        "proj_1",
+		RequestID:        "req_queued",
+		OwnerID:          "owner",
+		RoomID:           "room",
+		SourceRequestID:  "src_2",
+		AgentID:          "agent_cuan",
+		InstructionsHash: LaunchInstructionsHash("revised scope"),
+		CreatedAt:        now.Add(time.Second),
+		AvailableAt:      now.Add(time.Second),
+		ExpiresAt:        now.Add(2 * time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.StopActiveLaunches(ctx, created.ID, "stopped"); err != nil {
+		t.Fatal(err)
+	}
+
+	gotActive, err := svc.GetLaunch(ctx, activeLaunch.ID)
+	if err != nil || gotActive.State != "stopped" {
+		t.Fatalf("expected active launch stopped, got %+v (%v)", gotActive, err)
+	}
+	gotQueued, err := svc.GetLaunch(ctx, queuedLaunch.ID)
+	if err != nil || gotQueued.State != "queued" {
+		t.Fatalf("expected newer queued launch preserved, got %+v (%v)", gotQueued, err)
+	}
+}
+
+func TestSupersedeStaleQueuedLaunchesStopsMismatchedHashOnly(t *testing.T) {
+	ctx := context.Background()
+	store := NewMemoryStore()
+	svc := NewService(store, nil)
+	now := time.Now().UTC()
+
+	created, err := svc.CreateTask(ctx, "user", CreateTaskRequest{
+		Title:        "Supersede outdated queued launches",
+		ProjectIDs:   []string{"proj_1"},
+		Instructions: "revised scope",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := svc.SaveLaunch(ctx, TaskLaunch{
+		ID:               "launch_stale",
+		TaskID:           created.ID,
+		ProjectID:        "proj_1",
+		RequestID:        "req_stale",
+		OwnerID:          "owner",
+		RoomID:           "room",
+		SourceRequestID:  "src_1",
+		AgentID:          "agent_cuan",
+		InstructionsHash: LaunchInstructionsHash("old scope"),
+		CreatedAt:        now,
+		AvailableAt:      now,
+		ExpiresAt:        now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := svc.SaveLaunch(ctx, TaskLaunch{
+		ID:               "launch_fresh",
+		TaskID:           created.ID,
+		ProjectID:        "proj_1",
+		RequestID:        "req_fresh",
+		OwnerID:          "owner",
+		RoomID:           "room",
+		SourceRequestID:  "src_2",
+		AgentID:          "agent_cuan",
+		InstructionsHash: LaunchInstructionsHash("revised scope"),
+		CreatedAt:        now.Add(time.Second),
+		AvailableAt:      now.Add(time.Second),
+		ExpiresAt:        now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.SupersedeStaleQueuedLaunches(ctx, created.ID, LaunchInstructionsHash("revised scope")); err != nil {
+		t.Fatal(err)
+	}
+
+	gotStale, err := svc.GetLaunch(ctx, stale.ID)
+	if err != nil || gotStale.State != "stopped" || !strings.Contains(gotStale.SafeError, "scope has changed") {
+		t.Fatalf("expected stale launch stopped with non-recoverable scope reason, got %+v (%v)", gotStale, err)
+	}
+	gotFresh, err := svc.GetLaunch(ctx, fresh.ID)
+	if err != nil || gotFresh.State != "queued" {
+		t.Fatalf("expected matching queued launch preserved, got %+v (%v)", gotFresh, err)
+	}
+}
+
+// A queued launch on a blocked task is stranded: ClaimLaunch excludes
+// blocked tasks from candidacy, so it can never start, and left queued it
+// also vetoes recovery review. Old stranded launches are reconciled to
+// stopped; a just-created launch gets a grace window because creators save
+// the launch before flipping the task to queued.
+func TestClaimLaunchReconcilesStrandedBlockedLaunch(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	setup := func(t *testing.T, createdAt time.Time) (*Service, *MemoryStore, *TaskLaunch, string) {
+		t.Helper()
+		store := NewMemoryStore()
+		svc := NewService(store, nil)
+		taskItem, err := svc.CreateTask(ctx, "owner", CreateTaskRequest{
+			Title:        "Blocked task",
+			Instructions: "blocked scope",
+			ProjectIDs:   []string{"proj-stranded"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocked, err := store.GetTask(ctx, taskItem.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		blocked.Status = TaskStatusBlocked
+		if err := store.UpdateTask(ctx, blocked); err != nil {
+			t.Fatal(err)
+		}
+		launch, err := svc.SaveLaunch(ctx, TaskLaunch{
+			TaskID:           taskItem.ID,
+			ProjectID:        "proj-stranded",
+			RequestID:        "req-stranded",
+			SourceRequestID:  "req-source-stranded",
+			OwnerID:          "owner",
+			RoomID:           "room-stranded",
+			AgentID:          "agent-1",
+			InstructionsHash: LaunchInstructionsHash(taskItem.Instructions),
+			CreatedAt:        createdAt,
+			AvailableAt:      createdAt,
+			ExpiresAt:        now.Add(time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc, store, launch, taskItem.ID
+	}
+
+	t.Run("old stranded launch is stopped and never claimed", func(t *testing.T) {
+		svc, store, launch, taskID := setup(t, now.Add(-2*time.Hour))
+		claimed, err := svc.ClaimLaunch(ctx, now, "worker-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if claimed != nil {
+			t.Fatalf("blocked task launch must not be claimed, got %s", claimed.ID)
+		}
+		stopped, err := store.GetLaunch(ctx, launch.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stopped.State != "stopped" || !strings.Contains(stopped.SafeError, "stranded on a blocked task") {
+			t.Fatalf("stranded launch must be reconciled stopped, got state=%q error=%q (task %s)", stopped.State, stopped.SafeError, taskID)
+		}
+	})
+
+	t.Run("fresh launch is inside the grace window", func(t *testing.T) {
+		svc, store, launch, _ := setup(t, now)
+		if _, err := svc.ClaimLaunch(ctx, now, "worker-1"); err != nil {
+			t.Fatal(err)
+		}
+		after, err := store.GetLaunch(ctx, launch.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.State == "stopped" {
+			t.Fatal("a just-created launch must not be reconciled as stranded")
+		}
+	})
 }

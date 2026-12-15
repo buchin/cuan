@@ -79,6 +79,10 @@ export type TerminalComposerProps = {
   onInterrupt: () => void
   showQuickActions?: boolean
   disabled?: boolean
+  // Set when the running attempt has no PTY to type into (log-streaming
+  // providers). The composer stays usable for steering, and says so instead of
+  // appearing to be a shell prompt that silently eats keystrokes.
+  readOnlyReason?: string
   className?: string
   composerRef?: React.Ref<TerminalComposerHandle>
 }
@@ -105,6 +109,7 @@ export function TerminalComposer({
   onInterrupt,
   showQuickActions = false,
   disabled = false,
+  readOnlyReason,
   className = '',
   composerRef,
 }: TerminalComposerProps) {
@@ -433,12 +438,14 @@ export function TerminalComposer({
     setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${content}` : content))
     setShowSlashPopup(false)
     setSlashQuery('')
-    setTimeout(() => {
-      if (textareaRef.current) {
-        autoResizeTextarea(textareaRef.current)
-        textareaRef.current.focus()
-      }
-    }, 0)
+    // Focus in the same tick. Deferring to a timeout made this a race: the
+    // popover button keeps focus after it closes, so a quick second action (or an
+    // automated check) could observe the composer unfocused and unusable.
+    const el = textareaRef.current
+    if (el) {
+      autoResizeTextarea(el)
+      el.focus({ preventScroll: true })
+    }
   }, [])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -634,9 +641,13 @@ export function TerminalComposer({
   }
 
   return (
+    // The terminal canvas is permanently dark, so this composer is an explicit
+    // dark island: every descendant resolves the dark palette in both app themes
+    // instead of inheriting a light surface under an always-dark terminal.
     <div
       data-attempt-id={attemptId}
-      className={`wa-chat wa-composer relative shrink-0 select-none bg-background border-t border-border dark:bg-[#141414] dark:border-[#262626] px-2.5 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-1.5 ${className}`}
+      data-terminal-composer
+      className={`wa-chat wa-composer dark relative shrink-0 select-none bg-[#141414] border-t border-[#262626] px-2.5 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-1.5 ${className}`}
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault()
@@ -875,6 +886,11 @@ export function TerminalComposer({
       )}
 
       {/* ── Inbox-Style Capsule Composer (Div container to prevent browser/Android autofill bars) ── */}
+      {readOnlyReason && (
+        <p role="status" data-terminal-readonly-reason className="px-2 pb-1 text-[11px] leading-tight text-muted-foreground">
+          {readOnlyReason}
+        </p>
+      )}
       <Composer role="group" aria-label="Terminal input composer" className={text.includes('\n') ? 'is-multiline' : ''}>
         {/* Attachment Picker Button (WCAG >= 44x44px touch target on mobile) */}
         <ComposerAccessory>

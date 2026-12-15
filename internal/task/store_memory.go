@@ -174,6 +174,9 @@ func (m *MemoryStore) UpdateTask(ctx context.Context, t *Task) error {
 
 	cp := *t
 	cp.DoDChecklist = append([]DoDItem{}, t.DoDChecklist...)
+	if t.RequiredStages != nil {
+		cp.RequiredStages = append([]string{}, t.RequiredStages...)
+	}
 	cp.CreatedAt = existing.CreatedAt
 	cp.UpdatedAt = time.Now().UTC()
 
@@ -602,8 +605,7 @@ func (m *MemoryStore) LatestProgresses(ctx context.Context, ids []string) (map[s
 		}
 	}
 	for id, act := range progress {
-		msg := strings.SplitN(act.Message, "\n", 2)[0]
-		result[id] = CleanTerminalStatusLine(msg)
+		result[id] = CleanTerminalStatusLine(progressTextOf(act.Message))
 	}
 	return result, nil
 }

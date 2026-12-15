@@ -58,11 +58,13 @@ func (s *Server) verifiedImplementationSourceSucceeded(ctx context.Context, q db
 	if err != nil || j == nil {
 		return false
 	}
-	if !strings.Contains(j.Revision, task.VerificationIntentMarker) {
+	// Only an anchored marker makes this a verifier launch; a marker quoted
+	// in execution prose must not authorize a developer correction.
+	at := task.AnchoredIntentOffset(j.Revision, task.VerificationIntentMarker)
+	if at < 0 {
 		return false
 	}
 	// Partial decode: only extract source_attempt_id and owner/room from JSON.
-	at := strings.Index(j.Revision, task.VerificationIntentMarker)
 	line := strings.SplitN(j.Revision[at+len(task.VerificationIntentMarker):], "\n", 2)[0]
 	var partial struct {
 		SourceAttemptID string `json:"source_attempt_id"`

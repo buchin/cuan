@@ -68,15 +68,15 @@ export function isConversationRoute(href: string): boolean {
 }
 
 /**
- * Extracts task ID from internal /tasks/:id routes, including relative paths
- * and internal host cuan URLs.
+ * Extracts task ID from internal canonical /projects/:pid/tasks/:tid routes
+ * (and historic /tasks/:tid links), including relative paths and host URLs.
  */
 export function extractTaskId(href: string): string | null {
   if (!href) return null
   const clean = href.trim()
 
   const cleanPath = clean.split(/[?#]/)[0].replace(/\/+$/, '')
-  const relMatch = cleanPath.match(/^\/tasks\/([A-Za-z0-9_-]+)$/i)
+  const relMatch = cleanPath.match(/^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/([A-Za-z0-9_-]+)(?:\/sessions\/[A-Za-z0-9_-]+)?$/i)
   if (relMatch) {
     return relMatch[1]
   }
@@ -86,7 +86,7 @@ export function extractTaskId(href: string): string | null {
       const url = new URL(clean)
       if (isCuanHost(url.hostname, url.host)) {
         const urlPath = url.pathname.replace(/\/+$/, '')
-        const absMatch = urlPath.match(/^\/tasks\/([A-Za-z0-9_-]+)$/i)
+        const absMatch = urlPath.match(/^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/([A-Za-z0-9_-]+)(?:\/sessions\/[A-Za-z0-9_-]+)?$/i)
         if (absMatch) {
           return absMatch[1]
         }

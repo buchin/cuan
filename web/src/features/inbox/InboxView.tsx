@@ -12,7 +12,7 @@ import { InternalVisibility } from '../../components/ui/InternalVisibility'
 import { workStatus, workDisplayStatus, taskExecutionActive } from '../tasks/task-ui'
 import { TaskStatusIcon } from './ComposerTasks'
 import { setRoomActiveSubstage } from './task-substage'
-import { pickPriorityTask } from './conversation-status'
+import { pickPriorityTask, resolveConversationStatus } from './conversation-status'
 import { startsMessageGroup } from './message-group'
 import { PageHeader, PageTitle } from '../../components/layout/PageHeader'
 import { IconButton } from '../../components/ui/IconButton'
@@ -85,7 +85,7 @@ import { StudioView } from './StudioView'
 import { MessageContent } from './MessageContent'
 import { withoutTaskLaunchAcknowledgement } from './task-launch-text'
 import { taskMessageBindings, isBackgroundWorkUpdate } from './task-message-bindings'
-import { InboxActivity } from './InboxActivity'
+import { InboxActivity, InboxAnsweredBy, brainAnsweredBy } from './InboxActivity'
 import { InboxTaskAction } from './InboxTaskAction'
 import { ApprovalCard } from './ApprovalCard'
 import { isApprovalCardStale } from './ApprovalCard'
@@ -168,6 +168,12 @@ interface InboxViewProps {
   onContactUpdated?: () => void
   contactTab?: ContactFilterTab
   onContactTabChange?: (tab: ContactFilterTab) => void
+  hasMore?: boolean
+  onLoadMore?: () => void
+  tabCounts?: Record<string, number>
+  projects?: { id: string; name: string }[]
+  projectFilter?: string
+  onProjectFilterChange?: (id: string) => void
   contactSearch?: string
   onContactSearchChange?: (q: string) => void
   onBackToContacts?: () => void
@@ -241,8 +247,14 @@ export function InboxView({
   activeContact,
   onSelectContact,
   onContactUpdated,
-  contactTab = 'all',
+  contactTab = 'discussion',
   onContactTabChange,
+  hasMore = false,
+  onLoadMore,
+  tabCounts,
+  projects,
+  projectFilter,
+  onProjectFilterChange,
   contactSearch = '',
   onContactSearchChange,
   onBackToContacts,
@@ -459,7 +471,7 @@ export function InboxView({
       const anchor = target?.closest('a')
       if (anchor) {
         const href = anchor.getAttribute('href') || ''
-        const match = href.split(/[?#]/)[0].match(/^\/tasks\/([A-Za-z0-9_-]+)$/)
+        const match = href.split(/[?#]/)[0].match(/^(?:\/projects\/[A-Za-z0-9_-]+\/tasks|\/tasks)\/([A-Za-z0-9_-]+)$/)
         if (match && match[1]) {
           e.preventDefault()
           e.stopPropagation()
@@ -511,6 +523,10 @@ export function InboxView({
   }, [activeContact?.email])
   const [regenerationStart, setRegenerationStart] = useState<{ convId: string; sourceId: string; requestId: string } | null>(null)
   const [requests, setRequests] = useState<InboxRequest[]>([])
+  // The answered-by label lives in the reply bubble footer, so the parent
+  // owns which request's timeline drawer is open; InboxActivity below the
+  // bubble renders that same drawer under controlled expansion.
+  const [expandedAnsweredRequestId, setExpandedAnsweredRequestId] = useState<string | null>(null)
   const [streamingReplies, setStreamingReplies] = useState<Record<string, string>>({})
   const deltaBufferRef = useRef<Record<string, string>>({})
   const streamRafRef = useRef<number | null>(null)
@@ -870,6 +886,10 @@ export function InboxView({
             activeContact.actor_handle = data.contact.actor_handle
             updatedMeta = true
           }
+          if (activeContact.project_name !== data.contact.project_name) {
+            activeContact.project_name = data.contact.project_name
+            updatedMeta = true
+          }
           if (activeContact.created_by_task_id !== data.contact.created_by_task_id) {
             activeContact.created_by_task_id = data.contact.created_by_task_id
             updatedMeta = true
@@ -892,7 +912,8 @@ export function InboxView({
           const ft = count('failed_tasks', states.filter(state => ['Needs attention', 'Not running'].includes(state)).length)
 
           const activeTask = pickPriorityTask(data.tasks)
-          const substage = activeTask ? workDisplayStatus(activeTask) : undefined
+          const live = !!activeTask && ['Working', 'Ready for review', 'Answered', 'Queued'].includes(workStatus(activeTask))
+          const substage = live && activeTask ? workDisplayStatus(activeTask) : undefined
 
           const changed =
             activeContact.task_count !== total ||
@@ -1180,7 +1201,8 @@ export function InboxView({
             const ft = states.filter(state => ['Needs attention', 'Not running'].includes(state)).length
 
             const activeTask = pickPriorityTask(data.tasks)
-            const substage = activeTask ? workDisplayStatus(activeTask) : undefined
+            const live = !!activeTask && ['Working', 'Ready for review', 'Answered', 'Queued'].includes(workStatus(activeTask))
+            const substage = live && activeTask ? workDisplayStatus(activeTask) : undefined
 
             const changed =
               activeContact.task_count !== total ||
@@ -1581,14 +1603,22 @@ export function InboxView({
         setRetryCount(0)
         await loadConversation(convId)
       }
-      if (isResolved) {
-        setLocalResolved(false)
+      const wasComplete = isResolved || resolveConversationStatus(activeContact).isComplete
+      if (wasComplete || (activeContact?.done_tasks || 0) > 0) {
+        if (isResolved) setLocalResolved(false)
         if (activeContact) {
           activeContact.resolved = false
           activeContact.resolved_at = undefined
+          if ((activeContact.task_count || 0) > 0 && (activeContact.done_tasks || 0) > 0) {
+            activeContact.has_followup_activity = true
+          }
         }
       }
-      onContactUpdated?.()
+      if (wasComplete && contactTab === 'done' && onContactTabChange) {
+        onContactTabChange('discussion')
+      } else {
+        onContactUpdated?.()
+      }
     } catch (err: unknown) {
       const isStaleContinuation =
         (err instanceof ApiError && err.status === 409) ||
@@ -1954,6 +1984,18 @@ export function InboxView({
                   )
                 const isEditingThisMessage =
                   Boolean(editingMessage?.uuid && editingMessage.uuid === msg.uuid)
+                // Pair this bubble to its request through the recorded
+                // reply relation, never by position: only the exact reply
+                // of a completed request belongs in this bubble's footer.
+                // Outgoing user messages, image-only bubbles, work updates
+                // and regenerations keep the existing below-bubble row.
+                const answeredByRequest = !isOutgoing && msg.uuid && hasBubbleContent && !imageOnly && !msg.work_update && !msg.regenerate_reply_id
+                  ? (requestsByMessage.get(msg.uuid || '') || []).find((q) =>
+                      q.reply_id === msg.uuid &&
+                      q.state === 'completed' &&
+                      brainAnsweredBy(q) !== '' &&
+                      !q.steps?.some((step) => step.kind.startsWith('runtime_tool_') && step.text.includes('\n\n')))
+                  : undefined
                 const metadata = (
                   <span className="wa-message-meta">
                     {msg.email_delivery && !msg.is_internal && <span className="inline-flex items-center" title={emailDescription} role={msg.email_delivery.status === 'delivered' ? 'img' : undefined} aria-label={msg.email_delivery.status === 'delivered' ? emailDescription : undefined}>
@@ -1963,6 +2005,12 @@ export function InboxView({
                     </span>}
                     {isEditedMessage && (
                       <span className="italic opacity-75">({t('edited')})</span>
+                    )}
+                    {answeredByRequest && (
+                      <InboxAnsweredBy
+                        request={answeredByRequest}
+                        onExpand={() => setExpandedAnsweredRequestId(answeredByRequest.request_id)}
+                      />
                     )}
                     <time dateTime={msg.created_at}>
                       {formatMessageTime(msg.created_at)}
@@ -2051,7 +2099,7 @@ export function InboxView({
                           data-testid="message-task-actor-label"
                           className="mb-1 text-[11px] font-medium leading-none text-muted-foreground"
                         >
-                          {msg.actor_handle || '@qa'}
+                          {msg.actor_handle || '@cuan'}
                         </div>
                       )}
                       {msg.approval_title && !msg.approval_plan && (
@@ -2364,10 +2412,14 @@ export function InboxView({
                       const placeholder =
                         (q.agent_id || activeContact.type === 'agent') &&
                         q.reply_id !== msg.uuid
+                      const answeredInBubble = answeredByRequest?.request_id === q.request_id
                       const activity = (
                         <InboxActivity
                           request={q}
                           bubble={!!placeholder && !msg.regenerate_reply_id}
+                          expanded={answeredInBubble ? expandedAnsweredRequestId === q.request_id : undefined}
+                          onExpandedChange={answeredInBubble ? (next) => setExpandedAnsweredRequestId(next ? q.request_id : null) : undefined}
+                          suppressAnsweredBy={answeredInBubble}
                           streamingText={streamingReplies[q.request_id]}
                           previousAttempts={(requestAttempts.get(q.message_id) || []).filter((attempt) => attempt.request_id !== q.request_id)}
                           onRetry={async () => {
@@ -2432,6 +2484,7 @@ export function InboxView({
                 handleTaskRetry,
                 handleTaskDiscussion,
                 handleOpenTaskDrawer,
+                expandedAnsweredRequestId,
                 editingMessage,
                 editingDraft,
                 editingBusy,
@@ -2471,6 +2524,12 @@ export function InboxView({
           onNewMessage={handleOpenStudio}
           selectedTab={contactTab}
           onTabChange={onContactTabChange}
+          hasMore={hasMore}
+          onLoadMore={onLoadMore}
+          tabCounts={tabCounts}
+          projects={projects}
+          projectFilter={projectFilter}
+          onProjectFilterChange={onProjectFilterChange}
           searchQuery={contactSearch}
           onSearchChange={onContactSearchChange}
         />
@@ -2545,7 +2604,7 @@ export function InboxView({
 
                 <div className="min-w-0 flex-1 flex flex-col justify-center">
                   <div className="flex min-w-0 flex-col sm:flex-row sm:items-center sm:gap-2">
-                    <h2 className="truncate text-base font-semibold leading-tight text-foreground">
+                    <h2 className="truncate text-sm font-semibold leading-tight text-foreground">
                       {contactDisplayName || activeContact.name}
                     </h2>
                     {activeContact.actor_type === 'task_session' && (
@@ -2553,7 +2612,7 @@ export function InboxView({
                         data-testid="header-task-actor-badge"
                         className="w-fit shrink-0 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
                       >
-                        {activeContact.actor_handle || '@qa'}
+                        {activeContact.actor_handle || '@cuan'}
                       </span>
                     )}
                     {activeContact.type === 'customer' && activeContact.email && (
@@ -2570,6 +2629,15 @@ export function InboxView({
                       </div>
                     )}
                   </div>
+                  {activeContact.project_name && (
+                    <p
+                      data-testid="chat-room-project-name"
+                      className="truncate text-xs font-normal leading-tight text-muted-foreground"
+                      title={activeContact.project_name}
+                    >
+                      {activeContact.project_name}
+                    </p>
+                  )}
                   {activeContact.type !== 'customer' && !(activeContact.type === 'agent' && agents.some(a => a.id === 'agent_cuan')) && <ContactStatus
                     contact={activeContact}
                     agents={agents}
@@ -3098,7 +3166,16 @@ export function InboxView({
         )}
       </div>
 
-      {peekTask && <InboxWorkPanel key={peekTask.id + ':' + peekTab} task={peekTask} view={peekTab} onBack={closeWorkPanel} />}
+      {peekTask && (
+        <InboxWorkPanel
+          key={peekTask.id + ':' + peekTab}
+          task={peekTask}
+          view={peekTab}
+          onBack={closeWorkPanel}
+          onSelectTerminal={(session) => handleOpenTaskDrawer(session.task_id, 'terminal')}
+          onOpenDetails={() => handleOpenTaskDrawer(peekTask, 'details')}
+        />
+      )}
 
       {escalatingMessage && (
         <Suspense fallback={null}>
@@ -3198,7 +3275,7 @@ export function InboxView({
           role="status"
           aria-live="polite"
           data-testid="system-update-toast"
-          className="fixed inset-x-4 top-14 md:inset-x-auto md:top-5 md:left-1/2 md:-translate-x-1/2 z-50 mx-auto max-w-md md:w-max flex items-center gap-2.5 pl-3.5 pr-2 py-2.5 rounded-2xl bg-popover/95 backdrop-blur border border-border/50 shadow-md text-xs text-popover-foreground transition-all animate-in fade-in slide-in-from-top-2"
+          className="fixed inset-x-4 bottom-20 md:bottom-auto md:inset-x-auto md:top-5 md:left-1/2 md:-translate-x-1/2 z-50 mx-auto max-w-md md:w-max flex items-center gap-2.5 pl-3.5 pr-2 py-2.5 rounded-2xl bg-popover/95 backdrop-blur border border-border/50 shadow-md text-xs text-popover-foreground transition-all animate-in fade-in slide-in-from-bottom-2 md:slide-in-from-top-2"
         >
           <span className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
           <span className="flex-1 font-normal text-foreground/90 leading-snug">

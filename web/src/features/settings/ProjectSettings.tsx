@@ -7,6 +7,7 @@ import { ApiError } from '../../api/client'
 import { projectsApi } from '../../api/projects'
 import { useLanguage } from '../../context/LanguageContext'
 import { FormField, Input, Textarea } from '../../components/ui/forms'
+import { NotificationChannelsCard } from './NotificationChannelsCard'
 
 function CollapsibleSummary({ label }: { label: string }) {
   return (
@@ -217,7 +218,7 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
         <div className="flex items-center justify-between gap-4 rounded-xl border border-border/40 bg-muted/20 p-4">
           <div className="space-y-0.5">
             <label htmlFor="project-auto-deploy" className="text-sm font-medium">{t('Auto-deploy completed tasks to live server')}</label>
-            <p className="text-xs text-muted-foreground">{t('When enabled (recommended), changes verified by Scrum Master are automatically deployed live. You can override this per task.')}</p>
+            <p className="text-xs text-muted-foreground">{t('When enabled (recommended), changes verified by the assistant are automatically deployed live. You can override this per task.')}</p>
           </div>
           <input
             id="project-auto-deploy"
@@ -298,6 +299,7 @@ export function ProjectSettings({ project, onUpdated, onArchive, embedded = fals
         <span role="status" className="text-xs text-muted-foreground">{t(notice || (dirty ? 'Unsaved changes' : ''))}</span>
       </div>
     </form>
+    {!isDefault && <NotificationChannelsCard projectId={project.id} />}
     {onArchive && !isDefault && !project.is_archived && <section className="border-t border-border/40 pt-6">
       <h2 className="text-sm font-medium">{t('Archive project')}</h2>
       <p className="my-2 text-sm text-muted-foreground">{t('Hide this project from active projects. Your data stays available.')}</p>

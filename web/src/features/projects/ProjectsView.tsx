@@ -5,7 +5,7 @@ import { useNavigate } from 'react-router-dom'
 import { Project, Task } from '../../api/types'
 import { tasksApi } from '../../api/tasks'
 import { agentsApi } from '../../api/agents'
-import { workStatus } from '../tasks/task-ui'
+import { workStatus, taskSessionUrl } from '../tasks/task-ui'
 import { useLanguage } from '../../context/LanguageContext'
 import { HairlineList, HairlineListItem } from '../../components/layout/HairlineList'
 import { StatusDot } from '../../components/ui/StatusDot'
@@ -128,7 +128,8 @@ export function ProjectsView({
       }
 
       if (popout) {
-        const popoutUrl = `/tasks/${encodeURIComponent(targetTask.id)}/sessions/${encodeURIComponent(targetSessionId)}?terminal=open&popout=true`
+        const sessionPath = taskSessionUrl(targetTask, targetSessionId)
+        const popoutUrl = `${sessionPath}${sessionPath.includes('?') ? '&' : '?'}terminal=open&popout=true`
         const winName = `cuan_terminal_${targetTask.id.replace(/[^a-zA-Z0-9_]/g, '_')}`
         const w = 980
         const h = 680
@@ -138,8 +139,9 @@ export function ProjectsView({
         return
       }
 
+      const sessionPath = taskSessionUrl(targetTask, targetSessionId)
       navigate(
-        `/tasks/${encodeURIComponent(targetTask.id)}/sessions/${encodeURIComponent(targetSessionId)}?terminal=open`,
+        `${sessionPath}${sessionPath.includes('?') ? '&' : '?'}terminal=open`,
         {
           state: {
             taskReturnTo: `/projects/${encodeURIComponent(projId)}/tasks`,

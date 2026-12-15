@@ -15,6 +15,11 @@ const inboxRuntimeByteLimit = 16 * 1024 * 1024
 
 var inboxRuntimeID = regexp.MustCompile(`^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`)
 
+// inboxToolIdentifier matches a plain snake_case tool identifier. Provider
+// tool names are untrusted trace input: only identifier-shaped names may be
+// displayed, anything else (paths, hyphenated tokens, free text) stays generic.
+var inboxToolIdentifier = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+
 // Consume NDJSON incrementally. Arguments, output, text deltas and reasoning are
 // intentionally absent from the decoded event model and never become trace text.
 type inboxRuntimeStream struct {
@@ -95,7 +100,7 @@ func isSafeInboxTool(tool string) bool {
 		"list_projects", "get_project", "create_project", "update_project",
 		"get_project_deployment_config", "update_project_deployment_config",
 		"inspect_deployment_status", "list_project_deployments", "get_project_deployment", "rotate_terminal_git_token",
-		"get_github_connection", "list_provider_accounts", "get_provider_account_usage", "verify_provider_account", "update_provider_account",
+		"get_github_connection", "create_github_repository", "create_github_issue", "close_github_pull_request", "list_provider_accounts", "get_provider_account_usage", "verify_provider_account", "update_provider_account",
 		"list_tasks", "get_task", "create_task_draft", "update_task_status", "run_task", "link_task_to_room", "create_inbox_conversation_with_task",
 		"list_inbox_conversations", "get_inbox_messages", "delete_inbox_message", "create_inbox_conversation", "send_inbox_message",
 		"list_contacts", "get_contact", "create_contact", "update_contact",
@@ -121,11 +126,9 @@ func isAttachmentReadTool(tool string) bool {
 }
 
 func isInspectionTool(tool string) bool {
-	clean := tool
-	if idx := strings.Index(clean, "/"); idx != -1 {
-		clean = clean[idx+1:]
-	} else if idx := strings.Index(clean, ":"); idx != -1 {
-		clean = clean[idx+1:]
+	clean := cleanInboxToolName(tool)
+	if _, suffix, ok := strings.Cut(clean, "__"); ok && suffix != "" {
+		clean = suffix
 	}
 	switch clean {
 	case "read_file", "view_file", "view_file_outline", "view_code_item",
@@ -419,6 +422,9 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 				"browser_fetch":                    "Browser fetch",
 				"probe_endpoint_health":            "Probe endpoint health",
 				"get_github_connection":            "Get GitHub connection",
+				"create_github_repository":         "Create GitHub repository",
+				"create_github_issue":              "Create GitHub issue",
+				"close_github_pull_request":        "Close GitHub pull request",
 				"list_provider_accounts":           "List provider accounts",
 				"get_provider_account_usage":       "Get provider account usage",
 				"verify_provider_account":          "Verify provider account",
@@ -480,7 +486,11 @@ func (s *inboxRuntimeStream) consume(line []byte) {
 				name = names[u.Tool]
 			}
 			if name == "" {
-				name = "Tool"
+				if clean := cleanInboxToolName(u.Tool); clean != "" && inboxToolIdentifier.MatchString(clean) {
+					name = "MCP · " + clean
+				} else {
+					name = "Tool"
+				}
 			}
 			kind, label := "runtime_tool_started", "started"
 			if u.State == "DONE" {

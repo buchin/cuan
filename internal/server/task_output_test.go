@@ -29,6 +29,38 @@ func TestTaskOutputRetainsLateRedactedDiagnostics(t *testing.T) {
 	}
 }
 
+// Production 2026-12-14: attempts att_08ab6ace / att_8b477c5b were killed by
+// signal ~0.4s after spawn and left completely empty logs, so the failure was
+// indistinguishable from "nothing ran". Lifecycle events must always land,
+// and output that exists but is not retainable as text must say so.
+func TestTaskOutputRecorderLifecycleEventsAndUnretainableOutput(t *testing.T) {
+	svc := task.NewService(task.NewMemoryStore(), nil)
+	ctx := context.Background()
+
+	recorder := newTaskOutputRecorder(svc, "life")
+	recorder.secrets = append(recorder.secrets, "fixture-token")
+	recorder.eventf("spawned harness=%s pid=%d token=%s", "codex", 42, "fixture-token")
+	recorder.eventf("exit code=%d status=%s", 130, "failed")
+	logs, err := svc.GetAttemptLogs(ctx, "life", 0, 100)
+	if err != nil || len(logs) != 2 {
+		t.Fatalf("lifecycle events retained = %v (%v)", len(logs), err)
+	}
+	if !strings.Contains(logs[0].Line, "spawned harness=codex pid=42") || strings.Contains(logs[0].Line, "fixture-token") {
+		t.Fatalf("spawn event wrong or unredacted: %q", logs[0].Line)
+	}
+	if !strings.Contains(logs[1].Line, "exit code=130") {
+		t.Fatalf("exit event missing: %q", logs[1].Line)
+	}
+
+	dead := newTaskOutputRecorder(svc, "dead")
+	dead.append([]byte("\x1b[?2004h\x1b]0;⌘ Codex\x07"))
+	dead.flush()
+	logs, err = svc.GetAttemptLogs(ctx, "dead", 0, 100)
+	if err != nil || len(logs) != 1 || !strings.Contains(logs[0].Line, "not retainable as text") {
+		t.Fatalf("unretainable output left no trace: %v (%v)", logs, err)
+	}
+}
+
 func TestTaskOutputRecognizesSplitNativeQuotaWarningOnce(t *testing.T) {
 	svc := task.NewService(task.NewMemoryStore(), nil)
 	r := newTaskOutputRecorder(svc, "quota")

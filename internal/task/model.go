@@ -198,6 +198,7 @@ type TaskDetailResponse struct {
 	RepoURL        string          `json:"repo_url,omitempty"`
 	LatestAttempt  *TaskAttempt    `json:"latest_attempt,omitempty"`
 	LatestProgress string          `json:"latest_progress,omitempty"`
+	Deliverables   []string        `json:"deliverables,omitempty"`
 	Attempts       []*TaskAttempt  `json:"attempts"`
 	Activities     []*TaskActivity `json:"activities"`
 	Attachments    []any           `json:"attachments,omitempty"`
@@ -236,6 +237,7 @@ type UpdateTaskRequest struct {
 	Status            *string    `json:"status,omitempty"`
 	Priority          *string    `json:"priority,omitempty"`
 	ExecutionCategory *string    `json:"execution_category,omitempty"`
+	RequiredStages    *[]string  `json:"required_stages,omitempty"`
 	AssignedAgent     *string    `json:"assigned_agent,omitempty"`
 	BranchName        *string    `json:"branch_name,omitempty"`
 	PRURL             *string    `json:"pr_url,omitempty"`

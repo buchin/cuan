@@ -103,6 +103,7 @@ function App() {
                   checkRuntime: false,
                   autoFocus: false,
                   projects: projects,
+                  agentSetup: 'ready',
                   hasProject: true,
                   firstGoal: false,
                 })
@@ -180,6 +181,7 @@ try {
     })
 
     // Mock backend API requests ONLY
+    let lastSubmittedGoalPayload = null
     await page.route('**/api/v1/**', async (route) => {
       const url = new URL(route.request().url())
       if (url.pathname.endsWith('/auth/status')) {
@@ -196,11 +198,21 @@ try {
       if (url.pathname.endsWith('/agents')) {
         return route.fulfill({ json: agents })
       }
+      if (url.pathname.endsWith('/studio/goals') && route.request().method() === 'POST') {
+        lastSubmittedGoalPayload = JSON.parse(route.request().postData() || '{}')
+        return route.fulfill({ json: { conversation_id: 'conv-general-1' } })
+      }
       return route.fulfill({ json: {} })
     })
 
     await page.goto(baseUrl, { waitUntil: 'networkidle' })
     await page.waitForTimeout(600)
+
+    // Verify initial state has last-selected / default project ("cuan")
+    const pill = page.locator('#studio-project-selector-pill')
+    await pill.waitFor({ state: 'visible' })
+    const initialPillText = (await pill.textContent() || '').trim()
+    assert.equal(initialPillText, 'cuan', `Expected initial project "cuan", got "${initialPillText}"`)
 
     // Capture initial closed state
     await page.screenshot({
@@ -210,8 +222,6 @@ try {
     console.log(`Captured studio-01-closed-${theme}-desktop.png`)
 
     // Click project selector pill to open dropdown
-    const pill = page.locator('#studio-project-selector-pill')
-    await pill.waitFor({ state: 'visible' })
     await pill.click()
     await page.waitForTimeout(300)
 
@@ -235,17 +245,38 @@ try {
     })
     console.log(`Captured studio-02-open-${theme}-desktop.png`)
 
-    // In light theme, also test clicking another project checkbox (multi-select)
+    // In light theme, test unselecting the active project, verifying neutral label & Send enabled, and multi-select
     if (theme === 'light') {
-      const landingOption = page.locator('button[role="option"]:has-text("cuan-landing")')
-      await landingOption.click()
-      await page.waitForTimeout(300)
+      const cuanOption = page.locator('button[role="option"][aria-selected="true"]').first()
+      await cuanOption.click()
+      await page.waitForTimeout(200)
+
+      const checkedCount = await page.locator('button[role="option"][aria-selected="true"]').count()
+      assert.equal(checkedCount, 0, 'Clicking checked project must unselect it (0 selected)')
+      const unselectedPillText = (await pill.textContent() || '').trim()
+      assert.equal(unselectedPillText, 'Pilih project', `Expected neutral label "Pilih project", got "${unselectedPillText}"`)
+
+      // Close dropdown and type a general chat message; verify Send button is enabled and submits without project_id
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(150)
+
+      const goalTextarea = page.locator('#studio-goal')
+      await goalTextarea.fill('Obrolan umum tanpa project')
+      const sendBtn = page.locator('button[type="submit"]')
+      assert.equal(await sendBtn.isDisabled(), false, 'Send button must remain enabled when no project is selected')
 
       await page.screenshot({
-        path: path.join(outputDir, 'studio-03-multiselect-light-desktop.png'),
+        path: path.join(outputDir, 'studio-03-unselected-light-desktop.png'),
         fullPage: false,
       })
-      console.log('Captured studio-03-multiselect-light-desktop.png')
+      console.log('Captured studio-03-unselected-light-desktop.png')
+
+      await sendBtn.click()
+      await page.waitForTimeout(300)
+      assert.ok(lastSubmittedGoalPayload, 'Expected POST /api/v1/studio/goals to be called')
+      assert.equal(lastSubmittedGoalPayload.goal, 'Obrolan umum tanpa project')
+      assert.equal(lastSubmittedGoalPayload.project_id, undefined, 'General chat must not send project_id')
+      assert.equal(lastSubmittedGoalPayload.project_ids, undefined, 'General chat must not send project_ids')
     }
 
     await context.close()
@@ -324,6 +355,23 @@ try {
       fullPage: false,
     })
     console.log(`Captured studio-05-open-${theme}-mobile.png`)
+
+    if (theme === 'light') {
+      const cuanOption = page.locator('button[role="option"][aria-selected="true"]').first()
+      await cuanOption.click()
+      await page.waitForTimeout(200)
+      assert.equal(await page.locator('button[role="option"][aria-selected="true"]').count(), 0, 'Mobile unselect must leave 0 selected')
+      assert.equal((await pill.textContent() || '').trim(), 'Pilih project', 'Mobile pill must show neutral label when unselected')
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(150)
+      await page.locator('#studio-goal').fill('Obrolan umum mobile')
+      assert.equal(await page.locator('button[type="submit"]').isDisabled(), false, 'Mobile Send must stay enabled when no project is selected')
+      await page.screenshot({
+        path: path.join(outputDir, 'studio-06-unselected-light-mobile.png'),
+        fullPage: false,
+      })
+      console.log('Captured studio-06-unselected-light-mobile.png')
+    }
 
     await context.close()
   }

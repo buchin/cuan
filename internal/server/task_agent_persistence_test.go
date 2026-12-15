@@ -43,6 +43,16 @@ func TestTaskReportingGrantSurvivesServerMemoryLoss(t *testing.T) {
 	if w := invoke(created.ID, token); w.Code != 200 {
 		t.Fatal("issued grant lost after restart", w.Code)
 	}
+	slimReq := httptest.NewRequest("GET", "/api/v1/task-agent/"+created.ID+"?report_status=1", nil)
+	slimReq.Header.Set("Authorization", "Bearer "+token)
+	slimRec := httptest.NewRecorder()
+	s.Router().ServeHTTP(slimRec, slimReq)
+	if slimRec.Code != 200 {
+		t.Fatalf("report_status=1 failed: %d %s", slimRec.Code, slimRec.Body.String())
+	}
+	if strings.Contains(slimRec.Body.String(), `"instructions"`) || strings.Contains(slimRec.Body.String(), `"github_connection"`) {
+		t.Fatalf("report_status=1 leaked heavy task payload: %s", slimRec.Body.String())
+	}
 	if w := invoke("another-task", token); w.Code != 403 {
 		t.Fatal("cross-task access", w.Code)
 	}

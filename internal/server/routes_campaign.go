@@ -1,6 +1,7 @@
 package server
 
 import (
+	"github.com/buchin/cuan/internal/auth"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -25,51 +26,57 @@ func (s *Server) registerCampaignRoutes(r chi.Router) {
 	r.Post("/api/campaigns/{id}/execute", s.handleExecuteBatchCampaign)
 
 	// Project Studio Discussions, Messages, Tasks & Real-Time SSE (Sprint 7 S07.2)
-	r.Post("/api/projects/{id}/rooms", s.handleCreateProjectRoom)
-	r.Get("/api/projects/{id}/rooms", s.handleListProjectRooms)
-	r.Get("/api/rooms/{id}", s.handleGetProjectRoom)
-	r.Put("/api/rooms/{id}", s.handleUpdateProjectRoom)
-	r.Delete("/api/rooms/{id}", s.handleDeleteProjectRoom)
-	r.Get("/api/projects/rooms/{id}", s.handleGetProjectRoom)
-	r.Put("/api/projects/rooms/{id}", s.handleUpdateProjectRoom)
-	r.Delete("/api/projects/rooms/{id}", s.handleDeleteProjectRoom)
+	r.Group(func(pr chi.Router) {
+		pr.Use(auth.Middleware(s.authSvc))
+		pr.Post("/api/projects/{id}/rooms", s.handleCreateProjectRoom)
+		pr.Get("/api/projects/{id}/rooms", s.handleListProjectRooms)
+		pr.Get("/api/rooms/{id}", s.handleGetProjectRoom)
+		pr.Put("/api/rooms/{id}", s.handleUpdateProjectRoom)
+		pr.Delete("/api/rooms/{id}", s.handleDeleteProjectRoom)
+		pr.Get("/api/projects/rooms/{id}", s.handleGetProjectRoom)
+		pr.Put("/api/projects/rooms/{id}", s.handleUpdateProjectRoom)
+		pr.Delete("/api/projects/rooms/{id}", s.handleDeleteProjectRoom)
 
-	r.Post("/api/rooms/{id}/messages", s.handleCreateProjectMessage)
-	r.Get("/api/rooms/{id}/messages", s.handleListProjectMessages)
-	r.Post("/api/projects/rooms/{id}/messages", s.handleCreateProjectMessage)
-	r.Get("/api/projects/rooms/{id}/messages", s.handleListProjectMessages)
-	r.Delete("/api/messages/{id}", s.handleDeleteProjectMessage)
+		pr.Post("/api/rooms/{id}/messages", s.handleCreateProjectMessage)
+		pr.Get("/api/rooms/{id}/messages", s.handleListProjectMessages)
+		pr.Post("/api/projects/rooms/{id}/messages", s.handleCreateProjectMessage)
+		pr.Get("/api/projects/rooms/{id}/messages", s.handleListProjectMessages)
+		pr.Delete("/api/messages/{id}", s.handleDeleteProjectMessage)
 
-	r.Get("/api/rooms/{id}/events", s.handleStreamRoomEvents)
-	r.Get("/api/projects/rooms/{id}/events", s.handleStreamRoomEvents)
+		pr.Get("/api/rooms/{id}/events", s.handleStreamRoomEvents)
+		pr.Get("/api/projects/rooms/{id}/events", s.handleStreamRoomEvents)
 
-	r.Post("/api/rooms/{id}/distill", s.handleDistillTaskFromRoom)
-	r.Post("/api/projects/rooms/{id}/distill", s.handleDistillTaskFromRoom)
+		pr.Post("/api/rooms/{id}/distill", s.handleDistillTaskFromRoom)
+		pr.Post("/api/projects/rooms/{id}/distill", s.handleDistillTaskFromRoom)
+	})
 }
 
 // registerCampaignV1Routes mounts campaigns, blueprints, and room routes inside /api/v1 router.
 func (s *Server) registerCampaignV1Routes(r chi.Router) {
 	// Project Studio Discussions, Messages, Tasks & Real-Time SSE in v1 (Sprint 7 S07.2)
-	r.Post("/projects/{id}/rooms", s.handleCreateProjectRoom)
-	r.Get("/projects/{id}/rooms", s.handleListProjectRooms)
-	r.Get("/rooms/{id}", s.handleGetProjectRoom)
-	r.Put("/rooms/{id}", s.handleUpdateProjectRoom)
-	r.Delete("/rooms/{id}", s.handleDeleteProjectRoom)
-	r.Get("/projects/rooms/{id}", s.handleGetProjectRoom)
-	r.Put("/projects/rooms/{id}", s.handleUpdateProjectRoom)
-	r.Delete("/projects/rooms/{id}", s.handleDeleteProjectRoom)
+	r.Group(func(pr chi.Router) {
+		pr.Use(auth.Middleware(s.authSvc))
+		pr.Post("/projects/{id}/rooms", s.handleCreateProjectRoom)
+		pr.Get("/projects/{id}/rooms", s.handleListProjectRooms)
+		pr.Get("/rooms/{id}", s.handleGetProjectRoom)
+		pr.Put("/rooms/{id}", s.handleUpdateProjectRoom)
+		pr.Delete("/rooms/{id}", s.handleDeleteProjectRoom)
+		pr.Get("/projects/rooms/{id}", s.handleGetProjectRoom)
+		pr.Put("/projects/rooms/{id}", s.handleUpdateProjectRoom)
+		pr.Delete("/projects/rooms/{id}", s.handleDeleteProjectRoom)
 
-	r.Post("/rooms/{id}/messages", s.handleCreateProjectMessage)
-	r.Get("/rooms/{id}/messages", s.handleListProjectMessages)
-	r.Post("/projects/rooms/{id}/messages", s.handleCreateProjectMessage)
-	r.Get("/projects/rooms/{id}/messages", s.handleListProjectMessages)
-	r.Delete("/messages/{id}", s.handleDeleteProjectMessage)
+		pr.Post("/rooms/{id}/messages", s.handleCreateProjectMessage)
+		pr.Get("/rooms/{id}/messages", s.handleListProjectMessages)
+		pr.Post("/projects/rooms/{id}/messages", s.handleCreateProjectMessage)
+		pr.Get("/projects/rooms/{id}/messages", s.handleListProjectMessages)
+		pr.Delete("/messages/{id}", s.handleDeleteProjectMessage)
 
-	r.Get("/rooms/{id}/events", s.handleStreamRoomEvents)
-	r.Get("/projects/rooms/{id}/events", s.handleStreamRoomEvents)
+		pr.Get("/rooms/{id}/events", s.handleStreamRoomEvents)
+		pr.Get("/projects/rooms/{id}/events", s.handleStreamRoomEvents)
 
-	r.Post("/rooms/{id}/distill", s.handleDistillTaskFromRoom)
-	r.Post("/projects/rooms/{id}/distill", s.handleDistillTaskFromRoom)
+		pr.Post("/rooms/{id}/distill", s.handleDistillTaskFromRoom)
+		pr.Post("/projects/rooms/{id}/distill", s.handleDistillTaskFromRoom)
+	})
 
 	// Batch Campaigns in v1 (Sprint 8 S08.2 & S08.3)
 	r.Post("/campaigns", s.handleCreateBatchCampaign)

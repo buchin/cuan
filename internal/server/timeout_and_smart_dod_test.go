@@ -166,7 +166,7 @@ func TestServer_SendBusinessFriendlyReviewNotification(t *testing.T) {
 	if !strings.Contains(content, "Opsi Tindak Lanjut") {
 		t.Fatalf("expected follow up options, got: %s", content)
 	}
-	if !strings.Contains(content, "/tasks/task_rev_123") {
+	if !strings.Contains(content, "/inbox/"+roomB+"?work=task_rev_123") {
 		t.Fatalf("expected task link, got: %s", content)
 	}
 }

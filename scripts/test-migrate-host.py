@@ -42,6 +42,7 @@ class TestMigrateHostUtilities(unittest.TestCase):
         limits = m.calculate_memory_limits(7623)
         self.assertEqual(limits["MemoryMax"], "3811M")
         self.assertEqual(limits["MemoryHigh"], "3239M")
+        self.assertEqual(limits["MemoryLow"], "512M")
         self.assertEqual(limits["TasksMax"], "8192")
 
     def test_calculate_memory_limits_mid_ram(self):
@@ -49,6 +50,24 @@ class TestMigrateHostUtilities(unittest.TestCase):
         limits = m.calculate_memory_limits(3659)
         self.assertEqual(limits["MemoryMax"], "1829M")
         self.assertEqual(limits["MemoryHigh"], "1554M")
+
+    def test_calculate_agent_slice_limits(self):
+        # 8GB VPS: agents get the larger share, the API server keeps its own.
+        limits = m.calculate_agent_slice_limits(7623)
+        self.assertEqual(limits["MemoryHigh"], "3049M")
+        self.assertEqual(limits["MemoryMax"], "3811M")
+        self.assertEqual(limits["MemorySwapMax"], "256M")
+        self.assertEqual(limits["TasksMax"], "8192")
+
+        # 2GB VPS
+        low = m.calculate_agent_slice_limits(2000)
+        self.assertEqual(low["MemoryHigh"], "800M")
+        self.assertEqual(low["MemoryMax"], "1000M")
+
+        # 1GB VPS stays bounded.
+        smallest = m.calculate_agent_slice_limits(1000)
+        self.assertEqual(smallest["MemoryMax"], "500M")
+        self.assertEqual(smallest["MemoryHigh"], "400M")
 
     def test_calculate_memory_limits_low_ram(self):
         # 2GB VPS (2000 MB)

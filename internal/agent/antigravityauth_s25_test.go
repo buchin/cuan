@@ -23,7 +23,7 @@ func TestS25RejectCredentialInjection(t *testing.T) {
 func TestS25ExpiredSession(t *testing.T) {
 	id := "expired-test"
 	authSessionsMu.Lock()
-	authSessions[id] = &AntigravityAuthSession{ID: id, CreatedAt: time.Now().Add(-6 * time.Minute)}
+	authSessions[id] = &AntigravityAuthSession{ID: id, CreatedAt: time.Now().Add(-AntigravityAuthSessionLifetime - time.Minute)}
 	authSessionsMu.Unlock()
 	if err := SubmitAntigravityAuthCode(id, "code"); err == nil {
 		t.Fatal("expired session accepted")
@@ -74,6 +74,52 @@ func TestS25AuthorizationCodeUsesTerminalEnter(t *testing.T) {
 	}
 }
 
+func TestS25EligibilityRefusalReturnsCanonicalMessage(t *testing.T) {
+	// The owner-facing regression: agy printed a multi-line eligibility dump
+	// (with a verification URL) and the drawer showed it verbatim inside
+	// "authorization failed (...); restart login". Eligibility must collapse
+	// to the canonical message with no raw provider text and no restart cue.
+	id := "eligibility-regression"
+	done := make(chan struct{})
+	close(done)
+	session := &AntigravityAuthSession{
+		ID: id, CreatedAt: time.Now(), Done: done, Failure: make(chan struct{}, 1),
+		ProfileHome: t.TempDir(), credentialBaseline: map[string][32]byte{},
+	}
+	session.noteOutput("Error: Your current account is not eligible for Antigravity. Verify your account to continue.")
+	session.noteOutput("Please verify your account in your browser to continue: https://accounts.google.com/v3/signin/continue?plt=secret-token-value")
+	authSessionsMu.Lock()
+	authSessions[id] = session
+	authSessionsMu.Unlock()
+	defer CancelAntigravityAuthSession(id)
+	// Done is already closed, so submit reaches the ended-login guard before
+	// the failure branches; assert the canonical mapping on the reason path
+	// by reopening a live session shape instead.
+	delete(authSessions, id)
+	liveDone := make(chan struct{})
+	session.Done = liveDone
+	session.Stdin = &s25EnterWriter{done: make(chan struct{})}
+	authSessionsMu.Lock()
+	authSessions[id] = session
+	authSessionsMu.Unlock()
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		close(liveDone)
+	}()
+	err := SubmitAntigravityAuthCode(id, "diagnostic-code")
+	if err == nil {
+		t.Fatal("eligibility refusal must fail the submit")
+	}
+	if err.Error() != antigravityIneligibleMessage {
+		t.Fatalf("eligibility submit error = %q, want canonical message", err.Error())
+	}
+	for _, leak := range []string{"restart login", "accounts.google.com", "secret-token-value", "authorization failed"} {
+		if strings.Contains(err.Error(), leak) {
+			t.Fatalf("canonical message leaks %q: %v", leak, err)
+		}
+	}
+}
+
 func TestS25ProbeErrorsDoNotExposeProviderOutput(t *testing.T) {
 	for _, output := range []string{"AGY_ERROR RESOURCE_EXHAUSTED 429 quota secret-account-token", "unavailable secret-account-token"} {
 		err := antigravityProbeError(output)
@@ -86,5 +132,15 @@ func TestS25ProbeErrorsDoNotExposeProviderOutput(t *testing.T) {
 	}
 	if !strings.Contains(antigravityProbeError("quota 429").Error(), "quota") {
 		t.Fatal("quota not classified")
+	}
+	// Eligibility refusals (observed verbatim from agy 1.5.30 against a valid
+	// pin5 credential) must not collapse into the generic outage message:
+	// reconnecting the same account can never fix account standing.
+	eligibility := antigravityProbeError("error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.")
+	if !strings.Contains(eligibility.Error(), "not eligible") || !strings.Contains(eligibility.Error(), "Credentials are saved") {
+		t.Fatalf("eligibility not classified distinctly: %v", eligibility)
+	}
+	if strings.Contains(eligibility.Error(), "provider outage") {
+		t.Fatalf("eligibility misclassified as outage: %v", eligibility)
 	}
 }

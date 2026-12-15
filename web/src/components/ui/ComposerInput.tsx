@@ -3,7 +3,7 @@ import { forwardRef, type TextareaHTMLAttributes } from 'react'
 /** Shared writing surface for Inbox and terminal; transport stays with callers. */
 export const ComposerInput = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement>>(
   function ComposerInput({ className = '', ...props }, ref) {
-    return <textarea {...props} ref={ref} className={`wa-input min-w-0 flex-1 min-h-[44px] max-h-[200px] resize-none overflow-hidden py-3 text-[15px] sm:text-sm leading-5 pl-1.5 pr-2 sm:pl-2 sm:pr-2.5 ${className}`} />
+    return <textarea {...props} ref={ref} className={`wa-input min-w-0 flex-1 min-h-[44px] max-h-[200px] resize-none overflow-hidden py-3 text-[15px] sm:text-sm leading-5 pl-1.5 pr-2 sm:pl-2 sm:pr-2.5 [&::placeholder]:truncate ${className}`} />
   },
 )
 

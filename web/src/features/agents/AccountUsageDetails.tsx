@@ -3,14 +3,16 @@ import { accountsApi, type AccountUsage, type ProviderAccount } from '../../api/
 import { useLanguage } from '../../context/LanguageContext'
 
 export function AccountUsageDetails({ account }: { account: ProviderAccount }) {
-  const { t } = useLanguage()
+  const { t, language } = useLanguage()
   const [usage, setUsage] = useState<AccountUsage | null>(null)
   const [loading, setLoading] = useState(false)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
 
-  // Usage API is only available for Antigravity/Google subscription accounts.
-  const isNativeAccount =
+  const isCodex = account.provider === 'codex' || account.provider === 'openai'
+  const isCodexSubscription = isCodex && (account.auth_mode === 'subscription' || account.auth_type === 'subscription')
+  const supportsUsage =
+    isCodexSubscription ||
     account.provider === 'agy' ||
     account.provider === 'antigravity' ||
     (account.provider === 'google' && !account.id.startsWith('byok_'))
@@ -18,7 +20,7 @@ export function AccountUsageDetails({ account }: { account: ProviderAccount }) {
   useEffect(() => {
     let current = true
     setUsage(null); setFailed(false)
-    if (!account.credentials_present || !isNativeAccount) return
+    if (!account.credentials_present || !supportsUsage) return
     setLoading(true)
     // Fetch usage directly from the quota API without cross-referencing the
     // local model catalog. The catalog may omit Gemini models installed under
@@ -30,26 +32,51 @@ export function AccountUsageDetails({ account }: { account: ProviderAccount }) {
       .catch(() => { if (current) setFailed(true) })
       .finally(() => { if (current) setLoading(false) })
     return () => { current = false }
-  }, [account.id, account.credentials_present, isNativeAccount, attempt])
+  }, [account.id, account.credentials_present, supportsUsage, attempt])
 
-  if (!account.credentials_present || !isNativeAccount) return null
+  if (!account.credentials_present || (!supportsUsage && !isCodex)) return null
 
-  const rows = usage?.models || []
+  const rows = isCodexSubscription
+    ? (usage?.windows || []).map(row => {
+        const minutes = row.duration_minutes || 0
+        const unit = minutes % 1440 === 0 ? 'day' : minutes % 60 === 0 ? 'hour' : 'minute'
+        const duration = minutes > 0
+          ? new Intl.NumberFormat(language, { style: 'unit', unit, unitDisplay: 'long' })
+              .format(minutes / (unit === 'day' ? 1440 : unit === 'hour' ? 60 : 1))
+          : t(row.window === 'primary' ? 'Primary limit' : 'Secondary limit')
+        const bucket = row.name || (row.bucket === 'codex' ? '' : row.bucket)
+        return { ...row, key: `${row.bucket}:${row.window}`, label: bucket ? `${bucket} · ${duration}` : duration }
+      })
+    : (usage?.models || []).map(row => ({ ...row, key: row.model, label: row.model }))
   const unavailable = failed || !usage?.available || !rows.length
+  const refusedUntil = account.state === 'quota_limited' && account.quota_retry_at
+    ? new Date(account.quota_retry_at)
+    : null
+  const refused = account.state === 'quota_limited'
 
   return (
     <section aria-label={t('Usage')} className="space-y-3">
       <div className="flex items-center justify-between gap-3">
         <h3 className="text-sm font-medium">{t('Usage')}</h3>
-        <button
+        {supportsUsage && <button
           type="button"
           className="min-h-11 text-xs text-muted-foreground underline"
           disabled={loading}
           onClick={() => setAttempt(old => old + 1)}
         >
           {t(loading ? 'Checking…' : 'Refresh usage')}
-        </button>
+        </button>}
       </div>
+
+      {refused && (
+        <p role="status" className="text-xs leading-5 text-muted-foreground">
+          {t('The provider is refusing requests for this account.')}
+          {refusedUntil && Number.isFinite(refusedUntil.getTime())
+            ? ` ${t('Next capacity check')}: ${refusedUntil.toLocaleString(language)}.`
+            : ''}{' '}
+          {!isCodex && t('The model quota below is not current availability.')}
+        </p>
+      )}
 
       {loading ? (
         <p role="status" className="text-xs text-muted-foreground">{t('Checking usage…')}</p>
@@ -64,9 +91,9 @@ export function AccountUsageDetails({ account }: { account: ProviderAccount }) {
             const remaining = Math.min(100, Math.max(0, row.remaining_percent))
             const reset = row.reset_at ? new Date(row.reset_at) : null
             return (
-              <div key={row.model} className="space-y-1.5">
+              <div key={row.key} className="space-y-1.5">
                 <div className="flex items-baseline justify-between gap-3 text-xs">
-                  <span className="min-w-0 break-words text-muted-foreground">{row.model}</span>
+                  <span className="min-w-0 break-words text-muted-foreground">{row.label}</span>
                   <span className="shrink-0 tabular-nums">
                     {known ? `${Math.round(remaining)}% ${t('remaining')}` : t('Unknown')}
                   </span>
@@ -74,7 +101,7 @@ export function AccountUsageDetails({ account }: { account: ProviderAccount }) {
                 {known && (
                   <div
                     role="meter"
-                    aria-label={row.model + ' ' + t('remaining')}
+                    aria-label={row.label + ' ' + t('remaining')}
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={remaining}
@@ -88,7 +115,7 @@ export function AccountUsageDetails({ account }: { account: ProviderAccount }) {
                 )}
                 {reset && Number.isFinite(reset.getTime()) && (
                   <p className="text-xs leading-5 text-muted-foreground">
-                    {t('Resets')}: {reset.toLocaleString()}
+                    {t('Resets')}: {reset.toLocaleString(language)}
                   </p>
                 )}
               </div>
@@ -99,12 +126,12 @@ export function AccountUsageDetails({ account }: { account: ProviderAccount }) {
 
       {usage?.checked_at && Number.isFinite(new Date(usage.checked_at).getTime()) && (
         <p className="text-xs text-muted-foreground">
-          {t('Last checked')}: {new Date(usage.checked_at).toLocaleString()}
+          {t('Last checked')}: {new Date(usage.checked_at).toLocaleString(language)}
         </p>
       )}
-      <p className="text-xs leading-5 text-muted-foreground">
+      {!isCodex && <p className="text-xs leading-5 text-muted-foreground">
         {t('Provider-reported quota. Available quota does not guarantee a successful connection.')}
-      </p>
+      </p>}
     </section>
   )
 }

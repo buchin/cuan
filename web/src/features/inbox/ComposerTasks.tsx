@@ -13,6 +13,7 @@ import { tasksApi } from '../../api/tasks'
 import { CardActions } from './CardActions'
 import { TaskDuration } from '../tasks/TaskDuration'
 import { cn } from '../../lib/utils'
+import { sortComposerTasks } from './composer-tasks-order'
 
 // Key this component by conversation so disclosure choices never leak between rooms.
 export function ComposerTasks({ tasks, onDetails, onTerminal, modes }: {
@@ -29,16 +30,8 @@ export function ComposerTasks({ tasks, onDetails, onTerminal, modes }: {
   const prevCountRef = useRef(0)
   const [open, setOpen] = useState(false)
 
-  // Reverse-chronological: newest task always rendered at the top
-  const ordered = useMemo(
-    () =>
-      [...new Map(tasks.map(task => [task.id, task])).values()].sort(
-        (a, b) =>
-          (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0) ||
-          b.id.localeCompare(a.id),
-      ),
-    [tasks],
-  )
+  // Reverse-chronological by latest activity: most recently updated/active task always rendered at the top
+  const ordered = useMemo(() => sortComposerTasks(tasks), [tasks])
 
   useEffect(() => {
     const wasOpened = open && !prevOpenRef.current

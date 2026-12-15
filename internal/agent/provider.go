@@ -32,6 +32,8 @@ type ModelInfo struct {
 	OutputTokenLimit           int               `json:"output_token_limit,omitempty"`
 	SupportedGenerationMethods []string          `json:"supported_generation_methods,omitempty"`
 	IsDefault                  bool              `json:"is_default,omitempty"`
+	DefaultReasoningEffort     string            `json:"default_reasoning_effort,omitempty"`
+	SupportedReasoningEfforts  []string          `json:"supported_reasoning_efforts,omitempty"`
 	SupportsVision             bool              `json:"supports_vision"`
 	Capabilities               ModelCapabilities `json:"capabilities"`
 	Preserved                  bool              `json:"preserved,omitempty"`
@@ -82,6 +84,22 @@ func curatedModelVision(models []ModelInfo, modelID string) (bool, bool) {
 	return false, false
 }
 
+// ModelReadsImages answers the only question routing cares about: can this brain
+// read the images a task carries?
+//
+// A provider's own catalog is authoritative and is asked first; name inference is
+// the fallback for brains that have no catalog. Routing used to ask a different
+// function than the chat path, so the two disagreed: the catalog-less predicate
+// runs a chain of provider branches, and a provider missing from that chain is
+// silently "text-only". OpenCode was missing, so every task that mentioned a
+// screenshot or an image extension skipped its brain entirely.
+func ModelReadsImages(provider, modelID string) bool {
+	if declared, ok := DeclaredModelVision(provider, modelID); ok {
+		return declared
+	}
+	return IsModelVisionCapable(provider, modelID)
+}
+
 // IsModelVisionCapable determines whether a provider model supports vision (image input).
 func IsModelVisionCapable(provider, modelID string) bool {
 	p := strings.ToLower(strings.TrimSpace(provider))
@@ -105,8 +123,8 @@ func IsModelVisionCapable(provider, modelID string) bool {
 		}
 		return false
 	}
-	if p == "openai" {
-		if strings.Contains(m, "gpt-4o") || strings.Contains(m, "vision") || strings.Contains(m, "o1") || strings.Contains(m, "gpt-6") || strings.Contains(m, "sol") || strings.Contains(m, "astra") || strings.Contains(m, "luna") || strings.Contains(m, "gpt-4.5") {
+	if p == ProviderOpenAI || p == HarnessCodex {
+		if m == "gpt-5" || strings.Contains(m, "gpt-4o") || strings.Contains(m, "vision") || strings.Contains(m, "o1") || strings.Contains(m, "gpt-6") || strings.Contains(m, "sol") || strings.Contains(m, "astra") || strings.Contains(m, "luna") || strings.Contains(m, "gpt-4.5") {
 			return true
 		}
 		return false
@@ -129,9 +147,11 @@ func IsModelVisionCapable(provider, modelID string) bool {
 		}
 		return false
 	}
-	if p == "codex" {
-		// Codex typically executes in code environment without vision
-		return false
+	if p == "opencode" {
+		// OpenCode is a harness, not a model family: what it can read depends on
+		// the model behind it, which its own catalog declares. This branch is only
+		// the fallback for a name that carries no signal.
+		return strings.Contains(m, "vision") || strings.Contains(m, "gpt-4o") || strings.Contains(m, "sonnet") || strings.Contains(m, "gemini")
 	}
 	return false
 }

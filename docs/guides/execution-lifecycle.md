@@ -135,7 +135,7 @@ to be honoured in both directions:
   terminal leaked a connection and two goroutines. Workers then accumulated
   thousands of established sockets to themselves and never looked idle again.
 - A worker with no attached client and no terminal activity for longer than
-  `CUAN_PROJECT_TERMINAL_IDLE_TIMEOUT` (default 12h; `0`, `off` or `none` disables)
+  `CUAN_PROJECT_TERMINAL_IDLE_TIMEOUT` (disabled by default; set a positive duration to enable)
   releases itself through the same cleanup as an explicit termination: the PTY
   group, socket, pid file and metadata all go with it. Reattaching starts a fresh
   worker; only the scrollback is lost.
@@ -145,3 +145,9 @@ worker whose tab was closed kept its agent, and whatever build that agent had
 started, running for days on the host that also serves production. Attached
 clients always win: a worker with a client is never released, however quiet the
 agent is, and any output or input restarts the idle clock.
+
+For UI changes, call `verify_project_ui` with the exact files you intend to
+commit. It runs the registered verifier on a disposable snapshot of the current
+HEAD with those working files applied. The returned tree SHA identifies the
+snapshot, and the screenshot paths locate the captures to open and inspect.
+Rerun verification if any of those files change.

@@ -133,23 +133,28 @@ test('8. Pin Terminal Toggle & Auto-Close Prevention in TaskSessionPage', () => 
     rootDir,
     'src/features/tasks/TaskSessionPage.tsx',
   )
+  const headerPath = path.join(
+    rootDir,
+    'src/features/tasks/terminal/TerminalSessionHeader.tsx',
+  )
   const content = fs.readFileSync(sessionPagePath, 'utf8')
+  const headerContent = fs.readFileSync(headerPath, 'utf8')
 
-  // Must import Pin and PinOff
-  assert.match(content, /import\s*\{[^}]*\bPin\b[^}]*\}\s*from\s*'lucide-react'/, 'Must import Pin from lucide-react')
-  assert.match(content, /import\s*\{[^}]*\bPinOff\b[^}]*\}\s*from\s*'lucide-react'/, 'Must import PinOff from lucide-react')
+  // Must import Pin and PinOff in shared TerminalSessionHeader
+  assert.match(headerContent, /import\s*\{[^}]*\bPin\b[^}]*\}\s*from\s*'lucide-react'/, 'Must import Pin from lucide-react')
+  assert.match(headerContent, /import\s*\{[^}]*\bPinOff\b[^}]*\}\s*from\s*'lucide-react'/, 'Must import PinOff from lucide-react')
 
-  // Must have pinTerminal state persisted via localStorage
+  // Must have pinTerminal state without global storage leak
   assert.doesNotMatch(content, /cuan_terminal_pin/, 'A terminal pin must never leak into another task through global storage')
   assert.match(content, /pinTerminal,\s*setPinTerminal/, 'Must manage pinTerminal state')
 
   // Auto-close prevention when task completes
   assert.match(content, /prevActiveRef\.current\s*&&\s*!active\s*&&\s*pinTerminal/, 'Must keep terminal open when task transitions to completed if pinned')
 
-  // Pin toggle button in navbar
-  assert.match(content, /handleTogglePin/, 'Must provide handleTogglePin toggle handler')
-  assert.match(content, /<PinOff\b/, 'Must render PinOff icon when unpinned')
-  assert.match(content, /<Pin\b/, 'Must render Pin icon when pinned')
+  // Pin toggle button wired to shared header
+  assert.match(content, /onTogglePin=\{handleTogglePin\}/, 'Must pass handleTogglePin toggle handler to TerminalSessionHeader')
+  assert.match(headerContent, /<PinOff\b/, 'Must render PinOff icon when unpinned')
+  assert.match(headerContent, /<Pin\b/, 'Must render Pin icon when pinned')
 
   // Pinned notification banner
   assert.match(content, /Terminal pinned · Session ended/, 'Must render pinned banner with status and saved output')
@@ -161,12 +166,25 @@ test('9. Composer preserves voice affordance and atomic input delivery', () => {
   assert.match(composerContent, /onSend\(toSend \+ '\\n'\)/, 'Input and newline remain atomic')
 })
 
-test('10. TerminalComposer adaptive light mode & dark mode theme contrast', () => {
+test('10. TerminalComposer stays a dark island under the always-dark terminal canvas', () => {
   const composerContent = fs.readFileSync(path.join(rootDir, 'src/features/tasks/terminal/TerminalComposer.tsx'), 'utf8')
+  // The terminal canvas is permanently #141414. The composer must not inherit an
+  // app-theme surface, or light mode paints a bright band beneath it.
   assert.match(
     composerContent,
-    /bg-background\s+border-t\s+border-border\s+dark:bg-\[#141414\]\s+dark:border-\[#262626\]/,
-    'TerminalComposer must support light mode contrast alongside dark mode'
+    /wa-chat wa-composer dark relative shrink-0 select-none bg-\[#141414\] border-t border-\[#262626\]/,
+    'TerminalComposer must render a dark surface in both app themes'
+  )
+  assert.doesNotMatch(
+    composerContent,
+    /bg-background border-t border-border/,
+    'TerminalComposer must not fall back to the app-theme background under the dark terminal'
+  )
+  const calmContent = fs.readFileSync(path.join(rootDir, 'src/features/inbox/chat-calm.css'), 'utf8')
+  assert.match(
+    calmContent,
+    /\.wa-chat\[data-terminal-composer\]\s*\{\s*--wa-bg:\s*#141414;/,
+    'The dark island must also resolve the chat palette for its own root'
   )
 
   const attachmentDialogStart = composerContent.indexOf('Attachment Choices Dialog')
@@ -229,7 +247,11 @@ test('13. TerminalComposer renders Quick Reply trigger beside Mic/Send without a
   const selectFnBody = composerContent.slice(selectFnStart, selectFnEnd)
   assert.match(selectFnBody, /setText\(/, 'handleSelectQuickReply must update text')
   assert.match(selectFnBody, /autoResizeTextarea\(/, 'handleSelectQuickReply must auto-resize textarea')
-  assert.match(selectFnBody, /textareaRef\.current\.focus\(\)/, 'handleSelectQuickReply must focus textarea')
+  // Focus must happen in the same tick as the insert. Deferring it to a timeout
+  // left focus on the unmounted popover button, so the composer looked inert
+  // right after a successful insert; the real browser fixture caught that.
+  assert.match(selectFnBody, /\.focus\(/, 'handleSelectQuickReply must focus the textarea')
+  assert.doesNotMatch(selectFnBody, /setTimeout\(/, 'focus must not be deferred to a later tick')
   assert.doesNotMatch(selectFnBody, /handleSend\(|onSend\(/, 'handleSelectQuickReply must NOT auto-send')
 
   // Dedicated terminal storage separate from Inbox canned-responses API

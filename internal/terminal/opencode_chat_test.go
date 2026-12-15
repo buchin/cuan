@@ -53,8 +53,8 @@ func TestRunTaskAgentOpenCodeUsesRunSubcommand(t *testing.T) {
 				t.Fatalf("opencode was never invoked: %v", readErr)
 			}
 			args := strings.Fields(strings.TrimSpace(string(raw)))
-			if len(args) < 2 || args[0] != "run" {
-				t.Fatalf("expected `opencode run <message>`, got %v", args)
+			if len(args) < 2 || args[0] != "run" || args[1] != "--standalone" {
+				t.Fatalf("expected `opencode run --standalone <message>`, got %v", args)
 			}
 			if !strings.Contains(strings.Join(args[1:], " "), "halo, cek repo ini") {
 				t.Fatalf("prompt missing from argv: %v", args)
@@ -70,5 +70,53 @@ func TestRunTaskAgentOpenCodeUsesRunSubcommand(t *testing.T) {
 		case <-deadline:
 			t.Fatal("opencode fixture did not finish")
 		}
+	}
+}
+
+// The official OpenCode installer writes ~/.opencode/bin/opencode, which a
+// systemd service does not have on PATH. Detection finds it there, so the
+// launcher must too: otherwise a brain that Settings reports as installed fails
+// with "Could not start the CLI".
+func TestRunTaskAgentOpenCodeFindsCLIOutsidePath(t *testing.T) {
+	home := t.TempDir()
+	binDir := filepath.Join(home, ".opencode", "bin")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(home, "args.txt")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + record + "\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "opencode"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	// The service PATH does not contain ~/.opencode/bin.
+	t.Setenv("PATH", "/usr/bin:/bin")
+
+	mgr := NewManager(ManagerConfig{WorkspacesDir: t.TempDir()})
+	defer mgr.CloseAll()
+
+	exitCh := make(chan *TaskRunHistory, 1)
+	if _, err := mgr.RunTaskAgent(context.Background(), TaskAgentRunConfig{
+		TaskID:  "task-opencode-outside-path",
+		AgentID: "agent_opencode",
+		Command: "opencode",
+		Prompt:  "halo",
+		WorkDir: t.TempDir(),
+		OnExit:  func(h *TaskRunHistory) { exitCh <- h },
+	}); err != nil {
+		t.Fatalf("RunTaskAgent(opencode) failed to find the installed CLI: %v", err)
+	}
+
+	select {
+	case <-exitCh:
+		raw, readErr := os.ReadFile(record)
+		if readErr != nil {
+			t.Fatalf("opencode was never invoked: %v", readErr)
+		}
+		if args := strings.Fields(strings.TrimSpace(string(raw))); len(args) == 0 || args[0] != "run" {
+			t.Fatalf("expected `opencode run <message>`, got %v", args)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("opencode fixture did not finish")
 	}
 }

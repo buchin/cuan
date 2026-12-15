@@ -22,7 +22,7 @@ func (s *Server) startVerificationFinalization(ctx context.Context, q db.InboxRe
 		return "", false
 	}
 	saved, found := reviewAssessment(d, q.RequestID)
-	if !found || saved != assessment {
+	if !found || !saved.Equal(assessment) {
 		return "", false
 	}
 	parent, err := task.ValidateVerificationSource(ctx, s.taskSvc.Store(), &d.Task, a.ID)
@@ -66,12 +66,21 @@ func (s *Server) startVerificationFinalization(ctx context.Context, q db.InboxRe
 			break
 		}
 	}
+	if !authorized && d.SourceMessageID == "" {
+		// Owner-launched work binds its verifier to the recorded launch,
+		// not to an Inbox request that never existed. The same launch
+		// provenance that admitted the verifier authorizes finalizing its
+		// saved outputs; nothing here widens the source or scope.
+		if provenance := s.ownerLaunchedProvenance(ctx, d, db.InboxRequest{OwnerID: q.OwnerID}); provenance != nil && provenance.SourceRequestID == proof.SourceRequestID {
+			authorized = true
+		}
+	}
 	if !authorized {
 		return "", false
 	}
 	id := task.VerificationFinalizeRequestID(d.ID, proof.SourceCommit)
 	raw, _ := json.Marshal(proof)
-	revision := "Scope: read-only repository. Do not push. Do not deploy.\n" + task.VerificationIntentMarker + string(raw) + "\nDeterministic saved-output finalization only. Do not run an AI adapter, project commands, install tools, prepare a workspace, change files, push or deploy. Verify the exact clean source and the saved repository fingerprint, then submit machine evidence for independent review. The prior timeout remains historical fact."
+	revision := readOnlyLaunchScope + task.VerificationIntentMarker + string(raw) + "\nDeterministic saved-output finalization only. Do not run an AI adapter, project commands, install tools, prepare a workspace, change files, push or deploy. Verify the exact clean source and the saved repository fingerprint, then submit machine evidence for independent review. The prior timeout remains historical fact."
 	previous, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, id))
 	if err != nil && !errors.Is(err, task.ErrTaskNotFound) {
 		return "", false
@@ -91,7 +100,7 @@ func (s *Server) startVerificationFinalization(ctx context.Context, q db.InboxRe
 	return verificationFinalizationNotice(d), true
 }
 func verificationFinalizationNotice(d *task.TaskDetailResponse) string {
-	return "Berkas verifikasi sudah tersedia. Cuan memeriksa hasilnya sebelum menuntaskan review.\n\n[View work](/tasks/" + d.ID + ")"
+	return "Berkas verifikasi sudah tersedia. Cuan memeriksa hasilnya sebelum menuntaskan review.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 }
 
 // Reuse immutable delivered bytes, retaining their original attempt IDs and

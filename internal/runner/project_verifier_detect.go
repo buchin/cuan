@@ -85,8 +85,16 @@ func detectProjectVerifier(workingDir string) (ProjectVerifierSpec, bool) {
 	pyIndicators := []string{"pyproject.toml", "pytest.ini", "setup.py", "requirements.txt"}
 	for _, ind := range pyIndicators {
 		if _, err := os.Stat(filepath.Join(workingDir, ind)); err == nil {
+			cmd := "pytest"
+			for _, venv := range []string{".venv", "venv"} {
+				candidate := filepath.Join(workingDir, venv, "bin", "pytest")
+				if info, err := os.Stat(candidate); err == nil && !info.IsDir() && info.Mode()&0111 != 0 {
+					cmd = candidate
+					break
+				}
+			}
 			return ProjectVerifierSpec{
-				Command: "pytest",
+				Command: cmd,
 				Args:    []string{"-q"},
 				Kind:    "python-pytest",
 			}, true

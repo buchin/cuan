@@ -4,12 +4,33 @@ import path from 'node:path'
 import os from 'node:os'
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
+import {createHash} from 'node:crypto'
 import {createServer} from 'vite'
 const require=createRequire(import.meta.url)
 const {chromium}=require(process.env.CUAN_BROWSER_MODULE||path.join(os.homedir(),'.local/lib/node_modules/playwright'))
 const output=process.argv[2]
 if(!output)throw Error('Supply a new private evidence directory')
 await fs.mkdir(output,{recursive:true,mode:0o700})
+// A present-but-empty wanted list means "capture nothing" (e.g. a
+// diagrams-only verify-ui run); only an unset variable captures everything.
+// Screenshot writes are gated here, never the assertions above each capture.
+const wantedCaptures=process.env.CUAN_UI_WANTED_CAPTURES!==undefined?new Set(process.env.CUAN_UI_WANTED_CAPTURES.split(',').map(s=>s.trim()).filter(Boolean)):null
+function shouldCapture(filePath){
+  if(!wantedCaptures||!filePath)return true
+  const name=path.basename(filePath)
+  return name.startsWith('failed-')||wantedCaptures.has(name)
+}
+function equivalentCssColor(left,right){
+  const toOklab=value=>{
+    const lab=value.match(/^oklab\(\s*([\d.e+-]+)%?\s+([\d.e+-]+)%?\s+([\d.e+-]+)%?/i)
+    if(lab)return lab.slice(1,4).map(Number)
+    const lch=value.match(/^oklch\(\s*([\d.e+-]+)%?\s+([\d.e+-]+)%?\s+([\d.e+-]+)(?:deg)?/i)
+    if(lch){const [,l,c,h]=lch.map(Number);const angle=h*Math.PI/180;return[l,c*Math.cos(angle),c*Math.sin(angle)]}
+    return null
+  }
+  const a=toOklab(left),b=toOklab(right)
+  return a&&b&&a.every((value,index)=>Math.abs(value-b[index])<0.00001)
+}
 const devnullPreviewPng=await fs.readFile(path.resolve('screenshots/s70-desktop-inbox-mail.png'))
 const now='2026-11-06T05:00:00Z',room='work-fixture'
 const contact={id:room,conversation_id:room,name:'Website pelanggan',type:'customer',email:'customer@example.test',unread_count:0,status:'online',last_message:'The work is queued waiting for the active project task to complete. [View work](/tasks/work)',updated_at:now,task_count:5,active_tasks:1}
@@ -18,22 +39,56 @@ const extraContacts=[
   {id:'c-kisworo',conversation_id:'c-kisworo',name:'kisworo izar',type:'customer',email:'kisworo@example.test',unread_count:0,status:'offline',last_message:'Customer reply draft: Halo sob! Akses...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1,resolved:false},
   {id:'c-azizoke',conversation_id:'c-azizoke',name:'azizoke 2022-05-30 09:30:43',type:'customer',email:'azizoke@example.test',unread_count:0,status:'offline',last_message:'Email lama kenapa sob',updated_at:now,task_count:0,active_tasks:0},
   {id:'c-anon',conversation_id:'c-anon',name:'Visitor #3f8a91',type:'customer',email:'',unread_count:0,status:'offline',last_message:'Tanya produk kak',updated_at:now,task_count:0,active_tasks:0},
-  {id:'c-agent',conversation_id:'c-agent',name:'Penyederhanaan Timeline Task Chat',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Termasuk posisi judul task lain sejajar itu...',updated_at:now,task_count:1,active_tasks:1,active_substage:'Checking result'},
-  {id:'c-qa-isolated',conversation_id:'c-qa-isolated',name:'QA Isolated Test Room',type:'agent',agent_id:'agent_cuan',avatar:'🤖',actor_type:'task_session',actor_handle:'@qa',created_by_task_id:'work',unread_count:0,status:'online',last_message:'Halo @cuan, uji percakapan terisolasi.',updated_at:now,task_count:0,active_tasks:0},
+  {id:'c-agent',conversation_id:'c-agent',name:'Penyederhanaan Timeline Task Chat',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',project_id:'proj-cuan',project_name:'cuan',last_message:'Termasuk posisi judul task lain sejajar itu...',updated_at:now,task_count:1,active_tasks:1,active_substage:'Checking result'},
+  {id:'c-qa-isolated',conversation_id:'c-qa-isolated',name:'Task Test Conversation',type:'agent',agent_id:'agent_cuan',avatar:'🤖',actor_type:'task_session',actor_handle:'@cuan',created_by_task_id:'work',unread_count:0,status:'online',last_message:'Halo @cuan, uji percakapan terisolasi.',updated_at:now,task_count:0,active_tasks:0},
   {id:'c-pub-held',conversation_id:'c-pub-held',name:'@cuan',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Perubahan sudah lolos pemeriksaan, tetapi proses penayangannya masih tertahan.',updated_at:now,task_count:1,active_tasks:0,review_tasks:1},
   {id:'c-review',conversation_id:'c-review',name:'Peringatan Kapasitas Server',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Hasil optimasi selesai diperiksa.',updated_at:now,task_count:1,active_tasks:0,review_tasks:1},
-  {id:'c-queued',conversation_id:'c-queued',name:'Pindahkan Tombol New Work',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'The work is queued waiting for the active project task to complete.',updated_at:now,task_count:1,queued_tasks:1,active_tasks:0},
+  {id:'c-queued',conversation_id:'c-queued',name:'Pindahkan Tombol New Work',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',project_id:'proj-cuan',project_name:'cuan',last_message:'The work is queued waiting for the active project task to complete.',updated_at:now,task_count:1,queued_tasks:1,active_tasks:0},
   {id:'c-queued-review',conversation_id:'c-queued-review',name:'Perbaiki Validasi Respons Review',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Pekerjaan masuk dalam antrean',updated_at:now,task_count:2,queued_tasks:1,review_tasks:1,active_tasks:0,active_substage:'Queued'},
+  {id:'c-blocked',conversation_id:'c-blocked',name:'Perbaiki Login Tertahan',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Belum bisa dilanjutkan karena akses repositori belum tersedia.',updated_at:now,task_count:1,active_tasks:0,failed_tasks:1},
+  {id:'c-autodone',conversation_id:'c-autodone',name:'Hasil Pemeriksaan Terbaru',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:2,status:'online',last_message:'Hasil pekerjaan sudah selesai dan diverifikasi.',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
+  {id:'c-done-reopened',conversation_id:'c-done-reopened',name:'Kontras Ikon Hover Navbar',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',last_message:'Ikonnya masih kurang kontras saat hover',updated_at:now,task_count:1,active_tasks:0,done_tasks:1,has_followup_activity:true},
+  // Mirrors the completion envelope the server actually sends
+  // (inbox_review_evaluation.go): a generic intro, an optional result heading,
+  // then the real summary and the task link. The Inbox list must surface the
+  // summary, not truncate to "Pekerjaan telah selesai dan…".
+  {id:'c-done-unread',conversation_id:'c-done-unread',name:'Rapikan Penanda Unread dan Navigasi Bawah',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:3,status:'online',last_message:'Pekerjaan telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nPenanda belum dibaca kini titik bulat halus dan label navigasi bawah memakai Bahasa Indonesia.\n\n[View work](/tasks/c-done-unread-task)',updated_at:new Date(Date.parse(now)-4000).toISOString(),task_count:1,active_tasks:0,done_tasks:1},
   {id:'c-sys1',conversation_id:'c-sys1',name:'Rotasi Dinamis Kata Status Kerja Asisten',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',resolved:true,only_system_notices:true,last_message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
   {id:'c-sys2',conversation_id:'c-sys2',name:'Penyelarasan Desain UI Chat Reference',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',resolved:true,only_system_notices:true,last_message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
   {id:'c-sys3',conversation_id:'c-sys3',name:'Standarisasi Warna & Ikon Status Task',type:'agent',agent_id:'agent_cuan',avatar:'🤖',unread_count:0,status:'online',resolved:true,only_system_notices:true,last_message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',updated_at:now,task_count:1,active_tasks:0,done_tasks:1},
 ]
 const contactsList=[contact,...extraContacts]
 const agents=[{id:'agent_cuan',name:'@cuan',status:'active',enabled:true,harness:'agy',provider:'agy',supports_vision:true}]
+// Media menu fixture: mixed files (image, PDF with public link, text,
+// orphan without room context, customer-room file) served by the mocked
+// GET /api/v1/media route below. Shape mirrors handleListMedia exactly.
+const mediaFixtureItems=[
+ {id:'media-img-1',name:'tangkapan-produk.png',type:'image/png',size:204800,url:'/api/v1/chat/attachments/media-img-1',created_at:new Date(Date.parse(now)-3600e3).toISOString(),source:'chat',room:{id:'work-fixture',title:'Website pelanggan'},message_id:'source',sender:'Fahmi'},
+ {id:'media-pdf-1',name:'CV Mohammad Masbuchin.pdf',type:'application/pdf',size:167272,url:'/api/v1/chat/attachments/media-pdf-1',public_url:'https://app.cuan.work/api/chat/attachments/media-pdf-1',created_at:new Date(Date.parse(now)-86400e3).toISOString(),source:'visitor',room:{id:'c-anon',title:'Visitor #3f8a91'},message_id:'cv-msg',sender:'Visitor #3f8a91'},
+ {id:'media-txt-1',name:'catatan-meeting.txt',type:'text/plain',size:4096,url:'/api/v1/chat/attachments/media-txt-1',created_at:new Date(Date.parse(now)-2*86400e3).toISOString(),source:'chat',room:{id:'work-fixture',title:'Website pelanggan'},message_id:'notes-msg',sender:'Owner'},
+ {id:'media-orphan-1',name:'arsip-lama.pdf',type:'application/pdf',size:65536,url:'/api/v1/chat/attachments/media-orphan-1',created_at:new Date(Date.parse(now)-30*86400e3).toISOString(),source:'chat',room:{id:'',title:''}},
+ {id:'media-cust-1',name:'bukti-transfer.jpg',type:'image/jpeg',size:51200,url:'/api/v1/chat/attachments/media-cust-1',created_at:new Date(Date.parse(now)-5*86400e3).toISOString(),source:'visitor',room:{id:'c-fahmi',title:'fahmi putra'},message_id:'cust-msg',sender:'fahmi putra'},
+]
+// 60 older filler files push the deep-link target below the 50-item first
+// page (newest-first order), proving ?file= resolution beyond page one.
+for(let i=0;i<60;i++)mediaFixtureItems.push({id:`media-filler-${i}`,name:`arsip-filler-${String(i).padStart(2,'0')}.pdf`,type:'application/pdf',size:1024*(i+1),url:`/api/v1/chat/attachments/media-filler-${i}`,created_at:new Date(Date.parse(now)-(10+i)*86400e3).toISOString(),source:'chat',room:{id:'',title:''}})
+function mediaFixtureList(reqUrl){
+ const u=new URL(reqUrl),q=(u.searchParams.get('q')||'').trim().toLowerCase(),type=u.searchParams.get('type')||'',source=u.searchParams.get('source')||'',sort=u.searchParams.get('sort')||'newest'
+ const limit=Math.min(100,Math.max(1,Number(u.searchParams.get('limit'))||50)),offset=Math.max(0,Number(u.searchParams.get('offset'))||0)
+ let rows=mediaFixtureItems.filter(it=>(!q||it.name.toLowerCase().includes(q))&&(!type||(type==='image'&&it.type.startsWith('image/'))||(type==='text'&&it.type.startsWith('text/'))||(type==='document'&&it.type==='application/pdf'))&&(!source||it.source===source))
+ if(sort==='name')rows=[...rows].sort((a,b)=>a.name.localeCompare(b.name))
+ else if(sort==='size')rows=[...rows].sort((a,b)=>b.size-a.size)
+ else rows=[...rows].sort((a,b)=>b.created_at.localeCompare(a.created_at))
+ return {items:rows.slice(offset,offset+limit),total:rows.length,has_more:offset+limit<rows.length}
+}
+// Completed reply paired to the chat-1 bubble through reply_id: its
+// brain_answered step must render inside that bubble's footer, left of the
+// time, and nowhere else (never on the outgoing source message).
+const answeredByFixtureRequest={request_id:'req-answered-footer',message_id:'source-answered-footer',reply_id:'chat-1',agent_id:'agent_cuan',state:'completed',created_at:now,started_at:now,finished_at:now,steps:[{seq:1,kind:'accepted',text:'Pesan diterima.',at:now},{seq:2,kind:'brain_answered',text:'Codex · gpt-6.2-sol · medium',at:now},{seq:3,kind:'finished',text:'Balasan siap.',at:now}]}
 const attempt={id:'attempt',task_id:'work',status:'running',agent_name:'agent_cuan',runner_id:'runner',attempt_number:2,created_at:now,started_at:now}
-const baseTask={id:'work',title:'Perbaiki tampilan website pelanggan dan periksa hasilnya pada desktop maupun ponsel sebelum menyatakan pekerjaan selesai',status:'doing',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,source_message_id:'source',repo_url:'https://github.com/example/site',created_at:now,updated_at:now,latest_attempt:attempt,latest_progress:'Memeriksa tampilan mobile setelah perbaikan.',instructions:'Perbaiki tampilan pada desktop dan mobile. Verifikasi hasil sebenarnya.',summary:'Laporan sebelumnya belum diterima.',dod_checklist:[{text:'Tampilan stabil pada mobile dan desktop',completed:false}]}
+const baseTask={id:'work',title:'Perbaiki tampilan website pelanggan dan periksa hasilnya pada desktop maupun ponsel sebelum menyatakan pekerjaan selesai',status:'doing',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,source_message_id:'source',repo_url:'https://github.com/example/site',created_at:now,updated_at:new Date(Date.parse(now)+1000).toISOString(),latest_attempt:attempt,latest_progress:'Memeriksa tampilan mobile setelah perbaikan.',instructions:'Perbaiki tampilan pada desktop dan mobile. Verifikasi hasil sebenarnya.',summary:'Laporan sebelumnya belum diterima.',dod_checklist:[{text:'Tampilan stabil pada mobile dan desktop',completed:false}]}
 const earlierTasks=[
-  {id:'task-1',title:'Diagnosa Operasional Kendala Login Magic Link Nerd di Server Baru',status:'done',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,created_at:new Date(Date.parse(now)-40000).toISOString(),updated_at:now},
+  {id:'task-1',title:'Diagnosa Operasional Kendala Login Magic Link Nerd di Server Baru',status:'done',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,created_at:new Date(Date.parse(now)-40000).toISOString(),updated_at:new Date(Date.parse(now)+500).toISOString()},
   {id:'task-2',title:'Remediasi dan Perbaikan Pengiriman Magic Link Login Nerd di Server Baru',status:'done',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,created_at:new Date(Date.parse(now)-30000).toISOString(),updated_at:now},
   {id:'task-3',title:'Sinkronisasi dan Deploy Release HEAD ke Production VPS',status:'done',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,created_at:new Date(Date.parse(now)-20000).toISOString(),updated_at:now,complete_note:'Ringkasan rilis:\n\n- Sinkronisasi branch utama dan verifikasi build aset produksi selesai.\n- Migrasi skema database berjalan tanpa downtime.\n- Health check endpoint `/healthz` mengembalikan status 200 OK.'},
   {id:'task-4',title:'Validasi Status dan Respons Server Baru Pasca Migrasi',status:'done',priority:'normal',project_id:'project',project_name:'Website',source_room_id:room,created_at:new Date(Date.parse(now)-10000).toISOString(),updated_at:now,complete_note:'Pemeriksaan pasca migrasi:\n\n- Verifikasi DNS, sertifikat TLS, dan reverse proxy Nginx.\n- Pengujian login magic link, pengiriman email SMTP, dan antrean background worker.\n- Pemantauan metrik CPU, memori, serta log aplikasi selama 15 menit tanpa error.'},
@@ -98,6 +153,18 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
      {id:'img-a',name:'desain-desktop.png',type:'image/png',size:15000,url:'/api/v1/chat/attachments/img-a'},
      {id:'img-b',name:'desain-mobile.png',type:'image/png',size:18000,url:'/api/v1/chat/attachments/img-b'},
      {id:'doc-1',name:'spesifikasi.pdf',type:'application/pdf',size:45000,url:'/api/v1/chat/attachments/doc-1'},
+   ]
+ }),
+ // Mixed raster + SVG gallery whose third item fails to load: navigation
+ // must pass through the SVG and stay usable on (and out of) the error item.
+ message('gallery-mixed-svg','Galeri campuran raster, vektor, dan gambar yang gagal dimuat:',{
+   author_type:'agent',
+   is_internal:false,
+   attachments:[
+     {id:'mix-1',name:'mix-1.png',type:'image/png',size:24000,url:'/api/v1/chat/attachments/mix-1'},
+     {id:'mix-art',name:'mix-art.svg',type:'image/svg+xml',size:1200,url:'/api/v1/chat/attachments/mix-art'},
+     {id:'mix-broken',name:'mix-broken.png',type:'image/png',size:24000,url:'/api/v1/chat/attachments/mix-broken'},
+     {id:'mix-4',name:'mix-4.png',type:'image/png',size:24000,url:'/api/v1/chat/attachments/mix-4'},
    ]
  }),
  message('proposal-pending','Siap, ane susun proposal untuk Riwayat & Log Pengiriman (Phase 3).\n\nDi fase ini, setiap sesi broadcast yang dikirim akan otomatis tercatat di menu Kontak—lengkap dengan waktu pengiriman, subjek pesan, jumlah penerima sukses, dan rincian error jika ada email yang gagal terkirim. Tampilannya dirancang minimalis dan rapi mengikuti standar Things 3 / Bear Notes agar mudah dipantau tanpa menambah beban visual.\n\nDetail rencana dan kriteria tuntasnya sudah ane cantumkan pada kartu persetujuan berikut. Silakan dikonfirmasi jika cakupannya sudah sesuai.',{
@@ -166,7 +233,50 @@ const messages=[message('source','Tolong perbaiki tampilan website.',{author_typ
    approval_request_id:'plan-approve-devnull',
    plan_defer_request_id:'plan-defer-devnull',
    approval_accepted:false
- })]
+ }),
+ message('completion-deliverables','Pekerjaan **Publish Post Update Cuan x Tebar ke 5 Akun & Catat URL** telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nSeluruh post pembaruan telah terbit dan diverifikasi pada kelima akun target:\n\n- **Threads (`@buchin.co`)**: https://www.threads.com/@buchin.co/post/Dgohg6AGlXC\n- **LinkedIn (`Mohammad Masbuchin`)**: https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/\n- **Instagram (`@buchin.co`)**: https://www.instagram.com/p/DgohhJHGjAZ/\n- **Facebook (`@waini.cx`)**: https://www.facebook.com/1781673193962518/posts/1789046699891834\n- **TikTok (`@curhat.co`)**: https://www.tiktok.com/@curhat.co/video/7716407404111400213\n\n```cuan-details\n{"checks":["tebar__get_post verified 5/5 URLs","tebar__list_posts confirmed post_id"],"note":"Post ID 01c0b43c-8f96-4967-b42c-8c6520597fa1 beserta media d27a541c-b496-4b65-8138-472409f48b71 terverifikasi."}\n```'),
+ message('completion-details','Pekerjaan **Audit Optimasi & Paginasi Tool cuan-inspect** telah selesai dan diverifikasi.\n\n### Ringkasan Hasil\nAudit read-only selesai: temuan utama dan rekomendasi perbaikan sudah tersusun rapi.\n\n```cuan-details\n{"commit":"655455ff7f27121509b82572007486b04f773391","checks":["go test ./internal/diagnostics/... (exit 0)","npm run typecheck (exit 0)"],"files":["internal/diagnostics/mcp.go | 12 +-","internal/diagnostics/mcp_platform.go | 8 +-","migrations/000044_chat_and_task_query_indexes.up.sql | 1 +"],"note":"Audit read-only dilakukan langsung pada kode sumber di commit 655455ff7f27121509b82572007486b04f773391 tanpa mengubah file repositori (git status bersih). Laporan lengkap dilampirkan sebagai cuan-inspect-report.md."}\n```'),
+ // Historical archive headings (bounded fallback in parseTaskReportMessage,
+ // mirrored by internal/task.ReportFormOf): workers already published these
+ // reports under Rekap/Ringkasan titles; they must still render as report
+ // cards, while ordinary keyword mentions stay plain chat.
+ message('report-archive-rekap','### Rekap: Success\nPenjualan minggu ini naik 12% dan stok aman.\n\n## Work summary\nSemua order minggu ini terpenuhi tepat waktu.\n\n## Verification\n./scripts/test.sh --fast passed.'),
+ message('report-archive-ringkasan','### Ringkasan\nPekerjaan telah selesai tanpa error.\n\n## Work summary\nRingkasan arsip pekerjaan selesai.\n\n## Verification\nManual smoke check passed.'),
+ // Remaining bounded historical headings from the same closed vocabulary
+ // (parseTaskReportMessage / ReportFormOf): Daftar, Ikhtisar, Summary and
+ // Summary of work must render as report cards exactly like Rekap/Ringkasan.
+ message('report-archive-daftar','### Daftar\nPekerjaan selesai dan diverifikasi.\n\n## Work summary\nDaftar arsip pekerjaan selesai.\n\n## Verification\nManual smoke check passed.'),
+ message('report-archive-ikhtisar','### Ikhtisar\nPekerjaan selesai dan diverifikasi.\n\n## Work summary\nIkhtisar arsip pekerjaan selesai.\n\n## Verification\nManual smoke check passed.'),
+ message('report-archive-summary','### Summary\nWork completed and verified.\n\n## Work summary\nArchived summary work completed.\n\n## Verification\nManual smoke check passed.'),
+ message('report-archive-summary-of-work','### Summary of work\nWork completed and verified.\n\n## Work summary\nArchived summary-of-work completed.\n\n## Verification\nManual smoke check passed.'),
+ // Canonical heading without any envelope: the bare body alone is a report.
+ message('report-canonical-bare','### Status Report\n\n## Work summary\nBentuk kanonis tanpa envelope tetap tampil sebagai kartu.\n\n## Verification\n./scripts/test.sh --fast passed.'),
+ // Live producer envelope: exactly what reportAgent persists for a final
+ // result — the one-line "Agent report: <state>" opener, optional progress
+ // text, then the canonical heading and the Work summary / Verification
+ // sections. Both parsers share this envelope grammar; it must render as a
+ // report card, not plain chat.
+ message('report-agent-envelope','Agent report: review\n\nPerbaiki bagian yang masih bermasalah, lalu periksa hasilnya.\n\n### Status Report\n\n## Work summary\nPesan berenvelope agen kini tampil sebagai kartu laporan.\n\n## Verification\n./scripts/test.sh --fast passed. Chat biasa tetap teks biasa.'),
+ // Same producer envelope with a long worker progress block (10 lines)
+ // before the canonical heading: the shared Go/TS grammar accepts any
+ // amount of non-heading progress lines, so this must render as a report
+ // card too, not plain chat.
+ message('report-agent-long-progress','Agent report: review\n\nBaris progres 1: memeriksa modul laporan.\nBaris progres 2: menyusun bukti verifikasi.\nBaris progres 3: menjalankan pengujian terarah.\nBaris progres 4: memeriksa fixture Inbox.\nBaris progres 5: meninjau screenshot 390px.\nBaris progres 6: meninjau screenshot 1440px.\nBaris progres 7: membandingkan grup server.\nBaris progres 8: memeriksa baseline bersih.\nBaris progres 9: menyelaraskan batas progres.\nBaris progres 10: menyiapkan checkpoint lokal.\n\n### Status Report\n\n## Work summary\nPesan berenvelope agen dengan progres panjang kini tampil sebagai kartu laporan.\n\n## Verification\n./scripts/test.sh --fast passed. Chat biasa tetap teks biasa.'),
+ // Final producer form after the envelope fix: envelope first, then the
+ // worker's Progress text, then the canonical heading. Before the fix the
+ // stored message opened with raw Progress and stayed plain chat on both
+ // parsers; each envelope state (done/blocked/progress) must now render
+ // as exactly one report card.
+ message('report-agent-final-done','Agent report: done\n\nProgress: memeriksa hasil build.\n\n### Status Report\n\n## Work summary\nLaporan final berenvelope done dengan teks Progress tampil sebagai kartu.\n\n## Verification\n./scripts/test.sh --fast passed.'),
+ message('report-agent-final-blocked','Agent report: blocked\n\nProgress: menunggu akses eksternal.\n\n### Status Report\n\n## Work summary\nLaporan final berenvelope blocked dengan teks Progress tampil sebagai kartu.\n\n## Verification\nBukti akses belum tersedia.'),
+ message('report-agent-final-progress','Agent report: progress\n\nProgress: memeriksa fixture Inbox.\n\n### Status Report\n\n## Work summary\nLaporan berenvelope progress dengan teks Progress tampil sebagai kartu.\n\n## Verification\nPemeriksaan masih berjalan.'),
+ // Negatives: ordinary chat, a mid-sentence mention of the report words,
+ // and a free-form title heading must stay plain chat (no report card).
+ // The request-shaped title "Laporan Penjualan" is user intent for the
+ // coordinator, never this classifier's card.
+ message('report-negative-chat','Halo, nanti saya kirim rekapnya setelah rapat selesai ya. Angka sementara naik tipis.'),
+ message('report-negative-mention','Saya sudah membaca laporan verifikasi kemarin dan rekap tim minggu lalu; hasilnya aman.'),
+ message('report-negative-freedom-title','### Laporan Penjualan\nAngka naik 12% dan stok aman.')]
 const entry=`import React from 'react';
 import {createRoot} from 'react-dom/client';
 import {BrowserRouter,useLocation} from 'react-router-dom';
@@ -175,66 +285,341 @@ import {AuthProvider} from '/src/context/AuthContext.tsx';
 import {AppShell} from '/src/components/layout/AppShell.tsx';
 import {InboxView} from '/src/features/inbox/InboxView.tsx';
 import {TaskSessionPage} from '/src/features/tasks/TaskSessionPage.tsx';
+import {ProjectWorkView} from '/src/features/projects/ProjectWorkView.tsx';
 import {InboxSubPanel} from '/src/features/inbox/InboxSubPanel.tsx';
 import {StudioView} from '/src/features/inbox/StudioView.tsx';
+import {SettingsView} from '/src/features/settings/SettingsView.tsx';
+import {SchedulesView} from '/src/features/schedules/SchedulesView.tsx';
+import {ContactsView} from '/src/features/contacts/ContactsView.tsx';
+import {ProjectsWorkspace} from '/src/features/projects/ProjectsWorkspace.tsx';
+import {TaskSidePeek} from '/src/features/tasks/TaskSidePeek.tsx';
+import {ThemeProvider} from '/src/context/ThemeContext.tsx';
 import '/src/index.css';
 const contact=${JSON.stringify(contact)},agents=${JSON.stringify(agents)},contactsList=${JSON.stringify(contactsList)};
 const noop=()=>{};
-function Scene(){
+function Scene({projects,projectFilter,onProjectFilterChange}){
   const location=useLocation();
-  if(location.pathname.startsWith('/tasks/work/sessions/')){
-    return React.createElement(TaskSessionPage,{taskId:'work',sessionId:location.pathname.split('/')[4]||'latest'})
+  const parts=location.pathname.split('/').filter(Boolean);
+  if(location.pathname==='/fixture-schedules'){
+    return React.createElement('main',{className:'h-full w-full overflow-auto px-4 py-6 sm:px-8'},React.createElement(SchedulesView,{embedded:true}))
+  }
+  if(parts[0]==='tasks' && parts[1] && parts[2]==='sessions'){
+    const tId=decodeURIComponent(parts[1]);
+    const sId=decodeURIComponent(parts[3]||'latest');
+    const isPopout=new URLSearchParams(location.search).get('popout')==='true';
+    return React.createElement(TaskSessionPage,{key:tId,taskId:tId,sessionId:sId,isPopout});
+  }
+  if(parts[0]==='projects' && parts[2]==='tasks' && parts[3]){
+    const tId=decodeURIComponent(parts[3]);
+    const isPopout=new URLSearchParams(location.search).get('popout')==='true';
+    if(parts[4]==='sessions'){
+      const sId=decodeURIComponent(parts[5]||'latest');
+      return React.createElement(TaskSessionPage,{key:tId,taskId:tId,sessionId:sId,isPopout});
+    }
+    return React.createElement(ProjectWorkView,{project:{id:decodeURIComponent(parts[1]),name:'Website'},tasks:[],taskId:tId,loading:false,error:'',onRetry:noop});
+  }
+  if(parts[0]==='projects' && parts[1]==='project' && parts[2]==='settings'){
+    const fixtureProject={id:'project',name:'Website',repo_url:'https://github.com/acme/website.git',default_branch:'main',is_archived:false,
+      metadata:{cuan_settings:{goal:'Situs utama',instructions:'',deploy_branch:'main',deploy_script:'',auto_deploy:false,environment:''}},
+      updated_at:'2026-01-01T00:00:00Z'};
+    return React.createElement('div',{className:'h-full flex-1 overflow-y-auto bg-background px-3 py-6 sm:px-6'},React.createElement(ThemeProvider,null,React.createElement(SettingsView,{activeProject:fixtureProject,embeddedProject:true})))
   }
   if(location.pathname.startsWith('/studio')){
     return React.createElement('div',{className:'h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background'},React.createElement(StudioView,{agentSetup:'ready',hasProject:true,firstGoal:false,onAccepted:noop}))
   }
-  const active=location.pathname.startsWith('/inbox/c-pub-held')?(contactsList.find(c=>c.id==='c-pub-held')||contact):location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):contact
-  return React.createElement(InboxView,{contacts:contactsList,agents,activeContact:active,initialMode:'chat'})
+  // Audit pemeliharaan (task_836b4fd3afb7): densest 11px screens get real
+  // captures through the same components production mounts.
+  if(location.pathname.startsWith('/contacts')){
+    return React.createElement(ContactsView,{refreshKey:0,onNewContact:noop})
+  }
+  if(location.pathname.startsWith('/audit-peek')){
+    const peekTask=${JSON.stringify(baseTask)};
+    return React.createElement(TaskSidePeek,{task:peekTask,projects:projects,isOpen:true,onClose:noop,onUpdate:async()=>{},onDelete:async()=>{},onRunAgent:async()=>{}})
+  }
+  if(parts[0]==='projects' && parts[2]==='deployments'){
+    const fixtureProject={id:'project',name:'Website',repo_url:'https://github.com/acme/website.git',default_branch:'main',is_archived:false,
+      metadata:{cuan_settings:{goal:'Situs utama',instructions:'',deploy_branch:'main',deploy_script:'./scripts/deploy.sh',auto_deploy:true,environment:''}},
+      created_at:'2026-01-01T00:00:00Z',updated_at:'2026-01-01T00:00:00Z'};
+    return React.createElement(ProjectsWorkspace,{projects:[fixtureProject],project:fixtureProject,tasks:[],loading:false,error:'',onRetry:noop})
+  }
+  const active=location.pathname.startsWith('/inbox/c-pub-held')?(contactsList.find(c=>c.id==='c-pub-held')||contact):location.pathname.startsWith('/inbox/c-qa-isolated')?(contactsList.find(c=>c.id==='c-qa-isolated')||contact):location.pathname.startsWith('/inbox/c-agent')?(contactsList.find(c=>c.id==='c-agent')||contact):location.pathname.startsWith('/inbox/c-review')?(contactsList.find(c=>c.id==='c-review')||contact):contact
+  return React.createElement(InboxView,{contacts:contactsList,agents,activeContact:active,initialMode:'chat',projects,projectFilter,onProjectFilterChange})
 }
 function AppFixture(){
   const location=useLocation();
-  const currentTab=location.pathname.startsWith('/studio')?'studio':'inbox';
-  return React.createElement(AppShell,{currentTab,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,selectedTab:'all',searchQuery:'',onSearchChange:noop,onTabChange:noop,onNewStudio:noop,onNewMessage:noop})},React.createElement(Scene));
+  const parts=location.pathname.split('/').filter(Boolean);
+  const isSession=(parts[0]==='tasks' && Boolean(parts[1]) && parts[2]==='sessions')||(parts[0]==='projects' && parts[2]==='tasks' && Boolean(parts[3]) && parts[4]==='sessions');
+  const isPopout=new URLSearchParams(location.search).get('popout')==='true';
+  const [inboxProjectFilter,setInboxProjectFilter]=React.useState('');
+  const inboxProjectsFixture=[{id:'project',name:'Website'}];
+  if(isPopout && isSession){
+    return React.createElement('main',{className:'h-screen w-screen overflow-hidden bg-background text-foreground flex flex-col'},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
+  }
+  if(location.pathname==='/fixture-schedules')return React.createElement(Scene,{projects:inboxProjectsFixture});
+  const currentTab=location.pathname.startsWith('/studio')?'studio':location.pathname.startsWith('/contacts')?'contacts':isSession?'tasks':(parts[0]==='projects'&&(parts[2]==='tasks'||parts[2]==='deployments'))?'projects':'inbox';
+  return React.createElement(AppShell,{currentTab,sessionWorkspace:isSession,hideBottomNav:isSession,onSelectTab:noop,inboxSubPanel:React.createElement(InboxSubPanel,{contacts:contactsList,agents,activeContactId:contact.id,onSelectContact:noop,onNewStudio:noop,onNewMessage:noop,projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter})},React.createElement(Scene,{projects:inboxProjectsFixture,projectFilter:inboxProjectFilter,onProjectFilterChange:setInboxProjectFilter}));
 }
 createRoot(document.getElementById('root')).render(React.createElement(BrowserRouter,null,React.createElement(LanguageProvider,null,React.createElement(AuthProvider,null,React.createElement(AppFixture)))));`
 const webRoot=path.resolve('web')
 process.chdir(webRoot)
-const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:path.join(path.resolve(output),'vite-cache'),server:{host:'127.0.0.1',port:0},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
- if(req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/tasks/work/sessions/')||req.url.startsWith('/studio')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
+// Vite re-transforms the whole entry graph on a cold cache, which on a small
+// runner can exceed the first navigation budget. The output directory is new on
+// every run, so caching under it guaranteed a cold cache every time. Key the
+// cache to the checked-out tree instead: it is reused across runs of the same
+// source and invalidated by Vite per module when files change.
+const viteCacheDir=process.env.CUAN_VITE_CACHE_DIR||path.join(os.tmpdir(),'cuan-vite-fixture-'+createHash('sha1').update(webRoot).digest('hex').slice(0,16))
+await fs.mkdir(viteCacheDir,{recursive:true,mode:0o700})
+// node_modules may be a symlink to a shared install outside this checkout. Vite
+// denies those real paths by default, which silently dropped the real mono font
+// and made every measured cell width a fallback guess. Allow the resolved
+// directory so the terminal is laid out with the same fonts production uses.
+const fsAllowDirs=[webRoot,await fs.realpath(path.join(webRoot,'node_modules')).catch(()=>path.join(webRoot,'node_modules'))]
+const server=await createServer({root:webRoot,envDir:path.resolve(output),cacheDir:viteCacheDir,server:{host:'127.0.0.1',port:0,fs:{allow:fsAllowDirs},},plugins:[{name:'work-fixture',enforce:'pre',transform(code,id){if(process.env.CUAN_HOOK_REGRESSION_PROBE==='1'&&id.split('?')[0].endsWith('/TaskSessionPage.tsx')){if(!code.includes('  if (!detail) {'))throw Error('Hook regression probe target missing');return code.replace('  if (!detail) {','  if (detail) useRef(null)\n  if (!detail) {')}},resolveId(id){if(id==='/__work_entry.jsx')return '\0work-fixture-entry.jsx'},load(id){if(id==='\0work-fixture-entry.jsx')return entry},configureServer(server){server.middlewares.use(async(req,res,next)=>{
+ if(req.url.startsWith('/fixture-schedules')||req.url.startsWith('/inbox/work-fixture')||req.url.startsWith('/inbox/c-agent')||req.url.startsWith('/inbox/c-qa-isolated')||req.url.startsWith('/inbox/c-pub-held')||req.url.startsWith('/inbox/c-review')||/^\/tasks\/[^/]+\/sessions\//.test(req.url)||/^\/projects\/[^/]+\/tasks\//.test(req.url)||/^\/projects\/[^/]+\/deployments(\?|$)/.test(req.url)||req.url.startsWith('/studio')||req.url.startsWith('/contacts')||req.url.startsWith('/audit-peek')||req.url.startsWith('/projects/project/settings')){res.setHeader('Content-Type','text/html');res.end(await server.transformIndexHtml(req.url,'<html><head><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><div id="root"></div><script type="module" src="/__work_entry.jsx"></script></body></html>'))}
  else next()
 })}}]})
 await server.listen()
 const origin=server.resolvedUrls.local[0]
+// Vite transforms modules on first request. On a small, busy runner the cold
+// entry transform can exceed Playwright's 30s navigation default, which used to
+// fail the whole visual gate and burn the attempt (an esbuild deadlock followed
+// the aborted first navigation). Warm the entry before any browser starts.
+await server.transformRequest('/__work_entry.jsx').catch(()=>{})
 let browser
 const checks=[]
 try{
- for(const width of (process.env.CUAN_WORKFLOW_NATIVE==='1'?[390,1440]:[390,1440,1920])){
+ // Native verify-ui runs skip the 1920 pass unless a wanted capture needs
+ // it (only the media area curates 1920 captures): assertions still run at
+ // 390/1440, but the media desktop evidence must actually be produced.
+ const projectTerminalOnly=process.env.CUAN_PROJECT_TERMINAL_ONLY==='1'
+ const schedulesOnly=process.env.CUAN_SCHEDULES_ONLY==='1'
+ const rawSelectedAreas=process.env.CUAN_UI_SELECTED_AREAS
+   ? process.env.CUAN_UI_SELECTED_AREAS.split(',').map(s=>s.trim()).filter(Boolean)
+   : null
+ const selectedAreaSet=rawSelectedAreas&&rawSelectedAreas.length>0&&!rawSelectedAreas.includes('navigation')
+   ? new Set(rawSelectedAreas)
+   : null
+ const wantsArea=(...areas)=>!selectedAreaSet||areas.some(area=>selectedAreaSet.has(area))
+ const wants1920Capture=[...(wantedCaptures||[])].some(name=>name.startsWith('media-')&&name.includes('-1920'))
+ for(const width of ((projectTerminalOnly||schedulesOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
   browser=process.env.CUAN_REMOTE_BROWSER_URL
     ? await chromium.connectOverCDP(process.env.CUAN_REMOTE_BROWSER_URL)
     : await chromium.launch({headless:true,executablePath:process.env.CUAN_CHROMIUM_EXECUTABLE,args:process.env.CUAN_BROWSER_NO_SANDBOX==='1'?['--no-sandbox']:[]})
   const context=await browser.newContext({viewport:{width,height:width===390?844:1000},hasTouch:width===390})
-  await context.addInitScript(()=>{localStorage.setItem('cuan-language','id');localStorage.setItem('cuan_token','isolated-fixture')})
+  await context.addInitScript(()=>{
+   localStorage.setItem('cuan-language','id');localStorage.setItem('cuan_token','isolated-fixture')
+   // The system-update toast auto-hides after 5500ms. On a loaded runner the
+   // assertions that run before it can take longer than that, so the toast was
+   // already gone and the check was reported as a UI failure. Capture that timer
+   // and fire it explicitly instead: visibility is then deterministic and the
+   // auto-hide is still exercised, just not raced against wall-clock latency.
+   window.__cuanToastTimers=[]
+   const nativeSetTimeout=window.setTimeout.bind(window)
+   window.setTimeout=(handler,delay,...args)=>{
+    if(delay===5500){window.__cuanToastTimers.push(handler);return -1}
+    return nativeSetTimeout(handler,delay,...args)
+   }
+   window.__cuanFlushToastTimers=()=>{const pending=window.__cuanToastTimers.splice(0);for(const handler of pending)handler()}
+  })
   const page=await context.newPage(),errors=[]
+  const rawPageScreenshot=page.screenshot.bind(page)
+  page.screenshot=(options={})=>(shouldCapture(options.path)?rawPageScreenshot(options):Promise.resolve(Buffer.alloc(0)))
+  let terminalSurfaces={},inboxSurfaces={}
+  // A loaded runner can take longer than Playwright's 30s default just to deliver
+  // the transformed entry. Navigation is a setup step here, never the assertion;
+  // an explicit budget keeps a slow host from being reported as a UI failure.
+  page.setDefaultNavigationTimeout(Number(process.env.CUAN_FIXTURE_NAV_TIMEOUT_MS||120000))
+  // Every wait/action in this fixture shares the navigation budget above:
+  // on a loaded runner Vite/React can still be mounting or responding long
+  // after domcontentloaded, and the old mix of 5s/15s/30s expiries reported
+  // that latency as missing terminals, bubbles and unclickable buttons at
+  // whichever step happened to run while the host was busiest. The
+  // assertions are unchanged: each wait still requires the expected state,
+  // it just no longer races the runner's wall-clock load.
+  const setupTimeoutMs=Number(process.env.CUAN_FIXTURE_NAV_TIMEOUT_MS||120000)
+  page.setDefaultTimeout(setupTimeoutMs)
+  const projectTerminalDials=[]
+  let releaseProjectTerminalOutput
+  let projectTerminalCreated=false
+  const projectTerminalTask={
+    id:'term-project-first-open',title:'Terminal · Website',project_id:'project',
+    assignee_id:'agent_cuan',status:'todo',priority:'normal',created_at:now,updated_at:now,
+  }
+  const projectTerminalAttempt={
+    id:'att-project-first-open',task_id:projectTerminalTask.id,status:'running',runner_id:'local_terminal',
+    agent_name:'agent_cuan',attempt_number:1,created_at:now,started_at:now,
+  }
+  let terminalHandshakeMode='interactive',terminalHandshakeDelayMs=0,pendingTerminalHandshake=null
+  // Client -> PTY keystrokes. The accessory bar's keys only prove themselves if
+  // the frame actually reaches the socket, so record MSG_DATA frames (0x00 header
+  // from encodeTerminalDataFrame) and let the tests assert the injected bytes.
+  const receivedTerminalInputs=[]
+  // The grid the client actually reported to the PTY. A terminal that asks for
+  // more columns than the render surface can show draws its right edge past the
+  // panel, so the last characters are clipped and a redrawing TUI leaves stale
+  // status lines behind. Record the negotiated size so the render geometry can
+  // be compared against it instead of trusting the DOM alone.
+  const receivedTerminalGrids=[]
+  const receivedTerminalResizes=[]
   await page.routeWebSocket('**/api/v1/tasks/*/terminal?*', socket=>{
-   socket.send(JSON.stringify({type:'connected',session_id:'fixture-session',mode:'interactive',output_ack:true}))
-   socket.send(Buffer.from('Isolated terminal fixture output\r\nApplication workflow verification ready.\r\n'))
+   const url=new URL(socket.url())
+   if(url.pathname===`/api/v1/tasks/${projectTerminalTask.id}/terminal`){
+    projectTerminalDials.push(url)
+    if(projectTerminalDials.length===1){
+     // The proxy upgrades, but the cold worker socket is not ready yet.
+     socket.send(JSON.stringify({type:'error',message:'runner terminal session is unavailable'}))
+     socket.close({code:1012})
+     return
+    }
+    socket.send(JSON.stringify({type:'connected',session_id:'project-term-project--term-project-first-open',mode:'interactive'}))
+    if(projectTerminalDials.length===2){
+     // The worker accepts the first attachment but sends no paint. A reload
+     // would replay its output once ready; the panel must recover on its own.
+     return
+    }
+    releaseProjectTerminalOutput=()=>{
+     if(url.searchParams.get('skip_seed')!=='1'){
+      socket.send(Buffer.from('Project terminal ready\r\nWebsite workspace\r\n'))
+     }
+    }
+    return
+   }
+   try{
+    const url=new URL(socket.url())
+    receivedTerminalGrids.push({cols:Number(url.searchParams.get('cols')),rows:Number(url.searchParams.get('rows'))})
+   }catch{}
+   socket.onMessage(message=>{
+    const buf=Buffer.isBuffer(message)?message:Buffer.from(message)
+    if(buf.length>0&&buf[0]===0x00)receivedTerminalInputs.push(buf.slice(1).toString('utf8'))
+    if(buf.length>0&&buf[0]===0x7b){
+     try{const frame=JSON.parse(buf.toString('utf8'));if(frame.type==='resize')receivedTerminalResizes.push({cols:frame.cols,rows:frame.rows})}catch{}
+    }
+   })
+   // The runner can attach a live PTY in watch mode; it becomes interactive on
+   // the first keystroke. Both are writable, so neither may be presented as a
+   // missing terminal. Holding the handshake also exposes the boot loader.
+   const sendHandshake=()=>{
+    socket.send(JSON.stringify({type:'connected',session_id:'fixture-session',mode:terminalHandshakeMode,output_ack:true}))
+    // A TUI paints a separator and a status line across the full negotiated
+    // width. Drawing a rule exactly `cols` characters wide makes the right edge
+    // observable: if the grid is wider than the drawable canvas, the rule's tail
+    // disappears under the scrollbar (the clipped `[ctrl+o to expan]` report).
+    const cols=receivedTerminalGrids.at(-1)?.cols
+    const rule='\u2500'.repeat(Number.isFinite(cols)&&cols>=2?cols:80)
+    socket.send(Buffer.from('Isolated terminal fixture output\r\nApplication workflow verification ready.\r\n'+rule+'\r\n*Thinking\u2026 (85 lines) [ctrl+o to expand]\r\n'+rule+'\r\n'))
+   }
+   if(terminalHandshakeDelayMs>0)pendingTerminalHandshake=sendHandshake
+   else sendHandshake()
   })
   let releaseSession,sessionLoading=true,sessionStatus='running'
+  let activeTerminalSessionsFixture=[]
   const fixtureMessages=messages.map(m=>({...m}))
   const fixtureCannedResponses=[
    {id:'canned-halo',shortcut:'halo',title:'Salam Pembuka',content:'Halo! Ada yang bisa kami bantu?',category:'greeting',created_at:now,updated_at:now}
   ]
   page.on('pageerror',error=>errors.push(error.stack || error.message))
   page.on('console',message=>{if(message.type()==='error')console.log(message.text())})
+  const conversationSnapshotFor=(reqId,activeRequests=[])=>{
+   if(reqId==='c-qa-isolated'){
+    return {messages:[
+     message('qa-msg-1','Halo @cuan, uji percakapan terisolasi.',{room_id:'c-qa-isolated',sender_type:'visitor',author_type:'user',author_id:'task_cuan:work',author_name:'@cuan',actor_type:'task_session',actor_handle:'@cuan',source_task_id:'work',is_internal:false}),
+     message('qa-reply-1','Halo @cuan, room uji terisolasi aktif dan siap diuji.',{room_id:'c-qa-isolated',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
+    ],tasks:[],requests:[]}
+   }
+   if(reqId==='c-pub-held'){
+    return {messages:[
+     message('pub-held-approved','Approved: Perbaiki Akses Skema MCP cuan-inspect & Diagnostik Sesi Inbox Chat',{room_id:'c-pub-held',sender_type:'operator',author_type:'user',author_id:'operator_user',author_name:'You',is_internal:false}),
+     message('pub-held-reply','Perbaikan akses skema MCP cuan-inspect pada mode sandbox serta pencatatan diagnostik sesi inbox chat sudah lolos pemeriksaan kode dan pengujian, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi.',{room_id:'c-pub-held',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
+    ],tasks:[{
+     id:'task-pub-held',
+     title:'Perbaiki Akses Skema MCP cuan-inspect & Diagnostik Sesi Inbox Chat',
+     status:'review',
+     publication_status:'held',
+     priority:'normal',
+     project_id:'project',
+     project_name:'cuan',
+     source_room_id:'c-pub-held',
+     source_message_id:'pub-held-approved',
+     created_at:now,
+     updated_at:now,
+     summary:'Perbaikan lolos uji, menunggu penayangan ke produksi.'
+    }],requests:[]}
+   }
+   return {messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,requests:activeRequests}
+  }
+  let settingsRole='owner'
+  let assistantName=agents[0].name
+    const connected={legacy:false,credentials_present:true,state:'verified'}
+    let settingsAccounts=[
+      {...connected,id:'acct_codex',label:'Codex Personal',provider:'codex',auth_mode:'subscription',email:'codex@example.test',account_identifier:'workspace-fixture',quota_remaining_percent:37},
+      {...connected,id:'acct_commandcode',label:'CommandCode Team',provider:'commandcode',account_identifier:'cc-user-fixture',quota_remaining_percent:0},
+      {...connected,id:'byok_opencode',label:'OpenCode API',provider:'opencode'},
+    ]
   await page.route('**/api/**',async route=>{
    const pathname=new URL(route.request().url()).pathname
    if(!pathname.startsWith('/api/'))return route.continue()
    let data={}
-   if(pathname.endsWith('/auth/status'))data={setup_required:false}
-   else if(pathname==='/api/v1/chat/attachments/devnull-img'){
+   if(pathname==='/api/system/scheduler/tasks'){
+     const nextRun=new Date(Date.now()+19*60_000).toISOString()
+     data={tasks:[
+       {id:'weekly-review',title:'Ringkasan mingguan',prompt:'Rangkum pekerjaan tim.',enabled:true,last_status:'success',next_run_at:nextRun},
+       {id:'support-review',title:'Periksa Inbox dukungan',prompt:'Catat percakapan yang perlu ditinjau.',enabled:true,last_status:'failed',next_run_at:nextRun},
+       {id:'report-paused',title:'Laporan bulanan',prompt:'Buat ringkasan laporan bulanan.',enabled:false,last_status:'success',next_run_at:nextRun},
+     ].map(task=>({...task,created_at:now,schedule_type:'daily',time_of_day:'09:00',timezone:'Asia/Jakarta'}))}
+   }
+   else if(pathname.endsWith('/auth/status'))data={setup_required:false}
+   else if(pathname==='/api/v1/chat/attachments/mix-art'){
+     return route.fulfill({status:200,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#f4f4f5"/><rect x="40" y="40" width="300" height="120" rx="12" fill="#0f766e"/><text x="60" y="112" font-family="sans-serif" font-size="28" fill="#ffffff">Diagram SVG</text><circle cx="520" cy="230" r="70" fill="#f59e0b"/></svg>'})
+   }
+   else if(pathname==='/api/v1/chat/attachments/mix-broken'){
+     return route.fulfill({status:500,contentType:'text/plain',body:'preview unavailable'})
+   }
+   else if(pathname==='/api/v1/chat/attachments/mix-1'||pathname==='/api/v1/chat/attachments/mix-4'){
      return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
    }
-   else if(pathname.endsWith('/auth/me'))data={user:{id:'owner',email:'owner@example.test',name:'Owner',role:'owner'}}
+   else if(pathname==='/api/v1/chat/attachments/devnull-img'||/\/chat\/attachments\/(img-|desain-)/.test(pathname)){
+     return route.fulfill({status:200,contentType:'image/png',body:devnullPreviewPng})
+   }
+    else if(pathname==='/api/v1/media'){
+     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(mediaFixtureList(route.request().url()))})
+    }
+    else if(pathname.endsWith('/auth/me'))data={user:{id:settingsRole,email:settingsRole+'@example.test',name:settingsRole==='owner'?'Owner':'Member',role:settingsRole}}
+   else if(pathname==='/api/v1/provider-accounts')data={accounts:settingsAccounts}
+   else if(pathname==='/api/v1/provider-accounts/acct_codex/verify'){
+    assert.equal(route.request().method(),'POST')
+    data={account:settingsAccounts.find(account=>account.id==='acct_codex')}
+   }
+   else if(pathname==='/api/v1/provider-accounts/acct_codex/failover'){
+    assert.equal(route.request().method(),'PATCH')
+    const account=settingsAccounts.find(account=>account.id==='acct_codex')
+    account.allow_failover=route.request().postDataJSON().enabled
+    data={account}
+   }
+   else if(pathname==='/api/v1/provider-accounts/acct_codex'&&route.request().method()==='PATCH'){
+    const account=settingsAccounts.find(account=>account.id==='acct_codex')
+    Object.assign(account,route.request().postDataJSON())
+    data={account}
+   }
+   else if(pathname==='/api/v1/provider-accounts/byok_opencode'&&route.request().method()==='DELETE'){
+    settingsAccounts=settingsAccounts.filter(account=>account.id!=='byok_opencode')
+    data={status:'deleted',id:'byok_opencode'}
+   }
+   else if(/^\/api\/v1\/provider-accounts\/(acct_codex|acct_commandcode|byok_opencode)\/models$/.test(pathname)){
+    const model=pathname.includes('commandcode')?'deepseek/deepseek-v4.1-flash':pathname.includes('byok_opencode')?'openrouter/auto':'gpt-6.2-sol'
+    data={models:[{id:model,name:model}]}
+   }
+   else if(/^\/api\/v1\/provider-accounts\/(acct_codex|acct_commandcode|byok_opencode)\/usage$/.test(pathname)){
+    data=pathname.includes('acct_codex')?{available:true,checked_at:now,models:[],windows:[
+      {bucket:'codex',window:'primary',duration_minutes:10080,remaining_percent:37,reset_at:new Date(Date.parse(now)+5*86400000).toISOString()},
+      {bucket:'codex',window:'secondary',duration_minutes:300,remaining_percent:82,reset_at:new Date(Date.parse(now)+2*3600000).toISOString()},
+    ]}:{available:false,checked_at:now,models:[]}
+   }
+   else if(pathname==='/api/v1/projects/proj-website/terminal/status'){
+     // Active brain of the dedicated fixture terminal sits at 0% quota:
+     // the urgent-handoff case the brain menu exists for.
+     data={brain:{account_id:'acct_commandcode',account_label:'CommandCode Team',model_id:'deepseek/deepseek-v4.1-flash',provider:'commandcode'}}
+    }
+   else if(pathname==='/api/v1/ai/providers')data={providers:[]}
    else if(pathname.endsWith('/chat/contacts')||pathname.endsWith('/chat/conversations'))data={contacts:contactsList}
    else if(pathname.endsWith('/messages')&&route.request().method()==='POST'){
      let body={}
@@ -243,6 +628,16 @@ try{
        return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'This recommendation is no longer current. Check the latest task result before approving.'})})
      }
      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true})})
+   }
+   else if(/\/conversations\/[^/]+\/resolution$/.test(pathname)&&route.request().method()==='PATCH'){
+     let body={}
+     try{body=route.request().postDataJSON()||{}}catch{}
+     const match=pathname.match(/\/conversations\/([^/]+)\/resolution$/)
+     const conversationId=match?decodeURIComponent(match[1]):''
+     const target=contactsList.find(c=>c.id===conversationId||c.conversation_id===conversationId)
+     const resolved=Boolean(body.resolved)
+     if(target)target.resolved=resolved
+     return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({id:conversationId,resolved,resolved_at:resolved?now:undefined})})
    }
    else if(/\/conversations\/[^/]+\/messages\/[^/]+\/secret$/.test(pathname)&&route.request().method()==='POST'){
      const parts=pathname.split('/')
@@ -277,37 +672,30 @@ try{
      const match=pathname.match(/\/conversations\/([^/]+)\/messages/)
      const reqId=match?match[1]:null
      const matchedContact=reqId?(contactsList.find(c=>c.id===reqId||c.conversation_id===reqId)||contact):contact
-     const activeRequests=reqId==='c-agent'?[{request_id:'req-typing-dots',message_id:'source',agent_id:'agent_cuan',state:'running',created_at:now,started_at:now,steps:[]}]:[]
-     if(reqId==='c-qa-isolated'){
-       data={messages:[
-         message('qa-msg-1','Halo @cuan, uji percakapan terisolasi.',{room_id:'c-qa-isolated',sender_type:'visitor',author_type:'user',author_id:'task_qa:work',author_name:'@qa',actor_type:'task_session',actor_handle:'@qa',source_task_id:'work',is_internal:false}),
-         message('qa-reply-1','Halo @qa, room uji terisolasi aktif dan siap diuji.',{room_id:'c-qa-isolated',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
-       ],tasks:[],contact:matchedContact,requests:[]}
-     }else if(reqId==='c-pub-held'){
-       data={messages:[
-         message('pub-held-approved','Approved: Perbaiki Akses Skema MCP cuan-inspect & Diagnostik Sesi Inbox Chat',{room_id:'c-pub-held',sender_type:'operator',author_type:'user',author_id:'operator_user',author_name:'You',is_internal:false}),
-         message('pub-held-reply','Perbaikan akses skema MCP cuan-inspect pada mode sandbox serta pencatatan diagnostik sesi inbox chat sudah lolos pemeriksaan kode dan pengujian, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi.',{room_id:'c-pub-held',author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:false}),
-       ],tasks:[{
-         id:'task-pub-held',
-         title:'Perbaiki Akses Skema MCP cuan-inspect & Diagnostik Sesi Inbox Chat',
-         status:'review',
-         publication_status:'held',
-         priority:'normal',
-         project_id:'project',
-         project_name:'cuan',
-         source_room_id:'c-pub-held',
-         source_message_id:'pub-held-approved',
-         created_at:now,
-         updated_at:now,
-         summary:'Perbaikan lolos uji, menunggu penayangan ke produksi.'
-       }],contact:matchedContact,requests:[]}
-     }else{
-       data={messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,contact:matchedContact,requests:activeRequests}
-     }
+     const activeRequests=reqId==='c-agent'?[{request_id:'req-typing-dots',message_id:'source',agent_id:'agent_cuan',state:'running',created_at:now,started_at:now,steps:[]},answeredByFixtureRequest]:[]
+     const convSnap=conversationSnapshotFor(reqId,activeRequests)
+     data={messages:convSnap.messages,tasks:convSnap.tasks,contact:matchedContact,requests:convSnap.requests}
+   }
+   else if(pathname==='/api/v1/tasks'&&new URL(route.request().url()).searchParams.get('search')===projectTerminalTask.title){
+    const tasks=projectTerminalCreated?[projectTerminalTask]:[]
+    data={tasks,total:tasks.length,scope_total:tasks.length,page:1,page_size:20,counts:{}}
+   }
+   else if(pathname==='/api/v1/tasks'&&route.request().method()==='POST'&&route.request().postDataJSON()?.title===projectTerminalTask.title){
+    projectTerminalCreated=true
+    data=projectTerminalTask
+   }
+   else if(pathname===`/api/v1/tasks/${projectTerminalTask.id}/run-agent`&&route.request().method()==='POST'){
+    data={attempt:projectTerminalAttempt}
+   }
+   else if(pathname===`/api/v1/tasks/${projectTerminalTask.id}`){
+    data={...projectTerminalTask,status:'doing',latest_attempt:projectTerminalAttempt,attempts:[projectTerminalAttempt],activities:[]}
    }
    else if(pathname==='/api/v1/tasks/work'){
-    if(page.url().includes('/sessions/')&&sessionLoading){sessionLoading=false;await new Promise(resolve=>{releaseSession=resolve})}
-    data=sessionStatus==='running'?fixtureTask:{...fixtureTask,status:'review',latest_attempt:{...attempt,status:'succeeded',finished_at:now},attempts:[{...attempt,status:'succeeded',finished_at:now}]}
+    if(page.url().includes('/projects/')&&page.url().includes('/sessions/')&&sessionLoading){sessionLoading=false;await new Promise(resolve=>{releaseSession=resolve})}
+    data=workTaskOverride?{...fixtureTask,...workTaskOverride,attempts:[{...attempt,...(workTaskOverride.latest_attempt||{})}]}:(sessionStatus==='running'?fixtureTask:{...fixtureTask,status:'review',latest_attempt:{...attempt,status:'succeeded',finished_at:now},attempts:[{...attempt,status:'succeeded',finished_at:now}]})
+   }
+   else if(pathname==='/api/v1/tasks/room-only'){
+    data={id:'room-only',title:'Tugas dari percakapan',status:'review',priority:'normal',source_room_id:room,created_at:now,updated_at:now,latest_attempt:{...attempt,status:'succeeded',finished_at:now},attempts:[{...attempt,status:'succeeded',finished_at:now}],activities:[]}
    }
    else if(pathname==='/api/v1/tasks/task-review'){
     data={
@@ -346,11 +734,90 @@ try{
       ]
     }
    }
-   else if(pathname.endsWith('/run-agent/history'))data={history:[],live_session:sessionStatus==='running'?{session_id:'fixture-session',attempt_id:'attempt',agent_id:'agent_cuan',started_at:now}:null}
+   else if(pathname==='/api/v1/tasks/term-website'){
+    data={
+      id:'term-website',title:'Terminal · Website Utama',status:'doing',priority:'normal',project_id:'proj-website',project_name:'Website Utama',created_at:now,updated_at:now,
+      latest_attempt:{id:'att-website',task_id:'term-website',status:'running',agent_name:'agent_cuan',runner_id:'local_terminal',attempt_number:1,created_at:now,started_at:now},
+      attempts:[{id:'att-website',task_id:'term-website',status:'running',agent_name:'agent_cuan',runner_id:'local_terminal',attempt_number:1,created_at:now,started_at:now}],
+      activities:[]
+    }
+   }
+   else if(pathname==='/api/v1/tasks/term-backend'){
+    data={
+      id:'term-backend',title:'Perbaiki API checkout & sinkronisasi stok',status:'doing',priority:'normal',project_id:'proj-api',project_name:'Backend API',created_at:now,updated_at:now,
+      latest_attempt:{id:'att-backend',task_id:'term-backend',status:'running',agent_name:'agent_cuan',runner_id:'runner',attempt_number:1,created_at:now,started_at:now},
+      attempts:[{id:'att-backend',task_id:'term-backend',status:'running',agent_name:'agent_cuan',runner_id:'runner',attempt_number:1,created_at:now,started_at:now}],
+      activities:[]
+    }
+   }
+   else if(pathname==='/api/v1/terminal/sessions'){
+    data={sessions:activeTerminalSessionsFixture,count:activeTerminalSessionsFixture.length}
+   }
+   else if(pathname.endsWith('/run-agent/history')){
+    const liveAttemptId=pathname.includes('/term-website/')?'att-website':pathname.includes('/term-backend/')?'att-backend':'attempt'
+    data={history:[],live_session:sessionStatus==='running'?{session_id:'fixture-session',attempt_id:liveAttemptId,agent_id:'agent_cuan',started_at:now}:null}
+   }
    else if(pathname.endsWith('/logs'))data={logs:[{id:1,line:'Isolated terminal fixture output',stream:'stdout',logged_at:now}]}
-   else if(pathname.includes('/agents'))data=pathname==='/api/v1/agents'?{agents}:agents[0]
+   else if(pathname==='/api/v1/agents/agent_cuan'&&route.request().method()==='PATCH'){
+    assistantName=route.request().postDataJSON().name
+    data={agent:{...agents[0],name:assistantName}}
+   }
+   else if(pathname.includes('/agents'))data=pathname==='/api/v1/agents'?{agents:[{...agents[0],name:assistantName}]}:agents[0]
    else if(pathname.includes('preferences'))data={items:{}}
    else if(pathname.includes('/chat/attachments/'))return route.fulfill({status:200,contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==','base64')})
+   else if(pathname==='/api/v1/projects/project'){
+    data={id:'project',name:'Website',repo_url:'https://github.com/acme/website.git',default_branch:'main',is_archived:false,
+      metadata:{cuan_settings:{goal:'Situs utama',instructions:'',deploy_branch:'main',deploy_script:'',auto_deploy:false,environment:''}},
+      updated_at:'2026-01-01T00:00:00Z'}
+   }
+   // Audit pemeliharaan fixture handlers: real component API shapes.
+   else if(pathname==='/api/v1/projects/project/deployments'&&route.request().method()==='GET'){
+    const depStep=(id,name,status,summary)=>({id,name,status,summary,duration:'2 dtk',started_at:now,completed_at:now})
+    data={project_id:'project',project_name:'Website',branch:'main',domain:'website.example.test',total:3,live_sha:'0a6eef84',
+      webhook_url:'https://hooks.example.test/deploy',auto_deploy:true,deploy_branch:'main',deploy_script:'./scripts/deploy.sh',
+      deployments:[
+        {id:'dep-success',project_id:'project',commit_sha:'0a6eef84e753b2d02be329a0c6f9d909db7b4d93',short_sha:'0a6eef84',commit_message:'fix(queue): unblock stranded launches',branch:'main',status:'success',trigger_source:'auto_deploy',trigger_author:'Cuan',duration_seconds:42,duration:'42 dtk',started_at:now,completed_at:now,relative_time:'baru saja',steps:[depStep('s1','Checkout','success','Kode diterima'),depStep('s2','Build','success','Aset dibangun'),depStep('s3','Health','success','Endpoint sehat')]},
+        {id:'dep-building',project_id:'project',commit_sha:'3e95664e7f3c67baf403f4ced9a48d192f497f47',short_sha:'3e95664e',commit_message:'fix(pool): vision fallbacks',branch:'main',status:'building',trigger_source:'git_push',trigger_author:'Buchin',duration_seconds:9,duration:'9 dtk',started_at:now,relative_time:'baru saja',steps:[depStep('s1','Checkout','success','Kode diterima'),depStep('s2','Build','building','Sedang dibangun')]},
+        {id:'dep-failed',project_id:'project',commit_sha:'06c87cff986dfbc461c74cdfb041142d6898b6b3',short_sha:'06c87cff',commit_message:'fix(media): deep-link resolve',branch:'main',status:'failed',trigger_source:'manual',trigger_author:'Buchin',duration_seconds:18,duration:'18 dtk',started_at:now,completed_at:now,error_message:'Build gagal pada tahap Build.',relative_time:'1 jam lalu',steps:[depStep('s1','Checkout','success','Kode diterima'),depStep('s2','Build','failed','Build gagal')]},
+      ]}
+   }
+   else if(pathname==='/api/v1/contacts/broadcast/tags'){
+    data={tags:[{tag:'pelanggan-website',count:12},{tag:'prospek',count:5}]}
+   }
+   else if(pathname==='/api/v1/contacts/broadcast/history'){
+    data={broadcasts:[{id:'bc-fix-1',idempotency_key:'audit-fixture-1',subject:'Pembaruan layanan website',content:'Halo, layanan website diperbarui malam ini.',tags:['pelanggan-website'],total_recipients:12,sent_count:11,failed_count:1,status:'partial',message:'Selesai dengan 1 kegagalan',created_at:now,updated_at:now}]}
+   }
+   else if(pathname==='/api/v1/contacts/broadcast/audience'&&route.request().method()==='POST'){
+    data={total_unique:17,crm_count:12,custom_count:5,recipients:[
+      {email:'pelanggan@example.test',name:'Pelanggan Website',source:'crm',tags:['pelanggan-website']},
+      {email:'prospek@example.test',name:'Prospek',source:'custom'},
+    ]}
+   }
+   else if(pathname==='/api/v1/contacts'&&route.request().method()==='GET'){
+    data={contacts:contactsList.map(c=>({id:c.id,name:c.name,email:c.email,type:c.type,product:c.project_name||'Website',conversation_id:c.conversation_id||c.id,tags:[],created_at:now,updated_at:now,last_message:c.last_message}))}
+   }
+   else if(pathname==='/api/v1/tasks/work/run-agent/history'){
+    data={history:[{session_id:'fixture-session',attempt_id:'attempt',status:'running'}],live_session:null}
+   }
+   else if(pathname==='/api/projects/project/alert-channels'){
+    data={channels:[{id:'alc_fixture',project_id:'project',type:'telegram',name:'Telegram',is_active:true,
+      masked_config:{bot_token:'1234***89',chat_id:'-100123'},created_at:now,updated_at:now}],count:1}
+   }
+   else if(pathname==='/api/v1/extensions'){
+    data={api_version:1,installation:'trusted build-time extensions',extensions:[
+      {manifest:{id:'cuan.notify',name:'Notifikasi task & deploy',version:'1.0.0',api_version:1,capabilities:[]},enabled:true,error:''}
+    ]}
+   }
+   else if(/^\/api\/(v1\/)?extensions\/cuan\.notify$/.test(pathname)&&route.request().method()==='PUT'){
+    let body={}
+    try{body=route.request().postDataJSON()||{}}catch{}
+    data={extension_id:'cuan.notify',project_id:body.project_id||'',enabled:Boolean(body.enabled)}
+   }
+   else if(/^\/api\/(v1\/)?projects\/project\/alert-channels$/.test(pathname)&&route.request().method()==='POST'){
+    return route.fulfill({status:201,contentType:'application/json',body:JSON.stringify({id:'alc_new',project_id:'project',type:'webhook',name:'Webhook',is_active:true,masked_config:{webhook_url:'https://hooks.example.test/***'}})})
+   }
+   else if(/^\/api\/(v1\/)?alert-channels\/[^/]+\/test$/.test(pathname))return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,message:'test alert sent successfully'})})
+   else if(/^\/api\/(v1\/)?alert-channels\/[^/]+$/.test(pathname)&&route.request().method()==='DELETE')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true})})
    else if(pathname.endsWith('/projects'))data={projects:[]}
    else if(pathname.endsWith('/canned-responses')){
     const q=(new URL(route.request().url()).searchParams.get('q')||'').trim().toLowerCase()
@@ -364,14 +831,158 @@ try{
    else if(pathname.endsWith('/stream')||pathname.endsWith('/events')){
     const sseMatch=pathname.match(/\/conversations\/([^/]+)\//)
     const sseConvId=sseMatch?sseMatch[1]:null
-    const sseRequests=sseConvId==='c-agent'?[{request_id:'req-typing-dots',message_id:'source',agent_id:'agent_cuan',state:'running',created_at:now,started_at:now,steps:[]}]:[]
-    const snap={messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,requests:sseRequests,system_notices:[{id:'system-notice-1',message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',created_at:now}]}
+    const sseRequests=sseConvId==='c-agent'?[{request_id:'req-typing-dots',message_id:'source',agent_id:'agent_cuan',state:'running',created_at:now,started_at:now,steps:[]},answeredByFixtureRequest]:[]
+    const convSnap=conversationSnapshotFor(sseConvId,sseRequests)
+    const snap={messages:convSnap.messages,tasks:convSnap.tasks,requests:convSnap.requests,system_notices:[{id:'system-notice-1',message:'Sistem baru saja diperbarui. Pekerjaan Anda tersimpan aman dan dilanjutkan secara otomatis...',created_at:now}]}
     return route.fulfill({status:200,contentType:'text/event-stream',body:`event: snapshot\ndata: ${JSON.stringify(snap)}\n\n`})
    }
    return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(data)})
   })
+  async function verifyProjectTerminalFirstOpen(){
+   await page.goto(new URL('/projects/project/deployments',origin).href,{waitUntil:'domcontentloaded'})
+   const projectTerminalTrigger=page.getByRole('button',{name:/Open terminal for this project|Buka terminal untuk proyek ini/i}).last()
+   await projectTerminalTrigger.click()
+   await page.waitForURL(url=>url.pathname===`/projects/project/tasks/${projectTerminalTask.id}/sessions/${projectTerminalAttempt.id}`)
+   assert.ok(projectTerminalCreated,'Clicking the project terminal must exercise task creation')
+   const projectBootLoader=page.locator('[data-terminal-booting]')
+   await projectBootLoader.waitFor({state:'visible'})
+   for(let waited=0;!releaseProjectTerminalOutput&&waited<16000;waited+=100)await page.waitForTimeout(100)
+   assert.equal(projectTerminalDials.length,3,'Project terminal must retry a connected socket that never painted')
+   assert.ok(projectTerminalDials.slice(1).every(url=>!url.searchParams.has('skip_seed')),'Cold retries must request the initial TUI output')
+   await page.locator('.xterm-helper-textarea:not([readonly])').waitFor({state:'attached'})
+   assert.ok(await projectBootLoader.isVisible(),'A handshake alone must not reveal an empty terminal')
+   await page.screenshot({path:path.join(output,`project-terminal-preparing-${width}.png`)})
+   releaseProjectTerminalOutput()
+   await page.locator('.xterm-screen').getByText('Project terminal ready').waitFor({state:'visible'})
+   await projectBootLoader.waitFor({state:'detached'})
+   await page.screenshot({path:path.join(output,`project-terminal-first-open-${width}.png`)})
+   assert.deepEqual(errors,[],'Project terminal must mount without browser errors')
+   checks.push({width,project_terminal_first_open:true})
+  }
+  if(projectTerminalOnly){
+   await verifyProjectTerminalFirstOpen()
+   await context.close()
+   await browser.close()
+   browser=null
+   continue
+  }
+  if(schedulesOnly||shouldCapture(path.join(output,`schedules-${width}.png`))){
+   await page.goto(new URL('/fixture-schedules',origin).href,{waitUntil:'domcontentloaded'})
+   await page.getByText('Ringkasan mingguan',{exact:true}).waitFor({state:'visible'})
+   await page.getByText('Periksa Inbox dukungan',{exact:true}).waitFor({state:'visible'})
+   await page.getByText('Laporan bulanan',{exact:true}).waitFor({state:'visible'})
+   for(const label of ['Berhasil','Gagal','Dijeda'])await page.locator(`[data-status-dot][title="${label}"]`).waitFor({state:'visible'})
+   assert.equal(await page.getByText(/Jalan berikutnya:.*mnt/).count(),2,'Only active routines show a next run')
+   await page.screenshot({path:path.join(output,`schedules-${width}.png`)})
+   checks.push({width,schedules_status_and_countdown:true})
+   if(schedulesOnly){
+    await context.close()
+    await browser.close()
+    browser=null
+    continue
+   }
+  }
+  let terminalBox=null,box=null,menuMetrics=null
+  if(wantsArea('inbox')){
   await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
   await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
+  // Concrete user-requested deliverables (5 published URLs) must be immediately
+  // visible in the completion bubble without clipping behind "Baca selengkapnya".
+  {
+    const deliverableBubble=page.locator('[data-message-id="completion-deliverables"]').first()
+    await deliverableBubble.scrollIntoViewIfNeeded()
+    await deliverableBubble.waitFor({state:'visible'})
+    const bubbleText=await deliverableBubble.innerText()
+    for(const url of [
+      'https://www.threads.com/@buchin.co/post/Dgohg6AGlXC',
+      'https://www.linkedin.com/feed/update/urn:li:share:7535554131747581952/',
+      'https://www.instagram.com/p/DgohhJHGjAZ/',
+      'https://www.facebook.com/1781673193962518/posts/1789046699891834',
+      'https://www.tiktok.com/@curhat.co/video/7716407404111400213',
+    ]){
+      assert.ok(bubbleText.includes(url),`Completion bubble must visibly render deliverable URL ${url} at ${width}px`)
+    }
+    const readMoreCount=await deliverableBubble.locator('button:has-text("Baca selengkapnya"), button:has-text("Read more")').count()
+    assert.equal(readMoreCount,0,`5-URL completion bubble must not clip deliverables behind Read more at ${width}px`)
+    assert.ok(await deliverableBubble.evaluate(el=>el.scrollWidth<=el.clientWidth+1),`Deliverable completion bubble must not overflow horizontally at ${width}px`)
+    await page.screenshot({path:path.join(output,`completion-deliverables-${width}.png`)})
+  }
+  // Progressive disclosure of a completion report: result summary stays visible,
+  // technical evidence stays collapsed until opened, and nothing overflows.
+  {
+    const details=page.locator('[data-testid="chat-technical-details"]').last()
+    await details.scrollIntoViewIfNeeded()
+    await details.waitFor({state:'visible'})
+    assert.equal(await details.getAttribute('data-open'),'false','Technical details must start collapsed')
+    assert.equal(await details.locator('[data-testid="chat-technical-body"]').count(),0,'Collapsed details must not render evidence body')
+    const toggle=details.locator('[data-testid="chat-technical-toggle"]')
+    const collapsedText=await toggle.innerText()
+    assert.ok(collapsedText.includes('Detail teknis'),'Collapsed row must label the technical details')
+    assert.ok(collapsedText.includes('655455f'),'Collapsed row must show the short commit id')
+    const reportBubble=details.locator('xpath=ancestor::*[contains(@class,"chat-markdown")][1]')
+    assert.ok((await reportBubble.innerText()).includes('Audit read-only selesai'),'Result summary must stay visible above collapsed details')
+    assert.ok(await details.evaluate(el=>el.scrollWidth<=el.clientWidth+1),`Collapsed technical details must not overflow at ${width}px`)
+    await page.screenshot({path:path.join(output,`chat-technical-collapsed-${width}.png`)})
+    await toggle.click()
+    assert.equal(await details.getAttribute('data-open'),'true','Technical details must open on click')
+    const body=details.locator('[data-testid="chat-technical-body"]')
+    await body.waitFor({state:'visible'})
+    const bodyText=(await body.innerText()).toLowerCase()
+    for(const expected of ['commit','cek & tes','file','catatan verifikasi','go test ./internal/diagnostics/...','internal/diagnostics/mcp.go','migrations/000044_chat_and_task_query_indexes.up.sql','655455f']){
+      assert.ok(bodyText.includes(expected),`Expanded details must show ${JSON.stringify(expected)} at ${width}px`)
+    }
+    assert.equal(await body.locator('code').first().getAttribute('title'),'655455ff7f27121509b82572007486b04f773391','Full commit id must stay available on the short id')
+    assert.ok(await details.evaluate(el=>el.scrollWidth<=el.clientWidth+1),`Expanded technical details must not overflow at ${width}px`)
+    assert.ok(await body.evaluate(el=>{
+      for(let p=el.parentElement;p&&!p.classList.contains('inbox-message-list');p=p.parentElement){
+        if(p.style.maxHeight&&getComputedStyle(p).overflow==='hidden')return false
+      }
+      return true
+    }),`Expanded technical details must not be clipped by the bubble preview at ${width}px`)
+    await body.locator('section').last().scrollIntoViewIfNeeded()
+    await page.screenshot({path:path.join(output,`chat-technical-expanded-${width}.png`)})
+    await toggle.click()
+    assert.equal(await details.getAttribute('data-open'),'false','Technical details must close again')
+  }
+  // Historical archive report headings (Rekap/Ringkasan/Daftar/Ikhtisar/
+  // Summary/Summary of work), the canonical heading without envelope, and
+  // the live producer envelope in every state ("Agent report: <state>"
+  // + Progress text + canonical heading) must render through the
+  // report-summary path — the parsed report summary plus its details
+  // opener — exactly once, not as plain chat text, at both widths.
+  {
+    for (const archiveId of ['report-archive-rekap', 'report-archive-ringkasan', 'report-archive-daftar', 'report-archive-ikhtisar', 'report-archive-summary', 'report-archive-summary-of-work', 'report-canonical-bare', 'report-agent-envelope', 'report-agent-long-progress', 'report-agent-final-done', 'report-agent-final-blocked', 'report-agent-final-progress']) {
+      const archiveBubble = page.locator(`[data-message-id="${archiveId}"]`).first()
+      await archiveBubble.scrollIntoViewIfNeeded()
+      await archiveBubble.waitFor({ state: 'visible' })
+      const archiveSummary = archiveBubble.locator('[data-testid="chat-review-summary"]')
+      assert.equal(await archiveSummary.count(), 1, `${archiveId} must render as a parsed report card at ${width}px`)
+      // The review-state summary explains the historical review; other
+      // envelope states present their own status line, so only require the
+      // summary to be non-empty for them (the details opener below is the
+      // common structural proof).
+      if (archiveId !== 'report-agent-final-done' && archiveId !== 'report-agent-final-blocked' && archiveId !== 'report-agent-final-progress') {
+        assert.ok((await archiveSummary.innerText()).includes('Pemeriksaan ini'), `${archiveId} summary must explain the historical review at ${width}px`)
+      }
+      const detailsButton = archiveSummary.locator('button')
+      assert.ok((await detailsButton.innerText()).includes('Rincian pemeriksaan'), `${archiveId} must keep the calm details opener at ${width}px`)
+      assert.ok(await archiveBubble.evaluate(el => el.scrollWidth <= el.clientWidth + 1), `${archiveId} must not overflow horizontally at ${width}px`)
+      await page.screenshot({ path: path.join(output, `${archiveId}-${width}.png`) })
+    }
+    // Negatives stay plain chat: classification must never widen into a
+    // substring search. Ordinary chat, a mid-sentence report-word mention,
+    // and the free-form "Laporan Penjualan" title render zero report
+    // cards (and no overflow), with their text still visible as chat.
+    for (const negativeId of ['report-negative-chat', 'report-negative-mention', 'report-negative-freedom-title']) {
+      const negativeBubble = page.locator(`[data-message-id="${negativeId}"]`).first()
+      await negativeBubble.scrollIntoViewIfNeeded()
+      await negativeBubble.waitFor({ state: 'visible' })
+      assert.equal(await negativeBubble.locator('[data-testid="chat-review-summary"]').count(), 0, `${negativeId} must stay plain chat (no report card) at ${width}px`)
+      assert.ok((await negativeBubble.innerText()).trim().length > 0, `${negativeId} text must stay visible as chat at ${width}px`)
+      assert.ok(await negativeBubble.evaluate(el => el.scrollWidth <= el.clientWidth + 1), `${negativeId} must not overflow horizontally at ${width}px`)
+      await page.screenshot({ path: path.join(output, `${negativeId}-${width}.png`) })
+    }
+  }
   // Verify unified calm navigation styling (Things 3 & Bear Notes)
   if(width===390){
     const bottomNav = page.locator('nav.bottom-navigation')
@@ -394,7 +1005,8 @@ try{
     assert.equal(await activeInbox.getAttribute('data-nav-tone'), 'inbox', 'Active nav item must be inbox')
     assert.equal(await desktopNav.locator('.nav-action[data-nav-tone="tasks"]').count(), 0, 'Tasks must be removed from desktop primary navigation')
     assert.equal(await desktopNav.locator('[data-testid="nav-group-manage"]').count(), 0, 'Manage/KELOLA group must be removed from desktop sidebar')
-    assert.equal(await desktopNav.locator('[data-testid="nav-group-main"] .nav-action').count(), 4, 'Desktop main nav group must focus on 4 daily work items (New work, Inbox, Projects, Contacts)')
+    assert.equal(await desktopNav.locator('[data-testid="nav-group-main"] .nav-action').count(), 5, 'Desktop main nav group must focus on 5 daily work items (New work, Inbox, Projects, Contacts, Media)')
+    assert.equal(await desktopNav.locator('.nav-action[data-nav-tone="media"]').count(), 1, 'Desktop sidebar must render the Media item after Contacts')
     assert.equal(await desktopNav.locator('.sidebar-account').count(), 0, 'Desktop sidebar must not render NavUser profile card')
     const footerSettings = desktopNav.locator('> .border-t .nav-action[data-nav-tone="settings"]')
     await footerSettings.waitFor({ state: 'visible' })
@@ -407,53 +1019,138 @@ try{
     await inactiveProjects.hover()
     await page.waitForTimeout(100)
     await desktopNav.screenshot({ path: path.join(output, 'desktop-navigation-hover.png') })
+    const collapseAction = desktopNav.locator('.sidebar-collapse.icon-action')
+    await collapseAction.waitFor({ state: 'visible' })
+    const collapseRest = await collapseAction.evaluate((el) => {
+      const s = getComputedStyle(el)
+      const svg = el.querySelector('svg')
+      const r = el.getBoundingClientRect()
+      return { bg: s.backgroundColor, color: s.color, strokeWidth: svg ? getComputedStyle(svg).strokeWidth : '', x: r.x, width: r.width, height: r.height }
+    })
+    assert.equal(collapseRest.bg, 'rgba(0, 0, 0, 0)', '.icon-action must have transparent background at rest')
+    await collapseAction.hover()
+    await page.waitForTimeout(180)
+    const collapseHover = await collapseAction.evaluate((el) => {
+      const s = getComputedStyle(el)
+      const svg = el.querySelector('svg')
+      const r = el.getBoundingClientRect()
+      return { bg: s.backgroundColor, color: s.color, strokeWidth: svg ? getComputedStyle(svg).strokeWidth : '', x: r.x, width: r.width, height: r.height }
+    })
+    assert.equal(collapseHover.bg, 'rgba(0, 0, 0, 0)', '.icon-action must not show gray background on hover')
+    assert.notEqual(collapseHover.color, collapseRest.color, '.icon-action contrast must increase on hover')
+    assert.equal(collapseHover.strokeWidth, collapseRest.strokeWidth, `.icon-action stroke-width must stay uniform on hover (rest=${collapseRest.strokeWidth}, hover=${collapseHover.strokeWidth})`)
+    assert.equal(collapseHover.x, collapseRest.x, '.icon-action must not shift horizontally on hover')
+    assert.equal(collapseHover.width, collapseRest.width, '.icon-action width must not change on hover')
+    await page.mouse.move(0, 0)
   }
   // Verify avatar monograms in Inbox header and contact list
   if(width===390){
     const backBtn=page.locator('button[aria-label="Kembali ke percakapan"], button[aria-label="Back to conversations"]').first()
     if(await backBtn.count()>0 && await backBtn.isVisible()){
+      const backRest=await backBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');const r=el.getBoundingClientRect();return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',x:r.x,width:r.width}})
+      assert.equal(backRest.bg,'rgba(0, 0, 0, 0)','Chat chevron back button must have transparent background at rest')
+      await backBtn.hover()
+      await page.waitForTimeout(180)
+      const backHover=await backBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');const r=el.getBoundingClientRect();return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',x:r.x,width:r.width}})
+      assert.equal(backHover.bg,'rgba(0, 0, 0, 0)','Chat chevron back button must not show gray background on hover')
+      assert.equal(backHover.strokeWidth,backRest.strokeWidth,`Chat chevron back button stroke-width must stay uniform on hover (rest=${backRest.strokeWidth}, hover=${backHover.strokeWidth})`)
+      assert.equal(backHover.x,backRest.x,'Chat chevron back button must not shift on hover')
+      assert.equal(backHover.width,backRest.width,'Chat chevron back button width must not change on hover')
+      await page.mouse.move(0,0)
       await backBtn.click()
       await page.waitForTimeout(300)
       assert.ok(await page.locator('[data-avatar="true"]:has-text("FP")').count()>=1,'Mobile contacts must display FP monogram')
-      assert.ok(await page.locator('[data-avatar="true"]:has-text("KI")').count()>=1,'Mobile contacts must display KI monogram')
       assert.ok(await page.locator('[data-avatar="true"]:has-text("AZ")').count()>=1,'Mobile contacts must display AZ monogram')
-      assert.ok(await page.locator('[data-avatar="true"]:has-text("WP")').count()>=1,'Mobile contacts must display WP monogram')
-      assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Sedang dikerjakan")').count()>=1,'Mobile list must show "Sedang dikerjakan" for active running task')
-      assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Memeriksa hasil")').count()>=1,'Mobile list must show "Memeriksa hasil" for active substage matching task card')
-      assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Siap ditinjau")').count()>=1,'Mobile list must show "Siap ditinjau" for review task')
-      assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').count()>=1,'Mobile list must show "Menunggu antrean" for queued task')
-      const mobileQueuedItem = page.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first()
-      assert.ok(await mobileQueuedItem.locator('[data-testid="workflow-status-indicator"] svg.lucide-clock3').count() >= 1, 'Mobile queued item must show neutral clock icon')
-      assert.equal(await mobileQueuedItem.locator('circle[stroke-dasharray="2.5 1.5"]').count(), 0, 'Mobile queued item must not show dashed amber ring')
-      const mobileMixedItem = page.locator('[data-testid="conversation-item"]:has-text("Perbaiki Validasi Respons Review")').first()
-      assert.ok(await mobileMixedItem.locator(':text("Menunggu antrean")').count() >= 1, 'Mixed queued+review item must show "Menunggu antrean"')
-      assert.ok(await mobileMixedItem.locator('[data-testid="workflow-status-indicator"] svg.lucide-clock3').count() >= 1, 'Mixed queued+review item must show neutral clock icon')
-      assert.equal(await mobileMixedItem.locator('circle[stroke-dasharray="2.5 1.5"]').count(), 0, 'Mixed queued+review item must not show dashed amber ring')
-      assert.equal(await mobileMixedItem.locator('svg.lucide-eye').count(), 0, 'Mixed queued+review item must not show purple eye icon')
-      const mobileReviewItem = page.locator('[data-testid="conversation-item"]:has-text("Peringatan Kapasitas Server")').first()
-      assert.ok(await mobileReviewItem.locator(':text("Siap ditinjau")').count() >= 1, 'Review-only item must show "Siap ditinjau"')
-      assert.ok(await mobileReviewItem.locator('svg.lucide-eye').count() >= 1, 'Review-only item must show eye icon')
-      assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Mobile list must fall back to last_message for idle contact')
+      const inboxList=page.locator('.inbox-list:visible').first()
+      await inboxList.waitFor({state:'visible'})
+      const tabBar=inboxList.locator('[data-list-tabs]')
+      const tabs=tabBar.locator('button[role="tab"]')
+      assert.deepEqual(await tabs.allInnerTexts(),['Diskusi','Dikerjakan','Selesai'],'Inbox main tabs must be Diskusi, Dikerjakan, Selesai')
+      assert.equal(await tabs.nth(0).getAttribute('aria-selected'),'true','Diskusi must be the default selected tab')
+      assert.ok(await tabBar.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Three workflow tabs must fit without horizontal scrolling at 390px')
+      await page.screenshot({path:path.join(output,'inbox-mobile-tabbar-clean-390.png')})
+      for(const tab of await tabs.all()){
+        assert.ok((await tab.boundingBox()).height>=44,'Workflow tab must keep a 44px touch target')
+        assert.ok(await tab.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Workflow tab label must not be clipped at 390px')
+      }
+      // Discussion is the default: idle chats, approval waits and stopped work.
+      assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Discussion must contain the idle customer chat')
+      assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Belum bisa dilanjutkan karena akses repositori")').count()>=1,'Discussion must show the specific blocker in the preview row')
+      assert.ok((await inboxList.locator('[data-testid="conversation-item"]:has-text("Perbaiki Login Tertahan") p[title]').getAttribute('title'))?.includes('akses repositori belum tersedia'),'Stopped work preview must retain its full reason for inspection')
+      assert.equal(await inboxList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').count(),0,'Discussion must not list queued work')
+      assert.ok(await inboxList.locator('[data-testid="task-session-actor-badge"]:has-text("@cuan")').count()>=1,'Mobile list must display generic @cuan actor badge on isolated task-session room')
+      assert.equal(await inboxList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count(),0,'Mobile list must not display legacy @qa actor badge')
+      await page.waitForTimeout(300)
+      await page.screenshot({path:path.join(output,'inbox-discussion-390.png')})
+      // Working: queued, running, review and release.
+      await tabs.nth(1).click()
+      assert.equal(await tabs.nth(1).getAttribute('aria-selected'),'true','Dikerjakan must be selected after clicking it')
+      await inboxList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first().waitFor({state:'visible'})
+      assert.ok(await inboxList.locator('[data-avatar="true"]:has-text("WP")').count()>=1,'Working must contain the running conversation')
+      assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Sedang dikerjakan")').count()>=1,'Working must show "Sedang dikerjakan" for active running task')
+      assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Memeriksa hasil")').count()>=1,'Working must show "Memeriksa hasil" for active substage matching task card')
+      assert.ok(await inboxList.locator('[data-testid="conversation-item"]:has-text("Siap ditinjau")').count()>=1,'Working must show "Siap ditinjau" for review task')
+      const mobileQueuedItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first()
+      assert.ok(await mobileQueuedItem.locator('[data-testid="workflow-status-indicator"] svg.lucide-clock3').count()>=1,'Queued item must show neutral clock icon')
+      assert.equal(await mobileQueuedItem.locator('circle[stroke-dasharray="2.5 1.5"]').count(),0,'Queued item must not show dashed amber ring')
+      const mobileMixedItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Perbaiki Validasi Respons Review")').first()
+      assert.ok(await mobileMixedItem.locator(':text("Menunggu antrean")').count()>=1,'Mixed queued+review item must show "Menunggu antrean"')
+      assert.ok(await mobileMixedItem.locator('[data-testid="workflow-status-indicator"] svg.lucide-clock3').count()>=1,'Mixed queued+review item must show neutral clock icon')
+      assert.equal(await mobileMixedItem.locator('circle[stroke-dasharray="2.5 1.5"]').count(),0,'Mixed queued+review item must not show dashed amber ring')
+      assert.equal(await mobileMixedItem.locator('svg.lucide-eye').count(),0,'Mixed queued+review item must not show purple eye icon')
+      const mobileReviewItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Peringatan Kapasitas Server")').first()
+      assert.ok(await mobileReviewItem.locator(':text("Siap ditinjau")').count()>=1,'Review-only item must show "Siap ditinjau"')
+      assert.ok(await mobileReviewItem.locator('svg.lucide-eye').count()>=1,'Review-only item must show eye icon')
+      await page.waitForTimeout(300)
+      await page.screenshot({path:path.join(output,'inbox-mobile-tabs-working-390.png')})
+      // Done: finished work and resolved history.
+      await tabs.nth(2).click()
+      assert.equal(await tabs.nth(2).getAttribute('aria-selected'),'true','Selesai must be selected after clicking it')
+      const autoDoneRow=inboxList.locator('[data-testid="conversation-item"]:has-text("Hasil Pemeriksaan Terbaru")').first()
+      await autoDoneRow.waitFor({state:'visible'})
+      assert.equal(await inboxList.locator('[data-testid="conversation-item"]:has-text("Kontras Ikon Hover Navbar")').count(),0,'Completed conversation with post-completion feedback must not stay in Selesai')
+      assert.equal(await autoDoneRow.locator('[data-testid="unread-micro-dot"]').count(),1,'Auto-completed conversation must stay unread until opened')
+      assert.ok(await inboxList.locator('[data-avatar="true"]:has-text("KI")').count()>=1,'Done must contain a conversation whose tasks all finished')
+      const sysNoticeItem=inboxList.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').first()
+      assert.ok(await sysNoticeItem.count()>=1,'Done must retain resolved history')
+      assert.equal(await sysNoticeItem.locator('[data-testid="unread-micro-dot"]').count(),0,'System notice contact must not have unread micro dot')
+      // Real completion envelope: the preview must show the result, not the
+      // generic "Pekerjaan telah selesai dan…" opener.
+      const envelopeRow=inboxList.locator('[data-testid="conversation-item"]:has-text("Rapikan Penanda Unread dan Navigasi Bawah")').first()
+      await envelopeRow.waitFor({state:'visible'})
+      const envelopePreview=(await envelopeRow.locator('p').last().innerText()).trim()
+      assert.ok(envelopePreview.includes('Penanda belum dibaca kini titik bulat halus'),`Completion preview must surface the real result, got ${JSON.stringify(envelopePreview)}`)
+      assert.ok(!/Pekerjaan (?:telah|sudah) selesai/.test(envelopePreview),`Completion preview must not leak the generic completion opener, got ${JSON.stringify(envelopePreview)}`)
+      assert.ok(!envelopePreview.includes('Ringkasan Hasil'),`Completion preview must not show the result heading, got ${JSON.stringify(envelopePreview)}`)
+      assert.ok(!envelopePreview.includes('View work'),`Completion preview must not show the task link, got ${JSON.stringify(envelopePreview)}`)
+      // The unread marker is a soft round dot, not a squared black block.
+      const envelopeDot=envelopeRow.locator('[data-testid="unread-micro-dot"]')
+      assert.equal(await envelopeDot.count(),1,'Completed unread conversation must show the unread dot')
+      const dotStyle=await envelopeDot.evaluate(el=>{const s=getComputedStyle(el);return{radius:parseFloat(s.borderRadius),width:el.getBoundingClientRect().width}})
+      assert.ok(dotStyle.radius>=dotStyle.width/2-0.5,`Unread dot must render round, got border-radius ${dotStyle.radius}px for ${dotStyle.width}px width`)
+      // Only the title carries unread weight; the preview line stays normal.
+      const envelopeTitleWeight=await envelopeRow.locator('span.font-bold').first().evaluate(el=>getComputedStyle(el).fontWeight)
+      const envelopePreviewWeight=await envelopeRow.locator('p').last().evaluate(el=>getComputedStyle(el).fontWeight)
+      assert.ok(Number(envelopeTitleWeight)>=600,`Unread conversation title must stay bold, got ${envelopeTitleWeight}`)
+      assert.ok(Number(envelopePreviewWeight)<600,`Unread preview line must stay normal weight, got ${envelopePreviewWeight}`)
+      await page.waitForTimeout(300)
+      await page.screenshot({path:path.join(output,'inbox-mobile-tabs-done-390.png')})
+      // A chat with no tasks becomes Done from the row status control.
+      await tabs.nth(0).click()
+      await inboxList.locator('[data-testid="conversation-item"]:has-text("Kontras Ikon Hover Navbar")').first().waitFor({state:'visible'})
+      const fahmiRow=inboxList.locator('[data-testid="conversation-item"]:has-text("fahmi putra")').first()
+      await fahmiRow.waitFor({state:'visible'})
+      const resolvedRequest=page.waitForResponse(response=>response.request().method()==='PATCH'&&/\/conversations\/c-fahmi\/resolution$/.test(new URL(response.url()).pathname))
+      await fahmiRow.locator('[data-testid="workflow-status-indicator"]').click()
+      await resolvedRequest
+      await tabs.nth(2).click()
+      assert.equal(await tabs.nth(2).getAttribute('aria-selected'),'true','Selesai must stay selected after a manual resolve')
+      await inboxList.locator('[data-testid="conversation-item"]:has-text("fahmi putra")').first().waitFor({state:'visible'})
+      await page.waitForTimeout(300)
+      await page.screenshot({path:path.join(output,'inbox-mobile-tabs-manual-done-390.png')})
       // Verify system lifecycle notice unread prevention:
       const bottomNav = page.locator('nav.bottom-navigation')
       assert.equal(await bottomNav.locator('[data-testid="inbox-unread-badge-bottom"]').count(), 0, 'Mobile bottom nav must not show unread badge for system notices')
-      const unresolvedTab = page.locator('button:has-text("Belum tuntas"), button:has-text("Unresolved")').first()
-      if (await unresolvedTab.count() > 0 && await unresolvedTab.isVisible()) {
-        await unresolvedTab.click()
-        await page.waitForTimeout(200)
-        assert.equal(await page.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').count(), 0, 'Belum tuntas tab must exclude system notice conversations')
-        await page.screenshot({ path: path.join(output, 'inbox-mobile-unresolved-filtered-390.png') })
-        const allTab = page.locator('button:has-text("Semua"), button:has-text("All")').first()
-        if (await allTab.count() > 0 && await allTab.isVisible()) {
-          await allTab.click()
-          await page.waitForTimeout(200)
-        }
-      }
-      const sysNoticeItem = page.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').first()
-      if (await sysNoticeItem.count() > 0) {
-        assert.equal(await sysNoticeItem.locator('[data-testid="unread-micro-dot"]').count(), 0, 'System notice contact must not have unread micro dot')
-      }
-      assert.ok(await page.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Mobile contacts must display @qa actor badge on isolated task-session room')
       await page.screenshot({path:path.join(output,'inbox-mobile-contacts-390-light.png')})
       await page.evaluate(()=>document.documentElement.classList.add('dark'))
       await page.screenshot({path:path.join(output,'inbox-mobile-contacts-390-dark.png')})
@@ -479,7 +1176,73 @@ try{
     assert.equal(navItems[2].testId, 'bottom-nav-studio', 'Slot 3 must be New work (+)')
     assert.equal(navItems[3].testId, 'bottom-nav-contacts', 'Slot 4 must be Contacts')
     assert.equal(navItems[4].testId, 'bottom-nav-settings', 'Slot 5 must be Settings')
-    assert.deepEqual(navItems.map(i => i.label), ['Inbox', 'Project', 'New work', 'Kontak', 'Pengaturan'], 'Mobile bottom nav labels must be consistent in Indonesian')
+    assert.deepEqual(navItems.map(i => i.label), ['Inbox', 'Project', 'Kerja baru', 'Kontak', 'Pengaturan'], 'Mobile bottom nav labels must be consistent in Indonesian')
+    // Every label must sit on the same baseline: the plus pillar used to use a
+    // taller icon slot, which lifted its text above the other four.
+    const labelTops = await page.$$eval('.bottom-navigation > button', els =>
+      els.map(el => {
+        const label = el.querySelector('span.truncate')
+        return label ? label.getBoundingClientRect().top : null
+      })
+    )
+    const measuredTops = labelTops.filter(top => top !== null)
+    assert.equal(measuredTops.length, 5, `Every bottom nav pillar must render a text label, got ${JSON.stringify(labelTops)}`)
+    const labelSpread = Math.max(...measuredTops) - Math.min(...measuredTops)
+    assert.ok(labelSpread <= 0.5, `Bottom nav labels must share one baseline; spread was ${labelSpread}px (${JSON.stringify(measuredTops)})`)
+    // The plus pillar keeps a larger high-contrast circular trigger (36-40px) flush inside the bar.
+    const studioAccent = bottomNav.locator('[data-testid="bottom-nav-studio"] [data-action-trigger="true"]')
+    await studioAccent.waitFor({ state: 'visible' })
+    const accentBox = await studioAccent.boundingBox()
+    const navBox = await bottomNav.boundingBox()
+    assert.ok(accentBox && accentBox.width >= 36 && accentBox.width <= 40, `Studio circle accent width should be between 36px and 40px, got ${accentBox?.width}`)
+    assert.ok(accentBox && accentBox.height >= 36 && accentBox.height <= 40, `Studio circle accent height should be between 36px and 40px, got ${accentBox?.height}`)
+    assert.ok(navBox && accentBox.y >= navBox.y && accentBox.y + accentBox.height <= navBox.y + navBox.height, `Studio circle must stay flush inside bottom nav (accent: ${JSON.stringify(accentBox)}, nav: ${JSON.stringify(navBox)})`)
+    const borderRadius = await studioAccent.evaluate(el => window.getComputedStyle(el).borderRadius)
+    assert.ok(borderRadius.includes('9999px') || parseInt(borderRadius) >= 18, `Studio accent must be circular, got ${borderRadius}`)
+    // Inactive (+) button must follow sibling tab muted colors and use a subtle neutral circle (not solid primary).
+    const studioButton = bottomNav.locator('[data-testid="bottom-nav-studio"]')
+    const contactsButton = bottomNav.locator('[data-testid="bottom-nav-contacts"]')
+    const restColors = await page.evaluate(() => {
+      const studio = document.querySelector('[data-testid="bottom-nav-studio"]')
+      const studioSvg = studio?.querySelector('svg')
+      const studioCircle = studio?.querySelector('[data-action-trigger="true"]')
+      const contacts = document.querySelector('[data-testid="bottom-nav-contacts"]')
+      const contactsSvg = contacts?.querySelector('svg')
+      return {
+        studioColor: studio ? getComputedStyle(studio).color : null,
+        contactsColor: contacts ? getComputedStyle(contacts).color : null,
+        studioSvgColor: studioSvg ? getComputedStyle(studioSvg).color : null,
+        contactsSvgColor: contactsSvg ? getComputedStyle(contactsSvg).color : null,
+        studioSvgOpacity: studioSvg ? getComputedStyle(studioSvg).opacity : null,
+        contactsSvgOpacity: contactsSvg ? getComputedStyle(contactsSvg).opacity : null,
+        circleBg: studioCircle ? getComputedStyle(studioCircle).backgroundColor : null,
+      }
+    })
+    assert.equal(restColors.studioColor, restColors.contactsColor, 'Inactive New work (+) button color must match inactive sibling tab')
+    assert.equal(restColors.studioSvgColor, restColors.contactsSvgColor, 'Inactive (+) icon color must match inactive sibling tab icon')
+    assert.equal(restColors.studioSvgOpacity, restColors.contactsSvgOpacity, 'Inactive (+) icon opacity must match inactive sibling tab icon')
+    assert.ok(restColors.circleBg && restColors.circleBg !== 'rgba(0, 0, 0, 0)' && restColors.circleBg !== 'transparent', `Inactive (+) circle must have subtle neutral background, got ${restColors.circleBg}`)
+    await contactsButton.hover()
+    await page.waitForTimeout(250)
+    const contactsHoverColor = await contactsButton.evaluate(el => getComputedStyle(el).color)
+    await studioButton.hover()
+    await page.waitForTimeout(250)
+    const studioHoverColors = await page.evaluate(() => {
+      const studio = document.querySelector('[data-testid="bottom-nav-studio"]')
+      const studioSvg = studio?.querySelector('svg')
+      const studioCircle = studio?.querySelector('[data-action-trigger="true"]')
+      return {
+        studioColor: studio ? getComputedStyle(studio).color : null,
+        studioSvgColor: studioSvg ? getComputedStyle(studioSvg).color : null,
+        studioSvgOpacity: studioSvg ? getComputedStyle(studioSvg).opacity : null,
+        circleBg: studioCircle ? getComputedStyle(studioCircle).backgroundColor : null,
+      }
+    })
+    assert.ok(equivalentCssColor(studioHoverColors.studioColor, contactsHoverColor), 'Hovered New work (+) button color must match hovered sibling tab')
+    assert.ok(equivalentCssColor(studioHoverColors.studioSvgColor, contactsHoverColor), 'Hovered (+) icon color must match hovered sibling tab foreground')
+    assert.equal(studioHoverColors.studioSvgOpacity, '1', 'Hovered (+) icon opacity must be 1')
+    assert.notEqual(studioHoverColors.circleBg, restColors.circleBg, 'Hovered (+) circle background must subtly intensify from rest state')
+    await page.mouse.move(0, 0)
     assert.ok(navItems[0].x < navItems[1].x, 'Inbox must be before Projects')
     assert.ok(navItems[1].x < navItems[2].x, 'Projects must be before New work (+)')
     assert.ok(navItems[2].x < navItems[3].x, 'New work (+) must be before Contacts')
@@ -487,28 +1250,53 @@ try{
     for (const item of navItems) {
       assert.ok(item.height >= 56, `Touch target height must be >= 56px (min-h-14), got ${item.height}`)
     }
-    const studioAccent = bottomNav.locator('[data-testid="bottom-nav-studio"] [data-action-trigger="true"]')
-    await studioAccent.waitFor({ state: 'visible' })
-    const accentBox = await studioAccent.boundingBox()
-    assert.ok(accentBox && accentBox.width >= 28 && accentBox.width <= 36, `Studio circle accent width should be between 28px and 36px, got ${accentBox?.width}`)
-    assert.ok(accentBox && accentBox.height >= 28 && accentBox.height <= 36, `Studio circle accent height should be between 28px and 36px, got ${accentBox?.height}`)
-    const borderRadius = await studioAccent.evaluate(el => window.getComputedStyle(el).borderRadius)
-    assert.ok(borderRadius.includes('9999px') || parseInt(borderRadius) >= 14, `Studio accent must be circular, got ${borderRadius}`)
     await page.screenshot({ path: path.join(output, 'mobile-390-bottom-nav-symmetrical.png') })
   }
   if(width>=1200){
     const desktopNav = page.locator('nav.primary-navigation')
-    assert.ok(await page.locator('[data-avatar="true"]:has-text("FP")').count()>=1,'Desktop sidebar must display FP monogram')
-    assert.ok(await page.locator('[data-avatar="true"]:has-text("KI")').count()>=1,'Desktop sidebar must display KI monogram')
-    assert.ok(await page.locator('[data-avatar="true"]:has-text("AZ")').count()>=1,'Desktop sidebar must display AZ monogram')
-    assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Sedang dikerjakan")').count()>=1,'Desktop list must show "Sedang dikerjakan" for active running task')
-    assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').count()>=1,'Desktop list must show "Menunggu antrean" for queued task')
-    const desktopQueuedItem = page.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first()
+    const desktopList = page.locator('.conversation-sidebar .inbox-list')
+    await desktopList.waitFor({state:'visible'})
+    const desktopTabs = desktopList.locator('[data-list-tabs] button[role="tab"]')
+    assert.deepEqual(await desktopTabs.allInnerTexts(),['Diskusi','Dikerjakan','Selesai'],'Desktop Inbox tabs must be Diskusi, Dikerjakan, Selesai')
+    assert.ok(await desktopList.locator('[data-list-tabs]').evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Three workflow tabs must fit on desktop without horizontal scrolling')
+    for(const tab of await desktopTabs.all()){
+      assert.ok(await tab.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Workflow tab label must not be clipped on desktop')
+    }
+    assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("FP")').count()>=1,'Desktop discussion must display FP monogram')
+    assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("AZ")').count()>=1,'Desktop discussion must display AZ monogram')
+    assert.ok(await desktopList.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Desktop discussion must fall back to last_message for idle contact')
+    assert.ok(await desktopList.locator('[data-testid="conversation-item"]:has-text("Kontras Ikon Hover Navbar")').count()>=1,'Desktop discussion must show reopened completed conversation with post-completion feedback')
+    assert.ok(await desktopList.locator('[data-testid="task-session-actor-badge"]:has-text("@cuan")').count()>=1,'Desktop sidebar must display generic @cuan actor badge on isolated task-session room')
+    assert.equal(await desktopList.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count(),0,'Desktop sidebar must not display legacy @qa actor badge')
+    await page.waitForTimeout(300)
+    await page.screenshot({path:path.join(output,'inbox-discussion-1440.png')})
+    await desktopTabs.nth(1).click()
+    await desktopList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first().waitFor({state:'visible'})
+    assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("WP")').count()>=1,'Desktop working must display WP monogram')
+    assert.ok(await desktopList.locator('[data-testid="conversation-item"]:has-text("Sedang dikerjakan")').count()>=1,'Desktop working must show "Sedang dikerjakan" for active running task')
+    const desktopQueuedItem = desktopList.locator('[data-testid="conversation-item"]:has-text("Menunggu antrean")').first()
     assert.ok(await desktopQueuedItem.locator('[data-testid="workflow-status-indicator"] svg.lucide-clock3').count() >= 1, 'Desktop queued item must show neutral clock icon')
     assert.equal(await desktopQueuedItem.locator('circle[stroke-dasharray="2.5 1.5"]').count(), 0, 'Desktop queued item must not show dashed amber ring')
-    assert.ok(await page.locator('[data-testid="conversation-item"]:has-text("Biar kami aktifkan")').count()>=1,'Desktop list must fall back to last_message for idle contact')
+    await page.waitForTimeout(300)
+    await page.screenshot({path:path.join(output,`inbox-desktop-tabs-working-${width}.png`)})
+    await desktopTabs.nth(2).click()
+    const desktopAutoDone = desktopList.locator('[data-testid="conversation-item"]:has-text("Hasil Pemeriksaan Terbaru")').first()
+    await desktopAutoDone.waitFor({state:'visible'})
+    assert.equal(await desktopList.locator('[data-testid="conversation-item"]:has-text("Kontras Ikon Hover Navbar")').count(),0,'Desktop Selesai must not retain completed conversation with post-completion feedback')
+    assert.equal(await desktopAutoDone.locator('[data-testid="unread-micro-dot"]').count(),1,'Desktop auto-completed conversation must stay unread until opened')
+    assert.ok(await desktopList.locator('[data-avatar="true"]:has-text("KI")').count()>=1,'Desktop done must display KI monogram')
+    const desktopSysNotice = desktopList.locator('[data-testid="conversation-item"]:has-text("Rotasi Dinamis Kata Status")').first()
+    assert.equal(await desktopSysNotice.locator('[data-testid="unread-micro-dot"]').count(),0,'Desktop system notice contact must not have unread micro dot')
+    const desktopEnvelope=desktopList.locator('[data-testid="conversation-item"]:has-text("Rapikan Penanda Unread dan Navigasi Bawah")').first()
+    await desktopEnvelope.waitFor({state:'visible'})
+    const desktopEnvelopePreview=(await desktopEnvelope.locator('p').last().innerText()).trim()
+    assert.ok(desktopEnvelopePreview.includes('Penanda belum dibaca kini titik bulat halus'),`Desktop completion preview must surface the real result, got ${JSON.stringify(desktopEnvelopePreview)}`)
+    assert.ok(!/Pekerjaan (?:telah|sudah) selesai/.test(desktopEnvelopePreview),`Desktop completion preview must not leak the generic completion opener, got ${JSON.stringify(desktopEnvelopePreview)}`)
+    const desktopDotStyle=await desktopEnvelope.locator('[data-testid="unread-micro-dot"]').evaluate(el=>{const s=getComputedStyle(el);return{radius:parseFloat(s.borderRadius),width:el.getBoundingClientRect().width}})
+    assert.ok(desktopDotStyle.radius>=desktopDotStyle.width/2-0.5,`Desktop unread dot must render round, got ${desktopDotStyle.radius}px for ${desktopDotStyle.width}px`)
+    await page.waitForTimeout(300)
+    await page.screenshot({path:path.join(output,`inbox-desktop-tabs-done-${width}.png`)})
     assert.equal(await desktopNav.locator('[data-testid="inbox-unread-badge-rail"]').count(), 0, 'Desktop navigation rail must have no unread badge for system notices')
-    assert.ok(await page.locator('[data-testid="task-session-actor-badge"]:has-text("@qa")').count()>=1,'Desktop sidebar must display @qa actor badge on isolated task-session room')
     await page.screenshot({path:path.join(output,`inbox-desktop-monogram-${width}.png`)})
   }
   // Tasks live in the composer disclosure, not as duplicate chat cards.
@@ -527,14 +1315,15 @@ try{
   assert.equal(await page.locator('.inbox-message-list [data-card="task-card"]').count(),0)
   assert.equal(await page.locator('.inbox-message-list').getByText('Sistem baru saja diperbarui').count(), 0, 'System update notice must NOT appear as a chat bubble in conversation timeline')
   const systemToast = page.locator('[data-testid="system-update-toast"]')
-  await systemToast.waitFor({ state: 'visible', timeout: 5000 })
+  // The auto-hide timer is captured by the init script, so the toast stays until
+  // this check fires it explicitly.
+  await systemToast.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   assert.ok((await systemToast.innerText()).includes('Sistem baru saja diperbarui'), 'System update notice must appear as a temporary toast')
   const toastBox = await systemToast.boundingBox()
   assert.ok(toastBox && toastBox.x >= 0 && toastBox.x + toastBox.width <= width, `System toast must fit within ${width}px viewport`)
   await page.screenshot({path:path.join(output,`inbox-timeline-notice-${width}.png`)})
-  if (width === 390) {
-    await systemToast.waitFor({ state: 'hidden', timeout: 8000 })
-  }
+  await page.evaluate(()=>window.__cuanFlushToastTimers())
+  await systemToast.waitFor({ state: 'hidden', timeout:setupTimeoutMs })
   const collapsedChevronBox=await tasks.locator('svg').last().boundingBox()
   await page.screenshot({path:path.join(output,`composer-tasks-collapsed-${width}.png`)})
   const initialChatScroll=await page.locator('.inbox-message-list').evaluate(el=>el.scrollTop)
@@ -546,7 +1335,7 @@ try{
   await drawer.waitFor({state:'visible'})
   const panelEl=page.locator('.composer-tasks-panel')
   const card=page.locator('.composer-tasks-panel [data-timeline-item="work"]')
-  try{await card.waitFor({state:'visible',timeout:20000})}catch(error){await page.screenshot({path:path.join(output,'failed-'+width+'.png')});console.log(JSON.stringify({errors,body:(await page.locator('body').innerText()).slice(0,1500)}));throw error}
+  try{await card.waitFor({state:'visible',timeout:setupTimeoutMs})}catch(error){await page.screenshot({path:path.join(output,'failed-'+width+'.png')});console.log(JSON.stringify({errors,body:(await page.locator('body').innerText()).slice(0,1500)}));throw error}
   assert.equal(await card.count(),1)
   const cardBox=await card.boundingBox()
   const panelBox=await panelEl.boundingBox()
@@ -554,6 +1343,9 @@ try{
   assert.ok(cardBox && panelBox && drawerBox)
   assert.ok(cardBox.y >= panelBox.y - 2, 'Newest task must be at top within visible panel height')
   assert.ok(cardBox.y + cardBox.height <= panelBox.y + panelBox.height + 2, 'Newest task must not be clipped')
+  const orderedIds = await page.locator('.composer-tasks-panel [data-timeline-item]').evaluateAll(els => els.map(el => el.getAttribute('data-timeline-item')))
+  assert.equal(orderedIds[0], 'work', `Most recently updated task must be first in Task obrolan drawer, got ${orderedIds.join(',')}`)
+  assert.ok(orderedIds.indexOf('task-1') < orderedIds.indexOf('task-done-live'), `Older task with newer updated_at (task-1) must sort above newer-created task-done-live, got ${orderedIds.join(',')}`)
   const collapseBtn=page.locator('[data-testid="composer-tasks-collapse"]')
   await collapseBtn.waitFor({state:'visible'})
   if (width >= 1200) {
@@ -691,6 +1483,20 @@ try{
   assert.equal(await whisperButton.count(), 0)
   await page.screenshot({path:path.join(output,`inbox-composer-${width}.png`)})
 
+  // The terminal composer is a dark island, but the Inbox composer must keep
+  // following the app theme exactly as before.
+  {
+    const inboxCapsule=page.locator('#compose-panel')
+    await inboxCapsule.waitFor({state:'visible'})
+    for(const theme of ['light','dark']){
+      await page.evaluate(name=>document.documentElement.classList.toggle('dark',name==='dark'),theme)
+      await page.waitForTimeout(120)
+      inboxSurfaces[theme]=await inboxCapsule.evaluate(el=>getComputedStyle(el).backgroundColor)
+    }
+    assert.notEqual(inboxSurfaces.light,inboxSurfaces.dark,`Inbox composer must keep following the app theme at ${width}px`)
+    await page.evaluate(()=>document.documentElement.classList.remove('dark'))
+  }
+
   // Verify alignment of composer container with chat stream (DoD 1)
   const streamConstraint = page.locator('.inbox-message-list .calm-stream-constraint')
   const composerConstraint = page.locator('[data-inbox-composer] .calm-stream-constraint')
@@ -808,7 +1614,7 @@ try{
 
   // Verify RoomCard / Chat reference card calm styling & low visual noise (DoD)
   const roomCard = page.locator('.inbox-message-list [data-card="room-card"]').first()
-  await roomCard.waitFor({state:'visible',timeout:10000})
+  await roomCard.waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.ok(await roomCard.count() >= 1, 'RoomCard must be visible in chat stream')
   const roomCardText = await roomCard.innerText()
   assert.ok(!roomCardText.includes('#'), 'RoomCard surface must be free of hash IDs')
@@ -825,9 +1631,9 @@ try{
 
   // Multi-image gallery verification (DoD 1, 2, 3, 4)
   const gallery = page.locator('[data-testid="attachment-gallery"]')
-  await gallery.first().waitFor({state:'visible',timeout:10000})
+  await gallery.first().waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.ok(await gallery.count() >= 2, 'AttachmentGallery must be rendered for multi-image messages')
-  assert.equal(await page.locator('[data-testid="attachment-gallery"][data-image-count="4"]').count(), 1, '4-image gallery must be rendered in 2x2 grid')
+  assert.equal(await page.locator('[data-testid="attachment-gallery"][data-image-count="4"]:has(button[aria-label*="preview-1.png"])').count(), 1, '4-image gallery must be rendered in 2x2 grid')
   assert.equal(await page.locator('[data-testid="attachment-gallery"][data-image-count="2"]').count(), 1, '2-image gallery must be rendered in 2-column grid')
 
   // Verify non-image document alongside gallery
@@ -838,18 +1644,237 @@ try{
   await mixedGallery.scrollIntoViewIfNeeded()
   await page.screenshot({path:path.join(output,`inbox-gallery-mixed-${width}.png`)})
 
-  // Verify tap/click on image cell opens FilePreviewModal
-  const galleryCell = page.locator('[data-testid="attachment-gallery"] button').first()
+  // Gallery grid must be calm and responsive: no fixed 320px cap or
+  // per-count mosaic heights, consistent 4/3 cells, no scale-on-hover.
+  const gallery4 = page.locator('[data-testid="attachment-gallery"][data-image-count="4"]:has(button[aria-label*="preview-1.png"])')
+  assert.equal(await gallery4.evaluate(el=>getComputedStyle(el).maxWidth),'none','Gallery grid must follow bubble width without a 320px cap')
+  const firstCellBox = await gallery4.locator('button').first().boundingBox()
+  assert.ok(firstCellBox,'Gallery cell must be measurable')
+  assert.ok(Math.abs(firstCellBox.width/firstCellBox.height-4/3)<0.05,`Gallery cells must keep a consistent 4/3 ratio (got ${firstCellBox.width/firstCellBox.height})`)
+  const cellImgClass = await gallery4.locator('button img').first().getAttribute('class')
+  assert.ok(!String(cellImgClass).includes('scale-105'),'Gallery thumbnails must not scale on hover')
+
+  // Click the SECOND cell of the 4-image gallery: the lightbox must open
+  // directly on that image, with counter and 44px prev/next controls.
+  const galleryCell = gallery4.locator('button').nth(1)
   await galleryCell.scrollIntoViewIfNeeded()
   await page.screenshot({path:path.join(output,`inbox-gallery-grid-${width}.png`)})
   await galleryCell.click()
   const previewDialog = page.locator('dialog[open]')
-  await previewDialog.waitFor({state:'visible',timeout:5000})
+  await previewDialog.waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await previewDialog.count(), 1, 'Clicking gallery cell must open FilePreviewModal')
+  const galleryCounter = previewDialog.getByTestId('gallery-counter')
+  const galleryPrev = previewDialog.getByTestId('gallery-prev')
+  const galleryNext = previewDialog.getByTestId('gallery-next')
+  await galleryCounter.filter({hasText:'2 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="preview-2.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await galleryCounter.getAttribute('aria-live'),'polite','Gallery counter must be announced to assistive tech')
+  assert.equal(await galleryPrev.getAttribute('aria-label'),'Gambar sebelumnya','Previous button must carry an accessible label')
+  assert.equal(await galleryNext.getAttribute('aria-label'),'Gambar berikutnya','Next button must carry an accessible label')
+  const prevBox = await galleryPrev.boundingBox()
+  assert.ok(prevBox&&prevBox.width>=44&&prevBox.height>=44,'Previous image button must meet the 44px touch target')
+  const nextBox = await galleryNext.boundingBox()
+  assert.ok(nextBox&&nextBox.width>=44&&nextBox.height>=44,'Next image button must meet the 44px touch target')
   await page.screenshot({path:path.join(output,`inbox-gallery-preview-modal-${width}.png`)})
+  await page.screenshot({path:path.join(output,`inbox-gallery-lightbox-2of4-${width}.png`)})
+
+  // Next button navigates without closing the preview.
+  await galleryNext.click()
+  await galleryCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await previewDialog.count(), 1, 'Preview must stay open while navigating the gallery')
+
+  // ArrowRight reaches the last image and is clamped there (no wrap).
+  await page.keyboard.press('ArrowRight')
+  await galleryCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="preview-4.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await galleryNext.getAttribute('aria-disabled'),'true','Next must be clearly bounded at the last image')
+  await page.screenshot({path:path.join(output,`inbox-gallery-lightbox-end-${width}.png`)})
+  await page.keyboard.press('ArrowRight')
+  await page.waitForTimeout(200)
+  assert.equal((await galleryCounter.innerText()).trim(),'4 / 4','ArrowRight at the last image must stay clamped without closing')
+  assert.equal(await previewDialog.count(), 1, 'Preview must stay open at the gallery end')
+
+  // Zoom in, then navigate with ArrowLeft: zoom must reset to Fit.
+  const zoomInBtn = previewDialog.getByRole('button',{name:/Perbesar|Zoom in/i}).first()
+  await zoomInBtn.click()
+  const fitBtn = previewDialog.locator('button[title="Fit to screen"], button[title="Sesuaikan Layar"]').first()
+  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()!=='Fit'&&b.textContent.trim().includes('%')},null,{timeout:setupTimeoutMs})
+  await page.keyboard.press('ArrowLeft')
+  await galleryCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()==='Fit'},null,{timeout:setupTimeoutMs})
+
+  // Navigation remounts the dialog toolbar/stage, so an element can match
+  // waitFor(visible) and still have no box for a frame. Poll for a real box
+  // within the shared setup budget; the size assertions themselves are
+  // unchanged.
+  const measurableBox = async(locator,label)=>{
+    const deadline = Date.now()+setupTimeoutMs
+    let box = await locator.boundingBox()
+    while(!box && Date.now()<deadline){
+      await page.waitForTimeout(100)
+      box = await locator.boundingBox()
+    }
+    assert.ok(box,label)
+    return box
+  }
+  // Real horizontal touch swipe at Fit zoom navigates; at zoom > Fit the
+  // same gesture is for panning and must not change the image.
+  const swipeLeftOnStage = async()=>{
+    const stageBox = await measurableBox(previewDialog.getByTestId('gallery-image-stage'),'Gallery stage must be measurable for swipe')
+    const cdp = await page.context().newCDPSession(page)
+    const swipeY = stageBox.y+stageBox.height/2
+    const swipeX1 = stageBox.x+stageBox.width*0.72
+    const swipeX2 = stageBox.x+stageBox.width*0.28
+    try{
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:swipeX1,y:swipeY,id:11}]})
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:(swipeX1+swipeX2)/2,y:swipeY,id:11}]})
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+    }finally{await cdp.detach().catch(()=>{})}
+  }
+  await swipeLeftOnStage()
+  await galleryCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="preview-4.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.keyboard.press('ArrowLeft')
+  await galleryCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="preview-3.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await zoomInBtn.waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.screenshot({path:path.join(output,`inbox-gallery-lightbox-3of4-${width}.png`)})
+  // Reach zoom > Fit with a real touch tap on the zoom-in button (the
+  // mobile gesture this scenario is about). A Playwright mouse click here
+  // lands after scrollIntoViewIfNeeded shifts the dialog, which can hit
+  // the neighbouring Fit button instead; the tap uses the button's fresh
+  // centre with no intervening scroll.
+  const tapCdp = await page.context().newCDPSession(page)
+  const zoomedIn = ()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim().includes('%')}
+  try{
+    // A box captured mid-remount can be stale by tap time; retap with a
+    // fresh centre a bounded number of times, like a user would.
+    for(let tapAttempt=0;tapAttempt<3;tapAttempt++){
+      const zoomBtnRect = await measurableBox(zoomInBtn,'Zoom in button must be measurable for touch tap')
+      const tapX = zoomBtnRect.x+zoomBtnRect.width/2
+      const tapY = zoomBtnRect.y+zoomBtnRect.height/2
+      await tapCdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:tapX,y:tapY,id:21}]})
+      await tapCdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+      try{ await page.waitForFunction(zoomedIn,null,{timeout:4000}); break }catch{}
+    }
+  }finally{await tapCdp.detach().catch(()=>{})}
+  try{
+    await page.waitForFunction(zoomedIn,null,{timeout:setupTimeoutMs})
+  }catch(error){
+    const dialogButtons = await previewDialog.locator('button').evaluateAll(els=>els.map(el=>({title:el.getAttribute('title'),label:el.getAttribute('aria-label'),testid:el.getAttribute('data-testid'),text:el.textContent.trim(),disabled:el.disabled})))
+    const activeInfo = await page.evaluate(()=>({title:document.activeElement?.getAttribute?.('title'),label:document.activeElement?.getAttribute?.('aria-label'),testid:document.activeElement?.getAttribute?.('data-testid')}))
+    console.log(JSON.stringify({zoomButtonsOnTimeout:dialogButtons,activeElementOnTimeout:activeInfo}))
+    await page.screenshot({path:path.join(output,`failed-gallery-zoom-${width}.png`)})
+    throw error
+  }
+  await page.screenshot({path:path.join(output,`inbox-gallery-lightbox-zoomed-${width}.png`)})
+  await swipeLeftOnStage()
+  await page.waitForTimeout(300)
+  assert.equal((await galleryCounter.innerText()).trim(),'3 / 4','Swipe while zoomed in must pan, not change the image')
+  await fitBtn.click()
+
+  // Escape still closes the preview after gallery navigation.
+  await page.keyboard.press('Escape')
+  await previewDialog.waitFor({state:'hidden',timeout:setupTimeoutMs})
+  // Swiping/tapping inside the lightbox must not trigger the message's
+  // swipe-to-quote gesture behind the modal.
+  assert.equal(await composer.inputValue(),'Draft tetap tersimpan','Lightbox gestures must not quote the underlying message into the composer')
+
+  // Single-image preview from a non-gallery caller keeps the original
+  // behaviour: it opens without any gallery navigation controls.
+  const singlePreviewBtn = page.locator('.inbox-message-list button[aria-label*="s70-desktop-inbox-mail.png"]').first()
+  await singlePreviewBtn.scrollIntoViewIfNeeded()
+  await singlePreviewBtn.click()
+  await previewDialog.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await previewDialog.count(), 1, 'Single image preview must still open')
+  assert.equal(await previewDialog.getByTestId('gallery-counter').count(), 0, 'Single image preview must not show gallery navigation')
+  assert.equal(await previewDialog.getByTestId('gallery-next').count(), 0, 'Single image preview must not show gallery next control')
+  await previewDialog.locator('img[alt="s70-desktop-inbox-mail.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.screenshot({path:path.join(output,`inbox-gallery-single-preview-${width}.png`)})
   const closeBtn = previewDialog.locator('button[aria-label="Tutup"], button[aria-label="Close"]').first()
   await closeBtn.click()
   await previewDialog.waitFor({state:'hidden'})
+
+  // Mixed raster + SVG gallery whose third item fails to load: navigation
+  // must pass through the SVG by button, keyboard and swipe without
+  // stranding, and the error item must keep prev/next/close/counter usable.
+  const mixedSvgGallery = page.locator('[data-testid="attachment-gallery"]:has(button[aria-label*="mix-art.svg"])')
+  assert.equal(await mixedSvgGallery.getAttribute('data-image-count'),'4','Mixed raster+SVG gallery must render all four images')
+  const mixFirstCell = mixedSvgGallery.locator('button').first()
+  await mixFirstCell.scrollIntoViewIfNeeded()
+  await mixFirstCell.click()
+  await previewDialog.waitFor({state:'visible',timeout:setupTimeoutMs})
+  const mixCounter = previewDialog.getByTestId('gallery-counter')
+  const mixPrev = previewDialog.getByTestId('gallery-prev')
+  const mixNext = previewDialog.getByTestId('gallery-next')
+  const mixClose = previewDialog.locator('button[aria-label="Tutup"], button[aria-label="Close"]').first()
+  const assertMixControlsUsable = async(label)=>{
+    await mixPrev.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await mixNext.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await mixClose.waitFor({state:'visible',timeout:setupTimeoutMs})
+    const prevBox = await measurableBox(mixPrev,'Previous must be measurable')
+    const nextBox = await measurableBox(mixNext,'Next must be measurable')
+    const closeBox = await measurableBox(mixClose,'Close must be measurable')
+    assert.ok(prevBox&&prevBox.width>=44&&prevBox.height>=44,`Previous must stay >=44px ${label}`)
+    assert.ok(nextBox&&nextBox.width>=44&&nextBox.height>=44,`Next must stay >=44px ${label}`)
+    assert.ok(closeBox&&closeBox.width>=44&&closeBox.height>=44,`Close must stay >=44px ${label}`)
+  }
+  await mixCounter.filter({hasText:'1 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="mix-1.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.ok(await previewDialog.locator('span[title="mix-1.png"]').count()>=1,'Active file title must name the first mixed image')
+
+  // Button navigation onto the SVG: controls, counter and title follow.
+  await mixNext.click()
+  await mixCounter.filter({hasText:'2 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="mix-art.svg"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.ok(await previewDialog.locator('span[title="mix-art.svg"]').count()>=1,'Active file title must follow navigation onto the SVG')
+  await assertMixControlsUsable('on the SVG gallery item')
+  await page.screenshot({path:path.join(output,`inbox-gallery-mixed-svg-2of4-${width}.png`)})
+
+  // Zoom the SVG by tapping it, then ArrowRight onto the broken image:
+  // the counter/title move, the error is shown, controls stay tappable,
+  // and the zoom reset is observable once a good image is reached again.
+  await previewDialog.locator('img[alt="mix-art.svg"]').click()
+  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()!=='Fit'&&b.textContent.trim().includes('%')},null,{timeout:setupTimeoutMs})
+  await page.keyboard.press('ArrowRight')
+  await mixCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.ok(await previewDialog.locator('span[title="mix-broken.png"]').count()>=1,'Active file title must follow navigation onto the broken image')
+  await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await assertMixControlsUsable('in the error state')
+  await page.screenshot({path:path.join(output,`inbox-gallery-error-3of4-${width}.png`)})
+
+  // Next from the error item reaches the last good image, at Fit zoom.
+  await mixNext.click()
+  await mixCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="mix-4.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.waitForFunction(()=>{const b=document.querySelector('dialog[open] button[title="Fit to screen"], dialog[open] button[title="Sesuaikan Layar"]');return b&&b.textContent.trim()==='Fit'},null,{timeout:setupTimeoutMs})
+  assert.equal(await previewDialog.count(), 1, 'Preview must stay open after leaving the error item')
+
+  // Previous button back onto the error item, then ArrowLeft back to SVG.
+  await mixPrev.click()
+  await mixCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await assertMixControlsUsable('after returning to the error item')
+  await page.keyboard.press('ArrowLeft')
+  await mixCounter.filter({hasText:'2 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="mix-art.svg"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+
+  // Swipe at Fit from the SVG onto the error item, then swipe out of it.
+  await swipeLeftOnStage()
+  await mixCounter.filter({hasText:'3 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('div[role="alert"]').filter({hasText:'Gagal memuat pratinjau file'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await swipeLeftOnStage()
+  await mixCounter.filter({hasText:'4 / 4'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await previewDialog.locator('img[alt="mix-4.png"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.screenshot({path:path.join(output,`inbox-gallery-mixed-svg-end-${width}.png`)})
+
+  // Escape still closes after traversing SVG and error items, and the
+  // lightbox gestures still must not quote the underlying message.
+  await page.keyboard.press('Escape')
+  await previewDialog.waitFor({state:'hidden',timeout:setupTimeoutMs})
+  assert.equal(await composer.inputValue(),'Draft tetap tersimpan','Mixed-gallery gestures must not quote the underlying message into the composer')
 
   // Frame the actual choices with the work preview in native Inbox captures.
   await choices.scrollIntoViewIfNeeded()
@@ -869,7 +1894,7 @@ try{
   await heading.click()
   assert.equal(await panel.getByText('Provider preflight selected allowed backup account',{exact:true}).isVisible(),false)
   assert.equal(await panel.locator('[data-work-terminal]').count(),0)
-  const box=await panel.boundingBox()
+  box=await panel.boundingBox()
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false)
   if(width===390){assert.equal(Math.round(box.width),390);await panel.getByRole('button',{name:'Kembali ke percakapan'}).waitFor()}
   else if(width===1920){assert.ok(box.x>1000);assert.ok(await list.isVisible())}
@@ -887,14 +1912,14 @@ try{
   await report.scrollIntoViewIfNeeded()
   await page.screenshot({path:path.join(output,`report-${width}.png`)})
   const scroll=panel.locator('[data-work-scroll]')
-  await page.waitForFunction(()=>document.querySelector('[data-work-scroll]').scrollTop>0,null,{timeout:5000})
+  await page.waitForFunction(()=>document.querySelector('[data-work-scroll]').scrollTop>0,null,{timeout:setupTimeoutMs})
   await scroll.evaluate(el=>{el.scrollTop=0;el.dispatchEvent(new Event('scroll'))})
   await panel.getByRole('button',{name:'Progres terbaru'}).waitFor()
   await page.screenshot({path:path.join(output,`detail-${width}.png`)})
   await page.goBack()
   await panel.waitFor({state:'detached'})
   assert.equal(await composer.inputValue(),'Draft tetap tersimpan')
-  await page.waitForFunction(expected=>Math.abs(document.querySelector('.inbox-message-list').scrollTop-expected)<5,previousScroll,{timeout:2000})
+  await page.waitForFunction(expected=>Math.abs(document.querySelector('.inbox-message-list').scrollTop-expected)<5,previousScroll,{timeout:setupTimeoutMs})
   if (!(await card.isVisible())) {
     await tasks.click()
     await card.waitFor({state:'visible'})
@@ -912,7 +1937,7 @@ try{
     await reviewDetailsBtn.click()
     await panel.waitFor({state:'visible'})
     const reviewDot = panel.locator('[data-status-dot="review"]')
-    await reviewDot.waitFor({state:'visible', timeout: 5000})
+    await reviewDot.waitFor({state:'visible', timeout:setupTimeoutMs})
     assert.ok(await reviewDot.count() >= 1, 'TaskTimeline must show review status dot')
     await page.screenshot({path:path.join(output,`timeline-review-${width}.png`)})
     await panel.locator('[data-work-back]').click()
@@ -924,7 +1949,7 @@ try{
   await page.waitForFunction(()=>{
     const btn=document.querySelector('[data-testid="assigned-task-btn"]')
     return btn && !btn.querySelector('[data-status-dot="working"]') && btn.textContent?.includes('Selesai')
-  },null,{timeout:7000})
+  },null,{timeout:setupTimeoutMs})
   assert.equal(await assignedBtn.locator('[data-status-dot="working"]').count(),0,'Pulsing dot must stop when task finishes')
   assert.equal(await assignedBtn.locator('svg.lucide-circle-check, svg.lucide-check-circle-2').count(),1,'Completed assigned task button must show calm check icon')
   await assignedBtn.scrollIntoViewIfNeeded()
@@ -934,7 +1959,7 @@ try{
   await page.waitForFunction(()=>{
     const btn=document.querySelector('[data-testid="assigned-task-btn"]')
     return btn && Boolean(btn.querySelector('[data-status-dot="working"]'))
-  },null,{timeout:7000})
+  },null,{timeout:setupTimeoutMs})
   if (!(await card.isVisible())) {
     await tasks.click()
     await card.waitFor({state:'visible'})
@@ -943,8 +1968,15 @@ try{
   await card.getByRole('button',{name:/terminal/i}).click()
   await panel.locator('[data-work-terminal]').waitFor({state:'visible'})
   assert.equal(await panel.locator('[data-work-timeline]').count(),0)
+  assert.equal(await panel.locator('header [data-work-terminal-controls]').count(),1,`Terminal actions must merge into the work panel header (${width}px)`)
+  assert.equal(await panel.locator('[data-work-terminal] [data-terminal-controls]').count(),0,`The work panel must not add a second terminal toolbar row (${width}px)`)
+  assert.equal(await panel.locator('header svg.lucide-terminal').count(),0,`Inbox terminal header must not render decorative terminal icon (${width}px)`)
+  assert.equal(await panel.locator('header [data-terminal-status-badge]').count(),0,`Inbox terminal header must hide Berjalan/Live badge while running normally (${width}px)`)
+  await panel.locator('header [data-work-terminal-controls] summary').waitFor({state:'visible'})
+  const inboxHeaderActionBoxes=await panel.locator('header [data-work-terminal-controls] [data-terminal-controls] > div > button, header [data-work-terminal-controls] [data-terminal-controls] > details > summary').evaluateAll(els=>els.filter(el=>el.getBoundingClientRect().width>0).map(el=>el.getBoundingClientRect().width))
+  assert.ok(inboxHeaderActionBoxes.length>=1&&inboxHeaderActionBoxes.every(w=>w<=36),`Inbox terminal right-side header buttons must be compact (<=36px, got ${JSON.stringify(inboxHeaderActionBoxes)}) (${width}px)`)
   await panel.locator('.xterm').waitFor({state:'visible'})
-  const terminalBox=await panel.locator('[data-work-terminal]').boundingBox()
+  terminalBox=await panel.locator('[data-work-terminal]').boundingBox()
   assert.ok(terminalBox.height>650)
   await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor()
   await page.screenshot({path:path.join(output,`terminal-${width}.png`)})
@@ -956,7 +1988,7 @@ try{
     el.dispatchEvent(new DragEvent('dragenter',{bubbles:true,cancelable:true,dataTransfer:dt}))
   })
   const dragOverlay=panel.locator('[role="region"][aria-label="Lepaskan file untuk upload ke workspace"]')
-  await dragOverlay.waitFor({state:'visible',timeout:5000})
+  await dragOverlay.waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(await dragOverlay.isVisible(),true)
   await page.screenshot({path:path.join(output,`terminal-drag-${width}.png`)})
   await terminalElement.evaluate(el=>{
@@ -966,20 +1998,224 @@ try{
   })
   await page.waitForTimeout(600)
   await page.screenshot({path:path.join(output,`terminal-dropped-${width}.png`)})
+  // Verify completed task terminal: blurred backdrop + centered summary modal + no reconnect banner or composer
+  sessionStatus='succeeded'
+  workTaskOverride={
+    ...baseTask,
+    status:'done',
+    summary:'Perubahan berhasil diterapkan dan semua pengujian terkait lulus bersih.',
+    completed_at:now,
+    latest_attempt:{...attempt,status:'succeeded',finished_at:now},
+  }
+  const completionModal=panel.getByTestId('terminal-completion-modal')
+  await completionModal.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await panel.locator('[data-terminal-blurred="true"]').count(),1,`Completed terminal output must be blurred behind modal (${width}px)`)
+  assert.ok((await panel.getByTestId('terminal-completion-summary').textContent())?.includes('Perubahan berhasil diterapkan'),`Completion modal must show clean summary (${width}px)`)
+  assert.equal(await panel.getByText('Menyambungkan ulang',{exact:false}).count(),0,`Reconnect banner must not appear when session ended (${width}px)`)
+  assert.equal(await panel.getByPlaceholder('Ketik perintah atau input...').count(),0,`Terminal composer must be hidden when session ended (${width}px)`)
+  await page.screenshot({path:path.join(output,`terminal-completed-${width}.png`)})
+  await panel.getByTestId('terminal-completion-view-logs').click()
+  await completionModal.waitFor({state:'detached',timeout:setupTimeoutMs})
+  assert.equal(await panel.locator('[data-terminal-blurred="true"]').count(),0,`Terminal output must unblur when viewing logs (${width}px)`)
+  await panel.getByTestId('terminal-reopen-summary').waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await panel.getByText('Menyambungkan ulang',{exact:false}).count(),0,`Reconnect banner must stay hidden in log view (${width}px)`)
+  assert.equal(await panel.getByPlaceholder('Ketik perintah atau input...').count(),0,`Terminal composer must stay hidden in log view (${width}px)`)
+  await page.waitForTimeout(250)
+  assert.equal(await panel.locator('header [data-terminal-status-badge]').count(),1,`Terminal header must show stopped/completed status badge when modal is dismissed (${width}px)`)
+  await page.screenshot({path:path.join(output,`terminal-completed-logs-${width}.png`)})
+  await panel.getByTestId('terminal-reopen-summary').click()
+  await completionModal.waitFor({state:'visible',timeout:setupTimeoutMs})
+  await panel.getByTestId('terminal-completion-back').click()
+  await panel.waitFor({state:'detached',timeout:setupTimeoutMs})
+  }
+  if(wantsArea('session')){
+  workTaskOverride=null
+  sessionStatus='running'
   // Exercise the actual session component across the state transition which
   // exposes conditional hook errors. No Owner credentials or backend writes.
-  await page.goto(new URL('/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
-  await page.locator('[role="status"] h3').waitFor({state:'visible',timeout:10000})
+  await page.goto(new URL('/projects/project/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
+  await page.locator('[role="status"] h3').waitFor({state:'visible',timeout:setupTimeoutMs})
   assert.equal(typeof releaseSession,'function')
-  const rendered=Promise.race([page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:15000}),new Promise((_,reject)=>page.once('pageerror',reject))])
+  const rendered=Promise.race([page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:setupTimeoutMs}),new Promise((_,reject)=>page.once('pageerror',reject))])
   releaseSession()
   await rendered
-  await page.locator('.xterm').waitFor({state:'visible',timeout:15000})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor()
+  // The PTY grid must fit the drawable surface. xterm 6 overlays its vertical
+  // scrollbar lane on the canvas's right edge without shrinking the layout box,
+  // so a grid computed from the raw container width hides the last columns under
+  // the scrollbar: separators lose their right edge, `[ctrl+o to expand]` is
+  // clipped, and a TUI that redraws its status in place leaves stale lines while
+  // it re-wraps. Assert the real canvas plus that lane stays inside the mount.
+  const terminalFit=await page.locator('.task-terminal-container').evaluate(el=>{
+    const mount=el.querySelector('.task-terminal-viewport')
+    const screen=el.querySelector('.xterm-screen')
+    const lane=el.querySelector('.xterm-scrollable-element > .scrollbar.vertical')
+    const mountBox=mount.getBoundingClientRect(),screenBox=screen.getBoundingClientRect()
+    const laneWidth=lane&&getComputedStyle(lane).display!=='none'?lane.getBoundingClientRect().width:0
+    return {
+      mountWidth:mountBox.width,screenWidth:screenBox.width,laneWidth,
+      mountOverflow:mount.scrollWidth-mount.clientWidth,
+      rootOverflow:el.scrollWidth-el.clientWidth,
+    }
+  })
+  assert.ok(terminalFit.screenWidth+terminalFit.laneWidth<=terminalFit.mountWidth+0.5,
+    `Terminal canvas plus its scrollbar lane must fit the mount (screen=${terminalFit.screenWidth}, lane=${terminalFit.laneWidth}, mount=${terminalFit.mountWidth}) at ${width}px`)
+  assert.ok(terminalFit.mountOverflow<=1&&terminalFit.rootOverflow<=1,
+    `Terminal must not overflow horizontally (mount=${terminalFit.mountOverflow}, root=${terminalFit.rootOverflow}) at ${width}px`)
+  console.log('TERMINAL_FIT',width,JSON.stringify({...terminalFit,reportedCols:receivedTerminalGrids.map(g=>g.cols),resizedCols:receivedTerminalResizes.map(g=>g.cols)}))
+
   await page.screenshot({path:path.join(output,`session-running-${width}.png`)})
-  // Verify TerminalComposer Quick Reply button beside Mic/Send, popover, search, insert without auto-send, and `/` slash commands
+  // Terminal actions belong to the one header row. A second, half-empty toolbar
+  // under the header is exactly the mobile clutter the owner reported.
+  const sessionHeader=page.locator('[aria-label="Task session"] header')
+  assert.equal(await sessionHeader.locator('svg.lucide-terminal').count(),0,`Full session header must not render decorative terminal icon (${width}px)`)
+  assert.equal(await sessionHeader.locator('[data-terminal-status-badge]').count(),0,`Full session header must hide Berjalan/Live badge while running normally (${width}px)`)
+  assert.equal(await sessionHeader.locator('[data-terminal-controls]').count(),1,`Terminal controls must live in the single header (${width}px)`)
+  assert.equal(await page.locator('[aria-label="Session terminal"] [data-terminal-controls]').count(),0,`No secondary terminal toolbar row beneath the header (${width}px)`)
+  assert.equal(await page.getByRole('button',{name:/Toggle mobile keyboard/i}).count(),0,'The space-consuming manual keyboard toggle must be gone')
+  const headerControls=sessionHeader.locator('[data-terminal-controls]')
+  assert.ok(await headerControls.locator('button, summary').count()>=2,`Header must keep the essential terminal actions (${width}px)`)
+  await headerControls.locator('summary').waitFor({state:'visible'})
+  const sessionHeaderActionBoxes=await sessionHeader.locator('[data-terminal-controls] > div > button, [data-terminal-controls] > details > summary').evaluateAll(els=>els.filter(el=>el.getBoundingClientRect().width>0).map(el=>el.getBoundingClientRect().width))
+  assert.ok(sessionHeaderActionBoxes.length>=1&&sessionHeaderActionBoxes.every(w=>w<=36),`Session header right-side buttons must be compact (<=36px, got ${JSON.stringify(sessionHeaderActionBoxes)}) (${width}px)`)
+  // Active terminal switcher: must stay hidden when no other active terminals exist,
+  // and render cleanly in both standard and popout modes when multiple terminals are running.
+  assert.equal(await sessionHeader.locator('[data-terminal-switcher-trigger]').count(),0,`Header must stay free of switcher clutter when no other active terminals exist (${width}px)`)
+  activeTerminalSessionsFixture=[
+    {id:'sess-work',task_id:'work',attempt_id:'attempt',title:baseTask.title,project_id:'project',project_name:'Website',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+    {id:'project-term-proj-website--term-website',task_id:'term-website',attempt_id:'att-website',title:'Terminal · Website Utama',project_id:'proj-website',project_name:'Website Utama',agent_name:'agent_cuan',status:'running',is_dedicated:true},
+    {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+  ]
+  await page.goto(new URL('/projects/project/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
+  const switcherTrigger=page.locator('[data-terminal-switcher-trigger]')
+  await switcherTrigger.waitFor({state:'visible',timeout:setupTimeoutMs})
+  const [trigBox,ctrlBox]=await Promise.all([switcherTrigger.boundingBox(),headerControls.boundingBox()])
+  assert.ok(trigBox&&ctrlBox,`Switcher trigger and header controls must have bounding boxes (${width}px)`)
+  assert.ok(trigBox.x+trigBox.width<=ctrlBox.x+1,`Switcher trigger (${trigBox.x+trigBox.width}) must not overlap controls (${ctrlBox.x}) at ${width}px`)
+  await switcherTrigger.click()
+  const switcherMenu=page.locator('[data-terminal-switcher-menu]')
+  await switcherMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
+  const menuBox=await switcherMenu.boundingBox()
+  assert.ok(menuBox&&menuBox.x>=0&&menuBox.x+menuBox.width<=width,`Switcher menu must fit within ${width}px viewport (got x=${menuBox?.x}, w=${menuBox?.width})`)
+  assert.equal(await switcherMenu.locator('[data-terminal-switcher-item="work"]').getAttribute('aria-checked'),'true','Current session must be marked active in switcher')
+  assert.equal(await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').getAttribute('aria-checked'),'false','Other session must not be marked current')
+  await page.screenshot({path:path.join(output,`terminal-switcher-open-${width}.png`)})
+  await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').click()
+  await page.waitForURL('**/projects/proj-website/tasks/term-website/sessions/att-website?terminal=open',{timeout:setupTimeoutMs})
+  await switcherTrigger.locator('h2',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
+  // Cross-check the browser side of the native Codex project-terminal test.
+  // Reuse the dedicated terminal selected through the real session switcher.
+  await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:setupTimeoutMs})
+  const followup = 'Continue approved verification'
+  const beforeFollowup = receivedTerminalInputs.length
+  const projectTerminalScreen = page.locator('.xterm-screen')
+  await projectTerminalScreen.click()
+  const projectTerminalInput = page.locator('.xterm-helper-textarea')
+  await projectTerminalInput.pressSequentially(followup)
+  await projectTerminalInput.press('Enter')
+  const followupFrames = () => receivedTerminalInputs.slice(beforeFollowup).join('')
+  for(let elapsed=0;!followupFrames().includes(followup+'\r')&&elapsed<3000;elapsed+=50){
+    await page.waitForTimeout(50)
+  }
+  assert.ok(followupFrames().includes(followup+'\r'), `Project Terminal must send follow-up text with Enter to the live PTY. Received ${JSON.stringify(followupFrames())}`)
+  await page.screenshot({path:path.join(output,`terminal-switcher-switched-${width}.png`)})
+  // Brain menu on the dedicated terminal: one quiet icon in the header (no
+  // text label, no duplicate switch buttons), candidates ordered by
+  // remaining quota largest first, active brain marked current. Picking a
+  // brain hands the session off in the same workdir.
+  const brainTrigger=page.locator('[data-brain-menu-trigger]')
+  await brainTrigger.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal((await brainTrigger.innerText()).trim(),'','Brain menu trigger must be icon-only, blending with the other header icons')
+  const brainTriggerBox=await brainTrigger.boundingBox()
+  assert.ok(brainTriggerBox&&brainTriggerBox.width<=36,`Brain menu trigger must stay compact (<=36px, got ${brainTriggerBox?.width}) (${width}px)`)
+  assert.equal(await page.getByText('Ganti Brain',{exact:true}).count(),0,`Duplicate switch-brain text buttons must be gone (${width}px)`)
+  await brainTrigger.click()
+  const brainMenu=page.locator('[data-brain-menu]')
+  await brainMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
+  const brainMenuBox=await brainMenu.boundingBox()
+  assert.ok(brainMenuBox&&brainMenuBox.x>=0&&brainMenuBox.x+brainMenuBox.width<=width,`Brain menu must fit inside ${width}px viewport (got x=${brainMenuBox?.x}, w=${brainMenuBox?.width})`)
+  await brainMenu.locator('[data-brain-item]').first().waitFor({state:'visible',timeout:setupTimeoutMs})
+  const brainItemIds=await brainMenu.locator('[data-brain-item]').evaluateAll(els=>els.map(el=>el.getAttribute('data-brain-item')))
+  assert.deepEqual(brainItemIds,['acct_codex','byok_opencode','acct_commandcode'],`Brains must sort by remaining quota desc, unknown above provably-empty (${width}px)`)
+  assert.equal(await brainMenu.locator('[data-brain-item="acct_commandcode"]').getAttribute('aria-current'),'true',`Active brain must be marked current (${width}px)`)
+  assert.ok((await brainMenu.locator('[data-brain-item="acct_codex"]').innerText()).includes('37%'),`Known quota percent must render (${width}px)`)
+  assert.ok((await brainMenu.locator('[data-brain-item="acct_commandcode"]').innerText()).includes('0%'),`Exhausted quota percent must render (${width}px)`)
+  await page.screenshot({path:path.join(output,`brain-menu-${width}.png`)})
+  await page.keyboard.press('Escape')
+  await brainMenu.waitFor({state:'detached',timeout:setupTimeoutMs})
+  await switcherTrigger.click()
+  await switcherMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').getAttribute('aria-checked'),'true','Switched session must become marked current')
+  await page.keyboard.press('Escape')
+  await switcherMenu.waitFor({state:'detached',timeout:setupTimeoutMs})
+  // Popout mode switching must stay in popout mode
+  await page.goto(new URL('/projects/project/tasks/work/sessions/attempt?terminal=open&popout=true',origin).href,{waitUntil:'domcontentloaded'})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(new URL(page.url()).pathname,'/projects/project/tasks/work/sessions/attempt','Popout must open the canonical project session route')
+  assert.equal(await page.locator('nav.primary-navigation, nav.bottom-navigation').count(),0,'Popout terminal must render without app chrome')
+  await switcherTrigger.waitFor({state:'visible',timeout:setupTimeoutMs})
+  await switcherTrigger.click()
+  await switcherMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
+  await switcherMenu.locator('[data-terminal-switcher-item="term-website"]').click()
+  await page.waitForURL('**/projects/proj-website/tasks/term-website/sessions/att-website?*popout=true*',{timeout:setupTimeoutMs})
+  await switcherTrigger.locator('h2',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.screenshot({path:path.join(output,`terminal-switcher-popout-${width}.png`)})
+  // Canonical task destinations: bare /tasks is a compatibility redirect to
+  // Projects, and the canonical project task page renders in place.
+  await page.goto(new URL('/tasks',origin).href,{waitUntil:'domcontentloaded'})
+  await page.waitForURL('**/projects',{timeout:setupTimeoutMs})
+  assert.equal(new URL(page.url()).pathname,'/projects','Bare /tasks must redirect to /projects')
+  // Saved legacy task links are compatibility redirects only: a project task
+  // lands on its canonical project page (session subpath preserved), and a
+  // room-only task lands on the Inbox work panel for its source room.
+  await page.goto(new URL('/tasks/work',origin).href,{waitUntil:'domcontentloaded'})
+  await page.waitForURL('**/projects/project/tasks/work',{timeout:setupTimeoutMs})
+  assert.equal(new URL(page.url()).pathname,'/projects/project/tasks/work','Saved /tasks/:id link must redirect to the canonical project task page')
+  // Follow the saved session link through client-side routing, the same
+  // navigation a clicked legacy [View work] link performs in the app.
+  await page.evaluate(()=>{history.pushState({},'',"/tasks/work/sessions/attempt?terminal=open");dispatchEvent(new PopStateEvent('popstate'))})
+  await page.waitForURL(url=>url.pathname==='/projects/project/tasks/work/sessions/attempt',{timeout:setupTimeoutMs})
+  assert.equal(new URL(page.url()).pathname,'/projects/project/tasks/work/sessions/attempt','Saved /tasks/:id/sessions link must preserve the session subpath')
+  await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
+  await page.evaluate(()=>{history.pushState({},'',"/tasks/room-only");dispatchEvent(new PopStateEvent('popstate'))})
+  await page.waitForURL(url=>url.pathname.startsWith('/inbox/')&&url.searchParams.get('work')==='room-only',{timeout:setupTimeoutMs})
+  assert.ok(new URL(page.url()).pathname.startsWith('/inbox/'),'Saved room-only /tasks/:id link must redirect to the Inbox work panel')
+  await page.goto(new URL('/projects/project/tasks/work',origin).href,{waitUntil:'domcontentloaded'})
+  await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.ok(new URL(page.url()).pathname.startsWith('/projects/project/tasks/work'),'Project task page must stay on the canonical route, got '+new URL(page.url()).pathname)
+  await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:setupTimeoutMs})
+  await page.screenshot({path:path.join(output,`canonical-project-task-${width}.png`)})
+  await verifyProjectTerminalFirstOpen()
+  activeTerminalSessionsFixture=[]
+  await page.goto(new URL('/projects/project/tasks/work/sessions/attempt',origin).href,{waitUntil:'domcontentloaded'})
+  await page.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
+  // A live PTY in watch mode is fully writable after the first keystroke. Opening
+  // the session must show a calm loader until it attaches, and the composer must
+  // never claim there is no live terminal when there is one.
+  terminalHandshakeMode='watch'
+  terminalHandshakeDelayMs=3500
+  pendingTerminalHandshake=null
+  await page.goto(new URL('/projects/project/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
+  await page.locator('[aria-label="Task session"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+  const bootLoader=page.locator('[data-terminal-booting]')
+  await bootLoader.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await page.locator('[data-terminal-readonly-reason]').count(),0,`A still-attaching session must not be described as log-only (${width}px)`)
+  await page.screenshot({path:path.join(output,`session-loading-${width}.png`)})
+  for(let waited=0;typeof pendingTerminalHandshake!=='function'&&waited<15000;waited+=100)await page.waitForTimeout(100)
+  assert.equal(typeof pendingTerminalHandshake,'function','Fixture must hold the handshake so the boot state is inspected')
+  pendingTerminalHandshake()
+  await page.locator('.xterm-screen').getByText('Application workflow verification ready.',{exact:false}).waitFor({timeout:setupTimeoutMs})
+  await bootLoader.waitFor({state:'detached',timeout:setupTimeoutMs})
+  assert.equal(await page.locator('[data-terminal-readonly-reason]').count(),0,`A live watch-mode terminal must not claim there is no terminal (${width}px)`)
+  await page.screenshot({path:path.join(output,`session-watch-live-${width}.png`)})
+  terminalHandshakeMode='interactive'
+  terminalHandshakeDelayMs=0
+  pendingTerminalHandshake=null
   const qrTrigger = page.locator('[data-testid="terminal-quick-reply-trigger"]')
-  await qrTrigger.waitFor({state:'visible',timeout:5000})
+  await qrTrigger.waitFor({state:'visible',timeout:setupTimeoutMs})
   const qrInput = page.locator('#terminal_composer_input')
   const qrSendBtn = page.locator('[aria-label="Terminal input composer"] button.composer-send')
   const [qrTriggerBox, qrInputBox, qrSendBox] = await Promise.all([
@@ -991,33 +2227,116 @@ try{
   assert.ok(qrInputBox.width >= 150, `Terminal input width (${qrInputBox.width}px) must stay comfortable on ${width}px`)
   assert.ok(qrInputBox.x + qrInputBox.width <= qrTriggerBox.x + 2, 'Quick reply button must be to the right of input')
   assert.ok(qrTriggerBox.x + qrTriggerBox.width <= qrSendBox.x + 2, 'Quick reply button must be immediately beside Mic/Send button without overlap')
+  if(width===390){
+    // Typing is the trigger: focusing the command composer must bring the
+    // terminal accessory keys up on its own, with no manual toolbar toggle.
+    await qrInput.click()
+    const accessory=page.locator('[role="toolbar"][aria-label="Terminal Mobile Toolbar"]')
+    await accessory.waitFor({state:'visible',timeout:setupTimeoutMs})
+    assert.equal(await page.getByRole('button',{name:/Toggle mobile keyboard/i}).count(),0,'Accessory keys must open from typing, not a toolbar toggle')
+    await page.screenshot({path:path.join(output,`session-keyboard-${width}.png`)})
+    // The bar is only useful if its keys actually reach the PTY: press ESC and
+    // require the encoded MSG_DATA frame (0x1b) on the terminal socket.
+    const inputsBefore=(await Promise.resolve(receivedTerminalInputs.length))
+    await accessory.getByRole('button',{name:'ESC',exact:true}).click()
+    await page.waitForTimeout(200)
+    assert.ok(receivedTerminalInputs.slice(inputsBefore).includes('\x1b'),'ESC key must inject the ESC byte into the PTY')
+    await qrInput.evaluate(el=>el.blur())
+    await accessory.waitFor({state:'detached',timeout:setupTimeoutMs})
+  } else {
+    // A non-touch desktop must never surface the accessory keys: not at full
+    // width, and not when the owner narrows the browser below the old mobile
+    // breakpoint. Width used to be mistaken for a touch device here.
+    const accessory=page.locator('[role="toolbar"][aria-label="Terminal Mobile Toolbar"]')
+    await qrInput.click()
+    await page.waitForTimeout(300)
+    assert.equal(await accessory.count(),0,`Accessory keys must stay hidden on a non-touch desktop (${width}px)`)
+    await page.screenshot({path:path.join(output,`session-keyboard-desktop-full-${width}.png`)})
+    await qrInput.evaluate(el=>el.blur())
+    await page.setViewportSize({width:700,height:1000})
+    await page.waitForTimeout(300)
+    await qrInput.click()
+    await page.waitForTimeout(300)
+    assert.equal(await accessory.count(),0,'A narrowed non-touch desktop window must not show accessory keys')
+    await page.screenshot({path:path.join(output,`session-keyboard-narrow-desktop-${width}.png`)})
+    await qrInput.evaluate(el=>el.blur())
+    await page.setViewportSize({width,height:1000})
+    await page.waitForTimeout(300)
+  }
   await qrTrigger.click()
   const qrPopover = page.locator('[data-testid="terminal-quick-reply-popover"]')
-  await qrPopover.waitFor({state:'visible',timeout:5000})
+  await qrPopover.waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`terminal-quick-reply-popover-${width}.png`)})
   await page.locator('[data-testid="terminal-quick-reply-search"]').fill('test')
   const beforeQrText = await qrInput.inputValue()
   const qrFirstItem = page.locator('[data-testid="terminal-quick-reply-item"]').first()
-  await qrFirstItem.waitFor({state:'visible',timeout:5000})
+  await qrFirstItem.waitFor({state:'visible',timeout:setupTimeoutMs})
   const expectedText = await qrFirstItem.locator('p').innerText()
   await qrFirstItem.click()
-  await qrPopover.waitFor({state:'hidden',timeout:5000})
+  await qrPopover.waitFor({state:'hidden',timeout:setupTimeoutMs})
   const expectedAfterQr = beforeQrText.trim() ? `${beforeQrText.trimEnd()} ${expectedText}` : expectedText
   assert.equal(await qrInput.inputValue(), expectedAfterQr, 'Selecting a quick reply must insert its text without auto-sending')
   const isFocused = await qrInput.evaluate((el) => document.activeElement === el)
   assert.equal(isFocused, true, 'Selecting a quick reply must focus the terminal input')
   // Verify `/` slash commands still open without conflict, then restore
   await qrInput.fill('/')
-  await page.getByText('Slash Commands', {exact:true}).waitFor({state:'visible',timeout:5000})
+  await page.getByText('Slash Commands', {exact:true}).waitFor({state:'visible',timeout:setupTimeoutMs})
   await qrInput.fill(beforeQrText)
+  // The terminal canvas is permanently dark (bg-[#141414]) in both app themes,
+  // so its composer must resolve the dark palette too. In a light app theme the
+  // composer used to paint a bright band under the terminal.
+  {
+    const terminalComposer=page.locator('[data-terminal-composer]')
+    await terminalComposer.waitFor({state:'visible',timeout:setupTimeoutMs})
+    const surfaces=()=>terminalComposer.evaluate(root=>{
+      const read=el=>{
+        if(!el)return null
+        const style=getComputedStyle(el)
+        return {color:style.color,background:style.backgroundColor}
+      }
+      const channels=value=>(value.match(/[\d.]+/g)||[]).slice(0,3).map(Number)
+      const luminance=value=>{
+        const c=channels(value).map(v=>{v/=255;return v<=0.03928?v/12.92:((v+0.055)/1.055)**2.4})
+        return 0.2126*c[0]+0.7152*c[1]+0.0722*c[2]
+      }
+      const rootStyle=getComputedStyle(root)
+      return {
+        root:read(root),
+        capsule:read(root.querySelector('.wa-input-capsule')),
+        input:read(root.querySelector('#terminal_composer_input')),
+        placeholder:getComputedStyle(root.querySelector('#terminal_composer_input')).getPropertyValue('--wa-meta').trim(),
+        accessory:read(root.querySelector('.wa-action-btn')),
+        send:read(root.querySelector('button.composer-send')),
+        background:rootStyle.backgroundColor,
+        rootLuminance:luminance(rootStyle.backgroundColor),
+        capsuleLuminance:luminance((root.querySelector('.wa-input-capsule')&&getComputedStyle(root.querySelector('.wa-input-capsule')).backgroundColor)||'rgb(0,0,0)'),
+        inputLuminance:luminance(getComputedStyle(root.querySelector('#terminal_composer_input')).color),
+      }
+    })
+    for(const theme of ['light','dark']){
+      await page.evaluate(name=>document.documentElement.classList.toggle('dark',name==='dark'),theme)
+      await page.waitForTimeout(150)
+      const seen=await surfaces()
+      assert.ok(seen.background==='rgb(20, 20, 20)',`Terminal composer wrapper must stay #141414 in ${theme} app theme (got ${seen.background}) at ${width}px`)
+      assert.ok(seen.rootLuminance<0.05,`Terminal composer must not paint a bright band in ${theme} app theme (luminance ${seen.rootLuminance.toFixed(3)}) at ${width}px`)
+      assert.ok(seen.capsuleLuminance>seen.rootLuminance,`Input capsule must stay a shade brighter than the terminal canvas (${theme}, ${width}px)`)
+      assert.ok(seen.capsuleLuminance<0.15,`Input capsule must stay dark, not become a light band (${theme}, ${width}px)`)
+      assert.ok(seen.inputLuminance>0.6,`Composer text must keep readable light contrast in ${theme} app theme (${width}px)`)
+      assert.ok(seen.accessory&&seen.accessory.color!=='rgb(20, 20, 20)',`Attachment icon must stay readable in ${theme} app theme (${width}px)`)
+      assert.ok(seen.send&&seen.send.color!=='rgb(20, 20, 20)',`Send/mic control must stay readable in ${theme} app theme (${width}px)`)
+      terminalSurfaces[theme]={background:seen.background,capsule:seen.capsule.background,text:seen.input.color,rootLuminance:Number(seen.rootLuminance.toFixed(4)),capsuleLuminance:Number(seen.capsuleLuminance.toFixed(4)),textLuminance:Number(seen.inputLuminance.toFixed(4))}
+      await page.screenshot({path:path.join(output,`terminal-composer-${theme}-${width}.png`)})
+    }
+    await page.evaluate(()=>document.documentElement.classList.remove('dark'))
+  }
   // Test Stop/Cancel session modal
   const cancelButton = page.locator("button[aria-label=\"Stop session\"], button[aria-label=\"Cancel session\"], button[aria-label=\"Hentikan sesi\"]")
-  await cancelButton.waitFor({state: "visible", timeout: 5000})
+  await cancelButton.waitFor({state: "visible", timeout:setupTimeoutMs})
   await cancelButton.click()
   const dialog = page.locator("dialog[open]")
-  await dialog.waitFor({state: "visible", timeout: 5000})
+  await dialog.waitFor({state: "visible", timeout:setupTimeoutMs})
   const modalHeading = dialog.locator("h2")
-  await modalHeading.waitFor({state: "visible", timeout: 5000})
+  await modalHeading.waitFor({state: "visible", timeout:setupTimeoutMs})
   const keepRunning = dialog.locator("button.action-secondary")
   const confirmCancel = dialog.locator("button.action-primary")
   assert.ok(await keepRunning.isVisible(), "Keep running button must be visible")
@@ -1026,14 +2345,16 @@ try{
   await page.screenshot({path: path.join(output, artifactName)})
   await page.screenshot({path: path.join(output, `cancel-modal-${width}.png`)})
   await keepRunning.click()
-  await dialog.waitFor({state: "hidden", timeout: 5000})
+  await dialog.waitFor({state: "hidden", timeout:setupTimeoutMs})
   sessionStatus='succeeded'
-  await page.locator('[aria-label="Session result"]').waitFor({state:'visible',timeout:10000})
+  await page.locator('[aria-label="Session result"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`session-result-${width}.png`)})
   assert.equal(await page.getByText('Something went wrong',{exact:true}).count(),0)
   assert.deepEqual(errors,[])
+  }
 
   // Verify StudioView canvas and auto-expand at /studio
+  if(wantsArea('studio')){
   await page.goto(new URL('/studio', origin).href, { waitUntil: 'domcontentloaded' })
   const studioGoal = page.locator('#studio-goal')
   await studioGoal.waitFor({ state: 'visible' })
@@ -1044,6 +2365,17 @@ try{
     await bottomNav.waitFor({ state: 'visible' })
     const activeBottomStudio = bottomNav.locator('[data-testid="bottom-nav-studio"][aria-current="page"]')
     await activeBottomStudio.waitFor({ state: 'visible' })
+    const activeAccentColors = await activeBottomStudio.evaluate(el => {
+      const circle = el.querySelector('[data-action-trigger="true"]')
+      const svg = circle?.querySelector('svg')
+      return {
+        btnColor: getComputedStyle(el).color,
+        circleBg: circle ? getComputedStyle(circle).backgroundColor : null,
+        svgColor: svg ? getComputedStyle(svg).color : null,
+      }
+    })
+    assert.ok(activeAccentColors.circleBg && activeAccentColors.circleBg !== 'rgba(0, 0, 0, 0)' && activeAccentColors.circleBg !== 'transparent' && !activeAccentColors.circleBg.includes('/'), `Active (+) circle must use opaque solid primary background, got ${activeAccentColors.circleBg}`)
+    assert.notEqual(activeAccentColors.svgColor, activeAccentColors.btnColor, 'Active (+) icon must contrast with solid primary circle')
     await bottomNav.screenshot({ path: path.join(output, 'mobile-navigation-active-studio.png') })
   }
   if(width>=1200){
@@ -1060,13 +2392,15 @@ try{
   const expandedStudioHeight = await studioGoal.evaluate(el => el.getBoundingClientRect().height)
   assert.ok(expandedStudioHeight > initialStudioHeight, 'Studio goal textarea must smoothly auto-expand when typing multiple lines')
   await page.screenshot({ path: path.join(output, `studio-expanded-${width}.png`) })
+  }
 
-  // Verify Settings page: Workspace & System at top, Personal Account & Sign out at bottom, General active on desktop
-  await page.goto(new URL('/settings', origin).href, { waitUntil: 'domcontentloaded' })
   const settingsNav = page.locator('nav[aria-label="Navigasi pengaturan"], nav[aria-label="Settings navigation"]')
-  await settingsNav.waitFor({ state: 'visible', timeout: 10000 })
   const settingsSignOut = settingsNav.getByTestId('settings-sign-out')
-  await settingsSignOut.waitFor({ state: 'visible', timeout: 5000 })
+  // Verify Settings page: Workspace & System at top, Personal Account & Sign out at bottom, General active on desktop
+  if(wantsArea('settings')){
+  await page.goto(new URL('/settings', origin).href, { waitUntil: 'domcontentloaded' })
+  await settingsNav.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await settingsSignOut.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const categoryTitles = await settingsNav.locator('h3').allInnerTexts()
   assert.equal(categoryTitles.length, 4, `Settings must render 4 categories, got ${JSON.stringify(categoryTitles)}`)
   assert.ok(/WORKSPACE\s*&\s*(SISTEM|SYSTEM)/i.test(categoryTitles[0]), `First Settings category must be Workspace & System, got "${categoryTitles[0]}"`)
@@ -1081,9 +2415,9 @@ try{
   if (width >= 1200) {
     const desktopNav = page.locator('nav.primary-navigation')
     const activeSettings = desktopNav.locator('> .border-t .nav-action[data-nav-tone="settings"][aria-current="page"]')
-    await activeSettings.waitFor({ state: 'visible', timeout: 5000 })
+    await activeSettings.waitFor({ state: 'visible', timeout:setupTimeoutMs })
     const activeSettingsItem = settingsNav.locator('a[aria-current="page"]')
-    await activeSettingsItem.waitFor({ state: 'visible', timeout: 5000 })
+    await activeSettingsItem.waitFor({ state: 'visible', timeout:setupTimeoutMs })
     assert.equal(await activeSettingsItem.getAttribute('href'), '/settings/general', 'Desktop /settings must activate General (Umum) by default')
   }
   await page.screenshot({ path: path.join(output, `settings-${width}.png`), fullPage: true })
@@ -1108,33 +2442,205 @@ try{
     await page.screenshot({ path: path.join(output, `settings-bottom-${width}.png`), fullPage: true })
   }
 
+  const agentSettingsLink = settingsNav.getByRole('link', { name: /Asisten & Otak AI/ })
+  await agentSettingsLink.click()
+  const brainTab = page.getByRole('tab', { name: 'AI Brain', exact: true })
+  const assistantTab = page.getByRole('tab', { name: 'Asisten', exact: true })
+  const brainPanel = page.getByRole('tabpanel', { name: 'AI Brain', exact: true })
+  const assistantPanel = page.getByRole('tabpanel', { name: 'Asisten', exact: true })
+  const addBrain = brainPanel.getByRole('button', { name: 'Tambah otak AI', exact: true })
+  const assistantInput = assistantPanel.getByRole('textbox', { name: 'Nama asisten' })
+  const saveAssistant = assistantPanel.getByRole('button', { name: 'Simpan perubahan' })
+  const settingsTabs = page.getByRole('tablist', { name: 'Asisten & Otak AI' })
+  const assertAgentTab = async (tab, panel) => {
+    await settingsTabs.waitFor({ state: 'visible' })
+    assert.deepEqual(await settingsTabs.getByRole('tab').allTextContents(), ['AI Brain', 'Asisten'])
+    await page.locator('header').getByText('Asisten & Otak AI', { exact: true }).waitFor({ state: 'visible' })
+    await panel.waitFor({ state: 'visible' })
+    assert.equal(await tab.getAttribute('aria-selected'), 'true')
+    assert.equal(await page.getByRole('tabpanel').count(), 1)
+    const headerBox = await page.locator('header').first().boundingBox()
+    const tabsBox = await settingsTabs.boundingBox()
+    assert.ok(headerBox && tabsBox && tabsBox.y >= headerBox.y + headerBox.height - 1, `Tabs must sit unobstructed below header (tabs=${JSON.stringify(tabsBox)}, header=${JSON.stringify(headerBox)})`)
+  }
+  await assertAgentTab(brainTab, brainPanel)
+  await addBrain.waitFor({ state: 'visible' })
+  const codexBrain = page.getByRole('button', { name: /^Edit (?:otak AI|brain): Codex Personal$/ })
+  const commandCodeBrain = page.getByRole('button', { name: /^Edit (?:otak AI|brain): CommandCode Team$/ })
+  const apiBrain = page.getByRole('button', { name: /^Edit (?:otak AI|brain): OpenCode API$/ })
+  await codexBrain.getByText('codex@example.test', { exact: true }).waitFor({ state: 'visible' })
+  assert.equal(await codexBrain.getByText('workspace-fixture').count(), 0, 'Codex should prefer email')
+  await commandCodeBrain.getByText('cc-user-fixture', { exact: true }).waitFor({ state: 'visible' })
+  await apiBrain.getByText(/Koneksi kunci API|API key connection/i).waitFor({ state: 'visible' })
+  await page.screenshot({ path: path.join(output, `brain-identities-${width}.png`) })
+  await codexBrain.click()
+  const codexUsageDialog = page.locator('dialog[open]')
+  await codexUsageDialog.getByRole('meter', { name: /7 (hari|days)/ }).waitFor({ state: 'visible' })
+  assert.equal(await codexUsageDialog.getByRole('meter', { name: /7 (hari|days)/ }).getAttribute('aria-valuenow'), '37')
+  assert.equal(await codexUsageDialog.getByRole('meter', { name: /5 (jam|hours)/ }).getAttribute('aria-valuenow'), '82')
+  await codexUsageDialog.getByText(/Terakhir diperiksa|Last checked/i).scrollIntoViewIfNeeded()
+  await page.screenshot({ path: path.join(output, `codex-subscription-usage-${width}.png`) })
+  await codexUsageDialog.getByRole('button', { name: 'Close drawer' }).click()
+  await commandCodeBrain.click()
+  const brainDialog = page.locator('dialog[open]')
+  await brainDialog.getByText('cc-user-fixture', { exact: true }).waitFor({ state: 'visible' })
+  await page.screenshot({ path: path.join(output, `brain-identity-drawer-${width}.png`) })
+
+  await brainDialog.getByRole('button', { name: 'Close drawer' }).click()
+
+  await addBrain.click()
+  const addDrawer = page.getByTestId('add-brain-drawer')
+  for (const provider of ['OpenAI (Codex)', 'Google Gemini', 'Claude Code', 'CommandCode', 'OpenCode']) {
+    await addDrawer.getByRole('button', { name: provider, exact: true }).waitFor({ state: 'visible' })
+  }
+  await addDrawer.getByRole('button', { name: 'Close drawer' }).click()
+
+  await codexBrain.click()
+  await codexUsageDialog.getByRole('button', { name: 'Uji balasan', exact: true }).waitFor({ state: 'visible' })
+  await codexUsageDialog.getByRole('button', { name: 'Uji coba di terminal', exact: true }).waitFor({ state: 'visible' })
+  const connectionCheck = page.waitForResponse(response => response.url().endsWith('/acct_codex/verify') && response.ok())
+  await codexUsageDialog.getByRole('button', { name: 'Periksa koneksi', exact: true }).click()
+  await connectionCheck
+  const preferredModel = codexUsageDialog.getByLabel('Model pilihan', { exact: true })
+  assert.equal(await preferredModel.locator('option[value=""]').textContent(), 'Otomatis')
+  await preferredModel.selectOption('gpt-6.2-sol')
+  const saveBrain = codexUsageDialog.getByRole('button', { name: 'Simpan perubahan', exact: true })
+  await saveBrain.click()
+  await saveBrain.and(page.locator(':disabled')).waitFor({ state: 'visible' })
+  assert.equal(await preferredModel.inputValue(), 'gpt-6.2-sol')
+  const failover = codexUsageDialog.getByRole('checkbox', { name: /Gunakan sebagai cadangan/ })
+  const failoverSave = page.waitForResponse(response => response.url().endsWith('/acct_codex/failover') && response.ok())
+  await failover.click()
+  await failoverSave
+  await failover.and(page.locator(':checked:enabled')).waitFor({ state: 'visible' })
+  assert.equal(await failover.isChecked(), true)
+  await codexUsageDialog.getByRole('button', { name: 'Close drawer' }).click()
+
+  // Deep links exercise App.tsx redirects and the real settings detail branch.
+  for (const [route, target] of [
+    ['/agent', '/settings/agent'],
+    ['/agents', '/settings/agent'],
+    ['/settings/agents', '/settings/agents'],
+    ['/settings/ai-providers', '/settings/ai-providers'],
+    ['/account/agent', '/settings/agent'],
+  ]) {
+    await page.goto(new URL(route + '?tab=assistant', origin).href)
+    await assertAgentTab(assistantTab, assistantPanel)
+    assert.equal(new URL(page.url()).pathname, target)
+    assert.equal(new URL(page.url()).searchParams.get('tab'), 'assistant')
+  }
+  await page.goto(new URL('/settings/agent?tab=unknown&keep=1', origin).href)
+  await assertAgentTab(brainTab, brainPanel)
+  await brainTab.press('ArrowRight')
+  await assertAgentTab(assistantTab, assistantPanel)
+  assert.equal(new URL(page.url()).search, '?tab=assistant&keep=1')
+  await page.reload()
+  await assertAgentTab(assistantTab, assistantPanel)
+  await assistantInput.and(page.locator(':enabled')).waitFor({ state: 'visible' })
+  await assistantPanel.getByText('3 terhubung · 0 menunggu kapasitas', { exact: true }).waitFor({ state: 'visible' })
+  assert.equal(await assistantInput.inputValue(), 'cuan')
+  assert.equal(await codexBrain.count(), 0)
+  await page.screenshot({ path: path.join(output, `assistant-settings-${width}.png`) })
+  await assistantInput.fill('Cuan Demo')
+  await saveAssistant.click()
+  await assistantPanel.getByRole('heading', { name: '@Cuan Demo', exact: true }).waitFor({ state: 'visible' })
+  await page.reload()
+  await assistantPanel.getByRole('heading', { name: '@Cuan Demo', exact: true }).waitFor({ state: 'visible' })
+  assert.equal(await assistantInput.inputValue(), 'Cuan Demo')
+  await page.goBack()
+  await assertAgentTab(brainTab, brainPanel)
+  assert.equal(new URL(page.url()).search, '?tab=unknown&keep=1')
+  await apiBrain.click()
+  await brainDialog.getByRole('button', { name: 'Putuskan koneksi', exact: true }).click()
+  const disconnectDialog = page.getByRole('dialog', { name: 'Putuskan koneksi', exact: true })
+  await disconnectDialog.getByRole('button', { name: 'Putuskan koneksi', exact: true }).click()
+  await apiBrain.waitFor({ state: 'hidden' })
+
+  // Fresh app load under an isolated Member identity.
+  settingsRole = 'member'
+  await page.goto(new URL('/settings/agent', origin).href)
+  await assertAgentTab(brainTab, brainPanel)
+  await codexBrain.waitFor({ state: 'visible' })
+  assert.equal(await addBrain.count(), 0)
+  await page.screenshot({ path: path.join(output, `brain-member-${width}.png`) })
+  await codexBrain.click()
+  await brainDialog.getByText('Cadangan & pengalihan', { exact: true }).waitFor({ state: 'visible' })
+  assert.equal(await preferredModel.isDisabled(), true)
+  assert.equal(await failover.isDisabled(), true)
+  for (const name of ['Uji balasan', 'Simpan perubahan', 'Putuskan koneksi']) {
+    assert.equal(await brainDialog.getByRole('button', { name, exact: true }).count(), 0)
+  }
+  await brainDialog.getByRole('button', { name: 'Close drawer' }).click()
+  await assistantTab.click()
+  await assertAgentTab(assistantTab, assistantPanel)
+  assert.equal(await assistantInput.inputValue(), 'Cuan Demo')
+  assert.equal(await assistantInput.isDisabled(), true)
+  assert.equal(await saveAssistant.isDisabled(), true)
+  await page.screenshot({ path: path.join(output, `assistant-settings-member-${width}.png`) })
+  settingsRole = 'owner'
+  assistantName = agents[0].name
+  console.log(`Assistant & AI Brain: Owner/Member, aliases and tab history verified at ${width}px`)
+
+  // Verify project notification settings: channel list, event toggle, and test action
+  await page.evaluate(()=>document.documentElement.classList.remove('dark'))
+  await page.goto(new URL('/projects/project/settings', origin).href, { waitUntil: 'domcontentloaded' })
+  const notifyCard = page.getByTestId('notification-channels')
+  await notifyCard.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await notifyCard.locator('h2').filter({ hasText: /Notifikasi|Notifications/ }).waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  const notifyToggle = page.getByTestId('notify-events-toggle')
+  await notifyToggle.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  assert.equal(await notifyToggle.isChecked(), true, 'Task & deploy event toggle must reflect the persisted enabled state')
+  const notifyRows = page.getByTestId('notification-channel-list').locator('li')
+  await notifyRows.first().waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  assert.equal(await notifyRows.count(), 1, 'Fixture channel must render as one row')
+  assert.ok((await notifyRows.first().innerText()).includes('Telegram'), 'Channel row must name the selected channel')
+  const notifyTest = notifyRows.first().getByRole('button', { name: /^(Test|Tes)$/ })
+  await notifyTest.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await notifyCard.scrollIntoViewIfNeeded()
+  await page.screenshot({ path: path.join(output, `settings-notify-light-${width}.png`) })
+  const notifyCardBox = await notifyCard.boundingBox()
+  assert.ok(notifyCardBox && notifyCardBox.height > 80, 'Notification section must occupy visible space, not collapse')
+  await page.evaluate(()=>document.documentElement.classList.add('dark'))
+  await page.waitForTimeout(120)
+  await notifyCard.locator('h2').filter({ hasText: /Notifikasi|Notifications/ }).waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await page.screenshot({ path: path.join(output, `settings-notify-dark-${width}.png`) })
+  await page.getByTestId('notify-events-toggle').click()
+  assert.equal(await page.getByTestId('notify-events-toggle').isChecked(), false, 'Toggle must switch off event delivery')
+  await page.getByTestId('notify-events-toggle').click()
+  assert.equal(await page.getByTestId('notify-events-toggle').isChecked(), true, 'Toggle must restore event delivery')
+  await page.evaluate(()=>document.documentElement.classList.remove('dark'))
+  }
+
   // Verify standalone /account route continues to show Personal Account without regression
+  if(wantsArea('account')){
   await page.goto(new URL('/account', origin).href, { waitUntil: 'domcontentloaded' })
-  await settingsNav.waitFor({ state: 'visible', timeout: 10000 })
-  await settingsSignOut.waitFor({ state: 'visible', timeout: 5000 })
+  await settingsNav.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await settingsSignOut.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const accountCategoryTitles = await settingsNav.locator('h3').allInnerTexts()
   assert.equal(accountCategoryTitles.length, 1, `/account must render only 1 category, got ${JSON.stringify(accountCategoryTitles)}`)
   assert.ok(/AKUN\s*PERSONAL|PERSONAL\s*ACCOUNT/i.test(accountCategoryTitles[0]), `/account category must be Personal Account, got "${accountCategoryTitles[0]}"`)
   if (width >= 1200) {
     const activeAccountItem = settingsNav.locator('a[aria-current="page"]')
-    await activeAccountItem.waitFor({ state: 'visible', timeout: 5000 })
+    await activeAccountItem.waitFor({ state: 'visible', timeout:setupTimeoutMs })
     assert.equal(await activeAccountItem.getAttribute('href'), '/account/profile', 'Desktop /account must activate Profile by default')
   }
   await page.screenshot({ path: path.join(output, `account-${width}.png`), fullPage: true })
+  }
 
   // Verify circular TypingDots & bubble-contained InboxActivity (light & dark mode)
+  if(wantsArea('inbox')){
   await page.goto(new URL('/inbox/c-agent', origin).href, { waitUntil: 'domcontentloaded' })
   const activityBubble = page.locator('[data-response-state="running"].wa-message-bubble.wa-incoming[data-bubble-tail="incoming"]')
-  await activityBubble.waitFor({ state: 'visible', timeout: 10000 })
+  await activityBubble.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await activityBubble.scrollIntoViewIfNeeded()
   const typingDots = activityBubble.getByTestId('inbox-activity-typing-dots')
-  await typingDots.waitFor({ state: 'visible', timeout: 5000 })
+  await typingDots.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const stopReplyBtn = activityBubble.getByRole('button', { name: /Hentikan respons|Stop reply/i })
-  await stopReplyBtn.waitFor({ state: 'visible', timeout: 5000 })
+  await stopReplyBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const detailBtn = activityBubble.getByRole('button', { name: /Detail/i })
-  await detailBtn.waitFor({ state: 'visible', timeout: 5000 })
+  await detailBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const activityTextEl = activityBubble.getByTestId('inbox-activity-text')
-  await activityTextEl.waitFor({ state: 'visible', timeout: 5000 })
+  await activityTextEl.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const bubbleBox = await activityBubble.boundingBox()
   assert.ok(bubbleBox && bubbleBox.width >= 270, `Assistant progress bubble width must be >= 270px, got ${bubbleBox?.width}`)
   if (width >= 1200) {
@@ -1174,18 +2680,52 @@ try{
   await page.waitForTimeout(100)
   await page.screenshot({ path: path.join(output, `typing-dots-${width}-dark.png`) })
 
+  // Completed reply attribution lives inside the reply bubble footer, on the
+  // same row as the time and to its left — paired through reply_id=chat-1,
+  // never as a separate line below the bubble or on the outgoing source.
+  await page.evaluate(() => document.documentElement.classList.remove('dark'))
+  const answeredRow=page.locator('[data-message-id="chat-1"]')
+  const answeredBubble=answeredRow.locator('.wa-message-bubble').first()
+  const answeredLabel=answeredBubble.locator('.wa-markdown-footer [data-testid="inbox-answered-by"]')
+  await answeredLabel.waitFor({state:'visible',timeout:setupTimeoutMs})
+  await answeredBubble.scrollIntoViewIfNeeded()
+  assert.equal(await page.locator('[data-testid="inbox-answered-by"]').count(),1,'Answered-by label must appear exactly once in the agent room')
+  const answeredText=(await answeredLabel.innerText()).trim()
+  assert.match(answeredText,/^(Dijawab oleh|Answered by) Codex · gpt-6\.2-sol · medium$/, `Answered-by label must name the answering brain, got "${answeredText}"`)
+  assert.equal(await page.locator('[data-message-id="source"] [data-testid="inbox-answered-by"]').count(),0,'Outgoing source message must never carry the answered-by label')
+  const answeredBubbleBox=await answeredBubble.boundingBox()
+  const answeredLabelBox=await answeredLabel.boundingBox()
+  const answeredTimeBox=await answeredBubble.locator('.wa-message-meta time').boundingBox()
+  assert.ok(answeredBubbleBox&&answeredLabelBox&&answeredTimeBox,'Answered bubble, label and time must all be visible before capture')
+  assert.ok(
+    answeredLabelBox.x>=answeredBubbleBox.x-1&&answeredLabelBox.x+answeredLabelBox.width<=answeredBubbleBox.x+answeredBubbleBox.width+1&&answeredLabelBox.y>=answeredBubbleBox.y-1&&answeredLabelBox.y+answeredLabelBox.height<=answeredBubbleBox.y+answeredBubbleBox.height+1,
+    `Answered-by label must be inside the reply bubble at ${width}px (label=${JSON.stringify(answeredLabelBox)}, bubble=${JSON.stringify(answeredBubbleBox)})`,
+  )
+  assert.ok(answeredLabelBox.x+answeredLabelBox.width<=answeredTimeBox.x+1,`Answered-by label must sit left of the time at ${width}px (label=${JSON.stringify(answeredLabelBox)}, time=${JSON.stringify(answeredTimeBox)})`)
+  assert.ok(answeredLabelBox.y<answeredTimeBox.y+answeredTimeBox.height&&answeredTimeBox.y<answeredLabelBox.y+answeredLabelBox.height,`Answered-by label and time must share one footer row at ${width}px`)
+  const answeredLastParaBox=await answeredBubble.locator('.chat-markdown > p').last().boundingBox()
+  assert.ok(answeredLastParaBox&&answeredTimeBox.y>=answeredLastParaBox.y+answeredLastParaBox.height-1,`Footer time must not overlap the last answer paragraph at ${width}px (para=${JSON.stringify(answeredLastParaBox)}, time=${JSON.stringify(answeredTimeBox)})`)
+  assert.ok(answeredLabelBox.height<=48,`Answered-by label must stay one quiet line at ${width}px, got height=${answeredLabelBox.height}`)
+  await page.screenshot({path:path.join(output,`answered-by-footer-${width}.png`)})
+  await answeredLabel.click()
+  const answeredDrawer=page.locator('dialog[data-slide-drawer]')
+  await answeredDrawer.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.match(await answeredDrawer.getAttribute('aria-label')||'',/Detail respons|Response details/,'In-bubble answered-by label must open the response timeline')
+  await answeredDrawer.getByTestId('slide-drawer-close').click()
+  await answeredDrawer.waitFor({state:'hidden',timeout:setupTimeoutMs})
+
   // Verify message context menu UI, Edit message, Delete message, and non-owner restrictions
   await page.evaluate(() => document.documentElement.classList.remove('dark'))
   await page.goto(new URL('/inbox/work-fixture', origin).href, { waitUntil: 'domcontentloaded' })
   const userMsgRow = page.locator('[data-message-id="reply-out"]')
-  await userMsgRow.waitFor({ state: 'visible', timeout: 10000 })
+  await userMsgRow.waitFor({ state: 'visible', timeout: setupTimeoutMs })
   await userMsgRow.scrollIntoViewIfNeeded()
 
   // Open context menu on user-owned message (via right-click / contextmenu so it works identically on desktop & touch)
-  await userMsgRow.locator('.wa-message-bubble').click({ button: 'right' })
+  await userMsgRow.locator('.wa-message-bubble').click({ button: 'right', timeout: setupTimeoutMs })
   const menuPanel = page.locator('[data-item-menu-panel][role="menu"]')
-  await menuPanel.waitFor({ state: 'visible', timeout: 5000 })
-  const menuMetrics = await menuPanel.evaluate(el => {
+  await menuPanel.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  menuMetrics = await menuPanel.evaluate(el => {
     const s = getComputedStyle(el)
     const items = Array.from(el.querySelectorAll('[role="menuitem"]'))
     const firstItemRect = items[0]?.getBoundingClientRect()
@@ -1206,50 +2746,50 @@ try{
   // Edit user message
   await menuPanel.getByRole('menuitem', { name: 'Edit pesan' }).click()
   const editTextarea = userMsgRow.locator('[data-message-edit-form] textarea')
-  await editTextarea.waitFor({ state: 'visible', timeout: 5000 })
+  await editTextarea.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await editTextarea.fill('Sudut bubble chat diperbarui dan telah diedit.')
   await userMsgRow.locator('[data-message-edit-form]').getByRole('button', { name: /Simpan|Save/i }).click()
-  await userMsgRow.getByText('Sudut bubble chat diperbarui dan telah diedit.').waitFor({ state: 'visible', timeout: 5000 })
-  await userMsgRow.getByText('(diedit)').waitFor({ state: 'visible', timeout: 5000 })
+  await userMsgRow.getByText('Sudut bubble chat diperbarui dan telah diedit.').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await userMsgRow.getByText('(diedit)').waitFor({ state: 'visible', timeout:setupTimeoutMs })
 
   // Verify edit persists across reload
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.locator('[data-message-id="reply-out"]').getByText('Sudut bubble chat diperbarui dan telah diedit.').waitFor({ state: 'visible', timeout: 10000 })
-  await page.locator('[data-message-id="reply-out"]').getByText('(diedit)').waitFor({ state: 'visible', timeout: 5000 })
+  await page.locator('[data-message-id="reply-out"]').getByText('Sudut bubble chat diperbarui dan telah diedit.').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await page.locator('[data-message-id="reply-out"]').getByText('(diedit)').waitFor({ state: 'visible', timeout:setupTimeoutMs })
 
   // Verify agent and system messages do NOT show Edit pesan / Hapus pesan
   for (const nonOwnerId of ['proposal-pending', 'room-ref']) {
     const nonOwnerRow = page.locator(`[data-message-id="${nonOwnerId}"]`)
     await nonOwnerRow.scrollIntoViewIfNeeded()
-    await nonOwnerRow.locator('.wa-message-bubble').click({ button: 'right' })
-    await menuPanel.waitFor({ state: 'visible', timeout: 5000 })
+    await nonOwnerRow.locator('.wa-message-bubble').click({ button: 'right', timeout: setupTimeoutMs })
+    await menuPanel.waitFor({ state: 'visible', timeout:setupTimeoutMs })
     const nonOwnerLabels = await menuPanel.locator('[role="menuitem"]').allTextContents()
     assert.ok(!nonOwnerLabels.includes('Edit pesan'), `Non-owner message ${nonOwnerId} must NOT have Edit pesan`)
     assert.ok(!nonOwnerLabels.includes('Hapus pesan'), `Non-owner message ${nonOwnerId} must NOT have Hapus pesan`)
     await page.keyboard.press('Escape')
-    await menuPanel.waitFor({ state: 'hidden', timeout: 5000 })
+    await menuPanel.waitFor({ state: 'hidden', timeout:setupTimeoutMs })
   }
 
   // Delete user message with confirmation and verify persistence across reload
   const userMsgAfterReload = page.locator('[data-message-id="reply-out"]')
   await userMsgAfterReload.scrollIntoViewIfNeeded()
-  await userMsgAfterReload.locator('.wa-message-bubble').click({ button: 'right' })
-  await menuPanel.waitFor({ state: 'visible', timeout: 5000 })
+  await userMsgAfterReload.locator('.wa-message-bubble').click({ button: 'right', timeout: setupTimeoutMs })
+  await menuPanel.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await menuPanel.getByRole('menuitem', { name: 'Hapus pesan' }).click()
   const confirmDeleteBtn = page.locator('[data-confirm-delete-message]')
-  await confirmDeleteBtn.waitFor({ state: 'visible', timeout: 5000 })
+  await confirmDeleteBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await confirmDeleteBtn.click()
-  await userMsgAfterReload.waitFor({ state: 'detached', timeout: 5000 })
+  await userMsgAfterReload.waitFor({ state: 'detached', timeout:setupTimeoutMs })
   await page.reload({ waitUntil: 'domcontentloaded' })
-  await page.locator('[data-message-id="proposal-pending"]').waitFor({ state: 'visible', timeout: 10000 })
+  await page.locator('[data-message-id="proposal-pending"]').waitFor({ state: 'visible', timeout:setupTimeoutMs })
   assert.equal(await page.locator('[data-message-id="reply-out"]').count(), 0, 'Deleted message must remain deleted after reload')
 
   // Verify secret_input masked password field inside assistant bubble, submission, and zero plaintext exposure
   const secretMsgRow = page.locator('[data-message-id="secret-prompt"]')
-  await secretMsgRow.waitFor({ state: 'visible', timeout: 10000 })
+  await secretMsgRow.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await secretMsgRow.scrollIntoViewIfNeeded()
   const secretCard = secretMsgRow.locator('[data-testid="secret-input-card"]')
-  await secretCard.waitFor({ state: 'visible', timeout: 5000 })
+  await secretCard.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const secretField = secretCard.locator('[data-testid="secret-input-field"]')
   const secretSubmit = secretCard.locator('[data-testid="secret-input-submit"]')
   assert.equal(await secretField.getAttribute('type'), 'password', 'Secret input must render as type="password"')
@@ -1270,37 +2810,37 @@ try{
   await secretCard.locator('[data-testid="secret-input-toggle"]').click()
   assert.equal(await secretField.getAttribute('type'), 'password', 'Toggle must mask secret again')
   await secretSubmit.click()
-  await secretCard.locator('[data-testid="secret-input-submitted"]').waitFor({ state: 'visible', timeout: 5000 })
+  await secretCard.locator('[data-testid="secret-input-submitted"]').waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const bodyTextAfterSecret = await page.evaluate(() => document.body.innerText)
   assert.ok(!bodyTextAfterSecret.includes('sk-tebar-fixture-secret-999'), 'Raw secret must NEVER appear in chat DOM after submit')
   await page.screenshot({ path: path.join(output, `secret-input-submitted-${width}.png`) })
 
   // Verify DevNull Daily Ship Log proposal renders inline image preview + 1-click ApprovalCard
   const devnullRow = page.locator('[data-message-id="devnull-proposal"]')
-  await devnullRow.waitFor({ state: 'visible', timeout: 10000 })
+  await devnullRow.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await devnullRow.scrollIntoViewIfNeeded()
   const devnullImg = devnullRow.locator('img[alt="s70-desktop-inbox-mail.png"]')
-  await devnullImg.waitFor({ state: 'visible', timeout: 10000 })
+  await devnullImg.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   const devnullImgReady = await devnullImg.evaluate((el) => el.complete && el.naturalWidth > 0)
   assert.ok(devnullImgReady, 'DevNull proposal image preview must load with naturalWidth > 0')
   const devnullCard = devnullRow.locator('[data-testid="approval-card"]')
-  await devnullCard.waitFor({ state: 'visible', timeout: 5000 })
-  await devnullCard.getByText('Posting Daily Ship Log ke dev-null.sh').waitFor({ state: 'visible', timeout: 5000 })
-  await devnullCard.getByText('Menyetujui akan langsung memposting draft di atas ke dev-null.sh.').waitFor({ state: 'visible', timeout: 5000 })
-  await devnullCard.getByText(/open-source v1\.0/).waitFor({ state: 'visible', timeout: 5000 })
-  await devnullCard.getByRole('button', { name: 'Setuju & Posting' }).waitFor({ state: 'visible', timeout: 5000 })
-  await devnullCard.getByRole('button', { name: /Ubah rencana|Change plan/i }).waitFor({ state: 'visible', timeout: 5000 })
+  await devnullCard.waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await devnullCard.getByText('Posting Daily Ship Log ke dev-null.sh').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await devnullCard.getByText('Menyetujui akan langsung memposting draft di atas ke dev-null.sh.').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await devnullCard.getByText(/open-source v1\.0/).waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await devnullCard.getByRole('button', { name: 'Setuju & Posting' }).waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await devnullCard.getByRole('button', { name: /Ubah rencana|Change plan/i }).waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await devnullImg.scrollIntoViewIfNeeded()
   await devnullRow.screenshot({ path: path.join(output, `devnull-proposal-preview-${width}.png`) })
 
   // Verify Quick Reply (Canned Responses) Zap picker & cross-device slash autocomplete sync on mobile & desktop
   const cannedTrigger = page.locator('#compose-panel button[aria-haspopup="dialog"]')
-  await cannedTrigger.waitFor({ state: 'visible', timeout: 5000 })
+  await cannedTrigger.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await cannedTrigger.click()
-  await page.getByText('/halo').waitFor({ state: 'visible', timeout: 5000 })
+  await page.getByText('/halo').waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.screenshot({ path: path.join(output, `quick-reply-popover-${width}.png`) })
   await page.keyboard.press('Escape')
-  await page.getByText('/halo').waitFor({ state: 'hidden', timeout: 5000 })
+  await page.getByText('/halo').waitFor({ state: 'hidden', timeout:setupTimeoutMs })
 
   // Simulate adding a template from another device (e.g. phone) while this tab stays open
   fixtureCannedResponses.unshift({
@@ -1313,9 +2853,17 @@ try{
     updated_at: new Date(Date.parse(now) + 120000).toISOString(),
   })
   const quickReplyComposer = page.locator('[data-primary-composer]')
-  await quickReplyComposer.fill('/promo')
+  // Type like a user: clear any preserved draft with the keyboard, then
+  // real keystrokes. A synthetic fill can leave the controlled component's
+  // state ahead of the DOM (observed: DOM value '/promo', no slash
+  // activation fetch, no popup), and a preserved draft that already ends
+  // in a slash token would suppress the activation transition entirely.
+  await quickReplyComposer.click()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.press('Backspace')
+  await quickReplyComposer.pressSequentially('/promo')
   const slashMatchBtn = page.locator('#compose-panel button', { hasText: '/promo-hp' })
-  await slashMatchBtn.waitFor({ state: 'visible', timeout: 5000 })
+  await slashMatchBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.screenshot({ path: path.join(output, `quick-reply-slash-${width}.png`) })
   await slashMatchBtn.click()
   assert.equal(await quickReplyComposer.inputValue(), 'Halo! Ini promo terbaru dari HP.', 'Selecting synced slash template must fill composer')
@@ -1333,28 +2881,381 @@ try{
   })
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await cannedTrigger.click()
-  await page.getByText('/followup').waitFor({ state: 'visible', timeout: 5000 })
+  await page.getByText('/followup').waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await page.keyboard.press('Escape')
+  }
 
-  // Verify isolated @qa task-session room header and message actor badge
+  // Verify isolated task-session room header and message actor badge use the
+  // generic single-assistant label, never the retired @qa persona.
+  if(wantsArea('inbox','session')){
   await page.goto(new URL('/inbox/c-qa-isolated', origin).href, { waitUntil: 'domcontentloaded' })
-  await page.locator('[data-testid="header-task-actor-badge"]:has-text("@qa")').waitFor({ state: 'visible', timeout: 10000 })
-  await page.locator('[data-testid="message-task-actor-label"]:has-text("@qa")').waitFor({ state: 'visible', timeout: 10000 })
+  await page.locator('[data-testid="header-task-actor-badge"]:has-text("@cuan")').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  await page.locator('[data-testid="message-task-actor-label"]:has-text("@cuan")').waitFor({ state: 'visible', timeout:setupTimeoutMs })
+  assert.equal(await page.locator('[data-testid="header-task-actor-badge"]:has-text("@qa")').count(),0,'Header must not display legacy @qa actor badge')
+  assert.equal(await page.locator('[data-testid="message-task-actor-label"]:has-text("@qa")').count(),0,'Message actor label must not display legacy @qa')
   await page.screenshot({ path: path.join(output, `task-session-actor-${width}.png`) })
 
   // Verify held publication status does NOT show green "Selesai" in header or approval bubble
   await page.goto(new URL('/inbox/c-pub-held', origin).href, { waitUntil: 'domcontentloaded' })
   const pubBadge = page.locator('[data-testid="composer-tasks-badge"]')
-  await pubBadge.waitFor({ state: 'visible', timeout: 10000 })
+  await pubBadge.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   assert.equal(await pubBadge.getAttribute('data-status'), 'attention', 'Held publication header badge must not show done/green')
   const pubBtn = page.locator('[data-testid="assigned-task-btn"]')
-  await pubBtn.waitFor({ state: 'visible', timeout: 10000 })
+  await pubBtn.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   assert.equal(await pubBtn.getAttribute('data-task-status'), 'Release pending', 'Held publication approval button must show Release pending')
   const pubBtnText = (await pubBtn.textContent() || '').trim()
   assert.equal(pubBtnText, 'Rilis tertahan', `Expected "Rilis tertahan", got ${JSON.stringify(pubBtnText)}`)
   await page.screenshot({ path: path.join(output, `publication-held-${width}.png`) })
 
-  checks.push({width,composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,session_loading_running_completed:true,back_preserves_draft_and_scroll:true,full_terminal_height:terminalBox.height,panel_width:box.width,composer_alignment:true,multiline_autoexpand:true,studio_autoexpand:true,typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true,task_session_actor_badge:true,publication_held_status_aligned:true})
+  // Project identity: a room bound to a project names that project on the second
+  // line, before the status/preview. Unbound rooms keep their existing second line.
+  // Runs last so its navigation cannot consume the one-shot system-update toast.
+  }
+  if(wantsArea('inbox')){
+  await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
+  await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
+  {
+    if(width<1200){
+      const back=page.locator('button[aria-label="Kembali ke percakapan"], button[aria-label="Back to conversations"]').first()
+      if(await back.count()>0&&await back.isVisible()){await back.click();await page.waitForTimeout(200)}
+    }
+    // The project-bound room runs a task, so it lives in Dikerjakan, not the
+    // default Diskusi tab. Open that workflow tab before asserting its row.
+    const projectList=page.locator('.inbox-list:visible').first()
+    await projectList.waitFor({state:'visible'})
+    await projectList.locator('[data-list-tabs] button[role="tab"]').filter({hasText:'Dikerjakan'}).first().click()
+    const boundRow=page.locator('[data-testid="conversation-item"]:visible').filter({hasText:'Penyederhanaan Timeline Task Chat'}).first()
+    await boundRow.waitFor({state:'visible'})
+    const projectChip=boundRow.locator('[data-testid="conversation-project-name"]')
+    await projectChip.waitFor({state:'visible'})
+    assert.equal((await projectChip.innerText()).trim(),'cuan','Bound Inbox row must show the project name')
+    const secondLine=await boundRow.locator('p.line-clamp-1').first().innerText()
+    assert.ok(secondLine.startsWith('cuan · '),`Project name must lead the second line before the preview, got ${JSON.stringify(secondLine)}`)
+    const chipStyle=await projectChip.evaluate(el=>({weight:getComputedStyle(el).fontWeight,background:getComputedStyle(el).backgroundColor,radius:getComputedStyle(el).borderRadius}))
+    assert.ok(Number(chipStyle.weight)<=500,`Project name must be thin text, got weight ${chipStyle.weight}`)
+    assert.ok(['rgba(0, 0, 0, 0)','transparent'].includes(chipStyle.background),`Project name must not be a badge/pill, got ${chipStyle.background}`)
+    const rowBox=await boundRow.boundingBox()
+    assert.ok(rowBox && rowBox.x>=-1 && rowBox.x+rowBox.width<=width+1,`Bound Inbox row must fit ${width}px`)
+    await page.screenshot({path:path.join(output,`inbox-project-list-${width}.png`)})
+
+    const unboundRow=page.locator('[data-testid="conversation-item"]:visible').filter({hasText:'Peringatan Kapasitas Server'}).first()
+    await unboundRow.waitFor({state:'visible'})
+    assert.equal(await unboundRow.locator('[data-testid="conversation-project-name"]').count(),0,'Unbound Inbox row must not render a project name')
+
+    // Chat Room header: project name sits under the assistant name only when bound.
+    await page.goto(new URL('/inbox/c-agent',origin).href,{waitUntil:'domcontentloaded'})
+    const boundHeader=page.locator('[data-testid="chat-room-project-name"]')
+    await boundHeader.waitFor({state:'visible'})
+    assert.equal((await boundHeader.innerText()).trim(),'cuan','Bound Chat Room header must show the project name')
+    const headerName=page.locator('.wa-chat-header h2').first()
+    const nameBox=await headerName.boundingBox(),projectBox=await boundHeader.boundingBox()
+    assert.ok(projectBox && nameBox && projectBox.y>=nameBox.y+nameBox.height-2,'Project sub-text must sit below the assistant name')
+    assert.ok(projectBox.x>=nameBox.x-1 && projectBox.x+projectBox.width<=width+1,'Project sub-text must stay within the header')
+    await page.screenshot({path:path.join(output,`chat-room-project-header-${width}.png`)})
+
+    await page.goto(new URL('/inbox/c-review',origin).href,{waitUntil:'domcontentloaded'})
+    await page.locator('.wa-chat-header h2').first().waitFor({state:'visible'})
+    assert.equal(await page.locator('[data-testid="chat-room-project-name"]').count(),0,'Unbound Chat Room header must not render a project sub-text')
+    await page.screenshot({path:path.join(output,`chat-room-unbound-header-${width}.png`)})
+  }
+
+  // Inbox header active terminal shortcut: 0, 1, and many active terminals on mobile (390px) & desktop
+  {
+    activeTerminalSessionsFixture=[]
+    await page.goto(new URL('/inbox/work-fixture',origin).href,{waitUntil:'domcontentloaded'})
+    await page.evaluate(dark=>document.documentElement.classList.toggle('dark',dark),width===1920)
+    if(width<1200){
+      const back=page.locator('button[aria-label="Kembali ke percakapan"], button[aria-label="Back to conversations"]').first()
+      if(await back.count()>0&&await back.isVisible()){await back.click();await page.waitForTimeout(200)}
+    }
+    const inboxList=page.locator('.inbox-list:visible').first()
+    await inboxList.waitFor({state:'visible'})
+    const searchToggleBtn=inboxList.locator('header button[aria-controls="inbox-search-toolbar"]').first()
+    await searchToggleBtn.waitFor({state:'visible'})
+
+    // Condition 0: hidden when no active terminals exist
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+    await page.waitForTimeout(150)
+    assert.equal(await inboxList.locator('[data-inbox-terminal-trigger]').count(),0,`Inbox header terminal icon must stay hidden when 0 terminals are active (${width}px)`)
+    await page.screenshot({path:path.join(output,`inbox-terminal-0-${width}.png`)})
+
+    // Condition 1: single active terminal -> icon beside Search toggle without chevron or count badge; click opens terminal directly
+    activeTerminalSessionsFixture=[
+      {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',source_room_id:'c-agent',room_name:'Penyederhanaan Timeline Task Chat',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+    ]
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+    const termTrigger=inboxList.locator('[data-inbox-terminal-trigger]')
+    await termTrigger.waitFor({state:'visible',timeout:setupTimeoutMs})
+    assert.equal(await termTrigger.locator('[data-inbox-terminal-count]').count(),0,`Single active terminal must not show multi-count badge (${width}px)`)
+    assert.equal(await termTrigger.locator('svg[class*="chevron"]').count(),0,`Inbox terminal icon must not include a chevron (${width}px)`)
+    const [termBox,searchBox,inboxHeaderBox]=await Promise.all([
+      termTrigger.boundingBox(),
+      searchToggleBtn.boundingBox(),
+      inboxList.locator('header[data-page-header]').first().boundingBox(),
+    ])
+    assert.ok(termBox&&searchBox&&inboxHeaderBox,`Header controls must have bounding boxes (${width}px)`)
+    assert.ok(termBox.height>=44&&termBox.width>=44,`Terminal trigger must satisfy 44px touch target (${width}px)`)
+    assert.ok(termBox.x+termBox.width<=searchBox.x+1,`Terminal trigger (${termBox.x+termBox.width}) must sit beside Search toggle (${searchBox.x}) without overlap (${width}px)`)
+    assert.ok(termBox.x>=inboxHeaderBox.x&&searchBox.x+searchBox.width<=inboxHeaderBox.x+inboxHeaderBox.width+1,`Header actions must fit cleanly inside Inbox header (${width}px)`)
+    await page.screenshot({path:path.join(output,`inbox-terminal-1-${width}.png`)})
+
+    await termTrigger.click()
+    const openedTerminalPanel=page.locator('[data-testid="inbox-work-panel"][data-work-view="terminal"]')
+    await openedTerminalPanel.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Perbaiki API checkout & sinkronisasi stok'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+    await openedTerminalPanel.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
+    await page.screenshot({path:path.join(output,`inbox-terminal-1-opened-${width}.png`)})
+    await openedTerminalPanel.locator('[data-work-back]').first().click()
+    await openedTerminalPanel.waitFor({state:'detached',timeout:setupTimeoutMs})
+
+    // Condition Many: >1 active terminals -> compact count badge, no chevron, popover with task + room/project context
+    activeTerminalSessionsFixture=[
+      {id:'sess-work',task_id:'work',attempt_id:'attempt',title:baseTask.title,project_id:'project',project_name:'Website',source_room_id:room,room_name:'Website pelanggan',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+      {id:'project-term-proj-website--term-website',task_id:'term-website',attempt_id:'att-website',title:'Terminal · Website Utama',project_id:'proj-website',project_name:'Website Utama',agent_name:'agent_cuan',status:'running',is_dedicated:true},
+      {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+    ]
+    await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
+    const countBadge=termTrigger.locator('[data-inbox-terminal-count]')
+    await countBadge.waitFor({state:'visible',timeout:setupTimeoutMs})
+    assert.equal((await countBadge.innerText()).trim(),'3',`Count badge must show 3 active terminals (${width}px)`)
+    assert.equal(await termTrigger.locator('svg[class*="chevron"]').count(),0,`Multi-terminal trigger must not include a chevron (${width}px)`)
+    const headerSearchBtn=inboxList.locator('header button[aria-controls="inbox-search-toolbar"]').first()
+    const termRest=await termTrigger.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');const r=el.getBoundingClientRect();return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',x:r.x,width:r.width}})
+    if(await headerSearchBtn.count()>0){
+      const searchRest=await headerSearchBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');const r=el.getBoundingClientRect();return{bg:s.backgroundColor,color:s.color,text:el.innerText.trim(),strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',x:r.x,width:r.width}})
+      assert.equal(searchRest.text,'',`Header IconButton must stay icon-only without label (${width}px)`)
+      assert.equal(searchRest.bg,'rgba(0, 0, 0, 0)',`Header IconButton must have transparent background at rest (${width}px)`)
+      assert.equal(termRest.bg,'rgba(0, 0, 0, 0)',`Terminal IconButton must have transparent background at rest (${width}px)`)
+      await headerSearchBtn.hover()
+      await page.waitForTimeout(180)
+      const searchHover=await headerSearchBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');const r=el.getBoundingClientRect();return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',x:r.x,width:r.width}})
+      const termDuringSearchHover=await termTrigger.evaluate(el=>{const r=el.getBoundingClientRect();return{x:r.x,width:r.width}})
+      assert.equal(searchHover.bg,'rgba(0, 0, 0, 0)',`Header IconButton must not show gray background on hover (${width}px)`)
+      assert.equal(searchHover.strokeWidth,searchRest.strokeWidth,`Header IconButton stroke-width must stay uniform on hover (${width}px: rest=${searchRest.strokeWidth}, hover=${searchHover.strokeWidth})`)
+      assert.equal(searchHover.x,searchRest.x,`Header IconButton must not shift horizontally on hover (${width}px)`)
+      assert.equal(searchHover.width,searchRest.width,`Header IconButton width must not change on hover (${width}px)`)
+      assert.equal(termDuringSearchHover.x,termRest.x,`Sibling terminal icon must not shift when Search toggle is hovered (${width}px)`)
+      if(width>=1200){
+        assert.notEqual(searchHover.color,searchRest.color,`Header IconButton contrast must increase on hover (${width}px)`)
+      }
+      await inboxList.locator('header').screenshot({path:path.join(output,`inbox-header-hover-${width}.png`)})
+      await page.mouse.move(0,0)
+
+      // Keyboard focus-visible: Tab from terminal trigger to Search toggle button
+      await termTrigger.focus()
+      await page.keyboard.press('Tab')
+      await page.waitForTimeout(180)
+      const searchFocus=await headerSearchBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');return{isFocused:document.activeElement===el,focusVisible:el.matches(':focus-visible'),bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:'',boxShadow:s.boxShadow,outlineStyle:s.outlineStyle}})
+      assert.ok(searchFocus.isFocused&&searchFocus.focusVisible,`Tab must place keyboard focus-visible on header Search IconButton (${width}px)`)
+      assert.equal(searchFocus.bg,'rgba(0, 0, 0, 0)',`Focused IconButton must not show gray background (${width}px)`)
+      assert.equal(searchFocus.strokeWidth,searchRest.strokeWidth,`Focused IconButton stroke-width must stay uniform (${width}px: rest=${searchRest.strokeWidth}, focus=${searchFocus.strokeWidth})`)
+      assert.notEqual(searchFocus.color,searchRest.color,`Focused IconButton contrast must increase (${width}px)`)
+      assert.ok(searchFocus.boxShadow!=='none'||searchFocus.outlineStyle!=='none',`Focused IconButton must display visible focus ring (${width}px)`)
+      await inboxList.locator('header').screenshot({path:path.join(output,`inbox-header-focus-${width}.png`)})
+      await page.evaluate(()=>document.activeElement instanceof HTMLElement&&document.activeElement.blur())
+
+      // Dark mode verification on header IconButton (rest vs hover, then restore light mode)
+      await page.mouse.move(0,0)
+      await page.waitForTimeout(250) // let the 150ms stroke transition settle back to rest
+      await page.evaluate(()=>document.documentElement.classList.add('dark'))
+      const darkRest=await headerSearchBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:''}})
+      assert.equal(darkRest.bg,'rgba(0, 0, 0, 0)',`Dark mode IconButton must have transparent background at rest (${width}px)`)
+      assert.ok(parseFloat(darkRest.strokeWidth)<2.6,`Dark mode IconButton stroke-width must stay at rest weight (${width}px: rest=${darkRest.strokeWidth})`)
+      await headerSearchBtn.hover()
+      await page.waitForTimeout(250)
+      const darkHover=await headerSearchBtn.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:''}})
+      assert.equal(darkHover.bg,'rgba(0, 0, 0, 0)',`Dark mode IconButton must not show gray background on hover (${width}px)`)
+      assert.equal(darkHover.strokeWidth,darkRest.strokeWidth,`Dark mode IconButton stroke-width must stay uniform on hover (${width}px)`)
+      if(width>=1200){
+        assert.notEqual(darkHover.color,darkRest.color,`Dark mode IconButton contrast must increase on hover (${width}px)`)
+      }
+      await inboxList.locator('header').screenshot({path:path.join(output,`inbox-header-hover-dark-${width}.png`)})
+      await page.mouse.move(0,0)
+      await page.evaluate(()=>document.documentElement.classList.remove('dark'))
+    }
+    await termTrigger.click()
+    await page.waitForTimeout(180)
+    const termActive=await termTrigger.evaluate(el=>{const s=getComputedStyle(el);const svg=el.querySelector('svg');return{bg:s.backgroundColor,color:s.color,strokeWidth:svg?getComputedStyle(svg).strokeWidth:''}})
+    assert.equal(termActive.bg,'rgba(0, 0, 0, 0)',`Active terminal IconButton must stay free of gray background (${width}px)`)
+    assert.equal(termActive.strokeWidth,termRest.strokeWidth,`Active terminal IconButton stroke-width must stay uniform (${width}px)`)
+    assert.notEqual(termActive.color,termRest.color,`Active terminal IconButton contrast must increase (${width}px)`)
+    const termMenu=inboxList.locator('[data-inbox-terminal-menu]')
+    await termMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
+    const menuBox=await termMenu.boundingBox()
+    assert.ok(menuBox&&menuBox.x>=0&&menuBox.x+menuBox.width<=width,`Terminal popover must fit inside ${width}px viewport (got x=${menuBox?.x}, w=${menuBox?.width})`)
+    assert.equal(await termMenu.locator('[role="menuitem"]').count(),3,`Popover must list all 3 active terminals (${width}px)`)
+    const workMenuItem=termMenu.locator('[data-inbox-terminal-item="work"]')
+    assert.ok((await workMenuItem.innerText()).includes('Website pelanggan · Website'),`Work item must show room & project context (${width}px)`)
+    const dedicatedMenuItem=termMenu.locator('[data-inbox-terminal-item="term-website"]')
+    assert.ok((await dedicatedMenuItem.innerText()).includes('Website Utama'),`Dedicated item must show project title (${width}px)`)
+    const backendMenuItem=termMenu.locator('[data-inbox-terminal-item="term-backend"]')
+    assert.ok((await backendMenuItem.innerText()).includes('Backend API'),`Backend item must show project context (${width}px)`)
+    await page.screenshot({path:path.join(output,`inbox-terminal-many-${width}.png`)})
+
+    await dedicatedMenuItem.click()
+    await termMenu.waitFor({state:'detached',timeout:setupTimeoutMs})
+    await openedTerminalPanel.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Website Utama'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+    await openedTerminalPanel.locator('.xterm').waitFor({state:'visible',timeout:setupTimeoutMs})
+    await page.screenshot({path:path.join(output,`inbox-terminal-many-opened-${width}.png`)})
+
+    if(width<1200){
+      await openedTerminalPanel.locator('[data-work-back]').first().click()
+      await openedTerminalPanel.waitFor({state:'detached',timeout:setupTimeoutMs})
+    }
+    await termTrigger.click()
+    await termMenu.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await termMenu.locator('[data-inbox-terminal-item="term-backend"]').click()
+    await termMenu.waitFor({state:'detached',timeout:setupTimeoutMs})
+    await openedTerminalPanel.locator('[data-work-title]',{hasText:'Perbaiki API checkout & sinkronisasi stok'}).waitFor({state:'visible',timeout:setupTimeoutMs})
+    await openedTerminalPanel.locator('[data-work-back]').first().click()
+    await openedTerminalPanel.waitFor({state:'detached',timeout:setupTimeoutMs})
+    activeTerminalSessionsFixture=[]
+
+    // Verify simplified Inbox search bar: header Search toggles open/close with active state,
+    // no separate outer Close (X) button next to filter, and in-input Clear button appears only when typing.
+    assert.equal(await searchToggleBtn.getAttribute('aria-expanded'),'false',`Inbox search toggle must start collapsed (${width}px)`)
+    assert.equal(await searchToggleBtn.getAttribute('aria-pressed'),'false',`Inbox search toggle must start unpressed (${width}px)`)
+    const searchRestColor=await searchToggleBtn.evaluate(el=>getComputedStyle(el).color)
+    const searchRestBg=await searchToggleBtn.evaluate(el=>getComputedStyle(el).backgroundColor)
+    await searchToggleBtn.click()
+    const searchToolbar=inboxList.locator('#inbox-search-toolbar')
+    await searchToolbar.waitFor({state:'visible',timeout:setupTimeoutMs})
+    assert.equal(await searchToggleBtn.getAttribute('aria-expanded'),'true',`Inbox search toggle must mark aria-expanded=true when open (${width}px)`)
+    assert.equal(await searchToggleBtn.getAttribute('aria-pressed'),'true',`Inbox search toggle must mark aria-pressed=true when open (${width}px)`)
+    const searchOpenColor=await searchToggleBtn.evaluate(el=>getComputedStyle(el).color)
+    const searchOpenBg=await searchToggleBtn.evaluate(el=>getComputedStyle(el).backgroundColor)
+    assert.notEqual(searchOpenColor,searchRestColor,`Header Search button must show distinct active color when open (${width}px)`)
+    assert.notEqual(searchOpenBg,searchRestBg,`Header Search button must show distinct active background when open (${width}px)`)
+    assert.equal(await searchToolbar.locator('summary[aria-label="Filter by project"], summary[aria-label="Filter berdasarkan project"]').count(),1,`Search toolbar must render project filter trigger (${width}px)`)
+    assert.equal(await searchToolbar.locator('button[aria-label="Close"], button[aria-label="Tutup"]').count(),0,`Search toolbar must not render a redundant outer Close button (${width}px)`)
+    assert.equal(await searchToolbar.locator('button[aria-label="Clear search"], button[aria-label="Hapus pencarian"]').count(),0,`In-input Clear button must be hidden when query is empty (${width}px)`)
+    await page.screenshot({path:path.join(output,`inbox-search-open-empty-${width}.png`)})
+
+    const searchInput=searchToolbar.locator('input[type="search"]').first()
+    await searchInput.fill('Website')
+    const clearSearchBtn=searchToolbar.locator('button[aria-label="Clear search"], button[aria-label="Hapus pencarian"]').first()
+    await clearSearchBtn.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await page.screenshot({path:path.join(output,`inbox-search-open-typed-${width}.png`)})
+    await clearSearchBtn.click()
+    assert.equal(await searchInput.inputValue(),'',`Clicking in-input Clear button must clear the search query (${width}px)`)
+    assert.equal(await searchToolbar.locator('button[aria-label="Clear search"], button[aria-label="Hapus pencarian"]').count(),0,`In-input Clear button must hide again once query is empty (${width}px)`)
+    assert.equal(await searchToolbar.isVisible(),true,`Clearing query must keep search toolbar open (${width}px)`)
+
+    // Tapping header Search button closes the toolbar; Escape also closes it
+    await searchToggleBtn.click()
+    await searchToolbar.waitFor({state:'detached',timeout:setupTimeoutMs})
+    assert.equal(await searchToggleBtn.getAttribute('aria-expanded'),'false',`Tapping header Search button again must close toolbar (${width}px)`)
+    await searchToggleBtn.click()
+    await searchToolbar.waitFor({state:'visible',timeout:setupTimeoutMs})
+    await searchInput.press('Escape')
+    await searchToolbar.waitFor({state:'detached',timeout:setupTimeoutMs})
+  }
+  }
+  // Media menu (/media): searchable cross-room file inventory. Fixture
+  // observations only — real components/API shape, isolated data.
+  if(wantsArea('media')){
+   await page.goto(new URL('/media',origin).href,{waitUntil:'domcontentloaded'})
+   const mediaView=page.locator('[data-testid="media-view"]')
+   await mediaView.waitFor({state:'visible',timeout:setupTimeoutMs})
+   const rows=page.locator('[data-testid="media-row"]')
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length>=5,null,{timeout:setupTimeoutMs})
+   assert.equal(await rows.count(),50,'media list first page holds 50 of 65 fixture files')
+   const rowText=await page.locator('[data-testid="media-list"]').innerText()
+   assert(rowText.includes('CV Mohammad Masbuchin.pdf'),'media list shows the CV pdf')
+   assert(rowText.includes('arsip-lama.pdf'),'media list shows the orphan file without room context')
+   assert(rowText.includes('Visitor #3f8a91'),'media list shows customer room context')
+   if(width===1920&&shouldCapture(`${output}/media-list-1920.png`))await page.screenshot({path:path.join(output,'media-list-1920.png')})
+   if(width===390&&shouldCapture(`${output}/media-list-390.png`))await page.screenshot({path:path.join(output,'media-list-390.png')})
+   // Search narrows the list via the real backend-shaped query.
+   const mediaSearch=page.getByPlaceholder(/Search files|Cari file/)
+   await mediaSearch.fill('cv')
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length===1,null,{timeout:setupTimeoutMs})
+   assert((await rows.first().innerText()).includes('CV Mohammad Masbuchin.pdf'),'search narrows to the CV file')
+   if(width===1920&&shouldCapture(`${output}/media-search-1920.png`))await page.screenshot({path:path.join(output,'media-search-1920.png')})
+   if(width===390&&shouldCapture(`${output}/media-search-390.png`))await page.screenshot({path:path.join(output,'media-search-390.png')})
+   await mediaSearch.fill('')
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length>=50,null,{timeout:setupTimeoutMs})
+   // Row touch target opens the detail drawer with preview, download and
+   // the copy-public-link affordance (public_url present in fixture).
+   await rows.filter({hasText:'CV Mohammad Masbuchin'}).first().click()
+   const drawer=page.locator('[data-testid="media-detail-drawer"]')
+   await drawer.waitFor({state:'visible',timeout:setupTimeoutMs})
+   const drawerText=await drawer.innerText()
+   assert(drawerText.includes('CV Mohammad Masbuchin.pdf'),'drawer shows the file name')
+   assert(drawerText.includes('Download')||drawerText.includes('Unduh'),'drawer offers authenticated download')
+   assert(drawerText.includes('Copy public link')||drawerText.includes('Salin link publik'),'drawer offers copy public link when public_url exists')
+   if(width===1920&&shouldCapture(`${output}/media-drawer-1920.png`))await page.screenshot({path:path.join(output,'media-drawer-1920.png')})
+   if(width===390&&shouldCapture(`${output}/media-drawer-390.png`))await page.screenshot({path:path.join(output,'media-drawer-390.png')})
+   await page.keyboard.press('Escape')
+   // No public link configured: drawer shows the calm unavailable text and
+   // no copy button (public_url absent in this fixture row).
+   await rows.filter({hasText:'arsip-lama.pdf'}).first().click()
+   await drawer.waitFor({state:'visible',timeout:setupTimeoutMs})
+   const noPublicText=await drawer.innerText()
+   assert(noPublicText.includes('Link publik tidak tersedia untuk file ini')||noPublicText.includes('Public link unavailable for this file'),'drawer shows calm no-public-link text when public_url is absent')
+   assert(!noPublicText.includes('Salin link publik')&&!noPublicText.includes('Copy public link'),'no copy-public-link button without public_url')
+   if(width===1920&&shouldCapture(`${output}/media-drawer-nopublic-1920.png`))await page.screenshot({path:path.join(output,'media-drawer-nopublic-1920.png')})
+   if(width===390&&shouldCapture(`${output}/media-drawer-nopublic-390.png`))await page.screenshot({path:path.join(output,'media-drawer-nopublic-390.png')})
+   await page.keyboard.press('Escape')
+   // Load more reaches the remaining 15 fixture files (65 total).
+   await page.getByRole('button',{name:/Load more|Muat lainnya|Muat lagi/}).click()
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length===65,null,{timeout:setupTimeoutMs})
+   // Deep-link /media?file=<id> reopens the same file's drawer.
+   await page.goto(new URL('/media?file=media-pdf-1',origin).href,{waitUntil:'domcontentloaded'})
+   await page.locator('[data-testid="media-detail-drawer"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert((await page.locator('[data-testid="media-detail-drawer"]').innerText()).includes('CV Mohammad Masbuchin.pdf'),'deep-link opens the file drawer')
+   await page.keyboard.press('Escape')
+   // Deep-link beyond the first 50: filler files sit on page two, and the
+   // drawer must still resolve the id.
+   await page.goto(new URL('/media?file=media-filler-59',origin).href,{waitUntil:'domcontentloaded'})
+   await page.locator('[data-testid="media-detail-drawer"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert((await page.locator('[data-testid="media-detail-drawer"]').innerText()).includes('arsip-filler-59.pdf'),'deep-link resolves a file beyond the first 50')
+   // ?q= seeds the search box and narrows the list on arrival.
+   await page.goto(new URL('/media?q=cv',origin).href,{waitUntil:'domcontentloaded'})
+   await page.waitForFunction(()=>document.querySelectorAll('[data-testid="media-row"]').length===1,null,{timeout:setupTimeoutMs})
+   assert.equal(await page.getByPlaceholder(/Search files|Cari file/).inputValue(),'cv','?q= seeds the media search box')
+   if(width===390){
+    // Mobile placement contract: Media lives in the menu drawer, the
+    // 5-pillar bottom nav is unchanged.
+    const pillars=await page.locator('.bottom-navigation > button[data-testid^="bottom-nav-"]').count()
+    assert.equal(pillars,5,'mobile bottom nav keeps its 5 pillars on /media')
+    assert.equal(await page.locator('[data-testid="bottom-nav-media"]').count(),0,'no media pillar in bottom nav')
+   }
+  }
+  // Audit pemeliharaan (task_836b4fd3afb7): densest 11px screens. Each
+  // capture asserts the real control is visible first; a landing/login or
+  // empty shell never counts as coverage.
+  if(!selectedAreaSet){
+   await page.goto(new URL('/contacts?view=broadcast',origin).href,{waitUntil:'domcontentloaded'})
+   await page.getByRole('tab',{name:/Tulis Broadcast|Write Broadcast/}).waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.ok((await page.locator('body').innerText()).includes('Broadcast'),'broadcast panel must render its heading')
+   await page.screenshot({path:path.join(output,`audit-broadcast-${width}.png`)})
+   await page.goto(new URL('/projects/project/deployments',origin).href,{waitUntil:'domcontentloaded'})
+   await page.getByText('0a6eef84',{exact:false}).first().waitFor({state:'visible',timeout:setupTimeoutMs})
+   assert.ok((await page.locator('body').innerText()).includes('Deployment'),'deployments view must render its tab')
+   await page.screenshot({path:path.join(output,`audit-deployments-${width}.png`)})
+   await page.goto(new URL('/audit-peek',origin).href,{waitUntil:'domcontentloaded'})
+   await page.locator('[aria-label="Task detail"]').waitFor({state:'visible',timeout:setupTimeoutMs})
+   await page.screenshot({path:path.join(output,`audit-task-peek-${width}.png`)})
+  }
+  checks.push({
+   width,
+   ...(box ? {
+    composer_task_disclosure:true,composer_task_autoscroll:true,last_task_visible:true,no_chat_task_card:true,
+    full_terminal_height:terminalBox?.height,panel_width:box.width,
+    composer_alignment:true,multiline_autoexpand:true,
+    inbox_composer_app_theme:inboxSurfaces,
+   } : {}),
+   ...(wantsArea('session') ? { session_loading_running_completed:true,back_preserves_draft_and_scroll:true,terminal_composer_dark_island:terminalSurfaces } : {}),
+   ...(wantsArea('studio') ? { studio_autoexpand:true } : {}),
+   ...(wantsArea('settings') ? { settings_verified:true } : {}),
+   ...(wantsArea('account') ? { account_verified:true } : {}),
+   ...(wantsArea('media') ? { media_verified:true } : {}),
+   ...(menuMetrics ? { typing_dots_circular:true,message_context_menu_ui:menuMetrics,message_edit_and_delete:true,secret_input_card:true,canned_responses_cross_device_sync:true } : {}),
+   ...(wantsArea('inbox','session') ? { task_session_actor_badge:true,publication_held_status_aligned:true } : {}),
+   ...(!selectedAreaSet ? { audit_dense_screens:true } : {}),
+  })
   await context.close()
   await browser.close()
   browser=null

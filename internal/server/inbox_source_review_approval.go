@@ -49,7 +49,7 @@ func (s *Server) saveNativeSourceReview(ctx context.Context, d *task.TaskDetailR
 		return task.ErrInvalidTaskInput
 	}
 	saved, ok := reviewAssessment(d, requestID)
-	if !ok || saved != assessment {
+	if !ok || !saved.Equal(assessment) {
 		return fmt.Errorf("%w: source review assessment is not current", task.ErrInvalidTaskInput)
 	}
 	source, proof := s.verifiedSupplementalSource(ctx, d)

@@ -31,6 +31,23 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 			cause, eventType, eventPrefix, policy = "php_preparation", task.ActivityVerificationPreparationRecovery, "preparation-recovery:", runtime.Policy
 		} else if d.LatestAttempt != nil && d.LatestAttempt.Status == task.AttemptStatusInterrupted {
 			cause, eventType, eventPrefix = "interrupted", task.ActivityVerificationInterruptionRecovery, "interruption-recovery:"
+		} else if task.TransportStoppedVerification(d.LatestAttempt) {
+			cause, eventType, eventPrefix = "provider_transport", task.ActivityVerificationTransportRecovery, "transport-recovery:"
+		} else if task.ReadOnlyScopeStoppedVerification(d.LatestAttempt) {
+			// The read-only workspace audit is platform code in the runner: either
+			// it could not prepare its private snapshot or it could not prove the
+			// snapshot stayed unchanged. The agent's answer may already be complete,
+			// so this is never a business revision. Both failures belong to the one
+			// read-only-scope contract named by task.ScopeAuditPolicy.
+			cause, eventType, eventPrefix = "scope_audit", task.ActivityVerificationScopeRecovery, "scope-recovery:"
+		} else if task.SnapshotStoppedVerification(d.LatestAttempt) {
+			// The verifier died while preparing its isolated snapshot
+			// because the exact source commit was absent from the task
+			// workspace. No model work happened, so this is the same
+			// one-shot typed recovery as the other preparation faults.
+			cause, eventType, eventPrefix = "snapshot_unavailable", task.ActivityVerificationSnapshotRecovery, "snapshot-recovery:"
+		} else if task.InspectionReportingFailure(d.LatestAttempt, d.Activities) {
+			cause, eventType, eventPrefix = "reporting_timeout", task.ActivityVerificationReportingRecovery, "reporting-recovery:"
 		} else {
 			return false
 		}
@@ -94,35 +111,59 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 	}
 	// Readiness is observed by native code holding a real task-class slot.
 	// The runner still leases capacity again when executing this saved intent.
-	_, brain, release, err := agent.LeaseHealthyBrainForTask(origin.OwnerID, nil, s.taskRequiresVision(ctx, origin.OwnerID, d, "", previous.Revision))
-	if err != nil {
-		return false
-	}
-	release()
-	checked := time.Now().UTC().Truncate(time.Microsecond)
-	receipt, _ := json.Marshal(task.VerificationCapacity{OwnerID: origin.OwnerID, AccountID: brain.ID, CheckedAt: checked, PreparationPolicy: policy})
-	event := &task.TaskActivity{ID: eventPrefix + d.LatestAttempt.ID, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: eventType, Author: "coordinator", NewStatus: "ready", Message: string(receipt), CreatedAt: checked}
 	proof := *prior
 	proof.RecoveryAttemptID = d.LatestAttempt.ID
 	proof.RecoveryCause = cause
-	_ = s.taskSvc.Store().CreateActivity(ctx, event)
-	// Confirm durable evidence even after an uncertain write or duplicate ID.
-	events, readErr := s.taskSvc.Store().ListActivities(ctx, d.ID)
-	if readErr != nil {
-		return false
-	}
-	validationErr := task.ValidateVerificationCapacityRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
-	switch cause {
-	case "php_preparation":
-		validationErr = task.ValidateVerificationPreparationRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
-	case "interrupted":
-		validationErr = task.ValidateVerificationInterruptionRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
-	}
-	if validationErr != nil {
-		return false
+	if cause == "scope_audit" {
+		// The scope authorization already recorded and validated its own durable
+		// receipt; it needs no account slot because the audit fault is local to
+		// the runner build, not provider capacity.
+		authorized := s.verificationScopeRecoveryProof(ctx, origin, d, prior)
+		if authorized == nil {
+			return false
+		}
+		proof = *authorized
+	} else {
+		_, brain, release, err := agent.LeaseHealthyBrainForTask(origin.OwnerID, nil, s.taskRequiresVision(ctx, origin.OwnerID, d, "", previous.Revision))
+		if err != nil {
+			return false
+		}
+		release()
+		checked := time.Now().UTC().Truncate(time.Microsecond)
+		receipt, _ := json.Marshal(task.VerificationCapacity{OwnerID: origin.OwnerID, AccountID: brain.ID, CheckedAt: checked, PreparationPolicy: policy})
+		event := &task.TaskActivity{ID: eventPrefix + d.LatestAttempt.ID, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: eventType, Author: "coordinator", NewStatus: "ready", Message: string(receipt), CreatedAt: checked}
+		_ = s.taskSvc.Store().CreateActivity(ctx, event)
+		// Confirm durable evidence even after an uncertain write or duplicate ID.
+		events, readErr := s.taskSvc.Store().ListActivities(ctx, d.ID)
+		if readErr != nil {
+			return false
+		}
+		validationErr := task.ValidateVerificationCapacityRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
+		switch cause {
+		case "php_preparation":
+			validationErr = task.ValidateVerificationPreparationRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
+		case "interrupted":
+			validationErr = task.ValidateVerificationInterruptionRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
+		case "provider_transport":
+			validationErr = task.ValidateVerificationTransportRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
+		case "reporting_timeout":
+			validationErr = task.ValidateVerificationReportingRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
+		case "snapshot_unavailable":
+			validationErr = task.ValidateVerificationSnapshotRecovery(ctx, s.taskSvc.Store(), &d.Task, &proof, events)
+		}
+		if validationErr != nil {
+			return false
+		}
 	}
 	raw, _ := json.Marshal(proof)
-	start := strings.Index(previous.Revision, task.VerificationIntentMarker) + len(task.VerificationIntentMarker)
+	// The intent JSON must head the previous revision (optionally after the
+	// read-only scope banner); a marker quoted in prose is not a verifier
+	// launch to rebuild.
+	at := task.AnchoredIntentOffset(previous.Revision, task.VerificationIntentMarker)
+	if at < 0 {
+		return false
+	}
+	start := at + len(task.VerificationIntentMarker)
 	end := strings.IndexByte(previous.Revision[start:], '\n')
 	if end < 0 {
 		end = len(previous.Revision) - start
@@ -133,6 +174,14 @@ func (s *Server) recoverSourceVerifier(ctx context.Context, d *task.TaskDetailRe
 		reason = "Preparation recovery: the previous verifier exhausted its cold Composer setup deadline before model execution. The runner now retains owner-scoped locked archives, isolates vendor/auth and reserves verification time. The failed attempt remains historical."
 	case "interrupted":
 		reason = "Interruption recovery: the previous verifier was interrupted during a server restart or lease expiration; its effects remain uncertain and its interrupted attempt remains historical."
+	case "provider_transport":
+		reason = "Transport recovery: the previous verifier hit a transient provider transport failure; its effects remain uncertain and its failure remains historical."
+	case "reporting_timeout":
+		reason = "Reporting recovery: the previous verifier observed repository scope without changes and timed out before emitting its structured inspection report; its incomplete attempt remains historical."
+	case "scope_audit":
+		reason = "Scope-audit recovery: the previous verifier's read-only workspace audit failed in the runner, not in the reviewed work; it may have produced a complete report that the platform could not prove was unchanged. The audit capability now offered differs from the one that failed. Inspect the retained report and previous output before repeating checks; the failed attempt remains historical."
+	case "snapshot_unavailable":
+		reason = "Snapshot recovery: the previous verifier stopped before any model execution because its exact source commit was unavailable in the snapshot source repository. No verifier work happened; the failed attempt remains historical. Verify only the original exact source and missing evidence."
 	}
 	revision := previous.Revision[:start] + string(raw) + previous.Revision[start+end:] + "\n" + reason + " Inspect retained files and previous output before repeating checks. Verify only the original exact source and missing evidence. Do not change implementation, publish, perform external writes, waive original criteria or assume the failed provider performed no actions. For required visual evidence use actual application screenshots, never HTML audit mockups."
 	s.startAuthorizedLaunch(ctx, origin, d, requestID, prior.SourceRequestID, revision)

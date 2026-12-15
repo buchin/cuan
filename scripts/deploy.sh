@@ -127,6 +127,7 @@ echo '::cuan-release-stage::checks'
 echo "==> Checking release activation safety..."
 python3 scripts/test-activate-release.py
 python3 scripts/test-release-ancestry.py
+python3 scripts/test-release-target.py
 python3 scripts/test-authorized-release.py
 python3 scripts/test-cuan-disk-guard.py
 if [[ "$(uname -s)" != "Darwin" ]]; then
@@ -213,13 +214,33 @@ fi
 
 release_sha="$local_sha"
 
+# A release runs on this host when the target address belongs to it. The target
+# is often a loopback/proxy address (CUAN_VPS_IP=127.0.0.1), which `hostname -I`
+# never reports: it lists routable interface addresses only. Comparing against it
+# classified this host as remote, so the payload was pushed over sshpass to
+# itself with a password that is not the SSH credential — every release died with
+# sshpass exit 5 ("Permission denied") after a fully successful local build.
+# Match the configured address against every local address family instead.
+host_addresses_local() {
+  local target="$1" addr
+  [[ -n "$target" ]] || return 1
+  for addr in $(hostname -I 2>/dev/null || true) $(hostname -i 2>/dev/null || true); do
+    [[ "$addr" == "$target" ]] && return 0
+  done
+  if command -v ip >/dev/null 2>&1; then
+    # Loopback (127.0.0.1) and any address already assigned to an interface.
+    ip -o -4 addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -Fxq -- "$target" && return 0
+  fi
+  return 1
+}
+
 is_local=0
 if [[ "$force_local" == 1 ]]; then
   is_local=1
 elif [[ -d "/opt/cuan/releases" ]]; then
   if [[ -z "${DOJO_TERMAPI_VPS_PASSWORD:-}" ]]; then
     is_local=1
-  elif [[ -n "${DOJO_TERMAPI_VPS_PUBLIC_IP:-}" ]] && hostname -I 2>/dev/null | grep -qwF "${DOJO_TERMAPI_VPS_PUBLIC_IP}"; then
+  elif host_addresses_local "${DOJO_TERMAPI_VPS_PUBLIC_IP:-}"; then
     is_local=1
   fi
 fi
@@ -329,7 +350,13 @@ if [[ "$is_local" == 1 ]]; then
     python3 scripts/prune-provider-go-cache.py --accounts "$HOME/.local/share/cuan/accounts" --apply
   fi
   if [[ -L /opt/cuan/current && -L /opt/cuan/previous ]]; then
-    sudo -n python3 scripts/prune-release-artifacts.py --staging "$HOME/.local/share/cuan-releases" --apply
+    # --base already covers staged upload copies under it, so passing --staging
+    # duplicated that scope. The two paths can also resolve to the same
+    # directory (the native release HOME is the service HOME), which the tool
+    # rejects as overlapping — and that rejection aborted the whole release.
+    # Pruning is housekeeping: never let it fail a deploy.
+    sudo -n python3 scripts/prune-release-artifacts.py --apply ||
+      echo "WARNING: release artifact pruning was skipped; deployment continues." >&2
   fi
   echo "==> Deploying release payload locally to /opt/cuan/releases/$release_sha..."
   sudo -n mkdir -p "/opt/cuan/releases/$release_sha"
@@ -400,36 +427,35 @@ if [[ -z "$verified_sha" ]]; then
   exit 1
 fi
 
-echo "==> Auto-undrain deploy hook: Ensuring /tmp/cuan-drain cleanup & checking runner service..."
-has_active_workers() {
-  local target_host="${1:-}"
-  local py_check="import json, os, glob, sys; sys.exit(0 if any(os.kill(json.loads(open(w).read()).get('pid', 0), 0) is None for w in glob.glob('/tmp/cuan-workers/att_*.json') if os.path.isfile(w)) else 1)"
-  if [[ -n "$target_host" ]]; then
-    sshpass -e ssh "$target_host" "python3 -c \"$py_check\"" 2>/dev/null
-  else
-    python3 -c "$py_check" 2>/dev/null
-  fi
-}
+echo "==> Auto-undrain deploy hook: Ensuring /tmp/cuan-drain cleanup & restarting runner service..."
+
+# Worker executions detach from the supervisor with `systemd-run --scope` or
+# `setsid` (internal/runner/detached.go), so restarting cuan-runner never
+# interrupts an in-flight attempt: the new supervisor adopts the detached
+# workers by PID and renews their leases. See
+# docs/operations/deployment-integrity.md §7 "Zero-Kill Deployment".
+#
+# This hook used to skip the restart whenever a worker record was alive, with no
+# follow-up run. The supervisor therefore kept executing the previous release
+# indefinitely: on 2026-12-03 the server had already moved to e696e9de while
+# runner-01 stayed busy on old code, so a fix for the task terminal could never
+# take effect. Drain the queue, then always restart.
 
 if [[ "$is_local" == 0 ]]; then
   export SSHPASS="${DOJO_TERMAPI_VPS_PASSWORD:-}"
   sshpass -e ssh "$release_host" "sudo -n rm -f /tmp/cuan-drain 2>/dev/null || true"
-  if has_active_workers "$release_host"; then
-    echo "==> Notice: Active detached worker detected in /tmp/cuan-workers; deferring cuan-runner restart to avoid interrupting in-flight tasks."
-    echo "✓ Auto-undrain completed (runner restart deferred while task is active)."
+  if sshpass -e ssh "$release_host" "sudo -n systemctl restart cuan-runner.service 2>/dev/null"; then
+    echo "✓ Auto-undrain & cuan-runner restart completed (detached workers continue uninterrupted)."
   else
-    sshpass -e ssh "$release_host" "sudo -n systemctl restart cuan-runner.service 2>/dev/null || true"
-    echo "✓ Auto-undrain & cuan-runner restart completed."
+    echo "WARNING: cuan-runner restart failed on $release_host; the supervisor may still run the previous release." >&2
   fi
   unset SSHPASS
 else
   sudo -n rm -f /tmp/cuan-drain 2>/dev/null || true
-  if has_active_workers ""; then
-    echo "==> Notice: Active detached worker detected in /tmp/cuan-workers; deferring cuan-runner restart to avoid interrupting in-flight tasks."
-    echo "✓ Auto-undrain completed (runner restart deferred while task is active)."
+  if sudo -n systemctl restart cuan-runner.service 2>/dev/null; then
+    echo "✓ Auto-undrain & cuan-runner restart completed (detached workers continue uninterrupted)."
   else
-    sudo -n systemctl restart cuan-runner.service 2>/dev/null || true
-    echo "✓ Auto-undrain & cuan-runner restart completed."
+    echo "WARNING: cuan-runner restart failed; the supervisor may still run the previous release." >&2
   fi
 fi
 

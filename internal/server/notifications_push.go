@@ -272,7 +272,7 @@ func buildPushPayload(item ownerNotification) map[string]string {
 		parts := strings.Split(tag, ":")
 		if len(parts) >= 2 && parts[1] != "" {
 			if strings.HasPrefix(tag, "task:") {
-				href = "/tasks/" + url.PathEscape(parts[1])
+				href = "/projects"
 			} else {
 				href = "/inbox/" + url.PathEscape(parts[1])
 			}

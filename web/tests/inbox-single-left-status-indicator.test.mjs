@@ -9,10 +9,12 @@ const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 
 const subPanelPath = path.resolve(__dirname, '../src/features/inbox/InboxSubPanel.tsx')
+const conversationStatusPath = path.resolve(__dirname, '../src/features/inbox/conversation-status.ts')
 const cssPath = path.resolve(__dirname, '../src/features/inbox/chat-calm.css')
 const indexCssPath = path.resolve(__dirname, '../src/index.css')
 
 const subPanelSource = fs.readFileSync(subPanelPath, 'utf8')
+const conversationStatusSource = fs.readFileSync(conversationStatusPath, 'utf8')
 const cssSource = fs.readFileSync(cssPath, 'utf8')
 const indexCssSource = fs.readFileSync(indexCssPath, 'utf8')
 
@@ -61,11 +63,14 @@ test('DoD 3: Percakapan dengan task menampilkan pie progress proporsional dan ce
     'Pie progress SVG must render proportional pie sector arc for done tasks fraction'
   )
   assert.ok(
-    subPanelSource.includes('allTasksDone = hasTasks && (progModel ? progModel.complete : doneTasks >= totalTasks)'),
-    'InboxSubPanel detects when all tasks are complete'
+    subPanelSource.includes('resolveConversationStatus(contact)') &&
+      conversationStatusSource.includes('allTasksDone = hasTasks && !hasFollowupActivity && (progModel ? progModel.complete : doneTasks >= totalTasks)') &&
+      subPanelSource.includes('allTasksDone = resolvedStatus.allTasksDone'),
+    'InboxSubPanel detects when all tasks are complete via resolveConversationStatus'
   )
   assert.ok(
-    subPanelSource.includes('isComplete = isResolved || allTasksDone'),
+    conversationStatusSource.includes('isComplete = isResolved || allTasksDone') &&
+      subPanelSource.includes('isComplete = resolvedStatus.isComplete'),
     'When all tasks are done, indicator transitions to complete'
   )
 })

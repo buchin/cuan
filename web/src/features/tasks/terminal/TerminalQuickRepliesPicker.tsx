@@ -62,6 +62,13 @@ export function TerminalQuickRepliesPicker({
     onSelect(content)
     setIsOpen(false)
     setSearch('')
+    // The clicked item unmounts with the popover, so focus would otherwise fall
+    // back to <body> and the composer would look inert right after inserting.
+    // The composer owns the real insert target; ask it to take focus.
+    requestAnimationFrame(() => {
+      const input = document.getElementById('terminal_composer_input') as HTMLTextAreaElement | null
+      input?.focus({ preventScroll: true })
+    })
   }
 
   const openManageDialog = () => {

@@ -86,6 +86,22 @@ const server = await createServer({
             )
             return
           }
+          if (req.url === '/api/v1/agents/connect-cli' && req.method === 'POST') {
+            let body = ''
+            for await (const chunk of req) body += chunk
+            const connection = JSON.parse(body)
+            if (connection.provider !== 'codex' || connection.auth_type !== 'byok' || connection.custom_model) {
+              res.statusCode = 400
+              res.setHeader('Content-Type', 'application/json')
+              res.end(JSON.stringify({ error: 'Expected Codex with automatic model routing.' }))
+              return
+            }
+            const accepted = connection.custom_api_key === 'fixture-accepted'
+            res.statusCode = accepted ? 201 : 502
+            res.setHeader('Content-Type', 'application/json')
+            res.end(JSON.stringify(accepted ? { status: 'success' } : { error: 'Kunci API ditolak.' }))
+            return
+          }
           if (req.url.startsWith('/api/v1/agents/auth-init')) {
             res.setHeader('Content-Type', 'application/json')
             res.end(
@@ -122,6 +138,87 @@ const server = await createServer({
 await server.listen()
 const origin = server.resolvedUrls.local[0]
 let browser
+
+async function verifyCodexSubscription(page, viewport) {
+  let started = 0
+  let cancelled = false
+  let approved = false
+  const expires_at = new Date(Date.now() + 15 * 60 * 1000).toISOString()
+  const link = 'https://auth.openai.com/codex/device'
+  await page.route('**/api/v1/agents/codex/device**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (route.request().method() === 'POST' && path.endsWith('/cancel')) cancelled = true
+    else if (route.request().method() === 'POST') { started++; cancelled = false }
+    const state = cancelled ? 'cancelled' : approved ? 'connected' : 'awaiting_authorization'
+    await route.fulfill({
+      status: started ? 200 : 404,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        id: 'codex-device-' + started,
+        state, expires_at,
+        ...(state === 'awaiting_authorization' ? { user_code: 'ABCD-EFGHI', verification_url: link } : {}),
+      }),
+    })
+  })
+  await page.getByRole('button', { name: 'OpenAI (Codex)', exact: true }).click()
+  const start = page.getByRole('button', { name: 'Masuk dengan ChatGPT', exact: true })
+  await start.waitFor({ state: 'visible' })
+  if (await page.locator('#custom-api-key').isVisible()) throw new Error('Codex must open on subscription login')
+  await page.screenshot({ path: path.join(outputDir, `${viewport}-codex-chatgpt-start.png`) })
+  await start.click()
+  const linkControl = page.getByRole('link', { name: 'Buka login ChatGPT' })
+  await linkControl.waitFor({ state: 'visible' })
+  if (await linkControl.getAttribute('href') !== link || await page.getByTestId('codex-device-code').innerText() !== 'ABCD-EFGHI') {
+    throw new Error('Device authorization must show the provider link and its one-time code')
+  }
+  await page.screenshot({ path: path.join(outputDir, `${viewport}-codex-chatgpt-device.png`) })
+  await page.getByRole('button', { name: 'Batalkan login' }).click()
+  await start.waitFor({ state: 'visible' })
+  if (await page.getByTestId('codex-device-code').isVisible()) throw new Error('Cancelled code is still visible')
+  await start.click()
+  await page.getByTestId('codex-device-code').waitFor({ state: 'visible' })
+  await page.reload()
+  await page.getByRole('button', { name: 'OpenAI (Codex)', exact: true }).click()
+  await page.getByTestId('codex-device-code').waitFor({ state: 'visible' })
+  if (started !== 2) throw new Error('Reload should reuse the in-progress device login')
+  approved = true
+  await page.getByRole('status').filter({ hasText: 'Codex terhubung dengan ChatGPT.' }).waitFor()
+  await page.getByRole('button', { name: 'Selesai', exact: true }).click()
+  await page.goto(origin)
+  await page.locator('[data-testid="add-brain-content"]').waitFor({ state: 'visible' })
+  console.log(`PASS Codex subscription, device challenge, cancellation, reload, and completion at ${viewport}`)
+}
+
+async function verifyCodexConnection(page, viewport) {
+  await page.getByRole('button', { name: 'OpenAI (Codex)', exact: true }).click()
+  await page.getByRole('button', { name: 'Kunci API (BYOK)', exact: true }).click()
+  await page.locator('#custom-api-key').waitFor({ state: 'visible' })
+  const advanced = page.getByRole('button', { name: /Pengaturan Lanjutan/ })
+  if (await page.locator('#custom-model').isVisible()) {
+    throw new Error('Codex exposes manual model configuration by default')
+  }
+  await advanced.click()
+  await page.getByPlaceholder('Otomatis', { exact: true }).waitFor({ state: 'visible' })
+  if (await page.locator('#custom-model').inputValue() !== '') {
+    throw new Error('Codex model is not automatic')
+  }
+  await advanced.click()
+  const save = page.getByRole('button', { name: 'Simpan Otak AI' })
+  await save.scrollIntoViewIfNeeded()
+  if (!await save.isVisible()) throw new Error('Codex save action is not visible')
+  await page.screenshot({ path: path.join(outputDir, `${viewport}-codex-connect.png`) })
+
+  await page.locator('#custom-api-key').fill('fixture-rejected')
+  await save.click()
+  await page.getByRole('alert').filter({ hasText: 'Kunci API ditolak.' }).waitFor()
+  if (await page.getByText('Codex terhubung dan siap digunakan.').count()) {
+    throw new Error('Codex displayed success after its check failed')
+  }
+  await page.locator('#custom-api-key').fill('fixture-accepted')
+  await save.click()
+  await page.getByRole('status').filter({ hasText: 'Codex terhubung dan siap digunakan.' }).waitFor()
+  console.log(`PASS Codex connection, rejected key, and verified retry at ${viewport}`)
+}
 
 try {
   browser = await chromium.launch({
@@ -275,6 +372,8 @@ try {
   })
   console.log('Saved desktop-commandcode-invalid.png')
 
+  await verifyCodexSubscription(pageDesktop, 'desktop')
+  await verifyCodexConnection(pageDesktop, 'desktop')
   await contextDesktop.close()
 
   // 2. Mobile 390px
@@ -326,6 +425,8 @@ try {
   }
   console.log('PASS mobile CommandCode browser step offers the reopenable sign-in link')
 
+  await verifyCodexSubscription(pageMobile, 'mobile')
+  await verifyCodexConnection(pageMobile, 'mobile')
   await contextMobile.close()
 
   // 3. Desktop Dark Mode - Subscription Mode

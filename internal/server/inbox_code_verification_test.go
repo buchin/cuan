@@ -14,11 +14,27 @@ import (
 	"github.com/buchin/cuan/internal/task"
 )
 
+// seedCodeVerificationProject gives the fixture's default project a
+// repository, matching the scenario these tests exercise: a code task with
+// an exact retained commit in a repo-backed project. The repo-less default
+// project deliberately skips independent code review (fc7b9cce, Daily Ship
+// Log), so the bare fixture can never schedule a verifier.
+func seedCodeVerificationProject(t *testing.T, s *Server) {
+	t.Helper()
+	ctx := context.Background()
+	projects := project.NewMemoryStore()
+	if err := projects.CreateProject(ctx, &project.Project{ID: "default", Name: "Default", RepoURL: "https://github.com/owner/repo.git", LocalPath: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+}
+
 func TestCodePassRequiresSeparateVerifier(t *testing.T) {
 	for _, scenario := range []string{"missing source checks", "first successful implementation", "independent criterion pending", "pass with independent criterion pending", "unclassified revision", "native handoff"} {
 		ready := scenario != "missing source checks"
 		t.Run(scenario, func(t *testing.T) {
 			s, d, q := stalledReviewFixture(t, "completed")
+			seedCodeVerificationProject(t, s)
 			ctx := context.Background()
 			store := s.taskSvc.Store()
 			if err := store.CreateTask(ctx, &task.Task{ID: "busy", ProjectID: d.ProjectID, Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryCode}); err != nil {
@@ -102,6 +118,7 @@ func TestCodePassRequiresSeparateVerifier(t *testing.T) {
 
 func TestVerificationLaunchDoesNotWrapWritableOwnerContinuation(t *testing.T) {
 	s, d, q := stalledReviewFixture(t, "completed")
+	seedCodeVerificationProject(t, s)
 	ctx := context.Background()
 	store := s.taskSvc.Store()
 	if err := store.CreateTask(ctx, &task.Task{ID: "busy", ProjectID: d.ProjectID, Status: task.TaskStatusDoing, ExecutionCategory: task.ExecutionCategoryCode}); err != nil {

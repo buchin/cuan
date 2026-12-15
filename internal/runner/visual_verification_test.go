@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"github.com/buchin/cuan/internal/config"
 	cuangit "github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/task"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // These tiny PNGs exercise transport/integrity only, never application UI proof.
@@ -164,6 +166,39 @@ func TestNativeVisualRegisteredProjectRecipe(t *testing.T) {
 	t.Logf("Real-component captures checked: %d; source=%s; output=%s", len(receipt.Captures), commit, artifacts)
 }
 
+// The retained check output must be diagnosable from task logs: bounded to
+// the last lines, each truncated, and absent (not an error) when missing.
+func TestNativeVisualFailureTailIsBounded(t *testing.T) {
+	artifacts := t.TempDir()
+	if tail := nativeVisualFailureTail(artifacts); tail != nil {
+		t.Fatalf("missing check output must yield no tail, got %v", tail)
+	}
+	dir := filepath.Join(artifacts, "native-visual")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for i := 0; i < 50; i++ {
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+	b.WriteString(strings.Repeat("x", 600) + "\n\nlast assertion line\n")
+	if err := os.WriteFile(filepath.Join(dir, "check-output.log"), []byte(b.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tail := nativeVisualFailureTail(artifacts)
+	if len(tail) == 0 || len(tail) > 20 {
+		t.Fatalf("tail must be bounded to 20 lines, got %d", len(tail))
+	}
+	if tail[len(tail)-1] != "last assertion line" {
+		t.Fatalf("tail must end at the final assertion, got %q", tail[len(tail)-1])
+	}
+	for _, line := range tail {
+		if len(line) > 500 {
+			t.Fatalf("tail line exceeds the per-line bound: %d chars", len(line))
+		}
+	}
+}
+
 func TestNativeVisualDeliveryReconcilesSavedReceiptWithoutResending(t *testing.T) {
 	for _, scenario := range []string{"recorded response lost", "unrecorded", "wrong attempt", "different receipt", "forbidden"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -221,5 +256,34 @@ func TestNativeVisualDeliveryReconcilesSavedReceiptWithoutResending(t *testing.T
 				t.Fatal("reconciled denied native upload")
 			}
 		})
+	}
+}
+
+// The visual script must inherit the attempt deadline (45m verification
+// budget), not a flat 4m capture cap: productive cold or host-contended
+// runs exceeding 4m were killed and reported as stopped at the task
+// deadline. Without a caller deadline the shared verifier ceiling applies.
+func TestVisualCaptureContextInheritsAttemptDeadline(t *testing.T) {
+	parentDeadline := time.Now().Add(45 * time.Minute)
+	parent, cancelParent := context.WithDeadline(context.Background(), parentDeadline)
+	defer cancelParent()
+	ctx, cancel := visualCaptureContext(parent)
+	defer cancel()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("visual capture context lost the attempt deadline")
+	}
+	if deadline.Sub(parentDeadline) > time.Second || parentDeadline.Sub(deadline) > time.Second {
+		t.Fatalf("visual capture deadline %v does not inherit attempt deadline %v", deadline, parentDeadline)
+	}
+
+	ctx, cancel = visualCaptureContext(context.Background())
+	defer cancel()
+	deadline, ok = ctx.Deadline()
+	if !ok {
+		t.Fatal("visual capture context without caller deadline has no ceiling")
+	}
+	if until := time.Until(deadline); until > projectVerifierMaxTimeout+time.Second || until < projectVerifierMaxTimeout-time.Minute {
+		t.Fatalf("visual capture ceiling %v, want shared verifier ceiling %v", until, projectVerifierMaxTimeout)
 	}
 }

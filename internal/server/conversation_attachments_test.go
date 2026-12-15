@@ -156,3 +156,41 @@ func TestCustomerAttachmentBaseURL_NoLegacyDomain(t *testing.T) {
 	}
 }
 
+// The attachment block must only claim image inspection when an image is
+// actually attached. An unconditional directive made any task sharing a
+// room with a PDF (e.g. Menu Media inheriting the CV upload) classify as
+// vision-bound at execution and queue behind paywalled vision routes.
+func TestAttachmentContextDirectiveOnlyForImages(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	writeAttachment := func(name, mimeType string, content []byte) string {
+		t.Helper()
+		id := db.GenerateUUID()
+		dir, err := attachmentDirectory("owner", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		meta, _ := json.Marshal(conversationAttachment{ID: id, Name: name, Type: mimeType, Size: int64(len(content))})
+		if err := os.WriteFile(filepath.Join(dir, "metadata.json"), meta, 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "content"+filepath.Ext(name)), content, 0644); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	pdfID := writeAttachment("CV.pdf", "application/pdf", []byte("%PDF-1.4 fixture"))
+	pngID := writeAttachment("screen.png", "image/png", []byte("png-fixture"))
+
+	if got := attachmentContextWithBudget("owner", []string{pdfID}, 0); strings.Contains(got, "Images require visual inspection") {
+		t.Fatalf("pdf-only attachment block claimed image inspection:\n%s", got)
+	}
+	if got := attachmentContextWithBudget("owner", []string{pngID}, 0); !strings.Contains(got, "Images require visual inspection") {
+		t.Fatalf("image attachment block lost the inspection directive:\n%s", got)
+	}
+	if got := attachmentContextWithBudget("owner", []string{pdfID, pngID}, 0); !strings.Contains(got, "Images require visual inspection") {
+		t.Fatalf("mixed attachment block lost the inspection directive:\n%s", got)
+	}
+}

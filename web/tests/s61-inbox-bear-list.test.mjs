@@ -110,11 +110,12 @@ test('3. Requirement 3: Neutral & calm filter tabs (Things 3 / Bear Notes segmen
     'Filter buttons must maintain WCAG min-h-11 touch target and standard padding'
   )
 
-  // Preserves All, Agents, Customers, and Archived filter options
-  assert.ok(subPanelContent.includes("t('All')"), 'Filter must include All tab')
-  assert.ok(subPanelContent.includes("t('Assistant')"), 'Filter must include singular Assistant tab')
-  assert.ok(subPanelContent.includes("t('Customers')"), 'Filter must include Customers tab')
-  assert.ok(subPanelContent.includes('Archive'), 'Filter must include Archive toggle')
+  // Sender filter (All/Assistant/Customers) was intentionally removed; only the
+  // three workflow tabs remain.
+  assert.ok(
+    !subPanelContent.includes("t('Sender filter')"),
+    'Sender filter dropdown must no longer be rendered'
+  )
 })
 
 test('4. Requirement 4: ConversationItem 3-Tier Apple Mail & Bear Inset List Architecture', () => {

@@ -11,14 +11,17 @@ import (
 )
 
 // matchMessageID checks whether two message IDs refer to the same message,
-// tolerating presence or absence of the "msg_" prefix.
+// tolerating presence or absence of the "msg_" prefix. An empty id is not a
+// message: treating two empty values as a match made a synthesized origin look
+// like a real source message and sent recovery paths to a lookup of ""
+// (production: scheduled tasks have no source message).
 func matchMessageID(a, b string) bool {
-	if a == b {
-		return true
-	}
 	cleanA := strings.TrimPrefix(strings.TrimSpace(a), "msg_")
 	cleanB := strings.TrimPrefix(strings.TrimSpace(b), "msg_")
-	return cleanA != "" && cleanA == cleanB
+	if cleanA == "" || cleanB == "" {
+		return false
+	}
+	return cleanA == cleanB
 }
 
 // Durable execution intent is not sufficient when its underlying owner approval

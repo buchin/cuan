@@ -64,6 +64,20 @@ func (s *Server) handleRunnerNativeReleasePreparation(w http.ResponseWriter, r *
 			return
 		}
 		var failure *nativePreparationError
+		if errors.Is(err, git.ErrWorkflowScopeRequired) {
+			// A scope rejection is terminal for this connection: repeating the
+			// identical push only burns attempts. Persist the safe category so the
+			// coordinator can ask the owner to reconnect instead of retrying.
+			const code = "source_workflow_scope"
+			raw, _ := json.Marshal(map[string]string{"code": code, "source_commit": d.CommitSHA})
+			event := &task.TaskActivity{ID: "native-release-workflow-scope:" + attemptID, TaskID: d.ID, AttemptID: &attemptID, ActivityType: "native_release_preparation_failed", Author: "cuan-native-release", Message: string(raw), CreatedAt: time.Now().UTC()}
+			if err := s.taskSvc.Store().CreateActivity(r.Context(), event); err != nil {
+				respondJSONError(w, 503, "Native preparation diagnosis could not be saved")
+				return
+			}
+			respondJSON(w, 409, map[string]string{"error": git.ErrWorkflowScopeRequired.Error(), "code": code})
+			return
+		}
 		if errors.As(err, &failure) {
 			code := "native_preparation_" + failure.stage
 			// Persist only native stage identity, never Git/SSH stderr or project

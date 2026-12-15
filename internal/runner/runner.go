@@ -39,10 +39,26 @@ type activeAttempt struct {
 	lastActivity   atomic.Int64
 }
 
+const (
+	// heartbeatInterval is how often a lease is renewed. The server expires a
+	// lease after RunnerLeaseDuration (120s by default), so this leaves a wide
+	// margin for a slow request.
+	heartbeatInterval = 3 * time.Second
+	// heartbeatTimeout bounds one heartbeat cycle. Without it a stalled request
+	// (blackholed keep-alive connection, paused server) froze the loop forever:
+	// the ticker dropped every tick, the lease expired and the server killed a
+	// worker that was still doing its job.
+	heartbeatTimeout = 20 * time.Second
+	// A heartbeat slower than this is already suspicious and is logged even
+	// when it eventually succeeds.
+	heartbeatSlowAfter = 10 * time.Second
+)
+
 type Runner struct {
 	completionMu         sync.Mutex
 	browserMu            sync.Mutex
 	browserEvidence      *task.VerificationRuntime
+	browserSnapshot      atomic.Pointer[task.VerificationRuntime]
 	browserNextProbe     time.Time
 	browserLastFullProbe time.Time
 	browserProbing       bool
@@ -51,6 +67,13 @@ type Runner struct {
 	gitClient            *git.Client
 	httpClient           *http.Client
 	baseURL              string
+
+	// Heartbeat health. A lease renewal that silently stops is the difference
+	// between a long task finishing and an attempt being killed as interrupted.
+	heartbeatMu       sync.Mutex
+	heartbeatTimeout  time.Duration
+	heartbeatFailures int
+	lastHeartbeatOK   time.Time
 
 	// Multi-Lane Concurrency Mutexes (Pemisahan Mutex Runner)
 	gitDeployMu sync.Mutex   // Code lane: git operations, builds, deploys
@@ -72,9 +95,37 @@ type Runner struct {
 	registry *WorkerRegistry
 	launcher *DetachedLauncher
 
-	// Task Affinity for run-to-completion active task bundles (Implementer -> Verifier)
-	preferredTaskID string
-	preferredUntil  time.Time
+	// Task Affinity for run-to-completion active task bundles (Implementer -> Verifier), isolated per lane
+	preferredByLane map[string]laneAffinity
+}
+
+type laneAffinity struct {
+	taskID string
+	until  time.Time
+}
+
+func (r *Runner) setLaneAffinityLocked(lane, taskID string) {
+	if taskID == "" {
+		return
+	}
+	lane = task.NormalizeExecutionCategory(lane)
+	if r.preferredByLane == nil {
+		r.preferredByLane = make(map[string]laneAffinity)
+	}
+	r.preferredByLane[lane] = laneAffinity{
+		taskID: taskID,
+		until:  time.Now().Add(15 * time.Minute),
+	}
+}
+
+func (r *Runner) preferredTaskForLanesLocked(availableLanes []string) string {
+	now := time.Now()
+	for _, l := range availableLanes {
+		if aff, ok := r.preferredByLane[task.NormalizeExecutionCategory(l)]; ok && aff.taskID != "" && now.Before(aff.until) {
+			return aff.taskID
+		}
+	}
+	return ""
 }
 
 func NewRunner(cfg *config.Config, adapter agent.Adapter, customHTTPClient ...*http.Client) *Runner {
@@ -265,6 +316,10 @@ func (r *Runner) Start(ctx context.Context) error {
 	if err := r.ReconcileStartup(ctx); err != nil {
 		log.Printf("[Runner %s] Startup worker reconciliation note: %v", r.cfg.RunnerID, err)
 	}
+	// The supervisor restart is the natural moment to age out resolved completion
+	// history; it runs before any claim, costs one directory walk, and no pending
+	// record can be touched.
+	r.pruneCompletionHistory(0)
 
 	// Immediate initial heartbeat (reports reconciled workers to renew leases)
 	r.sendHeartbeat(ctx, hostname)
@@ -273,7 +328,7 @@ func (r *Runner) Start(ctx context.Context) error {
 	hbDone := make(chan struct{})
 	go func() {
 		defer close(hbDone)
-		heartbeatTicker := time.NewTicker(3 * time.Second)
+		heartbeatTicker := time.NewTicker(heartbeatInterval)
 		defer heartbeatTicker.Stop()
 		for {
 			select {
@@ -333,6 +388,12 @@ func (r *Runner) Start(ctx context.Context) error {
 }
 
 func (r *Runner) sendHeartbeat(ctx context.Context, hostname string) {
+	started := time.Now()
+	// The heartbeat owns a bounded context so a request that never answers can
+	// only cost one cycle, never the whole lease.
+	hbCtx, cancel := context.WithTimeout(ctx, r.heartbeatDeadline())
+	defer cancel()
+
 	go r.replayCompletions(ctx)
 	metrics := CollectHostMetrics()
 
@@ -376,6 +437,7 @@ func (r *Runner) sendHeartbeat(ctx context.Context, hostname string) {
 	reqPayload := HeartbeatRequest{
 		BrowserRuntime:           r.browserRuntimeEvidence(ctx),
 		DependencyPreparation:    r.phpPreparationEvidence(),
+		ScopeAudit:               r.scopeAuditEvidence(),
 		RunnerID:                 r.cfg.RunnerID,
 		Hostname:                 hostname,
 		CurrentAttemptID:         primaryAttemptID,
@@ -388,14 +450,21 @@ func (r *Runner) sendHeartbeat(ctx context.Context, hostname string) {
 		DiskTotalBytes:           metrics.DiskTotalBytes,
 	}
 
-	resp, err := r.doRequest(ctx, http.MethodPost, "/api/v1/runner/heartbeat", reqPayload)
+	resp, err := r.doRequest(hbCtx, http.MethodPost, "/api/v1/runner/heartbeat", reqPayload)
 	if err != nil {
-		log.Printf("[Runner %s] Heartbeat failed: %v", r.cfg.RunnerID, err)
+		r.recordHeartbeatFailure(started, err)
 		return
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		// A rejected heartbeat (expired token, 5xx) renews nothing. Say so
+		// instead of letting the lease run out silently.
+		r.recordHeartbeatFailure(started, fmt.Errorf("server returned HTTP %d", resp.StatusCode))
+		return
+	}
+	r.recordHeartbeatSuccess(started)
 
-	if resp.StatusCode == http.StatusOK {
+	{
 		var hbResp HeartbeatResponse
 		if err := json.NewDecoder(resp.Body).Decode(&hbResp); err == nil {
 			if len(hbResp.CanceledAttemptIDs) > 0 {
@@ -431,6 +500,67 @@ func (r *Runner) sendHeartbeat(ctx context.Context, hostname string) {
 				r.mu.Unlock()
 			}
 		}
+	}
+}
+
+// heartbeatDeadline bounds one heartbeat cycle, including its evidence
+// collection, so the lease loop can never be parked indefinitely.
+func (r *Runner) heartbeatDeadline() time.Duration {
+	r.heartbeatMu.Lock()
+	configured := r.heartbeatTimeout
+	r.heartbeatMu.Unlock()
+	if configured > 0 {
+		return configured
+	}
+	return heartbeatTimeout
+}
+
+func (r *Runner) recordHeartbeatFailure(started time.Time, err error) {
+	elapsed := time.Since(started)
+	r.heartbeatMu.Lock()
+	r.heartbeatFailures++
+	failures := r.heartbeatFailures
+	lastOK := r.lastHeartbeatOK
+	r.heartbeatMu.Unlock()
+
+	if lastOK.IsZero() {
+		log.Printf("[Runner %s] Heartbeat failed after %s and has not succeeded yet: %v", r.cfg.RunnerID, elapsed.Round(time.Millisecond), err)
+	} else {
+		log.Printf("[Runner %s] Heartbeat failed after %s; last success %s ago (streak %d): %v",
+			r.cfg.RunnerID, elapsed.Round(time.Millisecond), time.Since(lastOK).Round(time.Second), failures, err)
+	}
+	// A half-open keep-alive connection never reports its own death, so a
+	// repeated failure needs the transport reset rather than another wait.
+	if failures >= 2 {
+		r.closeIdleConnections()
+	}
+}
+
+func (r *Runner) recordHeartbeatSuccess(started time.Time) {
+	took := time.Since(started)
+	r.heartbeatMu.Lock()
+	recovered := r.heartbeatFailures
+	r.heartbeatFailures = 0
+	r.lastHeartbeatOK = time.Now()
+	r.heartbeatMu.Unlock()
+
+	if recovered > 0 {
+		log.Printf("[Runner %s] Heartbeat recovered after %d failed cycle(s); lease renewal resumed (took %s)",
+			r.cfg.RunnerID, recovered, took.Round(time.Millisecond))
+		return
+	}
+	if took >= heartbeatSlowAfter {
+		log.Printf("[Runner %s] Heartbeat cycle took %s; lease renewal is slower than expected", r.cfg.RunnerID, took.Round(time.Millisecond))
+	}
+}
+
+func (r *Runner) closeIdleConnections() {
+	transport := r.httpClient.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	if closer, ok := transport.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
 	}
 }
 
@@ -518,13 +648,10 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	if !hasOps {
 		availableLanes = append(availableLanes, task.ExecutionCategoryOps)
 	}
-	if readCount < 4 {
+	if readCount < task.MaxObservationSlots() {
 		availableLanes = append(availableLanes, task.ExecutionCategoryReadOnly)
 	}
-	prefTaskID := ""
-	if r.preferredTaskID != "" && time.Now().Before(r.preferredUntil) {
-		prefTaskID = r.preferredTaskID
-	}
+	prefTaskID := r.preferredTaskForLanesLocked(availableLanes)
 	r.mu.Unlock()
 
 	if len(availableLanes) == 0 {
@@ -564,18 +691,20 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	if lane == "" {
 		lane = task.ExecutionCategoryCode
 	}
+	// A verification or live inspection observes an isolated snapshot and never
+	// writes the repository, so it must not hold the exclusive git deployment
+	// slot. Execution behaviour keeps using the task's category; only the
+	// concurrency slot changes.
+	slot := lane
+	if task.ObservationSlot(claimResp.Verification != nil, claimResp.LiveInspection != nil) {
+		slot = task.ExecutionCategoryReadOnly
+	}
 
 	log.Printf("[Runner %s] Claimed %s task attempt %s (Task: '%s')", r.cfg.RunnerID, lane, claimResp.Attempt.ID, claimResp.Task.Title)
 
 	r.mu.Lock()
 	if claimResp.Task != nil {
-		if claimResp.Task.ID == r.preferredTaskID {
-			// Kept full affinity on active task bundle, extend window
-			r.preferredUntil = time.Now().Add(15 * time.Minute)
-		} else {
-			r.preferredTaskID = claimResp.Task.ID
-			r.preferredUntil = time.Now().Add(15 * time.Minute)
-		}
+		r.setLaneAffinityLocked(lane, claimResp.Task.ID)
 	}
 	r.mu.Unlock()
 
@@ -583,7 +712,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	// - code: git deployment mutex (build/git isolated)
 	// - ops: operational mutex (non-blocking vs code)
 	// - readonly: reader pool RLock (shared concurrent readers)
-	switch lane {
+	switch slot {
 	case task.ExecutionCategoryCode:
 		r.gitDeployMu.Lock()
 	case task.ExecutionCategoryOps:
@@ -605,7 +734,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 			}
 			r.activeAttempts[claimResp.Attempt.ID] = &activeAttempt{
 				attempt:  claimResp.Attempt,
-				lane:     lane,
+				lane:     slot,
 				detached: true,
 				pid:      rec.PID,
 			}
@@ -613,7 +742,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 			r.mu.Unlock()
 
 			// Monitor detached worker in background until completion
-			go r.monitorDetachedWorker(claimResp.Attempt.ID, rec.PID, lane)
+			go r.monitorDetachedWorker(claimResp.Attempt.ID, rec.PID, slot, rec.StartedAt)
 			return
 		}
 	}
@@ -626,7 +755,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	}
 	act := &activeAttempt{
 		attempt:   claimResp.Attempt,
-		lane:      lane,
+		lane:      slot,
 		cancel:    cancelFunc,
 		steerChan: steerChan,
 	}
@@ -637,9 +766,9 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	r.mu.Unlock()
 
 	// Execute attempt in background goroutine so heartbeat ticker and other lanes continue running concurrently
-	go func(claim ClaimTaskResponse, claimedLane string) {
+	go func(claim ClaimTaskResponse, claimedLane, claimedSlot string) {
 		defer func() {
-			switch claimedLane {
+			switch claimedSlot {
 			case task.ExecutionCategoryCode:
 				r.gitDeployMu.Unlock()
 			case task.ExecutionCategoryOps:
@@ -650,8 +779,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 
 			r.mu.Lock()
 			if claim.Task != nil {
-				r.preferredTaskID = claim.Task.ID
-				r.preferredUntil = time.Now().Add(15 * time.Minute)
+				r.setLaneAffinityLocked(claimedLane, claim.Task.ID)
 			}
 			delete(r.activeAttempts, claim.Attempt.ID)
 			if r.currentAttempt != nil && r.currentAttempt.ID == claim.Attempt.ID {
@@ -673,7 +801,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 		}()
 
 		r.runAttempt(execCtx, claim)
-	}(claimResp, lane)
+	}(claimResp, lane, slot)
 }
 
 // CancelCurrentExecution terminates all actively running attempts on this runner.
@@ -691,8 +819,17 @@ func (r *Runner) cancelCurrentExecution() {
 		if act.cancel != nil {
 			act.cancel()
 		}
-		if act.pid > 0 {
-			terminal.TerminateProcessGroup(act.pid)
+		pid, unit := act.pid, ""
+		if r.registry != nil && act.attempt != nil {
+			if rec, err := r.registry.Get(act.attempt.ID); err == nil && rec != nil {
+				unit = rec.ScopeUnit
+				if pid <= 0 {
+					pid = rec.PID
+				}
+			}
+		}
+		if pid > 0 || unit != "" {
+			terminal.TerminateWorkerScopeOrGroup(unit, pid)
 		}
 	}
 }
@@ -705,17 +842,28 @@ func (r *Runner) CancelSpecificAttempt(attemptID string) {
 func (r *Runner) cancelSpecificAttempt(attemptID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	unit := ""
 	if act, ok := r.activeAttempts[attemptID]; ok {
 		if act.cancel != nil {
 			act.cancel()
 		}
-		if act.pid > 0 {
-			terminal.TerminateProcessGroup(act.pid)
+		pid := act.pid
+		if r.registry != nil {
+			if rec, err := r.registry.Get(attemptID); err == nil && rec != nil {
+				unit = rec.ScopeUnit
+				if pid <= 0 {
+					pid = rec.PID
+				}
+			}
 		}
+		if pid > 0 || unit != "" {
+			terminal.TerminateWorkerScopeOrGroup(unit, pid)
+		}
+		return
 	}
 	if r.registry != nil {
-		if rec, err := r.registry.Get(attemptID); err == nil && rec != nil && rec.PID > 0 {
-			terminal.TerminateProcessGroup(rec.PID)
+		if rec, err := r.registry.Get(attemptID); err == nil && rec != nil && (rec.PID > 0 || rec.ScopeUnit != "") {
+			terminal.TerminateWorkerScopeOrGroup(rec.ScopeUnit, rec.PID)
 		}
 	}
 }

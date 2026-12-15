@@ -29,6 +29,14 @@ var (
 	authSessions   = make(map[string]*AntigravityAuthSession)
 )
 
+// AntigravityAuthSessionLifetime bounds one headless sign-in. It was 5
+// minutes, which real owners routinely exceed: choosing the Google account,
+// consent, possible 2FA, and copying the code back all happen at human pace
+// (and a page refresh mid-flow used to orphan the session entirely). Google
+// authorization codes themselves expire in about 10 minutes, so the session
+// lifetime now matches the code's own validity instead of racing it.
+const AntigravityAuthSessionLifetime = 10 * time.Minute
+
 const (
 	credentialsFileName       = "antigravity-oauth-token"
 	legacyCredentialsFileName = "google_credentials"
@@ -49,6 +57,74 @@ type AntigravityAuthSession struct {
 	OwnerID            string        `json:"-"`
 	AccountID          string        `json:"-"`
 	submitMu           sync.Mutex
+	diagMu             sync.Mutex
+	lastError          string
+}
+
+// The session retains at most one sanitized provider error line for failure
+// reporting. Raw terminal output is never stored: the submitted code, URL
+// query strings (state/PKCE challenge), and long token-like runs are redacted
+// before the line is used anywhere.
+var (
+	authURLRedactRe   = regexp.MustCompile(`(https?://[^/\s]+)[^\s]*`)
+	authLongTokenRe   = regexp.MustCompile(`[A-Za-z0-9_\-/\.\+]{64,}`)
+	authErrorLineHint = []string{"error", "failed", "panic"}
+)
+
+func (s *AntigravityAuthSession) noteOutput(chunk string) {
+	plain := setupANSI.ReplaceAllString(chunk, "")
+	for _, line := range strings.Split(plain, "\n") {
+		lower := strings.ToLower(line)
+		matched := false
+		for _, hint := range authErrorLineHint {
+			if strings.Contains(lower, hint) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			s.diagMu.Lock()
+			s.lastError = trimmed
+			s.diagMu.Unlock()
+		}
+	}
+}
+
+func (s *AntigravityAuthSession) authFailureReason(code string) string {
+	s.diagMu.Lock()
+	raw := s.lastError
+	s.diagMu.Unlock()
+	if raw == "" {
+		return ""
+	}
+	if code != "" {
+		raw = strings.ReplaceAll(raw, code, "[code]")
+	}
+	// Replace whole URLs instead of keeping scheme+host: leaving
+	// "(https://accounts.google.com)" behind read as broken UI text.
+	raw = authURLRedactRe.ReplaceAllString(raw, "[link]")
+	raw = authLongTokenRe.ReplaceAllString(raw, "[redacted]")
+	raw = strings.Join(strings.Fields(raw), " ")
+	raw = strings.ReplaceAll(raw, " ( [link] )", " [link]")
+	raw = strings.ReplaceAll(raw, "([link])", "[link]")
+	if runes := []rune(raw); len(runes) > 280 {
+		raw = strings.TrimSpace(string(runes[:280]))
+	}
+	return raw
+}
+
+// antigravityIneligibleMessage is the single owner-facing wording for a
+// Google account-standing refusal. It is deliberately free of raw provider
+// output: owners saw multi-line agy dumps (truncated URLs, "restart login"
+// directives) that neither explained the blocker nor named the remedy.
+const antigravityIneligibleMessage = "This Google account is not eligible for Antigravity. Your saved sign-in is valid — Google is refusing this account, not the sign-in. Verify the account with Google, or sign in with a different personal Google account. Credentials are saved."
+
+func isAntigravityEligibilityRefusal(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "not eligible") || strings.Contains(lower, "eligibility check failed")
 }
 
 // ConfigHome returns the base configuration directory for the user.
@@ -224,7 +300,7 @@ func startAntigravityAuthSession(ctx context.Context, home, ownerID, accountID s
 			continue
 		default:
 		}
-		if existing.ProfileHome == home && existing.OwnerID == ownerID && existing.AccountID == accountID && time.Since(existing.CreatedAt) < 5*time.Minute {
+		if existing.ProfileHome == home && existing.OwnerID == ownerID && existing.AccountID == accountID && time.Since(existing.CreatedAt) < AntigravityAuthSessionLifetime {
 			return existing, nil
 		}
 	}
@@ -236,8 +312,16 @@ func startAntigravityAuthSession(ctx context.Context, home, ownerID, accountID s
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	lifetime, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	cmd := exec.CommandContext(lifetime, bin)
+	lifetime, cancel := context.WithTimeout(context.Background(), AntigravityAuthSessionLifetime)
+	// Drive the provider's explicit headless login, never the bare TUI: the
+	// old flow launched `agy` with no args and screen-scraped its interactive
+	// login-method selector to press Enter. When agy reworded that menu
+	// ("1. Google OAuth" -> "1. Continue with Google") the match never fired,
+	// no OAuth URL was ever triggered, and every sign-in/reconnect timed out
+	// after 15s. `agy login --no-browser` always prints the sign-in URL and
+	// a paste-the-code prompt — including over an existing credential file —
+	// which is exactly the server-side flow this session implements.
+	cmd := exec.CommandContext(lifetime, bin, "login", "--no-browser")
 	cmd.Env = AntigravityProfileEnvironment(home)
 	if home != "" {
 		cmd.Dir = home
@@ -267,22 +351,19 @@ func startAntigravityAuthSession(ctx context.Context, home, ownerID, accountID s
 		var tail string
 		buf := make([]byte, 4096)
 		found := false
-		selectedGoogle := false
 		for {
 			n, readErr := terminal.Read(buf)
 			session.setup.feed(string(buf[:n]))
 			tail += string(buf[:n])
-			// Classify only explicit provider rejection; never retain/log raw CLI errors.
+			session.noteOutput(string(buf[:n]))
+			// Classify only explicit provider rejection; raw CLI output is
+			// never retained beyond the one sanitized error line above.
 			lower := strings.ToLower(tail)
 			if strings.Contains(lower, "invalid_grant") || strings.Contains(lower, "invalid authorization code") {
 				select {
 				case session.Failure <- struct{}{}:
 				default:
 				}
-			}
-			if !selectedGoogle && strings.Contains(tail, "Select login method:") && strings.Contains(tail, "1. Google OAuth") {
-				selectedGoogle = true
-				_, _ = terminal.Write([]byte("\r"))
 			}
 			if !found {
 				if match := googleOAuthURLRegex.FindString(tail); validGoogleAuthURL(match) && len(tail) > strings.Index(tail, match)+len(match) {
@@ -297,6 +378,7 @@ func startAntigravityAuthSession(ctx context.Context, home, ownerID, accountID s
 				break
 			}
 		}
+		session.noteOutput(tail)
 		_ = cmd.Wait()
 		close(session.Done)
 		cancel()
@@ -349,7 +431,7 @@ func submitAntigravityAuthCode(sessionID, code, ownerID, accountID string, accep
 	}
 	session.submitMu.Lock()
 	defer session.submitMu.Unlock()
-	if time.Since(session.CreatedAt) >= 5*time.Minute {
+	if time.Since(session.CreatedAt) >= AntigravityAuthSessionLifetime {
 		CancelAntigravityAuthSession(sessionID)
 		return errors.New("login session expired; start login again")
 	}
@@ -382,13 +464,48 @@ func submitAntigravityAuthCode(sessionID, code, ownerID, accountID string, accep
 				return nil
 			}
 			if sessionCredentialsSaved(session) {
+				if isAntigravityEligibilityRefusal(session.authFailureReason(code)) {
+					return errors.New(antigravityIneligibleMessage)
+				}
 				return errors.New("Google sign-in was saved, but AI setup is incomplete. Finish the provider setup before using this account.")
+			}
+			// A rejected code both signals Failure and ends the process, so
+			// both channels can be ready here and select may pick either.
+			// Prefer the specific rejection: it tells the owner to restart
+			// with a fresh code instead of a bare "authorization failed".
+			reason := session.authFailureReason(code)
+			// An eligibility refusal is not a code problem: restarting
+			// sign-in with the same account loops forever. Name the real
+			// blocker and remedy instead of dumping provider output.
+			if isAntigravityEligibilityRefusal(reason) {
+				return errors.New(antigravityIneligibleMessage)
+			}
+			select {
+			case <-session.Failure:
+				if reason != "" {
+					return fmt.Errorf("Google rejected the authorization code (%s). Restart sign-in to get a new code.", reason)
+				}
+				return errors.New("Google rejected the authorization code. Restart sign-in to get a new code.")
+			default:
+			}
+			if reason != "" {
+				return fmt.Errorf("authorization failed (%s); restart login", reason)
 			}
 			return errors.New("authorization failed; restart login")
 		case <-session.Failure:
 			CancelAntigravityAuthSession(sessionID)
+			if reason := session.authFailureReason(code); isAntigravityEligibilityRefusal(reason) {
+				return errors.New(antigravityIneligibleMessage)
+			} else if reason != "" {
+				return fmt.Errorf("Google rejected the authorization code (%s). Restart sign-in to get a new code.", reason)
+			}
 			return errors.New("Google rejected the authorization code. Restart sign-in to get a new code.")
 		case <-deadline.C:
+			if reason := session.authFailureReason(code); isAntigravityEligibilityRefusal(reason) {
+				return errors.New(antigravityIneligibleMessage)
+			} else if reason != "" {
+				return fmt.Errorf("AI setup is not complete (%s). Your sign-in may be saved; finish the provider setup before using this account.", reason)
+			}
 			return errors.New("AI setup is not complete. Your sign-in may be saved; finish the provider setup before using this account.")
 		}
 	}
@@ -519,6 +636,14 @@ func modelNotRecognized(output string) bool {
 // Never return raw CLI output: it can contain account or authorization material.
 func antigravityProbeError(output string) error {
 	lower := strings.ToLower(output)
+	// Eligibility is an account-standing refusal, not an outage and not a
+	// broken credential: the token refreshes and models are listed, but
+	// Google refuses inference for this account until it is verified.
+	// Classifying it as a generic outage sent owners into reconnect loops
+	// that could never succeed with the same account.
+	if isAntigravityEligibilityRefusal(lower) {
+		return errors.New(antigravityIneligibleMessage)
+	}
 	if strings.Contains(lower, "429") || strings.Contains(lower, "resource_exhausted") || strings.Contains(lower, "quota") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "too many requests") || strings.Contains(lower, "limit reached") {
 		if dur, resetStr, ok := ParseProviderQuotaResetDuration(output); ok && dur > 0 {
 			return fmt.Errorf("Antigravity provider quota is limited (Resets in %s). Credentials are saved. Wait for the quota to reset and verify again. Signing in to Google again does not increase quota.", resetStr)

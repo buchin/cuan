@@ -17,6 +17,7 @@ import (
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
 	cuanPrompt "github.com/buchin/cuan/internal/prompt"
+	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/taskprocess"
 )
 
@@ -39,10 +40,6 @@ func inboxDirectReplyBudget() time.Duration {
 	return 120 * time.Second
 }
 
-func inboxDirectReplyContext(parent context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(parent, inboxDirectReplyBudget()+5*time.Second)
-}
-
 // Evaluating a saved result is distinct from synthesizing a short chat reply.
 // Keep one bounded inference alive rather than repeatedly discarding an
 // unfinished review at the direct-recovery cap. The request deadline still wins.
@@ -57,11 +54,71 @@ func inboxToolFreeBudget(ctx context.Context) time.Duration {
 	if review, _ := ctx.Value(inboxTaskReviewKey{}).(bool); review && ctx.Value(inboxCustomerReplyKey{}) != true {
 		return inboxReviewReplyBudget()
 	}
+	if work, _ := ctx.Value(inboxWorkRouteKey{}).(bool); work {
+		return 35 * time.Second
+	}
 	return inboxDirectReplyBudget()
 }
 
 func inboxToolFreeContext(parent context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(parent, inboxToolFreeBudget(parent)+5*time.Second)
+}
+
+// readOnlyStageTimeoutSentinel maps a tool-free stage that exhausted only its
+// own budget onto the routing sentinel the failover loop understands. A review
+// that arrived without attachments keeps the review-waiting sentinel (whose
+// retry proof keys on the original attachment count); any other tool-free
+// stage — including a CommandCode review whose images were stripped before
+// the turn — is a plain capacity wait.
+// reviewRetryInstruction builds the one bounded full-review re-run used when a
+// review reply carried no verdict at all. A turn that can actually open the
+// delivered images is told to inspect them now; a text-only turn (CommandCode
+// strips its attachments) is told to judge the supplied report evidence now.
+// Telling a stripped turn to inspect files it cannot open reproduces the
+// intent-only reply ("I will check the screenshots") that needed the retry.
+func reviewRetryInstruction(imagesAvailable bool) string {
+	if imagesAvailable {
+		return "\n\nReview retry: the previous reply contained no verdict and no inspection result. Inspect the delivered images now and return exactly one JSON object for the review schema. Do not announce a future step."
+	}
+	return "\n\nReview retry: the previous reply contained no verdict and no inspection result. Return exactly one JSON object for the review schema now, judging the supplied evidence as instructed above. Do not announce a future step."
+}
+
+func readOnlyStageTimeoutSentinel(toolFreeReview bool, attachmentsAtEntry int) string {
+	if toolFreeReview && attachmentsAtEntry == 0 {
+		return inboxReviewProviderWaiting
+	}
+	return inboxProviderCapacityWait
+}
+
+// inboxReadOnlyAttempt reports whether this turn is read-only by contract, so
+// a failure that produced no output (or only a stage-budget timeout) may be
+// replayed on another permitted brain. A Codex snapshot turn counts: it runs
+// in a read-only sandbox with the shell tool disabled even when it carries
+// delivered images, so image attachments must not strip its replay proof the
+// way they do for a workspace-capable harness. Omitting it left every
+// image-carrying Codex review retrySafe=false, so the pool refused to fail
+// over and relaunched the same limited brain on each review tick.
+func inboxReadOnlyAttempt(directCoordinator, formatRepair, toolFreeReview, codexSnapshotTurn bool) bool {
+	return directCoordinator || formatRepair || toolFreeReview || codexSnapshotTurn
+}
+
+// inboxReadOnlyTimeoutFailure maps a tool-free stage timeout onto the
+// capacity sentinel the failover pool understands. A quota/credit diagnostic
+// deliberately does not map here: it falls through to
+// safeInboxProviderFailure so the pool records the route cooldown and fails
+// over as a proven limit, instead of an anonymous capacity wait that leaves
+// the exhausted route looking healthy for the next tick.
+func inboxReadOnlyTimeoutFailure(readOnlyAttempt, parentAlive, overflow, stageDeadline bool, diagnostic string, toolFreeReview bool, attachmentsAtEntry int) (string, bool) {
+	if !readOnlyAttempt || !parentAlive || overflow {
+		return "", false
+	}
+	if isInboxQuotaDiagnostic(diagnostic) {
+		return "", false
+	}
+	if !stageDeadline && !strings.Contains(strings.ToLower(diagnostic), "timeout") {
+		return "", false
+	}
+	return readOnlyStageTimeoutSentinel(toolFreeReview, attachmentsAtEntry), true
 }
 
 type inboxAnalysisRecoveryKey struct{}
@@ -104,6 +161,23 @@ func (s *Server) executeInboxCLI(ctx context.Context, name, harness, prompt, hom
 	return s.executeInboxCLIWithSafety(ctx, name, harness, prompt, home, workspace, step, nil, attachmentPaths...)
 }
 
+// inboxTurnReadsImages answers whether the model selected for this turn can read
+// the attached images. It must use the same catalog-aware predicate as route
+// selection (filterVisionCapableRoutes): routeReadsImages keeps a model the
+// provider catalog declares vision-capable, while name inference alone cannot
+// know that. Production failed every image-carrying review turn because routing
+// kept opencode/subq-savant-1.4-free (declared by its catalog with image input)
+// and this guard rejected it from its name. An empty model is Auto: the provider
+// chooses, so it is not rejected before it runs.
+func inboxTurnReadsImages(ctx context.Context, provider, model string) bool {
+	if model == "" {
+		return true
+	}
+	owner, _ := ctx.Value(tasteMemberKey{}).(string)
+	accountID, _ := ctx.Value(inboxProviderAccountTraceKey{}).(string)
+	return agent.AccountModelReadsImages(ctx, owner, accountID, provider, model)
+}
+
 func getChatToolBudget() int {
 	if v := os.Getenv("CUAN_CHAT_TOOL_BUDGET"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -136,16 +210,23 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	}
 	reconcileRetry, _ := ctx.Value(inboxRetryReconcileKey{}).(bool)
 	normHarness := db.NormalizeHarness(harness, "")
+	snapshotReview, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
+	// A CommandCode review is text-only by design (attachments are stripped
+	// below and the delivered report carries the observed evidence), so the
+	// image guard must not reject it before the strip happens. This ordering
+	// bug failed every image-carrying CommandCode review instantly with a
+	// vision error and stranded the task in review.
+	textOnlyCommandCodeReview := snapshotReview && normHarness == "commandcode"
 	for _, file := range attachmentPaths {
 		ext := strings.ToLower(filepath.Ext(file))
 		isImage := ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp"
-		if isImage {
+		if isImage && !textOnlyCommandCodeReview {
 			model, _ := ctx.Value(inboxModelKey{}).(string)
 			binary := normHarness
 			if binary == "" {
 				binary = "agy"
 			}
-			if !agent.IsModelVisionCapable(binary, model) {
+			if !inboxTurnReadsImages(ctx, binary, model) {
 				return "", fmt.Sprintf("Model %s does not support image input (vision). Remove image attachments or switch to a vision-capable model.", model)
 			}
 		}
@@ -154,6 +235,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		return "", "Provider is unavailable. Your message is saved. Check the CLI installation and agent connection."
 	}
 	if home == "" {
+		if normHarness == agent.HarnessCodex {
+			return "", "Codex requires a connected account profile. Your message is saved."
+		}
 		home, _ = os.UserHomeDir()
 	}
 	if resolvedHome, err := filepath.EvalSymlinks(home); err == nil {
@@ -164,13 +248,25 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			workspace = resolvedWorkspace
 		}
 	}
-	snapshotReview, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
 	answerOnly, _ := ctx.Value(inboxAnswerOnlyKey{}).(bool)
 	directCoordinator, _ := ctx.Value(inboxCoordinatorDirectKey{}).(bool)
 	proposalDecision, _ := ctx.Value(inboxProposalDecisionKey{}).(bool)
 	regenerate, _ := ctx.Value(inboxRegenerateReplyKey{}).(bool)
 	directCoordinator = directCoordinator || reconcileRetry || regenerate || proposalDecision
 	toolFreeReview := snapshotReview && len(attachmentPaths) == 0
+	// Attachment count before any harness strips them: a review that arrived
+	// with images is tool-free only for a harness that strips them
+	// (CommandCode below), and the failover loop's review-retry proof keys on
+	// the original count.
+	attachmentsAtEntry := len(attachmentPaths)
+	// A CommandCode review runs in plan mode with no durable session. Telling it
+	// to inspect image files made the turn end without a final message, so its
+	// review is text-only: the delivered report already carries the observed
+	// visual evidence. Keep the schema in the prompt instead.
+	if snapshotReview && normHarness == "commandcode" {
+		attachmentPaths = nil
+		toolFreeReview = true
+	}
 	coordinator := !snapshotReview && !answerOnly
 	analysisRecovery, _ := ctx.Value(inboxAnalysisRecoveryKey{}).(bool)
 	alreadyRepaired, _ := ctx.Value(inboxSchemaRetryKey{}).(bool)
@@ -178,7 +274,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	// Format repair hands the model a rejected candidate, so the attempt is
 	// read-only even though it arrives under its own context key. The non-native
 	// harness branch needs that fact to know the attempt can be replayed safely.
-	readOnlyAttempt := directCoordinator || formatRepair || toolFreeReview
+	// Codex receives review images as input. A review needs neither a shell
+	// nor the project checkout, even when its snapshot includes images.
+	codexSnapshotTurn := normHarness == agent.HarnessCodex && (snapshotReview || formatRepair || directCoordinator || answerOnly)
+	readOnlyAttempt := inboxReadOnlyAttempt(directCoordinator, formatRepair, toolFreeReview, codexSnapshotTurn)
+
 	// Never pin a retired model id here. An empty model means Auto, and Auto is
 	// what survives a CLI release that drops the id this build knows about.
 	if model, _ := ctx.Value(inboxModelKey{}).(string); agent.IsRetiredModelID(model) {
@@ -189,7 +289,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		var cancel context.CancelFunc
 		ctx, cancel = inboxFormatRepairContext(ctx)
 		defer cancel()
-	} else if directCoordinator || toolFreeReview {
+	} else if directCoordinator || snapshotReview {
 		var cancel context.CancelFunc
 		ctx, cancel = inboxToolFreeContext(ctx)
 		defer cancel()
@@ -258,17 +358,19 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			chatSessionAttached = true
 			chatSessionReason = "attached"
 			if s.mcpRegistry != nil {
-				s.syncKnownAgentsToRegistry(ctx)
-				s.loadPersistedAgentSkillPermissions(ctx)
+				s.syncMCPRegistryState(ctx)
 				chatAgentID := "agent_cuan"
 				if trace, ok := ctx.Value(inboxRequestTraceKey{}).(inboxRequestTrace); ok && strings.TrimSpace(trace.AgentID) != "" {
 					chatAgentID = trace.AgentID
 				}
 				remoteTools := s.MCPRegistry().ListRemoteMCPToolsForAgent(chatAgentID)
 				if len(remoteTools) > 0 {
-					allowedRemoteTools = make(map[string]bool, len(remoteTools))
+					allowedRemoteTools = make(map[string]bool, len(remoteTools)*2)
 					for _, rt := range remoteTools {
 						allowedRemoteTools[rt.Name] = true
+						if rt.RemoteName != "" {
+							allowedRemoteTools[rt.RemoteName] = true
+						}
 					}
 				}
 			}
@@ -278,7 +380,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		prompt += "\nRead-only CRM tools list_contacts and get_contact use an application-selected snapshot for this owner turn, without host credentials. get_contact accepts current for the contact bound to this conversation. Use the injected current contact before asking for name/email; use these tools for targeted lookup. Notes declare whether loaded; use the application memory_search action for additional relationship history. Snapshot contact identity never verifies an external account or grants access.\n"
 	}
 	var system string
-	if formatRepair {
+	if replyCheck, _ := ctx.Value(inboxCodexReplyCheckKey{}).(bool); replyCheck {
+		system = prompt
+	} else if formatRepair {
 		system = inboxFormatRepairPrompt(formatCandidate, analysisRecovery || reconcileRetry, reconcileRetry && !analysisRecovery)
 		if snapshotReview {
 			system = inboxReviewFormatRepairPrompt(formatCandidate)
@@ -305,13 +409,17 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			if len(attachmentPaths) > 0 {
 				directGuidance = "DO NOT CALL ANY CODE, WORKSPACE OR SEARCH TOOLS. You may ONLY inspect the supplied user attachments using read_file to directly evaluate the user's question, then finish your reply."
 			}
-			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + cuanPrompt.GetCoordinatorPromptAdditions(workspace) + inboxScrumMasterDirectives + "\n\nYour display name: " + name + "\n\nDirect coordinator response mode: The previous tool attempt exceeded the time budget or was interrupted during project analysis. Answer the target message directly using ONLY the supplied conversation context, recorded request outcomes, and task evidence. " + directGuidance + " For read-only website evaluations, synthesize the supplied completed public web observations and state any unavailable detail honestly; do not delegate research solely because the tool budget ended. Delegate only actual implementation or execution requested in the original scope. As Scrum Master, manage the dev team directly:\n- NEVER ask the user to provide manual screenshots, inspect runner status, copy-paste code, or manually inspect repository files. You have live runner and queue state visibility in Project Runner State & Concurrency Lock.\n- Delegate when the original scope actually requests implementation, repair or another application-managed execution. A read-only website/provider question remains chat research: report the completed observations and unavailable details rather than creating a development task for the same fetch. A tool-budget limit alone is not authority to change the user's requested workflow.\n- If the user uses affirmative triggers or reminds you of your role ('kan ente sm'), never ask '\"Gas\" ke mana?' or deflect; proactively synthesize the discussed topics into a plan with Scope & DoD and emit an approval or delegation action. Never deflect or give manual troubleshooting checklists to the user.\n- Delegate corrections and verification within an already approved mandate directly. Emit approval or prompt_choices only for a genuine new user decision beyond that mandate. An internal retry threshold is not a reason to ask for another gas. Never tell the user to manually open, create or run tasks.\n- If the user asked about git commits, commit history, or repository status, answer directly using the Recent commits or Git Working State data in the supplied context; do not claim lack of access or deflect to a task.\n- If the user reports that previously approved work or Definition of Done criteria were incomplete, missing, or not finished ('belum selesai', 'ada yang belum terpenuhi', 'tidak semua kesepakatan terpenuhi'), DO NOT emit an approval card for a new plan; directly emit a delegation action with task_id, project_id, authorization_message_id, and revision to resume/return the task to the dev runner immediately.\n- Never stop at a passive status summary when a task in this room/project is blocked, interrupted, or stalled, or when the PO sends a short follow-up ('lalu gmn', 'terus?', 'gol utama?'): diagnose the root cause from the supplied context and immediately emit a delegation (to resume/recover within the approved mandate) or an approval/prompt_choices action for the single concrete next step.\n\nContext data:\n" + prompt
+			mode := "The previous tool attempt exceeded the time budget or was interrupted during project analysis."
+			if work, _ := ctx.Value(inboxWorkRouteKey{}).(bool); work {
+				mode = "Handle the explicit project work request now. Delegate the approved work with its scope and acceptance criteria. Any source inspection belongs to the task runner."
+			}
+			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + guidance + "\n\nYour display name: " + name + "\n\nDirect coordinator response mode: " + mode + " Answer the target message directly using ONLY the supplied conversation context, recorded request outcomes, and task evidence. " + directGuidance + " Follow the coordinator and Scrum Master rules above: do not ask the user for manual screenshots/checks, answer git/commit or research questions directly from supplied context without delegating already-fetched reads, and if an active task is blocked/incomplete or the user confirms with 'gas', emit the appropriate delegation/approval/prompt_choices action directly.\n\nContext data:\n" + prompt
 		}
 		if analysisRecovery {
 			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxDeniedToolRecoverySchema + "\n\n" + cuanPrompt.GetCoordinatorPromptAdditions(workspace) + "\n\n" + inboxAnalysisRecoveryInstruction + "\n\nContext data:\n" + prompt
 		}
 		if proposalDecision && !analysisRecovery {
-			system = inboxCoordinatorInstruction + "\n\nResponse schema:\n" + inboxCoordinatorSchema + streamingInstruction + "\n\n" + inboxProposalDecisionInstruction + "\n\nContext data:\n" + prompt
+			system = cuanPrompt.ConversationStyle + "\n\nYour display name: " + name + "\n\nResponse schema:\n" + inboxProposalDecisionSchema + streamingInstruction + "\n\n" + inboxProposalDecisionInstruction + "\n\nContext data:\n" + prompt
 		}
 		if reconcileRetry && !analysisRecovery {
 			system = buildInboxRetryReconcileInstruction(len(attachmentPaths) > 0) + "\n\nResponse schema:\n" + inboxRetryReconcileSchema + "\n\nContext data:\n" + prompt
@@ -331,13 +439,24 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	}
 	if coordinator {
 		if chatSession != "" {
-			system += "\nCuan workspace MCP tools are available on cuan-inspect for this authenticated session (including list_inbox_conversations, get_inbox_messages, list_tasks, get_task, list_projects, get_project, list_contacts, get_contact, plus any external/remote MCP connector tools permitted for this agent). Use them when you need live Cuan state or external MCP actions beyond the injected snapshot; get_contact accepts current for the contact bound to this conversation. Never ask for an Owner API token or attempt to configure a global Cuan connection.\n"
+			system += "\nCuan workspace MCP tools are available on cuan-inspect for this authenticated session (including list_inbox_conversations, get_inbox_messages, list_tasks, get_task, list_projects, get_project, list_contacts, get_contact, plus all permitted external/remote MCP connector tools listed under Connected External MCP Services, e.g. <connector>__<tool>). Use them directly via cuan-inspect when you need live Cuan state or external MCP actions beyond the injected snapshot; get_contact accepts current for the contact bound to this conversation. Never claim a connected & enabled external MCP tool is unavailable without checking cuan-inspect, and never ask for an Owner API token or attempt to configure a global Cuan connection.\n"
 		} else if !reconcileRetry && !directCoordinator && !formatRepair {
 			system += "\nCuan platform state is supplied by the backend in this request context. Account/workspace MCP servers are unavailable in chat. Use the supplied task/room/project evidence and validated coordinator actions; never ask for an Owner API token or attempt to configure a global Cuan connection. Missing snapshot evidence is uncertainty, not proof of absence.\n"
 		}
 	}
 	if toolFreeReview {
 		system += "\nThis is a tool-free evaluation of the supplied snapshot. All necessary saved guidance and evidence are already included as data. Do not read AGENTS.md, files, repositories, account sessions, MCP tools or search sources to initialize this stage. Return only the evaluation JSON; the native finish/format-response operation is the only allowed provider tool. Missing facts must be reported as gaps for the coordinator, not investigated in this review turn.\n"
+		if snapshotReview {
+			// The review contract tells the model to inspect delivered_images
+			// files, but a text-only turn (CommandCode strips its attachments)
+			// cannot open them. Leaving both instructions standing made the
+			// reviewer announce a future inspection instead of returning a
+			// verdict, and format repair then stranded the task in a saved
+			// blocked/not_checked verdict that no later release could clear.
+			system += "\nThis review is text-only: delivered_images in the supplied data are metadata only (existence, dimensions and capture provenance); this turn cannot open those files, and that overrides any instruction elsewhere to inspect the exact image files. Do not announce a future inspection and do not return prose. Return exactly one evaluation JSON object now, judging visual criteria from the visual evidence already supplied as data (the reported observations in reported_summary, reported_verification and delivered_text, plus native_visual_verification provenance). In visual_inspection, record the specific supplied observations you relied on, attributed to the supplied report; leave visual_inspection empty only when no visual observations were supplied. Never claim you personally viewed a file this turn could not open.\n"
+		}
+	} else if snapshotReview {
+		system += "\nThis review evaluates ONLY the supplied snapshot and the listed delivered attachment image files. All necessary saved guidance and evidence are already included as data. Do not read AGENTS.md, source files, repositories, account sessions, MCP tools, or run commands. Use image/file read tools ONLY for the exact delivered attachment paths listed below, then return only the evaluation JSON."
 	}
 	selectedModel, _ := ctx.Value(inboxModelKey{}).(string)
 	rejectionReason := ""
@@ -358,7 +477,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	defer func() { finishTrace(failureResult != "") }()
 	validateReply := func(reply string) (string, string) {
 		if snapshotReview {
-			decision, err := parseInboxReviewEvaluation(reply)
+			reviewedTask, _ := ctx.Value(inboxTaskReviewDetailKey{}).(*task.TaskDetailResponse)
+			decision, err := parseInboxReviewEvaluationFor(reviewedTask, reply)
 			if err != nil && (formatRepair || alreadyRepaired) {
 				trimmed := strings.TrimSpace(reply)
 				if !strings.HasPrefix(trimmed, "{") {
@@ -414,23 +534,64 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	var args []string
 	var agyStdin string
 	const agyMaxArgPromptBytes = 100 * 1024
+	// Attachments are evidence, not prose. Name each file so a harness with a
+	// file tool can read it; the harness-specific flags below grant access.
+	if len(attachmentPaths) > 0 {
+		system += "\n\nDelivered attachment files (read-only evidence; never modify them):\n" + strings.Join(attachmentPaths, "\n")
+	}
+	// The CommandCode CLI has no --json-schema flag, so the transport contract
+	// only exists when it is written into the prompt. Without it the model
+	// guesses field names and every review/repair reply is rejected as an
+	// invalid envelope even though the model answered.
+	if normHarness == "commandcode" {
+		switch {
+		case snapshotReview:
+			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxReviewEvaluationSchema
+		case analysisRecovery:
+			schema := inboxDeniedToolRecoverySchema
+			if formatRepair {
+				schema = inboxAnalysisRecoverySchema
+			}
+			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + schema
+		case reconcileRetry:
+			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxRetryReconcileTransportSchema
+		case proposalDecision:
+			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxProposalDecisionSchema
+		case coordinator && formatRepair:
+			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxCoordinatorSchema
+		}
+	}
 	switch normHarness {
 	case "claude":
 		binary = "claude"
 		allowedClaudeTools := "Read,Glob,Grep"
 		if chatSession != "" {
-			allowedClaudeTools = "Read,Glob,Grep,mcp__cuan-inspect"
+			allowedClaudeTools = "Read,Glob,Grep,mcp__cuan-inspect__*"
 		}
-		args = []string{"-p", "--permission-mode", "plan", "--allowedTools", allowedClaudeTools, "--tools", allowedClaudeTools, "--output-format", "text", system}
+		if len(system) > agyMaxArgPromptBytes {
+			args = []string{"-p", "--permission-mode", "plan", "--allowedTools", allowedClaudeTools, "--tools", "Read,Glob,Grep", "--output-format", "text"}
+			agyStdin = system
+		} else {
+			args = []string{"-p", "--permission-mode", "plan", "--allowedTools", allowedClaudeTools, "--tools", "Read,Glob,Grep", "--output-format", "text", system}
+		}
 	case "codex":
 		binary = "codex"
-		args = []string{"exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", system}
+		args = []string{"exec", "--ignore-user-config", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-c", `approval_policy="never"`}
+		args = append(args, agent.CodexFileAuthArgs()...)
+		args = append(args, agent.CodexModelArgs(selectedModel)...)
+		if codexSnapshotTurn {
+			args = append(args, "-c", "features.shell_tool=false", "-c", "features.view_image=false", "-c", "features.apps=false", "-c", `web_search="disabled"`)
+			if snapshotReview && len(attachmentPaths) > 0 {
+				system += "\nThe delivered images are attached directly to this Codex turn. Evaluate those inputs without opening local files. If an expected image is missing, report that gap."
+			}
+		}
+		agyStdin = system
 	case "", "agy", "antigravity":
 		timeout := "900s"
 		if v := os.Getenv("INBOX_CLI_TIMEOUT"); v != "" {
 			timeout = v
 		}
-		if directCoordinator || toolFreeReview {
+		if directCoordinator || snapshotReview {
 			timeout = strconv.FormatFloat(inboxToolFreeBudget(ctx).Seconds(), 'f', -1, 64) + "s"
 		}
 		if formatRepair {
@@ -466,6 +627,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			args = append(args, "--json-schema", schema)
 		} else if reconcileRetry {
 			args = append(args, "--json-schema", inboxRetryReconcileTransportSchema)
+		} else if proposalDecision && !analysisRecovery {
+			args = append(args, "--json-schema", inboxProposalDecisionSchema)
 		} else if coordinator && formatRepair {
 			args = append(args, "--json-schema", inboxCoordinatorSchema)
 		}
@@ -501,8 +664,29 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		// OpenCode v2 takes the message as an argument to `run` and rejects
 		// --model/--add-dir (verified on v1.19.6 and v2.4.3). The brain's model
 		// and endpoint come from its profile via OPENCODE_CONFIG, not argv.
+		// --standalone keeps every turn on a private server: inbox turns run
+		// in parallel against one brain HOME, and the shared background
+		// service they otherwise attach to fails its port-ensure race as a
+		// dead provider turn ("Is port N in use?").
 		binary = "opencode"
-		args = []string{"run", system}
+		if len(system) > agyMaxArgPromptBytes {
+			if promptFile, pfErr := os.CreateTemp("", "cuan-opencode-prompt-*.txt"); pfErr == nil {
+				_, writeErr := promptFile.WriteString(system)
+				_ = promptFile.Close()
+				if writeErr == nil {
+					promptPath := promptFile.Name()
+					defer os.Remove(promptPath)
+					args = []string{"run", "--standalone", "--file", promptPath, "Read and follow all instructions and context in the attached prompt file completely."}
+				} else {
+					_ = os.Remove(promptFile.Name())
+					args = []string{"run", "--standalone", system}
+				}
+			} else {
+				args = []string{"run", "--standalone", system}
+			}
+		} else {
+			args = []string{"run", "--standalone", system}
+		}
 	default:
 		binary = normHarness
 	}
@@ -518,7 +702,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" {
 				args = append(args, "--image", file)
 			}
-		} else if !formatRepair && (binary == "claude" || binary == "agy") {
+		} else if !formatRepair && (binary == "claude" || binary == "agy" || binary == "commandcode") {
 			// Only these CLIs accept --add-dir. Expose each attachment's
 			// directory (never the project workspace) so a sandboxed CLI can
 			// inspect user attachments; a CLI without the flag exits on it.
@@ -529,7 +713,13 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			}
 		}
 	}
-	path, err := exec.LookPath(binary)
+	var path string
+	var err error
+	if binary == agent.HarnessCodex {
+		path = agent.ResolveHarnessExecutable(binary)
+	} else {
+		path, err = exec.LookPath(binary)
+	}
 	if err != nil {
 		if binary == "agy" {
 			for _, candidate := range []string{
@@ -581,18 +771,6 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 					break
 				}
 			}
-		} else if binary == "codex" {
-			for _, candidate := range []string{
-				"/home/dev/.local/bin/codex",
-				"/home/ubuntu/.local/bin/codex",
-				"/usr/local/bin/codex",
-			} {
-				if _, e := os.Stat(candidate); e == nil {
-					path = candidate
-					err = nil
-					break
-				}
-			}
 		} else if binary == "grok" {
 			for _, candidate := range []string{
 				"/home/dev/.local/bin/grok",
@@ -608,6 +786,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 	}
 	if err != nil || path == "" {
+		if binary == agent.HarnessCodex {
+			return "", "Provider is unavailable. Your message is saved. Check the CLI installation and agent connection."
+		}
 		byokType := normHarness
 		switch byokType {
 		case "claude":
@@ -683,6 +864,13 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		return "", "Provider is unavailable. Your message is saved. Check the CLI installation and agent connection."
 	}
 	executionWorkspace := workspace
+	if codexSnapshotTurn {
+		executionWorkspace, err = os.MkdirTemp("", "cuan-codex-review-")
+		if err != nil {
+			return "", "The isolated reply workspace could not be prepared. Your message is saved; no provider process was started."
+		}
+		defer os.RemoveAll(executionWorkspace)
+	}
 	if binary == "agy" && (directCoordinator || formatRepair || snapshotReview) {
 		executionWorkspace, err = prepareInboxReplyWorkspace(home)
 		if err != nil {
@@ -692,6 +880,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if (binary == "agy" || binary == "antigravity" || harness == "agy" || harness == "antigravity" || harness == "") && home != "" {
 		if executionWorkspace != "" {
 			_ = agent.PrepareAntigravitySettings(home, executionWorkspace)
+		} else {
+			_ = agent.EnsureAntigravityMCPConfig(home)
 		}
 		if err := agent.PrepareAntigravityReadOnlyPermissions(home); err != nil {
 			rejectionReason = "permissions_prepare_failed"
@@ -708,14 +898,42 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	// A BYOK brain must run with its own provider, endpoint and model. Without
 	// this the CLI starts on its built-in defaults (OpenCode answered as a
 	// different model entirely), which is a silent misconfiguration.
-	if binary != "agy" && binary != "antigravity" {
+	if binary == agent.HarnessCodex {
+		codexHome, closeCodex, err := agent.OpenCodexRunHome(home)
+		if err != nil {
+			return "", "Could not prepare the selected Codex account. Your message is saved."
+		}
+		defer closeCodex()
+		profileEnv = upsertEnvVar(profileEnv, "CODEX_HOME", codexHome)
+		profileEnv = upsertEnvVar(profileEnv, "SSH_AUTH_SOCK", "")
+		profileEnv = upsertEnvVar(profileEnv, "GIT_SSH_COMMAND", "")
+		accountID, _ := ctx.Value(inboxProviderAccountTraceKey{}).(string)
+		owner, _ := ctx.Value(tasteMemberKey{}).(string)
+		if accountID != "" && owner != "" {
+			brain, err := agent.GetProviderAccount(owner, accountID)
+			if err != nil || brain == nil {
+				return "", "Could not load the selected Codex account. Your message is saved."
+			}
+			key, endpoint, err := brain.CodexAPIConnection()
+			if err != nil {
+				return "", "Could not load the selected Codex account. Your message is saved."
+			}
+			if key != "" {
+				profileEnv = upsertEnvVar(profileEnv, "OPENAI_API_KEY", key)
+				args = append(args, agent.CodexResponsesArgs(endpoint)...)
+			}
+			args = append(args, agent.CodexReasoningArgs(brain.CodexReasoningEffort(selectedModel))...)
+		}
+		if chatSessionAttached && chatSession != "" {
+			args = append(args, agent.CodexMCPArgs(agent.ResolveCuanMCPBinary(), []string{"mcp", "--inbox-chat", chatSession}, nil)...)
+		}
+		args = append(args, "-")
+	} else if binary != "agy" && binary != "antigravity" {
 		store := s.AIProviderStore()
 		provider := binary
 		switch provider {
 		case "claude":
 			provider = agent.ProviderAnthropic
-		case "codex":
-			provider = agent.ProviderOpenAI
 		case "grok":
 			provider = agent.ProviderGrok
 		}
@@ -737,14 +955,18 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		if model == "" || model == "default" {
 			model = cfg.DefaultModel
 		}
+		customProviderID := ""
+		if binary == agent.HarnessOpenCode && brain != nil {
+			customProviderID = strings.ToLower(strings.TrimSpace(brain.Label))
+		}
 		if key != "" && baseURL != "" {
-			if err := agent.PrepareHarnessCustomConfig(binary, home, key, baseURL, model, 128000); err == nil {
+			if err := agent.PrepareHarnessCustomConfig(binary, home, key, baseURL, model, 128000, customProviderID); err == nil {
 				profileEnv = append(profileEnv, agent.HarnessCustomEnv(binary, key, baseURL, model, home, 128000)...)
 			}
 		}
 	}
 
-	if binary != "agy" && binary != "antigravity" && chatSessionAttached && chatSession != "" {
+	if binary != "agy" && binary != "antigravity" && binary != agent.HarnessCodex && chatSessionAttached && chatSession != "" {
 		overlayCleanup, overlayEnv, overlayArgs, overlayErr := prepareInboxNonAgyMCPOverlay(binary, home, chatSession, profileEnv, args)
 		if overlayErr != nil {
 			log.Printf("inbox chat MCP overlay skipped binary=%s err=%v", binary, overlayErr)
@@ -756,7 +978,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	}
 
 	if binary == "agy" {
-		path, args, err = sandboxInboxCommandWithChat(path, args, profileEnv, home, executionWorkspace, attachmentPaths, crmSnapshot, chatSession)
+		disableMCP := !coordinator || formatRepair || directCoordinator
+		path, args, err = sandboxInboxCommandWithMode(path, args, profileEnv, home, executionWorkspace, attachmentPaths, crmSnapshot, chatSession, disableMCP)
 		if err == nil {
 			// Probe the same namespace/mount setup before starting paid inference.
 			// A blocked kernel policy must produce a setup error, not a fake
@@ -809,6 +1032,11 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if step != nil {
 		stdout.first = func() { step("output", "Receiving the provider's output.") }
 	}
+	// innerSentinelSafe lets a nested repair/retry stage's proven safety
+	// survive this attempt's own safety computation: when the nested stage
+	// returns a capacity sentinel, its retrySafe verdict — not this attempt's
+	// output shape — decides whether the whole turn may fail over.
+	var innerSentinelSafe *bool
 	var runtime *inboxRuntimeStream
 	if binary == "agy" {
 		maxTools := 0
@@ -845,7 +1073,12 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 		defer func() {
 			if retrySafe != nil {
-				*retrySafe = ctx.Err() == nil && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow
+				// A tool-free stage that exhausts only its own stage budget
+				// while the turn context is still alive produced no applied
+				// work, so it stays replayable on another brain. A dead turn
+				// context (cancellation, turn deadline) does not.
+				stageAlive := ctx.Err() == nil || (readOnlyAttempt && parentStageContext.Err() == nil && ctx.Err() == context.DeadlineExceeded)
+				*retrySafe = stageAlive && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow
 			}
 		}()
 		cmd.Stdout = runtime
@@ -874,7 +1107,18 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 				emptyReadOnly := ctx.Err() == nil && !stdout.overflow && (readOnlyAttempt || normHarness == "commandcode") &&
 					strings.TrimSpace(stdout.String()) == "" &&
 					!strings.Contains(strings.ToLower(stderr.String()), "timeout")
-				*retrySafe = refused || (readOnlyAttempt && completed) || emptyReadOnly
+				// A tool-free stage (format repair, direct recovery, tool-free
+				// review) that exhausts only its own stage budget — or whose
+				// provider reports its own deadline — while the turn context
+				// is still alive did no work by contract and applied nothing,
+				// so another brain may answer. The timeout exclusion above
+				// still pins mutating turns, whose unseen activity is unknown.
+				readOnlyTimedOut := readOnlyAttempt && parentStageContext.Err() == nil && !stdout.overflow &&
+					(ctx.Err() == context.DeadlineExceeded || strings.Contains(strings.ToLower(stderr.String()), "timeout"))
+				*retrySafe = refused || (readOnlyAttempt && completed) || emptyReadOnly || readOnlyTimedOut
+				if innerSentinelSafe != nil {
+					*retrySafe = *innerSentinelSafe
+				}
 			}()
 		}
 	}
@@ -951,6 +1195,28 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			rejectionReason = reason
 			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			finishTrace(true)
+			// A review that was given images may legitimately answer "I will inspect
+			// them now" instead of a verdict. Format repair is contractually
+			// tool-free, so it cannot look at those images and can only restate the
+			// missing verdict — which is what turned into a permanent "blocked".
+			// Re-run the review itself and require the verdict. The count is
+			// attachmentsAtEntry, taken before any harness strips them: a
+			// CommandCode review arrives with images but runs text-only, so
+			// keying on the stripped list sent it to format repair instead.
+			// A candidate that already carries a decision but failed transport
+			// validation goes to format repair below instead: repeating the
+			// full ~90KB review on the same brain reproduced the identical
+			// malformed reply and stranded the task in review for hours.
+			if snapshotReview && attachmentsAtEntry > 0 && !reviewCandidateCarriesVerdict(rejectedReply) {
+				if step != nil {
+					step("response_recovery", "The review reply carried no verdict. Re-running the review and requiring one schema object.")
+				}
+				redoCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
+				redoSafe := false
+				output, err := s.executeInboxCLIWithSafety(redoCtx, name, harness, prompt+reviewRetryInstruction(len(attachmentPaths) > 0), home, workspace, step, &redoSafe, attachmentPaths...)
+				runtime.unsafeTool = runtime.unsafeTool || !redoSafe
+				return output, err
+			}
 			if step != nil {
 				step("response_recovery", "Repairing the completed reply's format without repeating investigation or applying the rejected response.")
 			}
@@ -1019,11 +1285,23 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			rejectionReason = reason
 			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 		}
+		// A format-repair stage that exhausted only its own 45s budget while
+		// the turn is still alive formatted nothing and applied nothing: it is
+		// the same slow-capacity signal as a provider deadline, not the pinned
+		// "could not be formatted in time" failure. (When the turn itself is
+		// dead, parentStageContext says so and the pinned failure stands.)
+		if reason == "response_format_timeout" && parentStageContext.Err() == nil && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow {
+			if step != nil {
+				step("provider_wait", "The format-repair stage reached its own time budget. Trying other permitted capacity instead of failing this message.")
+			}
+			return "", readOnlyStageTimeoutSentinel(toolFreeReview, attachmentsAtEntry)
+		}
 		// A provider that ended its own turn on a deadline is a slow-capacity
 		// signal, not a Cuan cancellation and not a user error. Let another
 		// permitted account or model answer the same turn instead of failing it,
-		// for every stage rather than only saved-result review.
-		if reason == "provider_timeout" && ctx.Err() == nil && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow {
+		// for every stage rather than only saved-result review. A tool-free
+		// stage deadline counts the same way while the turn context lives.
+		if reason == "provider_timeout" && (ctx.Err() == nil || (readOnlyAttempt && parentStageContext.Err() == nil && ctx.Err() == context.DeadlineExceeded)) && !runtime.unsafeTool && !runtime.invalid && !runtime.overflow {
 			if step != nil {
 				step("provider_wait", "The provider ended its turn on a deadline. Trying other permitted capacity instead of failing this message.")
 			}
@@ -1037,8 +1315,26 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 		return "", failure
 	}
+	// A tool-free stage that exhausts only its own budget (or whose provider
+	// reports its own deadline) while the turn is still alive is a capacity
+	// signal: nothing was applied, so another permitted brain may answer the
+	// turn. Mutating turns keep the pinned timeout failure below.
+	readOnlyTimeoutFailure := func(diagnostic string) (string, bool) {
+		failure, ok := inboxReadOnlyTimeoutFailure(readOnlyAttempt, parentStageContext.Err() == nil, stdout.overflow, ctx.Err() == context.DeadlineExceeded, diagnostic, toolFreeReview, attachmentsAtEntry)
+		if ok && step != nil {
+			step("provider_wait", "A tool-free stage reached its time budget. Trying other permitted capacity instead of failing this message.")
+		}
+		return failure, ok
+	}
 	if runErr != nil {
-		log.Printf("inbox non-agy failed binary=%s err=%v stdout_len=%d stderr=%q", binary, runErr, len(stdout.String()), truncateProjectText(stderr.String(), 400))
+		if binary == agent.HarnessCodex {
+			log.Printf("inbox Codex failed err=%v stdout_len=%d", runErr, len(stdout.String()))
+		} else {
+			log.Printf("inbox non-agy failed binary=%s err=%v stdout_len=%d stderr=%q", binary, runErr, len(stdout.String()), truncateProjectText(stderr.String(), 400))
+		}
+		if failure, ok := readOnlyTimeoutFailure(stdout.String() + "\n" + stderr.String()); ok {
+			return "", failure
+		}
 		return "", safeInboxProviderFailure(ctx.Err(), stdout.String()+"\n"+stderr.String())
 	}
 
@@ -1048,7 +1344,14 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	output := strings.TrimSpace(stdout.String())
 
 	if output == "" {
-		log.Printf("inbox non-agy empty binary=%s stderr=%q", binary, truncateProjectText(stderr.String(), 400))
+		if binary == agent.HarnessCodex {
+			log.Printf("inbox Codex returned no reply")
+		} else {
+			log.Printf("inbox non-agy empty binary=%s stderr=%q", binary, truncateProjectText(stderr.String(), 400))
+		}
+		if failure, ok := readOnlyTimeoutFailure(stderr.String()); ok {
+			return "", failure
+		}
 		return "", safeInboxProviderFailure(nil, stderr.String())
 	}
 
@@ -1056,12 +1359,37 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if failMsg != "" && (coordinator || snapshotReview) && !alreadyRepaired && !directCoordinator && !regenerate && ctx.Err() == nil && len(output) <= 40000 {
 		rejectionReason = "coordinator_invalid"
 		traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
+		// Same rule as the runtime path: a review holding delivered images needs
+		// a verdict based on them (or, for a text-only CommandCode turn that
+		// strips them, on the supplied report evidence), and format repair can
+		// supply neither. Only a candidate with no verdict at all is re-run; a
+		// verdict-carrying candidate with broken transport is repaired from the
+		// candidate itself below, without repeating the full review prompt.
+		// attachmentsAtEntry is the pre-strip count: CommandCode reviews arrive
+		// with images and run stripped, so the post-strip list is empty here.
+		if snapshotReview && attachmentsAtEntry > 0 && !reviewCandidateCarriesVerdict(output) {
+			if step != nil {
+				step("response_recovery", "The review reply carried no verdict. Re-running the review and requiring one schema object.")
+			}
+			redoCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
+			redoSafe := false
+			output, err := s.executeInboxCLIWithSafety(redoCtx, name, harness, prompt+reviewRetryInstruction(len(attachmentPaths) > 0), home, workspace, step, &redoSafe, attachmentPaths...)
+			if err == inboxProviderCapacityWait || err == inboxReviewProviderWaiting {
+				innerSentinelSafe = &redoSafe
+			}
+			return output, err
+		}
 		if step != nil {
 			step("response_recovery", "Repairing the completed reply's format without repeating investigation or applying the rejected response.")
 		}
 		repairCtx := context.WithValue(ctx, inboxSchemaRetryKey{}, true)
 		repairCtx = context.WithValue(repairCtx, inboxFormatRepairKey{}, output)
-		return s.executeInboxCLIWithSafety(repairCtx, name, harness, prompt+"\n\nResponse-format recovery: the previous response did not match the JSON transport contract and no application action was applied. Answer the same target message using exactly one valid schema object. Preserve existing task identity, original authorization and scope. Do not implement work or call execution tools.", home, workspace, step, retrySafe, attachmentPaths...)
+		repairSafe := false
+		output, err := s.executeInboxCLIWithSafety(repairCtx, name, harness, prompt+"\n\nResponse-format recovery: the previous response did not match the JSON transport contract and no application action was applied. Answer the same target message using exactly one valid schema object. Preserve existing task identity, original authorization and scope. Do not implement work or call execution tools.", home, workspace, step, &repairSafe, attachmentPaths...)
+		if err == inboxProviderCapacityWait || err == inboxReviewProviderWaiting {
+			innerSentinelSafe = &repairSafe
+		}
+		return output, err
 	}
 	return validated, failMsg
 }

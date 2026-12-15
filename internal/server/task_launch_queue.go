@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
@@ -27,10 +30,239 @@ func retryableReviewLaunchError(err error) bool {
 	return err != nil && !errors.Is(err, task.ErrRequestConflict) && !errors.Is(err, task.ErrInvalidTaskInput) && !errors.Is(err, task.ErrTaskNotFound)
 }
 
+// readOnlyLaunchScope is the system-authored envelope for verification and
+// inspection turns. Unlike coordinator or reviewer copy, this prefix is written
+// by Cuan itself and is a complete publication contract, so a launch carrying it
+// must keep its own read-only authority instead of inheriting the task scope.
+const readOnlyLaunchScope = "Scope: read-only repository. Do not push. Do not deploy.\n"
+
 func isTypedSystemLaunchRevision(revision string) bool {
-	return strings.Contains(revision, task.VerificationIntentMarker) ||
-		strings.Contains(revision, task.LiveInspectionMarker) ||
-		strings.Contains(revision, task.NativeReleaseIntentMarker)
+	// Only an anchored marker makes a launch typed. A marker quoted later in
+	// execution prose (basis continuations, recovery context) is content, and
+	// treating it as typed would strip the launch of the task scope and make
+	// every intent parser reject it forever.
+	return strings.HasPrefix(revision, readOnlyLaunchScope) ||
+		task.HasAnchoredIntent(revision, task.VerificationIntentMarker) ||
+		task.HasAnchoredIntent(revision, task.LiveInspectionMarker) ||
+		task.HasAnchoredIntent(revision, task.NativeReleaseIntentMarker)
+}
+
+// publicationAuthorityFor records which text may restrict publication for a
+// new launch. Revision is execution feedback: coordinator corrections, reviewer
+// prose and owner-turn continuations are all generated copy, so they must never
+// become an owner push/deploy ban. Only a typed system envelope carries its own
+// scope. Everything else is governed by the task's approved scope alone, which
+// is why the returned authority is explicit (never nil) and empty.
+func publicationAuthorityFor(typed bool, revision string) *string {
+	authority := ""
+	if typed {
+		authority = revision
+	}
+	return &authority
+}
+
+func earlierTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+const (
+	continuationBindingHeader = "Binding approved continuation:\n"
+	continuationFeedbackLabel = "\n\nAutomatic correction feedback:\n"
+)
+
+// boundContinuationRevision composes the approved scope and this turn's
+// correction feedback inside the launch store limit.
+//
+// Both halves are written by the platform, so the store must never reject its
+// own continuation. Concatenating them unbounded did exactly that: production
+// logged revision_too_large at 6844 runes against a 6000 limit for a task the
+// owner had already approved, the automatic resume failed, and the owner was
+// asked to approve the same scope again while the work sat still.
+func boundContinuationRevision(basis, feedback string) string {
+	limit := task.MaxTaskFeedbackRunes
+	room := limit - utf8.RuneCountInString(continuationBindingHeader) - utf8.RuneCountInString(continuationFeedbackLabel)
+	if room <= 0 {
+		return continuationBindingHeader + continuationFeedbackLabel
+	}
+	basisRunes, feedbackRunes := []rune(basis), []rune(feedback)
+	if len(basisRunes)+len(feedbackRunes) <= room {
+		return continuationBindingHeader + basis + continuationFeedbackLabel + feedback
+	}
+	// The correction feedback is the instruction this turn must follow; it gets
+	// up to half the room, and the approved scope takes the rest. Two runes are
+	// reserved for the truncation marks added below.
+	room -= 2
+	feedbackKeep := min(len(feedbackRunes), room/2)
+	basisKeep := room - feedbackKeep
+	if basisKeep > len(basisRunes) {
+		basisKeep = len(basisRunes)
+		feedbackKeep = room - basisKeep
+	}
+	parts := continuationBindingHeader + string(basisRunes[:basisKeep])
+	if basisKeep < len(basisRunes) {
+		parts += "…"
+	}
+	parts += continuationFeedbackLabel + string(feedbackRunes[:feedbackKeep])
+	if feedbackKeep < len(feedbackRunes) {
+		parts += "…"
+	}
+	return parts
+}
+
+// stallLikeAttempt reports whether an attempt ended because the platform
+// stopped it for silence or the wall clock (exit 124 watchdog stall or
+// adaptive timeout) rather than the work failing on its merits. Cancellation
+// never counts: an owner stop must not manufacture backoff for a later resume.
+func stallLikeAttempt(a *task.TaskAttempt) bool {
+	if a == nil || a.CancelRequested || a.CanceledAt != nil || a.ExitCode == nil || *a.ExitCode != 124 {
+		return false
+	}
+	return task.ProgressStalledAttempt(a) ||
+		strings.HasPrefix(a.ErrorMessage, "Execution timed out after adaptive timeout")
+}
+
+// stallResumeBackoff spaces automatic resumes after repeated silence deaths.
+// One stall resumes immediately — a transient hang after real work should
+// not wait. Repeated stalls are a route that keeps hanging: production
+// eliminasi attempts died at 60m (wall clock), then 21m, then 21m (watchdog
+// ceilings) with each resume leasing again one second after the last, so the
+// lane burned hours of spinner silence back to back. The second consecutive
+// silence death waits 10m, the third and later 15m, freeing the lane for
+// queued work between retries. Attempts already on the detail (plus the
+// latest, in case a caller built the detail without it) are ordered newest
+// first by attempt number, then creation time.
+func stallResumeBackoff(d *task.TaskDetailResponse) time.Duration {
+	if d == nil || !stallLikeAttempt(d.LatestAttempt) {
+		return 0
+	}
+	attempts := make([]*task.TaskAttempt, 0, len(d.Attempts)+1)
+	seen := map[string]bool{}
+	for _, a := range d.Attempts {
+		if a == nil {
+			continue
+		}
+		if a.ID != "" {
+			if seen[a.ID] {
+				continue
+			}
+			seen[a.ID] = true
+		}
+		attempts = append(attempts, a)
+	}
+	if d.LatestAttempt.ID == "" || !seen[d.LatestAttempt.ID] {
+		attempts = append(attempts, d.LatestAttempt)
+	}
+	sort.SliceStable(attempts, func(i, j int) bool {
+		if attempts[i].AttemptNumber != attempts[j].AttemptNumber {
+			return attempts[i].AttemptNumber > attempts[j].AttemptNumber
+		}
+		return attempts[i].CreatedAt.After(attempts[j].CreatedAt)
+	})
+	count := 0
+	for _, a := range attempts {
+		if !stallLikeAttempt(a) {
+			break
+		}
+		count++
+	}
+	switch {
+	case count <= 1:
+		return 0
+	case count == 2:
+		return 10 * time.Minute
+	default:
+		return 15 * time.Minute
+	}
+}
+
+// assignedBrainAccount resolves the provider account bound to an agent.
+// The account-side AgentID binding is authoritative in production: the
+// agents table has no connection_id column and the SQL repository derives
+// ConnectionID only from a legacy conn_ ModelID encoding, so the exact
+// connection match silently misses for agents like agent_cuan (memory-store
+// fixtures always carry the derived connection and masked this). Fall back
+// to the unique account bound to this agent; ambiguity fails closed.
+func assignedBrainAccount(owner string, a *db.Agent) *agent.ProviderAccount {
+	if a == nil {
+		return nil
+	}
+	if acc, err := agent.ProviderAccountForConnection(owner, a.ID, a.ConnectionID); err == nil && acc != nil {
+		return acc
+	}
+	profiles, err := agent.ListProviderAccounts(owner)
+	if err != nil {
+		return nil
+	}
+	var found *agent.ProviderAccount
+	for _, acc := range profiles {
+		if acc == nil || acc.Legacy || acc.AgentID != a.ID {
+			continue
+		}
+		if found != nil {
+			return nil
+		}
+		found = acc
+	}
+	return found
+}
+
+// assignedBrainRetryAt resolves the brain this task is pinned to and reports
+// when its route stops cooling down (account quota window or the latest
+// route cooldown, including the Auto key stall/quota records land on). The
+// any-brain EarliestHealthyBrainRetryAt cannot express this: with a second
+// healthy brain on the account it reports ready now, and a pinned task would
+// relaunch into its own cooling brain every cycle.
+func (s *Server) assignedBrainRetryAt(ctx context.Context, owner string, d *task.TaskDetailResponse) (time.Time, bool) {
+	if s == nil || d == nil || owner == "" || d.AssignedAgent == "" || s.agentRepo == nil {
+		return time.Time{}, false
+	}
+	a, err := s.agentRepo.GetAgentByID(ctx, d.AssignedAgent)
+	if err != nil || a == nil {
+		return time.Time{}, false
+	}
+	// The public @cuan identity is a pool facade, not a pin (see
+	// assignedAccountForClaim): its bound account cooling down must not
+	// park launches when other pool brains can serve the task. Pool timing
+	// (EarliestHealthyBrainRetryAt, vision-aware at the call sites) governs
+	// facade relaunches instead. Dedicated agents keep the pinned wait.
+	if isPublicCuanIdentity(a) {
+		return time.Time{}, false
+	}
+	acc := assignedBrainAccount(owner, a)
+	if acc == nil {
+		return time.Time{}, false
+	}
+	now := time.Now().UTC()
+	var retryAt time.Time
+	consider := func(until time.Time) {
+		if until.After(now) && (retryAt.IsZero() || until.After(retryAt)) {
+			retryAt = until
+		}
+	}
+	if acc.State == "quota_limited" && acc.QuotaRetryAt != nil {
+		consider(*acc.QuotaRetryAt)
+	}
+	for _, key := range []string{acc.ModelID, agent.NormalizeModelAlias(acc.ModelID), ""} {
+		consider(acc.ModelCooldowns[key])
+	}
+	if retryAt.IsZero() {
+		return retryAt, false
+	}
+	// An assigned account that opted into failover (AllowFailover) does not
+	// need its own window waited out when an allowed healthy backup brain can
+	// continue the same saved work in the runner. Without this shortcut the
+	// pinned cap parked every relaunch for 15m cycles until a multi-day
+	// quota reset (production @pin5 cooling to Dec 13 beside healthy
+	// CommandCode/Dahono brains), even though the runner's failover lease
+	// could start immediately. Accounts without failover consent keep the
+	// wait above unchanged.
+	if acc.AllowFailover && agent.HasHealthyFailoverBrain(owner, acc.ID) {
+		return time.Time{}, false
+	}
+	return retryAt, true
 }
 
 func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t *task.TaskDetailResponse, launchID, sourceRequestID, revision string, deadline ...time.Time) string {
@@ -52,7 +284,33 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 		}
 	}
 	now := time.Now().UTC()
-	expires := now.Add(24 * time.Hour)
+	availableAt := now
+	if t != nil && !isTypedSystemLaunchRevision(revision) {
+		if quotaStoppedAttempt(t.LatestAttempt) {
+			needsVision := s.taskExecutionRequiresVision(ctx, q.OwnerID, t, "", revision)
+			if earliest, healthy := agent.EarliestHealthyBrainRetryAt(q.OwnerID, needsVision); !healthy && earliest.After(now) {
+				availableAt = earlierTime(earliest, now.Add(15*time.Minute))
+			}
+		}
+		// Repeated silence deaths back off instead of relaunching the same
+		// route the second it stalls again (see stallResumeBackoff).
+		if delay := stallResumeBackoff(t); delay > 0 {
+			if at := now.Add(delay); at.After(availableAt) {
+				availableAt = at
+			}
+		}
+		// A pinned task whose brain recorded a quota/stall cooldown waits
+		// for that brain's own window (capped like the quota delay above),
+		// even when another brain on the account is already healthy.
+		if quotaStoppedAttempt(t.LatestAttempt) || task.ProgressStalledAttempt(t.LatestAttempt) {
+			if retryAt, ok := s.assignedBrainRetryAt(ctx, q.OwnerID, t); ok {
+				if at := earlierTime(retryAt, now.Add(15*time.Minute)); at.After(availableAt) {
+					availableAt = at
+				}
+			}
+		}
+	}
+	expires := availableAt.Add(24 * time.Hour)
 	if len(deadline) > 0 && deadline[0].Before(expires) {
 		expires = deadline[0]
 	}
@@ -67,22 +325,24 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 			ownerTurn = true
 		}
 	}
-	if !ownerTurn && !isTypedSystemLaunchRevision(revision) {
-		basis, err := s.ownerContinuationLaunch(ctx, t)
+	var basis *task.TaskLaunch
+	typed := isTypedSystemLaunchRevision(revision)
+	if !ownerTurn && !typed {
+		approved, err := s.ownerContinuationLaunch(ctx, t)
 		if err != nil {
 			recordInboxReviewLaunchError(ctx, err)
 			return "The approved continuation could not be checked. No execution was started."
 		}
-		if basis != nil && basis.OwnerID == q.OwnerID {
-			revision = "Binding approved continuation:\n" + basis.Revision + "\n\nAutomatic correction feedback:\n" + revision
+		if approved != nil && approved.OwnerID == q.OwnerID {
+			basis = approved
+			revision = boundContinuationRevision(basis.Revision, revision)
 		}
 	}
-
 	launchAgent := q.AgentID
 	if t != nil && t.AssignedAgent != "" {
 		launchAgent = t.AssignedAgent
 	}
-	candidate := task.TaskLaunch{TaskID: t.ID, ProjectID: t.ProjectID, RequestID: launchID, OwnerID: q.OwnerID, RoomID: q.RoomID, SourceRequestID: sourceRequestID, AgentID: launchAgent, Revision: revision, InstructionsHash: task.LaunchInstructionsHash(t.Instructions), CreatedAt: now, AvailableAt: now, ExpiresAt: expires}
+	candidate := task.TaskLaunch{TaskID: t.ID, ProjectID: t.ProjectID, RequestID: launchID, OwnerID: q.OwnerID, RoomID: q.RoomID, SourceRequestID: sourceRequestID, AgentID: launchAgent, Revision: revision, InstructionsHash: task.LaunchInstructionsHash(t.Instructions), CreatedAt: now, AvailableAt: availableAt, ExpiresAt: expires, PublicationAuthority: publicationAuthorityFor(typed, revision)}
 	nativeRelease, nativeErr := task.NativeReleaseIntentForLaunch(&t.Task, &candidate)
 	if nativeErr != nil {
 		return "The native release scope could not be validated. No execution was started."
@@ -97,7 +357,7 @@ func (s *Server) startAuthorizedLaunch(ctx context.Context, q db.InboxRequest, t
 		}
 	}
 	job, e := s.taskSvc.SaveLaunch(ctx, candidate)
-	link := "\n\n[View work](/tasks/" + t.ID + ")"
+	link := "\n\n[View work](" + taskWebPath(t.ProjectID, t.ID) + ")"
 	if e != nil {
 		code := "storage_unavailable"
 		if errors.Is(e, task.ErrInvalidTaskInput) {
@@ -169,17 +429,19 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 		// task. Keep this unstarted intent queued; do not alter the active task.
 		state = "queued"
 	}
-	link := "\n\n[View work](/tasks/" + job.TaskID + ")"
+	link := "\n\n[View work](" + taskWebPath(job.ProjectID, job.TaskID) + ")"
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	// The response describes admission, not the execution's current state.
 	// Another dispatcher may have reserved this exact request while the
 	// response was in flight. Its durable attempt wins over a late error.
+	var detail *task.TaskDetailResponse
 	if state != "started" {
-		detail, err := s.taskSvc.GetTaskDetail(save, job.TaskID)
+		fetched, err := s.taskSvc.GetTaskDetail(save, job.TaskID)
 		if err != nil {
 			return "The saved execution is being reconciled. No replacement was started." + link
 		}
+		detail = fetched
 		owned, err := s.launchOwnsLatestAttempt(save, &job, detail)
 		if err != nil {
 			return "The saved execution is being reconciled. No replacement was started." + link
@@ -196,7 +458,50 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 			return "This request already has a recorded execution. No replacement was started." + link
 		}
 	}
-	if e := s.taskSvc.FinishLaunch(save, job.ID, job.LeaseToken, state, time.Now().UTC().Add(30*time.Second), reason); e != nil {
+	nextAvailable := time.Now().UTC().Add(30 * time.Second)
+	if state == "queued" && job.OwnerID != "" && (strings.Contains(strings.ToLower(reason), "capacity") || strings.Contains(strings.ToLower(reason), "usage limit") || strings.Contains(strings.ToLower(reason), "all allowed")) {
+		now := time.Now().UTC()
+		// Pool timing must answer the question admission actually asked: a
+		// vision-requiring task refused for lack of a vision brain must not
+		// relaunch in 30s just because a text brain is healthy — that spin
+		// (checks=81–161 in production) burned dispatcher cycles until the
+		// vision window or the 15m cap moved it. Pass the same vision need
+		// admission used, for facade (@cuan) tasks this is the timing that
+		// governs now that their bound account no longer pins the wait.
+		needsVision := detail != nil && s.taskExecutionRequiresVision(save, job.OwnerID, detail, "", job.Revision)
+		if earliest, healthy := agent.EarliestHealthyBrainRetryAt(job.OwnerID, needsVision); !healthy && earliest.After(now) {
+			nextAvailable = earlierTime(earliest, now.Add(15*time.Minute))
+			if nextAvailable.Before(now.Add(time.Minute)) {
+				nextAvailable = now.Add(time.Minute)
+			}
+		}
+		// A task pinned to one brain (failover off) can never use another
+		// healthy brain, so the any-brain result above must not shorten its
+		// wait. Production launches pinned to a cooling brain requeued every
+		// 30s indefinitely while other brains sat healthy (CV, Media and
+		// eliminasi tasks, 2026-12-11). Wait out the assigned brain's own
+		// window, capped like launch creation in startAuthorizedLaunch.
+		if detail != nil {
+			if retryAt, ok := s.assignedBrainRetryAt(save, job.OwnerID, detail); ok {
+				if at := earlierTime(retryAt, now.Add(15*time.Minute)); at.After(nextAvailable) {
+					nextAvailable = at
+				}
+			}
+		}
+	}
+	// Lane-busy is not provider capacity: ClaimLaunch already refuses to
+	// hand out a launch while its project lane is occupied, so the
+	// availability timestamp is not the guard — lane state is. Parking a
+	// lane-busy launch for the generic 30s anti-spin delay only postpones
+	// the automatic start after the lane frees (observed: idle evaluation
+	// kicked the drain, found the launch still cooling down, and queued
+	// work waited out the full delay). Capacity refusals keep their
+	// pool-timed waits above; the drain loop bounds any claim/execute
+	// race to a few cycles.
+	if state == "queued" && (strings.Contains(reason, "Another task is actively running") || strings.Contains(reason, "waiting for the active project task") || strings.Contains(reason, "waiting for its project lane")) {
+		nextAvailable = time.Now().UTC()
+	}
+	if e := s.taskSvc.FinishLaunch(save, job.ID, job.LeaseToken, state, nextAvailable, reason); e != nil {
 		return "The launch status is being reconciled. I have not started a replacement." + link
 	}
 	job.SafeError = reason
@@ -242,8 +547,54 @@ func (s *Server) finishQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch
 	return text
 }
 
+// queuedLaunchPreparationStop maps a runner refusal that reserved no attempt
+// onto the durable preparation contract. The repository error itself is not a
+// user-facing reason; recovery re-parses, re-validates and may prepare once.
+func queuedLaunchPreparationStop(code string) (state, reason string, ok bool) {
+	if code == "inspection_snapshot_unavailable" {
+		return "stopped", task.InspectionSnapshotPreparationError, true
+	}
+	return "", "", false
+}
+
+// completedEquivalentTaskID finds a done task in the same conversation and
+// project with the same title that completed after detail was queued. Title
+// equality is deliberately narrow: it is the identity the coordinator itself
+// reused when it re-delegated the same ask ("daftarkan ulang"), and the
+// completion-after-queued ordering keeps a legitimately re-asked task (created
+// after the twin finished) eligible to run again.
+func (s *Server) completedEquivalentTaskID(ctx context.Context, detail *task.TaskDetailResponse) (string, bool) {
+	if s == nil || s.taskSvc == nil || detail == nil || detail.SourceRoomID == "" {
+		return "", false
+	}
+	title := strings.TrimSpace(detail.Title)
+	if title == "" {
+		return "", false
+	}
+	twins, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusDone, SourceRoomID: detail.SourceRoomID})
+	if err != nil {
+		return "", false
+	}
+	for _, twin := range twins {
+		if twin == nil || twin.ID == detail.ID {
+			continue
+		}
+		if twin.ProjectID != detail.ProjectID {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(twin.Title), title) {
+			continue
+		}
+		if !twin.UpdatedAt.After(detail.CreatedAt) {
+			continue
+		}
+		return twin.ID, true
+	}
+	return "", false
+}
+
 func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunch, background bool) string {
-	link := "\n\n[View work](/tasks/" + job.TaskID + ")"
+	link := "\n\n[View work](" + taskWebPath(job.ProjectID, job.TaskID) + ")"
 	finish := func(state, reason string) string {
 		return s.finishQueuedTaskLaunch(ctx, job, background, state, reason)
 	}
@@ -312,6 +663,41 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 	}
 	if liveInspection != nil && (detail.LatestAttempt == nil || detail.LatestAttempt.ID != liveInspection.PredecessorAttemptID() || !s.liveInspectionMatchesRelease(ctx, detail, liveInspection)) {
 		return finish("stopped", staleInspectionLaunchReason)
+	}
+	// A queued duplicate must not burn another run when its equivalent work
+	// already completed in the same conversation. Production: the CV link
+	// verification was delegated twice in one room (the re-delegation
+	// completed and verified), while the first copy stayed queued and would
+	// re-verify, re-report and consume a lane slot the moment capacity
+	// returned. Completion of the twin is the evidence; this copy is closed
+	// as done pointing at it instead of executing again. Typed launches
+	// (verification/inspection/native release) and non-queued tasks are
+	// never deduped here — their lifecycle has its own gates.
+	if verification == nil && liveInspection == nil && nativeRelease == nil && detail.Status == task.TaskStatusQueued {
+		if twinID, ok := s.completedEquivalentTaskID(ctx, detail); ok {
+			summary := "Equivalent work already completed and verified in this conversation; this queued duplicate was not rerun."
+			note := fmt.Sprintf("Closed without execution: task %s (same title, same conversation, same project) completed after this task was queued, so rerunning would only repeat verified work and consume the lane. Original result stands; see that task for evidence.", twinID)
+			// UpdateTask only approves from Review, so a direct queued->done
+			// close always failed and its launch kept reconciling forever.
+			// Close through the legal review->done sequence (the same one
+			// applyInboxReviewEvaluation uses). That Done transition itself
+			// stops this task's launches (FinishTaskLaunches in UpdateTask)
+			// and clears the lease, so the outcome is returned directly: a
+			// second FinishLaunch here would always fail with ErrLaunchLease
+			// and report "being reconciled" for a close that already
+			// succeeded. A failed close falls through to the ordinary
+			// execution path rather than stranding the task.
+			review := task.TaskStatusReview
+			if _, uerr := s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &review, Summary: &summary, CompleteNote: &note}); uerr == nil {
+				done := task.TaskStatusDone
+				if _, uerr := s.taskSvc.UpdateTask(ctx, detail.ID, "runner", task.UpdateTaskRequest{Status: &done}); uerr == nil {
+					return "Equivalent work already completed and verified; this queued duplicate was not rerun." + link
+				}
+				log.Printf("[TaskLaunch] duplicate done close failed task=%s twin=%s err=%v", detail.ID, twinID, uerr)
+			} else {
+				log.Printf("[TaskLaunch] duplicate close failed task=%s twin=%s err=%v", detail.ID, twinID, uerr)
+			}
+		}
 	}
 	if nativeRelease != nil {
 		if detail.LatestAttempt == nil || detail.LatestAttempt.ID != nativeRelease.PredecessorAttemptID() || task.ValidateNativeReleaseSource(ctx, s.taskSvc.Store(), &detail.Task, nativeRelease) != nil {
@@ -406,7 +792,7 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 	}
 	json.Unmarshal(response.body.Bytes(), &problem)
 	if targetAgent != db.AgentIDCuan && (problem.Code == "provider_capacity" || problem.Code == "provider_unavailable" || problem.Code == "provider_vision_unsupported") {
-		needsVision := s.taskRequiresVision(ctx, job.OwnerID, detail, "", job.Revision)
+		needsVision := s.taskExecutionRequiresVision(ctx, job.OwnerID, detail, "", job.Revision)
 		if altAgent := s.findHealthyTaskAgentFailover(ctx, job.OwnerID, targetAgent, detail, needsVision); altAgent != nil {
 			log.Printf("[TaskLaunch] Auto-failover task %s from %s to alternative healthy agent %s (reason: %s)", job.TaskID, targetAgent, altAgent.ID, problem.Code)
 			newAgentID := altAgent.ID
@@ -421,6 +807,15 @@ func (s *Server) executeQueuedTaskLaunch(ctx context.Context, job task.TaskLaunc
 			}
 			json.Unmarshal(altResp.body.Bytes(), &problem)
 		}
+	}
+	if state, reason, ok := queuedLaunchPreparationStop(problem.Code); ok {
+		// The exact-commit snapshot cannot contain this source/target pair, so
+		// no attempt was reserved. Preserve the durable inspection intent under
+		// a recognized preparation failure: recovery revalidates containment,
+		// release, scope and authorization, and refuses to chain once a
+		// replacement was prepared. The raw repository error is never the
+		// user-facing reason.
+		return finish(state, reason)
 	}
 	if problem.Code == "execution_storage" || problem.Code == "provider_capacity" || problem.Code == "provider_unavailable" || problem.Code == "provider_vision_unsupported" || problem.Code == "repository_preparing" || problem.Code == "project_concurrency_busy" {
 		if job.Checks >= 10 && problem.Code != "execution_storage" && problem.Code != "provider_capacity" && problem.Code != "provider_unavailable" && problem.Code != "project_concurrency_busy" && problem.Code != "repository_preparing" {
@@ -451,6 +846,11 @@ func (s *Server) kickTaskLaunches() {
 }
 
 // ensureTaskLaunchCandidate prepares a fully normalized TaskLaunch for a task.
+// errLaunchAuthorizationUnavailable refuses to mint a launch for an Inbox-derived
+// task when the request that authorized it cannot be found. A random request id
+// would produce a launch the executor can never authorize.
+var errLaunchAuthorizationUnavailable = errors.New("the request that authorized this Inbox task is unavailable; no launch was created")
+
 func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, reqID string, ownerID string, agentID string, revision string) (*task.TaskLaunch, error) {
 	if s.taskSvc == nil {
 		return nil, errors.New("task service unavailable")
@@ -519,25 +919,63 @@ func (s *Server) ensureTaskLaunchCandidate(ctx context.Context, taskID string, r
 		roomID = db.GenerateUUID()
 	}
 
+	if reqID == "" && detail.SourceRoomID != "" && detail.SourceMessageID != "" {
+		if reader, ok := s.projectStudioRepo.(db.InboxRequestRepository); ok {
+			if requests, rErr := reader.ListInboxRequests(ctx, detail.SourceRoomID); rErr == nil {
+				for _, q := range requests {
+					if q.State == "cancelled" || q.State == "canceled" || q.State == "cancelling" {
+						continue
+					}
+					if matchMessageID(q.MessageID, detail.SourceMessageID) {
+						reqID = q.RequestID
+						if (ownerID == "" || ownerID == "owner") && q.OwnerID != "" {
+							ownerID = q.OwnerID
+						}
+						if q.RoomID != "" {
+							roomID = q.RoomID
+						}
+						break
+					}
+				}
+			}
+		}
+	}
+	// An Inbox-derived task must be launched under the request that authorized it.
+	// Minting a random request id here produced launches that could never be
+	// authorized: the executor compares SourceRequestID against saved requests,
+	// finds nothing, and stops with "The original user authorization is
+	// unavailable or cancelled" — leaving the task blocked. Thirteen such launches
+	// were recorded on one production task before this guard.
+	//
+	// Refusing to create the launch is the honest outcome: it surfaces the missing
+	// authorization immediately instead of after a failed execution.
+	if reqID == "" && detail.SourceRoomID != "" && detail.SourceMessageID != "" {
+		return nil, errLaunchAuthorizationUnavailable
+	}
 	if reqID == "" {
 		reqID = db.GenerateUUID()
 	}
 	sourceReqID := reqID
 
 	now := time.Now().UTC()
+	// Launches prepared from queue/runtime state have no fresh owner turn. The
+	// persisted revision is runner or coordinator copy, never publication
+	// authority, so the task's approved scope alone governs push and deploy.
+	// A typed system envelope is the only exception: it carries its own scope.
 	candidate := &task.TaskLaunch{
-		TaskID:           taskID,
-		ProjectID:        projID,
-		RequestID:        reqID,
-		OwnerID:          ownerID,
-		RoomID:           roomID,
-		SourceRequestID:  sourceReqID,
-		AgentID:          cleanAgent,
-		Revision:         revision,
-		InstructionsHash: task.LaunchInstructionsHash(detail.Instructions),
-		CreatedAt:        now,
-		AvailableAt:      now,
-		ExpiresAt:        now.Add(24 * time.Hour),
+		TaskID:               taskID,
+		ProjectID:            projID,
+		RequestID:            reqID,
+		OwnerID:              ownerID,
+		RoomID:               roomID,
+		SourceRequestID:      sourceReqID,
+		AgentID:              cleanAgent,
+		Revision:             revision,
+		InstructionsHash:     task.LaunchInstructionsHash(detail.Instructions),
+		CreatedAt:            now,
+		AvailableAt:          now,
+		ExpiresAt:            now.Add(24 * time.Hour),
+		PublicationAuthority: publicationAuthorityFor(isTypedSystemLaunchRevision(revision), revision),
 	}
 	return candidate, nil
 }
@@ -562,6 +1000,14 @@ func (s *Server) evaluateIdleRunnerQueues(ctx context.Context) {
 	for _, t := range queuedTasks {
 		if t == nil || strings.HasPrefix(t.Title, "Terminal ·") {
 			continue
+		}
+		if detail, dErr := s.taskSvc.GetTaskDetail(ctx, t.ID); dErr == nil && detail != nil && detail.LatestAttempt != nil {
+			a := detail.LatestAttempt
+			if !a.CancelRequested && a.CanceledAt == nil && (a.Status == task.AttemptStatusQueued || a.Status == task.AttemptStatusRunning) {
+				// The task already has a queued or running runner attempt; do not mint
+				// unauthenticated replacement launches on every idle poll.
+				continue
+			}
 		}
 		projID := t.ProjectID
 		if projID == "" && len(t.ProjectIDs) > 0 {
@@ -590,7 +1036,7 @@ func (s *Server) evaluateIdleRunnerQueues(ctx context.Context) {
 			// Check if task already has an active launch ready to claim
 			hasActiveLaunch := false
 			if launch, lErr := s.taskSvc.LatestLaunch(ctx, t.ID); lErr == nil && launch != nil {
-				if launch.State == "queued" || (launch.State == "claimed" && launch.LeaseUntil != nil && launch.LeaseUntil.After(now)) {
+				if launch.State == "queued" || launch.State == "started" || (launch.State == "claimed" && launch.LeaseUntil != nil && launch.LeaseUntil.After(now)) {
 					hasActiveLaunch = true
 				}
 			}
@@ -621,6 +1067,29 @@ func (s *Server) drainTaskLaunches(ctx context.Context, now time.Time) {
 		cancel()
 	}
 }
+// isSuppressedStoppedLaunchReason reports whether a stopped launch's SafeError is an
+// internal reconciliation/authorization state that should not be posted to Inbox chat.
+func isSuppressedStoppedLaunchReason(safeError string) bool {
+	errLower := strings.ToLower(safeError)
+	if errLower == "" {
+		return true
+	}
+	for _, needle := range []string{
+		"orphan launch",
+		"reconciled",
+		"terminal status",
+		"release activation",
+		"completed release",
+		"recorded execution",
+		"authorization",
+	} {
+		if strings.Contains(errLower, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) publishTaskLaunchOutcome(ctx context.Context, job task.TaskLaunch, state, text string) {
 	// Customer / visitor rooms must NEVER receive internal intermediate status dumps or execution errors.
 	if s.isCustomerRoom(ctx, job.RoomID) {
@@ -629,15 +1098,10 @@ func (s *Server) publishTaskLaunchOutcome(ctx context.Context, job task.TaskLaun
 
 	if state == "stopped" {
 		errLower := strings.ToLower(job.SafeError)
-		if errLower == "" ||
-			strings.Contains(errLower, "orphan launch") ||
-			strings.Contains(errLower, "reconciled") ||
-			strings.Contains(errLower, "terminal status") ||
-			strings.Contains(errLower, "release activation") ||
-			strings.Contains(errLower, "completed release") ||
-			strings.Contains(errLower, "recorded execution") ||
-			strings.Contains(errLower, "authorization is unavailable") ||
-			strings.Contains(errLower, "authorization") {
+		// A deduped duplicate closes as done; the completion delivery posts
+		// the real outcome. Publishing the launch stop too would tell the
+		// room the work "could not start" right before it says "done".
+		if strings.Contains(errLower, "already completed and verified") || isSuppressedStoppedLaunchReason(job.SafeError) {
 			return
 		}
 	}
@@ -722,7 +1186,7 @@ func (s *Server) findHealthyTaskAgentFailover(ctx context.Context, ownerID, curr
 		}
 		if harness == "agy" || harness == "antigravity" {
 			if pa, _ := agent.ProviderAccountForConnection(ownerID, a.ID, a.ConnectionID); pa != nil {
-				if pa.State == "quota_limited" && (pa.QuotaRetryAt == nil || time.Now().Before(*pa.QuotaRetryAt)) {
+				if accountQuotaWindowLive(pa, time.Now()) {
 					continue
 				}
 				if pa.State == "login_required" || pa.State == "unavailable" {
@@ -749,7 +1213,7 @@ func agentEntitySupportsVision(a *db.Agent) bool {
 	if idx := strings.Index(modelID, "#"); idx != -1 {
 		modelID = modelID[idx+1:]
 	}
-	if agent.IsModelVisionCapable(provider, modelID) || agent.IsModelVisionCapable(harness, modelID) {
+	if agent.ModelReadsImages(provider, modelID) || agent.ModelReadsImages(harness, modelID) {
 		return true
 	}
 	fallbackID := a.FallbackModelID
@@ -757,7 +1221,7 @@ func agentEntitySupportsVision(a *db.Agent) bool {
 		fallbackID = fallbackID[idx+1:]
 	}
 	if fallbackID != "" {
-		if agent.IsModelVisionCapable(provider, fallbackID) || agent.IsModelVisionCapable(harness, fallbackID) {
+		if agent.ModelReadsImages(provider, fallbackID) || agent.ModelReadsImages(harness, fallbackID) {
 			return true
 		}
 	}

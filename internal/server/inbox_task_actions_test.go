@@ -82,10 +82,8 @@ func TestApplyInboxTaskCancelAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get task detail failed: %v", err)
 	}
-	// Cancelling is an owner decision, so the task returns to the queue ready to
-	// run again instead of showing a blocker that never happened.
-	if detail.Status != task.TaskStatusBacklog {
-		t.Fatalf("expected status backlog after cancel, got: %s", detail.Status)
+	if detail.Status != task.TaskStatusCancelled {
+		t.Fatalf("expected status cancelled after cancel, got: %s", detail.Status)
 	}
 
 	// Test Reopen
@@ -101,5 +99,104 @@ func TestApplyInboxTaskCancelAndReopen(t *testing.T) {
 	}
 	if detailAfterReopen.Status != task.TaskStatusBacklog {
 		t.Fatalf("expected status backlog after reopen, got: %s", detailAfterReopen.Status)
+	}
+}
+
+func TestApplyInboxTaskCancel_BlockedAndFailedUnblocksConversationDone(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+
+	room := db.GenerateUUID()
+	if err := s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{
+		ID:        room,
+		ProjectID: "default",
+		Title:     "Blocked task room",
+	}); err != nil {
+		t.Fatalf("CreateRoom failed: %v", err)
+	}
+
+	// 1. Blocked task with a failed attempt
+	failedTask, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID:    "default",
+		Title:        "Blocked task with failed attempt",
+		SourceRoomID: room,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+	att, err := s.taskSvc.CreateAttempt(ctx, failedTask.ID, "owner", task.CreateAttemptRequest{
+		RunnerID:  "local_terminal",
+		AgentName: "agent_lifecycle",
+	})
+	if err != nil {
+		t.Fatalf("CreateAttempt failed: %v", err)
+	}
+	exitCode := 1
+	if _, err := s.taskSvc.UpdateAttemptStatus(ctx, att.ID, "runner", task.UpdateAttemptRequest{
+		Status:       task.AttemptStatusFailed,
+		ExitCode:     &exitCode,
+		ErrorMessage: "read-only mode",
+	}); err != nil {
+		t.Fatalf("UpdateAttemptStatus failed: %v", err)
+	}
+	blocked := task.TaskStatusBlocked
+	if _, err := s.taskSvc.UpdateTask(ctx, failedTask.ID, "runner", task.UpdateTaskRequest{Status: &blocked}); err != nil {
+		t.Fatalf("UpdateTask failed: %v", err)
+	}
+
+	// 2. Blocked task with no attempts
+	noAttemptTask, err := s.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		ProjectID:    "default",
+		Title:        "Blocked task without attempt",
+		SourceRoomID: room,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask (no attempt) failed: %v", err)
+	}
+	if _, err := s.taskSvc.UpdateTask(ctx, noAttemptTask.ID, "runner", task.UpdateTaskRequest{Status: &blocked}); err != nil {
+		t.Fatalf("UpdateTask (no attempt) failed: %v", err)
+	}
+
+	// Before cancelling, conversation must be blocked from entering done
+	if blocker, err := s.conversationResolutionBlocker(ctx, room); err != nil || blocker == "" {
+		t.Fatalf("expected conversation resolution blocker before cancel, got blocker=%q err=%v", blocker, err)
+	}
+
+	q := db.InboxRequest{
+		RoomID:    room,
+		MessageID: db.GenerateUUID(),
+		OwnerID:   "owner",
+		CreatedAt: time.Now(),
+	}
+
+	// Cancel both tasks via chat action
+	for _, id := range []string{failedTask.ID, noAttemptTask.ID} {
+		reply := s.applyInboxTaskCancel(ctx, q, "Membatalkan task.\n```cuan-task-cancel\n{\"task_id\":\""+id+"\",\"reason\":\"Superseded\"}\n```")
+		if !strings.Contains(reply, "has been cancelled") {
+			t.Fatalf("expected cancellation confirmation for %s, got: %s", id, reply)
+		}
+		detail, err := s.taskSvc.GetTaskDetail(ctx, id)
+		if err != nil {
+			t.Fatalf("GetTaskDetail(%s) failed: %v", id, err)
+		}
+		if detail.Status != task.TaskStatusCancelled {
+			t.Fatalf("expected task %s status %q, got %q", id, task.TaskStatusCancelled, detail.Status)
+		}
+	}
+
+	// Cancelled tasks must not appear in backlog
+	backlogItems, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{Status: task.TaskStatusBacklog})
+	if err != nil {
+		t.Fatalf("ListTasks(backlog) failed: %v", err)
+	}
+	for _, item := range backlogItems {
+		if item.ID == failedTask.ID || item.ID == noAttemptTask.ID {
+			t.Fatalf("cancelled task %s must not remain in backlog", item.ID)
+		}
+	}
+
+	// Conversation resolution must no longer be blocked
+	if blocker, err := s.conversationResolutionBlocker(ctx, room); err != nil || blocker != "" {
+		t.Fatalf("expected conversation to be unblocked for done after cancel, got blocker=%q err=%v", blocker, err)
 	}
 }

@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -74,11 +75,11 @@ func TestTaskSessionMCPUsesOnlyBoundCapability(t *testing.T) {
 			if item["id"] != "criterion" || item["completed"] != false || item["evidence"] != "" {
 				t.Fatal("template inherited success", template)
 			}
-			report := map[string]any{"state": "review", "summary": "Actual result", "complete_note": "Observed checks", "artifacts": []string{"output.md"}, "dod_checklist": []any{map[string]any{"id": "criterion", "text": "Original criterion", "completed": true, "evidence": "Observed output"}}}
+			report := map[string]any{"state": "review", "summary": "Actual result", "complete_note": "Observed checks", "deliverables": []string{"Threads: https://threads.com/p/1"}, "artifacts": []string{"output.md"}, "dod_checklist": []any{map[string]any{"id": "criterion", "text": "Original criterion", "completed": true, "evidence": "Observed output"}}}
 			if _, err := callTaskSessionTool("report_current_task", report); err != nil {
 				t.Fatal(err)
 			}
-			if payload["state"] != "review" || payload["summary"] != "Actual result" || payload["dod_checklist"] == nil || payload["artifacts"] == nil {
+			if payload["state"] != "review" || payload["summary"] != "Actual result" || payload["dod_checklist"] == nil || payload["artifacts"] == nil || payload["deliverables"] == nil {
 				t.Fatalf("report lost evidence: %+v", payload)
 			}
 			if _, err := callTaskSessionTool("push_current_task", nil); err != nil {
@@ -121,7 +122,7 @@ func TestTaskSessionMCPUsesOnlyBoundCapability(t *testing.T) {
 func TestTaskSessionMCPWithoutCapabilityNeverUsesOwner(t *testing.T) {
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
 	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
-	for _, name := range []string{"get_current_task", "prepare_current_task_report", "report_current_task", "push_current_task"} {
+	for _, name := range []string{"get_current_task", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository"} {
 		if _, err := callTaskSessionTool(name, map[string]any{"progress": "Checkpoint"}); err == nil {
 			t.Fatal("unbound tool accepted")
 		}
@@ -129,5 +130,54 @@ func TestTaskSessionMCPWithoutCapabilityNeverUsesOwner(t *testing.T) {
 	// Owner writes remain a different interface, not a fallback in these tools.
 	if taskSessionOwnerWriteError() != nil {
 		t.Fatal("unbound owner tools unexpectedly disabled")
+	}
+}
+
+func TestCreateCurrentProjectRepositoryMCP(t *testing.T) {
+	var calledPath string
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calledPath = r.Method + " " + r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"project_id":"proj_1","repo_url":"https://github.com/buchin/hypeshift","repository":{"full_name":"buchin/hypeshift","html_url":"https://github.com/buchin/hypeshift","private":true}}`))
+	}))
+	defer server.Close()
+
+	capJSON, _ := json.Marshal(map[string]string{
+		"api":        server.URL + "/api/v1/task-agent/grant-1",
+		"token":      "bound-cap-secret",
+		"task_id":    "task-1",
+		"attempt_id": "att-1",
+	})
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", string(capJSON))
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+
+	res, err := callTaskSessionTool("create_current_project_repository", map[string]any{"name": "hypeshift"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calledPath != "POST /api/v1/task-agent/grant-1/github/repository" || body["name"] != "hypeshift" || body["private"] != true {
+		t.Fatalf("unexpected create-repo call: %s body=%+v", calledPath, body)
+	}
+	out, _ := json.Marshal(res)
+	if !strings.Contains(string(out), "https://github.com/buchin/hypeshift") || strings.Contains(string(out), "bound-cap-secret") {
+		t.Fatalf("unexpected response or secret leak: %s", string(out))
+	}
+
+	// Verify MCP JSON-RPC dispatch routes create_current_project_repository and inspect_current_project_repository cleanly.
+	calledPath = ""
+	var stdout, stderr bytes.Buffer
+	req := `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"create_current_project_repository","arguments":{"name":"hypeshift"}}}` + "\n" +
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"inspect_current_project_repository","arguments":{"name":"hypeshift"}}}` + "\n"
+	if code := RunMCP(strings.NewReader(req), &stdout, &stderr); code != 0 {
+		t.Fatalf("RunMCP failed (%d): stderr=%s", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "Unknown tool") || strings.Contains(stdout.String(), "bound-cap-secret") {
+		t.Fatalf("bound repo MCP dispatch failed or leaked secret: out=%s", stdout.String())
+	}
+	if calledPath != "GET /api/v1/task-agent/grant-1/github/repository" {
+		t.Fatalf("inspect_current_project_repository did not dispatch via RunMCP: lastPath=%s out=%s", calledPath, stdout.String())
 	}
 }

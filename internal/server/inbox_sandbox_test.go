@@ -265,3 +265,23 @@ func TestInboxPublicWebBoundaryMigratesWithoutReplacingLegacyConfig(t *testing.T
 		t.Fatal("legacy boundary changed", err)
 	}
 }
+
+func TestInboxSandboxModeDisablesMCPForNonCoordinatorStages(t *testing.T) {
+	home := t.TempDir()
+	args, err := inboxSandboxArgsWithMode("/bin/sh", home, "", nil, "", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyMCP, err := prepareInboxEmptyMCPBoundary(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(emptyMCP)
+	if err != nil || string(raw) != inboxEmptyMCPConfig {
+		t.Fatalf("expected empty MCP config, got %q (err=%v)", string(raw), err)
+	}
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, emptyMCP) {
+		t.Fatalf("expected empty MCP boundary mounted in args, got %v", args)
+	}
+}

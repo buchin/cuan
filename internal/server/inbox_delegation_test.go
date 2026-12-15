@@ -745,6 +745,77 @@ func TestInboxDelegation_CrossRoomRevisionWithoutAuthorizationIDUsesCurrentMessa
 	}
 }
 
+// Autonomous manager continuations must stop at the correction budget even
+// though their turns are system-authored and have no user authorization
+// message to resolve. Regression: the budget gate required a resolved
+// authorization equal to the source message, which internal manager turns
+// never satisfy, so revise loops ran unbounded in production.
+func TestInboxDelegation_SystemManagerRevisionStopsAtCorrectionBudget(t *testing.T) {
+	s, token, _, _ := inboxFixture(t)
+	ctx := context.Background()
+
+	projects := project.NewMemoryStore()
+	projects.CreateProject(ctx, &project.Project{ID: "p1", Name: "Project One"})
+	s.projectSvc = project.NewService(projects, nil, "", t.TempDir())
+
+	owner, err := s.authSvc.ValidateToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownerID := owner.ID
+	now := time.Now().UTC()
+
+	roomID := db.GenerateUUID()
+	_ = s.projectStudioRepo.CreateRoom(ctx, &db.ProjectRoom{ID: roomID, ProjectID: "p1", Title: "Room", CreatedAt: now, UpdatedAt: now})
+	initMsgID := db.GenerateUUID()
+	initReq := db.InboxRequest{OwnerID: ownerID, AgentID: "agent_lifecycle", RoomID: roomID, RequestID: db.GenerateUUID(), MessageID: initMsgID, ReplyID: db.GenerateUUID(), State: "queued", CreatedAt: now, Deadline: now.Add(time.Hour)}
+	initMsg := &db.ProjectMessage{ID: initMsgID, RoomID: roomID, AuthorType: "user", Content: "Build service", CreatedAt: now}
+	s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, initReq, initMsg)
+
+	initDelegation := inboxDelegation{Action: "save", Title: "Build Service", Description: "Build core service\n- [ ] Core built", ProjectID: "p1", AuthorizationID: initMsgID}
+	rawInit, _ := json.Marshal(initDelegation)
+	s.applyInboxDelegation(ctx, initReq, "```cuan-delegate\n"+string(rawInit)+"\n```")
+	tasks, _ := s.taskSvc.ListTasks(ctx, task.TaskFilter{ProjectID: "p1"})
+	if len(tasks) == 0 {
+		t.Fatal("task was not created")
+	}
+	taskID := tasks[0].ID
+
+	// Three completed business attempts exhaust the autonomous cycle budget.
+	for i, id := range []string{"budget-attempt-1", "budget-attempt-2", "budget-attempt-3"} {
+		attempt := &task.TaskAttempt{ID: id, TaskID: taskID, Status: task.AttemptStatusSucceeded, ExitCode: new(int), CreatedAt: now.Add(time.Duration(i+1) * time.Minute)}
+		if err := s.taskSvc.Store().CreateAttempt(ctx, attempt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A system-authored manager turn (no user message) tries another revision.
+	managerMsgID := db.GenerateUUID()
+	managerReq := db.InboxRequest{OwnerID: ownerID, AgentID: "agent_lifecycle", RoomID: roomID, RequestID: db.GenerateUUID(), MessageID: managerMsgID, ReplyID: db.GenerateUUID(), State: "queued", CreatedAt: now.Add(time.Hour), Deadline: now.Add(2 * time.Hour)}
+	managerMsg := &db.ProjectMessage{ID: managerMsgID, RoomID: roomID, AuthorType: "system", AuthorID: "cuan_work_review", Content: inboxOwnershipPolicy + "\nReview [/tasks/" + taskID + "].", CreatedAt: now.Add(time.Hour)}
+	s.projectStudioRepo.(db.InboxRequestRepository).AcceptInboxRequest(ctx, managerReq, managerMsg)
+
+	// Production tasks carry a generated delegation source message, not the
+	// user approval message, so resolving authorization to the approval
+	// message never equals SourceMessageID. Reproduce that identity gap.
+	detailBefore, _ := s.taskSvc.GetTaskDetail(ctx, taskID)
+	detailBefore.SourceMessageID = db.GenerateUUID()
+	if err := s.taskSvc.Store().UpdateTask(ctx, &detailBefore.Task); err != nil {
+		t.Fatal(err)
+	}
+
+	revDelegation := inboxDelegation{Action: "run", TaskID: taskID, AuthorizationID: initMsgID, Revision: "Try yet another paraphrase case"}
+	rawRev, _ := json.Marshal(revDelegation)
+	out := s.applyInboxDelegation(ctx, managerReq, "```cuan-delegate\n"+string(rawRev)+"\n```")
+	if launch, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(taskID, managerReq.RequestID)); err == nil && launch != nil {
+		t.Fatalf("budget-exhausted autonomous revision launched execution: %s (%s)", launch.State, out)
+	}
+	detail, _ := s.taskSvc.GetTaskDetail(ctx, taskID)
+	if detail.Status != task.TaskStatusBlocked {
+		t.Fatalf("budget-exhausted task not parked blocked: status=%s output=%s", detail.Status, out)
+	}
+}
+
 func TestInboxDelegation_CrossRoomRevisionReferencingOriginalApproval(t *testing.T) {
 	s, token, _, _ := inboxFixture(t)
 	ctx := context.Background()
@@ -1177,7 +1248,9 @@ func TestInboxDelegation_PreservesMultiTaskLinks(t *testing.T) {
 
 	out := s.applyInboxDelegation(ctx, q, combinedInput)
 	previousLink := "[View work](/tasks/" + previousTaskID + ")"
-	launchedLink := "[View work](/tasks/" + launchedTaskID + ")"
+	// Newly launched links use the canonical project task path; the historic
+	// previous-task link in stored text is preserved verbatim.
+	launchedLink := "[View work](/projects/terminal-project/tasks/" + launchedTaskID + ")"
 
 	if strings.Count(out, previousLink) != 1 {
 		t.Fatalf("expected previous task link %q to be preserved exactly once, got: %s", previousLink, out)
@@ -1554,5 +1627,30 @@ func TestInboxDelegationNormalTurnNormalizesReconcileFlag(t *testing.T) {
 	tasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: q.RoomID})
 	if err != nil || len(tasks) != 1 {
 		t.Fatalf("expected 1 task to be launched, got %d (err: %v)", len(tasks), err)
+	}
+}
+
+func TestCancelledLaunchNeedsOutcomeDeliverySkipsSettledWork(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+
+	if s.cancelledLaunchNeedsOutcomeDelivery(ctx, nil) {
+		t.Fatal("expected nil launch not to require outcome delivery")
+	}
+	if s.cancelledLaunchNeedsOutcomeDelivery(ctx, &task.TaskLaunch{ID: "l-queued", RoomID: room.RoomID, State: "queued"}) {
+		t.Fatal("expected queued launch not to require cancelled outcome delivery")
+	}
+	if s.cancelledLaunchNeedsOutcomeDelivery(ctx, &task.TaskLaunch{ID: "l-suppressed", RoomID: room.RoomID, State: "stopped", SafeError: "Task is in terminal status."}) {
+		t.Fatal("expected suppressed stopped launch not to require outcome delivery")
+	}
+
+	pending := &task.TaskLaunch{ID: "l-cancelled", TaskID: "t-cancelled", RoomID: room.RoomID, AgentID: "agent_lifecycle", State: "cancelled"}
+	if !s.cancelledLaunchNeedsOutcomeDelivery(ctx, pending) {
+		t.Fatal("expected unposted cancelled launch to require outcome delivery")
+	}
+	s.publishTaskLaunchOutcome(ctx, *pending, "cancelled", "Pekerjaan dalam antrean dibatalkan.")
+	if s.cancelledLaunchNeedsOutcomeDelivery(ctx, pending) {
+		t.Fatal("expected already-posted cancelled launch to be skipped without GetTaskDetail")
 	}
 }

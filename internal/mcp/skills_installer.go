@@ -295,7 +295,7 @@ func (r *Registry) InstallSkill(ctx context.Context, sourceURL string, boundAgen
 	}
 
 	if len(boundAgents) == 0 {
-		boundAgents = []string{"agent_cuan", "agent_sm", "agent_dev", "agent_support"}
+		boundAgents = []string{"agent_cuan"}
 	}
 
 	now := time.Now()
@@ -343,7 +343,7 @@ func (r *Registry) InstallSkillFromContent(ctx context.Context, id, name, descri
 		category = "custom"
 	}
 	if len(boundAgents) == 0 {
-		boundAgents = []string{"agent_cuan", "agent_sm", "agent_dev", "agent_support"}
+		boundAgents = []string{"agent_cuan"}
 	}
 
 	// Persist to disk
@@ -410,14 +410,47 @@ func (r *Registry) UninstallSkill(ctx context.Context, skillID string) error {
 	return nil
 }
 
+// EncodeStdioBaseURL encodes a stdio ServerConfig command, args, and working_dir into a stdio:// URI.
+func EncodeStdioBaseURL(cfg ServerConfig) string {
+	cmd := strings.TrimSpace(cfg.Command)
+	if cmd == "" {
+		return ""
+	}
+	u := &url.URL{
+		Scheme: "stdio",
+		Host:   "local",
+	}
+	q := u.Query()
+	q.Set("cmd", cmd)
+	for _, a := range cfg.Args {
+		q.Add("arg", a)
+	}
+	if wd := strings.TrimSpace(cfg.WorkingDir); wd != "" {
+		q.Set("dir", wd)
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// DecodeStdioBaseURL extracts command, args, and workingDir from an encoded stdio:// URI.
+func DecodeStdioBaseURL(raw string) (command string, args []string, workingDir string, ok bool) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || strings.ToLower(parsed.Scheme) != "stdio" {
+		return "", nil, "", false
+	}
+	q := parsed.Query()
+	cmd := strings.TrimSpace(q.Get("cmd"))
+	if cmd == "" {
+		// Support simple stdio://<command> or stdio:///<path>
+		cmd = strings.TrimSpace(parsed.Host + parsed.Path)
+	}
+	if cmd == "" {
+		return "", nil, "", false
+	}
+	return cmd, q["arg"], strings.TrimSpace(q.Get("dir")), true
+}
+
 func normalizeRemoteMCPConfig(cfg ServerConfig) (ServerConfig, error) {
-	cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
-	if cfg.BaseURL == "" {
-		return cfg, errors.New("base_url is required for remote MCP server")
-	}
-	if err := ValidateRemoteMCPURL(cfg.BaseURL, cfg.AllowPrivateNetwork); err != nil {
-		return cfg, err
-	}
 	cfg.Name = strings.TrimSpace(cfg.Name)
 	if cfg.Name == "" {
 		cfg.Name = "Custom MCP Server"
@@ -425,32 +458,105 @@ func normalizeRemoteMCPConfig(cfg ServerConfig) (ServerConfig, error) {
 	cfg.ID = strings.TrimSpace(cfg.ID)
 	cfg.Description = strings.TrimSpace(cfg.Description)
 	if cfg.Transport == "" {
-		cfg.Transport = TransportHTTP
+		if strings.TrimSpace(cfg.Command) != "" {
+			cfg.Transport = TransportStdio
+		} else {
+			cfg.Transport = TransportHTTP
+		}
 	}
-	if cfg.Transport != TransportHTTP && cfg.Transport != TransportSSE {
-		return cfg, fmt.Errorf("unsupported remote MCP transport %q (expected http or sse)", cfg.Transport)
+	switch cfg.Transport {
+	case TransportHTTP, TransportSSE:
+		cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
+		if cfg.BaseURL == "" {
+			return cfg, errors.New("base_url is required for remote MCP server")
+		}
+		if err := ValidateRemoteMCPURL(cfg.BaseURL, cfg.AllowPrivateNetwork); err != nil {
+			return cfg, err
+		}
+	case TransportStdio:
+		cfg.Command = strings.TrimSpace(cfg.Command)
+		if cfg.Command == "" && strings.TrimSpace(cfg.BaseURL) != "" {
+			if cmd, args, wd, ok := DecodeStdioBaseURL(cfg.BaseURL); ok {
+				cfg.Command = cmd
+				if len(cfg.Args) == 0 {
+					cfg.Args = args
+				}
+				if strings.TrimSpace(cfg.WorkingDir) == "" {
+					cfg.WorkingDir = wd
+				}
+			}
+		}
+		if cfg.Command == "" {
+			return cfg, errors.New("command is required for stdio MCP server")
+		}
+		if strings.TrimSpace(cfg.BaseURL) == "" {
+			cfg.BaseURL = EncodeStdioBaseURL(cfg)
+		}
+	default:
+		return cfg, fmt.Errorf("unsupported MCP transport %q (expected http, sse, or stdio)", cfg.Transport)
 	}
 	return cfg, nil
 }
 
-func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, tools []ToolDefinition, status, errMsg string) *App {
-	// Remove stale tools from previous registration of the same connector.
-	if existing, ok := r.apps[cfg.ID]; ok && existing != nil {
-		for _, oldCap := range existing.Capabilities {
+func (r *Registry) removeRemoteConnectorFlatToolsLocked(appID string, caps []string) {
+	for _, oldCap := range caps {
+		if r.builtInTools[oldCap] {
+			continue
+		}
+		var fallbackAppID string
+		var fallbackDef ToolDefinition
+		var fallbackClient *Client
+		for otherID, appTools := range r.remoteTools {
+			if otherID == appID {
+				continue
+			}
+			if def, ok := appTools[oldCap]; ok {
+				if client := r.remoteClients[otherID]; client != nil {
+					fallbackAppID = otherID
+					fallbackDef = def
+					fallbackClient = client
+					break
+				}
+			}
+		}
+		if fallbackAppID != "" {
+			capName := fallbackDef.Name
+			r.tools[oldCap] = fallbackDef
+			r.handlers[oldCap] = func(execCtx context.Context, args map[string]any) (*ToolCallResponse, error) {
+				return fallbackClient.ExecuteTool(execCtx, capName, args)
+			}
+		} else {
 			delete(r.tools, oldCap)
 			delete(r.handlers, oldCap)
 		}
 	}
+}
 
+func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, tools []ToolDefinition, status, errMsg string) *App {
+	// Remove stale tools from previous registration of the same connector without
+	// clobbering built-in tools or identically named tools owned by other connectors.
+	if r.remoteTools == nil {
+		r.remoteTools = make(map[string]map[string]ToolDefinition)
+	}
+	delete(r.remoteTools, cfg.ID)
+	if existing, ok := r.apps[cfg.ID]; ok && existing != nil {
+		r.removeRemoteConnectorFlatToolsLocked(cfg.ID, existing.Capabilities)
+	}
+
+	appToolMap := make(map[string]ToolDefinition, len(tools))
 	toolNames := make([]string, 0, len(tools))
 	for _, tool := range tools {
 		tName := tool.Name
 		toolNames = append(toolNames, tName)
-		r.tools[tName] = tool
-		r.handlers[tName] = func(execCtx context.Context, args map[string]any) (*ToolCallResponse, error) {
-			return client.ExecuteTool(execCtx, tName, args)
+		appToolMap[tName] = tool
+		if !r.builtInTools[tName] {
+			r.tools[tName] = tool
+			r.handlers[tName] = func(execCtx context.Context, args map[string]any) (*ToolCallResponse, error) {
+				return client.ExecuteTool(execCtx, tName, args)
+			}
 		}
 	}
+	r.remoteTools[cfg.ID] = appToolMap
 
 	now := time.Now()
 	var connectedAt *time.Time
@@ -483,9 +589,10 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		r.remoteClients[cfg.ID] = client
 	}
 
-	// Companion Skill for agent prompt awareness
+	// Companion Skill for agent prompt awareness (preserve SKILL.md content if already installed)
 	companionSkillID := "skill_" + cfg.ID
 	bound := r.seedCustomSkillBindingsLocked(companionSkillID)
+	existingSkill := r.skills[companionSkillID]
 	companionSkill := &Skill{
 		ID:          companionSkillID,
 		AppID:       cfg.ID,
@@ -499,6 +606,23 @@ func (r *Registry) storeRemoteMCPAppLocked(cfg ServerConfig, client *Client, too
 		BoundAgents: bound,
 		CreatedAt:   now,
 		UpdatedAt:   now,
+	}
+	if existingSkill != nil {
+		if existingSkill.Content != "" {
+			companionSkill.Content = existingSkill.Content
+		}
+		if existingSkill.Name != "" {
+			companionSkill.Name = existingSkill.Name
+		}
+		if existingSkill.Description != "" {
+			companionSkill.Description = existingSkill.Description
+		}
+		if existingSkill.Category != "" {
+			companionSkill.Category = existingSkill.Category
+		}
+		if existingSkill.SourceURL != "" {
+			companionSkill.SourceURL = existingSkill.SourceURL
+		}
 	}
 	r.skills[companionSkillID] = companionSkill
 
@@ -535,7 +659,7 @@ func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*Ap
 	client := NewClient(cfg)
 	tools, err := client.DiscoverTools(ctx)
 	if err != nil {
-		client.closeSSE()
+		client.Close()
 		return nil, nil, fmt.Errorf("failed to discover tools from MCP server %s: %w", cfg.BaseURL, err)
 	}
 
@@ -544,7 +668,7 @@ func (r *Registry) RegisterRemoteMCP(ctx context.Context, cfg ServerConfig) (*Ap
 		cfg.ID = r.uniqueRemoteMCPIDLocked(cfg.Name)
 	}
 	if prevClient, ok := r.remoteClients[cfg.ID]; ok && prevClient != nil && prevClient != client {
-		prevClient.closeSSE()
+		prevClient.Close()
 	}
 	app := r.storeRemoteMCPAppLocked(cfg, client, tools, "connected", "")
 	r.mu.Unlock()
@@ -579,7 +703,7 @@ func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App
 	client := NewClient(cfg)
 	tools, err := client.DiscoverTools(ctx)
 	if err != nil {
-		client.closeSSE()
+		client.Close()
 		r.mu.Lock()
 		app := r.storeRemoteMCPAppLocked(cfg, nil, nil, "error", err.Error())
 		r.mu.Unlock()
@@ -593,37 +717,134 @@ func (r *Registry) RestoreRemoteMCP(ctx context.Context, cfg ServerConfig) (*App
 	return app, tools, nil
 }
 
+// ConnectorToolPrefix returns a stable, lowercase slug prefix identifying an external MCP connector.
+func ConnectorToolPrefix(appName, appID string) string {
+	trimmed := strings.TrimSpace(appName)
+	lower := strings.ToLower(trimmed)
+	if strings.HasSuffix(lower, " mcp") && len(trimmed) > 4 {
+		trimmed = strings.TrimSpace(trimmed[:len(trimmed)-4])
+	} else if strings.HasSuffix(lower, "-mcp") && len(trimmed) > 4 {
+		trimmed = strings.TrimSpace(trimmed[:len(trimmed)-4])
+	}
+	if trimmed != "" {
+		return toSlug(trimmed)
+	}
+	id := strings.TrimSpace(appID)
+	id = strings.TrimPrefix(strings.ToLower(id), "mcp_")
+	if id == "" {
+		return ""
+	}
+	return toSlug(id)
+}
+
+func exposedRemoteToolName(app *App, rawName string) string {
+	if app == nil || rawName == "" {
+		return rawName
+	}
+	prefix := ConnectorToolPrefix(app.Name, app.ID)
+	if prefix == "" {
+		return rawName
+	}
+	lowerRaw := strings.ToLower(rawName)
+	if lowerRaw == prefix || strings.HasPrefix(lowerRaw, prefix+"_") || strings.HasPrefix(lowerRaw, prefix+"-") {
+		return rawName
+	}
+	return prefix + "__" + rawName
+}
+
+func formatRemoteToolDescription(app *App, rawName, exposedName, rawDesc string) string {
+	desc := strings.TrimSpace(rawDesc)
+	if app == nil || strings.TrimSpace(app.Name) == "" {
+		return desc
+	}
+	tag := "[" + strings.TrimSpace(app.Name)
+	if strings.TrimSpace(app.ID) != "" {
+		tag += " (" + strings.TrimSpace(app.ID) + ")"
+	}
+	if rawName != "" && rawName != exposedName {
+		tag += " · remote tool: " + rawName
+	}
+	tag += "]"
+	if strings.HasPrefix(desc, "["+strings.TrimSpace(app.Name)) {
+		return desc
+	}
+	if desc == "" {
+		return tag
+	}
+	return tag + " " + desc
+}
+
+func (r *Registry) sortedConnectedCustomAppsLocked() []*App {
+	var apps []*App
+	for _, app := range r.apps {
+		if app == nil || !app.IsCustom || app.Status != "connected" {
+			continue
+		}
+		apps = append(apps, app)
+	}
+	sort.Slice(apps, func(i, j int) bool {
+		return apps[i].ID < apps[j].ID
+	})
+	return apps
+}
+
+func (r *Registry) lookupRemoteToolDefLocked(appID, capName string) (ToolDefinition, bool) {
+	if r.remoteTools != nil {
+		if appTools, ok := r.remoteTools[appID]; ok {
+			if def, ok := appTools[capName]; ok {
+				return def, true
+			}
+		}
+	}
+	def, ok := r.tools[capName]
+	return def, ok
+}
+
 // ListRemoteMCPTools returns all tool definitions belonging to currently connected custom Remote MCP apps.
 func (r *Registry) ListRemoteMCPTools() []ToolDefinition {
 	return r.ListRemoteMCPToolsForAgent("")
 }
 
 // ListRemoteMCPToolsForAgent returns remote MCP tool definitions accessible to agentID.
-// When agentID is empty, all tools belonging to connected custom remote MCP apps with enabled
-// companion skills are returned (for Settings inspection). When agentID is non-empty, only tools
-// whose companion skill is explicitly permitted for that agent are returned.
+// Generic tool names are namespaced with their connector prefix (e.g. tebar__create_post)
+// unless the remote name already carries the connector prefix, and every definition includes
+// AppID/AppName/RemoteName metadata and connector-attributed descriptions.
 func (r *Registry) ListRemoteMCPToolsForAgent(agentID string) []ToolDefinition {
 	normAgent := NormalizeSkillAgentID(agentID)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	seen := make(map[string]bool)
+	usedBaseURL := make(map[string]string)
 	var tools []ToolDefinition
-	for _, app := range r.apps {
-		if app == nil || !app.IsCustom || app.Status != "connected" {
-			continue
-		}
+	for _, app := range r.sortedConnectedCustomAppsLocked() {
 		if !r.isAppAllowedLocked(normAgent, app.ID) {
 			continue
 		}
 		for _, capName := range app.Capabilities {
-			if seen[capName] {
+			def, ok := r.lookupRemoteToolDefLocked(app.ID, capName)
+			if !ok {
 				continue
 			}
-			if def, ok := r.tools[capName]; ok {
-				seen[capName] = true
-				tools = append(tools, def)
+			exposed := exposedRemoteToolName(app, capName)
+			if prevBaseURL, taken := usedBaseURL[exposed]; taken {
+				if prevBaseURL == app.BaseURL {
+					continue
+				}
+				idCandidate := toSlug(app.ID) + "__" + capName
+				if prevIDBase, idTaken := usedBaseURL[idCandidate]; idTaken && prevIDBase == app.BaseURL {
+					continue
+				}
+				exposed = idCandidate
 			}
+			usedBaseURL[exposed] = app.BaseURL
+			tools = append(tools, ToolDefinition{
+				Name:        exposed,
+				Description: formatRemoteToolDescription(app, capName, exposed, def.Description),
+				InputSchema: def.InputSchema,
+				AppID:       app.ID,
+				AppName:     app.Name,
+				RemoteName:  capName,
+			})
 		}
 	}
 	sort.Slice(tools, func(i, j int) bool {
@@ -647,6 +868,91 @@ func (r *Registry) isAppAllowedLocked(normAgent, appID string) bool {
 	return bindings[skillID]
 }
 
+type resolvedRemoteMCPTool struct {
+	app        *App
+	client     *Client
+	rawName    string
+	allowed    bool
+	exposed    string
+}
+
+func (r *Registry) resolveRemoteMCPToolLocked(normAgent, toolName string) (resolvedRemoteMCPTool, bool, error) {
+	apps := r.sortedConnectedCustomAppsLocked()
+	var exactExposed []resolvedRemoteMCPTool
+	var exactIDQualified []resolvedRemoteMCPTool
+	var exactRaw []resolvedRemoteMCPTool
+
+	for _, app := range apps {
+		allowed := r.isAppAllowedLocked(normAgent, app.ID)
+		client := r.remoteClients[app.ID]
+		idSlug := toSlug(app.ID)
+		for _, capName := range app.Capabilities {
+			exposed := exposedRemoteToolName(app, capName)
+			match := resolvedRemoteMCPTool{
+				app:     app,
+				client:  client,
+				rawName: capName,
+				allowed: allowed,
+				exposed: exposed,
+			}
+			if exposed == toolName {
+				exactExposed = append(exactExposed, match)
+			}
+			if idSlug != "" && idSlug+"__"+capName == toolName {
+				exactIDQualified = append(exactIDQualified, match)
+			}
+			if capName == toolName {
+				exactRaw = append(exactRaw, match)
+			}
+		}
+	}
+
+	pickMatch := func(matches []resolvedRemoteMCPTool) (resolvedRemoteMCPTool, bool, error) {
+		if len(matches) == 0 {
+			return resolvedRemoteMCPTool{}, false, nil
+		}
+		if len(matches) == 1 {
+			return matches[0], true, nil
+		}
+		var permitted []resolvedRemoteMCPTool
+		for _, m := range matches {
+			if m.allowed {
+				permitted = append(permitted, m)
+			}
+		}
+		if len(permitted) == 0 {
+			return matches[0], true, nil
+		}
+		if len(permitted) == 1 {
+			return permitted[0], true, nil
+		}
+		firstURL := permitted[0].app.BaseURL
+		allSameURL := true
+		candidates := make([]string, 0, len(permitted))
+		for _, m := range permitted {
+			if m.app.BaseURL != firstURL {
+				allSameURL = false
+			}
+			candidates = append(candidates, m.exposed)
+		}
+		if allSameURL {
+			return permitted[0], true, nil
+		}
+		return resolvedRemoteMCPTool{}, true, fmt.Errorf("ambiguous remote MCP tool %q matches multiple connectors; use one of: %s", toolName, strings.Join(candidates, ", "))
+	}
+
+	if len(exactIDQualified) > 0 && (len(exactExposed) == 0 || len(exactExposed) > 1) {
+		return pickMatch(exactIDQualified)
+	}
+	if len(exactExposed) > 0 {
+		return pickMatch(exactExposed)
+	}
+	if len(exactIDQualified) > 0 {
+		return pickMatch(exactIDQualified)
+	}
+	return pickMatch(exactRaw)
+}
+
 // IsRemoteMCPTool reports whether toolName belongs to a currently connected custom Remote MCP app.
 func (r *Registry) IsRemoteMCPTool(toolName string) bool {
 	allowed, known := r.IsRemoteMCPToolAllowedForAgent("", toolName)
@@ -660,34 +966,40 @@ func (r *Registry) IsRemoteMCPToolAllowedForAgent(agentID, toolName string) (all
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	for _, app := range r.apps {
-		if app == nil || !app.IsCustom || app.Status != "connected" {
-			continue
-		}
-		for _, capName := range app.Capabilities {
-			if capName == toolName {
-				return r.isAppAllowedLocked(normAgent, app.ID), true
-			}
-		}
+	match, known, _ := r.resolveRemoteMCPToolLocked(normAgent, toolName)
+	if !known {
+		return false, false
 	}
-	return false, false
+	return match.allowed, true
 }
 
 // ExecuteRemoteMCPToolForAgent executes toolName only if it belongs to a connected custom Remote MCP
-// app and is permitted for agentID.
+// app and is permitted for agentID. Accepts both connector-prefixed exposed names (e.g. tebar__create_post)
+// and unambiguous raw remote tool names (e.g. create_post).
 func (r *Registry) ExecuteRemoteMCPToolForAgent(ctx context.Context, agentID, toolName string, args map[string]any) (*ToolCallResponse, error) {
 	normAgent := NormalizeSkillAgentID(agentID)
-	allowed, known := r.IsRemoteMCPToolAllowedForAgent(normAgent, toolName)
+	r.mu.RLock()
+	match, known, resolveErr := r.resolveRemoteMCPToolLocked(normAgent, toolName)
+	r.mu.RUnlock()
+
 	if !known {
 		return nil, fmt.Errorf("remote MCP tool not found or connector disconnected: %s", toolName)
 	}
-	if !allowed {
+	if resolveErr != nil {
+		return nil, resolveErr
+	}
+	if !match.allowed {
 		if normAgent == "" {
 			return nil, fmt.Errorf("%w: skill for tool %q is disabled", ErrPermissionDenied, toolName)
 		}
 		return nil, fmt.Errorf("%w: agent %q is not permitted to use %q", ErrPermissionDenied, normAgent, toolName)
 	}
-	return r.ExecuteTool(ctx, toolName, args)
+	if match.client == nil {
+		return nil, fmt.Errorf("remote MCP client unavailable for connector %s", match.app.ID)
+	}
+	return SafeExecuteTool(ctx, func(execCtx context.Context, execArgs map[string]any) (*ToolCallResponse, error) {
+		return match.client.ExecuteTool(execCtx, match.rawName, execArgs)
+	}, args, DefaultToolTimeout)
 }
 
 // UnregisterRemoteMCP disconnects a remote MCP connector and unregisters its tools.
@@ -700,13 +1012,11 @@ func (r *Registry) UnregisterRemoteMCP(ctx context.Context, appID string) error 
 		return fmt.Errorf("app '%s' not found", appID)
 	}
 
-	for _, cap := range app.Capabilities {
-		delete(r.tools, cap)
-		delete(r.handlers, cap)
-	}
+	delete(r.remoteTools, appID)
+	r.removeRemoteConnectorFlatToolsLocked(appID, app.Capabilities)
 	delete(r.apps, appID)
 	if client, ok := r.remoteClients[appID]; ok && client != nil {
-		client.closeSSE()
+		client.Close()
 	}
 	delete(r.remoteClients, appID)
 

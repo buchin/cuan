@@ -158,6 +158,40 @@ function AgentActions({
 
 type Step = 'name' | 'google' | 'save'
 
+// Same refresh-survival contract as the AI brains settings drawer: a reconnect
+// session lives server-side for up to 10 minutes, so its id is persisted per
+// agent in sessionStorage and restored when the agent drawer reopens.
+const AGENT_RECONNECT_WINDOW_MS = 10 * 60_000
+const agentReconnectStorageKey = (agentId: string) => `cuan-agent-reconnect:${agentId}`
+
+function storeAgentReconnectSession(agentId: string, accountId: string, sessionId: string) {
+  try {
+    sessionStorage.setItem(
+      agentReconnectStorageKey(agentId),
+      JSON.stringify({ accountId, sessionId, startedAt: Date.now() })
+    )
+  } catch { /* storage unavailable: the in-memory form still works */ }
+}
+
+function readAgentReconnectSession(agentId: string): { accountId: string; sessionId: string } | null {
+  try {
+    const raw = sessionStorage.getItem(agentReconnectStorageKey(agentId))
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { accountId?: string; sessionId?: string; startedAt?: number }
+    if (!parsed.accountId || !parsed.sessionId || Date.now() - (parsed.startedAt || 0) > AGENT_RECONNECT_WINDOW_MS) {
+      clearAgentReconnectSession(agentId)
+      return null
+    }
+    return { accountId: parsed.accountId, sessionId: parsed.sessionId }
+  } catch {
+    return null
+  }
+}
+
+function clearAgentReconnectSession(agentId: string) {
+  try { sessionStorage.removeItem(agentReconnectStorageKey(agentId)) } catch { /* ignore */ }
+}
+
 export function TeamView({
   selectedRole: _selectedRole = 'all',
   showHeading: _showHeading = true,
@@ -275,7 +309,7 @@ export function TeamView({
   const [error, setError] = useState('')
   const [open, setOpen] = useState(false)
   const [step, setStep] = useState<Step>('name')
-  const [handle, setHandle] = useState('@dev')
+  const [handle, setHandle] = useState('@cuan')
   const [auth, setAuth] = useState<HarnessAuth | null>(() => {
     try {
       const raw = window.localStorage.getItem('cuan.commandcode.auth')
@@ -291,6 +325,10 @@ export function TeamView({
   const [lifecycleBusy, setLifecycleBusy] = useState('')
   const [replaceAgentId, setReplaceAgentId] = useState('')
   const [replacementKey, setReplacementKey] = useState('')
+  const [reconnectAgentId, setReconnectAgentId] = useState('')
+  const [reconnectSessionId, setReconnectSessionId] = useState('')
+  const [reconnectCode, setReconnectCode] = useState('')
+  const [reconnectBusy, setReconnectBusy] = useState(false)
   const [now, setNow] = useState(Date.now())
   const [provider, setProvider] = useState<'agy' | 'commandcode'>('agy')
   const [commandcodeMode, setCommandcodeMode] = useState<'subscription' | 'byok'>('byok')
@@ -440,7 +478,7 @@ export function TeamView({
     setNotice('')
     setBusy(false)
     let suffix = 1
-    const base = connectionOnly ? '@cuan' : '@dev'
+    const base = '@cuan'
     let next = base
     while (
       agents.some(
@@ -739,7 +777,7 @@ export function TeamView({
         dialogActive.current = true
         setProvider('commandcode')
         setCommandcodeMode('subscription')
-        setHandle(agent.name.split(' ')[0] || '@dev')
+        setHandle(agent.name.split(' ')[0] || '@cuan')
         setOpen(true)
         setStep('google')
         setCode('')
@@ -753,13 +791,74 @@ export function TeamView({
       }
       if (account && (account.provider === 'agy' || account.provider === 'antigravity')) {
         const session = await accountsApi.login(account.id)
-        if (session.auth_url) window.open(session.auth_url, '_blank', 'noopener,noreferrer')
+        if (!session.auth_url || !session.session_id)
+          throw new Error('The Google sign-in link is unavailable. Try again.')
+        // The CLI waits on the server for the authorization code, so opening
+        // the link alone finishes nothing: keep the inline code form (below
+        // the actions) open for the code from the browser redirect.
+        setReconnectAgentId(agent.id)
+        setReconnectSessionId(session.session_id)
+        setReconnectCode('')
+        storeAgentReconnectSession(agent.id, account.id, session.session_id)
+        window.open(session.auth_url, '_blank', 'noopener,noreferrer')
+        setNotice('Sign in with Google in the opened tab, then paste the code from the redirect URL.')
+        return
       }
       await agentsApi.patch(agent.id, { enabled: true, status: 'active' })
       await agentsApi.verifyConnection(agent.id); await load()
       setNotice(`${agent.name} connection check started.`)
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not reconnect. Try again.') }
     finally { setLifecycleBusy('') }
+  }
+  // Same plain-language rendering as the AI brains settings drawer: an
+  // Antigravity eligibility refusal is a valid sign-in on a refused account,
+  // and owners should read the remedy, not the provider's raw wording.
+  const friendlyAccountText = (text: string) =>
+    /not eligible for Antigravity/i.test(text)
+      ? t(
+          'This Google account cannot be used for Antigravity yet. Your sign-in itself is fine — Google is refusing this account, not the login. Verify the account with Google, or reconnect with a different personal Google account.'
+        )
+      : /last sign-in attempt failed|authorization failed/i.test(text)
+        ? t(
+            'The last sign-in attempt failed, but your saved login did not change. Use Check connection to see the current status.'
+          )
+        : text
+  const submitReconnectCode = async (agent: Agent, account: ProviderAccount) => {
+    const codeValue = reconnectCode.trim()
+    if (!codeValue || !reconnectSessionId || reconnectBusy) return
+    setReconnectBusy(true)
+    setError('')
+    try {
+      let updated
+      try {
+        updated = await accountsApi.code(account.id, reconnectSessionId, codeValue, true)
+      } catch (err) {
+        if (!(err instanceof Error) || !/setup is (not complete|incomplete)/i.test(err.message)) throw err
+        updated = await accountsApi.finishSetup(account.id)
+      }
+      if (!updated.credentials_present)
+        throw new Error('Sign-in is incomplete. Open Google and copy the code provided.')
+      clearAgentReconnectSession(agent.id)
+      setReconnectAgentId('')
+      setReconnectSessionId('')
+      setReconnectCode('')
+      await agentsApi.patch(agent.id, { enabled: true, status: 'active' })
+      await agentsApi.verifyConnection(agent.id)
+      await load()
+      setNotice(`${agent.name} reconnected.`)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not reconnect. Try again.')
+    } finally {
+      setReconnectBusy(false)
+    }
+  }
+  const cancelReconnect = async (account: ProviderAccount) => {
+    if (reconnectSessionId)
+      await accountsApi.cancel(account.id, reconnectSessionId).catch(() => {})
+    if (reconnectAgentId) clearAgentReconnectSession(reconnectAgentId)
+    setReconnectAgentId('')
+    setReconnectSessionId('')
+    setReconnectCode('')
   }
   const replaceBYOK = async (agent: Agent) => {
     const key = replacementKey.trim()
@@ -862,6 +961,16 @@ export function TeamView({
   const activeDrawerExpiry = activeDrawerAgent?.verified_at
     ? Date.parse(activeDrawerAgent.verified_at) + 5 * 60_000
     : NaN
+  // Restore a refresh-orphaned reconnect form for the agent being opened.
+  useEffect(() => {
+    if (!activeDrawerAgent || !activeDrawerAccount || reconnectSessionId) return
+    const restored = readAgentReconnectSession(activeDrawerAgent.id)
+    if (restored && restored.accountId === activeDrawerAccount.id) {
+      setReconnectAgentId(activeDrawerAgent.id)
+      setReconnectSessionId(restored.sessionId)
+      setReconnectCode('')
+    }
+  }, [activeDrawerAgent?.id, activeDrawerAccount?.id, reconnectSessionId])
   const activeDrawerState = activeDrawerAgent ? connectionStatus(activeDrawerAgent, now) : null
   const activeDrawerA =
     activeDrawerAgent && activeDrawerState
@@ -937,9 +1046,9 @@ export function TeamView({
                 {notice}
               </p>
             )}
-            {error && (
-              <div role="alert" className="text-sm text-destructive">
-                {error}{' '}
+            {error && !reconnectAgentId && (
+              <div role="alert" className="whitespace-pre-wrap break-words text-sm leading-6 text-destructive">
+                {friendlyAccountText(error)}{' '}
                 <button onClick={load} className="underline">
                   {t('Try again')}
                 </button>
@@ -1222,6 +1331,10 @@ export function TeamView({
           selectAgent(null)
           setReplaceAgentId('')
           setReplacementKey('')
+          if (reconnectAgentId) clearAgentReconnectSession(reconnectAgentId)
+          setReconnectAgentId('')
+          setReconnectSessionId('')
+          setReconnectCode('')
         }}
         title={activeDrawerAgent ? activeDrawerAgent.name : t('Agent details')}
         description={
@@ -1450,7 +1563,13 @@ export function TeamView({
                     <span>{t('Edit Config')}</span>
                   </button>
                 )}
-                {state.state !== 'verified' && (
+                {/* The bound account's own broken state also offers Reconnect:
+                    the facade (@cuan) state is masked 'verified' whenever any
+                    other pool brain is healthy, which used to hide the only
+                    path back for a dead primary credential. */}
+                {(state.state !== 'verified' ||
+                  (account &&
+                    (account.state === 'unavailable' || account.state === 'login_required'))) && (
                   <button
                     type="button"
                     className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-3.5 py-2 text-xs font-medium text-foreground hover:bg-muted active:scale-[0.98] transition-colors disabled:opacity-50"
@@ -1489,6 +1608,54 @@ export function TeamView({
                 )}
               </div>
             </div>
+
+            {/* Inline Google reconnect code form */}
+            {reconnectAgentId === a.id && account && (
+              <div className="mt-3 flex flex-col gap-2 rounded-lg border border-border bg-muted/40 p-3">
+                <p className="text-xs text-muted-foreground">
+                  {t('Sign in with Google in the opened tab, then paste the code from the redirect URL:')}
+                </p>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <label className="sr-only" htmlFor={`reconnect-code-${a.id}`}>
+                    Google authorization code
+                  </label>
+                  <input
+                    id={`reconnect-code-${a.id}`}
+                    type="text"
+                    autoComplete="off"
+                    value={reconnectCode}
+                    onChange={(e) => setReconnectCode(e.target.value)}
+                    placeholder="Paste authorization code"
+                    className="min-h-11 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm"
+                  />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className="min-h-11 rounded-md bg-primary px-3 text-xs text-primary-foreground disabled:opacity-50"
+                      disabled={!reconnectCode.trim() || reconnectBusy}
+                      onClick={() => void submitReconnectCode(a, account)}
+                    >
+                      {reconnectBusy ? 'Working…' : 'Reconnect'}
+                    </button>
+                    <button
+                      type="button"
+                      className="min-h-11 rounded-md border border-border bg-background px-3 text-xs text-foreground hover:bg-muted"
+                      disabled={reconnectBusy}
+                      onClick={() => void cancelReconnect(account)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+                {/* Submit failures must land where the owner is looking: the
+                    page-level alert sits behind this drawer. */}
+                {error && (
+                  <p role="alert" className="whitespace-pre-wrap break-words text-sm leading-6 text-destructive">
+                    {friendlyAccountText(error)}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Inline Replace BYOK form */}
             {replaceAgentId === a.id && (a.auth_type === 'byok' || a.provider === 'commandcode') && (

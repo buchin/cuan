@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
@@ -42,6 +43,17 @@ func (s *Server) inboxReviewPublication(ctx context.Context, d *task.TaskDetailR
 	if d == nil || d.LatestAttempt == nil || s.projectSvc == nil || d.ProjectID == "" || !releaseObjectID.MatchString(d.CommitSHA) || (d.ExecutionCategory != "" && d.ExecutionCategory != task.ExecutionCategoryCode) {
 		return nil
 	}
+	// The account-outcome waiver is judged on the detail as presented, before
+	// any supplemental-source swap. That swap replaces LatestAttempt with the
+	// verified source attempt, discarding the observer attempt whose launch
+	// grant proves the account outcome — so checking only the swapped detail
+	// demanded publication of incidental retained source even after an
+	// independent account observation had verified the actual outcome. The
+	// waiver stays narrow: it needs the account-support scope plus a verified
+	// independent observation on the current attempt.
+	if task.IsAccountOutcome(&d.Task) || (task.SupportsAccountOutcomeInspection(&d.Task) && s.accountOutcomeIndependentlyVerified(ctx, d)) {
+		return &reviewPublication{Required: false, Commit: d.CommitSHA, Provenance: "original_account_scope_no_source_publication"}
+	}
 	effectiveDetail := d
 	if source, proof := s.verifiedSupplementalSource(ctx, d); source != nil && proof != nil {
 		effectiveDetail = source
@@ -49,8 +61,19 @@ func (s *Server) inboxReviewPublication(ctx context.Context, d *task.TaskDetailR
 	if task.IsAccountOutcome(&effectiveDetail.Task) || (task.SupportsAccountOutcomeInspection(&effectiveDetail.Task) && s.accountOutcomeIndependentlyVerified(ctx, effectiveDetail)) {
 		return &reviewPublication{Required: false, Commit: effectiveDetail.CommitSHA, Provenance: "original_account_scope_no_source_publication"}
 	}
-	if required := task.AttemptPublicationRequired(effectiveDetail); required != nil && !*required {
-		return &reviewPublication{Required: false, Commit: effectiveDetail.CommitSHA, Provenance: "current_completion_no_publication_required"}
+	// A no-publication receipt only speaks for the attempt that produced the
+	// task's result. An attempt that exists to verify or inspect another
+	// attempt's retained source is admitted read-only, so *its* completion
+	// necessarily records publication_required=false. Reading that as the task's
+	// own publication decision silently disabled every deploy-evidence check for
+	// code work that had already been merged and published (production
+	// msg_36036dc9: the successful scope-audit recovery attempt left the task in
+	// review even though a deployment of its merge commit had succeeded). Fall
+	// through to the task-level publication rule instead.
+	if other, err := s.attemptVerifiesAnotherSource(ctx, effectiveDetail); err == nil && !other {
+		if required := task.AttemptPublicationRequired(effectiveDetail); required != nil && !*required {
+			return &reviewPublication{Required: false, Commit: effectiveDetail.CommitSHA, Provenance: "current_completion_no_publication_required"}
+		}
 	}
 	if task.StagesDeclared(effectiveDetail.RequiredStages) && !task.RequiresPublish(effectiveDetail.RequiredStages) {
 		return &reviewPublication{Required: false, Commit: effectiveDetail.CommitSHA, Provenance: "declared_stages_no_publication_required"}
@@ -108,10 +131,18 @@ func (s *Server) inboxReviewPublication(ctx context.Context, d *task.TaskDetailR
 	}
 	if !result.Verified && s.projectDeploymentRepo != nil {
 		if deps, err := s.projectDeploymentRepo.ListByProjectID(ctx, effectiveDetail.ProjectID, 20); err == nil {
+			seenCommits := make(map[string]bool, len(deps)+1)
+			if result.ObservedRelease != "" {
+				seenCommits[result.ObservedRelease] = true
+			}
 			for _, dep := range deps {
 				if dep == nil || dep.Status != db.DeploymentStatusSuccess || !releaseObjectID.MatchString(dep.CommitSHA) {
 					continue
 				}
+				if seenCommits[dep.CommitSHA] {
+					continue
+				}
+				seenCommits[dep.CommitSHA] = true
 				if dep.CommitSHA == effectiveDetail.CommitSHA {
 					contained := true
 					result.ObservedRelease = dep.CommitSHA
@@ -138,17 +169,59 @@ func (s *Server) inboxReviewPublication(ctx context.Context, d *task.TaskDetailR
 	return result
 }
 
+// attemptVerifiesAnotherSource reports whether the detail's latest attempt was
+// launched solely to verify or inspect a different attempt's retained source.
+// Such an attempt never produces the task's result, so the read-only completion
+// decision it records cannot stand in for the task's publication stage. A
+// lookup failure also withholds that decision: a waiver needs positive proof
+// that the attempt owned the result, never an unreadable launch row.
+func (s *Server) attemptVerifiesAnotherSource(ctx context.Context, d *task.TaskDetailResponse) (bool, error) {
+	if d == nil || d.LatestAttempt == nil || s.taskSvc == nil || s.taskSvc.Store() == nil {
+		return false, nil
+	}
+	proof, err := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
+	if err != nil {
+		return false, err
+	}
+	if proof != nil && proof.SourceAttemptID != "" && proof.SourceAttemptID != d.LatestAttempt.ID {
+		return true, nil
+	}
+	inspection, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
+	if err != nil {
+		return false, err
+	}
+	if inspection != nil && inspection.SourceAttemptID != "" && inspection.SourceAttemptID != d.LatestAttempt.ID {
+		return true, nil
+	}
+	return false, nil
+}
+
+var commitSubjectCache sync.Map
+
 // commitAppliesTask verifies that a deployed squash-merge commit on the project
 // repository was created specifically by Cuan One-Click Apply for taskID.
 func commitAppliesTask(ctx context.Context, repoPath, commitSHA, taskID string) bool {
 	if repoPath == "" || commitSHA == "" || taskID == "" {
 		return false
 	}
+	cacheable := releaseObjectID.MatchString(commitSHA)
+	cacheKey := repoPath + "\x00" + commitSHA
+	var subject string
+	if cacheable {
+		if cached, ok := commitSubjectCache.Load(cacheKey); ok {
+			subject = cached.(string)
+			return strings.HasPrefix(subject, fmt.Sprintf("Apply Task %s:", taskID)) ||
+				subject == fmt.Sprintf("Apply Task %s", taskID)
+		}
+	}
 	out, err := exec.CommandContext(ctx, "git", "-C", repoPath, "log", "-n", "1", "--format=%s", commitSHA).Output()
 	if err != nil {
 		return false
 	}
-	subject := strings.TrimSpace(string(out))
+	subject = strings.TrimSpace(string(out))
+	if cacheable {
+		commitSubjectCache.Store(cacheKey, subject)
+	}
 	return strings.HasPrefix(subject, fmt.Sprintf("Apply Task %s:", taskID)) ||
 		subject == fmt.Sprintf("Apply Task %s", taskID)
 }
@@ -372,9 +445,9 @@ func managedSourceAdmissionRevision(commit string) string {
 
 func publicationGapFinding(observed *reviewPublication) string {
 	if observed != nil && observed.ResultCommitContained != nil && !*observed.ResultCommitContained && releaseObjectID.MatchString(observed.ObservedRelease) {
-		return "Rilis hasil yang diperiksa belum tuntas."
+		return publicationGapUncontained
 	}
-	return "Bukti rilis hasil pekerjaan belum lengkap."
+	return publicationGapIncomplete
 }
 
 var publicationJargonTerms = []string{
@@ -385,18 +458,23 @@ var publicationJargonTerms = []string{
 	"merge conflict",
 }
 
+// isPublicationGapText is deliberately broader than isPublicationGapFinding: it
+// also catches reviewer prose that talks about unpublished work, so the reply
+// gets sanitized instead of leaking release jargon. The two saved findings still
+// come from their canonical constants so a wording change cannot drift.
 func isPublicationGapText(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	if lower == "" {
 		return false
+	}
+	if isPublicationGapFinding(lower) {
+		return true
 	}
 	for _, term := range []string{
 		"belum berjalan di produksi",
 		"belum tayang",
 		"belum aktif di produksi",
 		"proses rilisnya belum tuntas",
-		"rilis hasil yang diperiksa belum tuntas",
-		"bukti rilis hasil pekerjaan belum lengkap",
 		"penayangannya masih tertahan",
 		"branch tugas",
 		"rilis aktif",

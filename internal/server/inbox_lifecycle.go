@@ -55,7 +55,7 @@ func (s *Server) StartInboxDispatcher(ctx context.Context) {
 					if err := s.taskSvc.RecoverLocalAttempts(ctx); err != nil {
 						log.Print("local attempt recovery unavailable")
 					}
-					_ = s.taskSvc.ReconcileOrphanLaunches(ctx, time.Now().UTC())
+					_ = s.taskSvc.ReconcileOrphanLaunches(ctx, time.Now().UTC(), s.isTaskActiveOnHost)
 				}
 				if s.runnerSvc != nil {
 					_, _ = s.runnerSvc.ReconcileExpiredLeases(ctx)
@@ -91,7 +91,15 @@ func (s *Server) StartInboxDispatcher(ctx context.Context) {
 				}
 				s.kickInboxRoom(roomID)
 			}
-			s.kickInboxTaskUpdates(ctx)
+			// Chat-turn dispatch above is cheap and stays on the 5s tick. The
+			// task-history reconciliation below re-fetches every managed task
+			// (GetTaskDetail per candidate) and can take longer than the tick, so
+			// running it back-to-back pinned a worker at ~60% CPU. Real delivery
+			// is event-kicked (onRunnerAttemptCompleted, OnTaskCompleted); this
+			// periodic pass is only a safety net, so it runs on a slower cadence.
+			if s.inboxReconcileDue(time.Now().Unix()) {
+				s.kickInboxTaskUpdates(ctx)
+			}
 		}
 		scan()
 		for {
@@ -99,6 +107,7 @@ func (s *Server) StartInboxDispatcher(ctx context.Context) {
 			case <-ctx.Done():
 				s.inboxStopping.Store(true)
 				s.cancelGitHubDeviceOwner("")
+				s.cancelCodexDeviceJobs()
 				s.inboxCancels.Range(func(_, v any) bool { v.(context.CancelFunc)(); return true })
 				return
 			case <-tick.C:
@@ -106,6 +115,21 @@ func (s *Server) StartInboxDispatcher(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// inboxReconcileInterval bounds the periodic (safety-net) delivery scan. Event
+// kicks on attempt/task completion deliver immediately; this only caps how often
+// the backstop re-reads the full managed-task history. It was previously tied to
+// the 5s dispatch tick, and because a scan can take longer than 5s it ran
+// back-to-back and pinned a worker near 60% CPU.
+const inboxReconcileInterval = 30
+
+func (s *Server) inboxReconcileDue(now int64) bool {
+	due := s.inboxReconcileNext.Load()
+	if due > now {
+		return false
+	}
+	return s.inboxReconcileNext.CompareAndSwap(due, now+inboxReconcileInterval)
 }
 
 // Historical result inspection must not hold up accepted Inbox turns. Only one
@@ -224,6 +248,9 @@ func (s *Server) canCoalesceQueuedRequest(ctx context.Context, requests []db.Inb
 	}
 
 	newer := &newestQueued
+	if isCodexReplyCheck(next) || isCodexReplyCheck(*newer) {
+		return false
+	}
 	if next.OwnerID == "" || next.OwnerID != newer.OwnerID {
 		return false
 	}
@@ -263,6 +290,49 @@ func (s *Server) canCoalesceQueuedRequest(ctx context.Context, requests []db.Inb
 	return true
 }
 
+// applyInboxReplyActions dispatches a coordinator reply to the single
+// application action it carries. The delegation invariant lives here: a
+// cuan-delegate block must be executed (or honestly rejected) by
+// applyInboxDelegation before any other action handler runs, whichever other
+// action fence the reply also carries. Letting a higher-priority handler win
+// would silently drop the delegation instruction and ship its claim with no
+// stored task behind it. A reply that claims delegation but carries no
+// cuan-delegate block likewise goes through applyInboxDelegation so the
+// claim is reported as a failure instead of being shipped by another handler.
+func (s *Server) applyInboxReplyActions(ctx context.Context, q db.InboxRequest, output string, step func(kind, text string)) string {
+	if strings.Contains(output, "```cuan-delegate") {
+		if step != nil {
+			step("delegation", "Preparing the approved work.")
+		}
+		return s.applyInboxDelegation(ctx, q, output)
+	}
+	if claimsTaskDelegatedWithoutAction(output) {
+		return s.applyInboxDelegation(ctx, q, output)
+	}
+	if strings.Contains(output, "```cuan-memory") {
+		return s.applyInboxContactMemory(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-task-cancel") {
+		return s.applyInboxTaskCancel(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-task-reopen") {
+		return s.applyInboxTaskReopen(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-task-link") {
+		return s.applyInboxTaskLink(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-schedule") {
+		return s.applyInboxSchedule(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-project") {
+		return s.applyInboxProject(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-skill") {
+		return s.applyInboxSkill(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-team") {
+		return s.applyInboxTeam(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-brain") {
+		return s.applyInboxBrain(ctx, q, output)
+	} else if strings.Contains(output, "```cuan-brand-memory") {
+		return s.applyInboxBrandMemory(ctx, q, output)
+	}
+	return s.applyInboxDelegation(ctx, q, output)
+}
+
 func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRequest) {
 	lifecycleTimeout := 16 * time.Minute
 	if v := os.Getenv("INBOX_LIFECYCLE_TIMEOUT"); v != "" {
@@ -276,7 +346,9 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	if source, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID); err == nil && source != nil && source.AuthorType == "user" && source.AuthorID == "operator_user" && decodeRegenerateReplyID(source.Content) != "" {
 		ctx = context.WithValue(ctx, inboxRegenerateReplyKey{}, true)
 	}
-	s.learnInboxPreferences(ctx, q)
+	if !isCodexReplyCheck(q) {
+		s.learnInboxPreferences(ctx, q)
+	}
 	handoffPersistenceRetry := false
 	ctx = context.WithValue(ctx, inboxHandoffPersistenceKey{}, &handoffPersistenceRetry)
 	reviewRefresh := false
@@ -333,7 +405,9 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	step("accepted", "Message received.")
 	recoveryPolicy := "safe-reply-v1"
 	// Opt in only new authenticated operator turns, never visitor or retry turns.
-	if len(q.Steps) == 0 || (q.Steps[0].Kind != "retry" && q.Steps[0].Kind != "retry_auto" && q.Steps[0].Kind != "retry_reconcile") {
+	if isCodexReplyCheck(q) {
+		recoveryPolicy = codexReplyCheckKind
+	} else if len(q.Steps) == 0 || (q.Steps[0].Kind != "retry" && q.Steps[0].Kind != "retry_auto" && q.Steps[0].Kind != "retry_reconcile") {
 		if source, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID); err == nil && source != nil && source.RoomID == q.RoomID && source.AuthorType == "user" && source.AuthorID == "operator_user" && q.OwnerID != "" {
 			recoveryPolicy = "safe-reply-timeout-reconcile-v2"
 		}
@@ -343,7 +417,9 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	q.SafeError = ""
 	var topicTitle string
 	var reply *db.ProjectMessage
-	if saved, ok := s.acceptedCustomerReplyResult(ctx, q, s.inboxReviewedTask(ctx, q)); ok {
+	if isCodexReplyCheck(q) {
+		reply, q.SafeError = s.runCodexReplyCheck(ctx, q, step)
+	} else if saved, ok := s.acceptedCustomerReplyResult(ctx, q, s.inboxReviewedTask(ctx, q)); ok {
 		step("accepted_draft", "Using the customer reply from the accepted review.")
 		name := db.DefaultAgentHandle
 		if s.agentRepo != nil {
@@ -432,12 +508,21 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							output = autoDelegation
 						} else {
 							inferenceCtx := ctx
+							if turn.DirectWork {
+								inferenceCtx = context.WithValue(inferenceCtx, inboxWorkRouteKey{}, true)
+								inferenceCtx = context.WithValue(inferenceCtx, inboxCoordinatorDirectKey{}, true)
+								step("work_intake", "Preparing the requested project task directly from the conversation.")
+							}
 							if s.inboxProposalDecision(ctx, q) {
 								inferenceCtx = context.WithValue(inferenceCtx, inboxProposalDecisionKey{}, true)
 							}
 							if snapshot := prompt; snapshotReview {
 								inferenceCtx = context.WithValue(ctx, inboxTaskReviewKey{}, true)
-								if isCustomerReplyDelivery(q, s.inboxReviewedTask(ctx, q)) {
+								reviewedTask := s.inboxReviewedTask(ctx, q)
+								if reviewedTask != nil {
+									inferenceCtx = context.WithValue(inferenceCtx, inboxTaskReviewDetailKey{}, reviewedTask)
+								}
+								if isCustomerReplyDelivery(q, reviewedTask) {
 									inferenceCtx = context.WithValue(inferenceCtx, inboxCustomerReplyKey{}, true)
 								}
 								snapshotReview = true
@@ -504,19 +589,20 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 						}
 						if !db.InboxRetryNeedsReconciliation(q) && s.inboxReviewedTask(ctx, q) == nil && output == "" && ctx.Err() == nil && (strings.Contains(strings.ToLower(failure), "tool permission") || strings.Contains(strings.ToLower(failure), "action outside the chat workflow") || strings.Contains(strings.ToLower(failure), "could not be validated") || strings.Contains(strings.ToLower(failure), "tool budget")) {
 							step("response_recovery", "A tool or validation issue occurred. Answering directly from conversation context with structured actions.")
-							directRecoveryTimeout := 120 * time.Second
-							if v := os.Getenv("INBOX_DIRECT_RECOVERY_TIMEOUT"); v != "" {
-								if d, err := time.ParseDuration(v); err == nil && d > 0 {
-									directRecoveryTimeout = d
-								}
-							}
-							directCtx, directCancel := context.WithTimeout(ctx, directRecoveryTimeout)
-							directCtx = context.WithValue(directCtx, inboxCoordinatorDirectKey{}, true)
+							// The recovery stage budget is applied inside
+							// executeInboxCLIWithSafety (inboxToolFreeContext), keyed on
+							// this turn context. Do not pre-wrap a deadline here: the
+							// wrapped context becomes the stage's parent, so a stage
+							// timeout is indistinguishable from turn death and the
+							// failure stays pinned instead of failing over to another
+							// brain (production room 1e3e6943: recovery killed at 117s
+							// with the backup route unused).
+							directCtx := context.WithValue(ctx, inboxCoordinatorDirectKey{}, true)
 							directCtx = context.WithValue(directCtx, inboxSchemaRetryKey{}, true)
-							directPrompt, contextErr := s.inboxContext(directCtx, q)
+							turnCtx, contextErr := s.prepareInboxTurnContext(directCtx, q)
 							if contextErr == nil {
 								attachments := s.inboxAttachmentPaths(ctx, q)
-								recOutput, recFailure := s.executeInboxWithFailover(directCtx, q.OwnerID, registered, directPrompt, home, "", false, step, attachments...)
+								recOutput, recFailure := s.executeInboxWithFailover(directCtx, q.OwnerID, registered, turnCtx.Prompt, home, turnCtx.Workspace, false, step, attachments...)
 								if recOutput != "" {
 									output = recOutput
 									failure = ""
@@ -529,8 +615,6 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 									failure = recFailure
 								}
 							}
-							directCancel()
-
 						}
 						if snapshotReview {
 							if output != "" {
@@ -548,39 +632,45 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							q.SafeError = failure
 						} else {
 							if !snapshotReview {
-								if strings.Contains(output, "```cuan-memory") {
-									output = s.applyInboxContactMemory(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-task-cancel") {
-									output = s.applyInboxTaskCancel(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-task-reopen") {
-									output = s.applyInboxTaskReopen(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-task-link") {
-									output = s.applyInboxTaskLink(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-schedule") {
-									output = s.applyInboxSchedule(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-project") {
-									output = s.applyInboxProject(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-skill") {
-									output = s.applyInboxSkill(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-team") {
-									output = s.applyInboxTeam(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-brain") {
-									output = s.applyInboxBrain(ctx, q, output)
-								} else if strings.Contains(output, "```cuan-brand-memory") {
-									output = s.applyInboxBrandMemory(ctx, q, output)
-								} else {
-									if strings.Contains(output, "```cuan-delegate") {
-										step("delegation", "Preparing the approved work.")
+								if !db.InboxRetryNeedsReconciliation(q) && ctx.Err() == nil && inboxNeedsDelegationRepair(output) && s.inboxReviewedTask(ctx, q) == nil {
+									step("delegation_recovery", "The reply said work had started but carried no delegation action. Repairing it directly instead of asking you to resend the instruction.")
+									// Stage budget lives inside executeInboxCLIWithSafety;
+									// see the direct-recovery block above for why this
+									// context must not carry its own deadline.
+									repairCtx := context.WithValue(ctx, inboxCoordinatorDirectKey{}, true)
+									repairCtx = context.WithValue(repairCtx, inboxSchemaRetryKey{}, true)
+									repairInstruction := "\n\nDelegation-claim recovery: your previous reply said execution had already started, but it carried no delegation action, no task was stored, and the application rejected that claim instead of showing it. Answer the same owner message again with exactly one valid schema object. If the owner actually instructed or approved execution for this work in this conversation, return action kind \"delegation\" with a complete payload: title, description limited to the approved scope discussed, project_id or project_name, and authorization_message_id \"" + q.MessageID + "\". If the owner did not approve execution, remove the claim and answer normally with no action. Never claim work started unless a delegation action is present."
+									if label, selected := s.inboxSelectedPromptChoice(ctx, q); selected {
+										safeLabel := strings.ReplaceAll(strings.ReplaceAll(label, "\"", ""), "\n", " ")
+										repairInstruction = "\n\nApproved prompt-choice recovery: the owner selected the prompt option \"" + safeLabel + "\" from your immediately preceding message. That selection is the owner's execution approval for that option, limited to the scope discussed in this conversation. Your previous reply said execution had started but carried no delegation action, so no task was stored and the application rejected the claim. Answer the same owner message again with exactly one valid schema object whose action is kind \"delegation\" with a complete payload: concise title, description limited to the selected option and the discussed constraints and acceptance criteria, project_id or project_name, and authorization_message_id \"" + q.MessageID + "\". Do not expand scope beyond the selected option. Never claim work started unless the delegation action is present."
 									}
-									output = s.applyInboxDelegation(ctx, q, output)
+									attachments := s.inboxAttachmentPaths(ctx, q)
+									if recOutput, _ := s.executeInboxWithFailover(repairCtx, q.OwnerID, registered, prompt+repairInstruction, home, workspace, false, step, attachments...); recOutput != "" {
+										output = recOutput
+										failure = ""
+										if clean, suggestion := extractTopicTitle(output); suggestion != "" {
+											output, topicTitle = clean, suggestion
+										} else {
+											output = clean
+										}
+									}
 								}
+								output = s.applyInboxReplyActions(ctx, q, output, step)
 							}
 							output = deduplicateWorkLinks(output)
 							if snapshotReview {
 								output = s.attachReviewedTaskImages(ctx, q, output)
 							}
 							now := time.Now().UTC()
-							if shouldSkipDuplicateInboxReply(ctx, s.projectStudioRepo, q.RoomID, q.MessageID, output, snapshotReview) {
+							// Internal verification/retry transitions are orchestration
+							// state, not the owner's result. Keep them in task activity
+							// history instead of publishing a chat bubble, which would
+							// also become the Inbox preview and a push notification.
+							if snapshotReview && s.isInternalReviewTransition(ctx, q) {
+								s.recordInternalReviewTransition(ctx, q, output)
+								output = ""
+								reply = nil
+							} else if shouldSkipDuplicateInboxReply(ctx, s.projectStudioRepo, q.RoomID, q.MessageID, output, snapshotReview) {
 								reply = nil
 							} else {
 								reply = &db.ProjectMessage{ID: q.ReplyID, RoomID: q.RoomID, AuthorType: "agent", AuthorID: registered.ID, AuthorName: registered.Name, Content: output, ReplyToID: &q.MessageID, CreatedAt: now, UpdatedAt: now}
@@ -695,7 +785,7 @@ func shouldSkipDuplicateInboxReply(ctx context.Context, repo db.ProjectStudioRep
 
 	var taskRef string
 	if matches := workLink.FindStringSubmatch(trimmed); len(matches) == 2 {
-		taskRef = "/tasks/" + matches[1]
+		taskRef = matches[0]
 	}
 	isDoneOutput := taskRef != "" && (strings.Contains(trimmed, "Pekerjaan telah selesai") ||
 		strings.Contains(trimmed, "Hasil pekerjaan memenuhi kriteria") ||
@@ -713,7 +803,13 @@ func shouldSkipDuplicateInboxReply(ctx context.Context, repo db.ProjectStudioRep
 		}
 		existing := strings.TrimSpace(m.Content)
 		if existing == trimmed {
-			if snapshotReview || taskRef != "" || (replyToMsgID != "" && m.ReplyToID != nil && *m.ReplyToID == replyToMsgID) {
+			// Same text only means the same answer when it answers the same message.
+			// A task-linked reply used to be dropped purely because an earlier
+			// identical bubble referenced the same task, so a new owner turn could
+			// finish with no reply at all. Only a snapshot review (which re-renders
+			// one saved result) or the exact same reply target may be suppressed.
+			sameTarget := replyToMsgID != "" && m.ReplyToID != nil && *m.ReplyToID == replyToMsgID
+			if snapshotReview || sameTarget {
 				return true
 			}
 		}

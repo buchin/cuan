@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/buchin/cuan/internal/workflow"
 )
 
 func TestCoordinatorDelegationSchemaMatchesNativePayload(t *testing.T) {
@@ -103,6 +105,65 @@ func TestDelegationRecoveryDoesNotReportInvalidLaunchAsSuccess(t *testing.T) {
 			if failure != "" || err != nil || delegation == nil || delegation.AuthorizationID != "owner" {
 				t.Fatal("valid transport recovery lost approved work", failure, err)
 			}
+		}
+	}
+}
+
+func TestCoordinatorApprovalSchemaMatchesNativePayload(t *testing.T) {
+	var schema struct {
+		Properties map[string]struct {
+			AnyOf []struct {
+				Properties map[string]json.RawMessage `json:"properties"`
+			} `json:"anyOf"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(inboxCoordinatorSchema), &schema); err != nil {
+		t.Fatal(err)
+	}
+	approvalBranches := 0
+	for _, branch := range schema.Properties["action"].AnyOf {
+		var kind struct {
+			Enum []string `json:"enum"`
+		}
+		_ = json.Unmarshal(branch.Properties["kind"], &kind)
+		for _, name := range kind.Enum {
+			if name != "approval" {
+				continue
+			}
+			approvalBranches++
+			var payload struct {
+				Properties map[string]struct {
+					Type string `json:"type"`
+				} `json:"properties"`
+				AdditionalProperties bool `json:"additionalProperties"`
+			}
+			if err := json.Unmarshal(branch.Properties["payload"], &payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.AdditionalProperties {
+				t.Fatal("approval schema must disallow unknown fields")
+			}
+			for _, key := range []string{"title", "description", "project_id", "project_name", "execution_category", "required_stages", "allow_push", "allow_deploy", "read_only_repository"} {
+				if _, ok := payload.Properties[key]; !ok {
+					t.Fatalf("approval schema missing field %s", key)
+				}
+			}
+		}
+	}
+	if approvalBranches != 1 {
+		t.Fatal("approval must use exactly one typed action branch")
+	}
+}
+
+func TestCoordinatorPromptEnforcesOptOutPublicationPolicy(t *testing.T) {
+	lower := strings.ToLower(workflow.Coordinator)
+	for _, required := range []string{
+		"opt-out only publication rule",
+		"required_stages: [\"implement\", \"verify\", \"publish\"]",
+		"never** set `allow_push: false` or `allow_deploy: false`",
+	} {
+		if !strings.Contains(lower, required) {
+			t.Fatalf("coordinator.md missing opt-out publication directive %q", required)
 		}
 	}
 }

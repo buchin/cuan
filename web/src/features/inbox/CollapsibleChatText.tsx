@@ -53,7 +53,10 @@ const MemoizedCollapsibleChatText = memo(function MemoizedCollapsibleChatText({
       const nextLimit = Math.max(1, maxLines) * lineHeight
       setLimit(nextLimit)
       // Legacy embedded cards must remain visible; normal attachments are siblings.
-      setIsLong(!body.querySelector('[data-card]') && body.scrollHeight > nextLimit + 1)
+      // An explicitly opened technical disclosure is a deliberate read, so it
+      // must not be clipped by the bubble's preview clamp.
+      const openDisclosure = body.querySelector('[data-testid="chat-technical-details"][data-open="true"]')
+      setIsLong(!body.querySelector('[data-card]') && !openDisclosure && body.scrollHeight > nextLimit + 1)
     }
     const observer = new ResizeObserver(measure)
     observer.observe(body)

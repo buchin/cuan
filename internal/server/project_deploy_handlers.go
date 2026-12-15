@@ -38,7 +38,7 @@ type ProjectDeploymentItem struct {
 	ShortSHA        string                         `json:"short_sha"`
 	CommitMessage   string                         `json:"commit_message"`
 	Branch          string                         `json:"branch"`
-	Status          string                         `json:"status"` // 'queued', 'building', 'success', 'failed', 'canceled'
+	Status          string                         `json:"status"`         // 'queued', 'building', 'success', 'failed', 'canceled'
 	TriggerSource   string                         `json:"trigger_source"` // 'manual', 'auto_deploy', 'git_push', 'cli', 'webhook'
 	TriggerAuthor   string                         `json:"trigger_author"`
 	DurationSeconds int                            `json:"duration_seconds"`
@@ -472,7 +472,7 @@ func (s *Server) ReconcileActiveProjectDeployments(ctx context.Context) {
 
 	now := time.Now().UTC()
 	for _, p := range projects {
-		if !isCuanProject(p) || (p.IsArchived && p.ID != "default") {
+		if !isCuanProject(p) || (p.IsArchived && !project.IsSystemProjectID(p.ID)) {
 			continue
 		}
 
@@ -488,6 +488,9 @@ func (s *Server) ReconcileActiveProjectDeployments(ctx context.Context) {
 			if reconcileDeploymentWithActiveSHA(d, activeSHA, now) {
 				if err := s.projectDeploymentRepo.Update(ctx, d); err == nil {
 					log.Printf("[DeployReconcile] Reconciled interrupted deployment %s for project %s (commit %s) to success", d.ID, p.ID, activeSHA[:7])
+					if d.Status == cuanDB.DeploymentStatusSuccess {
+						s.publishDeploymentExtensionEvent(ctx, p.ID, d.ID, cuanDB.DeploymentStatusSuccess)
+					}
 				}
 			}
 		}
@@ -522,8 +525,11 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 					continue
 				}
 				foundActive = true
+				wasSuccess := d.Status == cuanDB.DeploymentStatusSuccess
 				if reconcileDeploymentWithActiveSHA(d, activeSHA, now) && s.projectDeploymentRepo != nil {
-					_ = s.projectDeploymentRepo.Update(ctx, d)
+					if err := s.projectDeploymentRepo.Update(ctx, d); err == nil && !wasSuccess && d.Status == cuanDB.DeploymentStatusSuccess {
+						s.publishDeploymentExtensionEvent(ctx, proj.ID, d.ID, cuanDB.DeploymentStatusSuccess)
+					}
 				}
 			}
 			if !foundActive {
@@ -560,7 +566,9 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 					Steps:           generateStandardDeploymentSteps(branch, activeSHA, msg, cuanDB.DeploymentStatusSuccess),
 				}
 				if s.projectDeploymentRepo != nil {
-					_ = s.projectDeploymentRepo.Create(ctx, newDep)
+					if err := s.projectDeploymentRepo.Create(ctx, newDep); err == nil {
+						s.publishDeploymentExtensionEvent(ctx, proj.ID, newDep.ID, newDep.Status)
+					}
 				}
 				existing[activeSHA] = newDep
 				deployments = append(deployments, newDep)
@@ -602,7 +610,9 @@ func (s *Server) reconcileProjectDeployments(ctx context.Context, proj *project.
 							}
 						}
 						if s.projectDeploymentRepo != nil {
-							_ = s.projectDeploymentRepo.Update(ctx, d)
+							if err := s.projectDeploymentRepo.Update(ctx, d); err == nil {
+								s.publishDeploymentExtensionEvent(ctx, proj.ID, d.ID, cuanDB.DeploymentStatusSuccess)
+							}
 						}
 					}
 					continue
@@ -1330,10 +1340,10 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 
 	initialSteps := []cuanDB.ProjectDeploymentStep{
 		{
-			ID:        "step-1",
-			Name:      "Source Checkout",
-			Status:    cuanDB.StepStatusPending,
-			Summary:   fmt.Sprintf("Branch %s target commit %s", branch, shortSHA),
+			ID:      "step-1",
+			Name:    "Source Checkout",
+			Status:  cuanDB.StepStatusPending,
+			Summary: fmt.Sprintf("Branch %s target commit %s", branch, shortSHA),
 		},
 		{
 			ID:      "step-2",
@@ -1392,10 +1402,23 @@ func (s *Server) enqueueProjectDeployment(ctx context.Context, proj *project.Pro
 	}
 
 	if !isBuilding {
-		go s.runProjectDeploymentPipeline(depID, proj.ID, repoDir, proj, branch, commitSHA)
+		s.startDeployPipeline(func() {
+			s.runProjectDeploymentPipeline(depID, proj.ID, repoDir, proj, branch, commitSHA)
+		})
 	}
 
 	return dep, true, nil
+}
+
+// startDeployPipeline runs one deployment pipeline. Production starts it in the
+// background so enqueue stays fast; tests inject an inline starter so the work
+// cannot outlive the fixture whose repository it operates on.
+func (s *Server) startDeployPipeline(run func()) {
+	if s.deployPipelineStarter != nil {
+		s.deployPipelineStarter(run)
+		return
+	}
+	go run()
 }
 
 // processNextQueuedDeployment claims and begins the next queued deployment job in the project's lane.
@@ -1423,7 +1446,9 @@ func (s *Server) processNextQueuedDeployment(projectID, repoDir string, proj *pr
 	}
 	_ = s.projectDeploymentRepo.Update(ctx, next)
 
-	go s.runProjectDeploymentPipeline(next.ID, projectID, repoDir, proj, next.Branch, next.CommitSHA)
+	s.startDeployPipeline(func() {
+		s.runProjectDeploymentPipeline(next.ID, projectID, repoDir, proj, next.Branch, next.CommitSHA)
+	})
 }
 
 type deployBuildOutputWriter struct {
@@ -1518,7 +1543,7 @@ func runDeployBuildCommand(ctx context.Context, name string, args []string, dir 
 const deployBuildIdleTimeout = 20 * time.Minute
 
 // runProjectDeploymentPipeline executes the 5 sequential deployment steps:
-// 1. Source Checkout (remote fetch, checkout branch, reset --hard to ref, clean untracked)
+// 1. Source Checkout (fetch and prepare the requested commit in the release checkout)
 // 2. Compile & Build (custom deploy script or repo script with native-sync or multi-layer stack detector)
 // 3. Database Migration (Laravel artisan migrate, schema verification, or embedded script migration)
 // 4. Atomic Service Switch (zero-downtime release activation and distribution verification)
@@ -1565,67 +1590,23 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 	dep.Steps[0].Summary = fmt.Sprintf("Fetching and checking out branch %s...", branch)
 	persistDep(dep)
 
+	sourceDir := repoDir
 	var checkoutLog bytes.Buffer
 	checkoutSuccess := true
 	checkoutLog.WriteString(fmt.Sprintf("Branch: %s\nTarget commit: %s\n", branch, commitSHA))
 
-	if repoDir != "" && pathExists(filepath.Join(repoDir, ".git")) {
-		// 1. Fetch latest changes from remote
-		fetchCmd := exec.CommandContext(ctx, "git", "fetch", "origin", branch)
-		fetchCmd.Dir = repoDir
-		out, err := fetchCmd.CombinedOutput()
-		checkoutLog.Write(out)
-		if err != nil {
-			checkoutLog.WriteString(fmt.Sprintf("\nNote: git fetch origin %s: %v\n", branch, err))
-		}
-
-		// 2. Checkout the approved branch (avoid detached HEAD for deploy scripts)
-		checkoutCmd := exec.CommandContext(ctx, "git", "checkout", "-f", branch)
-		checkoutCmd.Dir = repoDir
-		out, err = checkoutCmd.CombinedOutput()
-		checkoutLog.Write(out)
+	if sourceDir != "" && pathExists(filepath.Join(sourceDir, ".git")) {
+		var actualSHA string
+		repoDir, actualSHA, err = prepareIsolatedDeploymentCheckout(ctx, sourceDir, projectID, branch, commitSHA, &checkoutLog)
 		if err != nil {
 			checkoutSuccess = false
-			checkoutLog.WriteString(fmt.Sprintf("\nCheckout branch error: %v\n", err))
-		}
-
-		// 3. Reset to origin/<branch> or target commit to ensure exact synchronization
-		targetReset := "origin/" + branch
-		if commitSHA != "" {
-			targetReset = commitSHA
-		}
-		resetCmd := exec.CommandContext(ctx, "git", "reset", "--hard", targetReset)
-		resetCmd.Dir = repoDir
-		outReset, errReset := resetCmd.CombinedOutput()
-		checkoutLog.Write(outReset)
-		if errReset != nil {
-			checkoutSuccess = false
-			checkoutLog.WriteString(fmt.Sprintf("\nReset to %s error: %v\n", targetReset, errReset))
-		}
-
-		// 4. Clean untracked artifacts so working tree is clean
-		cleanCmd := exec.CommandContext(ctx, "git", "clean", "-fd")
-		cleanCmd.Dir = repoDir
-		_, _ = cleanCmd.CombinedOutput()
-
-		// Update commit info from HEAD
-		revParseCmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD")
-		revParseCmd.Dir = repoDir
-		if currentHead, err := revParseCmd.Output(); err == nil {
-			actualSHA := strings.TrimSpace(string(currentHead))
-			if actualSHA != "" {
-				dep.CommitSHA = actualSHA
-				if len(actualSHA) >= 7 {
-					dep.ShortSHA = actualSHA[:7]
-				}
+			fmt.Fprintf(&checkoutLog, "Source checkout failed: %v\n", err)
+		} else {
+			dep.CommitSHA = actualSHA
+			dep.ShortSHA = actualSHA[:7]
+			if msg, err := exec.CommandContext(ctx, "git", "-C", repoDir, "log", "-1", "--format=%s").Output(); err == nil {
+				dep.CommitMessage = strings.TrimSpace(string(msg))
 			}
-		}
-
-		// Get commit message
-		logCmd := exec.CommandContext(ctx, "git", "log", "-1", "--format=%s")
-		logCmd.Dir = repoDir
-		if msg, err := logCmd.Output(); err == nil && strings.TrimSpace(string(msg)) != "" {
-			dep.CommitMessage = strings.TrimSpace(string(msg))
 		}
 	} else if repoDir != "" {
 		checkoutLog.WriteString(fmt.Sprintf("Using existing workspace directory at %s\n", repoDir))
@@ -1648,7 +1629,8 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.ErrorMessage = "Source checkout step failed"
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
-		s.processNextQueuedDeployment(projectID, repoDir, proj)
+		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
+		s.processNextQueuedDeployment(projectID, sourceDir, proj)
 		return
 	}
 	if isCanceledInDB() {
@@ -1814,9 +1796,10 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.ErrorMessage = "Build step failed"
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
+		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
 
 		// Process next queued deployment even if current failed
-		s.processNextQueuedDeployment(projectID, repoDir, proj)
+		s.processNextQueuedDeployment(projectID, sourceDir, proj)
 		return
 	}
 	if isCanceledInDB() {
@@ -1876,7 +1859,8 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.ErrorMessage = "Database migration step failed"
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
-		s.processNextQueuedDeployment(projectID, repoDir, proj)
+		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
+		s.processNextQueuedDeployment(projectID, sourceDir, proj)
 		return
 	}
 
@@ -2000,7 +1984,8 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.ErrorMessage = "Health check probe failed"
 		dep.DurationSeconds = int(time.Since(startTime).Seconds())
 		persistDep(dep)
-		s.processNextQueuedDeployment(projectID, repoDir, proj)
+		s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusFailed)
+		s.processNextQueuedDeployment(projectID, sourceDir, proj)
 		return
 	}
 
@@ -2017,9 +2002,10 @@ func (s *Server) runProjectDeploymentPipeline(depID, projectID, repoDir string, 
 		dep.DurationSeconds = 1
 	}
 	persistDep(dep)
+	s.publishDeploymentExtensionEvent(ctx, projectID, dep.ID, cuanDB.DeploymentStatusSuccess)
 
 	// Process next queued deployment in this project's lane
-	s.processNextQueuedDeployment(projectID, repoDir, proj)
+	s.processNextQueuedDeployment(projectID, sourceDir, proj)
 }
 
 // handleCancelProjectDeployment cancels an in-progress or queued deployment.

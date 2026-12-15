@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/diagnostics"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/taskcli"
 )
@@ -21,7 +22,24 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "task" {
 		os.Exit(taskcli.Run(os.Args[2:], os.Stdout, os.Stderr))
 	}
-	os.Exit(m.Run())
+	if len(os.Args) == 2 && os.Args[1] == "mcp" {
+		os.Exit(diagnostics.RunBoundTaskMCP(os.Stdin, os.Stdout, os.Stderr))
+	}
+	// Without this the suite writes into the live worker registry. NewRunner and
+	// config.Load both fall back to /tmp/cuan-workers when no registry directory
+	// is configured, and 45 tests build a Runner without setting one. The result
+	// was 3.8k completion records in the production registry directory - every
+	// one of them a test artefact, none of them a real attempt - plus tests that
+	// could collide with a live supervisor's worker records.
+	root, err := os.MkdirTemp("", "cuan-runner-test-")
+	if err != nil {
+		os.Exit(1)
+	}
+	_ = os.Setenv("TMPDIR", root)
+	_ = os.Setenv("CUAN_WORKER_REGISTRY_DIR", filepath.Join(root, "workers"))
+	code := m.Run()
+	_ = os.RemoveAll(root)
+	os.Exit(code)
 }
 
 func TestPTYNativeHookToDurableReport(t *testing.T) {

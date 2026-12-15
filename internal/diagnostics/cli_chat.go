@@ -56,7 +56,7 @@ func printChatHelp(out io.Writer) {
 Usage:
   cuan chat new [--title "New conversation"] [--project default] [--agent <id>] [--json]
   cuan chat send <room-id> "<message>" [--wait] [--timeout 30] [--json]
-  cuan chat list [--project default] [--limit 20] [--json]
+  cuan chat list [--project default] [--query "teks"] [--status all|done|working|discussion] [--limit 20] [--offset 0] [--json]
   cuan chat messages <room-id> [--limit 50] [--all] [--json]
   cuan chat trace <room-id> <request-id> [--after-seq 0] [--limit 100]
   cuan chat retry <room-id> <request-id>
@@ -193,7 +193,10 @@ func runChatList(ctx context.Context, args []string, out, errOut io.Writer) int 
 	fs := flag.NewFlagSet("chat list", flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	projFlag := fs.String("project", "", "Project ID filter")
+	queryFlag := fs.String("query", "", "Search room title, contact, project, or message content")
+	statusFlag := fs.String("status", "", "Workflow status filter: all, done, working, or discussion")
 	limitFlag := fs.Int("limit", 20, "Maximum conversations to display")
+	offsetFlag := fs.Int("offset", 0, "Conversations to skip for pagination")
 	jsonFlag := fs.Bool("json", false, "Output in JSON format")
 
 	if err := fs.Parse(args); err != nil {
@@ -203,7 +206,7 @@ func runChatList(ctx context.Context, args []string, out, errOut io.Writer) int 
 		return 2
 	}
 
-	res, err := ListInboxConversations(ctx, *projFlag, *limitFlag)
+	res, err := ListInboxConversationsWithSearch(ctx, *projFlag, *queryFlag, *statusFlag, *limitFlag, *offsetFlag)
 	if err != nil {
 		fmt.Fprintf(errOut, "Error listing conversations: %v\n", err)
 		return 1
@@ -232,7 +235,7 @@ func runChatList(ctx context.Context, args []string, out, errOut io.Writer) int 
 
 	fmt.Fprintf(out, "Found %d conversation(s):\n\n", len(convs))
 	for i, item := range convs {
-		var id, title, agent, updatedAt string
+		var id, title, agent, updatedAt, snippet, workflow string
 		if m, ok := item.(map[string]any); ok {
 			id, _ = m["id"].(string)
 			if id == "" {
@@ -241,13 +244,20 @@ func runChatList(ctx context.Context, args []string, out, errOut io.Writer) int 
 			title, _ = m["title"].(string)
 			agent, _ = m["agent_id"].(string)
 			updatedAt, _ = m["updated_at"].(string)
+			snippet, _ = m["search_snippet"].(string)
+			workflow, _ = m["workflow_status"].(string)
 		} else if ic, ok := item.(InboxConversation); ok {
 			id = ic.ID
 			title = ic.Title
 			agent = ic.Topic
 			updatedAt = ic.UpdatedAt
+			snippet = ic.SearchSnippet
+			workflow = ic.WorkflowStatus
 		}
-		fmt.Fprintf(out, "%2d. [%s] %s\n    Room ID: %s | Updated: %s\n", i+1, agent, title, id, updatedAt)
+		fmt.Fprintf(out, "%2d. [%s] %s\n    Room ID: %s | Updated: %s | Status: %s\n", i+1, agent, title, id, updatedAt, workflow)
+		if snippet != "" {
+			fmt.Fprintf(out, "    Snippet: %s\n", snippet)
+		}
 	}
 	return 0
 }

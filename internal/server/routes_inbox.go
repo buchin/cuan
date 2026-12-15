@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 
+	"github.com/buchin/cuan/internal/auth"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -26,21 +27,26 @@ func (s *Server) registerVisitorChatRoutes(r chi.Router) {
 		cr.Post("/sessions/{uuid}/page", s.handleVisitorPageTelemetry)
 		cr.Post("/receipts", s.handleVisitorReceipts)
 		cr.Post("/idle/check", s.handleTriggerChatIdleCheck)
-		cr.Get("/contacts", s.handleInternalListContacts)
-		cr.Get("/conversations", s.handleInternalListContacts)
-		cr.Get("/canned-responses", s.handleListCannedResponses)
-		cr.Get("/conversations/{id}/messages", s.handleInternalGetConversationMessages)
-		cr.Get("/conversations/{id}/grounding", s.handleGetConversationTasteGrounding)
-		cr.Post("/conversations/{id}/messages", s.handleInternalSendConversationMessage)
-		cr.Get("/conversations/{id}/events", s.handleInboxStream)
-		cr.Post("/conversations/{id}/messages/{messageID}/task", s.handleInboxMessageTask)
-		cr.Post("/conversations/{id}/messages/{messageID}/email", s.handleSendCustomerReplyEmail)
-		cr.Post("/conversations/{id}/send-email", s.handleSendConversationEmail)
-		cr.Patch("/conversations/{id}", s.handleUpdateConversation)
-		cr.Patch("/conversations/{id}/resolution", s.handleConversationResolution)
-		cr.Post("/conversations/{id}/requests/{requestID}/cancel", s.handleCancelInboxRequest)
-		cr.Post("/conversations/{id}/requests/{requestID}/retry", s.handleRetryInboxRequest)
-		cr.Get("/conversations/{id}/requests/{requestID}/steps", s.handleInboxRequestSteps)
+
+		// Internal inbox/operator endpoints must require owner authentication.
+		cr.Group(func(ir chi.Router) {
+			ir.Use(auth.Middleware(s.authSvc))
+			ir.Get("/contacts", s.handleInternalListContacts)
+			ir.Get("/conversations", s.handleInternalListContacts)
+			ir.Get("/canned-responses", s.handleListCannedResponses)
+			ir.Get("/conversations/{id}/messages", s.handleInternalGetConversationMessages)
+			ir.Get("/conversations/{id}/grounding", s.handleGetConversationTasteGrounding)
+			ir.Post("/conversations/{id}/messages", s.handleInternalSendConversationMessage)
+			ir.Get("/conversations/{id}/events", s.handleInboxStream)
+			ir.Post("/conversations/{id}/messages/{messageID}/task", s.handleInboxMessageTask)
+			ir.Post("/conversations/{id}/messages/{messageID}/email", s.handleSendCustomerReplyEmail)
+			ir.Post("/conversations/{id}/send-email", s.handleSendConversationEmail)
+			ir.Patch("/conversations/{id}", s.handleUpdateConversation)
+			ir.Patch("/conversations/{id}/resolution", s.handleConversationResolution)
+			ir.Post("/conversations/{id}/requests/{requestID}/cancel", s.handleCancelInboxRequest)
+			ir.Post("/conversations/{id}/requests/{requestID}/retry", s.handleRetryInboxRequest)
+			ir.Get("/conversations/{id}/requests/{requestID}/steps", s.handleInboxRequestSteps)
+		})
 	})
 }
 
@@ -55,6 +61,7 @@ func (s *Server) registerInboxRoutes(pr chi.Router) {
 
 	// Direct Messenger Hub (Sprint 18)
 	pr.Get("/extensions", s.handleExtensions)
+	pr.Put("/extensions/{extensionID}", s.handleUpdateExtension)
 	pr.Post("/extensions/{extensionID}/actions/{action}", s.handleExtensionAction)
 	pr.Get("/search", s.handleUniversalSearch)
 	pr.Get("/contacts/search", s.handleCRMSearch)
@@ -84,6 +91,7 @@ func (s *Server) registerInboxRoutes(pr chi.Router) {
 	pr.Post("/studio/goals", s.handleStudioGoal)
 	pr.Post("/chat/attachments", s.handleUploadConversationAttachment)
 	pr.Get("/chat/attachments/{id}", s.handleDownloadConversationAttachment)
+	pr.Get("/media", s.handleListMedia)
 	pr.Get("/chat/conversations/{id}/messages", s.handleInternalGetConversationMessages)
 	pr.Post("/chat/conversations/{id}/receipts", s.handleOwnerChatReceipts)
 	pr.Get("/chat/conversations/{id}/grounding", s.handleGetConversationTasteGrounding)

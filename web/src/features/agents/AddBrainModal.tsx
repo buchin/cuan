@@ -19,6 +19,7 @@ import { agentsApi } from '../../api/agents'
 import { FormField, Input } from '../../components/ui/forms'
 import { BrandLogo } from '../../components/ui/BrandLogo'
 import { SlideDrawer } from '../../components/layout/SlideDrawer'
+import { CodexSubscriptionConnect } from './CodexSubscriptionConnect'
 
 interface AddBrainModalProps {
   open: boolean
@@ -67,7 +68,7 @@ const PROVIDER_OPTIONS: ProviderOption[] = [
     harness: 'codex',
     name: 'OpenAI (Codex)',
     defaultHandle: '@codex',
-    defaultModel: 'gpt-6.1-sol',
+    defaultModel: '',
     keyPlaceholder: 'sk-proj-...',
     keyHelpUrl: 'https://platform.openai.com/api-keys',
   },
@@ -181,6 +182,7 @@ export function AddBrainModal({
   // Offering a key there produced a brain that looked connected and failed on
   // real work, so the choice is removed instead of being misleading. Google keeps
   // its tab: GEMINI_API_KEY is a real, working API key for that harness.
+  const isCodex = activeProvider.harness === 'codex'
   const supportsByok = activeProvider.harness !== 'commandcode'
 
   // Live feedback for the CommandCode key field so a wrong paste is explained
@@ -211,7 +213,7 @@ export function AddBrainModal({
         setModelMode('select')
         // Automatically select the default / top model
         const def = res.models.find((m) => m.is_default) || res.models[0]
-        if (def) {
+        if (def && !isCodex) {
           setCustomModel(def.id)
           if (def.input_token_limit && def.input_token_limit > 0) {
             setContextLimit(String(def.input_token_limit))
@@ -259,7 +261,7 @@ export function AddBrainModal({
     // Default to BYOK for OpenCode
     if (activeProvider.harness === 'opencode') {
       setAuthMethod('byok')
-    } else if (!supportsByok) {
+    } else if (!supportsByok || activeProvider.harness === 'codex') {
       // A leftover BYOK selection must not survive into a provider that has no
       // key route, or the user lands on a form they can never submit.
       setAuthMethod('subscription')
@@ -270,13 +272,18 @@ export function AddBrainModal({
     // flow to the session token, which Cuan can use headlessly.
     setCliAuthMethod(activeProvider.harness === 'commandcode' ? 'token' : 'browser')
 
+    setDiscoveredModels([])
+    if (activeProvider.harness === 'codex') return
+
     // Auto-probe provider models in background to pre-populate dropdown
+    let current = true
     void aiProvidersApi
       .fetchModels({
         provider: activeProvider.id,
         refresh: false,
       })
       .then((res) => {
+        if (!current) return
         if (res.models && res.models.length > 0) {
           setDiscoveredModels(res.models)
           const def = res.models.find((m) => m.is_default) || res.models[0]
@@ -289,6 +296,7 @@ export function AddBrainModal({
         }
       })
       .catch(() => {})
+    return () => { current = false }
   }, [selectedId, activeProvider])
 
   // Reset when dialog opens
@@ -481,22 +489,11 @@ export function AddBrainModal({
       const parsedLimit = parseInt(contextLimit, 10) || 128000
       const provId = activeProvider.id === 'google' ? 'google' : activeProvider.id
 
-      // 1. Save BYOK config to AIProviderStore
-      const saveRes = await aiProvidersApi.save({
-        provider: provId,
-        id: provId,
-        mode: 'byok',
-        api_key: apiKey.trim(),
-        base_url: baseUrl.trim() || undefined,
-        default_model: customModel.trim() || activeProvider.defaultModel || undefined,
-        enabled: true,
-      })
-
-      if (saveRes.status !== 'success') {
-        throw new Error(t('Gagal menyimpan konfigurasi kunci API.'))
-      }
-
-      // 2. Connect CLI agent harness directly with this custom API key & endpoint
+      // 1. Connect CLI agent harness directly with this custom API key & endpoint.
+      // The credential is stored on this brain's own account by connectCLI.
+      // Saving it to the per-provider store here first (a singleton keyed by
+      // provider) made adding a second gateway silently replace the first
+      // brain's key and endpoint before the brain itself was even created.
       const harness =
         activeProvider.harness === 'google'
           ? 'agy'
@@ -515,6 +512,15 @@ export function AddBrainModal({
         custom_model: customModel.trim() || activeProvider.defaultModel || undefined,
         context_limit: parsedLimit,
       })
+
+      if (isCodex) {
+        setSuccess(t('Codex terhubung dan siap digunakan.'))
+        setTimeout(() => {
+          onBrainAdded()
+          onClose()
+        }, 1000)
+        return
+      }
 
       // 3. Optional quick health test of the endpoint
       try {
@@ -547,6 +553,71 @@ export function AddBrainModal({
       setBusy(false)
     }
   }
+
+  const modelField = (
+    <FormField
+      label={t('Model Aktif')}
+      accessory={
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={fetchingModels}
+            onClick={() => void handleFetchLiveModels()}
+            className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline font-normal disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3 w-3 ${fetchingModels ? 'animate-spin' : ''}`} />
+            <span>{fetchingModels ? t('Memeriksa…') : t('Ambil Model Terbaru')}</span>
+          </button>
+          {discoveredModels.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setModelMode(modelMode === 'select' ? 'manual' : 'select')}
+              className="text-[11px] text-muted-foreground hover:text-foreground"
+            >
+              {modelMode === 'select' ? t('Ketik manual') : t('Pilih daftar')}
+            </button>
+          )}
+        </div>
+      }
+      htmlFor="custom-model"
+      helperText={t('Model default terpilih otomatis. Anda tidak perlu mengetik nama model.')}
+    >
+      {modelMode === 'select' && discoveredModels.length > 0 ? (
+        <select
+          id="custom-model"
+          className="field-control h-11 w-full rounded-lg text-xs font-medium"
+          value={customModel}
+          disabled={busy}
+          onChange={(e) => {
+            const sel = e.target.value
+            setCustomModel(sel)
+            const found = discoveredModels.find((m) => m.id === sel)
+            if (found && found.input_token_limit && found.input_token_limit > 0) {
+              setContextLimit(String(found.input_token_limit))
+            }
+          }}
+        >
+          {isCodex && <option value="">{t('Otomatis')}</option>}
+          {discoveredModels.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.display_name || m.name || m.id}{' '}
+              {m.input_token_limit ? `(${Math.round(m.input_token_limit / 1000)}k context)` : ''}
+              {m.is_default ? ' ★' : ''}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <Input
+          id="custom-model"
+          placeholder={isCodex ? t('Otomatis') : activeProvider.defaultModel}
+          value={customModel}
+          disabled={busy}
+          onChange={(e) => setCustomModel(e.target.value)}
+          className="h-11 rounded-lg font-mono text-xs"
+        />
+      )}
+    </FormField>
+  )
 
   return (
     <SlideDrawer
@@ -633,13 +704,13 @@ export function AddBrainModal({
             >
               <Sparkles className="h-3.5 w-3.5 text-amber-500 shrink-0" />
               <span>
-                {activeProvider.harness === 'google'
+                {isCodex ? t('Langganan ChatGPT') : activeProvider.harness === 'google'
                   ? t('Akun Google Resmi')
                   : t('Langganan Resmi')}
               </span>
-              <Badge variant="success" size="sm">
+              {!isCodex && <Badge variant="success" size="sm">
                 {t('Hemat')}
-              </Badge>
+              </Badge>}
             </button>
             {supportsByok && (
             <button
@@ -664,7 +735,9 @@ export function AddBrainModal({
         )}
 
         {/* 3. Autentikasi & Model Selection */}
-        {authMethod === 'subscription' ? (
+        {isCodex && authMethod === 'subscription' ? (
+          <CodexSubscriptionConnect onConnected={() => { onBrainAdded(); onClose() }} />
+        ) : authMethod === 'subscription' ? (
           /* --- Flow A: Subscription / Official CLI Login --- */
           <div className="space-y-4 pt-1">
             <label className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase block">
@@ -903,9 +976,11 @@ export function AddBrainModal({
         ) : (
           /* --- Flow B: BYOK / Kunci API --- */
           <form onSubmit={handleSaveBYOK} className="space-y-4 pt-1">
-            <label className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase block">
-              {t('3. Kunci API & Model')}
-            </label>
+            {!isCodex && (
+              <label className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase block">
+                {t('3. Kunci API & Model')}
+              </label>
+            )}
 
             {/* Kunci API */}
             <FormField
@@ -924,7 +999,7 @@ export function AddBrainModal({
                 ) : undefined
               }
               htmlFor="custom-api-key"
-              helperText={t('Kunci API disimpan aman dan hanya digunakan saat eksekusi tugas.')}
+              helperText={t(isCodex ? 'Cuan memeriksa kunci sebelum menghubungkan Codex.' : 'Kunci API disimpan aman dan hanya digunakan saat eksekusi tugas.')}
             >
               <div className="relative">
                 <Input
@@ -965,68 +1040,7 @@ export function AddBrainModal({
               </FormField>
             )}
 
-            {/* 4. Model Aktif (Polling Live - Default terpilih otomatis) */}
-            <FormField
-              label={t('Model Aktif')}
-              accessory={
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={fetchingModels}
-                    onClick={() => void handleFetchLiveModels()}
-                    className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline font-normal disabled:opacity-50"
-                  >
-                    <RefreshCw className={`h-3 w-3 ${fetchingModels ? 'animate-spin' : ''}`} />
-                    <span>{fetchingModels ? t('Memeriksa…') : t('Ambil Model Terbaru')}</span>
-                  </button>
-                  {discoveredModels.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setModelMode(modelMode === 'select' ? 'manual' : 'select')}
-                      className="text-[11px] text-muted-foreground hover:text-foreground"
-                    >
-                      {modelMode === 'select' ? t('Ketik manual') : t('Pilih daftar')}
-                    </button>
-                  )}
-                </div>
-              }
-              htmlFor="custom-model"
-              helperText={t('Model default terpilih otomatis. Anda tidak perlu mengetik nama model.')}
-            >
-              {modelMode === 'select' && discoveredModels.length > 0 ? (
-                <select
-                  id="custom-model"
-                  className="field-control h-11 w-full rounded-lg text-xs font-medium"
-                  value={customModel}
-                  disabled={busy}
-                  onChange={(e) => {
-                    const sel = e.target.value
-                    setCustomModel(sel)
-                    const found = discoveredModels.find((m) => m.id === sel)
-                    if (found && found.input_token_limit && found.input_token_limit > 0) {
-                      setContextLimit(String(found.input_token_limit))
-                    }
-                  }}
-                >
-                  {discoveredModels.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.display_name || m.name || m.id}{' '}
-                      {m.input_token_limit ? `(${Math.round(m.input_token_limit / 1000)}k context)` : ''}
-                      {m.is_default ? ' ★' : ''}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <Input
-                  id="custom-model"
-                  placeholder={activeProvider.defaultModel}
-                  value={customModel}
-                  disabled={busy}
-                  onChange={(e) => setCustomModel(e.target.value)}
-                  className="h-11 rounded-lg font-mono text-xs"
-                />
-              )}
-            </FormField>
+            {!isCodex && modelField}
 
             {/* Pengaturan Lanjutan (Opsional - Terlipat rapi) */}
             <div className="pt-1">
@@ -1041,6 +1055,7 @@ export function AddBrainModal({
 
               {showAdvanced && (
                 <div className="space-y-3 pt-3 border-t border-border/30 mt-2">
+                  {isCodex && modelField}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <FormField label={t('Nama Asisten')} htmlFor="custom-agent-name">
                       <Input

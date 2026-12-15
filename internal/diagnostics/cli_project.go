@@ -29,9 +29,12 @@ func RunProjectCLI(args []string, in io.Reader, out, errOut io.Writer) int {
 Usage:
   cuan project list [--limit N]
   cuan project get PROJECT_ID
+  cuan project commit PROJECT_ID SHA
   cuan project deployments PROJECT_ID [--limit N]
   cuan project deployment PROJECT_ID DEPLOY_ID
   cuan project terminal-status PROJECT_ID
+  cuan project terminal-check PROJECT_ID [--isolated NAME | --recovery NAME] [--expect-output TEXT] [--codex-mcp] [--prompt-stdin]
+  cuan project worktree-patch PROJECT_ID [--terminal] [--recover]
   cuan project settings show PROJECT_ID
   cuan project settings set PROJECT_ID [--deploy-script TEXT] [--auto-deploy true|false] [--deploy-branch TEXT]
   cuan project guidance show PROJECT_ID
@@ -57,6 +60,9 @@ Changes apply to new tasks; existing tasks retain their environment snapshot.`
 	if args[0] == "get" {
 		return runProjectGetCLI(args[1:], out, errOut)
 	}
+	if args[0] == "commit" {
+		return runProjectCommitCLI(args[1:], out, errOut)
+	}
 	if args[0] == "deployments" {
 		return runProjectDeploymentsCLI(args[1:], out, errOut)
 	}
@@ -65,6 +71,12 @@ Changes apply to new tasks; existing tasks retain their environment snapshot.`
 	}
 	if args[0] == "terminal-status" {
 		return runProjectTerminalStatusCLI(args[1:], out, errOut)
+	}
+	if args[0] == "terminal-check" {
+		return runProjectTerminalCheckCLI(args[1:], in, out, errOut)
+	}
+	if args[0] == "worktree-patch" {
+		return runProjectWorktreePatchCLI(args[1:], out, errOut)
 	}
 	if args[0] == "settings" {
 		return runProjectSettingsCLI(args[1:], out, errOut)

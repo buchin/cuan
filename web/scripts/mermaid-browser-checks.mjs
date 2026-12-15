@@ -6,7 +6,13 @@ import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 export const flowSource =
   'flowchart TD\n  A[Ide] --> B[Diskusi]\n  B --> C[Kerjakan]\n  C --> D[Hasil terverifikasi]'
-export async function runMermaidChecks(base, output) {
+// wantedCaptures (optional): when given, only these screenshot files are
+// written. Every browser assertion still runs either way, and every
+// visibility wait before a capture stays in place — gating only skips the
+// PNG write for variants the caller did not select.
+export async function runMermaidChecks(base, output, wantedCaptures) {
+  const wanted = wantedCaptures ? new Set(wantedCaptures.map((name) => path.basename(name))) : null
+  const shouldWrite = (filePath) => !wanted || wanted.has(path.basename(filePath))
   await fs.mkdir(output, { recursive: true })
   const require = createRequire(import.meta.url)
   const { chromium } = require(
@@ -35,6 +41,11 @@ export async function runMermaidChecks(base, output) {
         localStorage.setItem('cuan-language', 'id'),
       )
       const page = await context.newPage()
+      const rawScreenshot = page.screenshot.bind(page)
+      page.screenshot = (options = {}) =>
+        options.path && !shouldWrite(options.path)
+          ? Promise.resolve(Buffer.alloc(0))
+          : rawScreenshot(options)
       page.on('pageerror', (error) => errors.push(error.message))
       page.on('request', (request) => {
         if (
@@ -201,6 +212,68 @@ export async function runMermaidChecks(base, output) {
             fullPage: true,
           })
       }
+      // Real FilePreviewModal dialog: its mermaid block must render through
+      // the same shared diagram (image, source, copy, expanded viewer),
+      // and invalid syntax inside a file must fall back to its source text.
+      await page.goto(base + '?filepreview=1&kind=flow')
+      const fileImage = page.locator('[data-mermaid-diagram] img').first()
+      await fileImage.waitFor()
+      await page.waitForFunction(() => {
+        const image = document.querySelector('[data-mermaid-diagram] img')
+        return image?.complete && image.naturalWidth > 0
+      })
+      assert(await fileImage.isVisible(), 'File preview diagram must be visible')
+      assert(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+        'File preview diagram overflowed the page',
+      )
+      await page.screenshot({
+        path: path.join(output, `mermaid-filepreview-${width}.png`),
+        fullPage: true,
+      })
+      await page
+        .getByRole('button', { name: 'Lihat kode diagram', exact: true })
+        .click()
+      assert.equal(
+        await page.getByLabel('Kode diagram', { exact: true }).innerText(),
+        source,
+      )
+      await page
+        .getByRole('button', { name: 'Lihat kode diagram', exact: true })
+        .click()
+      await page
+        .getByRole('button', { name: 'Salin kode diagram', exact: true })
+        .click()
+      assert.equal(
+        await page.evaluate(() => navigator.clipboard.readText()),
+        source,
+      )
+      await page
+        .getByRole('button', { name: 'Perbesar diagram', exact: true })
+        .click()
+      const viewerDialog = page.locator('dialog[data-slide-drawer]')
+      await viewerDialog
+        .getByRole('button', { name: 'Perbesar', exact: true })
+        .waitFor()
+      await page.screenshot({
+        path: path.join(output, `mermaid-filepreview-viewer-${width}.png`),
+      })
+      await page.keyboard.press('Escape')
+      await viewerDialog.waitFor({ state: 'detached' })
+      await page.goto(base + '?filepreview=1&kind=invalid')
+      await page
+        .getByText('Diagram tidak dapat ditampilkan.', { exact: true })
+        .waitFor()
+      assert.equal(
+        await page.getByLabel('Kode diagram', { exact: true }).innerText(),
+        'flowchart TD\n  A --> [',
+      )
+      await page.screenshot({
+        path: path.join(output, `mermaid-filepreview-invalid-${width}.png`),
+        fullPage: true,
+      })
       for (const attack of [
         'attack',
         'remoteimage',
@@ -222,7 +295,7 @@ export async function runMermaidChecks(base, output) {
     assert.deepEqual(external, [], 'Diagram rendered external resources')
     assert.deepEqual(errors, [], 'Uncaught browser errors')
     console.log(
-      'PASS: lazy loading, SVG, themes, 390px/desktop, source/copy, zoom/pan, Escape/focus, preview, invalid/oversized and untrusted content.',
+      'PASS: lazy loading, SVG, themes, 390px/desktop, source/copy, zoom/pan, Escape/focus, preview, file preview, invalid/oversized and untrusted content.',
     )
   } finally {
     await browser.close()

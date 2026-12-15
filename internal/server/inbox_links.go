@@ -3,9 +3,12 @@ package server
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/buchin/cuan/internal/task"
 )
 
 var (
@@ -15,8 +18,59 @@ var (
 	cuanExplicitRoomRegex = regexp.MustCompile(`(?i)\b(?:room|inbox|chat)\s*[:=]?\s*([a-fA-F0-9-]{36})\b`)
 	cuanTaskLinkRegex     = regexp.MustCompile(`(?:https?://[^/\s]+)?(?:/projects/[^/\s]+)?/tasks/([a-zA-Z0-9_-]{6,})`)
 	cuanBareTaskRegex     = regexp.MustCompile(`\b(task_[a-zA-Z0-9_-]{6,}|task-[a-zA-Z0-9_-]{6,}|msg_[a-zA-Z0-9_-]{8,})\b`)
-	viewWorkLinkRegex     = regexp.MustCompile(`(?i)\[(?:View work|Lihat rincian pekerjaan)\]\(\s*(?:https?://[^/\s]+)?/tasks/([a-zA-Z0-9_-]+)/?\s*\)`)
+	viewWorkLinkRegex     = regexp.MustCompile(`(?i)\[(?:View work|Lihat rincian pekerjaan)\]\(\s*(?:https?://[^/\s]+)?(?:/projects/[^/\s)]+)?/tasks/([a-zA-Z0-9_-]+)/?\s*\)`)
 )
+
+// taskWebPath is the single source for web task links emitted by the server.
+// Project tasks link to their canonical /projects/<projectID>/tasks/<taskID>
+// page (which still contains the /tasks/<taskID> segment historic parsers
+// recognize). When no project is known we never invent one: we fall back to
+// the legacy /tasks/<taskID> URL, which the web app compatibility-redirects
+// to the project page or the Inbox work panel.
+func taskWebPath(projectID, taskID string) string {
+	if pid := strings.TrimSpace(projectID); pid != "" {
+		return "/projects/" + url.PathEscape(pid) + "/tasks/" + url.PathEscape(taskID)
+	}
+	return "/tasks/" + url.PathEscape(taskID)
+}
+
+func taskProjectID(t task.Task) string {
+	if pid := strings.TrimSpace(t.ProjectID); pid != "" {
+		return pid
+	}
+	for _, pid := range t.ProjectIDs {
+		if strings.TrimSpace(pid) != "" {
+			return strings.TrimSpace(pid)
+		}
+	}
+	return ""
+}
+
+// taskRoomWebPath is the canonical web destination for a task link stored in
+// a room message: the project task page when the task belongs to a project,
+// otherwise the Inbox work panel for the room, otherwise /projects. It never
+// invents an ID and never emits the legacy /tasks/<id> destination when a
+// canonical one is known.
+func taskRoomWebPath(t task.Task, roomID string) string {
+	if pid := taskProjectID(t); pid != "" {
+		return taskWebPath(pid, t.ID)
+	}
+	room := strings.TrimSpace(roomID)
+	if room == "" {
+		room = strings.TrimSpace(t.SourceRoomID)
+	}
+	if room != "" {
+		return "/inbox/" + url.PathEscape(room) + "?work=" + url.PathEscape(t.ID)
+	}
+	return "/projects"
+}
+
+// taskWebPathForTask resolves the canonical destination from a task alone
+// (project_id, else the first project_ids entry, else its source room)
+// without inventing an ID.
+func taskWebPathForTask(t task.Task) string {
+	return taskRoomWebPath(t, t.SourceRoomID)
+}
 
 // deduplicateWorkLinks ensures that any [View work](/tasks/<id>) link appears at most once
 // per unique task ID in an agent reply, preserving the first occurrence and retaining links
@@ -173,6 +227,39 @@ func (s *Server) resolveInternalCuanLinks(ctx context.Context, text string, curr
 				clean, _ := decodeAttachmentMessage(msg.Content)
 				clean = truncateProjectText(clean, 600)
 				fmt.Fprintf(&b, "- %s: %s\n", strings.ToUpper(msg.AuthorType), clean)
+			}
+		}
+		if s.taskSvc != nil {
+			if roomTasks, err := s.taskSvc.ListTasks(ctx, task.TaskFilter{SourceRoomID: roomID}); err == nil && len(roomTasks) > 0 {
+				sort.SliceStable(roomTasks, func(i, j int) bool {
+					iActive := isActiveOrPendingTaskStatus(roomTasks[i].Status)
+					jActive := isActiveOrPendingTaskStatus(roomTasks[j].Status)
+					if iActive != jActive {
+						return iActive
+					}
+					return roomTasks[i].CreatedAt.After(roomTasks[j].CreatedAt)
+				})
+				var selected []*task.TaskItemResponse
+				for idx, rt := range roomTasks {
+					if idx < 5 || isActiveOrPendingTaskStatus(rt.Status) {
+						selected = append(selected, rt)
+					}
+				}
+				b.WriteString("Associated Tasks in Referenced Room:\n")
+				for _, rt := range selected {
+					fmt.Fprintf(&b, "- Task ID: %s | Status: %s | Title: %s\n", rt.ID, rt.Status, rt.Title)
+					if summary := strings.TrimSpace(rt.Summary); summary != "" {
+						fmt.Fprintf(&b, "  Summary: %s\n", truncateProjectText(summary, 200))
+					}
+					if note := strings.TrimSpace(rt.CompleteNote); note != "" {
+						fmt.Fprintf(&b, "  Outcome note: %s\n", truncateProjectText(note, 200))
+					}
+					for _, dod := range rt.DoDChecklist {
+						if !dod.Completed && strings.TrimSpace(dod.Text) != "" {
+							fmt.Fprintf(&b, "  Unfulfilled DoD: %s\n", truncateProjectText(dod.Text, 150))
+						}
+					}
+				}
 			}
 		}
 	}

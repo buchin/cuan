@@ -8,7 +8,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "tsc --noEmit && node --test tests/*.test.mjs"
+    "test": "tsc --noEmit && node --test tests/*.test.mjs && node src/components/ui/StatusReportCard.test.cjs"
   },
   "dependencies": {
     "@fontsource-variable/archivo": "^5.3.0",

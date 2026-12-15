@@ -1,15 +1,16 @@
 import { ActionDialog } from '../../components/dialogs/ActionDialog'
-import { ListRowContent } from '../../components/layout/ListControls'
+import { ListRowContent, ListTab, ListTabs } from '../../components/layout/ListControls'
 import { ItemActions } from '../../components/ui/ItemActions'
 import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { Bot, Play, Plus, RefreshCw, Terminal } from 'lucide-react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Bot, LogIn, Play, Plus, RefreshCw, Terminal } from 'lucide-react'
 import { useLanguage } from '../../context/LanguageContext'
 import { useAuth } from '../../context/AuthContext'
 import { aiProvidersApi, type AIProviderDTO } from '../../api/aiProviders'
 import { accountsApi, type ProviderAccount } from '../../api/accounts'
 import { agentsApi, type Agent } from '../../api/agents'
 import { tasksApi } from '../../api/tasks'
+import { taskSessionUrl } from '../tasks/task-ui'
 import { projectsApi } from '../../api/projects'
 import type { Project } from '../../api/types'
 import { AddBrainModal } from './AddBrainModal'
@@ -18,7 +19,43 @@ import { AccountUsageDetails } from './AccountUsageDetails'
 import { SlideDrawer } from '../../components/layout/SlideDrawer'
 import { GroupedSection } from '../../components/layout/GroupedSection'
 import { FormField, Input } from '../../components/ui/forms'
-import { BrandLogo } from '../../components/ui/BrandLogo'
+import { BrandLogo, isCommandCodeProvider } from '../../components/ui/BrandLogo'
+
+// A reconnect session lives server-side for up to 10 minutes, but its id used
+// to exist only in this component's memory: refreshing the settings page
+// mid-sign-in orphaned a still-live session and the pasted code had nowhere
+// to go ("login session expired or cancelled"). Persisting the id per account
+// in sessionStorage lets a refresh restore the code form for the same session.
+const RECONNECT_SESSION_WINDOW_MS = 10 * 60_000
+const reconnectStorageKey = (accountId: string) => `cuan-brain-reconnect:${accountId}`
+
+function storeReconnectSession(accountId: string, sessionId: string) {
+  try {
+    sessionStorage.setItem(
+      reconnectStorageKey(accountId),
+      JSON.stringify({ sessionId, startedAt: Date.now() })
+    )
+  } catch { /* storage unavailable: the in-memory form still works */ }
+}
+
+function readReconnectSession(accountId: string): string {
+  try {
+    const raw = sessionStorage.getItem(reconnectStorageKey(accountId))
+    if (!raw) return ''
+    const parsed = JSON.parse(raw) as { sessionId?: string; startedAt?: number }
+    if (!parsed.sessionId || Date.now() - (parsed.startedAt || 0) > RECONNECT_SESSION_WINDOW_MS) {
+      clearReconnectSession(accountId)
+      return ''
+    }
+    return parsed.sessionId
+  } catch {
+    return ''
+  }
+}
+
+function clearReconnectSession(accountId: string) {
+  try { sessionStorage.removeItem(reconnectStorageKey(accountId)) } catch { /* ignore */ }
+}
 
 function isNativeBrainAccount(provider: string, id: string) {
   return (
@@ -29,7 +66,7 @@ function isNativeBrainAccount(provider: string, id: string) {
 }
 
 function BrainQuotaTag({ account }: { account: ProviderAccount }) {
-  const { t } = useLanguage()
+  const { t, language } = useLanguage()
   const [pct, setPct] = useState<number | null>(null)
   const isNative = isNativeBrainAccount(account.provider, account.id)
   useEffect(() => {
@@ -46,6 +83,12 @@ function BrainQuotaTag({ account }: { account: ProviderAccount }) {
       }).catch(() => {/* silent */})
     return () => { live = false }
   }, [account.id, account.credentials_present, isNative, account.state])
+  if (account.provider === 'codex' && account.state === 'quota_limited' && account.quota_retry_at) {
+    const retryAt = new Date(account.quota_retry_at)
+    if (Number.isFinite(retryAt.getTime())) {
+      return <span className="mt-1 block text-xs tabular-nums text-muted-foreground">{t('Next capacity check')} · {retryAt.toLocaleString(language)}</span>
+    }
+  }
   if (pct === null) return null
   return <span className="mt-1 block text-xs tabular-nums text-muted-foreground">{pct}% {t('remaining')}</span>
 }
@@ -93,8 +136,8 @@ function getProviderBadge(provider: string) {
     bgClass = 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
   } else if (p.includes('grok') || p.includes('xai')) {
     bgClass = 'bg-sky-500/10 text-sky-500'
-  } else if (p.includes('commandcode') || p.includes('cc')) {
-    bgClass = 'bg-amber-500/10 text-amber-500'
+  } else if (isCommandCodeProvider(provider)) {
+    bgClass = 'bg-zinc-900/10 text-zinc-900 dark:bg-zinc-100/10 dark:text-zinc-100'
   }
   return (
     <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${bgClass}`}>
@@ -106,6 +149,15 @@ function getProviderBadge(provider: string) {
 export function AgentSettingsView({ showHeading = true }: { showHeading?: boolean }) {
   const { t } = useLanguage()
   const { isOwner } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab = searchParams.get('tab') === 'assistant' ? 'assistant' : 'brain'
+
+  const selectTab = (tab: 'brain' | 'assistant') => {
+    if (tab === activeTab) return
+    const next = new URLSearchParams(searchParams)
+    next.set('tab', tab)
+    setSearchParams(next)
+  }
   const [primary, setPrimary] = useState<Agent | null>(null)
   const [name, setName] = useState(getStoredAssistantName)
   const [baselineName, setBaselineName] = useState('')
@@ -119,6 +171,9 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const [addOpen, setAddOpen] = useState(false)
   const [selected, setSelected] = useState<Brain | null>(null)
   const [model, setModel] = useState('')
+  const [reasoningEffort, setReasoningEffort] = useState('')
+  const [replyCheckID, setReplyCheckID] = useState('')
+  const [checkingReply, setCheckingReply] = useState(false)
   // Draft fields for a BYOK brain's own connection details. Empty key means
   // "leave the saved key alone": the stored key is never sent to the browser.
   const [apiKeyDraft, setApiKeyDraft] = useState('')
@@ -126,6 +181,10 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const [drawerError, setDrawerError] = useState('')
   const [drawerNotice, setDrawerNotice] = useState('')
   const [checking, setChecking] = useState(false)
+  const [reconnectAccountId, setReconnectAccountId] = useState('')
+  const [reconnectSessionId, setReconnectSessionId] = useState('')
+  const [reconnectCode, setReconnectCode] = useState('')
+  const [reconnectBusy, setReconnectBusy] = useState(false)
   const [policyBusy, setPolicyBusy] = useState(false)
   const [fallbackModelDraft, setFallbackModelDraft] = useState('')
   const [disconnectOpen, setDisconnectOpen] = useState(false)
@@ -162,17 +221,32 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         )
       } catch {}
 
-      let assignedAgentId = brain.account?.agent_id || brain.cliAgent?.id
+      let assignedAgentId: string | undefined
+      const candidateAgentId = brain.account?.agent_id || brain.cliAgent?.id
+      if (candidateAgentId) {
+        const matched = agents.find((a) => a.id === candidateAgentId)
+        if (
+          matched &&
+          matched.enabled !== false &&
+          matched.status !== 'archived' &&
+          matched.status !== 'inactive'
+        ) {
+          assignedAgentId = matched.id
+        }
+      }
       if (!assignedAgentId) {
         const p = brain.provider.toLowerCase()
         const matchingCli = agents.find(
           (a) =>
-            a.harness === brain.provider ||
-            a.provider === brain.provider ||
-            (p.includes('claude') && (a.harness === 'claude' || a.provider === 'claude')) ||
-            (p.includes('codex') && (a.harness === 'codex' || a.provider === 'codex')) ||
-            (p.includes('grok') && (a.harness === 'grok' || a.provider === 'grok')) ||
-            (p.includes('commandcode') && (a.harness === 'commandcode' || a.provider === 'commandcode'))
+            a.enabled !== false &&
+            a.status !== 'archived' &&
+            a.status !== 'inactive' &&
+            (a.harness === brain.provider ||
+              a.provider === brain.provider ||
+              (p.includes('claude') && (a.harness === 'claude' || a.provider === 'claude')) ||
+              (p.includes('codex') && (a.harness === 'codex' || a.provider === 'codex')) ||
+              (p.includes('grok') && (a.harness === 'grok' || a.provider === 'grok')) ||
+              (p.includes('commandcode') && (a.harness === 'commandcode' || a.provider === 'commandcode')))
         )
         if (matchingCli) {
           assignedAgentId = matchingCli.id
@@ -180,7 +254,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
           assignedAgentId = primary?.id || 'agent_cuan'
         }
       }
-      const accountId = brain.account?.id || (brain.id.startsWith('byok_') ? '' : brain.id)
+      const accountId = brain.account?.id || ''
 
       if (!targetTask) {
         targetTask = await tasksApi.create({
@@ -212,18 +286,28 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         localStorage.setItem('cuan-task-launch:' + targetTask.id, JSON.stringify(launchPayload))
       } catch {}
 
-      let targetSessionId = 'latest'
-      try {
-        const runRes = await tasksApi.runAgent(targetTask.id, launchPayload)
-        if (runRes.attempt?.id) {
-          targetSessionId = runRes.attempt.id
+      let targetSessionId = targetTask.latest_attempt?.id || 'latest'
+      const isAlreadyRunning = targetTask.latest_attempt?.status === 'running'
+      if (!isAlreadyRunning) {
+        try {
+          const runRes = await tasksApi.runAgent(targetTask.id, launchPayload)
+          if (runRes.attempt?.id) {
+            targetSessionId = runRes.attempt.id
+          }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : ''
+          if (/active (process|session)/i.test(msg)) {
+            console.warn('Active terminal session fallback:', e)
+          } else {
+            setError(msg || t('Could not start terminal session for this brain. Try again.'))
+            return
+          }
         }
-      } catch (e) {
-        console.warn('Direct runAgent attempt fallback to session route:', e)
       }
 
       const accountParam = accountId ? `&account_id=${encodeURIComponent(accountId)}` : ''
-      navigate(`/tasks/${encodeURIComponent(targetTask.id)}/sessions/${encodeURIComponent(targetSessionId)}?terminal=open${accountParam}`, {
+      const sessionPath = taskSessionUrl(targetTask, targetSessionId)
+      navigate(`${sessionPath}${sessionPath.includes('?') ? '&' : '?'}terminal=open${accountParam}`, {
         state: {
           taskReturnTo: '/settings/agent',
         },
@@ -294,6 +378,37 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
             }
           }
         )
+      }
+      // Reconcile quota-limited native brains whose provider quota has already reset
+      const quotaLimitedNative = (accountList || []).filter(
+        (a) =>
+          !a.legacy &&
+          a.credentials_present &&
+          a.state === 'quota_limited' &&
+          isNativeBrainAccount(a.provider, a.id)
+      )
+      if (quotaLimitedNative.length > 0) {
+        void Promise.allSettled(
+          quotaLimitedNative.map(async (a) => {
+            const usage = await accountsApi.usage(a.id)
+            if (!usage?.available || !Array.isArray(usage.models)) return null
+            const selected = a.model_id
+            const hasCapacity = selected
+              ? usage.models.some((m) => m.model === selected && m.remaining_percent > 0)
+              : usage.models.some((m) => m.remaining_percent > 0) &&
+                !usage.models.some((m) => m.remaining_percent === 0)
+            if (!hasCapacity) return null
+            return accountsApi.verify(a.id)
+          })
+        ).then((results) => {
+          const recovered: Record<string, (typeof accountList)[number]> = {}
+          results.forEach((r, i) => {
+            if (r.status === 'fulfilled' && r.value) recovered[quotaLimitedNative[i].id] = r.value
+          })
+          if (Object.keys(recovered).length > 0) {
+            setAccounts((old) => old.map((a) => recovered[a.id] ?? a))
+          }
+        })
       }
     } catch {
       setError(t('Could not load assistant settings. Try again.'))
@@ -416,6 +531,31 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     (!!selected.byok ||
       (!!selected.account && selected.account.id.startsWith('byok_')))
 
+  // Server account/error strings are operational English; an Antigravity
+  // eligibility refusal (valid sign-in, Google refuses the account) is shown
+  // as one plain sentence naming the remedy instead of the raw provider
+  // wording owners were copying out of the drawer.
+  const friendlyAccountText = (text: string) =>
+    /not eligible for Antigravity/i.test(text)
+      ? t(
+          'This Google account cannot be used for Antigravity yet. Your sign-in itself is fine — Google is refusing this account, not the login. Verify the account with Google, or reconnect with a different personal Google account.'
+        )
+      : /last sign-in attempt failed|authorization failed/i.test(text)
+        ? t(
+            'The last sign-in attempt failed, but your saved login did not change. Use Check connection to see the current status.'
+          )
+        : text
+
+  // A broken Antigravity credential reconnects by signing in again; the server
+  // only permits that for unavailable/login_required accounts, so the action
+  // is offered exactly then — beside Check connection, where owners look.
+  const canReconnect =
+    !!selected?.account &&
+    !selected.account.legacy &&
+    isOwner &&
+    (selected.account.provider === 'agy' || selected.account.provider === 'antigravity') &&
+    (selected.account.state === 'unavailable' || selected.account.state === 'login_required')
+
   // A brain whose usage list is not a model catalog needs the owner to name a
   // fallback explicitly: an API-key endpoint, or a subscription brain whose
   // provider reports no per-model quota. agy is different — its usage list does
@@ -426,7 +566,26 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     !isNativeBrainAccount(selected.account.provider, selected.account.id)
 
   const openBrain = (brain: Brain) => {
+    // This page is a snapshot taken at load: an account verified elsewhere
+    // (CLI, another tab, a background probe) would keep showing its old
+    // "needs checking" state here. Refresh silently on open and sync the
+    // drawer to the fresh account row when it lands.
+    void accountsApi
+      .list()
+      .then((list) => {
+        if (!list?.length) return
+        setAccounts(list)
+        const fresh = brain.account ? list.find((a) => a.id === brain.account?.id) : undefined
+        if (fresh) {
+          setSelected((prev) =>
+            prev && prev.id === brain.id ? { ...prev, account: fresh, state: fresh.state } : prev
+          )
+        }
+      })
+      .catch(() => {})
     setSelected(brain)
+    setReplyCheckID('')
+    setReasoningEffort(brain.account?.reasoning_effort || '')
     setModel(
       brain.account?.model_id ||
         brain.cliAgent?.model_id ||
@@ -535,6 +694,9 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         const saved = await accountsApi.update(selected.account.id, {
           label: selected.label,
           model_id: model,
+          ...(selected.account.provider === 'codex' && selected.account.auth_mode === 'subscription'
+            ? { reasoning_effort: reasoningEffort }
+            : {}),
           // Only send what the owner actually changed. An empty key means the
           // saved one stays as it is.
           ...(apiKeyDraft.trim() ? { api_key: apiKeyDraft.trim() } : {}),
@@ -547,6 +709,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         )
         setSelected({ ...selected, label: saved.label, account: saved })
         setModel(saved.model_id || '')
+        setReasoningEffort(saved.reasoning_effort || '')
         setApiKeyDraft('')
         setBaseURLDraft(saved.base_url || '')
       } else if (selected.cliAgent) {
@@ -618,6 +781,92 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     }
   }
 
+  const startReconnect = async () => {
+    if (!selected?.account || reconnectBusy) return
+    const account = selected.account
+    setReconnectBusy(true)
+    setDrawerError('')
+    setDrawerNotice('')
+    try {
+      const session = await accountsApi.login(account.id)
+      if (!session.auth_url || !session.session_id)
+        throw new Error(t('The Google sign-in link is unavailable. Try again.'))
+      // The CLI waits on the server for the authorization code, so opening
+      // the link alone finishes nothing: keep the inline code form open.
+      setReconnectAccountId(account.id)
+      setReconnectSessionId(session.session_id)
+      setReconnectCode('')
+      storeReconnectSession(account.id, session.session_id)
+      window.open(session.auth_url, '_blank', 'noopener,noreferrer')
+      setDrawerNotice(
+        t('Sign in with Google in the opened tab, then paste the code from the redirect URL.')
+      )
+    } catch (e) {
+      setDrawerError(
+        e instanceof Error ? e.message : t('Could not reconnect. Try again.')
+      )
+    } finally {
+      setReconnectBusy(false)
+    }
+  }
+
+  const submitReconnect = async () => {
+    if (!selected?.account || selected.account.id !== reconnectAccountId) return
+    const codeValue = reconnectCode.trim()
+    if (!codeValue || !reconnectSessionId || reconnectBusy) return
+    const account = selected.account
+    setReconnectBusy(true)
+    setDrawerError('')
+    try {
+      let saved
+      try {
+        saved = await accountsApi.code(account.id, reconnectSessionId, codeValue, true)
+      } catch (err) {
+        if (!(err instanceof Error) || !/setup is (not complete|incomplete)/i.test(err.message)) throw err
+        saved = await accountsApi.finishSetup(account.id)
+      }
+      if (!saved.credentials_present)
+        throw new Error(t('Sign-in is incomplete. Open Google and copy the code provided.'))
+      const verified = await accountsApi.verify(account.id).catch(() => saved)
+      setAccounts((old) =>
+        old.map((item) => (item.id === verified.id ? verified : item))
+      )
+      setSelected({ ...selected, state: verified.state, account: verified })
+      clearReconnectSession(account.id)
+      setReconnectAccountId('')
+      setReconnectSessionId('')
+      setReconnectCode('')
+      setDrawerNotice(t('{name} reconnected.').replace('{name}', selected.label))
+    } catch (e) {
+      setDrawerError(
+        e instanceof Error ? e.message : t('Could not reconnect. Try again.')
+      )
+    } finally {
+      setReconnectBusy(false)
+    }
+  }
+
+  const cancelReconnect = async () => {
+    if (reconnectSessionId && reconnectAccountId)
+      await accountsApi.cancel(reconnectAccountId, reconnectSessionId).catch(() => {})
+    if (reconnectAccountId) clearReconnectSession(reconnectAccountId)
+    setReconnectAccountId('')
+    setReconnectSessionId('')
+    setReconnectCode('')
+  }
+
+  // Restore a refresh-orphaned reconnect form for the brain being opened.
+  useEffect(() => {
+    const accountId = selected?.account?.id
+    if (!accountId || reconnectSessionId) return
+    const restored = readReconnectSession(accountId)
+    if (restored) {
+      setReconnectAccountId(accountId)
+      setReconnectSessionId(restored)
+      setReconnectCode('')
+    }
+  }, [selected?.account?.id, reconnectSessionId])
+
   const disconnect = async (force = false) => {
     if (!selected || !isOwner || busy) return
     setBusy(true)
@@ -663,28 +912,52 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
           selected.cliAgent?.model_id ||
           selected.byok?.default_model ||
           '') ||
+      reasoningEffort !== (selected.account?.reasoning_effort || '') ||
       apiKeyDraft.trim() !== '' ||
       baseURLDraft.trim() !== (selected.account?.base_url || '')
     : false
 
   const closeDrawer = () => {
-    if (busy || checking) return
+    if (busy || checking || checkingReply) return
     if (dirty && !confirm(t('Discard unsaved changes?'))) return
+    if (reconnectSessionId && reconnectAccountId)
+      void accountsApi.cancel(reconnectAccountId, reconnectSessionId).catch(() => {})
+    if (reconnectAccountId) clearReconnectSession(reconnectAccountId)
+    setReconnectAccountId('')
+    setReconnectSessionId('')
+    setReconnectCode('')
     setSelected(null)
+  }
+
+  const checkCodexReply = async () => {
+    if (!selected?.account || checkingReply) return
+    const requestID = replyCheckID || crypto.randomUUID()
+    setReplyCheckID(requestID)
+    setCheckingReply(true)
+    setDrawerError('')
+    try {
+      const result = await accountsApi.checkCodexReply(selected.account.id, requestID)
+      navigate(`/inbox/${encodeURIComponent(result.room_id)}`)
+    } catch (error) {
+      setDrawerError(error instanceof Error ? error.message : t('Could not start the reply check.'))
+    } finally {
+      setCheckingReply(false)
+    }
   }
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-8 pb-8">
       {showHeading && (
-        <div className="space-y-2">
-          <h2 className="text-lg font-semibold">{t('Assistant & AI brains')}</h2>
-          <p className="text-sm leading-6 text-muted-foreground">
-            {t(
-              'One assistant for your conversations and work. AI capacity and coding harnesses are managed automatically.'
-            )}
-          </p>
-        </div>
+        <h2 className="text-lg font-semibold">{t('Assistant & AI Brain')}</h2>
       )}
+      <ListTabs aria-label={t('Assistant & AI Brain')}>
+        <ListTab id="agent-brain-tab" aria-controls="agent-brain-panel" selected={activeTab === 'brain'} onClick={() => selectTab('brain')}>
+          {t('AI Brain')}
+        </ListTab>
+        <ListTab id="agent-assistant-tab" aria-controls="agent-assistant-panel" selected={activeTab === 'assistant'} onClick={() => selectTab('assistant')}>
+          {t('Assistant')}
+        </ListTab>
+      </ListTabs>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}{' '}
@@ -694,7 +967,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         </p>
       )}
       {notice && <p role="status" className="text-sm text-muted-foreground">{notice}</p>}
-      <section className="space-y-4" aria-label={t('Assistant identity')}>
+      <section id="agent-assistant-panel" role="tabpanel" aria-labelledby="agent-assistant-tab" hidden={activeTab !== 'assistant'} className="space-y-4">
         <div className="flex items-center gap-3">
           <Bot className="h-5 w-5 text-muted-foreground" />
           <div>
@@ -710,7 +983,6 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
           <FormField
             label={t('Assistant name')}
             htmlFor="assistant-name-input"
-            helperText={t('Used in new replies and conversations across your workspace.')}
           >
             <div className="flex flex-col gap-2 sm:flex-row">
               <Input
@@ -736,7 +1008,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
         </form>
       </section>
 
-      <section className="space-y-3" aria-label={t('AI brains')}>
+      <section id="agent-brain-panel" role="tabpanel" aria-labelledby="agent-brain-tab" hidden={activeTab !== 'brain'} className="space-y-3">
         <div className="flex items-center justify-between gap-3">
           <h3 className="text-base font-semibold">{t('AI brains')}</h3>
           {isOwner && (
@@ -749,11 +1021,6 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
             </button>
           )}
         </div>
-        <p className="text-sm leading-6 text-muted-foreground">
-          {t(
-            'Cuan uses available capacity automatically. Open a connection to edit its model, check connection status, or run an interactive terminal test.'
-          )}
-        </p>
         {loading ? (
           <p role="status" className="py-5 text-sm text-muted-foreground">
             {t('Loading…')}
@@ -801,9 +1068,10 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                           <span className="block whitespace-normal break-all">
                             {brain.account
                               ? brain.account.email ||
+                                brain.account.account_identifier ||
                                 (brain.account.id.startsWith('byok_')
                                   ? t('API key connection')
-                                  : t('Email identity unavailable'))
+                                  : t('Account identity unavailable'))
                               : brain.provider}
                           </span>
                           <span className="mt-1 block whitespace-normal">
@@ -838,7 +1106,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       </section>
 
       <SlideDrawer
-        isOpen={!!selected}
+        isOpen={activeTab === 'brain' && !!selected}
         onClose={closeDrawer}
         title={t('Brain settings')}
         description={selected?.label}
@@ -854,15 +1122,10 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
               <p className="text-sm text-muted-foreground">{statusText(selected.state)}</p>
               {selected.account && (
                 <div className="space-y-1 text-sm">
-                  {selected.account.email ? (
-                    <>
-                      <p className="break-all">{selected.account.email}</p>
-                      <p className="text-xs leading-5 text-muted-foreground">
-                        {t(
-                          'Subscription account. Check the connection to refresh its email identity.'
-                        )}
-                      </p>
-                    </>
+                  {selected.account.email || selected.account.account_identifier ? (
+                    <p className="break-all">
+                      {selected.account.email || selected.account.account_identifier}
+                    </p>
                   ) : isBYOKBrain ? (
                     // A BYOK brain talks to an API endpoint with a key; it has no
                     // sign-in identity, so asking for an email is meaningless. The
@@ -872,7 +1135,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                     </p>
                   ) : (
                     <p className="break-all text-xs leading-5 text-muted-foreground">
-                      {t('Email identity unavailable')}
+                      {t('Account identity unavailable')}
                     </p>
                   )}
                 </div>
@@ -894,7 +1157,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
               {selected.account?.message &&
                 !/^Provider connection verified/i.test(selected.account.message) && (
                   <p className="break-words text-xs leading-6 text-muted-foreground">
-                    {selected.account.message}
+                    {friendlyAccountText(selected.account.message)}
                   </p>
                 )}
               {selected.account?.quota_retry_at && (
@@ -918,6 +1181,18 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   <RefreshCw className={`h-4 w-4 ${checking ? 'animate-spin' : ''}`} />
                   {t(checking ? 'Checking…' : 'Check connection')}
                 </button>
+                {canReconnect && (
+                  <button
+                    type="button"
+                    className="action-secondary inline-flex items-center gap-2"
+                    aria-label={`${t('Reconnect')} ${selected.label}`}
+                    disabled={checking || busy || reconnectBusy}
+                    onClick={() => void startReconnect()}
+                  >
+                    <LogIn className="h-4 w-4 text-primary" />
+                    {t('Reconnect')}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="action-secondary inline-flex items-center gap-2"
@@ -927,7 +1202,64 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   <Terminal className="h-4 w-4 text-primary" />
                   {t('Uji coba di terminal')}
                 </button>
+                {isOwner && selected.account?.auth_mode === 'subscription' && selected.account.provider === 'codex' && (
+                  <button
+                    type="button"
+                    className="action-secondary inline-flex min-h-11 items-center gap-2"
+                    disabled={checkingReply || busy || dirty || !selected.account.credentials_present}
+                    onClick={() => void checkCodexReply()}
+                  >
+                    {t(checkingReply ? 'Starting reply check…' : 'Test reply')}
+                  </button>
+                )}
               </div>
+              {reconnectSessionId &&
+                selected.account &&
+                selected.account.id === reconnectAccountId && (
+                  <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {t(
+                        'Sign in with Google in the opened tab, then paste the code from the redirect URL:'
+                      )}
+                    </p>
+                    <FormField label={t('Google authorization code')} htmlFor="brain-reconnect-code">
+                      <Input
+                        id="brain-reconnect-code"
+                        type="text"
+                        autoComplete="off"
+                        value={reconnectCode}
+                        onChange={(event) => setReconnectCode(event.target.value)}
+                        placeholder={t('Paste authorization code')}
+                        disabled={reconnectBusy}
+                      />
+                    </FormField>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        className="action-secondary inline-flex items-center gap-2"
+                        disabled={!reconnectCode.trim() || reconnectBusy}
+                        onClick={() => void submitReconnect()}
+                      >
+                        {t(reconnectBusy ? 'Working…' : 'Reconnect')}
+                      </button>
+                      <button
+                        type="button"
+                        className="action-secondary inline-flex items-center gap-2"
+                        disabled={reconnectBusy}
+                        onClick={() => void cancelReconnect()}
+                      >
+                        {t('Cancel')}
+                      </button>
+                    </div>
+                    {/* Reconnect failures land under the form where the owner
+                        is working; the drawer's main alert sits far below. */}
+                    {drawerError && (
+                      <p role="alert" className="whitespace-pre-wrap break-words text-sm leading-6 text-destructive">
+                        {friendlyAccountText(drawerError)}
+                      </p>
+                    )}
+                  </div>
+                )}
             </div>
 
             <form onSubmit={saveBrain} className="space-y-5">
@@ -974,7 +1306,13 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   selected.byok?.id
                 }
                 value={model}
-                onChange={setModel}
+                onChange={(next) => {
+                  setModel(next)
+                  setReasoningEffort('')
+                }}
+                effort={selected.account?.provider === 'codex' && selected.account.auth_mode === 'subscription'
+                  ? { value: reasoningEffort, onChange: setReasoningEffort }
+                  : undefined}
                 disabled={busy || !isOwner || selected.account?.legacy}
               />
               {selected.account && !selected.account.legacy && (
@@ -1034,9 +1372,9 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   )}
                 </div>
               )}
-              {drawerError && (
-                <p role="alert" className="text-sm text-destructive">
-                  {drawerError}
+              {drawerError && !reconnectSessionId && (
+                <p role="alert" className="whitespace-pre-wrap break-words text-sm leading-6 text-destructive">
+                  {friendlyAccountText(drawerError)}
                 </p>
               )}
               {drawerNotice && (
@@ -1072,7 +1410,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       </SlideDrawer>
 
       <ActionDialog
-        open={disconnectOpen}
+        open={activeTab === 'brain' && disconnectOpen}
         onClose={() => {
           if (!busy) {
             setDisconnectOpen(false)
@@ -1093,8 +1431,8 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
             {selected?.account?.email || selected?.label}
           </p>
           {drawerError && (
-            <p role="alert" className="text-sm text-destructive">
-              {drawerError}
+            <p role="alert" className="whitespace-pre-wrap break-words text-sm leading-6 text-destructive">
+              {friendlyAccountText(drawerError)}
             </p>
           )}
           {disconnectBusy && (
@@ -1141,7 +1479,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       </ActionDialog>
 
       <ActionDialog
-        open={!!projectPickerBrain}
+        open={activeTab === 'brain' && !!projectPickerBrain}
         onClose={() => {
           if (!terminalLaunching) setProjectPickerBrain(null)
         }}
@@ -1203,7 +1541,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       </ActionDialog>
 
       <AddBrainModal
-        open={addOpen}
+        open={activeTab === 'brain' && addOpen}
         onClose={() => setAddOpen(false)}
         onBrainAdded={load}
         existingProviders={providers}

@@ -21,7 +21,7 @@ def owner_credentials(root):
     return {}
 
 
-def git(root, *arguments):
+def git(root, *arguments, timeout=10):
     environment = {key: os.environ[key] for key in ('PATH', 'LANG', 'LD_LIBRARY_PATH') if key in os.environ}
     environment.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1', GIT_OPTIONAL_LOCKS='0')
     # Git may run repository-defined clean filters while checking status.
@@ -29,7 +29,7 @@ def git(root, *arguments):
     return subprocess.run(['git', '-c', 'safe.directory=' + str(root),
                            '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false',
                            '-C', str(root), *arguments], env=environment,
-                          capture_output=True, timeout=10, check=True, **owner_credentials(root)).stdout
+                          capture_output=True, timeout=timeout, check=True, **owner_credentials(root)).stdout
 
 
 def remove_dependencies(root, modules, original):

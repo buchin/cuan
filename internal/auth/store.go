@@ -31,6 +31,12 @@ type Store interface {
 	GetSession(ctx context.Context, tokenHash string) (*Session, *Owner, error)
 	DeleteSession(ctx context.Context, tokenHash string) error
 	DeleteExpiredSessions(ctx context.Context) error
+	// Refresh tokens live apart from access sessions: a refresh token must
+	// never authenticate a request by itself, and access-token validation
+	// must never accept one.
+	CreateRefreshToken(ctx context.Context, session *Session) error
+	GetRefreshToken(ctx context.Context, tokenHash string) (*Session, *Owner, error)
+	DeleteRefreshToken(ctx context.Context, tokenHash string) error
 
 	// Multi-User and Invitations
 	CreateUser(ctx context.Context, user *Owner) error

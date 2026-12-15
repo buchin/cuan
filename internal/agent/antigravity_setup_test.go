@@ -102,7 +102,12 @@ func TestAccountOAuthFinishesWizardBeforeAcceptingSavedCredentials(t *testing.T)
 	t.Setenv("HOME", t.TempDir())
 	bin := t.TempDir()
 	script := `#!/bin/sh
- printf 'https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture&redirect_uri=http://localhost/fixture&response_type=code\n'
+ if [ "$1" != "login" ] || [ "$2" != "--no-browser" ]; then
+  printf 'Select login method:\n > 1. Continue with Google\n2. Use enterprise SSO\n'
+  read ignored
+  exit 0
+ fi
+ printf 'Open this URL in a browser to sign in with Google:\n\n  https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture&redirect_uri=http://localhost/fixture&response_type=code\n\nPaste the authorization code (or full callback URL) and press Enter:\n'
  read authcode
  printf '{"token":{"access_token":"fixture-not-a-real-token"}}' > "$ANTIGRAVITY_TOKEN_PATH"
  stty -icanon -echo -icrnl

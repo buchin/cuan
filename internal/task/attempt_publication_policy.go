@@ -31,7 +31,16 @@ func AttemptPublicationPolicy(ctx context.Context, store Store, t *Task, attempt
 
 func launchPublicationPolicy(t *Task, launch *TaskLaunch, verification bool) executionpolicy.PublicationPolicy {
 	policy := ScopePublicationPolicy(t)
-	revision := executionpolicy.FromInstructions(launch.Revision)
+	// Revision carries execution feedback: coordinator corrections, verifier
+	// findings and reviewer prose. Only the launch's recorded publication
+	// authority may restrict publication; generated feedback must never revoke
+	// an approved push/deploy scope. Rows written before provenance tracking
+	// (NULL) fall back to Revision so existing owner-bound launches keep working.
+	authority := launch.Revision
+	if launch.PublicationAuthority != nil {
+		authority = *launch.PublicationAuthority
+	}
+	revision := executionpolicy.FromInstructions(authority)
 	if verification {
 		revision.ReadOnlyRepository = true
 		revision.DenyPush = true

@@ -264,8 +264,9 @@ func (s *Server) runGitHubDeviceLogin(ctx context.Context, job *githubDeviceLogi
 	if ctx.Err() != nil || job.status.State == "cancelled" {
 		return
 	}
+	scopes, _ := client.TokenScopes(ctx, token)
 	githubConnectionMu.Lock()
-	err = git.SaveConnection(path, s.cfg.AuthSecret, token, account)
+	err = git.SaveConnectionWithScopes(path, s.cfg.AuthSecret, token, account, scopes)
 	githubConnectionMu.Unlock()
 	if err != nil {
 		job.status.State = "failed"

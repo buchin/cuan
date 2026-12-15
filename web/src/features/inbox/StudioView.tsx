@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { ArrowRight, LoaderCircle } from 'lucide-react'
 import { apiFetch } from '../../api/client'
+import { isSelectableProject } from '../../lib/system-project'
 import { TeamView } from '../team/TeamView'
 import { agentsApi, type Agent, isModelVisionCapable } from '../../api/agents'
 import { projectsApi } from '../../api/projects'
@@ -77,14 +78,14 @@ export function StudioView({
 
   const [projects, setProjects] = useState<Project[]>(() =>
     (initialProjects || []).filter(
-      (p) => !p.is_archived && p.id !== 'default' && p.name?.toLowerCase() !== 'default'
+      isSelectableProject
     )
   )
   useEffect(() => {
     if (initialProjects && initialProjects.length > 0) {
       setProjects(
         initialProjects.filter(
-          (p) => !p.is_archived && p.id !== 'default' && p.name?.toLowerCase() !== 'default'
+          isSelectableProject
         )
       )
       return
@@ -95,7 +96,7 @@ export function StudioView({
         if (active && Array.isArray(list)) {
           setProjects(
             list.filter(
-              (p) => !p.is_archived && p.id !== 'default' && p.name?.toLowerCase() !== 'default'
+              isSelectableProject
             )
           )
         }
@@ -103,6 +104,18 @@ export function StudioView({
       .catch(() => {})
     return () => { active = false }
   }, [initialProjects])
+
+  const [hasExplicitSelection, setHasExplicitSelection] = useState<boolean>(() => {
+    if (searchParams.get('project')) return true
+    try {
+      const stored = localStorage.getItem('cuan-studio-last-projects')
+      if (stored !== null) {
+        const parsed = JSON.parse(stored)
+        if (Array.isArray(parsed)) return true
+      }
+    } catch {}
+    return false
+  })
 
   const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>(() => {
     const projectParam = searchParams.get('project')
@@ -117,11 +130,14 @@ export function StudioView({
     return []
   })
 
-  // When projects load, default to first project if nothing selected or stored project no longer exists
+  // When projects load, default to first project only if user has no explicit selection or stored project IDs are all invalid
   useEffect(() => {
     if (projects.length > 0) {
       setSelectedProjectIds((prev) => {
         if (prev.length > 0 && prev.some((id) => projects.some((p) => p.id === id))) {
+          return prev
+        }
+        if (hasExplicitSelection && prev.length === 0) {
           return prev
         }
         const defaultId = projects[0].id
@@ -131,19 +147,14 @@ export function StudioView({
         return [defaultId]
       })
     }
-  }, [projects])
+  }, [projects, hasExplicitSelection])
 
   const handleToggleProject = (id: string) => {
+    setHasExplicitSelection(true)
     setSelectedProjectIds((prev) => {
-      let next: string[]
-      if (prev.includes(id)) {
-        next = prev.filter((p) => p !== id)
-        if (next.length === 0 && projects.length > 0) {
-          next = [id]
-        }
-      } else {
-        next = [...prev, id]
-      }
+      const next = prev.includes(id)
+        ? prev.filter((p) => p !== id)
+        : [...prev, id]
       try {
         localStorage.setItem('cuan-studio-last-projects', JSON.stringify(next))
       } catch {}

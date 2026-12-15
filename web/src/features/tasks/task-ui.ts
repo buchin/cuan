@@ -396,16 +396,72 @@ export function parseTaskInstructions(text?: string): ParsedTaskInstructions {
   }
 }
 
-export function taskTargetUrl(task: { id: string; project_id?: string | null }) {
-  return `/tasks/${encodeURIComponent(task.id)}`
+export interface TaskUrlSource {
+  id: string
+  // Active terminal sessions carry their own session id in `id` and the task
+  // id in `task_id`; URL builders must use the task id.
+  task_id?: string | null
+  project_id?: string | null
+  project_ids?: string[] | null
+  source_room_id?: string | null
 }
 
-export function taskDetailUrl(task: { id: string; project_id?: string | null }) {
-  return `/tasks/${encodeURIComponent(task.id)}?view=detail`
+function taskUrlId(task: TaskUrlSource): string {
+  return (task.task_id || '').trim() || task.id
 }
 
-export function taskTerminalUrl(task: { id: string; project_id?: string | null }) {
-  return `/tasks/${encodeURIComponent(task.id)}/sessions/latest`
+/** Resolves the canonical project for a task without inventing an ID. */
+export function taskProjectId(task: TaskUrlSource): string {
+  const direct = (task.project_id || '').trim()
+  if (direct) return direct
+  const listed = (task.project_ids || []).find((id) => (id || '').trim())
+  return (listed || '').trim()
+}
+
+function taskInboxWorkUrl(task: TaskUrlSource, view?: 'details' | 'terminal'): string | null {
+  const room = (task.source_room_id || '').trim()
+  if (!room) return null
+  const base = `/inbox/${encodeURIComponent(room)}?work=${encodeURIComponent(taskUrlId(task))}`
+  return view ? `${base}&work_view=${view}` : base
+}
+
+/**
+ * Single frontend source for task destinations. Project tasks use
+ * /projects/:projectId/tasks/:taskId; room-only tasks open the Inbox work
+ * panel; anything else safely falls back to /projects (never /tasks).
+ */
+export function taskTargetUrl(task: TaskUrlSource) {
+  const projectId = taskProjectId(task)
+  if (projectId) return `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskUrlId(task))}`
+  return taskInboxWorkUrl(task) || '/projects'
+}
+
+export function taskDetailUrl(task: TaskUrlSource) {
+  const projectId = taskProjectId(task)
+  if (projectId) return `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskUrlId(task))}?view=detail`
+  return taskInboxWorkUrl(task, 'details') || '/projects'
+}
+
+export function taskTerminalUrl(task: TaskUrlSource) {
+  const projectId = taskProjectId(task)
+  if (projectId) return `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskUrlId(task))}/sessions/latest`
+  return taskInboxWorkUrl(task, 'terminal') || '/projects'
+}
+
+/** Session URL for a specific attempt; room-only tasks open the Inbox terminal panel. */
+export function taskSessionUrl(task: TaskUrlSource, sessionId: string) {
+  const projectId = taskProjectId(task)
+  if (projectId) {
+    return `/projects/${encodeURIComponent(projectId)}/tasks/${encodeURIComponent(taskUrlId(task))}/sessions/${encodeURIComponent(sessionId)}`
+  }
+  return taskInboxWorkUrl(task, 'terminal') || '/projects'
+}
+
+/** Project-scoped task path when a project is known, otherwise the task target. */
+export function taskPathForProject(task: TaskUrlSource, projectId?: string | null) {
+  const pid = (projectId || '').trim() || taskProjectId(task)
+  if (pid) return `/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(taskUrlId(task))}`
+  return taskTargetUrl(task)
 }
 
 // Regex to clean ANSI escape codes (CSI, OSC, etc.)

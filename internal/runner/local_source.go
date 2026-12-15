@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"bytes"
 	"context"
 	"os/exec"
 	"strings"
@@ -20,11 +19,11 @@ func (r *Runner) observeLocalImplementationSource(ctx context.Context, ws *git.T
 	if err != nil {
 		return err
 	}
-	clean, err := exec.CommandContext(ctx, "git", "-C", ws.Path, "status", "--porcelain", "--untracked-files=normal").Output()
+	dirty, err := r.gitClient.WorktreeHasForeignChanges(ctx, ws.Path)
 	if err != nil {
 		return err
 	}
-	if len(bytes.TrimSpace(clean)) != 0 || strings.TrimSpace(summary) == "" {
+	if dirty || strings.TrimSpace(summary) == "" {
 		return nil
 	}
 	commit, err := r.gitClient.GetLatestCommitSHA(ctx, ws.Path)

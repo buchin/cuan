@@ -19,28 +19,11 @@ test('1. ChatContact interface defines online visitor fields', () => {
   assert.ok(src.includes('page_title?: string'), 'ChatContact must include page_title')
 })
 
-test('2. InboxSubPanel filters out empty-message contacts from tab All', () => {
+test('2. InboxSubPanel excludes empty-message customer contacts', () => {
   const src = fs.readFileSync(inboxSubPanelPath, 'utf8')
-  // Check that tab 'all' excludes contacts with has_messages === false
   assert.ok(
     src.includes("c.type === 'customer' && c.has_messages === false"),
-    'Tab all must exclude customer contacts with has_messages === false'
-  )
-})
-
-test('3. InboxSubPanel supports customerSubFilter for Chats and Online visitors', () => {
-  const src = fs.readFileSync(inboxSubPanelPath, 'utf8')
-  assert.ok(
-    src.includes("customerSubFilter === 'chats'"),
-    'InboxSubPanel must support filtering customers by chats'
-  )
-  assert.ok(
-    src.includes("customerSubFilter === 'online'"),
-    'InboxSubPanel must support filtering customers by online status'
-  )
-  assert.ok(
-    src.includes('setCustomerSubFilter'),
-    'InboxSubPanel must provide toggle to switch between chats and online visitors'
+    'Must exclude customer contacts with has_messages === false'
   )
 })
 

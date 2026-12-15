@@ -214,7 +214,7 @@ func testStaleNativeInspectionRecovery(t *testing.T, store *MemoryStore, item *T
 	proof := original
 	proof.VerifierRecoveryAttemptID = verifier.ID
 	proof.TargetCommit, proof.ObservedAt = strings.Repeat("d", 40), finish
-	for _, scenario := range []string{"valid", "wrong owner", "wrong source", "same target", "generic failure", "cancelled", "still running", "missing finish", "native abort", "native abort same target", "native timeout", "native assertion", "native foreign record", "native cancelled", "native changed boundary"} {
+	for _, scenario := range []string{"valid", "wrong owner", "wrong source", "same target", "generic failure", "cancelled", "still running", "missing finish", "native abort", "native abort same target", "native timeout", "native assertion", "native foreign record", "native cancelled", "native changed boundary", "platform interrupted", "platform interrupted same target", "interrupted cancelled"} {
 		candidate, stopped := proof, base
 		switch scenario {
 		case "wrong owner":
@@ -231,6 +231,19 @@ func testStaleNativeInspectionRecovery(t *testing.T, store *MemoryStore, item *T
 			stopped.Status = AttemptStatusRunning
 		case "missing finish":
 			stopped.FinishedAt = nil
+		case "platform interrupted", "platform interrupted same target":
+			// The platform stopped the inspection (progress stall): no credit,
+			// but one bounded exact-result recovery may re-check the target,
+			// whether the running release is still the original or a newer
+			// containing one.
+			exit124 := 124
+			stopped.Status, stopped.ExitCode, stopped.ErrorMessage = AttemptStatusInterrupted, &exit124, ProgressStalledMessage
+			if scenario == "platform interrupted same target" {
+				candidate.TargetCommit = original.TargetCommit
+			}
+		case "interrupted cancelled":
+			exit124 := 124
+			stopped.Status, stopped.ExitCode, stopped.ErrorMessage, stopped.CancelRequested = AttemptStatusInterrupted, &exit124, ProgressStalledMessage, true
 		}
 		// Separate fixture state per case; never revive a terminal attempt.
 		variant := NewMemoryStore()
@@ -273,7 +286,7 @@ func testStaleNativeInspectionRecovery(t *testing.T, store *MemoryStore, item *T
 		}
 		variant.attempts[verifier.ID] = &stopped
 		err := ValidateLiveInspectionSource(ctx, variant, item, &candidate)
-		if (err == nil) != (scenario == "valid" || scenario == "native abort" || scenario == "native abort same target" || scenario == "native timeout") {
+		if (err == nil) != (scenario == "valid" || scenario == "native abort" || scenario == "native abort same target" || scenario == "native timeout" || scenario == "platform interrupted" || scenario == "platform interrupted same target") {
 			t.Fatalf("stale native recovery %s: %v", scenario, err)
 		}
 	}

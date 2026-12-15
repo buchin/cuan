@@ -9,16 +9,9 @@ import (
 )
 
 const (
-	// DefaultProjectTerminalIdleTimeout is how long a detached project worker may
-	// run with nobody attached and nothing happening on its terminal.
-	//
-	// A project terminal is persistent on purpose: it outlives any single browser
-	// connection so reconnecting restores the scrollback. Nothing owned it after
-	// that, though. A worker whose tab was closed kept running for days, holding
-	// its agent (and whatever build it had started) against the host that also
-	// serves production. Reattaching spawns a fresh worker, so releasing an idle
-	// one costs scrollback only.
-	DefaultProjectTerminalIdleTimeout = 12 * time.Hour
+	// By default the detached worker stays alive for reconnects, including
+	// when a running command goes silent or the browser closes.
+	DefaultProjectTerminalIdleTimeout time.Duration = 0
 
 	// projectWorkerIdleCheckInterval is how often a worker asks whether it still
 	// has an owner. It scales with the window so a short timeout stays responsive
@@ -41,7 +34,7 @@ func projectWorkerIdleCheckIntervalFor(limit time.Duration) time.Duration {
 
 // ProjectTerminalIdleTimeout reads CUAN_PROJECT_TERMINAL_IDLE_TIMEOUT. A duration
 // such as "2h" sets the window; "0", "off" or "none" keeps detached workers
-// alive indefinitely, which is only appropriate for a single-user machine.
+// alive indefinitely (the default).
 func ProjectTerminalIdleTimeout() time.Duration {
 	raw := strings.TrimSpace(os.Getenv("CUAN_PROJECT_TERMINAL_IDLE_TIMEOUT"))
 	if raw == "" {

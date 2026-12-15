@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/buchin/cuan/internal/db"
+	projectpkg "github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/go-chi/chi/v5"
 )
@@ -72,7 +73,7 @@ func (s *Server) handleInboxMessageTask(w http.ResponseWriter, r *http.Request) 
 		}
 		assignee = a.ID
 	}
-	if project.IsArchived && project.ID != "default" {
+	if project.IsArchived && !projectpkg.IsSystemProjectID(project.ID) {
 		respondJSONError(w, 409, "Project is archived. Select an active project.")
 		return
 	}

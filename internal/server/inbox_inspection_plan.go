@@ -27,6 +27,13 @@ func (s *Server) liveInspectionEligibility(ctx context.Context, d *task.TaskDeta
 
 func (s *Server) liveInspectionSource(ctx context.Context, d *task.TaskDetailResponse, origin db.InboxRequest) (*task.TaskAttempt, string) {
 	source := d.LatestAttempt
+	// A live inspection attempt carries its own inspection intent and must not be
+	// replaced by an earlier source verifier's implementation attempt.
+	if source != nil && s.taskSvc != nil && s.taskSvc.Store() != nil {
+		if live, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, source.ID); err == nil && live != nil {
+			return source, ""
+		}
+	}
 	if original, proof := s.verifiedSupplementalSource(ctx, d); original != nil {
 		if proof.OwnerID != origin.OwnerID || proof.RoomID != origin.RoomID || proof.SourceRequestID != origin.RequestID {
 			return nil, "supplemental_authorization_mismatch"
@@ -123,7 +130,7 @@ func (s *Server) liveInspectionPlanDiagnostic(ctx context.Context, d *task.TaskD
 				switch admission.SafeError {
 				case staleInspectionLaunchReason:
 					diagnostic.ExistingAdmissionStopCode = "stale_inspection"
-				case task.InspectionPublicationPreparationError:
+				case task.InspectionPublicationPreparationError, task.InspectionSnapshotPreparationError, task.InspectionLegacySnapshotPreparationError:
 					diagnostic.ExistingAdmissionStopCode = "snapshot_preparation"
 				case task.InspectionScopePreparationError:
 					diagnostic.ExistingAdmissionStopCode = "inspection_scope"

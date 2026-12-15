@@ -243,11 +243,21 @@ func (s *Server) processInboxSecretTarget(ctx context.Context, roomID, messageID
 		if s.mcpRegistry == nil {
 			return "", http.StatusServiceUnavailable, errors.New("MCP registry tidak tersedia")
 		}
+		targetID := strings.TrimSpace(input.Params["id"])
+		if targetID == "" {
+			targetID = strings.TrimSpace(input.Params["app_id"])
+		}
+		if targetID == "" && strings.TrimSpace(input.Params["url"]) != "" {
+			if _, existingApp, findErr := s.findRemoteMCPConnector(ctx, strings.TrimSpace(input.Params["url"])); findErr == nil && existingApp != nil {
+				targetID = existingApp.ID
+			}
+		}
 		name := strings.TrimSpace(input.Params["name"])
-		if name == "" {
+		if name == "" && targetID == "" {
 			name = "Custom MCP Service"
 		}
 		cfg := mcp.ServerConfig{
+			ID:          targetID,
 			Name:        name,
 			BaseURL:     strings.TrimSpace(input.Params["url"]),
 			Transport:   mcp.TransportType(strings.TrimSpace(input.Params["transport"])),
@@ -255,15 +265,9 @@ func (s *Server) processInboxSecretTarget(ctx context.Context, roomID, messageID
 			Description: strings.TrimSpace(input.Params["description"]),
 			Enabled:     true,
 		}
-		s.syncKnownAgentsToRegistry(ctx)
-		s.loadPersistedAgentSkillPermissions(ctx)
-		app, tools, err := s.mcpRegistry.RegisterRemoteMCP(ctx, cfg)
+		app, tools, _, err := s.upsertAndPersistRemoteMCP(ctx, cfg, false)
 		if err != nil {
 			return "", http.StatusBadRequest, fmt.Errorf("Gagal menghubungkan MCP server: %v", err)
-		}
-		if err := s.persistRemoteMCP(ctx, cfg, app); err != nil {
-			_ = s.mcpRegistry.UnregisterRemoteMCP(ctx, app.ID)
-			return "", http.StatusInternalServerError, fmt.Errorf("MCP terhubung, tetapi gagal menyimpan konfigurasi terenkripsi: %v", err)
 		}
 		return fmt.Sprintf("✓ **Konektor MCP Terhubung:** **%s** (`%s`) dengan %d tools aktif siap digunakan.", app.Name, app.ID, len(tools)), http.StatusOK, nil
 

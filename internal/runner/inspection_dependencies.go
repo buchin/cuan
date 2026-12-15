@@ -8,12 +8,53 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/buchin/cuan/internal/task"
 )
 
-const InspectionDependencyFailurePrefix = task.InspectionDependencyFailurePrefix
+const (
+	InspectionDependencyFailurePrefix = task.InspectionDependencyFailurePrefix
+	maxWarmNodeModuleSnapshots        = 2
+)
+
+// prepareDeveloperFrontendDependencies replaces any git-ignored shared
+// node_modules symlink created during workspace checkout with an isolated
+// locked install from warm snapshots or the owner's npm cache.
+func prepareDeveloperFrontendDependencies(parent context.Context, root string, managedCache ...string) error {
+	for _, relative := range []string{".", "web"} {
+		directory := filepath.Join(root, relative)
+		if !filepath.IsAbs(directory) {
+			continue
+		}
+		dirInfo, err := os.Lstat(directory)
+		if err != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(directory)
+		if err != nil {
+			continue
+		}
+		parentResolved, err := filepath.EvalSymlinks(filepath.Dir(directory))
+		if err != nil || resolved != filepath.Join(parentResolved, filepath.Base(directory)) {
+			continue
+		}
+		modulesPath := filepath.Join(directory, "node_modules")
+		modules, modulesErr := os.Lstat(modulesPath)
+		if modulesErr == nil && modules.Mode()&os.ModeSymlink != 0 {
+			if _, lockErr := os.Lstat(filepath.Join(directory, "package-lock.json")); lockErr == nil {
+				tracked := exec.CommandContext(parent, "git", "-C", directory, "ls-files", "--error-unmatch", "--", "node_modules")
+				if tracked.Run() != nil {
+					if err := os.Remove(modulesPath); err != nil {
+						return fmt.Errorf("remove shared dependency symlink: %w", err)
+					}
+				}
+			}
+		}
+	}
+	return prepareInspectionDependencies(parent, root, managedCache...)
+}
 
 // Prepare only known frontend roots in an owned private workspace. npm
 // receives no task capability, provider credentials, user npm config or scripts.
@@ -92,6 +133,19 @@ func prepareInspectionDependencies(parent context.Context, root string, managedC
 				continue
 			}
 		}
+		var warmBase string
+		var warmRoot string
+		if len(managedCache) > 0 && managedCache[0] != "" {
+			warmBase = filepath.Join(filepath.Dir(filepath.Clean(managedCache[0])), "warm-node-modules")
+			warmRoot = filepath.Join(warmBase, lockFingerprint)
+			if checkLockfileWarm(warmRoot, "node_modules", lockFingerprint) {
+				if seedErr := seedWarmDirectory(filepath.Join(warmRoot, "node_modules"), filepath.Join(directory, "node_modules"), lockFingerprint); seedErr == nil {
+					now := time.Now()
+					_ = os.Chtimes(warmRoot, now, now)
+					continue
+				}
+			}
+		}
 		privateHome, err := os.MkdirTemp("", "cuan-verification-npm-")
 		if err != nil {
 			return fmt.Errorf("prepare private dependency environment: %w", err)
@@ -116,6 +170,57 @@ func prepareInspectionDependencies(parent context.Context, root string, managedC
 		if recErr := recordLockfileFingerprint(directory, "node_modules", lockFingerprint); recErr != nil {
 			return fmt.Errorf("record dependency fingerprint: %w", recErr)
 		}
+		if warmRoot != "" && !checkLockfileWarm(warmRoot, "node_modules", lockFingerprint) {
+			if seedErr := seedWarmDirectory(filepath.Join(directory, "node_modules"), filepath.Join(warmRoot, "node_modules"), lockFingerprint); seedErr == nil {
+				pruneWarmNodeModuleSnapshots(warmBase, lockFingerprint, maxWarmNodeModuleSnapshots)
+			}
+		}
 	}
 	return nil
+}
+
+// pruneWarmNodeModuleSnapshots keeps the keepNewest most recently used warm
+// node_modules directories under warmBase (always retaining activeFingerprint)
+// so lockfile churn never fills the runner disk.
+func pruneWarmNodeModuleSnapshots(warmBase, activeFingerprint string, keepNewest int) {
+	if warmBase == "" || keepNewest <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(warmBase)
+	if err != nil || len(entries) <= keepNewest {
+		return
+	}
+	type warmEntry struct {
+		name    string
+		modTime time.Time
+	}
+	var dirs []warmEntry
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		dirs = append(dirs, warmEntry{name: entry.Name(), modTime: info.ModTime()})
+	}
+	if len(dirs) <= keepNewest {
+		return
+	}
+	sort.Slice(dirs, func(i, j int) bool {
+		if dirs[i].name == activeFingerprint {
+			return true
+		}
+		if dirs[j].name == activeFingerprint {
+			return false
+		}
+		return dirs[i].modTime.After(dirs[j].modTime)
+	})
+	for _, old := range dirs[keepNewest:] {
+		if old.name == activeFingerprint {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(warmBase, old.name))
+	}
 }

@@ -180,13 +180,20 @@ func TestVisualReviewKeepsFeatureEvidenceAfterFullNativeCaptureSet(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := delegationMessageID("task-review:" + d.LatestAttempt.ID + ":visual-assessment-v2:" + inboxReviewEvidenceDigest(d))
+	// The historical input predates the current contract, so the policy bundle
+	// migrates it exactly once. That review carries the current visual policy;
+	// the late feature artifact stays review input rather than being crowded out.
+	expected := delegationMessageID("task-review:" + d.LatestAttempt.ID + ":policy:" + inboxReviewPolicyBundleID() + ":" + inboxReviewEvidenceDigest(d))
 	found := 0
 	for _, request := range requests {
 		if request.RequestID == expected {
 			found++
 			if request.State != "queued" {
 				t.Fatal("repair not queued", request.State)
+			}
+			message, err := s.projectStudioRepo.GetMessageByID(ctx, request.MessageID)
+			if err != nil || message == nil || !strings.Contains(message.Content, inboxVisualReviewPolicy) {
+				t.Fatal("visual repair missing the current visual policy", err)
 			}
 		}
 	}
@@ -198,6 +205,169 @@ func TestVisualReviewKeepsFeatureEvidenceAfterFullNativeCaptureSet(t *testing.T)
 		t.Fatal("review repair replayed work or accepted it")
 	}
 
+}
+
+// The completion funnel and the visual acceptance audit must agree about a task
+// whose delivered screenshots have not been inspected. Closing the task first
+// made the audit reopen it and the funnel close it again seconds later:
+// production flipped tasks between done and review 25 times, and every cycle
+// created another verification attempt that held the project's code lane.
+func TestCompletionFunnelDefersToUninspectedVisualEvidence(t *testing.T) {
+	s, d, q := stalledReviewFixture(t, "completed")
+	publishReviewFixtureImage(t, s, d)
+	ctx := context.Background()
+
+	// Give the task a satisfiable non-publishing report so the funnel would
+	// otherwise converge it without any visual evidence at all.
+	row, err := s.taskSvc.Store().GetTask(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.ExecutionCategory = task.ExecutionCategoryOps
+	row.Title = "Audit hasil pencarian Inbox"
+	row.Summary = "Perubahan selesai dan terverifikasi."
+	row.CompleteNote = "Semua kriteria terpenuhi."
+	row.DoDChecklist = []task.DoDItem{{ID: "dod_1", Text: "Fitur berfungsi", Completed: true}}
+	if err = s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.inboxReviewImages(ctx, detail)) == 0 {
+		t.Fatal("fixture delivered no review images")
+	}
+	if !s.visualAcceptancePending(ctx, detail) {
+		t.Fatal("uninspected delivered evidence did not block completion")
+	}
+	attempts := len(detail.Attempts)
+
+	// The funnel sees an approvable, reported task. The pending visual review is
+	// the only thing holding it back.
+	s.reconcileVerifiedPublicationTasks(ctx)
+	current, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.Status == task.TaskStatusDone {
+		t.Fatal("completion funnel accepted work before its images were inspected")
+	}
+	if len(current.Attempts) != attempts {
+		t.Fatal("deferring completion started another attempt")
+	}
+
+	// Once a review records the actual inspection, the gate releases without
+	// replaying any work.
+	if _, err = s.saveReviewAssessment(ctx, detail, q, inboxReviewEvaluation{Decision: "pass", Finding: "Gambar diperiksa.", Explanation: "Gambar diperiksa.", VisualInspection: "Memeriksa gambar aplikasi 390px yang dikirim.", RemainingWork: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	inspected, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.visualAcceptancePending(ctx, inspected) {
+		t.Fatal("inspected evidence still blocked completion")
+	}
+	if len(inspected.Attempts) != attempts {
+		t.Fatal("releasing the gate replayed work")
+	}
+}
+
+// Acceptance completes the DoD checklist in the same update that closes a
+// task. That bookkeeping must not change the evidence identity of the saved
+// verdict: production flipped a routine audit task done -> review (visual
+// audit) and stranded it there because the digest-bound assessment vanished
+// the moment the funnel applied it. Genuine evidence edits (a changed
+// criterion text) must still invalidate the verdict.
+func TestReviewEvidenceDigestIgnoresDoDCompletion(t *testing.T) {
+	s, d, q := stalledReviewFixture(t, "completed")
+	publishReviewFixtureImage(t, s, d)
+	ctx := context.Background()
+
+	row, err := s.taskSvc.Store().GetTask(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.ExecutionCategory = task.ExecutionCategoryOps
+	row.Title = "Audit hasil pencarian Inbox"
+	row.Summary = "Perubahan selesai dan terverifikasi."
+	row.CompleteNote = "Semua kriteria terpenuhi."
+	row.DoDChecklist = []task.DoDItem{
+		{ID: "dod_1", Text: "Fitur berfungsi", Completed: false},
+		{ID: "dod_2", Text: "Bukti visual rapi", Completed: true},
+	}
+	if err = s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digestBefore := inboxReviewEvidenceDigest(detail)
+
+	completed := *detail
+	completed.DoDChecklist = []task.DoDItem{
+		{ID: "dod_1", Text: "Fitur berfungsi", Completed: true},
+		{ID: "dod_2", Text: "Bukti visual rapi", Completed: true},
+	}
+	if got := inboxReviewEvidenceDigest(&completed); got != digestBefore {
+		t.Fatal("completing DoD items changed the evidence digest")
+	}
+	edited := *detail
+	edited.DoDChecklist = []task.DoDItem{
+		{ID: "dod_1", Text: "Fitur berfungsi dengan cara lain", Completed: false},
+		{ID: "dod_2", Text: "Bukti visual rapi", Completed: true},
+	}
+	if got := inboxReviewEvidenceDigest(&edited); got == digestBefore {
+		t.Fatal("editing a DoD criterion did not change the evidence digest")
+	}
+
+	if _, err = s.saveReviewAssessment(ctx, detail, q, inboxReviewEvaluation{Decision: "pass", Finding: "Gambar diperiksa.", Explanation: "Gambar diperiksa.", VisualInspection: "Memeriksa gambar aplikasi 390px yang dikirim.", RemainingWork: "none"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate the completion funnel: complete every DoD item and record the
+	// applied marker in the note, exactly as production stored it.
+	row, err = s.taskSvc.Store().GetTask(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.DoDChecklist = []task.DoDItem{
+		{ID: "dod_1", Text: "Fitur berfungsi", Completed: true},
+		{ID: "dod_2", Text: "Bukti visual rapi", Completed: true},
+	}
+	row.CompleteNote = sanitizePostPublicationCompleteNote(row.CompleteNote + "\n\n🚀 Perubahan telah berhasil diterapkan (Commit abcdef0123456789). Verifikasi deployment production belum dikonfirmasi.")
+	if err = s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := reviewAssessment(accepted, ""); !found {
+		t.Fatal("saved visual verdict vanished after acceptance bookkeeping")
+	}
+	if s.visualAcceptancePending(ctx, accepted) {
+		t.Fatal("accepted task still reports uninspected visual evidence")
+	}
+
+	// A real evidence edit still supersedes the verdict.
+	row, err = s.taskSvc.Store().GetTask(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.DoDChecklist[0].Text = "Fitur berfungsi dengan cara lain"
+	if err = s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	editedDetail, err := s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := reviewAssessment(editedDetail, ""); found {
+		t.Fatal("verdict survived a genuine evidence edit")
+	}
 }
 
 func TestVisualReviewRefreshOnlyForAffectedInputs(t *testing.T) {

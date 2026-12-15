@@ -5,9 +5,34 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/buchin/cuan/internal/task"
 )
+
+// The platform composes its own continuation revision. If that string exceeds
+// the launch store limit, the resume is rejected and the owner is asked to
+// approve work that was already approved (production: revision_too_large at
+// 8463 and 10332 runes against a 6000 limit).
+func TestRecoveryRevisionFitsTheLaunchLimit(t *testing.T) {
+	instruction := "Gap: the previous execution was interrupted. Continue only unfinished approved work."
+	huge := strings.Repeat("saved checkpoint evidence ", 1500) // ~37k runes
+	got := recoveryRevisionText(instruction, huge)
+	if n := utf8.RuneCountInString(got); n > task.MaxTaskFeedbackRunes {
+		t.Fatalf("composed revision has %d runes, limit %d", n, task.MaxTaskFeedbackRunes)
+	}
+	if !strings.HasPrefix(got, instruction) {
+		t.Fatal("the recovery instruction must survive intact")
+	}
+	if !strings.Contains(got, "checkpoint truncated") {
+		t.Fatal("a truncated checkpoint must say so, so the agent inspects the workspace")
+	}
+
+	small := "\n## Saved execution checkpoint\nPrevious attempt: att_1."
+	if got := recoveryRevisionText(instruction, small); got != instruction+small {
+		t.Fatalf("a short checkpoint must be passed through unchanged: %q", got)
+	}
+}
 
 func TestTaskRecoveryContextPreservesProgressOnlyAndBoundsEvidence(t *testing.T) {
 	id, old := "latest", "older"

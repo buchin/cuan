@@ -84,6 +84,47 @@ func TestReviewContractDiagnostic_FencedAndDuplicateFindingLimit(t *testing.T) {
 	}
 }
 
+func TestReviewCandidateCarriesVerdictDistinguishesRepairFromRedo(t *testing.T) {
+	for _, item := range []struct {
+		raw  string
+		want bool
+	}{
+		{`{"decision":"pass","explanation":"Done.","revision":""}`, true},
+		// Wrong field types reject the strict parse, but the verdict is present.
+		{`{"decision":"pass","deliverables":[{"url":"https://example.invalid/x"}],"explanation":"Done.","revision":""}`, true},
+		// Transport truncated after the decision token.
+		{"{\"decision\":\"revise\",\"explanation\":\"Gap yang perlu diperbaiki", true},
+		{`{"decision":"unknown","explanation":"Done.","revision":""}`, false},
+		// Prose with no verdict: the review must be re-run with its images.
+		{"Saya akan memeriksa gambar yang dikirim sekarang.", false},
+		{"", false},
+		// Legacy text verdicts carry a decision without JSON.
+		{"### Evaluasi\n**Status:** LULUS\nSemua kriteria terpenuhi.", true},
+		{"### Evaluasi\n**Status:** BELUM LULUS\nMasih ada gap.", true},
+	} {
+		if got := reviewCandidateCarriesVerdict(item.raw); got != item.want {
+			t.Fatalf("reviewCandidateCarriesVerdict(%q)=%t want %t", item.raw, got, item.want)
+		}
+	}
+}
+
+func TestReviewDiagnosticDistinguishesTransportKinds(t *testing.T) {
+	unknown := `{"decision":"pass","explanation":"PRIVATE_DATA","revision":"","task_id":"another-task"}`
+	if _, err := parseInboxReviewEvaluation(unknown); err == nil {
+		t.Fatal("unknown-field review fixture accepted")
+	}
+	if got := inboxReviewResponseDiagnostic(unknown); !strings.Contains(got, "unknown field") || strings.Contains(got, "PRIVATE_DATA") {
+		t.Fatalf("unexpected diagnostic: %q", got)
+	}
+	mistyped := `{"decision":"pass","deliverables":[{"url":"PRIVATE_DATA"}],"explanation":"Done.","revision":""}`
+	if _, err := parseInboxReviewEvaluation(mistyped); err == nil {
+		t.Fatal("mistyped review fixture accepted")
+	}
+	if got := inboxReviewResponseDiagnostic(mistyped); !strings.Contains(got, "field type mismatch") || strings.Contains(got, "PRIVATE_DATA") {
+		t.Fatalf("unexpected diagnostic: %q", got)
+	}
+}
+
 func TestReviewContractAllowsBlockedPublicationWhenSourcePassed(t *testing.T) {
 	for _, action := range []string{"wait", "needs_owner"} {
 		raw := `{"visual_inspection":"","decision":"blocked","source_review":"pass","finding":"Source verified; publication blocked.","remaining_work":"publication","explanation":"Source passed, waiting for publication.","revision":"","manager_action":"` + action + `","manager_reason":"Deployment configuration missing."}`

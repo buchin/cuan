@@ -1,11 +1,15 @@
 import React, { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { LanguageProvider } from '../src/context/LanguageContext'
-import { InboxActivity } from '../src/features/inbox/InboxActivity'
+import { InboxActivity, InboxAnsweredBy } from '../src/features/inbox/InboxActivity'
 import '../src/index.css'
+import '../src/features/inbox/chat-calm.css'
 
 export function Fixture() {
   const [hasStep, setHasStep] = useState(false)
+  // Mirrors InboxView: the bubble footer label and the activity row below
+  // the bubble share one controlled expanded state per request.
+  const [expandedAnsweredRequestId, setExpandedAnsweredRequestId] = useState<string | null>(null)
   const now = new Date().toISOString()
 
   const runningRequest = {
@@ -55,6 +59,18 @@ export function Fixture() {
     ],
   }
 
+  // Same pairing as the answered request above, but a short reply under a
+  // long brain name: the footer must truncate the label, never the time.
+  const longNameAnsweredRequest = {
+    ...answeredRequest,
+    request_id: 'req-answered-long',
+    steps: answeredRequest.steps.map((step) =>
+      step.kind === 'brain_answered'
+        ? { ...step, text: 'Gemini 3.8 Flash (Medium) — jalur cadangan akun kedua yang sangat panjang' }
+        : step,
+    ),
+  }
+
   return (
     <LanguageProvider>
       <div className="min-h-screen bg-background text-foreground p-4 sm:p-6 flex flex-col justify-start items-center">
@@ -87,14 +103,61 @@ export function Fixture() {
             />
           </div>
 
-          {/* Completed reply attribution: the platform's record of who answered */}
-          <div data-testid="inbox-answered-by-wrapper" className="w-full">
+          {/* Completed reply attribution inside the reply bubble footer,
+              left of the time — the platform's record of who answered,
+              paired to this bubble through the request's reply_id. */}
+          <div data-testid="inbox-answered-by-wrapper" className="wa-chat w-full max-w-[85%]">
             <div className="flex justify-end">
               <div className="wa-message-bubble wa-outgoing max-w-[85%] rounded-2xl rounded-tr-sm bg-primary text-primary-foreground px-4 py-2.5 text-sm shadow-xs">
                 <p>Model apa yang menjawab tadi?</p>
               </div>
             </div>
-            <InboxActivity request={answeredRequest} bubble={false} />
+            <div data-testid="answered-bubble" className="wa-message-bubble wa-incoming relative min-w-0 rounded-2xl px-4 py-2.5 text-sm shadow-xs">
+              <div className="chat-markdown">
+                <p>Siap, ane gas-kan fase berikutnya. Percobaan sebelumnya terinterupsi dan hasilnya belum pasti, jadi task ini akan cek dulu keadaan sekarang — apa sudah ada task atau implementasi loop goal-driven dari percobaan itu — baru lanjutkan yang benar-benar belum beres tanpa bikin duplikat.</p>
+              </div>
+              <div className="wa-markdown-footer">
+                <span className="wa-message-meta">
+                  <InboxAnsweredBy
+                    request={answeredRequest}
+                    onExpand={() => setExpandedAnsweredRequestId(answeredRequest.request_id)}
+                  />
+                  <time dateTime={now}>16.58</time>
+                </span>
+              </div>
+            </div>
+            <InboxActivity
+              request={answeredRequest}
+              bubble={false}
+              expanded={expandedAnsweredRequestId === answeredRequest.request_id}
+              onExpandedChange={(next) => setExpandedAnsweredRequestId(next ? answeredRequest.request_id : null)}
+              suppressAnsweredBy
+            />
+          </div>
+
+          {/* Short reply, long brain name: label truncates, time stays whole */}
+          <div data-testid="inbox-answered-long-wrapper" className="wa-chat w-full max-w-[85%]">
+            <div data-testid="answered-long-bubble" className="wa-message-bubble wa-incoming relative min-w-0 rounded-2xl px-4 py-2.5 text-sm shadow-xs">
+              <div className="chat-markdown">
+                <p>Siap.</p>
+              </div>
+              <div className="wa-markdown-footer">
+                <span className="wa-message-meta">
+                  <InboxAnsweredBy
+                    request={longNameAnsweredRequest}
+                    onExpand={() => setExpandedAnsweredRequestId(longNameAnsweredRequest.request_id)}
+                  />
+                  <time dateTime={now}>16.58</time>
+                </span>
+              </div>
+            </div>
+            <InboxActivity
+              request={longNameAnsweredRequest}
+              bubble={false}
+              expanded={expandedAnsweredRequestId === longNameAnsweredRequest.request_id}
+              onExpandedChange={(next) => setExpandedAnsweredRequestId(next ? longNameAnsweredRequest.request_id : null)}
+              suppressAnsweredBy
+            />
           </div>
 
           {/* Queued Reply Status above Composer (non-bubble) */}

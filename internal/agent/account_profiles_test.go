@@ -67,13 +67,100 @@ func TestS26AccountPersistenceOwnerAndPaths(t *testing.T) {
 	}
 }
 
+// An account whose saved credential stopped working (unavailable /
+// login_required) must be able to reconnect: the old blanket refusal made
+// broken Antigravity accounts unrecoverable short of deleting the account.
+// Verified and quota-limited credentials — healthy ones — stay protected.
+func TestProviderAccountAuthAllowsReconnectOnlyWhenCredentialBroken(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	bin := t.TempDir()
+	// Faithful to real agy: bare invocation only shows the interactive
+	// login-method selector (and blocks); `login --no-browser` prints the
+	// sign-in URL plus a paste-the-code prompt. A fixture that prints the
+	// URL unconditionally hid the production timeout this rebuild fixes.
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" != \"login\" ] || [ \"$2\" != \"--no-browser\" ]; then\n" +
+		"  printf 'Select login method:\\n > 1. Continue with Google\\n2. Use enterprise SSO\\n'\n" +
+		"  read ignored\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"printf 'Open this URL in a browser to sign in with Google:\\n\\n  https://accounts.google.com/o/oauth2/v2/auth?client_id=fixture&redirect_uri=http://localhost/fixture&response_type=code\\n\\nPaste the authorization code (or full callback URL) and press Enter:\\n'\n" +
+		"read authcode\n" +
+		"printf '{\"token\":{\"access_token\":\"fixture-reconnected-token\"}}' > \"$ANTIGRAVITY_TOKEN_PATH\"\n" +
+		"sleep 2\n"
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	a, err := CreateProviderAccount("owner-reconnect", "Google pin5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := ProviderAccountHome("owner-reconnect", a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(AntigravityConfigDirPath(home), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(AntigravityCredentialsFilePath(home), []byte(`{"access_token":"fixture-stale-token"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(AntigravityConfigDirPath(home), "cache"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(AntigravityConfigDirPath(home), "cache", "onboarding.json"), []byte(`{"onboardingComplete":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	setState := func(state string) {
+		t.Helper()
+		current, err := GetProviderAccount("owner-reconnect", a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current.State = state
+		if err := saveProviderAccount(current); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A quota-limited credential is healthy, just waiting: no overwrite.
+	setState("quota_limited")
+	if _, err := StartProviderAccountAuth(context.Background(), "owner-reconnect", a.ID); err == nil {
+		t.Fatal("relogin allowed over a quota-limited (working) credential")
+	}
+
+	// An unavailable credential is precisely a reconnect.
+	setState("unavailable")
+	session, err := StartProviderAccountAuth(context.Background(), "owner-reconnect", a.ID)
+	if err != nil {
+		t.Fatalf("reconnect refused for broken credential: %v", err)
+	}
+	defer CancelAntigravityAuthSession(session.ID)
+	if session.AuthURL == "" || !strings.Contains(session.AuthURL, "accounts.google.com") {
+		t.Fatalf("reconnect session has no Google auth URL: %q", session.AuthURL)
+	}
+	if err := SubmitProviderAccountAuth("owner-reconnect", a.ID, session.ID, "fixture-code"); err != nil {
+		t.Fatalf("reconnect code submit failed: %v", err)
+	}
+	raw, err := os.ReadFile(AntigravityCredentialsFilePath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "fixture-reconnected-token") {
+		t.Fatalf("credential was not replaced by reconnect sign-in: %s", raw)
+	}
+}
+
 func TestS26ProfileEnvironmentDoesNotInheritSecrets(t *testing.T) {
 	t.Setenv("GOOGLE_API_KEY", "secret-google")
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret-aws")
 	t.Setenv("ANTIGRAVITY_TOKEN_PATH", "/other/account")
 	t.Setenv("HOME", "/original/service")
+	t.Setenv("CI", "true")
 	env := strings.Join(AntigravityProfileEnvironment("/isolated/profile"), "\n")
-	for _, bad := range []string{"secret-google", "secret-aws", "/other/account", "HOME=/original/service"} {
+	for _, bad := range []string{"secret-google", "secret-aws", "/other/account", "HOME=/original/service", "CI="} {
 		if strings.Contains(env, bad) {
 			t.Fatalf("inherited %q", bad)
 		}

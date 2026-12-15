@@ -1,10 +1,10 @@
-import { resolvableConversation, conversationHasUnfinishedTasks, setConversationResolved } from './conversation-resolution'
+import { resolvableConversation, conversationHasUnfinishedTasks, contactUnfinishedTaskCount, resolvePrompt, setConversationResolved } from './conversation-resolution'
 import { workConversationPreview } from './conversation-work-preview'
 import { ListSearch, ListTabs, ListTab } from '../../components/layout/ListControls'
 import { IconButton } from '../../components/ui/IconButton'
 import { PageHeader, PageHeaderBrand, PageTitle } from '../../components/layout/PageHeader'
 import { HairlineList } from '../../components/layout/HairlineList'
-import { taskProgressModel } from '../../components/ui/TaskProgress'
+import { isSelectableProject } from '../../lib/system-project'
 import { Avatar } from '../../components/ui/Avatar'
 import { StatusDot } from '../../components/ui/StatusDot'
 import { ItemActions, copyItemLink } from '../../components/ui/ItemActions'
@@ -13,14 +13,18 @@ import { useConnectionClock } from '../agents/useConnectionClock'
 import { useLanguage } from '../../context/LanguageContext'
 import type { Agent } from '../../api/agents'
 import { agentForContact, connectionStatus } from '../agents/connection'
-import { useState, useEffect, memo } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { useState, useEffect, useRef, memo } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ChatContact, chatApi } from '../../api/chat'
-import { CheckCircle2, CheckCheck, Plus, Eye, Clock3 } from 'lucide-react'
+import type { ActiveTerminalSession } from '../../api/tasks'
+import { CheckCircle2, CheckCheck, Search, X, Eye, Clock3, SlidersHorizontal } from 'lucide-react'
 import { cn } from '../../lib/utils'
-import { TASK_STATUS_THEMES, workDisplayStatus } from '../tasks/task-ui'
+import { TASK_STATUS_THEMES, workDisplayStatus, workStatus } from '../tasks/task-ui'
+import { useActiveTerminals } from '../tasks/terminal/useActiveTerminals'
 import { setRoomActiveSubstage } from './task-substage'
 import { resolveConversationStatus, resolveScopedSubstage, pickPriorityTask } from './conversation-status'
+import { conversationWorkflowTab, type InboxWorkflowTab } from './conversation-workflow'
+import { InboxTerminalShortcut } from './InboxTerminalShortcut'
 import './chat-calm.css'
 
 export function conversationPreview(message?: string, counts?: ChatContact, t: (value: string) => string = value => value) {
@@ -46,6 +50,14 @@ export function conversationPreview(message?: string, counts?: ChatContact, t: (
     }
     return t('Siap ditinjau')
   }
+  if (resolved.status === 'failed') {
+    const reason = message?.trim()
+    if (reason && !/^(?:the work has stopped\.?|pekerjaan tertahan\.?|work stopped\.?)/i.test(reason)) {
+      const firstLine = reason.split(/\r?\n/).find(line => line.trim() && !/^\s*\[(?:view work|lihat pekerjaan)\]/i.test(line))?.trim()
+      if (firstLine) return firstLine.length > 112 ? `${firstLine.slice(0, 109).trimEnd()}…` : firstLine
+    }
+    return t('Pekerjaan tertahan')
+  }
 
   if (!message?.trim()) return 'No messages yet.'
   let text = message.trim()
@@ -57,15 +69,37 @@ export function conversationPreview(message?: string, counts?: ChatContact, t: (
     if (cleanedDraft) return `Draf balasan: ${cleanedDraft}`
   }
 
+  // A completion envelope opens with a generic sentence ("Pekerjaan telah selesai
+  // dan diverifikasi.") and closes with a task link. Match whole paragraphs, not
+  // prefixes, so the real result survives while the envelope does not. The
+  // grammar is closed to the exact forms the server emits, so a first sentence
+  // that carries information (e.g. an unmet criterion) is never dropped.
+  const completionIntro =
+    /^(?:(?:Pekerjaan|Tugas|Hasil pekerjaan)\b(?:\s+\*\*[^*]+\*\*)?\s+(?:telah|sudah)\s+(?:berhasil\s+)?(?:selesai|diselesaikan)\b(?:[\s,]*diverifikasi\b)?(?:[\s,]*dan\s+(?:seluruh\s+hasil\s+telah\s+)?diverifikasi\b)?(?:[\s,]*dan\s+kini\s+sudah\s+aktif\s+berjalan\s+di\s+produksi\b)?\.?|Hasil pekerjaan memenuhi kriteria(?: yang disepakati)?\.?|Pekerjaan ditandai selesai\.?|The work has been completed and verified\.?|Work is completed\.?)$/i
+  const resultHeading = /^#{1,6}\s*(?:Ringkasan Hasil|Result Summary)\s*:?$/i
+  const leadingResultHeading = /^#{1,6}\s*(?:Ringkasan Hasil|Result Summary)\s*:?[ \t]*\n?/i
+  const taskLinkLine = /^\[(?:View work|Lihat pekerjaan|Lihat rincian(?:\s+pekerjaan)?|Tinjau rincian(?:\s+pekerjaan)?)\]\((?:\/projects\/[^/]+\/tasks|\/tasks)\/[^)]*\)$/i
+  const paragraphs = text.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean)
+  const keptParagraphs = paragraphs.filter(
+    (part) => !completionIntro.test(part) && !resultHeading.test(part) && !taskLinkLine.test(part),
+  )
+  if (keptParagraphs.length !== paragraphs.length) text = keptParagraphs.join('\n\n').trim()
+  // The result body is introduced by a "Ringkasan Hasil" heading; the heading
+  // itself carries no information, so only the summary below it should remain.
+  text = text.replace(leadingResultHeading, '').trim()
+  if (!text) return t('Completed')
+
   // Strip repetitive robotic boilerplate prefixes so user sees the actual task summary / context
   text = text
     .replace(/^Hasil pekerjaan memenuhi kriteria(?: yang disepakati)?\.?\s*/i, '')
     .replace(/^Hasil pekerjaan ini sudah diterima\.?\s*(?:Bukti dan hasil tersimpan;[^\n]*\n*)?/i, '')
     .replace(/^Pekerjaan ditandai selesai\.?\s*/i, '')
     .replace(/^Pekerjaan telah (?:berhasil )?diselesaikan(?: dan diverifikasi)?\.?\s*/i, '')
+    .replace(/^Pekerjaan telah selesai(?: dan (?:seluruh hasil telah )?diverifikasi)?\.?\s*/i, '')
     .replace(/^The work has been completed and verified\.?\s*/i, '')
     .replace(/^I could not start the work:\s*/i, '')
     .trim()
+  if (!text) return t('Completed')
   if (/^Files from this work session/i.test(text)) {
     if (substage) return t(substage) || substage
     if (reviewTasks > 0) return t('Siap ditinjau')
@@ -159,7 +193,6 @@ export interface ConversationItemProps {
   now: number
   agents?: Agent[]
   archive: ReturnType<typeof useArchivedItems>
-  showArchived: boolean
   onSelectContact: (contact: ChatContact) => void
   language?: string
 }
@@ -184,10 +217,6 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
   const resolvedStatus = resolveConversationStatus(contact)
   const {
     status: convStatus,
-    activeTasks,
-    queuedTasks,
-    reviewTasks,
-    failedTasks,
     doneTasks,
     totalTasks,
     hasTasks,
@@ -198,18 +227,8 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
     hasFailed,
     fraction,
   } = resolvedStatus
-  const progress = {
-    total: contact.task_count === undefined ? undefined : contact.task_count - (contact.canceled_tasks || 0),
-    done: doneTasks,
-    canceled: contact.canceled_tasks,
-    active: activeTasks,
-    queued: queuedTasks,
-    review: reviewTasks,
-    blocked: failedTasks,
-  }
-  const progModel = taskProgressModel(progress)
-  const allTasksDone = hasTasks && (progModel ? progModel.complete : doneTasks >= totalTasks)
-  const isComplete = isResolved || allTasksDone || resolvedStatus.isComplete
+  const allTasksDone = resolvedStatus.allTasksDone
+  const isComplete = resolvedStatus.isComplete
   const pieX = 8 + 4.5 * Math.sin(fraction * Math.PI * 2)
   const pieY = 8 - 4.5 * Math.cos(fraction * Math.PI * 2)
 
@@ -269,9 +288,14 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
         try {
           if (data.tasks?.length) {
             const activeTask = pickPriorityTask(data.tasks)
-            if (activeTask) {
+            const live = !!activeTask && ['Working', 'Ready for review', 'Answered', 'Queued'].includes(workStatus(activeTask))
+            if (live) {
               setRoomActiveSubstage(id, workDisplayStatus(activeTask))
+            } else {
+              setRoomActiveSubstage(id, undefined)
             }
+          } else {
+            setRoomActiveSubstage(id, undefined)
           }
           const trimmed = {
             messages: (data.messages || []).slice(-30),
@@ -287,10 +311,9 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
   }
 
   const handleResolveAction = async () => {
-    if (!contact.resolved && (contact.active_tasks || 0) > 0) {
-      const confirmMessage = t('Ada {{count}} tugas yang sedang berjalan di background. Batalkan tugas dan tuntaskan percakapan?')
-        .replace('{{count}}', String(contact.active_tasks))
-      if (!window.confirm(confirmMessage)) return
+    if (!contact.resolved) {
+      const prompt = resolvePrompt(t, contactUnfinishedTaskCount(contact))
+      if (prompt && !window.confirm(prompt)) return
     }
     await setConversationResolved(contact, !contact.resolved, { cancelUnfinished: true })
   }
@@ -359,9 +382,10 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
             type={contact.type}
           />
 
-          {/* Overlaid Status Badge at Bottom-Right - Only when status is active, in-review, queued, or complete */}
-          {(isComplete || isWorking || hasReview || isQueued || hasTasks || (contact.type === 'customer' && contact.is_online === true)) && (
-            <span
+          {/* Overlaid status badge at bottom-right. Every row shows one: a
+              conversation with no tasks still has a state, and the badge is also
+              the only visible way to resolve it from this list. */}
+          <span
               role="button"
               tabIndex={0}
               onClick={async (e) => {
@@ -441,9 +465,21 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                   aria-label="Online"
                   title="Online"
                 />
-              ) : null}
+              ) : (
+                // Open conversation with no task yet: an empty dot reads as
+                // "not started" instead of leaving a blank corner. It uses the
+                // shared status-dot contract because this product deliberately
+                // squares every other radius (see index.css rounded-full rule).
+                <span
+                  className="status-dot m-0.5 h-2.5 w-2.5 border border-current bg-transparent opacity-45"
+                  data-status-dot="empty"
+                  data-task-empty=""
+                  aria-label={t('Unresolved')}
+                  title={statusTitle}
+                />
+              )}
             </span>
-          )}
+
         </div>
 
         {/* Content Body */}
@@ -458,7 +494,7 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
                   data-testid="task-session-actor-badge"
                   className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground"
                 >
-                  {contact.actor_handle || '@qa'}
+                  {contact.actor_handle || '@cuan'}
                 </span>
               )}
             </div>
@@ -469,8 +505,9 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
               {unread > 0 && (
                 <span
                   data-testid="unread-micro-dot"
+                  data-unread-dot="true"
                   aria-label={t('Unread')}
-                  className="h-1.5 w-1.5 rounded-full bg-foreground shrink-0 shadow-xs"
+                  className="h-1.5 w-1.5 rounded-full bg-muted-foreground/70 shrink-0"
                 />
               )}
             </div>
@@ -483,10 +520,21 @@ const MemoizedConversationItem = memo(function MemoizedConversationItem({
             </div>
           )}
 
-          <p className={cn(
-            "text-sm line-clamp-1 leading-normal",
-            unread > 0 ? "font-bold text-foreground/90 dark:text-zinc-200" : "font-normal text-muted-foreground dark:text-zinc-400"
-          )}>
+          <p
+            className="text-sm line-clamp-1 leading-normal font-normal text-muted-foreground dark:text-zinc-400"
+            title={hasFailed ? contact.last_message : undefined}
+          >
+            {contact.project_name && (
+              <>
+                <span
+                  data-testid="conversation-project-name"
+                  className="inline-block max-w-[45%] truncate align-bottom font-normal text-muted-foreground/70 dark:text-zinc-500"
+                >
+                  {contact.project_name}
+                </span>
+                <span className="font-normal text-muted-foreground/50 dark:text-zinc-600" aria-hidden="true">{' · '}</span>
+              </>
+            )}
             {conversationPreview(contact.last_message, contact, t)}
           </p>
 
@@ -513,7 +561,7 @@ export function ConversationItem(props: ConversationItemProps) {
   return <MemoizedConversationItem {...props} />
 }
 
-export type ContactFilterTab = 'all' | 'agents' | 'customers'
+export type ContactFilterTab = InboxWorkflowTab
 
 interface InboxSubPanelProps {
   onNewMessage?: () => void
@@ -528,6 +576,12 @@ interface InboxSubPanelProps {
   onSelectContact: (contact: ChatContact) => void
   selectedTab?: ContactFilterTab
   onTabChange?: (tab: ContactFilterTab) => void
+  hasMore?: boolean
+  onLoadMore?: () => void
+  tabCounts?: Record<string, number>
+  projects?: { id: string; name: string; is_archived?: boolean }[]
+  projectFilter?: string
+  onProjectFilterChange?: (id: string) => void
   searchQuery?: string
   onSearchChange?: (q: string) => void
 }
@@ -543,16 +597,41 @@ export function InboxSubPanel({
   onRetry,
   activeContactId,
   onSelectContact,
-  selectedTab = 'all',
+  selectedTab = 'discussion',
   onTabChange,
+  hasMore = false,
+  onLoadMore,
+  tabCounts,
+  projects,
+  projectFilter = '',
+  onProjectFilterChange,
   searchQuery = '',
   onSearchChange,
 }: InboxSubPanelProps) {
   const location = useLocation()
+  const navigate = useNavigate()
+  const { sessions: activeTerminals, refresh: refreshTerminals } = useActiveTerminals()
+  const searchParams = new URLSearchParams(location.search)
+  const activeWorkTaskId = searchParams.get('work_view') === 'terminal' ? searchParams.get('work') || '' : ''
+  const handleSelectTerminal = (session: ActiveTerminalSession) => {
+    const query = new URLSearchParams(location.search)
+    const alreadyOpen = query.has('work')
+    query.set('work', session.task_id)
+    query.set('work_view', 'terminal')
+    const stateObj = (location.state as Record<string, unknown> | null) || null
+    navigate(
+      { pathname: location.pathname, search: query.toString() },
+      {
+        replace: alreadyOpen,
+        state: {
+          ...stateObj,
+          inboxWorkEntry: alreadyOpen ? stateObj?.inboxWorkEntry : true,
+        },
+      },
+    )
+  }
   const liveChatSettings = '/settings/integrations/live-chat?returnTo=' + encodeURIComponent(location.pathname + location.search)
   const archive = useArchivedItems('conversation')
-  const [showArchived, setShowArchived] = useState(false)
-  const [unresolvedOnly, setUnresolvedOnly] = useState(true)
   const [resolutionError, setResolutionError] = useState('')
   const [, setSubstageTick] = useState(0)
   const clock = useConnectionClock(agents)
@@ -573,7 +652,8 @@ export function InboxSubPanel({
 
   const [internalTab, setInternalTab] = useState<ContactFilterTab>(selectedTab)
   const [internalQuery, setInternalQuery] = useState(searchQuery)
-  const [customerSubFilter, setCustomerSubFilter] = useState<'chats' | 'online'>('chats')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement>(null)
 
   const activeTab = onTabChange ? selectedTab : internalTab
   const handleTabClick = (tab: ContactFilterTab) => {
@@ -586,24 +666,36 @@ export function InboxSubPanel({
     if (onSearchChange) onSearchChange(val)
     else setInternalQuery(val)
   }
+  const hasActiveSearchOrFilter = Boolean(query.trim() || projectFilter)
+
+  useEffect(() => {
+    if (!searchOpen) return
+    const frameId = window.requestAnimationFrame(() => searchInputRef.current?.focus())
+    return () => window.cancelAnimationFrame(frameId)
+  }, [searchOpen])
 
   const customerCount = contacts.filter((c) => c.type === 'customer').length
-  const activeCustomerCount = contacts.filter((c) => c.type === 'customer' && c.has_messages !== false).length
-  const onlineVisitorCount = contacts.filter((c) => c.type === 'customer' && c.is_online).length
 
   const [markingAll, setMarkingAll] = useState(false)
-  const resolvable = contacts.filter(contact => !contact.resolved && resolvableConversation(contact))
+  const closeable = contacts.filter(contact => !contact.resolved && resolvableConversation(contact))
+  const resolvable = closeable.filter(contact => !conversationHasUnfinishedTasks(contact))
+  const unfinished = closeable.filter(contact => conversationHasUnfinishedTasks(contact))
   const handleResolveCompleted = async () => {
-    const skipped = contacts.filter(contact => !contact.resolved && contact.has_messages !== false && conversationHasUnfinishedTasks(contact)).length
-    const confirmation = t('Resolve {{count}} conversations?').replace('{{count}}', String(resolvable.length)) +
-      (skipped ? '\n' + t('{{count}} conversations with unfinished work will remain in your inbox.').replace('{{count}}', String(skipped)) : '')
+    // A room with unfinished work is no longer filtered out of the offer: it is
+    // reported honestly and can be closed by cancelling the remainder. Leaving
+    // those rooms unreachable was the actual reason they stayed red forever.
+    const confirmation = unfinished.length
+      ? t('{{done}} percakapan siap ditutup, {{open}} masih punya pekerjaan tertahan. Tutup semuanya dan batalkan pekerjaan yang tertahan?')
+          .replace('{{done}}', String(resolvable.length))
+          .replace('{{open}}', String(unfinished.length))
+      : t('Tutup {{count}} percakapan?').replace('{{count}}', String(resolvable.length))
     if (markingAll || !window.confirm(confirmation)) return
     setMarkingAll(true)
     setResolutionError('')
     try {
       let failed = 0
-      for (let offset = 0; offset < resolvable.length; offset += 4) {
-        const results = await Promise.allSettled(resolvable.slice(offset, offset + 4).map(contact => setConversationResolved(contact, true)))
+      for (let offset = 0; offset < closeable.length; offset += 4) {
+        const results = await Promise.allSettled(closeable.slice(offset, offset + 4).map(contact => setConversationResolved(contact, true, { cancelUnfinished: true })))
         failed += results.filter(result => result.status === 'rejected').length
       }
       if (failed) setResolutionError(t('Some conversations could not be resolved. Review their latest activity.'))
@@ -611,16 +703,12 @@ export function InboxSubPanel({
   }
 
   const filteredContacts = contacts.filter((c) => {
-    if (showArchived ? !c.resolved : unresolvedOnly && (c.resolved || c.only_system_notices)) return false
-    if (activeTab === 'all') {
-      if (c.type === 'customer' && c.has_messages === false) return false
-    }
-    if (activeTab === 'agents' && c.type !== 'agent') return false
-    if (activeTab === 'customers') {
-      if (c.type !== 'customer') return false
-      if (customerSubFilter === 'chats' && c.has_messages === false) return false
-      if (customerSubFilter === 'online' && !c.is_online) return false
-    }
+    // A room that only ever received system lifecycle notices is not work the
+    // owner has to handle. Resolved history still shows under Done.
+    if (c.only_system_notices && !c.resolved) return false
+    // Empty visitor sessions have no conversation to discuss yet.
+    if (c.type === 'customer' && c.has_messages === false && !c.resolved) return false
+    if (conversationWorkflowTab(c) !== activeTab) return false
     if (query.trim()) {
       const q = query.toLowerCase()
       const matchName = [c.name, c.agent_name]
@@ -630,9 +718,10 @@ export function InboxSubPanel({
       const preview = conversationPreview(c.last_message, c, t).toLowerCase()
       const matchMsg = (c.last_message || '').toLowerCase().includes(q) || preview.includes(q)
       const matchProduct = (c.product || '').toLowerCase().includes(q)
+      const matchProject = (c.project_name || '').toLowerCase().includes(q)
       const matchUrl = (c.current_url || '').toLowerCase().includes(q)
       const matchPage = (c.page_title || '').toLowerCase().includes(q)
-      return matchName || matchMsg || matchProduct || matchUrl || matchPage
+      return matchName || matchMsg || matchProduct || matchProject || matchUrl || matchPage
     }
     return true
   })
@@ -653,20 +742,32 @@ export function InboxSubPanel({
   return (
     <div className="flex flex-col h-full inbox-list text-foreground select-none">
       {/* ── Single Unified Header (matching shadcn Mail h-13) ── */}
-      <PageHeader>
+      <PageHeader className="relative">
         <div className="flex min-w-0 items-center gap-2"><PageHeaderBrand /><PageTitle>{t('Inbox')}</PageTitle></div>
         <div className="flex items-center gap-1">
-          {onNewMessage && (
-            <IconButton
-              type="button"
-              onClick={onNewMessage}
-              label={t('New message')}
-              title={t('New message')}
-
-            >
-              <Plus className="h-4 w-4" />
-            </IconButton>
-          )}
+          <InboxTerminalShortcut
+            sessions={activeTerminals}
+            contacts={contacts}
+            activeWorkTaskId={activeWorkTaskId}
+            onSelectSession={handleSelectTerminal}
+            onRefreshSessions={() => void refreshTerminals()}
+            t={t}
+          />
+          <IconButton
+            type="button"
+            active={searchOpen || hasActiveSearchOrFilter}
+            aria-expanded={searchOpen}
+            aria-pressed={searchOpen}
+            aria-controls="inbox-search-toolbar"
+            onClick={() => setSearchOpen((open) => !open)}
+            label={t('Search conversations')}
+            className={cn('relative', searchOpen && 'rounded-md bg-muted')}
+          >
+            <Search className="h-4 w-4" />
+            {hasActiveSearchOrFilter && (
+              <span aria-hidden="true" className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-primary" />
+            )}
+          </IconButton>
           {resolvable.length > 0 && (
             <IconButton
               type="button"
@@ -683,50 +784,96 @@ export function InboxSubPanel({
         </div>
       </PageHeader>
 
-      {/* ── Search & Filter Toolbar ── */}
-      <div className="px-4 pt-3 space-y-2 border-b border-border/40">
-        <ListSearch aria-label={t('Search conversations')} placeholder={t('Search conversations…')} value={query} onChange={event=>handleQueryChange(event.target.value)} />
-        <div className="flex min-w-0 items-center gap-1">
-        <ListTabs aria-label={t('Conversation filters')} className="min-w-0 flex-1 gap-2 border-b-0">
-          <ListTab selected={activeTab==='all'&&!showArchived&&!unresolvedOnly} onClick={()=>{setShowArchived(false);setUnresolvedOnly(false);handleTabClick('all')}}>{t('All')}</ListTab>
-          <ListTab selected={unresolvedOnly&&!showArchived} onClick={()=>{setShowArchived(false);setUnresolvedOnly(true)}}>{t('Unresolved')}</ListTab>
-          <ListTab selected={activeTab==='agents'&&!showArchived} onClick={()=>{setShowArchived(false);setUnresolvedOnly(false);handleTabClick('agents')}}>{t('Assistant')}</ListTab>
-          <ListTab selected={activeTab==='customers'&&!showArchived} onClick={()=>{setShowArchived(false);setUnresolvedOnly(false);handleTabClick('customers')}}>{t('Customers')}{onlineVisitorCount>0&&<StatusDot status="healthy" size="sm" title={onlineVisitorCount+' '+t('online')} />}</ListTab>
-        </ListTabs>
-          <IconButton className="ml-auto" label={t(showArchived?'Back to Inbox':'Resolved conversations')} active={showArchived} aria-pressed={showArchived} onClick={()=>setShowArchived(value=>!value)}><CheckCircle2 /></IconButton>
-        </div>
-
-        {/* Customer Sub-Filter (Chats vs Online Visitors) */}
-        {activeTab === 'customers' && !showArchived && (
-          <div className="flex items-center gap-1 pt-0.5">
-            <button
-              type="button"
-              onClick={() => setCustomerSubFilter('chats')}
-              className={cn(
-                'px-2 py-0.5 rounded text-xs font-medium transition-colors flex items-center gap-1',
-                customerSubFilter === 'chats'
-                  ? 'bg-secondary text-foreground font-semibold'
-                  : 'text-muted-foreground hover:text-foreground bg-transparent'
-              )}
-            >
-              <span>{t('Chats')}</span>
-              <span className="text-xs tabular-nums">({activeCustomerCount})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setCustomerSubFilter('online')}
-              className={cn(
-                'px-2 py-0.5 rounded text-xs font-medium transition-colors flex items-center gap-1',
-                customerSubFilter === 'online'
-                  ? 'bg-emerald-500/15 text-emerald-400 font-semibold'
-                  : 'text-muted-foreground hover:text-foreground bg-transparent'
-              )}
-            >
-              <span>{t('Online')}</span>
-              <span className="text-xs tabular-nums">({onlineVisitorCount})</span>
-            </button>
+      {/* ── Search & Filter Toolbar (collapsible) + Tabs ── */}
+      <div className="px-4 border-b border-border/40">
+        {searchOpen && (
+          <div id="inbox-search-toolbar" className="flex min-w-0 items-center gap-2 pt-3">
+            <ListSearch
+              ref={searchInputRef}
+              aria-label={t('Search conversations')}
+              placeholder={t('Search conversations…')}
+              value={query}
+              onChange={event => handleQueryChange(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  setSearchOpen(false)
+                }
+              }}
+              className="[&::-webkit-search-cancel-button]:hidden"
+              trailing={query ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleQueryChange('')
+                    searchInputRef.current?.focus()
+                  }}
+                  aria-label={t('Clear search')}
+                  title={t('Clear search')}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              ) : undefined}
+              containerClassName="flex-1"
+            />
+            {onProjectFilterChange && (projects?.filter(isSelectableProject).length ?? 0) > 0 && (
+              <details className="relative shrink-0">
+                <summary
+                  className={cn(
+                    'icon-action cursor-pointer list-none [&::-webkit-details-marker]:hidden relative',
+                    projectFilter && 'text-foreground',
+                  )}
+                  aria-label={t('Filter by project')}
+                  title={t('Filter by project')}
+                >
+                  <SlidersHorizontal className="h-4 w-4" />
+                  {projectFilter && (
+                    <span aria-hidden="true" className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-primary" />
+                  )}
+                </summary>
+                <div className="absolute right-0 top-full z-20 mt-1 max-h-80 min-w-56 overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg">
+                  <button
+                    type="button"
+                    className={cn(
+                      'flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer',
+                      !projectFilter && 'font-semibold',
+                    )}
+                    onClick={(event) => {
+                      ;(event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open')
+                      onProjectFilterChange('')
+                    }}
+                  >
+                    {t('All projects')}
+                  </button>
+                  {projects
+                    ?.filter(isSelectableProject)
+                    .map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={cn(
+                          'flex min-h-11 w-full items-center rounded-md px-3 text-left text-sm hover:bg-accent cursor-pointer',
+                          projectFilter === p.id && 'font-semibold',
+                        )}
+                        onClick={(event) => {
+                          ;(event.currentTarget.closest('details') as HTMLDetailsElement | null)?.removeAttribute('open')
+                          onProjectFilterChange(p.id)
+                        }}
+                      >
+                        <span className="truncate">{p.name}</span>
+                      </button>
+                    ))}
+                </div>
+              </details>
+            )}
           </div>
         )}
+        <ListTabs aria-label={t('Conversation filters')} className={cn('w-full gap-2 border-b-0', searchOpen && 'mt-2')}>
+          <ListTab selected={activeTab==='discussion'} count={tabCounts?.discussion} onClick={()=>handleTabClick('discussion')}>{t('Diskusi')}</ListTab>
+          <ListTab selected={activeTab==='working'} count={tabCounts?.working} onClick={()=>handleTabClick('working')}>{t('Dikerjakan')}</ListTab>
+          <ListTab selected={activeTab==='done'} onClick={()=>handleTabClick('done')}>{t('Selesai')}</ListTab>
+        </ListTabs>
       </div>
 
       {archive.error && <div role="alert" className="px-3 text-xs">{t(archive.error)} <button className="min-h-11 underline" onClick={() => void archive.refresh()}>{t('Try again')}</button></div>}
@@ -746,15 +893,15 @@ export function InboxSubPanel({
         ) : filteredContacts.length === 0 ? (
           <div className="p-6 text-center text-xs text-muted-foreground">
             {t(
-              !query.trim() && !showArchived && activeTab === 'customers' && customerSubFilter === 'online'
-                ? 'No active online visitors right now.'
-                : !query.trim() && !showArchived && activeTab === 'customers'
-                ? 'No customer conversations yet.'
-                : showArchived && !query.trim()
-                ? 'No resolved conversations.'
-                : unresolvedOnly && !query.trim() ? 'Inbox zero. Nothing needs attention.' : 'No matching conversations.'
+              query.trim()
+                ? 'No matching conversations.'
+                : activeTab === 'working'
+                ? 'Belum ada pekerjaan yang sedang berjalan.'
+                : activeTab === 'done'
+                ? 'Belum ada percakapan selesai.'
+                : 'Belum ada diskusi yang perlu ditangani.'
             )}
-            {!query.trim() && !showArchived && !unresolvedOnly && customerCount === 0 && activeTab !== 'agents' && (
+            {!query.trim() && customerCount === 0 && activeTab === 'discussion' && (
               <div className="mt-3 space-y-2">
                 <p>{t('Add live chat to your website to receive messages here.')}</p>
                 <Link className="action-secondary inline-flex" to={liveChatSettings}>
@@ -764,6 +911,7 @@ export function InboxSubPanel({
             )}
           </div>
         ) : (
+          <>
           <HairlineList className="divide-y divide-border/40">
             {filteredContacts.map((contact, index) => {
               const isSelected =
@@ -779,13 +927,24 @@ export function InboxSubPanel({
                   now={now}
                   agents={agents}
                   archive={archive}
-                  showArchived={showArchived}
                   onSelectContact={onSelectContact}
                   language={language}
                 />
               )
             })}
           </HairlineList>
+          {hasMore && onLoadMore && (
+            <div className="p-3 text-center">
+              <button
+                type="button"
+                onClick={onLoadMore}
+                className="action-secondary text-xs"
+              >
+                {t('Muat lebih banyak')}
+              </button>
+            </div>
+          )}
+          </>
         )}
       </div>
       {resolutionError && <p role="alert" className="px-4 py-2 text-xs text-destructive">{resolutionError}</p>}

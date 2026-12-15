@@ -19,11 +19,14 @@ var historicalDocumentationCheck = regexp.MustCompile(`^Markdown-only diff verif
 // This is a bounded evidence-recovery hint, never proof that the historical
 // verifier ran or that the deliverable is correct. No old failed run is replayed.
 func savedEvidenceRecoveryCandidate(d *task.TaskDetailResponse) bool {
-	if d == nil || (d.Status != task.TaskStatusBlocked && d.Status != task.TaskStatusReview) || d.LatestAttempt == nil || d.LatestAttempt.ID == "" || d.LatestAttempt.RunnerID == "" || len(task.AcceptanceGaps(&d.Task)) > 0 {
+	if d == nil || (d.Status != task.TaskStatusBlocked && d.Status != task.TaskStatusReview) || d.LatestAttempt == nil || d.LatestAttempt.ID == "" || d.LatestAttempt.RunnerID == "" || len(detailAcceptanceGaps(d)) > 0 {
 		return false
 	}
 	a := d.LatestAttempt
 	if operationalSourceCheckMismatch(d) || legacyAccountPublicationMismatch(d) || completedAccountOutcomeCandidate(d) {
+		return true
+	}
+	if managedAnswerHandoffFailure(d) {
 		return true
 	}
 	if a.Status != task.AttemptStatusFailed || a.ExitCode == nil || *a.ExitCode != 0 || a.CancelRequested || a.CanceledAt != nil || a.FinishedAt == nil || !strings.HasPrefix(a.ErrorMessage, "Kepatuhan auto_deploy:") || (!historicalDocumentationCheck.MatchString(d.TestSummary) && !incorrectPublicationAuditRecovery(d)) {
@@ -38,6 +41,33 @@ func savedEvidenceRecoveryCandidate(d *task.TaskDetailResponse) bool {
 	return latest != nil && (latest.NewStatus == task.TaskStatusReview || latest.NewStatus == task.TaskStatusDone)
 }
 
+// managedAnswerHandoffFailure recognizes the saved signature of a completion
+// the platform itself rejected: a managed-release code task whose agent
+// filed an authenticated answer-kind final report over a natively verified
+// unchanged repository with passing project checks, then had its successful
+// attempt converted to failed solely because the managed handoff demanded
+// an implementation report. Every fact is runner- or store-authenticated;
+// nothing here trusts agent prose. The bounded recovery is the existing
+// read-only saved-evidence re-verification, never a replayed completion.
+func managedAnswerHandoffFailure(d *task.TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil {
+		return false
+	}
+	a := d.LatestAttempt
+	if a.Status != task.AttemptStatusFailed || a.ExitCode == nil || *a.ExitCode != 0 || a.ErrorMessage != task.ManagedReleaseHandoffFailureMessage || a.RunnerID == "" || a.CancelRequested || a.CanceledAt != nil {
+		return false
+	}
+	if !task.AnswerFinalReport(d.Activities, d.ID, a.ID) {
+		return false
+	}
+	checks := task.AttemptVerificationEvidence(d)
+	if checks.Author != a.RunnerID || !task.PassingProjectCheckSummary(checks.Current) {
+		return false
+	}
+	changes := task.AttemptChangeEvidence(d)
+	return changes.RunnerChangeRecord != nil && strings.HasPrefix(changes.RunnerChangeRecord.Summary, "Native comparison found no code changes")
+}
+
 func savedEvidenceRecoveryRequestID(d *task.TaskDetailResponse) string {
 	kind := "documentation-evidence-recovery:v1:"
 	if !historicalDocumentationCheck.MatchString(d.TestSummary) {
@@ -50,7 +80,7 @@ func savedEvidenceRecoveryRequestID(d *task.TaskDetailResponse) string {
 // account outcome. Resolve only that native source; never borrow an unrelated
 // historical success or turn the verifier into a new implementation worker.
 func (s *Server) accountOutcomeSourceVerification(ctx context.Context, d *task.TaskDetailResponse) *task.VerificationIntent {
-	if d == nil || !task.SupportsAccountOutcomeInspection(&d.Task) || (d.Status != task.TaskStatusReview && d.Status != task.TaskStatusBlocked) || len(task.AcceptanceGaps(&d.Task)) > 0 || inboxReportEvidence(d).Provenance != "current_attempt_report" {
+	if d == nil || !task.SupportsAccountOutcomeInspection(&d.Task) || (d.Status != task.TaskStatusReview && d.Status != task.TaskStatusBlocked) || len(detailAcceptanceGaps(d)) > 0 || inboxReportEvidence(d).Provenance != "current_attempt_report" {
 		return nil
 	}
 	source, proof := s.verifiedSupplementalSource(ctx, d)
@@ -112,7 +142,7 @@ func (s *Server) recoverSavedEvidence(ctx context.Context, d *task.TaskDetailRes
 		gate = "existing_" + previous.State
 		return previous.State == "queued" || previous.State == "claimed" || previous.State == "started"
 	}
-	revision := "Scope: read-only repository. Do not push. Do not deploy.\nOne bounded recovery of saved task evidence, not another implementation cycle. The historical task-level verification text is unbound and is only a diagnostic hint; do not claim its checks ran in this attempt. Read the actual existing deliverables and inspect the existing workspace. Do not modify code, configuration, tests, documentation, git index, refs or commits. Do not reproduce prior deployment, migration, payment or other external effects. Independently verify each original acceptance criterion from actual files and reproducible read-only observations. Deliver the existing report as session artifacts under CUAN_TASK_ARTIFACTS_DIR, preserving its source provenance. Report current factual findings with the original criteria unchanged. If a required result or publication is missing, report that precise gap; do not repair it or waive it. The runner must verify unchanged repository state and independent review must assess the actual report. Historical attempt outcomes remain unchanged.\nRead the bound task get before investigating: it provides the original criteria, previous attempt reports, retained checkpoints and runner verification. These saved claims are context, not fresh proof. Inspect and reuse existing artifacts before repeating any checks."
+	revision := readOnlyLaunchScope + "One bounded recovery of saved task evidence, not another implementation cycle. The historical task-level verification text is unbound and is only a diagnostic hint; do not claim its checks ran in this attempt. Read the actual existing deliverables and inspect the existing workspace. Do not modify code, configuration, tests, documentation, git index, refs or commits. Do not reproduce prior deployment, migration, payment or other external effects. Independently verify each original acceptance criterion from actual files and reproducible read-only observations. Deliver the existing report as session artifacts under CUAN_TASK_ARTIFACTS_DIR, preserving its source provenance. Report current factual findings with the original criteria unchanged. If a required result or publication is missing, report that precise gap; do not repair it or waive it. The runner must verify unchanged repository state and independent review must assess the actual report. Historical attempt outcomes remain unchanged.\nRead the bound task get before investigating: it provides the original criteria, previous attempt reports, retained checkpoints and runner verification. These saved claims are context, not fresh proof. Inspect and reuse existing artifacts before repeating any checks."
 	if task.SupportsAccountOutcomeInspection(&d.Task) {
 		revision += "\nOperational account outcome inspection: the original requested outcome concerns the existing account, authentication or entitlement. Retained source changes do not by themselves establish an account repair or a publication requirement. The prior worker reported completion; independent verification is still required. A historical unrelated source-test failure does not prove an account defect. Independently inspect the existing account and entitlement through the project's authorized read-only commands/API. Never run access-grant, activate, revoke, update or another external mutation to obtain proof. Inspect retained repository changes too; unexpected source edits are out-of-scope findings, not accepted work. Verify every original criterion with fresh observations. Do not prepare or run unrelated source regression tests, invent code repairs, publish or waive missing outcome evidence. Retain any historical local source commit and diff as unrequested diagnostic work, not accepted implementation or approved release scope. Reconcile any recorded publication effects without repeating them; never infer that this branch was deployed or that no prior effects occurred."
 	}
@@ -125,7 +155,7 @@ func (s *Server) recoverSavedEvidence(ctx context.Context, d *task.TaskDetailRes
 	gate = "admitted"
 	now := time.Now().UTC()
 	noticeID := delegationMessageID(id + ":notice")
-	if s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{ID: noticeID, RoomID: d.SourceRoomID, AuthorType: "system", AuthorID: "cuan_system_lifecycle", AuthorName: "Cuan", Content: "Cuan memeriksa laporan yang sudah tersimpan sebelum menuntaskan review.\n\n[View work](/tasks/" + d.ID + ")", CreatedAt: now, UpdatedAt: now}) == nil {
+	if s.projectStudioRepo.CreateMessage(ctx, &db.ProjectMessage{ID: noticeID, RoomID: d.SourceRoomID, AuthorType: "system", AuthorID: "cuan_system_lifecycle", AuthorName: "Cuan", Content: "Cuan memeriksa laporan yang sudah tersimpan sebelum menuntaskan review.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")", CreatedAt: now, UpdatedAt: now}) == nil {
 		if receiptRepo, ok := s.projectStudioRepo.(db.ChatReceiptRepository); ok {
 			_ = receiptRepo.AcknowledgeMessages(ctx, d.SourceRoomID, []string{noticeID}, true)
 		}
@@ -161,11 +191,11 @@ func incorrectPublicationAuditRecovery(d *task.TaskDetailResponse) bool {
 // repair mandate. Recover only current native prerequisite failures, not tests,
 // source changes, cancellation or a worker's generic claim of completion.
 func operationalSourceCheckMismatch(d *task.TaskDetailResponse) bool {
-	return d != nil && d.Status == task.TaskStatusBlocked && (d.ExecutionCategory == task.ExecutionCategoryCode || d.ExecutionCategory == task.ExecutionCategoryReadOnly) && d.CommitSHA == "" && d.DiffSummary == "" && len(task.AcceptanceGaps(&d.Task)) == 0 && task.IsAccountOutcome(&d.Task) && nativePHPPrerequisiteFailure(d) != "" && task.AttemptChangeEvidence(d).RunnerChangeRecord == nil
+	return d != nil && d.Status == task.TaskStatusBlocked && (d.ExecutionCategory == task.ExecutionCategoryCode || d.ExecutionCategory == task.ExecutionCategoryReadOnly) && d.CommitSHA == "" && d.DiffSummary == "" && len(detailAcceptanceGaps(d)) == 0 && task.IsAccountOutcome(&d.Task) && nativePHPPrerequisiteFailure(d) != "" && task.AttemptChangeEvidence(d).RunnerChangeRecord == nil
 }
 
 func completedAccountOutcomeCandidate(d *task.TaskDetailResponse) bool {
-	if d == nil || d.LatestAttempt == nil || d.Status != task.TaskStatusReview || !task.IsAccountOutcome(&d.Task) || len(task.AcceptanceGaps(&d.Task)) > 0 || inboxReportEvidence(d).Provenance != "current_attempt_report" {
+	if d == nil || d.LatestAttempt == nil || d.Status != task.TaskStatusReview || !task.IsAccountOutcome(&d.Task) || len(detailAcceptanceGaps(d)) > 0 || inboxReportEvidence(d).Provenance != "current_attempt_report" {
 		return false
 	}
 	a := d.LatestAttempt
@@ -202,7 +232,7 @@ func (s *Server) accountOutcomeIndependentlyVerified(ctx context.Context, d *tas
 // then failed publication. Preserve that source without approving or releasing
 // it; original account criteria still need a separate read-only observation.
 func legacyAccountPublicationMismatch(d *task.TaskDetailResponse) bool {
-	if d == nil || d.LatestAttempt == nil || d.Status != task.TaskStatusBlocked || d.ExecutionCategory != task.ExecutionCategoryCode || !task.SupportsAccountOutcomeInspection(&d.Task) || len(task.AcceptanceGaps(&d.Task)) > 0 || inboxReportEvidence(d).Provenance != "current_attempt_report" {
+	if d == nil || d.LatestAttempt == nil || d.Status != task.TaskStatusBlocked || d.ExecutionCategory != task.ExecutionCategoryCode || !task.SupportsAccountOutcomeInspection(&d.Task) || len(detailAcceptanceGaps(d)) > 0 || inboxReportEvidence(d).Provenance != "current_attempt_report" {
 		return false
 	}
 	a := d.LatestAttempt

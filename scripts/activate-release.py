@@ -42,9 +42,12 @@ def release_schema_count(release):
 def expected_schema_count(old, target, override=None):
     """Applied schema count required to activate target.
 
-    A rollback runs older code against a database that already has the newer
-    migrations, so the expected count is the larger of the active and target
-    releases rather than the target's alone.
+    Migrations are forward-only, so the database may legitimately hold more than
+    the target embeds: a rollback runs older code against newer migrations, and a
+    migration can be applied by a release that is no longer retained. Requiring
+    exact equality made every activation of a release that ships fewer
+    migrations than the database holds fail its health gate and roll back
+    automatically, so production never advanced.
     """
     if override is not None:
         return override
@@ -58,35 +61,64 @@ def switch(link, target):
     os.replace(temporary, link)
 
 
+# Why the last healthy() call returned False. Activation failure used to be
+# printed only as "Worker or API activation failed", so a recurring
+# false-negative rollback (7 of 151 native releases) could not be diagnosed
+# afterwards: the service logs showed a clean restart and a healthy release
+# while the gate had rejected it. Naming the exact gate makes the next
+# occurrence evidence instead of a guess.
+LAST_HEALTH_FAILURE = ''
+
+
 def healthy(target_sha=None):
+    global LAST_HEALTH_FAILURE
+    LAST_HEALTH_FAILURE = ''
     try:
         for endpoint in ('healthz', 'readyz'):
             with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/' + endpoint, timeout=3) as response:
                 body = json.load(response)
                 if endpoint == 'healthz':
                     if body.get('status') not in (None, 'healthy'):
+                        LAST_HEALTH_FAILURE = f'healthz status={body.get("status")!r}'
                         return False
                     if target_sha and body.get('commit_sha') != target_sha:
+                        LAST_HEALTH_FAILURE = f'healthz commit_sha={body.get("commit_sha")!r} expected {target_sha}'
                         return False
-                elif endpoint == 'readyz' and (body.get('migrations_count') != SCHEMA_COUNT or body.get('status') != 'ready' or body.get('database') != 'connected'):
-                    return False
+                elif endpoint == 'readyz':
+                    # A database may legitimately hold more migrations than the
+                    # target ships (forward-only schema, or a migration applied by
+                    # a release that is no longer retained). Requiring equality
+                    # rolled every activation back; requiring at least what the
+                    # release needs is the real invariant.
+                    required = SCHEMA_COUNT if SCHEMA_COUNT is not None else 0
+                    if body.get('migrations_count', -1) < required or body.get('status') != 'ready' or body.get('database') != 'connected':
+                        LAST_HEALTH_FAILURE = (
+                            f'readyz status={body.get("status")!r} database={body.get("database")!r} '
+                            f'migrations={body.get("migrations_count")!r} required>={required}')
+                        return False
         with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/tasks', timeout=3) as response:
-            if response.read() != (BASE / 'current/web/dist/index.html').read_bytes():
+            served = response.read()
+            expected = (BASE / 'current/web/dist/index.html').read_bytes()
+            if served != expected:
+                LAST_HEALTH_FAILURE = f'/tasks payload differs from current index.html ({len(served)} vs {len(expected)} bytes)'
                 return False
         return True
-    except Exception:
+    except Exception as error:
+        LAST_HEALTH_FAILURE = f'{type(error).__name__}: {error}'
         return False
 
 
 def restart_and_check(target_sha=None):
     try:
         subprocess.run(['systemctl', 'restart', SERVICE], check=True)
-    except subprocess.CalledProcessError:
+    except subprocess.CalledProcessError as error:
+        print(f'==> Service restart failed: {error}', flush=True)
         return False
     for _ in range(60):
         if healthy(target_sha=target_sha):
             return True
         time.sleep(1)
+    print(f'==> Health verification failed after 60s: {LAST_HEALTH_FAILURE}', flush=True)
     return False
 
 
@@ -327,8 +359,8 @@ def assert_task_worktree_support(manifest, retained_environment=None):
 
 
 def assert_no_accidental_downgrade(old_dir, target_dir, base, allow_divergent=False):
-    if allow_divergent or not old_dir.exists():
-        return  # Explicit operator rollback, never an automatic fallback.
+    if not old_dir.exists():
+        return  # Nothing is live yet, so there is no direction to protect.
     if old_dir.name == 'legacy-before-s25' and not (old_dir / 'release.json').exists():
         return  # First native migration has no earlier versioned release.
     try:
@@ -352,14 +384,32 @@ def assert_no_accidental_downgrade(old_dir, target_dir, base, allow_divergent=Fa
         grafts = git_dir / 'info/grafts'
         if grafts.exists() and grafts.stat().st_size:
             raise RuntimeError('Release ancestry cannot use Git grafts')
-        for sha in (old_sha, target_sha):
+
+        def available(sha):
             result = subprocess.run(['git', '--git-dir', str(git_dir), 'cat-file', '-e', sha + '^{commit}'],
                                     env=environment, capture_output=True, timeout=10)
-            if result.returncode:
+            return result.returncode == 0
+
+        def is_ancestor(ancestor, descendant):
+            result = subprocess.run(['git', '--git-dir', str(git_dir), 'merge-base', '--is-ancestor', ancestor, descendant],
+                                    env=environment, capture_output=True, timeout=10)
+            return result.returncode == 0
+
+        have_old, have_target = available(old_sha), available(target_sha)
+        if allow_divergent:
+            # An explicit operator override still covers a release whose ancestry
+            # objects are gone, which is the documented rollback case. It does not
+            # cover a *provable* backward move: concurrent release lanes finish in
+            # their own order, so a slower, older deployment used to overwrite a
+            # newer one minutes after it went live and production silently
+            # reverted while both deployments reported success.
+            if have_old and have_target and is_ancestor(target_sha, old_sha):
+                raise RuntimeError('Regression guard: candidate is an older release than the active one; activation was not changed')
+            return
+        for sha, found in ((old_sha, have_old), (target_sha, have_target)):
+            if not found:
                 raise RuntimeError('Release ancestry objects are unavailable; reconcile source history before activation')
-        result = subprocess.run(['git', '--git-dir', str(git_dir), 'merge-base', '--is-ancestor', old_sha, target_sha],
-                                env=environment, capture_output=True, timeout=10)
-        if result.returncode:
+        if not is_ancestor(old_sha, target_sha):
             raise RuntimeError('Regression guard: candidate does not provably contain the active release; activation was not changed')
 
     pack = target_dir / 'source-commits.pack'
@@ -495,12 +545,19 @@ def has_active_detached_workers():
 
 
 def restart_worker_service():
-    """Auto-restart cuan-runner service when idle, preserving active in-flight worker attempts."""
+    """Restart the cuan-runner supervisor so it executes the new release.
+
+    Attempts run as detached workers (`systemd-run --scope` / `setsid`, see
+    internal/runner/detached.go), so a supervisor restart does not interrupt
+    them: the new supervisor adopts the live workers by PID and renews their
+    leases (docs/operations/deployment-integrity.md §7). Skipping the restart
+    while any worker was alive left the old release running forever — on
+    2026-12-03 the server had moved on while runner-01 stayed on stale code.
+    """
     try:
         cleanup_worker_drain()
         if has_active_detached_workers():
-            print('==> Notice: Active detached worker detected in cuan-workers; deferring cuan-runner restart to avoid interrupting in-flight tasks.')
-            return
+            print('==> Active detached worker detected; restarting supervisor anyway so it runs the new release (workers continue uninterrupted).')
         cmd = ['systemctl', 'restart', 'cuan-runner']
         if os.getuid() != 0:
             cmd = ['sudo', '-n'] + cmd
@@ -509,9 +566,9 @@ def restart_worker_service():
             print('==> Successfully restarted cuan-runner.service on new release.')
         else:
             err_msg = res.stderr.strip() if res.stderr else 'unit not found or inactive'
-            print(f'==> Notice: cuan-runner restart returned code {res.returncode}: {err_msg}')
+            print(f'WARNING: cuan-runner restart returned code {res.returncode}: {err_msg}')
     except Exception as e:
-        print(f'==> Notice: Could not restart cuan-runner: {e}')
+        print(f'WARNING: Could not restart cuan-runner: {e}')
 
 
 def supports_chat_worker(manifest):
@@ -580,17 +637,158 @@ def configure_api_release(chat_worker=False):
         'KillMode=process\n')
 
 
-def chat_worker_unit(base, service, user, group=''):
+AGENT_SLICE_PATH = Path('/etc/systemd/system/cuan-agents.slice')
+AGENT_SLICE_HEADER = '# Managed by Cuan release activation: agent build slice\n'
+
+
+def agent_slice_limits(ram_mb):
+    """Budget for agent/build worker cgroups.
+
+    The API server keeps its own cgroup budget; workers live here so a runaway
+    compiler cannot stall the web process. Throttling starts at 40% of RAM and
+    stops hard at 45%; swap is capped so over-budget builds fail fast instead of
+    pushing the whole host into swap thrashing. The ceiling is 45%, not 50%,
+    because host_memory_budget() has to leave a real reserve for the database and
+    the kernel: three cgroups whose MemoryMax sum above RAM can each stay under
+    their own ceiling while the host as a whole sits in permanent reclaim.
+    """
+    if ram_mb >= 1800:
+        high_mb = int(ram_mb * 0.40)
+        max_mb = int(ram_mb * 0.45)
+    else:
+        high_mb = 400
+        max_mb = 450
+    return {'MemoryHigh': f'{high_mb}M', 'MemoryMax': f'{max_mb}M', 'MemorySwapMax': '256M', 'TasksMax': '8192'}
+
+
+SERVICE_MEMORY_DROPIN = Path('/etc/systemd/system/cuan.service.d/zz-memory-budget.conf')
+SERVICE_MEMORY_HEADER = '# Managed by Cuan release activation: host memory budget\n'
+
+
+def host_memory_budget(ram_mb):
+    """Split host memory across every heavy cgroup in one place.
+
+    Production showed the failure this prevents: the API's limits were a
+    hand-written drop-in (4.5 GiB high, no MemoryLow), the agent slice took 40%,
+    and the chat worker slice had no limit at all. The API and agent ceilings
+    alone summed to 100% of RAM, so whenever a build and the Inbox worker were
+    busy the kernel reclaimed for everyone: PSI "full" stayed at 38-68%, builds
+    crawled until the verifier idle watchdog killed them, and the health room
+    filled with identical alerts. Every ceiling now comes from this function,
+    and the sum of MemoryMax plus the reserve stays below total RAM.
+    """
+    agents = agent_slice_limits(ram_mb)
+    agents_max = int(agents['MemoryMax'][:-1])
+    # Processes outside these cgroups: PostgreSQL, systemd, journald, the page
+    # cache the kernel refuses to give up. Measured on the 8 GB production host
+    # that is ~0.3 GiB of database plus kernel overhead.
+    reserve_mb = max(256, int(ram_mb * 0.10))
+    if ram_mb >= 1800:
+        chat_max = int(ram_mb * 0.15)
+    else:
+        chat_max = 320
+    chat_high = int(chat_max * 0.85)
+    service_max = ram_mb - agents_max - chat_max - reserve_mb
+    if service_max < 512:
+        service_max = 512
+    service_high = int(service_max * 0.85)
+    return {
+        'service': {
+            'MemoryHigh': f'{service_high}M',
+            'MemoryMax': f'{service_max}M',
+            # Best-effort reclaim protection, as documented: the API's working
+            # set must not be evicted just because an agent slice is larger.
+            'MemoryLow': '512M' if ram_mb >= 1800 else '256M',
+            'MemorySwapMax': '256M',
+        },
+        'chat': {
+            'MemoryHigh': f'{chat_high}M',
+            'MemoryMax': f'{chat_max}M',
+            'MemorySwapMax': '256M',
+        },
+        'reserve_mb': reserve_mb,
+    }
+
+
+def configure_service_memory_budget(path=SERVICE_MEMORY_DROPIN, ram_mb=None):
+    """Install the API's memory budget as a managed drop-in on every activation.
+
+    A separate zz- drop-in sorts after any older hand-written limits.conf, so
+    this replaces a stale budget without editing or deleting someone's file, and
+    it keeps MemoryLow that the old drop-in never set.
+    """
+    if ram_mb is None:
+        ram_mb = host_ram_mb()
+    budget = host_memory_budget(ram_mb)['service']
+    text = (SERVICE_MEMORY_HEADER +
+            '[Service]\n' +
+            ''.join(f'{key}={budget[key]}\n' for key in ('MemoryHigh', 'MemoryMax', 'MemoryLow', 'MemorySwapMax')))
+    path = Path(path)
+    if path.is_symlink():
+        raise RuntimeError('Refusing to write a memory budget drop-in through a symlink')
+    if path.exists() and not path.read_text().startswith(SERVICE_MEMORY_HEADER):
+        raise RuntimeError('An unrelated memory budget drop-in exists; no file was overwritten')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text)
+    return budget
+
+
+def host_ram_mb(path=Path('/proc/meminfo')):
+    try:
+        for line in path.read_text().splitlines():
+            if line.startswith('MemTotal:'):
+                return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return 4096
+
+
+def configure_agent_slice(path=AGENT_SLICE_PATH, ram_mb=None):
+    """Install the worker slice on every activation so existing hosts get it.
+
+    Without this unit systemd creates an implicit slice when the first
+    transient worker scope starts, and that slice has no memory limit.
+    """
+    if ram_mb is None:
+        ram_mb = host_ram_mb()
+    limits = agent_slice_limits(ram_mb)
+    text = (
+        AGENT_SLICE_HEADER +
+        '[Unit]\nDescription=Cuan agent and build worker cgroup\nBefore=slices.target\n\n'
+        '[Slice]\n'
+        f"MemoryHigh={limits['MemoryHigh']}\n"
+        f"MemoryMax={limits['MemoryMax']}\n"
+        f"MemorySwapMax={limits['MemorySwapMax']}\n"
+        f"TasksMax={limits['TasksMax']}\n"
+    )
+    path = Path(path)
+    if path.exists() and not path.read_text().startswith(AGENT_SLICE_HEADER):
+        raise RuntimeError('An unrelated agent slice unit exists; no unit was overwritten')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text)
+    return limits
+
+
+def chat_worker_unit(base, service, user, group='', ram_mb=None):
     if not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_-]*', user):
         raise RuntimeError('Chat worker requires an explicit service user')
     if group and not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_-]*', group):
         raise RuntimeError('Chat worker service group is invalid')
+    if ram_mb is None:
+        ram_mb = host_ram_mb()
+    # The Inbox worker runs agent CLI trees. It used to get its own implicit
+    # slice with no memory limit at all, so it could grow unbounded while the
+    # agent and API budgets were already committed.
+    chat = host_memory_budget(ram_mb)['chat']
     return ('# Managed by Cuan release activation: Inbox worker v1\n'
         '[Unit]\nDescription=Cuan chat worker %i\nAfter=network-online.target\nWants=network-online.target\n'
         'StartLimitIntervalSec=0\n\n[Service]\nType=simple\nUser='+user+'\n'+('Group='+group+'\n' if group else '')+
         f'WorkingDirectory={base}/releases/%i\nEnvironmentFile={base}/.env\nEnvironmentFile={base}/release.env\n'
         f'ExecStart={base}/releases/%i/bin/cuan-server --chat-worker\n'
         f'RuntimeDirectory={service}-chat-%i\nEnvironment=CUAN_CHAT_WORKER_READY_FILE=/run/{service}-chat-%i/ready.json\n'
+        f"MemoryHigh={chat['MemoryHigh']}\nMemoryMax={chat['MemoryMax']}\nMemorySwapMax={chat['MemorySwapMax']}\n"
         'UMask=0077\nRestart=on-failure\nRestartSec=2\nKillMode=mixed\nTimeoutStopSec=430\n\n'
         '[Install]\nWantedBy=multi-user.target\n')
 
@@ -784,6 +982,8 @@ def main():
         if args.no_restart and chat_worker != supports_chat_worker(old_manifest):
             raise RuntimeError('Changing Inbox process roles requires a supervised activation, not a static-only switch')
         configure_api_release(chat_worker)
+        configure_agent_slice()
+        configure_service_memory_budget()
         subprocess.run(['systemctl', 'daemon-reload'], check=True)
         retained_environment = database_environment()
         with drain_inbox_admission(args.no_restart, wait_active=not (chat_worker and supports_chat_worker(old_manifest))):
@@ -826,6 +1026,15 @@ def main():
                         start_chat_worker(old_manifest)
                     except Exception as err:
                         print(f'==> Warning: Failed to restart prior chat worker on rollback: {err}', flush=True)
+                # A worker started for this failed attempt may never have been
+                # recorded in chat_instance (start_chat_worker raises before
+                # returning when the unit is slow to become ready). Stop every
+                # chat instance except the restored release's, pinned to its SHA
+                # whether or not the readiness probe above returned. This keeps a
+                # rolled-back deploy from leaking a second delivery-scan process
+                # without ever stopping the live release's worker.
+                if not args.no_restart and old_sha:
+                    drain_old_chat_workers(keep=SERVICE+'-chat@'+old_sha+'.service')
                 restart_worker_service()
                 raise SystemExit('Release health failed; rollback ' + ('healthy' if recovered else 'requires intervention'))
             if not args.no_restart:

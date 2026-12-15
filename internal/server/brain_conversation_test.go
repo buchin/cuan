@@ -81,7 +81,7 @@ func TestInboxOpenCodeArgsUseRunSubcommandOnly(t *testing.T) {
 		t.Fatal("unterminated opencode argument branch")
 	}
 	branch := rest[:end]
-	if !strings.Contains(branch, `args = []string{"run", system}`) {
+	if !strings.Contains(branch, `args = []string{"run", "--standalone", system}`) {
 		t.Fatalf("opencode must run its message subcommand: %s", branch)
 	}
 	for _, line := range strings.Split(branch, "\n") {

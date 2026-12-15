@@ -26,6 +26,7 @@ import {
   ProjectDeploymentItem
 } from '../../api/projects'
 import { inboxApi } from '../../api/inbox'
+import { humanBranchLabel } from '../../lib/branch-label'
 import type { Project } from '../../api/types'
 
 interface ProjectDeploymentsViewProps {
@@ -382,7 +383,7 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
           </h2>
           {data && (
             <p className="text-xs text-muted-foreground mt-0.5 flex items-center gap-2">
-              <span>{t('Branch')}: <span className="font-mono font-medium text-foreground">{data.branch}</span></span>
+              <span>{t('Branch')}: <span className="font-medium text-foreground">{humanBranchLabel(data.branch, t)}</span></span>
               <span>•</span>
               <span>{data.total} {t('deployment(s)')}</span>
             </p>
@@ -484,7 +485,7 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
                     </p>
 
                     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
-                      <span className="font-mono text-[11px]">{dep.branch}</span>
+                      <span>{humanBranchLabel(dep.branch, t)}</span>
                       {dep.short_sha && (
                         <>
                           <span aria-hidden="true" className="text-muted-foreground/50">·</span>
@@ -600,9 +601,9 @@ export function ProjectDeploymentsView({ project }: ProjectDeploymentsViewProps)
             <div className="rounded-xl border border-border/40 bg-muted/30 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 rounded-md bg-background px-2 py-1 font-mono text-xs border border-border/40 font-medium">
+                  <span className="inline-flex items-center gap-1.5 rounded-md bg-background px-2 py-1 text-xs border border-border/40 font-medium">
                     <GitBranch className="h-3.5 w-3.5 text-muted-foreground" />
-                    {selectedDeployment.branch}
+                    {humanBranchLabel(selectedDeployment.branch, t)}
                   </span>
 
                   <button

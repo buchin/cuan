@@ -57,6 +57,7 @@ type Config struct {
 	GitAuthorEmail            string
 	WorkspacesDir             string
 	ProjectsDir               string
+	SkillsDir                 string
 	AppVersion                string
 	CommitSHA                 string
 	SourceRepository          string
@@ -121,6 +122,7 @@ func Load() *Config {
 	gitAuthorName := getEnv("GIT_AUTHOR_NAME", "")
 	gitAuthorEmail := getEnv("GIT_AUTHOR_EMAIL", "")
 	workspacesDir := getEnv("CUAN_WORKSPACES_DIR", "data/workspaces")
+	skillsDir := getEnv("CUAN_SKILLS_DIR", ".agents/skills")
 	projectsDir := getEnv("CUAN_PROJECTS_DIR", "")
 	if projectsDir == "" && workspacesDir != "" {
 		projectsDir = filepath.Join(filepath.Dir(workspacesDir), "projects")
@@ -237,6 +239,7 @@ func Load() *Config {
 		GitAuthorEmail:            gitAuthorEmail,
 		WorkspacesDir:             workspacesDir,
 		ProjectsDir:               projectsDir,
+		SkillsDir:                 skillsDir,
 		AppVersion:                appVersion,
 		CommitSHA:                 commitSHA,
 		SourceRepository:          sourceRepository,

@@ -3,16 +3,19 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/config"
+	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/task"
 )
 
@@ -67,6 +70,7 @@ func TestRunnerBrainFailoverPreservesTaskAndWork(t *testing.T) {
 		var meta map[string]any
 		_ = json.Unmarshal(raw, &meta)
 		meta["state"] = "unknown"
+	meta["allow_failover"] = true
 		raw, _ = json.Marshal(meta)
 		_ = os.WriteFile(metaPath, raw, 0600)
 	}
@@ -186,5 +190,109 @@ fi
 	saved, err := agent.GetProviderAccount("owner", p.ID)
 	if err != nil || saved.ModelID != "claude-sonnet-test" || !time.Now().Before(saved.ModelCooldowns["claude-sonnet-test"]) || time.Now().Before(saved.ModelCooldowns["gemini-test"]) {
 		t.Fatal("quota or primary preference crossed models", saved, err)
+	}
+}
+
+func TestRunnerCodexProfileSetupErrorCoolsDownAndFailsOver(t *testing.T) {
+	if setup, accountWide := classifyRouteLaunchSetupError(errors.New("open task Codex profile: Codex runtime profile is not private")); !setup || !accountWide {
+		t.Fatalf("expected Codex privacy failure to classify as account-wide setup error: setup=%v accountWide=%v", setup, accountWide)
+	}
+
+	t.Setenv("HOME", t.TempDir())
+	auth := `{"auth_mode":"chatgpt","tokens":{"access_token":"account-broken","refresh_token":"fixture-refresh"}}`
+	codexAcct, err := agent.SaveCodexSubscription("owner", []byte(auth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt the sealed Codex subscription cache so OpenCodexRunHome fails
+	// deterministically with "open task Codex profile: Could not open saved Codex sign-in".
+	codexHome, _ := agent.ProviderAccountHome("owner", codexAcct.ID)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(codexHome), "codex-subscription.enc"), []byte("corrupt-cipher"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	agyAcct, err := agent.CreateProviderAccount("owner", "Backup AGY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agyHome, _ := agent.ProviderAccountHome("owner", agyAcct.ID)
+	_ = os.MkdirAll(agent.AntigravityConfigDirPath(agyHome), 0700)
+	_ = os.WriteFile(agent.AntigravityCredentialsFilePath(agyHome), []byte("fixture-credentials-only"), 0600)
+	metaPath := filepath.Join(agent.ConfigHome(), ".local", "share", "cuan", "accounts", agyAcct.ID, "account.json")
+	raw, _ := os.ReadFile(metaPath)
+	var meta map[string]any
+	_ = json.Unmarshal(raw, &meta)
+	meta["state"] = "unknown"
+	meta["allow_failover"] = true
+	raw, _ = json.Marshal(meta)
+	_ = os.WriteFile(metaPath, raw, 0600)
+
+	bin := t.TempDir()
+	_ = os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\nexit 99\n"), 0700)
+	_ = os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\necho recovered > \"$WORKSPACE_DIR/progress\"\nexit 0\n"), 0700)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{}`)) }))
+	defer server.Close()
+	adapter, _ := agent.NewAGYAdapter(filepath.Join(bin, "agy"))
+	r := NewRunner(&config.Config{RunnerID: "test", RunnerServerURL: server.URL}, adapter, server.Client())
+	work := t.TempDir()
+	claim := ClaimTaskResponse{
+		OwnerID:           "owner",
+		AssignedAccountID: codexAcct.ID,
+		Task:              &task.Task{ID: "codex-profile-failover-task"},
+		Attempt:           &task.TaskAttempt{ID: "codex-profile-failover-attempt"},
+	}
+	var count int64
+	result, err := r.executeWithBrains(context.Background(), claim, claim.Task, claim.Attempt, "original approved scope", work, map[string]string{}, 5*time.Second, &count)
+	if err != nil || result == nil || result.Status != "SUCCESS" {
+		t.Fatalf("expected immediate failover to healthy agy brain, got result=%+v err=%v", result, err)
+	}
+	progress, _ := os.ReadFile(filepath.Join(work, "progress"))
+	if string(progress) != "recovered\n" {
+		t.Fatalf("backup brain did not run: %q", string(progress))
+	}
+	updatedCodex, err := agent.GetProviderAccount("owner", codexAcct.ID)
+	if err != nil || len(updatedCodex.ModelCooldowns) == 0 {
+		t.Fatalf("expected broken Codex route to record a cooldown, got %+v err=%v", updatedCodex, err)
+	}
+}
+
+func TestCodexTaskApprovedMCPToolsIncludesReadOnlyInspectAndGatesPush(t *testing.T) {
+	contains := func(list []string, target string) bool {
+		for _, item := range list {
+			if item == target {
+				return true
+			}
+		}
+		return false
+	}
+	ro := codexTaskApprovedMCPTools(executionpolicy.PublicationPolicy{ReadOnlyRepository: true})
+	for _, want := range []string{"get_current_task", "inspect_current_project_repository", "report_current_task", "inspect_deployment_status", "browser_fetch", "verify_project_ui"} {
+		if !contains(ro, want) {
+			t.Fatalf("read-only tool list missing %q", want)
+		}
+	}
+	if contains(ro, "push_current_task") || contains(ro, "create_current_project_repository") {
+		t.Fatal("read-only policy must not pre-approve push or repo creation tools")
+	}
+	rw := codexTaskApprovedMCPTools(executionpolicy.PublicationPolicy{})
+	if !contains(rw, "push_current_task") || !contains(rw, "create_current_project_repository") {
+		t.Fatal("writable policy should pre-approve push_current_task and create_current_project_repository")
+	}
+}
+
+func TestCodexTaskSandboxArgsUnlockGitForWritableTasksAndKeepReadOnlyProtected(t *testing.T) {
+	base := []string{"--no-alt-screen", "--sandbox", "workspace-write", "--ask-for-approval", "never"}
+	rw := strings.Join(codexTaskSandboxArgs(base, false), " ")
+	if !strings.Contains(rw, "--sandbox danger-full-access") {
+		t.Fatalf("writable developer task must not lock .git read-only under workspace-write, got %q", rw)
+	}
+	if strings.Contains(rw, "workspace-write") {
+		t.Fatalf("writable developer task still kept workspace-write: %q", rw)
+	}
+	ro := strings.Join(codexTaskSandboxArgs(base, true), " ")
+	if !strings.Contains(ro, "--sandbox workspace-write") || !strings.Contains(ro, "sandbox_workspace_write.network_access=true") {
+		t.Fatalf("read-only verification task must retain workspace-write + loopback network, got %q", ro)
 	}
 }

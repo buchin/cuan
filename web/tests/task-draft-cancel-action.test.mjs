@@ -109,21 +109,25 @@ test('4. Confirmation Modal: ActionDialog prevents accidental deletion', () => {
   )
 })
 
-test('5. TaskBoardView and App.tsx integration with onDelete and cuan:task-deleted event', () => {
+test('5. Global task board retired from App.tsx; delete handling via TaskSidePeek and cuan:task-deleted event', () => {
   const boardSource = fs.readFileSync(taskBoardViewPath, 'utf8')
   const appSource = fs.readFileSync(appPath, 'utf8')
   const cardSource = fs.readFileSync(taskItemCardPath, 'utf8')
 
-  // Verify TaskBoardView passes onDelete
+  // The component still wires its own delete callback if it is ever reused,
+  // but the global board is no longer mounted as a /tasks page destination.
   assert.ok(
     boardSource.includes('onDelete={onDeleteTask ? () => onDeleteTask(t.id) : undefined}'),
     'TaskBoardView must pass onDelete callback to TaskItemCard'
   )
 
-  // Verify App.tsx binds onDeleteTask to TaskBoardView
   assert.ok(
-    appSource.includes('onDeleteTask={handleDeleteTask}'),
-    'App.tsx must pass handleDeleteTask to TaskBoardView'
+    !appSource.includes('<TaskBoardView') && !appSource.includes('onDeleteTask={handleDeleteTask}'),
+    'App.tsx must not mount the retired global TaskBoardView or bind onDeleteTask to it'
+  )
+  assert.ok(
+    appSource.includes('onDelete={handleDeleteTask}'),
+    'App.tsx must pass handleDeleteTask to TaskSidePeek'
   )
 
   // Verify cuan:task-deleted custom event dispatch and listener

@@ -77,7 +77,10 @@ func missingSourceVerdictRepairContract(t *testing.T, s *Server, d *task.TaskDet
 	for i := 0; i < 3; i++ {
 		s.queueInboxTaskReview(ctx, d)
 	}
-	expected := delegationMessageID(key + ":source-assessment:" + inboxReviewEvidenceDigest(d))
+	// Since the policy-bundle settlement (2eb674b7), a legacy review missing
+	// any policy marker — including the source-review policy — is repaired
+	// once under the current bundle key, not a per-policy key.
+	expected := delegationMessageID(key + ":policy:" + inboxReviewPolicyBundleID() + ":" + inboxReviewEvidenceDigest(d))
 	count := 0
 	for _, q := range reviewRequests(t, s, d.SourceRoomID) {
 		if q.RequestID == expected {

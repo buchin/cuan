@@ -195,13 +195,17 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		return nil, nil, fmt.Errorf("lock runner claim: %w", err)
 	}
 
-	// 1. Calculate active executions per lane for this runner
+	// 1. Calculate active executions per lane for this runner. A running
+	// read-only observation (verification / live inspection) borrows the task's
+	// code category but never writes the repository, so it occupies a reader
+	// slot instead of the exclusive code slot.
 	var activeCode, activeOps, activeRead int
 	err = tx.QueryRowContext(ctx, `
 		SELECT 
-			COALESCE(SUM(CASE WHEN COALESCE(t.execution_category, 'code') = 'code' THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN `+task.HoldsCodeLaneSQL("t")+` THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN COALESCE(t.execution_category, 'code') = 'ops' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN COALESCE(t.execution_category, 'code') = 'readonly' THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN COALESCE(t.execution_category, 'code') = 'readonly'
+				OR (COALESCE(t.execution_category, 'code') = 'code' AND `+task.TaskObservationRunningSQL("t")+`) THEN 1 ELSE 0 END), 0)
 		FROM task_attempts a
 		JOIN tasks t ON a.task_id = t.id
 		WHERE a.runner_id = $1 AND a.status = 'running'
@@ -212,7 +216,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 
 	canClaimCode := activeCode == 0
 	canClaimOps := activeOps == 0
-	canClaimRead := activeRead < 4
+	canClaimRead := activeRead < task.MaxObservationSlots()
 
 	if len(availableLanes) > 0 && len(availableLanes[0]) > 0 {
 		requested := make(map[string]bool)
@@ -249,11 +253,17 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
  AND ($8 OR NOT EXISTS(SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan live-result inspection v1:%' AND l.revision LIKE '%"revalidation_kind":"evidence"%'))
  AND ($10 OR NOT EXISTS(SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan verification-only intent v1:%' AND l.revision LIKE '%"recovery_cause":"php_preparation"%'))
  AND ($9 OR NOT EXISTS(SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan native-release intent%'))
- AND ($11 = '' OR a.task_id = $11 OR NOT EXISTS (SELECT 1 FROM tasks pref_t WHERE pref_t.id = $11 AND pref_t.status NOT IN ('done', 'cancelled', 'canceled', 'failed', 'blocked') AND pref_t.updated_at > NOW() - INTERVAL '15 minutes'))
+ -- Lane affinity below holds this project's lane for the preferred task only
+ -- while that task has imminent runnable work. A preferred task whose next
+ -- launch is future-dated (quota or stall backoff) and which has no queued
+ -- attempt ready cannot use the lane, so holding it only idles the runner
+ -- beside ready queued work (production: a quota-failed task held the lane
+ -- for the full 15 minutes while another task waited claimable).
+ AND ($11 = '' OR a.task_id = $11 OR NOT EXISTS (SELECT 1 FROM tasks pref_t WHERE pref_t.id = $11 AND COALESCE(pref_t.project_id, '') = COALESCE(t.project_id, '') AND COALESCE(pref_t.execution_category, 'code') = COALESCE(t.execution_category, 'code') AND pref_t.status NOT IN ('done', 'cancelled', 'canceled', 'failed', 'blocked') AND pref_t.updated_at > NOW() - INTERVAL '15 minutes' AND NOT EXISTS (SELECT 1 FROM task_launches pref_l WHERE pref_l.task_id = pref_t.id AND pref_l.state = 'queued' AND pref_l.available_at > NOW()) AND NOT EXISTS (SELECT 1 FROM task_attempts pref_a WHERE pref_a.task_id = pref_t.id AND pref_a.status = 'queued')))
 		  AND (
-		      ($1 = true AND COALESCE(t.execution_category, 'code') = 'code')
+		      ($1 = true AND COALESCE(t.execution_category, 'code') = 'code' AND NOT ` + task.ReadOnlyAttemptSQL("a") + `)
 		      OR ($2 = true AND COALESCE(t.execution_category, 'code') = 'ops')
-		      OR ($3 = true AND COALESCE(t.execution_category, 'code') = 'readonly')
+		      OR ($3 = true AND (COALESCE(t.execution_category, 'code') = 'readonly' OR (COALESCE(t.execution_category, 'code') = 'code' AND ` + task.ReadOnlyAttemptSQL("a") + `)))
 		  )
 		  AND (
 		      COALESCE(t.project_id, '') = ''
@@ -263,7 +273,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		              SELECT 1 FROM task_attempts active_att
 		              JOIN tasks active_t ON active_att.task_id = active_t.id
 		              WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
-		                AND active_att.status = 'running'
+		                AND (active_att.status = 'running' AND (active_att.lease_expires_at IS NULL OR active_att.lease_expires_at > NOW()))
 		                AND COALESCE(active_t.execution_category, 'code') = 'code'
 		                AND active_t.title NOT LIKE 'Terminal · %'
 		                AND (
@@ -279,7 +289,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                      SELECT 1 FROM task_attempts active_att
 		                      JOIN tasks active_t ON active_att.task_id = active_t.id
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
-		                        AND active_att.status = 'running'
+		                        AND (active_att.status = 'running' AND (active_att.lease_expires_at IS NULL OR active_att.lease_expires_at > NOW()))
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                  )
 		                  AND NOT EXISTS (
@@ -289,22 +299,26 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                        AND active_t.status IN ('doing', 'working')
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                        AND (
-		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND live_a.status = 'running')
+		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND (live_a.status = 'running' AND (live_a.lease_expires_at IS NULL OR live_a.lease_expires_at > NOW())))
 		                            OR EXISTS (SELECT 1 FROM task_launches live_l WHERE live_l.task_id = active_t.id AND live_l.state IN ('claimed', 'started') AND (live_l.lease_until IS NULL OR live_l.lease_until > NOW()))
 		                        )
 		                  )
 		              )
 		          )
-		          -- Git deployment lock: if candidate is code, no other code task active in project
+		          -- Git deployment lock: a writable code execution waits for other
+		          -- writable code executions. A read-only observation writes nothing,
+		          -- so it never waits behind an implementation lock — it works from an
+		          -- isolated snapshot and cannot corrupt another task's working tree.
 		          AND (
 		              COALESCE(t.execution_category, 'code') != 'code'
+		              OR ` + task.ReadOnlyAttemptSQL("a") + `
 		              OR (
 		                  NOT EXISTS (
 		                      SELECT 1 FROM task_attempts active_att
 		                      JOIN tasks active_t ON active_att.task_id = active_t.id
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
-		                        AND active_att.status = 'running'
-		                        AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                        AND (active_att.status = 'running' AND (active_att.lease_expires_at IS NULL OR active_att.lease_expires_at > NOW()))
+		                        AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                  )
 		                  AND NOT EXISTS (
@@ -312,10 +326,10 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
 		                        AND active_t.id != t.id
 		                        AND active_t.status IN ('doing', 'working')
-		                        AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                        AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                        AND (
-		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND live_a.status = 'running')
+		                            EXISTS (SELECT 1 FROM task_attempts live_a WHERE live_a.task_id = active_t.id AND (live_a.status = 'running' AND (live_a.lease_expires_at IS NULL OR live_a.lease_expires_at > NOW())))
 		                            OR EXISTS (SELECT 1 FROM task_launches live_l WHERE live_l.task_id = active_t.id AND live_l.state IN ('claimed', 'started') AND (live_l.lease_until IS NULL OR live_l.lease_until > NOW()))
 		                        )
 		                  )
@@ -325,7 +339,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                      WHERE active_tl.project_id = t.project_id
 		                        AND active_tl.task_id != t.id
 		                        AND active_t.status NOT IN ('done', 'cancelled', 'failed', 'blocked', 'review')
-		                        AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                        AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                        AND (
 		                            (active_tl.state = 'started' AND NOT EXISTS (
@@ -337,15 +351,25 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                            OR (active_tl.state = 'claimed' AND active_tl.lease_until > NOW())
 		                        )
 		                  )
-		                  -- Full task affinity: an active code task bundle in progress retains exclusive lock on project's code lane until terminal status
+		                  -- Full task affinity: a code task that is actually executing keeps
+		                  -- the project's code lane until it reaches a terminal status. A
+		                  -- task merely parked in review/doing with no live execution must
+		                  -- NOT hold the lane: its updated_at is bumped by bookkeeping
+		                  -- activities (phase-handoff retries, review sweeps), which
+		                  -- perpetually re-armed the 15-minute window and starved every
+		                  -- queued task in the project (observed: one review task blocked
+		                  -- the whole queue for 30+ minutes at idle).
 		                  AND NOT EXISTS (
 		                      SELECT 1 FROM (
 		                          SELECT active_t.id FROM tasks active_t
 		                          WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
-		                            AND COALESCE(active_t.execution_category, 'code') = 'code'
+		                            AND ` + task.HoldsCodeLaneSQL("active_t") + `
 		                            AND active_t.title NOT LIKE 'Terminal · %'
 		                            AND active_t.status NOT IN ('backlog', 'todo', 'queued', 'done', 'cancelled', 'canceled', 'failed', 'blocked')
-		                            AND active_t.updated_at > NOW() - INTERVAL '15 minutes'
+		                            AND (
+		                                EXISTS (SELECT 1 FROM task_attempts affinity_att WHERE affinity_att.task_id = active_t.id AND (affinity_att.status = 'running' AND (affinity_att.lease_expires_at IS NULL OR affinity_att.lease_expires_at > NOW())))
+		                                OR EXISTS (SELECT 1 FROM task_launches affinity_l WHERE affinity_l.task_id = active_t.id AND affinity_l.state IN ('claimed', 'started') AND (affinity_l.lease_until IS NULL OR affinity_l.lease_until > NOW()))
+		                            )
 		                          ORDER BY 
 		                            CASE WHEN EXISTS (SELECT 1 FROM task_attempts WHERE task_id = active_t.id AND status = 'running') THEN 0 ELSE 1 END ASC,
 		                            active_t.updated_at DESC
@@ -363,7 +387,7 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		                      SELECT 1 FROM task_attempts active_att
 		                      JOIN tasks active_t ON active_att.task_id = active_t.id
 		                      WHERE (active_t.project_id = t.project_id OR EXISTS (SELECT 1 FROM task_projects tp WHERE tp.task_id = active_t.id AND tp.project_id = t.project_id))
-		                        AND active_att.status = 'running'
+		                        AND (active_att.status = 'running' AND (active_att.lease_expires_at IS NULL OR active_att.lease_expires_at > NOW()))
 		                        AND COALESCE(active_t.execution_category, 'code') = 'ops'
 		                        AND active_t.title NOT LIKE 'Terminal · %'
 		                  )
@@ -397,7 +421,9 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		  )
 		ORDER BY
 			CASE WHEN $11 != '' AND a.task_id = $11 THEN 0 ELSE 1 END ASC,
-			CASE WHEN COALESCE(a.attempt_number, 1) > 1 THEN 0 ELSE 1 END ASC,
+			(CASE WHEN COALESCE(a.attempt_number, 1) > 1
+				THEN a.created_at - INTERVAL '` + continuationPriorityIntervalSQL() + `'
+				ELSE a.created_at END) ASC,
 			a.created_at ASC
 		LIMIT 1
 		FOR UPDATE OF a SKIP LOCKED
@@ -700,14 +726,18 @@ func (s *DBStore) MarkInterruptedLeases(ctx context.Context) ([]*task.TaskAttemp
 			continue
 		}
 		expected := t.UpdatedAt
-		t.Status = task.TaskStatusBlocked
+		nextStatus := task.TaskStatusBlocked
+		if latestLaunch, lErr := tasks.LatestLaunch(ctx, a.TaskID); lErr == nil && latestLaunch != nil && latestLaunch.State == "queued" && latestLaunch.InstructionsHash == task.LaunchInstructionsHash(t.Instructions) {
+			nextStatus = task.TaskStatusQueued
+		}
+		t.Status = nextStatus
 		t.UpdatedAt = now
 		if err = tasks.CompleteExecution(ctx, a, t, nil, expected, a.RunnerID, false); err != nil {
 			continue
 		}
 
-		// Clean up any remaining task launches
-		_, _ = s.db.ExecContext(ctx, "UPDATE task_launches SET state = 'stopped', safe_error = 'Attempt interrupted (lease expired).', lease_token = '', lease_until = NULL, updated_at = $2 WHERE task_id = $1 AND state IN ('queued', 'claimed', 'started')", a.TaskID, now)
+		// Clean up only active launch leases; preserve newer queued launches (e.g. owner revisions).
+		_ = tasks.StopActiveLaunches(ctx, a.TaskID, "stopped")
 
 		// Set runner to offline
 		_, _ = s.db.ExecContext(ctx, "UPDATE runners SET status = 'offline', current_attempt_id = NULL, current_task_id = NULL, updated_at = $2 WHERE id = $1 AND current_attempt_id=$3", a.RunnerID, now, a.ID)
@@ -721,7 +751,7 @@ func (s *DBStore) MarkInterruptedLeases(ctx context.Context) ([]*task.TaskAttemp
 				$1, $2, $3, $4, $5, $6, $7, $8, $9
 			)
 		`, actID, a.TaskID, a.ID, task.ActivityTypeInterrupted, "system", task.AttemptStatusRunning, task.AttemptStatusInterrupted,
-			fmt.Sprintf("Attempt %s interrupted (lease expired). Task is blocked; saved work can be continued explicitly.", a.ID), now)
+			fmt.Sprintf("Attempt %s interrupted (lease expired). Task is in status '%s'.", a.ID, t.Status), now)
 	}
 
 	return expired, nil

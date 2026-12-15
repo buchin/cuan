@@ -227,6 +227,36 @@ func TestReleaseRetainsBoundedDiagnosticTail(t *testing.T) {
 	}
 }
 
+func TestReleaseRetainsFailingTestLinesBeforeLargePassingTail(t *testing.T) {
+	script := `printf 'ok 1 - setup\n'
+printf 'not ok 42 - terminal switcher chevron fails\n'
+printf '  error: expected aria-expanded=true\n'
+i=43
+while [ $i -le 400 ]; do
+  printf 'ok %d - passing subtest padding line that pushes earlier output past tail budget\n' "$i"
+  i=$((i+1))
+done
+printf '# fail 1\n'
+exit 1
+`
+	root, commit := fixture(t, script, goodManifest)
+	plan, err := Load(context.Background(), root, commit, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := Run(context.Background(), plan, []string{"PATH=" + os.Getenv("PATH")})
+	if result.ExitCode != 1 {
+		t.Fatalf("expected exit 1, got %d", result.ExitCode)
+	}
+	diag := result.Diagnostic(func(s string) string { return s })
+	if !strings.Contains(diag, "not ok 42 - terminal switcher chevron fails") || !strings.Contains(diag, "error: expected aria-expanded=true") {
+		t.Fatalf("expected failing test lines to survive large tail, got:\n%s", diag)
+	}
+	if !strings.Contains(diag, "# fail 1") {
+		t.Fatalf("expected tail summary to be retained as well, got:\n%s", diag)
+	}
+}
+
 func TestPreparedReleaseWorkspaceLoadsWithoutExecutingOrChangingDeveloper(t *testing.T) {
 	source, commit := fixture(t, "touch executed\n", goodManifest)
 	destination := filepath.Join(t.TempDir(), "release")

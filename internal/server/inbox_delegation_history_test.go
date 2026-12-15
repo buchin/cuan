@@ -71,6 +71,38 @@ func TestFormatConversationHistoryContext_LimitsMaxTurns(t *testing.T) {
 	}
 }
 
+// Review-ladder system inputs embed the full approved scope, and several
+// ladder steps for one attempt can land in the same room with identical text.
+// Each copy burned 600 runes of the 6000-rune history budget in production,
+// crowding out unique turns. Identical long system/coordinator lines carry no
+// new information, so only the newest copy is kept; short conversational
+// repeats ("Siap." twice) are real turns and must survive.
+func TestFormatConversationHistoryContextDedupesIdenticalLongSystemTurns(t *testing.T) {
+	now := time.Now()
+	repeated := "Review the result for the previous task. " + strings.Repeat("approved scope detail ", 40)
+	messages := []db.ProjectMessage{
+		{ID: "msg-issue", AuthorType: "user", Content: "kenapa daftar logo malah ke bawah", CreatedAt: now.Add(-30 * time.Minute)},
+		{ID: "msg-sys-1", AuthorType: "system", AuthorID: "cuan_work_review", Content: repeated, CreatedAt: now.Add(-20 * time.Minute)},
+		{ID: "msg-sys-2", AuthorType: "system", AuthorID: "cuan_work_review", Content: repeated, CreatedAt: now.Add(-15 * time.Minute)},
+		{ID: "msg-sys-3", AuthorType: "system", AuthorID: "cuan_work_review", Content: repeated, CreatedAt: now.Add(-10 * time.Minute)},
+		{ID: "msg-short-1", AuthorType: "agent", Content: "Siap.", CreatedAt: now.Add(-5 * time.Minute)},
+		{ID: "msg-short-2", AuthorType: "agent", Content: "Siap.", CreatedAt: now.Add(-4 * time.Minute)},
+		{ID: "msg-auth", AuthorType: "user", Content: "Approved: kembalikan logo ke hero", CreatedAt: now},
+	}
+
+	result := formatConversationHistoryContext(messages, "msg-auth", 10)
+
+	if got := strings.Count(result, "Review the result for the previous task."); got != 1 {
+		t.Fatalf("identical long system turn kept %d times, want 1:\n%s", got, result)
+	}
+	if got := strings.Count(result, "**Coordinator**: Siap."); got != 2 {
+		t.Fatalf("short repeated coordinator turns kept %d times, want 2:\n%s", got, result)
+	}
+	if !strings.Contains(result, "**User**: kenapa daftar logo malah ke bawah") {
+		t.Fatalf("unique user turn crowded out by deduped history: %s", result)
+	}
+}
+
 func TestFormatConversationHistoryContext_CapsLargeMessagesAndTotalBudget(t *testing.T) {
 	now := time.Now()
 	hugeMessage := strings.Repeat("AveryLongReportDataParagraphHere ", 600) // ~20,000 chars

@@ -84,3 +84,62 @@ func TestBrainSettingsPreserveConnectionAndCredentials(t *testing.T) {
 		t.Fatal("settings did not persist")
 	}
 }
+
+func TestTaskModelRoutingUsesSubscriptionThenFreeAndReadmitsAGY(t *testing.T) {
+	agy, _ := oldQuotaFixture(t)
+	free, err := EnsureBYOKProviderAccount("owner", ProviderOpenCode, "Gateway", "provider/model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	free.EncryptedAPIKey, err = EncryptCredential("fixture-gateway-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveProviderAccountCredential(free); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		_, selected, release, err := LeaseHealthyBrainForTask("owner", nil)
+		if release != nil {
+			defer release()
+		}
+		if want == "" {
+			if selected != nil || err != ErrBrainCapacity {
+				t.Fatalf("expected capacity error, got %v, %v", selected, err)
+			}
+		} else if err != nil || selected == nil || selected.ID != want {
+			t.Fatalf("wanted %s, got %v, %v", want, selected, err)
+		}
+	}
+	check("")
+	model := free.ModelID
+	if _, err := SetProviderAccountRouting("owner", free.ID, &model, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(free.ID)
+
+	past := time.Now().Add(-time.Minute)
+	agy.QuotaRetryAt = &past
+	if err := saveProviderAccount(agy); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		check(agy.ID)
+	}
+	if err := RecordProviderModelQuota("owner", agy.ID, agy.ModelID); err != nil {
+		t.Fatal(err)
+	}
+	check(free.ID)
+
+	if _, err := UpdateProviderAccountSettings("owner", free.ID, free.Label, "provider/other"); err != nil {
+		t.Fatal(err)
+	}
+	check("")
+	enabled := true
+	saved, err := SetProviderAccountRouting("owner", free.ID, nil, &enabled)
+	if err != nil || saved.FreeModelID != "" {
+		t.Fatalf("expected current model's billing permission, got %v, %v", saved, err)
+	}
+	check(free.ID)
+}

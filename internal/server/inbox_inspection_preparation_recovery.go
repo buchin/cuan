@@ -13,7 +13,7 @@ import (
 // grant. A later model opinion cannot turn this read-only admission into deploy
 // permission or acceptance. Cancellation and all current source checks apply.
 func (s *Server) recoverUnstartedLiveInspection(ctx context.Context, d *task.TaskDetailResponse, origin db.InboxRequest, sourceID string) bool {
-	if d.Launch == nil || d.Launch.State != "stopped" || (d.Launch.SafeError != task.InspectionPublicationPreparationError && d.Launch.SafeError != task.InspectionScopePreparationError) {
+	if d.Launch == nil || !task.IsInspectionPreparationStop(d.Launch.State, d.Launch.SafeError) {
 		return false
 	}
 	parent, err := s.taskSvc.LatestLaunch(ctx, d.ID)
@@ -49,13 +49,15 @@ func (s *Server) recoverUnstartedLiveInspection(ctx context.Context, d *task.Tas
 
 func (s *Server) liveInspectionReadScopeAllowed(ctx context.Context, d *task.TaskDetailResponse, sourceID string) bool {
 	checkScope := project.TaskScopeInstructions(d.Instructions)
-	if launches, ok := s.taskSvc.Store().(task.AttemptLaunchStore); ok {
-		launch, err := launches.LaunchForAttempt(ctx, sourceID)
-		if err != nil {
-			return false
-		}
-		if launch != nil {
-			checkScope += "\n" + launch.Revision
+	if s.taskSvc != nil {
+		if launches, ok := s.taskSvc.Store().(task.AttemptLaunchStore); ok {
+			launch, err := launches.LaunchForAttempt(ctx, sourceID)
+			if err != nil {
+				return false
+			}
+			if launch != nil {
+				checkScope += "\n" + launch.Revision
+			}
 		}
 	}
 	continuation, err := s.ownerContinuationLaunch(ctx, d)

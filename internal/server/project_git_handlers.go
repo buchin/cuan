@@ -18,6 +18,7 @@ import (
 
 	"github.com/buchin/cuan/internal/git"
 	"github.com/buchin/cuan/internal/project"
+	"github.com/buchin/cuan/internal/terminal"
 )
 
 // ProjectCommitItem represents a single Git commit entry in project activity log.
@@ -360,6 +361,9 @@ func (s *Server) handleGetProjectCommitDetail(w http.ResponseWriter, r *http.Req
 
 // POST /api/v1/projects/{id}/repo/push
 func (s *Server) handlePushProjectRepo(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOwnerRole(w, r) {
+		return
+	}
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if id == "" {
 		respondJSONError(w, http.StatusBadRequest, "project id is required")
@@ -371,15 +375,43 @@ func (s *Server) handlePushProjectRepo(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Branch       string `json:"branch"`
-		AllowDefault bool   `json:"allow_default"`
+		Branch         string `json:"branch"`
+		AllowDefault   bool   `json:"allow_default"`
+		TerminalCommit string `json:"terminal_commit"`
+		TerminalScope  string `json:"terminal_scope"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
-	branch, commit, err := s.projectSvc.PushProjectBranch(r.Context(), id, body.Branch, body.AllowDefault)
+	var branch, commit string
+	var err error
+	if body.TerminalScope != "" {
+		ownerTaskID := terminal.OwnerTaskFromSessionKey(body.TerminalScope)
+		if body.TerminalCommit == "" || ownerTaskID == "" || body.TerminalScope != terminal.ProjectSessionKey(id, ownerTaskID) {
+			respondJSONError(w, http.StatusBadRequest, "Invalid project terminal scope")
+			return
+		}
+	}
+	if body.TerminalCommit != "" {
+		s.publishProjectTerminalCommit(w, r, id, body.Branch, body.TerminalCommit, body.TerminalScope, body.AllowDefault)
+		return
+	}
+	branch, commit, err = s.projectSvc.PushProjectBranch(r.Context(), id, body.Branch, body.AllowDefault)
+	s.respondProjectPush(w, id, branch, commit, err)
+}
+
+func (s *Server) publishProjectTerminalCommit(w http.ResponseWriter, r *http.Request, id, branch, commit, scope string, allowDefault bool) {
+	if s.projectSvc == nil {
+		respondJSONError(w, http.StatusServiceUnavailable, "project service unavailable")
+		return
+	}
+	branch, commit, err := s.projectSvc.PushProjectTerminalBranch(r.Context(), id, branch, commit, scope, allowDefault)
+	s.respondProjectPush(w, id, branch, commit, err)
+}
+
+func (s *Server) respondProjectPush(w http.ResponseWriter, id, branch, commit string, err error) {
 	if err != nil {
 		switch {
 		case errors.Is(err, project.ErrProjectNotFound):

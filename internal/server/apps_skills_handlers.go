@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -33,6 +34,7 @@ func (s *Server) MCPRegistry() *mcp.Registry {
 // Route: GET /api/v1/apps
 // Alias: GET /api/apps
 func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
+	s.syncMCPRegistryState(r.Context())
 	reg := s.MCPRegistry()
 	apps := reg.ListApps()
 
@@ -86,26 +88,17 @@ func (s *Server) handleConnectApp(w http.ResponseWriter, r *http.Request) {
 // Route: POST /api/v1/apps/{id}/disconnect
 // Alias: POST /api/apps/{id}/disconnect
 func (s *Server) handleDisconnectApp(w http.ResponseWriter, r *http.Request) {
-	reg := s.MCPRegistry()
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if id == "" {
 		respondJSONError(w, http.StatusBadRequest, "app id is required")
 		return
 	}
 
-	app, err := reg.DisconnectApp(id)
+	s.syncMCPRegistryState(r.Context())
+	app, err := s.disconnectAndPersistRemoteMCP(r.Context(), id)
 	if err != nil {
 		respondJSONError(w, http.StatusNotFound, err.Error())
 		return
-	}
-
-	if app.IsCustom && s.remoteMCPRepo != nil {
-		if existing, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(r.Context(), id); getErr == nil && existing != nil {
-			existing.Enabled = false
-			if upErr := s.remoteMCPRepo.UpsertRemoteMCPConnector(r.Context(), existing); upErr != nil {
-				log.Printf("[Apps] Failed to persist disabled state for remote MCP %s: %v", id, upErr)
-			}
-		}
 	}
 
 	respondJSON(w, http.StatusOK, map[string]any{
@@ -114,38 +107,41 @@ func (s *Server) handleDisconnectApp(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleConnectRemoteApp registers and connects an external MCP server (e.g. tebar.app).
+// handleConnectRemoteApp registers and connects an external MCP server (e.g. tebar.app or stdio).
 // Route: POST /api/v1/apps/connect-remote
 // Alias: POST /api/apps/connect-remote
 func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) {
-	reg := s.MCPRegistry()
 	var req struct {
-		ID          string `json:"id"`
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		BaseURL     string `json:"base_url"`
-		Transport   string `json:"transport"`
-		APIKey      string `json:"api_key"`
+		ID          string            `json:"id"`
+		ExtensionID string            `json:"extension_id"`
+		Name        string            `json:"name"`
+		Description string            `json:"description"`
+		BaseURL     string            `json:"base_url"`
+		Transport   string            `json:"transport"`
+		Command     string            `json:"command"`
+		Args        []string          `json:"args"`
+		Env         map[string]string `json:"env"`
+		WorkingDir  string            `json:"working_dir"`
+		APIKey      string            `json:"api_key"`
+		ClearAPIKey bool              `json:"clear_api_key"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
-	if strings.TrimSpace(req.BaseURL) == "" {
+	transport := mcp.TransportType(strings.TrimSpace(req.Transport))
+	if transport == "" && strings.TrimSpace(req.Command) != "" {
+		transport = mcp.TransportStdio
+	}
+	if transport == mcp.TransportStdio {
+		if strings.TrimSpace(req.Command) == "" && strings.TrimSpace(req.BaseURL) == "" {
+			respondJSONError(w, http.StatusBadRequest, "command is required for stdio MCP server")
+			return
+		}
+	} else if strings.TrimSpace(req.BaseURL) == "" {
 		respondJSONError(w, http.StatusBadRequest, "base_url is required")
 		return
-	}
-
-	apiKey := strings.TrimSpace(req.APIKey)
-	if reqID := strings.TrimSpace(req.ID); reqID != "" && apiKey == "" && s.remoteMCPRepo != nil {
-		if existing, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(r.Context(), reqID); getErr == nil && existing != nil && existing.APIKeyEncrypted != "" {
-			if secret, secErr := s.remoteMCPSecret(); secErr == nil {
-				if decrypted, decErr := crypto.DecryptStringAES256GCM(existing.APIKeyEncrypted, secret); decErr == nil {
-					apiKey = decrypted
-				}
-			}
-		}
 	}
 
 	cfg := mcp.ServerConfig{
@@ -153,22 +149,41 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 		Name:        strings.TrimSpace(req.Name),
 		Description: strings.TrimSpace(req.Description),
 		BaseURL:     strings.TrimSpace(req.BaseURL),
-		Transport:   mcp.TransportType(strings.TrimSpace(req.Transport)),
-		APIKey:      apiKey,
+		Transport:   transport,
+		Command:     strings.TrimSpace(req.Command),
+		Args:        req.Args,
+		Env:         req.Env,
+		WorkingDir:  strings.TrimSpace(req.WorkingDir),
+		APIKey:      strings.TrimSpace(req.APIKey),
 		Enabled:     true,
 	}
 
-	s.syncKnownAgentsToRegistry(r.Context())
-	s.loadPersistedAgentSkillPermissions(r.Context())
-
-	app, tools, err := reg.RegisterRemoteMCP(r.Context(), cfg)
-	if err != nil {
-		respondJSONError(w, http.StatusBadRequest, err.Error())
-		return
+	// Extension-backed stdio launch: decrypt the persisted extension secret
+	// config and map it to the extension-declared subprocess env via
+	// BuildSecretEnv. This is the production host path by which stored
+	// extension secrets reach a stdio MCP process; values go to the child
+	// environment (and the existing encrypted connector store), never to
+	// argv, logs, files or the API response.
+	if extID := strings.TrimSpace(req.ExtensionID); extID != "" && transport == mcp.TransportStdio {
+		extEnv, envErr := s.ExtensionStdioEnv(r.Context(), extID)
+		if envErr != nil {
+			log.Printf("[MCP] extension secret env unavailable id=%s ext=%s: %v", req.ID, extID, envErr)
+			respondJSONError(w, http.StatusBadRequest, "Extension secret configuration is unavailable")
+			return
+		}
+		if len(extEnv) > 0 {
+			if cfg.Env == nil {
+				cfg.Env = map[string]string{}
+			}
+			for k, v := range extEnv {
+				cfg.Env[k] = v
+			}
+		}
 	}
-	if err := s.persistRemoteMCP(r.Context(), cfg, app); err != nil {
-		_ = reg.UnregisterRemoteMCP(r.Context(), app.ID)
-		respondJSONError(w, http.StatusInternalServerError, "failed to persist remote MCP connector: "+err.Error())
+
+	app, tools, statusCode, err := s.upsertAndPersistRemoteMCP(r.Context(), cfg, req.ClearAPIKey)
+	if err != nil {
+		respondJSONError(w, statusCode, err.Error())
 		return
 	}
 
@@ -183,19 +198,15 @@ func (s *Server) handleConnectRemoteApp(w http.ResponseWriter, r *http.Request) 
 // Route: DELETE /api/v1/apps/{id}/custom
 // Alias: DELETE /api/apps/{id}/custom
 func (s *Server) handleUnregisterRemoteApp(w http.ResponseWriter, r *http.Request) {
-	reg := s.MCPRegistry()
 	id := strings.TrimSpace(chi.URLParam(r, "id"))
 	if id == "" {
 		respondJSONError(w, http.StatusBadRequest, "app id is required")
 		return
 	}
 
-	if err := reg.UnregisterRemoteMCP(r.Context(), id); err != nil {
-		respondJSONError(w, http.StatusNotFound, err.Error())
-		return
-	}
-	if err := s.deletePersistedRemoteMCP(r.Context(), id); err != nil {
-		respondJSONError(w, http.StatusInternalServerError, "failed to delete persisted remote MCP connector: "+err.Error())
+	statusCode, err := s.removeAndDeleteRemoteMCP(r.Context(), id)
+	if err != nil {
+		respondJSONError(w, statusCode, err.Error())
 		return
 	}
 
@@ -212,17 +223,34 @@ func (s *Server) remoteMCPSecret() (string, error) {
 	return "", errors.New("server AuthSecret must be configured to encrypt/decrypt remote MCP credentials")
 }
 
+type remoteMCPSecretPayload struct {
+	APIKey string            `json:"api_key,omitempty"`
+	Env    map[string]string `json:"env,omitempty"`
+}
+
 func (s *Server) persistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, app *mcp.App) error {
 	if s.remoteMCPRepo == nil || app == nil {
 		return nil
 	}
 	var encKey string
-	if strings.TrimSpace(cfg.APIKey) != "" {
+	trimmedKey := strings.TrimSpace(cfg.APIKey)
+	if trimmedKey != "" || len(cfg.Env) > 0 {
 		secret, err := s.remoteMCPSecret()
 		if err != nil {
 			return err
 		}
-		encKey, err = crypto.EncryptStringAES256GCM(strings.TrimSpace(cfg.APIKey), secret)
+		rawSecret := trimmedKey
+		if len(cfg.Env) > 0 {
+			b, mErr := json.Marshal(remoteMCPSecretPayload{
+				APIKey: trimmedKey,
+				Env:    cfg.Env,
+			})
+			if mErr != nil {
+				return mErr
+			}
+			rawSecret = string(b)
+		}
+		encKey, err = crypto.EncryptStringAES256GCM(rawSecret, secret)
 		if err != nil {
 			return err
 		}
@@ -285,6 +313,87 @@ func (s *Server) deletePersistedRemoteMCP(ctx context.Context, appID string) err
 // RestoreRemoteMCPConnectors reloads saved Remote MCP connectors from the database into the registry.
 // Unreachable endpoints are recorded with status "error" without blocking startup.
 func (s *Server) RestoreRemoteMCPConnectors(ctx context.Context) {
+	s.syncMCPRegistryState(ctx)
+}
+
+func (s *Server) decryptRemoteMCPKey(id, encrypted string) string {
+	if encrypted == "" {
+		return ""
+	}
+	secret, secretErr := s.remoteMCPSecret()
+	if secretErr != nil {
+		log.Printf("[MCP] Cannot decrypt API key for remote MCP %s: %v", id, secretErr)
+		return ""
+	}
+	decrypted, decErr := crypto.DecryptStringAES256GCM(encrypted, secret)
+	if decErr != nil {
+		log.Printf("[MCP] Failed to decrypt API key for remote MCP %s: %v", id, decErr)
+		return ""
+	}
+	return decrypted
+}
+
+func (s *Server) decryptRemoteMCPConfigSecrets(id, encrypted string) (string, map[string]string) {
+	decrypted := s.decryptRemoteMCPKey(id, encrypted)
+	if strings.HasPrefix(strings.TrimSpace(decrypted), "{") {
+		var payload remoteMCPSecretPayload
+		if err := json.Unmarshal([]byte(decrypted), &payload); err == nil {
+			return payload.APIKey, payload.Env
+		}
+	}
+	return decrypted, nil
+}
+
+type syncedRemoteMCPRecord struct {
+	UpdatedAt       time.Time
+	Name            string
+	Description     string
+	BaseURL         string
+	Transport       string
+	APIKeyEncrypted string
+	Enabled         bool
+	LastStatus      string
+	LastAttemptAt   time.Time
+}
+
+func (s *Server) recordSyncedRemoteMCP(c *cuanDB.RemoteMCPConnector, status string) {
+	if s == nil || c == nil || strings.TrimSpace(c.ID) == "" {
+		return
+	}
+	s.mcpSyncMu.Lock()
+	defer s.mcpSyncMu.Unlock()
+	if s.syncedRemoteMCP == nil {
+		s.syncedRemoteMCP = make(map[string]syncedRemoteMCPRecord)
+	}
+	s.syncedRemoteMCP[c.ID] = syncedRemoteMCPRecord{
+		UpdatedAt:       c.UpdatedAt,
+		Name:            c.Name,
+		Description:     c.Description,
+		BaseURL:         c.BaseURL,
+		Transport:       c.Transport,
+		APIKeyEncrypted: c.APIKeyEncrypted,
+		Enabled:         c.Enabled,
+		LastStatus:      status,
+		LastAttemptAt:   time.Now(),
+	}
+}
+
+func (s *Server) forgetSyncedRemoteMCP(id string) {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	s.mcpSyncMu.Lock()
+	delete(s.syncedRemoteMCP, id)
+	s.mcpSyncMu.Unlock()
+}
+
+// syncMCPRegistryState keeps the in-memory MCP registry aligned with persisted
+// Remote MCP connectors and per-agent skill permissions across separate processes
+// (e.g., --external-chat-worker HTTP API and --chat-worker).
+func (s *Server) syncMCPRegistryState(ctx context.Context) {
+	if s == nil {
+		return
+	}
 	s.syncKnownAgentsToRegistry(ctx)
 	s.loadPersistedAgentSkillPermissions(ctx)
 	if s.remoteMCPRepo == nil {
@@ -292,33 +401,62 @@ func (s *Server) RestoreRemoteMCPConnectors(ctx context.Context) {
 	}
 	connectors, err := s.remoteMCPRepo.ListRemoteMCPConnectors(ctx)
 	if err != nil {
-		log.Printf("[Startup] ListRemoteMCPConnectors error: %v", err)
+		log.Printf("[MCP] ListRemoteMCPConnectors error: %v", err)
 		return
 	}
-	if len(connectors) == 0 {
-		return
+
+	s.mcpSyncMu.Lock()
+	defer s.mcpSyncMu.Unlock()
+	if s.syncedRemoteMCP == nil {
+		s.syncedRemoteMCP = make(map[string]syncedRemoteMCPRecord)
 	}
 
 	reg := s.MCPRegistry()
-	secret, secretErr := s.remoteMCPSecret()
+	seen := make(map[string]bool, len(connectors))
+	var toRestore []*cuanDB.RemoteMCPConnector
+
+	for _, c := range connectors {
+		if c == nil || strings.TrimSpace(c.ID) == "" {
+			continue
+		}
+		seen[c.ID] = true
+		prev, hasPrev := s.syncedRemoteMCP[c.ID]
+		_, inRegErr := reg.GetApp(c.ID)
+		unchanged := hasPrev && inRegErr == nil &&
+			prev.UpdatedAt.Equal(c.UpdatedAt) &&
+			prev.Enabled == c.Enabled &&
+			prev.BaseURL == c.BaseURL &&
+			prev.Transport == c.Transport &&
+			prev.Name == c.Name &&
+			prev.Description == c.Description &&
+			prev.APIKeyEncrypted == c.APIKeyEncrypted
+		if unchanged {
+			if prev.LastStatus != "error" || time.Since(prev.LastAttemptAt) < 30*time.Second {
+				continue
+			}
+		}
+		toRestore = append(toRestore, c)
+	}
+
+	for id := range s.syncedRemoteMCP {
+		if !seen[id] {
+			_ = reg.UnregisterRemoteMCP(ctx, id)
+			delete(s.syncedRemoteMCP, id)
+		}
+	}
+
+	if len(toRestore) == 0 {
+		return
+	}
 
 	var wg sync.WaitGroup
-	for _, c := range connectors {
+	var mu sync.Mutex
+	for _, c := range toRestore {
 		c := c
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var apiKey string
-			if c.APIKeyEncrypted != "" {
-				if secretErr != nil {
-					log.Printf("[Startup] Cannot decrypt API key for remote MCP %s: %v", c.ID, secretErr)
-				} else if decrypted, decErr := crypto.DecryptStringAES256GCM(c.APIKeyEncrypted, secret); decErr != nil {
-					log.Printf("[Startup] Failed to decrypt API key for remote MCP %s: %v", c.ID, decErr)
-				} else {
-					apiKey = decrypted
-				}
-			}
-
+			apiKey, envMap := s.decryptRemoteMCPConfigSecrets(c.ID, c.APIKeyEncrypted)
 			connCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 
@@ -328,22 +466,190 @@ func (s *Server) RestoreRemoteMCPConnectors(ctx context.Context) {
 				Description: c.Description,
 				BaseURL:     c.BaseURL,
 				Transport:   mcp.TransportType(c.Transport),
+				Env:         envMap,
 				APIKey:      apiKey,
 				Enabled:     c.Enabled,
 				Timeout:     5 * time.Second,
 			}
-			if _, _, restoreErr := reg.RestoreRemoteMCP(connCtx, cfg); restoreErr != nil {
-				log.Printf("[Startup] Remote MCP %s (%s) unavailable at boot: %v", c.ID, c.BaseURL, restoreErr)
+			app, _, restoreErr := reg.RestoreRemoteMCP(connCtx, cfg)
+			status := "connected"
+			if restoreErr != nil {
+				log.Printf("[MCP] Remote MCP %s (%s) unavailable during sync: %v", c.ID, c.BaseURL, restoreErr)
+				status = "error"
+			} else if app != nil {
+				status = app.Status
 			}
+			mu.Lock()
+			s.syncedRemoteMCP[c.ID] = syncedRemoteMCPRecord{
+				UpdatedAt:       c.UpdatedAt,
+				Name:            c.Name,
+				Description:     c.Description,
+				BaseURL:         c.BaseURL,
+				Transport:       c.Transport,
+				APIKeyEncrypted: c.APIKeyEncrypted,
+				Enabled:         c.Enabled,
+				LastStatus:      status,
+				LastAttemptAt:   time.Now(),
+			}
+			mu.Unlock()
 		}()
 	}
 	wg.Wait()
+}
+
+func (s *Server) findRemoteMCPConnector(ctx context.Context, idOrName string) (*cuanDB.RemoteMCPConnector, *mcp.App, error) {
+	needle := strings.TrimSpace(idOrName)
+	if needle == "" {
+		return nil, nil, errors.New("connector id or name is required")
+	}
+	s.syncMCPRegistryState(ctx)
+	reg := s.MCPRegistry()
+
+	if app, err := reg.GetApp(needle); err == nil && app != nil && app.IsCustom {
+		var dbConn *cuanDB.RemoteMCPConnector
+		if s.remoteMCPRepo != nil {
+			dbConn, _ = s.remoteMCPRepo.GetRemoteMCPConnector(ctx, app.ID)
+		}
+		return dbConn, app, nil
+	}
+	if s.remoteMCPRepo != nil {
+		if dbConn, err := s.remoteMCPRepo.GetRemoteMCPConnector(ctx, needle); err == nil && dbConn != nil {
+			app, _ := reg.GetApp(dbConn.ID)
+			return dbConn, app, nil
+		}
+	}
+
+	var matchedApps []*mcp.App
+	for _, app := range reg.ListApps() {
+		if app == nil || !app.IsCustom {
+			continue
+		}
+		if strings.EqualFold(app.Name, needle) || strings.EqualFold(strings.TrimRight(app.BaseURL, "/"), strings.TrimRight(needle, "/")) {
+			matchedApps = append(matchedApps, app)
+		}
+	}
+	if len(matchedApps) == 1 {
+		app := matchedApps[0]
+		var dbConn *cuanDB.RemoteMCPConnector
+		if s.remoteMCPRepo != nil {
+			dbConn, _ = s.remoteMCPRepo.GetRemoteMCPConnector(ctx, app.ID)
+		}
+		return dbConn, app, nil
+	}
+	if len(matchedApps) > 1 {
+		return nil, nil, fmt.Errorf("multiple MCP connectors match %q; specify the exact connector id", needle)
+	}
+	return nil, nil, fmt.Errorf("remote MCP connector %q not found", needle)
+}
+
+func (s *Server) upsertAndPersistRemoteMCP(ctx context.Context, cfg mcp.ServerConfig, clearAPIKey bool) (*mcp.App, []mcp.ToolDefinition, int, error) {
+	s.syncMCPRegistryState(ctx)
+	reg := s.MCPRegistry()
+
+	if cfg.ID != "" {
+		var existingDesc string
+		var existingEncKey string
+		if s.remoteMCPRepo != nil {
+			if existing, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(ctx, cfg.ID); getErr == nil && existing != nil {
+				existingDesc = existing.Description
+				existingEncKey = existing.APIKeyEncrypted
+				if cfg.Name == "" {
+					cfg.Name = existing.Name
+				}
+				if cfg.BaseURL == "" {
+					cfg.BaseURL = existing.BaseURL
+				}
+				if cfg.Transport == "" {
+					cfg.Transport = mcp.TransportType(existing.Transport)
+				}
+			}
+		}
+		if existingApp, err := reg.GetApp(cfg.ID); err == nil && existingApp != nil && existingApp.IsCustom {
+			if cfg.Name == "" {
+				cfg.Name = existingApp.Name
+			}
+			if cfg.BaseURL == "" {
+				cfg.BaseURL = existingApp.BaseURL
+			}
+			if cfg.Transport == "" {
+				cfg.Transport = mcp.TransportType(existingApp.Transport)
+			}
+			if existingDesc == "" {
+				existingDesc = existingApp.Description
+			}
+		}
+		if cfg.Description == "" && existingDesc != "" {
+			cfg.Description = existingDesc
+		}
+		if !clearAPIKey && cfg.APIKey == "" && existingEncKey != "" {
+			decKey, decEnv := s.decryptRemoteMCPConfigSecrets(cfg.ID, existingEncKey)
+			cfg.APIKey = decKey
+			if len(cfg.Env) == 0 && len(decEnv) > 0 {
+				cfg.Env = decEnv
+			}
+		}
+	}
+
+	app, tools, err := reg.RegisterRemoteMCP(ctx, cfg)
+	if err != nil {
+		return nil, nil, http.StatusBadRequest, err
+	}
+	if err := s.persistRemoteMCP(ctx, cfg, app); err != nil {
+		_ = reg.UnregisterRemoteMCP(ctx, app.ID)
+		return nil, nil, http.StatusInternalServerError, fmt.Errorf("failed to persist remote MCP connector: %w", err)
+	}
+	if s.remoteMCPRepo != nil {
+		if saved, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(ctx, app.ID); getErr == nil && saved != nil {
+			s.recordSyncedRemoteMCP(saved, app.Status)
+		}
+	}
+	return app, tools, http.StatusOK, nil
+}
+
+func (s *Server) disconnectAndPersistRemoteMCP(ctx context.Context, id string) (*mcp.App, error) {
+	reg := s.MCPRegistry()
+	app, err := reg.DisconnectApp(id)
+	if err != nil {
+		return nil, err
+	}
+	if app.IsCustom && s.remoteMCPRepo != nil {
+		if existing, getErr := s.remoteMCPRepo.GetRemoteMCPConnector(ctx, id); getErr == nil && existing != nil {
+			existing.Enabled = false
+			if upErr := s.remoteMCPRepo.UpsertRemoteMCPConnector(ctx, existing); upErr != nil {
+				log.Printf("[Apps] Failed to persist disabled state for remote MCP %s: %v", id, upErr)
+			} else {
+				s.recordSyncedRemoteMCP(existing, app.Status)
+			}
+		}
+	}
+	return app, nil
+}
+
+func (s *Server) removeAndDeleteRemoteMCP(ctx context.Context, id string) (int, error) {
+	s.syncMCPRegistryState(ctx)
+	reg := s.MCPRegistry()
+	regErr := reg.UnregisterRemoteMCP(ctx, id)
+	var existsInDB bool
+	if s.remoteMCPRepo != nil {
+		if dbConn, err := s.remoteMCPRepo.GetRemoteMCPConnector(ctx, id); err == nil && dbConn != nil {
+			existsInDB = true
+		}
+	}
+	if regErr != nil && !existsInDB {
+		return http.StatusNotFound, regErr
+	}
+	if err := s.deletePersistedRemoteMCP(ctx, id); err != nil {
+		return http.StatusInternalServerError, fmt.Errorf("failed to delete persisted remote MCP connector: %w", err)
+	}
+	s.forgetSyncedRemoteMCP(id)
+	return http.StatusOK, nil
 }
 
 // handleListRemoteMCPTools returns active tools exposed by connected custom Remote MCP servers.
 // Route: GET /api/v1/mcp/remote-tools
 // Alias: GET /api/mcp/remote-tools
 func (s *Server) handleListRemoteMCPTools(w http.ResponseWriter, r *http.Request) {
+	s.syncMCPRegistryState(r.Context())
 	agentID := strings.TrimSpace(r.URL.Query().Get("agent_id"))
 	if agentID == "" {
 		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
@@ -386,33 +692,20 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 		agentID = strings.TrimSpace(r.Header.Get("X-Cuan-Agent-ID"))
 	}
 
+	s.syncMCPRegistryState(r.Context())
 	reg := s.MCPRegistry()
-	var resp *mcp.ToolCallResponse
-	var err error
-	if agentID != "" {
-		resp, err = reg.ExecuteRemoteMCPToolForAgent(r.Context(), agentID, toolName, req.Arguments)
-		if err != nil {
-			if errors.Is(err, mcp.ErrPermissionDenied) {
-				respondJSONError(w, http.StatusForbidden, err.Error())
-				return
-			}
-			if strings.Contains(err.Error(), "not found") {
-				respondJSONError(w, http.StatusNotFound, err.Error())
-				return
-			}
-			respondJSONError(w, http.StatusBadGateway, err.Error())
+	resp, err := reg.ExecuteRemoteMCPToolForAgent(r.Context(), agentID, toolName, req.Arguments)
+	if err != nil {
+		if errors.Is(err, mcp.ErrPermissionDenied) {
+			respondJSONError(w, http.StatusForbidden, err.Error())
 			return
 		}
-	} else {
-		if !reg.IsRemoteMCPTool(toolName) {
-			respondJSONError(w, http.StatusNotFound, "remote MCP tool not found or connector disconnected: "+toolName)
+		if strings.Contains(err.Error(), "not found") {
+			respondJSONError(w, http.StatusNotFound, err.Error())
 			return
 		}
-		resp, err = reg.ExecuteTool(r.Context(), toolName, req.Arguments)
-		if err != nil {
-			respondJSONError(w, http.StatusBadGateway, err.Error())
-			return
-		}
+		respondJSONError(w, http.StatusBadGateway, err.Error())
+		return
 	}
 	respondJSON(w, http.StatusOK, resp)
 }
@@ -425,8 +718,7 @@ func (s *Server) handleExecuteRemoteMCPTool(w http.ResponseWriter, r *http.Reque
 // Route: GET /api/v1/skills
 // Alias: GET /api/skills
 func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
-	s.syncKnownAgentsToRegistry(r.Context())
-	s.loadPersistedAgentSkillPermissions(r.Context())
+	s.syncMCPRegistryState(r.Context())
 	reg := s.MCPRegistry()
 	skills := reg.ListSkills()
 
@@ -452,8 +744,7 @@ func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
 // Route: GET /api/v1/agents/{id}/skills
 // Alias: GET /api/agents/{id}/skills
 func (s *Server) handleGetAgentSkills(w http.ResponseWriter, r *http.Request) {
-	s.syncKnownAgentsToRegistry(r.Context())
-	s.loadPersistedAgentSkillPermissions(r.Context())
+	s.syncMCPRegistryState(r.Context())
 	reg := s.MCPRegistry()
 	agentID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if agentID == "" {
@@ -479,6 +770,7 @@ func (s *Server) handleGetAgentSkills(w http.ResponseWriter, r *http.Request) {
 // Route: PUT /api/v1/agents/{id}/skills
 // Alias: PUT /api/agents/{id}/skills
 func (s *Server) handleUpdateAgentSkills(w http.ResponseWriter, r *http.Request) {
+	s.syncMCPRegistryState(r.Context())
 	reg := s.MCPRegistry()
 	agentID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if agentID == "" {
@@ -528,19 +820,35 @@ func (s *Server) handleUpdateAgentSkills(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-// handleInstallSkill installs a modular skill from URL or raw markdown content.
+type installMCPConnectorRequest struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	BaseURL     string            `json:"base_url"`
+	Transport   string            `json:"transport"`
+	Command     string            `json:"command"`
+	Args        []string          `json:"args"`
+	Env         map[string]string `json:"env"`
+	WorkingDir  string            `json:"working_dir"`
+	APIKey      string            `json:"api_key"`
+}
+
+// handleInstallSkill installs a modular skill from URL or raw markdown content,
+// and optionally attaches an MCP connector as an Integration Pack bundle.
 // Route: POST /api/v1/skills/install
 // Alias: POST /api/skills/install
 func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 	reg := s.MCPRegistry()
 	var req struct {
-		URL         string   `json:"url"`
-		ID          string   `json:"id"`
-		Name        string   `json:"name"`
-		Description string   `json:"description"`
-		Category    string   `json:"category"`
-		Content     string   `json:"content"`
-		BoundAgents []string `json:"bound_agents"`
+		URL          string                      `json:"url"`
+		ID           string                      `json:"id"`
+		Name         string                      `json:"name"`
+		Description  string                      `json:"description"`
+		Category     string                      `json:"category"`
+		Content      string                      `json:"content"`
+		BoundAgents  []string                    `json:"bound_agents"`
+		MCPConnector *installMCPConnectorRequest `json:"mcp_connector"`
+		Connector    *installMCPConnectorRequest `json:"connector"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respondJSONError(w, http.StatusBadRequest, "invalid request body")
@@ -564,10 +872,62 @@ func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	respondJSON(w, http.StatusCreated, map[string]any{
+	connReq := req.MCPConnector
+	if connReq == nil {
+		connReq = req.Connector
+	}
+
+	resp := map[string]any{
 		"status": "success",
 		"skill":  skill,
-	})
+	}
+
+	if connReq != nil {
+		connName := strings.TrimSpace(connReq.Name)
+		if connName == "" {
+			connName = skill.Name
+		}
+		connDesc := strings.TrimSpace(connReq.Description)
+		if connDesc == "" {
+			connDesc = skill.Description
+		}
+		transport := mcp.TransportType(strings.TrimSpace(connReq.Transport))
+		if transport == "" && strings.TrimSpace(connReq.Command) != "" {
+			transport = mcp.TransportStdio
+		}
+		cfg := mcp.ServerConfig{
+			ID:          strings.TrimSpace(connReq.ID),
+			Name:        connName,
+			Description: connDesc,
+			BaseURL:     strings.TrimSpace(connReq.BaseURL),
+			Transport:   transport,
+			Command:     strings.TrimSpace(connReq.Command),
+			Args:        connReq.Args,
+			Env:         connReq.Env,
+			WorkingDir:  strings.TrimSpace(connReq.WorkingDir),
+			APIKey:      strings.TrimSpace(connReq.APIKey),
+			Enabled:     true,
+		}
+		app, tools, statusCode, connErr := s.upsertAndPersistRemoteMCP(r.Context(), cfg, false)
+		if connErr != nil {
+			_ = reg.UninstallSkill(r.Context(), skill.ID)
+			respondJSONError(w, statusCode, fmt.Sprintf("integration pack MCP connector failed: %v", connErr))
+			return
+		}
+		toolNames := make([]string, 0, len(tools))
+		for _, t := range tools {
+			toolNames = append(toolNames, t.Name)
+		}
+		reg.AttachSkillApp(skill.ID, app.ID, toolNames)
+		if updated, getErr := reg.GetSkill(skill.ID); getErr == nil && updated != nil {
+			skill = updated
+			resp["skill"] = skill
+		}
+		resp["app"] = app
+		resp["tools"] = tools
+	}
+
+	respondJSON(w, http.StatusCreated, resp)
 }
 
 // handleUninstallSkill uninstalls a custom modular skill.

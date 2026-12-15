@@ -43,11 +43,12 @@ import { ThemeProvider } from '/src/context/ThemeContext';
 import { LanguageProvider } from '/src/context/LanguageContext';
 import { ChatMarkdown } from '/src/features/inbox/ChatMarkdown';
 import { MarkdownViewer } from '/src/components/ui/MarkdownViewer';
+import { FilePreviewModal } from '/src/components/dialogs/FilePreviewModal';
 import '/src/index.css';
 const params = new URLSearchParams(location.search);
 const code = ${JSON.stringify(cases)}[params.get('kind') || 'flow'];
 const content = code ? 'Berikut alurnya.\\n\\n\`\`\`mermaid\\n' + code + '\\n\`\`\`\\n\\nHasilnya dilaporkan di obrolan ini.' : 'Obrolan tanpa diagram.';
-createRoot(document.getElementById('root')).render(<ThemeProvider><LanguageProvider><MemoryRouter><main className="mx-auto max-w-2xl p-5 text-foreground"><h1 className="text-xl font-semibold">Inbox</h1><section className="mt-5 min-w-0 rounded-xl bg-muted/20 p-4">{params.has('preview') ? <MarkdownViewer content={content} showCopyButton={false}/> : <ChatMarkdown content={content}/>}</section></main></MemoryRouter></LanguageProvider></ThemeProvider>);
+createRoot(document.getElementById('root')).render(<ThemeProvider><LanguageProvider><MemoryRouter>{params.has('filepreview') ? <FilePreviewModal open attachment={{ id: 'fixture-file', name: 'diagram.md', type: 'text/markdown', size: content.length, url: 'data:text/markdown,' + encodeURIComponent(content) + '#fixture' }} onClose={() => {}} /> : <main className="mx-auto max-w-2xl p-5 text-foreground"><h1 className="text-xl font-semibold">Inbox</h1><section className="mt-5 min-w-0 rounded-xl bg-muted/20 p-4">{params.has('preview') ? <MarkdownViewer content={content} showCopyButton={false}/> : <ChatMarkdown content={content}/>}</section></main>}</MemoryRouter></LanguageProvider></ThemeProvider>);
 `,
 )
 let server

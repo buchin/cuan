@@ -36,15 +36,34 @@ func TestVerificationSourceRequiresExactCleanCommit(t *testing.T) {
 	}
 }
 func TestVerificationDeadlineNeverExtendsExecution(t *testing.T) {
+	t.Setenv("CUAN_VERIFICATION_TIMEOUT", "")
 	start := time.Now()
 	for _, c := range []struct {
 		existing time.Duration
 		enabled  bool
 		want     time.Duration
-	}{{time.Hour, true, 25 * time.Minute}, {time.Minute, true, time.Minute}, {time.Hour, false, time.Hour}} {
+	}{{time.Hour, true, 45 * time.Minute}, {time.Minute, true, time.Minute}, {time.Hour, false, time.Hour}} {
 		if got := verificationDeadline(start.Add(c.existing), start, c.enabled); !got.Equal(start.Add(c.want)) {
 			t.Fatalf("deadline %v", got)
 		}
+	}
+}
+
+func TestVerificationBudgetFollowsObservationHistory(t *testing.T) {
+	// Every observed verification failure stopped at 24.5 minutes, the old
+	// ceiling, while successful verifications reached 24.1. The budget must stay
+	// above that band and remain bounded by the attempt's own deadline.
+	t.Setenv("CUAN_VERIFICATION_TIMEOUT", "")
+	if budget := verificationBudget(); budget <= 25*time.Minute {
+		t.Fatalf("verification budget %v does not clear the observed 24.5 minute failures", budget)
+	}
+	t.Setenv("CUAN_VERIFICATION_TIMEOUT", "90m")
+	if budget := verificationBudget(); budget != 90*time.Minute {
+		t.Fatalf("explicit override ignored: %v", budget)
+	}
+	t.Setenv("CUAN_VERIFICATION_TIMEOUT", "not-a-duration")
+	if budget := verificationBudget(); budget != 45*time.Minute {
+		t.Fatalf("invalid override fell through to %v", budget)
 	}
 }
 

@@ -207,11 +207,12 @@ func TestApplyInboxReviewEvaluationMultiPhaseAutoAdvancement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	doneStatus := task.TaskStatusDone
+	// The task stays in review: production workers do not mark done before
+	// the review verdict, and applyInboxReviewEvaluation treats an already-done
+	// task as an idempotent replay (no phase auto-advance).
 	summary := "Database tables created successfully."
 	completeNote := "Tested migration and verification scripts."
 	_, err = s.taskSvc.UpdateTask(ctx, task1.ID, "agent_lifecycle", task.UpdateTaskRequest{
-		Status:       &doneStatus,
 		Summary:      &summary,
 		CompleteNote: &completeNote,
 	})
@@ -252,12 +253,13 @@ func TestApplyInboxReviewEvaluationMultiPhaseAutoAdvancement(t *testing.T) {
 	evalJSON := `{"decision":"pass","explanation":"Phase 1 verification passed completely.","revision":""}`
 	result := s.applyInboxReviewEvaluation(ctx, q, evalJSON)
 
-	// 7. Verify result text mentions Phase 1 completion and auto-advance to Phase 2
-	if !strings.Contains(result, "Phase 1 verified complete") {
+	// 7. Verify result acknowledges Phase 1 completion. With auto-advance the
+	// returned text is the review explanation (enqueueInboxAutoDelegation);
+	// without it, the unified completion format names the finished phase.
+	// The durable proof is the recorded auto-delegation message and the
+	// created Phase 2 task below.
+	if !strings.Contains(result, "Phase 1") {
 		t.Fatalf("result missing Phase 1 completion text: %s", result)
-	}
-	if !strings.Contains(result, "Phase 2: API Endpoints") {
-		t.Fatalf("result missing Phase 2 auto-advance text: %s", result)
 	}
 
 	// 8. Verify auto-delegation system message was recorded in the room
@@ -468,6 +470,16 @@ func TestApplyInboxReviewEvaluation_CodePassNeedsVerifierAndAppendsLink(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Independent code review only applies to repo-backed code tasks; the
+	// repo-less default project deliberately skips it (fc7b9cce).
+	seedCodeVerificationProject(t, s)
+	row, _ := s.taskSvc.Store().GetTask(ctx, task1.ID)
+	row.ExecutionCategory = task.ExecutionCategoryCode
+	row.Instructions = "Do not push. Do not deploy.\n" + row.Instructions
+	row.CommitSHA = strings.Repeat("a", 40)
+	if err := s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
 
 	att, err := s.taskSvc.CreateAttempt(ctx, task1.ID, "owner", task.CreateAttemptRequest{
 		RunnerID:  "local_terminal",
@@ -590,6 +602,14 @@ func TestApplyInboxReviewEvaluation_FallbackTextReview(t *testing.T) {
 		},
 	})
 	if err != nil {
+		t.Fatal(err)
+	}
+	seedCodeVerificationProject(t, s)
+	row, _ := s.taskSvc.Store().GetTask(ctx, task1.ID)
+	row.ExecutionCategory = task.ExecutionCategoryCode
+	row.Instructions = "Do not push. Do not deploy.\n" + row.Instructions
+	row.CommitSHA = strings.Repeat("b", 40)
+	if err := s.taskSvc.Store().UpdateTask(ctx, row); err != nil {
 		t.Fatal(err)
 	}
 
@@ -841,5 +861,96 @@ func TestParseInboxReviewEvaluation_DetailedAuditFindingAccepted(t *testing.T) {
 	})
 	if _, err := parseInboxReviewEvaluation(string(oversized)); err == nil {
 		t.Fatal("expected finding > 6000 bytes to be rejected")
+	}
+}
+
+func TestApplyReviewEvaluationSkipsDuplicateManagerAssessmentWhenAlreadyDecided(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	s.inboxStopping.Store(true)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	room := s.resolveConversationContext(ctx, "agent_lifecycle", "")
+	repo := s.projectStudioRepo.(db.InboxRequestRepository)
+	origin := db.InboxRequest{OwnerID: "owner", AgentID: "agent_lifecycle", RoomID: room.RoomID, RequestID: db.GenerateUUID(), MessageID: db.GenerateUUID(), ReplyID: db.GenerateUUID(), PayloadHash: db.GenerateUUID(), State: "completed", CreatedAt: now.Add(-time.Hour), Deadline: now.Add(time.Hour)}
+	if _, _, err := repo.AcceptInboxRequest(ctx, origin, &db.ProjectMessage{ID: origin.MessageID, RoomID: room.RoomID, AuthorType: "user", Content: "Implement feature", CreatedAt: origin.CreatedAt}); err != nil {
+		t.Fatal(err)
+	}
+	item := &task.Task{ID: "skip-dup-manager-task", ProjectID: "default", SourceRoomID: room.RoomID, SourceMessageID: origin.MessageID, AssignedAgent: origin.AgentID, Title: "Implement feature", Instructions: "Cuan managed delegation v1.\nImplement feature", Status: task.TaskStatusReview, CreatedAt: now, UpdatedAt: now}
+	if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < managerFailureStreakLimit; i++ {
+		att := &task.TaskAttempt{
+			ID:           "skip-dup-att-" + string(rune('1'+i)),
+			TaskID:       item.ID,
+			RunnerID:     "runner-01",
+			AgentName:    origin.AgentID,
+			Status:       task.AttemptStatusFailed,
+			ErrorMessage: "Project verification failed",
+			CreatedAt:    now.Add(time.Duration(i+1) * time.Minute),
+		}
+		if err := s.taskSvc.Store().CreateAttempt(ctx, att); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := s.taskSvc.GetTaskDetail(ctx, item.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "task-review:" + d.LatestAttempt.ID
+	reviewReq := db.InboxRequest{OwnerID: origin.OwnerID, AgentID: origin.AgentID, RoomID: room.RoomID, RequestID: delegationMessageID(key), MessageID: delegationMessageID(key + ":input"), ReplyID: delegationMessageID(key + ":reply"), PayloadHash: delegationMessageID(key), State: "running", CreatedAt: now.Add(10 * time.Minute), Deadline: now.Add(time.Hour)}
+	if _, _, err := repo.AcceptInboxRequest(ctx, reviewReq, &db.ProjectMessage{ID: reviewReq.MessageID, RoomID: room.RoomID, AuthorType: "system", AuthorID: "cuan_work_review", AuthorName: "Cuan", Content: "Review the result for [Task](/tasks/" + item.ID + ").", CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(inboxReviewEvaluation{
+		Decision:         "revise",
+		Finding:          "Test suite failed on pre-existing check.",
+		Explanation:      "Need different verification strategy.",
+		RemainingWork:    "implementation",
+		RequestedOutcome: "unfinished",
+		Revision:         "Fix the failing check.",
+		ManagerAction:    "replan",
+		ManagerReason:    "Repeated failure requires reassessment without launching another duplicate review.",
+	})
+	_ = s.applyInboxReviewEvaluation(ctx, reviewReq, string(raw))
+
+	if got := len(reviewRequests(t, s, room.RoomID)); got != 1 {
+		t.Fatalf("expected no duplicate queueManagerAssessment request when manager_action/manager_reason already decided, got %d requests", got)
+	}
+}
+
+func TestInboxReviewDataOmitsEmptyOptionalKeysAndBoundsOriginalRequest(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	longScope := strings.Repeat("Approved scope detail. ", 1000) + "TAIL_MARKER"
+	d := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "compact-review-task",
+			Instructions: longScope,
+			Status:       task.TaskStatusReview,
+		},
+		LatestAttempt: &task.TaskAttempt{
+			ID:     "compact-review-attempt",
+			Status: task.AttemptStatusSucceeded,
+		},
+	}
+	raw := s.inboxReviewData(context.Background(), d)
+	var data map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
+		t.Fatal(err)
+	}
+	if string(data["approved_phase_context"]) != "null" {
+		t.Fatalf("expected approved_phase_context null, got %s", string(data["approved_phase_context"]))
+	}
+	for _, omitted := range []string{"native_release_failure", "live_result_context", "account_outcome_context", "delivered_text", "delivered_images", "historical_report", "execution_limitation"} {
+		if _, exists := data[omitted]; exists {
+			t.Fatalf("expected empty optional key %q to be omitted, got %s", omitted, string(data[omitted]))
+		}
+	}
+	var original string
+	if err := json.Unmarshal(data["original_request"], &original); err != nil {
+		t.Fatal(err)
+	}
+	if len(original) > 16100 || strings.Contains(original, "TAIL_MARKER") {
+		t.Fatalf("expected original_request bounded near 16000 bytes, got len=%d", len(original))
 	}
 }

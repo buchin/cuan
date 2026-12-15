@@ -34,12 +34,12 @@ type ExecutionRequest struct {
 
 // StructuredOutput represents parsed machine-readable output from the agent.
 type StructuredOutput struct {
-	ConversationID string        `json:"conversation_id,omitempty"`
-	Status         string        `json:"status,omitempty"`
-	Response       string        `json:"response,omitempty"`
-	DurationSec    float64       `json:"duration_seconds,omitempty"`
-	NumTurns       int           `json:"num_turns,omitempty"`
-	Usage          TokenUsage    `json:"usage,omitempty"`
+	ConversationID string     `json:"conversation_id,omitempty"`
+	Status         string     `json:"status,omitempty"`
+	Response       string     `json:"response,omitempty"`
+	DurationSec    float64    `json:"duration_seconds,omitempty"`
+	NumTurns       int        `json:"num_turns,omitempty"`
+	Usage          TokenUsage `json:"usage,omitempty"`
 }
 
 type TokenUsage struct {
@@ -59,6 +59,13 @@ type ExecutionResult struct {
 	Duration         time.Duration     `json:"duration"`
 	PeakRSSBytes     int64             `json:"peak_rss_bytes"`
 	Error            string            `json:"error,omitempty"`
+	// SawWorkOutput reports whether the attempt produced meaningful work
+	// output (the same signal the progress watchdog credits) at any point,
+	// as opposed to only provider animation frames. A STALLED attempt with
+	// no work output is evidence the route itself hung before doing any
+	// work, which is what stall route-cooldowns key on; a stall after real
+	// output is an agent that got stuck mid-task and earns no cooldown.
+	SawWorkOutput bool `json:"-"`
 }
 
 // Adapter defines the interface for running coding agents in headless mode.

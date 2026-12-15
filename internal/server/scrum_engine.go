@@ -33,7 +33,14 @@ func (s *Server) InitScrumEngine(ctx context.Context) {
 	}
 	if bus != nil {
 		bus.SubscribeCompleted(func(evtCtx context.Context, evt runner.AttemptCompletedEvent) error {
-			if s.disableBackgroundInboxUpdates.Load() {
+			// The bus dispatches completed events in detached goroutines
+			// (events.go Publish), so this callback can outlive the request that
+			// produced it. A draining worker must not begin new Inbox work: the
+			// same stop signal already gates the delivery scan, the launch
+			// drain, the watchdog and every other background entry point. Without
+			// it a late completion could start a review for a worker that is
+			// already shutting down.
+			if s.disableBackgroundInboxUpdates.Load() || s.inboxStopping.Load() {
 				return nil
 			}
 			s.handleRunnerAttemptCompleted(evtCtx, evt.TaskID, evt.AttemptID, evt.Status, evt.ExitCode, evt.Summary, evt.CompleteNote, evt.ErrorMessage, evt.SourceRoomID)
@@ -44,7 +51,10 @@ func (s *Server) InitScrumEngine(ctx context.Context) {
 
 // onRunnerAttemptCompleted is called when cuan-runner reports an attempt finished via HTTP POST.
 func (s *Server) onRunnerAttemptCompleted(ctx context.Context, att *task.TaskAttempt) {
-	if att == nil || att.TaskID == "" || s.disableBackgroundInboxUpdates.Load() {
+	// Same contract as the event-bus subscriber above: this path also defers the
+	// review into a detached goroutine, so it must not start Inbox work once the
+	// worker is draining.
+	if att == nil || att.TaskID == "" || s.disableBackgroundInboxUpdates.Load() || s.inboxStopping.Load() {
 		return
 	}
 	s.requestStorageMaintenance()
@@ -68,15 +78,19 @@ func (s *Server) handleDeployCoordinatorSuccess(ctx context.Context, job DeployJ
 				isCuan = isCuanProject(proj)
 			}
 		}
+		depID := fmt.Sprintf("dep_%s", job.CommitSHA[:16])
+		// A Cuan project's release lane owns the deployment row and emits when it
+		// reconciles the active release; the deterministic ID makes both paths
+		// share one event instead of notifying twice.
+		recorded := isCuan
 		if !isCuan {
 			branch := job.Branch
 			if branch == "" {
 				branch = "main"
 			}
-			depID := fmt.Sprintf("dep_%s", job.CommitSHA[:16])
 			existing, _ := s.projectDeploymentRepo.GetByID(ctx, depID)
 			if existing == nil {
-				_ = s.projectDeploymentRepo.Create(ctx, &db.ProjectDeployment{
+				recorded = s.projectDeploymentRepo.Create(ctx, &db.ProjectDeployment{
 					ID:          depID,
 					ProjectID:   job.ProjectID,
 					CommitSHA:   job.CommitSHA,
@@ -87,13 +101,16 @@ func (s *Server) handleDeployCoordinatorSuccess(ctx context.Context, job DeployJ
 					CompletedAt: &now,
 					CreatedAt:   now,
 					UpdatedAt:   now,
-				})
+				}) == nil
 			} else {
 				existing.Status = db.DeploymentStatusSuccess
 				existing.CompletedAt = &now
 				existing.UpdatedAt = now
-				_ = s.projectDeploymentRepo.Update(ctx, existing)
+				recorded = s.projectDeploymentRepo.Update(ctx, existing) == nil
 			}
+		}
+		if recorded {
+			s.publishDeploymentExtensionEvent(ctx, job.ProjectID, depID, db.DeploymentStatusSuccess)
 		}
 	}
 
@@ -185,8 +202,9 @@ func (s *Server) handleDeployCoordinatorFailure(ctx context.Context, job DeployJ
 		}
 		depID := fmt.Sprintf("dep_%s", job.CommitSHA[:16])
 		existing, _ := s.projectDeploymentRepo.GetByID(ctx, depID)
+		recorded := false
 		if existing == nil {
-			_ = s.projectDeploymentRepo.Create(ctx, &db.ProjectDeployment{
+			recorded = s.projectDeploymentRepo.Create(ctx, &db.ProjectDeployment{
 				ID:          depID,
 				ProjectID:   job.ProjectID,
 				CommitSHA:   job.CommitSHA,
@@ -197,12 +215,15 @@ func (s *Server) handleDeployCoordinatorFailure(ctx context.Context, job DeployJ
 				CompletedAt: &now,
 				CreatedAt:   now,
 				UpdatedAt:   now,
-			})
+			}) == nil
 		} else {
 			existing.Status = db.DeploymentStatusFailed
 			existing.CompletedAt = &now
 			existing.UpdatedAt = now
-			_ = s.projectDeploymentRepo.Update(ctx, existing)
+			recorded = s.projectDeploymentRepo.Update(ctx, existing) == nil
+		}
+		if recorded {
+			s.publishDeploymentExtensionEvent(ctx, job.ProjectID, depID, db.DeploymentStatusFailed)
 		}
 	}
 	if job.TaskID == "" || s.taskSvc == nil || deployErr == nil {
@@ -348,15 +369,15 @@ func (s *Server) ensureTaskCompletionDelivered(ctx context.Context, detail *task
 				draft = "Halo kak, pekerjaan sudah selesai kami tangani dan verifikasi. Saat ini sudah normal kembali. Silakan dicek kembali ya kak. Terima kasih!"
 			}
 		}
-		content = fmt.Sprintf("Investigasi dan penanganan tugas selesai diverifikasi.\n\n**Draf balasan untuk pengunjung:**\n> %s\n\n[View work](/tasks/%s)", strings.ReplaceAll(draft, "\n", "\n> "), detail.ID)
-	} else if isDevNullShipLogTask(detail.Title, summary) || (isPostInvestigationTaskWithGaps(detail) && !hasExistingFollowupProposalInMessages(msgs, detail)) || parseInboxApprovalPlan(summary) != nil {
-		content = formatTaskCompletionForInbox(detail, len(imageIDs) > 0)
+		content = fmt.Sprintf("Investigasi dan penanganan tugas selesai diverifikasi.\n\n**Draf balasan untuk pengunjung:**\n> %s\n\n[View work](%s)", strings.ReplaceAll(draft, "\n", "\n> "), taskWebPath(detail.ProjectID, detail.ID))
 	} else {
-		title := humanizeTaskTitle(detail.Title)
-		if title == "" {
-			title = "Pekerjaan"
-		}
-		content = fmt.Sprintf("**%s** sudah selesai dan diverifikasi.\n\n%s\n\n[View work](/tasks/%s)", title, summary, detail.ID)
+		// One closing-bubble formatter. This repair path used to hand-roll a
+		// plain "sudah selesai dan diverifikasi" bubble, so a recovered
+		// completion could not report live publication status or structured
+		// evidence and it drifted from PostTaskCompletionMessage every time
+		// that formatter grew a case (DevNull, approval plan, post-investigation
+		// proposal). Route it through the same formatter instead.
+		content = formatTaskCompletionForInboxWithOptions(detail, len(imageIDs) > 0, !hasExistingFollowupProposalInMessages(msgs, detail))
 	}
 	content = encodeAttachmentMessage(content, imageIDs)
 	authorID := "agent_cuan"
@@ -427,7 +448,7 @@ func evaluateTaskDoDDeterministic(d *task.TaskDetailResponse) inboxReviewEvaluat
 	}
 	// Acceptance still uses the full saved checklist and report. The chat copy
 	// is a readable outcome, not another copy of the internal review document.
-	if len(task.AcceptanceGaps(&d.Task)) != 0 {
+	if len(detailAcceptanceGaps(d)) != 0 {
 		return inboxReviewEvaluation{
 			Decision:         "revise",
 			RequestedOutcome: "unfinished",

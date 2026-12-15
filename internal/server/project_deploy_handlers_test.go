@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -383,6 +384,73 @@ func TestProjectDeploy_SmartFallbackPipeline(t *testing.T) {
 	}
 	if !strings.Contains(updatedB.Steps[1].Log, "Auto-detected static web project") {
 		t.Errorf("expected Step 2 log to contain static detection, got: %s", updatedB.Steps[1].Log)
+	}
+}
+
+func TestProjectDeploy_FailedCheckoutKeepsRequestedCommitIdentity(t *testing.T) {
+	// A checkout can fail because the host cannot read the target commit (no
+	// remote credentials, stale object, broken fetch). The worktree then still
+	// sits on its previous HEAD. That HEAD must not become the deployment's
+	// identity: the watcher dedupes by commit, so rewriting the row to an older
+	// sha makes the real branch head look undeployed and it enqueues the same
+	// build again on every pass.
+	depRepo := cuanDB.NewMemoryProjectDeploymentRepository()
+	srv := &Server{projectDeploymentRepo: depRepo}
+	ctx := context.Background()
+	projID := "proj-checkout-identity"
+
+	repoDir := t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repoDir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	runGit("init", "-b", "main")
+	runGit("config", "user.email", "test@cuan.local")
+	runGit("config", "user.name", "Cuan Test")
+	if err := os.WriteFile(filepath.Join(repoDir, "index.html"), []byte("hello"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".")
+	runGit("commit", "-m", "local head")
+	localHead := strings.TrimSpace(runGit("rev-parse", "HEAD"))
+
+	// The requested commit never exists locally and cannot be fetched: no remote
+	// is configured, so fetch is a no-op and reset must fail.
+	requested := "0123456789abcdef0123456789abcdef01234567"
+	dep := &cuanDB.ProjectDeployment{
+		ID:        "dep-checkout-identity",
+		ProjectID: projID,
+		CommitSHA: requested,
+		ShortSHA:  requested[:7],
+		Branch:    "main",
+		Status:    cuanDB.DeploymentStatusBuilding,
+		Steps:     generateStandardDeploymentSteps("main", requested, "queued head", cuanDB.DeploymentStatusBuilding),
+	}
+	if err := depRepo.Create(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+
+	proj := &project.ProjectResponse{ID: projID, DefaultBranch: "main"}
+	srv.runProjectDeploymentPipeline(dep.ID, projID, repoDir, proj, "main", requested)
+
+	got, err := depRepo.GetByID(ctx, dep.ID)
+	if err != nil || got == nil {
+		t.Fatalf("failed to reload deployment: %v", err)
+	}
+	if got.Status != cuanDB.DeploymentStatusFailed {
+		t.Fatalf("expected checkout failure, got status %q", got.Status)
+	}
+	if !strings.EqualFold(got.CommitSHA, requested) {
+		t.Fatalf("checkout failure rewrote the deployment identity to %s (want %s; worktree HEAD %s); the watcher would retry the real head forever", got.CommitSHA, requested, localHead)
+	}
+	if got.ShortSHA != requested[:7] {
+		t.Fatalf("short sha rewritten to %s (want %s)", got.ShortSHA, requested[:7])
 	}
 }
 

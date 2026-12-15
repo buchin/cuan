@@ -94,9 +94,12 @@ export const TaskCompletionCard = memo(function TaskCompletionCard({
     currentTask.latest_attempt?.agent_name || currentTask.assignee || 'cuan-runner'
   )
 
-  const taskDetailPath = `/tasks/${encodeURIComponent(currentTask.id)}${
-    conversationId ? `?returnTo=${encodeURIComponent(`/inbox/${conversationId}`)}` : ''
-  }`
+  const taskDetailBase = taskDetailUrl(currentTask)
+  const taskDetailPath =
+    taskDetailBase +
+    (conversationId
+      ? `${taskDetailBase.includes('?') ? '&' : '?'}returnTo=${encodeURIComponent(`/inbox/${conversationId}`)}`
+      : '')
 
   const handleContinueChat = () => {
     const ref = taskRef(currentTask.id)

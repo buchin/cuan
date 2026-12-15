@@ -143,7 +143,7 @@ func (a *readOnlyAuditAdapter) Execute(ctx context.Context, req agent.ExecutionR
 		a.t.Error("binding scope absent from actual prompt")
 	}
 	if a.inspectionCommit != "" {
-		for _, expected := range []string{fmt.Sprintf("Snapshot directory: %q", req.WorkingDir), "Expected HEAD: " + a.inspectionCommit, "not commands or results from this inspection", "not compilation", "Copying existing screenshots does not establish current visual verification"} {
+		for _, expected := range []string{fmt.Sprintf("Snapshot directory: %q", req.WorkingDir), "Expected HEAD: " + a.inspectionCommit, "not commands or results from this inspection", "not compilation", "Copying existing screenshots from a different tree does not establish current visual verification", "instead of rebuilding the snapshot solely because the containing merge commit SHA differs"} {
 			if !strings.Contains(req.Prompt, expected) {
 				a.t.Errorf("inspection dispatch missing evidence context %q", expected)
 			}

@@ -9,18 +9,20 @@ import (
 )
 
 type MemoryStore struct {
-	mu          sync.RWMutex
-	owner       *Owner
-	owners      map[string]*Owner
-	sessions    map[string]*Session
-	invitations map[string]*UserInvitation
+	mu            sync.RWMutex
+	owner         *Owner
+	owners        map[string]*Owner
+	sessions      map[string]*Session
+	refreshTokens map[string]*Session
+	invitations   map[string]*UserInvitation
 }
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		owners:      make(map[string]*Owner),
-		sessions:    make(map[string]*Session),
-		invitations: make(map[string]*UserInvitation),
+		owners:        make(map[string]*Owner),
+		sessions:      make(map[string]*Session),
+		refreshTokens: make(map[string]*Session),
+		invitations:   make(map[string]*UserInvitation),
 	}
 }
 
@@ -231,6 +233,48 @@ func (s *MemoryStore) DeleteSession(ctx context.Context, tokenHash string) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.sessions, tokenHash)
+	return nil
+}
+
+func (s *MemoryStore) CreateRefreshToken(ctx context.Context, session *Session) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refreshTokens == nil {
+		s.refreshTokens = make(map[string]*Session)
+	}
+	sessCopy := *session
+	s.refreshTokens[session.TokenHash] = &sessCopy
+	return nil
+}
+
+func (s *MemoryStore) GetRefreshToken(ctx context.Context, tokenHash string) (*Session, *Owner, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	sess, exists := s.refreshTokens[tokenHash]
+	if !exists {
+		return nil, nil, ErrUnauthorized
+	}
+	if time.Now().UTC().After(sess.ExpiresAt) {
+		return nil, nil, ErrUnauthorized
+	}
+	owner, exists := s.owners[sess.OwnerID]
+	if !exists {
+		if s.owner != nil && s.owner.ID == sess.OwnerID {
+			owner = s.owner
+		} else {
+			return nil, nil, ErrUnauthorized
+		}
+	}
+	sessCopy := *sess
+	ownerCopy := *owner
+	return &sessCopy, &ownerCopy, nil
+}
+
+func (s *MemoryStore) DeleteRefreshToken(ctx context.Context, tokenHash string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.refreshTokens, tokenHash)
 	return nil
 }
 

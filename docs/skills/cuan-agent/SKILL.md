@@ -199,7 +199,18 @@ attempt. It does not resume/restart work, replace scope, or accept the result.
 Use only for requested or necessary runtime intervention, preserve the approved
 scope, and inspect the same task after an uncertain response before retrying.
 
+`cuan project terminal-check PROJECT_ID [--expect-output TEXT]` opens or attaches
+to the project's AI terminal and verifies reconnect. It leaves the terminal
+available and does not type commands or expose terminal output.
+
+In an Owner Project Terminal, use `cuan-inspect.push_project_branch` to publish
+committed changes through the project's GitHub connection after verification and
+explicit authorization for that branch. A default-branch push also requires
+`allow_default: true`. Task execution sessions do not receive this tool.
+
 Use `cuan account list` to read owned AI account status, routing permissions and cooldown metadata; `cuan account usage ACCOUNT_ID` reads provider capacity evidence. These commands return JSON without credential contents or native profile paths. Capacity evidence does not prove successful runtime execution.
+
+Task execution, task review, and new Project Terminal sessions prefer available models included in a subscription. Ordinary Inbox turns prefer free models. Automatic metered routes require explicit owner permission. For a custom gateway whose model ID lacks a free marker, `cuan account free-model ACCOUNT_ID MODEL_ID` records the active model as free. `cuan account metered ACCOUNT_ID on|off` controls automatic use of the account's metered routes.
 
 `cuan account verify ACCOUNT_ID` probes an existing sign-in and updates readiness, without accepting provider terms or changing the selected model/fallback permissions. Prefer this over asking users to sign in again after a transient provider outage. Verification does not override provider quota limits.
 
@@ -460,6 +471,18 @@ requires an exact branch/commit push receipt; a successful push still does not
 establish deployment or task acceptance. Missing/uncertain PR lookup does not
 authorize creating another PR. No production branch is force-pushed or merged by
 this task publication channel.
+
+Read-only audits of open work use the same saved connection, never the host:
+`cuan repo prs` lists open pull requests (labels, head/base branches, draft and
+mergeable state) and `cuan repo issues` lists open issues without duplicating
+pull requests (labels, age, comment count); `--json` gives the stable payload
+for agents and `--repo owner/repo` overrides the origin-remote repository.
+Outside a task session the server loads the saved token via the Owner API;
+inside a bound task session the task capability is used and the repository is
+fixed to the task's project. The token never enters the task shell, argv,
+logs, or environment — `GH_TOKEN`/`GITHUB_TOKEN`/host `gh` login are never
+inherited, and a missing connection or GitHub 401/403/rate-limit is reported
+with GitHub's own status and message, never as an empty list.
 
 Standalone file delivery explicitly scoped without repository changes or deployment
 uses an operations task with a private output workspace. No repository sync,

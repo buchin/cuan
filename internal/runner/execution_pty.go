@@ -1,9 +1,12 @@
 package runner
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -15,10 +18,97 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/agent"
+	"github.com/buchin/cuan/internal/executionpolicy"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/terminal"
 )
+
+// postReportIdleThreshold bounds output silence after the agent has filed a
+// durable progress checkpoint for the attempt. Production evidence: brains
+// repeatedly end their turn at the PTY composer right after a checkpoint
+// report — the work is saved, the process is alive, and nothing will ever
+// arrive — yet the watchdog waited out the full progress-idle timeout
+// (7m by default) before stopping the attempt so its saved progress could
+// resume. Two flat minutes is far longer than any composer redraw, so a
+// silent agent with a checkpoint on record is done, not slow: stop it as
+// STALLED and let the existing resume machinery continue the saved work.
+// The child-CPU check in the watchdog still guards this threshold, so a
+// silently thinking agent that keeps burning CPU is never cut by it.
+const postReportIdleThreshold = 2 * time.Minute
+
+// effectiveIdleTimeout picks the silence budget for one watchdog tick. Only
+// a never-shorter configured budget is shortened, and only once a progress
+// checkpoint is durably recorded for the attempt.
+func effectiveIdleTimeout(idle time.Duration, progressReported bool) time.Duration {
+	if progressReported && postReportIdleThreshold < idle {
+		return postReportIdleThreshold
+	}
+	return idle
+}
+
+// childCPUCredit decides whether descendant CPU consumption since the last
+// credit proves a silent agent is working rather than merely alive. The bar
+// is the project verifier watchdog's projectVerifierCPUProgressTicks (0.1s
+// of CPU at USER_HZ=100): a compiling or testing descendant passes it within
+// one check window, while a hung agent whose provider helper retries on a
+// timer accumulates single ticks that must not refresh the stall clock
+// forever. Production evidence: a verification attempt stayed silent for
+// 26 minutes because every 15s sample showed a >0 tick increase. Uncredited
+// ticks carry over, so slow-but-real CPU work still earns credit eventually;
+// a decreasing total means the process tree churned and re-anchors the
+// baseline. The returned value is the next baseline.
+func childCPUCredit(prev, cur uint64, count int) (bool, uint64) {
+	if count <= 0 {
+		return false, prev
+	}
+	if cur < prev {
+		return false, cur
+	}
+	if cur >= prev+projectVerifierCPUProgressTicks {
+		return true, cur
+	}
+	return false, prev
+}
+
+// cpuSilenceCeiling bounds how long descendant CPU consumption alone may
+// keep an attempt alive without any work output. CPU credit answers "is
+// something computing?", not "is it progressing?": production attempt
+// att_1f233d94261f7bc3b84ddf3faef03318 produced its last output 9 minutes
+// in, then stayed silent for 81 minutes while descendant CPU earned credit
+// on every sample, until the wall-clock deadline killed it and parked the
+// lane. Three idle budgets of silent-but-busy grace (21m at the 7m default)
+// is far longer than a silent compile or test command legitimately needs
+// before producing observable output; past it the attempt stalls and saved
+// progress resumes on the next attempt instead of burning the whole lane.
+func cpuSilenceCeiling(idle time.Duration) time.Duration {
+	if idle <= 0 {
+		return 0
+	}
+	return 3 * idle
+}
+
+// idleWatchdogPollInterval aligns both PTY and CLI idle watchdogs with short
+// test budgets while capping production polling at five seconds.
+func idleWatchdogPollInterval(idle time.Duration) time.Duration {
+	if idle <= 0 {
+		return 5 * time.Second
+	}
+	poll := min(idle/4, 5*time.Second)
+	if poll < 25*time.Millisecond {
+		poll = 25 * time.Millisecond
+	}
+	return poll
+}
+
+// stallRouteCooldownDuration benches a route after a zero-output stall: the
+// attempt burned a full silence ceiling (21m at the default idle budget)
+// without the provider producing one line of work, so relaunching the same
+// route seconds later only buys the same hang. Fifteen minutes matches the
+// launch queue's existing cap on capacity delays and frees the lane for
+// other queued work in the meantime. A stall after real output records no
+// cooldown — that hang says nothing about the route.
+const stallRouteCooldownDuration = 15 * time.Minute
 
 // executeWithBrains spawns agy inside a native pseudo-terminal (creack/pty) and binds
 // Unix domain sockets for decoupled streaming to cuan-server.
@@ -39,6 +129,17 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	}
 	r.mu.Unlock()
 	tried := map[string]bool{}
+	// assignedDone retires the pinned lease for this attempt once the assigned
+	// route is exhausted (capacity refusal, zero-output stall or quota) and
+	// its account opted into failover. failoverOnly then restricts any
+	// continuation lease to accounts the owner allowed as backups, so a
+	// pinned task never silently borrows an arbitrary provider's brain —
+	// production pinned tasks (agent_cuan on @pin5, cooling to Dec 13 with
+	// healthy CommandCode/Dahono brains idle) sat queued for days because
+	// this path never read AllowFailover at all.
+	assignedDone := false
+	failoverOnly := false
+	var lastSetupErr error
 	for len(tried) < 16 && routed.Err() == nil {
 		// Honour the task's assigned brain. Leasing "any healthy brain" made a
 		// task assigned to a CommandCode agent run on an unrelated provider's
@@ -47,13 +148,46 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		var brain *agent.ProviderAccount
 		var release func()
 		var err error
-		if claim.AssignedAccountID != "" {
+		if claim.AssignedAccountID != "" && !assignedDone {
 			home, brain, release, err = agent.LeaseSpecificBrain(claim.OwnerID, claim.AssignedAccountID)
+			if brain == nil {
+				if assigned, gerr := agent.GetProviderAccount(claim.OwnerID, claim.AssignedAccountID); gerr == nil && assigned != nil {
+					if assigned.AllowFailover {
+						// The assigned account itself consented to backup
+						// brains. Retire its route for this attempt and
+						// continue the same saved work below on an allowed
+						// healthy backup — named on the task terminal, never
+						// a silent provider switch.
+						tried[agent.BrainRouteKey(assigned.ID, assigned.ExecutionModelID())] = true
+						assignedDone = true
+						failoverOnly = true
+						r.streamLogLine(routed, att.ID, "system", "The assigned AI brain is at capacity; continuing the same saved work on an allowed backup brain.")
+					} else {
+						// The assigned brain exists but is cooling down, busy
+						// or unhealthy, and its account never opted into
+						// failover. Waiting for it is the owner's routing
+						// policy: silently running another provider's brain
+						// would break the assigned agent's runtime contract.
+						// Report capacity so the attempt completes without
+						// work and the launch queue re-times the resume
+						// against this brain's cooldown. Only a truly
+						// missing account falls through to the healthy pool.
+						return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
+					}
+				}
+			}
 		}
 		if brain == nil {
-			home, brain, release, err = agent.LeaseHealthyBrainForTask(claim.OwnerID, tried, claim.RequiresVision)
+			if failoverOnly {
+				home, brain, release, err = agent.LeaseHealthyBrainForTaskFailover(claim.OwnerID, tried, claim.RequiresVision)
+			} else {
+				home, brain, release, err = agent.LeaseHealthyBrainForTask(claim.OwnerID, tried, claim.RequiresVision)
+			}
 		}
 		if err != nil {
+			if lastSetupErr != nil {
+				return nil, lastSetupErr
+			}
 			return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
 		}
 		activeModel := brain.ExecutionModelID()
@@ -78,31 +212,298 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		}
 		nextPrompt := prompt
 		if len(tried) > 1 {
-			nextPrompt = "Continue the SAME approved task after an AI capacity interruption. Inspect existing files, git state, saved task reports and external effects FIRST. Preserve completed work. Reconcile uncertain operations before repeating them; do not repeat deployments, messages or other external writes without verification. Perform only unfinished original scope.\n\n" + prompt
+			nextPrompt = "Continue the SAME approved task after an AI capacity interruption. Inspect existing files, git state, saved task reports and external effects FIRST. Preserve completed work. Reconcile uncertain operations before deploying, messaging or other external writes without verification. Perform only unfinished original scope.\n\n" + prompt
 			r.streamLogLine(routed, att.ID, "system", "Continuing saved work automatically with available AI capacity.")
+		}
+		// Name the route on the task terminal before it starts. A task that later
+		// looks wrong cannot be diagnosed without knowing which brain ran it: an
+		// interactive PTY brain and a print-mode harness behave completely
+		// differently, and "agent 'agy'" in the start line is the runner adapter,
+		// not the provider that did the work. Provider/account/model only.
+		// Decide the path once: the label the owner reads and the path that actually
+		// runs must never disagree. They did — a CommandCode brain took the PTY path
+		// while the label still said "not an interactive terminal", because the
+		// label used the older Antigravity-only predicate.
+		harness, harnessInteractive := interactiveHarnessForBrain(brain, nextPrompt, workingDir)
+		if harnessInteractive && brain.Provider == agent.ProviderOpenCode {
+			// The interactive TUI has no --model flag, so the generated brain
+			// config is the only thing pinning provider, endpoint and model.
+			// Prepare it (and the task MCP tools) here, on the same terms the
+			// print-mode path in executeBrainTask always did, or the terminal
+			// would silently run whatever model the brain HOME defaults to.
+			if strings.TrimSpace(childEnv["HOME"]) == "" && strings.TrimSpace(home) != "" {
+				childEnv["HOME"] = home
+			}
+			prepareOpenCodeBrainEnv(brain, childEnv)
+			if brainHome := strings.TrimSpace(childEnv["HOME"]); brainHome != "" {
+				_ = agent.EnsureHarnessMCPConfig(agent.HarnessOpenCode, brainHome, agent.ResolveCuanMCPBinary(), []string{"mcp"}, extractTaskMCPEnv(childEnv))
+			}
+		}
+		routeLabel, interactive := describeBrainRoute(brain, activeModel)
+		interactive = interactive || harnessInteractive
+		// One line of routing fact. Whether this attempt was gated on reading
+		// images decides which brains were even candidates, and that used to be
+		// invisible: a task that mentions a screenshot got a text brain and nobody
+		// could tell whether the gate fired or the rotation simply picked it.
+		visionGate := "images not required"
+		if claim.RequiresVision {
+			visionGate = "images required"
+		}
+		r.streamLogLine(routed, att.ID, "system", fmt.Sprintf("Routing: %s; brain %s reads images: %v.", visionGate, strings.TrimSpace(brain.ID), agent.ModelReadsImages(brain.Provider, activeModel)))
+		if routeLabel != "" {
+			mode := "streaming logs; not an interactive terminal"
+			if interactive {
+				mode = "interactive terminal"
+			}
+			r.streamLogLine(routed, att.ID, "system", fmt.Sprintf("AI route: %s (%s).", routeLabel, mode))
 		}
 		result, runErr := func() (*agent.ExecutionResult, error) {
 			defer release()
+			if harness.Codex {
+				key, endpoint, err := prepareCodexTaskEnv(brain, childEnv)
+				if err != nil {
+					return nil, err
+				}
+				if key != "" {
+					childEnv["OPENAI_API_KEY"] = key
+					harness.Args = append(harness.Args, agent.CodexResponsesArgs(endpoint)...)
+				}
+			}
+			if harnessInteractive {
+				return r.executeHarnessInPTY(routed, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count, harness)
+			}
 			if brain.Provider == "agy" || brain.Provider == "antigravity" || (brain.Provider == "google" && !strings.HasPrefix(brain.ID, "byok_")) {
 				return r.executeWithPTY(routed, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count)
 			}
 			return r.executeBrainTask(routed, brain, claim, t, att, nextPrompt, workingDir, childEnv, timeout, count)
 		}()
-		if runErr != nil || result == nil || result.Status != "QUOTA_LIMITED" || routed.Err() != nil {
+		if setupErr, accountWide := classifyRouteLaunchSetupError(runErr); setupErr && routed.Err() == nil {
+			lastSetupErr = runErr
+			_ = agent.RecordProviderRouteStall(claim.OwnerID, brain.ID, activeModel, stallRouteCooldownDuration)
+			if accountWide {
+				tried[brain.ID] = true
+			}
+			r.streamLogLine(routed, att.ID, "system", fmt.Sprintf("The AI route could not start (%v); cooling it down before trying available capacity.", runErr))
+			if claim.AssignedAccountID != "" && claim.AssignedAccountID == brain.ID {
+				if brain.AllowFailover {
+					assignedDone = true
+					failoverOnly = true
+					continue
+				}
+				return result, runErr
+			}
+			continue
+		}
+		if runErr != nil || result == nil || routed.Err() != nil {
 			return result, runErr
 		}
-		duration, _, _ := agent.ParseProviderQuotaResetDuration(result.Error)
-		if duration > 24*time.Hour {
-			duration = 24 * time.Hour
+		if result.Status == "STALLED" {
+			// A stall with no work output is a hung route, not a slow task:
+			// bench this route before anything relaunches it. Production
+			// eliminasi attempts att2/att3 each burned 21m of spinner-only
+			// silence and the next attempt leased the identical brain one
+			// second later, because only quota outcomes ever recorded a
+			// cooldown. A stall after real work keeps the immediate resume.
+			if result.SawWorkOutput {
+				return result, runErr
+			}
+			_ = agent.RecordProviderRouteStall(claim.OwnerID, brain.ID, activeModel, stallRouteCooldownDuration)
+			r.streamLogLine(routed, att.ID, "system", "The AI route produced no work output before stopping; cooling it down before the next attempt.")
+			if claim.AssignedAccountID != "" && claim.AssignedAccountID == brain.ID {
+				if brain.AllowFailover {
+					// The pinned account allowed backup brains: retire this
+					// route and continue the same saved work on an allowed
+					// healthy brain in this attempt, exactly like the quota
+					// failover below. The log line above and the route label
+					// of the next lease name the switch; nothing is silent.
+					assignedDone = true
+					failoverOnly = true
+					continue
+				}
+				// Pinned brain without failover consent: honour the
+				// assignment and let the launch queue's backoff re-time the
+				// resume. Never fail a pinned task over to another
+				// provider's brain without that consent.
+				return result, runErr
+			}
+			// Unpinned: the saved work may continue on another healthy route
+			// now, exactly like the quota failover below. The tried set and
+			// the recorded cooldown both keep this route out of the next lease.
+			continue
+		}
+		if result.Status != "QUOTA_LIMITED" {
+			return result, runErr
+		}
+		duration, resetStr, _ := agent.ParseProviderQuotaResetDuration(result.Error)
+		if duration > 7*24*time.Hour {
+			duration = 7 * 24 * time.Hour
 		}
 		if err := agent.RecordProviderModelQuotaWithDuration(claim.OwnerID, brain.ID, activeModel, duration); err != nil {
 			return nil, fmt.Errorf("could not retain AI capacity cooldown")
+		}
+		// A plan limit (days) applies to every model on the account, so bench the
+		// account for this attempt too: retrying its fallback model only repeats
+		// the same refusal. A shorter limit belongs to one model or usage bucket,
+		// so it stays model-scoped and the account may still serve its fallback.
+		// The reset string is kept so the UI can say when capacity returns.
+		if agent.QuotaBacksOffAccount(duration) {
+			if err := agent.RecordProviderAccountQuotaWithDuration(claim.OwnerID, brain.ID, duration, resetStr); err != nil {
+				return nil, fmt.Errorf("could not retain AI account cooldown")
+			}
+			tried[brain.ID] = true
+		}
+		if claim.AssignedAccountID != "" && claim.AssignedAccountID == brain.ID && brain.AllowFailover {
+			// The pinned route just refused on quota. Retire it for this
+			// attempt so the next lease goes straight to an allowed backup
+			// brain instead of racing the cooldown just recorded.
+			assignedDone = true
+			failoverOnly = true
 		}
 	}
 	if routed.Err() != nil {
 		return nil, routed.Err()
 	}
+	if lastSetupErr != nil {
+		return nil, lastSetupErr
+	}
 	return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
+}
+
+var routeLaunchSetupErrorRules = []struct {
+	needle      string
+	accountWide bool
+}{
+	{"open task codex profile:", true},
+	{"prepare codex profile:", true},
+	{"requires an isolated account profile", true},
+	{"requires an installed interactive cli", true},
+	{"requires the opencode cli harness", true},
+	{"requires the commandcode cli", true},
+	{"is an api endpoint without an agent runtime", true},
+	{"no credentials found for brain provider", true},
+	{"resolve agy binary:", false},
+}
+
+// IsRouteLaunchSetupMessage reports whether errorMessage describes a platform
+// brain-route or runtime-profile setup failure before workspace execution.
+func IsRouteLaunchSetupMessage(errorMessage string) bool {
+	lower := strings.ToLower(strings.TrimSpace(errorMessage))
+	if lower == "" {
+		return false
+	}
+	for _, rule := range routeLaunchSetupErrorRules {
+		if strings.Contains(lower, rule.needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// classifyRouteLaunchSetupError reports whether err is a brain-route launch or
+// runtime-profile failure before workspace execution (and whether it disables the
+// entire account rather than a single model).
+func classifyRouteLaunchSetupError(err error) (setupErr bool, accountWide bool) {
+	if err == nil {
+		return false, false
+	}
+	lower := strings.ToLower(err.Error())
+	for _, rule := range routeLaunchSetupErrorRules {
+		if strings.Contains(lower, rule.needle) {
+			return true, rule.accountWide
+		}
+	}
+	return false, false
+}
+
+// codexTaskSandboxArgs scopes Codex's sandbox to the task's repository policy.
+// Writable developer tasks run in isolated Cuan task clones and must be able
+// to write .git/index.lock for normal `git add`/`git commit` (which
+// workspace-write blocks read-only, causing Kepatuhan auto_deploy rejections);
+// read-only verification tasks keep workspace-write (protecting .git) with
+// loopback network enabled for UI fixtures and sub-processes.
+func codexTaskSandboxArgs(args []string, readOnlyRepo bool) []string {
+	out := make([]string, 0, len(args)+4)
+	sawSandbox := false
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--sandbox" && i+1 < len(args) {
+			mode := args[i+1]
+			if !readOnlyRepo && mode == "workspace-write" {
+				mode = "danger-full-access"
+			}
+			out = append(out, "--sandbox", mode)
+			sawSandbox = true
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	if !sawSandbox {
+		if readOnlyRepo {
+			out = append(out, "--sandbox", "workspace-write")
+		} else {
+			out = append(out, "--sandbox", "danger-full-access")
+		}
+	}
+	if readOnlyRepo {
+		out = append(out, "-c", "sandbox_workspace_write.network_access=true")
+	}
+	return out
+}
+
+// codexTaskApprovedMCPTools returns the bound task tools and read-only
+// cuan-inspect tools pre-approved for Codex task sessions running with
+// --ask-for-approval=never. Mutation tools remain excluded unless explicitly
+// authorized by publication policy.
+func codexTaskApprovedMCPTools(limits executionpolicy.PublicationPolicy) []string {
+	tools := []string{
+		"get_current_task",
+		"inspect_current_project_repository",
+		"prepare_current_task_report",
+		"report_current_task",
+		"inspect_deployment_status",
+		"list_project_deployments",
+		"get_project_deployment",
+		"get_project_deployment_config",
+		"probe_endpoint_health",
+		"browser_fetch",
+		"http_request",
+		"web_fetch",
+		"verify_project_ui",
+		"get_task",
+		"list_tasks",
+		"get_project",
+		"list_projects",
+		"get_project_environment",
+		"inspect_system_health",
+		"inspect_app_logs",
+		"get_inbox_messages",
+		"list_inbox_conversations",
+		"get_system_settings",
+		"list_provider_accounts",
+		"get_provider_account_usage",
+		"get_github_connection",
+		"inspect_git_status",
+		"inspect_git_log",
+		"inspect_git_diff",
+		"inspect_git_branches",
+		"inspect_typecheck",
+		"inspect_database_schema",
+		"inspect_database_query",
+	}
+	if !limits.DenyPush && !limits.ReadOnlyRepository {
+		tools = append(tools, "push_current_task", "create_current_project_repository")
+	}
+	return tools
+}
+
+// ptyHarness describes the CLI an attempt should run inside a pseudo-terminal.
+// A PTY is what makes a task terminal attachable and lets the owner type into the
+// running turn, so any harness that accepts a prompt argument can use this path —
+// not only Antigravity.
+type ptyHarness struct {
+	Binary string
+	Args   []string
+	Codex  bool
 }
 
 func (r *Runner) executeWithPTY(
@@ -119,6 +520,25 @@ func (r *Runner) executeWithPTY(
 	if err != nil || agyBin == "" {
 		return nil, fmt.Errorf("resolve agy binary: %w", err)
 	}
+	return r.executeHarnessInPTY(ctx, claim, t, att, prompt, workingDir, env, timeoutDuration, liveStreamedCount,
+		ptyHarness{Binary: agyBin})
+}
+
+// executeHarnessInPTY runs a harness CLI inside a PTY and exposes it over the
+// terminal socket bridge. When harness.Args is empty the native Antigravity
+// argument set is used; otherwise the caller supplies the CLI arguments.
+func (r *Runner) executeHarnessInPTY(
+	ctx context.Context,
+	claim ClaimTaskResponse,
+	t *task.Task,
+	att *task.TaskAttempt,
+	prompt, workingDir string,
+	env map[string]string,
+	timeoutDuration time.Duration,
+	liveStreamedCount *int64,
+	harness ptyHarness,
+) (*agent.ExecutionResult, error) {
+	interactiveArgs := len(harness.Args) == 0
 
 	var (
 		execCtx    context.Context
@@ -137,12 +557,15 @@ func (r *Runner) executeWithPTY(
 	}
 	r.mu.Unlock()
 
-	ptyArgs := []string{
-		"--dangerously-skip-permissions",
-		"--add-dir", workingDir,
-	}
-	if !strings.HasPrefix(t.Title, "Terminal ·") && prompt != "" {
-		ptyArgs = append(ptyArgs, "--prompt-interactive", prompt)
+	ptyArgs := append([]string{}, harness.Args...)
+	if interactiveArgs {
+		ptyArgs = []string{
+			"--dangerously-skip-permissions",
+			"--add-dir", workingDir,
+		}
+		if !strings.HasPrefix(t.Title, "Terminal ·") && prompt != "" {
+			ptyArgs = append(ptyArgs, "--prompt-interactive", prompt)
+		}
 	}
 	diagnosticDir, err := os.MkdirTemp("", "cuan-provider-log-")
 	if err != nil {
@@ -153,19 +576,84 @@ func (r *Runner) executeWithPTY(
 	}
 	defer os.RemoveAll(diagnosticDir)
 	deadline, _ := execCtx.Deadline()
-	hookRoot, hookEnv, hookErr := prepareAGYReportHook(diagnosticDir, env, deadline)
-	if hookErr != nil {
-		return nil, hookErr
-	}
-	env = hookEnv
-	if hookRoot != "" {
-		ptyArgs = append(ptyArgs, "--add-dir", hookRoot)
-	}
 	diagnosticPath := filepath.Join(diagnosticDir, "provider.log")
-	ptyArgs = append(ptyArgs, "--log-file", diagnosticPath)
-
-	if model := env["CUAN_BRAIN_MODEL"]; model != "" {
-		ptyArgs = append(ptyArgs, "--model", model)
+	if interactiveArgs {
+		hookRoot, hookEnv, hookErr := prepareAGYReportHook(diagnosticDir, env, deadline)
+		if hookErr != nil {
+			return nil, hookErr
+		}
+		env = hookEnv
+		if hookRoot != "" {
+			ptyArgs = append(ptyArgs, "--add-dir", hookRoot)
+		}
+		ptyArgs = append(ptyArgs, "--log-file", diagnosticPath)
+		if model := env["CUAN_BRAIN_MODEL"]; model != "" {
+			ptyArgs = append(ptyArgs, "--model", model)
+		}
+	}
+	delegatedEnv := project.ParseEnvironment(claim.Environment)
+	if harness.Codex {
+		ptyArgs = codexTaskSandboxArgs(ptyArgs, claim.PublicationLimits.ReadOnlyRepository)
+		ptyArgs = append(ptyArgs, agent.CodexWorkspaceTrustArgs(workingDir)...)
+		codexHome, closeCodex, err := agent.OpenCodexRunHome(env["HOME"])
+		if err != nil {
+			return nil, fmt.Errorf("open task Codex profile: %w", err)
+		}
+		defer closeCodex()
+		env["CODEX_HOME"] = codexHome
+		for _, key := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CUSTOM_API_KEY", "CUAN_AUTH_TOKEN", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND"} {
+			delete(delegatedEnv, key)
+		}
+		if key := env["OPENAI_API_KEY"]; key != "" {
+			if delegatedEnv == nil {
+				delegatedEnv = map[string]string{}
+			}
+			delegatedEnv["OPENAI_API_KEY"] = key
+		}
+		taskMCPEnv := extractTaskMCPEnv(env)
+		hasTaskCapability := taskMCPEnv["CUAN_TASK_CAPABILITY_FILE"] != "" || taskMCPEnv["CUAN_TASK_CAPABILITY_JSON"] != ""
+		if hasTaskCapability {
+			keys := make([]string, 0, len(taskMCPEnv))
+			for key := range taskMCPEnv {
+				if key != "CUAN_AUTH_TOKEN" {
+					keys = append(keys, key)
+				}
+			}
+			// Prefer the worker binary that owns this attempt. A separate cuan
+			// installation on PATH may expose a stale reporting contract.
+			binary := taskMCPEnv["CUAN_TASK_EXECUTABLE"]
+			if binary == "" {
+				binary = agent.ResolveCuanMCPBinary()
+			}
+			ptyArgs = append(ptyArgs, agent.CodexMCPArgs(binary, []string{"mcp"}, keys)...)
+			// Bound task tools and read-only inspection tools must not be
+			// rejected under --ask-for-approval=never.
+			for _, tool := range codexTaskApprovedMCPTools(claim.PublicationLimits) {
+				ptyArgs = append(ptyArgs, "-c", "mcp_servers.cuan-inspect.tools."+tool+`.approval_mode="approve"`)
+			}
+			if report := taskMCPEnv["CUAN_TASK_REPORT_FILE"]; filepath.IsAbs(report) {
+				ptyArgs = append(ptyArgs, "--add-dir", filepath.Dir(report))
+			}
+		}
+		if prompt != "" {
+			// Linux limits individual arguments to 128 KiB.
+			if len(prompt) > 64*1024 {
+				path := filepath.Join(diagnosticDir, "approved-task.txt")
+				if err := os.WriteFile(path, []byte(prompt), 0600); err != nil {
+					return nil, fmt.Errorf("write approved Codex task instructions: %w", err)
+				}
+				prompt = "Read and follow the full approved task instructions in " + path
+			}
+			initialPrompt := prompt
+			if hasTaskCapability {
+				initialPrompt = "Use the bound Cuan MCP tools get_current_task, report_current_task and push_current_task for task operations. They use the same authorization and reporting contract as the Cuan CLI.\n\n" + initialPrompt
+			}
+			ptyArgs = append(ptyArgs, "--", initialPrompt)
+		}
+	} else if homeDir := strings.TrimSpace(env["HOME"]); homeDir != "" {
+		if taskMCPEnv := extractTaskMCPEnv(env); len(taskMCPEnv) > 0 {
+			_ = agent.EnsureHarnessMCPConfig("agy", homeDir, agent.ResolveCuanMCPBinary(), []string{"mcp"}, taskMCPEnv)
+		}
 	}
 
 	ptyEnv := []string{
@@ -182,10 +670,10 @@ func (r *Runner) executeWithPTY(
 	proc, err := terminal.SpawnPTY(execCtx, terminal.PTYConfig{
 		TaskID:       t.ID,
 		WorkDir:      workingDir,
-		Shell:        agyBin,
+		Shell:        harness.Binary,
 		Args:         ptyArgs,
 		Env:          ptyEnv,
-		DelegatedEnv: project.ParseEnvironment(claim.Environment),
+		DelegatedEnv: delegatedEnv,
 		InitialCols:  80,
 		InitialRows:  24,
 	})
@@ -193,6 +681,10 @@ func (r *Runner) executeWithPTY(
 		return nil, fmt.Errorf("spawn pty: %w", err)
 	}
 	defer proc.Close()
+	LowerAgentPriority(proc.PID())
+	guardrail := StartAgentMemoryGuardrail(execCtx, proc.PID(), AgentMaxRSSMB(), func(detail string) {
+		r.streamLogLine(execCtx, att.ID, "system", "Agent memory guardrail: "+detail+". Stopping this attempt to keep the shared host responsive.")
+	})
 
 	// Terminate process group promptly when execution context is canceled
 	go func() {
@@ -266,6 +758,9 @@ func (r *Runner) executeWithPTY(
 			lines, _ := probe.Feed(output)
 			if len(lines) > 0 {
 				r.streamOutputLogs(ctx, att.ID, strings.Join(lines, "\n"), "")
+				// The caller's report and completion log read Stdout; a fast run
+				// must not report an empty answer it actually produced.
+				early.Stdout = strings.Join(lines, "\n")
 			}
 		}
 		return early, nil
@@ -275,50 +770,99 @@ func (r *Runner) executeWithPTY(
 	var quotaHit atomic.Bool
 	var quotaReset string
 	var diagnostics ptyDiagnosticCollector
+	// Harnesses render the submitted prompt into the transcript before the
+	// model answers; the collector must not credit that echo (or startup
+	// chrome) as work output, or a route that hangs before its first token
+	// looks like it worked and is never benched (production 2026-12-12).
+	diagnostics.promptEcho = normalizeEchoText(prompt)
 	var logMu sync.Mutex
+	var pendingLogLines []string
 	// Progress watchdog: the attempt stops when the agent stops producing work,
 	// not when a fixed wall-clock guess expires. The execution deadline remains a
 	// hard ceiling so a genuinely runaway process still ends.
 	var lastProgress atomic.Int64
 	lastProgress.Store(time.Now().UnixNano())
+	// lastOutputProgress advances only on real work output, never on CPU
+	// credit, so the watchdog can bound how long silent-but-busy stretches
+	// may keep an attempt alive (see cpuSilenceCeiling).
+	var lastOutputProgress atomic.Int64
+	lastOutputProgress.Store(time.Now().UnixNano())
+	// sawWorkOutput latches only on durable work evidence: a progress
+	// checkpoint filed by the agent (reportSnapshot below). PTY transcript
+	// lines are NOT evidence — harnesses echo the prompt, print session
+	// headers and startup chrome before the model answers, and every one
+	// of those lines looks factual to the collector. Crediting them made
+	// zero-output stalls indistinguishable from mid-task stalls, so hung
+	// routes were never benched and relaunched identically forever
+	// (production 2026-12-12, CommandCode PTY). The collector still drives
+	// the progress watchdog via lastOutputProgress; only the stall
+	// benching signal is checkpoint-gated. (The non-PTY CLI harness keeps
+	// per-line latching: its stdout is the model's own output stream, with
+	// no prompt echo to mistake for work.)
+	var sawWorkOutput atomic.Bool
+	// UnixNano of the newest durable progress checkpoint for this attempt
+	// (0 = none filed yet). Written by the report ticker below, read by the
+	// watchdog; declared here so both goroutines share one atomic.
+	var progressReportAt atomic.Int64
 	lastProgressActivity := func() {
 		lastProgress.Store(time.Now().UnixNano())
 		r.recordAttemptActivity(att.ID)
 	}
 	var stalled atomic.Bool
-	persistLines := func(logCtx context.Context, lines []string) {
-		if len(lines) == 0 {
+	flushPendingLogs := func(logCtx context.Context) {
+		logMu.Lock()
+		if len(pendingLogLines) == 0 {
+			logMu.Unlock()
 			return
 		}
-		atomic.AddInt64(liveStreamedCount, int64(len(lines)))
-		// One request per output batch instead of one per terminal redraw.
-		r.streamOutputLogs(logCtx, att.ID, strings.Join(lines, "\n"), "")
+		batch := pendingLogLines
+		pendingLogLines = nil
+		logMu.Unlock()
+		atomic.AddInt64(liveStreamedCount, int64(len(batch)))
+		// One batched request per flush interval instead of one HTTP POST per terminal frame.
+		r.streamOutputLogs(logCtx, att.ID, strings.Join(batch, "\n"), "")
 	}
 	consumeOutput := func(chunk []byte) {
 		logMu.Lock()
-		defer logMu.Unlock()
 		lines, quota := diagnostics.Feed(chunk)
-		if diagnostics.Progressed() {
+		progressed := diagnostics.Progressed()
+		if len(lines) > 0 {
+			pendingLogLines = append(pendingLogLines, lines...)
+		}
+		shouldFlush := len(pendingLogLines) >= 32
+		logMu.Unlock()
+		if progressed {
+			// Watchdog progress only — see sawWorkOutput's declaration for
+			// why transcript lines must not latch the benching signal.
+			lastOutputProgress.Store(time.Now().UnixNano())
 			lastProgressActivity()
 		}
 		if quota != "" && !quotaHit.Swap(true) {
 			if _, reset, ok := agent.ParseProviderQuotaResetDuration(quota); ok {
 				quotaReset = reset
 			}
+			flushPendingLogs(ctx)
 			r.streamLogLine(ctx, att.ID, "system", "AI capacity limit detected. Preserving work before selecting another available route.")
 			cancelExec()
 			_ = sess.Close()
+			return
 		}
-		persistLines(ctx, lines)
+		if shouldFlush {
+			flushPendingLogs(ctx)
+		}
 	}
 	defer func() {
 		logMu.Lock()
-		defer logMu.Unlock()
+		flushed := diagnostics.Flush()
+		if len(flushed) > 0 {
+			pendingLogLines = append(pendingLogLines, flushed...)
+		}
+		logMu.Unlock()
 		// The execution deadline must stop the agent, not discard its final
 		// diagnostic fragment. This separate budget grants no execution time.
 		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		persistLines(flushCtx, diagnostics.Flush())
+		flushPendingLogs(flushCtx)
 	}()
 	// Stop a stalled attempt early instead of waiting for the wall-clock ceiling.
 	// A working agent keeps refreshing progress, so silence is the real signal.
@@ -329,7 +873,7 @@ func (r *Runner) executeWithPTY(
 		go func() {
 			defer close(watchdogDone)
 			idle := task.ProgressIdleTimeout()
-			ticker := time.NewTicker(5 * time.Second)
+			ticker := time.NewTicker(idleWatchdogPollInterval(idle))
 			defer ticker.Stop()
 			var prevChildCPU uint64
 			var lastChildCheck time.Time
@@ -344,17 +888,25 @@ func (r *Runner) executeWithPTY(
 						return
 					}
 					silent := time.Since(time.Unix(0, lastProgress.Load()))
+					outputSilent := time.Since(time.Unix(0, lastOutputProgress.Load()))
+					if ceiling := cpuSilenceCeiling(idle); ceiling > 0 && outputSilent >= ceiling {
+						stalled.Store(true)
+						r.streamLogLine(ctx, att.ID, "system", fmt.Sprintf("No new work output for %v; stopping this attempt so saved progress can continue on the next one.", outputSilent.Round(time.Second)))
+						cancelExec()
+						_ = sess.Close()
+						return
+					}
 					if silent >= 15*time.Second && time.Since(lastChildCheck) >= 15*time.Second {
 						lastChildCheck = time.Now()
 						childCPU, childCount := descendantCPUTicks(proc.PID())
-						if childCount > 0 && childCPU > prevChildCPU {
-							prevChildCPU = childCPU
+						credit, next := childCPUCredit(prevChildCPU, childCPU, childCount)
+						prevChildCPU = next
+						if credit {
 							lastProgressActivity()
 							continue
 						}
-						prevChildCPU = childCPU
 					}
-					if silent < idle {
+					if silent < effectiveIdleTimeout(idle, progressReportAt.Load() != 0) {
 						continue
 					}
 					stalled.Store(true)
@@ -376,6 +928,8 @@ func (r *Runner) executeWithPTY(
 	loggerDone := make(chan struct{})
 	go func() {
 		defer close(loggerDone)
+		flushTicker := time.NewTicker(500 * time.Millisecond)
+		defer flushTicker.Stop()
 		for {
 			select {
 			case <-logSub.CloseChan:
@@ -387,13 +941,18 @@ func (r *Runner) executeWithPTY(
 					case chunk := <-logSub.SendChan:
 						consumeOutput(chunk)
 					default:
+						flushPendingLogs(ctx)
 						return
 					}
 				}
 			case <-execCtx.Done():
+				flushPendingLogs(context.WithoutCancel(ctx))
 				return
+			case <-flushTicker.C:
+				flushPendingLogs(ctx)
 			case chunk, ok := <-logSub.SendChan:
 				if !ok {
+					flushPendingLogs(ctx)
 					return
 				}
 				consumeOutput(chunk)
@@ -406,10 +965,24 @@ func (r *Runner) executeWithPTY(
 	var reportedStop atomic.Bool
 	var stoppedReport atomic.Value
 	var reportMu sync.Mutex
-	reportState := func() string {
+	// reportSnapshot is the one-fetch read behind reportState: it also
+	// publishes the newest progress checkpoint time for the watchdog, so a
+	// checkpoint filed since the last tick shortens the silence budget on
+	// the very next tick instead of after another poll round-trip.
+	reportSnapshot := func() agentReportSnapshot {
 		reportMu.Lock()
 		defer reportMu.Unlock()
-		return r.finalAgentReportState(execCtx, claim)
+		snap := r.agentReportSnapshot(execCtx, claim)
+		if !snap.progressReportAt.IsZero() {
+			// A filed progress checkpoint is work output even when the
+			// terminal showed nothing creditable for it.
+			sawWorkOutput.Store(true)
+			progressReportAt.Store(snap.progressReportAt.UnixNano())
+		}
+		return snap
+	}
+	reportState := func() string {
+		return reportSnapshot().finalState
 	}
 	reportReady := func() bool {
 		state := reportState()
@@ -436,7 +1009,7 @@ func (r *Runner) executeWithPTY(
 					// Interactive dedicated terminals (project/brain terminals) never auto-close on agent reports
 					continue
 				}
-				state := reportState()
+				state := reportSnapshot().finalState
 				if state == ReportStateInactiveConflict {
 					log.Printf("[Worker %s] Attempt %s is no longer active on server (HTTP 409 Conflict); terminating detached session.",
 						r.cfg.RunnerID, att.ID)
@@ -453,7 +1026,7 @@ func (r *Runner) executeWithPTY(
 						return
 					case <-drain.C:
 					}
-					current := reportState()
+					current := reportSnapshot().finalState
 					if current == ReportStateInactiveConflict {
 						_ = sess.Close()
 						cancelExec()
@@ -468,6 +1041,9 @@ func (r *Runner) executeWithPTY(
 					stoppedReport.Store(state)
 					reportedStop.Store(true)
 					_ = sess.Close()
+					// Ensure a quiet PTY child that ignores SIGHUP/EOF cannot stall
+					// another 2m until the inactivity watchdog kills it.
+					time.AfterFunc(2*time.Second, cancelExec)
 					return
 				}
 			}
@@ -489,6 +1065,15 @@ func (r *Runner) executeWithPTY(
 		Status:   "SUCCESS",
 		ExitCode: exitCode,
 		Duration: timeoutDuration,
+		// The terminal is the agent's transcript. Without it the caller reports an
+		// empty answer and the completion log shows nothing, even though the run
+		// produced output — the task report then looks like it did no work.
+		Stdout: sanitizeTerminalTranscript(sess.Scrollback()),
+	}
+	if detail, tripped := guardrail.Tripped(); tripped {
+		res.Status = "FAILED"
+		res.Error = AgentMemoryGuardrailFailure(detail)
+		return res, nil
 	}
 	finalState := ""
 	if reportedStop.Load() || exitCode == 0 {
@@ -510,15 +1095,19 @@ func (r *Runner) executeWithPTY(
 		res.Status = "BLOCKED"
 		res.Error = "Agent reported a blocker; saved findings require review."
 	}
-	if waitErr != nil && stalled.Load() {
-		// The agent stopped producing work before the ceiling was reached. Report
-		// the real cause so the retry can continue the saved progress.
+	res.SawWorkOutput = sawWorkOutput.Load()
+	if waitErr != nil && stalled.Load() && finalState == "" {
+		// The agent stopped producing work before the ceiling was reached and had
+		// not filed a final report. Report the real cause so retry can continue.
 		res.Status = "STALLED"
-		res.Error = "The agent stopped producing work; saved progress is preserved for the next attempt."
+		res.Error = task.ProgressStalledMessage
+	} else if waitErr != nil && stalled.Load() && finalState == task.TaskStatusBlocked {
+		res.Status = "BLOCKED"
+		res.Error = "Agent reported a blocker; saved findings require review."
 	} else if waitErr != nil && errors.Is(execCtx.Err(), context.DeadlineExceeded) {
 		res.Status = "TIMEOUT"
 		res.Error = "execution timed out"
-	} else if waitErr != nil && errors.Is(execCtx.Err(), context.Canceled) {
+	} else if waitErr != nil && errors.Is(execCtx.Err(), context.Canceled) && !reportedStop.Load() {
 		res.Status = "CANCELED"
 		res.Error = "execution canceled"
 	}
@@ -538,10 +1127,16 @@ func (r *Runner) executeWithPTY(
 		res.ExitCode = 75
 		res.Error = "Provider quota is limited."
 		logMu.Lock()
-		if quotaReset != "" {
-			res.Error += " Resets in " + quotaReset + "."
-		}
+		resetMsg := quotaReset
 		logMu.Unlock()
+		if resetMsg == "" && res.Stdout != "" {
+			if _, reset, ok := agent.ParseProviderQuotaResetDuration(res.Stdout); ok {
+				resetMsg = reset
+			}
+		}
+		if resetMsg != "" {
+			res.Error += " Resets in " + resetMsg + "."
+		}
 	}
 	if res.Status == "FAILED" && ctx.Err() == nil && providerStorageExhausted(diagnosticPath, env["HOME"]) {
 		res.Status = "INTERRUPTED"
@@ -551,7 +1146,7 @@ func (r *Runner) executeWithPTY(
 }
 
 func reportedStopExit(code int) bool {
-	return code == -1 || code == 128+int(syscall.SIGTERM) || code == 128+int(syscall.SIGKILL)
+	return code == -1 || code == 128+int(syscall.SIGHUP) || code == 128+int(syscall.SIGTERM) || code == 128+int(syscall.SIGKILL)
 }
 
 // prepareCustomHarnessBrainEnv points a coding-agent CLI at the brain's own
@@ -594,7 +1189,11 @@ func prepareCustomHarnessBrainEnv(harness string, brain *agent.ProviderAccount, 
 	if model == "" {
 		model = cfg.DefaultModel
 	}
-	if err := agent.PrepareHarnessCustomConfig(harness, home, apiKey, baseURL, model, 128000); err != nil {
+	customProviderID := ""
+	if strings.EqualFold(harness, agent.HarnessOpenCode) {
+		customProviderID = strings.ToLower(strings.TrimSpace(brain.Label))
+	}
+	if err := agent.PrepareHarnessCustomConfig(harness, home, apiKey, baseURL, model, 128000, customProviderID); err != nil {
 		return
 	}
 	for _, item := range agent.HarnessCustomEnv(harness, apiKey, baseURL, model, home, 128000) {
@@ -630,7 +1229,11 @@ func prepareOpenCodeBrainEnv(brain *agent.ProviderAccount, env map[string]string
 	if apiKey == "" || baseURL == "" {
 		return
 	}
-	if err := agent.PrepareHarnessCustomConfig(agent.HarnessOpenCode, home, apiKey, baseURL, model, 128000); err != nil {
+	customProviderID := strings.ToLower(strings.TrimSpace(brain.Label))
+	if customProviderID == "" {
+		customProviderID = agent.OpenCodeCustomProviderID
+	}
+	if err := agent.PrepareHarnessCustomConfig(agent.HarnessOpenCode, home, apiKey, baseURL, model, 128000, customProviderID); err != nil {
 		return
 	}
 	for _, item := range agent.HarnessCustomEnv(agent.HarnessOpenCode, apiKey, baseURL, model, home, 128000) {
@@ -647,20 +1250,69 @@ var detectOpenCodeHarness = func() agent.HarnessBinaryStatus {
 	return agent.DefaultBinaryManager().DetectHarness(agent.HarnessOpenCode)
 }
 
+// detectHarnessBinary resolves an installed harness CLI. It is a variable so
+// routing tests can prove fail-closed paths without depending on host installs.
+var detectHarnessBinary = func(harness string) agent.HarnessBinaryStatus {
+	return agent.DefaultBinaryManager().DetectHarness(harness)
+}
+
 // resolveHarnessBinary returns the installed path of a harness CLI, or "" when
 // it is missing. Detection is shared so a brain never launches a binary that
 // Cuan reports as unavailable.
 func resolveHarnessBinary(harness string) string {
-	status := agent.DefaultBinaryManager().DetectHarness(harness)
+	status := detectHarnessBinary(harness)
 	if !status.Installed {
 		return ""
 	}
 	return strings.TrimSpace(status.Path)
 }
 
+func extractTaskMCPEnv(env map[string]string) map[string]string {
+	if len(env) == 0 {
+		return nil
+	}
+	keys := []string{
+		"CUAN_TASK_CAPABILITY_FILE",
+		"CUAN_TASK_CAPABILITY_JSON",
+		"CUAN_TASK_EXECUTABLE",
+		"CUAN_TASK_ARTIFACTS_DIR",
+		"CUAN_TASK_REPORT_FILE",
+		"CUAN_AGENT_ID",
+		"CUAN_API_URL",
+		"CUAN_AUTH_TOKEN",
+	}
+	out := make(map[string]string)
+	for _, k := range keys {
+		if v := strings.TrimSpace(env[k]); v != "" {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func prepareCodexTaskEnv(brain *agent.ProviderAccount, env map[string]string) (string, string, error) {
+	profile := strings.TrimSpace(env["HOME"])
+	if profile == "" {
+		return "", "", fmt.Errorf("Codex brain %q requires an isolated account profile", brain.ID)
+	}
+	home, err := agent.PrepareCodexHome(profile)
+	if err != nil {
+		return "", "", fmt.Errorf("prepare Codex profile: %w", err)
+	}
+	env["CODEX_HOME"] = home
+	for _, key := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "CUSTOM_API_KEY", "SSH_AUTH_SOCK", "GIT_SSH_COMMAND"} {
+		delete(env, key)
+	}
+	return brain.CodexAPIConnection()
+}
+
 func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAccount, claim ClaimTaskResponse, t *task.Task, att *task.TaskAttempt, prompt, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
 	pType := strings.ToLower(strings.TrimSpace(brain.Provider))
 	cuanMCPCmd := agent.ResolveCuanMCPBinary()
+	taskMCPEnv := extractTaskMCPEnv(env)
 	brainHome := ""
 	if env != nil {
 		brainHome = strings.TrimSpace(env["HOME"])
@@ -686,33 +1338,38 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 			}
 		}
 		if brainHome != "" {
-			_ = agent.EnsureHarnessMCPConfig("commandcode", brainHome, cuanMCPCmd, []string{"mcp"}, nil)
+			_ = agent.EnsureHarnessMCPConfig("commandcode", brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
 		}
 		// A detached runner has no TTY, so CommandCode must run in print mode.
 		// Without -p it refuses outright ("Interactive mode requires a TTY
 		// terminal") and the attempt is burned before doing any work. Yolo must
 		// be passed explicitly: --permission-mode yolo still blocks writes.
-		args := []string{"-p", prompt, "--output-format", "text", "--no-session", "--trust", "--yolo", "--tools-all", "--add-dir", workingDir}
+		//
+		// The output format decides whether the task terminal shows work at all.
+		// "text" prints one blob when the run finishes, so a long attempt showed
+		// nothing until the very end and the terminal looked dead. "json" is an
+		// NDJSON event stream: text_delta as the model writes, tool events as it
+		// acts, turn boundaries, and a final result line. Verified against
+		// commandcode 1.94.0.
+		//
+		// The turn budget has to be explicit: without --max-turns the CLI runs
+		// with its own small default and stops mid-task when a job simply needs
+		// more steps, which looks like the harness gave up rather than finished.
+		args := []string{"-p", prompt, "--output-format", "json", "--no-session", "--trust", "--yolo", "--max-turns", "1000", "--tools-all", "--add-dir", workingDir}
 		if model := brain.ExecutionModelID(); model != "" && model != "commandcode-default" && model != "default" {
 			args = append(args, "-m", model)
 		}
-		return r.executeCLIHarness(ctx, bin, args, workingDir, env, timeout, count)
+		return r.executeCLIHarness(ctx, att.ID, bin, args, workingDir, env, timeout, count)
 	case "claude", "anthropic":
 		if bin, err := exec.LookPath("claude"); err == nil && bin != "" {
 			prepareCustomHarnessBrainEnv("claude", brain, env)
 			if brainHome != "" {
-				_ = agent.EnsureHarnessMCPConfig(agent.HarnessClaude, brainHome, cuanMCPCmd, []string{"mcp"}, nil)
+				_ = agent.EnsureHarnessMCPConfig(agent.HarnessClaude, brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
 			}
-			return r.executeCLIHarness(ctx, bin, []string{"--dangerously-skip-permissions", prompt}, workingDir, env, timeout, count)
+			return r.executeCLIHarness(ctx, att.ID, bin, []string{"--dangerously-skip-permissions", prompt}, workingDir, env, timeout, count)
 		}
 	case "codex", "openai":
-		if bin, err := exec.LookPath("codex"); err == nil && bin != "" {
-			prepareCustomHarnessBrainEnv("codex", brain, env)
-			if brainHome != "" {
-				_ = agent.EnsureHarnessMCPConfig(agent.HarnessCodex, brainHome, cuanMCPCmd, []string{"mcp"}, nil)
-			}
-			return r.executeCLIHarness(ctx, bin, []string{"--full-auto", prompt}, workingDir, env, timeout, count)
-		}
+		return nil, fmt.Errorf("Codex brain %q requires an installed interactive CLI", brain.ID)
 	case "grok", "xai":
 		// Grok is a real coding agent with workspace tools, so a task must run its
 		// CLI. Without this case it fell through to the tool-less HTTP completion,
@@ -722,13 +1379,13 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 		if bin, err := exec.LookPath("grok"); err == nil && bin != "" {
 			prepareCustomHarnessBrainEnv("grok", brain, env)
 			if brainHome != "" {
-				_ = agent.EnsureHarnessMCPConfig(agent.HarnessGrok, brainHome, cuanMCPCmd, []string{"mcp"}, nil)
+				_ = agent.EnsureHarnessMCPConfig(agent.HarnessGrok, brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
 			}
 			args := []string{"--prompt", prompt, "--always-approve"}
 			if model := brain.ExecutionModelID(); model != "" && model != "default" {
 				args = append(args, "-m", model)
 			}
-			return r.executeCLIHarness(ctx, bin, args, workingDir, env, timeout, count)
+			return r.executeCLIHarness(ctx, att.ID, bin, args, workingDir, env, timeout, count)
 		}
 	case agent.ProviderOpenCode:
 		// The OpenCode CLI is a real agent with workspace tools. The raw BYOK
@@ -744,9 +1401,9 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 		}
 		prepareOpenCodeBrainEnv(brain, env)
 		if brainHome != "" {
-			_ = agent.EnsureHarnessMCPConfig(agent.HarnessOpenCode, brainHome, cuanMCPCmd, []string{"mcp"}, nil)
+			_ = agent.EnsureHarnessMCPConfig(agent.HarnessOpenCode, brainHome, cuanMCPCmd, []string{"mcp"}, taskMCPEnv)
 		}
-		return r.executeCLIHarness(ctx, status.Path, []string{"run", prompt}, workingDir, env, timeout, count)
+		return r.executeCLIHarness(ctx, att.ID, status.Path, []string{"run", "--standalone", prompt}, workingDir, env, timeout, count)
 	}
 
 	// Universal BYOK Provider execution
@@ -810,35 +1467,311 @@ func (r *Runner) executeBrainTask(ctx context.Context, brain *agent.ProviderAcco
 	}, nil
 }
 
-func (r *Runner) executeCLIHarness(ctx context.Context, binPath string, args []string, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
+// executeCLIHarness runs a non-PTY agent CLI (CommandCode, Claude, Codex, Grok,
+// OpenCode). These harnesses print their work to stdout as they go.
+//
+// cmd.CombinedOutput() buffered everything until the process exited. A task that
+// ran for minutes therefore showed only the runner's pre-flight lines: the
+// terminal had nothing live to attach to, keystrokes went nowhere, and steering
+// degraded to "agent adapter does not support interactive steering". Production
+// reproduced this on attempt att_3f0030a3 (5 lines of log, nothing after
+// "execution_stage started").
+//
+// Stream each line as it arrives and refresh the progress clock, which is what
+// the stall watchdog reads. The final buffer is still returned so completion
+// logging and the no-live-output fallback keep working.
+func (r *Runner) executeCLIHarness(ctx context.Context, attemptID, binPath string, args []string, workingDir string, env map[string]string, timeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
+	return r.executeCLIHarnessWithIdle(ctx, attemptID, binPath, args, workingDir, env, timeout, task.ProgressIdleTimeout(), count)
+}
+
+func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPath string, args []string, workingDir string, env map[string]string, timeout, idleTimeout time.Duration, count *int64) (*agent.ExecutionResult, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cmdCtx, binPath, args...)
 	cmd.Dir = workingDir
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			return cmd.Process.Kill()
+		}
+		return nil
+	}
 	var envList []string
 	for k, v := range env {
 		envList = append(envList, fmt.Sprintf("%s=%s", k, v))
 	}
 	cmd.Env = append(os.Environ(), envList...)
+
+	var (
+		output             bytes.Buffer
+		assistantText      strings.Builder
+		readableLog        strings.Builder
+		streamed           int64
+		batch              []string
+		batchMu            sync.Mutex
+		lastProgress       atomic.Int64
+		lastOutputProgress atomic.Int64
+		stalled            atomic.Bool
+		// sawWorkOutput latches on the first streamed line; the initial
+		// touchOutputProgress below only arms the clocks and must not set it.
+		sawWorkOutput atomic.Bool
+	)
+	touchProgress := func() {
+		lastProgress.Store(time.Now().UnixNano())
+	}
+	touchOutputProgress := func() {
+		now := time.Now().UnixNano()
+		lastProgress.Store(now)
+		lastOutputProgress.Store(now)
+	}
+	touchOutputProgress()
+	// One flush per contiguous burst keeps the terminal live without one HTTP
+	// round-trip per line, which a chatty harness would otherwise turn into a log
+	// flood. The progress clock advances per batch for the same reason.
+	flushBatch := func() {
+		batchMu.Lock()
+		// Assistant text is emitted between events, so the flush order keeps the
+		// stream readable: prose first, then the activity that followed it.
+		var pending []string
+		if assistantText.Len() > 0 {
+			if text := strings.TrimSpace(assistantText.String()); text != "" {
+				pending = append(pending, text)
+			}
+			assistantText.Reset()
+		}
+		pending = append(pending, batch...)
+		batch = nil
+		batchMu.Unlock()
+		if len(pending) == 0 {
+			return
+		}
+		r.recordAttemptActivity(attemptID)
+		atomic.AddInt64(count, int64(len(pending)))
+		r.streamOutputLogs(ctx, attemptID, strings.Join(pending, "\n"), "")
+	}
+	streamLine := func(line string) {
+		line = strings.TrimRight(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			return
+		}
+		// A harness may emit a machine event stream (CommandCode's
+		// --output-format json). Persist the readable projection, never raw JSON.
+		rendered, streamedText := renderHarnessStreamLine(line)
+		if streamedText {
+			// Assistant text usually arrives one delta per token. Persisting each
+			// delta as its own log line would flood the terminal, so accumulate
+			// them and keep the buffer truthful for the completion fallback.
+			batchMu.Lock()
+			assistantText.WriteString(rendered)
+			readableLog.WriteString(rendered)
+			batchMu.Unlock()
+			atomic.AddInt64(&streamed, 1)
+			return
+		}
+		line = rendered
+		if strings.TrimSpace(line) == "" {
+			return
+		}
+		batchMu.Lock()
+		readableLog.WriteString(line + "\n")
+		batch = append(batch, line)
+		size := len(batch)
+		batchMu.Unlock()
+		atomic.AddInt64(&streamed, 1)
+		if size >= 20 {
+			flushBatch()
+		}
+	}
+
 	start := time.Now()
-	out, err := cmd.CombinedOutput()
+	cmdStdout, pipeErr := cmd.StdoutPipe()
+	if pipeErr != nil {
+		return nil, fmt.Errorf("capture harness stdout: %w", pipeErr)
+	}
+	cmd.Stderr = cmd.Stdout
+
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start harness %s: %w", filepath.Base(binPath), err)
+	}
+	LowerAgentPriority(cmd.Process.Pid)
+	guardrail := StartAgentMemoryGuardrail(cmdCtx, cmd.Process.Pid, AgentMaxRSSMB(), func(detail string) {
+		r.streamLogLine(ctx, attemptID, "system", "Agent memory guardrail: "+detail+". Stopping this attempt to keep the shared host responsive.")
+	})
+
+	readDone := make(chan struct{})
+	watchdogDone := make(chan struct{})
+	go func() {
+		defer close(watchdogDone)
+		if idleTimeout <= 0 {
+			return
+		}
+		ticker := time.NewTicker(idleWatchdogPollInterval(idleTimeout))
+		defer ticker.Stop()
+		var prevChildCPU uint64
+		var lastChildCheck time.Time
+		for {
+			select {
+			case <-readDone:
+				return
+			case <-cmdCtx.Done():
+				return
+			case <-ticker.C:
+				silent := time.Since(time.Unix(0, lastProgress.Load()))
+				outputSilent := time.Since(time.Unix(0, lastOutputProgress.Load()))
+				if ceiling := cpuSilenceCeiling(idleTimeout); ceiling > 0 && outputSilent >= ceiling {
+					stalled.Store(true)
+					r.streamLogLine(ctx, attemptID, "system", fmt.Sprintf("No new work output for %v; stopping this attempt so saved progress can continue on the next one.", outputSilent.Round(time.Second)))
+					cancel()
+					return
+				}
+				if cmd.Process != nil && silent >= 15*time.Second && time.Since(lastChildCheck) >= 15*time.Second {
+					lastChildCheck = time.Now()
+					childCPU, childCount := descendantCPUTicks(cmd.Process.Pid)
+					credit, next := childCPUCredit(prevChildCPU, childCPU, childCount)
+					prevChildCPU = next
+					if credit {
+						touchProgress()
+						continue
+					}
+				}
+				if silent < idleTimeout {
+					continue
+				}
+				stalled.Store(true)
+				r.streamLogLine(ctx, attemptID, "system", fmt.Sprintf("No new work output for %v; stopping this attempt so saved progress can continue on the next one.", silent.Round(time.Second)))
+				cancel()
+				return
+			}
+		}
+	}()
+
+	reader := bufio.NewReaderSize(cmdStdout, 32*1024)
+	// A slow harness that prints one line a minute must still appear live; the
+	// batch threshold alone would hold it until exit. Tick while reading.
+	flushTicker := time.NewTicker(1200 * time.Millisecond)
+	defer flushTicker.Stop()
+	go func() {
+		for {
+			select {
+			case <-readDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-flushTicker.C:
+				flushBatch()
+			}
+		}
+	}()
+	var readErr error
+	for {
+		line, err := reader.ReadString('\n')
+		if line != "" {
+			sawWorkOutput.Store(true)
+			touchOutputProgress()
+			output.WriteString(line)
+			streamLine(line)
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				readErr = err
+			}
+			break
+		}
+	}
+	close(readDone)
+	<-watchdogDone
+	flushBatch()
+
+	waitErr := cmd.Wait()
+	// A machine event stream is not a result the caller can read: return the
+	// readable projection so completion logging and the no-live-output fallback
+	// never dump raw NDJSON into the task or the report.
+	stdoutText := output.String()
+	if readable := strings.TrimSpace(readableLog.String()); readable != "" {
+		stdoutText = readable
+	}
 	exitCode := 0
-	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok {
+	if waitErr != nil {
+		if exitErr, ok := waitErr.(*exec.ExitError); ok {
 			exitCode = exitErr.ExitCode()
 		} else {
 			exitCode = 1
 		}
+	} else if readErr != nil {
+		exitCode = 1
+	}
+	if waitErr != nil && stalled.Load() {
+		return &agent.ExecutionResult{
+			Status:        "STALLED",
+			ExitCode:      exitCode,
+			Stdout:        stdoutText,
+			Error:         task.ProgressStalledMessage,
+			Duration:      time.Since(start),
+			SawWorkOutput: sawWorkOutput.Load(),
+		}, nil
+	}
+	if detail, tripped := guardrail.Tripped(); tripped {
+		return &agent.ExecutionResult{
+			Status:   "FAILED",
+			ExitCode: exitCode,
+			Stdout:   stdoutText,
+			Error:    AgentMemoryGuardrailFailure(detail),
+			Duration: time.Since(start),
+		}, nil
 	}
 	status := "SUCCESS"
 	if exitCode != 0 {
 		status = "FAILED"
 	}
-	atomic.AddInt64(count, 1)
+	if exitCode == 0 && readErr == nil && atomic.LoadInt64(&streamed) == 0 {
+		// Extremely small runtimes may print without a trailing newline.
+		if remainder := strings.TrimSpace(output.String()); remainder != "" {
+			streamLine(remainder)
+			flushBatch()
+		}
+	}
+	if status == "FAILED" && cmdCtx.Err() == nil && agent.IsQuotaRefusal(stdoutText) {
+		// A non-PTY harness reports a usage limit as an ordinary non-zero exit
+		// with the reason on the stream (CommandCode exits 5 with a 429
+		// "reached your 5-hour usage limit" run_error). Treating that as a plain
+		// failure cooled down nothing: the account stayed "verified", every
+		// follow-up attempt relaunched into the same wall, and the room showed
+		// a run of provider failures with no cause. Classify it as quota so the
+		// caller cools the route down and names the reset instead.
+		result := &agent.ExecutionResult{
+			Status:   "QUOTA_LIMITED",
+			ExitCode: 75,
+			Stdout:   stdoutText,
+			Error:    "Provider quota is limited.",
+			Duration: time.Since(start),
+		}
+		if _, reset, ok := agent.ParseProviderQuotaResetDuration(stdoutText); ok && reset != "" {
+			result.Error += " Resets in " + reset + "."
+		}
+		return result, nil
+	}
 	return &agent.ExecutionResult{
-		Status:   status,
-		ExitCode: exitCode,
-		Stdout:   string(out),
-		Duration: time.Since(start),
+		Status:        status,
+		ExitCode:      exitCode,
+		Stdout:        stdoutText,
+		Duration:      time.Since(start),
+		SawWorkOutput: sawWorkOutput.Load(),
 	}, nil
+}
+
+// sanitizeTerminalTranscript turns a raw PTY transcript into text fit for a
+// report: control sequences removed, trailing blanks trimmed. Screen-addressed
+// TUIs emit cursor movement and colour frames that are meaningless outside a
+// terminal.
+func sanitizeTerminalTranscript(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	probe := &ptyDiagnosticCollector{}
+	lines, _ := probe.Feed(raw)
+	if extra := probe.Flush(); len(extra) > 0 {
+		lines = append(lines, extra...)
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
 }

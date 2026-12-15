@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
@@ -21,6 +22,9 @@ import (
 type CuanAPIConfig struct {
 	BaseURL   string `json:"api_url"`
 	AuthToken string `json:"auth_token"`
+	// RefreshToken renews AuthToken transparently when the access session
+	// expires (see CuanClient.tryRefreshAccessToken).
+	RefreshToken string `json:"refresh_token"`
 }
 
 var (
@@ -42,6 +46,7 @@ func GetCuanConfig() CuanAPIConfig {
 	if cfg.AuthToken == "" {
 		cfg.AuthToken = os.Getenv("CUAN_API_TOKEN")
 	}
+	cfg.RefreshToken = os.Getenv("CUAN_REFRESH_TOKEN")
 
 	// 2. ~/.cuan/config.json or ~/.config/cuan/config.json
 	home, _ := os.UserHomeDir()
@@ -53,8 +58,9 @@ func GetCuanConfig() CuanAPIConfig {
 	for _, p := range configPaths {
 		if data, err := os.ReadFile(p); err == nil {
 			var fileCfg struct {
-				BaseURL   string `json:"api_url"`
-				AuthToken string `json:"auth_token"`
+				BaseURL      string `json:"api_url"`
+				AuthToken    string `json:"auth_token"`
+				RefreshToken string `json:"refresh_token"`
 			}
 			if json.Unmarshal(data, &fileCfg) == nil {
 				if cfg.BaseURL == "" {
@@ -62,6 +68,9 @@ func GetCuanConfig() CuanAPIConfig {
 				}
 				if cfg.AuthToken == "" {
 					cfg.AuthToken = fileCfg.AuthToken
+				}
+				if cfg.RefreshToken == "" {
+					cfg.RefreshToken = fileCfg.RefreshToken
 				}
 			}
 			if cfg.BaseURL != "" && cfg.AuthToken != "" {
@@ -99,9 +108,15 @@ func GetCuanConfig() CuanAPIConfig {
 
 // CuanClient communicates with the Cuan server over HTTP API.
 type CuanClient struct {
-	BaseURL    string
-	AuthToken  string
-	HTTPClient *http.Client
+	BaseURL      string
+	AuthToken    string
+	RefreshToken string
+	HTTPClient   *http.Client
+	// persistTokens lets a successful refresh write the rotated pair back to
+	// ~/.cuan/config.json. Only the config-sourced singleton enables it;
+	// explicitly pinned clients (SetCuanClientConfig) never touch disk.
+	persistTokens bool
+	refreshMu     sync.Mutex
 }
 
 // GetCuanClient returns the singleton or default Cuan API client.
@@ -111,8 +126,10 @@ func GetCuanClient() *CuanClient {
 	}
 	cfg := GetCuanConfig()
 	globalCuanClient = &CuanClient{
-		BaseURL:   cfg.BaseURL,
-		AuthToken: cfg.AuthToken,
+		BaseURL:       cfg.BaseURL,
+		AuthToken:     cfg.AuthToken,
+		RefreshToken:  cfg.RefreshToken,
+		persistTokens: true,
 		HTTPClient: &http.Client{
 			Timeout: 120 * time.Second,
 		},
@@ -138,27 +155,17 @@ func SetCuanClientConfig(baseURL, authToken string) {
 	}
 }
 
-// NormalizeAgentAlias maps agent shortcuts (@cuan, @sm, @dev, @support) to agent IDs.
+// NormalizeAgentAlias maps agent shortcuts (@cuan and legacy personas) to
+// agent IDs via db.ResolveAgentAlias, the canonical single source.
 func NormalizeAgentAlias(agent string) string {
 	a := strings.TrimSpace(strings.ToLower(agent))
-	switch a {
-	case "@cuan", "cuan", "agent_cuan":
+	if a == "" {
 		return "agent_cuan"
-	case "@sm", "sm", "agent_sm", "scrum", "scrum_master":
-		return "agent_cuan"
-	case "@dev", "dev", "agent_dev", "developer":
-		return "agent_cuan"
-	case "@support", "support", "agent_support", "cs":
-		return "agent_cuan"
-	case "@team", "team":
-		return "agent_cuan"
-	case "@pin", "pin", "agent_pin":
-		return "agent_pin"
-	case "":
-		return "agent_cuan"
-	default:
-		return strings.TrimPrefix(agent, "@")
 	}
+	if canonical := db.ResolveAgentAlias(a); canonical != "" {
+		return canonical
+	}
+	return strings.TrimPrefix(a, "@")
 }
 
 // ResolveActiveAgentName resolves the display handle/name of an agent dynamically
@@ -219,27 +226,108 @@ func (c *CuanClient) doRequest(ctx context.Context, method, endpoint string, bod
 
 	u := c.BaseURL + endpoint
 
-	var bodyReader io.Reader
+	var bodyBytes []byte
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("marshal request: %w", err)
 		}
-		bodyReader = bytes.NewReader(data)
+		bodyBytes = data
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, u, bodyReader)
+	build := func(token string) (*http.Request, error) {
+		var bodyReader io.Reader
+		if bodyBytes != nil {
+			bodyReader = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u, bodyReader)
+		if err != nil {
+			return nil, fmt.Errorf("create request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		return req, nil
+	}
+
+	req, err := build(c.AuthToken)
 	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
+		return nil, err
 	}
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil || resp == nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	if !c.tryRefreshAccessToken(ctx) {
+		return resp, nil
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	resp.Body.Close()
 
+	retryReq, err := build(c.AuthToken)
+	if err != nil {
+		return nil, err
+	}
+	return c.HTTPClient.Do(retryReq)
+}
+
+// tryRefreshAccessToken exchanges the stored single-use refresh token for a
+// new access token (and a rotated refresh token) and adopts the pair. It runs
+// at most once per request via doRequest's 401 retry, never in a bound task
+// session (which must not act on ambient owner credentials), and best-effort
+// persists the rotated pair when the client is config-sourced.
+func (c *CuanClient) tryRefreshAccessToken(ctx context.Context) bool {
+	if strings.TrimSpace(c.RefreshToken) == "" || c.HTTPClient == nil || boundTaskSession() {
+		return false
+	}
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	if strings.TrimSpace(c.RefreshToken) == "" {
+		return false
+	}
+	payload, err := json.Marshal(map[string]string{"refresh_token": c.RefreshToken})
+	if err != nil {
+		return false
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/api/v1/auth/refresh", bytes.NewReader(payload))
+	if err != nil {
+		return false
+	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	if c.AuthToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.AuthToken)
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return false
 	}
-
-	return c.HTTPClient.Do(req)
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var refreshed struct {
+		Token        string `json:"token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if json.Unmarshal(body, &refreshed) != nil || strings.TrimSpace(refreshed.Token) == "" {
+		return false
+	}
+	c.AuthToken = refreshed.Token
+	if strings.TrimSpace(refreshed.RefreshToken) != "" {
+		c.RefreshToken = refreshed.RefreshToken
+	}
+	if cachedCuanConfig != nil {
+		cachedCuanConfig.AuthToken = c.AuthToken
+		cachedCuanConfig.RefreshToken = c.RefreshToken
+	}
+	if c.persistTokens {
+		updates := map[string]string{"auth_token": c.AuthToken, "refresh_token": c.RefreshToken}
+		if c.BaseURL != "" {
+			updates["api_url"] = c.BaseURL
+		}
+		_ = writeCuanConfigValues(updates)
+	}
+	return true
 }
 
 // CreateConversation creates a new discussion room bound to an agent and project.
@@ -450,9 +538,17 @@ func (c *CuanClient) GetConversationSnapshot(ctx context.Context, roomID string,
 	}
 
 	var data struct {
-		Messages  []map[string]any `json:"messages"`
-		Requests  []map[string]any `json:"requests"`
-		TaskCount int              `json:"task_count"`
+		Messages      []map[string]any `json:"messages"`
+		Requests      []map[string]any `json:"requests"`
+		Tasks         []map[string]any `json:"tasks"`
+		TaskCount     int              `json:"task_count"`
+		ActiveTasks   int              `json:"active_tasks"`
+		ReviewTasks   int              `json:"review_tasks"`
+		QueuedTasks   int              `json:"queued_tasks"`
+		DoneTasks     int              `json:"done_tasks"`
+		FailedTasks   int              `json:"failed_tasks"`
+		CanceledTasks int              `json:"canceled_tasks"`
+		HasMore       bool             `json:"has_more"`
 	}
 	if err := json.Unmarshal(bodyBytes, &data); err != nil {
 		return nil, fmt.Errorf("unmarshal messages: %w", err)
@@ -461,7 +557,24 @@ func (c *CuanClient) GetConversationSnapshot(ctx context.Context, roomID string,
 	if data.Messages == nil {
 		data.Messages = []map[string]any{}
 	}
-	return map[string]any{"room_id": roomID, "messages": data.Messages, "total": len(data.Messages), "requests": data.Requests, "task_count": data.TaskCount}, nil
+	res := map[string]any{
+		"room_id":        roomID,
+		"messages":       data.Messages,
+		"total":          len(data.Messages),
+		"requests":       data.Requests,
+		"task_count":     data.TaskCount,
+		"active_tasks":   data.ActiveTasks,
+		"review_tasks":   data.ReviewTasks,
+		"queued_tasks":   data.QueuedTasks,
+		"done_tasks":     data.DoneTasks,
+		"failed_tasks":   data.FailedTasks,
+		"canceled_tasks": data.CanceledTasks,
+		"has_more":       data.HasMore,
+	}
+	if data.Tasks != nil {
+		res["tasks"] = data.Tasks
+	}
+	return res, nil
 }
 
 // DeleteMessage deletes a message by its UUID via /api/v1/messages/{id}.
@@ -489,13 +602,68 @@ func (c *CuanClient) DeleteMessage(ctx context.Context, messageID string) (map[s
 	return result, nil
 }
 
+// ConversationListPage represents a paginated list of inbox conversations.
+type ConversationListPage struct {
+	Conversations []map[string]any `json:"conversations"`
+	Total         int              `json:"total"`
+	TotalCount    int              `json:"total_count"`
+	Limit         int              `json:"limit"`
+	Offset        int              `json:"offset"`
+	HasMore       bool             `json:"has_more"`
+	NextOffset    *int             `json:"next_offset,omitempty"`
+}
+
 // ListConversations returns available inbox conversations and contacts.
 func (c *CuanClient) ListConversations(ctx context.Context, projectID string, limit int) ([]map[string]any, error) {
-	if limit <= 0 || limit > 100 {
+	page, err := c.ListConversationsPage(ctx, projectID, limit, 0)
+	if err != nil {
+		return nil, err
+	}
+	return page.Conversations, nil
+}
+
+// ListConversationsPage returns a paginated list of inbox conversations with optional project filtering.
+func (c *CuanClient) ListConversationsPage(ctx context.Context, projectID string, limit, offset int) (*ConversationListPage, error) {
+	return c.ListConversationsPageWithSearch(ctx, projectID, "", "", limit, offset)
+}
+
+// ListConversationsPageWithSearch is ListConversationsPage with inbox search:
+// query matches room title, contact name/email, project, and message content;
+// status is a workflow tab filter (all, done, working, discussion).
+func (c *CuanClient) ListConversationsPageWithSearch(ctx context.Context, projectID, query, status string, limit, offset int) (*ConversationListPage, error) {
+	if limit <= 0 {
 		limit = 20
+	} else if limit > 100 {
+		limit = 100
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	projectID = strings.TrimSpace(projectID)
+	query = strings.TrimSpace(query)
+	status = strings.ToLower(strings.TrimSpace(status))
+	if status == "all" {
+		status = ""
 	}
 
-	resp, err := c.doRequest(ctx, http.MethodGet, "/api/v1/chat/contacts", nil)
+	params := url.Values{}
+	if projectID != "" {
+		params.Set("project_id", projectID)
+	}
+	if query != "" {
+		params.Set("q", query)
+		params.Set("view", "list")
+	}
+	if status != "" {
+		params.Set("tab", status)
+		params.Set("view", "list")
+	}
+	endpoint := "/api/v1/chat/contacts"
+	if encoded := params.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
+
+	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("list conversations: %w", err)
 	}
@@ -507,21 +675,33 @@ func (c *CuanClient) ListConversations(ctx context.Context, projectID string, li
 	}
 
 	var data struct {
-		Contacts []map[string]any `json:"contacts"`
+		Contacts          []map[string]any `json:"contacts"`
+		FilteredProjectID string           `json:"filtered_project_id"`
 	}
 	if err := json.Unmarshal(bodyBytes, &data); err != nil {
 		return nil, fmt.Errorf("unmarshal contacts: %w", err)
 	}
+	serverFilteredProject := strings.TrimSpace(data.FilteredProjectID) != ""
 
-	var res []map[string]any
+	filtered := make([]map[string]any, 0, len(data.Contacts))
 	for _, contact := range data.Contacts {
 		convID, _ := contact["conversation_id"].(string)
 		title, _ := contact["name"].(string)
 		agentID, _ := contact["agent_id"].(string)
 		lastMsg, _ := contact["last_message"].(string)
 		updatedAt, _ := contact["updated_at"].(string)
+		rowProjectID, _ := contact["project_id"].(string)
+		rowProduct, _ := contact["product"].(string)
 
-		res = append(res, map[string]any{
+		if projectID != "" && !serverFilteredProject {
+			matchesProject := strings.EqualFold(strings.TrimSpace(rowProjectID), projectID) ||
+				(strings.TrimSpace(rowProjectID) == "" && strings.EqualFold(strings.TrimSpace(rowProduct), projectID))
+			if !matchesProject {
+				continue
+			}
+		}
+
+		item := map[string]any{
 			"id":                     convID,
 			"conversation_id":        convID,
 			"title":                  title,
@@ -532,16 +712,49 @@ func (c *CuanClient) ListConversations(ctx context.Context, projectID string, li
 			"resolved_at":            contact["resolved_at"],
 			"resolution_observed_at": contact["resolution_observed_at"],
 			"has_messages":           contact["has_messages"],
-		})
-		if len(res) >= limit {
-			break
 		}
+		for _, optKey := range []string{
+			"project_id", "project_name", "type", "product", "actor_type", "actor_handle", "created_by_task_id",
+			"message_count", "task_count", "active_tasks", "review_tasks", "queued_tasks",
+			"done_tasks", "failed_tasks", "canceled_tasks",
+			"name", "email", "last_message_at", "workflow_status",
+			"search_snippet", "search_message_id", "related_tasks",
+		} {
+			if val, exists := contact[optKey]; exists && val != nil && val != "" {
+				item[optKey] = val
+			}
+		}
+		filtered = append(filtered, item)
 	}
 
-	if res == nil {
-		res = []map[string]any{}
+	totalCount := len(filtered)
+	var pageItems []map[string]any
+	if offset >= totalCount {
+		pageItems = []map[string]any{}
+	} else {
+		end := offset + limit
+		if end > totalCount {
+			end = totalCount
+		}
+		pageItems = filtered[offset:end]
 	}
-	return res, nil
+
+	hasMore := offset+len(pageItems) < totalCount
+	var nextOffset *int
+	if hasMore {
+		next := offset + len(pageItems)
+		nextOffset = &next
+	}
+
+	return &ConversationListPage{
+		Conversations: pageItems,
+		Total:         len(pageItems),
+		TotalCount:    totalCount,
+		Limit:         limit,
+		Offset:        offset,
+		HasMore:       hasMore,
+		NextOffset:    nextOffset,
+	}, nil
 }
 
 // TaskListPage represents a paginated response from the tasks API.
@@ -878,6 +1091,18 @@ func (c *CuanClient) ListProjectDeployments(ctx context.Context, projectID strin
 	if limit <= 0 {
 		limit = 20
 	}
+	if boundTaskSession() {
+		subPath := "/reads/deployments?limit=" + fmt.Sprintf("%d", limit)
+		if strings.TrimSpace(projectID) != "" {
+			subPath += "&project_id=" + url.QueryEscape(strings.TrimSpace(projectID))
+		}
+		result, err := doTaskSessionReadRequest(ctx, subPath)
+		if err != nil {
+			return nil, fmt.Errorf("list project deployments: %w", err)
+		}
+		mapped, _ := result.(map[string]any)
+		return mapped, nil
+	}
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/deployments?limit=%d", url.PathEscape(projectID), limit)
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -899,6 +1124,20 @@ func (c *CuanClient) ListProjectDeployments(ctx context.Context, projectID strin
 
 // GetProjectDeployment queries a single deployment (including build/deploy logs) from the Cuan API.
 func (c *CuanClient) GetProjectDeployment(ctx context.Context, projectID, deploymentID string) (map[string]any, error) {
+	if boundTaskSession() {
+		// Scoped capability read: compact deployment + step summaries for
+		// the bound project only; raw logs and webhook secrets stay Owner-side.
+		subPath := "/reads/deployments/" + url.PathEscape(strings.TrimSpace(deploymentID))
+		if strings.TrimSpace(projectID) != "" {
+			subPath += "?project_id=" + url.QueryEscape(strings.TrimSpace(projectID))
+		}
+		result, err := doTaskSessionReadRequest(ctx, subPath)
+		if err != nil {
+			return nil, fmt.Errorf("get project deployment: %w", err)
+		}
+		mapped, _ := result.(map[string]any)
+		return mapped, nil
+	}
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/deployments/%s", url.PathEscape(projectID), url.PathEscape(deploymentID))
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -920,7 +1159,26 @@ func (c *CuanClient) GetProjectDeployment(ctx context.Context, projectID, deploy
 
 // GetProjectTerminalStatus queries the project terminal status, upstream integrity, and worker log tail.
 func (c *CuanClient) GetProjectTerminalStatus(ctx context.Context, projectID string) (map[string]any, error) {
+	return c.projectTerminalStatus(ctx, projectID, false)
+}
+
+func (c *CuanClient) projectTerminalStatus(ctx context.Context, projectID string, verifyMCP bool, scope ...string) (map[string]any, error) {
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/terminal/status", url.PathEscape(projectID))
+	query := url.Values{}
+	if verifyMCP {
+		query.Set("verify_mcp", "1")
+	}
+	if len(scope) != 0 && scope[0] != "" {
+		mode := "isolated"
+		if len(scope) > 1 && scope[1] == "recovery" {
+			mode = "recovery"
+		}
+		query.Set("workspace", mode)
+		query.Set("task_id", scope[0])
+	}
+	if encoded := query.Encode(); encoded != "" {
+		endpoint += "?" + encoded
+	}
 	resp, err := c.doRequest(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("get project terminal status: %w", err)
@@ -1355,12 +1613,22 @@ func (c *CuanClient) UpdateProjectDeploymentConfig(ctx context.Context, id strin
 
 // PushProjectRepo pushes a branch from a project's workspace via the server's saved GitHub connection.
 func (c *CuanClient) PushProjectRepo(ctx context.Context, id, branch string, allowDefault bool) (map[string]any, error) {
+	return c.pushProjectRepo(ctx, id, branch, "", "", allowDefault)
+}
+
+func (c *CuanClient) pushProjectRepo(ctx context.Context, id, branch, terminalCommit, scope string, allowDefault bool) (map[string]any, error) {
 	payload := map[string]any{}
 	if strings.TrimSpace(branch) != "" {
 		payload["branch"] = strings.TrimSpace(branch)
 	}
 	if allowDefault {
 		payload["allow_default"] = true
+	}
+	if terminalCommit != "" {
+		payload["terminal_commit"] = terminalCommit
+		if scope != "" {
+			payload["terminal_scope"] = scope
+		}
 	}
 	endpoint := fmt.Sprintf("/api/v1/projects/%s/repo/push", url.PathEscape(id))
 	resp, err := c.doRequest(ctx, http.MethodPost, endpoint, payload)

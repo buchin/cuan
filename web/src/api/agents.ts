@@ -113,6 +113,8 @@ export interface ModelInfo {
   input_token_limit?: number
   output_token_limit?: number
   is_default?: boolean
+  default_reasoning_effort?: string
+  supported_reasoning_efforts?: string[]
   supports_vision?: boolean
   capabilities?: ModelCapabilities
   preserved?: boolean

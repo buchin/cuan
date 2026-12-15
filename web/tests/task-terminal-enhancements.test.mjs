@@ -161,43 +161,60 @@ test('6. Mobile-Safe Top Navbar Layout (< 360px): Single clean row and no button
     rootDir,
     'src/features/tasks/TaskSessionPage.tsx',
   )
+  const headerPath = path.join(
+    rootDir,
+    'src/features/tasks/terminal/TerminalSessionHeader.tsx',
+  )
+  const switcherPath = path.join(
+    rootDir,
+    'src/features/tasks/terminal/ActiveTerminalSwitcher.tsx',
+  )
   assert.ok(fs.existsSync(sessionPagePath), 'TaskSessionPage.tsx must exist')
   const content = fs.readFileSync(sessionPagePath, 'utf8')
+  const headerContent = fs.readFileSync(headerPath, 'utf8')
+  const switcherContent = fs.readFileSync(switcherPath, 'utf8')
 
-  // Header must be a single responsive row, not stacked rows
+  // Header must be a single compact responsive row, not stacked rows
+  assert.ok(
+    content.includes('<TerminalSessionHeader'),
+    'TaskSessionPage must render shared TerminalSessionHeader'
+  )
   assert.match(
-    content,
-    /<header className="flex h-11 sm:h-12 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3/,
-    'Header must be single unified row (h-11 sm:h-12)'
+    headerContent,
+    /<header className="relative flex h-10 shrink-0 items-center justify-between border-b bg-background px-2 sm:px-3/,
+    'Header must be single unified compact row (h-10)'
   )
 
   // Secondary Row on Mobile must be eliminated to prevent vertical waste and collision
   assert.ok(
-    !content.includes('Secondary Row on Mobile'),
+    !content.includes('Secondary Row on Mobile') && !headerContent.includes('Secondary Row on Mobile'),
     'Secondary row on mobile must be eliminated'
   )
 
   // Title must have min-w-0 and truncate
   assert.match(
-    content,
-    /<h2[^>]*truncate[^>]*>/,
+    switcherContent,
+    /<h2[\s\S]*?truncate[\s\S]*?>/,
     'Task title must truncate with min-w-0 to prevent layout blow-out'
   )
 
-  // Terminal quick action toolbar must be hidden on mobile to prevent overlapping Working badge
-  assert.match(
-    content,
-    /ref=\{setTerminalControls\}\s+className="hidden sm:flex shrink-0 items-center gap-1"/,
-    'Terminal action buttons must be hidden on mobile (hidden sm:flex)'
+  // Terminal controls mount into the single header row on every viewport.
+  // A separate, half-empty mobile toolbar row is what the owner asked to remove.
+  assert.ok(
+    content.includes('controlsRef={setTerminalControls}') &&
+      headerContent.includes('ref={controlsRef}') &&
+      (headerContent.includes('className="flex shrink-0 items-center gap-0.5"') ||
+        headerContent.includes('className="flex shrink-0 items-center gap-1"')),
+    'Terminal action buttons must mount into the header on mobile and desktop (no second row)'
   )
   assert.ok(
-    !content.includes('<ReloadButton'),
+    !content.includes('<ReloadButton') && !headerContent.includes('<ReloadButton'),
     'Reload button eliminated from terminal navbar to prevent header clutter'
   )
 
   // Working badge and info button must be present in clean right container
-  assert.match(content, /\{statusBadge\}/, 'Status badge must be rendered')
-  assert.match(content, /aria-label="Detail"/, 'Detail/Info button must be rendered')
+  assert.match(headerContent, /\{statusBadge\}/, 'Status badge must be rendered')
+  assert.match(headerContent, /aria-label="Detail"/, 'Detail/Info button must be rendered')
 })
 
 test('7. Conditional Virtual Keyboard & Expandable Accessory Drawer', () => {
@@ -213,11 +230,23 @@ test('7. Conditional Virtual Keyboard & Expandable Accessory Drawer', () => {
   const keyboardContent = fs.readFileSync(keyboardPath, 'utf8')
   const terminalContent = fs.readFileSync(terminalPath, 'utf8')
 
-  // MobileTerminalKeyboard must have sm:hidden so it never takes space on desktop
-  assert.match(
+  // Appearance is driven by the primary input capability, not the window width:
+  // a narrowed desktop browser must not surface the bar, and the bar itself must
+  // not carry a width breakpoint that would hide it on a legitimate wide touchscreen.
+  assert.doesNotMatch(
     keyboardContent,
-    /className=\{`sm:hidden shrink-0/,
-    'MobileTerminalKeyboard must include sm:hidden'
+    /className=\{`sm:hidden/,
+    'MobileTerminalKeyboard must not gate its own visibility on a width breakpoint'
+  )
+  assert.match(
+    terminalContent,
+    /const isTouchMobile = hasPrimaryTouchInput\(\)/,
+    'TaskTerminal must decide accessory-key visibility from the primary touch capability'
+  )
+  assert.doesNotMatch(
+    terminalContent,
+    /isTouchMobile = [^\n]*max-width:\s*768px/,
+    'A narrowed desktop window must not be treated as a touch device'
   )
 
   // Must have expandable drawer toggle (Kbd button)
@@ -247,7 +276,7 @@ test('7. Conditional Virtual Keyboard & Expandable Accessory Drawer', () => {
   )
   assert.match(
     terminalContent,
-    /\{isMobileKeyboardActive && \(\s*<MobileTerminalKeyboard/,
+    /\{isMobileKeyboardActive && isTaskActive && \(\s*<MobileTerminalKeyboard/,
     'MobileTerminalKeyboard must only render when active'
   )
 
@@ -396,7 +425,7 @@ test('13. Smooth Mobile Terminal Tap and Session Buffer Preservation', () => {
   assert.match(sessionContent, /key=\{isDedicatedTerminal\s*\?\s*taskId\s*:\s*taskId\}/, 'TaskSessionPage must preserve TaskTerminal across attempt transitions')
 
   // 3. TaskTerminal must support project-term session preservation and tap-to-focus on mobile
-  assert.match(terminalContent, /project-term-/, 'TaskTerminal must recognize project-term sessions')
+  assert.match(terminalContent, /data\.session_id === paintedSession\.current/, 'TaskTerminal must preserve a painted session by its handshake ID')
   assert.match(terminalContent, /inputmode.*text/, 'TaskTerminal must set inputmode text on short touch tap')
 })
 
@@ -437,7 +466,15 @@ test('15. Single-Tap Mobile Virtual Keyboard Focus and Non-Collapsing Composer',
   assert.match(content, /terminal\.textarea\.focus\(\{\s*preventScroll:\s*true\s*\}\)/, 'Must call preventScroll focus on touch gesture')
 
   // 3. update() must keep accessory open for terminal helper focus without premature isKeyboardShrunk collapse
-  assert.match(content, /isTouchMobile\s*&&\s*\(\s*isTerminalHelper\s*\|\|\s*\(isKeyboardShrunk/, 'Must keep terminal helper active during keyboard slide-in')
+  assert.match(content, /isTouchMobile\s*&&\s*\(\s*isTerminalHelper\s*\|\|/, 'Must keep terminal helper active during keyboard slide-in')
+  assert.ok(
+    content.includes("active.id === 'terminal_composer_input'"),
+    'Focusing the terminal or its command composer on a touch device must open the accessory keys naturally'
+  )
+  assert.ok(
+    content.includes('isKeyboardShrunk && (editing || isWithinTerminal || !active || active === document.body)'),
+    'Accessory keys must stay open while the soft keyboard shrinks the viewport'
+  )
 
   // 4. TerminalComposer must not collapse with hidden sm:flex when focused on mobile
   assert.doesNotMatch(content, /isMobileKeyboardActive\s*\?\s*['"]hidden sm:flex['"]/, 'TerminalComposer must not be hidden when mobile keyboard is active')
@@ -461,9 +498,14 @@ test('16. Anti-Duplicate Status & Mobile Toolbar Zero-Noise: hideStatus and comp
   )
 
   // 3. TaskSessionPage must pass hideStatus to TaskTerminal to eliminate duplicate Berjalan pill
-  assert.match(
-    sessionPageContent,
-    /<TaskTerminal[^>]*\bhideStatus\b[^>]*\/>/s,
+  const terminalJsxStart = sessionPageContent.indexOf('<TaskTerminal')
+  assert.ok(terminalJsxStart >= 0, 'TaskSessionPage must render TaskTerminal')
+  const terminalOpenTag = sessionPageContent.slice(
+    terminalJsxStart,
+    sessionPageContent.indexOf('/>', terminalJsxStart),
+  )
+  assert.ok(
+    /\bhideStatus\b/.test(terminalOpenTag),
     'TaskSessionPage must pass hideStatus to TaskTerminal'
   )
 

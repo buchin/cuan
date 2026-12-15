@@ -203,5 +203,5 @@ func (s *Server) applyAcceptedCustomerReply(ctx context.Context, q db.InboxReque
 			return "Draf balasan belum tersimpan. Hasil investigasi tetap tersedia."
 		}
 	}
-	return "**Customer reply draft:**\n> " + strings.ReplaceAll(draft, "\n", "\n> ") + "\n\n[View work](/tasks/" + d.ID + ")"
+	return "**Customer reply draft:**\n> " + strings.ReplaceAll(draft, "\n", "\n> ") + "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 }

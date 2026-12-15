@@ -133,10 +133,18 @@ try {
     assert.ok(!overlaps, `Detail and Batalkan antrean buttons must not overlap at ${width}px`)
 
     // A finished reply must name the brain that answered, in the owner's words:
-    // a product name, never a routing id or a harness.
+    // a product name, never a routing id or a harness. The label lives
+    // inside the reply bubble footer, on the same row as the time and to
+    // its left — never as a separate line below the bubble.
     const answeredWrapper = page.locator('[data-testid="inbox-answered-by-wrapper"]')
-    const answeredEl = answeredWrapper.locator('[data-testid="inbox-answered-by"]')
+    const answeredBubble = answeredWrapper.locator('[data-testid="answered-bubble"]')
+    const answeredEl = answeredBubble.locator('.wa-markdown-footer [data-testid="inbox-answered-by"]')
     await answeredEl.waitFor({ state: 'visible', timeout: 5000 })
+    assert.equal(
+      await answeredWrapper.locator('[data-testid="inbox-answered-by"]').count(),
+      1,
+      'Answered-by label must appear exactly once (in the bubble footer, not duplicated below it)',
+    )
     const answeredText = (await answeredEl.innerText()).trim()
     console.log(`[${width}px] Answered attribution: "${answeredText}"`)
     assert.ok(
@@ -157,8 +165,70 @@ try {
       answeredBox && answeredBox.height <= 48,
       `Attribution must stay one quiet line at ${width}px, got height=${answeredBox?.height}`,
     )
+    const answeredBubbleBox = await answeredBubble.boundingBox()
+    const answeredTimeEl = answeredBubble.locator('.wa-message-meta time')
+    const answeredTimeBox = await answeredTimeEl.boundingBox()
+    await answeredBubble.scrollIntoViewIfNeeded()
+    const answeredBubbleBoxAfterScroll = await answeredBubble.boundingBox()
+    const answeredBoxAfterScroll = await answeredEl.boundingBox()
+    const answeredTimeBoxAfterScroll = await answeredTimeEl.boundingBox()
+    assert.ok(answeredBubbleBoxAfterScroll && answeredBoxAfterScroll && answeredTimeBoxAfterScroll, 'Answered bubble, label and time must all have boxes')
+    assert.ok(
+      answeredBoxAfterScroll.x >= answeredBubbleBoxAfterScroll.x - 1 &&
+        answeredBoxAfterScroll.x + answeredBoxAfterScroll.width <= answeredBubbleBoxAfterScroll.x + answeredBubbleBoxAfterScroll.width + 1 &&
+        answeredBoxAfterScroll.y >= answeredBubbleBoxAfterScroll.y - 1 &&
+        answeredBoxAfterScroll.y + answeredBoxAfterScroll.height <= answeredBubbleBoxAfterScroll.y + answeredBubbleBoxAfterScroll.height + 1,
+      `Answered-by label must be inside the reply bubble at ${width}px (label=${JSON.stringify(answeredBoxAfterScroll)}, bubble=${JSON.stringify(answeredBubbleBoxAfterScroll)})`,
+    )
+    assert.ok(
+      answeredBoxAfterScroll.x + answeredBoxAfterScroll.width <= answeredTimeBoxAfterScroll.x + 1,
+      `Answered-by label must sit left of the time on the same footer row at ${width}px (label=${JSON.stringify(answeredBoxAfterScroll)}, time=${JSON.stringify(answeredTimeBoxAfterScroll)})`,
+    )
+    assert.ok(
+      answeredBoxAfterScroll.y < answeredTimeBoxAfterScroll.y + answeredTimeBoxAfterScroll.height &&
+        answeredTimeBoxAfterScroll.y < answeredBoxAfterScroll.y + answeredBoxAfterScroll.height,
+      `Answered-by label and time must share one row at ${width}px`,
+    )
+    const answeredLastParaBox = await answeredBubble.locator('.chat-markdown > p').last().boundingBox()
+    assert.ok(
+      answeredLastParaBox && answeredTimeBoxAfterScroll.y >= answeredLastParaBox.y + answeredLastParaBox.height - 1,
+      `Footer time must not overlap the last answer paragraph at ${width}px (para=${JSON.stringify(answeredLastParaBox)}, time=${JSON.stringify(answeredTimeBoxAfterScroll)})`,
+    )
+    assert.ok(answeredBubbleBox && answeredBubbleBox.width > 0, 'Answered bubble must have a box')
     await page.screenshot({ path: path.join(output, `inbox-answered-by-${width}.png`) })
     console.log(`Saved: inbox-answered-by-${width}.png`)
+
+    // Clicking the in-bubble label still opens the response timeline drawer.
+    await answeredEl.click()
+    const drawer = page.locator('dialog[data-slide-drawer]')
+    await drawer.waitFor({ state: 'visible', timeout: 5000 })
+    assert.equal(await drawer.getAttribute('aria-label'), 'Detail respons', 'In-bubble label must open the response-details timeline')
+    await drawer.getByTestId('slide-drawer-close').click()
+    await drawer.waitFor({ state: 'hidden', timeout: 5000 })
+
+    // Short reply + long brain name: the label truncates inside the footer
+    // row while the time stays whole and unwrapped.
+    const longWrapper = page.locator('[data-testid="inbox-answered-long-wrapper"]')
+    const longBubble = longWrapper.locator('[data-testid="answered-long-bubble"]')
+    const longEl = longBubble.locator('.wa-markdown-footer [data-testid="inbox-answered-by"]')
+    await longEl.waitFor({ state: 'visible', timeout: 5000 })
+    await longBubble.scrollIntoViewIfNeeded()
+    const longBubbleBox = await longBubble.boundingBox()
+    const longBox = await longEl.boundingBox()
+    const longTimeEl = longBubble.locator('.wa-message-meta time')
+    const longTimeBox = await longTimeEl.boundingBox()
+    assert.equal((await longTimeEl.innerText()).trim(), '16.58', 'Time must stay whole next to a long brain name')
+    assert.ok(longBubbleBox && longBox && longTimeBox, 'Long-name bubble, label and time must all have boxes')
+    assert.ok(
+      longBox.x + longBox.width <= longTimeBox.x + 1 &&
+        longTimeBox.x + longTimeBox.width <= longBubbleBox.x + longBubbleBox.width + 1 &&
+        longBox.y + longBox.height <= longBubbleBox.y + longBubbleBox.height + 1,
+      `Long brain name must truncate left of an intact time inside the bubble at ${width}px (label=${JSON.stringify(longBox)}, time=${JSON.stringify(longTimeBox)}, bubble=${JSON.stringify(longBubbleBox)})`,
+    )
+    assert.ok(longBox.height <= 48, `Long brain name must stay on one truncated line at ${width}px, got height=${longBox.height}`)
+    assert.ok(longTimeBox.height <= 24, `Time must not wrap at ${width}px, got height=${longTimeBox.height}`)
+    await page.screenshot({ path: path.join(output, `inbox-answered-long-${width}.png`) })
+    console.log(`Saved: inbox-answered-long-${width}.png`)
 
     // 2. Light Mode screenshot for contrast and low visual noise
     await page.evaluate(() => document.documentElement.classList.remove('dark'))

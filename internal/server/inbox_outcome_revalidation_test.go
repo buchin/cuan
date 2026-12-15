@@ -38,7 +38,7 @@ func testChangedOutcomeRevalidation(t *testing.T, s *Server, origin db.InboxRequ
 			t.Fatal("native failure lost to generic publication question", assessment)
 		}
 		again := s.requirePublicationReview(ctx, d, assessment)
-		if again != assessment {
+		if !again.Equal(assessment) {
 			t.Fatal("failed-check classification is not idempotent")
 		}
 		pass := s.requirePublicationReview(ctx, d, inboxReviewEvaluation{Decision: "pass"})

@@ -95,7 +95,7 @@ export const RoomCard = memo(function RoomCard({
         if (active) {
           // Fallback to checking contact list
           chatApi
-            .listContacts()
+            .listContacts({ all: true })
             .then((list) => {
               if (active) {
                 const found = list.find(

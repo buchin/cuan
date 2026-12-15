@@ -98,6 +98,9 @@ type ProjectSummary struct {
 
 // ListProjects lists projects managed by Cuan.
 func ListProjects(ctx context.Context, limit int) (any, error) {
+	if boundTaskSession() {
+		return listTaskSessionProjects(ctx, limit)
+	}
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -146,6 +149,9 @@ func GetProject(ctx context.Context, projectID string) (any, error) {
 	if projectID == "" {
 		return nil, fmt.Errorf("project_id is required")
 	}
+	if boundTaskSession() {
+		return getTaskSessionProject(ctx, projectID)
+	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
 		result, err := client.GetProject(ctx, projectID)
 		if err != nil {
@@ -192,6 +198,7 @@ func GetProject(ctx context.Context, projectID string) (any, error) {
 type TaskSummary struct {
 	ID           string   `json:"id"`
 	ProjectID    string   `json:"project_id"`
+	SourceRoomID string   `json:"source_room_id,omitempty"`
 	Title        string   `json:"title"`
 	Instructions string   `json:"instructions"`
 	Status       string   `json:"status"`
@@ -228,6 +235,12 @@ func ListTasks(ctx context.Context, projectID, status string, limit int) (any, e
 
 // ListTasksWithOptions lists tasks with optional project, status, pagination, and full-payload options.
 func ListTasksWithOptions(ctx context.Context, opts ListTasksOptions) (any, error) {
+	if boundTaskSession() {
+		// Scoped capability read: only the bound task's own project(s),
+		// compact previews, enforced server-side. Owner-wide listing and
+		// host-database access stay denied.
+		return listTaskSessionTasks(ctx, opts)
+	}
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = 20
@@ -292,7 +305,11 @@ func ListTasksWithOptions(ctx context.Context, opts ListTasksOptions) (any, erro
 		return nil, fmt.Errorf("count tasks: %w", err)
 	}
 
-	query := "SELECT id, project_id, title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks" + whereClause
+	// source_room_id is a uuid column. COALESCE against a text literal makes
+	// Postgres parse '' as a uuid and fails with 22P02, which broke list_tasks
+	// and get_task outright for every Cuan CLI and MCP read. Cast the column
+	// first so the fallback stays text.
+	query := "SELECT id, project_id, COALESCE(source_room_id::text, ''), title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks" + whereClause
 	query += fmt.Sprintf(" ORDER BY updated_at DESC LIMIT $%d OFFSET $%d", argIdx, argIdx+1)
 	queryArgs := append(append([]any{}, args...), limit, offset)
 
@@ -307,7 +324,7 @@ func ListTasksWithOptions(ctx context.Context, opts ListTasksOptions) (any, erro
 		var t TaskSummary
 		var dodRaw []byte
 		var createdAt, updatedAt time.Time
-		if err := rows.Scan(&t.ID, &t.ProjectID, &t.Title, &t.Instructions, &t.Status, &t.Priority, &t.Summary, &t.CompleteNote, &dodRaw, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.ProjectID, &t.SourceRoomID, &t.Title, &t.Instructions, &t.Status, &t.Priority, &t.Summary, &t.CompleteNote, &dodRaw, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
 		if len(dodRaw) > 0 {
@@ -372,6 +389,18 @@ func GetTaskWithOptions(ctx context.Context, taskID string, opts GetTaskOptions)
 	if taskID == "" {
 		return nil, fmt.Errorf("task_id is required")
 	}
+	if boundTaskSession() {
+		capData, err := loadTaskSessionCapability()
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(capData.TaskID) == taskID {
+			return callTaskSessionTool("get_current_task", nil)
+		}
+		// Same-project tasks only (server-enforced): previous phases and
+		// duplicate checks are legitimate bound-worker context.
+		return getTaskSessionTask(ctx, taskID)
+	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
 		result, err := client.GetTask(ctx, taskID)
 		if err != nil {
@@ -392,9 +421,9 @@ func GetTaskWithOptions(ctx context.Context, taskID string, opts GetTaskOptions)
 	var dodRaw []byte
 	var createdAt, updatedAt time.Time
 	err := db.QueryRowContext(ctx,
-		"SELECT id, project_id, title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks WHERE id = $1 LIMIT 1",
+		"SELECT id, project_id, COALESCE(source_room_id::text, ''), title, instructions, status, priority, summary, complete_note, dod_checklist, created_at, updated_at FROM tasks WHERE id = $1 LIMIT 1",
 		taskID,
-	).Scan(&t.ID, &t.ProjectID, &t.Title, &t.Instructions, &t.Status, &t.Priority, &t.Summary, &t.CompleteNote, &dodRaw, &createdAt, &updatedAt)
+	).Scan(&t.ID, &t.ProjectID, &t.SourceRoomID, &t.Title, &t.Instructions, &t.Status, &t.Priority, &t.Summary, &t.CompleteNote, &dodRaw, &createdAt, &updatedAt)
 	if err == sql.ErrNoRows {
 		return map[string]any{
 			"error":   "task_not_found",
@@ -464,17 +493,17 @@ func GetTaskWithOptions(ctx context.Context, taskID string, opts GetTaskOptions)
 }
 
 const (
-	compactListSummaryMaxChars      = 240
-	compactDetailInstructionsMax    = 600
-	compactDetailSummaryMax         = 500
-	compactDetailCompleteNoteMax    = 800
-	compactDetailProgressMax        = 500
-	compactDetailDiffTestMax        = 500
-	compactDetailDoDEvidenceMax     = 200
-	compactDetailAttemptErrMax      = 300
-	compactDetailActivityMsgMax     = 200
-	compactDetailMaxAttempts        = 3
-	compactDetailMaxActivities      = 5
+	compactListSummaryMaxChars   = 240
+	compactDetailInstructionsMax = 600
+	compactDetailSummaryMax      = 500
+	compactDetailCompleteNoteMax = 800
+	compactDetailProgressMax     = 500
+	compactDetailDiffTestMax     = 500
+	compactDetailDoDEvidenceMax  = 200
+	compactDetailAttemptErrMax   = 300
+	compactDetailActivityMsgMax  = 200
+	compactDetailMaxAttempts     = 3
+	compactDetailMaxActivities   = 5
 )
 
 func truncateDiagnosticText(s string, maxChars int) (string, bool) {
@@ -518,7 +547,7 @@ func compactTaskAttempt(raw map[string]any) (map[string]any, bool) {
 
 func compactTaskListItem(item map[string]any) map[string]any {
 	out := map[string]any{}
-	for _, key := range []string{"id", "project_id", "project_name", "title", "status", "priority", "assigned_agent", "review_state", "created_at", "updated_at"} {
+	for _, key := range []string{"id", "project_id", "project_name", "source_room_id", "title", "status", "priority", "execution_category", "assigned_agent", "review_state", "created_at", "updated_at"} {
 		if val, ok := item[key]; ok && val != nil && val != "" {
 			out[key] = val
 		}
@@ -543,6 +572,9 @@ func compactTaskSummaryItem(t TaskSummary) map[string]any {
 		"created_at": t.CreatedAt,
 		"updated_at": t.UpdatedAt,
 	}
+	if t.SourceRoomID != "" {
+		out["source_room_id"] = t.SourceRoomID
+	}
 	if t.Summary != "" {
 		out["summary"], _ = truncateDiagnosticText(t.Summary, compactListSummaryMaxChars)
 	}
@@ -565,6 +597,7 @@ func compactTaskDetail(result map[string]any) map[string]any {
 		case TaskSummary:
 			flat["id"] = t.ID
 			flat["project_id"] = t.ProjectID
+			flat["source_room_id"] = t.SourceRoomID
 			flat["title"] = t.Title
 			flat["instructions"] = t.Instructions
 			flat["status"] = t.Status
@@ -591,7 +624,7 @@ func compactTaskDetail(result map[string]any) map[string]any {
 	truncated := false
 
 	for _, key := range []string{
-		"id", "project_id", "project_ids", "project_name", "title",
+		"id", "project_id", "project_ids", "project_name", "source_room_id", "title",
 		"status", "priority", "execution_category", "assigned_agent",
 		"branch_name", "pr_url", "pr_number", "commit_sha",
 		"result_kind", "review_state", "review_finding", "review_action",
@@ -852,30 +885,66 @@ func CreateTaskDraftWithRoom(ctx context.Context, projectID, title, instructions
 
 // InboxConversation represents an inbox room / conversation.
 type InboxConversation struct {
-	ID          string `json:"id"`
-	ProjectID   string `json:"project_id"`
-	Title       string `json:"title"`
-	Topic       string `json:"topic"`
-	TaskCount   int    `json:"task_count"`
-	ActiveTasks int    `json:"active_tasks"`
-	CreatedAt   string `json:"created_at"`
-	UpdatedAt   string `json:"updated_at"`
+	ID             string `json:"id"`
+	ProjectID      string `json:"project_id"`
+	Title          string `json:"title"`
+	Topic          string `json:"topic"`
+	TaskCount      int    `json:"task_count"`
+	ActiveTasks    int    `json:"active_tasks"`
+	DoneTasks      int    `json:"done_tasks,omitempty"`
+	WorkflowStatus string `json:"workflow_status,omitempty"`
+	SearchSnippet  string `json:"search_snippet,omitempty"`
+	CreatedAt      string `json:"created_at"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 // ListInboxConversations lists customer chat sessions and project rooms.
 func ListInboxConversations(ctx context.Context, projectID string, limit int) (any, error) {
+	return ListInboxConversationsWithOptions(ctx, projectID, limit, 0)
+}
+
+// ListInboxConversationsWithOptions lists customer chat sessions and project rooms with pagination.
+func ListInboxConversationsWithOptions(ctx context.Context, projectID string, limit, offset int) (any, error) {
+	return ListInboxConversationsWithSearch(ctx, projectID, "", "", limit, offset)
+}
+
+// ListInboxConversationsWithSearch lists inbox conversations with optional
+// full-text search (room title, contact, project, message content) and a
+// workflow status filter (all, done, working, discussion). Bound task
+// sessions only ever see their own isolated test rooms; the search applies
+// to that isolated list and never reaches Owner rooms or the host database.
+func ListInboxConversationsWithSearch(ctx context.Context, projectID, query, status string, limit, offset int) (any, error) {
+	query = strings.TrimSpace(query)
+	status = strings.ToLower(strings.TrimSpace(status))
+	if status == "all" {
+		status = ""
+	}
 	if boundTaskSession() {
-		return listTaskSessionConversations(ctx, projectID, limit)
+		return listTaskSessionConversationsWithSearch(ctx, projectID, query, status, limit, offset)
 	}
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
+	if offset < 0 {
+		offset = 0
+	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
-		convs, err := client.ListConversations(ctx, projectID, limit)
+		page, err := client.ListConversationsPageWithSearch(ctx, projectID, query, status, limit, offset)
 		if err != nil {
 			return nil, err
 		}
-		return map[string]any{"conversations": convs, "total": len(convs)}, nil
+		res := map[string]any{
+			"conversations": page.Conversations,
+			"total":         page.Total,
+			"total_count":   page.TotalCount,
+			"limit":         page.Limit,
+			"offset":        page.Offset,
+			"has_more":      page.HasMore,
+		}
+		if page.NextOffset != nil {
+			res["next_offset"] = *page.NextOffset
+		}
+		return res, nil
 	}
 	db := getPlatformDB()
 	if db == nil {
@@ -886,30 +955,53 @@ func ListInboxConversations(ctx context.Context, projectID string, limit int) (a
 		}, nil
 	}
 
-	query := `
-		SELECT r.id, r.project_id, r.title, r.topic, r.created_at, r.updated_at,
-		       COALESCE(tc.total, 0), COALESCE(tc.active, 0)
-		FROM project_rooms r
+	taskCountsJoin := `
 		LEFT JOIN (
 			SELECT source_room_id,
 			       COUNT(*) AS total,
-			       COUNT(CASE WHEN status NOT IN ('done', 'canceled', 'cancelled') THEN 1 END) AS active
+			       COUNT(CASE WHEN status NOT IN ('done', 'canceled', 'cancelled') THEN 1 END) AS active,
+			       COUNT(CASE WHEN status = 'done' THEN 1 END) AS done,
+			       COUNT(CASE WHEN status IN ('canceled', 'cancelled') THEN 1 END) AS canceled
 			FROM tasks
 			WHERE source_room_id IS NOT NULL
 			GROUP BY source_room_id
-		) tc ON tc.source_room_id = r.id
-		WHERE 1=1`
+		) tc ON tc.source_room_id = r.id`
+
+	whereClause := " WHERE 1=1"
 	args := []any{}
 	argIdx := 1
 	if projectID != "" {
-		query += fmt.Sprintf(" AND (r.project_id = $%d OR r.project_id IN (SELECT id FROM projects WHERE LOWER(name) = LOWER($%d)))", argIdx, argIdx)
+		whereClause += fmt.Sprintf(" AND (r.project_id = $%d OR r.project_id IN (SELECT id FROM projects WHERE LOWER(name) = LOWER($%d)))", argIdx, argIdx)
 		args = append(args, projectID)
 		argIdx++
 	}
-	query += fmt.Sprintf(" ORDER BY r.updated_at DESC LIMIT $%d", argIdx)
-	args = append(args, limit)
+	if query != "" {
+		whereClause += fmt.Sprintf(" AND (strpos(lower(r.title), lower($%d)) > 0 OR strpos(lower(COALESCE(r.topic,'')), lower($%d)) > 0 OR EXISTS (SELECT 1 FROM project_messages pm WHERE pm.room_id = r.id AND strpos(lower(pm.content), lower($%d)) > 0))", argIdx, argIdx, argIdx)
+		args = append(args, query)
+		argIdx++
+	}
+	switch status {
+	case "done":
+		whereClause += " AND (r.resolved_at IS NOT NULL OR (COALESCE(tc.total,0) > 0 AND COALESCE(tc.active,0) = 0 AND COALESCE(tc.done,0) + COALESCE(tc.canceled,0) >= COALESCE(tc.total,0)))"
+	case "working":
+		whereClause += " AND COALESCE(tc.active,0) > 0"
+	case "discussion":
+		whereClause += " AND r.resolved_at IS NULL AND COALESCE(tc.active,0) = 0 AND NOT (COALESCE(tc.total,0) > 0 AND COALESCE(tc.done,0) + COALESCE(tc.canceled,0) >= COALESCE(tc.total,0))"
+	}
 
-	rows, err := db.QueryContext(ctx, query, args...)
+	var totalCount int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM project_rooms r"+taskCountsJoin+whereClause, args...).Scan(&totalCount); err != nil {
+		return nil, fmt.Errorf("count inbox rooms: %w", err)
+	}
+
+	sqlQuery := `
+		SELECT r.id, r.project_id, r.title, r.topic, r.created_at, r.updated_at, r.resolved_at,
+		       COALESCE(tc.total, 0), COALESCE(tc.active, 0), COALESCE(tc.done, 0), COALESCE(tc.canceled, 0)
+		FROM project_rooms r` + taskCountsJoin + whereClause
+	sqlQuery += fmt.Sprintf(" ORDER BY r.updated_at DESC LIMIT $%d OFFSET $%d", argIdx, argIdx+1)
+	queryArgs := append(append([]any{}, args...), limit, offset)
+
+	rows, err := db.QueryContext(ctx, sqlQuery, queryArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("query inbox rooms: %w", err)
 	}
@@ -919,11 +1011,44 @@ func ListInboxConversations(ctx context.Context, projectID string, limit int) (a
 	for rows.Next() {
 		var c InboxConversation
 		var createdAt, updatedAt time.Time
-		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Title, &c.Topic, &createdAt, &updatedAt, &c.TaskCount, &c.ActiveTasks); err != nil {
+		var resolvedAt sql.NullTime
+		var canceledTasks int
+		if err := rows.Scan(&c.ID, &c.ProjectID, &c.Title, &c.Topic, &createdAt, &updatedAt, &resolvedAt, &c.TaskCount, &c.ActiveTasks, &c.DoneTasks, &canceledTasks); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = createdAt.Format(time.RFC3339)
 		c.UpdatedAt = updatedAt.Format(time.RFC3339)
+		switch {
+		case resolvedAt.Valid || (c.TaskCount > 0 && c.ActiveTasks == 0 && c.DoneTasks+canceledTasks >= c.TaskCount):
+			c.WorkflowStatus = "done"
+		case c.ActiveTasks > 0:
+			c.WorkflowStatus = "working"
+		default:
+			c.WorkflowStatus = "discussion"
+		}
+		if query != "" {
+			var snippet string
+			_ = db.QueryRowContext(ctx, "SELECT content FROM project_messages WHERE room_id = $1 AND strpos(lower(content), lower($2)) > 0 ORDER BY created_at DESC, id DESC LIMIT 1", c.ID, query).Scan(&snippet)
+			if snippet != "" {
+				runes := []rune(snippet)
+				lowerSnippet := strings.ToLower(snippet)
+				idx := strings.Index(lowerSnippet, strings.ToLower(query))
+				start := 0
+				if idx > 0 {
+					start = len([]rune(lowerSnippet[:idx])) - 60
+					if start < 0 {
+						start = 0
+					}
+				}
+				end := start + 180
+				if end > len(runes) {
+					end = len(runes)
+				}
+				c.SearchSnippet = string(runes[start:end])
+			} else {
+				c.SearchSnippet = c.Title
+			}
+		}
 
 		convs = append(convs, c)
 	}
@@ -931,10 +1056,19 @@ func ListInboxConversations(ctx context.Context, projectID string, limit int) (a
 		convs = []InboxConversation{}
 	}
 
-	return map[string]any{
+	hasMore := offset+len(convs) < totalCount
+	res := map[string]any{
 		"conversations": convs,
 		"total":         len(convs),
-	}, nil
+		"total_count":   totalCount,
+		"limit":         limit,
+		"offset":        offset,
+		"has_more":      hasMore,
+	}
+	if hasMore {
+		res["next_offset"] = offset + len(convs)
+	}
+	return res, nil
 }
 
 // InboxMessage represents a single message in an inbox room.
@@ -1766,6 +1900,12 @@ func GetProjectDeploymentConfig(ctx context.Context, projectID string) (any, err
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return nil, fmt.Errorf("project_id is required")
+	}
+	if boundTaskSession() {
+		// Scoped read: bound project facts including auto_deploy and
+		// deploy_branch. The deploy script (potentially credential-bearing)
+		// is never exposed to a bound worker.
+		return getTaskSessionProject(ctx, projectID)
 	}
 	if client := GetCuanClient(); client != nil && client.IsConfigured() {
 		return client.GetProjectDeploymentConfig(ctx, projectID)

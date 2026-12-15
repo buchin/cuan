@@ -25,6 +25,7 @@ import {
 } from '../../api/projects'
 import type { Project } from '../../api/types'
 import { relativeTime } from '../tasks/task-ui'
+import { humanBranchLabel } from '../../lib/branch-label'
 
 interface ProjectActivityViewProps {
   project: Project
@@ -167,7 +168,7 @@ export function ProjectActivityView({ project }: ProjectActivityViewProps) {
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1.5 rounded-md bg-muted/60 px-2.5 py-1 text-xs font-medium text-foreground border border-border/40">
             <GitBranch className="h-3.5 w-3.5 text-muted-foreground" />
-            <span className="font-mono">{data?.branch || project.default_branch || 'main'}</span>
+            <span>{humanBranchLabel(data?.branch || project.default_branch || 'main', t)}</span>
           </div>
           <span className="text-xs text-muted-foreground">
             {data?.total ? `${data.total} commit` : ''}
@@ -389,7 +390,7 @@ export function ProjectActivityView({ project }: ProjectActivityViewProps) {
                   {commitDetail.task_id && (
                     <div className="pt-2">
                       <Link
-                        to={`/tasks/${encodeURIComponent(commitDetail.task_id)}`}
+                        to={`/projects/${encodeURIComponent(project.id)}/tasks/${encodeURIComponent(commitDetail.task_id)}`}
                         className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
                       >
                         <FileText className="h-3.5 w-3.5" />

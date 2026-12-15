@@ -22,87 +22,145 @@ func verificationClassificationMissing(d *task.TaskDetailResponse) bool {
 	return found && assessment.RemainingWork == "" && d.LatestAttempt != nil && d.LatestAttempt.Status == task.AttemptStatusSucceeded && inboxReportEvidence(d).Provenance == "current_attempt_report"
 }
 
-// This is one supplemental read-only verification for an already tested commit,
-// not a reset or extension of the implementation correction budget.
-func (s *Server) startVerificationFollowup(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, assessment inboxReviewEvaluation) (string, bool) {
+// verificationAdmission resolves the exact implemented source one independent
+// verifier would inspect and reports a refusal reason when admission is
+// impossible. The refusal is a permanent eligibility outcome: capacity and
+// launch storage failures happen later and are retryable. Both the review path
+// and the deferred-admission sweep read this one definition, so the sweep can
+// never spend its bounded retries on a source the review path already refused.
+func (s *Server) verificationAdmission(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, assessment inboxReviewEvaluation) (*task.TaskDetailResponse, *task.VerificationIntent, *db.InboxRequest, string) {
 	// Verification may itself be an unmet original criterion. Admission is a
 	// read-only evidence run, not acceptance: the original checklist stays
 	// incomplete until the verifier supplies current observed evidence.
 	if d == nil || d.LatestAttempt == nil || q.RoomID != d.SourceRoomID || d.Status == "cancelled" || d.Status == "canceled" || d.Status == task.TaskStatusDone || d.LatestAttempt.CancelRequested || d.LatestAttempt.CanceledAt != nil || assessment.Decision != "revise" || assessment.RemainingWork != "verification" {
-		return "Source verification is not eligible for this attempt.", false
+		return nil, nil, nil, "Source verification is not eligible for this attempt."
 	}
 	// Require the exact saved assessment, never text inferred from a chat promise.
 	saved, ok := reviewAssessment(d, q.RequestID)
-	if !ok || saved != assessment || d.CommitSHA == "" {
-		return "The current source verification assessment is unavailable.", false
+	if !ok || !saved.Equal(assessment) || d.CommitSHA == "" {
+		return nil, nil, nil, "The current source verification assessment is unavailable."
 	}
 	sourceDetail := d
 	live, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
 	if err != nil {
-		return "The source inspection intent could not be validated.", false
+		return nil, nil, nil, "The source inspection intent could not be validated."
 	}
 	if live != nil {
 		if live.OwnerID != q.OwnerID {
-			return "The source inspection owner does not match.", false
+			return nil, nil, nil, "The source inspection owner does not match."
 		}
 		sourceDetail = s.testedSourceAfterFailedInspection(ctx, d, live)
 		if sourceDetail == nil {
-			return "This attempt already belongs to a live-result inspection.", false
+			return nil, nil, nil, "This attempt already belongs to a live-result inspection."
 		}
 	}
+	var latestVerification *task.VerificationIntent
 	if sourceDetail == d {
-		if priorVerification, _ := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID); priorVerification != nil {
-			if tested := s.testedSourceAfterFailedVerification(ctx, d, priorVerification); tested != nil {
+		latestVerification, err = task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &d.Task, d.LatestAttempt.ID)
+		if err != nil {
+			return nil, nil, nil, "The source verification intent could not be validated."
+		}
+		if latestVerification != nil {
+			if tested := s.testedSourceAfterFailedVerification(ctx, d, latestVerification); tested != nil {
 				sourceDetail = tested
 			}
 		}
 	}
 	if sourceDetail.ResultKind != "implementation" {
-		return "The source is not an implemented result.", false
+		return nil, nil, nil, "The source is not an implemented result."
 	}
 	previousIntent, err := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &sourceDetail.Task, sourceDetail.LatestAttempt.ID)
 	if err != nil {
-		return "The source verification intent could not be validated.", false
+		return nil, nil, nil, "The source verification intent could not be validated."
 	}
 	var recovery *task.VerificationIntent
 	if previousIntent != nil {
 		recovery = s.verificationRuntimeRecoveryProof(ctx, q, d, previousIntent, assessment)
 		if recovery == nil {
-			return "A separate verifier recovery is not authorized.", false
+			return nil, nil, nil, "A separate verifier recovery is not authorized."
 		}
-	} else if !task.VerificationSourceChecksPassed(sourceDetail) {
-		return "Required project checks have not passed for this source.", false
+	} else if latestVerification != nil && task.SnapshotStoppedVerification(d.LatestAttempt) {
+		// The newest attempt was the verifier itself, and it died before
+		// any model work because its exact source commit was unavailable
+		// in the snapshot source. A fresh launch at the original request
+		// identity collides with the stopped one, so the typed snapshot
+		// recovery is the only honest route.
+		recovery = s.verificationSnapshotRecoveryProof(ctx, q, d, latestVerification)
+		if recovery == nil {
+			return nil, nil, nil, "A snapshot recovery is not authorized."
+		}
+	} else if latestVerification != nil && task.ReadOnlyScopeStoppedVerification(d.LatestAttempt) {
+		// The newest attempt was the verifier itself, and it failed only because
+		// the platform could not prove its own read-only snapshot. A fresh launch
+		// at the original request identity collides with the stopped one, so the
+		// typed recovery is the only honest route - and it still requires an
+		// audit capability that is not the one that just failed.
+		recovery = s.verificationScopeRecoveryProof(ctx, q, d, latestVerification)
+		if recovery == nil {
+			return nil, nil, nil, "A scope-audit recovery is not authorized."
+		}
+	} else if !task.VerificationSourceSettled(sourceDetail) {
+		return nil, nil, nil, "Required project checks have not passed for this source."
 	}
+	// The original owner authorization is part of eligibility, not admission
+	// latency: no retry can create it. Keep it inside this one preflight so the
+	// deferred sweep and the review path agree on what is permanently refused.
 	repository, ok := s.projectStudioRepo.(db.InboxRequestRepository)
 	if !ok {
-		return "Source verification request storage is unavailable.", false
+		return nil, nil, nil, "Source verification request storage is unavailable."
 	}
 	requests, err := repository.ListInboxRequests(ctx, d.SourceRoomID)
 	if err != nil {
-		return "The source verification authorization could not be read.", false
+		return nil, nil, nil, "The source verification authorization could not be read."
 	}
 	var origin *db.InboxRequest
-	for i := range requests {
-		candidate := &requests[i]
-		if candidate.MessageID == d.SourceMessageID && candidate.OwnerID == q.OwnerID && s.reviewSnapshotRecoveryAuthorized(ctx, d, *candidate) {
-			origin = candidate
-			break
+	if d.SourceMessageID == "" {
+		// Owner-launched work (scheduled routine, direct owner run) has no
+		// originating Inbox message to match. Its recorded launch is the
+		// authorization lineage: the same durable launch the interruption
+		// recovery already trusts, bound here to the reviewing request's
+		// owner. Demanding a message match made every such task permanently
+		// inadmissible to verification even though its source, assessment
+		// and launch provenance all agreed.
+		if provenance := s.ownerLaunchedProvenance(ctx, d, q); provenance != nil && provenance.SourceRequestID != "" {
+			origin = &db.InboxRequest{RequestID: provenance.SourceRequestID, OwnerID: provenance.OwnerID, RoomID: provenance.RoomID, AgentID: provenance.AgentID}
+		}
+	} else {
+		for i := range requests {
+			candidate := &requests[i]
+			if candidate.MessageID == d.SourceMessageID && candidate.OwnerID == q.OwnerID && s.reviewSnapshotRecoveryAuthorized(ctx, d, *candidate) {
+				origin = candidate
+				break
+			}
 		}
 	}
 	if origin == nil {
-		return "The original source verification authorization is unavailable.", false
+		return nil, nil, nil, "The original source verification authorization is unavailable."
+	}
+	return sourceDetail, recovery, origin, ""
+}
+
+// This is one supplemental read-only verification for an already tested commit,
+// not a reset or extension of the implementation correction budget.
+func (s *Server) startVerificationFollowup(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, assessment inboxReviewEvaluation) (string, bool) {
+	sourceDetail, recovery, origin, refusal := s.verificationAdmission(ctx, q, d, assessment)
+	if sourceDetail == nil {
+		return refusal, false
 	}
 	proof := task.VerificationIntent{IsolatedWorkspace: true, SourceAttemptID: sourceDetail.LatestAttempt.ID, SourceCommit: d.CommitSHA, InstructionsHash: task.LaunchInstructionsHash(d.Instructions), OwnerID: q.OwnerID, RoomID: q.RoomID, SourceRequestID: origin.RequestID, AssessmentRequestID: q.RequestID, SourceVerificationHash: task.VerificationSummaryHash(task.AttemptVerificationEvidence(sourceDetail).Current)}
 	if recovery != nil {
 		proof = *recovery
 	}
 	visualEvidence := "Use CUAN_TASK_ARTIFACTS_DIR for verification output and attach session:PATH artifacts when required."
-	gap := strings.ToLower(assessment.Revision)
-	if s.taskRequiresVision(ctx, q.OwnerID, d, "", assessment.Revision) || strings.Contains(gap, "screenshot") || strings.Contains(gap, "visual inspection") || strings.Contains(gap, "tangkapan layar") {
-		visualEvidence = "Use CUAN_TASK_ARTIFACTS_DIR for output and attach session:mobile.png, session:desktop.png and the actual inspection report. Use the installed native browser tool. Never use generated images, image-generation tools or HTML mockups as application screenshot evidence."
+	if s.verificationFollowupRequiresBrowserVisual(ctx, d, assessment.Revision) {
+		visualEvidence = "Use CUAN_TASK_ARTIFACTS_DIR for output and attach session:mobile.png, session:desktop.png and the actual inspection report. If the implementation attempt already produced passing real-component/browser screenshots covering the required viewports for this exact commit, inspect those existing artifacts first and only run a fresh browser capture when coverage is missing or stale. Use the installed native browser tool when capturing. Never use generated images, image-generation tools or HTML mockups as application screenshot evidence."
+	}
+	runnerChecksEvidence := ""
+	if proof.SourceVerificationHash != "" && task.VerificationSourceChecksPassed(sourceDetail) {
+		runnerChecksEvidence = "\nNative runner verification on source " + d.CommitSHA + " (attempt " + proof.SourceAttemptID + ") already executed and passed the registered project check suite; do not repeat the full registered build or unit-test suite unless investigating a concrete gap. Focus on auditing the exact git diff against every original requirement and negative boundary, inspecting existing test/visual evidence, and running targeted checks only for uncovered requirements."
 	}
 	raw, _ := json.Marshal(proof)
-	revision := "Scope: read-only repository. Do not push. Do not deploy.\n" + task.VerificationIntentMarker + string(raw) + "\nVerify only the remaining evidence for the exact implemented commit. This isolated verification snapshot contains only the exact implemented commit and its immediate parent; unrelated local or remote branch refs are intentionally excluded, and merge/push/deployment to main is handled separately after source verification. Do not modify code, configuration, tests, documentation, git index, refs or commits, and do not fail verification merely because branch refs, merge or push are unavailable in this read-only snapshot. Preserve existing work; reconcile uncertain prior effects. " + visualEvidence + " Set up any required verification tools outside the repository. Report concrete checks and unchanged original criteria; never invent acceptance or publication. " + independentAcceptanceGuidance + "\nRemaining gap:\n" + truncateProjectText(assessment.Revision, 2500)
+	revision := readOnlyLaunchScope + task.VerificationIntentMarker + string(raw) + "\nVerify only the remaining evidence for the exact implemented commit. This isolated verification snapshot contains only the exact implemented commit and its immediate parent; unrelated local or remote branch refs are intentionally excluded, and merge/push/deployment to main is handled separately after source verification. Do not modify code, configuration, tests, documentation, git index, refs or commits, and do not fail verification merely because branch refs, merge or push are unavailable in this read-only snapshot. Never write compiled binaries or build outputs inside this snapshot (for Go builds, always pass -o /tmp/... or use go test/go vet). Preserve existing work; reconcile uncertain prior effects. " + visualEvidence + runnerChecksEvidence + " Set up any required verification tools outside the repository. Report concrete checks and unchanged original criteria; never invent acceptance or publication. " + independentAcceptanceGuidance + "\nRemaining gap:\n" + truncateProjectText(assessment.Revision, 2500)
 	requestID := task.VerificationRequestID(d.ID, d.CommitSHA, proof.SourceAttemptID)
 	if proof.RecoveryAttemptID != "" {
 		requestID = task.VerificationRecoveryRequestID(d.ID, d.CommitSHA)
@@ -135,7 +193,7 @@ func (s *Server) startVerificationFollowup(ctx context.Context, q db.InboxReques
 }
 
 func verificationFollowupNotice(d *task.TaskDetailResponse, assessment inboxReviewEvaluation) string {
-	return deduplicateWorkLinks(strings.TrimSpace(assessment.Finding) + "\n\nCuan menyiapkan verifikasi tambahan pada hasil yang sama.\n\n[View work](/tasks/" + d.ID + ")")
+	return deduplicateWorkLinks(strings.TrimSpace(assessment.Finding) + "\n\nCuan menyiapkan verifikasi tambahan pada hasil yang sama.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")")
 }
 
 // Only backend receipts for the current verifier can bind old implementation

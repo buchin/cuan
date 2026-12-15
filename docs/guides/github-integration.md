@@ -1,5 +1,46 @@
 # GitHub connection
 
+## Creating an issue
+
+Ask the assistant to open an issue on any repository your saved connection can
+reach, including a public repository you do not administer (for example to thank
+a maintainer or report a problem). The assistant uses the `create_github_issue`
+tool, which sends `owner`, `repo`, `title` and an optional markdown `body` to
+`POST /api/v1/integrations/github/issues`. It always uses the stored Cuan
+connection; a token or host `gh` login is never accepted. Confirm the exact
+target, title and body in the conversation before it is created.
+
+Issue readiness is recorded when the connection is saved: `get_github_connection`
+and `GET /api/v1/integrations/github` report `issue_scope` as `granted` (a
+`repo` or `public_repo` OAuth token), `missing` (an OAuth token without that
+scope) or `unknown` (a fine-grained token, which reports no scopes and is
+confirmed by the request itself). If the token cannot write issues, creation
+returns a clear message asking you to reconnect GitHub with issue permission.
+Fine-grained tokens must grant the target repository **Issues: write**; issues
+must be enabled on the repository. The tool refuses to run in a bound task
+worker session, so issue creation stays an Owner action.
+
+## Listing open pull requests and issues (read-only)
+
+Agents can audit what is currently open without `gh` and without any token in
+the task shell: `cuan repo prs` lists open pull requests (number, title,
+labels, head/base branches, draft state, mergeable state, author, updated_at)
+and `cuan repo issues` lists open issues (number, title, labels, author,
+created/updated dates, comment count), with pull requests excluded so nothing
+is double-counted. Add `--json` for the stable machine-readable payload, or
+`--repo owner/repo` to override the repository taken from the origin remote.
+
+Both commands use the stored Cuan connection only — server-side via
+`GET /api/v1/integrations/github/pulls` and
+`GET /api/v1/integrations/github/open-issues`. Inside a bound task session the
+CLI uses the task capability instead and the server fixes the repository to
+that task's project; the saved token never enters the task shell, CLI
+arguments, logs, or environment, and `GH_TOKEN`/`GITHUB_TOKEN`/`gh` login are
+never inherited as a fallback. When no connection is saved, the token lacks
+scope, or GitHub returns 401/403/rate-limit, the command fails with GitHub's
+own status and message instead of an empty list that would look like "nothing
+is open".
+
 ## Inspecting current access
 
 Agents can read the owner's saved Cuan connection with
@@ -196,9 +237,12 @@ Register the OAuth App under GitHub Settings → Developer settings → OAuth Ap
 Use the public Cuan origin as Homepage URL and the exact callback above. Restart
 the Cuan service after configuring its protected environment. Ordinary users then
 click Connect GitHub and review GitHub's permission page, without copying tokens.
-The OAuth App requests GitHub's `repo` scope, which includes private repository
-access; it is not the repository-selective GitHub App installation flow. Fine-
-grained manual tokens remain an Advanced option for narrower repository grants.
+The OAuth App requests GitHub's `repo` and `workflow` scopes. `repo` includes
+private repository access; `workflow` is required to publish any reviewed change
+under `.github/workflows/` (GitHub rejects such pushes from OAuth App tokens
+without it). This is not the repository-selective GitHub App installation flow.
+Fine-grained manual tokens remain an Advanced option for narrower repository
+grants and must also carry workflow permission if a task edits CI files.
 
 Authorization is owner/browser-bound, expires after ten minutes and is consumed
 once. Service restart expires an in-flight authorization; retry connection without

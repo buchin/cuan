@@ -23,6 +23,7 @@ import (
 	"github.com/buchin/cuan/internal/config"
 	dbPkg "github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/diagnostics"
+	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/server"
 	"github.com/buchin/cuan/internal/sponsorship"
 	"github.com/buchin/cuan/internal/taskcli"
@@ -30,6 +31,25 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "worker-recovery-mcp":
+			if err := terminal.RunRecoveryMCPClient(os.Stdin, os.Stdout); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		case "worker-recovery-guest":
+			if err := terminal.RunRecoveryGuest(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
+	if len(os.Args) == 2 && os.Args[1] == "worker-project-visual" {
+		os.Exit(runner.RunProjectTerminalVisualWorker(os.Stdin, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "worker-project" {
 		os.Exit(terminal.RunProjectWorkerCLI(os.Args[2:]))
 	}
@@ -70,6 +90,9 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "config" {
 		os.Exit(diagnostics.RunConfigCLI(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "login" {
+		os.Exit(diagnostics.RunLoginCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "project" {
 		os.Exit(diagnostics.RunProjectCLI(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
@@ -310,7 +333,15 @@ func main() {
 			}
 		}
 		log.Printf("Cuan chat worker running (release=%s)", cfg.CommitSHA)
-		<-shutdown
+		// Retire automatically when a newer release becomes active. A deploy
+		// starts the new worker before the old one finishes draining; without
+		// this, superseded generations keep running their own delivery scans and
+		// saturate the host.
+		retired := server.WatchChatWorkerRetirement(ctx, cfg.CommitSHA, "/opt/cuan/current", 15*time.Second)
+		select {
+		case <-shutdown:
+		case <-retired:
+		}
 		log.Print("Chat worker draining accepted work")
 		drain, stop := context.WithTimeout(context.Background(), 7*time.Minute)
 		if err := srv.DrainInboxWorker(drain); err != nil {
@@ -457,12 +488,13 @@ Usage:
   cuan chat <subcommand> [flags]
   cuan schedule <subcommand> [flags]
   cuan task <subcommand> [flags]
-  cuan account <list|usage|models|model|fallback|verify> [arguments]
+  cuan account <list|usage|models|model|fallback|free-model|metered|verify|reply-check> [arguments]
   cuan maintenance <status|run>
   cuan taste <show|config|add>
   cuan integration github show
   cuan integration resend <show|set|validate>
   cuan config <subcommand> [flags]
+  cuan login [username] [--api-url URL]
   cuan project env <list|set|unset> PROJECT_ID [flags]
   cuan repo <subcommand> [flags]
   cuan release <inspect|run> --commit SHA --branch BRANCH [--path REPO]
@@ -475,6 +507,7 @@ Subcommands:
   task              Task management (list, get, update, create) & runner reporting
   account           AI account readiness, capacity and existing-sign-in verification
   config            CLI and MCP connection settings (show, set)
+  login             Sign in and save the CLI session token (refreshable on 401)
   project           Project environments (list, set, unset; values redacted by default)
   integration       Inspect GitHub connection or manage Resend settings
   repo              Read-only git repository inspection (status, log, diff-summary, branches)

@@ -223,20 +223,46 @@ func readCommandCodeLogin(s *CommandCodeAuthSession) {
 		}
 	}
 }
+func detachCommandCodeLoginProcessLocked(s *CommandCodeAuthSession) (*exec.Cmd, *os.File) {
+	if s == nil {
+		return nil, nil
+	}
+	cmd, term := s.cmd, s.terminal
+	s.cmd, s.terminal = nil, nil
+	return cmd, term
+}
+
+func stopCommandCodeLoginProcess(cmd *exec.Cmd, term *os.File) {
+	if term != nil {
+		_ = term.Close()
+	}
+	if cmd != nil {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}
+}
+
 func GetCommandCodeAuth(id, owner string) (*CommandCodeAuthSession, error) {
 	commandCodeAuthMu.Lock()
-	defer commandCodeAuthMu.Unlock()
 	loadCommandCodeAuthLocked()
 	s := commandCodeAuth[id]
 	if s == nil || s.OwnerID != owner {
+		commandCodeAuthMu.Unlock()
 		return nil, errors.New("Sign-in session is unavailable")
 	}
+	var stopCmd *exec.Cmd
+	var stopTerm *os.File
 	if time.Now().UTC().After(s.ExpiresAt) && s.Status == "pending" {
 		s.Status = "expired"
 		s.UpdatedAt = time.Now().UTC()
+		stopCmd, stopTerm = detachCommandCodeLoginProcessLocked(s)
 		persistCommandCodeAuthLocked()
 	}
 	c := *s
+	commandCodeAuthMu.Unlock()
+	stopCommandCodeLoginProcess(stopCmd, stopTerm)
 	return &c, nil
 }
 
@@ -303,8 +329,10 @@ func CompleteCommandCodeAuth(id, owner string, authenticated, verified bool, mes
 	if time.Now().UTC().After(s.ExpiresAt) {
 		s.Status = "expired"
 		s.UpdatedAt = time.Now().UTC()
+		stopCmd, stopTerm := detachCommandCodeLoginProcessLocked(s)
 		persistCommandCodeAuthLocked()
 		commandCodeAuthMu.Unlock()
+		stopCommandCodeLoginProcess(stopCmd, stopTerm)
 		return nil, errors.New("Sign-in session expired")
 	}
 	s.Authenticated = authenticated
@@ -326,9 +354,11 @@ func CompleteCommandCodeAuth(id, owner string, authenticated, verified bool, mes
 	} else {
 		s.Message = "Sign-in has not completed yet. Finish the provider login in the browser, then confirm again."
 	}
+	stopCmd, stopTerm := detachCommandCodeLoginProcessLocked(s)
 	persistCommandCodeAuthLocked()
 	c := *s
 	commandCodeAuthMu.Unlock()
+	stopCommandCodeLoginProcess(stopCmd, stopTerm)
 
 	// The browser finished the sign-in the CLI wrote into this brain's HOME, so
 	// record it on the account: the pool leases only an account whose CLI
@@ -341,18 +371,24 @@ func CompleteCommandCodeAuth(id, owner string, authenticated, verified bool, mes
 }
 func CancelCommandCodeAuth(id, owner string) error {
 	commandCodeAuthMu.Lock()
-	defer commandCodeAuthMu.Unlock()
 	loadCommandCodeAuthLocked()
 	s := commandCodeAuth[id]
 	if s == nil || s.OwnerID != owner {
+		commandCodeAuthMu.Unlock()
 		return errors.New("Sign-in session is unavailable")
 	}
 	if s.Status == "cancelled" || s.Status == "authenticated" {
+		stopCmd, stopTerm := detachCommandCodeLoginProcessLocked(s)
+		commandCodeAuthMu.Unlock()
+		stopCommandCodeLoginProcess(stopCmd, stopTerm)
 		return nil
 	}
 	s.Status = "cancelled"
 	s.UpdatedAt = time.Now().UTC()
+	stopCmd, stopTerm := detachCommandCodeLoginProcessLocked(s)
 	persistCommandCodeAuthLocked()
+	commandCodeAuthMu.Unlock()
+	stopCommandCodeLoginProcess(stopCmd, stopTerm)
 	return nil
 }
 

@@ -41,8 +41,8 @@ func TestAPI_GetAgentModelConfig_DynamicDiscoveryAndMetadata(t *testing.T) {
 		t.Fatalf("failed to parse response: %v", err)
 	}
 
-	if res.AgentID != "agent_sm" {
-		t.Errorf("expected agent_id agent_sm, got %s", res.AgentID)
+	if res.AgentID != "agent_cuan" {
+		t.Errorf("expected agent_id agent_cuan, got %s", res.AgentID)
 	}
 	if len(res.SupportedModels) == 0 {
 		t.Fatal("expected non-empty supported_models")
