@@ -616,7 +616,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							directCtx = context.WithValue(directCtx, inboxSchemaRetryKey{}, true)
 							turnCtx, contextErr := s.prepareInboxTurnContext(directCtx, q)
 							if contextErr == nil {
-								attachments := s.inboxAttachmentPaths(ctx, q)
+								attachments := s.inboxTargetAttachmentPaths(ctx, q)
 								recOutput, recFailure := s.executeInboxWithFailover(directCtx, q.OwnerID, registered, turnCtx.Prompt, home, turnCtx.Workspace, false, step, attachments...)
 								if recOutput != "" {
 									output = recOutput

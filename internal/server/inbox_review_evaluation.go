@@ -1050,9 +1050,11 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 			_, _ = s.taskSvc.UpdateTask(ctx, d.ID, "coordinator", task.UpdateTaskRequest{Status: &review})
 			taskLink := "\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			// Only request a separate manager assessment when this review did not
-			// already produce one and the failure streak still permits continuation.
+			// already produce one, the failure is not a deterministic acceptance/
+			// scope gap on the same evidence, and the failure streak still permits.
 			queued := false
-			if (decision.ManagerAction == "" || decision.ManagerReason == "") && s.managerBusinessFailureStreak(ctx, d) < managerFailureStreakLimit {
+			deterministicGap := decision.Finding == "Bukti eksekusi atau kriteria penerimaan belum lengkap." || len(s.executionAcceptanceGaps(ctx, d)) > 0
+			if !deterministicGap && (decision.ManagerAction == "" || decision.ManagerReason == "") && s.managerBusinessFailureStreak(ctx, d) < managerFailureStreakLimit {
 				queued = s.queueManagerAssessment(ctx, q, d)
 			}
 			if finding := strings.TrimSpace(decision.Finding); finding != "" && !strings.Contains(finding, "akan melanjutkan") {

@@ -94,7 +94,7 @@ func isDirectProjectWork(text string) bool {
 	text = strings.ToLower(strings.Join(strings.Fields(text), " "))
 	text = strings.TrimPrefix(strings.TrimPrefix(text, "tolong "), "please ")
 	text = strings.TrimPrefix(text, "coba ")
-	for _, command := range []string{"perbaiki ", "implementasikan ", "fix ", "implement ", "buat task ", "bikin task ", "buat dan langsung jalankan ", "create a task ", "create and run a task "} {
+	for _, command := range []string{"perbaiki ", "benahin ", "implementasikan ", "kerjakan ", "jalankan task ", "jalankan perbaikan", "fix ", "implement ", "buat task ", "bikin task ", "buat dan langsung jalankan ", "create a task ", "create and run a task "} {
 		if strings.HasPrefix(text, command) {
 			return true
 		}
