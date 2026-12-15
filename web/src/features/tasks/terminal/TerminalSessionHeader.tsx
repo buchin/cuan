@@ -13,22 +13,55 @@ function brainQuotaValue(account: ProviderAccount): number {
   return Math.min(100, Math.max(0, value))
 }
 
+function isSubscriptionQuotaAccount(account: ProviderAccount): boolean {
+  if (
+    account.id.startsWith('byok_') ||
+    account.auth_mode === 'api_key' ||
+    account.auth_type === 'byok'
+  ) {
+    return false
+  }
+  const provider = account.provider.toLowerCase().trim()
+  if (provider === 'codex') {
+    return account.auth_mode === 'subscription' || account.auth_type === 'subscription'
+  }
+  return provider === 'commandcode' || provider === 'agy' || provider === 'antigravity' || provider === 'google'
+}
+
+function hasUsableQuota(quota: number): boolean {
+  return quota >= 0 && Math.round(quota) > 0
+}
+
+function isExhaustedQuota(quota: number): boolean {
+  return quota >= 0 && Math.round(quota) === 0
+}
+
 /**
  * Orders brain candidates by remaining subscription quota, largest first —
  * the same binding-window metric backend auto-selection deprioritizes by.
- * Unknown quota sorts below known-positive values but above a provably
- * exhausted (0%) brain; ties keep server order.
+ * API-key / unknown quota sorts below known-positive values (>= 1%) but above
+ * exhausted (0%) brains (including <0.5% values that render as 0%); ties keep
+ * API-key brains ahead of unreadable subscriptions, then server order.
  */
 function sortBrainsByQuota(accounts: ProviderAccount[] | undefined): ProviderAccount[] {
   const verified = (accounts ?? []).filter((a) => a.state === 'verified')
   return verified.sort((x, y) => {
     const qx = brainQuotaValue(x)
     const qy = brainQuotaValue(y)
-    if (qx > 0 && qy > 0) return qy - qx
-    if (qx > 0) return -1
-    if (qy > 0) return 1
-    if (qx < 0 && qy === 0) return -1
-    if (qy < 0 && qx === 0) return 1
+    const ux = hasUsableQuota(qx)
+    const uy = hasUsableQuota(qy)
+    if (ux && uy) return qy - qx
+    if (ux) return -1
+    if (uy) return 1
+    const ex = isExhaustedQuota(qx)
+    const ey = isExhaustedQuota(qy)
+    if (!ex && ey) return -1
+    if (!ey && ex) return 1
+    if (ex && ey) return qy - qx
+    const subX = isSubscriptionQuotaAccount(x)
+    const subY = isSubscriptionQuotaAccount(y)
+    if (!subX && subY) return -1
+    if (subX && !subY) return 1
     return 0
   })
 }
@@ -286,16 +319,18 @@ export function TerminalSessionHeader({
                           </span>
                           <span className="block truncate text-[11px] text-muted-foreground leading-tight mt-0.5">
                             {account.provider}
-                            {account.model_id ? ` · ${account.model_id}` : ''}
+                            {account.model_id ? ` · ${account.model_id}` : ' · auto'}
                           </span>
                         </span>
                         {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />}
                         <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
                           {quota >= 0
                             ? `${Math.round(quota)}%`
-                            : language === 'id'
-                              ? 'tidak terbaca'
-                              : 'unknown'}
+                            : !isSubscriptionQuotaAccount(account)
+                              ? 'API key'
+                              : language === 'id'
+                                ? 'tidak terbaca'
+                                : 'unknown'}
                         </span>
                       </button>
                     )

@@ -173,6 +173,12 @@ func verifyCodexAccount(ctx context.Context, owner string, account *ProviderAcco
 	if err := checkCodexSubscription(ctx, bin.Path, profile, home); err != nil {
 		return nil, err
 	}
+	if err := withCodexSubscriptionRPC(ctx, bin.Path, profile, home, func(codexRPCCall) error { return nil }); err != nil {
+		if isCodexAuthRevokedError(err) {
+			_, _ = ReconcileCodexAuthRevoked(owner, account.ID, codexAuthRevokedMessage)
+			return nil, errors.New(codexAuthRevokedMessage)
+		}
+	}
 	accountProfileMu.Lock()
 	defer accountProfileMu.Unlock()
 	current, err := GetProviderAccount(owner, account.ID)

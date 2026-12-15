@@ -135,8 +135,9 @@ func withCodexSubscriptionRPC(ctx context.Context, binary, profile, home string,
 			var reply struct {
 				ID     json.RawMessage `json:"id"`
 				Result json.RawMessage `json:"result"`
-				Error  *struct {
-					Code int `json:"code"`
+				Error *struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
 				} `json:"error"`
 			}
 			if err := json.Unmarshal(scan.Bytes(), &reply); err != nil {
@@ -146,6 +147,9 @@ func withCodexSubscriptionRPC(ctx context.Context, binary, profile, home string,
 				continue
 			}
 			if reply.Error != nil {
+				if msg := strings.TrimSpace(reply.Error.Message); msg != "" {
+					return fmt.Errorf("%s returned Codex error %d: %s", method, reply.Error.Code, msg)
+				}
 				return fmt.Errorf("%s returned Codex error %d", method, reply.Error.Code)
 			}
 			if result == nil {

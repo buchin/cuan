@@ -363,3 +363,38 @@ func TestFetchCommandCodeSubscriptionUsage(t *testing.T) {
 		t.Fatalf("failed credits read reported available: %+v", usage)
 	}
 }
+
+func TestSubscriptionRemainingForAntigravityAutoAndFamily(t *testing.T) {
+	usage := AccountModelUsage{
+		Available: true,
+		Models: []ModelUsage{
+			{Model: "gemini-4-hydrogen-sonar", Remaining: 16.9},
+			{Model: "unknown-model", Remaining: -1},
+		},
+	}
+	if got, ok := subscriptionRemainingFromModelUsage(usage, "gemini-4-hydrogen-medium"); !ok || got != 16.9 {
+		t.Fatalf("family-tier lookup: got %v,%v want 16.9,true", got, ok)
+	}
+	if _, ok := subscriptionRemainingFromModelUsage(usage, "unknown-model"); ok {
+		t.Fatal("negative remaining reported known quota")
+	}
+	if got, ok := subscriptionRemainingForAntigravity(usage, "agy", ""); !ok || got != 16.9 {
+		t.Fatalf("auto antigravity lookup: got %v,%v want 16.9,true", got, ok)
+	}
+	if got, ok := subscriptionRemainingForAntigravity(usage, "agy", "auto"); !ok || got != 16.9 {
+		t.Fatalf("explicit auto antigravity lookup: got %v,%v want 16.9,true", got, ok)
+	}
+	// Catalog-backed balanced model resolves the matching family bucket even
+	// when another model in usage.Models has a different remaining percentage.
+	mixed := AccountModelUsage{
+		Available: true,
+		Models: []ModelUsage{
+			{Model: "gemini-3-flash", Remaining: 88},
+			{Model: "gemini-4-hydrogen-sonar", Remaining: 17},
+		},
+	}
+	DefaultCatalogCache().Set("agy-test-catalog", []ModelInfo{{ID: "gemini-4-hydrogen-medium"}, {ID: "gemini-3-flash"}})
+	if got, ok := subscriptionRemainingForAntigravity(mixed, "agy-test-catalog", ""); !ok || got != 17 {
+		t.Fatalf("catalog-balanced lookup: got %v,%v want 17,true", got, ok)
+	}
+}

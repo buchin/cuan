@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -42,8 +43,54 @@ func FetchCodexSubscriptionUsage(ctx context.Context, owner string, account *Pro
 		result.Windows = windows
 		result.Available = true
 		result.Message = ""
+		return result
+	}
+	if isCodexAuthRevokedError(err) {
+		result.Message = codexAuthRevokedMessage
+		_, _ = ReconcileCodexAuthRevoked(owner, account.ID, result.Message)
 	}
 	return result
+}
+
+const codexAuthRevokedMessage = "ChatGPT sign-in expired or was revoked. Sign in again."
+
+func isCodexAuthRevokedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "refresh token was revoked") ||
+		strings.Contains(lower, "log out and sign in again") ||
+		strings.Contains(lower, "sign in to chatgpt again") ||
+		strings.Contains(lower, "token_revoked") ||
+		strings.Contains(lower, "invalid_grant")
+}
+
+// ReconcileCodexAuthRevoked moves a Codex subscription account back to
+// login_required when Codex's app-server reports that its ChatGPT refresh
+// token was revoked or needs a fresh sign-in.
+func ReconcileCodexAuthRevoked(owner, id, message string) (*ProviderAccount, error) {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	current, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return nil, err
+	}
+	if !current.IsCodexSubscription() || current.Legacy {
+		return current, nil
+	}
+	if strings.TrimSpace(message) == "" {
+		message = codexAuthRevokedMessage
+	}
+	now := time.Now().UTC()
+	current.State = "login_required"
+	current.VerifiedAt = nil
+	current.LastCheckedAt = &now
+	current.Message = message
+	if err := saveProviderAccount(current); err != nil {
+		return nil, err
+	}
+	return current, nil
 }
 
 func readCodexUsage(ctx context.Context, binary, profile, home string) ([]AccountUsageWindow, error) {
