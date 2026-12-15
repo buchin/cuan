@@ -1269,6 +1269,30 @@ func TestFormatTaskCompletionDeliverables_SurfacesConcreteOutputsWithoutDuplicat
 	if strings.Contains(outOrdinary, "\n- ") {
 		t.Fatalf("ordinary task without deliverables must stay concise without bullet lists, got:\n%s", outOrdinary)
 	}
+
+	// Case 5: Branch+SHA deliverables do not duplicate when SHA is already visible in summary,
+	// and runner verifier fallback text is localized inside cuan-details.
+	sha := "c521b8e1eef7ca7e178fbb638be748e66a01fe94"
+	repoTask := &task.TaskDetailResponse{
+		Task: task.Task{
+			ID:           "task-repo-clean",
+			Title:        "Buat repo GitHub buchin/hypeshift",
+			Summary:      "Repo privat https://github.com/buchin/hypeshift terhubung ke Cuan dan branch main terverifikasi pada " + sha + ".",
+			CommitSHA:    sha,
+			TestSummary:  "No supported project verifier was available; agent report evidence retained.",
+			CompleteNote: "Repo dibuat via koneksi GitHub tersimpan.",
+		},
+	}
+	outRepo := formatUnifiedTaskCompletionMessage(repoTask, inboxReviewEvaluation{
+		Decision:     "pass",
+		Deliverables: []string{"https://github.com/buchin/hypeshift", "main " + sha},
+	})
+	if strings.Contains(outRepo, "\n- main "+sha) {
+		t.Fatalf("must not duplicate commit deliverable when SHA is already visible, got:\n%s", outRepo)
+	}
+	if strings.Contains(outRepo, "No supported project verifier was available") || !strings.Contains(outRepo, "Tidak ada suite test otomatis pada proyek ini") {
+		t.Fatalf("runner verifier fallback should be localized in cuan-details, got:\n%s", outRepo)
+	}
 }
 
 func TestApplyInboxReviewEvaluation_PersistsDeliverablesAndIncludesInChat(t *testing.T) {

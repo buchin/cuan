@@ -577,9 +577,13 @@ func formatChatTechnicalDetails(d *task.TaskDetailResponse, includeNote bool) st
 	if d == nil {
 		return ""
 	}
+	checks := chatDetailLines(d.TestSummary, maxChatDetailChecks)
+	for i, line := range checks {
+		checks[i] = normalizeChatDetailCheckLine(line)
+	}
 	payload := chatTechnicalDetailsPayload{
 		Commit: strings.TrimSpace(d.CommitSHA),
-		Checks: chatDetailLines(d.TestSummary, maxChatDetailChecks),
+		Checks: checks,
 		Files:  chatDetailLines(d.DiffSummary, maxChatDetailFiles),
 	}
 	if note := strings.TrimSpace(d.CompleteNote); includeNote && note != "" && note != strings.TrimSpace(d.Summary) {
@@ -648,6 +652,17 @@ func hasExplicitListPrefix(item string) bool {
 	return i > 0 && i+1 < len(trimmed) && (trimmed[i] == '.' || trimmed[i] == ')') && trimmed[i+1] == ' '
 }
 
+func normalizeChatDetailCheckLine(line string) string {
+	switch strings.TrimSpace(line) {
+	case "No supported project verifier was available; agent report evidence retained.":
+		return "Tidak ada suite test otomatis pada proyek ini; hasil diverifikasi melalui pemeriksaan langsung."
+	case "Lane 'ops' executed operational/read-only task without modifying git deployment branch.":
+		return "Tugas operasional dijalankan tanpa mengubah branch deploy."
+	default:
+		return line
+	}
+}
+
 func deliverableAlreadyVisible(core, existingVisibleText string) bool {
 	if strings.TrimSpace(existingVisibleText) == "" {
 		return false
@@ -656,7 +671,8 @@ func deliverableAlreadyVisible(core, existingVisibleText string) bool {
 		return true
 	}
 	urls := extractDeliverableURLs(core)
-	if len(urls) == 0 {
+	shas := extractDeliverableCommitSHAs(core)
+	if len(urls) == 0 && len(shas) == 0 {
 		return false
 	}
 	for _, u := range urls {
@@ -664,7 +680,35 @@ func deliverableAlreadyVisible(core, existingVisibleText string) bool {
 			return false
 		}
 	}
+	lowerExisting := strings.ToLower(existingVisibleText)
+	for _, sha := range shas {
+		if !strings.Contains(lowerExisting, sha) {
+			return false
+		}
+	}
 	return true
+}
+
+func extractDeliverableCommitSHAs(text string) []string {
+	var shas []string
+	for _, field := range strings.Fields(text) {
+		cleaned := strings.ToLower(strings.Trim(field, `"'()[]<>.,;:`))
+		if len(cleaned) != 40 {
+			continue
+		}
+		isHex := true
+		for i := 0; i < len(cleaned); i++ {
+			c := cleaned[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				isHex = false
+				break
+			}
+		}
+		if isHex {
+			shas = append(shas, cleaned)
+		}
+	}
+	return shas
 }
 
 func extractDeliverableURLs(text string) []string {

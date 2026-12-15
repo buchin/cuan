@@ -165,4 +165,15 @@ func TestCreateCurrentProjectRepositoryMCP(t *testing.T) {
 	if !strings.Contains(string(out), "https://github.com/buchin/hypeshift") || strings.Contains(string(out), "bound-cap-secret") {
 		t.Fatalf("unexpected response or secret leak: %s", string(out))
 	}
+
+	// Verify MCP JSON-RPC dispatch routes create_current_project_repository cleanly (not Unknown tool).
+	calledPath = ""
+	var stdout, stderr bytes.Buffer
+	req := `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"create_current_project_repository","arguments":{"name":"hypeshift"}}}` + "\n"
+	if code := RunMCP(strings.NewReader(req), &stdout, &stderr); code != 0 {
+		t.Fatalf("RunMCP failed (%d): stderr=%s", code, stderr.String())
+	}
+	if calledPath != "POST /api/v1/task-agent/grant-1/github/repository" || strings.Contains(stdout.String(), "Unknown tool") {
+		t.Fatalf("create_current_project_repository did not dispatch via RunMCP: path=%s out=%s", calledPath, stdout.String())
+	}
 }

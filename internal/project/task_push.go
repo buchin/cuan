@@ -75,27 +75,49 @@ func (s *Service) PushNativeTaskBranch(ctx context.Context, taskID, projectID, i
 	return commit, pr, nil
 }
 
+// TaskPushResult describes the commit and destination ref pushed by PushTaskBranchWithDetails.
+type TaskPushResult struct {
+	CommitSHA string
+	Branch    string
+	RemoteRef string
+	RepoURL   string
+}
+
 func (s *Service) PushTaskBranch(ctx context.Context, taskID, projectID, instructions string) (string, error) {
+	res, err := s.PushTaskBranchWithDetails(ctx, taskID, projectID, instructions)
+	return res.CommitSHA, err
+}
+
+// PushTaskBranchWithDetails pushes the bound task work (or initial default branch commit for a newly created blank repo) and returns the pushed commit SHA, branch, and canonical remote ref.
+func (s *Service) PushTaskBranchWithDetails(ctx context.Context, taskID, projectID, instructions string) (TaskPushResult, error) {
 	if executionpolicy.FromInstructions(instructions).DenyPush {
-		return "", errors.New("This task scope forbids pushing. Local work is preserved")
+		return TaskPushResult{}, errors.New("This task scope forbids pushing. Local work is preserved")
 	}
 	p, err := s.TaskContext(ctx, projectID, instructions)
 	if err != nil {
-		return "", err
+		return TaskPushResult{}, err
 	}
 	if p.RepoURL == "" {
-		return "", errors.New("This task has no connected repository")
+		return TaskPushResult{}, errors.New("This task has no connected repository")
 	}
 	workspace, err := s.TaskExecutionWorkspace(ctx, taskID, instructions, p)
 	if err != nil {
-		return "", err
+		return TaskPushResult{}, err
+	}
+	defaultBranch := strings.TrimSpace(p.DefaultBranch)
+	if defaultBranch == "" {
+		defaultBranch = "main"
 	}
 	if isLocalRepositoryURL(p.RepoURL) {
-		return s.gitClient.GetLatestCommitSHA(ctx, workspace)
+		sha, shaErr := s.gitClient.GetLatestCommitSHA(ctx, workspace)
+		if shaErr != nil {
+			return TaskPushResult{}, shaErr
+		}
+		return TaskPushResult{CommitSHA: sha, Branch: defaultBranch, RemoteRef: "refs/heads/" + defaultBranch, RepoURL: p.RepoURL}, nil
 	}
 	source, err := filepath.EvalSymlinks(p.LocalPath)
 	if err != nil {
-		return "", err
+		return TaskPushResult{}, err
 	}
 	branch := "cuan/task-" + func() string {
 		sum := sha256.Sum256([]byte(taskID + "\x00" + source))
@@ -103,22 +125,30 @@ func (s *Service) PushTaskBranch(ctx context.Context, taskID, projectID, instruc
 	}()
 	current, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
-		return "", err
+		return TaskPushResult{}, err
 	}
 	token, err := s.repositoryToken(ctx, current.EncryptedToken)
 	if err != nil {
-		return "", err
+		return TaskPushResult{}, err
 	}
 	if token == "" {
-		return "", ErrGitHubConnectionRequired
+		return TaskPushResult{}, ErrGitHubConnectionRequired
 	}
 	if workspace == p.LocalPath && p.DefaultBranch != "" {
 		headBranch, bErr := exec.CommandContext(ctx, "git", "-C", workspace, "symbolic-ref", "--short", "HEAD").Output()
 		if bErr == nil && strings.TrimSpace(string(headBranch)) == p.DefaultBranch {
-			return s.gitClient.PushInitialDefaultBranch(ctx, workspace, p.RepoURL, p.DefaultBranch, token)
+			sha, pushErr := s.gitClient.PushInitialDefaultBranch(ctx, workspace, p.RepoURL, p.DefaultBranch, token)
+			if pushErr != nil {
+				return TaskPushResult{}, pushErr
+			}
+			return TaskPushResult{CommitSHA: sha, Branch: p.DefaultBranch, RemoteRef: "refs/heads/" + p.DefaultBranch, RepoURL: p.RepoURL}, nil
 		}
 	}
-	return s.gitClient.PushBoundBranch(ctx, workspace, p.RepoURL, branch, token)
+	sha, pushErr := s.gitClient.PushBoundBranch(ctx, workspace, p.RepoURL, branch, token)
+	if pushErr != nil {
+		return TaskPushResult{}, pushErr
+	}
+	return TaskPushResult{CommitSHA: sha, Branch: branch, RemoteRef: "refs/heads/" + branch, RepoURL: p.RepoURL}, nil
 }
 
 // ConnectEmptyRepository binds a newly created/empty GitHub repository to a

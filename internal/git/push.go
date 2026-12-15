@@ -54,6 +54,12 @@ func (c *Client) PushInitialDefaultBranch(ctx context.Context, path, repoURL, br
 		return "", classifyPushFailure(ctx, remoteOut)
 	}
 	if strings.TrimSpace(string(remoteOut)) != "" {
+		fields := strings.Fields(string(remoteOut))
+		if len(fields) > 0 && IsCommitHash(fields[0]) {
+			if headOut, headErr := exec.CommandContext(ctx, c.gitBinary, "-C", path, "rev-parse", "refs/heads/"+branch).Output(); headErr == nil && strings.TrimSpace(string(headOut)) == fields[0] {
+				return fields[0], nil
+			}
+		}
 		return "", ErrDefaultBranchProtected
 	}
 	return c.pushExactBranch(ctx, path, repoURL, branch, token)
