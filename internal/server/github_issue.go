@@ -90,6 +90,13 @@ func (s *Server) handleGitHubPullRequestClose(w http.ResponseWriter, r *http.Req
 	if owner == "" {
 		return
 	}
+	s.closeSavedGitHubPullRequest(w, r, owner)
+}
+
+// closeSavedGitHubPullRequest is the shared core behind the Owner API and the
+// project-terminal capability dispatch (which supplies the already-verified
+// owner instead of re-validating a login token).
+func (s *Server) closeSavedGitHubPullRequest(w http.ResponseWriter, r *http.Request, owner string) {
 	w.Header().Set("Cache-Control", "no-store")
 	var request struct {
 		Owner  string `json:"owner"`

@@ -148,6 +148,9 @@ func TestProjectTerminalCapabilitySendEmailAndResendStatus(t *testing.T) {
 	if got := call("POST", "/api/v1/integrations/github/issues", `{"owner":"o","repo":"r","title":"Judul"}`); got.Code != 409 {
 		t.Fatalf("issue create via capability returned %d: %s", got.Code, got.Body.String())
 	}
+	if got := call("POST", "/api/v1/integrations/github/pulls/close", `{"owner":"o","repo":"r","number":84}`); got.Code != 409 {
+		t.Fatalf("PR close via capability returned %d: %s", got.Code, got.Body.String())
+	}
 
 	// Instabox status DTO is readable.
 	got = call("GET", "/api/v1/settings/instabox", "")
