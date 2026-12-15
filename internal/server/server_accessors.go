@@ -77,7 +77,18 @@ func (s *Server) wireTaskService(svc *task.Service) {
 	})
 	svc.OnTaskCompleted(func(ctx context.Context, t *task.Task) {
 		s.invalidateTaskCounts()
-		_ = s.PostTaskCompletionMessage(ctx, t)
+		if ctx != nil && ctx.Value(taskReviewCompletionKey{}) != nil {
+			reviewRoom, _ := ctx.Value(taskReviewRoomIDKey{}).(string)
+			if reviewRoom == "" || t == nil || t.SourceRoomID == reviewRoom {
+				if t != nil && s.projectSvc != nil {
+					s.touchTaskProjects(ctx, t)
+				}
+				return
+			}
+		}
+		if !s.queuePostDoneCoordinatorHook(ctx, t) {
+			_ = s.PostTaskCompletionMessage(ctx, t)
+		}
 		if t != nil && s.projectSvc != nil {
 			s.touchTaskProjects(ctx, t)
 		}

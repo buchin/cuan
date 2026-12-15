@@ -23,7 +23,8 @@ func inboxPrefersFree(ctx context.Context) bool {
 	review, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
 	work, _ := ctx.Value(inboxWorkRouteKey{}).(bool)
 	proposal, _ := ctx.Value(inboxProposalDecisionKey{}).(bool)
-	return !review && !work && !proposal
+	postDone, _ := ctx.Value(inboxPostDoneKey{}).(bool)
+	return !review && !work && !proposal && !postDone
 }
 
 func inboxRoutePriority(profile *agent.ProviderAccount, model string, preferFree bool) int {

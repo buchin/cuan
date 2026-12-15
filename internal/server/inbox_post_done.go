@@ -1,0 +1,465 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/project"
+	cuanPrompt "github.com/buchin/cuan/internal/prompt"
+	"github.com/buchin/cuan/internal/task"
+)
+
+const inboxPostDoneAuthorID = "cuan_post_done"
+
+type inboxPostDoneKey struct{}
+type inboxPostDoneTaskKey struct{}
+type postDoneFallbackKey struct{}
+
+const inboxPostDoneSchema = `{"type":"object","properties":{"reply":{"type":"string"},"topic_title":{"type":"string","maxLength":0},"action":{"anyOf":[{"type":"null"},{"type":"object","properties":{"kind":{"enum":["customer_reply"]},"payload":{"type":"object","properties":{"draft":{"type":"string"}},"required":["draft"],"additionalProperties":false}},"required":["kind","payload"],"additionalProperties":false},{"type":"object","properties":{"kind":{"enum":["approval"]},"payload":` + inboxApprovalPayloadSchema + `},"required":["kind","payload"],"additionalProperties":false}]}},"required":["reply","topic_title","action"],"additionalProperties":false}`
+
+const inboxPostDoneInstruction = `You are the Cuan Coordinator woken up right after a linked task reached status "done".
+Do NOT use any tools, read files, or run commands. Decide the single best contextual closing response for this conversation using ONLY the supplied conversation history and completed task facts.
+
+Rules:
+1. Check the original user/visitor intent in recent_conversation against the completed task outcome.
+2. If customer_room is true and the conversation needs a customer-facing reply supported by verified findings, emit action kind "customer_reply" with payload {"draft": "..."} containing a concise, truthful ready-to-send customer reply in the customer's language. Never claim repairs or publication happened if only investigation ran, and never include /tasks/, /inbox/, code blocks, credentials, or internal logs in draft. Set reply to a brief internal summary for the owner.
+3. Else if the completed findings reveal a concrete, high-value next task or remaining implementation gap that is NOT yet proposed (has_existing_followup_proposal is false) and genuinely needs owner authorization, emit action kind "approval" with a concise proposal payload (title, description, project_id/project_name, execution_category). Never auto-start work; keep scope concrete.
+4. Otherwise (when the owner's intent is already 100% fulfilled), set action to null and write one concise, factual, readable close-out summary in reply using the user's language. Never force upsells or redundant follow-up proposals.
+5. Set topic_title to "". Never invent facts outside the supplied evidence, and keep git/internal jargon out of everyday replies unless requested.`
+
+func (s *Server) recentVisibleRoomExcerpt(ctx context.Context, roomID string, maxMessages int, maxBytes int) []map[string]string {
+	if s == nil || s.projectStudioRepo == nil || roomID == "" || maxMessages <= 0 || maxBytes <= 0 {
+		return nil
+	}
+	msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil || len(msgs) == 0 {
+		return nil
+	}
+	sort.SliceStable(msgs, func(i, j int) bool { return msgs[i].CreatedAt.Before(msgs[j].CreatedAt) })
+	visible := visibleInboxMessages(msgs)
+	if len(visible) == 0 {
+		return nil
+	}
+	if len(visible) > maxMessages {
+		visible = visible[len(visible)-maxMessages:]
+	}
+	out := make([]map[string]string, 0, len(visible))
+	used := 0
+	for i := len(visible) - 1; i >= 0; i-- {
+		m := visible[i]
+		if isSystemLifecycleNotice(m) {
+			continue
+		}
+		display, _ := decodeAttachmentMessage(m.Content)
+		display = strings.TrimSpace(display)
+		if display == "" {
+			continue
+		}
+		runes := []rune(display)
+		if len(runes) > 1200 {
+			display = string(runes[:1200]) + "…"
+		}
+		role := m.AuthorType
+		if m.AuthorType == "user" && (strings.HasPrefix(m.AuthorName, "Visitor") || (m.AuthorID != "" && m.AuthorID != "operator_user" && m.AuthorName != "Owner" && m.AuthorName != "You")) {
+			role = "visitor"
+		}
+		entry := map[string]string{"id": m.ID, "author": role, "content": display}
+		raw, _ := json.Marshal(entry)
+		if len(out) > 0 && used+len(raw) > maxBytes {
+			break
+		}
+		used += len(raw)
+		out = append(out, entry)
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out
+}
+
+func isInboxPostDoneMessage(m *db.ProjectMessage) bool {
+	return m != nil && m.AuthorType == "system" && m.AuthorID == inboxPostDoneAuthorID
+}
+
+func (s *Server) isInboxPostDoneRequest(ctx context.Context, q db.InboxRequest) bool {
+	if s == nil || s.projectStudioRepo == nil || q.MessageID == "" {
+		return false
+	}
+	m, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+	return err == nil && m != nil && m.RoomID == q.RoomID && isInboxPostDoneMessage(m)
+}
+
+func inboxPostDoneTaskID(content string) string {
+	for _, match := range inboxReviewTaskLink.FindAllStringSubmatch(content, -1) {
+		if len(match) > 1 && match[1] != "" {
+			return match[1]
+		}
+	}
+	return ""
+}
+
+func postDoneHookKey(t *task.Task, detail *task.TaskDetailResponse) string {
+	attemptKey := "no-attempt"
+	if detail != nil && detail.LatestAttempt != nil && detail.LatestAttempt.ID != "" {
+		attemptKey = detail.LatestAttempt.ID
+	}
+	return "task-post-done:" + t.ID + ":" + attemptKey
+}
+
+func (s *Server) hasTaskCompletionBubble(ctx context.Context, roomID, taskID string) bool {
+	if s == nil || s.projectStudioRepo == nil || roomID == "" || taskID == "" {
+		return false
+	}
+	msgID := delegationMessageID("task-completed-closing:" + taskID)
+	if existing, err := s.projectStudioRepo.GetMessageByID(ctx, msgID); err == nil && existing != nil {
+		return true
+	}
+	msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID)
+	if err != nil {
+		return false
+	}
+	for _, m := range msgs {
+		if m.ID == msgID || isTaskCompletionChatMessage(m.Content, taskID) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) postDoneRequestStatus(ctx context.Context, roomID, taskID string) (active bool, completedWithReply bool) {
+	if s == nil || s.projectStudioRepo == nil || roomID == "" || taskID == "" {
+		return false, false
+	}
+	reqRepo, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+	if !ok {
+		return false, false
+	}
+	requests, err := reqRepo.ListInboxRequests(ctx, roomID)
+	if err != nil {
+		return false, false
+	}
+	taskMarker := "/tasks/" + taskID
+	for _, req := range requests {
+		if req.State == "cancelled" || req.State == "canceled" {
+			continue
+		}
+		m, err := s.projectStudioRepo.GetMessageByID(ctx, req.MessageID)
+		if err != nil || !isInboxPostDoneMessage(m) || !strings.Contains(m.Content, taskMarker) {
+			continue
+		}
+		if req.State == "queued" || req.State == "running" || req.State == "cancelling" {
+			return true, false
+		}
+		if req.State == "completed" && req.SafeError == "" {
+			if reply, err := s.projectStudioRepo.GetMessageByID(ctx, req.ReplyID); err == nil && reply != nil && strings.TrimSpace(reply.Content) != "" {
+				return false, true
+			}
+		}
+	}
+	return false, false
+}
+
+// queuePostDoneCoordinatorHook enqueues an idempotent coordinator turn when a
+// task reaches "done" outside cuan_work_review (for example via watchdog, deploy
+// coordinator, or CLI). It returns true when the hook owns the closing reply
+// (queued, running, or already delivered), or false when the caller should fall
+// back synchronously to deterministic PostTaskCompletionMessage.
+func (s *Server) queuePostDoneCoordinatorHook(ctx context.Context, t *task.Task) bool {
+	if s == nil || t == nil || t.ID == "" || t.SourceRoomID == "" || t.Status != task.TaskStatusDone {
+		return false
+	}
+	if ctx != nil && ctx.Value(postDoneFallbackKey{}) != nil {
+		return false
+	}
+	if s.projectStudioRepo == nil || s.taskSvc == nil || s.agentRepo == nil || !s.executesInbox() || s.inboxStopping.Load() {
+		return false
+	}
+	if s.cfg != nil && s.cfg.Environment == "testing" {
+		return false
+	}
+	reqRepo, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+	if !ok {
+		return false
+	}
+	if s.hasTaskCompletionBubble(ctx, t.SourceRoomID, t.ID) {
+		return true
+	}
+
+	detail, err := s.taskSvc.GetTaskDetail(ctx, t.ID)
+	if err != nil || detail == nil {
+		detail = &task.TaskDetailResponse{Task: *t}
+	}
+	if detail.Status != task.TaskStatusDone {
+		return false
+	}
+
+	requests, err := reqRepo.ListInboxRequests(ctx, t.SourceRoomID)
+	if err != nil {
+		return false
+	}
+
+	key := postDoneHookKey(t, detail)
+	requestID := delegationMessageID(key)
+	for _, existing := range requests {
+		if existing.RequestID != requestID {
+			continue
+		}
+		switch existing.State {
+		case "queued", "running", "cancelling":
+			return true
+		case "completed":
+			if existing.SafeError == "" {
+				if reply, err := s.projectStudioRepo.GetMessageByID(ctx, existing.ReplyID); err == nil && reply != nil && strings.TrimSpace(reply.Content) != "" {
+					return true
+				}
+			}
+			return false
+		default:
+			// Failed or interrupted: let deterministic PostTaskCompletionMessage recover immediately.
+			return false
+		}
+	}
+
+	ownerID, agentID := s.resolvePostDoneOrigin(ctx, detail, requests)
+	if ownerID == "" || agentID == "" {
+		return false
+	}
+
+	now := time.Now().UTC()
+	q := db.InboxRequest{
+		OwnerID:     ownerID,
+		AgentID:     agentID,
+		RoomID:      t.SourceRoomID,
+		RequestID:   requestID,
+		MessageID:   delegationMessageID(key + ":input"),
+		ReplyID:     delegationMessageID(key + ":reply"),
+		PayloadHash: requestID,
+		State:       "queued",
+		CreatedAt:   now,
+		Deadline:    now.Add(10 * time.Minute),
+	}
+	content := fmt.Sprintf("Task completed: [%s](%s). Evaluate conversation intent and task findings.", t.Title, taskWebPath(t.ProjectID, t.ID))
+	msg := &db.ProjectMessage{
+		ID:         q.MessageID,
+		RoomID:     q.RoomID,
+		AuthorType: "system",
+		AuthorID:   inboxPostDoneAuthorID,
+		AuthorName: "Cuan",
+		Content:    content,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}
+	if _, fresh, err := reqRepo.AcceptInboxRequest(ctx, q, msg); err == nil {
+		if fresh {
+			s.publishInbox(q.RoomID)
+			s.kickInboxRoom(q.RoomID)
+		}
+		return true
+	}
+	return false
+}
+
+func (s *Server) resolvePostDoneOrigin(ctx context.Context, d *task.TaskDetailResponse, requests []db.InboxRequest) (ownerID, agentID string) {
+	if d == nil {
+		return "", ""
+	}
+	for _, r := range requests {
+		if d.SourceMessageID != "" && (r.MessageID == d.SourceMessageID || matchMessageID(r.MessageID, d.SourceMessageID)) {
+			if r.OwnerID != "" && r.AgentID != "" {
+				return r.OwnerID, r.AgentID
+			}
+		}
+	}
+	if o, err := s.taskArtifactOwner(ctx, d); err == nil && o != "" {
+		ownerID = o
+	}
+	if ownerID == "" {
+		for _, r := range requests {
+			if r.OwnerID != "" {
+				ownerID = r.OwnerID
+				break
+			}
+		}
+	}
+	if ownerID == "" {
+		ownerID = "operator_user"
+	}
+	agentID = strings.TrimSpace(d.AssignedAgent)
+	if agentID == "" && s.projectStudioRepo != nil && d.SourceRoomID != "" {
+		if room, err := s.projectStudioRepo.GetRoomByID(ctx, d.SourceRoomID); err == nil && room != nil {
+			agentID = roomAgentID(room.Topic)
+		}
+	}
+	if agentID == "" {
+		for _, r := range requests {
+			if r.AgentID != "" {
+				agentID = r.AgentID
+				break
+			}
+		}
+	}
+	if agentID == "" {
+		agentID = db.AgentIDCuan
+	}
+	return ownerID, agentID
+}
+
+func (s *Server) inboxPostDoneTurnPrompt(ctx context.Context, q db.InboxRequest) (prompt string, detail *task.TaskDetailResponse, handled bool) {
+	if s == nil || s.projectStudioRepo == nil || s.taskSvc == nil {
+		return "", nil, false
+	}
+	m, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+	if err != nil || m == nil || m.RoomID != q.RoomID || !isInboxPostDoneMessage(m) {
+		return "", nil, false
+	}
+	taskID := inboxPostDoneTaskID(m.Content)
+	if taskID == "" {
+		return "", nil, true
+	}
+	d, err := s.taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil || d == nil || d.Status != task.TaskStatusDone {
+		return "", d, true
+	}
+	if s.hasTaskCompletionBubble(ctx, q.RoomID, d.ID) {
+		return "", d, true
+	}
+
+	reported := inboxReportEvidence(d)
+	payload := map[string]any{
+		"task_id":                        d.ID,
+		"title":                          d.Title,
+		"status":                         d.Status,
+		"execution_category":             d.ExecutionCategory,
+		"project_id":                     d.ProjectID,
+		"registered_project":             s.registeredReviewProject(ctx, d),
+		"customer_room":                  s.isCustomerRoom(ctx, q.RoomID),
+		"has_existing_followup_proposal": s.hasExistingFollowupProposal(ctx, q.RoomID, d),
+		"original_request":               truncateProjectText(project.TaskScopeInstructions(d.Instructions), 6000),
+		"summary":                        truncateProjectText(reported.Summary, 4000),
+		"complete_note":                  truncateProjectText(reported.Verification, 4000),
+		"acceptance_checklist":           d.DoDChecklist,
+		"recent_conversation":            s.recentVisibleRoomExcerpt(ctx, q.RoomID, 12, 8000),
+	}
+	if pub := s.inboxReviewPublication(ctx, d); pub != nil {
+		payload["publication_context"] = pub
+	}
+	if assessment, ok := reviewAssessment(d, ""); ok {
+		payload["review_assessment"] = assessment
+	}
+	if len(d.Deliverables) > 0 {
+		payload["deliverables"] = d.Deliverables
+	}
+	encoded, _ := json.Marshal(payload)
+	return string(encoded), d, true
+}
+
+func (s *Server) finalizeInboxPostDoneOutput(ctx context.Context, q db.InboxRequest, d *task.TaskDetailResponse, output string) string {
+	if d == nil {
+		return ""
+	}
+	isCustomer := s.isCustomerRoom(ctx, q.RoomID)
+	if !isCustomer && strings.Contains(output, "```cuan-customer-reply") {
+		output, _ = splitCustomerReplyDraft(output)
+	}
+	if isCustomer && strings.Contains(output, "```cuan-customer-reply") {
+		cleanBody, draft := splitCustomerReplyDraft(output)
+		if !validCustomerReplyDraft(draft) {
+			output = cleanBody
+		}
+	}
+	if strings.Contains(output, "```cuan-approval") && s.hasExistingFollowupProposal(ctx, q.RoomID, d) {
+		cleanBody, _ := splitInboxApproval("agent", output)
+		output = cleanBody
+	}
+	output = strings.TrimSpace(output)
+	if output == "" {
+		return ""
+	}
+	taskLink := taskWebPath(d.ProjectID, d.ID)
+	if !strings.Contains(output, taskLink) {
+		output += fmt.Sprintf("\n\n[Lihat rincian pekerjaan](%s)", taskLink)
+	}
+	output = deduplicateWorkLinks(output)
+	imageIDs := s.taskDeliveredImageAttachmentIDs(ctx, &d.Task, d)
+	if len(imageIDs) > 0 {
+		output = encodeAttachmentMessage(output, imageIDs)
+	}
+	return output
+}
+
+func (s *Server) fallbackPostDoneCompletionMessage(ctx context.Context, q db.InboxRequest) {
+	if s == nil || s.projectStudioRepo == nil || s.taskSvc == nil {
+		return
+	}
+	m, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+	if err != nil || m == nil || m.RoomID != q.RoomID || !isInboxPostDoneMessage(m) {
+		return
+	}
+	taskID := inboxPostDoneTaskID(m.Content)
+	if taskID == "" {
+		return
+	}
+	d, err := s.taskSvc.GetTaskDetail(ctx, taskID)
+	if err != nil || d == nil || d.Status != task.TaskStatusDone || d.SourceRoomID == "" {
+		return
+	}
+	if s.hasTaskCompletionBubble(ctx, d.SourceRoomID, d.ID) {
+		return
+	}
+	fallbackCtx := context.WithValue(ctx, postDoneFallbackKey{}, true)
+	_ = s.PostTaskCompletionMessage(fallbackCtx, &d.Task)
+}
+
+func (s *Server) buildPostDoneSystemPrompt(name, prompt string) string {
+	return cuanPrompt.ConversationStyle + "\n\nYour display name: " + name + "\n\nResponse schema:\n" + inboxPostDoneSchema + "\n\n" + inboxPostDoneInstruction + "\n\nContext data:\n" + prompt
+}
+
+func (s *Server) isConfirmedCustomerRoom(ctx context.Context, roomID string) bool {
+	if s == nil || roomID == "" {
+		return false
+	}
+	if sess, err := s.crmSession(ctx, roomID); err == nil && sess != nil {
+		return true
+	}
+	if s.projectStudioRepo == nil {
+		return false
+	}
+	rm, err := s.projectStudioRepo.GetRoomByID(ctx, roomID)
+	if err != nil || rm == nil {
+		return false
+	}
+	if rm.Topic != "" && !strings.HasPrefix(rm.Topic, "agent:") && !strings.HasPrefix(rm.Topic, "agent-topic:") && rm.ID != defaultScrumMasterRoomID && rm.ID != defaultAntigravityRoomID {
+		return true
+	}
+	if msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, roomID); err == nil {
+		for _, m := range msgs {
+			if m.AuthorType == "user" && (strings.HasPrefix(m.AuthorName, "Visitor") || (m.AuthorID != "" && m.AuthorID != "operator_user" && m.AuthorName != "Owner" && m.AuthorName != "You")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) customerTaskSavedDraft(detail *task.TaskDetailResponse) string {
+	if detail == nil {
+		return ""
+	}
+	if d := extractCustomerReplyDraft(detail.CompleteNote); d != "" {
+		return d
+	}
+	if d := extractCustomerReplyDraft(detail.Summary); d != "" {
+		return d
+	}
+	if saved, ok := reviewAssessment(detail, ""); ok {
+		if clean := strings.TrimSpace(saved.CustomerReplyDraft); validCustomerReplyDraft(clean) {
+			return clean
+		}
+	}
+	return ""
+}

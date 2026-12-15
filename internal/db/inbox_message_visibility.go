@@ -48,7 +48,7 @@ const (
 // IsInternalInboxReviewInput reports whether a message is a coordinator
 // review job rather than a conversational inbox message.
 func IsInternalInboxReviewInput(m ProjectMessage) bool {
-	if m.AuthorType == "system" && m.AuthorID == "cuan_work_review" {
+	if m.AuthorType == "system" && (m.AuthorID == "cuan_work_review" || m.AuthorID == "cuan_post_done") {
 		return true
 	}
 	content := strings.TrimSpace(m.Content)
@@ -115,7 +115,7 @@ func visibleInboxSearchCondition(firstParam int) (string, []interface{}) {
 		param(approvalBlockMarker), prefixAny(agentInternalInboxPrefixes), param(filesFromThisWorkSession),
 	)
 	conditions := []string{
-		"NOT (author_type = 'system' AND author_id = 'cuan_work_review')",
+		"NOT (author_type = 'system' AND author_id IN ('cuan_work_review', 'cuan_post_done'))",
 		"NOT " + prefixAny(internalInboxReviewPrefixes),
 		"NOT " + agentHidden,
 		fmt.Sprintf("NOT (author_type = 'system' AND %s)", prefixAny(transientSystemNoticePrefixes)),

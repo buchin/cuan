@@ -350,26 +350,18 @@ func (s *Server) ensureTaskCompletionDelivered(ctx context.Context, detail *task
 			}
 		}
 	}
+	if active, completed := s.postDoneRequestStatus(ctx, targetRoom, detail.ID); active || completed {
+		return
+	}
 	summary := strings.TrimSpace(detail.Summary)
 	if summary == "" {
 		summary = "Pekerjaan telah diselesaikan dan diverifikasi."
 	}
 	imageIDs := s.taskDeliveredImageAttachmentIDs(ctx, &detail.Task, detail)
 	var content string
-	if s.isCustomerRoom(ctx, targetRoom) {
-		draft := extractCustomerReplyDraft(detail.CompleteNote)
-		if draft == "" {
-			draft = extractCustomerReplyDraft(detail.Summary)
-		}
-		if draft == "" {
-			title := strings.TrimSpace(detail.Title)
-			if title != "" {
-				draft = fmt.Sprintf("Halo kak, terkait %s sudah kami tangani dan verifikasi. Saat ini sudah normal kembali. Silakan dicek kembali ya kak. Terima kasih!", title)
-			} else {
-				draft = "Halo kak, pekerjaan sudah selesai kami tangani dan verifikasi. Saat ini sudah normal kembali. Silakan dicek kembali ya kak. Terima kasih!"
-			}
-		}
-		content = fmt.Sprintf("Investigasi dan penanganan tugas selesai diverifikasi.\n\n**Draf balasan untuk pengunjung:**\n> %s\n\n[View work](%s)", strings.ReplaceAll(draft, "\n", "\n> "), taskWebPath(detail.ProjectID, detail.ID))
+	savedDraft := s.customerTaskSavedDraft(detail)
+	if s.isCustomerRoom(ctx, targetRoom) && (savedDraft != "" || s.isConfirmedCustomerRoom(ctx, targetRoom)) {
+		content = acceptedCustomerTaskResult(detail, summary, savedDraft)
 	} else {
 		// One closing-bubble formatter. This repair path used to hand-roll a
 		// plain "sudah selesai dan diverifikasi" bubble, so a recovered

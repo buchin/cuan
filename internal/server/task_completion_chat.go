@@ -819,6 +819,11 @@ func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) er
 	if s.projectStudioRepo == nil || t == nil || t.SourceRoomID == "" || t.Status != task.TaskStatusDone {
 		return nil
 	}
+	if ctx == nil || ctx.Value(postDoneFallbackKey{}) == nil {
+		if active, completed := s.postDoneRequestStatus(ctx, t.SourceRoomID, t.ID); active || completed {
+			return nil
+		}
+	}
 
 	msgID := delegationMessageID("task-completed-closing:" + t.ID)
 
@@ -831,7 +836,7 @@ func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) er
 	var roomMsgs []db.ProjectMessage
 	if msgs, err := s.projectStudioRepo.ListMessagesByRoomID(ctx, t.SourceRoomID); err == nil && len(msgs) > 0 {
 		roomMsgs = msgs
-		for i := len(msgs) - 1; i >= 0 && i >= len(msgs)-10; i-- {
+		for i := len(msgs) - 1; i >= 0; i-- {
 			if msgs[i].ID == msgID || isTaskCompletionChatMessage(msgs[i].Content, t.ID) {
 				return nil
 			}
@@ -846,8 +851,14 @@ func (s *Server) PostTaskCompletionMessage(ctx context.Context, t *task.Task) er
 		detail = &task.TaskDetailResponse{Task: *t}
 	}
 	imageIDs := s.taskDeliveredImageAttachmentIDs(ctx, t, detail)
-	allowProposal := !hasExistingFollowupProposalInMessages(roomMsgs, detail)
-	content := encodeAttachmentMessage(formatTaskCompletionForInboxWithOptions(detail, len(imageIDs) > 0, allowProposal), imageIDs)
+	var content string
+	savedDraft := s.customerTaskSavedDraft(detail)
+	if s.isCustomerRoom(ctx, t.SourceRoomID) && (savedDraft != "" || s.isConfirmedCustomerRoom(ctx, t.SourceRoomID)) {
+		content = encodeAttachmentMessage(acceptedCustomerTaskResult(detail, detail.Summary, savedDraft), imageIDs)
+	} else {
+		allowProposal := !hasExistingFollowupProposalInMessages(roomMsgs, detail)
+		content = encodeAttachmentMessage(formatTaskCompletionForInboxWithOptions(detail, len(imageIDs) > 0, allowProposal), imageIDs)
+	}
 
 	authorID := "agent_cuan"
 	authorName := "@cuan"
@@ -933,6 +944,7 @@ func isTaskCompletionChatMessage(content, taskID string) bool {
 		"sudah diterima",
 		"Draf balasan untuk pengunjung",
 		"Customer reply draft",
+		"```cuan-customer-reply",
 	} {
 		if strings.Contains(content, marker) {
 			return true

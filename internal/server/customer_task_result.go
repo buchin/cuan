@@ -8,7 +8,7 @@ import (
 
 // Acceptance does not imply that a service outage was fixed. Use the evaluated
 // result and an actual saved draft, never a domain-specific success template.
-func acceptedCustomerTaskResult(d *task.TaskDetailResponse, explanation string) string {
+func acceptedCustomerTaskResult(d *task.TaskDetailResponse, explanation string, extraDrafts ...string) string {
 	body := strings.TrimSpace(explanation)
 	if body == "" {
 		body = strings.TrimSpace(d.Summary)
@@ -23,6 +23,15 @@ func acceptedCustomerTaskResult(d *task.TaskDetailResponse, explanation string) 
 	}
 	if draft == "" {
 		draft = embedded
+	}
+	if draft == "" {
+		for _, cand := range extraDrafts {
+			clean := strings.TrimSpace(internalDraftLink.ReplaceAllString(cand, ""))
+			if validCustomerReplyDraft(clean) {
+				draft = clean
+				break
+			}
+		}
 	}
 	if draft != "" {
 		body += "\n\n**Customer reply draft:**\n> " + strings.ReplaceAll(draft, "\n", "\n> ")

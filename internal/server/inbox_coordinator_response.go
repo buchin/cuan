@@ -132,10 +132,15 @@ func decodeInboxCoordinatorResponseForMode(raw string, analysisOnly bool, reconc
 	return decodeInboxCoordinatorResponseWithLimits(raw, inboxResponseLimits{AnalysisOnly: analysisOnly, Reconcile: len(reconciliation) > 0 && reconciliation[0]})
 }
 
+func decodeInboxPostDoneResponse(raw string) (string, error) {
+	return decodeInboxCoordinatorResponseWithLimits(raw, inboxResponseLimits{PostDone: true})
+}
+
 type inboxResponseLimits struct {
 	AnalysisOnly  bool
 	Reconcile     bool
 	AllowProposal bool
+	PostDone      bool
 }
 
 func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLimits) (string, error) {
@@ -197,12 +202,20 @@ func decodeInboxCoordinatorResponseWithLimits(raw string, limits inboxResponseLi
 			return "", bad
 		}
 	}
-	if !analysisOnly && isExplicitChoicePrompt(value.Reply) && (value.Action == nil || value.Action.Kind != "prompt_choices") {
+	if limits.PostDone {
+		if value.TopicTitle != "" || value.Reply == "" {
+			return "", bad
+		}
+		if value.Action != nil && value.Action.Kind != "customer_reply" && value.Action.Kind != "approval" {
+			return "", bad
+		}
+	}
+	if !analysisOnly && !limits.PostDone && isExplicitChoicePrompt(value.Reply) && (value.Action == nil || value.Action.Kind != "prompt_choices") {
 		// Let the existing format-only repair supply the structured options.
 		// Never turn a naming/preference question into executable approval.
 		return "", bad
 	}
-	if !analysisOnly && value.Action == nil && isConfirmationQuestion(value.Reply) {
+	if !analysisOnly && !limits.PostDone && value.Action == nil && isConfirmationQuestion(value.Reply) {
 		title := extractTitleFromReply(value.Reply)
 		projectName := "Default"
 		lower := strings.ToLower(value.Reply)

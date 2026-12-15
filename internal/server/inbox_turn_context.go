@@ -7,17 +7,23 @@ import (
 	"strings"
 
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/task"
 )
 
 type inboxTurnContext struct {
 	Prompt, Workspace string
 	Review            bool
 	DirectWork        bool
+	PostDone          bool
+	PostDoneTask      *task.TaskDetailResponse
 }
 
 func (s *Server) prepareInboxTurnContext(ctx context.Context, q db.InboxRequest) (inboxTurnContext, error) {
 	reconcile := db.InboxRetryNeedsReconciliation(q)
 	if !reconcile {
+		if postDonePrompt, postDoneTask, postDone := s.inboxPostDoneTurnPrompt(ctx, q); postDone {
+			return inboxTurnContext{Prompt: postDonePrompt, PostDone: true, PostDoneTask: postDoneTask}, nil
+		}
 		if snapshot, review := s.inboxTaskReviewPrompt(ctx, q); review {
 			workspace := ""
 			// The native task binds the repository. Do not rediscover it from

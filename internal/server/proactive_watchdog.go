@@ -1432,6 +1432,46 @@ func (s *Server) codeTaskRequiresVerifiedPublication(ctx context.Context, detail
 	return strings.TrimSpace(proj.RepoURL) != ""
 }
 
+// hasActiveInboxWorkReview reports whether an Inbox work review for this task
+// is currently queued, running, or being claimed in-process, so the watchdog
+// does not race with an active coordinator review by marking the task done
+// underneath it.
+func (s *Server) hasActiveInboxWorkReview(ctx context.Context, detail *task.TaskDetailResponse) bool {
+	if s == nil || detail == nil || detail.ID == "" {
+		return false
+	}
+	if detail.LatestAttempt != nil && detail.LatestAttempt.ID != "" {
+		if _, busy := s.inboxWorkers.Load("review-queue:" + detail.LatestAttempt.ID); busy {
+			return true
+		}
+	}
+	if detail.SourceRoomID == "" || s.projectStudioRepo == nil {
+		return false
+	}
+	reqRepo, ok := s.projectStudioRepo.(db.InboxRequestRepository)
+	if !ok {
+		return false
+	}
+	requests, err := reqRepo.ListInboxRequests(ctx, detail.SourceRoomID)
+	if err != nil {
+		return false
+	}
+	taskMarker := "/tasks/" + detail.ID
+	for _, q := range requests {
+		if q.State != "queued" && q.State != "running" && q.State != "cancelling" {
+			continue
+		}
+		msg, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+		if err != nil || msg == nil {
+			continue
+		}
+		if msg.AuthorType == "system" && msg.AuthorID == "cuan_work_review" && strings.Contains(msg.Content, taskMarker) {
+			return true
+		}
+	}
+	return false
+}
+
 // reconcileTaskToDone approves a reconciled task without leaving it stranded.
 //
 // The task service only allows approval from review, so a reconciler that has
@@ -1521,6 +1561,12 @@ func (s *Server) reconcileVerifiedPublicationTasks(ctx context.Context) {
 		// cycle holds the project's code lane. The visual gate owns this decision
 		// until the images have actually been inspected.
 		if s.visualAcceptancePending(ctx, detail) {
+			continue
+		}
+		// Never let the watchdog race ahead of an active or queued coordinator
+		// work review; let cuan_work_review finish judging the task and emit its
+		// unified room response instead of stealing it mid-flight.
+		if s.hasActiveInboxWorkReview(ctx, detail) {
 			continue
 		}
 

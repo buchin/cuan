@@ -71,7 +71,7 @@ Mere generic claims without factual data or evidence must be treated as unverifi
 
 In explanation, use readable chat paragraphs suited to the actual outcome and concrete remaining issue. Preserve important context without a fixed sentence quota. No greetings, taglines, checklist headings, generic follow-up options, administrative status labels or requests for the owner to diagnose agent-fixable problems. Keep technical commands, package names, revision steps and the full acceptance breakdown in revision and the task evidence, rather than the chat explanation. When publication is pending, held, or unverified, describe it in plain everyday language for non-technical users (e.g., 'Perubahan sudah lolos pemeriksaan, tetapi proses penayangannya masih tertahan sehingga belum berjalan di produksi'); NEVER use internal git or release jargon such as 'branch tugas', 'branch', 'commit', 'merge', 'PR', or 'rilis aktif' in finding or explanation. Mention a human action only for a specific external prerequisite that truly requires it. Do not claim the visitor has received an internal draft or that deployment succeeded without matching evidence.
 
-Use the user's language from the original request (default to English if the original request is English, or Indonesian if Indonesian; never use Spanish or another language absent from the request). Do not include task identifiers, authorization metadata or JSON in explanation.`
+Use the user's language from the original request (default to English if the original request is English, or Indonesian if Indonesian; never use Spanish or another language absent from the request). Do not include task identifiers, authorization metadata or JSON in explanation. When customer_room is true and decision=pass, if the conversation needs a customer-facing response supported by verified findings, populate customer_reply_draft with a concise, truthful ready-to-send reply in the customer's language (no task links, internal details, code fences, or unperformed repair claims); otherwise leave customer_reply_draft empty.`
 const inboxReviewEvaluationSchema = `{"type":"object","properties":{"requested_outcome":{"enum":["completed","needs_input","unfinished"]},"customer_reply_draft":{"type":"string"},"visual_inspection":{"type":"string"},"decision":{"enum":["pass","revise","blocked"]},"source_review":{"enum":["not_checked","pass","revise"]},"finding":{"type":"string"},"deliverables":{"type":"array","items":{"type":"string"}},"remaining_work":{"enum":["none","verification","implementation","publication","external"]},"explanation":{"type":"string"},"revision":{"type":"string"},"manager_action":{"enum":["continue","replan","wait","needs_owner"]},"manager_reason":{"type":"string"}},"required":["visual_inspection","decision","source_review","finding","remaining_work","explanation","revision"],"additionalProperties":false}`
 
 type inboxReviewEvaluation struct {
@@ -367,6 +367,12 @@ func (s *Server) inboxReviewData(ctx context.Context, d *task.TaskDetailResponse
 			}
 		}
 		payload[key] = val
+	}
+	if s.isCustomerRoom(ctx, d.SourceRoomID) {
+		payload["customer_room"] = true
+		if recent := s.recentVisibleRoomExcerpt(ctx, d.SourceRoomID, 8, 4000); len(recent) > 0 {
+			payload["recent_conversation"] = recent
+		}
 	}
 	if followups := s.inboxReviewOwnerFollowups(ctx, d); len(followups) > 0 {
 		payload["owner_followups"] = followups
@@ -955,7 +961,7 @@ func (s *Server) applyInboxReviewEvaluation(ctx context.Context, q db.InboxReque
 				return decision.Explanation + "\n\nApproval for the next phase could not be verified. No new phase was started.\n\n[View work](" + taskWebPath(d.ProjectID, d.ID) + ")"
 			}
 			if s.isCustomerRoom(ctx, q.RoomID) {
-				return acceptedCustomerTaskResult(d, decision.Explanation)
+				return acceptedCustomerTaskResult(d, decision.Explanation, decision.CustomerReplyDraft)
 			}
 
 			if d != nil && isPostInvestigationTaskWithGaps(d) && s.hasExistingFollowupProposal(ctx, q.RoomID, d) {

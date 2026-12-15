@@ -417,6 +417,8 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	q.SafeError = ""
 	var topicTitle string
 	var reply *db.ProjectMessage
+	postDoneHook := s.isInboxPostDoneRequest(ctx, q)
+	postDoneSkip := false
 	if isCodexReplyCheck(q) {
 		reply, q.SafeError = s.runCodexReplyCheck(ctx, q, step)
 	} else if saved, ok := s.acceptedCustomerReplyResult(ctx, q, s.inboxReviewedTask(ctx, q)); ok {
@@ -486,70 +488,83 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 						step("context", "Project context checked for analysis.")
 						var output, failure string
 						snapshotReview := turn.Review
-						plan, planErr := s.inboxApprovedPlan(ctx, q)
-						if db.InboxRetryNeedsReconciliation(q) {
+						if turn.PostDone {
+							if prompt == "" {
+								postDoneSkip = true
+							} else {
+								step("post_done_hook", "Evaluating completed work against conversation intent.")
+								inferenceCtx := context.WithValue(ctx, inboxPostDoneKey{}, true)
+								if turn.PostDoneTask != nil {
+									inferenceCtx = context.WithValue(inferenceCtx, inboxPostDoneTaskKey{}, turn.PostDoneTask)
+								}
+								output, failure = s.executeInboxWithFailover(inferenceCtx, q.OwnerID, registered, prompt, home, "", status == "quota_limited", step)
+							}
+						} else if db.InboxRetryNeedsReconciliation(q) {
 							step("reconciliation", "Checking the saved message against current recorded state without replaying earlier actions.")
 							reconcileCtx := context.WithValue(ctx, inboxRetryReconcileKey{}, true)
 							attachments := s.inboxAttachmentPaths(ctx, q)
 							output, failure = s.executeInboxWithFailover(reconcileCtx, q.OwnerID, registered, prompt, home, "", status == "quota_limited", step, attachments...)
-						} else if planErr != nil {
-							failure = "Could not read the approved plan. No new execution was started."
-						} else if plan != nil {
-							if plan.Action != "defer" {
-								step("approved_plan", "Starting the exact plan approved in this conversation.")
-							}
-							if plan.Action == "defer" {
-								output = "The plan is saved for later. No work was started by this action. You can approve it here when you are ready."
-							} else {
-								output = approvedPlanDelegation(plan, q.MessageID)
-							}
-						} else if autoDelegation, ok := s.inboxAutoDelegationPrompt(ctx, q); ok {
-							step("auto_delegation", "Advancing to the next approved phase automatically.")
-							output = autoDelegation
 						} else {
-							inferenceCtx := ctx
-							if turn.DirectWork {
-								inferenceCtx = context.WithValue(inferenceCtx, inboxWorkRouteKey{}, true)
-								inferenceCtx = context.WithValue(inferenceCtx, inboxCoordinatorDirectKey{}, true)
-								step("work_intake", "Preparing the requested project task directly from the conversation.")
-							}
-							if s.inboxProposalDecision(ctx, q) {
-								inferenceCtx = context.WithValue(inferenceCtx, inboxProposalDecisionKey{}, true)
-							}
-							if snapshot := prompt; snapshotReview {
-								inferenceCtx = context.WithValue(ctx, inboxTaskReviewKey{}, true)
-								reviewedTask := s.inboxReviewedTask(ctx, q)
-								if reviewedTask != nil {
-									inferenceCtx = context.WithValue(inferenceCtx, inboxTaskReviewDetailKey{}, reviewedTask)
+							plan, planErr := s.inboxApprovedPlan(ctx, q)
+							if planErr != nil {
+								failure = "Could not read the approved plan. No new execution was started."
+							} else if plan != nil {
+								if plan.Action != "defer" {
+									step("approved_plan", "Starting the exact plan approved in this conversation.")
 								}
-								if isCustomerReplyDelivery(q, reviewedTask) {
-									inferenceCtx = context.WithValue(inferenceCtx, inboxCustomerReplyKey{}, true)
+								if plan.Action == "defer" {
+									output = "The plan is saved for later. No work was started by this action. You can approve it here when you are ready."
+								} else {
+									output = approvedPlanDelegation(plan, q.MessageID)
 								}
-								snapshotReview = true
-								prompt = snapshot
-								if snapshot == "" {
-									output = s.inboxStaleReviewOutcome(ctx, q)
-									snapshotReview = false
-								} else if handoff, ready := s.inboxCodeVerificationHandoff(ctx, q); ready {
-									step("source_verification_handoff", "Routing the tested developer commit to independent verification.")
-									output = handoff
-								} else if handoff, ready := s.inboxNativeCheckHandoff(ctx, q); ready {
-									step("native_check_correction", "Routing the recorded test failure to developer correction without another model decision.")
-									output = handoff
-								} else if handoff, ready := s.inboxArtifactVerificationHandoff(ctx, q); ready {
-									step("verification_handoff", "Routing delivered files to independent verification.")
-									output = handoff
+							} else if autoDelegation, ok := s.inboxAutoDelegationPrompt(ctx, q); ok {
+								step("auto_delegation", "Advancing to the next approved phase automatically.")
+								output = autoDelegation
+							} else {
+								inferenceCtx := ctx
+								if turn.DirectWork {
+									inferenceCtx = context.WithValue(inferenceCtx, inboxWorkRouteKey{}, true)
+									inferenceCtx = context.WithValue(inferenceCtx, inboxCoordinatorDirectKey{}, true)
+									step("work_intake", "Preparing the requested project task directly from the conversation.")
 								}
-							}
-							if output == "" {
-								attachments := s.inboxAttachmentPaths(ctx, q)
-								if snapshotReview {
-									attachments = s.inboxReviewImagePaths(ctx, q)
-									if inferenceCtx.Value(inboxCustomerReplyKey{}) == true {
-										attachments = nil
+								if s.inboxProposalDecision(ctx, q) {
+									inferenceCtx = context.WithValue(inferenceCtx, inboxProposalDecisionKey{}, true)
+								}
+								if snapshot := prompt; snapshotReview {
+									inferenceCtx = context.WithValue(ctx, inboxTaskReviewKey{}, true)
+									reviewedTask := s.inboxReviewedTask(ctx, q)
+									if reviewedTask != nil {
+										inferenceCtx = context.WithValue(inferenceCtx, inboxTaskReviewDetailKey{}, reviewedTask)
+									}
+									if isCustomerReplyDelivery(q, reviewedTask) {
+										inferenceCtx = context.WithValue(inferenceCtx, inboxCustomerReplyKey{}, true)
+									}
+									snapshotReview = true
+									prompt = snapshot
+									if snapshot == "" {
+										output = s.inboxStaleReviewOutcome(ctx, q)
+										snapshotReview = false
+									} else if handoff, ready := s.inboxCodeVerificationHandoff(ctx, q); ready {
+										step("source_verification_handoff", "Routing the tested developer commit to independent verification.")
+										output = handoff
+									} else if handoff, ready := s.inboxNativeCheckHandoff(ctx, q); ready {
+										step("native_check_correction", "Routing the recorded test failure to developer correction without another model decision.")
+										output = handoff
+									} else if handoff, ready := s.inboxArtifactVerificationHandoff(ctx, q); ready {
+										step("verification_handoff", "Routing delivered files to independent verification.")
+										output = handoff
 									}
 								}
-								output, failure = s.executeInboxWithFailover(inferenceCtx, q.OwnerID, registered, prompt, home, workspace, status == "quota_limited", step, attachments...)
+								if output == "" {
+									attachments := s.inboxAttachmentPaths(ctx, q)
+									if snapshotReview {
+										attachments = s.inboxReviewImagePaths(ctx, q)
+										if inferenceCtx.Value(inboxCustomerReplyKey{}) == true {
+											attachments = nil
+										}
+									}
+									output, failure = s.executeInboxWithFailover(inferenceCtx, q.OwnerID, registered, prompt, home, workspace, status == "quota_limited", step, attachments...)
+								}
 							}
 						}
 						output, topicTitle = extractTopicTitle(output)
@@ -624,14 +639,18 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 								failure = ""
 							}
 						}
-						if output == "" {
+						if postDoneSkip {
+							reply = nil
+						} else if output == "" {
 							if failure == "" {
 								failure = "Provider did not return a useful reply. Your message is saved."
 							}
 							log.Printf("inbox provider failed room=%s request=%s agent=%s", q.RoomID, q.RequestID, registered.ID)
 							q.SafeError = failure
 						} else {
-							if !snapshotReview {
+							if turn.PostDone {
+								output = s.finalizeInboxPostDoneOutput(ctx, q, turn.PostDoneTask, output)
+							} else if !snapshotReview {
 								if !db.InboxRetryNeedsReconciliation(q) && ctx.Err() == nil && inboxNeedsDelegationRepair(output) && s.inboxReviewedTask(ctx, q) == nil {
 									step("delegation_recovery", "The reply said work had started but carried no delegation action. Repairing it directly instead of asking you to resend the instruction.")
 									// Stage budget lives inside executeInboxCLIWithSafety;
@@ -666,7 +685,9 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 							// state, not the owner's result. Keep them in task activity
 							// history instead of publishing a chat bubble, which would
 							// also become the Inbox preview and a push notification.
-							if snapshotReview && s.isInternalReviewTransition(ctx, q) {
+							if output == "" {
+								reply = nil
+							} else if snapshotReview && s.isInternalReviewTransition(ctx, q) {
 								s.recordInternalReviewTransition(ctx, q, output)
 								output = ""
 								reply = nil
@@ -692,7 +713,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	}
 	if q.SafeError != "" {
 		q.State = "failed"
-		if (q.SafeError == inboxQuotaNoBackup || q.SafeError == inboxHandoffPersistenceWaiting || q.SafeError == inboxReviewProviderWaiting || q.SafeError == inboxReviewRefreshWaiting) && time.Since(q.CreatedAt) < 24*time.Hour {
+		if !postDoneHook && (q.SafeError == inboxQuotaNoBackup || q.SafeError == inboxHandoffPersistenceWaiting || q.SafeError == inboxReviewProviderWaiting || q.SafeError == inboxReviewRefreshWaiting) && time.Since(q.CreatedAt) < 24*time.Hour {
 			q.State = "queued"
 			q.Deadline = time.Now().Add(24 * time.Hour)
 		} else if q.SafeError == inboxQuotaNoBackup {
@@ -728,6 +749,9 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 				s.DispatchAgentUpdatePush(save, q.RoomID, reply.ID, reply.AuthorName, reply.Content, false)
 			}
 		}
+	}
+	if postDoneHook && !postDoneSkip && (q.State != "completed" || q.SafeError != "" || reply == nil) {
+		s.fallbackPostDoneCompletionMessage(context.WithoutCancel(ctx), q)
 	}
 	s.publishInbox(q.RoomID)
 }
