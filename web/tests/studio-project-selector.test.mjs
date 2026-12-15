@@ -13,7 +13,7 @@ const projectSelectorPath = path.join(__dirname, '../src/features/inbox/StudioPr
 const studioViewSource = fs.readFileSync(studioViewPath, 'utf8')
 const selectorSource = fs.readFileSync(projectSelectorPath, 'utf8')
 
-test('1. StudioProjectSelector: Compact pill button & modern popover structure', () => {
+test('1. StudioProjectSelector: Compact pill button & single-select listbox structure', () => {
   assert.ok(
     selectorSource.includes('studio-project-selector-pill'),
     'StudioProjectSelector must render a pill button with id studio-project-selector-pill'
@@ -38,12 +38,29 @@ test('1. StudioProjectSelector: Compact pill button & modern popover structure',
     selectorSource.includes('GitBranch'),
     'StudioProjectSelector must show branch badge with GitBranch icon'
   )
+  assert.ok(
+    !selectorSource.includes('selectedProjectIds') &&
+    !selectorSource.includes('onToggleProject') &&
+    !selectorSource.includes("t('Projects')}`"),
+    'StudioProjectSelector must model single-select projectId without multi-select array or multi-count label'
+  )
+  assert.ok(
+    selectorSource.includes('selectedProjectId') &&
+    selectorSource.includes('onSelectProject') &&
+    selectorSource.includes('closeMenu(true)'),
+    'StudioProjectSelector must select a single project and close the dropdown on selection'
+  )
 })
 
-test('2. Studio integrates StudioProjectSelector and preserves explicit project context', () => {
+test('2. Studio integrates StudioProjectSelector and preserves explicit single project context', () => {
   assert.ok(studioViewSource.includes('<StudioProjectSelector'))
   assert.ok(studioViewSource.includes("searchParams.get('project')"))
   assert.ok(studioViewSource.includes('project_id: selectedProjectId'))
+  assert.ok(
+    !studioViewSource.includes('selectedProjectIds') &&
+    !studioViewSource.includes('project_ids:'),
+    'StudioView must not store or submit multi-select project_ids'
+  )
 })
 
 test('3. StudioProjectSelector and StudioView eliminate Default redundancy and filter to active registered projects', () => {
@@ -68,10 +85,10 @@ test('3. StudioProjectSelector and StudioView eliminate Default redundancy and f
   )
 })
 
-test('4. StudioView and StudioProjectSelector allow unselecting all projects and keep Send enabled', () => {
+test('4. StudioView and StudioProjectSelector allow unselecting the active project and keep Send enabled', () => {
   assert.ok(
-    !studioViewSource.includes('if (next.length === 0 && projects.length > 0)'),
-    'handleToggleProject must NOT force-reselect the last project when unselecting'
+    studioViewSource.includes('const next = prev === id ? \'\' : id'),
+    'handleSelectProject must allow unselecting the currently selected project without forcing reselection'
   )
   assert.ok(
     studioViewSource.includes('hasExplicitSelection'),
@@ -88,5 +105,24 @@ test('4. StudioView and StudioProjectSelector allow unselecting all projects and
   assert.ok(
     studioViewSource.includes('...(selectedProjectId ? { project_id: selectedProjectId } : {})'),
     'StudioView submit must omit project_id when no project is selected'
+  )
+})
+
+test('5. StudioProjectSelector supports accessible listbox keyboard navigation and screen reader label', () => {
+  assert.ok(
+    selectorSource.includes('aria-haspopup="listbox"') &&
+    selectorSource.includes('aria-expanded={isOpen}') &&
+    selectorSource.includes('aria-controls={isOpen ? listboxId : undefined}') &&
+    selectorSource.includes("hasSelection ? `${t('Select Project')}: ${pillLabel}` : t('Select Project')"),
+    'Trigger button must expose listbox state and selected project name for screen readers'
+  )
+  assert.ok(
+    selectorSource.includes("e.key === 'ArrowDown'") &&
+    selectorSource.includes("e.key === 'ArrowUp'") &&
+    selectorSource.includes("e.key === 'Home'") &&
+    selectorSource.includes("e.key === 'End'") &&
+    selectorSource.includes("e.key === 'Escape'") &&
+    selectorSource.includes('focus-visible:ring-2'),
+    'Dropdown must support ArrowDown/ArrowUp/Home/End/Escape keyboard navigation and clear focus-visible rings'
   )
 })

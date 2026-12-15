@@ -325,7 +325,13 @@ function Scene({projects,projectFilter,onProjectFilterChange}){
     return React.createElement('div',{className:'h-full flex-1 overflow-y-auto bg-background px-3 py-6 sm:px-6'},React.createElement(ThemeProvider,null,React.createElement(SettingsView,{activeProject:fixtureProject,embeddedProject:true})))
   }
   if(location.pathname.startsWith('/studio')){
-    return React.createElement('div',{className:'h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background'},React.createElement(StudioView,{agentSetup:'ready',hasProject:true,firstGoal:false,onAccepted:noop}))
+    const studioProjects=[
+      {id:'proj-cuan',name:'cuan',default_branch:'main',clone_status:'synced'},
+      {id:'proj-landing',name:'cuan-landing',default_branch:'main',clone_status:'synced'},
+      {id:'proj-docs',name:'cuan-docs',default_branch:'main',clone_status:'connected'},
+      {id:'default',name:'Default',default_branch:'main',is_archived:true},
+    ];
+    return React.createElement('div',{className:'h-full flex-1 overflow-y-auto px-3 py-6 sm:px-6 md:px-8 bg-background'},React.createElement(StudioView,{agentSetup:'ready',hasProject:true,firstGoal:false,checkRuntime:false,projects:studioProjects,onAccepted:noop,onConversationCreated:noop}))
   }
   // Audit pemeliharaan (task_836b4fd3afb7): densest 11px screens get real
   // captures through the same components production mounts.
@@ -565,6 +571,7 @@ try{
   }
   let settingsRole='owner'
   let assistantName=agents[0].name
+  let lastStudioGoalPayload=null
     const connected={legacy:false,credentials_present:true,state:'verified'}
     let settingsAccounts=[
       {...connected,id:'acct_codex',label:'Codex Personal',provider:'codex',auth_mode:'subscription',email:'codex@example.test',account_identifier:'workspace-fixture',quota_remaining_percent:37},
@@ -843,6 +850,10 @@ try{
    }
    else if(/^\/api\/(v1\/)?alert-channels\/[^/]+\/test$/.test(pathname))return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true,message:'test alert sent successfully'})})
    else if(/^\/api\/(v1\/)?alert-channels\/[^/]+$/.test(pathname)&&route.request().method()==='DELETE')return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({success:true})})
+   else if(pathname==='/api/v1/studio/goals'&&route.request().method()==='POST'){
+    try{lastStudioGoalPayload=route.request().postDataJSON()}catch{}
+    return route.fulfill({status:202,contentType:'application/json',body:JSON.stringify({conversation_id:'conv-studio-1',status:'accepted'})})
+   }
    else if(pathname.endsWith('/projects'))data={projects:[]}
    else if(pathname.endsWith('/canned-responses')){
     const q=(new URL(route.request().url()).searchParams.get('q')||'').trim().toLowerCase()
@@ -2438,10 +2449,67 @@ try{
   }
   await page.screenshot({ path: path.join(output, `studio-${width}.png`) })
 
+  // Verify StudioProjectSelector single-select dropdown behavior
+  const projectPill = page.locator('#studio-project-selector-pill')
+  await projectPill.waitFor({ state: 'visible' })
+  assert.equal((await projectPill.textContent() || '').trim(), 'cuan', 'Closed dropdown must display selected project name')
+  assert.equal(await projectPill.getAttribute('aria-expanded'), 'false', 'Closed dropdown must report aria-expanded=false')
+  const closedAriaLabel = await projectPill.getAttribute('aria-label')
+  assert.ok(closedAriaLabel && closedAriaLabel.includes('cuan'), `Screen reader label must include selected project name, got ${closedAriaLabel}`)
+
+  await projectPill.click()
+  const projectListbox = page.locator('div[role="listbox"]')
+  await projectListbox.waitFor({ state: 'visible' })
+  assert.equal(await projectPill.getAttribute('aria-expanded'), 'true', 'Open dropdown must report aria-expanded=true')
+  assert.equal(await projectListbox.getAttribute('aria-multiselectable'), null, 'Listbox must not be multiselectable')
+  assert.equal(await projectListbox.locator('button[role="option"]:has-text("Default")').count(), 0, 'System Default project must stay hidden')
+  assert.equal(await projectListbox.locator('button[role="option"][aria-selected="true"]').count(), 1, 'Exactly one project may be selected')
+  assert.equal(await projectListbox.locator('button[role="option"]:has-text("Hubungkan"), button[role="option"]:has-text("Connect")').count(), 0, 'Connect new project action must stay separate from selectable options')
+  assert.ok(await projectListbox.evaluate(el => { const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= window.innerWidth }), `Project dropdown must stay inside ${width}px viewport`)
+  await page.screenshot({ path: path.join(output, `studio-project-dropdown-${width}.png`) })
+
+  // Escape closes without changing selection and restores focus to trigger
+  await page.keyboard.press('Escape')
+  assert.equal(await projectListbox.count(), 0, 'Escape must close project dropdown')
+  assert.equal((await projectPill.textContent() || '').trim(), 'cuan', 'Escape must not change selected project')
+  assert.equal(await page.evaluate(() => document.activeElement?.id || ''), 'studio-project-selector-pill', 'Escape must return focus to trigger button')
+
+  // Clicking outside closes without changing selection
+  await projectPill.click()
+  await projectListbox.waitFor({ state: 'visible' })
+  await page.mouse.click(16, 16)
+  assert.equal(await projectListbox.count(), 0, 'Clicking outside must close project dropdown')
+  assert.equal((await projectPill.textContent() || '').trim(), 'cuan', 'Clicking outside must not change selected project')
+
+  // Keyboard navigation + selecting replaces previous selection and closes dropdown
+  await projectPill.focus()
+  await page.keyboard.press('ArrowDown')
+  await projectListbox.waitFor({ state: 'visible' })
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  assert.equal(await projectListbox.count(), 0, 'Selecting a project via keyboard must close dropdown')
+  assert.equal((await projectPill.textContent() || '').trim(), 'cuan-landing', 'Selecting cuan-landing must replace cuan (single-select)')
+
+  // Clicking another option replaces previous selection and closes dropdown
+  await projectPill.click()
+  await projectListbox.waitFor({ state: 'visible' })
+  assert.equal(await projectListbox.locator('button[role="option"][aria-selected="true"]').count(), 1, 'Only cuan-landing should be selected')
+  await projectListbox.locator('button[role="option"]', { hasText: 'cuan-docs' }).click()
+  assert.equal(await projectListbox.count(), 0, 'Selecting cuan-docs must close dropdown')
+  assert.equal((await projectPill.textContent() || '').trim(), 'cuan-docs', 'Selecting cuan-docs must replace cuan-landing')
+
   await studioGoal.fill('Target pekerjaan baru:\n1. Integrasi API\n2. Penyesuaian layout\n3. Verifikasi otomatis\n4. Dokumentasi lengkap\n5. Pengujian di perangkat nyata')
   const expandedStudioHeight = await studioGoal.evaluate(el => el.getBoundingClientRect().height)
   assert.ok(expandedStudioHeight > initialStudioHeight, 'Studio goal textarea must smoothly auto-expand when typing multiple lines')
   await page.screenshot({ path: path.join(output, `studio-expanded-${width}.png`) })
+
+  // Submitting sends single project_id (no project_ids array)
+  lastStudioGoalPayload = null
+  await page.locator('button[type="submit"]').click()
+  await page.waitForFunction(() => document.querySelector('#studio-goal')?.value === '')
+  assert.ok(lastStudioGoalPayload, 'Submitting Studio goal must POST /api/v1/studio/goals')
+  assert.equal(lastStudioGoalPayload.project_id, 'proj-docs', 'Submitted goal must include single selected project_id')
+  assert.equal(lastStudioGoalPayload.project_ids, undefined, 'Submitted goal must not include multi-select project_ids')
   }
 
   const settingsNav = page.locator('nav[aria-label="Navigasi pengaturan"], nav[aria-label="Settings navigation"]')
