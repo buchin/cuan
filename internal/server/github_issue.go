@@ -68,19 +68,62 @@ func (s *Server) createSavedGitHubIssue(w http.ResponseWriter, r *http.Request, 
 	issueClient.SetAPIBaseURL(githubAPIBase)
 	issue, err := issueClient.CreateIssue(r.Context(), git.IssueRequest{Owner: ownerName, Repo: repoName, Title: request.Title, Body: request.Body, Token: token})
 	if err != nil {
-		status := http.StatusBadGateway
-		switch {
-		case errors.Is(err, git.ErrIssueInvalid):
-			status = http.StatusBadRequest
-		case errors.Is(err, git.ErrIssuePermission), errors.Is(err, git.ErrAccessDenied):
-			status = http.StatusForbidden
-		case errors.Is(err, git.ErrIssuesDisabled):
-			status = http.StatusConflict
-		}
-		respondJSONError(w, status, err.Error())
+		respondJSONError(w, mapGitHubIssueHTTPStatus(err), err.Error())
 		return
 	}
 	respondJSON(w, 201, map[string]any{"issue": issue, "issue_scope": git.IssueScopeStatus(scopes)})
+}
+
+func mapGitHubIssueHTTPStatus(err error) int {
+	switch {
+	case errors.Is(err, git.ErrIssueInvalid):
+		return http.StatusBadRequest
+	case errors.Is(err, git.ErrIssuePermission), errors.Is(err, git.ErrAccessDenied):
+		return http.StatusForbidden
+	case errors.Is(err, git.ErrIssuesDisabled):
+		return http.StatusConflict
+	default:
+		return http.StatusBadGateway
+	}
+}
+
+// handleGitHubIssueClose closes an open GitHub issue using the Owner's saved
+// GitHub connection without accepting raw tokens.
+func (s *Server) handleGitHubIssueClose(w http.ResponseWriter, r *http.Request) {
+	owner := s.accountOwner(w, r)
+	if owner == "" {
+		return
+	}
+	s.closeSavedGitHubIssue(w, r, owner)
+}
+
+// closeSavedGitHubIssue is the shared core behind the Owner API and the
+// project-terminal capability dispatch.
+func (s *Server) closeSavedGitHubIssue(w http.ResponseWriter, r *http.Request, owner string) {
+	w.Header().Set("Cache-Control", "no-store")
+	var request struct {
+		Owner   string `json:"owner"`
+		Repo    string `json:"repo"`
+		Number  int    `json:"number"`
+		Comment string `json:"comment"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 80<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil || request.Number < 1 || len(request.Comment) > 60000 {
+		respondJSONError(w, http.StatusBadRequest, "Enter a repository owner, repo name, issue number, and optional closing comment.")
+		return
+	}
+	_, token, client, status, err := s.loadSavedGitHubConnection(owner)
+	if err != nil {
+		respondJSONError(w, status, err.Error())
+		return
+	}
+	closed, err := client.CloseIssue(r.Context(), request.Owner, request.Repo, request.Number, request.Comment, token)
+	if err != nil {
+		respondJSONError(w, mapGitHubIssueHTTPStatus(err), err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"issue": closed})
 }
 
 // handleGitHubPullRequestClose closes an open GitHub pull request using the

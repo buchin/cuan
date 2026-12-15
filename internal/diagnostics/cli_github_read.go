@@ -85,12 +85,47 @@ func runRepoGitHubList(kind string, args []string, out, errOut io.Writer) int {
 	return 0
 }
 
+type repoGitHubCloseSpec struct {
+	subcommand   string
+	label        string
+	numberDesc   string
+	allowComment bool
+	execute      func(ctx context.Context, owner, repo string, number int, comment string) (map[string]any, error)
+}
+
 func runRepoGitHubClosePR(args []string, out, errOut io.Writer) int {
-	fs := flag.NewFlagSet("repo close-pr", flag.ContinueOnError)
+	return runRepoGitHubClose(repoGitHubCloseSpec{
+		subcommand: "close-pr",
+		label:      "PR",
+		numberDesc: "Open pull request number to close",
+		execute: func(ctx context.Context, owner, repo string, number int, _ string) (map[string]any, error) {
+			return GetCuanClient().CloseGitHubPullRequest(ctx, owner, repo, number)
+		},
+	}, args, out, errOut)
+}
+
+func runRepoGitHubCloseIssue(args []string, out, errOut io.Writer) int {
+	return runRepoGitHubClose(repoGitHubCloseSpec{
+		subcommand:   "close-issue",
+		label:        "issue",
+		numberDesc:   "Open issue number to close",
+		allowComment: true,
+		execute: func(ctx context.Context, owner, repo string, number int, comment string) (map[string]any, error) {
+			return GetCuanClient().CloseGitHubIssue(ctx, owner, repo, number, comment)
+		},
+	}, args, out, errOut)
+}
+
+func runRepoGitHubClose(spec repoGitHubCloseSpec, args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("repo "+spec.subcommand, flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	pathFlag := fs.String("path", "", "Target repository directory (default: current working directory)")
 	repoFlag := fs.String("repo", "", "GitHub repository as owner/repo (default: origin remote of --path)")
-	numberFlag := fs.Int("number", 0, "Open pull request number to close")
+	numberFlag := fs.Int("number", 0, spec.numberDesc)
+	var commentFlag *string
+	if spec.allowComment {
+		commentFlag = fs.String("comment", "", "Optional closing comment posted before closing")
+	}
 	jsonFlag := fs.Bool("json", false, "Output structured JSON response")
 
 	if err := fs.Parse(args); err != nil {
@@ -100,11 +135,11 @@ func runRepoGitHubClosePR(args []string, out, errOut io.Writer) int {
 		return 2
 	}
 	if *numberFlag < 1 {
-		fmt.Fprintln(errOut, "cuan repo close-pr requires --number <pr-number>")
+		fmt.Fprintf(errOut, "cuan repo %s requires --number <number>\n", spec.subcommand)
 		return 2
 	}
 	if err := taskSessionOwnerWriteError(); err != nil {
-		fmt.Fprintf(errOut, "Close PR denied: %v\n", err)
+		fmt.Fprintf(errOut, "Close %s denied: %v\n", spec.label, err)
 		return 1
 	}
 	targetDir := strings.TrimSpace(*pathFlag)
@@ -113,20 +148,24 @@ func runRepoGitHubClosePR(args []string, out, errOut io.Writer) int {
 	}
 	ownerName, repoName, resolveErr := resolveGitHubRepoTarget(targetDir, strings.TrimSpace(*repoFlag))
 	if resolveErr != nil {
-		fmt.Fprintf(errOut, "Close PR failed: %v\n", resolveErr)
+		fmt.Fprintf(errOut, "Close %s failed: %v\n", spec.label, resolveErr)
 		return 1
 	}
 
+	comment := ""
+	if commentFlag != nil {
+		comment = *commentFlag
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	res, err := GetCuanClient().CloseGitHubPullRequest(ctx, ownerName, repoName, *numberFlag)
+	res, err := spec.execute(ctx, ownerName, repoName, *numberFlag, comment)
 	if err != nil {
 		if *jsonFlag {
 			enc, _ := json.MarshalIndent(map[string]any{"error": err.Error()}, "", "  ")
 			fmt.Fprintln(out, string(enc))
 		} else {
-			fmt.Fprintf(errOut, "Close PR failed: %v\n", err)
+			fmt.Fprintf(errOut, "Close %s failed: %v\n", spec.label, err)
 		}
 		return 1
 	}
@@ -135,7 +174,7 @@ func runRepoGitHubClosePR(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(out, string(enc))
 		return 0
 	}
-	fmt.Fprintf(out, "Closed PR #%d in %s/%s\n", *numberFlag, ownerName, repoName)
+	fmt.Fprintf(out, "Closed %s #%d in %s/%s\n", spec.label, *numberFlag, ownerName, repoName)
 	return 0
 }
 

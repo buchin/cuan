@@ -970,6 +970,7 @@ func (s *Server) routes() {
 			pr.Get("/integrations/github/repositories", s.handleGitHubRepositories)
 			pr.Post("/integrations/github/repositories", s.handleGitHubRepositoryCreate)
 			pr.Post("/integrations/github/issues", s.handleGitHubIssue)
+			pr.Post("/integrations/github/issues/close", s.handleGitHubIssueClose)
 			pr.Get("/integrations/github/pulls", s.handleGitHubPullRequests)
 			pr.Post("/integrations/github/pulls/close", s.handleGitHubPullRequestClose)
 			pr.Get("/integrations/github/open-issues", s.handleGitHubIssuesList)

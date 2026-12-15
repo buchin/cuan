@@ -184,3 +184,56 @@ func TestGitHubPullRequestCloseEndpoint(t *testing.T) {
 		t.Fatalf("unexpected response or token leak: %s", rec.Body.String())
 	}
 }
+
+func TestGitHubIssueCloseEndpoint(t *testing.T) {
+	var calls []string
+	var commentBody, patchState string
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer saved-token" {
+			t.Fatalf("unexpected auth header: %q", r.Header.Get("Authorization"))
+		}
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/buchin/cuan/issues/51/comments":
+			commentBody = body["body"]
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"id":1}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/repos/buchin/cuan/issues/51":
+			patchState = body["state"]
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"number":51,"html_url":"https://github.com/buchin/cuan/issues/51","title":"Off-site backup","state":"closed"}`))
+		default:
+			t.Fatalf("unexpected upstream request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	s, token := setupGitHubIssueServer(t, api)
+	saveOwnerConnection(t, s, "saved-token", []string{"repo"})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/integrations/github/issues/close",
+		strings.NewReader(`{"owner":"buchin","repo":"cuan","number":51,"comment":"Implemented in v0.10.0-alpha."}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 closing issue, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(calls) != 2 || commentBody != "Implemented in v0.10.0-alpha." || patchState != "closed" {
+		t.Fatalf("unexpected upstream sequence: calls=%v comment=%q state=%q", calls, commentBody, patchState)
+	}
+	if !strings.Contains(rec.Body.String(), `"state":"closed"`) || strings.Contains(rec.Body.String(), "saved-token") {
+		t.Fatalf("unexpected response or token leak: %s", rec.Body.String())
+	}
+
+	// Unknown field rejected.
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/integrations/github/issues/close",
+		strings.NewReader(`{"owner":"buchin","repo":"cuan","number":51,"token":"leak"}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	s.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("unknown field accepted: %d", rec.Code)
+	}
+}

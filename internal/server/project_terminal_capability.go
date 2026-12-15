@@ -109,6 +109,8 @@ func (s *Server) projectTerminalCapabilityMiddleware(next http.Handler) http.Han
 			}
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/integrations/github/issues":
 			s.createSavedGitHubIssue(w, r, owner.ID)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/integrations/github/issues/close":
+			s.closeSavedGitHubIssue(w, r, owner.ID)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/integrations/github/pulls/close":
 			s.closeSavedGitHubPullRequest(w, r, owner.ID)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/settings/instabox":

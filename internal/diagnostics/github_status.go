@@ -173,3 +173,17 @@ func (c *CuanClient) CloseGitHubPullRequest(ctx context.Context, ownerName, repo
 		"number": number,
 	})
 }
+
+// CloseGitHubIssue closes an open GitHub issue on owner/repo using the Owner's
+// saved Cuan GitHub connection without exposing credentials.
+func (c *CuanClient) CloseGitHubIssue(ctx context.Context, ownerName, repoName string, number int, comment string) (map[string]any, error) {
+	payload := map[string]any{
+		"owner":  strings.TrimSpace(ownerName),
+		"repo":   strings.TrimSpace(repoName),
+		"number": number,
+	}
+	if trimmed := strings.TrimSpace(comment); trimmed != "" {
+		payload["comment"] = trimmed
+	}
+	return c.postSavedGitHubWriteJSON(ctx, "/api/v1/integrations/github/issues/close", "GitHub issue close", payload)
+}

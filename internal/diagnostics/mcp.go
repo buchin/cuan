@@ -89,6 +89,21 @@ var nativeMCPTools = []mcpToolDefinition{
 			"additionalProperties": false,
 		},
 	},
+	{
+		Name:        "close_github_issue",
+		Description: "Close an open GitHub issue via the Owner's saved Cuan GitHub connection (never accepts raw tokens or reads host gh credentials) with an optional closing comment.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"owner":   map[string]any{"type": "string", "description": "Repository owner or organization login"},
+				"repo":    map[string]any{"type": "string", "description": "Repository name"},
+				"number":  map[string]any{"type": "integer", "description": "Open issue number"},
+				"comment": map[string]any{"type": "string", "description": "Optional closing comment posted before closing the issue"},
+			},
+			"required":             []string{"owner", "repo", "number"},
+			"additionalProperties": false,
+		},
+	},
 	{Name: "list_provider_accounts", Description: "Read connected AI account readiness, cooldown and fallback policy through the authenticated Cuan API; no credential contents or native paths.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}}},
 	{Name: "get_provider_account_usage", Description: "Read provider model capacity evidence for an owned account without changing routing policy.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"account_id": map[string]any{"type": "string"}}, "required": []string{"account_id"}}},
 	{
@@ -1221,7 +1236,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 			filtered := make([]mcpToolDefinition, 0, len(nativeMCPTools))
 			for _, tool := range nativeMCPTools {
 				switch tool.Name {
-				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task", "create_github_issue", "create_github_repository", "close_github_pull_request":
+				case "send_inbox_message", "create_inbox_conversation", "create_task_draft", "update_task_status", "toggle_agent_skill", "update_project_environment", "create_scheduled_task", "update_scheduled_task", "delete_scheduled_task", "trigger_scheduled_task", "create_project", "update_project", "create_contact", "update_contact", "verify_provider_account", "update_provider_account", "update_brand_memory", "run_task", "create_github_issue", "close_github_issue", "create_github_repository", "close_github_pull_request":
 					continue
 				}
 				filtered = append(filtered, tool)
@@ -1340,6 +1355,17 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 				toolErr = fmt.Errorf("owner, repo and number (>= 1) are required to close a GitHub pull request")
 			} else {
 				toolResult, toolErr = GetCuanClient().CloseGitHubPullRequest(ctx, owner, repo, prNum)
+			}
+		case "close_github_issue":
+			owner, _ := callParams.Arguments["owner"].(string)
+			repo, _ := callParams.Arguments["repo"].(string)
+			numFloat, _ := callParams.Arguments["number"].(float64)
+			comment, _ := callParams.Arguments["comment"].(string)
+			issueNum := int(numFloat)
+			if strings.TrimSpace(owner) == "" || strings.TrimSpace(repo) == "" || issueNum < 1 {
+				toolErr = fmt.Errorf("owner, repo and number (>= 1) are required to close a GitHub issue")
+			} else {
+				toolResult, toolErr = GetCuanClient().CloseGitHubIssue(ctx, owner, repo, issueNum, comment)
 			}
 		case "get_provider_account_usage":
 			id, _ := callParams.Arguments["account_id"].(string)

@@ -159,3 +159,67 @@ func TestConnectionScopesRoundTrip(t *testing.T) {
 		t.Fatal("legacy load broke:", err)
 	}
 }
+
+func TestCloseIssueSuccessAndComment(t *testing.T) {
+	var seenComment string
+	var seenState string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture-token" {
+			t.Error("missing saved connection token")
+		}
+		raw, _ := io.ReadAll(r.Body)
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/repos/buchin/cuan/issues/51/comments":
+			var body map[string]string
+			_ = json.Unmarshal(raw, &body)
+			seenComment = body["body"]
+			w.WriteHeader(http.StatusCreated)
+			w.Write([]byte(`{"id":99}`))
+		case r.Method == http.MethodPatch && r.URL.Path == "/repos/buchin/cuan/issues/51":
+			var body map[string]string
+			_ = json.Unmarshal(raw, &body)
+			seenState = body["state"]
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"number":51,"html_url":"https://github.com/buchin/cuan/issues/51","title":"Off-site backup","state":"closed"}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient()
+	client.SetAPIBaseURL(server.URL)
+	issue, err := client.CloseIssue(context.Background(), "buchin", "cuan", 51, "Implemented in v0.10.0-alpha.", "fixture-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seenComment != "Implemented in v0.10.0-alpha." || seenState != "closed" {
+		t.Fatalf("unexpected GitHub payloads comment=%q state=%q", seenComment, seenState)
+	}
+	if issue.Number != 51 || issue.State != "closed" || issue.RepoOwner != "buchin" || issue.RepoName != "cuan" {
+		t.Fatalf("unexpected closed issue: %+v", issue)
+	}
+}
+
+func TestCloseIssueValidationAndFailures(t *testing.T) {
+	client := NewClient()
+	client.SetAPIBaseURL("http://127.0.0.1:0")
+	if _, err := client.CloseIssue(context.Background(), "..", "cuan", 51, "", "t"); !errors.Is(err, ErrIssueInvalid) {
+		t.Fatalf("expected ErrIssueInvalid for bad owner, got %v", err)
+	}
+	if _, err := client.CloseIssue(context.Background(), "buchin", "cuan", 0, "", "t"); !errors.Is(err, ErrIssueInvalid) {
+		t.Fatalf("expected ErrIssueInvalid for issue number 0, got %v", err)
+	}
+	if _, err := client.CloseIssue(context.Background(), "buchin", "cuan", 51, "", ""); !errors.Is(err, ErrAccessDenied) {
+		t.Fatalf("expected ErrAccessDenied for empty token, got %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	client.SetAPIBaseURL(server.URL)
+	if _, err := client.CloseIssue(context.Background(), "buchin", "cuan", 51, "", "t"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("expected not found error, got %v", err)
+	}
+}

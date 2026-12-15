@@ -178,3 +178,52 @@ func TestCloseGitHubPullRequestMCPUsesSavedConnectionAndRejectsBoundSession(t *t
 		t.Fatal("bound task session closed PR as Owner")
 	}
 }
+
+func TestCloseGitHubIssueMCPAndCLIUsesSavedConnectionAndRejectsBoundSession(t *testing.T) {
+	var payload map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/integrations/github/issues/close" || r.Header.Get("Authorization") != "Bearer owner_fixture" {
+			t.Errorf("wrong close issue request: %s %s", r.Method, r.URL.Path)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &payload)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"issue":{"number":51,"state":"closed","html_url":"https://github.com/buchin/cuan/issues/51"}}`))
+	}))
+	defer api.Close()
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: api.URL, AuthToken: "owner_fixture", HTTPClient: api.Client()}
+	t.Cleanup(func() { globalCuanClient = previous })
+
+	var out, errs bytes.Buffer
+	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"close_github_issue","arguments":{"owner":"buchin","repo":"cuan","number":51,"comment":"Implemented in v0.10.0-alpha."}}}` + "\n"
+	if code := RunMCP(strings.NewReader(request), &out, &errs); code != 0 {
+		t.Fatal(code, errs.String())
+	}
+	if payload["owner"] != "buchin" || payload["repo"] != "cuan" || payload["number"] != float64(51) || payload["comment"] != "Implemented in v0.10.0-alpha." {
+		t.Fatalf("unexpected close issue payload: %+v", payload)
+	}
+	if !strings.Contains(out.String(), "closed") || !strings.Contains(out.String(), "https://github.com/buchin/cuan/issues/51") || strings.Contains(out.String()+errs.String(), "owner_fixture") {
+		t.Fatalf("close issue result missing or owner token leaked: out=%s errs=%s", out.String(), errs.String())
+	}
+
+	out.Reset()
+	errs.Reset()
+	payload = nil
+	if code := runRepoGitHubCloseIssue([]string{"--repo", "buchin/cuan", "--number", "51", "--comment", "Done via CLI", "--json"}, &out, &errs); code != 0 {
+		t.Fatalf("CLI close-issue failed (%d): out=%s err=%s", code, out.String(), errs.String())
+	}
+	if payload["comment"] != "Done via CLI" || !strings.Contains(out.String(), `"state": "closed"`) {
+		t.Fatalf("unexpected CLI close-issue output: payload=%+v out=%s", payload, out.String())
+	}
+
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "/tmp/not-read-by-this-test")
+	if _, err := globalCuanClient.CloseGitHubIssue(t.Context(), "buchin", "cuan", 51, ""); err == nil {
+		t.Fatal("bound task session closed issue as Owner")
+	}
+	out.Reset()
+	errs.Reset()
+	if code := runRepoGitHubCloseIssue([]string{"--repo", "buchin/cuan", "--number", "51"}, &out, &errs); code == 0 {
+		t.Fatal("bound task session succeeded CLI close-issue")
+	}
+}

@@ -46,6 +46,9 @@ func RunRepoCLI(args []string, out, errOut io.Writer) int {
 	if subcommand == "close-pr" {
 		return runRepoGitHubClosePR(extraArgs, out, errOut)
 	}
+	if subcommand == "close-issue" {
+		return runRepoGitHubCloseIssue(extraArgs, out, errOut)
+	}
 
 	if err := ValidateSafeArgs(subcommand, extraArgs); err != nil {
 		fmt.Fprintf(errOut, "Security Error: %v\n", err)
@@ -269,6 +272,7 @@ Subcommands:
   prs            List open pull requests via the saved GitHub connection (--repo owner/repo or origin remote)
   issues         List open issues (pull requests excluded) via the saved GitHub connection
   close-pr       Close an open pull request via the saved GitHub connection (--number N [--repo owner/repo])
+  close-issue    Close an open issue via the saved GitHub connection (--number N [--comment "..."] [--repo owner/repo])
 
 Flags:
   --path <dir>      Target directory (default: current working directory)
