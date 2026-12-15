@@ -130,3 +130,84 @@ func TestCodexAPIKeyModelsUseTheSelectedEndpoint(t *testing.T) {
 		t.Fatalf("unexpected endpoint catalog: %+v, %v", models, err)
 	}
 }
+
+func TestCodexRevokedRefreshTokenReconcilesToLoginRequired(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	bin := filepath.Join(root, ".local", "bin")
+	if err := os.MkdirAll(bin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	modeFile := filepath.Join(root, "mode")
+	script := `#!/bin/sh
+case "$*" in
+  *'login status')
+    echo 'Logged in using ChatGPT'
+    ;;
+  *'app-server --listen stdio://')
+    mode="$(/bin/cat '` + modeFile + `')"
+    while IFS= read -r message; do
+      case "$message" in
+        *'"method":"initialize"'*) echo '{"id":1,"result":{}}';;
+        *'"method":"initialized"'*) ;;
+        *'"method":"account/read"'*)
+          if [ "$mode" = "revoked" ]; then
+            echo '{"id":2,"error":{"code":-32603,"message":"account/read failed: Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again."}}'
+          elif [ "$mode" = "transient" ]; then
+            echo '{"id":2,"error":{"code":-32000,"message":"temporary server error"}}'
+          else
+            echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+          fi
+          ;;
+      esac
+    done
+    ;;
+  *) exit 3;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	auth := `{"auth_mode":"chatgpt","tokens":{"access_token":"account-revoked","refresh_token":"fixture-refresh"}}`
+	account, err := SaveCodexSubscription("owner", []byte(auth))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Transient RPC failure keeps the verified state intact.
+	if err := os.WriteFile(modeFile, []byte("transient"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	usage := FetchCodexSubscriptionUsage(context.Background(), "owner", account)
+	if usage.Available {
+		t.Fatalf("expected unavailable usage on transient error, got %+v", usage)
+	}
+	got, err := GetProviderAccount("owner", account.ID)
+	if err != nil || got.State != "verified" {
+		t.Fatalf("transient error altered state: got=%+v err=%v", got, err)
+	}
+
+	// Revoked refresh token transitions state to login_required on usage read.
+	if err := os.WriteFile(modeFile, []byte("revoked"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	usage = FetchCodexSubscriptionUsage(context.Background(), "owner", account)
+	if usage.Available || usage.Message != codexAuthRevokedMessage {
+		t.Fatalf("expected revoked message, got %+v", usage)
+	}
+	got, err = GetProviderAccount("owner", account.ID)
+	if err != nil || got.State != "login_required" || got.VerifiedAt != nil {
+		t.Fatalf("revoked token did not reconcile to login_required: got=%+v err=%v", got, err)
+	}
+
+	// Re-verifying a revoked Codex token must fail instead of reading local
+	// `codex login status` and marking the account verified again.
+	if _, err := VerifyProviderAccount(context.Background(), "owner", account.ID); err == nil || err.Error() != codexAuthRevokedMessage {
+		t.Fatalf("VerifyProviderAccount did not reject revoked token: err=%v", err)
+	}
+	got, err = GetProviderAccount("owner", account.ID)
+	if err != nil || got.State != "login_required" {
+		t.Fatalf("VerifyProviderAccount flipped revoked token back from login_required: got=%+v err=%v", got, err)
+	}
+}

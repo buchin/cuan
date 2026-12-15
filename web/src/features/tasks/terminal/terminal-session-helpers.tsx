@@ -283,17 +283,15 @@ export function useTerminalSessionControls({
     [targetProjId],
   )
 
-  const upstreamFetchedProjRef = useRef<string>('')
+  const upstreamFetchedKeyRef = useRef<string>('')
   useEffect(() => {
-    if (
-      isDedicatedTerminal &&
-      targetProjId &&
-      upstreamFetchedProjRef.current !== targetProjId
-    ) {
-      upstreamFetchedProjRef.current = targetProjId
+    if (!isDedicatedTerminal || !targetProjId) return
+    const key = `${targetProjId}:${active ? '1' : '0'}`
+    if (upstreamFetchedKeyRef.current !== key) {
+      upstreamFetchedKeyRef.current = key
       void loadUpstreamStatus(false)
     }
-  }, [isDedicatedTerminal, targetProjId, loadUpstreamStatus])
+  }, [isDedicatedTerminal, targetProjId, active, loadUpstreamStatus])
 
   const handleRotateBrain = useCallback(
     async (accountId?: string, opts?: { handoff?: boolean }) => {
@@ -364,13 +362,17 @@ export function useTerminalSessionControls({
     if (brainLoading) return
     setBrainLoading(true)
     try {
-      setBrainAccounts(await accountsApi.list(true))
+      const [accounts] = await Promise.all([
+        accountsApi.list(true),
+        isDedicatedTerminal && targetProjId ? loadUpstreamStatus(false) : Promise.resolve(),
+      ])
+      setBrainAccounts(accounts)
     } catch {
       setBrainAccounts([])
     } finally {
       setBrainLoading(false)
     }
-  }, [brainLoading])
+  }, [brainLoading, isDedicatedTerminal, targetProjId, loadUpstreamStatus])
 
   return {
     assistantName,

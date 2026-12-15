@@ -88,7 +88,7 @@ func defaultSubscriptionRemaining(ctx context.Context, owner string, p *Provider
 		if !usage.Available {
 			return 0, false
 		}
-		return subscriptionRemainingFromModelUsage(usage, p.ModelID)
+		return subscriptionRemainingForAntigravity(usage, p.Provider, p.ModelID)
 	}
 	return 0, false
 }
@@ -127,19 +127,57 @@ func subscriptionRemainingFromWindows(windows []AccountUsageWindow) (float64, bo
 }
 
 // subscriptionRemainingFromModelUsage reads the remaining percent for one
-// model route, trying the normalized alias the way every other quota check
-// in this package does. A missing entry is unknown, not zero.
+// model route, trying the normalized alias and tier family prefix (e.g.
+// gemini-4-hydrogen-medium -> gemini-4-hydrogen-sonar) the way runnable usage
+// checks do. A missing or negative entry is unknown, not zero.
 func subscriptionRemainingFromModelUsage(usage AccountModelUsage, model string) (float64, bool) {
-	if model == "" {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" || strings.EqualFold(trimmed, "auto") {
 		return 0, false
 	}
-	norm := NormalizeModelAlias(model)
+	norm := NormalizeModelAlias(trimmed)
 	for _, m := range usage.Models {
-		if m.Model == model || m.Model == norm || NormalizeModelAlias(m.Model) == norm {
+		if m.Remaining >= 0 && (m.Model == trimmed || m.Model == norm || NormalizeModelAlias(m.Model) == norm) {
 			return m.Remaining, true
 		}
 	}
+	family, tier := splitModelTier(strings.ToLower(norm))
+	if tier != "" && family != "" {
+		prefix := family + "-"
+		for _, m := range usage.Models {
+			if m.Remaining >= 0 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(m.Model)), prefix) {
+				return m.Remaining, true
+			}
+		}
+	}
 	return 0, false
+}
+
+// subscriptionRemainingForAntigravity resolves an Antigravity subscription's
+// remaining quota for both pinned models and Auto (empty/"auto" ModelID).
+func subscriptionRemainingForAntigravity(usage AccountModelUsage, provider, model string) (float64, bool) {
+	if !usage.Available || len(usage.Models) == 0 {
+		return 0, false
+	}
+	trimmed := strings.TrimSpace(model)
+	if trimmed != "" && !strings.EqualFold(trimmed, "auto") {
+		return subscriptionRemainingFromModelUsage(usage, trimmed)
+	}
+	if defaultModel := BalancedModelID(CatalogModelIDs(provider)); defaultModel != "" {
+		if v, ok := subscriptionRemainingFromModelUsage(usage, defaultModel); ok {
+			return v, true
+		}
+	}
+	best := -1.0
+	for _, m := range usage.Models {
+		if m.Remaining >= 0 && m.Remaining > best {
+			best = m.Remaining
+		}
+	}
+	if best < 0 {
+		return 0, false
+	}
+	return best, true
 }
 
 // isAntigravitySubscriptionAccount mirrors the lease loop's own test for a

@@ -575,8 +575,9 @@ try{
     const connected={legacy:false,credentials_present:true,state:'verified'}
     let settingsAccounts=[
       {...connected,id:'acct_codex',label:'Codex Personal',provider:'codex',auth_mode:'subscription',email:'codex@example.test',account_identifier:'workspace-fixture',quota_remaining_percent:37},
-      {...connected,id:'acct_commandcode',label:'CommandCode Team',provider:'commandcode',account_identifier:'cc-user-fixture',quota_remaining_percent:0},
-      {...connected,id:'byok_opencode',label:'OpenCode API',provider:'opencode'},
+      {...connected,id:'acct_commandcode',label:'CommandCode Team',provider:'commandcode',account_identifier:'cc-user-fixture',quota_remaining_percent:0.0919},
+      {...connected,id:'acct_agy',label:'@dm',provider:'agy',email:'dm@example.test',quota_remaining_percent:16.902997},
+      {...connected,id:'byok_opencode',label:'OpenCode API',provider:'opencode',model_id:'openrouter/free'},
     ]
   await page.route('**/api/**',async route=>{
    const pathname=new URL(route.request().url()).pathname
@@ -627,14 +628,16 @@ try{
     settingsAccounts=settingsAccounts.filter(account=>account.id!=='byok_opencode')
     data={status:'deleted',id:'byok_opencode'}
    }
-   else if(/^\/api\/v1\/provider-accounts\/(acct_codex|acct_commandcode|byok_opencode)\/models$/.test(pathname)){
-    const model=pathname.includes('commandcode')?'deepseek/deepseek-v4.1-flash':pathname.includes('byok_opencode')?'openrouter/auto':'gpt-6.2-sol'
+   else if(/^\/api\/v1\/provider-accounts\/(acct_codex|acct_commandcode|acct_agy|byok_opencode)\/models$/.test(pathname)){
+    const model=pathname.includes('commandcode')?'deepseek/deepseek-v4.1-flash':pathname.includes('byok_opencode')?'openrouter/auto':pathname.includes('acct_agy')?'gemini-4-hydrogen-medium':'gpt-6.2-sol'
     data={models:[{id:model,name:model}]}
    }
-   else if(/^\/api\/v1\/provider-accounts\/(acct_codex|acct_commandcode|byok_opencode)\/usage$/.test(pathname)){
+   else if(/^\/api\/v1\/provider-accounts\/(acct_codex|acct_commandcode|acct_agy|byok_opencode)\/usage$/.test(pathname)){
     data=pathname.includes('acct_codex')?{available:true,checked_at:now,models:[],windows:[
       {bucket:'codex',window:'primary',duration_minutes:10080,remaining_percent:37,reset_at:new Date(Date.parse(now)+5*86400000).toISOString()},
       {bucket:'codex',window:'secondary',duration_minutes:300,remaining_percent:82,reset_at:new Date(Date.parse(now)+2*3600000).toISOString()},
+    ]}:pathname.includes('acct_agy')?{available:true,checked_at:now,models:[
+      {model:'gemini-4-hydrogen-sonar',remaining_percent:16.902997},
     ]}:{available:false,checked_at:now,models:[]}
    }
    else if(pathname==='/api/v1/projects/proj-website/terminal/status'){
@@ -2175,9 +2178,13 @@ try{
   assert.ok(brainMenuBox&&brainMenuBox.x>=0&&brainMenuBox.x+brainMenuBox.width<=width,`Brain menu must fit inside ${width}px viewport (got x=${brainMenuBox?.x}, w=${brainMenuBox?.width})`)
   await brainMenu.locator('[data-brain-item]').first().waitFor({state:'visible',timeout:setupTimeoutMs})
   const brainItemIds=await brainMenu.locator('[data-brain-item]').evaluateAll(els=>els.map(el=>el.getAttribute('data-brain-item')))
-  assert.deepEqual(brainItemIds,['acct_codex','byok_opencode','acct_commandcode'],`Brains must sort by remaining quota desc, unknown above provably-empty (${width}px)`)
+  assert.deepEqual(brainItemIds,['acct_codex','acct_agy','byok_opencode','acct_commandcode'],`Brains must sort by remaining quota desc, API key above exhausted 0% (${width}px)`)
   assert.equal(await brainMenu.locator('[data-brain-item="acct_commandcode"]').getAttribute('aria-current'),'true',`Active brain must be marked current (${width}px)`)
   assert.ok((await brainMenu.locator('[data-brain-item="acct_codex"]').innerText()).includes('37%'),`Known quota percent must render (${width}px)`)
+  const agyText=await brainMenu.locator('[data-brain-item="acct_agy"]').innerText()
+  assert.ok(agyText.includes('17%')&&agyText.includes('agy · auto'),`Antigravity auto brain must render rounded quota and auto label (${width}px): ${agyText}`)
+  const byokText=await brainMenu.locator('[data-brain-item="byok_opencode"]').innerText()
+  assert.ok(byokText.includes('API key')&&!byokText.includes('tidak terbaca'),`API-key brain must render API key instead of tidak terbaca (${width}px): ${byokText}`)
   assert.ok((await brainMenu.locator('[data-brain-item="acct_commandcode"]').innerText()).includes('0%'),`Exhausted quota percent must render (${width}px)`)
   await page.screenshot({path:path.join(output,`brain-menu-${width}.png`)})
   await page.keyboard.press('Escape')
@@ -2664,7 +2671,7 @@ try{
   await page.reload()
   await assertAgentTab(assistantTab, assistantPanel)
   await assistantInput.and(page.locator(':enabled')).waitFor({ state: 'visible' })
-  await assistantPanel.getByText('3 terhubung · 0 menunggu kapasitas', { exact: true }).waitFor({ state: 'visible' })
+  await assistantPanel.getByText('4 terhubung · 0 menunggu kapasitas', { exact: true }).waitFor({ state: 'visible' })
   assert.equal(await assistantInput.inputValue(), 'cuan')
   assert.equal(await codexBrain.count(), 0)
   assert.equal(await addBrain.count(), 0, 'Header Add brain button must be hidden on Assistant tab')

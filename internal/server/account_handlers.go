@@ -87,11 +87,15 @@ func (s *Server) handleListProviderAccounts(w http.ResponseWriter, r *http.Reque
 			wg.Add(1)
 			go func(a *agent.ProviderAccount) {
 				defer wg.Done()
-				ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+				ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 				defer cancel()
 				if v, ok := agent.SubscriptionRemainingPercent(ctx, owner, a); ok {
 					value := v
 					a.QuotaRemainingPercent = &value
+				} else if refreshed, err := agent.GetProviderAccount(owner, a.ID); err == nil && refreshed != nil && refreshed.State != a.State {
+					a.State = refreshed.State
+					a.Message = refreshed.Message
+					a.VerifiedAt = refreshed.VerifiedAt
 				}
 			}(a)
 		}
