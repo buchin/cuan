@@ -204,8 +204,11 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		// legitimately answer with another action (e.g. a prompt choice), so
 		// only the claim triggers regardless of other fences.
 		if isDelegationClaim || (isApprovalTurn && !inboxContentCarriesAction(content)) {
-			log.Printf("inbox delegation approval without action room=%s message=%s", q.RoomID, q.MessageID)
-			return fail("the approval was received but no task was stored; please send the instruction again so the work can be created")
+			log.Printf("inbox delegation approval without action room=%s message=%s approval_turn=%v", q.RoomID, q.MessageID, isApprovalTurn)
+			if isApprovalTurn {
+				return fail("the approval was received but no task was stored; please send the instruction again so the work can be created")
+			}
+			return fail("no task was created because execution was not approved yet; reply to proceed if you want me to start this work")
 		}
 		return deduplicateWorkLinks(content)
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
 	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
@@ -255,5 +256,94 @@ func TestDirectWorkAndTargetAttachmentScoping(t *testing.T) {
 	paths := s.inboxTargetAttachmentPaths(ctx, db.InboxRequest{OwnerID: ownerID, RoomID: roomID, MessageID: newMsgID})
 	if len(paths) != 0 {
 		t.Fatalf("expected target message without attachments to return 0 paths, got %v", paths)
+	}
+}
+
+func TestRequestFailedAccountDeprioritizedAcrossStages(t *testing.T) {
+	s, _, registered, p, b, home, backupHome := setupFailoverFixture(t)
+	owner := p.OwnerID
+	if _, err := agent.SetProviderAccountFailover(owner, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.SetProviderAccountFailover(owner, b.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "generic-error"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := withInboxRequestFailedAccounts(context.Background())
+	prompt := "Your display name: @main\nhello"
+
+	// Stage 1: primary fails with a non-quota error, records primary in ctx, and fails over to backup.
+	out1, fail1 := s.executeInboxWithFailover(ctx, owner, registered, prompt, home, t.TempDir(), false, nil)
+	if fail1 != "" || !strings.Contains(out1, "Same agent backup answer") {
+		t.Fatalf("expected stage 1 failover to backup, got out=%q fail=%q", out1, fail1)
+	}
+	if !isInboxRequestFailedAccount(ctx, p.ID) {
+		t.Fatalf("expected primary account %s to be marked failed in request context", p.ID)
+	}
+
+	// Stage 2 (e.g. delegation_recovery): even if primary stopped failing, the same request must prefer healthy backup first.
+	_ = os.Remove(filepath.Join(home, "generic-error"))
+	out2, fail2 := s.executeInboxWithFailover(ctx, owner, registered, prompt, home, t.TempDir(), false, nil)
+	if fail2 != "" || !strings.Contains(out2, "Same agent backup answer") {
+		t.Fatalf("expected stage 2 to use healthy backup directly, got out=%q fail=%q", out2, fail2)
+	}
+
+	pCalls, _ := os.ReadFile(filepath.Join(home, "calls"))
+	bCalls, _ := os.ReadFile(filepath.Join(backupHome, "calls"))
+	if len(pCalls) != 1 {
+		t.Fatalf("expected failed primary account to be called only once in stage 1, got %d calls", len(pCalls))
+	}
+	if len(bCalls) != 2 {
+		t.Fatalf("expected healthy backup account to serve both stage 1 failover and stage 2 directly, got %d calls", len(bCalls))
+	}
+}
+
+func TestRecoverCoordinatorReplyRejectsNonDelegateActionWithDelegationClaim(t *testing.T) {
+	claimReply := "Ane lempar ke tim dev sekarang, task-nya langsung masuk antrean."
+	for _, actionKind := range []string{"approval", "project"} {
+		raw, _ := json.Marshal(map[string]any{
+			"reply":       claimReply,
+			"topic_title": "Test",
+			"action": map[string]any{
+				"kind":    actionKind,
+				"payload": map[string]any{"title": "Proposal", "action": "create", "name": "Proyek"},
+			},
+		})
+		out, reason := recoverCoordinatorReplyContent(string(raw), false)
+		if out != "" || reason == "" {
+			t.Fatalf("%s with unbacked delegation claim should fail validation, got out=%q reason=%q", actionKind, out, reason)
+		}
+	}
+
+	rawDelegate, _ := json.Marshal(map[string]any{
+		"reply":       claimReply,
+		"topic_title": "Test",
+		"action": map[string]any{
+			"kind":    "delegation",
+			"payload": validInvariantDelegation(db.InboxRequest{MessageID: "msg_delegate_ok"}),
+		},
+	})
+	out, reason := recoverCoordinatorReplyContent(string(rawDelegate), false)
+	if reason != "" || !strings.Contains(out, "```cuan-delegate") {
+		t.Fatalf("cuan-delegate should pass validation, got out=%q reason=%q", out, reason)
+	}
+}
+
+func TestApplyInboxDelegationDistinguishesNonApprovalClaimFailure(t *testing.T) {
+	s, ctx, room, ownerID := inboxInvariantFixture(t)
+	q := acceptInboxInvariantMessage(t, s, ctx, room, ownerID, "Dropdown pemilihan project di halaman new work ide bagus ga?")
+
+	out := s.applyInboxReplyActions(ctx, q, "Ane lempar ke tim dev sekarang, task-nya langsung masuk antrean.", nil)
+	if strings.Contains(out, "lempar") {
+		t.Fatalf("unbacked delegation claim leaked to owner: %q", out)
+	}
+	if strings.Contains(out, "the approval was received") {
+		t.Fatalf("non-approval question turn must not claim approval was received: %q", out)
+	}
+	if !strings.Contains(out, "execution was not approved yet") {
+		t.Fatalf("expected non-approval explanation, got %q", out)
 	}
 }

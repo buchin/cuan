@@ -18,6 +18,43 @@ const inboxQuotaNoBackup = "AI capacity is temporarily full. Your message is sav
 
 type inboxModelKey struct{}
 type inboxWorkRouteKey struct{}
+type inboxRequestFailedAccountsKey struct{}
+
+type inboxRequestFailedAccounts struct {
+	mu       sync.Mutex
+	accounts map[string]bool
+}
+
+func withInboxRequestFailedAccounts(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(inboxRequestFailedAccountsKey{}).(*inboxRequestFailedAccounts); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, inboxRequestFailedAccountsKey{}, &inboxRequestFailedAccounts{accounts: map[string]bool{}})
+}
+
+func markInboxRequestFailedAccount(ctx context.Context, accountID string) {
+	if accountID == "" {
+		return
+	}
+	if state, _ := ctx.Value(inboxRequestFailedAccountsKey{}).(*inboxRequestFailedAccounts); state != nil {
+		state.mu.Lock()
+		state.accounts[accountID] = true
+		state.mu.Unlock()
+	}
+}
+
+func isInboxRequestFailedAccount(ctx context.Context, accountID string) bool {
+	if accountID == "" {
+		return false
+	}
+	if state, _ := ctx.Value(inboxRequestFailedAccountsKey{}).(*inboxRequestFailedAccounts); state != nil {
+		state.mu.Lock()
+		failed := state.accounts[accountID]
+		state.mu.Unlock()
+		return failed
+	}
+	return false
+}
 
 func inboxPrefersFree(ctx context.Context) bool {
 	review, _ := ctx.Value(inboxTaskReviewKey{}).(bool)
@@ -331,9 +368,15 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				return "", inboxReviewProviderWaiting
 			}
 		}
-		// Try another permitted account before spending the turn on more models
-		// from one failing account. Preserve quota ranking within each group.
+		// Try accounts that have not failed earlier in this same request first,
+		// then prefer lower-priority cost tiers, and finally prefer another
+		// permitted account over more models on an account already tried here.
 		sort.SliceStable(routes, func(i, j int) bool {
+			iFailed := isInboxRequestFailedAccount(ctx, routes[i].accountID)
+			jFailed := isInboxRequestFailedAccount(ctx, routes[j].accountID)
+			if iFailed != jFailed {
+				return !iFailed && jFailed
+			}
 			if routes[i].priority != routes[j].priority {
 				return routes[i].priority < routes[j].priority
 			}
@@ -429,6 +472,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			// when the turn is safe to repeat; a stage that already performed
 			// tool activity must not be replayed on another account.
 			if safe {
+				markInboxRequestFailedAccount(ctx, route.accountID)
 				lastNonQuotaFailure = inboxProviderCapacityWait
 				routes = filterOutAccountRoutes(routes, route.accountID)
 				continue
@@ -436,6 +480,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			return "", inboxProviderCapacityWait
 		}
 		if retryableInboxReviewProvider(ctx, failure, safe, len(attachments)) {
+			markInboxRequestFailedAccount(ctx, route.accountID)
 			lastNonQuotaFailure = inboxReviewProviderWaiting
 			if step != nil {
 				step("review_provider_wait", "Review provider did not return a decision. Trying another allowed account or waiting to review the saved result; no task execution is repeated.")
@@ -472,6 +517,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				// The bounded budget stops the pool from being walked on every
 				// malformed reply.
 				if replyFailureCanFailover(ctx, failure) && replyRetries < maxReplyRetries {
+					markInboxRequestFailedAccount(ctx, route.accountID)
 					remainingRoutes := filterOutAccountRoutes(routes, route.accountID)
 					if len(remainingRoutes) > 0 {
 						replyRetries++
@@ -489,6 +535,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 				// --permission-mode plan, so an empty fast exit is replay-safe.
 				cmdSafe := safe || (routeLaunchHarness(route.provider) == "commandcode" && isRetryableProviderFailure(failure))
 				if cmdSafe && isRetryableProviderFailure(failure) && replyRetries < maxReplyRetries {
+					markInboxRequestFailedAccount(ctx, route.accountID)
 					remainingRoutes := filterOutAccountRoutes(routes, route.accountID)
 					if len(remainingRoutes) > 0 {
 						replyRetries++
@@ -521,6 +568,7 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			// When failover to a backup account fails with a non-quota error,
 			// drop remaining routes for this same account so we don't repeat
 			// the same technical issue on different models of the same profile.
+			markInboxRequestFailedAccount(ctx, route.accountID)
 			routes = filterOutAccountRoutes(routes, route.accountID)
 			if len(routes) > 0 {
 				if step != nil {

@@ -671,6 +671,9 @@ func recoverCoordinatorReplyContent(raw string, analysisRecovery bool) (string, 
 							return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
 						}
 					}
+					if marker != "cuan-delegate" && claimsTaskDelegatedWithoutAction(textReply) {
+						return "", "The agent's response could not be validated. Your message and approved work are saved; no new task was started."
+					}
 					return out, ""
 				}
 			}

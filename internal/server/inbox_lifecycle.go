@@ -403,6 +403,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 		}
 	}
 	step("accepted", "Message received.")
+	ctx = withInboxRequestFailedAccounts(ctx)
 	recoveryPolicy := "safe-reply-v1"
 	// Opt in only new authenticated operator turns, never visitor or retry turns.
 	if isCodexReplyCheck(q) {
