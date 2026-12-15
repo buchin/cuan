@@ -48,11 +48,15 @@ cuan maintenance status
 cuan maintenance run
 ```
 
-The CLI observes the exact current conversation cutoff before resolving and never
-retries an uncertain write automatically. Bound task agents cannot use these Owner
-operations. The UI and CLI use the same authenticated resolution endpoint:
+The Owner CLI observes the exact current conversation cutoff before resolving
+and never retries an uncertain write automatically. The UI and Owner CLI use
+the same authenticated resolution endpoint:
 `PATCH /api/v1/chat/conversations/{id}/resolution` with `resolved` and, when
 resolving, the server-projected `resolution_observed_at` as `observed_at`.
+The cuan-inspect tool `resolve_inbox_conversation` and `cuan chat resolve`
+also serve active bound tasks with Owner approval for the exact room UUID in
+a saved Inbox plan. Both use the same resolution checks. See
+[conversation resolution in the agent skill](../skills/cuan-agent/SKILL.md#conversation-resolution).
 
 Development verification: run the targeted conversation-resolution tests in
 `internal/db`, `internal/server`, `internal/diagnostics`, plus resolved workspace

@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/buchin/cuan/internal/taskcli"
 )
 
 func TestChatResolutionUsesObservedCutoffAndValidatesReceipt(t *testing.T) {
@@ -71,6 +74,66 @@ func TestChatResolutionUsesObservedCutoffAndValidatesReceipt(t *testing.T) {
 				t.Fatal("write missing or repeated", writes)
 			}
 		})
+	}
+}
+
+func TestBoundTaskChatResolutionUsesSameCapabilityForCLIAndMCP(t *testing.T) {
+	const room = "11111111-1111-4111-8111-111111111111"
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+	var requests []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.Path)
+		if r.Header.Get("Authorization") != "Bearer scoped-fixture" ||
+			r.URL.Path != "/api/v1/task-agent/task-fixture/chat/conversations/"+room+"/resolution" ||
+			r.Method != http.MethodPatch {
+			t.Errorf("unexpected auth route: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(403)
+			return
+		}
+		var payload map[string]any
+		if json.NewDecoder(r.Body).Decode(&payload) != nil || len(payload) != 1 || payload["resolved"] != true {
+			t.Error("client supplied fields beyond resolve", payload)
+		}
+		if len(requests) == 3 {
+			w.WriteHeader(403)
+			fmt.Fprint(w, `{"error":"This task attempt has no Owner approval to resolve this conversation"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"id":"%s","resolved":true,"resolved_at":"2026-11-10T08:00:00Z"}`, room)
+	}))
+	defer api.Close()
+	raw, err := json.Marshal(taskcli.Capability{API: api.URL + "/api/v1/task-agent/task-fixture", TaskID: "task-fixture", Token: "scoped-fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", string(raw))
+	old := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: api.URL, AuthToken: "ambient-owner-fixture", HTTPClient: api.Client()}
+	t.Cleanup(func() { globalCuanClient = old })
+
+	var out, errOut bytes.Buffer
+	if code := RunChatCLI([]string{"resolve", room}, &out, &errOut); code != 0 || !strings.Contains(out.String(), room) {
+		t.Fatalf("missing CLI receipt: exit %d, %s %s", code, out.String(), errOut.String())
+	}
+	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"resolve_inbox_conversation","arguments":{"room_id":"` + room + `"}}}` + "\n"
+	out.Reset()
+	if code := RunBoundTaskMCP(strings.NewReader(request), &out, &errOut); code != 0 ||
+		!strings.Contains(out.String(), `"isError":false`) || !strings.Contains(out.String(), room) {
+		t.Fatalf("missing MCP receipt: exit %d, %s %s", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	if code := RunBoundTaskMCP(strings.NewReader(request), &out, &errOut); code != 0 ||
+		!strings.Contains(out.String(), `"isError":true`) || !strings.Contains(out.String(), "no Owner approval") {
+		t.Fatalf("MCP did not return server denial: exit %d, %s %s", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	malformed := strings.Replace(request, room, "invalid-id", 1)
+	if code := RunBoundTaskMCP(strings.NewReader(malformed), &out, &errOut); code != 0 ||
+		!strings.Contains(out.String(), `"isError":true`) || !strings.Contains(out.String(), "valid conversation UUID") {
+		t.Fatalf("MCP accepted malformed ID: exit %d, %s %s", code, out.String(), errOut.String())
+	}
+	if len(requests) != 3 {
+		t.Fatalf("unexpected authorization traffic: %v", requests)
 	}
 }
 

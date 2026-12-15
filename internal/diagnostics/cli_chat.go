@@ -73,6 +73,8 @@ Subcommands:
   send      Send a message to an agent room and optionally wait for reply
   list      List recent conversations and topics in Inbox
   messages  Inspect message history for a conversation room
+  resolve   `+chatResolveHelp+`
+  reopen, resolve-all, resolve-completed require an Owner connection.
 
 Examples:
   cuan chat new --title "Audit CI/CD pipeline"

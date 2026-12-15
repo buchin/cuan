@@ -667,6 +667,10 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 			contractLine = "\n" + executionpolicy.FormatContract(allowPush, allowDeploy, readOnly)
 		}
 		instructions := "Cuan managed delegation v1.\n" + delegationScopeDigest(*d) + contractLine + "\n" + d.Description + "\n\nApproval message: " + d.AuthorizationID + "\nUser authorization: " + approvalText + attachmentContextWithBudget(q.OwnerID, s.inboxAttachmentIDs(ctx, q), 0) + "\nConversation: " + q.RoomID
+		if plan := decodeApprovedInboxPlan(authorization.Content); plan != nil && len(plan.Plan.ResolveRoomIDs) > 0 {
+			instructions += "\n\nApproved Inbox resolution room IDs: " + strings.Join(plan.Plan.ResolveRoomIDs, ", ")
+			instructions += "\nUse cuan chat resolve ROOM_ID or resolve_inbox_conversation for these rooms."
+		}
 		if historyContext != "" {
 			instructions += "\n\n" + historyContext
 		}

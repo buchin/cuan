@@ -58,7 +58,7 @@ func TestInboxChatMCP_ExposesAllNativeToolsAndValidSchemas(t *testing.T) {
 			t.Fatalf("tool %s schema type = %q, want object", tool.Name, typ)
 		}
 	}
-	for _, expected := range []string{"list_inbox_conversations", "get_inbox_messages", "list_tasks", "get_task", "list_projects", "get_contact"} {
+	for _, expected := range []string{"list_inbox_conversations", "get_inbox_messages", "resolve_inbox_conversation", "list_tasks", "get_task", "list_projects", "get_contact"} {
 		if !seen[expected] {
 			t.Fatalf("missing expected tool %s", expected)
 		}
@@ -66,6 +66,7 @@ func TestInboxChatMCP_ExposesAllNativeToolsAndValidSchemas(t *testing.T) {
 }
 
 func TestInboxChatMCP_AuthenticatedCallsAndRoomTaskInspection(t *testing.T) {
+	const resolveRoom = "11111111-1111-4111-8111-111111111111"
 	t.Setenv("CUAN_AUTH_TOKEN", "ambient-leaked-token")
 	t.Setenv("DATABASE_URL", "postgres://invalid:invalid@127.0.0.1:1/invalid")
 
@@ -77,7 +78,15 @@ func TestInboxChatMCP_AuthenticatedCallsAndRoomTaskInspection(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v1/chat/contacts":
-			_, _ = w.Write([]byte(`{"contacts":[{"conversation_id":"room-xyz","name":"Regresi Snapshot Verifier","project_id":"proj_1","task_count":2,"active_tasks":1}]}`))
+			_, _ = w.Write([]byte(`{"contacts":[{"conversation_id":"room-xyz","name":"Regresi Snapshot Verifier","project_id":"proj_1","task_count":2,"active_tasks":1},{"conversation_id":"` + resolveRoom + `","resolution_observed_at":"2026-11-10T08:00:00Z"}]}`))
+		case "/api/v1/chat/conversations/" + resolveRoom + "/resolution":
+			var payload map[string]any
+			if r.Method != http.MethodPatch || json.NewDecoder(r.Body).Decode(&payload) != nil ||
+				payload["resolved"] != true || payload["observed_at"] != "2026-11-10T08:00:00Z" {
+				http.Error(w, "missing resolution observation", http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"` + resolveRoom + `","resolved":true,"resolved_at":"2026-11-10T08:00:00Z"}`))
 		case "/api/v1/chat/conversations/room-xyz/messages":
 			_, _ = w.Write([]byte(`{"messages":[{"id":"msg-1","room_id":"room-xyz","author_type":"user","author_name":"User","content":"cek status"}]}`))
 		case "/api/v1/tasks":
@@ -113,6 +122,7 @@ func TestInboxChatMCP_AuthenticatedCallsAndRoomTaskInspection(t *testing.T) {
 		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_inbox_messages","arguments":{"room_id":"room-xyz","limit":10}}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_tasks","arguments":{"limit":10}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_contact","arguments":{"contact_id":"current"}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"resolve_inbox_conversation","arguments":{"room_id":"` + resolveRoom + `"}}}`,
 	}, "\n") + "\n"
 
 	var out, errOut bytes.Buffer
@@ -122,14 +132,15 @@ func TestInboxChatMCP_AuthenticatedCallsAndRoomTaskInspection(t *testing.T) {
 	}
 
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("expected 4 responses, got %d: %s", len(lines), out.String())
+	if len(lines) != 5 {
+		t.Fatalf("expected 5 responses, got %d: %s", len(lines), out.String())
 	}
 	expectedSubstrings := []string{
 		"Regresi Snapshot Verifier",
 		"cek status",
 		"Fix MCP",
 		"budi@example.invalid",
+		resolveRoom,
 	}
 	for i, want := range expectedSubstrings {
 		if strings.Contains(lines[i], `"isError":true`) || !strings.Contains(lines[i], want) {

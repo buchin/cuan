@@ -3,92 +3,129 @@ package diagnostics
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/buchin/cuan/internal/db"
 )
 
+const chatResolveHelp = "Resolve one Inbox room. Bound tasks need Owner approval for the exact room UUID."
+
+type conversationResolutionReceipt struct {
+	ID         string     `json:"id"`
+	Resolved   *bool      `json:"resolved"`
+	ResolvedAt *time.Time `json:"resolved_at"`
+}
+
 func runChatResolution(ctx context.Context, command string, args []string, out, errOut io.Writer) int {
+	if command == "resolve" && len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+		fmt.Fprintln(out, "Usage: cuan chat resolve <room-id>")
+		fmt.Fprintln(out, chatResolveHelp)
+		return 0
+	}
 	if len(args) != 1 || !db.IsValidUUID(args[0]) {
 		fmt.Fprintf(errOut, "Usage: cuan chat %s <room-id>\n", command)
 		return 2
 	}
-	if err := taskSessionOwnerWriteError(); err != nil {
+	receipt, err := setInboxConversationResolution(ctx, args[0], command == "resolve")
+	if err != nil {
 		fmt.Fprintln(errOut, err)
 		return 1
 	}
-	client := GetCuanClient()
-	if client == nil || !client.IsConfigured() {
-		fmt.Fprintln(errOut, "Configure the Cuan connection first.")
+	if err := json.NewEncoder(out).Encode(receipt); err != nil {
+		fmt.Fprintln(errOut, "Could not write the resolution receipt. Inspect the same conversation before retrying.")
 		return 1
 	}
-	payload := map[string]any{"resolved": command == "resolve"}
-	if command == "resolve" {
-		response, err := client.doRequest(ctx, http.MethodGet, "/api/v1/chat/contacts?view=list", nil)
+	return 0
+}
+
+// CLI and MCP share the same transport selection and receipt validation.
+func setInboxConversationResolution(ctx context.Context, roomID string, resolved bool) (conversationResolutionReceipt, error) {
+	var receipt conversationResolutionReceipt
+	roomID = strings.ToLower(strings.TrimSpace(roomID))
+	if !db.IsValidUUID(roomID) {
+		return receipt, errors.New("a valid conversation UUID is required")
+	}
+	path := "/conversations/" + url.PathEscape(roomID) + "/resolution"
+	payload := map[string]any{"resolved": resolved}
+	unconfirmed := errors.New("status change was not confirmed; inspect the same conversation before retrying")
+	var status int
+	var body []byte
+	if boundTaskSession() {
+		if !resolved {
+			return receipt, taskSessionOwnerWriteError()
+		}
+		capData, err := loadTaskSessionCapability()
 		if err != nil {
-			fmt.Fprintln(errOut, "Could not observe conversation status. Nothing was resolved.")
-			return 1
+			return receipt, err
 		}
-		var data struct {
-			Contacts []struct {
-				ID         string    `json:"conversation_id"`
-				ObservedAt time.Time `json:"resolution_observed_at"`
-			} `json:"contacts"`
+		status, body, err = doTaskSessionChatRequest(ctx, capData, http.MethodPatch, path, payload)
+		if err != nil {
+			return receipt, unconfirmed
 		}
-		err = json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(&data)
-		response.Body.Close()
-		if err != nil || response.StatusCode != 200 {
-			fmt.Fprintln(errOut, "Could not observe conversation status. Nothing was resolved.")
-			return 1
+	} else {
+		client := GetCuanClient()
+		if client == nil || !client.IsConfigured() {
+			return receipt, errors.New("configure the Cuan connection first")
 		}
-		var observed time.Time
-		for _, contact := range data.Contacts {
-			if contact.ID == args[0] {
-				observed = contact.ObservedAt
-				break
+		if resolved {
+			observed, err := client.observeResolutionCutoff(ctx, roomID)
+			if err != nil {
+				return receipt, err
 			}
+			payload["observed_at"] = observed
 		}
-		if observed.IsZero() {
-			fmt.Fprintln(errOut, "Conversation observation unavailable. Nothing was resolved.")
-			return 1
+		response, err := client.doRequest(ctx, http.MethodPatch, "/api/v1/chat"+path, payload)
+		if err != nil {
+			return receipt, unconfirmed
 		}
-		payload["observed_at"] = observed
+		defer response.Body.Close()
+		status = response.StatusCode
+		body, err = io.ReadAll(io.LimitReader(response.Body, 65536))
+		if err != nil {
+			return receipt, unconfirmed
+		}
 	}
-	response, err := client.doRequest(ctx, http.MethodPatch, "/api/v1/chat/conversations/"+url.PathEscape(args[0])+"/resolution", payload)
-	if err != nil {
-		fmt.Fprintln(errOut, "Status change was not confirmed. Inspect the same conversation before retrying.")
-		return 1
-	}
-	defer response.Body.Close()
-	bodyBytes, readErr := io.ReadAll(io.LimitReader(response.Body, 65536))
-	if readErr != nil {
-		fmt.Fprintln(errOut, "Status change was not confirmed. Inspect the same conversation before retrying.")
-		return 1
-	}
-	if response.StatusCode != 200 {
-		var errResp struct {
+	if status != http.StatusOK {
+		var failure struct {
 			Error string `json:"error"`
 		}
-		if json.Unmarshal(bodyBytes, &errResp) == nil && errResp.Error != "" {
-			fmt.Fprintln(errOut, errResp.Error)
-			return 1
+		if json.Unmarshal(body, &failure) == nil && failure.Error != "" {
+			return receipt, errors.New(failure.Error)
 		}
-		fmt.Fprintln(errOut, "Status change was not confirmed. Inspect the same conversation before retrying.")
-		return 1
+		return receipt, unconfirmed
 	}
-	var receipt struct {
-		ID         string     `json:"id"`
-		Resolved   *bool      `json:"resolved"`
-		ResolvedAt *time.Time `json:"resolved_at"`
+	if json.Unmarshal(body, &receipt) != nil || receipt.ID != roomID || receipt.Resolved == nil ||
+		*receipt.Resolved != resolved || (resolved && (receipt.ResolvedAt == nil || receipt.ResolvedAt.IsZero())) {
+		return conversationResolutionReceipt{}, unconfirmed
 	}
-	if json.Unmarshal(bodyBytes, &receipt) != nil || receipt.ID != args[0] || receipt.Resolved == nil || *receipt.Resolved != (command == "resolve") || (command == "resolve" && receipt.ResolvedAt == nil) {
-		fmt.Fprintln(errOut, "Status change was not confirmed. Inspect the same conversation before retrying.")
-		return 1
+	return receipt, nil
+}
+
+func (c *CuanClient) observeResolutionCutoff(ctx context.Context, roomID string) (time.Time, error) {
+	response, err := c.doRequest(ctx, http.MethodGet, "/api/v1/chat/contacts?view=list", nil)
+	if err != nil {
+		return time.Time{}, errors.New("could not observe conversation status; nothing was resolved")
 	}
-	_ = json.NewEncoder(out).Encode(receipt)
-	return 0
+	defer response.Body.Close()
+	var data struct {
+		Contacts []struct {
+			ID         string    `json:"conversation_id"`
+			ObservedAt time.Time `json:"resolution_observed_at"`
+		} `json:"contacts"`
+	}
+	if response.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(response.Body, 8<<20)).Decode(&data) != nil {
+		return time.Time{}, errors.New("could not observe conversation status; nothing was resolved")
+	}
+	for _, contact := range data.Contacts {
+		if contact.ID == roomID && !contact.ObservedAt.IsZero() {
+			return contact.ObservedAt, nil
+		}
+	}
+	return time.Time{}, errors.New("conversation observation unavailable; nothing was resolved")
 }

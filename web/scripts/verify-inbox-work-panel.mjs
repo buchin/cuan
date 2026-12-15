@@ -33,6 +33,7 @@ function equivalentCssColor(left,right){
 }
 const devnullPreviewPng=await fs.readFile(path.resolve('screenshots/s70-desktop-inbox-mail.png'))
 const now='2026-11-06T05:00:00Z',room='work-fixture'
+const resolveApprovalRoomIDs=['097fe49e-0321-49eb-837e-8a6251b65ab0','77cc9052-c513-4895-8230-25bde00607ae']
 const contact={id:room,conversation_id:room,name:'Website pelanggan',type:'customer',email:'customer@example.test',unread_count:0,status:'online',last_message:'The work is queued waiting for the active project task to complete. [View work](/tasks/work)',updated_at:now,task_count:5,active_tasks:1}
 const extraContacts=[
   {id:'c-fahmi',conversation_id:'c-fahmi',name:'fahmi putra',type:'customer',email:'fahmi@example.test',unread_count:0,status:'online',is_online:true,last_message:'Biar kami aktifkan',updated_at:now,task_count:0,active_tasks:0},
@@ -399,6 +400,7 @@ try{
  // 390/1440, but the media desktop evidence must actually be produced.
  const projectTerminalOnly=process.env.CUAN_PROJECT_TERMINAL_ONLY==='1'
  const schedulesOnly=process.env.CUAN_SCHEDULES_ONLY==='1'
+ const resolutionApprovalOnly=process.env.CUAN_INBOX_RESOLUTION_APPROVAL_ONLY==='1'
  const rawSelectedAreas=process.env.CUAN_UI_SELECTED_AREAS
    ? process.env.CUAN_UI_SELECTED_AREAS.split(',').map(s=>s.trim()).filter(Boolean)
    : null
@@ -407,7 +409,7 @@ try{
    : null
  const wantsArea=(...areas)=>!selectedAreaSet||areas.some(area=>selectedAreaSet.has(area))
  const wants1920Capture=[...(wantedCaptures||[])].some(name=>name.startsWith('media-')&&name.includes('-1920'))
- for(const width of ((projectTerminalOnly||schedulesOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
+ for(const width of ((projectTerminalOnly||schedulesOnly||resolutionApprovalOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
   browser=process.env.CUAN_REMOTE_BROWSER_URL
     ? await chromium.connectOverCDP(process.env.CUAN_REMOTE_BROWSER_URL)
     : await chromium.launch({headless:true,executablePath:process.env.CUAN_CHROMIUM_EXECUTABLE,args:process.env.CUAN_BROWSER_NO_SANDBOX==='1'?['--no-sandbox']:[]})
@@ -566,6 +568,20 @@ try{
      updated_at:now,
      summary:'Perbaikan lolos uji, menunggu penayangan ke produksi.'
     }],requests:[]}
+   }
+   if(reqId==='c-agent'){
+    const resolutionProposal=message('resolve-room-proposal','Dua percakapan pengunjung telah diperiksa dan siap diarsipkan.',{
+     room_id:reqId,author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:true,
+     approval_plan:{
+      title:'Arsipkan dua percakapan pengunjung',
+      description:'Arsipkan dua percakapan pengunjung yang dipilih. Riwayat pesan tetap tersimpan.',
+      execution_category:'ops',
+      resolve_room_ids:resolveApprovalRoomIDs,
+      action_note:'Resolve these Inbox rooms: '+resolveApprovalRoomIDs.join(', '),
+     },
+     approval_request_id:'plan-approve-resolve-rooms',approval_accepted:false,
+    })
+    return {messages:[...fixtureMessages,resolutionProposal],tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,requests:activeRequests}
    }
    return {messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,requests:activeRequests}
   }
@@ -945,6 +961,26 @@ try{
     browser=null
     continue
    }
+  }
+  const verifyResolutionApproval=async()=>{
+    await page.goto(new URL('/inbox/c-agent',origin).href,{waitUntil:'domcontentloaded'})
+    const approval=page.locator('[data-message-id="resolve-room-proposal"] [data-testid="approval-card"][data-status="pending"]')
+    const scope=approval.getByTestId('approval-card-action-note')
+    await scope.waitFor({state:'visible'})
+    assert.equal(await scope.textContent(),'Resolve these Inbox rooms: '+resolveApprovalRoomIDs.join(', '))
+    assert.ok(await scope.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Authorized room IDs must fit inside the approval card')
+    await approval.getByRole('button',{name:/Approve and run|Setuju & Jalankan/i}).waitFor({state:'visible'})
+    await approval.scrollIntoViewIfNeeded()
+    await page.screenshot({path:path.join(output,`inbox-resolution-approval-${width}.png`)})
+  }
+  if(resolutionApprovalOnly){
+   await verifyResolutionApproval()
+   assert.deepEqual(errors,[],'Inbox resolution approval must render without browser errors')
+   checks.push({width,inbox_resolution_approval:true})
+   await context.close()
+   await browser.close()
+   browser=null
+   continue
   }
   let terminalBox=null,box=null,menuMetrics=null
   if(wantsArea('inbox')){
@@ -2824,7 +2860,7 @@ try{
 
   // Verify circular TypingDots & bubble-contained InboxActivity (light & dark mode)
   if(wantsArea('inbox')){
-  await page.goto(new URL('/inbox/c-agent', origin).href, { waitUntil: 'domcontentloaded' })
+  await verifyResolutionApproval()
   const activityBubble = page.locator('[data-response-state="running"].wa-message-bubble.wa-incoming[data-bubble-tail="incoming"]')
   await activityBubble.waitFor({ state: 'visible', timeout:setupTimeoutMs })
   await activityBubble.scrollIntoViewIfNeeded()

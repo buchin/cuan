@@ -117,6 +117,7 @@ func TestInboxRuntimeStream_AllowsAllNativeMCPTools(t *testing.T) {
 	tools := []string{
 		"cuan-inspect/list_inbox_conversations",
 		"cuan-inspect/get_inbox_messages",
+		"cuan-inspect/resolve_inbox_conversation",
 		"cuan-inspect/delete_inbox_message",
 		"cuan-inspect/list_tasks",
 		"cuan-inspect/get_task",

@@ -981,14 +981,25 @@ installation/version check alone is not proof that production chat exposes it.
 
 ## Conversation resolution
 
-Owner operations `cuan chat resolve ROOM_ID`, `cuan chat reopen ROOM_ID`, and
-`cuan chat resolve-all` use shared conversation resolution, independently
-from read receipts. Resolve-all includes taskless conversations and rooms with
-only Done/canceled work, excluding online visitors without messages. The optional
-resolve-completed command remains narrower: at least one Done task is required.
-Each write is checked
-against fresh native work/reply state and the observed message cutoff; partial
-failures are returned without retries. Bound task workers cannot resolve rooms.
+`cuan chat resolve ROOM_ID` and cuan-inspect
+`resolve_inbox_conversation {room_id}` archive one authorized Inbox conversation
+and preserve its messages. Use the full conversation UUID. Owners and
+authenticated Inbox coordinators use the existing Inbox connection for rooms
+the operator authorized.
+
+To delegate resolution, include the exact room UUIDs in `resolve_room_ids` of
+the saved `cuan-approval` plan and describe those conversations in the proposal.
+The Owner approves the plan in Inbox. An active task started from that approval
+can resolve only those UUIDs. The server checks the saved approval and its
+message cutoff, so new messages require fresh review. Room or project linkage
+and a UUID mentioned in task instructions confer no permission.
+
+Reopen and bulk resolve still require the normal Owner connection.
+`cuan chat resolve-all` includes taskless conversations and rooms with only
+Done/canceled work, excluding online visitors without messages.
+`cuan chat resolve-completed` requires at least one Done task.
+Active replies and unfinished work block resolution. Inspect the same room
+before retrying an unconfirmed write. Read receipts are independent.
 
 Resolving explicitly authorizes discarding repository working copies, including
 local edits and generated files, without a replacement archive. Project repos,

@@ -62,6 +62,11 @@ func doTaskSessionCapabilityRequest(ctx context.Context, capData taskcli.Capabil
 	req.Header.Set("Authorization", "Bearer "+capData.Token)
 
 	client := &http.Client{Timeout: 65 * time.Second}
+	if method == http.MethodPatch {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err

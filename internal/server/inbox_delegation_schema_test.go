@@ -143,7 +143,7 @@ func TestCoordinatorApprovalSchemaMatchesNativePayload(t *testing.T) {
 			if payload.AdditionalProperties {
 				t.Fatal("approval schema must disallow unknown fields")
 			}
-			for _, key := range []string{"title", "description", "project_id", "project_name", "execution_category", "required_stages", "allow_push", "allow_deploy", "read_only_repository"} {
+			for _, key := range []string{"title", "description", "project_id", "project_name", "execution_category", "required_stages", "allow_push", "allow_deploy", "read_only_repository", "resolve_room_ids"} {
 				if _, ok := payload.Properties[key]; !ok {
 					t.Fatalf("approval schema missing field %s", key)
 				}
