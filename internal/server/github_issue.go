@@ -1,12 +1,16 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/task"
 )
 
 // githubAPIBase is the GitHub REST base for the saved-connection GitHub REST calls. Tests point it
@@ -77,4 +81,95 @@ func (s *Server) createSavedGitHubIssue(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	respondJSON(w, 201, map[string]any{"issue": issue, "issue_scope": git.IssueScopeStatus(scopes)})
+}
+
+// handleGitHubPullRequestClose closes an open GitHub pull request using the
+// Owner's saved GitHub connection without accepting raw tokens.
+func (s *Server) handleGitHubPullRequestClose(w http.ResponseWriter, r *http.Request) {
+	owner := s.accountOwner(w, r)
+	if owner == "" {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	var request struct {
+		Owner  string `json:"owner"`
+		Repo   string `json:"repo"`
+		Number int    `json:"number"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&request) != nil || request.Number < 1 {
+		respondJSONError(w, http.StatusBadRequest, "Enter a repository owner, repo name, and pull request number.")
+		return
+	}
+	_, token, client, status, err := s.loadSavedGitHubConnection(owner)
+	if err != nil {
+		respondJSONError(w, status, err.Error())
+		return
+	}
+	closed, err := client.ClosePullRequest(r.Context(), request.Owner, request.Repo, request.Number, token)
+	if err != nil {
+		if errors.Is(err, git.ErrRepoNotFound) {
+			respondJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		respondJSONError(w, mapGitHubRepoHTTPStatus(err), err.Error())
+		return
+	}
+	respondJSON(w, http.StatusOK, map[string]any{"pull_request": closed})
+}
+
+// closeOpenTaskPullRequestOnCancel closes any stale open GitHub PR belonging
+// to a cancelled task's head branch using the saved GitHub connection so
+// cancelled tasks never accumulate dangling open PRs.
+func (s *Server) closeOpenTaskPullRequestOnCancel(ctx context.Context, actor string, detail *task.TaskDetailResponse) {
+	if detail == nil || detail.ID == "" || detail.ProjectID == "" || s.projectSvc == nil {
+		return
+	}
+	p, err := s.projectSvc.Get(ctx, detail.ProjectID)
+	if err != nil || p == nil || strings.TrimSpace(p.RepoURL) == "" {
+		return
+	}
+	repoOwner, repoName, err := git.ParseGitHubURL(p.RepoURL)
+	if err != nil {
+		return
+	}
+	headBranch := strings.TrimSpace(detail.BranchName)
+	if headBranch == "" {
+		headBranch = "task/" + detail.ID
+	}
+	ownerID, err := s.resolveTaskAgentOwner(ctx, detail)
+	if (err != nil || ownerID == "") && actor != "" {
+		ownerID = actor
+	}
+	if ownerID == "" {
+		return
+	}
+	_, token, client, _, err := s.loadSavedGitHubConnection(ownerID)
+	if err != nil || token == "" {
+		return
+	}
+	closed, found, closeErr := client.ClosePullRequestForBranch(ctx, repoOwner, repoName, headBranch, token)
+	if closeErr == nil && found && closed != nil && s.taskSvc != nil && s.taskSvc.Store() != nil {
+		_ = s.taskSvc.Store().CreateActivity(ctx, &task.TaskActivity{
+			ID:           fmt.Sprintf("github-pr-closed:%s:%d", detail.ID, closed.Number),
+			TaskID:       detail.ID,
+			ActivityType: "github_pr_closed",
+			Author:       "system",
+			Message:      "Closed open PR " + closed.HTMLURL + " after task cancellation.",
+			CreatedAt:    time.Now().UTC(),
+		})
+	}
+}
+
+func (s *Server) closeOpenTaskPullRequestAsync(ctx context.Context, actor string, detail *task.TaskDetailResponse) {
+	if detail == nil {
+		return
+	}
+	bgCtx := context.WithoutCancel(ctx)
+	go func() {
+		callCtx, cancel := context.WithTimeout(bgCtx, 10*time.Second)
+		defer cancel()
+		s.closeOpenTaskPullRequestOnCancel(callCtx, actor, detail)
+	}()
 }

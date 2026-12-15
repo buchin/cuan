@@ -155,3 +155,32 @@ func TestGitHubConnectionReportsIssueScope(t *testing.T) {
 		t.Fatalf("connection status missing issue scope or leaked token: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestGitHubPullRequestCloseEndpoint(t *testing.T) {
+	var gotMethod, gotPath, gotAuth string
+	var gotBody map[string]string
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod, gotPath, gotAuth = r.Method, r.URL.Path, r.Header.Get("Authorization")
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"number":84,"html_url":"https://github.com/buchin/cuan/pull/84","title":"Stale task","state":"closed","head":{"ref":"task/msg_c2f1b95a"},"base":{"ref":"dev"}}`))
+	})
+	s, token := setupGitHubIssueServer(t, api)
+	saveOwnerConnection(t, s, "saved-token", []string{"repo"})
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/integrations/github/pulls/close",
+		strings.NewReader(`{"owner":"buchin","repo":"cuan","number":84}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 closing PR, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if gotMethod != http.MethodPatch || gotPath != "/repos/buchin/cuan/pulls/84" || gotAuth != "Bearer saved-token" || gotBody["state"] != "closed" {
+		t.Fatalf("unexpected upstream call: %s %s auth=%s body=%+v", gotMethod, gotPath, gotAuth, gotBody)
+	}
+	if !strings.Contains(rec.Body.String(), `"state":"closed"`) || strings.Contains(rec.Body.String(), "saved-token") {
+		t.Fatalf("unexpected response or token leak: %s", rec.Body.String())
+	}
+}

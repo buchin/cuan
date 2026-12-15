@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -306,6 +307,75 @@ func (c *Client) updatePullRequest(ctx context.Context, owner, repo string, prNu
 	}
 
 	return nil, fmt.Errorf("github api update PR failed with status %d", resp.StatusCode)
+}
+
+// ClosePullRequest closes an open GitHub Pull Request without exposing credentials.
+func (c *Client) ClosePullRequest(ctx context.Context, owner, repo string, prNumber int, token string) (*PullRequestResult, error) {
+	owner = strings.TrimSpace(owner)
+	repo = strings.TrimSpace(repo)
+	if !IsValidGitHubRepoName(owner) || !IsValidGitHubRepoName(repo) || prNumber < 1 {
+		return nil, ErrRepoInvalid
+	}
+	resp, err := c.doGitHubAPI(ctx, http.MethodPatch, fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, prNumber), token, map[string]string{"state": "closed"})
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var prResp struct {
+			Number  int    `json:"number"`
+			HTMLURL string `json:"html_url"`
+			Title   string `json:"title"`
+			State   string `json:"state"`
+			Head    struct {
+				Ref string `json:"ref"`
+			} `json:"head"`
+			Base struct {
+				Ref string `json:"ref"`
+			} `json:"base"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&prResp) != nil || prResp.Number == 0 {
+			return nil, fmt.Errorf("GitHub closed the pull request but its response was unreadable.")
+		}
+		return &PullRequestResult{
+			Number:  prResp.Number,
+			HTMLURL: prResp.HTMLURL,
+			Title:   prResp.Title,
+			Head:    prResp.Head.Ref,
+			Base:    prResp.Base.Ref,
+			State:   prResp.State,
+		}, nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, ErrAccessDenied
+	case http.StatusNotFound:
+		return nil, ErrRepoNotFound
+	default:
+		return nil, fmt.Errorf("GitHub could not close pull request #%d (HTTP %d). Try again.", prNumber, resp.StatusCode)
+	}
+}
+
+// ClosePullRequestForBranch finds any open pull request for headBranch on owner/repo and closes it.
+// Returns (nil, false, nil) when no open pull request exists for headBranch.
+func (c *Client) ClosePullRequestForBranch(ctx context.Context, owner, repo, headBranch, token string) (*PullRequestResult, bool, error) {
+	owner = strings.TrimSpace(owner)
+	repo = strings.TrimSpace(repo)
+	headBranch = strings.TrimSpace(headBranch)
+	if !IsValidGitHubRepoName(owner) || !IsValidGitHubRepoName(repo) || headBranch == "" {
+		return nil, false, ErrRepoInvalid
+	}
+	existing, err := c.findExistingPullRequest(ctx, owner, repo, headBranch, token)
+	if errors.Is(err, errNoOpenPullRequest) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if existing == nil || existing.Number < 1 {
+		return nil, false, nil
+	}
+	closed, closeErr := c.ClosePullRequest(ctx, owner, repo, existing.Number, token)
+	return closed, true, closeErr
 }
 
 // MergePullRequestRequest defines the inputs for merging a GitHub Pull Request.

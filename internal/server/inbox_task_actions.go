@@ -136,6 +136,7 @@ func (s *Server) applyInboxTaskCancel(ctx context.Context, q db.InboxRequest, co
 		if s.projectStudioRepo != nil && detail.Status == task.TaskStatusCancelled {
 			_ = s.projectStudioRepo.UpdateTaskStatus(ctx, action.TaskID, task.TaskStatusCancelled)
 		}
+		s.closeOpenTaskPullRequestAsync(ctx, author, detail)
 		if detail.SourceRoomID != "" {
 			s.publishInbox(detail.SourceRoomID)
 		}

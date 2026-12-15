@@ -85,6 +85,60 @@ func runRepoGitHubList(kind string, args []string, out, errOut io.Writer) int {
 	return 0
 }
 
+func runRepoGitHubClosePR(args []string, out, errOut io.Writer) int {
+	fs := flag.NewFlagSet("repo close-pr", flag.ContinueOnError)
+	fs.SetOutput(errOut)
+	pathFlag := fs.String("path", "", "Target repository directory (default: current working directory)")
+	repoFlag := fs.String("repo", "", "GitHub repository as owner/repo (default: origin remote of --path)")
+	numberFlag := fs.Int("number", 0, "Open pull request number to close")
+	jsonFlag := fs.Bool("json", false, "Output structured JSON response")
+
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if *numberFlag < 1 {
+		fmt.Fprintln(errOut, "cuan repo close-pr requires --number <pr-number>")
+		return 2
+	}
+	if err := taskSessionOwnerWriteError(); err != nil {
+		fmt.Fprintf(errOut, "Close PR denied: %v\n", err)
+		return 1
+	}
+	targetDir := strings.TrimSpace(*pathFlag)
+	if targetDir == "" {
+		targetDir, _ = os.Getwd()
+	}
+	ownerName, repoName, resolveErr := resolveGitHubRepoTarget(targetDir, strings.TrimSpace(*repoFlag))
+	if resolveErr != nil {
+		fmt.Fprintf(errOut, "Close PR failed: %v\n", resolveErr)
+		return 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	res, err := GetCuanClient().CloseGitHubPullRequest(ctx, ownerName, repoName, *numberFlag)
+	if err != nil {
+		if *jsonFlag {
+			enc, _ := json.MarshalIndent(map[string]any{"error": err.Error()}, "", "  ")
+			fmt.Fprintln(out, string(enc))
+		} else {
+			fmt.Fprintf(errOut, "Close PR failed: %v\n", err)
+		}
+		return 1
+	}
+	if *jsonFlag {
+		enc, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Fprintln(out, string(enc))
+		return 0
+	}
+	fmt.Fprintf(out, "Closed PR #%d in %s/%s\n", *numberFlag, ownerName, repoName)
+	return 0
+}
+
 // resolveGitHubRepoTarget determines owner/repo from an explicit --repo value
 // or the origin remote of the target directory. Host gh configuration and
 // environment credentials are never consulted.

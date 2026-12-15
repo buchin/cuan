@@ -144,3 +144,37 @@ func TestCreateGitHubRepositoryRejectedForBoundTaskSession(t *testing.T) {
 		t.Fatal("bound task session reached the owner API")
 	}
 }
+
+func TestCloseGitHubPullRequestMCPUsesSavedConnectionAndRejectsBoundSession(t *testing.T) {
+	var payload map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/integrations/github/pulls/close" || r.Header.Get("Authorization") != "Bearer owner_fixture" {
+			t.Errorf("wrong close PR request: %s %s", r.Method, r.URL.Path)
+		}
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &payload)
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"pull_request":{"number":84,"state":"closed","html_url":"https://github.com/buchin/cuan/pull/84"}}`))
+	}))
+	defer api.Close()
+	previous := globalCuanClient
+	globalCuanClient = &CuanClient{BaseURL: api.URL, AuthToken: "owner_fixture", HTTPClient: api.Client()}
+	t.Cleanup(func() { globalCuanClient = previous })
+
+	var out, errs bytes.Buffer
+	request := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"close_github_pull_request","arguments":{"owner":"buchin","repo":"cuan","number":84}}}` + "\n"
+	if code := RunMCP(strings.NewReader(request), &out, &errs); code != 0 {
+		t.Fatal(code, errs.String())
+	}
+	if payload["owner"] != "buchin" || payload["repo"] != "cuan" || payload["number"] != float64(84) {
+		t.Fatalf("unexpected close PR payload: %+v", payload)
+	}
+	if !strings.Contains(out.String(), "closed") || !strings.Contains(out.String(), "https://github.com/buchin/cuan/pull/84") || strings.Contains(out.String()+errs.String(), "owner_fixture") {
+		t.Fatalf("close PR result missing or owner token leaked: out=%s errs=%s", out.String(), errs.String())
+	}
+
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "/tmp/not-read-by-this-test")
+	if _, err := globalCuanClient.CloseGitHubPullRequest(t.Context(), "buchin", "cuan", 84); err == nil {
+		t.Fatal("bound task session closed PR as Owner")
+	}
+}

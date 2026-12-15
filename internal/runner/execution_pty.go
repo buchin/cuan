@@ -88,6 +88,19 @@ func cpuSilenceCeiling(idle time.Duration) time.Duration {
 	return 3 * idle
 }
 
+// idleWatchdogPollInterval aligns both PTY and CLI idle watchdogs with short
+// test budgets while capping production polling at five seconds.
+func idleWatchdogPollInterval(idle time.Duration) time.Duration {
+	if idle <= 0 {
+		return 5 * time.Second
+	}
+	poll := min(idle/4, 5*time.Second)
+	if poll < 25*time.Millisecond {
+		poll = 25 * time.Millisecond
+	}
+	return poll
+}
+
 // stallRouteCooldownDuration benches a route after a zero-output stall: the
 // attempt burned a full silence ceiling (21m at the default idle budget)
 // without the provider producing one line of work, so relaunching the same
@@ -860,7 +873,7 @@ func (r *Runner) executeHarnessInPTY(
 		go func() {
 			defer close(watchdogDone)
 			idle := task.ProgressIdleTimeout()
-			ticker := time.NewTicker(5 * time.Second)
+			ticker := time.NewTicker(idleWatchdogPollInterval(idle))
 			defer ticker.Stop()
 			var prevChildCPU uint64
 			var lastChildCheck time.Time
@@ -1593,11 +1606,7 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 		if idleTimeout <= 0 {
 			return
 		}
-		poll := min(idleTimeout/4, 5*time.Second)
-		if poll < 25*time.Millisecond {
-			poll = 25 * time.Millisecond
-		}
-		ticker := time.NewTicker(poll)
+		ticker := time.NewTicker(idleWatchdogPollInterval(idleTimeout))
 		defer ticker.Stop()
 		var prevChildCPU uint64
 		var lastChildCheck time.Time

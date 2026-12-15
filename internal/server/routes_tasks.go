@@ -654,6 +654,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 			_ = s.projectStudioRepo.UpdateTaskStatus(r.Context(), taskID, "cancelled")
 		}
 		if detail, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil {
+			s.closeOpenTaskPullRequestAsync(r.Context(), author, detail)
 			s.publishInbox(detail.SourceRoomID)
 		}
 		respondJSON(w, 200, map[string]string{"status": "cancelled"})
@@ -683,6 +684,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 			}
 			if detail, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil && detail != nil {
 				s.resetDedicatedProjectTerminalOnCancel(detail, nil)
+				s.closeOpenTaskPullRequestAsync(r.Context(), author, detail)
 				if detail.SourceRoomID != "" {
 					s.publishInbox(detail.SourceRoomID)
 				}
@@ -713,6 +715,7 @@ func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if detail, e := s.taskSvc.GetTaskDetail(r.Context(), taskID); e == nil && detail != nil {
 		s.resetDedicatedProjectTerminalOnCancel(detail, att)
+		s.closeOpenTaskPullRequestAsync(r.Context(), author, detail)
 		if detail.SourceRoomID != "" {
 			s.publishInbox(detail.SourceRoomID)
 		}

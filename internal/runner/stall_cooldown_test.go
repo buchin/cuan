@@ -106,7 +106,7 @@ func TestCLIHarnessStallReportsWorkOutputPresence(t *testing.T) {
 // brain in the same attempt — the stall mirror of the quota failover.
 func TestExecuteWithBrainsZeroOutputStallCoolsRouteAndFailsOver(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "2s")
+	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "500ms")
 	writeStallBrain(t, "owner")
 	writeStallBrain(t, "owner")
 
@@ -163,7 +163,7 @@ func TestExecuteWithBrainsZeroOutputStallCoolsRouteAndFailsOver(t *testing.T) {
 // hung route, and the attempt must still fail over within itself.
 func TestExecuteWithBrainsPTYHeaderStallStillBenchesRoute(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "2s")
+	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "500ms")
 	writeStallBrain(t, "owner")
 	writeStallBrain(t, "owner")
 
@@ -213,7 +213,7 @@ func TestExecuteWithBrainsPTYHeaderStallStillBenchesRoute(t *testing.T) {
 // route one second later.
 func TestExecuteWithBrainsAssignedStallCoolsRouteAndRefusesRelaunch(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "2s")
+	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "500ms")
 	p := writeStallBrain(t, "owner")
 
 	work := t.TempDir()
@@ -292,7 +292,7 @@ func patchStallBrainMeta(t *testing.T, p *agent.ProviderAccount, patch map[strin
 // allowed backup brain — the cooling route itself is never invoked.
 func TestExecuteWithBrainsAssignedCoolingFailsOverToAllowedBackup(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "2s")
+	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "500ms")
 	assigned := writeStallBrain(t, "owner")
 	patchStallBrainMeta(t, assigned, map[string]any{"allow_failover": true})
 	backup := writeStallBrain(t, "owner")
@@ -338,7 +338,7 @@ func TestExecuteWithBrainsAssignedCoolingFailsOverToAllowedBackup(t *testing.T) 
 // silence ceiling and relaunched into the identical route).
 func TestExecuteWithBrainsAssignedStallFailsOverToAllowedBackup(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "2s")
+	t.Setenv("CUAN_TASK_IDLE_TIMEOUT", "500ms")
 	assigned := writeStallBrain(t, "owner")
 	patchStallBrainMeta(t, assigned, map[string]any{"allow_failover": true})
 	backup := writeStallBrain(t, "owner")

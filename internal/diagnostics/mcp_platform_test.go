@@ -45,6 +45,7 @@ func TestPlatformMCPToolsList(t *testing.T) {
 		"get_github_connection",
 		"create_github_repository",
 		"create_github_issue",
+		"close_github_pull_request",
 		"inspect_git_status",
 		"inspect_git_log",
 		"inspect_git_diff",

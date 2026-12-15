@@ -224,6 +224,7 @@ func TestInspectionToolsRuntimeStream(t *testing.T) {
 		"get_github_connection",
 		"create_github_repository",
 		"create_github_issue",
+		"close_github_pull_request",
 		"list_tasks",
 		"get_task",
 		"create_task_draft",
