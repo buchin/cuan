@@ -177,36 +177,45 @@ func subscriptionQuotaGroup(p *ProviderAccount) (string, bool) {
 	return "", false
 }
 
-// deprioritizedSubscriptionAccounts returns the subscription accounts that
-// auto-selection should try last within this lease: nearly exhausted on
-// their binding window while another subscription account provably has room
-// (known remaining at or above the threshold). The comparison is across
-// subscription providers, not only within one: a pass already competes
-// accounts of different providers by seed order, and quota exhaustion is
-// provider-independent evidence an account cannot serve this spawn —
-// production 2026-12-14 leased a CommandCode brain at 0% remaining ahead of
-// a Codex brain at 54% because the first version compared only inside a
-// provider. Configured route priorities still win: partitioning happens
-// inside each pass, never across passes. It is an ordering hint only — the
-// lease loop still applies every health, cooldown, vision and capacity
-// check, and still falls through to a deprioritized account when nothing
-// else can serve. Unreadable quota, fewer than two subscription accounts,
-// or every subscription below the threshold all fail open to the previous
-// seed order, so single-brain setups and explicit pins (LeaseSpecificBrain
-// never calls this) are behaviour-identical to before.
-func deprioritizedSubscriptionAccounts(owner string, profiles []*ProviderAccount, excluded map[string]bool) map[string]bool {
+// lowSubscriptionQuotaAccounts returns the subscription accounts whose
+// binding window is provably nearly exhausted (known remaining below
+// subscriptionLowQuotaThresholdPercent). Known-low is absolute evidence on
+// its own and needs no second subscription account at or above the
+// threshold to take effect. The earlier peer-relative version required
+// exactly that peer, which failed open in production on 2026-12-15:
+// terminal rotation excluded the current brain, every remaining
+// subscription peer was unreadable (login-required Codex brains, an
+// empty-model Antigravity Auto route whose binding percent is unknown), and
+// the healthy brain that could have served was a BYOK free brain outside
+// the subscription groups entirely — so the CommandCode brain at ~0%
+// remaining won its priority-0 pass on every "next healthy brain" click,
+// ahead of the priority-1 free brain the rotation never reached. Callers
+// defer these accounts behind every non-low candidate (any provider, any
+// route pass) but still lease them when nothing else can serve, so
+// single-brain setups keep working. Unreadable quota is never low: unknown
+// fails open to the previous selection order, never a fabricated zero.
+// Explicit pins never reach this check (LeaseSpecificBrain does not call
+// it), so an owner-named brain leases exactly as before.
+func lowSubscriptionQuotaAccounts(owner string, profiles []*ProviderAccount, excluded map[string]bool) map[string]bool {
 	members := make([]*ProviderAccount, 0, len(profiles))
+	candidates := 0
 	for _, p := range profiles {
-		if p == nil || p.Legacy || p.Provider == "" || !p.CredentialsPresent || excluded[p.ID] {
+		if p == nil || p.Legacy || p.Provider == "" || excluded[p.ID] {
+			continue
+		}
+		candidates++
+		if !p.CredentialsPresent {
 			continue
 		}
 		if _, ok := subscriptionQuotaGroup(p); ok {
 			members = append(members, p)
 		}
 	}
-	deprioritized := map[string]bool{}
-	if len(members) < 2 {
-		return deprioritized
+	low := map[string]bool{}
+	// With no other candidate to defer behind, the low set would change
+	// nothing — skip the quota reads entirely and lease as before.
+	if len(members) == 0 || candidates < 2 {
+		return low
 	}
 	remaining := make(map[string]float64, len(members))
 	known := make(map[string]bool, len(members))
@@ -226,21 +235,11 @@ func deprioritizedSubscriptionAccounts(owner string, profiles []*ProviderAccount
 	}
 	wg.Wait()
 
-	hasRoom := false
-	for _, p := range members {
-		if known[p.ID] && remaining[p.ID] >= subscriptionLowQuotaThresholdPercent {
-			hasRoom = true
-			break
-		}
-	}
-	if !hasRoom {
-		return deprioritized
-	}
 	for _, p := range members {
 		if known[p.ID] && remaining[p.ID] < subscriptionLowQuotaThresholdPercent {
-			deprioritized[p.ID] = true
-			log.Printf("[brain-pool] deprioritizing subscription account %s (%s, %.0f%% remaining) behind a subscription account with quota in room", p.ID, p.Provider, remaining[p.ID])
+			low[p.ID] = true
+			log.Printf("[brain-pool] deferring subscription account %s (%s, %.0f%% remaining) behind non-low candidates; it leases only if nothing else can serve", p.ID, p.Provider, remaining[p.ID])
 		}
 	}
-	return deprioritized
+	return low
 }
