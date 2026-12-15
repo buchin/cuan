@@ -24,6 +24,7 @@ type RunnerRuntimeEvidence struct {
 
 type RunnerInfo struct {
 	RuntimeEvidence  RunnerRuntimeEvidence `json:"runtime_evidence,omitempty"`
+	ClaimsPaused     bool                  `json:"claims_paused,omitempty"`
 	ID               string                `json:"id"`
 	Name             string                `json:"name"`
 	Hostname         string                `json:"hostname"`

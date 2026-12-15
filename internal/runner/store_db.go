@@ -98,7 +98,7 @@ func (s *DBStore) GetRunner(ctx context.Context, id string) (*RunnerInfo, error)
 			id, name, hostname, status, last_heartbeat_at,
 			COALESCE(current_task_id, ''), COALESCE(current_attempt_id, ''),
 			cpu_percent, memory_used_bytes, memory_total_bytes, disk_used_bytes, disk_total_bytes,
-			created_at, updated_at, runtime_evidence
+			created_at, updated_at, runtime_evidence, claims_paused
 		FROM runners
 		WHERE id = $1
 	`
@@ -120,6 +120,7 @@ func (s *DBStore) GetRunner(ctx context.Context, id string) (*RunnerInfo, error)
 		&r.CreatedAt,
 		&r.UpdatedAt,
 		&runtimeJSON,
+		&r.ClaimsPaused,
 	)
 	if err == sql.ErrNoRows {
 		return nil, ErrRunnerNotFound
@@ -139,7 +140,7 @@ func (s *DBStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 			id, name, hostname, status, last_heartbeat_at,
 			COALESCE(current_task_id, ''), COALESCE(current_attempt_id, ''),
 			cpu_percent, memory_used_bytes, memory_total_bytes, disk_used_bytes, disk_total_bytes,
-			created_at, updated_at, runtime_evidence
+			created_at, updated_at, runtime_evidence, claims_paused
 		FROM runners
 		ORDER BY id ASC
 	`
@@ -170,6 +171,7 @@ func (s *DBStore) ListRunners(ctx context.Context) ([]*RunnerInfo, error) {
 			&r.CreatedAt,
 			&r.UpdatedAt,
 			&runtimeJSON,
+			&r.ClaimsPaused,
 		); err != nil {
 			return nil, fmt.Errorf("scan runner: %w", err)
 		}
@@ -191,8 +193,16 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 	}
 	defer func() { _ = tx.Rollback() }()
 	// Concurrent claims for one runner must observe the preceding lane claim.
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, "cuan-runner-claim:"+runnerID); err != nil {
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, runnerClaimLockKey(runnerID)); err != nil {
 		return nil, nil, fmt.Errorf("lock runner claim: %w", err)
+	}
+
+	var paused bool
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT claims_paused FROM runners WHERE id = $1), false)`, runnerID).Scan(&paused); err != nil {
+		return nil, nil, fmt.Errorf("read runner claim state: %w", err)
+	}
+	if paused {
+		return nil, nil, nil
 	}
 
 	// 1. Calculate active executions per lane for this runner. A running

@@ -161,6 +161,63 @@ func TestExecutionLifecyclePostgres(t *testing.T) {
 		t.Fatalf("legacy row lost: %+v %v", legacy, err)
 	}
 	queuedLaunchClaimPostgresContract(t, db)
+	t.Run("pause fences claims without changing other runners", func(t *testing.T) {
+		const project, primary, fallback = "lifecycle-pause-project", "lifecycle-primary", "lifecycle-fallback"
+		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id, name, repo_url) VALUES($1,'Pause fixture','')`, project); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{primary, fallback} {
+			if err := rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: id, Status: StatusIdle}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		item := &task.Task{ID: "lifecycle-pause-task", ProjectID: project, Title: "Pause fixture", Status: task.TaskStatusQueued, Priority: task.PriorityNormal, ExecutionCategory: task.ExecutionCategoryCode, CreatedAt: now, UpdatedAt: now}
+		if err := ts.CreateTask(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+		if err := ts.CreateAttempt(ctx, &task.TaskAttempt{ID: "lifecycle-pause-attempt", TaskID: item.ID, AgentName: "agy", Status: task.AttemptStatusQueued, AttemptNumber: 1, CreatedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rs.UpdateClaimPause(ctx, primary, func(paused, busy bool) (bool, error) {
+			if paused || busy {
+				t.Fatal("new runner is not idle")
+			}
+			return true, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rs.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: primary, Status: StatusIdle}); err != nil {
+			t.Fatal(err)
+		}
+		info, err := rs.GetRunner(ctx, primary)
+		if err != nil || !info.ClaimsPaused {
+			t.Fatalf("heartbeat erased pause: %+v %v", info, err)
+		}
+		claimCtx := context.WithValue(ctx, preferredTaskClaimKey{}, item.ID)
+		if attempt, _, err := rs.ClaimNextQueuedAttempt(claimCtx, primary, time.Minute); err != nil || attempt != nil {
+			t.Fatalf("paused runner got a claim: %+v %v", attempt, err)
+		}
+		attempt, _, err := rs.ClaimNextQueuedAttempt(claimCtx, fallback, time.Minute)
+		if err != nil || attempt == nil || attempt.TaskID != item.ID {
+			t.Fatalf("fallback did not claim: %+v %v", attempt, err)
+		}
+		if err := rs.UpdateClaimPause(ctx, fallback, func(paused, busy bool) (bool, error) {
+			if !busy {
+				t.Fatal("an active claim was not detected")
+			}
+			return paused, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		attempt.Status = task.AttemptStatusSucceeded
+		if err := ts.UpdateAttempt(ctx, attempt); err != nil {
+			t.Fatal(err)
+		}
+		item.Status = task.TaskStatusDone
+		if err := ts.UpdateTask(ctx, item); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("optional code runner", func(t *testing.T) {
 		const project = "optional-code-runner"
 		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id, name, repo_url) VALUES($1,'Offload fixture','')`, project); err != nil {

@@ -52,6 +52,7 @@ func RunIntegrationCLI(args []string, out, errOut io.Writer) int {
 	const help = `Usage:
 	cuan integration github show
   cuan integration instabox show
+  cuan integration instabox runner
   cuan integration resend show
   cuan integration resend set [--key-from-env NAME] [--webhook-secret-from-env NAME] [--from-email EMAIL] [--from-name NAME] [--notification-email EMAIL] [--enabled=true|false]
   cuan integration resend validate
@@ -81,10 +82,22 @@ Validate checks credentials without sending email.`
 		}
 		return 0
 	}
-	if len(args) == 2 && args[0] == "instabox" && args[1] == "show" {
+	if len(args) == 2 && args[0] == "instabox" && (args[1] == "show" || args[1] == "runner") {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		resp, err := GetCuanClient().doRequest(ctx, http.MethodGet, "/api/v1/settings/instabox", nil)
+		path := "/api/v1/settings/instabox"
+		var result any = &instaboxSettingsResult{}
+		if args[1] == "runner" {
+			path += "/runner"
+			result = &struct {
+				Configured bool   `json:"configured"`
+				Name       string `json:"name,omitempty"`
+				State      string `json:"state,omitempty"`
+				Runner     string `json:"runner,omitempty"`
+				Changing   bool   `json:"changing,omitempty"`
+			}{}
+		}
+		resp, err := GetCuanClient().doRequest(ctx, http.MethodGet, path, nil)
 		if err != nil {
 			fmt.Fprintln(errOut, "Instabox status request failed.")
 			return 1
@@ -94,12 +107,11 @@ Validate checks credentials without sending email.`
 			fmt.Fprintf(errOut, "Instabox status request failed (HTTP %d).\n", resp.StatusCode)
 			return 1
 		}
-		var result instaboxSettingsResult
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&result); err != nil {
-			fmt.Fprintln(errOut, "Invalid instabox response.")
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(result); err != nil {
+			fmt.Fprintln(errOut, "Invalid Instabox response.")
 			return 1
 		}
-		if err := json.NewEncoder(out).Encode(result); err != nil {
+		if json.NewEncoder(out).Encode(result) != nil {
 			return 1
 		}
 		return 0

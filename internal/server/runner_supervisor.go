@@ -92,7 +92,7 @@ func (rs *RunnerSupervisor) isExternalRunnerAlive(ctx context.Context) bool {
 
 	for _, rn := range runners {
 		// Do not confuse our own supervised child's lingering heartbeat with an external runner
-		if rn.ID == "cuan-runner" {
+		if rn.ID == "cuan-runner" || rn.ClaimsPaused {
 			continue
 		}
 		if !rn.LastHeartbeatAt.IsZero() && now.Sub(rn.LastHeartbeatAt) <= threshold {

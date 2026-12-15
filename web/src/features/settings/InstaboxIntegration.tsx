@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { apiFetch } from '../../api/client'
 import { useLanguage } from '../../context/LanguageContext'
+import { useAuth } from '../../context/AuthContext'
 import {
   CheckCircle2,
   AlertTriangle,
@@ -12,6 +13,7 @@ import {
   Server,
 } from 'lucide-react'
 import { FormField, Input } from '../../components/ui/forms'
+import { InstaboxRunnerControls } from './InstaboxRunnerControls'
 
 export interface InstaboxSettingsDTO {
   has_api_key: boolean
@@ -24,6 +26,7 @@ export interface InstaboxSettingsDTO {
 
 export function InstaboxIntegration() {
   const { t } = useLanguage()
+  const { isOwner } = useAuth()
   const { search } = useLocation()
 
   const [settings, setSettings] = useState<InstaboxSettingsDTO | null>(null)
@@ -197,6 +200,8 @@ export function InstaboxIntegration() {
         </p>
       </header>
 
+      {isOwner && <InstaboxRunnerControls key={settings?.masked_api_key} />}
+
       {/* Status banner */}
       <div className="flex items-center justify-between rounded-lg bg-muted/30 px-3.5 py-2.5 text-xs text-muted-foreground">
         <div className="flex items-center gap-2">
@@ -211,10 +216,10 @@ export function InstaboxIntegration() {
           />
           <span>
             {isConnected
-              ? t('Terhubung dan aktif')
+              ? t('Browser terhubung')
               : status === 'invalid'
-              ? t('Koneksi terputus / tidak valid')
-              : t('Belum diuji')}
+              ? t('Koneksi browser terputus / tidak valid')
+              : t('Koneksi browser belum diuji')}
           </span>
         </div>
         {settings?.endpoint_url && (

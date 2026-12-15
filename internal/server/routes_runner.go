@@ -101,7 +101,7 @@ func (s *Server) preferAvailableCodeRunner(ctx context.Context, runnerID string)
 	}
 	r, err := s.runnerSvc.GetRunner(ctx, preferred)
 	now := time.Now()
-	if err != nil || r == nil || r.Status != runner.StatusIdle || now.Sub(r.LastHeartbeatAt) > 30*time.Second {
+	if err != nil || r == nil || r.Status != runner.StatusIdle || r.ClaimsPaused || now.Sub(r.LastHeartbeatAt) > 30*time.Second {
 		return ctx
 	}
 	return runner.WithCodeClaimGrace(ctx, project, now.Add(-15*time.Second))

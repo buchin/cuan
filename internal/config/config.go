@@ -54,6 +54,7 @@ type Config struct {
 	RunnerAutoSupervise       bool
 	PreferredCodeRunnerID     string
 	PreferredCodeProjectID    string
+	InstaboxMachineID         string
 	AuthSecret                string
 	GitAuthorName             string
 	GitAuthorEmail            string
@@ -238,6 +239,7 @@ func Load() *Config {
 		RunnerAutoSupervise:       runnerAutoSupervise,
 		PreferredCodeRunnerID:     strings.TrimSpace(os.Getenv("CUAN_PREFERRED_CODE_RUNNER_ID")),
 		PreferredCodeProjectID:    strings.TrimSpace(os.Getenv("CUAN_PREFERRED_CODE_PROJECT_ID")),
+		InstaboxMachineID:         strings.TrimSpace(os.Getenv("CUAN_INSTABOX_MACHINE_ID")),
 		AuthSecret:                authSecret,
 		GitAuthorName:             gitAuthorName,
 		GitAuthorEmail:            gitAuthorEmail,

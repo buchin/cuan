@@ -570,6 +570,10 @@ try{
    return {messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,requests:activeRequests}
   }
   let settingsRole='owner'
+  let instaboxConfigured=false
+  let instaboxState='running'
+  let instaboxBusy=false
+  let instaboxActions=[]
   let assistantName=agents[0].name
   let lastStudioGoalPayload=null
     const connected={legacy:false,credentials_present:true,state:'verified'}
@@ -590,6 +594,23 @@ try{
        {id:'support-review',title:'Periksa Inbox dukungan',prompt:'Catat percakapan yang perlu ditinjau.',enabled:true,last_status:'failed',next_run_at:nextRun},
        {id:'report-paused',title:'Laporan bulanan',prompt:'Buat ringkasan laporan bulanan.',enabled:false,last_status:'success',next_run_at:nextRun},
      ].map(task=>({...task,created_at:now,schedule_type:'daily',time_of_day:'09:00',timezone:'Asia/Jakarta'}))}
+   }
+   else if(pathname==='/api/v1/settings/instabox'){
+     data={settings:{endpoint_url:'https://api.instabox.sh',has_api_key:true,masked_api_key:'***test',enabled:true,validation_status:'valid'}}
+   }
+   else if(pathname==='/api/v1/settings/instabox/runner'){
+     data=instaboxConfigured?{
+       configured:true,name:'cuan-runner',state:instaboxState,
+       runner:instaboxState==='suspended'?'paused':instaboxBusy?'busy':'idle',
+       can_pause:instaboxState==='running'&&!instaboxBusy,can_wake:instaboxState==='suspended'
+     }:{configured:false}
+   }
+   else if(pathname==='/api/v1/settings/instabox/runner/pause'||pathname==='/api/v1/settings/instabox/runner/wake'){
+     assert.equal(route.request().method(),'POST')
+     const action=pathname.split('/').at(-1)
+     instaboxActions.push(action)
+     instaboxState=action==='pause'?'suspended':'running'
+     return route.fulfill({status:202,contentType:'application/json',body:JSON.stringify({accepted:true})})
    }
    else if(pathname.endsWith('/auth/status'))data={setup_required:false}
    else if(pathname==='/api/v1/chat/attachments/mix-art'){
@@ -2752,6 +2773,40 @@ try{
   }
 
   // Verify standalone /account route continues to show Personal Account without regression
+  if(wantsArea('settings')){
+    const instaboxRoute=new URL('/settings/integrations/instabox',origin).href
+    const statusEndpoint=(res)=>new URL(res.url()).pathname==='/api/v1/settings/instabox/runner'
+    const unconfigured=page.waitForResponse(statusEndpoint)
+    await page.goto(instaboxRoute,{waitUntil:'domcontentloaded'})
+    await unconfigured
+    const controls=page.getByRole('region',{name:'Runner build Instabox'})
+    await page.getByRole('heading',{name:'Instabox / Remote Browser'}).waitFor({state:'visible'})
+    assert.equal(await controls.count(),0,'Unconfigured installations hide lifecycle controls')
+
+    instaboxConfigured=true
+    instaboxBusy=true
+    await page.reload({waitUntil:'domcontentloaded'})
+    await controls.waitFor({state:'visible'})
+    await controls.getByText('Sedang bekerja',{exact:true}).waitFor({state:'visible'})
+    const pause=controls.getByRole('button',{name:'Jeda',exact:true})
+    assert.ok(await pause.isDisabled(),'A busy runner cannot be paused')
+    instaboxBusy=false
+    await controls.getByRole('button',{name:'Cek status'}).click()
+    await controls.getByText('Siap menerima pekerjaan',{exact:true}).waitFor({state:'visible'})
+    assert.ok(await pause.isEnabled())
+    assert.ok((await pause.boundingBox()).height>=44)
+    await page.screenshot({path:path.join(output,`settings-instabox-running-${width}.png`),fullPage:true})
+
+    await pause.click()
+    const wake=controls.getByRole('button',{name:'Bangunkan',exact:true})
+    await wake.waitFor({state:'visible'})
+    await controls.getByText('cuan-runner · Dijeda',{exact:true}).waitFor({state:'visible'})
+    await page.screenshot({path:path.join(output,`settings-instabox-paused-${width}.png`),fullPage:true})
+    await wake.click()
+    await controls.getByText('Siap menerima pekerjaan',{exact:true}).waitFor({state:'visible'})
+    assert.deepEqual(instaboxActions,['pause','wake'])
+  }
+
   if(wantsArea('account')){
   await page.goto(new URL('/account', origin).href, { waitUntil: 'domcontentloaded' })
   await settingsNav.waitFor({ state: 'visible', timeout:setupTimeoutMs })

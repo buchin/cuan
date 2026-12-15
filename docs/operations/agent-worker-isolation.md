@@ -171,3 +171,23 @@ dibuka.
 Verifikasi heartbeat dan satu task riil sebelum mengandalkan kapasitas
 tambahan. Layanan browser remote di Settings memiliki konfigurasi sendiri dan
 tidak diperlukan untuk pendaftaran runner.
+
+### Kontrol sandbox InstaBox dari Settings
+
+Untuk satu runner InstaBox yang sudah disambungkan, isi
+`CUAN_INSTABOX_MACHINE_ID` dengan ID sandbox yang menjalankan
+`CUAN_PREFERRED_CODE_RUNNER_ID`. Pemilik dapat memakai **Cek status**, **Jeda**,
+dan **Bangunkan** di **Settings → Integrations → Instabox**. Gunakan kunci API
+InstaBox yang telah disimpan di halaman itu, dengan izin `machines:read` dan
+`machines:write`. Cuan memakai API resmi InstaBox, karena kontrol ini perlu
+memulai operasi dan membaca status langsung dari antarmuka tanpa memasang CLI
+di host aplikasi.
+
+Status sandbox dan kesiapan runner diperiksa terpisah. Jeda hanya diterima
+jika runner tidak sedang mengerjakan task. Cuan menahan klaim baru sebelum
+meminta sandbox dijeda, dan heartbeat biasa tidak dapat membatalkan tahanan
+itu. Bangunkan melanjutkan penerimaan task. Bila provider menolak wake karena
+cooldown, cek status dan coba lagi setelah masa tunggu. Bila sandbox berjalan
+tetapi permintaan sebelumnya belum bisa dikonfirmasi, **Lanjutkan runner**
+melepas tahanan secara eksplisit. Runner lokal tetap tersedia. Status koneksi runner juga dapat dibaca dengan
+`cuan integration instabox runner`.
