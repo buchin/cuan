@@ -472,6 +472,12 @@ func (s *Server) handleInternalSendConversationMessage(w http.ResponseWriter, r 
 			respondJSONError(w, 409, errMessage)
 			return
 		}
+		if len(plan.Plan.ResolveRoomIDs) > 0 && payload.PlanAction != "defer" {
+			if _, err := s.authSvc.ActiveOwnerByID(r.Context(), ownerID); err != nil {
+				respondJSONError(w, 403, "Only the Owner can approve Inbox room resolution for a task")
+				return
+			}
+		}
 		payload.RequestID = delegationMessageID("approve-plan:" + resolved.RoomID + ":" + plan.MessageID)
 		decisionText := "Approved: " + plan.Plan.Title
 		if payload.PlanAction == "defer" {

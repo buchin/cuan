@@ -502,6 +502,17 @@ var nativeMCPTools = []mcpToolDefinition{
 		},
 	},
 	{
+		Name:        "resolve_inbox_conversation",
+		Description: "Resolve one approved Inbox room and preserve its messages. Owner and authenticated coordinator sessions use their existing Inbox access. Bound tasks need Owner approval for the exact room UUID in the saved plan. New messages and unfinished work block resolution.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"room_id": map[string]any{"type": "string", "format": "uuid", "description": "Full UUID of the authorized Inbox conversation"},
+			},
+			"required": []string{"room_id"}, "additionalProperties": false,
+		},
+	},
+	{
 		Name:        "get_inbox_messages",
 		Description: "Get message history, request failure traces, and linked task summary for a specific inbox room or visitor session UUID.",
 		InputSchema: map[string]any{
@@ -1477,6 +1488,13 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 				limit = int(rawLimit)
 			}
 			toolResult, toolErr = GetInboxMessages(ctx, roomID, limit)
+		case "resolve_inbox_conversation":
+			roomID, ok := callParams.Arguments["room_id"].(string)
+			if !ok || len(callParams.Arguments) != 1 {
+				toolErr = errors.New("provide only the authorized conversation room_id")
+				break
+			}
+			toolResult, toolErr = setInboxConversationResolution(ctx, roomID, true)
 		case "delete_inbox_message":
 			messageID, _ := callParams.Arguments["message_id"].(string)
 			toolResult, toolErr = DeleteInboxMessage(ctx, messageID)

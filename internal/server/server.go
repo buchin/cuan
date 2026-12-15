@@ -885,6 +885,7 @@ func (s *Server) routes() {
 	s.router.Post("/api/v1/task-agent/{id}/chat/conversations", s.handleTaskAgentChatCreate)
 	s.router.Get("/api/v1/task-agent/{id}/chat/conversations/{roomID}/messages", s.handleTaskAgentChatMessages)
 	s.router.Post("/api/v1/task-agent/{id}/chat/conversations/{roomID}/messages", s.handleTaskAgentChatSendMessage)
+	s.router.Patch("/api/v1/task-agent/{id}/chat/conversations/{roomID}/resolution", s.handleTaskAgentChatResolve)
 	s.router.Get("/api/v1/task-agent/{id}/mcp/remote-tools", s.handleTaskAgentRemoteMCPTools)
 	s.router.Post("/api/v1/task-agent/{id}/mcp/remote-tools/call", s.handleTaskAgentRemoteMCPToolCall)
 	s.router.Get("/api/v1/task-agent/{id}/reads/tasks", s.handleTaskAgentReadTasks)

@@ -17,6 +17,12 @@ func (s *Server) handleConversationResolution(w http.ResponseWriter, r *http.Req
 	if s.accountOwner(w, r) == "" {
 		return
 	}
+	s.setConversationResolution(w, r, chi.URLParam(r, "id"), nil)
+}
+
+// A scoped cutoff is supplied by the server after verifying a task's approval.
+// Both callers use the same work, message and persistence checks.
+func (s *Server) setConversationResolution(w http.ResponseWriter, r *http.Request, id string, scopedCutoff *time.Time) {
 	if s.projectStudioRepo == nil || s.taskSvc == nil {
 		respondJSONError(w, 503, "Conversations are unavailable")
 		return
@@ -32,7 +38,17 @@ func (s *Server) handleConversationResolution(w http.ResponseWriter, r *http.Req
 		respondJSONError(w, 400, "Choose whether to resolve this conversation")
 		return
 	}
-	id := chi.URLParam(r, "id")
+	if scopedCutoff != nil {
+		if !*req.Resolved || req.ObservedAt != nil || req.CancelUnfinished != nil {
+			respondJSONError(w, 403, "Task approval permits only resolving the conversation at the approved cutoff")
+			return
+		}
+		req.ObservedAt = scopedCutoff
+	}
+	if !db.IsValidUUID(id) {
+		respondJSONError(w, 400, "A valid conversation UUID is required")
+		return
+	}
 	room, err := s.projectStudioRepo.GetRoomByID(r.Context(), id)
 	if err != nil {
 		respondJSONError(w, 404, "Conversation not found")
