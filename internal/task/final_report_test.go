@@ -93,3 +93,36 @@ func TestLatestProgressReportAt(t *testing.T) {
 		t.Fatalf("nil detail accepted: %v", got)
 	}
 }
+
+func TestFinalAgentReportMarkerDistinguishesRepeatedStates(t *testing.T) {
+	attempt := "attempt-1"
+	t1 := time.Date(2026, 12, 15, 11, 56, 37, 0, time.UTC)
+	t2 := time.Date(2026, 12, 15, 11, 58, 37, 0, time.UTC)
+	first := &TaskDetailResponse{
+		Task:         Task{Summary: "Initial fix", CompleteNote: "Report 1"},
+		Activities:   []*TaskActivity{{ID: "act_1", AttemptID: &attempt, ActivityType: "agent_report", NewStatus: "review", CreatedAt: t1}},
+	}
+	second := &TaskDetailResponse{
+		Task: Task{Summary: "Initial fix", CompleteNote: "Report 2"},
+		Activities: []*TaskActivity{
+			{ID: "act_1", AttemptID: &attempt, ActivityType: "agent_report", NewStatus: "review", CreatedAt: t1},
+			{ID: "act_2", AttemptID: &attempt, ActivityType: "agent_report", NewStatus: "review", CreatedAt: t2},
+		},
+	}
+	if first.FinalAgentReportMarker(attempt) == "" {
+		t.Fatal("expected non-empty marker for durable final report")
+	}
+	if first.FinalAgentReportMarker(attempt) == second.FinalAgentReportMarker(attempt) {
+		t.Fatalf("marker collided across sequential same-state reports: %q", first.FinalAgentReportMarker(attempt))
+	}
+	superseded := &TaskDetailResponse{
+		Task: Task{Summary: "Initial fix", CompleteNote: "Report 1"},
+		Activities: []*TaskActivity{
+			{ID: "act_1", AttemptID: &attempt, ActivityType: "agent_report", NewStatus: "review", CreatedAt: t1},
+			{ID: "act_2", AttemptID: &attempt, ActivityType: "agent_report", NewStatus: "progress", CreatedAt: t2},
+		},
+	}
+	if superseded.FinalAgentReportMarker(attempt) != "" {
+		t.Fatalf("expected empty marker when superseded by progress, got %q", superseded.FinalAgentReportMarker(attempt))
+	}
+}

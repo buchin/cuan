@@ -984,10 +984,6 @@ func (r *Runner) executeHarnessInPTY(
 	reportState := func() string {
 		return reportSnapshot().finalState
 	}
-	reportReady := func() bool {
-		state := reportState()
-		return state == task.TaskStatusReview || state == task.TaskStatusDone
-	}
 	// Monitor agent task report completion in background
 	reportCheckTicker := time.NewTicker(2 * time.Second)
 	defer reportCheckTicker.Stop()
@@ -996,6 +992,21 @@ func (r *Runner) executeHarnessInPTY(
 		(claim.Task != nil && (strings.HasPrefix(strings.TrimSpace(claim.Task.Title), "Terminal ·") || strings.HasPrefix(strings.TrimSpace(claim.Task.Title), "Terminal -") || strings.HasPrefix(strings.TrimSpace(claim.Task.Title), "Terminal:"))) ||
 		(att != nil && att.RunnerID == "local_terminal") ||
 		(claim.Attempt != nil && claim.Attempt.RunnerID == "local_terminal")
+
+	// Ignore any final report already recorded earlier in this same attempt
+	// (e.g. before an in-attempt native-check repair round or brain failover),
+	// otherwise the 2s ticker immediately kills the newly spawned session.
+	baselineFinalMarker := ""
+	if !isDedicatedTerminal {
+		if initial := reportSnapshot(); initial.finalState != ReportStateInactiveConflict {
+			baselineFinalMarker = initial.finalMarker
+		}
+	}
+	reportReady := func() bool {
+		snap := reportSnapshot()
+		return (snap.finalState == task.TaskStatusReview || snap.finalState == task.TaskStatusDone) &&
+			snap.finalMarker != baselineFinalMarker
+	}
 
 	doneChan := make(chan struct{})
 	go func() {
@@ -1009,7 +1020,8 @@ func (r *Runner) executeHarnessInPTY(
 					// Interactive dedicated terminals (project/brain terminals) never auto-close on agent reports
 					continue
 				}
-				state := reportSnapshot().finalState
+				snap := reportSnapshot()
+				state := snap.finalState
 				if state == ReportStateInactiveConflict {
 					log.Printf("[Worker %s] Attempt %s is no longer active on server (HTTP 409 Conflict); terminating detached session.",
 						r.cfg.RunnerID, att.ID)
@@ -1017,7 +1029,7 @@ func (r *Runner) executeHarnessInPTY(
 					cancelExec()
 					return
 				}
-				if state != "" {
+				if hasFreshFinalReport(snap, baselineFinalMarker) {
 					// Drain final output, but do not stop a newer progress turn.
 					drain := time.NewTimer(1500 * time.Millisecond)
 					select {
@@ -1026,13 +1038,13 @@ func (r *Runner) executeHarnessInPTY(
 						return
 					case <-drain.C:
 					}
-					current := reportSnapshot().finalState
-					if current == ReportStateInactiveConflict {
+					current := reportSnapshot()
+					if current.finalState == ReportStateInactiveConflict {
 						_ = sess.Close()
 						cancelExec()
 						return
 					}
-					if current == "" || current != state {
+					if !hasFreshFinalReport(current, baselineFinalMarker) || current.finalState != state || current.finalMarker != snap.finalMarker {
 						continue
 					}
 					if sess.IsClosed() {

@@ -190,3 +190,116 @@ func TestDirtyAutoDeployWorktreeSkipsExpensiveProjectVerification(t *testing.T) 
 		t.Fatalf("expected clean auto_deploy compliance failure, got %+v", completion)
 	}
 }
+
+type noopRepairAdapter struct {
+	t     *testing.T
+	calls int
+}
+
+func (a *noopRepairAdapter) Name() string             { return "noop-repair-fixture" }
+func (a *noopRepairAdapter) Version() (string, error) { return "1", nil }
+func (a *noopRepairAdapter) Execute(ctx context.Context, req agent.ExecutionRequest) (*agent.ExecutionResult, error) {
+	a.calls++
+	if a.calls == 1 {
+		if err := os.WriteFile(filepath.Join(req.WorkingDir, "feature.txt"), []byte("broken\n"), 0600); err != nil {
+			a.t.Fatal(err)
+		}
+		for _, args := range [][]string{{"add", "feature.txt"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Initial broken commit"}} {
+			if out, err := exec.CommandContext(ctx, "git", append([]string{"-C", req.WorkingDir}, args...)...).CombinedOutput(); err != nil {
+				a.t.Fatalf("commit: %v %s", err, out)
+			}
+		}
+	}
+	return &agent.ExecutionResult{Status: "SUCCEEDED", ExitCode: 0}, nil
+}
+
+func TestNoOpRepairRoundSkipsRedundantProjectVerification(t *testing.T) {
+	root := nativeRepairFixture(t)
+	counterFile := filepath.Join(t.TempDir(), "verify-count")
+	script := "#!/bin/sh\necho x >> " + counterFile + "\necho 'feature is broken'\nexit 7\n"
+	for _, args := range [][]string{{"checkout", "dev"}} {
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "scripts", "test.sh"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "scripts/test.sh"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "Count verifier invocations on base"}, {"checkout", "task"}, {"rebase", "dev"}} {
+		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	t.Setenv("HOME", t.TempDir())
+	var completion CompleteAttemptRequest
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if req.URL.Path == "/report" {
+			w.Write([]byte(`{"summary":"Initial attempt","complete_note":"Unchanged checkpoint","activities":[{"id":"act_1","attempt_id":"noop-attempt","activity_type":"agent_report","new_status":"review","created_at":"2026-12-15T03:56:37Z"}]}`))
+			return
+		}
+		if strings.HasSuffix(req.URL.Path, "/complete") {
+			if err := json.NewDecoder(req.Body).Decode(&completion); err != nil {
+				t.Error(err)
+			}
+		}
+		w.Write([]byte(`{}`))
+	}))
+	defer api.Close()
+	adapter := &noopRepairAdapter{t: t}
+	r := NewRunner(&config.Config{RunnerID: "fixture", RunnerServerURL: api.URL, WorkspacesDir: filepath.Join(t.TempDir(), "workspaces")}, adapter, api.Client())
+	r.runAttempt(context.Background(), ClaimTaskResponse{Claimed: true, OwnerID: "owner", WorkingDir: root, DefaultBranch: "dev", Task: &task.Task{ID: "noop", ProjectID: "project", BranchName: "noop-branch", Title: "Implement approved feature", Instructions: "Implement the approved source correction", ExecutionCategory: task.ExecutionCategoryCode}, Attempt: &task.TaskAttempt{ID: "noop-attempt", TaskID: "noop", AttemptNumber: 1}, TaskAgent: &TaskAgentCapability{API: api.URL + "/report", Token: "fixture"}})
+	if adapter.calls != 2 {
+		t.Fatalf("expected initial run + repair round, got calls=%d (err=%q)", adapter.calls, completion.ErrorMessage)
+	}
+	rawCount, err := os.ReadFile(counterFile)
+	if err != nil {
+		t.Fatalf("read verifier count: %v (status=%s err=%q)", err, completion.Status, completion.ErrorMessage)
+	}
+	invocations := strings.Count(string(rawCount), "x")
+	if invocations != 1 {
+		t.Fatalf("expected project verification to run once when no-op repair changed neither repo nor report, got %d", invocations)
+	}
+	if completion.Status != task.AttemptStatusFailed {
+		t.Fatalf("expected failed completion when verification remained failing, got %+v", completion)
+	}
+}
+
+func TestPTYRepairSessionIgnoresStaleFinalReportUntilFreshReportFiled(t *testing.T) {
+	root := t.TempDir()
+	scriptPath := filepath.Join(root, "fake-agent.sh")
+	script := "#!/bin/sh\nsleep 2.6\necho FRESH_WORK_DONE\ntouch " + filepath.Join(root, "fresh-report.flag") + "\nsleep 15\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if _, err := os.Stat(filepath.Join(root, "fresh-report.flag")); err == nil {
+			w.Write([]byte(`{"summary":"Repaired","complete_note":"Fresh review report","activities":[{"id":"act_1","attempt_id":"pty-repair","activity_type":"agent_report","new_status":"review","created_at":"2026-12-15T03:56:37Z"},{"id":"act_2","attempt_id":"pty-repair","activity_type":"agent_report","new_status":"review","created_at":"2026-12-15T03:58:20Z"}]}`))
+			return
+		}
+		w.Write([]byte(`{"summary":"Initial","complete_note":"Stale review report","activities":[{"id":"act_1","attempt_id":"pty-repair","activity_type":"agent_report","new_status":"review","created_at":"2026-12-15T03:56:37Z"}]}`))
+	}))
+	defer api.Close()
+
+	r := NewRunner(&config.Config{RunnerID: "fixture", RunnerServerURL: api.URL}, nil, api.Client())
+	var liveLogs int64
+	claim := ClaimTaskResponse{
+		Task:      &task.Task{ID: "task-pty-repair", Title: "Fix terminal status bug"},
+		Attempt:   &task.TaskAttempt{ID: "pty-repair", RunnerID: "fixture"},
+		TaskAgent: &TaskAgentCapability{API: api.URL + "/report", Token: "fixture"},
+	}
+	harness := ptyHarness{Binary: scriptPath, Args: []string{"--noop"}}
+	res, err := r.executeHarnessInPTY(context.Background(), claim, claim.Task, claim.Attempt, "repair", root, map[string]string{"HOME": root}, 12*time.Second, &liveLogs, harness)
+	if err != nil {
+		t.Fatalf("executeHarnessInPTY error: %v", err)
+	}
+	if res == nil || res.Status != "SUCCESS" {
+		t.Fatalf("expected SUCCESS after fresh report, got %+v", res)
+	}
+	if !strings.Contains(res.Stdout, "FRESH_WORK_DONE") {
+		t.Fatalf("PTY session terminated prematurely on stale baseline report before fresh work ran; stdout=%q", res.Stdout)
+	}
+}

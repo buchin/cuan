@@ -660,6 +660,8 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 				if !verification.Passed {
 					if remaining, ok := nativeVerificationRepairRemaining(ctx, agentCtx, claim, policy, workingDir); ok {
 						r.streamLogLine(ctx, att.ID, "system", "Project verification failed; starting one in-attempt repair round with the exact failure output.")
+						beforeRepairReport := r.agentReportSnapshot(ctx, claim)
+						beforeRepairFP, beforeRepairFPErr := repositoryFingerprint(ctx, workingDir)
 						env["CUAN_TASK_TIMEOUT"] = remaining.String()
 						repairStarted := time.Now()
 						r.logAgentStage(agentCtx, att.ID, repairStarted, false, nil, nil)
@@ -678,10 +680,17 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 						if repairAccepted && (repairResult.ExitCode != 0 || repairResult.Status == "FAILED") && !r.confirmAgentReport(ctx, claim) {
 							repairAccepted = false
 						}
+						var afterRepairReport agentReportSnapshot
 						if repairAccepted {
-							reportState := r.finalAgentReportState(ctx, claim)
-							compReq.AgentReportConfirmed = reportState == task.TaskStatusReview || reportState == task.TaskStatusDone
-							if repairResult.Status == "BLOCKED" || reportState == task.TaskStatusBlocked || !compReq.AgentReportConfirmed {
+							afterRepairReport = r.agentReportSnapshot(ctx, claim)
+							compReq.AgentReportConfirmed = afterRepairReport.finalState == task.TaskStatusReview || afterRepairReport.finalState == task.TaskStatusDone
+							if repairResult.Status == "BLOCKED" || afterRepairReport.finalState == task.TaskStatusBlocked || !compReq.AgentReportConfirmed {
+								repairAccepted = false
+							}
+						}
+						if repairAccepted && beforeRepairReport.finalMarker != "" && afterRepairReport.finalMarker == beforeRepairReport.finalMarker {
+							afterRepairFP, afterRepairFPErr := repositoryFingerprint(ctx, workingDir)
+							if beforeRepairFPErr == nil && afterRepairFPErr == nil && afterRepairFP == beforeRepairFP {
 								repairAccepted = false
 							}
 						}
