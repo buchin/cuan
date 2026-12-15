@@ -1094,7 +1094,7 @@ func (m *Manager) ReconcileZombieSessions(maxDuration time.Duration, deadlines .
 			// and has no in-memory session, so its alias must live while that
 			// socket does. Pruning it would erase the only evidence that this
 			// task drives that terminal and the attempt would look dead.
-			if projectID := ProjectIDFromSessionKey(key); projectID != "" && ProjectSocketExists(projectID) {
+			if SocketExists(key) {
 				continue
 			}
 			delete(m.taskAliases, tID)

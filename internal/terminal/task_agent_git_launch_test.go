@@ -19,6 +19,7 @@ import (
 // the Git capability; scoped task executions must not gain it.
 func TestRunTaskAgentDedicatedCodexGitLaunchCapability(t *testing.T) {
 	bin, home, workDir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cli := "#!/bin/sh\n[ -t 0 ] || exit 1\nwhile read message; do printf 'processed: %s\\n' \"$message\"; done\n"
 	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(cli), 0700); err != nil {
@@ -57,6 +58,7 @@ func TestRunTaskAgentDedicatedCodexGitLaunchCapability(t *testing.T) {
 
 func TestRunTaskAgentDedicatedTerminalDeliversOwnerAuthAndMCPConfig(t *testing.T) {
 	bin, workDir := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// Echo argv + CUAN_AUTH_TOKEN on stdout so we verify exact runtime delivery.
 	cli := "#!/bin/sh\n[ -t 0 ] || exit 1\nprintf 'AUTH=%s ARGS=%s\\n' \"${CUAN_AUTH_TOKEN:-}\" \"$*\"\nwhile read message; do printf 'ok: %s\\n' \"$message\"; done\n"

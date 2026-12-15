@@ -15,6 +15,7 @@ import (
 func TestProjectTerminalUsesAutomaticallyAssignedCodexProfile(t *testing.T) {
 	bin := t.TempDir()
 	expectedBinary := writeFakeCLI(t, bin, "codex")
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	home := t.TempDir()
@@ -60,6 +61,7 @@ func TestProjectTerminalUsesAutomaticallyAssignedCodexProfile(t *testing.T) {
 func TestCodexProjectTerminalWithoutGitFlagStaysLockedDown(t *testing.T) {
 	bin := t.TempDir()
 	writeFakeCLI(t, bin, "codex")
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	home := t.TempDir()
@@ -84,6 +86,7 @@ func TestCodexProjectTerminalWithoutGitFlagStaysLockedDown(t *testing.T) {
 
 func TestCodexProjectTerminalKeepsInteractiveSessionOnReconnect(t *testing.T) {
 	bin, home, workDir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cli := `#!/bin/sh
 [ -t 0 ] && [ "$OPENAI_API_KEY" = "fixture-key" ] && [ -d "$CODEX_HOME" ] || exit 1

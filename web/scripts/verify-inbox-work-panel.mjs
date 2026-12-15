@@ -449,6 +449,14 @@ try{
     id:'att-project-first-open',task_id:projectTerminalTask.id,status:'running',runner_id:'local_terminal',
     agent_name:'agent_cuan',attempt_number:1,created_at:now,started_at:now,
   }
+  const interruptedTerminalId='term-interrupted-history'
+  const restartError='Execution was interrupted during server restart.'
+  const interruptedTerminalAttempt={
+    ...projectTerminalAttempt,id:'att-interrupted-history',task_id:interruptedTerminalId,
+    status:'interrupted',error_message:restartError,finished_at:now,
+  }
+  const interruptedTerminalKey='project-term-project--'+interruptedTerminalId
+  let interruptedTerminalLive=true,interruptedTerminalSocket,interruptedTerminalDials=0
   let terminalHandshakeMode='interactive',terminalHandshakeDelayMs=0,pendingTerminalHandshake=null
   // Client -> PTY keystrokes. The accessory bar's keys only prove themselves if
   // the frame actually reaches the socket, so record MSG_DATA frames (0x00 header
@@ -463,6 +471,14 @@ try{
   const receivedTerminalResizes=[]
   await page.routeWebSocket('**/api/v1/tasks/*/terminal?*', socket=>{
    const url=new URL(socket.url())
+   if(url.pathname===`/api/v1/tasks/${interruptedTerminalId}/terminal`){
+    assert.ok(interruptedTerminalLive,'A stopped terminal must not dial a new PTY')
+    interruptedTerminalSocket=socket
+    interruptedTerminalDials++
+    socket.send(JSON.stringify({type:'connected',session_id:interruptedTerminalKey,mode:'interactive'}))
+    socket.send(Buffer.from(`go test ./internal/server — ${interruptedTerminalDials === 1 ? 'running' : 'still running'}\r\n`))
+    return
+   }
    if(url.pathname===`/api/v1/tasks/${projectTerminalTask.id}/terminal`){
     projectTerminalDials.push(url)
     if(projectTerminalDials.length===1){
@@ -689,6 +705,15 @@ try{
    }
    else if(pathname===`/api/v1/tasks/${projectTerminalTask.id}`){
     data={...projectTerminalTask,status:'doing',latest_attempt:projectTerminalAttempt,attempts:[projectTerminalAttempt],activities:[]}
+   }
+   else if(pathname===`/api/v1/tasks/${interruptedTerminalId}`){
+    data={...projectTerminalTask,id:interruptedTerminalId,status:'cancelled',
+      latest_attempt:interruptedTerminalAttempt,attempts:[interruptedTerminalAttempt],activities:[]}
+   }
+   else if(pathname===`/api/v1/tasks/${interruptedTerminalId}/run-agent/history`){
+    data={history:[],live_session:interruptedTerminalLive?{
+      session_id:interruptedTerminalKey,attempt_id:interruptedTerminalAttempt.id,agent_id:'agent_cuan',started_at:now,
+    }:null}
    }
    else if(pathname==='/api/v1/tasks/work'){
     if(page.url().includes('/projects/')&&page.url().includes('/sessions/')&&sessionLoading){sessionLoading=false;await new Promise(resolve=>{releaseSession=resolve})}
@@ -2349,6 +2374,31 @@ try{
   sessionStatus='succeeded'
   await page.locator('[aria-label="Session result"]').waitFor({state:'visible',timeout:setupTimeoutMs})
   await page.screenshot({path:path.join(output,`session-result-${width}.png`)})
+  await page.goto(new URL(`/projects/project/tasks/${interruptedTerminalId}/sessions/latest`,origin).href,{waitUntil:'domcontentloaded'})
+  const session=page.getByRole('region',{name:'Task session'})
+  await session.locator('.xterm-screen').getByText('go test ./internal/server — running',{exact:false}).waitFor({state:'visible'})
+  const stoppedBanner=session.getByText(/^(Sesi terminal dihentikan|Terminal session stopped)$/)
+  assert.equal(await stoppedBanner.count(),0,'The live PTY overrides the stale cancelled task')
+  assert.equal(await session.getByText(restartError,{exact:true}).count(),0)
+  assert.equal(await session.getByText('Session needs attention · View detail',{exact:true}).count(),0)
+  await session.locator('#terminal_composer_input').waitFor({state:'visible'})
+  interruptedTerminalSocket.close({code:1012})
+  // Prove the second socket painted output while the attempt history stayed unchanged.
+  await session.locator('.xterm-screen').getByText('go test ./internal/server — still running',{exact:false}).waitFor({state:'visible'})
+  assert.equal(interruptedTerminalDials,2)
+  assert.equal(await stoppedBanner.count(),0)
+  await session.locator('#terminal_composer_input').waitFor({state:'visible'})
+  await page.screenshot({path:path.join(output,`terminal-reconnected-${width}.png`)})
+  interruptedTerminalLive=false
+  interruptedTerminalSocket.close({code:1000})
+  await stoppedBanner.waitFor({state:'visible'})
+  await session.getByRole('button',{name:/Mulai Sesi Baru|Start new session/}).waitFor({state:'visible'})
+  await session.locator('#terminal_composer_input').waitFor({state:'hidden'})
+  assert.equal(await session.locator('#terminal_composer_input').count(),0,`Dedicated terminal command input must be hidden when session stopped (${width}px)`)
+  assert.equal(await session.getByPlaceholder(/Ketik perintah atau input\.\.\.|Type command or input\.\.\./).count(),0,`Dedicated terminal composer placeholder must be hidden when session stopped (${width}px)`)
+  assert.equal(await session.getByText(/^(Gagal membuka terminal proyek\. Coba lagi\.|Could not load project terminal\. Try again\.)$/).count(),0,'Clean stop must not show a load failure error')
+  await page.screenshot({path:path.join(output,`terminal-stopped-${width}.png`)})
+
   assert.equal(await page.getByText('Something went wrong',{exact:true}).count(),0)
   assert.deepEqual(errors,[])
   }

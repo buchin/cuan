@@ -141,6 +141,7 @@ func TestBuildProjectWorkerMetaRecordsGitCapability(t *testing.T) {
 
 func TestProjectSessionRecordsGitLaunchCapability(t *testing.T) {
 	bin, home, workDir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	cli := `#!/bin/sh
 [ -t 0 ] && [ "$OPENAI_API_KEY" = "fixture-key" ] && [ -d "$CODEX_HOME" ] || exit 1

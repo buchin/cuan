@@ -183,14 +183,33 @@ func (s *Server) handleTaskTerminalWebSocket(w http.ResponseWriter, r *http.Requ
 	isCancelled := tDetail != nil && (tDetail.Status == task.TaskStatusCancelled || tDetail.Status == "canceled")
 
 	if isDedicatedTerminalTask {
+		sessionKey := terminal.ProjectSessionKey(targetProjID, taskID)
 		if isCancelled {
+			// Recover a surviving PTY whose board state was previously reaped.
+			// Use attach-only so this request cannot start or replace a stopped run.
+			if s.terminalManager != nil && targetProjID != "" {
+				socketAlive := terminal.SocketExists(sessionKey)
+				sess, inProcess := s.terminalManager.GetSession(taskID)
+				if socketAlive || (inProcess && sessionProcessAlive(sess)) {
+					q := r.URL.Query()
+					q.Set("attach", "1")
+					q.Set("task_id", sessionKey)
+					q.Del("session_id")
+					if inProcess && sessionProcessAlive(sess) {
+						q.Set("task_id", taskID)
+						q.Set("session_id", sess.ID())
+					}
+					r.URL.RawQuery = q.Encode()
+					s.terminalHandler.ServeHTTP(w, r)
+					return
+				}
+			}
 			respondJSONError(w, http.StatusGone, "Terminal session has ended")
 			return
 		}
 		// Each dedicated "Terminal ·" task drives its own PTY. Sharing one
 		// project-wide session meant two differently titled task terminals wrote
 		// to the same shell.
-		sessionKey := terminal.ProjectSessionKey(targetProjID, taskID)
 		if s.terminalManager != nil {
 			s.terminalManager.RegisterTaskAlias(taskID, sessionKey)
 		}
@@ -324,19 +343,6 @@ func (s *Server) handleGetTerminalSessionsStatus(w http.ResponseWriter, r *http.
 		}
 		roomNames[roomID] = name
 		return name
-	}
-
-	taskProjID := func(t *task.Task) string {
-		if t == nil {
-			return ""
-		}
-		if t.ProjectID != "" {
-			return t.ProjectID
-		}
-		if len(t.ProjectIDs) > 0 {
-			return t.ProjectIDs[0]
-		}
-		return ""
 	}
 
 	byTaskID := map[string]*SessionSummary{}
@@ -2935,13 +2941,18 @@ func (s *Server) runTaskAgent(w http.ResponseWriter, r *http.Request, taskID str
 				respondJSONError(w, 503, "Task status could not be saved")
 				return
 			}
-			_, err = s.taskSvc.UpdateAttemptStatus(r.Context(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning})
-			if err != nil {
+			runningAttempt, startErr := s.taskSvc.UpdateAttemptStatus(r.Context(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning})
+			if startErr != nil {
 				_, _ = s.taskSvc.UpdateAttemptStatus(context.Background(), attempt.ID, "runner", task.UpdateAttemptRequest{Status: task.AttemptStatusFailed, ErrorMessage: "Could not save attempt state before launch."})
 				_ = s.taskSvc.ReconcileLocalTask(context.Background(), taskID, attempt.ID)
 				respondJSONError(w, 503, "Could not save attempt status. The process has not started.")
 				return
 			}
+			if runningAttempt.Status != task.AttemptStatusRunning {
+				respondJSONError(w, http.StatusConflict, "The attempt ended before its terminal could start.")
+				return
+			}
+			attempt = runningAttempt
 		}
 	}
 
@@ -3509,7 +3520,7 @@ func (s *Server) handleGetTaskRunHistory(w http.ResponseWriter, r *http.Request)
 
 	history := s.terminalManager.GetTaskHistory(taskID)
 	var live map[string]any
-	if session, ok := s.terminalManager.GetSession(taskID); ok {
+	if session, ok := s.terminalManager.GetSession(taskID); ok && sessionProcessAlive(session) {
 		for _, h := range history {
 			if h.SessionID == session.ID() && h.Status == "running" {
 				live = map[string]any{"session_id": session.ID(), "attempt_id": h.AttemptID, "agent_id": h.AgentID, "started_at": h.StartedAt}
@@ -3535,13 +3546,8 @@ func (s *Server) handleGetTaskRunHistory(w http.ResponseWriter, r *http.Request)
 	// The decoupled runner owns its PTY; check for active project socket or attempt socket.
 	if live == nil && s.taskSvc != nil {
 		if t, err := s.taskSvc.Store().GetTask(r.Context(), taskID); err == nil && t != nil {
-			targetProjID := t.ProjectID
-			if targetProjID == "" && len(t.ProjectIDs) > 0 {
-				targetProjID = t.ProjectIDs[0]
-			}
 			latest, _ := s.taskSvc.Store().GetLatestAttempt(r.Context(), taskID)
-			if targetProjID != "" && terminal.ProjectSocketExists(targetProjID) {
-				sessionKey := terminal.ProjectSessionKey(targetProjID)
+			if sessionKey := s.liveTaskProjectSocket(t); sessionKey != "" {
 				attID := ""
 				agentName := t.AssignedAgent
 				var startedAt time.Time
@@ -3574,6 +3580,19 @@ func (s *Server) handleGetTaskRunHistory(w http.ResponseWriter, r *http.Request)
 		"live_session": live,
 		"count":        len(history),
 	})
+}
+
+func taskProjID(t *task.Task) string {
+	if t == nil {
+		return ""
+	}
+	if t.ProjectID != "" {
+		return t.ProjectID
+	}
+	if len(t.ProjectIDs) > 0 {
+		return t.ProjectIDs[0]
+	}
+	return ""
 }
 
 func (s *Server) taskRequiresVision(ctx context.Context, ownerID string, detail *task.TaskDetailResponse, prompt, revision string) bool {

@@ -51,7 +51,8 @@ func SocketExists(taskID string) bool {
 	}
 	conn, err := net.DialTimeout("unix", path, 200*time.Millisecond)
 	if err != nil {
-		_ = os.Remove(path) // prune stale socket file
+		// The bridge owns the path. A timed-out probe or concurrent bind must
+		// never unlink a live listener.
 		return false
 	}
 	_ = conn.Close()

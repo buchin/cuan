@@ -27,7 +27,7 @@ test('TaskTerminal clears reconnect timers/notice and hides composer when task s
   )
   assert.match(
     terminalSource,
-    /useEffect\(\(\) => \{\s*if \(isTaskActive \|\| isDedicated\) return/,
+    /useEffect\(\(\) => \{\s*if \(isTaskActive\) return/,
     'TaskTerminal must clear reconnect state when isTaskActive becomes false',
   )
   assert.match(

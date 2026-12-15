@@ -1709,6 +1709,21 @@ func TestDedicatedProjectTerminalRunAgent_SurvivesServerRestartAndReattaches(t *
 	if !srv2.isTaskActiveOnHost(termTask.ID) {
 		t.Fatalf("expected restarted server to recognize active detached terminal via persisted alias + live socket")
 	}
+	srv2.taskSvc.SetLocalAttemptActiveChecker(srv2.isTaskActiveOnHost)
+	if err := srv2.taskSvc.RecoverStartupLocalAttempts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv2.ReconcileZombies(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	activeTask, err := srv2.taskSvc.GetTaskDetail(context.Background(), termTask.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if activeTask.Status != task.TaskStatusDoing || activeTask.LatestAttempt.Status != task.AttemptStatusRunning ||
+		activeTask.LatestAttempt.LeaseExpiresAt == nil || !activeTask.LatestAttempt.LeaseExpiresAt.After(time.Now()) {
+		t.Fatalf("restart did not preserve the task and its running attempt: status=%s attempt=%+v", activeTask.Status, activeTask.LatestAttempt)
+	}
 	if srv2.projectTerminalBelongsToAnotherBrain(expectedSessionKey, acct.ID) {
 		t.Fatalf("expected restarted server to prove brain ownership from worker metadata on disk")
 	}

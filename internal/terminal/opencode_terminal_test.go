@@ -26,6 +26,7 @@ func writeFakeCLI(t *testing.T, dir, name string) string {
 func TestResolveProjectTerminalExecutableOpenCodeGetsNoUnsupportedFlags(t *testing.T) {
 	bin := t.TempDir()
 	writeFakeCLI(t, bin, "opencode")
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 
 	workDir := t.TempDir()
@@ -67,6 +68,7 @@ func TestResolveProjectTerminalExecutableOpenCodeGetsNoUnsupportedFlags(t *testi
 func TestResolveProjectTerminalExecutableKeepsSupportedAgentFlags(t *testing.T) {
 	bin := t.TempDir()
 	writeFakeCLI(t, bin, "commandcode")
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 
 	workDir := t.TempDir()
