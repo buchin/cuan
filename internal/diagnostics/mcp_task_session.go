@@ -28,6 +28,7 @@ var taskSessionMCPTools = []mcpToolDefinition{
 	{Name: "report_current_task", Description: "Report progress or verified results for the bound task attempt. Use state progress for checkpoints; final reports need actual summary, verification and unchanged acceptance criteria with evidence. Attach deliverables using workspace-relative artifacts, or session:PATH for files under CUAN_TASK_ARTIFACTS_DIR outside the repository. This is a worker report, not an Owner message or coordinator acceptance.", InputSchema: taskSessionReportSchema()},
 	{Name: "push_current_task", Description: "Publish only the bound task branch through its scoped capability when approved scope allows it. Does not prove deployment or complete the task. Never use for no-push work.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}},
 	{Name: "create_current_project_repository", Description: "Create a GitHub repository (defaults to private) using the Owner's saved GitHub connection and connect it to this task's unbound project when approved scope allows pushing (never exposes tokens and never replaces an existing connected repo_url).", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string", "description": "Optional repository name (defaults to project name)"}, "description": map[string]any{"type": "string", "description": "Optional repository description"}, "private": map[string]any{"type": "boolean", "description": "Whether the repository is private (default: true)"}}, "additionalProperties": false}},
+	{Name: "inspect_current_project_repository", Description: "Read-only check of this bound task's GitHub repository state (existence, empty status, private flag, default_branch, remote_ref, and remote_head_sha) via the Owner's saved GitHub connection without exposing tokens.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string", "description": "Optional single repository name to inspect when the project is not yet connected"}}, "additionalProperties": false}},
 }
 
 func taskSessionReportSchema() map[string]any {
@@ -81,6 +82,11 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 			return nil, errors.New("current-task tools do not accept task IDs or other arguments")
 		}
 		args = []string{"push"}
+	case "inspect_current_project_repository":
+		args = []string{"inspect-repo"}
+		if repoName, ok := arguments["name"].(string); ok && strings.TrimSpace(repoName) != "" {
+			args = append(args, "--name", strings.TrimSpace(repoName))
+		}
 	case "create_current_project_repository":
 		args = []string{"create-repo"}
 		if name, ok := arguments["name"].(string); ok && strings.TrimSpace(name) != "" {
@@ -134,7 +140,7 @@ func callTaskSessionTool(name string, arguments map[string]any) (any, error) {
 	default:
 		return nil, errors.New("unknown task session tool")
 	}
-	if name != "report_current_task" && name != "create_current_project_repository" && name != "push_current_task" && len(arguments) > 0 {
+	if name != "report_current_task" && name != "create_current_project_repository" && name != "inspect_current_project_repository" && name != "push_current_task" && len(arguments) > 0 {
 		return nil, errors.New("current-task tools do not accept task IDs or other arguments")
 	}
 	var out, errOut bytes.Buffer

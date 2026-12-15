@@ -268,7 +268,7 @@ func TestCodexTaskApprovedMCPToolsIncludesReadOnlyInspectAndGatesPush(t *testing
 		return false
 	}
 	ro := codexTaskApprovedMCPTools(executionpolicy.PublicationPolicy{ReadOnlyRepository: true})
-	for _, want := range []string{"get_current_task", "report_current_task", "inspect_deployment_status", "browser_fetch", "verify_project_ui"} {
+	for _, want := range []string{"get_current_task", "inspect_current_project_repository", "report_current_task", "inspect_deployment_status", "browser_fetch", "verify_project_ui"} {
 		if !contains(ro, want) {
 			t.Fatalf("read-only tool list missing %q", want)
 		}

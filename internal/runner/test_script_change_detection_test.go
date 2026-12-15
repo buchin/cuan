@@ -134,4 +134,23 @@ func TestRunProjectVerificationPropagatesBaseCommitAndSkipsGoForFrontendCommits(
 			t.Fatalf("expected Go tests to run for backend change, got summary:\n%s", res.Summary)
 		}
 	})
+
+	t.Run("worktree checkout with git file detects backend-only diff", func(t *testing.T) {
+		root, baseCommit, _ := setupRepo()
+		wt := filepath.Join(t.TempDir(), "wt")
+		runGit(root, "worktree", "add", "-b", "task/wt-backend", wt, baseCommit)
+		if info, err := os.Stat(filepath.Join(wt, ".git")); err != nil || info.IsDir() {
+			t.Fatalf("expected worktree .git to be a regular file, err=%v", err)
+		}
+		if err := os.WriteFile(filepath.Join(wt, "internal", "demo", "demo.go"), []byte("package demo\nfunc Y() {}\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		res := runProjectVerification(context.Background(), wt, baseCommit)
+		if !res.Passed {
+			t.Fatalf("expected verification to pass in worktree, got error=%q summary=%q", res.Error, res.Summary)
+		}
+		if !strings.Contains(res.Summary, "skipping frontend build & tests") || !strings.Contains(res.Summary, "Testing Go packages (./internal/demo)") {
+			t.Fatalf("expected worktree change detection to scope to ./internal/demo and skip frontend, got summary:\n%s", res.Summary)
+		}
+	})
 }

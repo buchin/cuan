@@ -37,7 +37,7 @@ done
 echo "==> Running Cuan verification tests..."
 
 CHANGED_FILES=""
-if [[ -d "$ROOT_DIR/.git" ]]; then
+if [[ -e "$ROOT_DIR/.git" ]]; then
   # Smart change detection: handles both uncommitted edits and committed task branches.
   DIRTY_FILES=$( { git -C "$ROOT_DIR" diff --name-only HEAD 2>/dev/null || true; git -C "$ROOT_DIR" ls-files --others --exclude-standard 2>/dev/null || true; } | awk 'NF && !seen[$0]++' )
   CHANGED_FILES="$DIRTY_FILES"
@@ -96,11 +96,45 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
           | xargs -r -n1 dirname \
           | awk 'NF && !seen[$0]++ { print "./" $0 }'
       )
-      if printf '%s\n' "$CHANGED_FILES" | grep -qE '^internal/(server|workflow)/'; then
+      if [[ ${#CHANGED_GO_PKGS[@]} -gt 0 ]]; then
+        MOD_PATH=$(go -C "$ROOT_DIR" list -m 2>/dev/null || echo "github.com/buchin/cuan")
+        REV_DEP_PKGS=()
+        while IFS= read -r pkg; do
+          [[ -n "$pkg" ]] && REV_DEP_PKGS+=("$pkg")
+        done < <(
+          changed_imports=$(printf '%s\n' "${CHANGED_GO_PKGS[@]}" | sed "s|^\./|${MOD_PATH}/|")
+          go -C "$ROOT_DIR" list -f '{{.ImportPath}} {{join .Imports " "}}' ./internal/... ./pkg/... ./extensions/... ./examples/... 2>/dev/null \
+            | awk -v targets="$changed_imports" -v mod="$MOD_PATH" '
+                BEGIN { split(targets, arr, "\n"); for (i in arr) if (arr[i] != "") want[arr[i]] = 1 }
+                {
+                  pkg = $1
+                  if (pkg == mod "/internal/server" || pkg == mod "/internal/workflow" || index(pkg, mod "/internal/server/") == 1 || index(pkg, mod "/internal/workflow/") == 1) next
+                  rel = pkg
+                  if (index(rel, mod "/") == 1) rel = "./" substr(rel, length(mod) + 2)
+                  if (want[pkg]) { seen[rel] = 1; next }
+                  for (i = 2; i <= NF; i++) {
+                    if (want[$i]) { seen[rel] = 1; break }
+                  }
+                }
+                END { for (p in seen) print p }
+              ' | sort -u
+        )
+        if [[ ${#REV_DEP_PKGS[@]} -gt 0 ]]; then
+          CHANGED_GO_PKGS=("${REV_DEP_PKGS[@]}")
+        fi
+        if [[ -d "$ROOT_DIR/internal/server" ]]; then
+          SERVER_TOUCHED=true
+        fi
+      fi
+      if printf '%s\n' "$CHANGED_FILES" | grep -qE '^internal/(server|workflow)/' && [[ -d "$ROOT_DIR/internal/server" ]]; then
         SERVER_TOUCHED=true
       fi
+      SERVER_TASK_TOUCHED=false
       if printf '%s\n' "$CHANGED_FILES" | grep -qE '^internal/(server/(inbox_|task_apply|task_launch)|workflow/)'; then
         INBOX_SERVER_TOUCHED=true
+      fi
+      if printf '%s\n' "$CHANGED_FILES" | grep -qE '^internal/server/(task_agent|task_completion_chat|github_connection)|^internal/(diagnostics|git|project)/'; then
+        SERVER_TASK_TOUCHED=true
       fi
       # Expanding an empty array under `set -u` aborts on bash < 4.4 (macOS
       # ships 3.2), so a server-only diff -- whose CHANGED_GO_PKGS is empty by
@@ -123,9 +157,18 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
     if [[ "$SERVER_TOUCHED" == "true" ]]; then
       echo "==> Verifying ./internal/server compilation and fast coordinator/delegation tests..."
       go -C "$ROOT_DIR" test -trimpath -run=^$ ./internal/server
-      if [[ "$INBOX_SERVER_TOUCHED" == "true" ]]; then
-        go -C "$ROOT_DIR" test -trimpath -short -timeout 120s ./internal/server \
-          -run "TestCoordinator|TestApproval|TestDelegation|TestProposalFastPath|TestOwnerRevision|TestInboxPlan|TestDeniedTool|TestReadOnlyRecovery|TestNativeCoordinator|TestRecoverCoordinator|TestChatDelegation"
+      SERVER_RUN_REGEX=""
+      if [[ "${INBOX_SERVER_TOUCHED:-false}" == "true" ]]; then
+        SERVER_RUN_REGEX="TestCoordinator|TestApproval|TestDelegation|TestProposalFastPath|TestOwnerRevision|TestInboxPlan|TestDeniedTool|TestReadOnlyRecovery|TestNativeCoordinator|TestRecoverCoordinator|TestChatDelegation"
+      fi
+      if [[ "${SERVER_TASK_TOUCHED:-false}" == "true" ]]; then
+        if [[ -n "$SERVER_RUN_REGEX" ]]; then
+          SERVER_RUN_REGEX="${SERVER_RUN_REGEX}|"
+        fi
+        SERVER_RUN_REGEX="${SERVER_RUN_REGEX}TestTaskAgentReportStatusAndCreateProjectRepository|TestFormatTaskCompletion|TestFormatUnifiedTaskCompletion"
+      fi
+      if [[ -n "$SERVER_RUN_REGEX" ]]; then
+        go -C "$ROOT_DIR" test -trimpath -short -timeout 120s ./internal/server -run "$SERVER_RUN_REGEX"
       fi
     fi
   else

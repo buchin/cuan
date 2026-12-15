@@ -1285,10 +1285,13 @@ func TestFormatTaskCompletionDeliverables_SurfacesConcreteOutputsWithoutDuplicat
 	}
 	outRepo := formatUnifiedTaskCompletionMessage(repoTask, inboxReviewEvaluation{
 		Decision:     "pass",
-		Deliverables: []string{"https://github.com/buchin/hypeshift", "main " + sha},
+		Deliverables: []string{"https://github.com/buchin/hypeshift", "main " + sha, "dev " + sha},
 	})
 	if strings.Contains(outRepo, "\n- main "+sha) {
-		t.Fatalf("must not duplicate commit deliverable when SHA is already visible, got:\n%s", outRepo)
+		t.Fatalf("must not duplicate commit deliverable when branch+SHA is already visible, got:\n%s", outRepo)
+	}
+	if !strings.Contains(outRepo, "\n- dev "+sha) {
+		t.Fatalf("must preserve distinct branch+SHA deliverable when branch label is absent from summary, got:\n%s", outRepo)
 	}
 	if strings.Contains(outRepo, "No supported project verifier was available") || !strings.Contains(outRepo, "Tidak ada suite test otomatis pada proyek ini") {
 		t.Fatalf("runner verifier fallback should be localized in cuan-details, got:\n%s", outRepo)

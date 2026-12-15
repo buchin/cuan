@@ -37,7 +37,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 0
 	}
 	command := args[0]
-	if command != "get" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" {
+	if command != "get" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" && command != "inspect-repo" {
 		fmt.Fprintln(errOut, "Unknown task command; use task --help")
 		return 2
 	}
@@ -193,6 +193,12 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		}
 		method = "POST"
 		endpoint = strings.TrimRight(endpoint, "/") + "/push"
+	} else if command == "inspect-repo" {
+		method = "GET"
+		endpoint = strings.TrimRight(endpoint, "/") + "/github/repository"
+		if strings.TrimSpace(*repoName) != "" {
+			endpoint += "?name=" + url.QueryEscape(strings.TrimSpace(*repoName))
+		}
 	} else if command == "create-repo" {
 		method = "POST"
 		endpoint = strings.TrimRight(endpoint, "/") + "/github/repository"
@@ -218,7 +224,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Content-Type", "application/json")
 	timeout := 10 * time.Second
-	if command == "push" || command == "create-repo" {
+	if command == "push" || command == "create-repo" || command == "inspect-repo" {
 		timeout = 65 * time.Second
 	}
 	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

@@ -444,6 +444,7 @@ func codexTaskSandboxArgs(args []string, readOnlyRepo bool) []string {
 func codexTaskApprovedMCPTools(limits executionpolicy.PublicationPolicy) []string {
 	tools := []string{
 		"get_current_task",
+		"inspect_current_project_repository",
 		"prepare_current_task_report",
 		"report_current_task",
 		"inspect_deployment_status",

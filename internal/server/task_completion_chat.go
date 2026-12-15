@@ -686,7 +686,29 @@ func deliverableAlreadyVisible(core, existingVisibleText string) bool {
 			return false
 		}
 	}
+	if len(shas) > 0 {
+		for _, label := range extractDeliverableNonSHALabels(core) {
+			if !strings.Contains(lowerExisting, strings.ToLower(label)) {
+				return false
+			}
+		}
+	}
 	return true
+}
+
+func extractDeliverableNonSHALabels(text string) []string {
+	var labels []string
+	for _, field := range strings.Fields(text) {
+		cleaned := strings.Trim(field, `"'()[]<>.,;:`)
+		if cleaned == "" || strings.HasPrefix(cleaned, "https://") || strings.HasPrefix(cleaned, "http://") {
+			continue
+		}
+		if len(extractDeliverableCommitSHAs(cleaned)) > 0 {
+			continue
+		}
+		labels = append(labels, cleaned)
+	}
+	return labels
 }
 
 func extractDeliverableCommitSHAs(text string) []string {

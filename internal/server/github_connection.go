@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 )
 
@@ -143,19 +144,56 @@ func (s *Server) handleGitHubRepositoryCreate(w http.ResponseWriter, r *http.Req
 	s.createSavedGitHubRepository(w, r, owner)
 }
 
-func (s *Server) createGitHubRepoFromSavedConnection(ctx context.Context, owner, name, description string, isPrivate, autoInit, reuseEmpty bool) (*git.CreatedRepository, int, error) {
+func (s *Server) loadSavedGitHubConnection(owner string) (git.Account, string, *git.Client, int, error) {
 	path, err := githubConnectionPath(owner)
 	if err != nil {
-		return nil, http.StatusServiceUnavailable, errors.New("GitHub connection storage is unavailable.")
+		return git.Account{}, "", nil, http.StatusServiceUnavailable, errors.New("GitHub connection storage is unavailable.")
 	}
 	githubConnectionMu.Lock()
 	account, token, err := git.LoadConnection(path, s.cfg.AuthSecret)
 	githubConnectionMu.Unlock()
 	if err != nil {
-		return nil, http.StatusConflict, errors.New("Connect GitHub in Settings first.")
+		return git.Account{}, "", nil, http.StatusConflict, errors.New("Connect GitHub in Settings first.")
 	}
 	client := git.NewClient()
 	client.SetAPIBaseURL(githubAPIBase)
+	return account, token, client, http.StatusOK, nil
+}
+
+func mapGitHubRepoHTTPStatus(err error) int {
+	switch {
+	case errors.Is(err, git.ErrRepoInvalid):
+		return http.StatusBadRequest
+	case errors.Is(err, git.ErrAccessDenied), errors.Is(err, git.ErrRepoPermission):
+		return http.StatusForbidden
+	case errors.Is(err, git.ErrRepoConflict):
+		return http.StatusConflict
+	default:
+		return http.StatusBadGateway
+	}
+}
+
+func (s *Server) inspectGitHubRepoFromSavedConnection(ctx context.Context, owner, repoOwner, repoName, branch string) (*git.RepositoryInspection, git.Account, int, error) {
+	account, token, client, status, err := s.loadSavedGitHubConnection(owner)
+	if err != nil {
+		return nil, git.Account{}, status, err
+	}
+	targetOwner := strings.TrimSpace(repoOwner)
+	if targetOwner == "" {
+		targetOwner = strings.TrimSpace(account.Login)
+	}
+	inspected, err := client.InspectRepository(ctx, targetOwner, repoName, branch, token)
+	if err != nil {
+		return nil, account, mapGitHubRepoHTTPStatus(err), err
+	}
+	return inspected, account, http.StatusOK, nil
+}
+
+func (s *Server) createGitHubRepoFromSavedConnection(ctx context.Context, owner, name, description string, isPrivate, autoInit, reuseEmpty bool) (*git.CreatedRepository, int, error) {
+	account, token, client, status, err := s.loadSavedGitHubConnection(owner)
+	if err != nil {
+		return nil, status, err
+	}
 	repo, err := client.CreateRepository(ctx, git.CreateRepositoryRequest{
 		Name:        name,
 		Description: description,
@@ -169,16 +207,7 @@ func (s *Server) createGitHubRepoFromSavedConnection(ctx context.Context, owner,
 				return existing, http.StatusOK, nil
 			}
 		}
-		status := http.StatusBadGateway
-		switch {
-		case errors.Is(err, git.ErrRepoInvalid):
-			status = http.StatusBadRequest
-		case errors.Is(err, git.ErrAccessDenied), errors.Is(err, git.ErrRepoPermission):
-			status = http.StatusForbidden
-		case errors.Is(err, git.ErrRepoConflict):
-			status = http.StatusConflict
-		}
-		return nil, status, err
+		return nil, mapGitHubRepoHTTPStatus(err), err
 	}
 	return repo, http.StatusCreated, nil
 }

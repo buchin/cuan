@@ -639,12 +639,17 @@ func TestTaskAgentReportStatusAndCreateProjectRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	ghServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/user/repos" {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/user/repos":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":77,"name":"hypeshift","full_name":"buchin/hypeshift","html_url":"https://github.com/buchin/hypeshift","clone_url":"https://github.com/buchin/hypeshift.git","default_branch":"main","private":true}`))
-			return
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/buchin/hypeshift":
+			_, _ = w.Write([]byte(`{"id":77,"name":"hypeshift","full_name":"buchin/hypeshift","html_url":"https://github.com/buchin/hypeshift","clone_url":"https://github.com/buchin/hypeshift.git","default_branch":"main","private":true,"size":1}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/buchin/hypeshift/git/ref/heads/main":
+			_, _ = w.Write([]byte(`{"ref":"refs/heads/main","object":{"sha":"c521b8e1eef7ca7e178fbb638be748e66a01fe94"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
 		}
-		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer ghServer.Close()
 	prevBase := githubAPIBase
@@ -755,6 +760,27 @@ func TestTaskAgentReportStatusAndCreateProjectRepository(t *testing.T) {
 	updatedProj, err := s.projectSvc.Get(ctx, proj.ID)
 	if err != nil || updatedProj.RepoURL != "https://github.com/buchin/hypeshift" {
 		t.Fatalf("expected connected repo_url on project, got %+v err=%v", updatedProj, err)
+	}
+
+	// 2b. Read-only inspect_repo works on the bound repository, hides tokens, and blocks cross-repo names.
+	inspectReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+roTask.ID+"/github/repository", nil)
+	inspectReq.Header.Set("Authorization", "Bearer "+roCap.Token)
+	inspectRes := httptest.NewRecorder()
+	s.Router().ServeHTTP(inspectRes, inspectReq)
+	if inspectRes.Code != http.StatusOK {
+		t.Fatalf("expected 200 inspecting bound repo from read-only task, got %d: %s", inspectRes.Code, inspectRes.Body.String())
+	}
+	if strings.Contains(inspectRes.Body.String(), "gho_fixture_secret_never_leak") ||
+		!strings.Contains(inspectRes.Body.String(), `"remote_head_sha":"c521b8e1eef7ca7e178fbb638be748e66a01fe94"`) ||
+		!strings.Contains(inspectRes.Body.String(), `"private":true`) {
+		t.Fatalf("unexpected inspect-repo body: %s", inspectRes.Body.String())
+	}
+	otherReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+roTask.ID+"/github/repository?name=other-repo", nil)
+	otherReq.Header.Set("Authorization", "Bearer "+roCap.Token)
+	otherRes := httptest.NewRecorder()
+	s.Router().ServeHTTP(otherRes, otherReq)
+	if otherRes.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unrelated repo name on connected project, got %d: %s", otherRes.Code, otherRes.Body.String())
 	}
 
 	// 3. Report status=1 must return summary & complete_note once a final report is filed.

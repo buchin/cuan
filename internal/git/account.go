@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -19,6 +20,88 @@ var (
 )
 
 var validGitHubRepoName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+
+// IsValidGitHubRepoName reports whether name is a valid single GitHub owner or repository segment.
+func IsValidGitHubRepoName(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	return trimmed != "" && trimmed != "." && trimmed != ".." && validGitHubRepoName.MatchString(trimmed)
+}
+
+// RepositoryInspection summarizes the remote state of a GitHub repository and optional branch without exposing credentials.
+type RepositoryInspection struct {
+	Exists        bool   `json:"exists"`
+	Empty         bool   `json:"empty"`
+	Private       bool   `json:"private"`
+	FullName      string `json:"full_name,omitempty"`
+	HTMLURL       string `json:"html_url,omitempty"`
+	DefaultBranch string `json:"default_branch,omitempty"`
+	RemoteRef     string `json:"remote_ref,omitempty"`
+	RemoteHeadSHA string `json:"remote_head_sha,omitempty"`
+}
+
+// InspectRepository checks whether owner/name exists on GitHub, whether it is
+// private/empty, and resolves branch's remote commit SHA when present.
+func (c *Client) InspectRepository(ctx context.Context, owner, name, branch, token string) (*RepositoryInspection, error) {
+	owner = strings.TrimSpace(owner)
+	name = strings.TrimSpace(name)
+	if !IsValidGitHubRepoName(owner) || !IsValidGitHubRepoName(name) {
+		return nil, ErrRepoInvalid
+	}
+	repo, err := c.GetRepository(ctx, owner, name, token)
+	if errors.Is(err, ErrRepoNotFound) {
+		return &RepositoryInspection{
+			Exists:  false,
+			Empty:   true,
+			HTMLURL: fmt.Sprintf("https://github.com/%s/%s", owner, name),
+		}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	targetBranch := strings.TrimSpace(branch)
+	if targetBranch == "" {
+		targetBranch = strings.TrimSpace(repo.DefaultBranch)
+	}
+	out := &RepositoryInspection{
+		Exists:        true,
+		Empty:         repo.Size == 0,
+		Private:       repo.Private,
+		FullName:      repo.FullName,
+		HTMLURL:       repo.HTMLURL,
+		DefaultBranch: repo.DefaultBranch,
+	}
+	if targetBranch != "" && !strings.ContainsAny(targetBranch, " \t\r\n?#") && !strings.Contains(targetBranch, "..") {
+		out.RemoteRef = "refs/heads/" + targetBranch
+		refResp, refErr := c.doGitHubAPI(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s/git/ref/heads/%s", owner, name, url.PathEscape(targetBranch)), token, nil)
+		if refErr != nil {
+			return nil, refErr
+		}
+		defer refResp.Body.Close()
+		switch refResp.StatusCode {
+		case http.StatusOK:
+			var refData struct {
+				Object struct {
+					SHA string `json:"sha"`
+				} `json:"object"`
+			}
+			if json.NewDecoder(io.LimitReader(refResp.Body, 1<<20)).Decode(&refData) == nil {
+				out.RemoteHeadSHA = strings.TrimSpace(refData.Object.SHA)
+				if out.RemoteHeadSHA != "" {
+					out.Empty = false
+				}
+			}
+		case http.StatusNotFound, http.StatusConflict:
+			// Empty repository or branch not pushed yet; leave RemoteHeadSHA empty.
+		case http.StatusUnauthorized:
+			return nil, ErrAccessDenied
+		case http.StatusForbidden:
+			return nil, ErrRepoPermission
+		default:
+			return nil, fmt.Errorf("GitHub could not inspect branch %q (HTTP %d). Try again.", targetBranch, refResp.StatusCode)
+		}
+	}
+	return out, nil
+}
 
 type CreateRepositoryRequest struct {
 	Name        string

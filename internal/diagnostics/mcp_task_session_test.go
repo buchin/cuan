@@ -122,7 +122,7 @@ func TestTaskSessionMCPUsesOnlyBoundCapability(t *testing.T) {
 func TestTaskSessionMCPWithoutCapabilityNeverUsesOwner(t *testing.T) {
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
 	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
-	for _, name := range []string{"get_current_task", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository"} {
+	for _, name := range []string{"get_current_task", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository", "inspect_current_project_repository"} {
 		if _, err := callTaskSessionTool(name, map[string]any{"progress": "Checkpoint"}); err == nil {
 			t.Fatal("unbound tool accepted")
 		}
@@ -166,14 +166,18 @@ func TestCreateCurrentProjectRepositoryMCP(t *testing.T) {
 		t.Fatalf("unexpected response or secret leak: %s", string(out))
 	}
 
-	// Verify MCP JSON-RPC dispatch routes create_current_project_repository cleanly (not Unknown tool).
+	// Verify MCP JSON-RPC dispatch routes create_current_project_repository and inspect_current_project_repository cleanly.
 	calledPath = ""
 	var stdout, stderr bytes.Buffer
-	req := `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"create_current_project_repository","arguments":{"name":"hypeshift"}}}` + "\n"
+	req := `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"create_current_project_repository","arguments":{"name":"hypeshift"}}}` + "\n" +
+		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"inspect_current_project_repository","arguments":{"name":"hypeshift"}}}` + "\n"
 	if code := RunMCP(strings.NewReader(req), &stdout, &stderr); code != 0 {
 		t.Fatalf("RunMCP failed (%d): stderr=%s", code, stderr.String())
 	}
-	if calledPath != "POST /api/v1/task-agent/grant-1/github/repository" || strings.Contains(stdout.String(), "Unknown tool") {
-		t.Fatalf("create_current_project_repository did not dispatch via RunMCP: path=%s out=%s", calledPath, stdout.String())
+	if strings.Contains(stdout.String(), "Unknown tool") || strings.Contains(stdout.String(), "bound-cap-secret") {
+		t.Fatalf("bound repo MCP dispatch failed or leaked secret: out=%s", stdout.String())
+	}
+	if calledPath != "GET /api/v1/task-agent/grant-1/github/repository" {
+		t.Fatalf("inspect_current_project_repository did not dispatch via RunMCP: lastPath=%s out=%s", calledPath, stdout.String())
 	}
 }
