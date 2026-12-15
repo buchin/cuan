@@ -289,3 +289,69 @@ esac
 		t.Fatal("A second owner could resolve private subscription credentials")
 	}
 }
+
+// An unfinished sign-in aimed elsewhere (e.g. an abandoned Add-brain attempt)
+// must not lock the owner out of reconnecting a broken account: starting the
+// reconnect cancels the stale job and takes the slot. A pending job already
+// aimed at the same account keeps resuming instead of minting a second one.
+func TestCodexDeviceStartSupersedesPendingSignInForDifferentTarget(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s, token := setupTestChatServer(t)
+	t.Cleanup(s.cancelCodexDeviceJobs)
+	owner, err := s.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := `{"auth_mode":"chatgpt","tokens":{"access_token":"fixture-access","refresh_token":"fixture-refresh"}}`
+	acct, err := agent.SaveCodexSubscription(owner.ID, []byte(auth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.RecordProviderAuthRequired(owner.ID, acct.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	stale := &codexDeviceJob{
+		status:             codexDeviceStatus{ID: "stale-job", State: "awaiting_authorization", ExpiresAt: time.Now().Add(15 * time.Minute)},
+		cancel:             func() {},
+		reconnectAccountID: acct.ID,
+	}
+	s.codexDeviceMu.Lock()
+	s.codexDeviceJobs = map[string]*codexDeviceJob{owner.ID: stale}
+	s.codexDeviceMu.Unlock()
+
+	post := func() codexDeviceStatus {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/agents/codex/device", strings.NewReader(`{"account_id":"`+acct.ID+`"}`))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		s.Router().ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("device start HTTP %d: %s", w.Code, w.Body.String())
+		}
+		var status codexDeviceStatus
+		if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil {
+			t.Fatal(err)
+		}
+		return status
+	}
+
+	// Same target: resume the pending job.
+	if resumed := post(); resumed.ID != "stale-job" {
+		t.Fatalf("same-target start = job %q, want resume of stale-job", resumed.ID)
+	}
+
+	// Different target: supersede instead of conflicting.
+	stale.mu.Lock()
+	stale.reconnectAccountID = ""
+	stale.mu.Unlock()
+	started := post()
+	if started.ID == "stale-job" || started.AccountID != acct.ID {
+		t.Fatalf("superseding start = %+v, want a fresh job for %s", started, acct.ID)
+	}
+	stale.mu.Lock()
+	staleState := stale.status.State
+	stale.mu.Unlock()
+	if staleState != "cancelled" {
+		t.Fatalf("superseded job state = %q, want cancelled", staleState)
+	}
+}

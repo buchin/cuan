@@ -92,17 +92,24 @@ func (s *Server) handleCodexDeviceLogin(w http.ResponseWriter, r *http.Request) 
 		if job != nil {
 			job.mu.Lock()
 			if codexDevicePending(job.status.State) {
-				if job.reconnectAccountID != reconnectTarget {
+				stale := now.After(job.status.ExpiresAt)
+				if !stale && job.reconnectAccountID == reconnectTarget {
+					status := job.status
 					job.mu.Unlock()
 					s.codexDeviceMu.Unlock()
-					respondJSONError(w, http.StatusConflict, "Finish or cancel the current Codex sign-in first.")
+					respondJSON(w, http.StatusOK, status)
 					return
 				}
-				status := job.status
-				job.mu.Unlock()
-				s.codexDeviceMu.Unlock()
-				respondJSON(w, http.StatusOK, status)
-				return
+				// Starting a sign-in is an explicit owner action aimed at a
+				// specific outcome. An unfinished sign-in for a different
+				// target (or one past its expiry) must not hold the owner's
+				// single sign-in slot hostage: the reconnect panel cannot
+				// even display that job, so a hard conflict stranded the
+				// owner until the job aged out. Cancel it and let the new
+				// sign-in take the slot.
+				job.status.State = "cancelled"
+				job.status.UserCode = ""
+				job.cancel()
 			}
 			job.mu.Unlock()
 		}
