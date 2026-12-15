@@ -765,9 +765,10 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 
 	// A dedicated "Terminal ·" task scopes the session to itself; the plain
 	// project terminal keeps the project-wide key.
-	ownerTaskID := terminal.OwnerTaskFromSessionKey(r.URL.Query().Get("task_id"))
-	if strings.HasPrefix(ownerTaskID, "project-term-") {
-		ownerTaskID = ""
+	rawTaskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	ownerTaskID := terminal.OwnerTaskFromSessionKey(rawTaskID)
+	if ownerTaskID == "" && !strings.HasPrefix(rawTaskID, "project-term-") {
+		ownerTaskID = rawTaskID
 	}
 	scope := ""
 	workspaceMode := strings.TrimSpace(r.URL.Query().Get("workspace"))
@@ -941,6 +942,11 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		var err error
 
 		preferredAccountID, lastStoppedID, rotateOffset := s.consumeProjectTerminalPreference(routingKey)
+		if sessionKey != routingKey {
+			if pref, stopped, offset := s.consumeProjectTerminalPreference(sessionKey); pref != "" || stopped != "" || offset != 0 {
+				preferredAccountID, lastStoppedID, rotateOffset = pref, stopped, offset
+			}
+		}
 		if requestedAccountID != "" {
 			if h, b, rel, e := agent.LeaseSpecificBrain(ownerID, requestedAccountID); e == nil {
 				home, brain, release = h, b, rel
@@ -1072,6 +1078,9 @@ func (s *Server) handleProjectTerminalWebSocket(w http.ResponseWriter, r *http.R
 		payload.Provider = selectedBrain.Provider
 	}
 	s.recordProjectTerminalBrain(routingKey, selectedBrain, selectedModel)
+	if sessionKey != routingKey {
+		s.recordProjectTerminalBrain(sessionKey, selectedBrain, selectedModel)
+	}
 
 	runnerBin := ""
 	if s.cfg != nil {
@@ -1182,9 +1191,10 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	ownerTaskID := terminal.OwnerTaskFromSessionKey(r.URL.Query().Get("task_id"))
-	if strings.HasPrefix(ownerTaskID, "project-term-") {
-		ownerTaskID = ""
+	rawTaskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	ownerTaskID := terminal.OwnerTaskFromSessionKey(rawTaskID)
+	if ownerTaskID == "" && !strings.HasPrefix(rawTaskID, "project-term-") {
+		ownerTaskID = rawTaskID
 	}
 	routingKey := proj.ID
 	workDir := ""
@@ -1267,7 +1277,11 @@ func (s *Server) handleGetProjectTerminalStatus(w http.ResponseWriter, r *http.R
 		"worker_log_tail": terminal.ProjectWorkerLogTail(proj.ID, 25),
 	}
 	if active, _ := sessSummary["active"].(bool); active {
-		if brainInfo := s.activeProjectTerminalBrain(routingKey); brainInfo != nil {
+		brainInfo := s.activeProjectTerminalBrain(sessionKey)
+		if brainInfo == nil && sessionKey != routingKey {
+			brainInfo = s.activeProjectTerminalBrain(routingKey)
+		}
+		if brainInfo != nil {
 			resp["brain"] = brainInfo
 		}
 	}
@@ -1423,7 +1437,15 @@ func (s *Server) handleRotateProjectTerminalBrain(w http.ResponseWriter, r *http
 	req.AccountID = strings.TrimSpace(req.AccountID)
 	req.TaskID = strings.TrimSpace(req.TaskID)
 
-	currentBrain := s.activeProjectTerminalBrain(rawProjID)
+	ownerTaskID := terminal.OwnerTaskFromSessionKey(req.TaskID)
+	if ownerTaskID == "" && !strings.HasPrefix(req.TaskID, "project-term-") {
+		ownerTaskID = req.TaskID
+	}
+	sessionKey := terminal.ProjectSessionKey(rawProjID, ownerTaskID)
+	currentBrain := s.activeProjectTerminalBrain(sessionKey)
+	if currentBrain == nil && ownerTaskID != "" {
+		currentBrain = s.activeProjectTerminalBrain(rawProjID)
+	}
 	currentAccountID := ""
 	if currentBrain != nil {
 		currentAccountID = currentBrain.AccountID
@@ -1485,11 +1507,20 @@ func (s *Server) handleRotateProjectTerminalBrain(w http.ResponseWriter, r *http
 	}
 
 	selectedModel := brain.ExecutionModelID()
-	s.setProjectTerminalPreferredBrain(rawProjID, brain, selectedModel)
+	targetKey := rawProjID
+	if ownerTaskID != "" {
+		targetKey = sessionKey
+	}
+	s.setProjectTerminalPreferredBrain(targetKey, brain, selectedModel)
 
 	// Terminate any active detached worker or in-process session so the client
 	// reconnects cleanly to a fresh terminal session using the newly selected brain.
-	if s.terminalManager != nil {
+	if ownerTaskID != "" {
+		_ = terminal.TerminateTaskScopedProjectWorker(rawProjID, ownerTaskID)
+		if s.terminalManager != nil {
+			_ = s.terminalManager.ResetProjectSession(sessionKey)
+		}
+	} else if s.terminalManager != nil {
 		_ = s.terminalManager.ResetProjectSession(rawProjID)
 	} else {
 		_ = terminal.TerminateProjectWorker(rawProjID)

@@ -293,7 +293,7 @@ export function TerminalSessionHeader({
                 className="absolute right-0 top-[calc(100%+4px)] z-50 w-72 max-w-[86vw] rounded-xl border border-border/80 bg-popover p-1.5 text-popover-foreground shadow-xl backdrop-blur-md"
               >
                 <div className="px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
-                  {language === 'id' ? 'Brain · sisa kuota terbesar dulu' : 'Brain · most remaining quota first'}
+                  Brain
                 </div>
                 {brainLoading && sortedBrains.length === 0 ? (
                   <p className="px-2.5 py-2 text-xs text-muted-foreground">
@@ -335,7 +335,14 @@ export function TerminalSessionHeader({
                           </span>
                         </span>
                         {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />}
-                        <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                        <span
+                          className={cn(
+                            'shrink-0 text-[11px] tabular-nums',
+                            quota >= 0 && quota < 10
+                              ? 'text-amber-600 dark:text-amber-400 font-medium'
+                              : 'text-muted-foreground',
+                          )}
+                        >
                           {quota >= 0
                             ? `${Math.round(quota)}%`
                             : !isSubscriptionQuotaAccount(account)
@@ -365,11 +372,11 @@ export function TerminalSessionHeader({
                     <p className="px-2.5 pb-1 pt-0.5 text-[11px] leading-snug text-muted-foreground">
                       {active
                         ? language === 'id'
-                          ? 'Memilih brain lain = handoff: sesi baru lanjut di folder & branch yang sama, dibekali ringkasan sesi ini.'
-                          : 'Picking another brain hands off: a new session continues in the same folder & branch, briefed with a summary of this one.'
+                          ? 'Lanjut di folder & branch yang sama.'
+                          : 'Continues in the same folder & branch.'
                         : language === 'id'
-                          ? 'Sesi baru dimulai dengan brain terpilih dan ringkasan sesi terakhir sebagai prompt pertama.'
-                          : 'The new session starts on the chosen brain with the last session summary as its first prompt.'}
+                          ? 'Mulai sesi baru dengan ringkasan terakhir.'
+                          : 'Starts a new session with the last summary.'}
                     </p>
                   </div>
                 )}

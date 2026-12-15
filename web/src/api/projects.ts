@@ -47,7 +47,11 @@ export const projectsApi = {
     )
   },
 
-  getTerminalStatus: async (id: string, fetch?: boolean) => {
+  getTerminalStatus: async (id: string, fetch?: boolean, taskId?: string) => {
+    const params = new URLSearchParams()
+    if (fetch) params.set('fetch', '1')
+    if (taskId) params.set('task_id', taskId)
+    const query = params.toString()
     return apiFetch<{
       project_id: string
       project_name: string
@@ -80,7 +84,7 @@ export const projectsApi = {
         model_id?: string
         provider?: string
       }
-    }>(`/api/v1/projects/${encodeURIComponent(id)}/terminal/status${fetch ? '?fetch=1' : ''}`)
+    }>(`/api/v1/projects/${encodeURIComponent(id)}/terminal/status${query ? `?${query}` : ''}`)
   },
 
   rotateTerminalBrain: async (

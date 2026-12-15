@@ -644,6 +644,7 @@ try{
     ]}:{available:false,checked_at:now,models:[]}
    }
    else if(pathname==='/api/v1/projects/proj-website/terminal/status'){
+     assert.ok(new URL(route.request().url()).searchParams.get('task_id'),'Dedicated terminal status request must include task_id')
      // Active brain of the dedicated fixture terminal sits at 0% quota:
      // the urgent-handoff case the brain menu exists for.
      data={brain:{account_id:'acct_commandcode',account_label:'CommandCode Team',model_id:'deepseek/deepseek-v4.1-flash',provider:'commandcode'}}

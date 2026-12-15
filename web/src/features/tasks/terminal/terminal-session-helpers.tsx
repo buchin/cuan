@@ -269,7 +269,7 @@ export function useTerminalSessionControls({
       if (!targetProjId) return
       setUpstreamLoading(true)
       try {
-        const res = await projectsApi.getTerminalStatus(targetProjId, fetchRemote)
+        const res = await projectsApi.getTerminalStatus(targetProjId, fetchRemote, taskId)
         if (res?.upstream) {
           setUpstreamStatus(res.upstream)
         }
@@ -280,7 +280,7 @@ export function useTerminalSessionControls({
         setUpstreamLoading(false)
       }
     },
-    [targetProjId],
+    [targetProjId, taskId],
   )
 
   const upstreamFetchedKeyRef = useRef<string>('')

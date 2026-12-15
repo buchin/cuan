@@ -162,3 +162,68 @@ func TestRotateBrainWithHandoffStoresSummary(t *testing.T) {
 		t.Fatalf("summary must be consumed after one spawn, got %q", got)
 	}
 }
+
+func TestGetProjectTerminalStatusUsesTaskScopedSessionBrain(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	srv, token := setupTestChatServer(t)
+	owner, err := srv.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatalf("validate token: %v", err)
+	}
+
+	projDir := t.TempDir()
+	srv.cfg.WorkspacesDir = projDir
+	projSvc := project.NewService(project.NewMemoryStore(), nil, "fixture-secret", projDir)
+	srv.projectSvc = projSvc
+	const projID = "proj_scoped_status"
+	const taskID = "task_scoped_status"
+	if err := projSvc.Store().CreateProject(context.Background(), &project.Project{ID: projID, Name: "Scoped Status Project", LocalPath: projDir}); err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+
+	projBrain, err := agent.CreateProviderAccount(owner.ID, "Project Wide")
+	if err != nil {
+		t.Fatalf("create projBrain: %v", err)
+	}
+	taskBrain, err := agent.CreateProviderAccount(owner.ID, "@dm")
+	if err != nil {
+		t.Fatalf("create taskBrain: %v", err)
+	}
+	srv.recordProjectTerminalBrain(projID, projBrain, "gpt-project")
+
+	sessionKey := terminal.ProjectSessionKey(projID, taskID)
+	srv.recordProjectTerminalBrain(sessionKey, taskBrain, "")
+	sessCtx := terminal.WithProjectOwnerTask(context.Background(), taskID)
+	if _, err := srv.terminalManager.GetOrCreateProjectSession(sessCtx, projID, projDir, "/bin/sh", 80, 24); err != nil {
+		t.Fatalf("create scoped session: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = srv.terminalManager.CloseProjectSession(sessionKey)
+	})
+
+	req := httptest.NewRequest("GET", "/api/v1/projects/"+projID+"/terminal/status?task_id="+taskID, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Session struct {
+			Active bool `json:"active"`
+		} `json:"session"`
+		Brain *struct {
+			AccountID    string `json:"account_id"`
+			AccountLabel string `json:"account_label"`
+		} `json:"brain"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if !payload.Session.Active {
+		t.Fatal("expected scoped task terminal session to report active=true")
+	}
+	if payload.Brain == nil || payload.Brain.AccountID != taskBrain.ID || payload.Brain.AccountLabel != "@dm" {
+		t.Fatalf("expected task-scoped brain %s (@dm), got %+v", taskBrain.ID, payload.Brain)
+	}
+}
