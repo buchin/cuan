@@ -245,24 +245,73 @@ try {
     })
     console.log(`Captured studio-02-open-${theme}-desktop.png`)
 
-    // In light theme, test unselecting the active project, verifying neutral label & Send enabled, and multi-select
+    // In light theme, test single-select dropdown behavior: Escape, click outside, replace selection, keyboard nav, unselect, and submit
     if (theme === 'light') {
-      const cuanOption = page.locator('button[role="option"][aria-selected="true"]').first()
-      await cuanOption.click()
+      // 1. Escape closes without changing selection and restores focus to trigger
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(150)
+      assert.equal(await page.locator('div[role="listbox"]').count(), 0, 'Escape must close listbox')
+      assert.equal(await pill.getAttribute('aria-expanded'), 'false')
+      assert.equal((await pill.textContent() || '').trim(), 'cuan', 'Escape must preserve current selection')
+      const focusedIdAfterEscape = await page.evaluate(() => document.activeElement?.id || '')
+      assert.equal(focusedIdAfterEscape, 'studio-project-selector-pill', 'Escape must return focus to trigger button')
+
+      // 2. Click outside closes without changing selection
+      await pill.click()
+      await page.waitForTimeout(150)
+      assert.equal(await page.locator('div[role="listbox"]').count(), 1)
+      await page.mouse.click(16, 16)
+      await page.waitForTimeout(150)
+      assert.equal(await page.locator('div[role="listbox"]').count(), 0, 'Clicking outside must close listbox')
+      assert.equal((await pill.textContent() || '').trim(), 'cuan', 'Clicking outside must preserve current selection')
+
+      // 3. Selecting another project replaces previous selection and closes dropdown immediately
+      await pill.click()
+      await page.waitForTimeout(150)
+      const landingOption = page.locator('button[role="option"]', { hasText: 'cuan-landing' })
+      await landingOption.click()
+      await page.waitForTimeout(200)
+      assert.equal(await page.locator('div[role="listbox"]').count(), 0, 'Selecting a project must close dropdown')
+      assert.equal(await pill.getAttribute('aria-expanded'), 'false')
+      assert.equal((await pill.textContent() || '').trim(), 'cuan-landing', 'Selecting cuan-landing must replace cuan (single-select)')
+      const pillAriaLabel = await pill.getAttribute('aria-label')
+      assert.ok(pillAriaLabel && pillAriaLabel.includes('cuan-landing'), `aria-label must include selected project name, got "${pillAriaLabel}"`)
+
+      // 4. Keyboard navigation (ArrowDown + Enter) selects next project
+      await pill.focus()
+      await page.keyboard.press('ArrowDown')
+      await page.waitForTimeout(150)
+      assert.equal(await page.locator('div[role="listbox"]').count(), 1, 'ArrowDown on trigger must open listbox')
+      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('Enter')
+      await page.waitForTimeout(200)
+      assert.equal(await page.locator('div[role="listbox"]').count(), 0, 'Enter on option must close listbox')
+      assert.equal((await pill.textContent() || '').trim(), 'cuan-docs', 'ArrowDown + Enter must replace selection with cuan-docs')
+
+      // 5. Submit goal with selected project and verify single project_id payload (no project_ids)
+      const goalTextarea = page.locator('#studio-goal')
+      await goalTextarea.fill('Buat halaman dokumentasi')
+      const sendBtn = page.locator('button[type="submit"]')
+      await sendBtn.click()
+      await page.waitForTimeout(300)
+      assert.ok(lastSubmittedGoalPayload, 'Expected POST /api/v1/studio/goals to be called')
+      assert.equal(lastSubmittedGoalPayload.project_id, 'proj-cuan-docs', 'Submit must send single project_id')
+      assert.equal(lastSubmittedGoalPayload.project_ids, undefined, 'Submit must NOT send project_ids array')
+
+      // 6. Unselect active project by clicking it again -> closes dropdown, neutral label, Send stays enabled
+      lastSubmittedGoalPayload = null
+      await pill.click()
+      await page.waitForTimeout(150)
+      assert.equal(await page.locator('button[role="option"][aria-selected="true"]').count(), 1, 'Only 1 option may be aria-selected')
+      const activeOption = page.locator('button[role="option"][aria-selected="true"]').first()
+      await activeOption.click()
       await page.waitForTimeout(200)
 
-      const checkedCount = await page.locator('button[role="option"][aria-selected="true"]').count()
-      assert.equal(checkedCount, 0, 'Clicking checked project must unselect it (0 selected)')
+      assert.equal(await page.locator('div[role="listbox"]').count(), 0, 'Clicking active option to unselect must close dropdown')
       const unselectedPillText = (await pill.textContent() || '').trim()
       assert.equal(unselectedPillText, 'Pilih project', `Expected neutral label "Pilih project", got "${unselectedPillText}"`)
 
-      // Close dropdown and type a general chat message; verify Send button is enabled and submits without project_id
-      await page.keyboard.press('Escape')
-      await page.waitForTimeout(150)
-
-      const goalTextarea = page.locator('#studio-goal')
       await goalTextarea.fill('Obrolan umum tanpa project')
-      const sendBtn = page.locator('button[type="submit"]')
       assert.equal(await sendBtn.isDisabled(), false, 'Send button must remain enabled when no project is selected')
 
       await page.screenshot({
@@ -357,13 +406,22 @@ try {
     console.log(`Captured studio-05-open-${theme}-mobile.png`)
 
     if (theme === 'light') {
-      const cuanOption = page.locator('button[role="option"][aria-selected="true"]').first()
-      await cuanOption.click()
+      // Selecting cuan-landing replaces cuan and closes dropdown immediately
+      const landingOption = page.locator('button[role="option"]', { hasText: 'cuan-landing' })
+      await landingOption.click()
       await page.waitForTimeout(200)
-      assert.equal(await page.locator('button[role="option"][aria-selected="true"]').count(), 0, 'Mobile unselect must leave 0 selected')
-      assert.equal((await pill.textContent() || '').trim(), 'Pilih project', 'Mobile pill must show neutral label when unselected')
-      await page.keyboard.press('Escape')
+      assert.equal(await page.locator('div[role="listbox"]').count(), 0, 'Mobile selecting a project must close dropdown')
+      assert.equal((await pill.textContent() || '').trim(), 'cuan-landing', 'Mobile selecting cuan-landing must replace cuan')
+
+      // Reopen and click active option to unselect
+      await pill.click()
       await page.waitForTimeout(150)
+      assert.equal(await page.locator('button[role="option"][aria-selected="true"]').count(), 1, 'Mobile only 1 option may be aria-selected')
+      const activeOption = page.locator('button[role="option"][aria-selected="true"]').first()
+      await activeOption.click()
+      await page.waitForTimeout(200)
+      assert.equal(await page.locator('div[role="listbox"]').count(), 0, 'Mobile unselect must close dropdown')
+      assert.equal((await pill.textContent() || '').trim(), 'Pilih project', 'Mobile pill must show neutral label when unselected')
       await page.locator('#studio-goal').fill('Obrolan umum mobile')
       assert.equal(await page.locator('button[type="submit"]').isDisabled(), false, 'Mobile Send must stay enabled when no project is selected')
       await page.screenshot({

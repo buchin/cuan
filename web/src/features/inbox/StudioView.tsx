@@ -105,64 +105,74 @@ export function StudioView({
     return () => { active = false }
   }, [initialProjects])
 
-  const [hasExplicitSelection, setHasExplicitSelection] = useState<boolean>(() => {
-    if (searchParams.get('project')) return true
-    try {
-      const stored = localStorage.getItem('cuan-studio-last-projects')
-      if (stored !== null) {
-        const parsed = JSON.parse(stored)
-        if (Array.isArray(parsed)) return true
-      }
-    } catch {}
-    return false
-  })
-
-  const [selectedProjectIds, setSelectedProjectIds] = useState<string[]>(() => {
+  const readInitialProjectSelection = (): { projectId: string; explicit: boolean } => {
     const projectParam = searchParams.get('project')
-    if (projectParam) return [projectParam]
+    if (projectParam) {
+      return { projectId: projectParam, explicit: true }
+    }
     try {
-      const stored = localStorage.getItem('cuan-studio-last-projects')
-      if (stored) {
-        const parsed = JSON.parse(stored)
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed
+      const storedSingle = localStorage.getItem('cuan-studio-last-project')
+      if (storedSingle !== null) {
+        return { projectId: storedSingle, explicit: true }
+      }
+      const storedLegacy = localStorage.getItem('cuan-studio-last-projects')
+      if (storedLegacy !== null) {
+        const parsed = JSON.parse(storedLegacy)
+        if (Array.isArray(parsed)) {
+          return { projectId: typeof parsed[0] === 'string' ? parsed[0] : '', explicit: true }
+        }
       }
     } catch {}
-    return []
-  })
+    return { projectId: '', explicit: false }
+  }
 
-  // When projects load, default to first project only if user has no explicit selection or stored project IDs are all invalid
+  const [hasExplicitSelection, setHasExplicitSelection] = useState<boolean>(
+    () => readInitialProjectSelection().explicit,
+  )
+
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(
+    () => readInitialProjectSelection().projectId,
+  )
+
+  const projectParam = searchParams.get('project')
+  useEffect(() => {
+    if (projectParam) {
+      setHasExplicitSelection(true)
+      setSelectedProjectId(projectParam)
+    }
+  }, [projectParam])
+
+  // When projects load, default to first project only if user has no explicit selection or stored project ID is no longer valid
   useEffect(() => {
     if (projects.length > 0) {
-      setSelectedProjectIds((prev) => {
-        if (prev.length > 0 && prev.some((id) => projects.some((p) => p.id === id))) {
+      setSelectedProjectId((prev) => {
+        if (prev && projects.some((p) => p.id === prev)) {
           return prev
         }
-        if (hasExplicitSelection && prev.length === 0) {
+        if (hasExplicitSelection && prev === '') {
           return prev
         }
         const defaultId = projects[0].id
         try {
-          localStorage.setItem('cuan-studio-last-projects', JSON.stringify([defaultId]))
+          localStorage.setItem('cuan-studio-last-project', defaultId)
+          localStorage.removeItem('cuan-studio-last-projects')
         } catch {}
-        return [defaultId]
+        return defaultId
       })
     }
   }, [projects, hasExplicitSelection])
 
-  const handleToggleProject = (id: string) => {
+  const handleSelectProject = (id: string) => {
     setHasExplicitSelection(true)
-    setSelectedProjectIds((prev) => {
-      const next = prev.includes(id)
-        ? prev.filter((p) => p !== id)
-        : [...prev, id]
+    setSelectedProjectId((prev) => {
+      const next = prev === id ? '' : id
       try {
-        localStorage.setItem('cuan-studio-last-projects', JSON.stringify(next))
+        localStorage.setItem('cuan-studio-last-project', next)
+        localStorage.removeItem('cuan-studio-last-projects')
       } catch {}
       return next
     })
   }
-
-  const selectedProjectId = selectedProjectIds[0] || ''
 
   useEffect(() => {
     const projectParam = searchParams.get('project')
@@ -270,7 +280,6 @@ export function StudioView({
         saved?.goal === goal.trim() &&
         (saved?.agent_id || '') === selectedAgentId &&
         (saved?.project_id || '') === selectedProjectId &&
-        JSON.stringify(saved?.project_ids || []) === JSON.stringify(selectedProjectIds) &&
         JSON.stringify(saved.attachment_ids || []) ===
           JSON.stringify(uploads.items.map((a) => a.id))
           ? saved
@@ -280,7 +289,6 @@ export function StudioView({
               attachment_ids: uploads.items.map((a) => a.id),
               ...(selectedAgentId ? { agent_id: selectedAgentId } : {}),
               ...(selectedProjectId ? { project_id: selectedProjectId } : {}),
-              ...(selectedProjectIds.length > 0 ? { project_ids: selectedProjectIds } : {}),
             }
       try {
         localStorage.setItem('cuan-studio-pending', JSON.stringify(request))
@@ -414,8 +422,8 @@ export function StudioView({
                 {projects.length > 0 && (
                   <StudioProjectSelector
                     projects={projects}
-                    selectedProjectIds={selectedProjectIds}
-                    onToggleProject={handleToggleProject}
+                    selectedProjectId={selectedProjectId}
+                    onSelectProject={handleSelectProject}
                     onConnectProjectClick={onCreateProject}
                     disabled={busy}
                   />

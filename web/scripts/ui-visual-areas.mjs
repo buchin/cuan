@@ -110,7 +110,14 @@ const AREA_CAPTURES = {
     'terminal-stopped-390.png',
     'terminal-stopped-1440.png',
   ],
-  studio: ['studio-390.png', 'studio-1440.png', 'studio-expanded-390.png', 'studio-expanded-1440.png'],
+  studio: [
+    'studio-390.png',
+    'studio-1440.png',
+    'studio-project-dropdown-390.png',
+    'studio-project-dropdown-1440.png',
+    'studio-expanded-390.png',
+    'studio-expanded-1440.png',
+  ],
   // settings-bottom is only captured below 1200px; the desktop capture covers
   // the same page at full height.
   settings: [
