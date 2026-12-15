@@ -14,6 +14,7 @@ import (
 // room stayed empty: nothing could start the harness.
 func TestRunTaskAgentOpenCodeUsesRunSubcommand(t *testing.T) {
 	binDir := t.TempDir()
+	t.Setenv("HOME", t.TempDir())
 	record := filepath.Join(binDir, "args.txt")
 	// A fixture that looks like the real CLI and records how it was invoked.
 	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'opencode v2.4.3'; exit 0; fi\nprintf '%s\\n' \"$@\" > " + record + "\necho OPENCODE_RAN\nexit 0\n"
