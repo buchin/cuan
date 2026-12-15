@@ -273,12 +273,12 @@ func TestCodexTaskApprovedMCPToolsIncludesReadOnlyInspectAndGatesPush(t *testing
 			t.Fatalf("read-only tool list missing %q", want)
 		}
 	}
-	if contains(ro, "push_current_task") {
-		t.Fatal("read-only policy must not pre-approve push_current_task")
+	if contains(ro, "push_current_task") || contains(ro, "create_current_project_repository") {
+		t.Fatal("read-only policy must not pre-approve push or repo creation tools")
 	}
 	rw := codexTaskApprovedMCPTools(executionpolicy.PublicationPolicy{})
-	if !contains(rw, "push_current_task") {
-		t.Fatal("writable policy should pre-approve push_current_task")
+	if !contains(rw, "push_current_task") || !contains(rw, "create_current_project_repository") {
+		t.Fatal("writable policy should pre-approve push_current_task and create_current_project_repository")
 	}
 }
 

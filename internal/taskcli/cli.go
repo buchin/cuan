@@ -37,7 +37,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 0
 	}
 	command := args[0]
-	if command != "get" && command != "report" && command != "push" && command != "report-template" {
+	if command != "get" && command != "report" && command != "push" && command != "report-template" && command != "create-repo" {
 		fmt.Fprintln(errOut, "Unknown task command; use task --help")
 		return 2
 	}
@@ -56,6 +56,9 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	state := fs.String("state", "", "progress, review, blocked or done")
 	kind := fs.String("result-kind", "", "answer for conversation without file changes; implementation otherwise")
 	file := fs.String("report-file", "", "Structured JSON report file (never human instructions)")
+	repoName := fs.String("name", "", "Repository name for task create-repo (defaults to project name)")
+	repoDesc := fs.String("description", "", "Repository description for task create-repo")
+	repoPrivate := fs.Bool("private", true, "Create repository as private (for task create-repo)")
 	var artifacts []string
 	fs.Func("artifact", "Output file relative to WORKSPACE_DIR, or session:PATH under CUAN_TASK_ARTIFACTS_DIR, to deliver privately in Inbox (repeatable)", func(path string) error { artifacts = append(artifacts, path); return nil })
 	var deliverables []string
@@ -190,6 +193,22 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		}
 		method = "POST"
 		endpoint = strings.TrimRight(endpoint, "/") + "/push"
+	} else if command == "create-repo" {
+		method = "POST"
+		endpoint = strings.TrimRight(endpoint, "/") + "/github/repository"
+		payload := map[string]any{"private": *repoPrivate}
+		if strings.TrimSpace(*repoName) != "" {
+			payload["name"] = strings.TrimSpace(*repoName)
+		}
+		if strings.TrimSpace(*repoDesc) != "" {
+			payload["description"] = strings.TrimSpace(*repoDesc)
+		}
+		encoded, e := json.Marshal(payload)
+		if e != nil {
+			fmt.Fprintln(errOut, "Invalid repository payload")
+			return 2
+		}
+		body = bytes.NewReader(encoded)
 	}
 	req, e := http.NewRequest(method, endpoint, body)
 	if e != nil {
@@ -199,7 +218,7 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Content-Type", "application/json")
 	timeout := 10 * time.Second
-	if command == "push" {
+	if command == "push" || command == "create-repo" {
 		timeout = 65 * time.Second
 	}
 	client := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

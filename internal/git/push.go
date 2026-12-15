@@ -25,9 +25,36 @@ func repositoryEnvironment(token string) []string {
 }
 
 // PushBoundBranch pushes exactly one managed branch, with no force or arbitrary refspec.
+// PushBoundBranch publishes only the task's bound branch through the stored GitHub connection.
 func (c *Client) PushBoundBranch(ctx context.Context, path, repoURL, branch, token string) (string, error) {
 	if !regexp.MustCompile(`^cuan/task-[a-f0-9]{64}$`).MatchString(branch) {
 		return "", errors.New("Only the bound task branch can be pushed")
+	}
+	return c.pushExactBranch(ctx, path, repoURL, branch, token)
+}
+
+// PushInitialDefaultBranch pushes an initial local commit on defaultBranch when
+// the remote repository has no commits on that branch yet.
+func (c *Client) PushInitialDefaultBranch(ctx context.Context, path, repoURL, branch, token string) (string, error) {
+	owner, repo, err := ParseGitHubURL(repoURL)
+	if err != nil {
+		return "", err
+	}
+	branch = strings.TrimSpace(branch)
+	if branch == "" || strings.HasPrefix(branch, "-") {
+		branch = "main"
+	}
+	if err := exec.CommandContext(ctx, c.gitBinary, "check-ref-format", "--branch", branch).Run(); err != nil {
+		return "", errors.New("The destination branch is invalid")
+	}
+	lsCmd := exec.CommandContext(ctx, c.gitBinary, "-C", path, "ls-remote", "--heads", "--", c.repoURL(owner, repo), "refs/heads/"+branch)
+	lsCmd.Env = repositoryEnvironment(token)
+	remoteOut, lsErr := lsCmd.CombinedOutput()
+	if lsErr != nil {
+		return "", classifyPushFailure(ctx, remoteOut)
+	}
+	if strings.TrimSpace(string(remoteOut)) != "" {
+		return "", ErrDefaultBranchProtected
 	}
 	return c.pushExactBranch(ctx, path, repoURL, branch, token)
 }

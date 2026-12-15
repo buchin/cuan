@@ -879,6 +879,7 @@ func (s *Server) routes() {
 	s.router.Post("/api/v1/task-agent/{id}/publish", s.handleTaskAgent)
 	s.router.Get("/api/v1/task-agent/{id}/github/pulls", s.handleTaskAgentGitHubPulls)
 	s.router.Get("/api/v1/task-agent/{id}/github/issues", s.handleTaskAgentGitHubIssues)
+	s.router.Post("/api/v1/task-agent/{id}/github/repository", s.handleTaskAgentGitHubRepositoryCreate)
 	s.router.Get("/api/v1/task-agent/{id}/chat/conversations", s.handleTaskAgentChatList)
 	s.router.Post("/api/v1/task-agent/{id}/chat/conversations", s.handleTaskAgentChatCreate)
 	s.router.Get("/api/v1/task-agent/{id}/chat/conversations/{roomID}/messages", s.handleTaskAgentChatMessages)

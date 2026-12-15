@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/buchin/cuan/internal/diagnostics"
+	"github.com/buchin/cuan/internal/git"
+	"github.com/buchin/cuan/internal/project"
 	cuanPrompt "github.com/buchin/cuan/internal/prompt"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/taskcli"
@@ -616,5 +618,168 @@ while :; do sleep 1; done
 	histories := s.terminalManager.GetTaskHistory(item.ID)
 	if len(histories) != 1 || histories[0].EndReason != "agent_report" {
 		t.Fatal("final report did not have an explicit completion receipt")
+	}
+}
+
+func TestTaskAgentReportStatusAndCreateProjectRepository(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	ownerID, err := s.authSvc.OwnerID(ctx)
+	if err != nil || ownerID == "" {
+		t.Fatal(err)
+	}
+	connPath, err := githubConnectionPath(ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(connPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := git.SaveConnection(connPath, s.cfg.AuthSecret, "gho_fixture_secret_never_leak", git.Account{ID: 1, Login: "buchin"}); err != nil {
+		t.Fatal(err)
+	}
+	ghServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/user/repos" {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":77,"name":"hypeshift","full_name":"buchin/hypeshift","html_url":"https://github.com/buchin/hypeshift","clone_url":"https://github.com/buchin/hypeshift.git","default_branch":"main","private":true}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer ghServer.Close()
+	prevBase := githubAPIBase
+	githubAPIBase = ghServer.URL
+	t.Cleanup(func() { githubAPIBase = prevBase })
+
+	projDir := filepath.Join(t.TempDir(), "proj_hypeshift")
+	if err := os.MkdirAll(projDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	proj := &project.Project{
+		ID:            "proj_hypeshift",
+		Name:          "hypeshift",
+		DefaultBranch: "main",
+		LocalPath:     projDir,
+		CreatedAt:     time.Now().UTC(),
+		UpdatedAt:     time.Now().UTC(),
+	}
+	if err := s.projectSvc.Store().CreateProject(ctx, proj); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Read-only task must be forbidden from creating a repository.
+	roTask, err := s.taskSvc.CreateTask(ctx, ownerID, task.CreateTaskRequest{
+		ProjectID:         proj.ID,
+		Title:             "Audit project",
+		Instructions:      "Publication policy contract: allow_push=false allow_deploy=false read_only_repository=true\nInspect files.",
+		ExecutionCategory: task.ExecutionCategoryReadOnly,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roAttempt, err := s.taskSvc.CreateAttempt(ctx, roTask.ID, ownerID, task.CreateAttemptRequest{AgentName: "agent_lifecycle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roAttempt.Status = task.AttemptStatusRunning
+	if err := s.taskSvc.Store().UpdateAttempt(ctx, roAttempt); err != nil {
+		t.Fatal(err)
+	}
+	roEnv, _, _, roCleanup, err := s.issueTaskAgent(ctx, roTask.ID, roAttempt.ID, "agent_lifecycle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer roCleanup()
+	roRaw, err := os.ReadFile(strings.TrimPrefix(roEnv[0], "CUAN_TASK_CAPABILITY_FILE="))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roCap taskcli.Capability
+	if err := json.Unmarshal(roRaw, &roCap); err != nil {
+		t.Fatal(err)
+	}
+	roReq := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+roTask.ID+"/github/repository", strings.NewReader(`{"name":"hypeshift"}`))
+	roReq.Header.Set("Authorization", "Bearer "+roCap.Token)
+	roRes := httptest.NewRecorder()
+	s.Router().ServeHTTP(roRes, roReq)
+	if roRes.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for read-only task, got %d: %s", roRes.Code, roRes.Body.String())
+	}
+
+	// 2. Writable task creates private repo and connects project, without exposing token.
+	rwTask, err := s.taskSvc.CreateTask(ctx, ownerID, task.CreateTaskRequest{
+		ProjectID:         proj.ID,
+		Title:             "Buat repo hypeshift",
+		Instructions:      "Publication policy contract: allow_push=true allow_deploy=false read_only_repository=false\nCreate private repo buchin/hypeshift.",
+		ExecutionCategory: task.ExecutionCategoryOps,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := task.TaskStatusDoing
+	if _, err := s.taskSvc.UpdateTask(ctx, rwTask.ID, ownerID, task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	rwAttempt, err := s.taskSvc.CreateAttempt(ctx, rwTask.ID, ownerID, task.CreateAttemptRequest{AgentName: "agent_lifecycle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rwAttempt.Status = task.AttemptStatusRunning
+	if err := s.taskSvc.Store().UpdateAttempt(ctx, rwAttempt); err != nil {
+		t.Fatal(err)
+	}
+	rwEnv, _, _, rwCleanup, err := s.issueTaskAgent(ctx, rwTask.ID, rwAttempt.ID, "agent_lifecycle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rwCleanup()
+	rwRaw, err := os.ReadFile(strings.TrimPrefix(rwEnv[0], "CUAN_TASK_CAPABILITY_FILE="))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rwCap taskcli.Capability
+	if err := json.Unmarshal(rwRaw, &rwCap); err != nil {
+		t.Fatal(err)
+	}
+
+	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+rwTask.ID+"/github/repository", strings.NewReader(`{"name":"hypeshift"}`))
+	createReq.Header.Set("Authorization", "Bearer "+rwCap.Token)
+	createRes := httptest.NewRecorder()
+	s.Router().ServeHTTP(createRes, createReq)
+	if createRes.Code != http.StatusCreated {
+		t.Fatalf("expected 201 creating repo, got %d: %s", createRes.Code, createRes.Body.String())
+	}
+	if strings.Contains(createRes.Body.String(), "gho_fixture_secret_never_leak") || !strings.Contains(createRes.Body.String(), "https://github.com/buchin/hypeshift") {
+		t.Fatalf("unexpected create-repo body: %s", createRes.Body.String())
+	}
+	updatedProj, err := s.projectSvc.Get(ctx, proj.ID)
+	if err != nil || updatedProj.RepoURL != "https://github.com/buchin/hypeshift" {
+		t.Fatalf("expected connected repo_url on project, got %+v err=%v", updatedProj, err)
+	}
+
+	// 3. Report status=1 must return summary & complete_note once a final report is filed.
+	reportReq := httptest.NewRequest(http.MethodPost, "/api/v1/task-agent/"+rwTask.ID, strings.NewReader(`{"state":"blocked","summary":"Blocked summary text","complete_note":"Detailed verification gap"}`))
+	reportReq.Header.Set("Authorization", "Bearer "+rwCap.Token)
+	reportRes := httptest.NewRecorder()
+	s.Router().ServeHTTP(reportRes, reportReq)
+	if reportRes.Code != http.StatusOK {
+		t.Fatalf("expected 200 reporting blocked, got %d: %s", reportRes.Code, reportRes.Body.String())
+	}
+	statusReq := httptest.NewRequest(http.MethodGet, "/api/v1/task-agent/"+rwTask.ID+"?report_status=1", nil)
+	statusReq.Header.Set("Authorization", "Bearer "+rwCap.Token)
+	statusRes := httptest.NewRecorder()
+	s.Router().ServeHTTP(statusRes, statusReq)
+	if statusRes.Code != http.StatusOK {
+		t.Fatalf("expected 200 on report_status=1, got %d", statusRes.Code)
+	}
+	var slim struct {
+		Summary      string `json:"summary"`
+		CompleteNote string `json:"complete_note"`
+	}
+	if err := json.Unmarshal(statusRes.Body.Bytes(), &slim); err != nil {
+		t.Fatal(err)
+	}
+	if slim.Summary != "Blocked summary text" || slim.CompleteNote != "Detailed verification gap" {
+		t.Fatalf("report_status=1 dropped Summary/CompleteNote: %+v", slim)
 	}
 }

@@ -477,7 +477,7 @@ func codexTaskApprovedMCPTools(limits executionpolicy.PublicationPolicy) []strin
 		"inspect_database_query",
 	}
 	if !limits.DenyPush && !limits.ReadOnlyRepository {
-		tools = append(tools, "push_current_task")
+		tools = append(tools, "push_current_task", "create_current_project_repository")
 	}
 	return tools
 }
@@ -1027,6 +1027,9 @@ func (r *Runner) executeHarnessInPTY(
 					stoppedReport.Store(state)
 					reportedStop.Store(true)
 					_ = sess.Close()
+					// Ensure a quiet PTY child that ignores SIGHUP/EOF cannot stall
+					// another 2m until the inactivity watchdog kills it.
+					time.AfterFunc(2*time.Second, cancelExec)
 					return
 				}
 			}
@@ -1090,7 +1093,7 @@ func (r *Runner) executeHarnessInPTY(
 	} else if waitErr != nil && errors.Is(execCtx.Err(), context.DeadlineExceeded) {
 		res.Status = "TIMEOUT"
 		res.Error = "execution timed out"
-	} else if waitErr != nil && errors.Is(execCtx.Err(), context.Canceled) {
+	} else if waitErr != nil && errors.Is(execCtx.Err(), context.Canceled) && !reportedStop.Load() {
 		res.Status = "CANCELED"
 		res.Error = "execution canceled"
 	}

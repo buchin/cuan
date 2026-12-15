@@ -36,6 +36,37 @@ type CreatedRepository struct {
 	CloneURL      string `json:"clone_url"`
 	DefaultBranch string `json:"default_branch"`
 	Private       bool   `json:"private"`
+	Size          int    `json:"size,omitempty"`
+}
+
+// GetRepository inspects an existing GitHub repository through the saved token.
+func (c *Client) GetRepository(ctx context.Context, owner, name, token string) (*CreatedRepository, error) {
+	owner = strings.TrimSpace(owner)
+	name = strings.TrimSpace(name)
+	if owner == "" || name == "." || name == ".." || !validGitHubRepoName.MatchString(name) {
+		return nil, ErrRepoInvalid
+	}
+	response, err := c.doGitHubAPI(ctx, http.MethodGet, fmt.Sprintf("/repos/%s/%s", owner, name), token, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+		var repo CreatedRepository
+		if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&repo) != nil || repo.FullName == "" || repo.HTMLURL == "" {
+			return nil, fmt.Errorf("GitHub returned an unreadable repository response.")
+		}
+		return &repo, nil
+	case http.StatusUnauthorized:
+		return nil, ErrAccessDenied
+	case http.StatusForbidden:
+		return nil, ErrRepoPermission
+	case http.StatusNotFound:
+		return nil, ErrRepoNotFound
+	default:
+		return nil, fmt.Errorf("GitHub could not inspect the repository (HTTP %d). Try again.", response.StatusCode)
+	}
 }
 
 // Account identifies the authenticated GitHub user without exposing credentials.

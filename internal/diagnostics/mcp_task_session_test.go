@@ -3,6 +3,7 @@ package diagnostics
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -121,7 +122,7 @@ func TestTaskSessionMCPUsesOnlyBoundCapability(t *testing.T) {
 func TestTaskSessionMCPWithoutCapabilityNeverUsesOwner(t *testing.T) {
 	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
 	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
-	for _, name := range []string{"get_current_task", "prepare_current_task_report", "report_current_task", "push_current_task"} {
+	for _, name := range []string{"get_current_task", "prepare_current_task_report", "report_current_task", "push_current_task", "create_current_project_repository"} {
 		if _, err := callTaskSessionTool(name, map[string]any{"progress": "Checkpoint"}); err == nil {
 			t.Fatal("unbound tool accepted")
 		}
@@ -129,5 +130,39 @@ func TestTaskSessionMCPWithoutCapabilityNeverUsesOwner(t *testing.T) {
 	// Owner writes remain a different interface, not a fallback in these tools.
 	if taskSessionOwnerWriteError() != nil {
 		t.Fatal("unbound owner tools unexpectedly disabled")
+	}
+}
+
+func TestCreateCurrentProjectRepositoryMCP(t *testing.T) {
+	var calledPath string
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calledPath = r.Method + " " + r.URL.Path
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"project_id":"proj_1","repo_url":"https://github.com/buchin/hypeshift","repository":{"full_name":"buchin/hypeshift","html_url":"https://github.com/buchin/hypeshift","private":true}}`))
+	}))
+	defer server.Close()
+
+	capJSON, _ := json.Marshal(map[string]string{
+		"api":        server.URL + "/api/v1/task-agent/grant-1",
+		"token":      "bound-cap-secret",
+		"task_id":    "task-1",
+		"attempt_id": "att-1",
+	})
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", string(capJSON))
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", "")
+
+	res, err := callTaskSessionTool("create_current_project_repository", map[string]any{"name": "hypeshift"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calledPath != "POST /api/v1/task-agent/grant-1/github/repository" || body["name"] != "hypeshift" || body["private"] != true {
+		t.Fatalf("unexpected create-repo call: %s body=%+v", calledPath, body)
+	}
+	out, _ := json.Marshal(res)
+	if !strings.Contains(string(out), "https://github.com/buchin/hypeshift") || strings.Contains(string(out), "bound-cap-secret") {
+		t.Fatalf("unexpected response or secret leak: %s", string(out))
 	}
 }

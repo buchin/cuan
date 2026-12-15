@@ -97,8 +97,10 @@ func (s *Service) PushTaskBranch(ctx context.Context, taskID, projectID, instruc
 	if err != nil {
 		return "", err
 	}
-	digest := sha256.Sum256([]byte(taskID + "\x00" + source))
-	branch := "cuan/task-" + hex.EncodeToString(digest[:])
+	branch := "cuan/task-" + func() string {
+		sum := sha256.Sum256([]byte(taskID + "\x00" + source))
+		return hex.EncodeToString(sum[:])
+	}()
 	current, err := s.store.GetProject(ctx, projectID)
 	if err != nil {
 		return "", err
@@ -110,7 +112,51 @@ func (s *Service) PushTaskBranch(ctx context.Context, taskID, projectID, instruc
 	if token == "" {
 		return "", ErrGitHubConnectionRequired
 	}
+	if workspace == p.LocalPath && p.DefaultBranch != "" {
+		headBranch, bErr := exec.CommandContext(ctx, "git", "-C", workspace, "symbolic-ref", "--short", "HEAD").Output()
+		if bErr == nil && strings.TrimSpace(string(headBranch)) == p.DefaultBranch {
+			return s.gitClient.PushInitialDefaultBranch(ctx, workspace, p.RepoURL, p.DefaultBranch, token)
+		}
+	}
 	return s.gitClient.PushBoundBranch(ctx, workspace, p.RepoURL, branch, token)
+}
+
+// ConnectEmptyRepository binds a newly created/empty GitHub repository to a
+// blank project without changing its WorkspaceRevision so in-flight bound tasks
+// immediately see the connected repository.
+func (s *Service) ConnectEmptyRepository(ctx context.Context, projectID, repoURL, defaultBranch string) (*ProjectResponse, error) {
+	owner, repo, err := git.ParseGitHubURL(repoURL)
+	if err != nil {
+		return nil, err
+	}
+	canonical := fmt.Sprintf("https://github.com/%s/%s", owner, repo)
+	current, err := s.store.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if existing := strings.TrimSuffix(strings.TrimSpace(current.RepoURL), ".git"); existing != "" && !strings.EqualFold(existing, canonical) {
+		return nil, ErrProjectAlreadyExists
+	}
+	branch := strings.TrimSpace(defaultBranch)
+	if branch == "" {
+		branch = current.DefaultBranch
+	}
+	if branch == "" {
+		branch = "main"
+	}
+	current.RepoURL = canonical
+	current.RepoOwner = owner
+	current.RepoName = repo
+	current.DefaultBranch = branch
+	current.CloneStatus = "connected"
+	current.LastError = ""
+	if err := s.store.UpdateProject(ctx, current); err != nil {
+		return nil, err
+	}
+	if current.LocalPath != "" {
+		_ = s.gitClient.BindReleaseOrigin(ctx, current.LocalPath, canonical)
+	}
+	return current.ToResponse(), nil
 }
 
 // PushProjectBranch pushes a branch from the project's local workspace

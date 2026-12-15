@@ -175,10 +175,12 @@ session sees only its own project's tasks/projects/deployments in
 compact form — never other projects, Owner credentials, or the host database.
 task get also carries live_release_commit_sha, the running server release.
 Use these for inventory/duplicate checks and previous-phase status instead of
-reporting blocked on reads that are in fact scoped-available. Writes remain
-Owner/coordinator operations: prepare the result, report it, and let the
-coordinator execute and verify external steps (sending, creating projects,
-posting) through its own session.
+reporting blocked on reads that are in fact scoped-available. For writable tasks
+(allow_push=true, read_only_repository=false) on a blank project with no repo_url
+yet, use create_current_project_repository (or "$CUAN_TASK_EXECUTABLE" task create-repo)
+to create/connect the GitHub repository via the saved Owner connection without
+raw tokens, then commit and call push_current_task ("$CUAN_TASK_EXECUTABLE" task push).
+Other Owner/account-wide writes remain Coordinator operations.
 
 ## Task reporting
 The built-in command is "$CUAN_TASK_EXECUTABLE" task.
@@ -449,7 +451,7 @@ func (s *Server) handleTaskAgent(w http.ResponseWriter, r *http.Request) {
 				ID:         latest.ID,
 				Activities: attemptReports,
 			}
-			checker := task.TaskDetailResponse{Activities: attemptReports}
+			checker := task.TaskDetailResponse{Task: latest.Task, Activities: attemptReports}
 			if checker.FinalAgentReportState(g.AttemptID) != "" {
 				slim.Summary = latest.Summary
 				slim.CompleteNote = latest.CompleteNote
@@ -673,4 +675,83 @@ func (s *Server) handleTaskAgentRemoteMCPToolCall(w http.ResponseWriter, r *http
 		return
 	}
 	respondJSON(w, http.StatusOK, resp)
+}
+
+// handleTaskAgentGitHubRepositoryCreate creates a repository under the Owner's
+// saved GitHub connection and connects it to this task's currently unbound
+// project when the task's publication policy allows pushing.
+func (s *Server) handleTaskAgentGitHubRepositoryCreate(w http.ResponseWriter, r *http.Request) {
+	g, latest, ok := s.authenticateTaskAgentGrant(w, r)
+	if !ok {
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	limits, policyErr := s.taskSvc.AttemptPublicationPolicy(r.Context(), g.TaskID, g.AttemptID)
+	if policyErr != nil {
+		respondJSONError(w, 503, "Task publication limits are unavailable")
+		return
+	}
+	if limits.DenyPush || limits.ReadOnlyRepository {
+		respondJSONError(w, 403, "This task scope forbids creating or pushing repositories.")
+		return
+	}
+	if s.projectSvc == nil || latest.ProjectID == "" || latest.ProjectID == "default" {
+		respondJSONError(w, 409, "A named project is required before connecting a GitHub repository.")
+		return
+	}
+	var request struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Private     *bool  `json:"private"`
+	}
+	if r.Body != nil {
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&request); err != nil && !errors.Is(err, io.EOF) {
+			respondJSONError(w, 400, "Enter valid repository details (name, description, private).")
+			return
+		}
+	}
+	p, err := s.projectSvc.Get(r.Context(), latest.ProjectID)
+	if err != nil || p == nil {
+		respondJSONError(w, 404, "Task project could not be found.")
+		return
+	}
+	if existing := strings.TrimSpace(p.RepoURL); existing != "" {
+		respondJSONError(w, 409, "This project is already connected to "+existing)
+		return
+	}
+	repoName := strings.TrimSpace(request.Name)
+	if repoName == "" {
+		repoName = strings.TrimSpace(p.Name)
+	}
+	isPrivate := true
+	if request.Private != nil {
+		isPrivate = *request.Private
+	}
+	owner, err := s.taskArtifactOwner(r.Context(), latest)
+	if err != nil && latest.SourceRoomID == "" && s.authSvc != nil {
+		owner, err = s.authSvc.OwnerID(r.Context())
+	}
+	if err != nil || owner == "" {
+		respondJSONError(w, 409, "Connect GitHub in Settings first.")
+		return
+	}
+	repo, status, err := s.createGitHubRepoFromSavedConnection(r.Context(), owner, repoName, request.Description, isPrivate, false, true)
+	if err != nil {
+		if status == http.StatusConflict && err.Error() == "Connect GitHub in Settings first." {
+			_ = s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, false)
+			respondJSON(w, 409, map[string]any{"error": err.Error(), "code": "github_connection_required", "connect_url": "/settings/integrations/github?return_to=" + taskWebPath(latest.ProjectID, g.TaskID)})
+			return
+		}
+		respondJSONError(w, status, err.Error())
+		return
+	}
+	updated, err := s.projectSvc.ConnectEmptyRepository(r.Context(), latest.ProjectID, repo.HTMLURL, repo.DefaultBranch)
+	if err != nil {
+		respondJSONError(w, 409, err.Error())
+		return
+	}
+	_ = s.taskSvc.RecordGitHubPrerequisite(r.Context(), g.TaskID, g.AttemptID, true)
+	respondJSON(w, 201, map[string]any{"repository": repo, "project_id": updated.ID, "repo_url": updated.RepoURL, "default_branch": updated.DefaultBranch})
 }
