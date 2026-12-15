@@ -10,6 +10,7 @@ import { useLanguage } from './context/LanguageContext'
 import { reloadApp } from './lib/reload'
 import { isSelectableProject, isSystemProjectId } from './lib/system-project'
 import { AppShell, AppTab } from './components/layout/AppShell'
+import { IconButton } from './components/ui/IconButton'
 import { Button } from './components/ui/button'
 import { agentsApi, type Agent } from './api/agents'
 import { projectsApi } from './api/projects'
@@ -21,7 +22,7 @@ import { readInboxContactsCache, writeInboxContactsCache } from './features/inbo
 import { Project, Task, CreateTaskRequest, ProjectType } from './api/types'
 import { taskTargetUrl, taskTerminalUrl, taskProjectId } from './features/tasks/task-ui'
 import { useMediaQuery } from './hooks/useMediaQuery'
-import { Loader2 } from 'lucide-react'
+import { Loader2, Plus } from 'lucide-react'
 
 // Code-splitting via dynamic imports for heavy routes and dialogs
 const LoginScreen = lazy(() =>
@@ -221,7 +222,7 @@ function areContactsEqual(prev: ChatContact[], next: ChatContact[]): boolean {
 }
 
 export function App() {
-  const { isAuthenticated, isLoading: authLoading, user } = useAuth()
+  const { isAuthenticated, isLoading: authLoading, user, isOwner } = useAuth()
   const userIdRef = useRef<string | undefined>(user?.id)
   userIdRef.current = user?.id
   const location = useLocation()
@@ -1184,6 +1185,12 @@ export function App() {
     instabox: 'Instabox',
   }
   const isAccountOrSettings = currentTab === 'settings' || currentTab === 'account'
+  const isAiBrainsPage =
+    isAccountOrSettings &&
+    (subParam === 'agent' ||
+      subParam === 'agents' ||
+      subParam === 'ai-providers') &&
+    new URLSearchParams(location.search).get('tab') !== 'assistant'
   const settingsDetail = isAccountOrSettings && !!settingTitles[subParam]
   const headerTitle = projectDetail
     ? projectSettings
@@ -1254,7 +1261,17 @@ export function App() {
       <AppShell
         currentTab={currentTab}
         headerActions={
-          currentTab === 'notifications' ? <NotificationsActions /> : undefined
+          currentTab === 'notifications' ? (
+            <NotificationsActions />
+          ) : isAiBrainsPage && isOwner ? (
+            <IconButton
+              id="header-add-brain"
+              label={t('Add brain')}
+              onClick={() => setAgentCreateRequested(true)}
+            >
+              <Plus aria-hidden="true" />
+            </IconButton>
+          ) : undefined
         }
         secondaryNavigation={
           currentTab === 'notifications' ? (

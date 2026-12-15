@@ -40,8 +40,8 @@ interface SettingsViewProps {
 }
 
 export function SettingsView({
-  createAgentRequested: _createAgentRequested = false,
-  onCreateAgentHandled: _onCreateAgentHandled,
+  createAgentRequested = false,
+  onCreateAgentHandled,
   activeProject,
   embeddedProject = false,
   projects = [],
@@ -120,7 +120,11 @@ export function SettingsView({
           ) : section === 'team' ? (
             <TeamMembersView showHeading={false} />
           ) : section === 'agent' || section === 'agents' || section === 'ai-providers' ? (
-            <AgentSettingsView showHeading={false} />
+            <AgentSettingsView
+              showHeading={false}
+              createBrainRequested={createAgentRequested}
+              onCreateBrainHandled={onCreateAgentHandled}
+            />
           ) : section === 'memory' ? (
             <AgentMemoryView showHeading={false} />
           ) : section === 'schedules' ? (
