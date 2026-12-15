@@ -26,6 +26,17 @@ func ReadOnlyLaunchMatchSQL(launchAlias string) string {
 		launchAlias + ".revision LIKE '" + readOnlyIntentScope + LiveInspectionMarker + "%')"
 }
 
+// TransferableVerificationLaunchSQL only allows immutable verification source
+// to move off-host. Live inspection and finalization still use server paths.
+func TransferableVerificationLaunchSQL(alias string) string {
+	revision := alias + ".revision"
+	payload := "split_part(split_part(" + revision + ", '" + VerificationIntentMarker + "', 2), chr(10), 1)"
+	return "((" + revision + " LIKE '" + VerificationIntentMarker + "%' OR " +
+		revision + " LIKE '" + readOnlyIntentScope + VerificationIntentMarker + "%') AND CASE WHEN pg_input_is_valid(" +
+		payload + ", 'jsonb') THEN (" + payload + ")::jsonb -> 'isolated_workspace' = 'true'::jsonb AND NOT ((" +
+		payload + ")::jsonb ? 'finalize_attempt_id') AND (" + payload + ")::jsonb ->> 'recovery_cause' IS DISTINCT FROM 'snapshot_unavailable' ELSE false END)"
+}
+
 // ReadOnlyAttemptSQL reports whether an attempt belongs to a read-only
 // observation launch.
 func ReadOnlyAttemptSQL(attemptAlias string) string {

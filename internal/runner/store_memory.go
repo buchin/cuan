@@ -214,6 +214,7 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 
 	preferredTaskID, _ := ctx.Value(preferredTaskClaimKey{}).(string)
 	grace, _ := ctx.Value(codeClaimGraceKey{}).(codeClaimGrace)
+	transport, external := ctx.Value(verificationTransportClaimKey{}).(externalVerification)
 
 	for _, t := range tasks {
 		candidateLane := task.NormalizeExecutionCategory(t.ExecutionCategory)
@@ -354,6 +355,13 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 					launch, err := reader.LaunchForAttempt(ctx, a.ID)
 					if err != nil {
 						return nil, nil, err
+					}
+					if external && launch != nil && task.ReadOnlyLaunchRevision(launch.Revision) {
+						proof, err := task.VerificationIntentForLaunch(t, launch)
+						if !transport.supported || t.ProjectID != transport.projectID || err != nil || proof == nil ||
+							!proof.IsolatedWorkspace || proof.FinalizeAttemptID != "" || proof.RecoveryCause == "snapshot_unavailable" {
+							continue
+						}
 					}
 					if launch != nil && strings.Contains(launch.Revision, "Cuan native-release intent") {
 						nativeRelease = true

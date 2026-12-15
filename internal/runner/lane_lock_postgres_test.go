@@ -499,3 +499,41 @@ func TestAffinityDoesNotHoldLaneWhilePreferredWaitsOnBackoffPostgres(t *testing.
 		}
 	})
 }
+
+func TestExternalRunnerClaimsOnlyTransferableVerificationPostgres(t *testing.T) {
+	db := laneLockDB(t, envTestDSN(t))
+	defer db.Close()
+	ctx := context.Background()
+	_, verification := laneLockFixture(t, db, "lane-lock-transfer", time.Now().UTC())
+	if _, err := db.ExecContext(ctx, `UPDATE task_attempts SET status='queued' WHERE id=$1`, verification); err != nil {
+		t.Fatal(err)
+	}
+	store := NewDBStore(db)
+	const worker = "transfer-runner"
+	if err := store.RegisterOrUpdateHeartbeat(ctx, &RunnerInfo{ID: worker, Status: StatusIdle}); err != nil {
+		t.Fatal(err)
+	}
+	lanes := []string{task.ExecutionCategoryReadOnly}
+	if claim, _, err := store.ClaimNextQueuedAttempt(WithExternalVerification(ctx, false, "lane-lock-transfer"), worker, time.Minute, lanes); err != nil || claim != nil {
+		t.Fatalf("legacy external worker should leave verification queued: %+v %v", claim, err)
+	}
+
+	if claim, _, err := store.ClaimNextQueuedAttempt(WithExternalVerification(ctx, true, "another-project"), worker, time.Minute, lanes); err != nil || claim != nil {
+		t.Fatalf("external worker should leave other projects' verification queued: %+v %v", claim, err)
+	}
+
+	// Legacy non-isolated verification uses the original task checkout and
+	// cannot be moved to a remote worker by reconstructing only its commit.
+	if _, err := db.ExecContext(ctx, `UPDATE task_launches SET revision=replace(revision, '"isolated_workspace":true', '"isolated_workspace":false') WHERE attempt_id=$1`, verification); err != nil {
+		t.Fatal(err)
+	}
+	if claim, _, err := store.ClaimNextQueuedAttempt(WithExternalVerification(ctx, true, "lane-lock-transfer"), worker, time.Minute, lanes); err != nil || claim != nil {
+		t.Fatalf("original-checkout verification should stay local: %+v %v", claim, err)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE task_launches SET revision=replace(revision, '"isolated_workspace":false', '"isolated_workspace":true') WHERE attempt_id=$1`, verification); err != nil {
+		t.Fatal(err)
+	}
+	if claim, _, err := store.ClaimNextQueuedAttempt(WithExternalVerification(ctx, true, "lane-lock-transfer"), worker, time.Minute, lanes); err != nil || claim == nil || claim.ID != verification {
+		t.Fatalf("transfer-capable worker should claim isolated verification: %+v %v", claim, err)
+	}
+}

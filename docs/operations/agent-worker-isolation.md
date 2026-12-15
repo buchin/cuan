@@ -172,6 +172,13 @@ Verifikasi heartbeat dan satu task riil sebelum mengandalkan kapasitas
 tambahan. Layanan browser remote di Settings memiliki konfigurasi sendiri dan
 tidak diperlukan untuk pendaftaran runner.
 
+Runner eksternal yang mendukung transfer sumber dapat mengerjakan verifikasi
+snapshot terisolasi untuk proyek yang dikonfigurasi. Saat commit belum ada
+di sandbox, Cuan mengirim Git bundle berisi commit yang terikat ke percobaan
+verifikasi aktif. Runner memeriksa SHA dan memakai kembali snapshot lokal
+saat tersedia. Runner eksternal versi lama, inspeksi yang membutuhkan path
+server, dan pemulihan transfer yang gagal tetap memakai runner lokal.
+
 ### Kontrol sandbox InstaBox dari Settings
 
 Untuk satu runner InstaBox yang sudah disambungkan, isi

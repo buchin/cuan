@@ -107,6 +107,10 @@ func (s *Server) preferAvailableCodeRunner(ctx context.Context, runnerID string)
 	return runner.WithCodeClaimGrace(ctx, project, now.Add(-15*time.Second))
 }
 
+func (s *Server) isExternalCodeRunner(id string) bool {
+	return id != "" && id == s.cfg.PreferredCodeRunnerID && id != s.cfg.RunnerID && id != "cuan-runner"
+}
+
 func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	var req runner.ClaimTaskRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -114,10 +118,19 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := s.runnerSvc.Claim(s.preferAvailableCodeRunner(r.Context(), req.RunnerID), req, s.cfg.RunnerLeaseDuration)
+	claimContext := s.preferAvailableCodeRunner(r.Context(), req.RunnerID)
+	external := s.isExternalCodeRunner(req.RunnerID)
+	if external {
+		claimContext = runner.WithExternalVerification(claimContext, req.SupportsVerificationSource, s.cfg.PreferredCodeProjectID)
+	}
+	resp, err := s.runnerSvc.Claim(claimContext, req, s.cfg.RunnerLeaseDuration)
 	if err != nil {
 		respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("claim failed: %v", err))
 		return
+	}
+
+	if resp.Claimed && external && resp.Verification != nil && resp.Verification.IsolatedWorkspace && resp.Verification.FinalizeAttemptID == "" {
+		resp.DownloadVerificationSource = true
 	}
 
 	if resp.Claimed && resp.NativeRelease != nil {

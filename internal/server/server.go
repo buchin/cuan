@@ -946,6 +946,7 @@ func (s *Server) routes() {
 			rr.Post("/runner/claim", s.handleRunnerClaim)
 			rr.Post("/runner/attempts/{id}/visual-verification", s.handleRunnerVisualVerification)
 			rr.Get("/runner/attempts/{id}/logs", s.handleRunnerGetStreamLogs)
+			rr.Get("/runner/attempts/{id}/verification-source", s.handleRunnerVerificationSource)
 			rr.Get("/runner/attempts/{id}/report", s.handleRunnerReadAttemptReport)
 			rr.Post("/runner/attempts/{id}/publication/verify", s.handleRunnerVerifyPublication)
 			rr.Post("/runner/attempts/{id}/release/prepare", s.handleRunnerNativeReleasePreparation)
