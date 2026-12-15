@@ -139,6 +139,8 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	// this path never read AllowFailover at all.
 	assignedDone := false
 	failoverOnly := false
+	sawQuota := false
+	var lastRouteResult *agent.ExecutionResult
 	var lastSetupErr error
 	for len(tried) < 16 && routed.Err() == nil {
 		// Honour the task's assigned brain. Leasing "any healthy brain" made a
@@ -172,6 +174,12 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 						// work and the launch queue re-times the resume
 						// against this brain's cooldown. Only a truly
 						// missing account falls through to the healthy pool.
+						if lastSetupErr != nil {
+							return nil, lastSetupErr
+						}
+						if !sawQuota && lastRouteResult != nil {
+							return lastRouteResult, nil
+						}
 						return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
 					}
 				}
@@ -187,6 +195,9 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 		if err != nil {
 			if lastSetupErr != nil {
 				return nil, lastSetupErr
+			}
+			if !sawQuota && lastRouteResult != nil {
+				return lastRouteResult, nil
 			}
 			return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
 		}
@@ -257,6 +268,8 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			}
 			r.streamLogLine(routed, att.ID, "system", fmt.Sprintf("AI route: %s (%s).", routeLabel, mode))
 		}
+		beforeFP, beforeFPErr := repositoryFingerprint(routed, workingDir)
+		brainStarted := time.Now()
 		result, runErr := func() (*agent.ExecutionResult, error) {
 			defer release()
 			if harness.Codex {
@@ -331,9 +344,44 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 			// the recorded cooldown both keep this route out of the next lease.
 			continue
 		}
+		if result.Status == "FAILED" && result.ExitCode != 0 && !result.SawWorkOutput && routed.Err() == nil && !r.confirmAgentReport(routed, claim) {
+			diagnostic := result.Stdout + "\n" + result.Stderr + "\n" + result.Error
+			shouldFailover := false
+			if agent.IsAuthRefusal(diagnostic) {
+				_ = agent.RecordProviderAuthRequired(claim.OwnerID, brain.ID, "")
+				tried[brain.ID] = true
+				r.streamLogLine(routed, att.ID, "system", "Provider sign-in expired or was revoked; marking this account login_required before trying available capacity.")
+				shouldFailover = true
+			} else if time.Since(brainStarted) < 30*time.Second {
+				repoUnchanged := claim.PublicationLimits.ReadOnlyRepository || workingDir == "" || (beforeFPErr != nil && r.gitClient == nil)
+				if !repoUnchanged && beforeFPErr == nil {
+					if afterFP, afterFPErr := repositoryFingerprint(routed, workingDir); afterFPErr == nil && afterFP == beforeFP {
+						repoUnchanged = true
+					}
+				}
+				if repoUnchanged {
+					_ = agent.RecordProviderRouteStall(claim.OwnerID, brain.ID, activeModel, stallRouteCooldownDuration)
+					r.streamLogLine(routed, att.ID, "system", "The AI route exited immediately without starting work; cooling it down before trying available capacity.")
+					shouldFailover = true
+				}
+			}
+			if shouldFailover {
+				lastRouteResult = result
+				if claim.AssignedAccountID != "" && claim.AssignedAccountID == brain.ID {
+					if brain.AllowFailover {
+						assignedDone = true
+						failoverOnly = true
+						continue
+					}
+					return result, runErr
+				}
+				continue
+			}
+		}
 		if result.Status != "QUOTA_LIMITED" {
 			return result, runErr
 		}
+		sawQuota = true
 		duration, resetStr, _ := agent.ParseProviderQuotaResetDuration(result.Error)
 		if duration > 7*24*time.Hour {
 			duration = 7 * 24 * time.Hour
@@ -365,6 +413,9 @@ func (r *Runner) executeWithBrains(ctx context.Context, claim ClaimTaskResponse,
 	}
 	if lastSetupErr != nil {
 		return nil, lastSetupErr
+	}
+	if !sawQuota && lastRouteResult != nil {
+		return lastRouteResult, nil
 	}
 	return &agent.ExecutionResult{Status: "QUOTA_LIMITED", ExitCode: 75, Error: agent.ErrBrainCapacity.Error()}, nil
 }
@@ -761,6 +812,14 @@ func (r *Runner) executeHarnessInPTY(
 				// The caller's report and completion log read Stdout; a fast run
 				// must not report an empty answer it actually produced.
 				early.Stdout = strings.Join(lines, "\n")
+			}
+		}
+		if early.ExitCode != 0 && agent.IsQuotaRefusal(early.Stdout) {
+			early.Status = "QUOTA_LIMITED"
+			early.ExitCode = 75
+			early.Error = "Provider quota is limited."
+			if _, reset, ok := agent.ParseProviderQuotaResetDuration(early.Stdout); ok && reset != "" {
+				early.Error += " Resets in " + reset + "."
 			}
 		}
 		return early, nil

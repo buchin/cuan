@@ -1625,6 +1625,36 @@ func RecordProviderAutoRouteQuotaWithDuration(owner, id string, duration time.Du
 	return saveProviderAccount(a)
 }
 
+// RecordProviderAuthRequired marks an account login_required after the
+// provider reports expired or revoked sign-in credentials during execution,
+// keeping both task and inbox routing from relaunching the broken account.
+func RecordProviderAuthRequired(owner, id, message string) error {
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return err
+	}
+	if a.Legacy {
+		return nil
+	}
+	msg := strings.TrimSpace(message)
+	if msg == "" {
+		msg = "Provider sign-in expired or was revoked. Please sign in again."
+	}
+	now := time.Now().UTC()
+	a.State = "login_required"
+	a.VerifiedAt = nil
+	a.LastCheckedAt = &now
+	a.Message = msg
+	// The sign-in is the problem now, not capacity: a leftover quota retry
+	// made the drawer promise a "Next capacity check" for an account that
+	// first needs to sign in again.
+	a.QuotaRetryAt = nil
+	delete(a.ModelCooldowns, "")
+	return saveProviderAccount(a)
+}
+
 // RecordProviderRouteSuccess clears an account-level quota state after real
 // inference succeeded on this account. A usage meter must never clear a live
 // provider refusal (it measures a different quota dimension), but a turn that

@@ -55,8 +55,17 @@ const compiledCss = await fs.readFile(path.join(distAssets, mainCss), 'utf8')
 // read as "CommandCode", not the raw provider id.
 const accounts = [
   {
+    // The production expired-sign-in shape: ChatGPT revoked the saved login,
+    // and a stale quota_retry_at from an earlier window rides along. The
+    // drawer must offer a device-code sign-in again (not the Google flow,
+    // and not silence) and must not promise a capacity check for a login
+    // problem. The reconnect scenario below completes the flow and flips
+    // this fixture back to verified for the remaining checks.
     id: 'acct_codex', label: 'Codex ChatGPT', provider: 'codex', legacy: false,
-    credentials_present: true, state: 'verified', model_id: '', auth_mode: 'subscription',
+    credentials_present: true, state: 'login_required', model_id: '', auth_mode: 'subscription',
+    email: 'codex-owner@example.com',
+    message: 'ChatGPT sign-in expired or was revoked. Sign in again.',
+    quota_retry_at: '2026-12-19T06:49:04Z',
   },
   {
     id: 'acct_agy', label: 'Primary Google', provider: 'agy', legacy: false,
@@ -107,6 +116,8 @@ const agents = [
 const terminalLaunches = []
 const replyChecks = []
 const reconnectCalls = []
+const codexDeviceStarts = []
+let codexDeviceState = 'awaiting_authorization'
 
 const server = await createServer({
   root: webRoot,
@@ -235,6 +246,40 @@ const server = await createServer({
           }
           if (url.startsWith('/api/v1/provider-accounts')) return json({ accounts: accounts.map((a) => ({ ...a, ...(policyState.get(a.id) ? { allow_failover: policyState.get(a.id).failover, allow_model_fallback: policyState.get(a.id).modelFallback } : {}) })) })
           if (url.startsWith('/api/v1/ai/providers')) return json({ status: 'success', providers: [] })
+          // Codex device-code sign-in for the reconnect scenario: start
+          // reports the one-time code, polling flips to connected when the
+          // scenario says the browser authorization happened, and the
+          // fixture account becomes verified in place (same id).
+          if (url === '/api/v1/agents/codex/device' && req.method === 'POST') {
+            let raw = ''
+            for await (const chunk of req) raw += chunk
+            const body = raw ? JSON.parse(raw) : {}
+            codexDeviceStarts.push(body)
+            return json({
+              id: 'login-codex-1', state: 'awaiting_authorization', user_code: 'ABCD-EFGHI',
+              verification_url: 'https://auth.openai.com/codex/device',
+              account_id: body.account_id || '', expires_at: new Date(Date.now() + 900000).toISOString(),
+            })
+          }
+          if (url === '/api/v1/agents/codex/device' && req.method === 'GET') {
+            return json({ error: 'Start a Codex sign-in from Settings.' }, 404)
+          }
+          if (url.startsWith('/api/v1/agents/codex/device/login-codex-1') && req.method === 'GET') {
+            if (codexDeviceState === 'connected') {
+              const found = accounts.find((a) => a.id === 'acct_codex')
+              found.state = 'verified'
+              found.message = 'ChatGPT sign-in verified'
+              delete found.quota_retry_at
+              return json({ id: 'login-codex-1', state: 'connected', account_id: 'acct_codex' })
+            }
+            return json({
+              id: 'login-codex-1', state: 'awaiting_authorization', user_code: 'ABCD-EFGHI',
+              verification_url: 'https://auth.openai.com/codex/device', account_id: 'acct_codex',
+            })
+          }
+          if (url.startsWith('/api/v1/agents/codex/device/login-codex-1/cancel') && req.method === 'POST') {
+            return json({ id: 'login-codex-1', state: 'cancelled', account_id: 'acct_codex' })
+          }
           if (url.startsWith('/api/v1/agents')) return json({ status: 'success', agents, count: agents.length })
           if (url.startsWith('/api/v1/projects')) {
             return json({ status: 'success', projects: [{ id: 'proj_cuan', name: 'cuan', is_archived: false }] })
@@ -356,6 +401,43 @@ try {
   await page.getByText('Codex ChatGPT', { exact: true }).click()
   await page.locator('#brain-reasoning-effort option[value="low"]').waitFor({ state: 'attached' })
   check('Codex restores saved effort on reopening the connection', await page.locator('#brain-reasoning-effort').inputValue() === 'low')
+  await page.keyboard.press('Escape')
+  await page.locator('dialog[open]').waitFor({ state: 'detached' })
+
+  // An expired ChatGPT sign-in must offer its own way back: a device-code
+  // sign-in aimed at this same account. Before the fix the drawer offered
+  // only Check connection (which can never repair a revoked credential),
+  // hid the Google Reconnect behind a provider check Codex fails, and
+  // still promised the next capacity check for a login problem.
+  await page.getByText('Codex ChatGPT', { exact: true }).click()
+  await page.waitForTimeout(700)
+  const codexExpiredText = await page.locator('dialog[open]').innerText()
+  check('Expired Codex brain explains that sign-in is needed',
+    codexExpiredText.includes('ChatGPT sign-in expired'), codexExpiredText.slice(0, 300))
+  check('Login-required Codex brain does not promise a capacity check',
+    !codexExpiredText.includes('Pemeriksaan kapasitas berikutnya') &&
+    !codexExpiredText.includes('Next capacity check'))
+  const codexSignInButton = page.locator('dialog[open]').getByRole('button', { name: /Masuk kembali|Sign in again/ })
+  check('Expired Codex brain offers Sign in again in its drawer', await codexSignInButton.isVisible())
+  await codexSignInButton.click()
+  await codexSignInButton.click()
+  await page.locator('[data-testid="codex-device-code"]').waitFor({ state: 'visible', timeout: 10000 })
+  check('Codex sign-in shows the one-time device code',
+    (await page.locator('[data-testid="codex-device-code"]').innerText()).includes('ABCD-EFGHI'))
+  check('Device sign-in start targets the existing Codex account, not a new brain',
+    codexDeviceStarts.some((b) => b.account_id === 'acct_codex'), JSON.stringify(codexDeviceStarts))
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-codex-signin-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-codex-signin-1440.png')
+  codexDeviceState = 'connected'
+  const codexDoneButton = page.locator('dialog[open]').getByRole('button', { name: /Selesai|Done/ })
+  await codexDoneButton.waitFor({ state: 'visible', timeout: 15000 })
+  await codexDoneButton.click()
+  await page.getByText(/Codex ChatGPT reconnected\./).waitFor({ timeout: 10000 })
+  check('Completed Codex sign-in refreshes the same brain in place',
+    (await page.locator('dialog[open]').getByRole('button', { name: /Masuk kembali|Sign in again/ }).count()) === 0 &&
+    !(await page.locator('dialog[open]').innerText()).includes('ChatGPT sign-in expired'))
+  await page.screenshot({ path: path.join(outputDir, 'agent-settings-codex-reconnected-1440.png'), fullPage: false })
+  console.log('Saved agent-settings-codex-reconnected-1440.png')
   await page.keyboard.press('Escape')
   await page.locator('dialog[open]').waitFor({ state: 'detached' })
 
@@ -613,6 +695,35 @@ try {
   const { context: mctx, page: mpage } = await render(390, 844, true)
   await mpage.screenshot({ path: path.join(outputDir, 'agent-settings-390.png'), fullPage: false })
   console.log('Saved agent-settings-390.png')
+
+  // The expired-sign-in panel at mobile width: restore the production broken
+  // shape, open the device sign-in, and capture it before restoring the
+  // verified fixture the model-picker checks below expect.
+  const mobileCodex = accounts.find((a) => a.id === 'acct_codex')
+  mobileCodex.state = 'login_required'
+  mobileCodex.message = 'ChatGPT sign-in expired or was revoked. Sign in again.'
+  mobileCodex.quota_retry_at = '2026-12-19T06:49:04Z'
+  codexDeviceState = 'awaiting_authorization'
+  await mpage.reload()
+  await mpage.getByText('CC Brain', { exact: true }).first().waitFor({ timeout: 10000 })
+  await mpage.getByText('Codex ChatGPT', { exact: true }).click()
+  await mpage.waitForTimeout(700)
+  const mobileSignInButton = mpage.locator('dialog[open]').getByRole('button', { name: /Masuk kembali|Sign in again/ })
+  check('Expired Codex brain offers Sign in again at 390px', await mobileSignInButton.isVisible())
+  await mobileSignInButton.click() // opens the panel; the component's own button then starts the login
+  await mobileSignInButton.click()
+  await mpage.locator('[data-testid="codex-device-code"]').waitFor({ state: 'visible', timeout: 10000 })
+  check('Mobile Codex sign-in shows the device code without a capacity promise',
+    !(await mpage.locator('dialog[open]').innerText()).includes('Pemeriksaan kapasitas berikutnya'))
+  await mpage.screenshot({ path: path.join(outputDir, 'agent-settings-codex-signin-390.png'), fullPage: false })
+  console.log('Saved agent-settings-codex-signin-390.png')
+  await mpage.locator('dialog[open]').getByRole('button', { name: /Tutup|Close/ }).first().click()
+  await mpage.keyboard.press('Escape')
+  await mpage.locator('dialog[open]').waitFor({ state: 'detached' })
+  mobileCodex.state = 'verified'
+  mobileCodex.message = 'ChatGPT sign-in verified'
+  delete mobileCodex.quota_retry_at
+
   await checkCodexModelPicker(mpage, 390)
   await mpage.locator('dialog[open]').getByRole('button', { name: /Uji balasan|Test reply/i }).click()
   await mpage.waitForURL('**/inbox/codex-check-room')

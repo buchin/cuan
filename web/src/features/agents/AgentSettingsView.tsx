@@ -14,6 +14,7 @@ import { taskSessionUrl } from '../tasks/task-ui'
 import { projectsApi } from '../../api/projects'
 import type { Project } from '../../api/types'
 import { AddBrainModal } from './AddBrainModal'
+import { CodexSubscriptionConnect } from './CodexSubscriptionConnect'
 import { AccountModelPicker } from './AccountModelPicker'
 import { AccountUsageDetails } from './AccountUsageDetails'
 import { SlideDrawer } from '../../components/layout/SlideDrawer'
@@ -185,6 +186,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const [reconnectSessionId, setReconnectSessionId] = useState('')
   const [reconnectCode, setReconnectCode] = useState('')
   const [reconnectBusy, setReconnectBusy] = useState(false)
+  const [codexSignInOpen, setCodexSignInOpen] = useState(false)
   const [policyBusy, setPolicyBusy] = useState(false)
   const [fallbackModelDraft, setFallbackModelDraft] = useState('')
   const [disconnectOpen, setDisconnectOpen] = useState(false)
@@ -556,6 +558,18 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     (selected.account.provider === 'agy' || selected.account.provider === 'antigravity') &&
     (selected.account.state === 'unavailable' || selected.account.state === 'login_required')
 
+  // A Codex/ChatGPT subscription whose sign-in expired reconnects through the
+  // device-code flow, not the Google code-paste flow above: offering it only
+  // the Google action (or nothing at all, as before) left the brain with no
+  // path back — Check connection can never repair a revoked credential.
+  const canSignInCodex =
+    !!selected?.account &&
+    !selected.account.legacy &&
+    isOwner &&
+    selected.account.provider === 'codex' &&
+    selected.account.auth_mode === 'subscription' &&
+    (selected.account.state === 'unavailable' || selected.account.state === 'login_required')
+
   // A brain whose usage list is not a model catalog needs the owner to name a
   // fallback explicitly: an API-key endpoint, or a subscription brain whose
   // provider reports no per-model quota. agy is different — its usage list does
@@ -594,6 +608,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     )
     setDrawerError('')
     setDrawerNotice('')
+    setCodexSignInOpen(false)
     // Never prefill the key: the server does not send it back. The endpoint is
     // shown so the owner can correct it and see where the brain points.
     setApiKeyDraft('')
@@ -855,6 +870,30 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     setReconnectCode('')
   }
 
+  // A finished Codex device sign-in has already replaced this account's
+  // credential server-side (same account id); refresh the drawer from the
+  // server so the verified state, fresh identity, and cleared capacity
+  // retry replace the expired-sign-in wording the owner was looking at.
+  const handleCodexReconnected = async (accountId?: string) => {
+    const id = accountId || selected?.account?.id
+    const label = selected?.label
+    setCodexSignInOpen(false)
+    if (!id || !selected) return
+    try {
+      const list = await accountsApi.list()
+      setAccounts(list)
+      const fresh = list.find((a) => a.id === id)
+      if (fresh) setSelected({ ...selected, state: fresh.state, account: fresh })
+    } catch {
+      const verified = await accountsApi.verify(id).catch(() => null)
+      if (verified) {
+        setAccounts((old) => old.map((item) => (item.id === verified.id ? verified : item)))
+        setSelected({ ...selected, state: verified.state, account: verified })
+      }
+    }
+    if (label) setDrawerNotice(t('{name} reconnected.').replace('{name}', label))
+  }
+
   // Restore a refresh-orphaned reconnect form for the brain being opened.
   useEffect(() => {
     const accountId = selected?.account?.id
@@ -926,6 +965,7 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
     setReconnectAccountId('')
     setReconnectSessionId('')
     setReconnectCode('')
+    setCodexSignInOpen(false)
     setSelected(null)
   }
 
@@ -1160,7 +1200,11 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                     {friendlyAccountText(selected.account.message)}
                   </p>
                 )}
-              {selected.account?.quota_retry_at && (
+              {/* A capacity retry is only meaningful while the account is
+                  actually quota-limited. On a login_required account it is a
+                  leftover from an earlier window and sent owners waiting for
+                  a capacity check that would never fix the sign-in. */}
+              {selected.account?.quota_retry_at && selected.account.state === 'quota_limited' && (
                 <p className="text-xs text-muted-foreground">
                   {t('Next capacity check')}:{' '}
                   {new Date(selected.account.quota_retry_at).toLocaleString()}
@@ -1193,6 +1237,18 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                     {t('Reconnect')}
                   </button>
                 )}
+                {canSignInCodex && !codexSignInOpen && (
+                  <button
+                    type="button"
+                    className="action-secondary inline-flex items-center gap-2"
+                    aria-label={`${t('Sign in again')} ${selected.label}`}
+                    disabled={checking || busy}
+                    onClick={() => setCodexSignInOpen(true)}
+                  >
+                    <LogIn className="h-4 w-4 text-primary" />
+                    {t('Sign in again')}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="action-secondary inline-flex items-center gap-2"
@@ -1213,6 +1269,24 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
                   </button>
                 )}
               </div>
+              {codexSignInOpen && canSignInCodex && selected.account && (
+                <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm font-medium">{t('Sign in again')}</p>
+                    <button
+                      type="button"
+                      className="action-secondary inline-flex min-h-11 items-center gap-2"
+                      onClick={() => setCodexSignInOpen(false)}
+                    >
+                      {t('Close')}
+                    </button>
+                  </div>
+                  <CodexSubscriptionConnect
+                    accountId={selected.account.id}
+                    onConnected={(accountId) => void handleCodexReconnected(accountId)}
+                  />
+                </div>
+              )}
               {reconnectSessionId &&
                 selected.account &&
                 selected.account.id === reconnectAccountId && (

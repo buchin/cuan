@@ -16,6 +16,55 @@ import (
 	"github.com/buchin/cuan/internal/db"
 )
 
+func TestCodexDeviceReconnectRejectsHealthyOrForeignAccounts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s, token := setupTestChatServer(t)
+	t.Cleanup(s.cancelCodexDeviceJobs)
+	owner, err := s.authSvc.ValidateToken(context.Background(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := `{"auth_mode":"chatgpt","tokens":{"access_token":"fixture-access","refresh_token":"fixture-refresh"}}`
+	healthy, err := agent.SaveCodexSubscription(owner.ID, []byte(auth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := agent.SaveCodexSubscription("another-owner", []byte(auth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.RecordProviderAuthRequired("another-owner", foreign.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	post := func(accountID string) (int, string) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/agents/codex/device", strings.NewReader(`{"account_id":"`+accountID+`"}`))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		s.Router().ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	// Reconnect is only for an account whose sign-in actually broke; a
+	// healthy credential must never be swapped out from under routing.
+	if code, body := post(healthy.ID); code != http.StatusConflict {
+		t.Fatalf("verified account reconnect: HTTP %d (%s), want 409", code, body)
+	}
+	if code, body := post(foreign.ID); code != http.StatusNotFound {
+		t.Fatalf("foreign account reconnect: HTTP %d (%s), want 404", code, body)
+	}
+	if code, body := post("acct_00000000000000000000000000000000"); code != http.StatusNotFound {
+		t.Fatalf("unknown account reconnect: HTTP %d (%s), want 404", code, body)
+	}
+	// None of the rejections may have launched a sign-in job.
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/agents/codex/device", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	s.Router().ServeHTTP(w, r)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("rejected reconnects launched a device job: HTTP %d (%s)", w.Code, w.Body.String())
+	}
+}
+
 func TestCodexDeviceLoginRequiresBrowserAuthorizationAndIsolatesCredentials(t *testing.T) {
 	fixtureRoot := t.TempDir()
 	t.Setenv("HOME", fixtureRoot)

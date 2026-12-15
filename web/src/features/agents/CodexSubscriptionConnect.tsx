@@ -7,13 +7,24 @@ type DeviceLogin = {
   id: string
   state: 'starting' | 'awaiting_authorization' | 'connected' | 'failed' | 'expired' | 'cancelled'
   user_code?: string
+  // The existing account this sign-in refreshes in place (reconnect), when
+  // the login was started for one. Absent for a brand-new brain.
+  account_id?: string
   error?: string
 }
 
 const endpoint = '/api/v1/agents/codex/device'
 const isPending = (login?: DeviceLogin) => login?.state === 'starting' || login?.state === 'awaiting_authorization'
 
-export function CodexSubscriptionConnect({ onConnected }: { onConnected: () => void }) {
+export function CodexSubscriptionConnect({
+  accountId,
+  onConnected,
+}: {
+  // When set, the device sign-in replaces this account's expired credential
+  // instead of creating a second Codex brain beside the broken one.
+  accountId?: string
+  onConnected: (accountId?: string) => void
+}) {
   const { t } = useLanguage()
   const [login, setLogin] = useState<DeviceLogin>()
   const [busy, setBusy] = useState(false)
@@ -23,7 +34,11 @@ export function CodexSubscriptionConnect({ onConnected }: { onConnected: () => v
   useEffect(() => {
     const controller = new AbortController()
     void apiFetch<DeviceLogin>(endpoint, { signal: controller.signal }).then((saved) => {
-      if (!controller.signal.aborted && isPending(saved)) setLogin((current) => current || saved)
+      // Resume only a sign-in aimed at this same target: adopting a pending
+      // new-brain login here would create a duplicate instead of repairing
+      // the account the owner opened.
+      if (!controller.signal.aborted && isPending(saved) && (!accountId || saved.account_id === accountId))
+        setLogin((current) => current || saved)
     }).catch(() => {})
     return () => controller.abort()
   }, [])
@@ -60,7 +75,12 @@ export function CodexSubscriptionConnect({ onConnected }: { onConnected: () => v
     setBusy(true)
     setError('')
     try {
-      setLogin(await apiFetch<DeviceLogin>(endpoint, { method: 'POST' }))
+      setLogin(
+        await apiFetch<DeviceLogin>(endpoint, {
+          method: 'POST',
+          body: accountId ? JSON.stringify({ account_id: accountId }) : undefined,
+        })
+      )
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t('Login Codex belum bisa dimulai. Coba lagi.'))
     } finally {
@@ -87,7 +107,7 @@ export function CodexSubscriptionConnect({ onConnected }: { onConnected: () => v
       {login?.state === 'connected' ? (
         <>
           <p role="status" className="text-sm">{t('Codex terhubung dengan ChatGPT.')}</p>
-          <button type="button" className="action-primary min-h-11 px-4" onClick={onConnected}>{t('Selesai')}</button>
+          <button type="button" className="action-primary min-h-11 px-4" onClick={() => onConnected(login.account_id)}>{t('Selesai')}</button>
         </>
       ) : pending ? (
         <>
@@ -107,7 +127,7 @@ export function CodexSubscriptionConnect({ onConnected }: { onConnected: () => v
         </>
       ) : (
         <>
-          <button type="button" className="action-primary min-h-11 px-4" disabled={busy} onClick={() => void start()}>{t('Masuk dengan ChatGPT')}</button>
+          <button type="button" className="action-primary min-h-11 px-4" disabled={busy} onClick={() => void start()}>{t(accountId ? 'Sign in again' : 'Masuk dengan ChatGPT')}</button>
           <p className="text-sm text-muted-foreground">{t('Aktifkan login kode perangkat di Pengaturan → Keamanan ChatGPT jika diminta.')}</p>
         </>
       )}

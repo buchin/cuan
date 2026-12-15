@@ -358,6 +358,61 @@ func TestLowSubscriptionQuotaAccountsCrossProvider(t *testing.T) {
 	}
 }
 
+// A route retired by the caller for this lease must not be quota-probed when
+// the account cannot fall back to another model: the probe would relaunch
+// the provider (Codex app-server) right after the route failed, even though
+// no route on that account can be leased. With model fallback permitted the
+// account may still serve, so its quota remains part of the decision.
+func TestLowSubscriptionQuotaAccountsSkipsRouteExcludedWithoutModelFallback(t *testing.T) {
+	var codexCalls atomic.Int64
+	original := subscriptionRemainingForAccount
+	subscriptionRemainingForAccount = func(_ context.Context, _ string, p *ProviderAccount) (float64, bool) {
+		switch p.ID {
+		case "acct_cc":
+			return 0, true
+		case "acct_codex":
+			codexCalls.Add(1)
+			return 0, true
+		default:
+			return 0, false
+		}
+	}
+	subscriptionQuotaCacheMu.Lock()
+	subscriptionQuotaCache = map[string]subscriptionQuotaCacheEntry{}
+	subscriptionQuotaCacheMu.Unlock()
+	t.Cleanup(func() {
+		subscriptionRemainingForAccount = original
+		subscriptionQuotaCacheMu.Lock()
+		subscriptionQuotaCache = map[string]subscriptionQuotaCacheEntry{}
+		subscriptionQuotaCacheMu.Unlock()
+	})
+
+	codex := &ProviderAccount{ID: "acct_codex", Provider: "codex", AuthMode: "subscription", ModelID: "gpt-test", CredentialsPresent: true}
+	profiles := []*ProviderAccount{
+		{ID: "acct_cc", Provider: "commandcode", CredentialsPresent: true},
+		codex,
+		{ID: "acct_agy", Provider: "agy", CredentialsPresent: true},
+	}
+	excluded := map[string]bool{BrainRouteKey(codex.ID, codex.ModelID): true}
+
+	got := lowSubscriptionQuotaAccounts("owner", profiles, excluded)
+	if codexCalls.Load() != 0 {
+		t.Fatalf("quota probe relaunched route-excluded Codex account %d times", codexCalls.Load())
+	}
+	if len(got) != 1 || !got["acct_cc"] {
+		t.Fatalf("route-excluded account changed low set: got %v, want only acct_cc", got)
+	}
+
+	codex.AllowModelFallback = true
+	got = lowSubscriptionQuotaAccounts("owner", profiles, excluded)
+	if codexCalls.Load() != 1 {
+		t.Fatalf("quota probe skipped fallback-capable Codex account: calls=%d, want 1", codexCalls.Load())
+	}
+	if len(got) != 2 || !got["acct_cc"] || !got["acct_codex"] {
+		t.Fatalf("fallback-capable excluded route missing from low set: got %v", got)
+	}
+}
+
 func TestFetchCommandCodeSubscriptionUsage(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	fixture := makeSubscriptionQuotaBrain(t, "owner")

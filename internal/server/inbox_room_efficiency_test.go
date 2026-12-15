@@ -347,3 +347,82 @@ func TestApplyInboxDelegationDistinguishesNonApprovalClaimFailure(t *testing.T) 
 		t.Fatalf("expected non-approval explanation, got %q", out)
 	}
 }
+
+func TestSlowFreeRouteSkipsInPlaceFormatRepairAndFailsOver(t *testing.T) {
+	oldThreshold := inboxSlowFreeRepairThreshold
+	inboxSlowFreeRepairThreshold = 50 * time.Millisecond
+	t.Cleanup(func() { inboxSlowFreeRepairThreshold = oldThreshold })
+
+	s, _, registered, p, _, home, backupHome := setupFailoverFixture(t)
+	owner := p.OwnerID
+	configureOpenCodeBrainForTest(t, s)
+	freeBrain, err := agent.EnsureBYOKProviderAccountWithCredential(owner, agent.ProviderOpenCode, "OpenCode", "openrouter/free", "https://openrouter.ai/api/v1", "sk-or-fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.SetProviderAccountFailover(owner, freeBrain.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	freeHome, err := agent.ProviderAccountHome(owner, freeBrain.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bin := filepath.Dir(home)
+	openCodeScript := "#!/bin/sh\n" +
+		"printf 'x' >> \"$HOME/opencode-calls\"\n" +
+		"sleep 0.1\n" +
+		"echo 'not valid json envelope'\n"
+	opencodeBin := filepath.Join(t.TempDir(), "opencode")
+	if err := os.WriteFile(opencodeBin, []byte(openCodeScript), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(opencodeBin)+":"+bin+":/usr/bin:/bin")
+
+	ctx := withInboxRequestFailedAccounts(context.Background())
+	out, failure := s.executeInboxWithFailover(ctx, owner, registered, "Your display name: @main\nhello", home, t.TempDir(), false, nil)
+	if failure != "" || (!strings.Contains(out, "Primary") && !strings.Contains(out, "backup")) {
+		t.Fatalf("expected failover to answer, got out=%q failure=%q", out, failure)
+	}
+	freeCalls, _ := os.ReadFile(filepath.Join(freeHome, "opencode-calls"))
+	if string(freeCalls) != "x" {
+		t.Fatalf("expected slow free brain to be called once without in-place format_repair, got %q (backup=%q)", string(freeCalls), backupHome)
+	}
+}
+
+func TestInboxFailoverMarksRevokedAuthAccountLoginRequired(t *testing.T) {
+	s, _, registered, p, _, home, backupHome := setupFailoverFixture(t)
+	owner := p.OwnerID
+	if _, err := agent.SetProviderAccountFailover(owner, p.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\n" +
+		"printf 'x' >> \"$HOME/calls\"\n" +
+		"if [ \"$HOME\" = \"" + home + "\" ]; then\n" +
+		"  echo 'Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.' 1>&2\n" +
+		"  exit 1\n" +
+		"fi\n" +
+		"printf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"{\\\"reply\\\":\\\"Same agent backup answer\\\",\\\"topic_title\\\":\\\"\\\",\\\"action\\\":null}\"}}'\n"
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	installInboxSandboxStub(t, bin)
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+
+	out, failure := s.executeInboxWithFailover(context.Background(), owner, registered, "hello", home, t.TempDir(), false, nil)
+	if failure != "" || !strings.Contains(out, "Same agent backup answer") {
+		t.Fatalf("expected backup answer, got out=%q failure=%q", out, failure)
+	}
+	updated, err := agent.GetProviderAccount(owner, p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.State != "login_required" {
+		t.Fatalf("revoked account state = %q, want login_required", updated.State)
+	}
+	backupCalls, _ := os.ReadFile(filepath.Join(backupHome, "calls"))
+	if string(backupCalls) != "x" {
+		t.Fatalf("expected backup called once, got %q", string(backupCalls))
+	}
+}

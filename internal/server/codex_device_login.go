@@ -2,8 +2,11 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -26,6 +29,10 @@ type codexDeviceJob struct {
 	mu     sync.Mutex
 	status codexDeviceStatus
 	cancel context.CancelFunc
+	// reconnectAccountID is the existing Codex subscription account this
+	// sign-in refreshes in place. Empty means a brand-new account, which is
+	// what the Add-brain flow creates.
+	reconnectAccountID string
 }
 
 func codexDevicePending(state string) bool {
@@ -38,6 +45,38 @@ func (s *Server) handleCodexDeviceLogin(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	// A reconnect targets one existing account: the fresh sign-in replaces
+	// that account's credential instead of minting a duplicate brain. The
+	// body is optional so the Add-brain flow keeps posting an empty start.
+	reconnectTarget := ""
+	if r.Method == http.MethodPost && chi.URLParam(r, "loginID") == "" && r.Body != nil {
+		var start struct {
+			AccountID string `json:"account_id"`
+		}
+		body, readErr := io.ReadAll(io.LimitReader(r.Body, 4<<10))
+		if readErr != nil {
+			respondJSONError(w, http.StatusBadRequest, "Could not read the sign-in request.")
+			return
+		}
+		if len(strings.TrimSpace(string(body))) > 0 {
+			if err := json.Unmarshal(body, &start); err != nil {
+				respondJSONError(w, http.StatusBadRequest, "Could not read the sign-in request.")
+				return
+			}
+		}
+		reconnectTarget = strings.TrimSpace(start.AccountID)
+		if reconnectTarget != "" {
+			acct, acctErr := agent.GetProviderAccount(owner, reconnectTarget)
+			if acctErr != nil || acct == nil || acct.Legacy || !acct.IsCodexSubscription() {
+				respondJSONError(w, http.StatusNotFound, "This Codex account is no longer available.")
+				return
+			}
+			if acct.State != "login_required" && acct.State != "unavailable" {
+				respondJSONError(w, http.StatusConflict, "This Codex account is still signed in. Use Check connection instead.")
+				return
+			}
+		}
+	}
 	s.codexDeviceMu.Lock()
 	job := s.codexDeviceJobs[owner]
 	if r.Method == http.MethodPost && chi.URLParam(r, "loginID") == "" {
@@ -53,6 +92,12 @@ func (s *Server) handleCodexDeviceLogin(w http.ResponseWriter, r *http.Request) 
 		if job != nil {
 			job.mu.Lock()
 			if codexDevicePending(job.status.State) {
+				if job.reconnectAccountID != reconnectTarget {
+					job.mu.Unlock()
+					s.codexDeviceMu.Unlock()
+					respondJSONError(w, http.StatusConflict, "Finish or cancel the current Codex sign-in first.")
+					return
+				}
 				status := job.status
 				job.mu.Unlock()
 				s.codexDeviceMu.Unlock()
@@ -67,8 +112,8 @@ func (s *Server) handleCodexDeviceLogin(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-		status := codexDeviceStatus{ID: db.GenerateUUID(), State: "starting", ExpiresAt: now.Add(15 * time.Minute)}
-		job = &codexDeviceJob{status: status, cancel: cancel}
+		status := codexDeviceStatus{ID: db.GenerateUUID(), State: "starting", ExpiresAt: now.Add(15 * time.Minute), AccountID: reconnectTarget}
+		job = &codexDeviceJob{status: status, cancel: cancel, reconnectAccountID: reconnectTarget}
 		if s.codexDeviceJobs == nil {
 			s.codexDeviceJobs = make(map[string]*codexDeviceJob)
 		}
@@ -113,7 +158,13 @@ func runCodexDeviceJob(ctx context.Context, owner string, job *codexDeviceJob) {
 		if ctx.Err() != nil || !codexDevicePending(job.status.State) {
 			return context.Canceled
 		}
-		account, err := agent.SaveCodexSubscription(owner, auth)
+		var account *agent.ProviderAccount
+		var err error
+		if job.reconnectAccountID != "" {
+			account, err = agent.ReplaceCodexSubscription(owner, job.reconnectAccountID, auth)
+		} else {
+			account, err = agent.SaveCodexSubscription(owner, auth)
+		}
 		if err != nil {
 			return errors.New("Could not protect the Codex sign-in. Try again.")
 		}

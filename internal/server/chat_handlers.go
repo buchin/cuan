@@ -689,7 +689,7 @@ func safeInboxProviderFailure(ctxErr error, raw string) string {
 	if strings.Contains(lower, "user location is not supported for the api use") {
 		return "The provider rejected AI execution from this environment because of a location restriction. Google sign-in may still be saved. Your message is saved; signing in again will not resolve this restriction. No automatic retry was started."
 	}
-	if strings.Contains(lower, "unauthorized") || strings.Contains(lower, "login") || strings.Contains(lower, "401") || strings.Contains(lower, "invalid_grant") {
+	if agent.IsAuthRefusal(raw) || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "login") || strings.Contains(lower, "401") || strings.Contains(lower, "invalid_grant") {
 		return "Check the provider's sign-in status. Your message is saved. Open the agent's status. The request will not be rerun automatically."
 	}
 	return "The provider could not reply. Your message is saved. Check the agent's status and refresh history. The request will not be rerun automatically."

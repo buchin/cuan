@@ -187,6 +187,11 @@ func verifyCodexAccount(ctx context.Context, owner string, account *ProviderAcco
 	current.Message = "ChatGPT sign-in verified"
 	if current.State == "login_required" || current.State == "unknown" {
 		current.State = "verified"
+		// A recovered sign-in must not keep advertising the previous failure's
+		// capacity retry: the drawer showed "Next capacity check" for a brain
+		// that was actually verified again.
+		current.QuotaRetryAt = nil
+		delete(current.ModelCooldowns, "")
 	}
 	if err := saveProviderAccount(current); err != nil {
 		return nil, err
