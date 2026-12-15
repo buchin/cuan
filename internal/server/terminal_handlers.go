@@ -303,6 +303,14 @@ func (s *Server) handleGetTerminalSessionsStatus(w http.ResponseWriter, r *http.
 		SourceRoomID string `json:"source_room_id,omitempty"`
 		RoomName     string `json:"room_name,omitempty"`
 		AgentName    string `json:"agent_name,omitempty"`
+		// Harness/ModelLabel/BrainLabel identify the brain actually serving
+		// this session so the terminal switcher can tell two same-project
+		// terminals apart without opening each one. Empty when the serving
+		// brain cannot be resolved (plain shell, legacy session).
+		Harness      string `json:"harness,omitempty"`
+		ModelID      string `json:"model_id,omitempty"`
+		ModelLabel   string `json:"model_label,omitempty"`
+		BrainLabel   string `json:"brain_label,omitempty"`
 		Status       string `json:"status,omitempty"`
 		IsDedicated  bool   `json:"is_dedicated,omitempty"`
 		Subscribers  int    `json:"subscribers"`
@@ -545,6 +553,117 @@ func (s *Server) handleGetTerminalSessionsStatus(w http.ResponseWriter, r *http.
 				sortTimes[t.ID] = lastActivity
 			}
 		}
+	}
+
+	// Resolve the brain serving each session (harness + model) so switcher
+	// lists can tell same-project terminals apart. Dedicated project
+	// terminals record their brain in the worker meta at launch; runner
+	// task terminals resolve through the provider account bound to the
+	// attempt's agent. Optional owner: unauthenticated reads simply skip
+	// account-based resolution instead of failing the whole list.
+	ownerID := ""
+	if s.authSvc != nil {
+		if owner, err := s.authSvc.ValidateToken(ctx, auth.ExtractToken(r)); err == nil && owner != nil {
+			ownerID = owner.ID
+		}
+	}
+	var accountsByID, accountsByAgent, accountsByLabel map[string]*agent.ProviderAccount
+	accountsLoaded := false
+	loadAccounts := func() {
+		if accountsLoaded {
+			return
+		}
+		accountsLoaded = true
+		if ownerID == "" {
+			return
+		}
+		list, err := agent.ListProviderAccounts(ownerID)
+		if err != nil {
+			return
+		}
+		accountsByID = make(map[string]*agent.ProviderAccount, len(list))
+		accountsByAgent = make(map[string]*agent.ProviderAccount)
+		accountsByLabel = make(map[string]*agent.ProviderAccount, len(list))
+		for _, acct := range list {
+			if acct == nil || acct.Legacy {
+				continue
+			}
+			if acct.ID != "" {
+				accountsByID[acct.ID] = acct
+			}
+			if acct.AgentID != "" {
+				accountsByAgent[acct.AgentID] = acct
+			}
+			if label := strings.ToLower(strings.TrimSpace(acct.Label)); label != "" {
+				accountsByLabel[label] = acct
+				accountsByLabel["@"+label] = acct
+			}
+		}
+	}
+	resolveAccount := func(accountID, agentName string) *agent.ProviderAccount {
+		loadAccounts()
+		if acct := accountsByID[strings.TrimSpace(accountID)]; acct != nil {
+			return acct
+		}
+		name := strings.TrimSpace(agentName)
+		if acct := accountsByAgent[name]; acct != nil {
+			return acct
+		}
+		if acct := accountsByLabel[strings.ToLower(name)]; acct != nil {
+			return acct
+		}
+		return accountsByLabel[strings.ToLower(strings.TrimPrefix(name, "@"))]
+	}
+	for _, summary := range byTaskID {
+		provider, modelID, accountID, accountLabel := "", "", "", ""
+		if summary.ProjectID != "" {
+			metaKeys := []string{
+				summary.SessionKey,
+				terminal.ProjectSessionKey(summary.ProjectID, summary.TaskID),
+				summary.ProjectID,
+			}
+			for _, key := range metaKeys {
+				if strings.TrimSpace(key) == "" {
+					continue
+				}
+				if meta, ok := terminal.ReadProjectWorkerMeta(key); ok && meta != nil {
+					provider = strings.TrimSpace(meta.Provider)
+					modelID = strings.TrimSpace(meta.ModelID)
+					accountID = strings.TrimSpace(meta.AccountID)
+					accountLabel = strings.TrimSpace(meta.AccountLabel)
+					break
+				}
+			}
+			if provider == "" {
+				for _, key := range metaKeys {
+					if strings.TrimSpace(key) == "" {
+						continue
+					}
+					if info := s.projectTerminalBrainInfo(key); info != nil {
+						provider = strings.TrimSpace(info.Provider)
+						modelID = strings.TrimSpace(info.ModelID)
+						accountID = strings.TrimSpace(info.AccountID)
+						accountLabel = strings.TrimSpace(info.AccountLabel)
+						break
+					}
+				}
+			}
+		}
+		if acct := resolveAccount(accountID, summary.AgentName); acct != nil {
+			if provider == "" {
+				provider = acct.Provider
+			}
+			if modelID == "" {
+				modelID = acct.ExecutionModelID()
+			}
+			if accountLabel == "" {
+				accountLabel = acct.Label
+			}
+		}
+		summary.Harness = agent.HarnessDisplayName(provider)
+		summary.ModelID = strings.TrimSpace(modelID)
+		summary.ModelLabel = agent.HumanizeModelID(summary.ModelID)
+		summary.BrainLabel = strings.TrimSpace(accountLabel)
 	}
 
 	summaries := make([]SessionSummary, 0, len(byTaskID))

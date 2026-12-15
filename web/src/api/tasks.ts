@@ -48,6 +48,10 @@ export interface ActiveTerminalSession {
   source_room_id?: string
   room_name?: string
   agent_name?: string
+  harness?: string
+  model_id?: string
+  model_label?: string
+  brain_label?: string
   status?: string
   is_dedicated?: boolean
   subscribers?: number

@@ -14,6 +14,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/auth"
 	"github.com/buchin/cuan/internal/config"
 	cuanDB "github.com/buchin/cuan/internal/db"
@@ -1200,6 +1201,24 @@ func TestServer_TerminalSessionsStatus_IncludesDetachedAndMetadata(t *testing.T)
 		t.Fatalf("cancel task: %v", err)
 	}
 
+	// 4. The brain serving both sessions: bound to agent_cuan (dedicated
+	// terminal's attempt agent) and labelled "@cuan" (running task's attempt
+	// agent), so harness/model resolution must find it either way.
+	owner, err := srv.authSvc.ValidateToken(ctx, token)
+	if err != nil || owner == nil {
+		t.Fatalf("validate test owner: %v", err)
+	}
+	brain, err := agent.SaveCodexSubscription(owner.ID, []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"fixture-access","refresh_token":"fixture-refresh"}}`))
+	if err != nil {
+		t.Fatalf("save fixture brain: %v", err)
+	}
+	if _, err := agent.UpdateProviderAccountSettings(owner.ID, brain.ID, "@cuan", "gpt-6.2-sol"); err != nil {
+		t.Fatalf("set fixture brain model: %v", err)
+	}
+	if err := agent.BindProviderAccount(owner.ID, brain.ID, "agent_cuan", "conn_profile_sessions_test"); err != nil {
+		t.Fatalf("bind fixture brain: %v", err)
+	}
+
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/terminal/sessions", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	rec := httptest.NewRecorder()
@@ -1221,6 +1240,10 @@ func TestServer_TerminalSessionsStatus_IncludesDetachedAndMetadata(t *testing.T)
 			SourceRoomID string `json:"source_room_id"`
 			RoomName     string `json:"room_name"`
 			AgentName    string `json:"agent_name"`
+			Harness      string `json:"harness"`
+			ModelID      string `json:"model_id"`
+			ModelLabel   string `json:"model_label"`
+			BrainLabel   string `json:"brain_label"`
 			Status       string `json:"status"`
 			IsDedicated  bool   `json:"is_dedicated"`
 		} `json:"sessions"`
@@ -1254,5 +1277,14 @@ func TestServer_TerminalSessionsStatus_IncludesDetachedAndMetadata(t *testing.T)
 	run := resp.Sessions[runIdx]
 	if run.Title != "Perbaiki halaman checkout" || run.IsDedicated || run.ProjectName != "Website Utama" || run.SourceRoomID != room.ID || run.RoomName != "Checkout Support" || run.AttemptID != runningAtt.ID || run.Status != "running" {
 		t.Fatalf("unexpected running session metadata: %+v", run)
+	}
+
+	// Both sessions resolve the same serving brain's harness + model so the
+	// switcher can tell same-project terminals apart at a glance.
+	if ded.Harness != "Codex" || ded.ModelID != "gpt-6.2-sol" || ded.ModelLabel != "GPT 6.2 Sol" || ded.BrainLabel != "@cuan" {
+		t.Fatalf("dedicated session brain metadata = harness:%q model:%q/%q brain:%q, want Codex gpt-6.2-sol/GPT 6.2 Sol @cuan", ded.Harness, ded.ModelID, ded.ModelLabel, ded.BrainLabel)
+	}
+	if run.Harness != "Codex" || run.ModelID != "gpt-6.2-sol" || run.ModelLabel != "GPT 6.2 Sol" || run.BrainLabel != "@cuan" {
+		t.Fatalf("running session brain metadata = harness:%q model:%q/%q brain:%q, want Codex gpt-6.2-sol/GPT 6.2 Sol @cuan", run.Harness, run.ModelID, run.ModelLabel, run.BrainLabel)
 	}
 }

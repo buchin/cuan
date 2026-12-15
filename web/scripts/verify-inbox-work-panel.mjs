@@ -3205,9 +3205,9 @@ try{
 
     // Condition Many: >1 active terminals -> compact count badge, no chevron, popover with task + room/project context
     activeTerminalSessionsFixture=[
-      {id:'sess-work',task_id:'work',attempt_id:'attempt',title:baseTask.title,project_id:'project',project_name:'Website',source_room_id:room,room_name:'Website pelanggan',agent_name:'agent_cuan',status:'running',is_dedicated:false},
-      {id:'project-term-proj-website--term-website',task_id:'term-website',attempt_id:'att-website',title:'Terminal · Website Utama',project_id:'proj-website',project_name:'Website Utama',agent_name:'agent_cuan',status:'running',is_dedicated:true},
-      {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+      {id:'sess-work',task_id:'work',attempt_id:'attempt',title:baseTask.title,project_id:'project',project_name:'Website',source_room_id:room,room_name:'Website pelanggan',agent_name:'agent_cuan',harness:'Codex',model_id:'gpt-6.2-sol',model_label:'GPT 6.2 Sol',brain_label:'@cuan',status:'running',is_dedicated:false},
+      {id:'project-term-proj-website--term-website',task_id:'term-website',attempt_id:'att-website',title:'Terminal · Website Utama',project_id:'proj-website',project_name:'Website Utama',agent_name:'agent_cuan',harness:'OpenCode',model_id:'deepseek-chat',model_label:'DeepSeek Chat',brain_label:'@tim5',status:'running',is_dedicated:true},
+      {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',agent_name:'agent_cuan',harness:'Codex',model_id:'gpt-6.1-terra',model_label:'GPT 6.1 Terra',brain_label:'@cuan',status:'running',is_dedicated:false},
     ]
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
     const countBadge=termTrigger.locator('[data-inbox-terminal-count]')
@@ -3281,10 +3281,13 @@ try{
     assert.equal(await termMenu.locator('[role="menuitem"]').count(),3,`Popover must list all 3 active terminals (${width}px)`)
     const workMenuItem=termMenu.locator('[data-inbox-terminal-item="work"]')
     assert.ok((await workMenuItem.innerText()).includes('Website pelanggan · Website'),`Work item must show room & project context (${width}px)`)
+    assert.ok((await workMenuItem.innerText()).includes('Codex · GPT 6.2 Sol'),`Work item must show serving harness & model (${width}px)`)
     const dedicatedMenuItem=termMenu.locator('[data-inbox-terminal-item="term-website"]')
     assert.ok((await dedicatedMenuItem.innerText()).includes('Website Utama'),`Dedicated item must show project title (${width}px)`)
+    assert.ok((await dedicatedMenuItem.innerText()).includes('Terminal project · OpenCode · DeepSeek Chat'),`Dedicated item must show harness & model after project-terminal context (${width}px)`)
     const backendMenuItem=termMenu.locator('[data-inbox-terminal-item="term-backend"]')
     assert.ok((await backendMenuItem.innerText()).includes('Backend API'),`Backend item must show project context (${width}px)`)
+    assert.ok((await backendMenuItem.innerText()).includes('Backend API · Codex · GPT 6.1 Terra'),`Backend item must show project context followed by harness & model (${width}px)`)
     await page.screenshot({path:path.join(output,`inbox-terminal-many-${width}.png`)})
 
     await dedicatedMenuItem.click()

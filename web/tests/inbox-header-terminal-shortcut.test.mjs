@@ -63,6 +63,36 @@ test('formatTerminalSecondaryMeta combines distinct room and project context wit
     ),
     'Backend API',
   )
+
+  // Harness + model append after project context so same-project terminals
+  // on different brains stay distinguishable in the switcher list.
+  assert.equal(
+    formatTerminalSecondaryMeta(
+      { id: 's4', task_id: 't4', title: 'Terminal · cuan', project_name: 'cuan', is_dedicated: true, harness: 'Codex', model_label: 'GPT 6.2 Sol', model_id: 'gpt-6.2-sol' },
+      'cuan',
+      t,
+    ),
+    'Terminal project · Codex · GPT 6.2 Sol',
+  )
+
+  assert.equal(
+    formatTerminalSecondaryMeta(
+      { id: 's5', task_id: 't5', title: 'Perbaiki API checkout', project_name: 'Backend API', harness: 'OpenCode', model_id: 'deepseek-chat' },
+      'Perbaiki API checkout',
+      t,
+    ),
+    'Backend API · OpenCode · deepseek-chat',
+  )
+
+  // No brain resolved (plain shell): unchanged quiet label.
+  assert.equal(
+    formatTerminalSecondaryMeta(
+      { id: 's6', task_id: 't6', title: 'Terminal · cuan', project_name: 'cuan', is_dedicated: true },
+      'cuan',
+      t,
+    ),
+    'Terminal project',
+  )
 })
 
 test('InboxTerminalShortcut hides at 0 terminals, omits chevrons, shows compact count >1, and opens directly at 1', () => {
