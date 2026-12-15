@@ -18,6 +18,7 @@ const inboxQuotaNoBackup = "AI capacity is temporarily full. Your message is sav
 
 type inboxModelKey struct{}
 type inboxWorkRouteKey struct{}
+type inboxHasAlternateRouteKey struct{}
 type inboxRequestFailedAccountsKey struct{}
 
 type inboxRequestFailedAccounts struct {
@@ -420,6 +421,9 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 		}
 		attemptCtx := context.WithValue(ctx, inboxModelKey{}, route.model)
 		attemptCtx = context.WithValue(attemptCtx, inboxProviderAccountTraceKey{}, route.accountID)
+		if len(filterOutAccountRoutes(routes, route.accountID)) > 0 {
+			attemptCtx = context.WithValue(attemptCtx, inboxHasAlternateRouteKey{}, true)
+		}
 		targetHarness := normHarness
 		if route.provider != "" {
 			targetHarness = route.provider
@@ -504,6 +508,9 @@ func (s *Server) executeInboxWithFailover(ctx context.Context, owner string, reg
 			continue
 		}
 		if !isInboxQuotaFailure(failure) {
+			if route.accountID != "" && strings.HasPrefix(failure, "Check the provider's sign-in status") {
+				_ = agent.RecordProviderAuthRequired(owner, route.accountID, "")
+			}
 			lastNonQuotaFailure = failure
 			if !hadQuotaFailure {
 				// A brain that started, finished cleanly and produced a reply that

@@ -989,6 +989,7 @@
   "Edit & Reconnect MCP Server": "Edit & Reconnect MCP Server",
   "Save & Reconnect": "Save & Reconnect",
   "Reconnect": "Reconnect",
+  "Sign in again": "Sign in again",
   "The last sign-in attempt failed, but your saved login did not change. Use Check connection to see the current status.": "The last sign-in attempt failed, but your saved login did not change. Use Check connection to see the current status.",
   "Sign in with Google in the opened tab, then paste the code from the redirect URL:": "Sign in with Google in the opened tab, then paste the code from the redirect URL:",
   "This Google account cannot be used for Antigravity yet. Your sign-in itself is fine — Google is refusing this account, not the login. Verify the account with Google, or reconnect with a different personal Google account.": "This Google account cannot be used for Antigravity yet. Your sign-in itself is fine — Google is refusing this account, not the login. Verify the account with Google, or reconnect with a different personal Google account.",

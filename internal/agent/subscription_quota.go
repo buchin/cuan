@@ -241,6 +241,15 @@ func lowSubscriptionQuotaAccounts(owner string, profiles []*ProviderAccount, exc
 		if p == nil || p.Legacy || p.Provider == "" || excluded[p.ID] {
 			continue
 		}
+		// A caller that already retired this account's primary route for the
+		// current lease has made the routing decision: when the account has
+		// no permitted fallback model, there is no remaining route whose
+		// quota could change the choice. Probing it anyway can relaunch the
+		// provider (for Codex, its app-server) immediately after that route
+		// failed, so treat the route exclusion like an account exclusion.
+		if !p.AllowModelFallback && (excluded[BrainRouteKey(p.ID, p.ModelID)] || excluded[BrainRouteKey(p.ID, NormalizeModelAlias(p.ModelID))]) {
+			continue
+		}
 		candidates++
 		if !p.CredentialsPresent {
 			continue

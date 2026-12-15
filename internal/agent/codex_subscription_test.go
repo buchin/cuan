@@ -5,7 +5,67 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestReplaceCodexSubscriptionRefreshesExpiredAccountInPlace(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	oldAuth := `{"auth_mode":"chatgpt","tokens":{"access_token":"old-access","refresh_token":"old-refresh"}}`
+	account, err := SaveCodexSubscription("owner", []byte(oldAuth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The production shape: the sign-in was revoked mid-run, leaving a stale
+	// capacity retry from an earlier quota window on the same account.
+	if err := RecordProviderAuthRequired("owner", account.ID, "ChatGPT sign-in expired or was revoked. Sign in again."); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := GetProviderAccount("owner", account.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	retry := time.Now().Add(72 * time.Hour).UTC()
+	stale.ModelID = "gpt-6.2-sol"
+	stale.QuotaRetryAt = &retry
+	stale.ModelCooldowns = map[string]time.Time{"": retry}
+	if err := saveProviderAccount(stale); err != nil {
+		t.Fatal(err)
+	}
+
+	newAuth := `{"auth_mode":"chatgpt","tokens":{"access_token":"new-access","refresh_token":"new-refresh"}}`
+	replaced, err := ReplaceCodexSubscription("owner", account.ID, []byte(newAuth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replaced.ID != account.ID {
+		t.Fatalf("reconnect minted a new account %s instead of refreshing %s", replaced.ID, account.ID)
+	}
+	if replaced.State != "verified" || !replaced.CredentialsPresent || replaced.VerifiedAt == nil {
+		t.Fatalf("reconnected account is not ready: %+v", replaced)
+	}
+	if replaced.QuotaRetryAt != nil || len(replaced.ModelCooldowns) != 0 {
+		t.Fatalf("stale quota state survived reconnect: retry=%v cooldowns=%v", replaced.QuotaRetryAt, replaced.ModelCooldowns)
+	}
+	if replaced.ModelID != "gpt-6.2-sol" {
+		t.Fatalf("reconnect dropped the brain's model setting: %q", replaced.ModelID)
+	}
+	dir, err := accountDirectory(account.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := openSavedCodexSubscription(dir)
+	if err != nil || !strings.Contains(string(raw), "new-refresh") || strings.Contains(string(raw), "old-refresh") {
+		t.Fatalf("saved credential was not replaced: %v", err)
+	}
+	// A healthy account keeps the protection: reconnect is not a way to swap
+	// signs-ins, and another owner must never reach the credential at all.
+	if _, err := ReplaceCodexSubscription("owner", account.ID, []byte(newAuth)); err == nil {
+		t.Fatal("reconnect accepted a still-verified account")
+	}
+	if _, err := ReplaceCodexSubscription("another-owner", account.ID, []byte(newAuth)); err == nil {
+		t.Fatal("reconnect accepted another owner's account")
+	}
+}
 
 func TestOpenCodexRunHomeTightensEmptyLeftoverCacheDirAndRejectsExposedAuthOrSymlink(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())

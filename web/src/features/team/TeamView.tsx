@@ -35,6 +35,7 @@ import {
 } from '../../api/accounts'
 import { agentsApi, type Agent, type HarnessAuth, type ModelInfo, isModelVisionCapable } from '../../api/agents'
 import { EditAgentModal } from './EditAgentModal'
+import { CodexSubscriptionConnect } from '../agents/CodexSubscriptionConnect'
 import { SlideDrawer } from '../../components/layout/SlideDrawer'
 import { StatusDot } from '../../components/layout/StatusDot'
 import { HairlineList, HairlineListItem } from '../../components/layout/HairlineList'
@@ -329,6 +330,7 @@ export function TeamView({
   const [reconnectSessionId, setReconnectSessionId] = useState('')
   const [reconnectCode, setReconnectCode] = useState('')
   const [reconnectBusy, setReconnectBusy] = useState(false)
+  const [codexReconnectAgentId, setCodexReconnectAgentId] = useState('')
   const [now, setNow] = useState(Date.now())
   const [provider, setProvider] = useState<'agy' | 'commandcode'>('agy')
   const [commandcodeMode, setCommandcodeMode] = useState<'subscription' | 'byok'>('byok')
@@ -787,6 +789,19 @@ export function TeamView({
         active.current = { accountId: '', sessionId: session.session_id, harness: 'commandcode' }
         window.localStorage.setItem('cuan.commandcode.auth', JSON.stringify(session))
         setAuth(session)
+        return
+      }
+      // A Codex/ChatGPT brain whose sign-in expired repairs through the
+      // device-code flow aimed at its own account. Falling through to the
+      // connection check below (as before) could never fix a revoked
+      // credential — the owner was offered Reconnect with no way back.
+      if (
+        account &&
+        account.provider === 'codex' &&
+        account.auth_mode === 'subscription' &&
+        (account.state === 'login_required' || account.state === 'unavailable')
+      ) {
+        setCodexReconnectAgentId(agent.id)
         return
       }
       if (account && (account.provider === 'agy' || account.provider === 'antigravity')) {
@@ -1335,6 +1350,7 @@ export function TeamView({
           setReconnectAgentId('')
           setReconnectSessionId('')
           setReconnectCode('')
+          setCodexReconnectAgentId('')
         }}
         title={activeDrawerAgent ? activeDrawerAgent.name : t('Agent details')}
         description={
@@ -1542,6 +1558,24 @@ export function TeamView({
                 </span>
               </div>
             )}
+            {/* A login_required brain (expired/revoked sign-in) needs the same
+                plain-language alert: the badge alone never said why the
+                credential was dead or that Reconnect below signs it in again.
+                Keyed on the bound account too, since the facade agent state
+                can be masked 'verified' by a healthy pool brain. */}
+            {(state.state === 'login_required' || account?.state === 'login_required') && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs">
+                <span className="min-w-0 text-destructive">
+                  {account?.message
+                    ? friendlyAccountText(account.message)
+                    : t('Sign-in required')}{' '}
+                  · {t('Inbox will not route new work here.')}
+                </span>
+                <span className="shrink-0 text-muted-foreground">
+                  {t('Sign in again')}
+                </span>
+              </div>
+            )}
 
             {/* 3. Primary Actions Row: Dedicated full-width container with comfortable touch targets */}
             <div className="space-y-2 pt-2 border-t border-border/40">
@@ -1608,6 +1642,40 @@ export function TeamView({
                 )}
               </div>
             </div>
+
+            {/* Inline ChatGPT device-code sign-in for a Codex brain whose
+                saved sign-in expired. The fresh credential replaces the
+                bound account in place — no duplicate brain, no lost model
+                or routing settings. */}
+            {codexReconnectAgentId === a.id &&
+              account &&
+              account.provider === 'codex' &&
+              account.auth_mode === 'subscription' && (
+                <div className="mt-3 space-y-2 rounded-lg border border-border bg-muted/40 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-sm font-medium">{t('Sign in again')}</p>
+                    <button
+                      type="button"
+                      className="inline-flex min-h-11 items-center gap-2 rounded-md border border-border bg-background px-3 text-xs font-medium hover:bg-muted"
+                      aria-label={`Close ${a.name}`}
+                      onClick={() => setCodexReconnectAgentId('')}
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                      <span>{t('Close')}</span>
+                    </button>
+                  </div>
+                  <CodexSubscriptionConnect
+                    accountId={account.id}
+                    onConnected={async () => {
+                      setCodexReconnectAgentId('')
+                      await agentsApi.patch(a.id, { enabled: true, status: 'active' }).catch(() => {})
+                      await agentsApi.verifyConnection(a.id).catch(() => {})
+                      await load()
+                      setNotice(`${a.name} reconnected.`)
+                    }}
+                  />
+                </div>
+              )}
 
             {/* Inline Google reconnect code form */}
             {reconnectAgentId === a.id && account && (

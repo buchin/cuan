@@ -42,6 +42,54 @@ func SaveCodexSubscription(owner string, raw []byte) (*ProviderAccount, error) {
 	})
 }
 
+// ReplaceCodexSubscription swaps a fresh ChatGPT sign-in into an existing
+// Codex subscription account whose saved sign-in expired or was revoked. The
+// account keeps its id, agent binding, and model settings — only the
+// credential and readiness are replaced — so reconnecting never strands the
+// broken brain as a duplicate that routing still points at. A healthy
+// (verified/quota-limited) account is refused: its credential still works,
+// and a different sign-in belongs in a new account.
+func ReplaceCodexSubscription(owner, id string, raw []byte) (*ProviderAccount, error) {
+	if !validCodexSubscription(raw) {
+		return nil, errors.New("Invalid Codex subscription credential")
+	}
+	accountProfileMu.Lock()
+	defer accountProfileMu.Unlock()
+	a, err := GetProviderAccount(owner, id)
+	if err != nil {
+		return nil, err
+	}
+	if a.Legacy || !a.IsCodexSubscription() {
+		return nil, ErrAccountNotFound
+	}
+	if a.State != "login_required" && a.State != "unavailable" {
+		return nil, errors.New("This Codex account is still signed in. Use Check connection instead.")
+	}
+	dir, err := accountDirectory(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeCodexSubscription(dir, raw); err != nil {
+		return nil, err
+	}
+	// Drop any plaintext runtime cache built from the revoked sign-in so the
+	// next run reopens the fresh credential instead of the stale home (and a
+	// still-running cache cannot re-seal the old tokens over the new ones).
+	_ = os.RemoveAll(codexRuntimeHome(filepath.Join(dir, "home")))
+	now := time.Now().UTC()
+	a.Email, a.AccountIdentifier = codexSubscriptionIdentity(raw)
+	a.CredentialsPresent = true
+	a.State = "verified"
+	a.Message = "ChatGPT sign-in verified"
+	a.LastCheckedAt, a.VerifiedAt = &now, &now
+	a.QuotaRetryAt = nil
+	a.ModelCooldowns = nil
+	if err := saveProviderAccount(a); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
 // Use the existing vault key when configured. A standalone install gets a
 // private random key for Codex, so its refresh tokens never use a public seed.
 func codexVaultKey() (string, error) {

@@ -25,10 +25,16 @@ type inboxRegenerateReplyKey struct{}
 type inboxSchemaRetryKey struct{}
 type inboxFormatRepairKey struct{}
 
+const inboxFormatRepairBudget = 45 * time.Second
+
+// Threshold past which a slow free model with malformed JSON skips in-place
+// format_repair when an alternate healthy route is waiting in the pool.
+var inboxSlowFreeRepairThreshold = inboxFormatRepairBudget
+
 // Formatting a completed answer cannot consume the full investigation budget.
 // Keep the parent's earlier deadline/cancellation and never renew a turn.
 func inboxFormatRepairContext(parent context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(parent, 45*time.Second)
+	return context.WithTimeout(parent, inboxFormatRepairBudget)
 }
 
 func inboxDirectReplyBudget() time.Duration {
@@ -1156,6 +1162,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if step != nil {
 		step("provider_result", fmt.Sprintf("Provider process finished: exit %d%s, duration %.1f s.", cmd.ProcessState.ExitCode(), signalNote, time.Since(started).Seconds()))
 	}
+	hasAlternateRoute, _ := ctx.Value(inboxHasAlternateRouteKey{}).(bool)
+	skipSlowFreeRepair := hasAlternateRoute && agent.IsFreeModelID(selectedModel) && time.Since(started) >= inboxSlowFreeRepairThreshold
 	if runtime != nil {
 		raw, failure, reason := runtime.finish()
 		traceInboxRuntimeSummary(ctx, phase, release, runtime, reason)
@@ -1207,6 +1215,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			rejectionReason = reason
 			traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
 			finishTrace(true)
+			if skipSlowFreeRepair {
+				return "", failure
+			}
 			// A review that was given images may legitimately answer "I will inspect
 			// them now" instead of a verdict. Format repair is contractually
 			// tool-free, so it cannot look at those images and can only restate the
@@ -1371,6 +1382,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if failMsg != "" && (coordinator || snapshotReview) && !alreadyRepaired && !directCoordinator && !regenerate && ctx.Err() == nil && len(output) <= 40000 {
 		rejectionReason = "coordinator_invalid"
 		traceInboxExecutionMetadata(step, phase, normHarness, selectedModel, chatSessionAttached, chatSessionReason, rejectionReason)
+		if skipSlowFreeRepair {
+			return validated, failMsg
+		}
 		// Same rule as the runtime path: a review holding delivered images needs
 		// a verdict based on them (or, for a text-only CommandCode turn that
 		// strips them, on the supplied report evidence), and format repair can
