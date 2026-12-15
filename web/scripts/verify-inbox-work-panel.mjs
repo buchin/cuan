@@ -2381,16 +2381,21 @@ try{
   assert.equal(await stoppedBanner.count(),0,'The live PTY overrides the stale cancelled task')
   assert.equal(await session.getByText(restartError,{exact:true}).count(),0)
   assert.equal(await session.getByText('Session needs attention · View detail',{exact:true}).count(),0)
+  await session.locator('#terminal_composer_input').waitFor({state:'visible'})
   interruptedTerminalSocket.close({code:1012})
   // Prove the second socket painted output while the attempt history stayed unchanged.
   await session.locator('.xterm-screen').getByText('go test ./internal/server — still running',{exact:false}).waitFor({state:'visible'})
   assert.equal(interruptedTerminalDials,2)
   assert.equal(await stoppedBanner.count(),0)
+  await session.locator('#terminal_composer_input').waitFor({state:'visible'})
   await page.screenshot({path:path.join(output,`terminal-reconnected-${width}.png`)})
   interruptedTerminalLive=false
   interruptedTerminalSocket.close({code:1000})
   await stoppedBanner.waitFor({state:'visible'})
   await session.getByRole('button',{name:/Mulai Sesi Baru|Start new session/}).waitFor({state:'visible'})
+  await session.locator('#terminal_composer_input').waitFor({state:'hidden'})
+  assert.equal(await session.locator('#terminal_composer_input').count(),0,`Dedicated terminal command input must be hidden when session stopped (${width}px)`)
+  assert.equal(await session.getByPlaceholder(/Ketik perintah atau input\.\.\.|Type command or input\.\.\./).count(),0,`Dedicated terminal composer placeholder must be hidden when session stopped (${width}px)`)
   assert.equal(await session.getByText(/^(Gagal membuka terminal proyek\. Coba lagi\.|Could not load project terminal\. Try again\.)$/).count(),0,'Clean stop must not show a load failure error')
   await page.screenshot({path:path.join(output,`terminal-stopped-${width}.png`)})
 

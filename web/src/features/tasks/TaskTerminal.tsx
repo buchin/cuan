@@ -188,7 +188,7 @@ export function TaskTerminal({
     dismissedCompletionForKey !== completionKey
 
   useEffect(() => {
-    if (isTaskActive || isDedicated) return
+    if (isTaskActive) return
     if (reconnectNoticeTimer.current) {
       clearTimeout(reconnectNoticeTimer.current)
       reconnectNoticeTimer.current = null
@@ -211,7 +211,7 @@ export function TaskTerminal({
     if (term.current) {
       term.current.options.disableStdin = true
     }
-  }, [isTaskActive, isDedicated, taskId, t])
+  }, [isTaskActive, taskId, t])
 
   const isLive =
     !!live &&
@@ -1183,8 +1183,23 @@ export function TaskTerminal({
           }
 
           if (isDedicated) {
+            if (reconnectNoticeTimer.current) {
+              clearTimeout(reconnectNoticeTimer.current)
+              reconnectNoticeTimer.current = null
+            }
+            if (reconnectTimer.current) {
+              clearTimeout(reconnectTimer.current)
+              reconnectTimer.current = null
+            }
+            isReconnecting.current = false
+            interactive.current = false
+            setInput(false)
+            setIsMobileKeyboardActive(false)
+            setPtyAttached(false)
+            setAttachedSession((prev) => (prev.id ? { generation: taskId, id: '' } : prev))
             setBooting(false)
             setConnection('disconnected')
+            setNotice('')
             if (event.code !== 1000 || startupIncomplete) {
               setError(t('Could not load project terminal. Try again.'))
             }
@@ -1205,6 +1220,7 @@ export function TaskTerminal({
           }
         } else {
           setConnection('saved')
+          setAttachedSession((prev) => (prev.id ? { generation: taskId, id: '' } : prev))
           if (refreshTimer.current) clearTimeout(refreshTimer.current)
           refreshTimer.current = setTimeout(() => refreshRef.current(), 300)
         }

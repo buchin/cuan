@@ -88,8 +88,12 @@ export function computeTerminalSessionStatus({
   const isTerminalSessionCancelled = Boolean(
     isDedicatedTerminal
       ? !liveTerminal &&
-          ((attempt && ['canceled', 'cancelled'].includes(attempt.status)) ||
-            (detail && ['cancelled', 'canceled'].includes(detail.status)))
+          (['disconnected', 'saved', 'error'].includes(terminalConnection) ||
+            (attempt &&
+              ['canceled', 'cancelled', 'failed', 'succeeded', 'interrupted'].includes(
+                attempt.status,
+              )) ||
+            (detail && ['cancelled', 'canceled', 'blocked', 'done'].includes(detail.status)))
       : (attempt &&
           ['canceled', 'cancelled', 'failed', 'succeeded', 'interrupted'].includes(
             attempt.status,
