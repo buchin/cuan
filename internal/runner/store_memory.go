@@ -213,6 +213,7 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 	var matchedTask *task.Task
 
 	preferredTaskID, _ := ctx.Value(preferredTaskClaimKey{}).(string)
+	grace, _ := ctx.Value(codeClaimGraceKey{}).(codeClaimGrace)
 
 	for _, t := range tasks {
 		candidateLane := task.NormalizeExecutionCategory(t.ExecutionCategory)
@@ -348,12 +349,14 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 		}
 		for _, a := range attempts {
 			if a.Status == task.AttemptStatusQueued {
+				nativeRelease := false
 				if reader, ok := m.taskStore.(task.AttemptLaunchStore); ok {
 					launch, err := reader.LaunchForAttempt(ctx, a.ID)
 					if err != nil {
 						return nil, nil, err
 					}
 					if launch != nil && strings.Contains(launch.Revision, "Cuan native-release intent") {
+						nativeRelease = true
 						if ctx.Value(nativeReleaseClaimKey{}) != true {
 							continue
 						}
@@ -362,6 +365,10 @@ func (m *MemoryStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID strin
 							return nil, nil, err
 						}
 					}
+				}
+				if grace.project != "" && t.ProjectID == grace.project && candidateLane == task.ExecutionCategoryCode &&
+					a.AttemptNumber <= 1 && a.CreatedAt.After(grace.cutoff) && !nativeRelease && !attemptReadOnly(ctx, m.taskStore, a.ID) {
+					continue
 				}
 				if ctx.Value(verificationFinalizationClaimKey{}) != true || ctx.Value(dependencyPreparationClaimKey{}) != true {
 					proof, err := task.VerificationIntentForAttempt(ctx, m.taskStore, t, a.ID)

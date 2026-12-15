@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/buchin/cuan/internal/taskprocess"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,9 +125,13 @@ func runProjectVerifierCommandWithWatchdog(parent context.Context, root string, 
 		environment = os.Environ()
 	}
 	environment = append(append([]string(nil), environment...), "GOTMPDIR="+buildScratch)
-	cmd := exec.CommandContext(ctx, command, args...)
+	executable := command
+	if gate := os.Getenv(taskprocess.GoBuildGateDirEnv); command == "go" && filepath.IsAbs(gate) {
+		executable = filepath.Join(gate, "go")
+	}
+	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = root
-	cmd.Env = environment
+	cmd.Env = taskprocess.WithGoBuildGate(environment)
 	// A repository script normally spawns test/compiler children. Killing only
 	// the shell leaves those children alive and their inherited pipes open.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

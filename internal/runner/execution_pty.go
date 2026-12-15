@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/buchin/cuan/internal/taskprocess"
 	"io"
 	"log"
 	"os"
@@ -1572,7 +1573,7 @@ func (r *Runner) executeCLIHarnessWithIdle(ctx context.Context, attemptID, binPa
 	for k, v := range env {
 		envList = append(envList, fmt.Sprintf("%s=%s", k, v))
 	}
-	cmd.Env = append(os.Environ(), envList...)
+	cmd.Env = taskprocess.WithGoBuildGate(append(os.Environ(), envList...))
 
 	var (
 		output             bytes.Buffer

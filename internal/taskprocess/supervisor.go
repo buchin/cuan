@@ -173,7 +173,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if !hasNodeOptions {
 		childEnv = append(childEnv, "NODE_OPTIONS=--max-old-space-size=512")
 	}
-	child.Env = childEnv
+	child.Env = WithGoBuildGate(childEnv)
 	// The agent cannot survive an abruptly killed supervisor. LockOSThread keeps
 	// the Linux parent-death binding tied to this live supervisor thread.
 	child.SysProcAttr = SysProcAttr()

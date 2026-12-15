@@ -10,14 +10,19 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/buchin/cuan/internal/runner"
 	"github.com/buchin/cuan/internal/scheduler"
 	"github.com/buchin/cuan/internal/task"
+	"github.com/buchin/cuan/internal/taskprocess"
 )
 
-const storageMaintenanceJob = "storage_maintenance"
+const (
+	storageMaintenanceJob      = "storage_maintenance"
+	storageMaintenanceInterval = 30 * time.Minute
+)
 
 var installedStorageMaintenanceMu sync.Mutex
 
@@ -43,7 +48,16 @@ func (s *Server) registerStorageMaintenance() {
 
 func (s *Server) registerStorageMaintenanceHandler(enabled bool, handler scheduler.HandlerFunc) {
 	workspaceCursor := 0
-	_ = s.scheduler.Register(&scheduler.Job{ID: storageMaintenanceJob, Name: "Storage maintenance", Description: "Reclaim idle generated caches while preserving active work and saved results", ScheduleType: scheduler.ScheduleInterval, Interval: 15 * time.Minute, Timeout: 220 * time.Second, Enabled: enabled, Handler: func(ctx context.Context) error {
+	_ = s.scheduler.Register(&scheduler.Job{ID: storageMaintenanceJob, Name: "Storage maintenance", Description: "Reclaim idle generated caches while preserving active work and saved results", ScheduleType: scheduler.ScheduleInterval, Interval: storageMaintenanceInterval, Timeout: 220 * time.Second, Enabled: enabled, ResetIntervalOnRun: true, Handler: func(ctx context.Context) error {
+		if s.cfg != nil && s.cfg.Environment != "testing" && s.cfg.Environment != "test" {
+			gate, err := admitStorageMaintenance(s.cfg.WorkspacesDir)
+			if err != nil {
+				return err
+			}
+			if gate != nil {
+				defer gate.Close()
+			}
+		}
 		now := time.Now()
 		s.markAcceptedVerificationSnapshots(ctx)
 		workspaceCursor = s.runWorkspaceRetention(ctx, workspaceCursor, now)
@@ -65,8 +79,29 @@ func (s *Server) registerStorageMaintenanceHandler(enabled bool, handler schedul
 
 func (s *Server) requestStorageMaintenance() {
 	if s.scheduler != nil {
-		_ = s.scheduler.Request(storageMaintenanceJob, 10*time.Second)
+		_ = s.scheduler.RequestAfterLastRun(storageMaintenanceJob, 10*time.Second, storageMaintenanceInterval)
 	}
+}
+
+// Skip discretionary scans during sustained kernel stalls. The same free-space
+// floor used for task admission takes precedence so cleanup can unblock work.
+func admitStorageMaintenance(path string) (*os.File, error) {
+	if path == "" {
+		path = "/"
+	}
+	if taskStorageCritical(getSystemResources(path)) {
+		return nil, nil
+	}
+	_, memory, _ := readMemoryPressure("/proc/pressure/memory")
+	_, io, _ := readMemoryPressure("/proc/pressure/io")
+	if memory >= 5 || io >= 10 {
+		return nil, errors.New("Storage maintenance deferred until host memory and I/O pressure subside")
+	}
+	gate, err := taskprocess.TryGoBuildGate()
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil, errors.New("Storage maintenance deferred while a Go build is active")
+	}
+	return gate, err
 }
 
 func runInstalledStorageMaintenance(ctx context.Context) error {

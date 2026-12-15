@@ -322,6 +322,19 @@ func (s *RunnerService) Steer(ctx context.Context, attemptID string, req SteerAt
 
 type preferredTaskClaimKey struct{}
 
+type codeClaimGraceKey struct{}
+
+type codeClaimGrace struct {
+	project string
+	cutoff  time.Time
+}
+
+// WithCodeClaimGrace gives a configured remote runner first refusal on new
+// implementation attempts. Old attempts and other lanes remain claimable.
+func WithCodeClaimGrace(ctx context.Context, projectID string, cutoff time.Time) context.Context {
+	return context.WithValue(ctx, codeClaimGraceKey{}, codeClaimGrace{projectID, cutoff})
+}
+
 // Claim attempts to acquire the next queued task attempt for the runner.
 func (s *RunnerService) Claim(ctx context.Context, req ClaimTaskRequest, leaseDuration time.Duration) (*ClaimTaskResponse, error) {
 	if req.RunnerID == "" {

@@ -135,26 +135,39 @@ Jika `cuan.service` masih besar dan agent muncul di dalamnya, berarti scope
 tidak aktif. Periksa `journalctl -u cuan | grep -i scope` dan pastikan
 `sudo -n systemd-run --scope --quiet true` berhasil untuk user service.
 
-## Offload ke host runner kedua (instabox)
+## Satu slot build Go per host native
 
-Isolasi cgroup melindungi API di host yang sama. Beban tetap lebih baik
-dipindahkan ke host terpisah:
+Instalasi systemd mengarahkan perintah `go build`, `go test`, `go run`, `go vet`,
+dan `go install` dari agent dan terminal proyek ke satu lock per host. Perintah
+yang antre menampilkan status tunggu di terminal. Perintah yang hanya membaca
+konfigurasi, seperti `go version`, tetap bisa berjalan saat slot dipakai.
+Gabungkan pengujian paket yang sama dalam satu pemanggilan dan pakai
+`-count=1` hanya bila pengulangan tes memang diperlukan.
 
-1. Di host runner, pasang binary `cuan-runner` dan CLI agent yang dipakai
-   (`agy`, `opencode`, atau `command-code`), lalu login akun agent seperti biasa.
-2. Jalankan runner yang terhubung ke server produksi:
+Maintenance reguler dimiliki scheduler Cuan dan berjalan setiap 30 menit.
+Permintaan otomatis berbagi interval itu. Pemindaian ditunda saat build aktif
+atau tekanan memori atau I/O tinggi. Saat ruang tersedia turun di bawah batas
+admission 2 GiB, watchdog dapat meminta cleanup segera. Pruner tetap melindungi
+cache aktif, pekerjaan tersimpan, release aktif dan rollback, serta backup
+sesuai retensi. `cuan maintenance status` menampilkan hasil eksekusi terakhir.
 
-   ```bash
-   cuan-runner --server-url=https://app.cuan.work \
-     --runner-token=<token> --runner-id=instabox
-   ```
+## Runner eksternal opsional
 
-   Runner mengirim heartbeat dan muncul di tabel `runners` dengan `hostname`
-   sendiri.
-3. Pastikan host runner bisa menjangkau server (HTTPS keluar) dan memiliki RAM
-   yang cukup untuk build (`go test ./internal/...` butuh ~1.5–2 GB per build).
-4. Setelah runner terdaftar, hentikan worker agent di host produksi agar tugas
-   baru diarahkan ke runner tersebut. Deploy tetap melalui lane otomatis Cuan;
-   agent tidak pernah menjalankan deploy.
+Instalasi OSS dapat memakai runner lokal. Untuk menambah kapasitas, sambungkan
+`cuan-runner` dari host Linux yang sudah disiapkan, termasuk InstaBox bila
+tersedia. Pakai ID unik dan konfigurasi token runner di host itu. Siapkan CLI
+agent dan akses repository yang diperlukan oleh project sebelum memberi runner
+pekerjaan produksi.
 
-Host produksi sebaiknya hanya menjalankan `cuan-server`, Postgres, dan nginx.
+Di konfigurasi server, isi `CUAN_PREFERRED_CODE_RUNNER_ID` dan
+`CUAN_PREFERRED_CODE_PROJECT_ID` untuk memberi runner eksternal yang idle dengan
+heartbeat segar waktu hingga 15 detik untuk mengambil percobaan implementasi
+baru dari proyek tersebut. Runner lokal tetap hidup dan dapat mengambil
+percobaan setelah tenggang lewat, atau langsung ketika runner pilihan sibuk
+atau heartbeat kedaluwarsa. Dengan kedua nilai kosong, antrean memakai aturan
+klaim biasa. Sesi terminal interaktif tetap dijalankan pada host tempat sesi
+dibuka.
+
+Verifikasi heartbeat dan satu task riil sebelum mengandalkan kapasitas
+tambahan. Layanan browser remote di Settings memiliki konfigurasi sendiri dan
+tidak diperlukan untuk pendaftaran runner.

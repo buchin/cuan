@@ -7,6 +7,8 @@ from unittest import mock
 from types import SimpleNamespace
 import os
 import subprocess
+import shutil
+import time
 import sys
 
 spec = importlib.util.spec_from_file_location('maintenance_install', Path(__file__).with_name('install-runtime-cache-maintenance.py'))
@@ -14,6 +16,56 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 class MaintenanceInstall(unittest.TestCase):
+    @unittest.skipUnless(Path('/usr/bin/flock').is_file(), 'requires Linux flock')
+    def test_go_build_gate_serializes_processes_and_allows_nested_go(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gate, real = root / 'gate', root / 'toolchain'
+            gate.mkdir()
+            real.mkdir()
+            shutil.copyfile(Path(__file__).with_name('cuan-go-build-gate.sh'), gate / 'go')
+            (gate / 'go').chmod(0o755)
+            (gate / 'build.lock').touch()
+            (real / 'go').write_text(
+                '#!/usr/bin/env bash\n'
+                'if [[ "$*" == *first* ]]; then\n'
+                '  touch "$fixture/started"\n'
+                '  while [[ ! -e "$fixture/release" ]]; do sleep 0.02; done\n'
+                '  go build child\n'
+                'elif [[ "$*" == *second* ]]; then\n'
+                '  touch "$fixture/second"\n'
+                'fi\n'
+                'echo "$*"\n')
+            (real / 'go').chmod(0o755)
+            env = {**os.environ, 'fixture': directory, 'PATH': f'{gate}:{real}:' + os.environ['PATH']}
+            with subprocess.Popen(['go', 'test', 'first'], env=env, stdout=subprocess.PIPE, text=True) as first:
+                try:
+                    deadline = time.monotonic() + 3
+                    while not (root / 'started').exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertTrue((root / 'started').exists())
+                    with subprocess.Popen(['go', '-C', directory, 'build', 'second'], env=env,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as second:
+                        try:
+                            self.assertIn('Waiting', second.stderr.readline())
+                            self.assertFalse((root / 'second').exists())
+                            version = subprocess.check_output(['go', 'version'], env=env, timeout=2, text=True)
+                            self.assertEqual(version.strip(), 'version')
+                            (root / 'release').touch()
+                            first_output, _ = first.communicate(timeout=3)
+                            second_output, _ = second.communicate(timeout=3)
+                            self.assertEqual(first.returncode, 0)
+                            self.assertEqual(second.returncode, 0)
+                            self.assertIn('build -p=1 child', first_output)
+                            self.assertIn(f'-C {directory} build -p=1 second', second_output)
+                        finally:
+                            if second.poll() is None:
+                                second.kill()
+                finally:
+                    (root / 'release').touch()
+                    if first.poll() is None:
+                        first.kill()
+
     def test_backup_retention_is_opt_in_and_survives_later_installs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -62,7 +114,7 @@ class MaintenanceInstall(unittest.TestCase):
                 self.assertIn('--snapshots ' + str(base / snapshots) + ' --under-storage-pressure --apply', service)
                 self.assertIn('/compact-verification-source.py --snapshots ' + str(base / snapshots) + ' --apply', service)
             self.assertIn('--under-storage-pressure --apply', service)
-            self.assertIn('OnUnitInactiveSec=2min', (units / 'cuan-runtime-cache-maintenance.timer').read_text())
+            self.assertFalse((units / 'cuan-runtime-cache-maintenance.timer').exists())
             (source / module.TOOLS[0]).write_text('# legacy overwrite')
             self.assertTrue((pinned / module.TOOLS[0]).read_text().startswith('# safe original'))
             newer = module.install(base, home, units, source)

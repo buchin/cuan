@@ -161,4 +161,12 @@ func TestExecutionLifecyclePostgres(t *testing.T) {
 		t.Fatalf("legacy row lost: %+v %v", legacy, err)
 	}
 	queuedLaunchClaimPostgresContract(t, db)
+	t.Run("optional code runner", func(t *testing.T) {
+		const project = "optional-code-runner"
+		if _, err := db.ExecContext(ctx, `INSERT INTO projects(id, name, repo_url) VALUES($1,'Offload fixture','')`, project); err != nil {
+			t.Fatal(err)
+		}
+		codeClaimGraceContract(t, ts, rs, project)
+	})
+
 }

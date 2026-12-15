@@ -156,7 +156,6 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
     fi
     if [[ "$SERVER_TOUCHED" == "true" ]]; then
       echo "==> Verifying ./internal/server compilation and fast coordinator/delegation tests..."
-      go -C "$ROOT_DIR" test -trimpath -run=^$ ./internal/server
       SERVER_RUN_REGEX=""
       if [[ "${INBOX_SERVER_TOUCHED:-false}" == "true" ]]; then
         SERVER_RUN_REGEX="TestCoordinator|TestApproval|TestDelegation|TestProposalFastPath|TestOwnerRevision|TestInboxPlan|TestDeniedTool|TestReadOnlyRecovery|TestNativeCoordinator|TestRecoverCoordinator|TestChatDelegation"
@@ -169,6 +168,8 @@ if [[ "$MODE" == "all" || "$MODE" == "backend" ]]; then
       fi
       if [[ -n "$SERVER_RUN_REGEX" ]]; then
         go -C "$ROOT_DIR" test -trimpath -short -timeout 120s ./internal/server -run "$SERVER_RUN_REGEX"
+      else
+        go -C "$ROOT_DIR" test -trimpath -run=^$ ./internal/server
       fi
     fi
   else

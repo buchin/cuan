@@ -127,7 +127,11 @@ func (s *Server) RunProactiveWatchdogCycle(ctx context.Context) {
 	if telemetry.DiskWarning || telemetry.DiskUsedPercent > 85.0 {
 		log.Printf("[Watchdog] Proactive maintenance triggered: disk space at %.1f%% used (%s free)",
 			telemetry.DiskUsedPercent, formatBytes(telemetry.DiskFreeBytes))
-		s.requestStorageMaintenance()
+		if taskStorageCritical(telemetry) && s.scheduler != nil {
+			_ = s.scheduler.Request(storageMaintenanceJob, 10*time.Second)
+		} else {
+			s.requestStorageMaintenance()
+		}
 		s.checkProactiveStorageAlert(ctx, telemetry)
 	}
 

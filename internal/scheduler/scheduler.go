@@ -47,7 +47,8 @@ type Job struct {
 	LastStatus JobStatus  `json:"last_status"`
 	LastError  string     `json:"last_error,omitempty"`
 
-	Handler HandlerFunc `json:"-"`
+	Handler            HandlerFunc `json:"-"`
+	ResetIntervalOnRun bool        `json:"-"`
 }
 
 // Scheduler coordinates timed background task executions.
@@ -134,6 +135,11 @@ func (s *Scheduler) Trigger(ctx context.Context, jobID string) error {
 // Request advances an enabled job's next run without starting another worker.
 // Bursts retain the earliest requested run; an active job already owns execution.
 func (s *Scheduler) Request(jobID string, delay time.Duration) error {
+	return s.RequestAfterLastRun(jobID, delay, 0)
+}
+
+// RequestAfterLastRun coalesces requests and preserves a minimum interval after any run.
+func (s *Scheduler) RequestAfterLastRun(jobID string, delay, interval time.Duration) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	job, exists := s.jobs[jobID]
@@ -147,6 +153,11 @@ func (s *Scheduler) Request(jobID string, delay time.Duration) error {
 		delay = 0
 	}
 	requested := time.Now().Add(delay)
+	if job.LastRunAt != nil {
+		if earliest := job.LastRunAt.Add(interval); requested.Before(earliest) {
+			requested = earliest
+		}
+	}
 	if job.NextRunAt == nil || requested.Before(*job.NextRunAt) {
 		job.NextRunAt = &requested
 	}
@@ -227,6 +238,10 @@ func (s *Scheduler) executeJob(ctx context.Context, j *Job) (err error) {
 	j.LastStatus = StatusRunning
 	now := time.Now()
 	j.LastRunAt = &now
+	if j.ResetIntervalOnRun && j.ScheduleType == ScheduleInterval {
+		next := calculateNextRun(j, now)
+		j.NextRunAt = &next
+	}
 	timeout := j.Timeout
 	s.mu.Unlock()
 

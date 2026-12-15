@@ -52,7 +52,12 @@ func TestStorageMaintenanceUsesExistingSchedulerAndCompletedEventBus(t *testing.
 	if calls != 1 {
 		t.Fatal("existing scheduler did not execute worker")
 	}
-	if after.Interval != 15*time.Minute || after.ScheduleType != scheduler.ScheduleInterval {
+	s.requestStorageMaintenance()
+	after, _ = s.scheduler.GetJob(storageMaintenanceJob)
+	if after.LastRunAt == nil || !after.NextRunAt.Equal(after.LastRunAt.Add(30*time.Minute)) {
+		t.Fatal("completion after a manual run scheduled a redundant cleanup")
+	}
+	if after.Interval != 30*time.Minute || after.ScheduleType != scheduler.ScheduleInterval {
 		t.Fatal("periodic recovery missing")
 	}
 }

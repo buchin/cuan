@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -90,6 +91,22 @@ func assignedAccountForClaim(owner string, a *db.Agent) string {
 	return ""
 }
 
+func (s *Server) preferAvailableCodeRunner(ctx context.Context, runnerID string) context.Context {
+	preferred, project := s.cfg.PreferredCodeRunnerID, s.cfg.PreferredCodeProjectID
+	if preferred == "" || project == "" || runnerID == preferred {
+		return ctx
+	}
+	if runnerID != s.cfg.RunnerID && runnerID != "cuan-runner" {
+		return ctx
+	}
+	r, err := s.runnerSvc.GetRunner(ctx, preferred)
+	now := time.Now()
+	if err != nil || r == nil || r.Status != runner.StatusIdle || now.Sub(r.LastHeartbeatAt) > 30*time.Second {
+		return ctx
+	}
+	return runner.WithCodeClaimGrace(ctx, project, now.Add(-15*time.Second))
+}
+
 func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	var req runner.ClaimTaskRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -97,7 +114,7 @@ func (s *Server) handleRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resp, err := s.runnerSvc.Claim(r.Context(), req, s.cfg.RunnerLeaseDuration)
+	resp, err := s.runnerSvc.Claim(s.preferAvailableCodeRunner(r.Context(), req.RunnerID), req, s.cfg.RunnerLeaseDuration)
 	if err != nil {
 		respondJSONError(w, http.StatusInternalServerError, fmt.Sprintf("claim failed: %v", err))
 		return

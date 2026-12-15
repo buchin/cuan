@@ -261,7 +261,10 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
  -- for the full 15 minutes while another task waited claimable).
  AND ($11 = '' OR a.task_id = $11 OR NOT EXISTS (SELECT 1 FROM tasks pref_t WHERE pref_t.id = $11 AND COALESCE(pref_t.project_id, '') = COALESCE(t.project_id, '') AND COALESCE(pref_t.execution_category, 'code') = COALESCE(t.execution_category, 'code') AND pref_t.status NOT IN ('done', 'cancelled', 'canceled', 'failed', 'blocked') AND pref_t.updated_at > NOW() - INTERVAL '15 minutes' AND NOT EXISTS (SELECT 1 FROM task_launches pref_l WHERE pref_l.task_id = pref_t.id AND pref_l.state = 'queued' AND pref_l.available_at > NOW()) AND NOT EXISTS (SELECT 1 FROM task_attempts pref_a WHERE pref_a.task_id = pref_t.id AND pref_a.status = 'queued')))
 		  AND (
-		      ($1 = true AND COALESCE(t.execution_category, 'code') = 'code' AND NOT ` + task.ReadOnlyAttemptSQL("a") + `)
+		      ($1 = true AND COALESCE(t.execution_category, 'code') = 'code' AND NOT ` + task.ReadOnlyAttemptSQL("a") + `
+                  AND ($12 = '' OR t.project_id IS DISTINCT FROM $12 OR COALESCE(a.attempt_number, 1) > 1
+                       OR a.created_at <= $13
+                       OR EXISTS (SELECT 1 FROM task_launches l WHERE l.attempt_id=a.id AND l.revision LIKE '%Cuan native-release intent%')))
 		      OR ($2 = true AND COALESCE(t.execution_category, 'code') = 'ops')
 		      OR ($3 = true AND (COALESCE(t.execution_category, 'code') = 'readonly' OR (COALESCE(t.execution_category, 'code') = 'code' AND ` + task.ReadOnlyAttemptSQL("a") + `)))
 		  )
@@ -430,9 +433,10 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 	`
 
 	preferredTaskID, _ := ctx.Value(preferredTaskClaimKey{}).(string)
+	grace, _ := ctx.Value(codeClaimGraceKey{}).(codeClaimGrace)
 	var att task.TaskAttempt
 	var t task.Task
-	err = tx.QueryRowContext(ctx, query, canClaimCode, canClaimOps, canClaimRead, ctx.Value(verificationFinalizationClaimKey{}) == true, ctx.Value(liveInspectionClaimKey{}) == true, ctx.Value(liveInspectionRecoveryClaimKey{}) == true, ctx.Value(currentOutcomeClaimKey{}) == true, ctx.Value(evidenceRevalidationClaimKey{}) == true, ctx.Value(nativeReleaseClaimKey{}) == true, ctx.Value(dependencyPreparationClaimKey{}) == true, preferredTaskID).Scan(
+	err = tx.QueryRowContext(ctx, query, canClaimCode, canClaimOps, canClaimRead, ctx.Value(verificationFinalizationClaimKey{}) == true, ctx.Value(liveInspectionClaimKey{}) == true, ctx.Value(liveInspectionRecoveryClaimKey{}) == true, ctx.Value(currentOutcomeClaimKey{}) == true, ctx.Value(evidenceRevalidationClaimKey{}) == true, ctx.Value(nativeReleaseClaimKey{}) == true, ctx.Value(dependencyPreparationClaimKey{}) == true, preferredTaskID, grace.project, grace.cutoff).Scan(
 		&att.ID,
 		&att.TaskID,
 		&att.RunnerID,
@@ -483,10 +487,10 @@ func (s *DBStore) ClaimNextQueuedAttempt(ctx context.Context, runnerID string, l
 		if !locked {
 			return nil, nil, nil
 		}
-		check := strings.Replace(query, "ORDER BY", "AND a.id=$12 ORDER BY", 1)
+		check := strings.Replace(query, "ORDER BY", "AND a.id=$14 ORDER BY", 1)
 		check = "SELECT EXISTS(SELECT 1 FROM (" + check + ") eligible)"
 		var eligible bool
-		if err := tx.QueryRowContext(ctx, check, canClaimCode, canClaimOps, canClaimRead, ctx.Value(verificationFinalizationClaimKey{}) == true, ctx.Value(liveInspectionClaimKey{}) == true, ctx.Value(liveInspectionRecoveryClaimKey{}) == true, ctx.Value(currentOutcomeClaimKey{}) == true, ctx.Value(evidenceRevalidationClaimKey{}) == true, ctx.Value(nativeReleaseClaimKey{}) == true, ctx.Value(dependencyPreparationClaimKey{}) == true, preferredTaskID, att.ID).Scan(&eligible); err != nil {
+		if err := tx.QueryRowContext(ctx, check, canClaimCode, canClaimOps, canClaimRead, ctx.Value(verificationFinalizationClaimKey{}) == true, ctx.Value(liveInspectionClaimKey{}) == true, ctx.Value(liveInspectionRecoveryClaimKey{}) == true, ctx.Value(currentOutcomeClaimKey{}) == true, ctx.Value(evidenceRevalidationClaimKey{}) == true, ctx.Value(nativeReleaseClaimKey{}) == true, ctx.Value(dependencyPreparationClaimKey{}) == true, preferredTaskID, grace.project, grace.cutoff, att.ID).Scan(&eligible); err != nil {
 			return nil, nil, fmt.Errorf("recheck project claim: %w", err)
 		}
 		if !eligible {

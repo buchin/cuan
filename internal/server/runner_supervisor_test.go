@@ -63,6 +63,41 @@ func TestRunnerSupervisor_IsExternalRunnerAlive(t *testing.T) {
 	}
 }
 
+func TestPreferAvailableCodeRunner(t *testing.T) {
+	s, _ := setupTestChatServer(t)
+	ctx := context.Background()
+	s.cfg.RunnerID = "local"
+	if got := s.preferAvailableCodeRunner(ctx, "local"); got != ctx {
+		t.Fatal("external preference was enabled by default")
+	}
+	s.cfg.PreferredCodeRunnerID = "external"
+	s.cfg.PreferredCodeProjectID = "project"
+	if got := s.preferAvailableCodeRunner(ctx, "local"); got != ctx {
+		t.Fatal("missing runner delayed local claims")
+	}
+	for _, fixture := range []struct {
+		status     string
+		age        time.Duration
+		deferLocal bool
+	}{
+		{runner.StatusIdle, 0, true},
+		{runner.StatusBusy, 0, false},
+		{runner.StatusIdle, 45 * time.Second, false},
+	} {
+		if err := s.runnerSvc.Store().RegisterOrUpdateHeartbeat(ctx, &runner.RunnerInfo{
+			ID: "external", Status: fixture.status, LastHeartbeatAt: time.Now().Add(-fixture.age),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.preferAvailableCodeRunner(ctx, "local"); (got != ctx) != fixture.deferLocal {
+			t.Fatalf("unexpected preference with status %s and heartbeat age %s", fixture.status, fixture.age)
+		}
+		if got := s.preferAvailableCodeRunner(ctx, "external"); got != ctx {
+			t.Fatal("preferred runner was delayed")
+		}
+	}
+}
+
 func TestRunnerSupervisor_ResolveRunnerBinary(t *testing.T) {
 	tmpDir := t.TempDir()
 	fakeBin := filepath.Join(tmpDir, "cuan-runner")

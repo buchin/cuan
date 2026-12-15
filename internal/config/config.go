@@ -52,6 +52,8 @@ type Config struct {
 	RunnerWorkerRegistryDir   string
 	RunnerBinPath             string
 	RunnerAutoSupervise       bool
+	PreferredCodeRunnerID     string
+	PreferredCodeProjectID    string
 	AuthSecret                string
 	GitAuthorName             string
 	GitAuthorEmail            string
@@ -234,6 +236,8 @@ func Load() *Config {
 		RunnerWorkerRegistryDir:   runnerWorkerRegistryDir,
 		RunnerBinPath:             runnerBinPath,
 		RunnerAutoSupervise:       runnerAutoSupervise,
+		PreferredCodeRunnerID:     strings.TrimSpace(os.Getenv("CUAN_PREFERRED_CODE_RUNNER_ID")),
+		PreferredCodeProjectID:    strings.TrimSpace(os.Getenv("CUAN_PREFERRED_CODE_PROJECT_ID")),
 		AuthSecret:                authSecret,
 		GitAuthorName:             gitAuthorName,
 		GitAuthorEmail:            gitAuthorEmail,

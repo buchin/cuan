@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/buchin/cuan/internal/taskprocess"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -234,7 +235,7 @@ func SpawnPTY(ctx context.Context, cfg PTYConfig) (*PTYProcess, error) {
 
 	cmd := exec.CommandContext(ctx, shellPath, cmdArgs...)
 	cmd.Dir = canonicalDir
-	cmd.Env = env
+	cmd.Env = taskprocess.WithGoBuildGate(env)
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil

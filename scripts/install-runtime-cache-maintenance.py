@@ -11,7 +11,19 @@ import pwd
 import re
 import stat
 
-TOOLS = ('prune-native-release-caches.py', 'prune-runtime-build-cache.py', 'prune-provider-go-cache.py', 'prune-verification-dependencies.py', 'compact-verification-source.py', 'prune-native-database-backups.py')
+TOOLS = ('prune-native-release-caches.py', 'prune-runtime-build-cache.py', 'prune-provider-go-cache.py', 'prune-verification-dependencies.py', 'compact-verification-source.py', 'prune-native-database-backups.py', 'cuan-go-build-gate.sh')
+
+
+def atomic_write(path, payload, mode):
+    fd, temporary = tempfile.mkstemp(prefix='.' + path.name, dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(payload)
+            os.fchmod(handle.fileno(), mode)
+        os.replace(temporary, path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def install(base, service_home, unit_dir, source, backup_keep=None):
@@ -71,6 +83,26 @@ def install(base, service_home, unit_dir, source, backup_keep=None):
                 shutil.rmtree(temporary)
             if stale_dir is not None and stale_dir.exists():
                 shutil.rmtree(stale_dir)
+    # Keep one lock inode across releases so an older, still-running worker
+    # and a new worker contend for the same slot.
+    gate = maintenance_root / 'go-build-gate'
+    gate.mkdir(exist_ok=True, mode=0o755)
+    if gate.is_symlink() or not gate.is_dir() or gate.stat().st_uid != os.geteuid() or gate.stat().st_mode & 0o022:
+        raise ValueError('Untrusted Go build gate directory')
+    fd = os.open(gate / 'build.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError('Go build gate lock must be a regular file')
+        os.fchmod(fd, 0o644)
+    finally:
+        os.close(fd)
+    atomic_write(gate / 'go', payload['cuan-go-build-gate.sh'], 0o755)
+    for name in ('cuan', 'cuan-runner', 'cuan-chat@'):
+        drop_in = unit_dir / (name + '.service.d')
+        drop_in.mkdir(parents=True, exist_ok=True)
+        atomic_write(drop_in / '95-go-build-gate.conf',
+                     f'[Service]\nEnvironment=CUAN_GO_BUILD_GATE_DIR={gate}\n'.encode(), 0o644)
+
     unit_dir.mkdir(parents=True, exist_ok=True)
     retention = base / 'maintenance/native-backup-keep'
     if backup_keep is not None:
@@ -117,28 +149,7 @@ ExecStart=/usr/bin/python3 {target}/compact-verification-source.py --snapshots {
 '''
     if backup_keep is not None:
         service += f'ExecStart=/usr/bin/python3 {target}/prune-native-database-backups.py --base {base} --keep {backup_keep} --apply\n'
-    timer = '''[Unit]
-Description=Recheck idle Cuan caches after task execution
-
-[Timer]
-OnBootSec=2min
-OnUnitInactiveSec=2min
-AccuracySec=15s
-Unit=cuan-runtime-cache-maintenance.service
-
-[Install]
-WantedBy=timers.target
-'''
-    for name, content in [('cuan-runtime-cache-maintenance.service', service), ('cuan-runtime-cache-maintenance.timer', timer)]:
-        descriptor, temporary = tempfile.mkstemp(prefix='.' + name, dir=unit_dir)
-        try:
-            with os.fdopen(descriptor, 'w') as handle:
-                handle.write(content)
-            os.chmod(temporary, 0o644)
-            os.replace(temporary, unit_dir / name)
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
+    atomic_write(unit_dir / 'cuan-runtime-cache-maintenance.service', service.encode(), 0o644)
     return target
 
 
@@ -179,4 +190,8 @@ if __name__ == '__main__':
     install(args.base, args.service_home, Path('/etc/systemd/system'), Path(__file__).resolve().parent, args.backup_keep)
     install_trigger_access(args.service_home)
     subprocess.run(['systemctl', 'daemon-reload'], check=True)
-    subprocess.run(['systemctl', 'enable', '--now', 'cuan-runtime-cache-maintenance.timer'], check=True)
+    # The application scheduler owns periodic and on-demand execution. Stop
+    # the prior two-minute timer on upgrades; the oneshot stays startable.
+    legacy_timer = Path('/etc/systemd/system/cuan-runtime-cache-maintenance.timer')
+    if legacy_timer.is_file():
+        subprocess.run(['systemctl', 'disable', '--now', legacy_timer.name], check=True)
