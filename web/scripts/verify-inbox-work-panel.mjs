@@ -608,7 +608,10 @@ try{
      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(mediaFixtureList(route.request().url()))})
     }
     else if(pathname.endsWith('/auth/me'))data={user:{id:settingsRole,email:settingsRole+'@example.test',name:settingsRole==='owner'?'Owner':'Member',role:settingsRole}}
-   else if(pathname==='/api/v1/provider-accounts')data={accounts:settingsAccounts}
+   else if(pathname==='/api/v1/provider-accounts'){
+    const withQuota=new URL(route.request().url()).searchParams.get('quota')==='1'
+    data={accounts:withQuota?[...settingsAccounts,{...connected,id:'acct_exhausted_backup',label:'Exhausted Backup',provider:'commandcode',quota_remaining_percent:0}]:settingsAccounts}
+   }
    else if(pathname==='/api/v1/provider-accounts/acct_codex/verify'){
     assert.equal(route.request().method(),'POST')
     data={account:settingsAccounts.find(account=>account.id==='acct_codex')}
@@ -2178,7 +2181,8 @@ try{
   assert.ok(brainMenuBox&&brainMenuBox.x>=0&&brainMenuBox.x+brainMenuBox.width<=width,`Brain menu must fit inside ${width}px viewport (got x=${brainMenuBox?.x}, w=${brainMenuBox?.width})`)
   await brainMenu.locator('[data-brain-item]').first().waitFor({state:'visible',timeout:setupTimeoutMs})
   const brainItemIds=await brainMenu.locator('[data-brain-item]').evaluateAll(els=>els.map(el=>el.getAttribute('data-brain-item')))
-  assert.deepEqual(brainItemIds,['acct_codex','acct_agy','byok_opencode','acct_commandcode'],`Brains must sort by remaining quota desc, API key above exhausted 0% (${width}px)`)
+  assert.deepEqual(brainItemIds,['acct_codex','acct_agy','byok_opencode','acct_commandcode'],`Brains must sort by remaining quota desc, hide non-active 0% brains, and keep active 0% brain visible (${width}px)`)
+  assert.equal(await brainMenu.locator('[data-brain-item="acct_exhausted_backup"]').count(),0,`Non-active 0% brain must be hidden from handoff options (${width}px)`)
   assert.equal(await brainMenu.locator('[data-brain-item="acct_commandcode"]').getAttribute('aria-current'),'true',`Active brain must be marked current (${width}px)`)
   assert.ok((await brainMenu.locator('[data-brain-item="acct_codex"]').innerText()).includes('37%'),`Known quota percent must render (${width}px)`)
   const agyText=await brainMenu.locator('[data-brain-item="acct_agy"]').innerText()

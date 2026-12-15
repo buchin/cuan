@@ -39,13 +39,22 @@ function isExhaustedQuota(quota: number): boolean {
 /**
  * Orders brain candidates by remaining subscription quota, largest first —
  * the same binding-window metric backend auto-selection deprioritizes by.
- * API-key / unknown quota sorts below known-positive values (>= 1%) but above
- * exhausted (0%) brains (including <0.5% values that render as 0%); ties keep
- * API-key brains ahead of unreadable subscriptions, then server order.
+ * Exhausted (0%) brains are excluded as handoff targets unless they are the
+ * currently active brain (so the user sees why to switch away).
+ * API-key / unknown quota sorts below known-positive values (>= 1%) and
+ * above an active exhausted (0%) brain; ties keep API-key brains ahead of
+ * unreadable subscriptions, then server order.
  */
-function sortBrainsByQuota(accounts: ProviderAccount[] | undefined): ProviderAccount[] {
-  const verified = (accounts ?? []).filter((a) => a.state === 'verified')
-  return verified.sort((x, y) => {
+function sortBrainsByQuota(
+  accounts: ProviderAccount[] | undefined,
+  activeAccountId?: string,
+): ProviderAccount[] {
+  const candidates = (accounts ?? []).filter((a) => {
+    if (a.state !== 'verified') return false
+    const isActive = Boolean(activeAccountId && a.id === activeAccountId)
+    return isActive || !isExhaustedQuota(brainQuotaValue(a))
+  })
+  return candidates.sort((x, y) => {
     const qx = brainQuotaValue(x)
     const qy = brainQuotaValue(y)
     const ux = hasUsableQuota(qx)
@@ -138,7 +147,10 @@ export function TerminalSessionHeader({
   const [brainOpen, setBrainOpen] = useState(false)
   const brainContainerRef = useRef<HTMLDivElement>(null)
   const brainTriggerRef = useRef<HTMLButtonElement>(null)
-  const sortedBrains = useMemo(() => sortBrainsByQuota(brainAccounts), [brainAccounts])
+  const sortedBrains = useMemo(
+    () => sortBrainsByQuota(brainAccounts, activeBrain?.account_id),
+    [brainAccounts, activeBrain?.account_id],
+  )
 
   useEffect(() => {
     setBrainOpen(false)
