@@ -80,6 +80,7 @@ func ReplaceCodexSubscription(owner, id string, raw []byte) (*ProviderAccount, e
 	a.Email, a.AccountIdentifier = codexSubscriptionIdentity(raw)
 	a.CredentialsPresent = true
 	a.State = "verified"
+	a.AuthRequired = false
 	a.Message = "ChatGPT sign-in verified"
 	a.LastCheckedAt, a.VerifiedAt = &now, &now
 	a.QuotaRetryAt = nil

@@ -191,6 +191,7 @@ func verifyCodexAccount(ctx context.Context, owner string, account *ProviderAcco
 		current.Email, current.AccountIdentifier = codexSubscriptionIdentity(raw)
 	}
 	current.Message = "ChatGPT sign-in verified"
+	current.AuthRequired = false
 	if current.State == "login_required" || current.State == "unknown" {
 		current.State = "verified"
 		// A recovered sign-in must not keep advertising the previous failure's

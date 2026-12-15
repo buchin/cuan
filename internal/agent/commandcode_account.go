@@ -256,10 +256,12 @@ func verifyCommandCodeAccount(a *ProviderAccount, owner, home string) (*Provider
 	}
 	if !a.CredentialsPresent {
 		a.State = "login_required"
+		a.AuthRequired = true
 		a.VerifiedAt = nil
 		a.Message = "Complete CommandCode sign-in for this brain"
 	} else {
 		a.State = "verified"
+		a.AuthRequired = false
 		a.VerifiedAt = &now
 		a.Message = "CommandCode subscription is connected"
 		if a.ModelID != "" {
@@ -303,10 +305,12 @@ func markCommandCodeAccountSignedIn(owner, id string) {
 	a.CredentialsPresent = IsCommandCodeLoggedInInDir(home)
 	if a.CredentialsPresent {
 		a.State = "verified"
+		a.AuthRequired = false
 		a.VerifiedAt = &now
 		a.Message = "CommandCode connection verified"
 	} else {
 		a.State = "login_required"
+		a.AuthRequired = true
 		a.VerifiedAt = nil
 		a.Message = "Complete CommandCode sign-in"
 	}

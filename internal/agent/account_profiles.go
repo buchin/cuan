@@ -55,6 +55,12 @@ type ProviderAccount struct {
 	APIKeyMasked       string `json:"api_key_masked,omitempty"`
 	Legacy             bool   `json:"legacy"`
 	CredentialsPresent bool   `json:"credentials_present"`
+	// AuthRequired is persisted evidence that the provider itself refused this
+	// account's sign-in during real execution (expired or revoked credentials).
+	// Credential material can still exist on disk in that state, so read-time
+	// derivation must not treat mere file presence as a recovered sign-in;
+	// only a successful verification clears it.
+	AuthRequired bool `json:"auth_required,omitempty"`
 	// QuotaRemainingPercent is a read-time enrichment: the binding
 	// subscription window's remaining percent (the same metric auto-selection
 	// deprioritizes by). Handlers set it on sanitized copies only when quota
@@ -310,6 +316,7 @@ func UpdateBYOKCredential(owner, id string, apiKey, baseURL *string) (*ProviderA
 	// The new credential has not been proven yet. Saying so is honest and keeps the
 	// brain out of the pool until a probe or a real turn succeeds.
 	a.State = "unknown"
+	a.AuthRequired = false
 	a.Message = "New connection details saved. Check the connection to verify them."
 	a.VerifiedAt = nil
 	a.QuotaRetryAt = nil
@@ -357,6 +364,7 @@ func SaveProviderAccountCredential(a *ProviderAccount) error {
 	if stored.State == "" || stored.State == "login_required" {
 		now := time.Now().UTC()
 		stored.State = "verified"
+		stored.AuthRequired = false
 		stored.VerifiedAt = &now
 		stored.Message = "Provider connection verified"
 	}
@@ -749,7 +757,16 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 			a.Email = extractAccountEmail(filepath.Join(dir, "home"))
 		}
 		a.CredentialsPresent = IsAntigravityLoggedInInDir(filepath.Join(dir, "home"))
-		if !a.CredentialsPresent {
+		if a.AuthRequired {
+			// A provider refusal recorded from real execution outranks the
+			// credential file still sitting on disk: revoked credentials keep
+			// their file, so presence alone must not resurrect the account.
+			a.State = "login_required"
+			a.VerifiedAt = nil
+			if a.Message == "" {
+				a.Message = providerAuthRequiredMessage
+			}
+		} else if !a.CredentialsPresent {
 			a.State = "login_required"
 			a.Message = "Login Google diperlukan untuk akun ini"
 			a.VerifiedAt = nil
@@ -777,7 +794,13 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 			a.CredentialsPresent = auth.loggedIn()
 			a.AccountIdentifier = displayAccountIdentifier(auth.UserID)
 		}
-		if !a.CredentialsPresent {
+		if a.AuthRequired {
+			a.State = "login_required"
+			a.VerifiedAt = nil
+			if a.Message == "" {
+				a.Message = providerAuthRequiredMessage
+			}
+		} else if !a.CredentialsPresent {
 			a.State = "login_required"
 			a.Message = "Complete CommandCode sign-in for this brain"
 			a.VerifiedAt = nil
@@ -807,7 +830,13 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 				}
 			}
 		}
-		if !a.CredentialsPresent {
+		if a.AuthRequired {
+			a.State = "login_required"
+			a.VerifiedAt = nil
+			if a.Message == "" {
+				a.Message = providerAuthRequiredMessage
+			}
+		} else if !a.CredentialsPresent {
 			a.State = "login_required"
 			a.Message = "Connect this Codex brain in AI Brain settings."
 			a.VerifiedAt = nil
@@ -820,7 +849,13 @@ func GetProviderAccount(owner, id string) (*ProviderAccount, error) {
 		// though its own key was sitting right there.
 		key, _ := DefaultAIProviderStore().GetDecryptedAPIKey(a.Provider)
 		a.CredentialsPresent = a.EncryptedAPIKey != "" || isBYOKProviderConfigured(a.Provider) || key != ""
-		if !a.CredentialsPresent {
+		if a.AuthRequired {
+			a.State = "login_required"
+			a.VerifiedAt = nil
+			if a.Message == "" {
+				a.Message = providerAuthRequiredMessage
+			}
+		} else if !a.CredentialsPresent {
 			a.State = "login_required"
 			a.Message = fmt.Sprintf("API key required for %s", a.Label)
 			a.VerifiedAt = nil
@@ -1130,18 +1165,21 @@ func verifyBYOKAccount(ctx context.Context, a *ProviderAccount, owner string) (*
 	switch probe.State {
 	case BYOKAvailable:
 		a.State = "verified"
+		a.AuthRequired = false
 		a.Message = "Provider connection verified"
 		if probe.Model != "" {
 			a.Message = "Provider connection verified using " + probe.Model
 		}
 	case BYOKQuotaEmpty:
 		a.State = "quota_limited"
+		a.AuthRequired = false
 		a.VerifiedAt = nil
 		retry := now.Add(5 * time.Minute)
 		a.QuotaRetryAt = &retry
 		a.Message = "Provider quota is limited. Credentials are saved; wait for the quota to reset."
 	case BYOKKeyRejected:
 		a.State = "login_required"
+		a.AuthRequired = true
 		a.VerifiedAt = nil
 		a.Message = "The provider rejected this API key. Enter a valid key for this brain."
 	default:
@@ -1171,6 +1209,7 @@ func verifyBYOKAccount(ctx context.Context, a *ProviderAccount, owner string) (*
 		return current, nil
 	}
 	current.State = a.State
+	current.AuthRequired = a.AuthRequired
 	current.Message = a.Message
 	current.VerifiedAt = a.VerifiedAt
 	current.LastCheckedAt = a.LastCheckedAt
@@ -1234,6 +1273,7 @@ func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAcco
 		a.CredentialsPresent = IsAntigravityLoggedIn()
 	}
 	a.State = "verified"
+	a.AuthRequired = false
 	a.Message = "Provider connection verified"
 	if model != "" {
 		a.Message += " using " + model
@@ -1245,10 +1285,14 @@ func VerifyProviderAccount(ctx context.Context, owner, id string) (*ProviderAcco
 		a.Message = probeErr.Error()
 		if !a.CredentialsPresent {
 			a.State = "login_required"
+			a.AuthRequired = true
 		} else if errors.Is(probeErr, context.DeadlineExceeded) {
 			// A bounded readiness probe is not proof that saved credentials or
 			// the provider are unavailable. Let an actual work attempt decide.
 			a.State = "unknown"
+		} else if IsAuthRefusal(a.Message) {
+			a.State = "login_required"
+			a.AuthRequired = true
 		} else if strings.Contains(strings.ToLower(a.Message), "quota") {
 			a.State = "quota_limited"
 		}
@@ -1625,6 +1669,8 @@ func RecordProviderAutoRouteQuotaWithDuration(owner, id string, duration time.Du
 	return saveProviderAccount(a)
 }
 
+const providerAuthRequiredMessage = "Provider sign-in expired or was revoked. Please sign in again."
+
 // RecordProviderAuthRequired marks an account login_required after the
 // provider reports expired or revoked sign-in credentials during execution,
 // keeping both task and inbox routing from relaunching the broken account.
@@ -1640,10 +1686,11 @@ func RecordProviderAuthRequired(owner, id, message string) error {
 	}
 	msg := strings.TrimSpace(message)
 	if msg == "" {
-		msg = "Provider sign-in expired or was revoked. Please sign in again."
+		msg = providerAuthRequiredMessage
 	}
 	now := time.Now().UTC()
 	a.State = "login_required"
+	a.AuthRequired = true
 	a.VerifiedAt = nil
 	a.LastCheckedAt = &now
 	a.Message = msg

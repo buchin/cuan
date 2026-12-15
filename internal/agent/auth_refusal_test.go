@@ -76,3 +76,34 @@ func TestRecordProviderAuthRequiredMarksAccountLoginRequired(t *testing.T) {
 		t.Fatal("expected the auto-route cooldown cleared with the retry")
 	}
 }
+
+// A revoked credential file still exists on disk, so read-time derivation
+// must not resurrect the account merely because the file is present: the
+// execution-time refusal is the stronger evidence until a verification pass.
+func TestRecordProviderAuthRequiredSurvivesCredentialFilePresence(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	p, err := CreateProviderAccount("owner", "agy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, _ := ProviderAccountHome("owner", p.ID)
+	if err := os.MkdirAll(filepath.Dir(AntigravityCredentialsFilePath(home)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(AntigravityCredentialsFilePath(home), []byte("fixture-credential"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordProviderAuthRequired("owner", p.ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := GetProviderAccount("owner", p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !updated.CredentialsPresent {
+		t.Fatal("expected the credential file to still be present")
+	}
+	if updated.State != "login_required" || !updated.AuthRequired {
+		t.Fatalf("state=%q authRequired=%v, want login_required with AuthRequired set", updated.State, updated.AuthRequired)
+	}
+}

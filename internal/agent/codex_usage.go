@@ -84,6 +84,7 @@ func ReconcileCodexAuthRevoked(owner, id, message string) (*ProviderAccount, err
 	}
 	now := time.Now().UTC()
 	current.State = "login_required"
+	current.AuthRequired = true
 	current.VerifiedAt = nil
 	current.LastCheckedAt = &now
 	current.Message = message
