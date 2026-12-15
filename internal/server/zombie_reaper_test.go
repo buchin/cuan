@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buchin/cuan/internal/project"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/terminal"
 )
@@ -318,7 +319,7 @@ func TestZombieReaper_PreservesDecoupledProjectSocketWorker(t *testing.T) {
 	_ = s.taskSvc.Store().UpdateAttempt(ctx, attempt)
 
 	// 3. Simulate decoupled project runner Unix domain socket
-	sockPath := terminal.ProjectSocketPath(projectID)
+	sockPath := terminal.ProjectSocketPath(projectID, taskID)
 	_ = os.Remove(sockPath)
 	listener, err := net.Listen("unix", sockPath)
 	if err != nil {
@@ -328,7 +329,7 @@ func TestZombieReaper_PreservesDecoupledProjectSocketWorker(t *testing.T) {
 		_ = listener.Close()
 		_ = os.Remove(sockPath)
 	}()
-	s.terminalManager.RegisterTaskAlias(taskID, terminal.ProjectSessionKey(projectID))
+	s.terminalManager.RegisterTaskAlias(taskID, terminal.ProjectSessionKey(projectID, taskID))
 
 	// 4. Run ReconcileZombies while decoupled Unix socket is active
 	if err := s.ReconcileZombies(ctx); err != nil {
@@ -339,6 +340,9 @@ func TestZombieReaper_PreservesDecoupledProjectSocketWorker(t *testing.T) {
 	runningAttempt, err := s.taskSvc.GetAttempt(ctx, attempt.ID)
 	if err != nil {
 		t.Fatalf("failed to get attempt: %v", err)
+	}
+	if _, ok := s.terminalManager.TaskAlias(taskID); !ok {
+		t.Fatal("reaper removed the alias for the live task-scoped socket")
 	}
 	if runningAttempt.Status != task.AttemptStatusRunning {
 		t.Fatalf("expected running attempt to be preserved for decoupled socket, got '%s'", runningAttempt.Status)
@@ -542,5 +546,80 @@ func TestZombieReaper_AliasedTaskNeedsItsOwnScopedSocket(t *testing.T) {
 
 	if !s.isTaskActiveOnHost(taskID) {
 		t.Fatal("the task's own scoped socket must prove it is alive on the host")
+	}
+}
+
+// Recovery must be able to discover a worker even when no browser or previous
+// server recorded its task alias.
+func TestZombieReaper_RecoversScopedTerminalWithoutAlias(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	projectID := fmt.Sprintf("proj-no-alias-%d", now.UnixNano())
+	if err := s.projectSvc.Store().CreateProject(ctx, &project.Project{
+		ID:        projectID,
+		Name:      "No Alias Project",
+		LocalPath: t.TempDir(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.taskSvc.CreateTask(ctx, "tester", task.CreateTaskRequest{
+		Title: "Terminal · existing worker", ProjectID: projectID, ProjectIDs: []string{projectID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := task.TaskStatusDoing
+	if _, err = s.taskSvc.UpdateTask(ctx, created.ID, "tester", task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := s.taskSvc.CreateAttempt(ctx, created.ID, "tester", task.CreateAttemptRequest{RunnerID: "local_terminal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.taskSvc.UpdateAttemptStatus(ctx, attempt.ID, "tester", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	sock, err := net.Listen("unix", terminal.ProjectSocketPath(projectID, created.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sock.Close() })
+	if _, exists := s.terminalManager.TaskAlias(created.ID); exists {
+		t.Fatal("unexpected alias for the fixture task")
+	}
+	s.taskSvc.SetLocalAttemptActiveChecker(s.isTaskActiveOnHost)
+	if err = s.taskSvc.RecoverStartupLocalAttempts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ReconcileZombies(ctx); err != nil {
+		t.Fatal(err)
+	}
+	running, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if running.Status != task.TaskStatusDoing || running.LatestAttempt.Status != task.AttemptStatusRunning || running.LatestAttempt.LeaseExpiresAt == nil {
+		t.Fatalf("live worker lost task or running attempt: %s, %+v", running.Status, running.LatestAttempt)
+	}
+	if err = sock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ReconcileZombies(ctx); err != nil {
+		t.Fatal(err)
+	}
+	dead, err := s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dead.LatestAttempt.Status != task.AttemptStatusFailed {
+		t.Fatalf("dead worker attempt was not reaped: %s", dead.LatestAttempt.Status)
+	}
+	if err = s.taskSvc.ReconcileOrphanLaunches(ctx, now.Add(6*time.Minute), s.isTaskActiveOnHost); err != nil {
+		t.Fatal(err)
+	}
+	dead, err = s.taskSvc.GetTaskDetail(ctx, created.ID)
+	if err != nil || dead.Status != task.TaskStatusCancelled {
+		t.Fatalf("abandoned terminal was not stopped: %+v, %v", dead, err)
 	}
 }

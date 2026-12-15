@@ -291,7 +291,7 @@ func (s *DBStore) ReconcileOrphanLaunches(ctx context.Context, now time.Time, te
 			}
 		}
 		if len(abandoned) > 0 {
-			if _, e := s.db.ExecContext(ctx, `UPDATE tasks SET status='cancelled', updated_at=$1 WHERE id = ANY($2::text[]) AND status NOT IN ('done','cancelled','canceled')`, now, abandoned); e != nil {
+			if _, e := s.db.ExecContext(ctx, `UPDATE tasks t SET status='cancelled', updated_at=$1 WHERE t.id = ANY($3::text[]) AND `+abandonedTerminalTaskPredicate, now, staleCutoff, abandoned); e != nil {
 				return e
 			}
 		}
@@ -301,23 +301,19 @@ func (s *DBStore) ReconcileOrphanLaunches(ctx context.Context, now time.Time, te
 	return err
 }
 
+// Recheck eligibility at the write after probing the host outside SQL.
+const abandonedTerminalTaskPredicate = `t.title LIKE 'Terminal · %'
+		  AND t.status IN ('queued', 'blocked', 'backlog', 'doing', 'working')
+		  AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.task_id = t.id AND a.status IN ('queued', 'running'))
+		  AND NOT EXISTS (SELECT 1 FROM task_launches l WHERE l.task_id = t.id AND l.state IN ('claimed', 'started') AND (l.lease_until IS NULL OR l.lease_until > $1))
+		  AND COALESCE(t.updated_at, t.created_at) < $2`
+
 // abandonedTerminalTaskIDs returns interactive terminal tasks that no live
 // attempt or active launch is driving and whose last activity predates the
 // cutoff. Callers filter the result against PTY liveness; this query only knows
 // the database.
 func (s *DBStore) abandonedTerminalTaskIDs(ctx context.Context, now, cutoff time.Time) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT t.id
-		FROM tasks t
-		WHERE t.title LIKE 'Terminal · %'
-		  AND (
-			t.status IN ('queued', 'blocked', 'backlog')
-			OR (
-				t.status IN ('doing', 'working')
-				AND NOT EXISTS (SELECT 1 FROM task_attempts a WHERE a.task_id = t.id AND a.status IN ('queued', 'running'))
-				AND NOT EXISTS (SELECT 1 FROM task_launches l WHERE l.task_id = t.id AND l.state IN ('queued', 'claimed', 'started') AND (l.lease_until IS NULL OR l.lease_until > $1))
-			)
-		  )
-		  AND COALESCE(t.updated_at, t.created_at) < $2`, now, cutoff)
+	rows, err := s.db.QueryContext(ctx, `SELECT t.id FROM tasks t WHERE `+abandonedTerminalTaskPredicate, now, cutoff)
 	if err != nil {
 		return nil, err
 	}

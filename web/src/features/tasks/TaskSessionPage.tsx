@@ -118,9 +118,16 @@ export function TaskSessionPage({
     setSearchParams(next, { replace: true, state: location.state })
   }
   const following = useRef(false)
+  const refreshVersion = useRef(0)
   const refresh = useCallback(async () => {
-    try {
-      const nextDetail = await tasksApi.get(taskId)
+    const version = ++refreshVersion.current
+    const [taskResult, runtimeResult] = await Promise.allSettled([
+      tasksApi.get(taskId),
+      tasksApi.runtime(taskId),
+    ])
+    if (version !== refreshVersion.current) return
+    if (taskResult.status === 'fulfilled') {
+      const nextDetail = taskResult.value
       setDetail((prev) => {
         if (
           prev &&
@@ -136,33 +143,15 @@ export function TaskSessionPage({
         return nextDetail
       })
       setError('')
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load this session.')
+    } else {
+      const error = taskResult.reason
+      setError(error instanceof Error ? error.message : 'Could not load this session.')
     }
-    try {
-      const runtime = await tasksApi.runtime(taskId)
-      const nextLive = runtime.live_session || null
-      setLive((prev) => {
-        if (!prev && !nextLive) return prev
-        if (
-          prev &&
-          nextLive &&
-          prev.session_id === nextLive.session_id &&
-          prev.attempt_id === nextLive.attempt_id &&
-          prev.agent_id === nextLive.agent_id
-        ) {
-          return prev
-        }
-        return nextLive
-      })
-      setRuntimeError((prev) => (prev ? '' : prev))
-    } catch {
-      setLive((prev) => (prev ? null : prev))
-      setRuntimeError((prev) =>
-        prev === 'Live session status is unavailable. Saved output remains available.'
-          ? prev
-          : 'Live session status is unavailable. Saved output remains available.',
-      )
+    if (runtimeResult.status === 'fulfilled') {
+      setLive(runtimeResult.value.live_session || null)
+      setRuntimeError('')
+    } else {
+      setRuntimeError('Live session status is unavailable. Saved output remains available.')
     }
   }, [taskId])
   const loadActiveTerminals = useCallback(async () => {
@@ -219,6 +208,7 @@ export function TaskSessionPage({
     attempt,
     isDedicatedTerminal,
     terminalConnection,
+    hasLiveSession: Boolean(live),
     language,
   })
 
@@ -566,6 +556,7 @@ export function TaskSessionPage({
     attempt,
     isDedicatedTerminal,
     terminalConnection,
+    hasLiveSession: Boolean(live),
     answer,
     latest,
     language,

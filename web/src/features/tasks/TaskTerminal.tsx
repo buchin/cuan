@@ -1,3 +1,4 @@
+import { computeTerminalSessionStatus } from './terminal/terminal-session-helpers'
 import { TerminalInputBuffer } from './terminal-input-buffer'
 import { TerminalHelperTextareaInputFilter, terminalInputInvalidatesHelperTextarea } from './terminal/mobile-input'
 import { createPortal } from 'react-dom'
@@ -162,16 +163,20 @@ export function TaskTerminal({
   const heartbeatTimer = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const isDedicated = Boolean(isDedicatedTerminal)
-  const isTaskTerminalStatusDone =
-    !isDedicated &&
-    Boolean(task?.status && ['done', 'cancelled', 'canceled'].includes(task.status as string))
-  const isCancelledOrFinished = isDedicated
-    ? Boolean(attempt?.status === 'canceled')
-    : isTaskTerminalStatusDone ||
-      Boolean(attempt && ['canceled', 'failed', 'succeeded', 'interrupted'].includes(attempt.status))
-  const isTaskActive = isDedicated
-    ? !isCancelledOrFinished
-    : !isCancelledOrFinished && ['running', 'queued'].includes(attempt?.status || '')
+  const { active: dedicatedActive } =
+    computeTerminalSessionStatus({
+      detail: task,
+      attempt,
+      isDedicatedTerminal: isDedicated,
+      terminalConnection: connection,
+      hasLiveSession: Boolean(live),
+      language,
+    })
+  const isCancelledOrFinished = isDedicated ? !dedicatedActive :
+    Boolean(task?.status && ['done', 'cancelled', 'canceled'].includes(task.status as string)) ||
+    Boolean(attempt && ['canceled', 'failed', 'succeeded', 'interrupted'].includes(attempt.status))
+  const isTaskActive = isDedicated ? dedicatedActive :
+    !isCancelledOrFinished && ['running', 'queued'].includes(attempt?.status || '')
   const isTaskActiveRef = useRef(isTaskActive)
   isTaskActiveRef.current = isTaskActive
 
@@ -809,6 +814,10 @@ export function TaskTerminal({
     }
   }, [connection, handleReconnect])
 
+  useEffect(() => {
+    if (isDedicated && live?.session_id && connection === 'saved') handleReconnect()
+  }, [isDedicated, live?.session_id, connection, handleReconnect])
+
   // Fullscreen resize re-fitting
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -1072,6 +1081,10 @@ export function TaskTerminal({
         if (disposed || socket.current !== ws) return
         clearStartupTimer()
         socket.current = null
+        if (isDedicated) {
+          setConnection('connecting')
+          refreshRef.current?.()
+        }
         if (heartbeatTimer.current) {
           clearInterval(heartbeatTimer.current)
           heartbeatTimer.current = null
@@ -1172,7 +1185,9 @@ export function TaskTerminal({
           if (isDedicated) {
             setBooting(false)
             setConnection('disconnected')
-            setError(t('Could not load project terminal. Try again.'))
+            if (event.code !== 1000 || startupIncomplete) {
+              setError(t('Could not load project terminal. Try again.'))
+            }
             if (term.current) term.current.options.disableStdin = true
             return
           }

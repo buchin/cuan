@@ -17,37 +17,57 @@ import (
 // by the task counts: its session, the terminal it is explicitly attached to,
 // its per-task socket, or its execution lock.
 func (s *Server) isTaskActiveOnHost(taskID string) bool {
+	if _, starting := s.taskLaunches.Load(taskID); starting {
+		return true
+	}
 	if s.terminalManager == nil {
 		return false
 	}
 	// GetSession already follows an explicit attach, so a task driving a live
 	// terminal (in-process or project) is answered here.
-	if sess, exists := s.terminalManager.GetSession(taskID); exists && sess != nil && !sess.IsClosed() {
-		return sessionProcessAlive(sess)
+	if sess, exists := s.terminalManager.GetSession(taskID); exists && sess != nil && !sess.IsClosed() && sessionProcessAlive(sess) {
+		return true
 	}
-	// A task attached to a decoupled project worker has no in-memory session;
-	// the alias is what proves the attach. Only this task's own scoped socket
-	// counts: the project-wide socket belongs to other sessions and kept every
-	// dead "Terminal ·" attempt alive for as long as anyone had a shell open.
-	// A closed shell must still fall through: the task's own agent process may
-	// be alive on a different socket.
-	if key, ok := s.terminalManager.TaskAlias(taskID); ok {
-		if sess, exists := s.terminalManager.GetSession(key); exists && sess != nil && !sess.IsClosed() {
-			if sessionProcessAlive(sess) {
-				return true
-			}
-		} else if terminal.SocketExists(key) {
-			return true
-		}
+	// An explicit alias identifies an attachment. A dedicated worker can
+	// also be found by its canonical key when the alias was never saved.
+	if key, ok := s.terminalManager.TaskAlias(taskID); ok && terminal.SocketExists(key) {
+		return true
 	}
 	if terminal.SocketExists(taskID) {
 		return true
+	}
+	if s.taskSvc != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if t, err := s.taskSvc.Store().GetTask(ctx, taskID); err == nil && t != nil {
+			if s.liveTaskProjectSocket(t) != "" {
+				return true
+			}
+			if a, err := s.taskSvc.Store().GetLatestAttempt(ctx, taskID); err == nil &&
+				a != nil && a.RunnerID == "local_terminal" && a.Status == task.AttemptStatusRunning && terminal.SocketExists(a.ID) {
+				return true
+			}
+		}
 	}
 	active, err := s.terminalManager.TaskExecutionActive(taskID)
 	if err != nil {
 		return false
 	}
 	return active
+}
+
+// liveTaskProjectSocket resolves a terminal belonging to this task. A shared
+// project shell is evidence only when the terminal manager recorded an attach.
+func (s *Server) liveTaskProjectSocket(t *task.Task) string {
+	if task.IsDedicatedTerminalTitle(t.Title) {
+		if projectID := taskProjID(t); projectID != "" && terminal.ProjectSocketExists(projectID, t.ID) {
+			return terminal.ProjectSessionKey(projectID, t.ID)
+		}
+	}
+	if key, ok := s.terminalManager.TaskAlias(t.ID); ok && terminal.SocketExists(key) {
+		return key
+	}
+	return ""
 }
 
 // sessionProcessAlive reports whether a session's PTY process still exists.

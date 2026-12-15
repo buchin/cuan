@@ -85,7 +85,6 @@ export function InboxWorkPanel({
         }
       } catch {
         if (mounted.current && version === requestVersion.current) {
-          setLive(null)
           setRuntimeError(
             id ? 'Koneksi terminal belum tersedia.' : 'Terminal connection is unavailable.',
           )
@@ -140,6 +139,7 @@ export function InboxWorkPanel({
     attempt,
     isDedicatedTerminal,
     terminalConnection,
+    hasLiveSession: Boolean(live),
     language,
   })
 
@@ -310,7 +310,7 @@ export function InboxWorkPanel({
                   taskId={detail.id}
                   task={detail}
                   attempt={attempt}
-                  live={live?.attempt_id === attempt.id ? live : null}
+                  live={isDedicatedTerminal || live?.attempt_id === attempt.id ? live : null}
                   controlsTarget={controls}
                   onRefresh={() => void refresh()}
                   onBack={onBack}

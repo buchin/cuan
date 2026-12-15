@@ -68,6 +68,7 @@ export function computeTerminalSessionStatus({
   attempt,
   isDedicatedTerminal,
   terminalConnection,
+  hasLiveSession = false,
   answer = false,
   latest = true,
   language,
@@ -76,14 +77,19 @@ export function computeTerminalSessionStatus({
   attempt?: TaskAttempt | null
   isDedicatedTerminal: boolean
   terminalConnection: string
+  hasLiveSession?: boolean
   answer?: boolean
   latest?: boolean
   language: string
 }) {
+  // "streaming" can be a log poller or a retry. Only a PTY handshake
+  // or a task-scoped runtime response can override stale task/attempt state.
+  const liveTerminal = hasLiveSession || terminalConnection === 'connected'
   const isTerminalSessionCancelled = Boolean(
     isDedicatedTerminal
-      ? (attempt && ['canceled', 'cancelled'].includes(attempt.status)) ||
-          (detail && ['cancelled', 'canceled'].includes(detail.status))
+      ? !liveTerminal &&
+          ((attempt && ['canceled', 'cancelled'].includes(attempt.status)) ||
+            (detail && ['cancelled', 'canceled'].includes(detail.status)))
       : (attempt &&
           ['canceled', 'cancelled', 'failed', 'succeeded', 'interrupted'].includes(
             attempt.status,
@@ -98,7 +104,7 @@ export function computeTerminalSessionStatus({
   const status = detail ? workStatus(detail) : 'Queued'
   const isWorking = status === 'Working'
   const isConnected =
-    terminalConnection === 'connected' || terminalConnection === 'streaming'
+    isDedicatedTerminal ? liveTerminal : terminalConnection === 'connected' || terminalConnection === 'streaming'
   const isConnecting =
     (terminalConnection === 'connecting' || terminalConnection === 'loading') &&
     !isConnected

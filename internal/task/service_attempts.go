@@ -576,7 +576,7 @@ func (s *Service) LatestAttemptsMap(ctx context.Context, tasks []*Task) map[stri
 
 // RecoverStartupLocalAttempts recovers any in-flight local_terminal attempts
 // left behind by a server restart or crash without waiting for lease expiration,
-// since local terminal PTY processes cannot survive across server restarts.
+// while leaving detached PTYs that survived the restart running.
 func (s *Service) RecoverStartupLocalAttempts(ctx context.Context) error {
 	tasks, err := s.RecoveryTasks(ctx)
 	if err != nil {
@@ -589,6 +589,9 @@ func (s *Service) RecoverStartupLocalAttempts(ctx context.Context) error {
 			continue
 		}
 		if s.isLocalAttemptActive != nil && s.isLocalAttemptActive(t.ID) {
+			if err = s.RenewLocalAttemptLease(ctx, a.ID); err != nil {
+				return err
+			}
 			continue
 		}
 		if a.Status == AttemptStatusRunning || a.Status == AttemptStatusQueued {
@@ -680,25 +683,15 @@ func (s *Service) ReconcileZombieAttemptTasks(ctx context.Context, tasks []*Task
 			continue
 		}
 
-		// Interactive project terminal sessions remain active as long as their
-		// underlying host process or socket is alive. They must not be reaped by batch execution timeouts.
-		if IsDedicatedTerminalTitle(t.Title) {
-			if isTaskActiveOnHost != nil && isTaskActiveOnHost(t.ID) {
-				continue
-			}
+		local := a.RunnerID == "local_terminal" || a.RunnerID == ""
+		interactive := IsDedicatedTerminalTitle(t.Title)
+		active := isTaskActiveOnHost != nil && (local || interactive) && isTaskActiveOnHost(t.ID)
+		if interactive && active {
+			continue
 		}
-
+		processDead := local && isTaskActiveOnHost != nil && !active
 		deadline := AttemptDeadline(t, a)
 		exceededTimeout := now.After(deadline.Add(GetGracePeriod()))
-
-		// Check 2: OS process is dead (only for local_terminal attempts currently running;
-		// decoupled runner daemon attempts are tracked via lease heartbeats, not local terminalManager)
-		processDead := false
-		if a.Status == "running" && (a.RunnerID == "local_terminal" || a.RunnerID == "") {
-			if isTaskActiveOnHost != nil && !isTaskActiveOnHost(t.ID) {
-				processDead = true
-			}
-		}
 
 		if exceededTimeout || processDead {
 			msg := "Task runner process terminated or inactive (zombie attempt reaped)."
@@ -722,8 +715,6 @@ func (s *Service) ReconcileZombieAttemptTasks(ctx context.Context, tasks []*Task
 				continue
 			}
 			_ = s.store.CreateActivity(ctx, &TaskActivity{ID: generateID("act"), TaskID: t.ID, AttemptID: &a.ID, ActivityType: ActivityTypeAttempt, Author: "zombie_reaper", NewStatus: TaskStatusBlocked, Message: msg, CreatedAt: now})
-
-			// Mark task launches stopped
 			_ = s.FinishTaskLaunches(ctx, t.ID, "stopped")
 		}
 	}

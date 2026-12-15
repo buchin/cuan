@@ -773,6 +773,129 @@ func TestServer_GetTaskRunHistory_DecoupledRunnerRequiresCurrentRunningAttempt(t
 	}
 }
 
+func TestServer_DedicatedTerminal_LiveScopedSocketOverridesCancelledState(t *testing.T) {
+	srv, token := setupTestChatServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	projID := "proj-live-scoped-" + time.Now().Format("150405.000000")
+	if err := srv.projectSvc.Store().CreateProject(ctx, &project.Project{
+		ID:        projID,
+		Name:      "Live Scoped Project",
+		LocalPath: t.TempDir(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := srv.taskSvc.CreateTask(ctx, "owner", task.CreateTaskRequest{
+		Title:      "Terminal · Live Scoped",
+		ProjectID:  projID,
+		ProjectIDs: []string{projID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := srv.taskSvc.CreateAttempt(ctx, detail.ID, "owner", task.CreateAttemptRequest{
+		RunnerID:  "local_terminal",
+		AgentName: "agent_cuan",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.taskSvc.UpdateAttemptStatus(ctx, att.ID, "recovery", task.UpdateAttemptRequest{
+		Status:       task.AttemptStatusInterrupted,
+		ErrorMessage: "Execution was interrupted during server restart.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cancelled := task.TaskStatusCancelled
+	if _, err := srv.taskSvc.UpdateTask(ctx, detail.ID, "zombie_reaper", task.UpdateTaskRequest{Status: &cancelled}); err != nil {
+		t.Fatal(err)
+	}
+
+	proc, err := terminal.SpawnPTY(ctx, terminal.PTYConfig{
+		TaskID:  detail.ID,
+		WorkDir: t.TempDir(),
+		Shell:   "/bin/sh",
+		Args:    []string{"-c", "echo SCOPED_ALIVE; sleep 8"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionKey := terminal.ProjectSessionKey(projID, detail.ID)
+	session := terminal.NewSession(sessionKey, sessionKey, proc, terminal.ModeInteractive)
+	defer session.Close()
+	bridge, err := terminal.NewSocketBridge(session, terminal.ProjectSocketPath(projID, detail.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	readLive := func() map[string]any {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/v1/tasks/"+detail.ID+"/run-agent/history", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		srv.Router().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("history status %d: %s", rec.Code, rec.Body.String())
+		}
+		var result struct {
+			Live map[string]any `json:"live_session"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Live
+	}
+
+	live := readLive()
+	if live == nil || live["session_id"] != sessionKey {
+		t.Fatalf("expected live_session %q for live scoped socket despite cancelled status, got %+v", sessionKey, live)
+	}
+
+	ts := httptest.NewServer(srv.Router())
+	defer ts.Close()
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/tasks/" + detail.ID + "/terminal"
+	headers := http.Header{}
+	headers.Set("Authorization", "Bearer "+token)
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, headers)
+	if err != nil {
+		status := 0
+		if resp != nil {
+			status = resp.StatusCode
+		}
+		t.Fatalf("expected WS attach to surviving scoped socket, got err=%v status=%d", err, status)
+	}
+	var seen strings.Builder
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) && !strings.Contains(seen.String(), "SCOPED_ALIVE") {
+		_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		_, msg, rErr := conn.ReadMessage()
+		if rErr != nil {
+			break
+		}
+		seen.Write(msg)
+	}
+	_ = conn.Close()
+	if !strings.Contains(seen.String(), "SCOPED_ALIVE") {
+		t.Fatalf("expected live output from surviving scoped socket, got %q", seen.String())
+	}
+
+	_ = bridge.Close()
+	_ = session.Close()
+
+	if liveAfter := readLive(); liveAfter != nil {
+		t.Fatalf("expected nil live_session after scoped socket closed, got %+v", liveAfter)
+	}
+	_, goneResp, err := websocket.DefaultDialer.Dial(wsURL, headers)
+	if err == nil {
+		t.Fatal("expected WS dial to fail once scoped socket closed")
+	}
+	if goneResp == nil || goneResp.StatusCode != http.StatusGone {
+		t.Fatalf("expected 410 Gone for dead cancelled terminal, got %+v", goneResp)
+	}
+}
+
 func TestServer_TaskTerminal_OnExit_ExitCode137_WithAgentReviewReady(t *testing.T) {
 	srv, _ := setupTestChatServer(t)
 	ctx := context.Background()
