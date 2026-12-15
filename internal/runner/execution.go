@@ -64,7 +64,12 @@ func (r *Runner) confirmAgentReport(ctx context.Context, claim ClaimTaskResponse
 // with a checkpoint from a different moment.
 type agentReportSnapshot struct {
 	finalState       string
+	finalMarker      string
 	progressReportAt time.Time
+}
+
+func hasFreshFinalReport(current agentReportSnapshot, baselineMarker string) bool {
+	return current.finalState != "" && current.finalState != ReportStateInactiveConflict && current.finalMarker != baselineMarker
 }
 
 func (r *Runner) finalAgentReportState(ctx context.Context, claim ClaimTaskResponse) string {
@@ -113,6 +118,7 @@ func (r *Runner) agentReportSnapshot(ctx context.Context, claim ClaimTaskRespons
 		return agentReportSnapshot{}
 	}
 	state := snapshot.FinalAgentReportState(claim.Attempt.ID)
+	marker := snapshot.FinalAgentReportMarker(claim.Attempt.ID)
 	if state != "" {
 		claim.Task.Summary = snapshot.Summary
 		claim.Task.CompleteNote = snapshot.CompleteNote
@@ -120,6 +126,7 @@ func (r *Runner) agentReportSnapshot(ctx context.Context, claim ClaimTaskRespons
 	}
 	return agentReportSnapshot{
 		finalState:       state,
+		finalMarker:      marker,
 		progressReportAt: snapshot.LatestProgressReportAt(claim.Attempt.ID),
 	}
 }

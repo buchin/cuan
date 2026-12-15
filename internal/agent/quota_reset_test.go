@@ -134,3 +134,59 @@ func TestEarliestHealthyBrainRetryAtRespectsCooldown(t *testing.T) {
 		t.Fatalf("expected retryAt ~35h ahead, got %v", time.Until(retryAt))
 	}
 }
+
+func TestParseProviderQuotaResetDurationAbsoluteTimestamps(t *testing.T) {
+	now := time.Date(2026, 12, 15, 11, 58, 0, 0, time.FixedZone("WITA", 8*3600))
+	cases := []struct {
+		name      string
+		input     string
+		wantDur   time.Duration
+		wantStr   string
+		wantOK    bool
+		wantWhole bool
+	}{
+		{
+			name:      "codex multiline try again at ordinal date",
+			input:     "■ You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro),\nvisit https://chatgpt.com/settings/usage to purchase more credits or try again\nat Dec 19th, 2026 2:00 PM.",
+			wantDur:   98*time.Hour + 2*time.Minute,
+			wantStr:   "4d2h2m",
+			wantOK:    true,
+			wantWhole: true,
+		},
+		{
+			name:      "resets at explicit year and 24h time",
+			input:     "Usage quota reached. Resets at Dec 17, 2026 14:30.",
+			wantDur:   50*time.Hour + 32*time.Minute,
+			wantStr:   "2d2h32m",
+			wantOK:    true,
+			wantWhole: true,
+		},
+		{
+			name:    "past timestamp ignored",
+			input:   "Quota hit; try again at Dec 14th, 2026 2:00 PM.",
+			wantOK:  false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dur, str, ok := parseProviderQuotaResetDurationAt(tc.input, now)
+			if ok != tc.wantOK {
+				t.Fatalf("ok=%v want=%v (dur=%v str=%q)", ok, tc.wantOK, dur, str)
+			}
+			if !ok {
+				return
+			}
+			if dur != tc.wantDur || str != tc.wantStr {
+				t.Fatalf("got (%v, %q), want (%v, %q)", dur, str, tc.wantDur, tc.wantStr)
+			}
+			if QuotaBacksOffAccount(dur) != tc.wantWhole {
+				t.Fatalf("QuotaBacksOffAccount(%v)=%v want=%v", dur, QuotaBacksOffAccount(dur), tc.wantWhole)
+			}
+			// Must round-trip cleanly through "Resets in <str>." used by runner result normalization.
+			reparsedDur, _, reparsedOK := ParseProviderQuotaResetDuration("Provider quota is limited. Resets in " + str + ".")
+			if !reparsedOK || reparsedDur != dur {
+				t.Fatalf("round-trip ParseProviderQuotaResetDuration failed: got (%v, %v), want (%v, true)", reparsedDur, reparsedOK, dur)
+			}
+		})
+	}
+}

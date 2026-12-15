@@ -1,30 +1,50 @@
 package task
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
+
+func latestFinalAgentReport(d *TaskDetailResponse, attemptID string) (string, string) {
+	if d == nil || attemptID == "" || strings.TrimSpace(d.Summary) == "" || strings.TrimSpace(d.CompleteNote) == "" {
+		return "", ""
+	}
+	count := 0
+	var latest *TaskActivity
+	for _, a := range d.Activities {
+		if a == nil || a.AttemptID == nil || *a.AttemptID != attemptID || a.ActivityType != "agent_report" {
+			continue
+		}
+		count++
+		latest = a
+	}
+	if latest == nil {
+		return "", ""
+	}
+	switch latest.NewStatus {
+	case TaskStatusReview, TaskStatusDone, TaskStatusBlocked:
+		marker := fmt.Sprintf("%d|%s|%s|%s", count, latest.ID, latest.CreatedAt.UTC().Format(time.RFC3339Nano), latest.NewStatus)
+		return latest.NewStatus, marker
+	default:
+		return "", ""
+	}
+}
 
 // FinalAgentReportState identifies the latest durable report for one execution.
 // It is shared by harness lifecycle adapters and the runner, and is deliberately
 // independent of process exit, publication, verification and task acceptance.
 func (d *TaskDetailResponse) FinalAgentReportState(attemptID string) string {
-	if d == nil || attemptID == "" || strings.TrimSpace(d.Summary) == "" || strings.TrimSpace(d.CompleteNote) == "" {
-		return ""
-	}
-	for i := len(d.Activities) - 1; i >= 0; i-- {
-		a := d.Activities[i]
-		if a == nil || a.AttemptID == nil || *a.AttemptID != attemptID || a.ActivityType != "agent_report" {
-			continue
-		}
-		switch a.NewStatus {
-		case TaskStatusReview, TaskStatusDone, TaskStatusBlocked:
-			return a.NewStatus
-		default:
-			return ""
-		}
-	}
-	return ""
+	state, _ := latestFinalAgentReport(d, attemptID)
+	return state
+}
+
+// FinalAgentReportMarker returns an opaque identity for the latest durable
+// final report on attemptID so a resumed or repair session can distinguish a
+// freshly submitted report from one already recorded in an earlier session.
+func (d *TaskDetailResponse) FinalAgentReportMarker(attemptID string) string {
+	_, marker := latestFinalAgentReport(d, attemptID)
+	return marker
 }
 
 // LatestProgressReportAt returns when the latest durable report for one

@@ -252,7 +252,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	directCoordinator, _ := ctx.Value(inboxCoordinatorDirectKey{}).(bool)
 	proposalDecision, _ := ctx.Value(inboxProposalDecisionKey{}).(bool)
 	regenerate, _ := ctx.Value(inboxRegenerateReplyKey{}).(bool)
-	directCoordinator = directCoordinator || reconcileRetry || regenerate || proposalDecision
+	postDone, _ := ctx.Value(inboxPostDoneKey{}).(bool)
+	directCoordinator = directCoordinator || reconcileRetry || regenerate || proposalDecision || postDone
 	toolFreeReview := snapshotReview && len(attachmentPaths) == 0
 	// Attachment count before any harness strips them: a review that arrived
 	// with images is tool-free only for a harness that strips them
@@ -310,6 +311,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		phase = "draft_regeneration"
 	case proposalDecision:
 		phase = "proposal_decision"
+	case postDone:
+		phase = "post_done"
 	case directCoordinator:
 		phase = "direct_recovery"
 	case snapshotReview:
@@ -326,7 +329,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	chatSessionAttached := false
 	chatSessionReason := "mode_not_applicable"
 	var allowedRemoteTools map[string]bool
-	if coordinator && !regenerate && !proposalDecision && !reconcileRetry && !analysisRecovery && !directCoordinator && !formatRepair {
+	if coordinator && !regenerate && !proposalDecision && !postDone && !reconcileRetry && !analysisRecovery && !directCoordinator && !formatRepair {
 		snapshotPath, cleanup, setupErr := s.prepareInboxCRMSnapshot(ctx)
 		if setupErr != nil {
 			return "", "Could not read the saved contact context. Your message is saved; no provider process was started."
@@ -421,6 +424,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		if proposalDecision && !analysisRecovery {
 			system = cuanPrompt.ConversationStyle + "\n\nYour display name: " + name + "\n\nResponse schema:\n" + inboxProposalDecisionSchema + streamingInstruction + "\n\n" + inboxProposalDecisionInstruction + "\n\nContext data:\n" + prompt
 		}
+		if postDone && !analysisRecovery {
+			system = s.buildPostDoneSystemPrompt(name, prompt)
+		}
 		if reconcileRetry && !analysisRecovery {
 			system = buildInboxRetryReconcileInstruction(len(attachmentPaths) > 0) + "\n\nResponse schema:\n" + inboxRetryReconcileSchema + "\n\nContext data:\n" + prompt
 		}
@@ -501,6 +507,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		var err error
 		if analysisRecovery && !formatRepair {
 			output, err = decodeInboxDeniedToolRecoveryResponse(reply)
+		} else if postDone && !analysisRecovery {
+			output, err = decodeInboxPostDoneResponse(reply)
 		} else {
 			output, err = decodeInboxCoordinatorResponseForMode(reply, analysisRecovery || reconcileRetry, reconcileRetry && !analysisRecovery)
 		}
@@ -557,6 +565,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxRetryReconcileTransportSchema
 		case proposalDecision:
 			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxProposalDecisionSchema
+		case postDone:
+			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxPostDoneSchema
 		case coordinator && formatRepair:
 			system += "\n\nReturn exactly one JSON object matching this JSON schema:\n" + inboxCoordinatorSchema
 		}
@@ -629,6 +639,8 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 			args = append(args, "--json-schema", inboxRetryReconcileTransportSchema)
 		} else if proposalDecision && !analysisRecovery {
 			args = append(args, "--json-schema", inboxProposalDecisionSchema)
+		} else if postDone && !analysisRecovery {
+			args = append(args, "--json-schema", inboxPostDoneSchema)
 		} else if coordinator && formatRepair {
 			args = append(args, "--json-schema", inboxCoordinatorSchema)
 		}

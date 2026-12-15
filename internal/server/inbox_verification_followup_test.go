@@ -364,3 +364,52 @@ func TestQueueInboxTaskReviewPreservesSourceRoomOverCrossRoomLaunch(t *testing.T
 		t.Fatalf("expected cuan_work_review queued in source room %s, got %+v", d.SourceRoomID, sourceReqs)
 	}
 }
+
+func TestVerificationFollowupExcludesOptionalUnsetDSNSkipsFromGaps(t *testing.T) {
+	s, d, q := stalledReviewFixture(t, "completed")
+	if d.ProjectID == "default" {
+		seedCodeVerificationProject(t, s)
+	}
+	ctx := context.Background()
+	store := s.taskSvc.Store()
+	row, err := store.GetTask(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now()
+	for _, event := range []struct{ id, kind, state string }{{"final-dsn", "agent_report", "review"}, {"kind-dsn", "agent_result_kind", "implementation"}} {
+		if err = store.CreateActivity(ctx, &task.TaskActivity{ID: event.id, TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: event.kind, NewStatus: event.state, Message: "Actual implementation report", CreatedAt: stamp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row.Status = task.TaskStatusReview
+	row.Summary = "Implementation ready"
+	row.CompleteNote = "Actual checks passed"
+	row.CommitSHA = strings.Repeat("d", 40)
+	if err = store.UpdateTask(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(task.RunnerVerificationRecord{Summary: "Project verification: test.sh --fast (exit 0)"})
+	if err = store.CreateActivity(ctx, &task.TaskActivity{ID: "source-checks-dsn", TaskID: d.ID, AttemptID: &d.LatestAttempt.ID, ActivityType: task.ActivityTypeRunnerVerification, Author: d.LatestAttempt.RunnerID, Message: string(raw), CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	d, err = s.taskSvc.GetTaskDetail(ctx, d.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assessment := inboxReviewEvaluation{Decision: "revise", RequestedOutcome: "unfinished", Finding: "Independent verification remains.", RemainingWork: "verification", Explanation: "The source needs a separate read-only verification.", Revision: "Check changed logic."}
+	saved, err := s.saveReviewAssessment(ctx, d, q, assessment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome, ok := s.startVerificationFollowup(ctx, q, d, saved); !ok {
+		t.Fatalf("rejected verification followup: %s", outcome)
+	}
+	job, err := s.taskSvc.GetLaunch(ctx, task.LaunchID(d.ID, task.VerificationRequestID(d.ID, d.CommitSHA, d.LatestAttempt.ID)))
+	if err != nil || job == nil {
+		t.Fatalf("missing verification launch: %+v %v", job, err)
+	}
+	if !strings.Contains(job.Revision, "CUAN_LIFECYCLE_SQL_DSN") {
+		t.Fatalf("expected verification prompt to exempt optional unset DSN skips, got revision=%q", job.Revision)
+	}
+}

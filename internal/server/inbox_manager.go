@@ -341,11 +341,8 @@ func (s *Server) queueManagerAssessment(ctx context.Context, origin db.InboxRequ
 		return false
 	}
 	key := managerReviewKey(d)
-	if origin.RequestID == delegationMessageID(key+":retry") {
+	if origin.RequestID == delegationMessageID(key) || origin.RequestID == delegationMessageID(key+":retry") {
 		return false
-	}
-	if origin.RequestID == delegationMessageID(key) {
-		key += ":retry"
 	}
 	now := time.Now().UTC()
 	request := db.InboxRequest{OwnerID: origin.OwnerID, AgentID: origin.AgentID, RoomID: origin.RoomID, RequestID: delegationMessageID(key), MessageID: delegationMessageID(key + ":input"), ReplyID: delegationMessageID(key + ":reply"), PayloadHash: delegationMessageID(key), State: "queued", CreatedAt: now, Deadline: now.Add(10 * time.Minute)}

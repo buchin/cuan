@@ -629,6 +629,27 @@ func (s *Server) inboxAttachmentPaths(ctx context.Context, q db.InboxRequest) []
 	return paths
 }
 
+func (s *Server) inboxTargetAttachmentPaths(ctx context.Context, q db.InboxRequest) []string {
+	if s == nil || s.projectStudioRepo == nil || q.MessageID == "" || q.OwnerID == "" {
+		return nil
+	}
+	msg, err := s.projectStudioRepo.GetMessageByID(ctx, q.MessageID)
+	if err != nil || msg == nil || msg.RoomID != q.RoomID || msg.AuthorType != "user" {
+		return nil
+	}
+	_, refs := decodeAttachmentMessage(msg.Content)
+	if len(refs) == 0 {
+		return nil
+	}
+	paths := make([]string, 0, len(refs))
+	for _, id := range refs {
+		if _, p, e := loadAttachment(q.OwnerID, id); e == nil {
+			paths = append(paths, p)
+		}
+	}
+	return paths
+}
+
 func attachmentPreview(content string) string {
 	text, ids := decodeAttachmentMessage(content)
 	if text == "" && len(ids) > 0 {

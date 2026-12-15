@@ -384,9 +384,21 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 	if decision := decodeInboxPlanDecision(authorization.Content); decision != nil && decision.Action == "defer" {
 		return fail("deferring a plan does not authorize execution")
 	}
+	authText, _ := decodeAttachmentMessage(authorization.Content)
+	explicitPlanOrContinuation := decodeInboxPlanDecision(authorization.Content) != nil || d.ProposalID != "" || d.TaskID != "" || isApprovalAffirmation(authText)
 	approvedPlan, planErr := s.delegationPlan(ctx, authorization, q.OwnerID, q.AgentID)
 	if planErr != nil {
-		return fail("the saved proposal could not be verified")
+		if explicitPlanOrContinuation {
+			return fail("the saved proposal could not be verified")
+		}
+		approvedPlan = nil
+	}
+	// A stale continuation card on a prior task only governs approvals of that
+	// continuation (button click, affirmation phrase, proposal reference, or
+	// explicit task_id). It must never block an owner's fresh explicit
+	// instruction to start a separate new task.
+	if approvedPlan != nil && approvedPlan.Plan.Continuation != nil && !explicitPlanOrContinuation {
+		approvedPlan = nil
 	}
 	if d.ProposalID != "" {
 		if !authenticatedCurrentTurn || d.AuthorizationID != q.MessageID || approvedPlan == nil || approvedPlan.MessageID != d.ProposalID || approvedPlan.Plan.Continuation != nil {
