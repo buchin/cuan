@@ -133,6 +133,8 @@ const AREA_CAPTURES = {
     'assistant-settings-member-1440.png',
     'brain-identities-390.png',
     'brain-identities-1440.png',
+    'brain-identities-dark-390.png',
+    'brain-identities-dark-1440.png',
     'brain-identity-drawer-390.png',
     'brain-identity-drawer-1440.png',
     'settings-390.png',

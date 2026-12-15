@@ -146,7 +146,15 @@ function getProviderBadge(provider: string) {
   )
 }
 
-export function AgentSettingsView({ showHeading = true }: { showHeading?: boolean }) {
+export function AgentSettingsView({
+  showHeading = true,
+  createBrainRequested = false,
+  onCreateBrainHandled,
+}: {
+  showHeading?: boolean
+  createBrainRequested?: boolean
+  onCreateBrainHandled?: () => void
+}) {
   const { t } = useLanguage()
   const { isOwner } = useAuth()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -169,6 +177,14 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [addOpen, setAddOpen] = useState(false)
+
+  useEffect(() => {
+    if (!createBrainRequested) return
+    if (isOwner && activeTab === 'brain') {
+      setAddOpen(true)
+    }
+    onCreateBrainHandled?.()
+  }, [createBrainRequested, isOwner, activeTab, onCreateBrainHandled])
   const [selected, setSelected] = useState<Brain | null>(null)
   const [model, setModel] = useState('')
   const [reasoningEffort, setReasoningEffort] = useState('')
@@ -1009,26 +1025,27 @@ export function AgentSettingsView({ showHeading = true }: { showHeading?: boolea
       </section>
 
       <section id="agent-brain-panel" role="tabpanel" aria-labelledby="agent-brain-tab" hidden={activeTab !== 'brain'} className="space-y-3">
-        <div className="flex items-center justify-between gap-3">
-          <h3 className="text-base font-semibold">{t('AI brains')}</h3>
-          {isOwner && (
-            <button
-              className="action-secondary inline-flex items-center gap-1.5"
-              onClick={() => setAddOpen(true)}
-            >
-              <Plus className="h-4 w-4" />
-              {t('Add brain')}
-            </button>
-          )}
-        </div>
+        <h3 className="text-base font-semibold">{t('AI brains')}</h3>
         {loading ? (
           <p role="status" className="py-5 text-sm text-muted-foreground">
             {t('Loading…')}
           </p>
         ) : brains.length === 0 ? (
-          <p className="py-5 text-sm text-muted-foreground">
-            {t('Connect an AI brain to get started.')}
-          </p>
+          <div className="py-6 space-y-3">
+            <p className="text-sm text-muted-foreground">
+              {t('Connect an AI brain to get started.')}
+            </p>
+            {isOwner && (
+              <button
+                type="button"
+                className="action-secondary inline-flex items-center gap-1.5"
+                onClick={() => setAddOpen(true)}
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                {t('Add brain')}
+              </button>
+            )}
+          </div>
         ) : (
           <GroupedSection inset={false} containerClassName="!bg-transparent">
             {brains.map((brain) => (
