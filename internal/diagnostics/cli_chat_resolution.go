@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 	"github.com/buchin/cuan/internal/db"
 )
 
-const chatResolveHelp = "Resolve one Inbox room and preserve its messages. Inbox coordinators need Owner approval for the exact room UUID in the current turn. Bound tasks need the UUID in their Owner-approved plan (resolve_room_ids). Owners can resolve directly. New messages and unfinished work block resolution."
+const chatResolveHelp = "Resolve one Inbox room and preserve its messages. Inbox coordinators use the current turn's session and need Owner approval for the exact room UUID. Bound tasks need the UUID in their Owner-approved plan (resolve_room_ids). Owners can resolve directly. New messages and unfinished work block resolution."
 
 type conversationResolutionReceipt struct {
 	ID         string     `json:"id"`
@@ -33,7 +34,21 @@ func runChatResolution(ctx context.Context, command string, args []string, out, 
 		fmt.Fprintf(errOut, "Usage: cuan chat %s <room-id>\n", command)
 		return 2
 	}
-	receipt, err := setInboxConversationResolution(ctx, args[0], command == "resolve")
+	var client *CuanClient
+	if path := os.Getenv(InboxChatSessionFileEnv); path != "" && !boundTaskSession() {
+		session, err := loadInboxChatSession(path)
+		if err != nil {
+			fmt.Fprintln(errOut, err)
+			return 1
+		}
+		roomID, requestID, inboxTurn := auth.InboxTurnSessionBinding(strings.TrimSpace(session.AuthToken))
+		if !inboxTurn || roomID != session.RoomID || requestID != session.RequestID {
+			fmt.Fprintln(errOut, "chat session unavailable")
+			return 1
+		}
+		client = newPinnedCuanClient(session.APIURL, session.AuthToken)
+	}
+	receipt, err := setInboxConversationResolution(ctx, args[0], command == "resolve", client)
 	if err != nil {
 		fmt.Fprintln(errOut, err)
 		return 1
@@ -46,7 +61,7 @@ func runChatResolution(ctx context.Context, command string, args []string, out, 
 }
 
 // CLI and MCP share the same transport selection and receipt validation.
-func setInboxConversationResolution(ctx context.Context, roomID string, resolved bool) (conversationResolutionReceipt, error) {
+func setInboxConversationResolution(ctx context.Context, roomID string, resolved bool, client *CuanClient) (conversationResolutionReceipt, error) {
 	var receipt conversationResolutionReceipt
 	roomID = strings.ToLower(strings.TrimSpace(roomID))
 	if !db.IsValidUUID(roomID) {
@@ -70,8 +85,10 @@ func setInboxConversationResolution(ctx context.Context, roomID string, resolved
 			return receipt, unconfirmed
 		}
 	} else {
-		client := GetCuanClient()
-		if client == nil || !client.IsConfigured() {
+		if client == nil {
+			client = GetCuanClient()
+		}
+		if !client.IsConfigured() {
 			return receipt, errors.New("configure the Cuan connection first")
 		}
 		_, _, inboxTurn := auth.InboxTurnSessionBinding(client.AuthToken)

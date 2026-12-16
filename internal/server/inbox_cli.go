@@ -16,6 +16,7 @@ import (
 
 	"github.com/buchin/cuan/internal/agent"
 	"github.com/buchin/cuan/internal/db"
+	"github.com/buchin/cuan/internal/diagnostics"
 	cuanPrompt "github.com/buchin/cuan/internal/prompt"
 	"github.com/buchin/cuan/internal/task"
 	"github.com/buchin/cuan/internal/taskprocess"
@@ -452,7 +453,7 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 	if coordinator {
 		if chatSession != "" {
 			if rooms, _ := ctx.Value(inboxResolutionPlanKey{}).([]string); len(rooms) > 0 {
-				system += "\nThe Owner approved this Inbox resolution turn for these exact room UUIDs: " + strings.Join(rooms, ", ") + ". Call resolve_inbox_conversation once for each room and report each result. Return action:null.\n"
+				system += "\nThe Owner approved this Inbox resolution turn for these exact room UUIDs: " + strings.Join(rooms, ", ") + ". Call resolve_inbox_conversation or cuan chat resolve ROOM_ID once for each room and report each result. Return action:null.\n"
 			} else {
 				system += "\nTo archive conversations here, propose an Inbox approval with title, description, and the exact UUIDs in resolve_room_ids. Omit project_id, project_name and repository settings for Inbox-only resolution. The tool requires the Owner's approval in the current turn. A project-bound plan with resolve_room_ids delegates resolution to its task agent.\n"
 			}
@@ -1000,6 +1001,9 @@ func (s *Server) executeInboxCLIWithSafety(ctx context.Context, name, harness, p
 		}
 	}
 
+	if binary != "agy" && chatSession != "" {
+		profileEnv = upsertEnvVar(profileEnv, diagnostics.InboxChatSessionFileEnv, chatSession)
+	}
 	if binary == "agy" {
 		disableMCP := !coordinator || formatRepair || directCoordinator
 		path, args, err = sandboxInboxCommandWithMode(path, args, profileEnv, home, executionWorkspace, attachmentPaths, crmSnapshot, chatSession, disableMCP)

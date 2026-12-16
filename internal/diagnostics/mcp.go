@@ -1494,7 +1494,7 @@ func handleMCPRequest(req jsonRPCRequest, out io.Writer) {
 				toolErr = errors.New("provide only the authorized conversation room_id")
 				break
 			}
-			toolResult, toolErr = setInboxConversationResolution(ctx, roomID, true)
+			toolResult, toolErr = setInboxConversationResolution(ctx, roomID, true, nil)
 		case "delete_inbox_message":
 			messageID, _ := callParams.Arguments["message_id"].(string)
 			toolResult, toolErr = DeleteInboxMessage(ctx, messageID)

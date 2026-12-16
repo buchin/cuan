@@ -7,7 +7,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/buchin/cuan/internal/diagnostics"
 )
+
+const inboxSandboxChatSessionPath = "/cuan-inbox-chat.json"
 
 // inboxSandboxArgs builds an allowlisted filesystem rather than binding the host
 // root. The selected provider must read its own authentication profile; other
@@ -147,9 +151,8 @@ func inboxSandboxArgsWithMode(binary, home, workspace string, attachments []stri
 		args = append(args, "--ro-bind", path, path)
 	}
 	// Chat consumes owner-scoped backend snapshots and emits validated coordinator
-	// actions. Never inherit an account/workspace MCP connection (or advertise an
-	// unconfigured Owner CLI) into this provider process. Keep provider auth and
-	// settings mounted, overlay only MCP discovery files inside this namespace.
+	// actions. Keep provider auth and settings mounted, and overlay MCP
+	// discovery files so the provider cannot inherit account/workspace MCP connections.
 	hasCRM := crmSnapshot != ""
 	if hasCRM {
 		info, e := os.Lstat(crmSnapshot)
@@ -180,7 +183,8 @@ func inboxSandboxArgsWithMode(binary, home, workspace string, attachments []stri
 		if e != nil || !resolvedInfo.Mode().IsRegular() || resolvedInfo.Mode().Perm()&0077 != 0 {
 			return nil, fmt.Errorf("chat session must be a private regular file")
 		}
-		bindRO(path, "/cuan-inbox-chat.json")
+		bindRO(path, inboxSandboxChatSessionPath)
+		args = append(args, "--setenv", diagnostics.InboxChatSessionFileEnv, inboxSandboxChatSessionPath)
 	}
 	var mcpFile string
 	if disableMCP && !hasChat && !hasCRM {
@@ -267,7 +271,7 @@ func sandboxInboxCommandWithMode(binary string, args, env []string, home, worksp
 	}
 	for _, entry := range env {
 		key, value, ok := strings.Cut(entry, "=")
-		if ok && key != "TMPDIR" && key != "LD_LIBRARY_PATH" && key != "CUAN_CHAT_BROWSER_MANIFEST" {
+		if ok && key != "TMPDIR" && key != "LD_LIBRARY_PATH" && key != "CUAN_CHAT_BROWSER_MANIFEST" && key != diagnostics.InboxChatSessionFileEnv {
 			mounts = append(mounts, "--setenv", key, value)
 		}
 	}
@@ -276,7 +280,7 @@ func sandboxInboxCommandWithMode(binary string, args, env []string, home, worksp
 }
 
 const inboxPublicWebMCPConfig = "{\"mcpServers\":{\"cuan-inspect\":{\"command\":\"/cuan-public-web-mcp\",\"args\":[\"mcp\",\"--public-web\"]}}}\n"
-const inboxChatMCPConfig = "{\"mcpServers\":{\"cuan-inspect\":{\"command\":\"/cuan-public-web-mcp\",\"args\":[\"mcp\",\"--inbox-chat\",\"/cuan-inbox-chat.json\"]}}}\n"
+const inboxChatMCPConfig = "{\"mcpServers\":{\"cuan-inspect\":{\"command\":\"/cuan-public-web-mcp\",\"args\":[\"mcp\",\"--inbox-chat\",\"" + inboxSandboxChatSessionPath + "\"]}}}\n"
 const inboxEmptyMCPConfig = "{\"mcpServers\":{}}\n"
 
 func prepareInboxEmptyMCPBoundary(home string) (string, error) {

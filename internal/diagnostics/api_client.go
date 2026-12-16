@@ -140,15 +140,18 @@ func GetCuanClient() *CuanClient {
 // SetCuanClientConfig pins the in-process Cuan API client configuration to an
 // explicit endpoint and token without reading ambient environment or config files.
 func SetCuanClientConfig(baseURL, authToken string) {
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	authToken = strings.TrimSpace(authToken)
+	client := newPinnedCuanClient(baseURL, authToken)
 	cachedCuanConfig = &CuanAPIConfig{
-		BaseURL:   baseURL,
-		AuthToken: authToken,
+		BaseURL:   client.BaseURL,
+		AuthToken: client.AuthToken,
 	}
-	globalCuanClient = &CuanClient{
-		BaseURL:   baseURL,
-		AuthToken: authToken,
+	globalCuanClient = client
+}
+
+func newPinnedCuanClient(baseURL, authToken string) *CuanClient {
+	return &CuanClient{
+		BaseURL:   strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		AuthToken: strings.TrimSpace(authToken),
 		HTTPClient: &http.Client{
 			Timeout: 120 * time.Second,
 		},
