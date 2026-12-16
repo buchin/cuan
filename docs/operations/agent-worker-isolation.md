@@ -172,6 +172,21 @@ Verifikasi heartbeat dan satu task riil sebelum mengandalkan kapasitas
 tambahan. Layanan browser remote di Settings memiliki konfigurasi sendiri dan
 tidak diperlukan untuk pendaftaran runner.
 
+Runner eksternal yang mendukung transfer sumber dapat mengerjakan verifikasi
+snapshot terisolasi untuk proyek yang dikonfigurasi. Saat commit belum ada
+di sandbox, Cuan mengirim Git bundle berisi commit yang terikat ke percobaan
+verifikasi aktif. Runner memeriksa SHA dan memakai kembali snapshot lokal
+saat tersedia. Runner eksternal versi lama, inspeksi yang membutuhkan path
+server, dan pemulihan transfer yang gagal tetap memakai runner lokal.
+
+Untuk task PTY di runner pilihan, **Terminal Langsung** menampilkan sesi
+baca-saja saat server dan runner sama-sama mendukung relay. Runner membuka
+WebSocket keluar ke Cuan memakai token runner yang sudah dikonfigurasi.
+Cuan mencocokkan proyek dan lease percobaan aktif sebelum menerima koneksi.
+Output PTY hanya mengalir saat pemilik membuka terminal, dengan riwayat
+pendek di memori. Menutup tampilan tidak menghentikan pekerjaan. Jika relay
+belum tersambung atau runner masih memakai versi lama, log task tetap tersedia.
+
 ### Kontrol sandbox InstaBox dari Settings
 
 Untuk satu runner InstaBox yang sudah disambungkan, isi

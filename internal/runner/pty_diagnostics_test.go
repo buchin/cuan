@@ -87,6 +87,30 @@ func TestPTYDiagnosticsPromptEchoAndChromeAreNotProgress(t *testing.T) {
 	}
 }
 
+func TestPTYDiagnosticsKeepsFreeModelAnnouncementWithoutRepeatedRedraws(t *testing.T) {
+	var c ptyDiagnosticCollector
+	frame := "\x1b[3A\rBackground tasks now running on the free model to save costs. Disable in /config\r\n" +
+		"esc to dismiss\r\n◼ Flint 1.1 is free and uses shared capacity, so limits may apply during busy\r\n" +
+		"periods. 1000 requests a day per account\r\n"
+	var lines []string
+	for i := 0; i < 50; i++ {
+		for start := 0; start < len(frame); start += 13 {
+			out, quota := c.Feed([]byte(frame[start:min(start+13, len(frame))]))
+			if c.Progressed() || quota != "" {
+				t.Fatal("an informational banner counted as work or a quota refusal")
+			}
+			lines = append(lines, out...)
+		}
+	}
+	if len(lines) != 3 {
+		t.Fatalf("expected three persisted notice lines, got %q", lines)
+	}
+	out, quota := c.Feed([]byte("Insufficient credits for Command Code.\n"))
+	if len(out) != 1 || quota == "" {
+		t.Fatalf("lost a real provider refusal: lines=%q quota=%q", out, quota)
+	}
+}
+
 func TestPTYDiagnosticsFiltersAGYFooterChrome(t *testing.T) {
 	var c ptyDiagnosticCollector
 	var lines []string

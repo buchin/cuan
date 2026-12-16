@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,13 +76,16 @@ func (s *Server) issueTaskAgent(ctx context.Context, taskID, attemptID, agentID 
 		cleanup()
 		return nil, "", "", none, e
 	}
-	base := s.taskAgentURL
-	if base == "" {
-		port := s.cfg.ServerPort
-		if port == "" {
-			port = "8080"
+	base := strings.TrimRight(strings.TrimSpace(s.localServerBaseURL()), "/")
+	// The app-local default is reachable by an on-host worker, but an external
+	// runner cannot use that loopback address. When the server has no explicit
+	// runner/API base, issue the same scoped capability against the configured
+	// public app origin so remote workers can report through the authenticated
+	// task-agent route.
+	if s.taskAgentURL == "" && (s.cfg == nil || strings.TrimSpace(s.cfg.RunnerServerURL) == "") {
+		if public := taskAgentPublicAppBaseURL(os.Getenv("CUAN_PUBLIC_APP_URL")); public != "" {
+			base = public
 		}
-		base = "http://127.0.0.1:" + port
 	}
 	c := taskcli.Capability{API: base + "/api/v1/task-agent/" + taskID, Token: token, TaskID: taskID, AttemptID: attemptID, ArtifactsDir: evidenceDir, ReportFile: filepath.Join(dir, "report.json")}
 	data, _ := json.Marshal(c)
@@ -344,6 +348,15 @@ capability file. Need structured metadata? task --help documents --report-file.
 	}
 	return []string{"CUAN_TASK_CAPABILITY_FILE=" + file, "CUAN_TASK_EXECUTABLE=" + executable, "CUAN_TASK_ARTIFACTS_DIR=" + evidenceDir, "CUAN_TASK_REPORT_FILE=" + reportFile, "CUAN_TASK_CAPABILITY_JSON="}, prompt, token, cleanup, nil
 
+}
+
+func taskAgentPublicAppBaseURL(raw string) string {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
+		return ""
+	}
+	return u.String()
 }
 func (s *Server) authenticateTaskAgentGrant(w http.ResponseWriter, r *http.Request) (taskAgentGrant, *task.TaskDetailResponse, bool) {
 	raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")

@@ -122,7 +122,7 @@ func verificationFollowupQueueContract(t *testing.T, s *Server, d *task.TaskDeta
 	if err != nil {
 		t.Fatal(err)
 	}
-	assessment := inboxReviewEvaluation{Decision: "revise", Finding: "Screenshot aplikasi belum tersedia.", RemainingWork: "verification", Explanation: "Evidence missing.", Revision: "Capture actual application at390px and desktop and inspect."}
+	assessment := inboxReviewEvaluation{Decision: "revise", RequestedOutcome: "unfinished", Finding: "Screenshot aplikasi belum tersedia.", RemainingWork: "verification", Explanation: "Evidence missing.", Revision: "Capture actual application at390px and desktop and inspect."}
 	if _, err = s.saveReviewAssessment(ctx, d, q, assessment); err != nil {
 		t.Fatal(err)
 	}

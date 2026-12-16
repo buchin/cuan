@@ -541,6 +541,7 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 		}
 
 		attemptCount := taskRevisionAttemptCount(detail)
+		hasObservation := s.watchdogHasBoundObservation(ctx, detail)
 
 		// 1. Autonomous publication reconciliation:
 		// When code is verified but uncontained in running release on an auto_deploy project,
@@ -635,6 +636,10 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			if handled {
 				continue
 			}
+			if hasObservation {
+				s.recordWatchdogDiagnostic(ctx, detail.ID, detail.LatestAttempt.ID, "typed_recovery_pending")
+				continue
+			}
 			// Neither recovery path accepted the task. Parking here silently
 			// was the production failure: every later cycle repeated the same
 			// refusal behind a cooldown and the owner was never told. Record
@@ -712,7 +717,19 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			}
 		}
 		infraCapReached := taskInfrastructureAttemptCount(detail) >= 5
+		// Exact-source verification has its own admission, readiness and
+		// retry identity. A stopped verifier or a saved code-review verdict
+		// must never open a writable execution through the generic fallback.
+		exactVerification := hasObservation ||
+			(latestAssessment != nil && latestAssessment.RemainingWork == "verification" && s.independentCodeReviewMissing(ctx, detail))
+		if exactVerification && (s.recoverSourceVerifier(ctx, detail, origin) ||
+			s.recoverLiveResultInspection(ctx, detail, origin) ||
+			s.recoverManagerVerificationHandoff(ctx, detail, origin, requests)) {
+			s.kickTaskLaunches()
+			continue
+		}
 		if !policyConflict && (!identicalBlocker || retryAutoDeployScript || retryReleaseVerification) && (!infraCapReached || retryReleaseVerification) && latestAssessment != nil && (cycleAttemptCount < 3 || retryAutoDeployScript || retryReleaseVerification || managerContinuation) &&
+			!exactVerification &&
 			latestAssessment.RemainingWork != "external" &&
 			(!strings.HasPrefix(latestAssessment.Revision, "Native publication reconciliation:") || retryAutoDeployScript) &&
 			(latestAssessment.ManagerAction == "continue" || latestAssessment.ManagerAction == "replan") &&
@@ -740,7 +757,11 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 				}
 				break
 			}
-			notice := s.startAuthorizedLaunch(ctx, origin, detail, launchID, sourceRequestID, latestAssessment.Revision)
+			revision := latestAssessment.Revision
+			if latestAssessment.RemainingWork == "verification" {
+				revision = verificationReviewRevision(revision)
+			}
+			notice := s.startAuthorizedLaunch(ctx, origin, detail, launchID, sourceRequestID, revision)
 			s.kickTaskLaunches()
 			log.Printf("[Watchdog AI Orchestrator] Autonomously launched continuation for blocked task %s (attempt %d/3, notice=%s): %s",
 				detail.ID, attemptCount+1, notice, latestAssessment.Revision)
@@ -852,6 +873,19 @@ func (s *Server) orchestrateBlockedInboxTasks(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (s *Server) watchdogHasBoundObservation(ctx context.Context, detail *task.TaskDetailResponse) bool {
+	attempt := detail.LatestAttempt
+	if !task.ReadOnlyObservationAttempt(attempt) {
+		return false
+	}
+	if attempt.Kind == "verification" {
+		proof, err := task.VerificationIntentForAttempt(ctx, s.taskSvc.Store(), &detail.Task, attempt.ID)
+		return err == nil && proof != nil
+	}
+	proof, err := task.LiveInspectionForAttempt(ctx, s.taskSvc.Store(), &detail.Task, attempt.ID)
+	return err == nil && proof != nil
 }
 
 func isAutoApplyMergeConflict(completeNote string) bool {

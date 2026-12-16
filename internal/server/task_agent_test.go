@@ -24,6 +24,68 @@ import (
 	"github.com/buchin/cuan/internal/terminal"
 )
 
+func TestIssueTaskAgentUsesConfiguredPublicURLForRemoteReports(t *testing.T) {
+	s, _, _, _ := inboxFixture(t)
+	s.taskAgentURL = ""
+	s.cfg.RunnerServerURL = ""
+	t.Setenv("CUAN_PUBLIC_APP_URL", "https://app.example.test")
+
+	created, err := s.taskSvc.CreateTask(context.Background(), "owner", task.CreateTaskRequest{Title: "Remote report route", Instructions: "Use the bound task report"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := s.taskSvc.CreateAttempt(context.Background(), created.ID, "owner", task.CreateAttemptRequest{RunnerID: "instabox", AgentName: "agent_lifecycle"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	doing := task.TaskStatusDoing
+	if _, err := s.taskSvc.UpdateTask(context.Background(), created.ID, "owner", task.UpdateTaskRequest{Status: &doing}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.taskSvc.UpdateAttemptStatus(context.Background(), att.ID, "fixture", task.UpdateAttemptRequest{Status: task.AttemptStatusRunning}); err != nil {
+		t.Fatal(err)
+	}
+	currentAttempt, err := s.taskSvc.GetAttempt(context.Background(), att.ID)
+	if err != nil || currentAttempt.Status != task.AttemptStatusRunning {
+		t.Fatalf("fixture attempt status=%v err=%v", currentAttempt, err)
+	}
+	env, _, _, cleanup, err := s.issueTaskAgent(context.Background(), created.ID, att.ID, "agent_lifecycle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	var capability taskcli.Capability
+	capabilityPath := ""
+	for _, entry := range env {
+		key, value, ok := strings.Cut(entry, "=")
+		if ok && key == "CUAN_TASK_CAPABILITY_FILE" {
+			capabilityPath = value
+			raw, readErr := os.ReadFile(value)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if err := json.Unmarshal(raw, &capability); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	want := "https://app.example.test/api/v1/task-agent/" + created.ID
+	if capability.API != want || capabilityPath == "" {
+		t.Fatalf("remote task API=%q want %q", capability.API, want)
+	}
+}
+
+func TestTaskAgentPublicURLRequiresHTTPSOrigin(t *testing.T) {
+	for _, raw := range []string{"http://app.example.test", "https://user:pass@app.example.test", "https://app.example.test/path", "https://app.example.test?x=1"} {
+		if got := taskAgentPublicAppBaseURL(raw); got != "" {
+			t.Errorf("unsafe public task URL %q accepted as %q", raw, got)
+		}
+	}
+	if got := taskAgentPublicAppBaseURL("https://app.example.test/"); got != "https://app.example.test" {
+		t.Fatalf("valid public task URL=%q", got)
+	}
+}
+
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "task" {
 		os.Exit(taskcli.Run(os.Args[2:], os.Stdout, os.Stderr))

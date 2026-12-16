@@ -511,7 +511,7 @@ func automaticRecoverySource(d *task.TaskDetailResponse, requestID string) *task
 		if a == nil || a.ID == "" {
 			continue
 		}
-		for _, kind := range []string{"task-interruption-recovery:", "task-storage-recovery:", "task-provider-recovery:"} {
+		for _, kind := range []string{"task-interruption-recovery:", "task-progress-recovery:", "task-storage-recovery:", "task-provider-recovery:"} {
 			if requestID == delegationMessageID(kind+a.ID) || requestID == delegationMessageID(kind+a.ID+":phase-approval:v1") {
 				return a
 			}

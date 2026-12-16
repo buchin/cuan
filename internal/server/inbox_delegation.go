@@ -588,6 +588,15 @@ func (s *Server) applyInboxDelegation(ctx context.Context, q db.InboxRequest, co
 		if !s.taskContinuationAfterCancel(ctx, q, t) {
 			return fail("the work was cancelled; a new user instruction is required to continue")
 		}
+		if approvedPlan != nil && approvedPlan.Plan.Continuation != nil {
+			continuation := approvedPlan.Plan.Continuation
+			if saved, ok := reviewAssessment(t, continuation.AssessmentRequestID); ok && saved.RemainingWork == "verification" {
+				if task.ReadOnlyObservationAttempt(t.LatestAttempt) || s.independentCodeReviewMissing(ctx, t) {
+					return wrapResult(s.resumeApprovedVerification(ctx, q, t, continuation.AssessmentRequestID, saved))
+				}
+				d.Revision = verificationReviewRevision(d.Revision)
+			}
+		}
 		if t.Status == task.TaskStatusDone && strings.TrimSpace(d.Revision) == "" {
 			if s.isCustomerRoom(ctx, q.RoomID) {
 				return wrapResult(acceptedCustomerTaskResult(t, t.Summary))

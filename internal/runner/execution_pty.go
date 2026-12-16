@@ -760,6 +760,9 @@ func (r *Runner) executeHarnessInPTY(
 	if bridgeAtt != nil {
 		defer bridgeAtt.Close()
 	}
+	if claim.RemoteTerminalWatch && r.cfg.RunnerToken != "" {
+		go r.publishRemoteTerminalWatch(execCtx, sess, t, att)
+	}
 
 	// Register steering function
 	steerFunc := func(steerPrompt string) error {

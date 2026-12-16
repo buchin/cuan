@@ -103,6 +103,12 @@ func (r *Runner) runAttempt(ctx context.Context, claim ClaimTaskResponse) {
 					baseRepoDir = filepath.Join("data", "projects", t.ProjectID)
 				}
 				workingDir, err = prepareVerificationSnapshot(ctx, r.gitClient, sourceDir, baseRepoDir, targetDir, claim.Verification.SourceCommit)
+				if err != nil && claim.DownloadVerificationSource {
+					workingDir, err = r.downloadVerificationSource(ctx, claim, targetDir)
+					if err != nil {
+						err = fmt.Errorf("%s: %w", task.VerificationSourceTransferUnavailableMessage, err)
+					}
+				}
 			}
 			if err == nil {
 				lease, leaseErr := git.AcquireVerificationLease(ctx, workingDir)

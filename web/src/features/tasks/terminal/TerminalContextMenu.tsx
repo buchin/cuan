@@ -17,10 +17,10 @@ export type TerminalContextMenuProps = {
   isFullscreen: boolean
   onClose: () => void
   onCopy: () => void
-  onPaste: () => void
+  onPaste?: () => void
   onSelectAll: () => void
   onClear: () => void
-  onInterrupt: () => void
+  onInterrupt?: () => void
   onToggleFullscreen: () => void
   onPreviewFile?: (filePath: string) => void
   t: (key: string) => string
@@ -108,7 +108,7 @@ export function TerminalContextMenu({
         </button>
       )}
 
-      <button
+      {onPaste && <button
         type="button"
         onClick={() => {
           onPaste()
@@ -118,7 +118,7 @@ export function TerminalContextMenu({
       >
         <Clipboard className="h-3.5 w-3.5 text-neutral-400" />
         <span>{t('Paste into terminal')}</span>
-      </button>
+      </button>}
 
       <button
         type="button"
@@ -134,7 +134,7 @@ export function TerminalContextMenu({
 
       <div className="my-1 h-px bg-[#333]" />
 
-      <button
+      {onInterrupt && <button
         type="button"
         onClick={() => {
           onInterrupt()
@@ -144,7 +144,7 @@ export function TerminalContextMenu({
       >
         <Ban className="h-3.5 w-3.5 text-rose-400" />
         <span>{t('Send Ctrl+C (Interrupt)')}</span>
-      </button>
+      </button>}
 
       <button
         type="button"

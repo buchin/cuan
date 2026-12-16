@@ -31,12 +31,13 @@ const (
 
 // TerminalMessage represents control payloads exchanged over the WebSocket connection.
 type TerminalMessage struct {
-	Type      string `json:"type"`              // "resize", "stdin", "input", "mode", "ping", "pong", "connected", "error", "status"
-	Cols      uint16 `json:"cols,omitempty"`    // for "resize"
-	Rows      uint16 `json:"rows,omitempty"`    // for "resize"
-	Data      string `json:"data,omitempty"`    // for "stdin" / "input"
-	Mode      string `json:"mode,omitempty"`    // for "mode" ("watch" | "interactive")
-	Message   string `json:"message,omitempty"` // for "error" or info
+	Type      string `json:"type"`                // "resize", "stdin", "input", "mode", "ping", "pong", "connected", "error", "status"
+	Cols      uint16 `json:"cols,omitempty"`      // for "resize"
+	Rows      uint16 `json:"rows,omitempty"`      // for "resize"
+	Data      string `json:"data,omitempty"`      // for "stdin" / "input"
+	Mode      string `json:"mode,omitempty"`      // for "mode" ("watch" | "interactive")
+	ReadOnly  bool   `json:"read_only,omitempty"` // a remote watch session cannot take over
+	Message   string `json:"message,omitempty"`   // for "error" or info
 	TaskID    string `json:"task_id,omitempty"`
 	Session   string `json:"session_id,omitempty"`
 	Sequence  uint64 `json:"sequence,omitempty"`
@@ -100,14 +101,23 @@ func NewHandler(cfg HandlerConfig) *Handler {
 
 // ValidateRequestAuth checks if the request is authenticated when an owner is configured.
 func (h *Handler) ValidateRequestAuth(r *http.Request) error {
+	return h.validateRequestAuth(r, true)
+}
+
+func (h *Handler) validateRequestAuth(r *http.Request, allowSetup bool) error {
 	if h.authSvc == nil {
-		return nil
+		if allowSetup {
+			return nil
+		}
+		return fmt.Errorf("owner authentication is not configured")
 	}
 
 	// If owner is not setup yet, permit access (dev / onboarding mode)
-	status, err := h.authSvc.Status(r.Context())
-	if err == nil && status.SetupRequired {
-		return nil
+	if allowSetup {
+		status, err := h.authSvc.Status(r.Context())
+		if err == nil && status.SetupRequired {
+			return nil
+		}
 	}
 
 	token := auth.ExtractToken(r)
@@ -132,7 +142,7 @@ func (h *Handler) ValidateRequestAuth(r *http.Request) error {
 		return fmt.Errorf("authentication required: missing session token")
 	}
 
-	_, err = h.authSvc.ValidateToken(r.Context(), token)
+	_, err := h.authSvc.ValidateToken(r.Context(), token)
 	if err != nil {
 		return fmt.Errorf("invalid or expired session token: %w", err)
 	}

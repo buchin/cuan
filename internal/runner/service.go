@@ -321,6 +321,18 @@ func (s *RunnerService) Steer(ctx context.Context, attemptID string, req SteerAt
 }
 
 type preferredTaskClaimKey struct{}
+type verificationTransportClaimKey struct{}
+
+// WithExternalVerification restricts snapshot claims on a runner without
+// access to the server filesystem to transferable verification work.
+func WithExternalVerification(ctx context.Context, supported bool, projectID string) context.Context {
+	return context.WithValue(ctx, verificationTransportClaimKey{}, externalVerification{supported: supported, projectID: projectID})
+}
+
+type externalVerification struct {
+	supported bool
+	projectID string
+}
 
 type codeClaimGraceKey struct{}
 

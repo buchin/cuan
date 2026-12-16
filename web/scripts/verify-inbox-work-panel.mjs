@@ -112,7 +112,6 @@ const earlierTasks=[
   },
 ]
 const allTasks=[...earlierTasks,baseTask]
-let workTaskOverride=null
 const activities=Array.from({length:30},(_,index)=>({id:'progress-'+index,task_id:'work',attempt_id:'attempt',activity_type:'agent_report',new_status:'progress',author:'agent_cuan',message:['Memeriksa sumber masalah.','Meninjau perubahan yang tersimpan.','Menguji tampilan pada browser.','Membandingkan hasil dengan permintaan awal.'][index%4],created_at:new Date(Date.parse(now)+index*1000).toISOString()}))
 activities.push({id:'long-review',task_id:'work',attempt_id:'attempt',activity_type:'coordinator_review_assessment',author:'coordinator',message:JSON.stringify({assessment:{decision:'revise',finding:('Pemeriksaan hasil perlu membandingkan perilaku aplikasi dengan permintaan awal dan bukti yang tersimpan. ').repeat(12)+'Akhir laporan asli.'}}),created_at:new Date(Date.parse(now)+31000).toISOString()})
 activities.push({id:'provider-note',task_id:'work',activity_type:'comment',author:'runner',message:'Provider preflight selected allowed backup account',created_at:now})
@@ -410,6 +409,9 @@ try{
  const wantsArea=(...areas)=>!selectedAreaSet||areas.some(area=>selectedAreaSet.has(area))
  const wants1920Capture=[...(wantedCaptures||[])].some(name=>name.startsWith('media-')&&name.includes('-1920'))
  for(const width of ((projectTerminalOnly||schedulesOnly||resolutionApprovalOnly||process.env.CUAN_WORKFLOW_NATIVE==='1')?(wants1920Capture?[390,1440,1920]:[390,1440]):[390,1440,1920])){
+  // Each viewport starts with the same task state. The completion scenario
+  // only changes the responses for its own browser context.
+  let workTaskOverride=null
   browser=process.env.CUAN_REMOTE_BROWSER_URL
     ? await chromium.connectOverCDP(process.env.CUAN_REMOTE_BROWSER_URL)
     : await chromium.launch({headless:true,executablePath:process.env.CUAN_CHROMIUM_EXECUTABLE,args:process.env.CUAN_BROWSER_NO_SANDBOX==='1'?['--no-sandbox']:[]})
@@ -466,6 +468,7 @@ try{
   const interruptedTerminalKey='project-term-project--'+interruptedTerminalId
   let interruptedTerminalLive=true,interruptedTerminalSocket,interruptedTerminalDials=0
   let terminalHandshakeMode='interactive',terminalHandshakeDelayMs=0,pendingTerminalHandshake=null
+  let terminalReadOnly=false,terminalTakeovers=0
   // Client -> PTY keystrokes. The accessory bar's keys only prove themselves if
   // the frame actually reaches the socket, so record MSG_DATA frames (0x00 header
   // from encodeTerminalDataFrame) and let the tests assert the injected bytes.
@@ -516,14 +519,22 @@ try{
     const buf=Buffer.isBuffer(message)?message:Buffer.from(message)
     if(buf.length>0&&buf[0]===0x00)receivedTerminalInputs.push(buf.slice(1).toString('utf8'))
     if(buf.length>0&&buf[0]===0x7b){
-     try{const frame=JSON.parse(buf.toString('utf8'));if(frame.type==='resize')receivedTerminalResizes.push({cols:frame.cols,rows:frame.rows})}catch{}
+     try{
+      const frame=JSON.parse(buf.toString('utf8'))
+      if(frame.type==='resize')receivedTerminalResizes.push({cols:frame.cols,rows:frame.rows})
+      if(frame.type==='mode'&&frame.mode==='interactive')terminalTakeovers++
+     }catch{}
     }
    })
    // The runner can attach a live PTY in watch mode; it becomes interactive on
    // the first keystroke. Both are writable, so neither may be presented as a
    // missing terminal. Holding the handshake also exposes the boot loader.
    const sendHandshake=()=>{
-    socket.send(JSON.stringify({type:'connected',session_id:'fixture-session',mode:terminalHandshakeMode,output_ack:true}))
+    socket.send(JSON.stringify({type:'connected',session_id:'fixture-session',mode:terminalHandshakeMode,read_only:terminalReadOnly,output_ack:true}))
+    if(terminalReadOnly){
+     socket.send(Buffer.from('Instabox runner connected\r\ngo test ./internal/task\r\nok   github.com/buchin/cuan/internal/task\r\n'))
+     return
+    }
     // A TUI paints a separator and a status line across the full negotiated
     // width. Drawing a rule exactly `cols` characters wide makes the right edge
     // observable: if the grid is wider than the drawable canvas, the rule's tail
@@ -831,7 +842,7 @@ try{
    }
    else if(pathname.endsWith('/run-agent/history')){
     const liveAttemptId=pathname.includes('/term-website/')?'att-website':pathname.includes('/term-backend/')?'att-backend':'attempt'
-    data={history:[],live_session:sessionStatus==='running'?{session_id:'fixture-session',attempt_id:liveAttemptId,agent_id:'agent_cuan',started_at:now}:null}
+    data={history:[],live_session:sessionStatus==='running'?{session_id:'fixture-session',attempt_id:liveAttemptId,agent_id:'agent_cuan',started_at:now,read_only:terminalReadOnly}:null}
    }
    else if(pathname.endsWith('/logs'))data={logs:[{id:1,line:'Isolated terminal fixture output',stream:'stdout',logged_at:now}]}
    else if(pathname==='/api/v1/agents/agent_cuan'&&route.request().method()==='PATCH'){
@@ -2131,6 +2142,27 @@ try{
   if(wantsArea('session')){
   workTaskOverride=null
   sessionStatus='running'
+  sessionLoading=false
+  terminalReadOnly=true
+  terminalHandshakeMode='watch'
+  const priorTakeovers=terminalTakeovers
+  const priorInputs=receivedTerminalInputs.length
+  await page.goto(new URL('/projects/project/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
+  const remoteStatus=page.locator('[data-terminal-readonly-reason]')
+  await remoteStatus.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await remoteStatus.textContent(),'Terminal hanya baca')
+  const remoteOutput=page.locator('.xterm-screen').getByText('Instabox runner connected',{exact:false})
+  await remoteOutput.waitFor({state:'visible',timeout:setupTimeoutMs})
+  assert.equal(await page.locator('#terminal_composer_input').count(),0,'The remote terminal must not offer a command composer')
+  await page.locator('.xterm-screen').click()
+  await page.keyboard.type('unwanted input')
+  assert.equal(terminalTakeovers,priorTakeovers,'The remote terminal must stay in watch mode after a click')
+  assert.equal(receivedTerminalInputs.length,priorInputs,'The remote terminal must not send keyboard input')
+  await page.screenshot({path:path.join(output,`remote-terminal-watch-${width}.png`)})
+  terminalReadOnly=false
+  terminalHandshakeMode='interactive'
+  sessionLoading=true
+  releaseSession=null
   // Exercise the actual session component across the state transition which
   // exposes conditional hook errors. No Owner credentials or backend writes.
   await page.goto(new URL('/projects/project/tasks/work/sessions/latest',origin).href,{waitUntil:'domcontentloaded'})
@@ -3241,9 +3273,9 @@ try{
 
     // Condition Many: >1 active terminals -> compact count badge, no chevron, popover with task + room/project context
     activeTerminalSessionsFixture=[
-      {id:'sess-work',task_id:'work',attempt_id:'attempt',title:baseTask.title,project_id:'project',project_name:'Website',source_room_id:room,room_name:'Website pelanggan',agent_name:'agent_cuan',status:'running',is_dedicated:false},
-      {id:'project-term-proj-website--term-website',task_id:'term-website',attempt_id:'att-website',title:'Terminal · Website Utama',project_id:'proj-website',project_name:'Website Utama',agent_name:'agent_cuan',status:'running',is_dedicated:true},
-      {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',agent_name:'agent_cuan',status:'running',is_dedicated:false},
+      {id:'sess-work',task_id:'work',attempt_id:'attempt',title:baseTask.title,project_id:'project',project_name:'Website',source_room_id:room,room_name:'Website pelanggan',agent_name:'agent_cuan',harness:'Codex',model_id:'gpt-6.2-sol',model_label:'GPT 6.2 Sol',brain_label:'@cuan',status:'running',is_dedicated:false},
+      {id:'project-term-proj-website--term-website',task_id:'term-website',attempt_id:'att-website',title:'Terminal · Website Utama',project_id:'proj-website',project_name:'Website Utama',agent_name:'agent_cuan',harness:'OpenCode',model_id:'deepseek-chat',model_label:'DeepSeek Chat',brain_label:'@tim5',status:'running',is_dedicated:true},
+      {id:'runner-sess-att-backend',task_id:'term-backend',attempt_id:'att-backend',title:'Perbaiki API checkout & sinkronisasi stok',project_id:'proj-api',project_name:'Backend API',agent_name:'agent_cuan',harness:'Codex',model_id:'gpt-6.1-terra',model_label:'GPT 6.1 Terra',brain_label:'@cuan',status:'running',is_dedicated:false},
     ]
     await page.evaluate(()=>window.dispatchEvent(new Event('focus')))
     const countBadge=termTrigger.locator('[data-inbox-terminal-count]')
@@ -3317,10 +3349,13 @@ try{
     assert.equal(await termMenu.locator('[role="menuitem"]').count(),3,`Popover must list all 3 active terminals (${width}px)`)
     const workMenuItem=termMenu.locator('[data-inbox-terminal-item="work"]')
     assert.ok((await workMenuItem.innerText()).includes('Website pelanggan · Website'),`Work item must show room & project context (${width}px)`)
+    assert.ok((await workMenuItem.innerText()).includes('Codex · GPT 6.2 Sol'),`Work item must show serving harness & model (${width}px)`)
     const dedicatedMenuItem=termMenu.locator('[data-inbox-terminal-item="term-website"]')
     assert.ok((await dedicatedMenuItem.innerText()).includes('Website Utama'),`Dedicated item must show project title (${width}px)`)
+    assert.ok((await dedicatedMenuItem.innerText()).includes('Terminal project · OpenCode · DeepSeek Chat'),`Dedicated item must show harness & model after project-terminal context (${width}px)`)
     const backendMenuItem=termMenu.locator('[data-inbox-terminal-item="term-backend"]')
     assert.ok((await backendMenuItem.innerText()).includes('Backend API'),`Backend item must show project context (${width}px)`)
+    assert.ok((await backendMenuItem.innerText()).includes('Backend API · Codex · GPT 6.1 Terra'),`Backend item must show project context followed by harness & model (${width}px)`)
     await page.screenshot({path:path.join(output,`inbox-terminal-many-${width}.png`)})
 
     await dedicatedMenuItem.click()

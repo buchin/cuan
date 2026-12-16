@@ -33,13 +33,23 @@ export function formatTerminalSecondaryMeta(
   ) {
     parts.push(projectName)
   }
-  if (parts.length > 0) {
-    return parts.join(' · ')
+  if (parts.length === 0 && session.is_dedicated) {
+    parts.push(t('Project terminal'))
   }
-  if (session.is_dedicated) {
-    return t('Project terminal')
+  // The serving brain's harness and model disambiguate same-project
+  // terminals in the switcher (e.g. two "cuan" terminals on different
+  // brains). Appended after room/project context so truncation drops the
+  // least identifying detail first.
+  const brainParts = [
+    (session.harness || '').trim(),
+    (session.model_label || session.model_id || '').trim(),
+  ]
+  for (const part of brainParts) {
+    if (part && !parts.some((existing) => existing.toLowerCase() === part.toLowerCase())) {
+      parts.push(part)
+    }
   }
-  return ''
+  return parts.join(' · ')
 }
 
 export function ActiveTerminalSwitcher({

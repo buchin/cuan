@@ -659,6 +659,7 @@ func (r *Runner) pollAndExecute(ctx context.Context) {
 	}
 
 	claimReq := ClaimTaskRequest{
+		SupportsVerificationSource:       true,
 		PreferredTaskID:                  prefTaskID,
 		SupportsNativeRelease:            r.cfg.RunnerNativeRelease,
 		SupportsNativeVisualVerification: true,

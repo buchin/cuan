@@ -92,6 +92,45 @@ func TestTaskToolAcceptsRunnerInlineCapability(t *testing.T) {
 	}
 }
 
+func TestTaskToolAcceptsHTTPSRemoteTaskAgentCapability(t *testing.T) {
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/task-agent/bound" || r.Header.Get("Authorization") != "Bearer remote-fixture" {
+			t.Errorf("unexpected remote task request: path=%q authorization=%t", r.URL.Path, r.Header.Get("Authorization") != "")
+		}
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer api.Close()
+	oldTransport := http.DefaultTransport
+	http.DefaultTransport = api.Client().Transport
+	defer func() { http.DefaultTransport = oldTransport }()
+
+	path := filepath.Join(t.TempDir(), "remote-capability.json")
+	raw, _ := json.Marshal(Capability{API: api.URL + "/api/v1/task-agent/bound", Token: "remote-fixture", TaskID: "bound"})
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", path)
+	var out, errOut bytes.Buffer
+	if Run([]string{"report", "--state", "review", "--summary", "remote report", "--complete-note", "verified"}, &out, &errOut) != 0 {
+		t.Fatal(errOut.String())
+	}
+}
+
+func TestTaskToolRejectsInsecureRemoteTaskAgentCapability(t *testing.T) {
+	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
+	path := filepath.Join(t.TempDir(), "remote-capability.json")
+	raw, _ := json.Marshal(Capability{API: "http://reports.example.test/api/v1/task-agent/bound", Token: "fixture", TaskID: "bound"})
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CUAN_TASK_CAPABILITY_FILE", path)
+	var out, errOut bytes.Buffer
+	if Run([]string{"report", "--state", "review", "--summary", "remote report", "--complete-note", "verified"}, &out, &errOut) == 0 || !strings.Contains(errOut.String(), "HTTPS task-agent endpoint") {
+		t.Fatalf("insecure remote API was accepted: %q", errOut.String())
+	}
+}
+
 func TestTaskReportSendsRepeatedArtifactPaths(t *testing.T) {
 	t.Setenv("CUAN_TASK_CAPABILITY_JSON", "")
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

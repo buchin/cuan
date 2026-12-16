@@ -125,6 +125,7 @@ type Server struct {
 	systemNotices                 map[string][]SystemNoticeEvent
 	terminalManager               *terminal.Manager
 	terminalHandler               *terminal.Handler
+	remoteTerminalWatch           terminal.RemoteWatch
 	projectTerminalMu             sync.Mutex
 	projectTerminalState          map[string]*projectTerminalBrainState
 	projectTerminalReplaceMu      sync.Mutex
@@ -848,6 +849,7 @@ func (s *Server) ReconcileStaleRunners(ctx context.Context) error {
 // PrepareGracefulShutdown broadcasts restart notifications to active terminal sessions
 // and flushes/closes active session runners cleanly before server exit.
 func (s *Server) PrepareGracefulShutdown(_ time.Duration) {
+	s.remoteTerminalWatch.Close()
 	if s.taskManager != nil {
 		s.taskManager.Stop()
 	}
@@ -946,6 +948,8 @@ func (s *Server) routes() {
 			rr.Post("/runner/claim", s.handleRunnerClaim)
 			rr.Post("/runner/attempts/{id}/visual-verification", s.handleRunnerVisualVerification)
 			rr.Get("/runner/attempts/{id}/logs", s.handleRunnerGetStreamLogs)
+			rr.Get("/runner/attempts/{id}/verification-source", s.handleRunnerVerificationSource)
+			rr.Get("/runner/attempts/{id}/terminal-watch", s.handleRunnerTerminalWatch)
 			rr.Get("/runner/attempts/{id}/report", s.handleRunnerReadAttemptReport)
 			rr.Post("/runner/attempts/{id}/publication/verify", s.handleRunnerVerifyPublication)
 			rr.Post("/runner/attempts/{id}/release/prepare", s.handleRunnerNativeReleasePreparation)

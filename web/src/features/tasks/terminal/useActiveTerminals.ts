@@ -13,6 +13,10 @@ function sameSessions(prev: ActiveTerminalSession[], next: ActiveTerminalSession
       a.project_name !== b.project_name ||
       a.source_room_id !== b.source_room_id ||
       a.room_name !== b.room_name ||
+      a.harness !== b.harness ||
+      a.model_id !== b.model_id ||
+      a.model_label !== b.model_label ||
+      a.brain_label !== b.brain_label ||
       a.status !== b.status ||
       a.is_dedicated !== b.is_dedicated
     ) {
