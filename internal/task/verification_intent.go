@@ -209,12 +209,26 @@ func ProjectVerificationUnavailable(d *TaskDetailResponse) bool {
 	return evidence.Current == NoSupportedProjectVerifierSummary || evidence.Current == NoProjectVerifierSummary
 }
 
+// DocumentationSourceVerificationSettled binds the runner’s Markdown check
+// to the source commit. The independent verifier still checks task behavior.
+func DocumentationSourceVerificationSettled(d *TaskDetailResponse) bool {
+	if d == nil || d.LatestAttempt == nil || d.LatestAttempt.Status != AttemptStatusSucceeded ||
+		d.LatestAttempt.CancelRequested || d.LatestAttempt.CanceledAt != nil {
+		return false
+	}
+	evidence := AttemptVerificationEvidence(d)
+	if evidence.Author == "" || evidence.Author != d.LatestAttempt.RunnerID || !IsDocumentationVerificationSummary(evidence.Current) {
+		return false
+	}
+	changes := AttemptChangeEvidence(d)
+	return changes.RunnerChangeRecord != nil && changes.ResultCommit != "" && !changes.Truncated
+}
+
 // ProjectChecksSettled reports an accepted terminal state for the native
-// verification stage: registered checks passed, or the runner authoritatively
-// established that no project verifier exists. The latter still requires
-// independent verification; settled is not approval.
+// verification stage. A native Markdown check or an authoritative absence of
+// a project verifier still requires independent verification.
 func ProjectChecksSettled(d *TaskDetailResponse) bool {
-	return ProjectChecksPassed(d) || ProjectVerificationUnavailable(d)
+	return ProjectChecksPassed(d) || ProjectVerificationUnavailable(d) || DocumentationSourceVerificationSettled(d)
 }
 
 // VerificationSourceChecksPassed admits a clean, natively tested source whose
@@ -229,7 +243,7 @@ func VerificationSourceChecksPassed(d *TaskDetailResponse) bool {
 // project-check summary that can never exist for such a stack would strand the
 // independent verifier forever; this admits that verifier, never accepts work.
 func VerificationSourceSettled(d *TaskDetailResponse) bool {
-	return VerificationSourceChecksPassed(d) || ProjectVerificationUnavailable(d)
+	return ProjectChecksSettled(d) || (d != nil && IsPublicationReconciliationOutcome(&d.Task, d.LatestAttempt, d.Activities))
 }
 
 func PassingProjectCheckSummary(summary string) bool {

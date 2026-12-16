@@ -204,7 +204,7 @@ func TestAnchoredIntentParsingIgnoresQuotedMarkers(t *testing.T) {
 		})
 	}
 	for name, marker := range map[string]string{
-		"verification":   VerificationIntentMarker,
+		"verification":    VerificationIntentMarker,
 		"live inspection": LiveInspectionMarker,
 		"native release":  NativeReleaseIntentMarker,
 	} {
@@ -228,5 +228,48 @@ func TestAnchoredIntentParsingIgnoresQuotedMarkers(t *testing.T) {
 	dup := &TaskLaunch{TaskID: item.ID, ProjectID: item.ProjectID, Revision: VerificationIntentMarker + `{}` + "\n" + VerificationIntentMarker + `{}`}
 	if _, err := VerificationIntentForLaunch(item, dup); err == nil {
 		t.Fatal("anchored duplicate verification marker must stay an error")
+	}
+}
+
+func TestDocumentationSourceCanStartIndependentVerification(t *testing.T) {
+	const summary = "Markdown-only diff verified: 2 readable nonempty UTF-8 file(s), 0 deletion(s). No code/config changes detected against main. Task-specific content and delivery criteria still require evidence."
+	const commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	attemptID := "attempt"
+	for _, tc := range []struct {
+		name, author, resultCommit, report string
+		want                               bool
+	}{
+		{"authentic result", "runner", commit, summary, true},
+		{"agent claim", "agent", commit, summary, false},
+		{"other commit", "runner", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", summary, false},
+		{"no commit binding", "runner", "", summary, false},
+		{"failed check", "runner", commit, "Project verification: test.sh (exit 1)", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(RunnerVerificationRecord{
+				Summary: tc.report,
+				Changes: NewRunnerChangeRecord(tc.resultCommit, "README.md | 10 +"),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := &TaskDetailResponse{
+				Task:          Task{ID: "task", CommitSHA: commit},
+				LatestAttempt: &TaskAttempt{ID: attemptID, TaskID: "task", RunnerID: "runner", Status: AttemptStatusSucceeded},
+				Activities: []*TaskActivity{{
+					ID: "verification:" + attemptID, TaskID: "task", AttemptID: &attemptID,
+					ActivityType: ActivityTypeRunnerVerification, Author: tc.author, Message: string(raw),
+				}},
+			}
+			if got := VerificationSourceSettled(d); got != tc.want {
+				t.Fatalf("verification admission = %v, want %v", got, tc.want)
+			}
+			if got := ProjectChecksSettled(d); got != tc.want {
+				t.Fatalf("native check settlement = %v, want %v", got, tc.want)
+			}
+			if VerificationSourceChecksPassed(d) || ProjectChecksPassed(d) {
+				t.Fatal("document integrity cannot prove project checks")
+			}
+		})
 	}
 }
