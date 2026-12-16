@@ -1000,6 +1000,15 @@ linked task. The server uses the same path for every assigned agent.
 A read-only request, an earlier turn's approval and access to read a room grant
 no resolution access.
 
+To prepare that historical review directly, send `/verifikasi-arsip msg_<UUID>`
+in the agent conversation that owns the task. The same command works in Inbox,
+`cuan chat send ROOM_ID "/verifikasi-arsip msg_<UUID>" --wait`, or
+`send_inbox_message` where the agent session permits sending messages. Cuan
+reads the original Owner request, prior archive approvals and open checklist
+items. It creates a card without a model call when it can identify one
+approved scope and verify that the rooms are still archived. The Owner approves
+the card before Cuan checks the evidence again and completes the task.
+
 To delegate resolution, include a project and the exact room UUIDs in
 `resolve_room_ids` of the saved `cuan-approval` plan. Describe those
 conversations in the proposal.

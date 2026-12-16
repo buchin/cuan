@@ -398,6 +398,12 @@ func (s *Server) handleInternalSendConversationMessage(w http.ResponseWriter, r 
 	if text == "" {
 		text = strings.TrimSpace(payload.Content)
 	}
+	reviewTaskID, archiveReview := inboxArchiveReviewCommand(text)
+	if archiveReview && (reviewTaskID == "" || payload.ApproveMessageID != "" || payload.PlanAction != "" ||
+		payload.RegenerateReplyID != "" || len(payload.AttachmentIDs) > 0) {
+		respondJSONError(w, 400, "Gunakan /verifikasi-arsip diikuti satu ID task Inbox.")
+		return
+	}
 	if payload.RegenerateReplyID != "" {
 		if payload.ApproveMessageID != "" || payload.PlanAction != "" || len(payload.AttachmentIDs) > 0 || !db.IsValidUUID(payload.RegenerateReplyID) {
 			respondJSONError(w, 400, "Choose one reply draft to regenerate")
@@ -432,6 +438,10 @@ func (s *Server) handleInternalSendConversationMessage(w http.ResponseWriter, r 
 		return
 	}
 	resolved := s.resolveConversationContext(r.Context(), chi.URLParam(r, "id"), text)
+	if archiveReview && !resolved.IsAgent {
+		respondJSONError(w, 400, "Buka percakapan agen tempat task Inbox dibuat.")
+		return
+	}
 	if payload.RegenerateReplyID != "" {
 		source, err := s.projectStudioRepo.GetMessageByID(r.Context(), payload.RegenerateReplyID)
 		if err != nil || source == nil || source.RoomID != resolved.RoomID || source.AuthorType != "agent" {
@@ -446,7 +456,7 @@ func (s *Server) handleInternalSendConversationMessage(w http.ResponseWriter, r 
 		raw, _ := json.Marshal(attachmentMessage{Text: "Regenerate draft", RegenerateReplyID: source.ID})
 		text = attachmentEnvelope + string(raw)
 	}
-	if payload.RegenerateReplyID == "" && payload.ApproveMessageID == "" && resolved.IsAgent && len(payload.AttachmentIDs) == 0 {
+	if !archiveReview && payload.RegenerateReplyID == "" && payload.ApproveMessageID == "" && resolved.IsAgent && len(payload.AttachmentIDs) == 0 {
 		payload.ApproveMessageID = s.conversationalApprovalID(r.Context(), resolved.RoomID, text)
 	}
 	if payload.ApproveMessageID != "" {

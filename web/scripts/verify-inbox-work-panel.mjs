@@ -584,11 +584,18 @@ try{
     }],requests:[]}
    }
    if(reqId==='c-agent'&&resolutionSceneActive){
-    const resolutionProposal=message('resolve-room-proposal','Dua percakapan pengunjung sudah diarsipkan. Cuan akan memeriksa hasilnya.',{
-     room_id:reqId,author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',is_internal:true,
+    const originalApproval=message('resolve-original-approval','Arsipkan dua percakapan pengunjung.',{
+     room_id:reqId,sender_type:'operator',author_type:'user',author_id:'operator_user',author_name:'You',
+    })
+    const resolutionCommand=message('resolve-room-command',`/verifikasi-arsip ${resolutionTaskID}`,{
+     room_id:reqId,sender_type:'operator',author_type:'user',author_id:'operator_user',author_name:'You',
+    })
+    const resolutionProposal=message('resolve-room-proposal','Bukti arsip ditemukan untuk 2 percakapan. Persetujuan tersedia di Inbox.',{
+     room_id:reqId,author_type:'agent',author_id:'agent_cuan',author_name:'@cuan',reply_to_id:'resolve-room-command',
      approval_plan:{
-      title:'Verifikasi arsip dua percakapan pengunjung',
-      description:'Periksa status dua room yang sudah diarsipkan dan simpan hasilnya pada task asal.\n\nKriteria yang disetujui untuk diverifikasi dengan bukti arsip server:\n- Status arsip setiap room terverifikasi.',
+      title:'Verifikasi arsip Inbox',
+      description:`Percakapan yang diperiksa\n- ${resolveApprovalRoomIDs.join('\n- ')}\n\nKriteria yang disetujui untuk diverifikasi dengan bukti arsip server:\n- Status arsip setiap room terverifikasi.`,
+      approve_label:'Setuju & Verifikasi',
       execution_category:'ops',
       resolve_room_ids:resolveApprovalRoomIDs,resolution_task_id:resolutionTaskID,
       resolution_review_criteria:['Status arsip setiap room terverifikasi.'],action_note:resolutionTaskNote,
@@ -603,11 +610,15 @@ try{
      priority:'normal',project_id:'project',project_name:'cuan',source_room_id:reqId,
      created_at:now,updated_at:now,
     }
-    return {messages:[resolutionProposal,...(resolutionApproved?[resolutionResult]:[])],tasks:[resolutionTask],requests:[]}
+    return {
+     messages:[originalApproval,...(resolutionRequested?[resolutionCommand,resolutionProposal]:[]),...(resolutionApproved?[resolutionResult]:[])],
+     tasks:[resolutionTask],requests:[],
+    }
    }
    return {messages:fixtureMessages,tasks:workTaskOverride?[...earlierTasks,workTaskOverride]:allTasks,requests:activeRequests}
   }
   let resolutionSceneActive=false
+  let resolutionRequested=false
   let resolutionApproved=false
   let settingsRole='owner'
   let instaboxConfigured=false
@@ -715,6 +726,7 @@ try{
    else if(pathname.endsWith('/messages')&&route.request().method()==='POST'){
      let body={}
      try{body=route.request().postDataJSON()||{}}catch{}
+     if(resolutionSceneActive && pathname.endsWith('/conversations/c-agent/messages') && body.message===`/verifikasi-arsip ${resolutionTaskID}`)resolutionRequested=true
      if(body?.approve_message_id==='resolve-room-proposal')resolutionApproved=true
      if(body?.approve_message_id==='proposal-expired'){
        return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'This recommendation is no longer current. Check the latest task result before approving.'})})
@@ -989,13 +1001,33 @@ try{
   }
   const verifyResolutionApproval=async()=>{
     resolutionSceneActive=true
+    resolutionRequested=false
+    resolutionApproved=false
     await page.goto(new URL('/inbox/c-agent',origin).href,{waitUntil:'domcontentloaded'})
+    await page.locator('[data-message-id="resolve-original-approval"]').waitFor({state:'visible'})
     const approval=page.locator('[data-message-id="resolve-room-proposal"] [data-testid="approval-card"][data-status="pending"]')
+    const composer=page.locator('[data-primary-composer]')
+    await composer.fill(`/verifikasi-arsip ${resolutionTaskID}`)
+    assert.equal(await approval.count(),0)
+    const [response]=await Promise.all([
+      page.waitForResponse(res=>res.request().method()==='POST'&&new URL(res.url()).pathname.endsWith('/conversations/c-agent/messages')),
+      page.getByRole('button',{name:/Kirim pesan|Send message/i}).click(),
+    ])
+    const requested=response.request()
+    assert.equal(requested.postDataJSON().message,`/verifikasi-arsip ${resolutionTaskID}`)
+    assert.equal(requested.postDataJSON().approve_message_id,undefined)
+    await page.reload({waitUntil:'domcontentloaded'})
     const scope=approval.getByTestId('approval-card-action-note')
     await scope.waitFor({state:'visible'})
     assert.equal(await scope.textContent(),resolutionTaskNote)
     assert.ok(await scope.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Authorized room IDs must fit inside the approval card')
-    const approve=approval.getByRole('button',{name:/Approve and run|Setuju & Jalankan/i})
+    const details=approval.getByTestId('approval-card-toggle-plan')
+    if(await details.count())await details.click()
+    await approval.getByText('Status arsip setiap room terverifikasi.',{exact:false}).waitFor({state:'visible'})
+    for(const id of resolveApprovalRoomIDs){
+     await approval.getByText(id,{exact:false}).waitFor({state:'visible'})
+    }
+    const approve=approval.getByRole('button',{name:'Setuju & Verifikasi'})
     await approve.waitFor({state:'visible'})
     await approval.scrollIntoViewIfNeeded()
     await page.screenshot({path:path.join(output,`inbox-resolution-approval-${width}.png`)})

@@ -299,9 +299,9 @@ func TestInboxPlanGrantsCoordinatorResolutionOnlyForCurrentOwnerApproval(t *test
 }
 
 func TestInboxPlanGrantsNativeResolutionAndAcceptsOnlyMatchingTask(t *testing.T) {
-	for _, scenario := range []string{"matching", "different rooms", "unchecked criterion", "review saved archive", "review reopened room", "review criterion mismatch", "review missing archive"} {
+	for _, scenario := range []string{"matching", "different rooms", "unchecked criterion", "review saved archive", "review reopened room", "review criterion mismatch", "review missing archive", "review native card", "review ambiguous card"} {
 		t.Run(scenario, func(t *testing.T) {
-			s, token, _, providerHome := inboxFixture(t)
+			s, token, call, providerHome := inboxFixture(t)
 			ctx := t.Context()
 			owner, err := s.authSvc.ValidateToken(ctx, token)
 			if err != nil {
@@ -309,6 +309,9 @@ func TestInboxPlanGrantsNativeResolutionAndAcceptsOnlyMatchingTask(t *testing.T)
 			}
 			createRoom := func(title string) string {
 				room := &db.ProjectRoom{Title: title, ProjectID: "p1"}
+				if title == "Approval conversation" {
+					room.Topic = "agent-topic:agent_lifecycle"
+				}
 				if err := s.projectStudioRepo.CreateRoom(ctx, room); err != nil {
 					t.Fatal(err)
 				}
@@ -369,6 +372,10 @@ func TestInboxPlanGrantsNativeResolutionAndAcceptsOnlyMatchingTask(t *testing.T)
 			if scenario == "unchecked criterion" {
 				item.DoDChecklist = append(item.DoDChecklist, task.DoDItem{ID: "report", Text: "Publish the weekly report"})
 			}
+			nativeCard := scenario == "review native card" || scenario == "review ambiguous card"
+			if nativeCard {
+				item.DoDChecklist = append(item.DoDChecklist, task.DoDItem{ID: "report", Text: "Verify ```cuan-task and the archived room."})
+			}
 			if err := s.taskSvc.Store().CreateTask(ctx, item); err != nil {
 				t.Fatal(err)
 			}
@@ -401,6 +408,71 @@ func TestInboxPlanGrantsNativeResolutionAndAcceptsOnlyMatchingTask(t *testing.T)
 						t.Fatal(err)
 					}
 				}
+			}
+			if nativeCard {
+				if scenario == "review ambiguous card" {
+					archive := saveApproval(inboxApprovalPlan{Title: "Archive another room", ResolveRoomIDs: []string{other}}, now.Add(-10*time.Second))
+					s.runInboxRequest(store, archive)
+				}
+				path := "/api/v1/chat/conversations/" + source + "/messages"
+				submit := func(payload map[string]string) db.InboxRequest {
+					t.Helper()
+					payload["request_id"] = db.GenerateUUID()
+					body, err := json.Marshal(payload)
+					if err != nil {
+						t.Fatal(err)
+					}
+					w := call(http.MethodPost, path, string(body))
+					var receipt struct{ Request db.InboxRequest }
+					if w.Code != http.StatusAccepted || json.Unmarshal(w.Body.Bytes(), &receipt) != nil {
+						t.Fatalf("could not accept command: %d %s", w.Code, w.Body.String())
+					}
+					waitInboxState(t, s, source, receipt.Request.RequestID, "completed")
+					return receipt.Request
+				}
+				q := submit(map[string]string{"message": "/verifikasi-arsip " + item.ID})
+				message, err := s.projectStudioRepo.GetMessageByID(ctx, q.ReplyID)
+				if err != nil || message == nil {
+					t.Fatalf("native command reply: %v", err)
+				}
+				gotPlan := parseInboxApprovalPlan(message.Content)
+				gotTask, err := s.taskSvc.Store().GetTask(ctx, item.ID)
+				if err != nil || gotTask.Status != task.TaskStatusBlocked || gotTask.DoDChecklist[0].Completed {
+					t.Fatalf("proposal changed the task: %+v %v", gotTask, err)
+				}
+				if scenario == "review ambiguous card" {
+					if gotPlan != nil || !strings.Contains(message.Content, "Kartu verifikasi belum bisa dibuat") {
+						t.Fatalf("ambiguous history produced a proposal: %s", message.Content)
+					}
+				} else {
+					if !strings.Contains(message.Content, "Bukti arsip ditemukan untuk 1 percakapan") ||
+						gotPlan == nil || gotPlan.ResolutionTaskID != item.ID || len(gotPlan.ResolveRoomIDs) != 1 ||
+						gotPlan.ResolveRoomIDs[0] != target || len(gotPlan.ResolutionReviewCriteria) != len(item.DoDChecklist) ||
+						gotPlan.ResolutionReviewCriteria[1] != item.DoDChecklist[1].Text {
+						t.Fatalf("incorrect saved proposal: %+v", gotPlan)
+					}
+					approval := submit(map[string]string{"message": "Setuju", "approve_message_id": q.ReplyID})
+					reply, err := s.projectStudioRepo.GetMessageByID(ctx, approval.ReplyID)
+					if err != nil || reply == nil || !strings.Contains(reply.Content, "Task terkait sudah tuntas") {
+						t.Fatalf("incorrect approval receipt: %+v %v", reply, err)
+					}
+					gotTask, err = s.taskSvc.Store().GetTask(ctx, item.ID)
+					if err != nil || gotTask.Status != task.TaskStatusDone || !gotTask.DoDChecklist[1].Completed {
+						t.Fatalf("approval did not complete the task: %+v %v", gotTask, err)
+					}
+				}
+				room, err := s.projectStudioRepo.GetRoomByID(ctx, target)
+				if err != nil || room.ResolvedAt == nil || !room.ResolvedAt.Equal(*savedArchive) {
+					t.Fatalf("review changed the original archive: %+v %v", room, err)
+				}
+				latest, err := s.taskSvc.Store().GetLatestAttempt(ctx, item.ID)
+				if err != nil || latest.ID != attempt.ID || latest.Status != task.AttemptStatusFailed {
+					t.Fatalf("review changed the original attempt: %+v %v", latest, err)
+				}
+				if _, err := os.Stat(filepath.Join(providerHome, "prompts")); !os.IsNotExist(err) {
+					t.Fatalf("native card unexpectedly called a provider: %v", err)
+				}
+				return
 			}
 			approval := saveApproval(plan, now)
 			if reviewOnly {

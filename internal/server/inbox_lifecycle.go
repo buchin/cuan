@@ -268,7 +268,7 @@ func (s *Server) canCoalesceQueuedRequest(ctx context.Context, requests []db.Inb
 	if err != nil || nextMsg == nil || nextMsg.AuthorType != "user" {
 		return false
 	}
-	if strings.Contains(nextMsg.Content, "\"approval\":") || decodeInboxPlanDecision(nextMsg.Content) != nil {
+	if _, review := inboxArchiveReviewCommand(nextMsg.Content); review || strings.Contains(nextMsg.Content, "\"approval\":") || decodeInboxPlanDecision(nextMsg.Content) != nil {
 		return false
 	}
 	if s.conversationalApprovalID(ctx, next.RoomID, nextMsg.Content) != "" {
@@ -281,7 +281,7 @@ func (s *Server) canCoalesceQueuedRequest(ctx context.Context, requests []db.Inb
 	if err != nil || newerMsg == nil || newerMsg.AuthorType != "user" {
 		return false
 	}
-	if strings.Contains(newerMsg.Content, "\"approval\":") || decodeInboxPlanDecision(newerMsg.Content) != nil {
+	if _, review := inboxArchiveReviewCommand(newerMsg.Content); review || strings.Contains(newerMsg.Content, "\"approval\":") || decodeInboxPlanDecision(newerMsg.Content) != nil {
 		return false
 	}
 	if s.conversationalApprovalID(ctx, newer.RoomID, newerMsg.Content) != "" {
@@ -422,7 +422,7 @@ func (s *Server) runInboxRequest(store db.InboxLifecycleRepository, q db.InboxRe
 	postDoneSkip := false
 	if isCodexReplyCheck(q) {
 		reply, q.SafeError = s.runCodexReplyCheck(ctx, q, step)
-	} else if nativeReply, nativeErr, handled := s.runInboxResolutionApproval(ctx, store, q); handled {
+	} else if nativeReply, nativeErr, handled := s.runNativeInboxResolution(ctx, store, q); handled {
 		reply, q.SafeError = nativeReply, nativeErr
 	} else if saved, ok := s.acceptedCustomerReplyResult(ctx, q, s.inboxReviewedTask(ctx, q)); ok {
 		step("accepted_draft", "Using the customer reply from the accepted review.")
