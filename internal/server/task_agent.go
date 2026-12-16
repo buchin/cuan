@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -77,12 +78,12 @@ func (s *Server) issueTaskAgent(ctx context.Context, taskID, attemptID, agentID 
 		return nil, "", "", none, e
 	}
 	base := strings.TrimRight(strings.TrimSpace(s.localServerBaseURL()), "/")
-	// The app-local default is reachable by an on-host worker, but an external
-	// runner cannot use that loopback address. When the server has no explicit
-	// runner/API base, issue the same scoped capability against the configured
-	// public app origin so remote workers can report through the authenticated
-	// task-agent route.
-	if s.taskAgentURL == "" && (s.cfg == nil || strings.TrimSpace(s.cfg.RunnerServerURL) == "") {
+	// Config defaults RunnerServerURL to http://localhost:<port>, so checking
+	// whether the setting is empty mistakes that local default for an explicit
+	// remote endpoint. Remote agents cannot report through loopback. Keep an
+	// explicitly injected taskAgentURL, and replace any loopback bind with the
+	// configured public origin when one is available.
+	if s.taskAgentURL == "" && taskAgentBaseNeedsPublicURL(base) {
 		if public := taskAgentPublicAppBaseURL(os.Getenv("CUAN_PUBLIC_APP_URL")); public != "" {
 			base = public
 		}
@@ -357,6 +358,19 @@ func taskAgentPublicAppBaseURL(raw string) string {
 		return ""
 	}
 	return u.String()
+}
+
+func taskAgentBaseNeedsPublicURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" {
+		return true
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 func (s *Server) authenticateTaskAgentGrant(w http.ResponseWriter, r *http.Request) (taskAgentGrant, *task.TaskDetailResponse, bool) {
 	raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")

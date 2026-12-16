@@ -27,7 +27,8 @@ import (
 func TestIssueTaskAgentUsesConfiguredPublicURLForRemoteReports(t *testing.T) {
 	s, _, _, _ := inboxFixture(t)
 	s.taskAgentURL = ""
-	s.cfg.RunnerServerURL = ""
+	// Config.Load uses this localhost URL when CUAN_SERVER_URL is omitted.
+	s.cfg.RunnerServerURL = "http://localhost:8080"
 	t.Setenv("CUAN_PUBLIC_APP_URL", "https://app.example.test")
 
 	created, err := s.taskSvc.CreateTask(context.Background(), "owner", task.CreateTaskRequest{Title: "Remote report route", Instructions: "Use the bound task report"})
@@ -72,6 +73,26 @@ func TestIssueTaskAgentUsesConfiguredPublicURLForRemoteReports(t *testing.T) {
 	want := "https://app.example.test/api/v1/task-agent/" + created.ID
 	if capability.API != want || capabilityPath == "" {
 		t.Fatalf("remote task API=%q want %q", capability.API, want)
+	}
+}
+
+func TestTaskAgentBaseNeedsPublicURLDetectsLoopbackDefaults(t *testing.T) {
+	for _, raw := range []string{
+		"http://localhost:8080",
+		"http://worker.localhost:8080",
+		"http://127.0.0.1:8080",
+		"http://[::1]:8080",
+		"http://0.0.0.0:8080",
+		"",
+	} {
+		if !taskAgentBaseNeedsPublicURL(raw) {
+			t.Errorf("local task agent base %q did not require a public URL", raw)
+		}
+	}
+	for _, raw := range []string{"https://app.cuan.work", "https://runner.internal.example:8080"} {
+		if taskAgentBaseNeedsPublicURL(raw) {
+			t.Errorf("explicit remote task agent base %q was treated as loopback", raw)
+		}
 	}
 }
 
