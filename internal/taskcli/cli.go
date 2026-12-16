@@ -106,8 +106,8 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 		return 1
 	}
 	u, e := url.Parse(c.API)
-	if e != nil || u.Scheme != "http" || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") {
-		fmt.Fprintln(errOut, "Task tool requires a loopback API")
+	if e != nil || !validTaskAgentAPIURL(u) {
+		fmt.Fprintln(errOut, "Task tool requires a loopback API or an HTTPS task-agent endpoint")
 		return 1
 	}
 	method := "GET"
@@ -256,4 +256,14 @@ Use task report-template for current criterion IDs/text/order, or task get when 
 	}
 	fmt.Fprintln(out)
 	return 0
+}
+
+func validTaskAgentAPIURL(u *url.URL) bool {
+	if u == nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	if u.Scheme == "http" {
+		return u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1"
+	}
+	return u.Scheme == "https" && strings.HasPrefix(u.EscapedPath(), "/api/v1/task-agent/")
 }
